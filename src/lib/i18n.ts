@@ -1,4 +1,5 @@
 import { en } from "@/locales/en";
+import { messageLanguage } from "@/lib/ui/messageLanguage";
 
 /** 다국어 처리 — 두 키 클래스가 각자 하나의 결정적 체인을 가진다.
  *
@@ -79,6 +80,12 @@ export function setLang(l: Lang) {
 /** The language `t()` renders in, for locale-aware formatting beside it. */
 export function currentLang(): Lang {
   return current;
+}
+
+/** The `lang` a message's element needs in this window: set where the
+ *  window's language would wrap the message wrong (lib/ui/messageLanguage). */
+export function messageLang(text: string): string | undefined {
+  return messageLanguage(text, current);
 }
 
 export function t(key: string, vars?: Record<string, string | number>): string {

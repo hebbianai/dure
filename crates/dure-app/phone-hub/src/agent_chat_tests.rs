@@ -845,6 +845,16 @@ fn a_write_the_transport_lost_is_unknown() {
     assert_eq!(result.state, AgentChatActionState::Unknown);
 }
 
+/// No screen was there to ask, so nothing was done: the phone may send the same
+/// press again, and is never told that it might have gone through.
+#[test]
+fn a_write_no_screen_was_asked_for_is_refused_as_unavailable() {
+    let backend = backend(false, |_, _| Err(BackendFailure::screen_unreachable()));
+    let result = send(&chats(&backend), "press-1", "hi");
+    assert_eq!(result.state, AgentChatActionState::Refused);
+    assert_eq!(result.code, Some(AgentChatRefusal::Unavailable));
+}
+
 #[test]
 fn an_unusable_message_or_press_is_refused_before_the_backend_hears_of_it() {
     let backend = backend(false, |_, _| unreachable!());

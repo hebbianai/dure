@@ -76,28 +76,31 @@ function JoinFromLink() {
 					{t("team.flows.join.description")}
 				</DialogDescription>
 			</DialogHeader>
-			<FormField
-				label={t("team.flows.join.link")}
-				error={problem && <TeamInlineNotice notice={problem} />}
-			>
-				<Input
-					autoFocus
-					value={link}
-					readOnly={busy}
-					spellCheck={false}
-					placeholder="dure-team:1?i=…"
-					className="font-mono"
-					onChange={(event) => {
-						const text = event.target.value.trim();
-						setLink(text);
-						void read(text);
-					}}
-				/>
-			</FormField>
+			{/* The notice is a paragraph of its own, so it sits beside the
+			field rather than in its error line, which is one too. */}
+			<div className="grid gap-2">
+				<FormField label={t("team.flows.join.link")}>
+					<Input
+						autoFocus
+						value={link}
+						readOnly={busy}
+						spellCheck={false}
+						placeholder="dure-team:1?i=…"
+						className="font-mono"
+						onChange={(event) => {
+							const text = event.target.value.trim();
+							setLink(text);
+							void read(text);
+						}}
+					/>
+				</FormField>
+				{problem && <TeamInlineNotice notice={problem} />}
+			</div>
 			{preview && (
 				<>
 					<div className="grid gap-0.5">
-						<p className="m-0 truncate text-sm font-medium text-sidebar-foreground">
+						{/* Whole, however long: the joiner decides on it. */}
+						<p className="m-0 break-words text-sm font-medium text-sidebar-foreground">
 							{preview.organizationName}
 						</p>
 						<p className="m-0 text-meta text-muted-foreground">

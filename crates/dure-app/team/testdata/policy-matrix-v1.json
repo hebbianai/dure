@@ -26,7 +26,7 @@
     "conversation.export": {"on": "conversation", "needsAttestation": true, "teamOnly": true},
     "message.edit_own": {"on": "message", "inherits": true, "authorOnly": true, "requesterMustHold": true},
     "message.delete_own": {"on": "message", "inherits": true, "authorOnly": true, "requesterMustHold": true},
-    "message.moderate": {"on": "message", "inherits": true, "needsAttestation": true},
+    "message.moderate": {"on": "message", "inherits": true, "needsAttestation": true, "needsPresence": true},
     "organization.read": {"on": "organization"},
     "conversation.create": {"on": "organization", "needsAttestation": true},
     "conversation.moderate": {"on": "organization"},

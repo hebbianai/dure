@@ -19,7 +19,7 @@ const AGENT: &str = "chat-coordinator";
 
 /// The backend with its hub on and a phone paired, as the backend that may
 /// change agents.
-async fn hosted(mut state: ServiceState) -> (Arc<ServiceState>, Phone) {
+pub(super) async fn hosted(mut state: ServiceState) -> (Arc<ServiceState>, Phone) {
     make_fixture_mutation_authority(&mut state);
     let state = Arc::new(state);
     let backend = Arc::downgrade(&state);

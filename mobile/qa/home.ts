@@ -15,7 +15,6 @@ import iconInfo from "../src/assets/icon-info.svg";
 import iconKey from "../src/assets/icon-key.svg";
 import { t } from "../src/i18n";
 import { renderSessionRowMenu, type RowMenuItem } from "../src/sessionRowMenu";
-import { loadSettingsPreferences, saveSettingsPreferences } from "../src/settingsPreferences";
 import {
 	createCatchtypeFixture,
 	createHomeFixture,
@@ -24,6 +23,7 @@ import {
 	type IdleScenario,
 	type RecoveryScenario,
 } from "./homeFixture";
+import { applyQaLanguage } from "./language";
 
 // `?ended=none|few|many` picks how many agents ended, `&idle=none|few|many`
 // how many rest for over an hour (many is the founder's catchtype case) and
@@ -34,9 +34,7 @@ import {
 // `&menu=<session id>` opens that row's long-press menu over it. `&lang=en|ko`
 // sets the phone's language first.
 const query = new URLSearchParams(location.search);
-const language = query.get("lang");
-if (language === "en" || language === "ko")
-	saveSettingsPreferences({ ...loadSettingsPreferences(), language });
+applyQaLanguage(query);
 const idle = (query.get("idle") ?? "none") as IdleScenario;
 const listing =
 	idle === "many"

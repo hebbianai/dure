@@ -352,7 +352,7 @@ export const en: Record<string, string> = {
   "인터넷 릴레이가 없습니다 · 다시 페어링하세요":
     "No internet relay · Pair again",
   "저장된 컴퓨터를 읽지 못했습니다: {message}": "Could not read the saved computers: {message}",
-  "{box}에 {device}(으)로 연결했습니다 · 세션 {count}개":
+  "{box}에 연결했습니다 · 이 기기: {device} · 세션 {count}개":
     "Connected to {box} as {device} · {count} session(s)",
   "잊어도 노트북의 기기 목록에는 남습니다 — 해지는 노트북에서 합니다.":
     "Forgetting here leaves the laptop's device list untouched — revoke it there.",
@@ -648,7 +648,7 @@ export const en: Record<string, string> = {
   "home.row.continuesAt": "Continues at {time}",
   "home.row.heldOtherOrganization": "Waiting until {time} on {account} (no other account in its organization)",
   "home.row.heldPinned": "Waiting until {time} on {account}",
-  "home.row.heldUnlisted": "Waiting until {time} on {account} (not allowed for automatic recovery)",
+  "home.row.heldUnlisted": "Waiting until {time} on {account} (this account isn't on your recovery list)",
   "home.row.switchingAccount": "Switching account",
   "chat.composer.label": "Prompt for the agent",
   "chat.composer.placeholder": "Message the agent",

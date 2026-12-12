@@ -24,6 +24,20 @@ impl super::roundtrip::RoundTrip for SessionFileResult {
     }
 }
 
+/// The answer as it crosses the screen link, in the codec the phone reads.
+/// The question holds the file.
+impl super::screen_link::ScreenKind for SessionFileResult {
+    const MAX_REQUEST_BYTES: usize = super::screen_link::wire::MAX_FILE_REQUEST_BYTES;
+
+    fn encode_answer(&self) -> Result<Vec<u8>, dure_hub_protocol::frame::FrameError> {
+        dure_hub_protocol::frame::encode(self, session_file::MAX_RESULT_BYTES)
+    }
+
+    fn read_answer(reader: &mut impl std::io::Read) -> Option<Self> {
+        dure_hub_protocol::frame::read(reader, session_file::MAX_RESULT_BYTES).ok()
+    }
+}
+
 /// Read the file the phone sends after its greeting and stage it.
 pub(super) fn receive(
     stream: &mut impl Read,

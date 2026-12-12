@@ -10,7 +10,8 @@ export function TeamChannelsProvider({
 	source,
 	children,
 }: {
-	source: TeamChannelsSource;
+	/** None until there is one: the tree under it stays as it is. */
+	source: TeamChannelsSource | null;
 	children: ReactNode;
 }) {
 	return (
@@ -18,6 +19,11 @@ export function TeamChannelsProvider({
 			{children}
 		</TeamChannelsContext.Provider>
 	);
+}
+
+/** The Channels view's source where one is given, else null. */
+export function useOptionalTeamChannels(): TeamChannelsSource | null {
+	return useContext(TeamChannelsContext);
 }
 
 export function useTeamChannels(): TeamChannelsSource {

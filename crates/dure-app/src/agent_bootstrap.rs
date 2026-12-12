@@ -23,6 +23,14 @@ pub fn agent_bootstrap_project_id(
     ProjectIdV1::new(format!("{PROJECT_PREFIX}{runtime_workspace_id}")).map_err(invalid)
 }
 
+/// Whether `project_id` is a bootstrap project. Its display name is the
+/// runtime workspace it was made for, which no person chose, so its folder
+/// names it better.
+#[must_use]
+pub fn is_agent_bootstrap_project(project_id: &ProjectIdV1) -> bool {
+    project_id.as_str().starts_with(PROJECT_PREFIX)
+}
+
 pub fn agent_bootstrap_workspace_id(
     agent_id: &AgentIdV1,
 ) -> Result<WorkspaceIdV1, DomainStoreErrorV1> {

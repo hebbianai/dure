@@ -51,17 +51,10 @@ function relayConfiguration(configuration) {
 	) {
 		throw relayProtocolError("launch_capability_invalid");
 	}
-	if (
-		configuration.onDiagnostic !== undefined &&
-		typeof configuration.onDiagnostic !== "function"
-	) {
-		throw relayProtocolError("diagnostic_handler_invalid");
-	}
 	return {
 		endpoint,
 		identity: configuration.identity,
 		launchCapability,
-		onDiagnostic: configuration.onDiagnostic,
 	};
 }
 
@@ -538,6 +531,9 @@ class RelaySpawnedProcess {
 	}
 
 	#receiveExit(frame) {
+		// An older relay also sent Claude's stderr tail here. It is checked and
+		// left unread: the relay now leaves it for Hmux's record of the
+		// session's failure instead.
 		const { code, signal, stderrTruncated = false } = frame.metadata;
 		const hasCode = code !== null;
 		const hasSignal = signal !== null;
@@ -571,12 +567,6 @@ class RelaySpawnedProcess {
 		this.#pendingControl = undefined;
 		this.#pendingControlSequence = undefined;
 		this.#pendingControlKind = undefined;
-		if (frame.payload.length > 0) {
-			this.#configuration.onDiagnostic?.({
-				stderrTail: frame.payload.toString("utf8"),
-				stderrTruncated,
-			});
-		}
 		this.#removeAbortListener();
 		this.#events.emit("exit", code, signal);
 	}

@@ -28,6 +28,7 @@ pub mod browser_tracing;
 pub mod browser_workspace;
 pub mod discovery;
 pub mod exit;
+pub mod provider_exit_diagnostic;
 pub mod transport;
 
 mod frame_codec;

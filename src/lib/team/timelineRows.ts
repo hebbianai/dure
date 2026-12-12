@@ -67,7 +67,8 @@ function threadSummaries(
 	}
 	for (let index = messages.length - 1; index >= 0; index -= 1) {
 		const reply = messages[index];
-		if (reply.threadRoot === undefined) continue;
+		// A reply the host says was removed names no one, nor says when.
+		if (reply.threadRoot === undefined || reply.shownAs === "removed") continue;
 		const summary = summaries.get(reply.threadRoot);
 		if (!summary) continue;
 		summary.lastReplyAtMs ??= reply.createdAtMs;
@@ -148,8 +149,10 @@ export function timelineRows(
 			rows.push({ kind: "unread", key: "unread" });
 			previous = undefined;
 		}
+		// One the host says was removed names no one: it continues no run.
 		const grouped =
 			previous !== undefined &&
+			message.shownAs !== "removed" &&
 			previous.author === message.author &&
 			previous.deletedAtMs === undefined &&
 			message.question === undefined &&

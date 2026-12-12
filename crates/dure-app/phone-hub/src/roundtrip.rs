@@ -99,7 +99,10 @@ impl<T> Default for PendingRoundTrips<T> {
 }
 
 impl<T: RoundTrip> PendingRoundTrips<T> {
-    /// One whole round trip: name it, hand it to the screen, wait for the answer.
+    /// One whole round trip: name it, hand it to the screen, wait for the answer
+    /// for `within`, never longer than the kind's [`RoundTrip::DEADLINE`]. A
+    /// hub in this process gives the whole deadline; one behind the screen
+    /// link gives what is left of it (`screen_link`).
     ///
     /// `deliver` gets the trip's name and says whether a screen heard the
     /// question. When none did, the answer is [`RoundTrip::undeliverable`] at
@@ -107,7 +110,7 @@ impl<T: RoundTrip> PendingRoundTrips<T> {
     /// that never heard the question only makes the phone wait for nothing,
     /// and a phone pressing again while the window is closed would pile up
     /// seats nobody answers.
-    pub fn ask(&self, deliver: impl FnOnce(&str) -> bool) -> T {
+    pub fn ask(&self, within: Duration, deliver: impl FnOnce(&str) -> bool) -> T {
         const {
             assert!(
                 T::DEADLINE.as_millis() <= ROUND_TRIP_DEADLINE.as_millis(),
@@ -119,7 +122,7 @@ impl<T: RoundTrip> PendingRoundTrips<T> {
             self.cancel(&request_id);
             return T::undeliverable();
         }
-        self.wait(&request_id, &slot)
+        self.wait(&request_id, &slot, within.min(T::DEADLINE))
     }
 
     /// 왕복 하나를 연다. 돌려주는 것은 그 이름과, 결과가 도착할 자리다.
@@ -165,9 +168,9 @@ impl<T: RoundTrip> PendingRoundTrips<T> {
         }
     }
 
-    /// 결과를 기다린다. 마감을 넘기면 그 왕복을 걷어 내고 실패로 답한다.
-    fn wait(&self, request_id: &str, receiver: &Receiver<T>) -> T {
-        receiver.recv_timeout(T::DEADLINE).unwrap_or_else(|_| {
+    /// 결과를 `within` 동안 기다린다. 마감을 넘기면 그 왕복을 걷어 내고 실패로 답한다.
+    fn wait(&self, request_id: &str, receiver: &Receiver<T>, within: Duration) -> T {
+        receiver.recv_timeout(within).unwrap_or_else(|_| {
             self.cancel(request_id);
             T::timed_out()
         })
@@ -216,7 +219,10 @@ mod tests {
         let (request_id, receiver) = pending.open();
 
         assert!(pending.settle(&request_id, Probe("적용됨")));
-        assert_eq!(pending.wait(&request_id, &receiver), Probe("적용됨"));
+        assert_eq!(
+            pending.wait(&request_id, &receiver, Probe::DEADLINE),
+            Probe("적용됨")
+        );
     }
 
     /// The screen may answer while the question is still being handed over;
@@ -225,7 +231,9 @@ mod tests {
     fn asking_waits_for_the_screen_that_heard_the_question() {
         let pending = PendingRoundTrips::<Probe>::default();
 
-        let answer = pending.ask(|request_id| pending.settle(request_id, Probe("적용됨")));
+        let answer = pending.ask(Probe::DEADLINE, |request_id| {
+            pending.settle(request_id, Probe("적용됨"))
+        });
 
         assert_eq!(answer, Probe("적용됨"));
     }
@@ -238,7 +246,7 @@ mod tests {
         let mut asked = None;
         let started = std::time::Instant::now();
 
-        let answer = pending.ask(|request_id| {
+        let answer = pending.ask(Probe::DEADLINE, |request_id| {
             asked = Some(request_id.to_string());
             false
         });
@@ -264,7 +272,10 @@ mod tests {
 
         pending.settle(&second, Probe("두 번째"));
 
-        assert_eq!(pending.wait(&second, &second_slot), Probe("두 번째"));
+        assert_eq!(
+            pending.wait(&second, &second_slot, Probe::DEADLINE),
+            Probe("두 번째")
+        );
         assert!(first_slot.try_recv().is_err());
     }
 
@@ -304,13 +315,49 @@ mod tests {
         let (request_id, receiver) = pending.open();
         let started = std::time::Instant::now();
 
-        assert_eq!(pending.wait(&request_id, &receiver), Quick("시간 초과"));
+        assert_eq!(
+            pending.wait(&request_id, &receiver, Quick::DEADLINE),
+            Quick("시간 초과")
+        );
         assert!(
             started.elapsed() < ROUND_TRIP_DEADLINE / 4,
             "{:?}",
             started.elapsed()
         );
         assert!(!pending.settle(&request_id, Quick("늦은 답")));
+    }
+
+    /// A hub behind the screen link gives the time it has left, and the trip
+    /// waits only that: past it, nobody passes the answer on.
+    #[test]
+    fn a_trip_waits_the_time_it_was_given() {
+        let pending = PendingRoundTrips::<Probe>::default();
+        let started = std::time::Instant::now();
+
+        let answer = pending.ask(Duration::from_millis(10), |_| true);
+
+        assert_eq!(answer, Probe("시간 초과"));
+        assert!(
+            started.elapsed() < ROUND_TRIP_DEADLINE / 4,
+            "{:?}",
+            started.elapsed()
+        );
+    }
+
+    /// No hub may give more than the kind's own deadline.
+    #[test]
+    fn a_trip_never_waits_past_its_kind_s_deadline() {
+        let pending = PendingRoundTrips::<Quick>::default();
+        let started = std::time::Instant::now();
+
+        let answer = pending.ask(ROUND_TRIP_DEADLINE, |_| true);
+
+        assert_eq!(answer, Quick("시간 초과"));
+        assert!(
+            started.elapsed() < ROUND_TRIP_DEADLINE / 4,
+            "{:?}",
+            started.elapsed()
+        );
     }
 
     #[test]

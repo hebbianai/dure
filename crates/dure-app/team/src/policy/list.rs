@@ -83,6 +83,15 @@ pub fn authorized_objects(
     })
 }
 
+/// The roles by which a set's row gives `action` on its own: those that carry
+/// it and count without another. Any other set row leaves its object to whoever
+/// holds a row of their own there.
+pub fn set_roles(policy: &Policy, action: &Action) -> Vec<RoleName> {
+    let roles = policy.roles();
+    let alone = roles.filter(|(_, role)| role.actions.contains(action) && role.requires.is_none());
+    alone.map(|(name, _)| name.clone()).collect()
+}
+
 /// What one pass over the candidates of a list found.
 pub(crate) struct Passed {
     pub(crate) items: Vec<ResourceRef>,
@@ -108,14 +117,7 @@ pub(crate) fn pass_over(
 ) -> Result<Passed, ListError> {
     let spec = listable(policy, action)?;
     let limit = page.limit.clamp(1, MAX_PAGE);
-    // A set's row gives the action on its own only by a role that carries
-    // it and counts without another. Any other set row leaves its object
-    // to whoever holds a row of their own there.
-    let set_roles: Vec<RoleName> = policy
-        .roles()
-        .filter(|(_, role)| role.actions.contains(action) && role.requires.is_none())
-        .map(|(name, _)| name.clone())
-        .collect();
+    let set_roles = set_roles(policy, action);
 
     let mut found = Passed {
         items: Vec::new(),

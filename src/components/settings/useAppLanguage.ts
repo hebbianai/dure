@@ -3,7 +3,7 @@
 // 안 하면 그 창은 소스 언어(한국어)로 굳는다. 반환값을 루트 key로 쓰면 언어
 // 전환·사전 로드 완료 시 리마운트된다. en 외 언어 사전은 지연 로드라, 로드
 // 전에는 한국어 폴백이 잠깐 보일 수 있고 로드 완료가 key를 바꿔 다시 그린다.
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useState } from "react";
 import {
   ensureLangLoaded,
   isLangLoaded,
@@ -36,6 +36,14 @@ export function useAppLanguage(): string {
     };
   }, [lang]);
   setLang(lang);
+  // This window's document is in the language its copy is drawn in: `:lang()`
+  // rules (Korean line breaking in components/ui/line-breaking.css, #1521),
+  // the font fallback for Han characters and screen readers all read
+  // `<html lang>`. index.html's `lang="en"` is only the default until this
+  // first runs.
+  useLayoutEffect(() => {
+    document.documentElement.lang = lang;
+  }, [lang]);
   useEffect(() => {
     if (!isLangLoaded(lang)) return;
     void syncNativeQuitConfirmationCopy().catch((error) => {

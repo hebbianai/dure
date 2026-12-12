@@ -1,0 +1,419 @@
+//! Explicit stop of a Host that cannot answer its protocol. The stop signals
+//! the exact Host generation only when the kernel names that Host as the
+//! process listening at its endpoint.
+use super::*;
+use hmux_host::local_protocol::{FrameBody as HostFrameBody, FrameCodec, FrameLimits};
+use std::io::ErrorKind;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// What the same-user listener that replaced a Host's socket does after it
+/// closes the stop's protocol handshake. Each variant fixes one ordering of
+/// the stop's later dial against the listener's own close.
+#[derive(Clone, Copy, Debug)]
+enum Impostor {
+    /// Keeps listening until the stop returns, so every later dial connects.
+    KeepsListening,
+    /// Closes its listener before the handshake, so every later dial is refused.
+    StopsListening,
+}
+
+struct ImpostorEndpoint {
+    stop: Arc<AtomicBool>,
+    serving: thread::JoinHandle<usize>,
+}
+
+impl ImpostorEndpoint {
+    fn replace(address: &str, impostor: Impostor) -> Self {
+        fs::remove_file(address).unwrap();
+        let listener = UnixListener::bind(address).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let serving = match impostor {
+            Impostor::KeepsListening => {
+                listener.set_nonblocking(true).unwrap();
+                let stop = Arc::clone(&stop);
+                thread::spawn(move || {
+                    let mut hellos = 0;
+                    while !stop.load(Ordering::Acquire) {
+                        match listener.accept() {
+                            Ok((mut transport, _)) => {
+                                hellos += usize::from(read_hello(&mut transport));
+                            }
+                            Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                                thread::sleep(Duration::from_millis(5));
+                            }
+                            Err(error) if error.kind() == ErrorKind::ConnectionAborted => {}
+                            Err(error) => panic!("impostor accept failed: {error}"),
+                        }
+                    }
+                    // Read every dial the stop left queued, its fallback's
+                    // closed one included, so none goes unaccounted.
+                    while let Ok((mut transport, _)) = listener.accept() {
+                        hellos += usize::from(read_hello(&mut transport));
+                    }
+                    hellos
+                })
+            }
+            Impostor::StopsListening => thread::spawn(move || {
+                let (mut transport, _) = listener.accept().unwrap();
+                drop(listener);
+                usize::from(read_hello(&mut transport))
+            }),
+        };
+        Self { stop, serving }
+    }
+
+    /// Ends the impostor and returns how many protocol handshakes it closed.
+    /// The caller unwraps only after its own cleanup, so an impostor failure
+    /// never leaves the exact Host and provider running.
+    fn close(self) -> thread::Result<usize> {
+        self.stop.store(true, Ordering::Release);
+        self.serving.join()
+    }
+}
+
+/// Reads one frame and reports whether it was a Hello. The stop's fallback
+/// closes its dial at once, and macOS then refuses a read timeout with
+/// `EINVAL`; with the peer gone no read can block, so read without one.
+fn read_hello(transport: &mut std::os::unix::net::UnixStream) -> bool {
+    transport.set_nonblocking(false).unwrap();
+    match transport.set_read_timeout(Some(Duration::from_secs(5))) {
+        Ok(()) => {}
+        Err(error) if error.kind() == ErrorKind::InvalidInput => {}
+        Err(error) => panic!("impostor read timeout failed: {error}"),
+    }
+    FrameCodec::new(FrameLimits::default())
+        .read_from(transport)
+        .is_ok_and(|frame| matches!(frame.body, HostFrameBody::Hello(_)))
+}
+
+/// The provider of a stop target that does nothing until it is stopped.
+fn sleeping_provider() -> Vec<String> {
+    vec!["/bin/sleep".into(), "30".into()]
+}
+
+fn create_stop_target(
+    discovery_root: &std::path::Path,
+    cwd: &std::path::Path,
+    name: &str,
+    provider: Vec<String>,
+) -> hmux_client::SessionDescriptor {
+    ManagedSessionCreator::new(env!("CARGO_BIN_EXE_hmux-runtime"))
+        .with_discovery_root(discovery_root)
+        .create(
+            ManagedCreateRequest::new(
+                format!("{name}-create"),
+                format!("{name}-target"),
+                format!("workspace-{name}"),
+                "codex",
+                PermissionMode::Default,
+                cwd,
+                provider,
+                24,
+                80,
+            )
+            .unwrap()
+            .with_required_managed_stop_request_version(
+                hmux_client::MANAGED_STOP_COMPLETE_FENCE_REQUEST_VERSION,
+            )
+            .unwrap(),
+        )
+        .unwrap()
+        .session()
+        .descriptor()
+        .clone()
+}
+
+#[test]
+fn managed_stop_keeps_a_live_generation_on_socket_replacement() {
+    for impostor in [Impostor::KeepsListening, Impostor::StopsListening] {
+        let state = tempfile::tempdir().unwrap();
+        let discovery_root = state.path().join("discovery");
+        let cwd = std::env::current_dir().unwrap().canonicalize().unwrap();
+        let descriptor = create_stop_target(
+            &discovery_root,
+            &cwd,
+            "socket-replacement",
+            sleeping_provider(),
+        );
+        let endpoint = ImpostorEndpoint::replace(&descriptor.endpoint.address, impostor);
+
+        let result = ManagedSessionStopper::new(env!("CARGO_BIN_EXE_hmux-runtime"), &cwd)
+            .with_discovery_root(&discovery_root)
+            .stop(exact_managed_stop_request(
+                "socket-replacement-stop",
+                &descriptor,
+            ));
+        let handshakes = endpoint.close();
+
+        let manifest_ready = matches!(
+            read_manifest(
+                &discovery_root,
+                &descriptor.workspace_id,
+                &descriptor.session_id,
+            ),
+            DiscoveryManifest::Ready(_)
+        );
+        let host_status = probe_local_process_generation(&descriptor.host_process).unwrap();
+        let provider_status = probe_local_process_generation(&descriptor.provider_process).unwrap();
+
+        terminate_owned_test_process_if_live(&descriptor.provider_process);
+        terminate_owned_test_process_if_live(&descriptor.host_process);
+        wait_for_process_absent(&descriptor.provider_process);
+        wait_for_process_absent(&descriptor.host_process);
+
+        let handshakes = handshakes.expect("the impostor failed");
+        assert!(
+            handshakes >= 1,
+            "{impostor:?}: the stop never met the impostor"
+        );
+        let error = result.expect_err(&format!(
+            "{impostor:?}: a listener that is not the Host must not authorize a stop"
+        ));
+        assert_eq!(
+            error.code(),
+            "hmux_managed_stop_outcome_unknown",
+            "{impostor:?}"
+        );
+        assert!(manifest_ready, "{impostor:?}");
+        assert_eq!(
+            host_status,
+            LocalProcessGenerationStatus::Live,
+            "{impostor:?}"
+        );
+        assert_eq!(
+            provider_status,
+            LocalProcessGenerationStatus::Live,
+            "{impostor:?}"
+        );
+    }
+}
+
+#[test]
+fn managed_stop_retires_an_exact_host_that_cannot_answer() {
+    assert_stop_retires_an_unanswering_host("unanswering-host", sleeping_provider(), |_| ());
+}
+
+/// Linux applies a SIGSTOP only when it next runs the process, which a loaded
+/// machine can put off well past 100 ms. The stop's freeze of the provider
+/// must wait that out rather than refuse (#1559).
+#[cfg(target_os = "linux")]
+#[test]
+fn managed_stop_retires_an_unanswering_host_whose_provider_stops_late() {
+    let provider = LateStoppingProvider::new();
+    assert_stop_retires_an_unanswering_host("late-provider", provider.command(), |descriptor| {
+        provider.release_late(&descriptor.provider_process)
+    });
+}
+
+/// Stops a Host that cannot answer and checks that the stop retired it and its
+/// provider. `during_stop` sets up a condition that holds until the stop
+/// returns, when the guard it gives back is dropped.
+fn assert_stop_retires_an_unanswering_host<Guard>(
+    name: &str,
+    provider: Vec<String>,
+    during_stop: impl FnOnce(&hmux_client::SessionDescriptor) -> Guard,
+) {
+    let state = tempfile::tempdir().unwrap();
+    let discovery_root = state.path().join("discovery");
+    let cwd = std::env::current_dir().unwrap().canonicalize().unwrap();
+    let descriptor = create_stop_target(&discovery_root, &cwd, name, provider);
+    let paused = pause_exact_managed_test_host(&descriptor.host_process);
+
+    let condition = during_stop(&descriptor);
+    let result = ManagedSessionStopper::new(env!("CARGO_BIN_EXE_hmux-runtime"), &cwd)
+        .with_discovery_root(&discovery_root)
+        .stop(exact_managed_stop_request(
+            format!("{name}-stop"),
+            &descriptor,
+        ));
+    drop(condition);
+    let host_status = probe_local_process_generation(&descriptor.host_process).unwrap();
+    let provider_status = probe_local_process_generation(&descriptor.provider_process).unwrap();
+
+    drop(paused);
+    terminate_owned_test_process_if_live(&descriptor.provider_process);
+    terminate_owned_test_process_if_live(&descriptor.host_process);
+    wait_for_process_absent(&descriptor.provider_process);
+    wait_for_process_absent(&descriptor.host_process);
+
+    let receipt =
+        result.expect("an explicit stop must retire the exact Host listening at its endpoint");
+    assert_eq!(receipt.outcome(), ManagedStopOutcome::AlreadyExited);
+    assert_eq!(receipt.exit_reason(), "abandoned_ready_generation");
+    assert_eq!(receipt.host_instance_id(), descriptor.host_instance_id);
+    assert_eq!(host_status, LocalProcessGenerationStatus::Absent);
+    assert_eq!(provider_status, LocalProcessGenerationStatus::Absent);
+    assert!(matches!(
+        read_manifest(
+            &discovery_root,
+            &descriptor.workspace_id,
+            &descriptor.session_id,
+        ),
+        DiscoveryManifest::Exited(_)
+    ));
+}
+
+/// A provider that cannot stop until `HOLD` after a SIGSTOP reaches it, as on
+/// a machine too loaded to run it. Its only thread spawns a child into another
+/// session and waits, uninterruptibly, for the child to exec; the child first
+/// opens a FIFO, which blocks until this test opens the other end. Once let go
+/// it sleeps for 30 s, like the sleeping provider.
+#[cfg(target_os = "linux")]
+struct LateStoppingProvider {
+    directory: tempfile::TempDir,
+}
+
+#[cfg(target_os = "linux")]
+impl LateStoppingProvider {
+    /// Longer than the 100 ms the stop once gave a SIGSTOP to take effect,
+    /// and well inside the 1 s it gives now.
+    const HOLD: Duration = Duration::from_millis(300);
+    const SCRIPT: &str = "import os, sys, time\n\
+        os.posix_spawn('/bin/true', ['true'], {}, setsid=True,\n    \
+        file_actions=[(os.POSIX_SPAWN_OPEN, 3, sys.argv[1], os.O_RDONLY, 0)])\n\
+        time.sleep(30)\n";
+
+    fn new() -> Self {
+        use std::os::unix::ffi::OsStrExt;
+
+        let provider = Self {
+            directory: tempfile::tempdir().unwrap(),
+        };
+        let fifo = std::ffi::CString::new(provider.fifo().as_os_str().as_bytes()).unwrap();
+        // SAFETY: `fifo` is a NUL-terminated path inside this test's own
+        // temporary directory.
+        let created = unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) };
+        assert_eq!(created, 0, "{}", std::io::Error::last_os_error());
+        provider
+    }
+
+    fn fifo(&self) -> std::path::PathBuf {
+        self.directory.path().join("release")
+    }
+
+    fn command(&self) -> Vec<String> {
+        let python = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+            .map(|directory| directory.join("python3"))
+            .find(|candidate| candidate.is_file())
+            .expect("this Linux test runs its provider with python3");
+        vec![
+            python.to_string_lossy().into_owned(),
+            "-I".into(),
+            "-c".into(),
+            Self::SCRIPT.into(),
+            self.fifo().to_string_lossy().into_owned(),
+        ]
+    }
+
+    /// Waits until the provider is held, then lets it go `HOLD` after the
+    /// stop's SIGSTOP is pending, or when the guard is dropped.
+    fn release_late(&self, provider: &ProcessDescriptor) -> LateRelease {
+        let process_id = provider.process_id;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        // Held means waiting on its spawned child, not a passing
+        // uninterruptible read while python starts.
+        while linux_process_stat(process_id).map(|stat| stat.state) != Some('D')
+            || !has_child(process_id)
+        {
+            assert!(
+                Instant::now() < deadline,
+                "the provider never reached its uninterruptible wait"
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+        let dropped = Arc::new(AtomicBool::new(false));
+        let fifo = self.fifo();
+        let releasing = thread::spawn({
+            let dropped = Arc::clone(&dropped);
+            move || {
+                while !dropped.load(Ordering::Acquire) && !stop_is_pending(process_id) {
+                    thread::sleep(Duration::from_millis(2));
+                }
+                if !dropped.load(Ordering::Acquire) {
+                    thread::sleep(Self::HOLD);
+                }
+                open_release_end(&fifo).unwrap()
+            }
+        });
+        LateRelease {
+            dropped,
+            releasing: Some(releasing),
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for LateStoppingProvider {
+    /// A test that fails before it releases the provider must not leave it
+    /// held for good, so the FIFO opens before its directory is removed.
+    fn drop(&mut self) {
+        let _ = open_release_end(&self.fifo());
+    }
+}
+
+/// Opened for reading and writing, a FIFO never blocks, and the child's
+/// waiting open completes.
+#[cfg(target_os = "linux")]
+fn open_release_end(fifo: &std::path::Path) -> std::io::Result<fs::File> {
+    OpenOptions::new().read(true).write(true).open(fifo)
+}
+
+#[cfg(target_os = "linux")]
+struct LateRelease {
+    dropped: Arc<AtomicBool>,
+    releasing: Option<thread::JoinHandle<fs::File>>,
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for LateRelease {
+    fn drop(&mut self) {
+        self.dropped.store(true, Ordering::Release);
+        if let Some(releasing) = self.releasing.take() {
+            let _ = releasing.join();
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+struct LinuxProcessStat {
+    state: char,
+    parent_process_id: u32,
+}
+
+#[cfg(target_os = "linux")]
+fn linux_process_stat(process_id: u32) -> Option<LinuxProcessStat> {
+    let stat = fs::read_to_string(format!("/proc/{process_id}/stat")).ok()?;
+    let mut fields = stat[stat.rfind(')')? + 1..].split_whitespace();
+    let state = fields.next()?.chars().next()?;
+    let parent_process_id = fields.next()?.parse().ok()?;
+    Some(LinuxProcessStat {
+        state,
+        parent_process_id,
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn has_child(process_id: u32) -> bool {
+    fs::read_dir("/proc")
+        .unwrap()
+        .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse::<u32>().ok())
+        .filter_map(linux_process_stat)
+        .any(|stat| stat.parent_process_id == process_id)
+}
+
+/// Whether a SIGSTOP is pending for the process: sent, and not yet taken.
+#[cfg(target_os = "linux")]
+fn stop_is_pending(process_id: u32) -> bool {
+    let Ok(status) = fs::read_to_string(format!("/proc/{process_id}/status")) else {
+        return false;
+    };
+    let stop = 1_u64 << (libc::SIGSTOP - 1);
+    status
+        .lines()
+        .filter_map(|line| {
+            line.strip_prefix("SigPnd:")
+                .or_else(|| line.strip_prefix("ShdPnd:"))
+        })
+        .filter_map(|mask| u64::from_str_radix(mask.trim(), 16).ok())
+        .any(|mask| mask & stop != 0)
+}

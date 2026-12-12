@@ -1,0 +1,18 @@
+{
+  "about": "Channel names that look the same (Unicode UTS 39 skeleton), and names that do not. A host refuses a channel whose name looks like one that is there.",
+  "alike": [
+    ["plans", "plаns", "Cyrillic a"],
+    ["ops", "оps", "Cyrillic o"],
+    ["modern", "rnodern", "r and n drawn as m"],
+    ["release-1", "release-l", "digit one and small L"],
+    ["Ideas", "ldeas", "capital I and small L"],
+    ["café", "café", "a letter with its accent, and the two apart"],
+    ["design", "ｄesign", "a fullwidth letter"]
+  ],
+  "apart": [
+    ["general", "General", "case shows"],
+    ["plans", "plan", "a letter less"],
+    ["team", "teams", "a letter more"],
+    ["design", "desígn", "an accent shows"]
+  ]
+}

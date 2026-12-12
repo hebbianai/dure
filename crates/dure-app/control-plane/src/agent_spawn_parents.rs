@@ -42,15 +42,6 @@ pub(crate) enum RunParent {
 }
 
 impl RunParent {
-    /// The Agent this parent names as the child's manager: the parent
-    /// Agent, or a parent Session's lead.
-    pub(crate) fn manager(&self) -> Option<&AgentIdV1> {
-        match self {
-            Self::Agent(agent_id) => Some(agent_id),
-            Self::Session { lead, .. } => lead.as_ref(),
-        }
-    }
-
     /// The shape a client records as `runParent`.
     pub(crate) fn to_json(&self) -> Value {
         match self {

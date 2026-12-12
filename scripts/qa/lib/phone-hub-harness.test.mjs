@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -7,6 +8,7 @@ import {
   DEVICES_FILE,
   SERVER_ID_FILE,
   certificateFingerprint,
+  hostedByAnApp,
   pairScriptedPhone,
   readHubIdentity,
 } from "./phone-hub-harness.mjs";
@@ -40,6 +42,26 @@ describe("phone hub harness", () => {
       serverId: "server-1",
       fingerprint: "SHA256:Z8jCZP77WOdBRtkGlYEzMYheeB9a4i3rfgNr8QU3bKs",
     });
+  });
+
+  // The files and forms of `identity.rs` and the app's `autostart.rs`.
+  it("leaves the identity and the record of an app that hosted its hub", () => {
+    const directory = identityDirectory();
+    hostedByAnApp(directory, { relay: "127.0.0.1:8787" });
+
+    const read = (name) => fs.readFileSync(path.join(directory, name));
+    const certificate = new crypto.X509Certificate(read(CERTIFICATE_FILE));
+    const key = crypto.createPrivateKey({ key: read("hub-certificate-key.der"), format: "der", type: "pkcs8" });
+    expect(certificate.checkPrivateKey(key)).toBe(true);
+    const { serverId, fingerprint } = readHubIdentity(directory);
+    expect(Buffer.from(serverId, "base64url")).toHaveLength(16);
+    expect(fingerprint).toBe(certificateFingerprint(certificate.raw));
+    expect(JSON.parse(read("hub-autostart.json"))).toEqual({
+      hub_autostart_version: 1,
+      address: "127.0.0.1",
+      relay_endpoint: "127.0.0.1:8787",
+    });
+    expect(() => hostedByAnApp(directory, { relay: "127.0.0.1:8787" })).toThrow("EEXIST");
   });
 
   it("pairs a scripted phone beside the devices already paired", () => {

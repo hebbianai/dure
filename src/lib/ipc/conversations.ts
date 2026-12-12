@@ -215,6 +215,17 @@ function followMessage(
  * by a page that has since reloaded is refused. Asked once per page. */
 let followPage: Promise<number> | undefined;
 
+/** This page's generation, as the app's one page registry has it: a follow or
+ * a watch started by a page that has since reloaded is refused. Asked once
+ * per page. */
+export function pageGeneration(): Promise<number> {
+	followPage ??= invoke<number>("transcript_follow_page").catch((error) => {
+		followPage = undefined;
+		throw error;
+	});
+	return followPage;
+}
+
 /** Follows the provider's transcript file for this page (see
  * `follow_provider_conversation_transcript`): `onMessage` hears each change
  * until the follow ends. Resolves to the function that ends it; rejects with
@@ -224,11 +235,7 @@ export async function followProviderConversationTranscript(
 	conversationId: string,
 	onMessage: (message: ProviderTranscriptFollowMessage) => void,
 ): Promise<() => void> {
-	followPage ??= invoke<number>("transcript_follow_page").catch((error) => {
-		followPage = undefined;
-		throw error;
-	});
-	const page = await followPage;
+	const page = await pageGeneration();
 	let open = true;
 	const channel = new Channel<unknown>();
 	channel.onmessage = (value) => {

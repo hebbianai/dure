@@ -23,16 +23,22 @@ test("a bucket spends its burst, then refills one token per interval and says ho
   assert.deepEqual([buckets.take("a"), buckets.take("a"), buckets.take("a"), buckets.take("a")], [0, 0, 0, 60], "never more than the burst");
 });
 
-test("check does not spend, and a reserve keeps tokens back", () => {
+test("check does not spend, and a reserve keeps tokens back for priority requests", () => {
   const now = clock();
-  const buckets = createBuckets({ capacity: 5, refillMs: 1000, now });
+  const buckets = createBuckets({ capacity: 5, refillMs: 1000, reserve: 2, now });
   assert.equal(buckets.check("a"), 0);
   assert.equal(buckets.size, 0, "checking creates nothing");
-  for (let index = 0; index < 3; index++) assert.equal(buckets.take("a", { reserve: 2 }), 0);
-  assert.equal(buckets.take("a", { reserve: 2 }), 1, "the last two are reserved");
-  assert.equal(buckets.take("a"), 0);
-  assert.equal(buckets.take("a"), 0);
-  assert.equal(buckets.take("a"), 1);
+  for (let index = 0; index < 3; index++) assert.equal(buckets.take("a"), 0);
+  assert.equal(buckets.take("a"), 1, "the last two are reserved");
+  assert.equal(buckets.check("a", { priority: true }), 0);
+  assert.equal(buckets.take("a", { priority: true }), 0);
+  assert.equal(buckets.take("a", { priority: true }), 0);
+  assert.equal(buckets.take("a", { priority: true }), 1);
+  assert.equal(buckets.take("a"), 3, "the next refills restore the reserve first");
+  now.advance(1000);
+  assert.equal(buckets.take("a"), 2);
+  assert.equal(buckets.take("a", { priority: true }), 0);
+  assert.equal(buckets.take("b", { priority: true }), 0, "a new key starts full");
 });
 
 test("only full buckets are evicted; with none, a new key waits instead of erasing a limit", () => {
@@ -76,10 +82,16 @@ test("the service limits match the documented budgets", () => {
   assert.equal(burst(limits.hubRegisters, "hub"), 10);
   assert.equal(burst(limits.tokenChallengesHour, "token"), 3);
   assert.equal(burst(limits.tokenChallengesDay, "token"), 10);
-  assert.equal(burst(limits.tokenSends, "token", { reserve: 50 }), 250);
-  assert.equal(burst(limits.tokenSends, "token"), 50);
+  assert.equal(burst(limits.tokenSends, "token"), 250);
+  assert.equal(burst(limits.tokenSends, "token", { priority: true }), 50);
   assert.equal(burst(limits.hubSends, "binding+hub"), 10);
   assert.equal(limits.hubSends.take("binding+hub"), 60);
+  assert.equal(burst(limits.hubSends, "binding+hub", { priority: true }), 5);
+  assert.equal(limits.hubSends.take("binding+hub", { priority: true }), 60);
+  now.advance(60_000);
+  assert.equal(limits.hubSends.take("binding+hub"), 300, "a minute's refill goes to the reserve first");
+  assert.equal(limits.hubSends.take("binding+hub", { priority: true }), 0);
+  assert.equal(burst(limits.hubSends, "other binding+hub", { priority: true }), 15, "a burst of approvals alone");
 });
 
 test("a client is an IPv4 address, or the /64 of an IPv6 one", () => {

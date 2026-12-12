@@ -8,9 +8,11 @@
 //! every user such a group run logins with umask 0002, so ordinary folders
 //! there are group-writable without being shared with anyone.
 
-use std::ffi::CStr;
+use std::ffi::{CStr, OsString};
 use std::fs::Metadata;
+use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::MetadataExt;
+use std::path::PathBuf;
 use std::sync::{Mutex, PoisonError};
 
 /// A user account as the account database reports it.
@@ -69,6 +71,29 @@ fn is_owner_private_group(accounts: &impl AccountDirectory, uid: u32, gid: u32) 
 /// The process's account database: local files and any configured
 /// directory service.
 pub(crate) struct SystemAccounts;
+
+/// The home directory the account database records for the user this
+/// process runs as, whatever `$HOME` says: a disposable test root sets
+/// `HOME` too, so only the record tells the person's own home from it.
+pub(crate) fn account_home() -> Option<PathBuf> {
+    let uid = unsafe { libc::geteuid() };
+    with_entry_buffer(|buffer| {
+        let mut entry: libc::passwd = unsafe { std::mem::zeroed() };
+        let mut found = std::ptr::null_mut();
+        let status = unsafe {
+            libc::getpwuid_r(
+                uid,
+                &mut entry,
+                buffer.as_mut_ptr(),
+                buffer.len(),
+                &mut found,
+            )
+        };
+        let home = (!found.is_null() && !entry.pw_dir.is_null())
+            .then(|| PathBuf::from(OsString::from_vec(c_bytes(entry.pw_dir))));
+        (status, home.filter(|home| home.is_absolute()))
+    })
+}
 
 const INITIAL_ENTRY_BUFFER_BYTES: usize = 1024;
 const MAX_ENTRY_BUFFER_BYTES: usize = 1 << 20;

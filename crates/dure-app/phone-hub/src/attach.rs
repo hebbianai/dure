@@ -12,6 +12,7 @@ use super::listener::TlsConnection;
 use super::server::{GatewayProcess, ServedHub};
 use super::terminal_width::{self, ConnectionObserver, Direction};
 use hmux_client::transport::DEFAULT_MAX_FRAME_BYTES;
+use std::io::{Read, Write};
 use std::process::Stdio;
 use std::sync::Arc;
 
@@ -37,12 +38,25 @@ pub(super) fn serve(tls: TlsConnection, hub: &ServedHub<'_>, writable: bool, box
 
 fn serve_remote_gateway(
     tls: TlsConnection,
+    gateway: RemoteGateway,
+    observer: Option<Arc<ConnectionObserver>>,
+) {
+    let Ok((reader, writer, interrupt)) = dure_hub_protocol::tls::split(tls) else {
+        return;
+    };
+    copy_gateway(reader, writer, || interrupt.interrupt(), gateway, observer);
+}
+
+/// Copy frames between whoever attached and a remote box's gateway until
+/// either side ends. `end` ends the attached side, also for a reader that is
+/// waiting on it.
+pub(super) fn copy_gateway(
+    mut reader: impl Read + Send,
+    mut writer: impl Write,
+    end: impl FnOnce(),
     mut gateway: RemoteGateway,
     observer: Option<Arc<ConnectionObserver>>,
 ) {
-    let Ok((mut reader, mut writer, interrupt)) = dure_hub_protocol::tls::split(tls) else {
-        return;
-    };
     std::thread::scope(|scope| {
         let upstream_observer = observer.clone();
         let upstream = scope.spawn(move || {
@@ -67,7 +81,7 @@ fn serve_remote_gateway(
             observer.as_deref(),
             Direction::Downstream,
         );
-        interrupt.interrupt();
+        end();
         gateway.interrupt.interrupt();
         let _ = upstream.join();
     });

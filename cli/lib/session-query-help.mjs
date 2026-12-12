@@ -49,6 +49,13 @@ that owns the row; plain dure ls asks this machine's backend only when it
 already runs. CONTINUES shows - and recoveryWaits is [] when none of them
 waits; CONTINUES shows unknown and recoveryWaits is null when that backend
 cannot say.
+FAILURE names the failure Hmux recorded when a Session's provider ended, by its
+code and correlation ID. dure sessions show also prints the failure's summary
+and, when the provider said (a Claude Chat Session's does), how the provider's
+program ended and its last 32 stderr lines (at most 8 KiB), with what looks like
+a credential taken out (failure.providerDiagnostic: {exitCode, signal,
+stderrTail, stderrTruncated}, null otherwise). Only show reads them; listings
+leave them out.
 AGENTS and ACCOUNT name the Session's Agents and the account each runs on, as
 the app lists them (clientProjection). For a live Session the app names none
 for, such as a Run started without a window, they come from this machine's

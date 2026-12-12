@@ -5,10 +5,12 @@ use super::hub::{HubLink, Published, ScreenSink};
 use super::screen::{self, Answers, AttachError, Attachment, Dial, Ended};
 use super::wire::{self, Detached, Greeting, Refusal, Stream};
 use super::*;
+use crate::alerts::AlertRules;
 use crate::layout::{LayoutState, SidebarLayout};
 use crate::roundtrip::Deliver;
 use crate::start_agent::LaunchOfferState;
 use crate::terminal_width::{Observation, Route, Snapshot, TerminalWidths};
+use dure_hub_protocol::catalog::HubCatalogEntry;
 use dure_hub_protocol::frame;
 use dure_hub_protocol::launch_offer::HubLaunchOffer;
 use serde::{Deserialize, Serialize};
@@ -18,6 +20,10 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
+
+/// What the screen reaches over SSH: remote boxes, and chats on other backends.
+#[path = "reach_tests.rs"]
+mod reach;
 
 /// A kind of round trip that only these tests have.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -63,11 +69,20 @@ impl Recorded {
 
 impl Published for Recorded {
     fn layout(&self, layout: SidebarLayout) {
-        self.add(format!("layout {}", layout.desktop_order.join(",")));
+        let boxes: String = layout
+            .remote_hosts
+            .iter()
+            .map(|host| format!(" {}", serde_json::to_string(host).unwrap()))
+            .collect();
+        self.add(format!("layout {}{boxes}", layout.desktop_order.join(",")));
     }
 
     fn launch_offer(&self, offer: HubLaunchOffer) {
         self.add(format!("offer {}", offer.published));
+    }
+
+    fn alert_rules(&self, rules: AlertRules) {
+        self.add(format!("rules {}", rules.managed_agent_done));
     }
 
     fn screen_left(&self) {
@@ -139,11 +154,20 @@ impl Hub {
 
     /// A control stream a test speaks on itself.
     fn control(&self, channel: &str, generation: &str) -> (UnixStream, Greeting) {
+        self.control_serving(channel, generation, Probe::PREFIX)
+    }
+
+    fn control_serving(
+        &self,
+        channel: &str,
+        generation: &str,
+        serves: &str,
+    ) -> (UnixStream, Greeting) {
         let mut stream = UnixStream::connect(&self.path).unwrap();
         let hello = wire::encode_hello(Stream::Control {
             channel: channel.into(),
             generation: generation.into(),
-            serves: vec![Probe::PREFIX.into()],
+            serves: vec![serves.into()],
         })
         .unwrap();
         stream.write_all(&hello).unwrap();
@@ -202,6 +226,10 @@ impl<F: Fn(UnixStream) + Send + Sync + 'static> Answers for Answering<F> {
     fn answer(&self, serves: &str, stream: UnixStream) {
         assert_eq!(serves, Probe::PREFIX);
         (self.answer)(stream);
+    }
+
+    fn remote_rows(&self, _: &str, _: Duration) -> Result<Vec<HubCatalogEntry>, String> {
+        panic!("no test of the link itself lists a remote box")
     }
 
     fn terminal_widths(&self, snapshot: Snapshot) {
@@ -337,7 +365,7 @@ fn each_attachment_is_told_what_the_main_window_published_so_far() {
         let (attachment, _) = hub.attach(echoing());
         let attachment = Arc::new(attachment);
         desktop.attaching();
-        desktop.attached(&attachment, &sidebar, &offer);
+        desktop.attached(&attachment, &sidebar, &offer, false);
         attachment
     };
     let told = |what: &[&str]| {
@@ -361,6 +389,95 @@ fn each_attachment_is_told_what_the_main_window_published_so_far() {
     desktop.publish_launch_offer(&offer, HubLaunchOffer::published(Vec::new(), Vec::new()));
     let _second = attach();
     told(&["layout Later", "offer true"]);
+}
+
+/// The person's alert rules go to a hub that takes them, on each change and
+/// again on each attachment, and never to a hub that does not.
+#[test]
+fn each_attachment_that_takes_the_alert_rules_is_told_them() {
+    let hub = Hub::hosting();
+    let desktop = DesktopScreen::default();
+    let (sidebar, offer) = (LayoutState::default(), LaunchOfferState::default());
+    let attach = |takes: bool| {
+        let (attachment, _) = hub.attach(echoing());
+        let attachment = Arc::new(attachment);
+        desktop.attaching();
+        desktop.attached(&attachment, &sidebar, &offer, takes);
+        attachment
+    };
+    let told = |what: &[&str]| {
+        until(&format!("{what:?}"), || {
+            *hub.recorded.0.lock().unwrap() == what
+        });
+        hub.recorded.take();
+    };
+    let on = AlertRules {
+        managed_agent_done: true,
+    };
+
+    let first = attach(true);
+    desktop.publish_alert_rules(on);
+    told(&["rules true"]);
+    drop(first);
+    told(&["left"]);
+
+    let second = attach(true);
+    told(&["rules true"]);
+    drop(second);
+    told(&["left"]);
+
+    let _third = attach(false);
+    desktop.publish_alert_rules(AlertRules::default());
+    desktop.publish_layout(&sidebar, layout("Work"));
+    told(&["layout Work"]);
+    // Time for the hub to hear of rules it was never sent.
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(
+        hub.recorded.take().is_empty(),
+        "a hub that does not take them"
+    );
+}
+
+/// The hub names a remote box by its id and asks the screen to reach it, so
+/// how to reach the box stays in the app. Whether the screen publishes while
+/// attached or tells a new attachment what it published before, the hub hears
+/// only each box's id and name.
+#[test]
+fn a_hub_is_told_a_remote_box_by_its_id_and_name_only() {
+    let hub = Hub::hosting();
+    let desktop = DesktopScreen::default();
+    let (sidebar, offer) = (LayoutState::default(), LaunchOfferState::default());
+    let attach = || {
+        let (attachment, _) = hub.attach(echoing());
+        let attachment = Arc::new(attachment);
+        desktop.attaching();
+        desktop.attached(&attachment, &sidebar, &offer, false);
+        attachment
+    };
+    let told = |what: &str| {
+        until(what, || *hub.recorded.0.lock().unwrap() == [what]);
+        hub.recorded.take();
+    };
+    let mut published = layout("Work");
+    published.remote_hosts = vec![
+        serde_json::from_value(json!({
+            "id": "box-1", "name": "Build box",
+            "host": "10.0.0.7", "port": 2222, "user": "builder",
+            "auth": "key", "secret_id": null, "key_path": "/keys/build",
+        }))
+        .unwrap(),
+    ];
+    let only_named = r#"layout Work {"id":"box-1","name":"Build box"}"#;
+
+    let first = attach();
+    desktop.publish_layout(&sidebar, published.clone());
+    told(only_named);
+    assert_eq!(sidebar.get(), published, "the app keeps how to reach it");
+    drop(first);
+    told("left");
+
+    let _second = attach();
+    told(only_named);
 }
 
 /// A window follows one generation and never goes back to one it has left
@@ -722,4 +839,54 @@ fn a_connection_that_says_nothing_is_closed() {
     let connected = Instant::now();
     assert_eq!(mute.read(&mut [0]).unwrap(), 0);
     assert!(connected.elapsed() >= Duration::from_millis(1_900));
+}
+
+/// What the hub's own watch read of an approval is served only while no
+/// screen is attached: an attached screen's own presentation stands (#1246
+/// S3 design 5.5).
+#[test]
+fn the_watchs_approvals_are_served_only_while_no_screen_is_attached() {
+    use crate::watched_approvals::{WatchedApproval, WatchedApprovals};
+    use dure_hub_protocol::catalog::{SessionApproval, SessionApprovalRequest};
+
+    let hub = Hub::hosting();
+    let watched = WatchedApprovals::new(Arc::clone(&hub.link));
+    let session = crate::test_hub::descriptor();
+    let request = SessionApprovalRequest {
+        tool_name: "Bash".into(),
+        summary: None,
+        choices: vec!["approve".into(), "deny".into()],
+    };
+    watched.read(
+        &session.session_id,
+        Some(WatchedApproval {
+            workspace_id: session.workspace_id.clone(),
+            terminal_epoch: session.terminal_epoch.clone(),
+            approval: SessionApproval {
+                attention_id: "attention-1".into(),
+                request,
+            },
+        }),
+    );
+    let served = || {
+        let mut rows = [crate::catalog::entry_from(
+            &session,
+            "this-laptop",
+            "Laptop",
+        )];
+        watched.serve(&mut rows);
+        let [row] = rows;
+        row.presentation
+            .and_then(|presentation| presentation.approval)
+            .map(|approval| approval.attention_id)
+    };
+    assert_eq!(served().as_deref(), Some("attention-1"));
+
+    let (screen, _) = hub.attach(echoing());
+    assert!(hub.link.attached());
+    assert_eq!(served(), None);
+
+    drop(screen);
+    until("the screen left", || !hub.link.attached());
+    assert_eq!(served().as_deref(), Some("attention-1"));
 }

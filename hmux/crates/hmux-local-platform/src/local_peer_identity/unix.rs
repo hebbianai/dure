@@ -78,6 +78,30 @@ pub fn verify_pathname_socket_same_user(
     Ok(KernelPeerCredential::from_kernel(verified))
 }
 
+/// Verifies what [`verify_pathname_socket_same_user`] does, and that the
+/// kernel names `listener_process_id` as the process serving the dialed path.
+///
+/// A same-user pathname socket proves where its *listener* runs, and only
+/// that. Any process of this user that can replace a socket file can answer at
+/// its path, so an operation that signals a recorded process on the strength
+/// of a dial must also know the listener is that process. The kernel records
+/// the listener when it binds and listens, before it accepts or replies, so a
+/// stuck process still answers this.
+pub fn verify_pathname_socket_listener(
+    socket: &UnixStream,
+    listener_process_id: u32,
+) -> Result<KernelPeerCredential, PeerIdentityError> {
+    let credential = verify_pathname_socket_same_user(socket)?;
+    let actual = platform_peer_process_id(socket.as_raw_fd())?;
+    if actual != listener_process_id {
+        return Err(PeerIdentityError::PeerProcessMismatch {
+            expected: listener_process_id,
+            actual,
+        });
+    }
+    Ok(credential)
+}
+
 #[derive(Clone, Copy)]
 enum AddressSide {
     Local,
@@ -136,7 +160,7 @@ fn side_reports_missing_name(error: &io::Error) -> bool {
 }
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
-fn platform_peer_identity(fd: RawFd) -> Result<LocalUserIdentity, PeerIdentityError> {
+fn peer_credentials(fd: RawFd) -> Result<libc::ucred, PeerIdentityError> {
     let mut credentials = std::mem::MaybeUninit::<libc::ucred>::uninit();
     let mut length = libc::socklen_t::try_from(std::mem::size_of::<libc::ucred>())
         .expect("ucred size fits socklen_t");
@@ -163,8 +187,70 @@ fn platform_peer_identity(fd: RawFd) -> Result<LocalUserIdentity, PeerIdentityEr
         });
     }
     // SAFETY: getsockopt succeeded and reported a complete ucred value.
-    let credentials = unsafe { credentials.assume_init() };
-    Ok(LocalUserIdentity::UnixUid(credentials.uid))
+    Ok(unsafe { credentials.assume_init() })
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn platform_peer_identity(fd: RawFd) -> Result<LocalUserIdentity, PeerIdentityError> {
+    Ok(LocalUserIdentity::UnixUid(peer_credentials(fd)?.uid))
+}
+
+/// Linux records the listener's credentials at `listen(2)` and copies them to
+/// every socket that connects to it.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn platform_peer_process_id(fd: RawFd) -> Result<u32, PeerIdentityError> {
+    positive_process_id(peer_credentials(fd)?.pid, "SO_PEERCRED")
+}
+
+/// A connection to a listener is the socket XNU creates from it, which
+/// inherits the listener's last owner whether or not it was accepted.
+#[cfg(target_os = "macos")]
+fn platform_peer_process_id(fd: RawFd) -> Result<u32, PeerIdentityError> {
+    let mut process_id: libc::pid_t = 0;
+    let mut length = libc::socklen_t::try_from(std::mem::size_of::<libc::pid_t>())
+        .expect("pid_t size fits socklen_t");
+    // SAFETY: process_id points to writable storage of the advertised size,
+    // length is initialized, and fd is borrowed from a live UnixStream.
+    let result = unsafe {
+        libc::getsockopt(
+            fd,
+            libc::SOL_LOCAL,
+            libc::LOCAL_PEERPID,
+            std::ptr::addr_of_mut!(process_id).cast(),
+            &mut length,
+        )
+    };
+    if result != 0 {
+        return Err(PeerIdentityError::Os {
+            operation: "LOCAL_PEERPID",
+            source: io::Error::last_os_error(),
+        });
+    }
+    if usize::try_from(length).ok() != Some(std::mem::size_of::<libc::pid_t>()) {
+        return Err(PeerIdentityError::InvalidKernelResponse {
+            operation: "LOCAL_PEERPID",
+        });
+    }
+    positive_process_id(process_id, "LOCAL_PEERPID")
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
+fn platform_peer_process_id(_fd: RawFd) -> Result<u32, PeerIdentityError> {
+    Err(PeerIdentityError::Unsupported {
+        capability: super::UnsupportedPeerIdentityCapability::KernelSocketPeerProcess,
+        platform: std::env::consts::OS,
+    })
+}
+
+#[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+fn positive_process_id(
+    process_id: libc::pid_t,
+    operation: &'static str,
+) -> Result<u32, PeerIdentityError> {
+    u32::try_from(process_id)
+        .ok()
+        .filter(|process_id| *process_id != 0)
+        .ok_or(PeerIdentityError::InvalidKernelResponse { operation })
 }
 
 #[cfg(any(
@@ -256,5 +342,92 @@ mod tests {
 
         assert_eq!(dialed_credential.identity(), &current_user_identity());
         assert_eq!(accepted_credential.identity(), &current_user_identity());
+    }
+
+    const LISTENER_FIXTURE_PATH_ENV: &str = "HMUX_TEST_PEER_LISTENER_PATH";
+
+    /// Listens without ever accepting, like a Host that cannot reply.
+    #[test]
+    #[ignore = "launched as a separate listener process by a_dialed_socket_names_its_listener_process"]
+    fn listener_process_fixture() {
+        let Some(path) = std::env::var_os(LISTENER_FIXTURE_PATH_ENV) else {
+            return;
+        };
+        let _listener = std::os::unix::net::UnixListener::bind(path).unwrap();
+        loop {
+            std::thread::park();
+        }
+    }
+
+    /// A child this test spawned; dropping it kills and reaps that exact pid.
+    struct OwnedChild(std::process::Child);
+
+    impl Drop for OwnedChild {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    fn connect_when_listening(path: &std::path::Path) -> UnixStream {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            match UnixStream::connect(path) {
+                Ok(stream) => return stream,
+                Err(error)
+                    if std::time::Instant::now() < deadline
+                        && matches!(
+                            error.kind(),
+                            io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+                        ) =>
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Err(error) => panic!("the listener fixture never listened: {error}"),
+            }
+        }
+    }
+
+    /// The kernel names the listening process, not the dialer, before the
+    /// listener accepts or replies.
+    #[test]
+    fn a_dialed_socket_names_its_listener_process() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("listener.sock");
+        let listener = OwnedChild(
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "local_peer_identity::unix::tests::listener_process_fixture",
+                    "--ignored",
+                ])
+                .env(LISTENER_FIXTURE_PATH_ENV, &path)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        let dialed = connect_when_listening(&path);
+        let listener_process_id = listener.0.id();
+
+        let credential = verify_pathname_socket_listener(&dialed, listener_process_id).unwrap();
+        let dialer = verify_pathname_socket_listener(&dialed, std::process::id());
+
+        assert_eq!(credential.identity(), &current_user_identity());
+        assert!(matches!(
+            dialer,
+            Err(PeerIdentityError::PeerProcessMismatch { expected, actual })
+                if expected == std::process::id() && actual == listener_process_id
+        ));
+    }
+
+    #[test]
+    fn a_socket_pair_names_no_listener() {
+        let (left, _right) = UnixStream::pair().unwrap();
+
+        assert!(matches!(
+            verify_pathname_socket_listener(&left, std::process::id()),
+            Err(PeerIdentityError::NotAPathnameSocket)
+        ));
     }
 }

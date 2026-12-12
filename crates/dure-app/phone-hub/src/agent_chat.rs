@@ -45,7 +45,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap};
 use std::io::Write;
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError, sync_channel};
 use std::time::{Duration, Instant};
 
 /// A failed backend request, by the backend's or the transport's code.
@@ -64,7 +64,18 @@ impl BackendFailure {
             message: "The agent did not answer in time".to_string(),
         }
     }
+
+    /// The agent is on a backend only the desktop app reaches, and the app was
+    /// not asked: nothing was done.
+    pub fn screen_unreachable() -> Self {
+        Self {
+            code: SCREEN_UNREACHABLE.to_string(),
+            message: "This agent is reached only while Dure is open".to_string(),
+        }
+    }
 }
+
+const SCREEN_UNREACHABLE: &str = "screen_unreachable";
 
 /// The side that carries one request to a backend profile and returns the
 /// operation's result. The desktop's backend transport in the app; the
@@ -107,6 +118,27 @@ impl ChatChanges {
             events,
             _subscription: Box::new(subscription),
         }
+    }
+
+    /// Changes told by what `follow` starts. What it returns is held until
+    /// this is dropped.
+    pub fn told<S: Send + 'static>(follow: impl FnOnce(ChangeTeller) -> S) -> Self {
+        let (changed, changes) = sync_channel(1);
+        Self::new(changes, follow(ChangeTeller(changed)))
+    }
+}
+
+/// Tells a [`ChatChanges`] that the conversation changed. Dropping it ends it.
+pub struct ChangeTeller(SyncSender<Value>);
+
+impl ChangeTeller {
+    /// A change carries no text, so one that waits stands for all that follow
+    /// it. Returns whether anyone still listens.
+    pub fn changed(&self) -> bool {
+        !matches!(
+            self.0.try_send(json!({ "kind": "event" })),
+            Err(TrySendError::Disconnected(_))
+        )
     }
 }
 
@@ -992,8 +1024,9 @@ fn backend_refusal(code: &str) -> Option<AgentChatRefusal> {
         "agent_conversation_request_invalid" => Some(AgentChatRefusal::InvalidRequest),
         "agent_conversation_runtime_unavailable" => Some(AgentChatRefusal::RuntimeUnavailable),
         // Refused before anything was done: the backend is handing over to its
-        // replacement, or has no room. The same press may be sent again.
-        "recovering" | "backend_busy" => Some(AgentChatRefusal::Unavailable),
+        // replacement or has no room, or no screen was there to ask. The same
+        // press may be sent again.
+        "recovering" | "backend_busy" | SCREEN_UNREACHABLE => Some(AgentChatRefusal::Unavailable),
         "agent_conversation_provider_failed" | "agent_conversation_steer_unsupported" => {
             Some(AgentChatRefusal::Rejected)
         }

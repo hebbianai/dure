@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   buildUnifiedListing,
@@ -8,6 +10,7 @@ import {
 } from "./allSessions";
 import type { CensusRow } from "./census";
 import type { HubLayout, HubPlacement, HubProbeSession } from "./ipc";
+import { en } from "./locales/en";
 import type { RemoteSession } from "./sessions";
 
 function seat(desktop: string, project = "agent-ide", order = 0): HubPlacement {
@@ -354,5 +357,77 @@ describe("session titles", () => {
       hubs: [{ ...hub, sessions: [] }],
     });
     expect(rows.map((row) => row.title).sort()).toEqual(["feat/mobile", "s-3"]);
+  });
+});
+
+/**
+ * Agents started while the computer's app was closed (#1246). The table is
+ * the phone hub's (`crates/dure-app/phone-hub/testdata/unplaced-seats-v1.json`):
+ * the sidebar the app published while it was open, with every agent in a
+ * pane, and the layout the hub sends once it seats the agents that sidebar
+ * never placed. This is the listing phones already in use run.
+ */
+describe("agents the computer's sidebar never placed", () => {
+  const table = JSON.parse(
+    readFileSync(
+      resolve(__dirname, "../../crates/dure-app/phone-hub/testdata/unplaced-seats-v1.json"),
+      "utf8",
+    ),
+  ) as {
+    unopenedDesktop: string;
+    kept: { placements: Record<string, HubPlacement>; desktop_order: string[] };
+    catalogLayout: HubLayout;
+    rows: { key: string; kind: "terminal" | "chat" }[];
+  };
+  const hubs = [
+    {
+      hubId: "SHA256:laptop",
+      hubLabel: "Laptop",
+      reachable: true,
+      sessions: table.rows.map((row) =>
+        row.kind === "chat"
+          ? hubSession(row.key, { session_class: "chat_owned", agent_chat: true })
+          : hubSession(row.key, { session_class: "managed" }),
+      ),
+    },
+  ];
+  // What the phone remembers from when the app was open: no group for
+  // agents it has not opened, since every agent had a pane.
+  const remembered = layout(
+    Object.fromEntries(
+      Object.entries(table.kept.placements).map(([key, { desktop, project, order }]) => [
+        key,
+        { desktop, project, order },
+      ]),
+    ),
+    table.kept.desktop_order,
+  );
+
+  it("are hidden by the sidebar the phone remembers", () => {
+    const listing = buildUnifiedListing({
+      census: [],
+      hubs,
+      layout: mergeLayouts({ "SHA256:laptop": remembered }),
+    });
+    expect(listing.hidden).toBe(2);
+  });
+
+  it("are listed once the computer's hub seats them in the unopened group", () => {
+    const listing = buildUnifiedListing({
+      census: [],
+      hubs,
+      layout: mergeLayouts({ "SHA256:laptop": table.catalogLayout }),
+    });
+    expect(listing.hidden).toBe(0);
+    expect(
+      listing.groups.map((group) => [group.label, group.rows.map((row) => row.sessionId)]),
+    ).toEqual([
+      ["Workspace", ["session-open"]],
+      [table.unopenedDesktop, ["session-started-closed", "agent-chat"]],
+    ]);
+  });
+
+  it("are grouped under a name the phone translates", () => {
+    expect(en).toHaveProperty([table.unopenedDesktop]);
   });
 });

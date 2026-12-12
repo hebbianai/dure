@@ -8,13 +8,17 @@
 //! - [`hub`]: the hub's half. It greets screens, keeps what the current one
 //!   publishes, and asks it for a stream per question.
 //! - [`screen`]: the screen's half, in the desktop app.
+//! - [`remote_boxes`] and [`chats`]: what the screen reaches over SSH, both
+//!   halves of each.
 //!
 //! The hub answers a phone within the phone's own wait, whatever the screen
 //! does: every question has a deadline, and a screen that leaves answers every
 //! waiting question at once.
 
+pub mod chats;
 pub mod desktop;
 pub mod hub;
+pub mod remote_boxes;
 pub mod screen;
 pub mod wire;
 
@@ -98,3 +102,7 @@ impl Write for UntilStream {
 #[cfg(test)]
 #[path = "screen_link/link_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "screen_link/round_trip_tests.rs"]
+mod round_trip_tests;

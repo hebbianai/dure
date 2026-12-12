@@ -1,6 +1,5 @@
 import {
 	observeManagedRebootRecovery,
-	publishRebootRecoveryPaneState,
 	type RebootRecoveryProgress,
 	recoverRebootStaleManagedAgent,
 } from "@/lib/sessions/managed/automaticManagedRehostService";
@@ -16,6 +15,7 @@ import {
 	type RestoreAllSkippedEntry,
 	reportRestoreAllProgress,
 } from "@/lib/sessions/managed/managedRestoreAllOffer";
+import { recoverPanesInTurn } from "@/lib/sessions/managed/recoverPanesInTurn";
 import type { TerminalAttachWorktreeStatus } from "@/lib/terminal/terminalAttachRecovery";
 import { useStore } from "@/store";
 
@@ -29,7 +29,6 @@ export interface RestoreAllDependencies {
 	inspectWorktree: (
 		agentId: string,
 	) => Promise<TerminalAttachWorktreeStatus | undefined>;
-	publishPaneState: typeof publishRebootRecoveryPaneState;
 	exclusive: typeof runExclusiveOfAutomaticManagedRehost;
 }
 
@@ -47,7 +46,6 @@ const defaultDependencies: RestoreAllDependencies = {
 			? managedAgentWorktreeRecovery(agent, project)?.inspect()
 			: undefined;
 	},
-	publishPaneState: publishRebootRecoveryPaneState,
 	exclusive: runExclusiveOfAutomaticManagedRehost,
 };
 
@@ -76,41 +74,42 @@ async function restoreAll(
 			assessment.outcome === "restorable" ? [assessment.candidate] : [],
 		)
 		.sort((left, right) => left.identity.localeCompare(right.identity));
-	reportRestoreAllProgress(0, candidates.length);
-	for (const candidate of candidates) {
-		dependencies.publishPaneState(candidate, "recovering", "restore_all");
-	}
+	let settled = 0;
+	reportRestoreAllProgress(settled, candidates.length);
 	// One at a time, like the unattended pass: each restore prepares its own
 	// background Space and runs one backend transaction.
-	for (const [index, candidate] of candidates.entries()) {
-		const entry = () =>
-			agentEntry(agents(), candidate.identity, candidate.agentId);
-		const progress: RebootRecoveryProgress = {};
-		try {
-			if (
-				(await dependencies.inspectWorktree(candidate.agentId)) === "missing"
-			) {
-				dependencies.publishPaneState(candidate, "error", "worktree_missing");
-				skipped.push({ ...entry(), reason: "worktree_missing" });
-			} else if (await dependencies.recover(candidate, progress)) {
-				restored.push(entry());
-			} else {
-				skipped.push({ ...entry(), reason: "state_changed" });
+	await recoverPanesInTurn(
+		candidates,
+		"restore_all",
+		async (candidate, fail) => {
+			const entry = () =>
+				agentEntry(agents(), candidate.identity, candidate.agentId);
+			const progress: RebootRecoveryProgress = {};
+			try {
+				if (
+					(await dependencies.inspectWorktree(candidate.agentId)) === "missing"
+				) {
+					fail("worktree_missing");
+					skipped.push({ ...entry(), reason: "worktree_missing" });
+				} else if (await dependencies.recover(candidate, progress)) {
+					restored.push(entry());
+				} else {
+					skipped.push({ ...entry(), reason: "state_changed" });
+				}
+			} catch (error) {
+				if (!progress.replacement) fail("restore_all_failed");
+				failed.push(entry());
+				console.warn("[restore all agents]", {
+					error,
+					agentId: candidate.agentId,
+					identity: candidate.identity,
+					replacementSessionId: progress.replacement?.sessionId,
+				});
 			}
-		} catch (error) {
-			if (!progress.replacement) {
-				dependencies.publishPaneState(candidate, "error", "restore_all_failed");
-			}
-			failed.push(entry());
-			console.warn("[restore all agents]", {
-				error,
-				agentId: candidate.agentId,
-				identity: candidate.identity,
-				replacementSessionId: progress.replacement?.sessionId,
-			});
-		}
-		reportRestoreAllProgress(index + 1, candidates.length);
-	}
+			settled += 1;
+			reportRestoreAllProgress(settled, candidates.length);
+		},
+	);
 	return { restored, skipped, failed };
 }
 

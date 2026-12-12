@@ -47,7 +47,9 @@
 				"dpkg-deb",
 				"readelf",
 				"wmctrl",
-				"import"
+				"xdotool",
+				"import",
+				"dbus-run-session"
 			]
 		},
 		"cli": {

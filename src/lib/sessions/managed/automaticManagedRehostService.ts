@@ -54,14 +54,12 @@ import {
 	publishRestoreAllOffer,
 	restoreAllOffer,
 } from "@/lib/sessions/managed/managedRestoreAllOffer";
+import { recoverPanesInTurn } from "@/lib/sessions/managed/recoverPanesInTurn";
 import { projectRemoteAutomaticManagedRehostSession } from "@/lib/sessions/managed/remoteAutomaticManagedRehost";
 import { agentPaneLocations } from "@/lib/workspace/layout/agentPaneLocations";
 import { mountedDockviewEntries } from "@/lib/workspace/dock/dockRegistry";
 import { sshHostSecretId } from "@/lib/ssh/sshCredentialClaim";
-import {
-	getHmuxPaneHealth,
-	publishHmuxPaneHealthObservation,
-} from "@/lib/terminal/hmuxPaneHealthStore";
+import { getHmuxPaneHealth } from "@/lib/terminal/hmuxPaneHealthStore";
 import { hmuxPaneHealthId } from "@/lib/terminal/terminalHealth";
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
@@ -453,18 +451,6 @@ function automaticManagedRehostDependencies(): AutomaticManagedRehostCoordinator
 	};
 }
 
-/** Show a pane's reboot recovery on its own health, wherever its Space is. */
-export function publishRebootRecoveryPaneState(
-	candidate: AutomaticManagedRebootRecoveryCandidate,
-	state: "recovering" | "error",
-	reason: string,
-): void {
-	publishHmuxPaneHealthObservation(
-		hmuxPaneHealthId(candidate.desktopId, candidate.panelId),
-		{ kind: "connection", state, reason },
-	);
-}
-
 function rebootRecoverySnapshot(sessions: readonly HmuxSessionSummary[]) {
 	const state = useStore.getState();
 	return {
@@ -580,48 +566,38 @@ function createAutomaticManagedRebootConvergence(): () => Promise<boolean> {
 			visibleDesktopIds: observation.visibleDesktopIds,
 		}).sort((left, right) => left.identity.localeCompare(right.identity));
 		const now = Date.now();
-		for (const candidate of candidates) {
-			if ((cooldownUntil.get(candidate.identity) ?? 0) > now) continue;
-			publishRebootRecoveryPaneState(
-				candidate,
-				"recovering",
-				"automatic_reboot_recovery",
-			);
-		}
 		let changed = false;
-		for (const candidate of candidates) {
-			if ((cooldownUntil.get(candidate.identity) ?? 0) > Date.now()) continue;
-			const progress: RebootRecoveryProgress = {};
-			try {
-				if (
-					await recoverRebootStaleManagedAgent(candidate, "visible", progress)
-				) {
-					cooldownUntil.delete(candidate.identity);
-					changed = true;
-				}
-			} catch (error) {
-				// A completed successor is not a failed recovery. Leave attachment
-				// health with its owner, including any live frame received meanwhile.
-				if (!progress.replacement) {
-					publishRebootRecoveryPaneState(
-						candidate,
-						"error",
-						"automatic_reboot_recovery_failed",
+		await recoverPanesInTurn(
+			candidates.filter(
+				({ identity }) => (cooldownUntil.get(identity) ?? 0) <= now,
+			),
+			"automatic_reboot_recovery",
+			async (candidate, fail) => {
+				const progress: RebootRecoveryProgress = {};
+				try {
+					if (
+						await recoverRebootStaleManagedAgent(candidate, "visible", progress)
+					) {
+						cooldownUntil.delete(candidate.identity);
+						changed = true;
+					}
+				} catch (error) {
+					// A completed successor is not a failed recovery.
+					if (!progress.replacement) fail("automatic_reboot_recovery_failed");
+					cooldownUntil.set(
+						candidate.identity,
+						Date.now() + AUTOMATIC_MANAGED_REHOST_FAILURE_COOLDOWN_MS,
 					);
+					console.warn("[automatic managed reboot recovery]", {
+						error,
+						phase: progress.replacement ? "synchronization" : "replacement",
+						replacementSessionId: progress.replacement?.sessionId,
+						agentId: candidate.agentId,
+						identity: candidate.identity,
+					});
 				}
-				cooldownUntil.set(
-					candidate.identity,
-					Date.now() + AUTOMATIC_MANAGED_REHOST_FAILURE_COOLDOWN_MS,
-				);
-				console.warn("[automatic managed reboot recovery]", {
-					error,
-					phase: progress.replacement ? "synchronization" : "replacement",
-					replacementSessionId: progress.replacement?.sessionId,
-					agentId: candidate.agentId,
-					identity: candidate.identity,
-				});
-			}
-		}
+			},
+		);
 		return changed;
 	};
 }

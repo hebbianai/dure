@@ -6,6 +6,16 @@ alert with fixed text and identifiers only. Its source is
 the Fly app `dure-push` in `nrt`, reached at `https://push.dureai.dev/` (a
 CNAME to `dure-push.fly.dev`). It runs as exactly one machine with one volume.
 
+On the computer, whatever hosts the phone hub signs and sends. A backend that
+lists `alerts.v1` in `phone_hub.status` raises alerts itself for the agents in
+terminal sessions there, so those go out with the app closed, and it passes on
+the app's own alerts. Either way an event id goes out once. An app whose
+backend does not host the hub hosts it itself and sends only while it is open.
+Each reads the service's send URL, `https://push.dureai.dev/v1/send`, from
+`DURE_PUSH_ENDPOINT` in its own environment, and registers at `register`
+beside it. A backend without it reports `"pushService": "none"`, sends nothing
+and does not watch its agents for alerts.
+
 ## Who may send
 
 Every request is signed by the computer's Hub certificate (P-256).
@@ -64,8 +74,10 @@ Keyed by the client address (`Fly-Client-IP`; an IPv6 address by its /64), befor
 All challenges together: 1,200 an hour. After verification: 10 registers a
 minute per computer; per token 3 challenges an hour and 10 a day, and 300
 alerts a day of which the last 50 are kept for approvals; per binding and
-computer a burst of 10 alerts refilling one a minute. The numbers live in
-[`limits.mjs`](../../mobile/push-service/limits.mjs).
+computer a burst of 10 alerts refilling one a minute, plus 5 kept for
+approvals. Other alerts never spend what is kept for approvals, so a burst of
+them cannot hold an approval back, and a refill restores that reserve first.
+The numbers live in [`limits.mjs`](../../mobile/push-service/limits.mjs).
 
 ## Configuration
 

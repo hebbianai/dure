@@ -14,8 +14,21 @@ export interface HmuxPaneHealthPresentation {
 	readonly presentedSequence: HmuxPaneHealth["presentedSequence"];
 }
 
-interface HmuxPaneHealthEntry {
-	readonly exact: HmuxPaneHealth;
+/** A recovery that replaces the pane's session from outside its attachment. */
+interface HmuxPaneRecoveryRecord {
+	readonly health: HmuxPaneHealth;
+	/** The operation that still runs; absent once it failed. */
+	readonly running?: HmuxPaneRecovery;
+}
+
+/** The two facts behind a pane's health, each with one writer: what its own
+ * attachment observed, and a recovery that runs beside it. */
+interface HmuxPaneHealthFacts {
+	readonly attachment?: HmuxPaneHealth;
+	readonly recovery?: HmuxPaneRecoveryRecord;
+}
+
+interface HmuxPaneHealthEntry extends HmuxPaneHealthFacts {
 	readonly presentation: HmuxPaneHealthPresentation;
 }
 
@@ -36,17 +49,16 @@ function projectPresentation(
 	};
 }
 
-function samePresentation(
-	left: HmuxPaneHealthPresentation | undefined,
-	right: HmuxPaneHealthPresentation,
-): boolean {
-	return (
-		left?.state === right.state &&
-		left.reason === right.reason &&
-		left.terminalEpoch === right.terminalEpoch &&
-		left.receivedSequence === right.receivedSequence &&
-		left.presentedSequence === right.presentedSequence
-	);
+function effectiveHealth(
+	facts: HmuxPaneHealthFacts | undefined,
+): HmuxPaneHealth | undefined {
+	return facts?.recovery?.health ?? facts?.attachment;
+}
+
+function runningRecovery(
+	facts: HmuxPaneHealthFacts | undefined,
+): HmuxPaneRecoveryRecord | undefined {
+	return facts?.recovery?.running ? facts.recovery : undefined;
 }
 
 function notifyPresentation(paneHealthId: string): void {
@@ -74,7 +86,7 @@ function subscribePresentation(
 export function getHmuxPaneHealth(
 	paneHealthId: string,
 ): HmuxPaneHealth | undefined {
-	return paneHealth.get(paneHealthId)?.exact;
+	return effectiveHealth(paneHealth.get(paneHealthId));
 }
 
 function getHmuxPaneHealthPresentation(
@@ -83,38 +95,97 @@ function getHmuxPaneHealthPresentation(
 	return paneHealth.get(paneHealthId)?.presentation;
 }
 
-/** Reduce one exact terminal observation into the pane-owned runtime fact. */
+function commitHealth(paneHealthId: string, facts: HmuxPaneHealthFacts): void {
+	const health = effectiveHealth(facts);
+	if (!health) {
+		if (paneHealth.delete(paneHealthId)) notifyPresentation(paneHealthId);
+		return;
+	}
+	const previous = paneHealth.get(paneHealthId)?.presentation;
+	const next = projectPresentation(health);
+	const unchanged = previous !== undefined && sameHmuxPaneHealth(previous, next);
+	paneHealth.set(paneHealthId, {
+		...facts,
+		presentation: unchanged ? previous : next,
+	});
+	if (!unchanged) notifyPresentation(paneHealthId);
+}
+
+/** Reduce one exact observation of the pane's own attachment. A frame proves
+ * the pane shows a session, so it ends any recovery's word on it; every other
+ * observation waits behind a recovery that still runs. */
 export function publishHmuxPaneHealthObservation(
 	paneHealthId: string,
 	observation: HmuxPaneHealthObservation,
 	updatedAt = Date.now(),
-): HmuxPaneHealth {
-	const previousEntry = paneHealth.get(paneHealthId);
-	const previous = previousEntry?.exact;
-	const next = observeHmuxPaneHealth(previous, observation, updatedAt);
-	if (sameHmuxPaneHealth(previous, next)) return previous ?? next;
-
-	const nextPresentation = projectPresentation(next);
-	if (samePresentation(previousEntry?.presentation, nextPresentation)) {
-		paneHealth.set(paneHealthId, {
-			exact: next,
-			presentation: previousEntry?.presentation ?? nextPresentation,
-		});
-		return next;
+): void {
+	const previous = paneHealth.get(paneHealthId);
+	const observed = observeHmuxPaneHealth(
+		previous?.attachment,
+		observation,
+		updatedAt,
+	);
+	const attachment = sameHmuxPaneHealth(previous?.attachment, observed)
+		? previous?.attachment
+		: observed;
+	const recovery =
+		observation.kind === "connection" ? runningRecovery(previous) : undefined;
+	if (
+		attachment === previous?.attachment &&
+		recovery === previous?.recovery
+	) {
+		return;
 	}
-
-	paneHealth.set(paneHealthId, {
-		exact: next,
-		presentation: nextPresentation,
-	});
-	notifyPresentation(paneHealthId);
-	return next;
+	commitHealth(paneHealthId, { attachment, recovery });
 }
 
-/** Retire the complete exact record only with its pane owner. */
+/** One running recovery. Only `end` and `fail` finish it, and only the pane's
+ * latest recovery is heard. */
+export interface HmuxPaneRecovery {
+	/** It gave up: the pane says so until its attachment says something newer
+	 * or another recovery starts. */
+	fail(reason: string): void;
+	/** It is over, however it went: the pane shows its attachment's own health
+	 * again, or none where no terminal is attached. */
+	end(): void;
+}
+
+/** Show the pane as recovering while an operation outside its attachment
+ * replaces its session. The caller owns the end: a pane without a terminal
+ * has no frame that would end it. */
+export function beginHmuxPaneRecovery(
+	paneHealthId: string,
+	reason: string,
+): HmuxPaneRecovery {
+	const settle = (health?: HmuxPaneHealth) => {
+		const current = paneHealth.get(paneHealthId);
+		if (current?.recovery?.running !== recovery) return;
+		commitHealth(paneHealthId, {
+			attachment: current.attachment,
+			recovery: health && { health },
+		});
+	};
+	const recovery: HmuxPaneRecovery = {
+		fail: (cause) =>
+			settle({ state: "error", reason: cause, updatedAt: Date.now() }),
+		end: () => settle(),
+	};
+	commitHealth(paneHealthId, {
+		attachment: paneHealth.get(paneHealthId)?.attachment,
+		recovery: {
+			health: { state: "recovering", reason, updatedAt: Date.now() },
+			running: recovery,
+		},
+	});
+	return recovery;
+}
+
+/** Forget what the pane's view knew: what its attachment observed and how the
+ * last recovery failed. A recovery that still runs is not the view's to end. */
 export function clearHmuxPaneHealth(paneHealthId: string): void {
-	if (!paneHealth.delete(paneHealthId)) return;
-	notifyPresentation(paneHealthId);
+	commitHealth(paneHealthId, {
+		recovery: runningRecovery(paneHealth.get(paneHealthId)),
+	});
 }
 
 export function useHmuxPaneHealthPresentation(

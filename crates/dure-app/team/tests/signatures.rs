@@ -18,7 +18,7 @@ use support::keys::TestKeys;
 use support::member::Team;
 use support::world::{
     HARBOR, NOW, World, caller, caller_at, caller_when, certify, conversation, device_of, org,
-    organization, principal,
+    organization, principal, take_down,
 };
 
 /// Someone's app: the membership log it read from the host, and whose each
@@ -518,10 +518,7 @@ fn what_a_moderator_removes_has_no_signature_left() {
     let mut world = harbor();
     world.post("prn-theo", "general", None, "oops", &[]);
     world.post("prn-zoe", "general", Some(1), "what?", &[]);
-    let moderate = Command::Moderate {
-        conversation: conversation("general"),
-        seq: 1,
-    };
+    let moderate = take_down(&world.host, &conversation("general"), 1);
     assert_eq!(world.run("prn-mina", moderate), Ok(Reply::Done));
     let message = kept(&world, 1);
     assert_eq!((message.signed, message.sent_at_ms), (None, None));
@@ -545,10 +542,7 @@ fn what_its_author_deleted_stays_as_they_left_it() {
     world.post("prn-theo", "general", None, "oops", &[]);
     assert_eq!(world.run("prn-theo", delete(1)), Ok(Reply::Done));
     let left = kept(&world, 1);
-    let moderate = Command::Moderate {
-        conversation: conversation("general"),
-        seq: 1,
-    };
+    let moderate = take_down(&world.host, &conversation("general"), 1);
     assert_eq!(
         world.run("prn-mina", moderate),
         Err(Refusal::UnknownMessage)

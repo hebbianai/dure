@@ -1,6 +1,7 @@
 // Development-only root for the Channels view (#1394): the real sidebar
 // column and main area over an in-memory organization, at
-// `?qaTeamChannels=empty|few|many`. main.tsx mounts it under
+// `?qaTeamChannels=empty|few|many|memory|memory-unbound|owner`, with
+// `&qaTeamRefuse=<reason>` to have a reset or a take-down refused. main.tsx mounts it under
 // import.meta.env.DEV only, so release builds leave it out. Everything a
 // person does here changes the fixture the way the host would answer.
 import {
@@ -21,11 +22,15 @@ import type {
 	TeamListedConversation,
 	TeamMessage,
 } from "@/lib/team/teamModel";
+import { TeamClientSource } from "@/components/team/TeamClientSource";
+import { createFakeTeamHost } from "@/lib/team/client/fakeTeamClient";
 import {
 	newFixtureChannel,
 	newFixtureDm,
+	type TeamChannelsFixture,
 	type TeamChannelsScenario,
 	teamChannelsFixture,
+	teamHostSeed,
 } from "@/qa/teamChannelsFixture";
 
 /** A copy of `map` with `key` set: the snapshot is never changed in place. */
@@ -98,10 +103,52 @@ const MAX_BODY_BYTES = 16 * 1024;
 const TAKEN = { taken: true } as const;
 const tooLong = (body: string) => new TextEncoder().encode(body).length > MAX_BODY_BYTES;
 const refused = (reason: string) => ({ taken: false, notice: { reason } }) as const;
+/** What the core's `is_unseen` keeps out of every name: characters that are
+ * never drawn, that turn the reading direction, or that draw a blank. */
+const UNSEEN: readonly (readonly [number, number])[] = [
+	[0xad, 0xad],
+	[0x34f, 0x34f],
+	[0x61c, 0x61c],
+	[0x115f, 0x1160],
+	[0x17b4, 0x17b5],
+	[0x180b, 0x180f],
+	[0x200b, 0x200b],
+	[0x200e, 0x200f],
+	[0x2028, 0x202e],
+	[0x2060, 0x206f],
+	[0x2800, 0x2800],
+	[0x3164, 0x3164],
+	[0xfeff, 0xfeff],
+	[0xffa0, 0xffa0],
+	[0xfff0, 0xfffc],
+	[0x1bca0, 0x1bca3],
+	[0x1d173, 0x1d17a],
+	[0xe0000, 0xe0fff],
+];
+/** What joins letters, as some scripts and emoji are written: undrawn too,
+ * so a name of nothing else is blank (the core's `joins_letters`). */
+const JOINS: readonly (readonly [number, number])[] = [
+	[0x200c, 0x200d],
+	[0xfe00, 0xfe0f],
+];
+const within = (ranges: typeof UNSEEN, character: string) => {
+	const point = character.codePointAt(0) ?? 0;
+	return ranges.some(([low, high]) => point >= low && point <= high);
+};
+const unseen = (name: string) =>
+	[...name].some((character) => within(UNSEEN, character)) ||
+	name
+		.split(/\s+/)
+		.every((word) => [...word].every((character) => within(JOINS, character)));
 
 /** The fixture as the host would answer: it takes what the core would take,
  * and refuses with the core's reasons what it would refuse (a body over
  * 16 KB, a channel name already used). It never touches the view's state. */
+/** A message as the host leaves it once it is deleted or taken down. */
+function goneNow(message: TeamMessage): TeamMessage {
+	return { ...message, body: "", attachments: [], reactions: [], deletedAtMs: Date.now() };
+}
+
 export function fixtureActions(
 	latest: () => TeamChannelsSnapshot,
 	update: Dispatch<SetStateAction<TeamChannelsSnapshot>>,
@@ -116,8 +163,12 @@ export function fixtureActions(
 		return TAKEN;
 	};
 	return {
+		show: () => {},
 		post: async (conversation, draft, threadRoot) => {
 			if (tooLong(draft.body)) return refused("invalid_body.too_long");
+			// The bound of changes kept unsent, for the capture of what it says.
+			if (new URLSearchParams(window.location.search).get("qaTeamRefuse") === "too_many_unsent")
+				return { taken: false, notice: { reason: "too_many_unsent", count: 256 } };
 			const agents = draft.mentions.filter((id) => latest().directory.get(id)?.kind === "agent");
 			// Past two agents in one message, this person's reach is spent.
 			const limited = agents.length >= 2;
@@ -170,14 +221,12 @@ export function fixtureActions(
 			tooLong(body)
 				? refused("invalid_body.too_long")
 				: changeOne(conversation, seq, (each) => ({ ...each, body, editedAtMs: Date.now() })),
-		remove: async (conversation, seq) =>
-			changeOne(conversation, seq, (each) => ({
-				...each,
-				body: "",
-				attachments: [],
-				reactions: [],
-				deletedAtMs: Date.now(),
-			})),
+		remove: async (conversation, seq) => changeOne(conversation, seq, goneNow),
+		takeDown: async (conversation, seq) => {
+			const refused = new URLSearchParams(window.location.search).get("qaTeamRefuse");
+			if (refused) return { taken: false, notice: { reason: refused } };
+			return changeOne(conversation, seq, goneNow);
+		},
 		react: async (conversation, seq, emoji, on) => {
 			const viewer = latest().viewer;
 			return changeOne(conversation, seq, (each) => {
@@ -226,6 +275,10 @@ export function fixtureActions(
 			// channel, not a second one.
 			const id = `c-${channel.clientId}`;
 			if (list.some((each) => each.conversation.id === id)) return { taken: true, conversation: id };
+			// As the host refuses a name with what is never drawn, turns the
+			// reading direction or draws a blank (the core's check_called),
+			// before it looks for one taken.
+			if (unseen(channel.name)) return refused("invalid_name.invisible_character");
 			if (list.some((each) => each.conversation.name === channel.name)) return refused("name_taken");
 			update((snapshot) => ({
 				...snapshot,
@@ -254,16 +307,76 @@ export function fixtureActions(
 			}));
 			return { taken: true, conversation: id };
 		},
+		// A change kept unsent goes when tried again, as the device client sends it.
+		tryAgain: async (conversation, message) => {
+			update((snapshot) => ({
+				...snapshot,
+				unsent: withEntry(
+					snapshot.unsent ?? new Map(),
+					conversation,
+					(snapshot.unsent?.get(conversation) ?? []).filter((each) => each.message !== message),
+				),
+			}));
+			return { taken: true };
+		},
+		tryAllAgain: async () => {
+			update((snapshot) => ({ ...snapshot, unsent: new Map() }));
+			return { taken: true };
+		},
+		resetMemory: async (organization) => {
+			const refused = new URLSearchParams(window.location.search).get("qaTeamRefuse");
+			if (refused) return { taken: false, notice: { reason: refused } };
+			update((snapshot) => ({
+				...snapshot,
+				organizations: snapshot.organizations.map((each) =>
+					each.id === organization ? { ...each, memoryBroken: undefined } : each,
+				),
+			}));
+			return { taken: true };
+		},
 	};
 }
 
-export function TeamChannelsQaRoot({ scenario }: { scenario: TeamChannelsScenario }) {
-	const fixture = useMemo(() => teamChannelsFixture(scenario), [scenario]);
+/** The pane beside the main area, as the app lays out a sidebar tab. */
+function ChannelsLayout({ scenario }: { scenario: TeamChannelsScenario }) {
+	return (
+		<div data-qa-team-channels={scenario} className="flex h-screen min-h-0 bg-sidebar p-2 pl-0">
+			<TeamChannelsPane className="w-64 shrink-0 pt-1" />
+			<main className="pane-card-surface relative flex min-w-0 flex-1 overflow-hidden rounded-[var(--glass-radius-pane)] bg-glass-pane">
+				<TeamChannelsMain />
+			</main>
+		</div>
+	);
+}
+
+/** The view over the fixture as a fixed source: every designed state,
+ * agents' included. */
+function FixtureChannels({ scenario, fixture }: { scenario: TeamChannelsScenario; fixture: TeamChannelsFixture }) {
 	const [snapshot, setSnapshot] = useState(fixture.snapshot);
 	const current = useRef(snapshot);
 	current.current = snapshot;
 	const actions = useMemo(() => fixtureActions(() => current.current, setSnapshot), []);
 	const source = useMemo(() => ({ snapshot, actions }), [snapshot, actions]);
+	return (
+		<TeamChannelsProvider source={source}>
+			<ChannelsLayout scenario={scenario} />
+		</TeamChannelsProvider>
+	);
+}
+
+/** The view over the client state, read through the TeamClient port from
+ * the fake host: the wired path, before the device client exists. */
+function ClientChannels({ fixture }: { fixture: TeamChannelsFixture }) {
+	const host = useMemo(() => createFakeTeamHost(teamHostSeed(fixture)), [fixture]);
+	return (
+		<TeamClientSource client={host.client}>
+			<ChannelsLayout scenario="client" />
+		</TeamClientSource>
+	);
+}
+
+export function TeamChannelsQaRoot({ scenario }: { scenario: TeamChannelsScenario }) {
+	const fixture = useMemo(() => teamChannelsFixture(scenario), [scenario]);
 	useLayoutEffect(() => {
 		const { start } = fixture;
 		if (!start) return;
@@ -272,14 +385,9 @@ export function TeamChannelsQaRoot({ scenario }: { scenario: TeamChannelsScenari
 		if (start.conversation) view.selectConversation(start.organization, start.conversation);
 		if (start.panel) view.openPanel(start.panel);
 	}, [fixture]);
-	return (
-		<TeamChannelsProvider source={source}>
-			<div data-qa-team-channels={scenario} className="flex h-screen min-h-0 bg-sidebar p-2 pl-0">
-				<TeamChannelsPane className="w-64 shrink-0 pt-1" />
-				<main className="pane-card-surface relative flex min-w-0 flex-1 overflow-hidden rounded-[var(--glass-radius-pane)] bg-glass-pane">
-					<TeamChannelsMain />
-				</main>
-			</div>
-		</TeamChannelsProvider>
+	return scenario === "client" ? (
+		<ClientChannels fixture={fixture} />
+	) : (
+		<FixtureChannels scenario={scenario} fixture={fixture} />
 	);
 }

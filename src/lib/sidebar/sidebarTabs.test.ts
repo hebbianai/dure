@@ -32,8 +32,9 @@ describe("normalizeSidebarTab", () => {
 });
 
 describe("mainViewOf", () => {
-  it("shows Work for the Work tab and the Spaces deck for every other tab", () => {
+  it("shows Work for the Work tab, Channels for the Channels tab and the Spaces deck for every other tab", () => {
     expect(mainViewOf("work")).toBe("work");
+    expect(mainViewOf("channels")).toBe("channels");
     for (const tab of ["spaces", "files", "recovery", "plugin", "automations"] as const) {
       expect(mainViewOf(tab)).toBe("spaces");
     }

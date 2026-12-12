@@ -141,7 +141,7 @@ export function ProviderUsageReadout({
 			<UsageDivider />
 			<div
 				className={cn(
-					"flex flex-col justify-center gap-1 break-keep px-2 py-2 text-xs leading-[18px] text-muted-foreground",
+					"flex flex-col justify-center gap-1 px-2 py-2 text-xs leading-[18px] text-muted-foreground",
 					limits.length > 0
 						? "min-h-usage-popover-notice-collected"
 						: "min-h-usage-popover-notice-empty",

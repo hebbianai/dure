@@ -316,13 +316,20 @@ fn an_owner_the_app_saw_go_removes_nobody_after_a_host_went_back() {
     host.then(opens(2, page(&before_his_removal)));
     host.then(refused(3, revoked(by_bob, Vec::new())));
     let again = client(&organization.member, &host);
+    // Not the log's end: the app followed more than the host now serves.
     assert_eq!(
         again.follow(&organization.member.kept),
-        Ok(Reading::Read { head: 3 })
+        Ok(Reading::Broken {
+            head: 3,
+            why: Why::Behind
+        })
     );
     assert_eq!(
         again.follow(&organization.member.kept),
-        Ok(Reading::Read { head: 3 })
+        Ok(Reading::Broken {
+            head: 3,
+            why: Why::Behind
+        })
     );
     assert!(kept(&organization).is_some());
 }
@@ -527,7 +534,10 @@ fn someone_seen_gone_stays_gone_after_a_host_goes_back() {
     let again = client(&organization.member, &host);
     assert_eq!(
         again.follow(&organization.member.kept),
-        Ok(Reading::Read { head: 3 })
+        Ok(Reading::Broken {
+            head: 3,
+            why: Why::Behind
+        })
     );
     let followed = again.followed(&organization.member.kept).unwrap();
     let followed = lock(&followed);
@@ -879,6 +889,61 @@ fn a_drop_is_sealed_when_what_was_seen_is_more_than_a_record_holds() {
 }
 
 #[test]
+fn a_log_that_does_not_reach_what_the_app_followed_is_not_its_end() {
+    let mut organization = Organization::new();
+    let kept_now = organization.member.kept.clone();
+    let mina = *organization.owner.1.device();
+    organization.certify("prn-mina", mina, "organization.member", "mina");
+    let host = TestHost::new(
+        &organization.member.organizations,
+        [opens(1, page(&organization.log))],
+    );
+    assert_eq!(
+        client(&organization.member, &host).follow(&kept_now),
+        Ok(Reading::Read { head: 3 })
+    );
+    let newest = organization.head();
+    assert_eq!(kept(&organization).unwrap().joined().progress.head, newest);
+
+    // The app starts again; the host serves a shorter log, then another
+    // entry where the app had Mina's.
+    quit(&organization.member.organizations);
+    host.then(opens(2, page(&organization.log[..2])));
+    let again = client(&organization.member, &host);
+    assert_eq!(
+        again.follow(&kept_now),
+        Ok(Reading::Broken {
+            head: 2,
+            why: Why::Behind
+        })
+    );
+    // What it followed stays as it was.
+    assert_eq!(kept(&organization).unwrap().joined().progress.head, newest);
+
+    quit(&organization.member.organizations);
+    let mut other = organization.log[..2].to_vec();
+    other.push(organization.signed_by(
+        &organization.owner.1,
+        *organization.owner.1.person(),
+        LogHead {
+            seq: 2,
+            hash: other[1].hash(organization.id()).unwrap(),
+        },
+        organization.removal_of("prn-nobody", *organization.owner.1.device()),
+    ));
+    host.then(opens(3, page(&other)));
+    let again = client(&organization.member, &host);
+    assert!(matches!(
+        again.follow(&kept_now),
+        Ok(Reading::Broken {
+            why: Why::Behind,
+            ..
+        })
+    ));
+    assert_eq!(kept(&organization).unwrap().joined().progress.head, newest);
+}
+
+#[test]
 fn only_the_entries_a_reading_took_are_kept_once_with_their_certificates() {
     let organization = Organization::new();
     let joined = organization.member.kept.joined();
@@ -983,4 +1048,93 @@ fn a_revoked_on_another_history_is_decided_by_the_log_from_its_first_entry() {
         Ok(Reading::Removed)
     );
     assert_eq!(kept(&organization), None);
+}
+
+#[test]
+fn a_managed_change_is_judged_by_the_record_s_name_and_a_log_read_to_the_end() {
+    let organization = Organization::new();
+    let kept = &organization.member.kept;
+    let host = TestHost::new(
+        &organization.member.organizations,
+        [opens(1, page(&organization.log))],
+    );
+    let client = client(&organization.member, &host);
+    // Before a reading reaches the host's end, nothing is judged.
+    let failed = client.with_sealed_state(kept, |_| ()).unwrap_err();
+    assert_eq!(failed.error, ClientError::Unsignable);
+    assert_eq!(client.follow(kept), Ok(Reading::Read { head: 2 }));
+    let (name, head) = client
+        .with_sealed_state(kept, |state| (state.name.to_owned(), state.log.head()))
+        .unwrap();
+    assert_eq!(name, "Harbor");
+    let followed = client.followed(kept).unwrap();
+    assert_eq!(head, lock(&followed).log.head());
+    // While a change is judged, readings go on: the log is not held.
+    client
+        .with_sealed_state(kept, |_| assert!(followed.try_lock().is_ok()))
+        .unwrap();
+    // Another program saved what it saw: nothing is judged until the log is
+    // read again with it.
+    organization
+        .member
+        .organizations
+        .update_progress(kept, |progress| {
+            progress.seen = dure_team::identity::Seen::default()
+        })
+        .unwrap();
+    let failed = client.with_sealed_state(kept, |_| ()).unwrap_err();
+    assert_eq!(failed.error, ClientError::Unsignable);
+    host.then(opens(2, page(&[])));
+    client.follow(kept).unwrap();
+    client.with_sealed_state(kept, |_| ()).unwrap();
+}
+
+#[test]
+fn people_come_from_the_log_read_to_its_end_and_from_nothing_before() {
+    let mut organization = Organization::new();
+    let mina = *organization.owner.1.device();
+    organization.certify("prn-mina", mina, "organization.member", "mina");
+    let removal = organization.next(organization.removal_of("prn-mina", mina));
+    organization.log.push(removal);
+    let kept = &organization.member.kept;
+    let host = TestHost::new(
+        &organization.member.organizations,
+        [opens(1, page(&organization.log))],
+    );
+    let client = client(&organization.member, &host);
+    // Nobody before the log is read to its end.
+    assert!(client.people(kept).unwrap().is_empty());
+    assert_eq!(client.follow(kept), Ok(Reading::Read { head: 4 }));
+    let mut people: Vec<_> = client
+        .people(kept)
+        .unwrap()
+        .into_iter()
+        .map(|person| {
+            (
+                person.member.principal.as_str().to_owned(),
+                person.member.role.as_str().to_owned(),
+                person.gone,
+            )
+        })
+        .collect();
+    people.sort();
+    assert_eq!(
+        people,
+        [
+            (OWNER.to_owned(), "organization.owner".to_owned(), false),
+            (
+                "prn-mina".to_owned(),
+                "organization.member".to_owned(),
+                true
+            ),
+            (THEO.to_owned(), "organization.member".to_owned(), false),
+        ]
+    );
+    // Another program saved what it saw: nobody until the log is read again.
+    organization
+        .member
+        .organizations
+        .update_progress(kept, |progress| progress.seen = Seen::default())
+        .unwrap();
+    assert!(client.people(kept).unwrap().is_empty());
 }

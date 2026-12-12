@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { initialAgentRuntimeBinding } from "@/lib/agents/agentLaunchCredential";
 import {
@@ -7,6 +9,27 @@ import {
 	type LayoutSpace,
 	UNOPENED_DESKTOP,
 } from "@/lib/hub/sidebarLayout";
+
+// The phone hub seats agents this sidebar never placed in the same group,
+// and phones translate it by this name: all three read one table.
+const unplacedSeats = JSON.parse(
+	readFileSync(
+		fileURLToPath(
+			new URL(
+				"../../../crates/dure-app/phone-hub/testdata/unplaced-seats-v1.json",
+				import.meta.url,
+			),
+		),
+		"utf8",
+	),
+) as { schemaVersion: number; unopenedDesktop: string };
+
+describe("the unopened group", () => {
+	it("is the group the phone hub seats agents nobody placed in", () => {
+		expect(unplacedSeats.schemaVersion).toBe(1);
+		expect(UNOPENED_DESKTOP).toBe(unplacedSeats.unopenedDesktop);
+	});
+});
 
 function desktop(id: string, name: string): LayoutDesktop {
 	return { id, name };

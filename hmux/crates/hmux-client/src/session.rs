@@ -5,6 +5,7 @@ use hmux_host::local_discovery::{DiscoveredSession, DiscoveryManifest, LocalEndp
 use hmux_host::provider_epoch::process_session_cleanup_is_incomplete;
 pub use hmux_session_protocol::discovery::SessionClass;
 use hmux_session_protocol::discovery::SessionRetirementPolicy;
+use hmux_session_protocol::exit::ProviderExitDiagnostic;
 use hmux_session_protocol::{
     FrameBody, SESSION_RETIREMENT_ADMIN_CAPABILITY, SESSION_RETIREMENT_CAPABILITY, SessionFence,
     SessionRetirementAction, SessionRetirementReceipt, SessionRetirementRequest,
@@ -64,6 +65,11 @@ pub struct SessionFailureDescriptor {
     pub exit_code: Option<i32>,
     pub occurred_unix_ms: String,
     pub retry_posture: String,
+    /// How the program the provider ran ended, as the provider said. Only an
+    /// exact read carries it ([`LocalSession::exact_descriptor`]): a catalog
+    /// row leaves it out, so a listing of many failed sessions stays small.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_diagnostic: Option<ProviderExitDiagnostic>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -455,6 +461,7 @@ impl From<DiscoveredSession> for SessionDescriptor {
                         hmux_host::provider_epoch::SessionFailureRetryPosture::Never => "never",
                     }
                     .to_string(),
+                    provider_diagnostic: None,
                 });
                 let exit = ExitDescriptor {
                     exit_code: tombstone.exit.exit_code,

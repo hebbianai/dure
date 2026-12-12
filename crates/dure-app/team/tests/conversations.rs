@@ -10,7 +10,9 @@ use dure_team::policy::{
 };
 use dure_team::principal::Standing;
 use dure_team::resource::{ResourceRef, Scope};
-use support::world::{HARBOR, NOW, World, conversation, member_row, org, principal, put_on_device};
+use support::world::{
+    HARBOR, NOW, World, conversation, member_row, org, principal, put_on_device, take_down,
+};
 
 fn messages(world: &World, person: &str, query: Query) -> (Vec<u64>, bool) {
     match world.ask(person, query) {
@@ -149,6 +151,51 @@ fn a_channel_needs_a_free_name_and_someone_who_may_create_it() {
     assert_eq!(readable(&world, "prn-theo"), [id.as_str(), "general"]);
 }
 
+/// A channel's name shows everything it holds, as a person's does: nothing
+/// that is never drawn, turns the reading direction or draws a blank.
+#[test]
+fn a_channel_is_named_with_what_shows() {
+    let mut world = World::harbor();
+    let create = |name: &str, client: &str| Command::CreateChannel {
+        name: name.to_string(),
+        visibility: Visibility::Open,
+        client_id: ClientId::new(client).expect("valid"),
+    };
+    let written = world.host.written();
+    for (unseen, client) in [
+        ("gen\u{200b}eral", "c-zero-width"),
+        ("gen\u{202e}eral", "c-bidi"),
+        ("gen\u{2066}eral", "c-isolate"),
+        ("\u{3164}", "c-filler"),
+        ("\u{3164} \u{3164}", "c-fillers"),
+        ("\u{2800}", "c-braille"),
+        ("\u{200d}", "c-joiner"),
+        ("\u{200c}\u{fe0f}", "c-joiners"),
+        ("general\u{e0061}", "c-tag"),
+    ] {
+        assert_eq!(
+            world.run("prn-theo", create(unseen, client)),
+            Err(Refusal::InvalidName("invisible_character".into())),
+            "{unseen:?}"
+        );
+    }
+    assert_eq!(world.host.written(), written);
+    // What some scripts and some emoji are written with is drawn with them.
+    for (shown, client) in [
+        ("\u{0645}\u{06cc}\u{200c}\u{0646}\u{0627}", "c-script"),
+        ("ship \u{1f469}\u{200d}\u{1f4bb}", "c-emoji"),
+        ("\u{d68c}\u{c758}", "c-hangul"),
+    ] {
+        assert!(
+            matches!(
+                world.run("prn-theo", create(shown, client)),
+                Ok(Reply::Conversation { .. })
+            ),
+            "{shown:?}"
+        );
+    }
+}
+
 #[test]
 fn asking_for_a_channel_twice_makes_it_once() {
     let mut world = World::harbor();
@@ -181,17 +228,17 @@ fn asking_for_a_channel_twice_makes_it_once() {
             "{other:?}"
         );
     }
-    // A client's name for its request is its own. Mina's request of the
-    // same name is another request, and finds the name taken; so does a
-    // new request of Theo's.
-    for (person, client) in [("prn-mina", "c-1"), ("prn-theo", "c-2")] {
-        assert_eq!(
-            world.run(person, create("plans", Visibility::Private, client)),
-            Err(Refusal::NameTaken),
-            "{person}"
-        );
-    }
+    // A new request of Theo's finds the name taken.
+    assert_eq!(
+        world.run("prn-theo", create("plans", Visibility::Private, "c-2")),
+        Err(Refusal::NameTaken)
+    );
     assert_eq!(world.host.written(), written);
+    // A client's name for its request is its own: Mina's of the same name is
+    // another request. She sees no channel of that name, so it makes her one
+    // (D0 11).
+    let hers = world.run("prn-mina", create("plans", Visibility::Private, "c-1"));
+    assert!(matches!(hers, Ok(Reply::Conversation { id: hers }) if hers != id));
     // Someone who may not create one learns nothing of what was made.
     assert_eq!(
         world.run("prn-vera", create("plans", Visibility::Private, "c-1")),
@@ -653,10 +700,7 @@ fn only_its_author_edits_a_message_and_only_its_author_or_a_moderator_removes_it
         seq,
         signed: None,
     };
-    let moderate = Command::Moderate {
-        conversation: general.clone(),
-        seq,
-    };
+    let moderate = take_down(&world.host, &general, seq);
 
     assert_eq!(
         world.run("prn-zoe", edit("mine now")),
@@ -717,10 +761,7 @@ fn the_organization_s_owner_moderates_only_where_she_is_a_member() {
     let mut world = World::harbor();
     world.channel("prn-theo", "theos", Visibility::Open);
     let seq = world.post("prn-theo", "theos", None, "mine", &[]);
-    let moderate = Command::Moderate {
-        conversation: conversation("theos"),
-        seq,
-    };
+    let moderate = take_down(&world.host, &conversation("theos"), seq);
 
     assert_eq!(
         world.run("prn-mina", moderate.clone()),
@@ -734,10 +775,7 @@ fn the_organization_s_owner_moderates_only_where_she_is_a_member() {
     assert_eq!(
         world.run(
             "prn-theo",
-            Command::Moderate {
-                conversation: conversation("theos"),
-                seq: other
-            }
+            take_down(&world.host, &conversation("theos"), other)
         ),
         Err(Refusal::Denied(DenyReason::NoGrant))
     );
@@ -752,10 +790,7 @@ fn who_moderates_is_read_from_the_organization_when_it_is_asked() {
     for body in ["one", "two", "three"] {
         world.post("prn-zoe", "theos", None, body, &[]);
     }
-    let moderate = |seq: u64| Command::Moderate {
-        conversation: conversation("theos"),
-        seq,
-    };
+    let moderate = |world: &World, seq: u64| take_down(&world.host, &conversation("theos"), seq);
     let denied = Err(Refusal::Denied(DenyReason::NoGrant));
     let on_harbor = |role: &str, person: &str| RelationRow {
         id: RelationId::new(format!("r-{person}-{role}")).expect("valid"),
@@ -772,7 +807,7 @@ fn who_moderates_is_read_from_the_organization_when_it_is_asked() {
     };
 
     // Theo is a member of his own channel and owns nothing: no moderator.
-    assert_eq!(world.run("prn-theo", moderate(1)), denied);
+    assert_eq!(world.run("prn-theo", moderate(&world, 1)), denied);
     // He is made an owner of Harbor. Nothing is written on the channel,
     // and he moderates where he is a member.
     let rows = world.host.rows().len();
@@ -780,16 +815,16 @@ fn who_moderates_is_read_from_the_organization_when_it_is_asked() {
         .host
         .policy_facts()
         .add_row(on_harbor("organization.owner", "prn-theo"));
-    assert_eq!(world.run("prn-theo", moderate(1)), Ok(Reply::Done));
+    assert_eq!(world.run("prn-theo", moderate(&world, 1)), Ok(Reply::Done));
     assert_eq!(world.host.rows().len(), rows + 1);
     // Mina joined after the channel was made, and moderates there too. She
     // stops when she stops owning Harbor, and nothing of the channel's
     // changes for that either.
-    assert_eq!(world.run("prn-mina", moderate(2)), Ok(Reply::Done));
+    assert_eq!(world.run("prn-mina", moderate(&world, 2)), Ok(Reply::Done));
     let hers = RelationId::new("r-prn-mina-organization.owner").expect("valid");
     world.host.policy_facts().remove_row(&hers);
-    assert_eq!(world.run("prn-mina", moderate(3)), denied);
-    assert_eq!(world.run("prn-theo", moderate(3)), Ok(Reply::Done));
+    assert_eq!(world.run("prn-mina", moderate(&world, 3)), denied);
+    assert_eq!(world.run("prn-theo", moderate(&world, 3)), Ok(Reply::Done));
 }
 
 /// Someone's place in a direct conversation is theirs by what they are in the
@@ -1162,10 +1197,7 @@ fn whoever_may_not_read_a_conversation_learns_nothing_of_its_messages() {
                 seq,
                 signed: None,
             },
-            Command::Moderate {
-                conversation: conversation.clone(),
-                seq,
-            },
+            take_down(&world.host, &conversation, seq),
             world.message(id, Some(seq), "a reply", &[]),
             world.message(id, None, "a message", &[]),
         ];

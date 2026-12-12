@@ -19,7 +19,7 @@ import { createServer } from "node:http";
 import { bindingId, createBindings } from "./bindings.mjs";
 import { CHALLENGE_REPEAT_MS, createChallenges, createRefusedTokens } from "./challenges.mjs";
 import { grantFits, grantSignatureHolds, readGrant } from "./grant.mjs";
-import { APPROVAL_RESERVE, charge, clientKey, createLimits } from "./limits.mjs";
+import { charge, clientKey, createLimits } from "./limits.mjs";
 
 const MAX_REQUEST = 16 * 1024;
 /** The alert kinds this service sends. `message` is an agent's `dure notify` (#721). */
@@ -176,11 +176,13 @@ export function createPushServer({ allowedHubs = [], audiences = [], sender, now
     if (receipts.has(key)) return answer(200, "duplicate");
     if (!pending.has(key)) {
       if (pending.size >= MAX_PENDING) return answer(429, "busy");
-      // Per token, with the last alerts of the day kept for approvals; on v2
-      // also per computer, so one computer cannot spend another's alerts.
+      // Per token a day; on v2 also per computer a minute, so one computer
+      // cannot spend another's alerts. Only approvals spend what each keeps
+      // in reserve, so other alerts never hold one back.
+      const options = { priority: event.kind === "approval" };
       const wait = charge(
-        [limits.tokenSends, id, { reserve: event.kind === "approval" ? 0 : APPROVAL_RESERVE }],
-        ...(version === 2 ? [[limits.hubSends, `${id}\0${hub}`]] : []),
+        [limits.tokenSends, id, options],
+        ...(version === 2 ? [[limits.hubSends, `${id}\0${hub}`, options]] : []),
       );
       if (wait) return limited(wait);
       const delivery = Promise.resolve().then(() => sender.send(message, hub)).catch(() => ({ status: "unavailable" })).then(async (result) => {

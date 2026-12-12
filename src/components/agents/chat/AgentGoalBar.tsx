@@ -5,7 +5,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { useInterfaceMode } from "@/components/workspace/useInterfaceMode";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
 import type { AgentGoalUpdateV1 } from "@/lib/agents/chat/agentConversationContract";
-import { t } from "@/lib/i18n";
+import { messageLang, t } from "@/lib/i18n";
 
 export function AgentGoalBar({
 	session,
@@ -96,7 +96,10 @@ export function AgentGoalBar({
 				)}
 			</div>
 			{goal?.detail && (
-				<p className="mt-1 max-h-20 overflow-auto whitespace-pre-wrap break-words text-muted-foreground">
+				<p
+					lang={messageLang(goal.detail)}
+					className="mt-1 max-h-20 overflow-auto whitespace-pre-wrap break-words text-muted-foreground"
+				>
 					{goal.detail}
 				</p>
 			)}

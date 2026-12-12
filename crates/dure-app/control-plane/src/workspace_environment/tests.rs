@@ -26,7 +26,11 @@ async fn provider_child_inherits_the_operation_directory_capability() {
 import os
 target = os.stat(".")
 found = False
-for fd in range(3, 256):
+# The child keeps the backend's descriptor number, which a busy test
+# process can put past any fixed range.
+for fd in map(int, os.listdir("/dev/fd")):
+    if fd < 3:
+        continue
     try:
         stat = os.fstat(fd)
         found = found or (stat.st_dev, stat.st_ino) == (target.st_dev, target.st_ino)

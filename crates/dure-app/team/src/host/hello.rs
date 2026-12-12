@@ -14,35 +14,6 @@ use crate::names::action;
 use crate::policy::{Actor, DenyReason};
 use crate::principal::Standing;
 
-/// What this build does for a member, by the contract's names. An app shows
-/// no control for what is not here.
-pub const FEATURES: &[&str] = &[
-    "conversations.read.v1",
-    "conversations.manage.v1",
-    "messages.post.v1",
-    "threads.v1",
-    "reactions.v1",
-    "mentions.people.v1",
-    "read_state.v1",
-    "members.v1",
-    "join.v1",
-    "watch.v1",
-    "signatures.v1",
-];
-
-/// Checks that this build does everything a request relies on. The first
-/// thing it does not do is named.
-pub fn speaks(requires: &[String]) -> Result<(), Refusal> {
-    let missing = requires
-        .iter()
-        .find(|feature| !FEATURES.contains(&feature.as_str()));
-    missing.map_or(Ok(()), |feature| {
-        Err(Refusal::FeatureMissing {
-            feature: feature.clone(),
-        })
-    })
-}
-
 /// How a host is reached, as it says itself. An app keeps this route, and
 /// not the one of the link it came with.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -73,6 +44,13 @@ pub struct Hello {
 pub struct Greeting {
     pub id: OrgId,
     pub name: String,
+    /// While its host froze it: read-only (D0 6). Not written otherwise.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub frozen: bool,
+    /// While it is frozen, the number of the freeze, which an owner's
+    /// unfreeze answers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub freeze: Option<u64>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -147,6 +125,8 @@ impl Host<'_> {
             organization: Greeting {
                 id: self.organization.clone(),
                 name: charter.name,
+                frozen: self.facts.frozen(),
+                freeze: self.facts.frozen().then(|| self.facts.freezes()),
             },
             host: self.route.clone(),
             you: You {
@@ -159,7 +139,7 @@ impl Host<'_> {
                 .map(|answer| Answered { answer }),
             certificate,
             log: self.facts.head().seq,
-            features: FEATURES.iter().map(|name| Cow::Borrowed(*name)).collect(),
+            features: self.features.iter().copied().map(Cow::Borrowed).collect(),
         })
     }
 }

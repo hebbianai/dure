@@ -10,7 +10,7 @@ import { readProviderConversationRecord } from "@/lib/agents/providerConversatio
 import { providerConversationTargetForAgent } from "@/lib/agents/providerConversationTarget";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import { backgroundWorkSession } from "@/lib/agents/chat/backgroundWork";
-import { t } from "@/lib/i18n";
+import { messageLang, t } from "@/lib/i18n";
 import type { RecentAgentActivity } from "@/lib/spaces/spacesDisplay";
 import { useStore } from "@/store";
 import { PROVIDERS, type Agent } from "@/types";
@@ -123,6 +123,7 @@ export function UnopenedAgentDetails({
 				{recentActivity && (
 					<p
 						data-agent-latest-activity=""
+						lang={messageLang(recentActivity.text)}
 						className="mb-2 whitespace-pre-wrap break-words rounded-md bg-glass-tint-hover px-2 py-1.5 text-meta leading-4 text-sidebar-foreground/85"
 					>
 						{recentActivity.text}

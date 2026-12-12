@@ -6,6 +6,7 @@ use hmux_host::local_discovery::ManifestGeneration;
 use hmux_host::local_discovery::{
     DiscoveredSession, DiscoveryKey, DiscoveryManifest, DiscoveryRoot,
 };
+use hmux_session_protocol::exit::ProviderExitDiagnostic;
 use hmux_session_protocol::{
     FrameBody, Input, InputReceipt, InputReceiptState, Resize, ResizeReceipt, ResizeReceiptState,
     SHARED_TERMINAL_INPUT_CAPABILITY, ScreenSnapshot, ScreenSnapshotProfile,
@@ -84,6 +85,25 @@ impl LocalSession {
     #[must_use]
     pub fn descriptor(&self) -> &SessionDescriptor {
         &self.descriptor
+    }
+
+    /// The descriptor with what only an exact read of this session carries:
+    /// its provider's exit diagnostic, on its recorded failure, held to the
+    /// diagnostic's bounds whichever Host wrote it.
+    #[must_use]
+    pub fn exact_descriptor(&self) -> SessionDescriptor {
+        let mut descriptor = self.descriptor.clone();
+        if let (Some(failure), DiscoveryManifest::Exited(manifest)) =
+            (descriptor.failure.as_mut(), &self.manifest)
+        {
+            failure.provider_diagnostic = manifest
+                .tombstone
+                .failure
+                .as_ref()
+                .and_then(|recorded| recorded.provider_diagnostic.clone())
+                .map(ProviderExitDiagnostic::bounded);
+        }
+        descriptor
     }
 
     /// Non-secret create identity recorded in the exact Host manifest for a
@@ -382,7 +402,10 @@ mod tests {
         ClaimLinkage, ExitedManifest, HostLifetimeIdentity, LocalEndpoint, LocalEndpointKind,
         ManifestCommon, ReadyManifest, SessionClass,
     };
-    use hmux_host::provider_epoch::{ExitTombstone, ProviderExitKind};
+    use hmux_host::provider_epoch::{
+        ExitTombstone, ProviderExitKind, SessionFailureCapsule, SessionFailurePhase,
+        SessionFailureRetryPosture,
+    };
     use hmux_session_protocol::{
         Exit, PROTOCOL_V1, ProcessProof, RuntimeContext, SessionFence, VersionRange,
     };
@@ -503,6 +526,59 @@ mod tests {
         };
         replacement_manifest.common.host_process.start_marker = "replacement".into();
         assert!(!is_same_generation_exit(&ready, &replacement));
+    }
+
+    #[test]
+    fn only_an_exact_read_carries_the_failures_provider_diagnostic_held_to_its_bounds() {
+        let DiscoveryManifest::Ready(ready) = discovered("top-secret-token").manifest else {
+            panic!("fixture must be ready");
+        };
+        let mut exited = exited_after(ready);
+        let DiscoveryManifest::Exited(manifest) = &mut exited else {
+            panic!("fixture must be exited");
+        };
+        let fence = &manifest.tombstone.fence;
+        manifest.tombstone.failure = Some(SessionFailureCapsule {
+            correlation_id: "failure_0123456789abcdef".into(),
+            session_id: fence.session_id.clone(),
+            workspace_id: fence.workspace_id.clone(),
+            terminal_epoch: fence.terminal_epoch.clone(),
+            code: "provider_exited".into(),
+            phase: SessionFailurePhase::ProviderRuntime,
+            summary: "Managed provider exited with status 69.".into(),
+            exit_kind: manifest.tombstone.exit_kind,
+            exit_code: manifest.tombstone.exit.exit_code,
+            occurred_unix_ms: manifest.tombstone.created_unix_ms,
+            retry_posture: SessionFailureRetryPosture::Never,
+            // As a Host that bounds it differently could have written it.
+            provider_diagnostic: Some(ProviderExitDiagnostic {
+                exit_code: Some(0),
+                signal: None,
+                stderr_tail: "\u{1b}[2J".to_owned()
+                    + &(1..=40).map(|n| format!("line {n}\n")).collect::<String>(),
+                stderr_truncated: false,
+            }),
+        });
+        let session = LocalSession::from_manifest(exited).unwrap();
+
+        assert_eq!(
+            session
+                .descriptor()
+                .failure
+                .as_ref()
+                .unwrap()
+                .provider_diagnostic,
+            None
+        );
+        let diagnostic = session
+            .exact_descriptor()
+            .failure
+            .and_then(|failure| failure.provider_diagnostic)
+            .unwrap();
+        assert_eq!(diagnostic.exit_code, Some(0));
+        assert!(diagnostic.stderr_tail.starts_with("line 9\n"));
+        assert!(diagnostic.stderr_tail.ends_with("line 40"));
+        assert!(diagnostic.stderr_truncated);
     }
 
     #[test]

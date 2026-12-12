@@ -6,10 +6,13 @@ use std::io::ErrorKind;
 use std::path::Path;
 use std::time::Duration;
 
+use dure_team::conversation::looks_like;
 use dure_team::id::OrgId;
 use dure_team::principal::OrganizationFacts;
 use rusqlite::config::DbConfig;
-use rusqlite::{Connection, MAIN_DB, OpenFlags, TransactionBehavior, params};
+use rusqlite::functions::FunctionFlags;
+use rusqlite::types::ValueRef;
+use rusqlite::{Connection, MAIN_DB, OpenFlags, OptionalExtension, TransactionBehavior, params};
 
 use crate::error::StoreError;
 use crate::member;
@@ -28,6 +31,12 @@ const MIGRATIONS: &[&str] = &[
     include_str!("schema.sql"),
     include_str!("member/schema.sql"),
     include_str!("message.sql"),
+    include_str!("names.sql"),
+    include_str!("visible_names.sql"),
+    include_str!("looks_by_key.sql"),
+    include_str!("frozen.sql"),
+    include_str!("audit_about.sql"),
+    include_str!("freeze_number.sql"),
 ];
 
 /// Makes the file for a new organization, with `first` writing what it
@@ -159,6 +168,16 @@ fn connect(path: &Path) -> Result<Connection, StoreError> {
     connection.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
     connection.pragma_update(None, "locking_mode", "EXCLUSIVE")?;
     connection.pragma_update(None, "foreign_keys", true)?;
+    // The core's rule for what a name looks like, for the tables to keep it.
+    let flags = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC;
+    // A name some other program wrote that is not UTF-8 is read as well as it
+    // can be: one bad row must not keep the file from opening.
+    connection.create_scalar_function("looks_like", 1, flags, |context| {
+        Ok(match context.get_raw(0) {
+            ValueRef::Text(name) => Some(looks_like(&String::from_utf8_lossy(name))),
+            _ => None,
+        })
+    })?;
     // Each statement is prepared once, for as long as the file is open.
     connection.set_prepared_statement_cache_capacity(sql::ALL.len() + member::statement::ALL.len());
     Ok(connection)
@@ -212,7 +231,23 @@ pub(crate) fn forget(connection: &Connection) -> Result<(), StoreError> {
 /// Brings the tables from `version` to the newest, with `then` in the same
 /// transaction: a file is at one version, whole, or at the one before. When
 /// `then` says no, the file stays as it was.
+///
+/// A step may make a table again that others refer to. SQLite does that with
+/// references unchecked, and cannot stop checking them inside a transaction.
+/// So they are not checked while the steps run, and all of them are checked
+/// before anything is kept.
 fn migrate<T, No>(
+    connection: &mut Connection,
+    version: i64,
+    then: impl FnOnce(&Connection) -> Result<Result<T, No>, StoreError>,
+) -> Result<Result<T, No>, StoreError> {
+    connection.pragma_update(None, "foreign_keys", false)?;
+    let migrated = migrate_unchecked(connection, version, then);
+    connection.pragma_update(None, "foreign_keys", true)?;
+    migrated
+}
+
+fn migrate_unchecked<T, No>(
     connection: &mut Connection,
     version: i64,
     then: impl FnOnce(&Connection) -> Result<Result<T, No>, StoreError>,
@@ -224,8 +259,12 @@ fn migrate<T, No>(
     transaction.pragma_update(None, "application_id", APPLICATION_ID)?;
     transaction.pragma_update(None, "user_version", MIGRATIONS.len() as i64)?;
     let made = then(&transaction)?;
-    if made.is_ok() {
-        transaction.commit()?;
+    let check = "PRAGMA foreign_key_check";
+    let broken = transaction.query_row(check, [], |row| row.get::<_, String>(0));
+    match broken.optional()? {
+        Some(table) => return Err(StoreError::corrupt("a reference", table)),
+        None if made.is_ok() => transaction.commit()?,
+        None => {}
     }
     Ok(made)
 }

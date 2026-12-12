@@ -102,6 +102,57 @@ fn the_screen_publishes() {
         },
         json!({ "type": "remote_rows", "id": "r-1", "detail": "unreachable" }),
     );
+    is(
+        FromScreen::AlertRules {
+            rules: AlertRules {
+                managed_agent_done: true,
+            },
+        },
+        json!({ "type": "alert_rules", "rules": { "managed_agent_done": true } }),
+    );
+    // A rule the screen does not name is off.
+    assert_eq!(
+        serde_json::from_value::<FromScreen>(json!({ "type": "alert_rules", "rules": {} }))
+            .unwrap(),
+        FromScreen::AlertRules {
+            rules: AlertRules::default()
+        }
+    );
+}
+
+/// A hub before the alert rules reads them as a message it does not know.
+#[test]
+fn a_hub_before_the_alert_rules_reads_them_as_unknown() {
+    /// `FromScreen` as that hub has it.
+    #[derive(Deserialize)]
+    #[serde(tag = "type", rename_all = "snake_case")]
+    #[allow(dead_code)]
+    enum Before {
+        Layout {
+            layout: SidebarLayout,
+        },
+        LaunchOffer {
+            offer: HubLaunchOffer,
+        },
+        RemoteRows {
+            id: String,
+            #[serde(flatten)]
+            rows: RemoteRows,
+        },
+        #[serde(other)]
+        Unknown,
+    }
+    let rules = FromScreen::AlertRules {
+        rules: AlertRules {
+            managed_agent_done: true,
+        },
+    };
+    let framed = frame::encode(&rules, MAX_CONTROL_BYTES).unwrap();
+    let bytes = frame::read_bytes(&mut framed.as_slice(), MAX_CONTROL_BYTES).unwrap();
+    assert!(matches!(
+        serde_json::from_slice::<Before>(&bytes).unwrap(),
+        Before::Unknown
+    ));
 }
 
 #[test]

@@ -62,6 +62,12 @@ pub(crate) fn counted_for(key: &CounterKey) -> (&str, &str) {
     )
 }
 
+/// The reason in the first column.
+pub(crate) fn denial(row: &Row<'_>) -> Result<Denial, StoreError> {
+    let name: String = row.get(0)?;
+    Denial::try_from(name).map_err(|why| StoreError::corrupt("denied", why))
+}
+
 /// The id in the first column.
 pub(crate) fn id<T>(row: &Row<'_>) -> Result<T, StoreError>
 where
@@ -269,6 +275,7 @@ pub(crate) fn audit_entry(row: &Row<'_>, scope: &Scope) -> Result<AuditEntry, St
                 .map(Denial::try_from)
                 .transpose()
                 .map_err(|why| StoreError::corrupt("denied", why))?,
+            about: maybe_token(row, "about")?,
         },
     })
 }

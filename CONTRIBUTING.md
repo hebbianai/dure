@@ -345,7 +345,7 @@ independently, and every reader refuses a list longer than its own limit.
   learn the larger limit first, and builds advertise more only once those
   readers are in use.
 - A new subsystem takes one capability and negotiates its finer features inside
-  its own contract, as the planned `team.v1` and `phone_hub.v1` do. A new
+  its own contract, as `phone_hub.v1` does and the planned `team.v1` will. A new
   feature of an existing operation takes its own capability only when an older
   backend would refuse or misread the request without it.
 - `scripts/backend-capability-limits.test.mjs` keeps two slots free and states

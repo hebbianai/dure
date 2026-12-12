@@ -89,6 +89,8 @@ function actions(): TeamFlowsActions {
 		freeze: vi.fn(async () => TAKEN),
 		unfreeze: vi.fn(async () => TAKEN),
 		deleteHosted: vi.fn(async () => TAKEN),
+		forget: vi.fn(async () => TAKEN),
+		readHosting: vi.fn(async () => {}),
 	};
 }
 
@@ -170,6 +172,40 @@ describe("Settings → Workspaces", () => {
 			);
 		});
 		expect(acts.deleteHosted).toHaveBeenCalledWith("o-harbor");
+	});
+
+	it("offers to forget a workspace here only once this device can't manage it, after asking in place", async () => {
+		show();
+		expect(
+			within(section("Harbor")).queryByRole("button", {
+				name: t("team.flows.settings.forget"),
+			}),
+		).toBeNull();
+		cleanup();
+		const acts = show(
+			snapshot({ workspaces: [{ ...HARBOR, stranded: { because: "hosted_elsewhere" } }] }),
+		);
+		// What the hub says was read again as the page opened.
+		expect(acts.readHosting).toHaveBeenCalledOnce();
+		// Why it is offered, in the workspace's facts.
+		expect(within(section("Harbor")).getByText(new RegExp(t("team.flows.settings.hostedElsewhere")))).toBeTruthy();
+		fireEvent.click(
+			within(section("Harbor")).getByRole("button", {
+				name: t("team.flows.settings.forget"),
+			}),
+		);
+		const asked = screen.getByRole("alertdialog", {
+			name: t("team.flows.settings.forgetQuestion", { name: "Harbor" }),
+		});
+		await act(async () => {
+			fireEvent.click(
+				within(asked).getByRole("button", {
+					name: t("team.flows.settings.forget"),
+				}),
+			);
+		});
+		expect(acts.forget).toHaveBeenCalledWith("o-harbor");
+		expect(acts.deleteHosted).not.toHaveBeenCalled();
 	});
 
 	it("unfreezes at once for an owner who can manage, and not for anyone else", async () => {
@@ -455,6 +491,17 @@ describe("Settings → Mobile's Start over", () => {
 		expect(document.getElementById(describedBy)?.textContent).toContain(
 			t("team.flows.hosting.startOver", { names: "Harbor" }),
 		);
+	});
+
+	it("offers to create or join a workspace where there is none yet, the only way in", () => {
+		show(snapshot({ workspaces: [], hosted: [] }));
+		expect(screen.getByText(t("team.flows.settings.empty"))).toBeTruthy();
+		fireEvent.click(screen.getByRole("button", { name: t("team.flows.start.create") }));
+		// Settings closes first: the flow is a dialog of its own.
+		expect(onClose).toHaveBeenCalled();
+		expect(useTeamFlowsView.getState().dialog).toMatchObject({ kind: "create" });
+		fireEvent.click(screen.getByRole("button", { name: t("team.flows.start.join") }));
+		expect(useTeamFlowsView.getState().dialog).toMatchObject({ kind: "join" });
 	});
 
 	it("says nothing more where no team source is mounted or nothing is hosted", () => {

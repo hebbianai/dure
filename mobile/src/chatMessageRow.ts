@@ -5,7 +5,7 @@ import iconImage from "./assets/icon-image.svg";
 import { codeBlock, type CopyText } from "./chatCodeBlock";
 import { type ChatBlock, type ChatInline, chatBlocks } from "./chatMarkdown";
 import { element, glyph } from "./dom";
-import { t } from "./i18n";
+import { messageLang, t } from "./i18n";
 
 function inline(spans: readonly ChatInline[]): Node[] {
   return spans.map((span) => {
@@ -54,10 +54,23 @@ export function messageRow(
 ): HTMLElement {
   const row = element("div", `chat__row chat__row--${role}`);
   const bubble = element("div", "chat__bubble");
+  // The words carry their own language where the phone's would wrap them
+  // wrong (`messageLang`); the bubble's pictures, code and notes keep the
+  // phone's.
+  const lang = messageLang(text);
+  const words = (node: HTMLElement) => {
+    if (lang) node.lang = lang;
+    return node;
+  };
   if (images) bubble.append(images);
   if (files.length > 0) bubble.append(attachedFiles(files));
-  if (role === "agent") bubble.append(...chatBlocks(text).map((item) => block(item, copyText)));
-  else if (text.trim() !== "") bubble.append(element("p", "chat__p", text));
+  if (role === "agent")
+    bubble.append(
+      ...chatBlocks(text).map((item) =>
+        item.kind === "code" ? block(item, copyText) : words(block(item, copyText)),
+      ),
+    );
+  else if (text.trim() !== "") bubble.append(words(element("p", "chat__p", text)));
   else if (images) bubble.classList.add("chat__bubble--pictures");
   if (truncated) bubble.append(element("p", "chat__truncated", t("chat.truncated")));
   row.append(bubble);

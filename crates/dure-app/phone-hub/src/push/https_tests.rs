@@ -94,7 +94,10 @@ fn a_signed_request_is_posted_as_json_and_answered_with_its_status() {
         ("HTTP/1.1 410 Gone\r\ncontent-length: 0\r\n\r\n", 410),
     ] {
         let service = Service::answering(answer);
-        assert_eq!(service.trusted().post(&service.url, &request()), Ok(status));
+        assert_eq!(
+            service.trusted().post(&service.url, &request()),
+            Ok(Answer::from(status))
+        );
         let (head, body) = service.requests.recv().unwrap();
         assert!(head.starts_with("POST /v1/send HTTP/1.1\r\n"), "{head}");
         let head = head.to_ascii_lowercase();
@@ -115,9 +118,27 @@ fn a_redirect_is_an_answer_and_is_not_followed() {
     let service = Service::answering(
         "HTTP/1.1 307 Temporary Redirect\r\nlocation: /elsewhere\r\ncontent-length: 0\r\n\r\n",
     );
-    assert_eq!(service.trusted().post(&service.url, &request()), Ok(307));
+    assert_eq!(
+        service.trusted().post(&service.url, &request()),
+        Ok(Answer::from(307))
+    );
     service.requests.recv().unwrap();
     assert!(service.requests.try_recv().is_err());
+}
+
+/// A service that is too busy says when to try again, and the answer keeps it.
+#[test]
+fn a_rate_limited_answer_says_when_to_try_again() {
+    let service = Service::answering(
+        "HTTP/1.1 429 Too Many Requests\r\nretry-after: 42\r\ncontent-length: 0\r\n\r\n",
+    );
+    assert_eq!(
+        service.trusted().post(&service.url, &request()),
+        Ok(Answer {
+            status: 429,
+            retry_after: Some(Duration::from_secs(42)),
+        })
+    );
 }
 
 #[test]

@@ -11,11 +11,9 @@ import {
 } from "@/components/team/flows/TeamFlowsContext";
 import {
 	DialogDescription,
-	DialogFooter,
 	DialogHeader,
 	DialogTitle,
 } from "@/components/ui/dialog";
-import { ConfirmationButton } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { t } from "@/lib/i18n";
 import type {
@@ -94,27 +92,22 @@ function CreateForm({
 	// The client id and the next step live only here: the dialog holds.
 	const { busy, notice, run } = useFlowRequest({ holds: true });
 	const { hosting } = snapshot;
-	// A create under way keeps its form until it answers.
-	if (!hosting.available && !busy) {
-		return (
-			<>
-				<DialogHeader>
-					<DialogTitle>{t("team.flows.create.title")}</DialogTitle>
-				</DialogHeader>
-				<TeamInlineNotice notice={{ reason: hosting.reason }} />
-				{notice && <TeamInlineNotice notice={notice} />}
-				<DialogFooter>
-					<ConfirmationButton variant="glass" onClick={close}>
-						{t("common.close")}
-					</ConfirmationButton>
-				</DialogFooter>
-			</>
-		);
-	}
+	// Why this computer can't host, when that is known before Create: the
+	// form stays, says so, and Create waits until it can.
+	const blocked = hosting.available ? undefined : hosting.reason;
+	// What the last request answered, and what the hub says now, once each.
+	const shown = [
+		...(notice ? [notice] : []),
+		...(blocked && blocked !== notice?.reason ? [{ reason: blocked }] : []),
+	];
+	const openPage = (page: "mobile") => {
+		close();
+		openSettingsPage(page);
+	};
 	const phones = hosting.available ? hosting.phones : [];
 	const ready = name.trim() !== "" && displayName.trim() !== "";
 	const create = () => {
-		if (!ready) return;
+		if (!ready || blocked !== undefined) return;
 		const named = { name: name.trim(), displayName: displayName.trim() };
 		const draft = {
 			...named,
@@ -180,13 +173,15 @@ function CreateForm({
 					</Fact>
 				)}
 			</div>
-			{notice && <TeamInlineNotice notice={notice} />}
+			{shown.map((each) => (
+				<TeamInlineNotice key={each.reason} notice={each} onOpenPage={openPage} />
+			))}
 			<DialogActionFooter
 				onCancel={close}
 				confirmLabel={t("team.flows.create.confirm")}
 				busyLabel={t("team.flows.confirming")}
 				busy={busy}
-				disabled={!ready}
+				disabled={!ready || blocked !== undefined}
 				onConfirm={create}
 			/>
 		</>

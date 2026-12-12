@@ -11,6 +11,10 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TryRecvError, sync
 use std::thread;
 use std::time::{Duration, Instant};
 
+use dure_team::redact::redact;
+use hmux_runtime_contract::leave_provider_exit_diagnostic;
+use hmux_session_protocol::exit::ProviderExitDiagnostic;
+use hmux_session_protocol::provider_exit_diagnostic::PROVIDER_EXIT_STDERR_MAX_BYTES;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
@@ -19,7 +23,9 @@ const PREFIX_BYTES: usize = 20;
 const MAX_FRAME_BYTES: usize = 256 * 1024;
 const MAX_METADATA_BYTES: usize = 16 * 1024;
 const MAX_STREAM_BYTES: usize = 64 * 1024;
-const MAX_STDERR_BYTES: usize = 2 * 1024;
+/// How much of Claude's stderr the relay keeps: twice what its exit
+/// diagnostic shows, so a secret is taken out whole before that is cut.
+const STDERR_TAIL_BYTES: usize = 2 * PROVIDER_EXIT_STDERR_MAX_BYTES;
 const HOST_EVENT_CAPACITY: usize = 16;
 const CHILD_EXIT_GRACE: Duration = Duration::from_secs(2);
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
@@ -87,6 +93,7 @@ struct HostStop {
 pub struct RelayCompletion {
     status: ExitStatus,
     stop: Option<HostStop>,
+    stderr: StderrTail,
 }
 
 impl RelayCompletion {
@@ -110,6 +117,20 @@ impl RelayCompletion {
             (_, Some(signal)) => 128 + signal,
             _ => UNREQUESTED_CLEAN_EXIT_STATUS,
         }
+    }
+
+    /// What Hmux keeps with the session's failure: Claude's own status or
+    /// signal and the last lines of its stderr, with what looks like a
+    /// credential taken out.
+    #[must_use]
+    pub fn exit_diagnostic(&self) -> ProviderExitDiagnostic {
+        ProviderExitDiagnostic::from_stderr_tail(
+            self.status.code(),
+            signal_name(self.status.signal()).ok().flatten(),
+            &String::from_utf8_lossy(&self.stderr.bytes),
+            self.stderr.truncated,
+            |text| redact(text).text,
+        )
     }
 }
 
@@ -561,6 +582,7 @@ enum StdoutEvent {
     Failed,
 }
 
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 struct StderrTail {
     bytes: Vec<u8>,
     truncated: bool,
@@ -686,7 +708,7 @@ fn spawn_stdout_reader(mut stdout: impl Read + Send + 'static) -> Receiver<Stdou
 fn spawn_stderr_reader(mut stderr: impl Read + Send + 'static) -> Receiver<StderrTail> {
     let (sender, receiver) = sync_channel(1);
     thread::spawn(move || {
-        let mut tail = Vec::with_capacity(MAX_STDERR_BYTES);
+        let mut tail = Vec::with_capacity(STDERR_TAIL_BYTES);
         let mut truncated = false;
         let mut buffer = [0_u8; 4096];
         loop {
@@ -705,16 +727,16 @@ fn spawn_stderr_reader(mut stderr: impl Read + Send + 'static) -> Receiver<Stder
 }
 
 fn append_stderr(tail: &mut Vec<u8>, bytes: &[u8], truncated: &mut bool) {
-    if bytes.len() >= MAX_STDERR_BYTES {
+    if bytes.len() >= STDERR_TAIL_BYTES {
         tail.clear();
-        tail.extend_from_slice(&bytes[bytes.len() - MAX_STDERR_BYTES..]);
+        tail.extend_from_slice(&bytes[bytes.len() - STDERR_TAIL_BYTES..]);
         *truncated = true;
         return;
     }
     let overflow = tail
         .len()
         .saturating_add(bytes.len())
-        .saturating_sub(MAX_STDERR_BYTES);
+        .saturating_sub(STDERR_TAIL_BYTES);
     if overflow > 0 {
         tail.drain(..overflow);
         *truncated = true;
@@ -1104,6 +1126,8 @@ fn run_session(
                 }
             }
         }
+        // Claude's stderr is kept for Hmux's record of the session's
+        // failure (`RelayCompletion::exit_diagnostic`), never sent to the host.
         if let (Some(status), true, Some(tail), None) = (
             exit_status,
             stdout_eof,
@@ -1116,16 +1140,13 @@ fn run_session(
                 FrameKind::Exit,
                 next_sequence(&mut state.relay_sequence)?,
                 identity,
-                metadata_map(json!({
-                    "code": status.code(),
-                    "signal": signal,
-                    "stderrTruncated": tail.truncated,
-                })),
-                &tail.bytes,
+                metadata_map(json!({ "code": status.code(), "signal": signal })),
+                &[],
             )?;
             return Ok(RelayCompletion {
                 status,
                 stop: state.stop,
+                stderr: tail.clone(),
             });
         }
 
@@ -1172,12 +1193,15 @@ pub fn run_from_arguments(
         .map_err(|_| RelayError::contract("endpoint_accept_failed"));
     let _ = fs::remove_file(&options.endpoint);
     let (stream, _) = result?;
-    run_session(
+    let completion = run_session(
         stream,
         &options.identity,
         &capability,
         &options.capability_file,
-    )
+    )?;
+    // Without it, Hmux records the session's failure all the same.
+    let _ = leave_provider_exit_diagnostic(&completion.exit_diagnostic());
+    Ok(completion)
 }
 
 #[cfg(test)]
@@ -1226,17 +1250,17 @@ mod tests {
     fn stderr_tail_is_bounded_to_the_latest_bytes() {
         let mut tail = Vec::new();
         let mut truncated = false;
-        append_stderr(&mut tail, &[b'a'; MAX_STDERR_BYTES], &mut truncated);
+        append_stderr(&mut tail, &[b'a'; STDERR_TAIL_BYTES], &mut truncated);
         append_stderr(&mut tail, &[b'b'; 16], &mut truncated);
-        assert_eq!(tail.len(), MAX_STDERR_BYTES);
+        assert_eq!(tail.len(), STDERR_TAIL_BYTES);
         assert!(truncated);
         assert!(
-            tail[..MAX_STDERR_BYTES - 16]
+            tail[..STDERR_TAIL_BYTES - 16]
                 .iter()
                 .all(|byte| *byte == b'a')
         );
         assert!(
-            tail[MAX_STDERR_BYTES - 16..]
+            tail[STDERR_TAIL_BYTES - 16..]
                 .iter()
                 .all(|byte| *byte == b'b')
         );
@@ -1394,14 +1418,25 @@ mod tests {
             (signaled(libc::SIGKILL), None, 128 + libc::SIGKILL),
             (signaled(libc::SIGHUP), None, 128 + libc::SIGHUP),
         ] {
-            let completion = RelayCompletion { status, stop };
+            let completion = RelayCompletion {
+                status,
+                stop,
+                stderr: StderrTail::default(),
+            };
             assert_eq!(completion.exit_code(), exit_code, "{completion}");
         }
     }
 
     #[test]
     fn the_completion_line_names_how_claude_ended_and_who_asked() {
-        let line = |status, stop| RelayCompletion { status, stop }.to_string();
+        let line = |status, stop| {
+            RelayCompletion {
+                status,
+                stop,
+                stderr: StderrTail::default(),
+            }
+            .to_string()
+        };
         assert_eq!(
             line(exited(0), None),
             "Claude exited with code 0 without a stop request from its host"
@@ -1495,10 +1530,43 @@ mod tests {
                 panic!("relay closed before Exit");
             };
             if frame.kind == FrameKind::Exit {
+                assert!(frame.payload.is_empty(), "Claude's stderr reached its host");
                 break;
             }
         }
         relay.join().unwrap().unwrap()
+    }
+
+    #[test]
+    fn the_exit_diagnostic_keeps_claudes_status_and_last_stderr_lines_without_secrets() {
+        let completion = relay_session(
+            "printf 'starting\\nAuthorization: Bearer a1b2c3d4e5f6g7h8\\nANTHROPIC_API_KEY=sk-ant-a1B2c3D4e5F6g7H8i9J0k1L2\\nkey \\033[1msk-ant-b1C2d3E4f5G6h7I8j9K0l1M2\\033[0m\\nfatal: \\033[31mgone\\033[0m\\n' >&2\nexit 0",
+            |_| {},
+        );
+        let diagnostic = completion.exit_diagnostic();
+        assert_eq!(diagnostic.exit_code, Some(0));
+        assert_eq!(diagnostic.signal, None);
+        assert_eq!(
+            diagnostic.stderr_tail,
+            "starting\nAuthorization: Bearer [redacted]\nANTHROPIC_API_KEY=[redacted]\nkey [redacted]\nfatal: gone"
+        );
+        assert!(!diagnostic.stderr_truncated);
+    }
+
+    #[test]
+    fn the_exit_diagnostic_names_the_signal_and_keeps_only_whole_lines_of_a_cut_tail() {
+        let completion = relay_session(
+            "awk 'BEGIN { for (i = 1; i <= 2000; i++) printf \"line %d of a long stderr\\n\", i > \"/dev/stderr\" }'\nkill -9 $$",
+            |_| {},
+        );
+        let diagnostic = completion.exit_diagnostic();
+        assert_eq!(diagnostic.exit_code, None);
+        assert_eq!(diagnostic.signal.as_deref(), Some("SIGKILL"));
+        assert!(diagnostic.stderr_truncated);
+        let lines = diagnostic.stderr_tail.lines().collect::<Vec<_>>();
+        assert_eq!(lines.len(), 32);
+        assert_eq!(lines[0], "line 1969 of a long stderr");
+        assert_eq!(lines[31], "line 2000 of a long stderr");
     }
 
     #[test]

@@ -1,163 +1,127 @@
 //! Wakes the recovery owner for native terminal Agents.
 //!
 //! A Chat Agent's failure arrives as a conversation notification. A native
-//! terminal's failure lives only in its Hmux Host, so this scanner probes the
-//! Hosts of open native Agents whose provider switches accounts or continues
-//! after a reset, in bounded batches, and sends the owner each Agent that shows
-//! a settled failure another account can continue: a limit, or a sign-in that
-//! expired. It decides nothing: the owner inspects the exact Host again under
-//! its per-Agent order before any attempt exists. The same probe also watches
-//! the runtimes a switch started that the owner waits on, such as at a
-//! question only a person can answer, and wakes the owner when one changes.
+//! terminal's failure lives only in its Hmux Host, so this reader of the Host
+//! pass reads the Hosts of open native Agents whose provider switches
+//! accounts or continues after a reset, and sends the owner each Agent that
+//! shows a settled failure another account can continue: a limit, or a
+//! sign-in that expired. It decides nothing: the owner inspects the exact
+//! Host again under its per-Agent order before any attempt exists. The same
+//! readings also watch the runtimes a switch started that the owner waits on,
+//! such as at a question only a person can answer, and wake the owner when
+//! one changes. Agents the pass lists for other readers are not its own.
 
 use std::collections::BTreeSet;
-use std::sync::Arc;
 
-use dure_app::{AgentCheckpointBindingAuthorityV1, AgentIdV1, DomainStore};
-use dure_app_sqlite::NativeRecoveryCandidateV1;
-use serde::Deserialize;
+use dure_app::{AgentCheckpointBindingAuthorityV1, AgentIdV1};
+use dure_app_sqlite::NativeTerminalAgentV1;
 use tokio::sync::mpsc;
-use tokio::time::{Duration, MissedTickBehavior};
 
+use crate::ServiceState;
 use crate::hmux_session_inspection::AgentRuntimeState;
-use crate::{ServiceState, query_hmux_sessions};
-
-const SCAN_INTERVAL: Duration = Duration::from_secs(15);
-/// One probe batch, the most targets `hmux session probe-batch` takes.
-const SCAN_PAGE: u32 = hmux_client::MAX_EXACT_SESSION_PROBE_TARGETS as u32;
-/// Shared by discovery and the batch's probes, inside the query timeout.
-const PROBE_BUDGET_MS: &str = "2000";
+use crate::host_pass::{HostReader, HostReading};
 
 /// One Host failure episode already sent to the owner by this process.
 type Episode = (AgentIdV1, String, String);
 
-pub(crate) async fn scan_native_failures(
-    state: Arc<ServiceState>,
+/// Recovery's reader of the Host pass.
+pub(crate) struct NativeFailures {
     wake: mpsc::UnboundedSender<AgentIdV1>,
-) {
-    let mut sent = BTreeSet::new();
-    let mut timer = tokio::time::interval(SCAN_INTERVAL);
-    timer.set_missed_tick_behavior(MissedTickBehavior::Delay);
-    while !wake.is_closed() {
-        timer.tick().await;
-        if !state.is_mutation_authority() {
-            continue;
-        }
-        if let Err(code) = scan(&state, &wake, &mut sent).await {
-            eprintln!("Dure native account recovery scan failed: {code}");
+    sent: BTreeSet<Episode>,
+    /// The open episodes this pass read.
+    failing: BTreeSet<Episode>,
+    /// The Agents of this pass whose switched runtime the owner waits on.
+    watched: BTreeSet<AgentIdV1>,
+}
+
+impl NativeFailures {
+    pub(crate) fn new(wake: mpsc::UnboundedSender<AgentIdV1>) -> Self {
+        Self {
+            wake,
+            sent: BTreeSet::new(),
+            failing: BTreeSet::new(),
+            watched: BTreeSet::new(),
         }
     }
 }
 
+impl HostReader for NativeFailures {
+    fn wants(
+        &mut self,
+        state: &ServiceState,
+        agent: &NativeTerminalAgentV1,
+        authority: Option<&AgentCheckpointBindingAuthorityV1>,
+    ) -> bool {
+        if !agent.recovery_candidate {
+            return false;
+        }
+        // An unfinished attempt is the owner's until it settles, and is only
+        // probed while the owner waits for its Host to change.
+        if agent.unfinished_attempt {
+            if !authority.is_some_and(|authority| {
+                state
+                    .native_recovery_watches
+                    .watches(&agent.agent_id, &authority.terminal_epoch)
+            }) {
+                let _ = self.wake.send(agent.agent_id.clone());
+                return false;
+            }
+            self.watched.insert(agent.agent_id.clone());
+        }
+        true
+    }
+
+    fn read(&mut self, state: &ServiceState, reading: &HostReading) {
+        if self.watched.contains(&reading.agent_id) {
+            if !state
+                .native_recovery_watches
+                .saw(&reading.agent_id, reading.runtime.revision())
+            {
+                let _ = self.wake.send(reading.agent_id.clone());
+            }
+            return;
+        }
+        let Some(attention_id) = recoverable_failure(&reading.runtime) else {
+            return;
+        };
+        let episode = (
+            reading.agent_id.clone(),
+            reading.terminal_epoch().to_owned(),
+            attention_id,
+        );
+        if !self.sent.contains(&episode) {
+            let _ = self.wake.send(episode.0.clone());
+        }
+        self.failing.insert(episode);
+    }
+
+    fn finish(&mut self, complete: bool) {
+        let failing = std::mem::take(&mut self.failing);
+        self.watched.clear();
+        // Each episode is sent at most once per process; one that ended is
+        // forgotten, so the set only holds failures that are still open.
+        if complete {
+            self.sent = failing;
+        }
+    }
+}
+
+/// One pass with recovery as its only reader.
+#[cfg(test)]
 pub(crate) async fn scan(
     state: &ServiceState,
     wake: &mpsc::UnboundedSender<AgentIdV1>,
     sent: &mut BTreeSet<Episode>,
 ) -> Result<(), &'static str> {
-    let mut failing = BTreeSet::new();
-    let mut after = None;
-    loop {
-        let page = state
-            .store
-            .agent_native_recovery_candidates(after.as_ref(), SCAN_PAGE)
-            .await
-            .map_err(|_| "agent_recovery_store_failed")?;
-        let complete = page.len() < SCAN_PAGE as usize;
-        after = page.last().map(|candidate| candidate.agent_id.clone());
-        let mut targets = Vec::new();
-        let mut watched = BTreeSet::new();
-        for NativeRecoveryCandidateV1 {
-            agent_id,
-            unfinished_attempt,
-        } in page
-        {
-            let authority = state
-                .store
-                .agent_checkpoint_binding_authority(&agent_id)
-                .await
-                .map_err(|_| "agent_recovery_store_failed")?;
-            // An unfinished attempt is the owner's until it settles, and is
-            // only probed while the owner waits for its Host to change.
-            if unfinished_attempt {
-                if !authority.as_ref().is_some_and(|authority| {
-                    state
-                        .native_recovery_watches
-                        .watches(&agent_id, &authority.terminal_epoch)
-                }) {
-                    let _ = wake.send(agent_id);
-                    continue;
-                }
-                watched.insert(agent_id.clone());
-            }
-            targets.extend(authority.map(|authority| (agent_id, authority)));
-        }
-        for (agent_id, terminal_epoch, runtime) in probe(state, &targets).await? {
-            if watched.contains(&agent_id) {
-                if !state
-                    .native_recovery_watches
-                    .saw(&agent_id, runtime.revision())
-                {
-                    let _ = wake.send(agent_id);
-                }
-                continue;
-            }
-            let Some(attention_id) = recoverable_failure(&runtime) else {
-                continue;
-            };
-            let episode = (agent_id, terminal_epoch, attention_id);
-            if !sent.contains(&episode) {
-                let _ = wake.send(episode.0.clone());
-            }
-            failing.insert(episode);
-        }
-        if complete {
-            break;
-        }
-    }
-    // Each episode is sent at most once per process; one that ended is
-    // forgotten, so the set only holds failures that are still open.
-    *sent = failing;
-    Ok(())
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ProbeBatchReceipt {
-    results: Vec<ProbeReceipt>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ProbeReceipt {
-    session_id: String,
-    workspace_id: String,
-    status: String,
-    runner_principal: Option<String>,
-    runner_instance: Option<String>,
-    channel_epoch: Option<String>,
-    host_instance_id: Option<String>,
-    terminal_epoch: Option<String>,
-    /// Read on its own, so one Host's unreadable state hides only its own
-    /// failure instead of the whole batch.
-    agent_runtime_state: Option<serde_json::Value>,
-}
-
-impl ProbeReceipt {
-    /// The healthy probe of exactly this checkpoint's Host generation.
-    fn observes(&self, authority: &AgentCheckpointBindingAuthorityV1) -> bool {
-        self.status == "healthy"
-            && self.session_id == authority.binding.session_id
-            && self.workspace_id == authority.runtime_workspace_id
-            && self.runner_principal.as_deref() == Some(authority.runner_principal.as_str())
-            && self.runner_instance.as_deref() == Some(authority.runner_instance.as_str())
-            && self.channel_epoch.as_deref() == Some(authority.channel_epoch.as_str())
-            && self.host_instance_id.as_deref() == Some(authority.host_instance_id.as_str())
-            && self.terminal_epoch.as_deref() == Some(authority.terminal_epoch.as_str())
-    }
-
-    fn runtime(&self) -> Option<AgentRuntimeState> {
-        serde_json::from_value(self.agent_runtime_state.clone()?).ok()
-    }
+    let mut failures = NativeFailures {
+        sent: std::mem::take(sent),
+        ..NativeFailures::new(wake.clone())
+    };
+    let outcome = crate::host_pass::HostPass::default()
+        .read(state, &mut [&mut failures as &mut dyn HostReader])
+        .await;
+    *sent = failures.sent;
+    outcome
 }
 
 /// The open episode this state shows whose failure another account can
@@ -168,78 +132,20 @@ fn recoverable_failure(runtime: &AgentRuntimeState) -> Option<String> {
     runtime.attention_id().map(str::to_owned)
 }
 
-/// Probes one batch of exact Hosts and returns what each shows of its agent,
-/// with its generation. A Host the batch cannot reach shows nothing.
-async fn probe(
-    state: &ServiceState,
-    targets: &[(AgentIdV1, AgentCheckpointBindingAuthorityV1)],
-) -> Result<Vec<(AgentIdV1, String, AgentRuntimeState)>, &'static str> {
-    if targets.is_empty() {
-        return Ok(Vec::new());
-    }
-    let selectors = targets
-        .iter()
-        .map(|(_, authority)| {
-            serde_json::json!({
-                "sessionId": authority.binding.session_id,
-                "workspaceId": authority.runtime_workspace_id,
-            })
-        })
-        .collect::<Vec<_>>();
-    let Ok(value) = query_hmux_sessions(
-        &state.hmux_identity,
-        &[
-            "session".into(),
-            "probe-batch".into(),
-            "--targets-json".into(),
-            serde_json::Value::Array(selectors).to_string(),
-            "--probe-budget-ms".into(),
-            PROBE_BUDGET_MS.into(),
-            "--include-runtime-state".into(),
-        ],
-    )
-    .await
-    else {
-        return Ok(Vec::new());
-    };
-    let receipt: ProbeBatchReceipt =
-        serde_json::from_value(value).map_err(|_| "hmux_session_payload_invalid")?;
-    Ok(targets
-        .iter()
-        .filter_map(|(agent_id, authority)| {
-            let probe = receipt
-                .results
-                .iter()
-                .find(|probe| probe.observes(authority))?;
-            Some((
-                agent_id.clone(),
-                probe.terminal_epoch.clone()?,
-                probe.runtime()?,
-            ))
-        })
-        .collect())
-}
-
 #[cfg(test)]
 mod tests {
+    use dure_app::{
+        AgentNativeTurnFailureV1, AgentRecoveryStopV1, AgentRecoveryStore, AgentTurnFailureReasonV1,
+    };
+
+    use super::super::target_wait::TargetFacts;
     use super::*;
+    use crate::hmux_session_inspection::HmuxSessionInspection;
+    use crate::host_pass::HostPass;
+    use crate::host_pass::tests::{FakeHosts, RECOVERING, resting, usage_limit};
 
     fn failure(state: serde_json::Value) -> Option<String> {
-        let probe: ProbeReceipt = serde_json::from_value(serde_json::json!({
-            "sessionId": "session-1",
-            "workspaceId": "workspace-1",
-            "liveness": "alive",
-            "status": "healthy",
-            "runnerPrincipal": "principal",
-            "runnerInstance": "instance",
-            "channelEpoch": "1",
-            "hostInstanceId": "host",
-            "terminalEpoch": "terminal-1",
-            "outputSequence": "9",
-            "agentRuntimeState": state,
-        }))
-        .unwrap();
-        recoverable_failure(&probe.runtime()?)
+        recoverable_failure(&serde_json::from_value(state).ok()?)
     }
 
     fn runtime_state(attention: &str, detail: Option<(&str, &str)>) -> serde_json::Value {
@@ -286,5 +192,162 @@ mod tests {
             failure(serde_json::json!({ "lifecycle": "sleeping" })),
             None
         );
+    }
+
+    /// The Agents one pass woke the owner for.
+    async fn scan_wakes(hosts: &FakeHosts, sent: &mut BTreeSet<Episode>) -> Vec<String> {
+        let (wake, mut woken) = mpsc::unbounded_channel();
+        scan(&hosts.state, &wake, sent).await.unwrap();
+        drain(&mut woken)
+    }
+
+    /// One pass of a reader that lives across passes, and the Agents it
+    /// woke the owner for.
+    async fn read_with(
+        hosts: &FakeHosts,
+        failures: &mut NativeFailures,
+        woken: &mut mpsc::UnboundedReceiver<AgentIdV1>,
+    ) -> Vec<String> {
+        HostPass::default()
+            .read(&hosts.state, &mut [failures as &mut dyn HostReader])
+            .await
+            .unwrap();
+        drain(woken)
+    }
+
+    fn drain(woken: &mut mpsc::UnboundedReceiver<AgentIdV1>) -> Vec<String> {
+        std::iter::from_fn(|| woken.try_recv().ok())
+            .map(|agent_id| agent_id.as_str().to_owned())
+            .collect()
+    }
+
+    const NOBODY: [&str; 0] = [];
+
+    #[tokio::test]
+    async fn a_failure_wakes_the_owner_once_while_it_stands() {
+        let mut hosts = FakeHosts::new().await;
+        for name in ["a", "b"] {
+            hosts.add(name, RECOVERING).await;
+            hosts.show(name, resting(1));
+        }
+        hosts.show("a", usage_limit("attention-3"));
+        let mut sent = BTreeSet::new();
+        assert_eq!(scan_wakes(&hosts, &mut sent).await, ["a"]);
+        assert_eq!(scan_wakes(&hosts, &mut sent).await, NOBODY);
+        hosts.show("a", usage_limit("attention-4"));
+        assert_eq!(scan_wakes(&hosts, &mut sent).await, ["a"]);
+        // An episode that ended is forgotten.
+        hosts.show("a", resting(5));
+        assert_eq!(scan_wakes(&hosts, &mut sent).await, NOBODY);
+        hosts.show("a", usage_limit("attention-4"));
+        assert_eq!(scan_wakes(&hosts, &mut sent).await, ["a"]);
+        // So is one a pass could not read.
+        hosts.print(None);
+        assert_eq!(scan_wakes(&hosts, &mut sent).await, NOBODY);
+        hosts.show("b", resting(1));
+        assert_eq!(scan_wakes(&hosts, &mut sent).await, ["a"]);
+        // A pass cut short keeps what was sent.
+        hosts.print(Some("{}"));
+        let (wake, _woken) = mpsc::unbounded_channel();
+        assert!(scan(&hosts.state, &wake, &mut sent).await.is_err());
+        hosts.show("b", resting(1));
+        assert_eq!(scan_wakes(&hosts, &mut sent).await, NOBODY);
+    }
+
+    /// The owner's attempt for a usage limit `a` reached at `attention-3`,
+    /// before it settles.
+    async fn unfinished_attempt(hosts: &FakeHosts, agent_id: &AgentIdV1) -> String {
+        let failure = AgentNativeTurnFailureV1 {
+            terminal_epoch: "a-terminal".into(),
+            attention_id: "attention-3".into(),
+            reason: AgentTurnFailureReasonV1::UsageLimit,
+            observed_at_ms: 200,
+            turn_completed_count: Some(1),
+            limit_resets_at_ms: None,
+        };
+        hosts
+            .state
+            .store
+            .prepare_agent_recovery(agent_id, 300, Some(&failure))
+            .await
+            .unwrap()
+            .unwrap()
+            .attempt_id()
+            .to_owned()
+    }
+
+    /// The owner waits on the Host of `a` as it saw it at `revision`.
+    fn watch(hosts: &FakeHosts, agent_id: &AgentIdV1, revision: u32) {
+        let seen: HmuxSessionInspection = serde_json::from_value(serde_json::json!({
+            "schema_version": 1,
+            "session_id": "a-session",
+            "workspace_id": "a-workspace",
+            "session_class": "managed",
+            "lifecycle": "ready",
+            "provider_id": RECOVERING,
+            "runner_principal": "a-runner",
+            "runner_instance": "a-instance",
+            "channel_epoch": "1",
+            "host_instance_id": "a-host",
+            "terminal_epoch": "a-terminal",
+            "output_seq": "9",
+            "health": "healthy",
+            "agentRuntimeState": resting(revision),
+        }))
+        .unwrap();
+        hosts.state.native_recovery_watches.wait(
+            agent_id,
+            "a-terminal",
+            Some((&seen, TargetFacts::of(&seen, true))),
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unfinished_attempt_wakes_the_owner_unprobed_until_the_owner_watches_its_host() {
+        let mut hosts = FakeHosts::new().await;
+        let agent_id = hosts.add("a", RECOVERING).await;
+        hosts.show("a", usage_limit("attention-3"));
+        unfinished_attempt(&hosts, &agent_id).await;
+        let mut sent = BTreeSet::new();
+        assert_eq!(scan_wakes(&hosts, &mut sent).await, ["a"]);
+        assert_eq!(hosts.probes(), Vec::<Vec<String>>::new());
+
+        // The owner waits on the Host as it saw it: only a change wakes it.
+        hosts.show("a", resting(3));
+        watch(&hosts, &agent_id, 3);
+        assert_eq!(scan_wakes(&hosts, &mut sent).await, NOBODY);
+        assert_eq!(hosts.probes(), [["a"]]);
+        hosts.show("a", resting(4));
+        assert_eq!(scan_wakes(&hosts, &mut sent).await, ["a"]);
+    }
+
+    /// A pass forgets which Agents it watched: once the attempt settled, a
+    /// failure of the same Agent is an episode like any other.
+    #[tokio::test]
+    async fn an_agent_watched_in_one_pass_is_read_for_failures_once_its_attempt_settled() {
+        let mut hosts = FakeHosts::new().await;
+        let agent_id = hosts.add("a", RECOVERING).await;
+        hosts.show("a", resting(3));
+        let attempt_id = unfinished_attempt(&hosts, &agent_id).await;
+        watch(&hosts, &agent_id, 3);
+        let (wake, mut woken) = mpsc::unbounded_channel();
+        let mut failures = NativeFailures::new(wake);
+        assert_eq!(read_with(&hosts, &mut failures, &mut woken).await, NOBODY);
+
+        hosts
+            .state
+            .store
+            .stop_agent_recovery(&attempt_id, &AgentRecoveryStopV1::Superseded)
+            .await
+            .unwrap();
+        hosts.state.native_recovery_watches.settle(&agent_id);
+        hosts.show("a", usage_limit("attention-4"));
+        assert_eq!(read_with(&hosts, &mut failures, &mut woken).await, ["a"]);
+        assert_eq!(read_with(&hosts, &mut failures, &mut woken).await, NOBODY);
+        assert!(failures.sent.contains(&(
+            agent_id,
+            "a-terminal".to_owned(),
+            "attention-4".to_owned()
+        )));
     }
 }

@@ -21,6 +21,7 @@
 use dure_phone_hub::roundtrip::{Deliver, PendingRoundTrips, RoundTrip};
 use serde::Serialize;
 use std::sync::Arc;
+use std::time::Duration;
 use tauri::{AppHandle, Emitter as _, Manager as _, Runtime};
 
 /// The one window whose hooks answer the hub. `tauri.conf.json` gives it no
@@ -62,13 +63,17 @@ pub(super) fn round_trip<T: RoundTrip, R: Runtime>(
 }
 
 impl<T: RoundTrip, R: Runtime> ScreenRoundTrip<T, R> {
-    /// Ask the main window, or say at once that nobody can answer.
+    /// Ask the main window, giving it `within` to answer and never more than
+    /// the kind's deadline, or say at once that nobody can answer. A hub in
+    /// this process gives the whole deadline; one the backend hosts gives
+    /// what it has left (`linked.rs`).
     ///
     /// An emit succeeds with no window listening, so it alone cannot tell the
     /// phone that Dure's window is closed; the window has to be looked up.
-    fn ask<Q: Serialize + Clone>(&self, request: Q) -> T {
-        let answer_within_ms = u64::try_from(T::DEADLINE.as_millis()).unwrap_or(u64::MAX);
-        self.pending.ask(|request_id| {
+    pub(super) fn ask<Q: Serialize + Clone>(&self, request: Q, within: Duration) -> T {
+        let within = within.min(T::DEADLINE);
+        let answer_within_ms = u64::try_from(within.as_millis()).unwrap_or(u64::MAX);
+        self.pending.ask(within, |request_id| {
             let dispatch = Dispatch {
                 request_id,
                 answer_within_ms,
@@ -83,7 +88,7 @@ impl<T: RoundTrip, R: Runtime> ScreenRoundTrip<T, R> {
 /// Every kind reaches the screen the same way; what differs is in `T`.
 impl<Q: Serialize + Clone, T: RoundTrip + Send> Deliver<Q, T> for ScreenRoundTrip<T> {
     fn deliver(&self, request: Q) -> T {
-        self.ask(request)
+        self.ask(request, T::DEADLINE)
     }
 }
 
@@ -106,7 +111,7 @@ mod tests {
         let pending = Arc::new(PendingRoundTrips::<T>::default());
         let started = Instant::now();
 
-        let answer = round_trip(app.handle(), &pending).ask(serde_json::json!({}));
+        let answer = round_trip(app.handle(), &pending).ask(serde_json::json!({}), T::DEADLINE);
 
         assert_eq!(answer, T::undeliverable(), "{}", T::PREFIX);
         assert!(
@@ -148,8 +153,10 @@ mod tests {
             assert!(answering.settle(request_id, HubAgentSettingResult::applied()));
         });
 
-        let answer =
-            round_trip(app.handle(), &pending).ask(serde_json::json!({ "agent_id": "agent-1" }));
+        let answer = round_trip(app.handle(), &pending).ask(
+            serde_json::json!({ "agent_id": "agent-1" }),
+            HubAgentSettingResult::DEADLINE,
+        );
 
         assert_eq!(answer, HubAgentSettingResult::applied());
     }
@@ -164,7 +171,8 @@ mod tests {
             .expect("mock secondary window");
         let pending = Arc::new(PendingRoundTrips::<HubAgentSettingResult>::default());
 
-        let answer = round_trip(app.handle(), &pending).ask(serde_json::json!({}));
+        let answer = round_trip(app.handle(), &pending)
+            .ask(serde_json::json!({}), HubAgentSettingResult::DEADLINE);
 
         assert_eq!(answer, HubAgentSettingResult::undeliverable());
     }

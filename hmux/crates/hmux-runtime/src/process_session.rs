@@ -692,19 +692,31 @@ impl OwnedProcessSession {
 /// Performs two fresh, complete process-table censuses for one numeric POSIX
 /// session id. This is valid only after the caller has separately proved the
 /// exact session-leader generation absent. Any member in either census is
-/// live; any observation other than ESRCH is an error, never absence.
+/// live unless it finished exiting and only waits to be reaped; a member
+/// whose exit state cannot be read stays live. Any session observation other
+/// than ESRCH is an error, never absence.
 pub(crate) fn observe_process_session_presence(
     session_leader: u32,
 ) -> io::Result<ProcessSessionPresence> {
     let session_leader = libc::pid_t::try_from(session_leader)
         .map_err(|_| io::Error::other("provider session id is out of range"))?;
-    observe_process_session_presence_with(session_leader, process_ids, process_session)
+    observe_process_session_presence_with(
+        session_leader,
+        process_ids,
+        process_session,
+        |process| {
+            u32::try_from(process)
+                .map_err(|_| io::Error::other("process id is out of range"))
+                .and_then(hmux_client::local_process_exit_finished)
+        },
+    )
 }
 
 fn observe_process_session_presence_with(
     session_leader: libc::pid_t,
     mut census: impl FnMut() -> io::Result<Vec<libc::pid_t>>,
     mut session_of: impl FnMut(libc::pid_t) -> io::Result<libc::pid_t>,
+    mut exit_finished: impl FnMut(libc::pid_t) -> io::Result<bool>,
 ) -> io::Result<ProcessSessionPresence> {
     if session_leader <= 1 {
         return Err(io::Error::other("provider session id is invalid"));
@@ -715,7 +727,9 @@ fn observe_process_session_presence_with(
                 continue;
             }
             match session_of(process) {
-                Ok(session) if session == session_leader => {
+                Ok(session)
+                    if session == session_leader && !exit_finished(process).unwrap_or(false) =>
+                {
                     return Ok(ProcessSessionPresence::Live);
                 }
                 Ok(_) => {}
@@ -1313,6 +1327,7 @@ mod tests {
                 Ok(vec![if call == 0 { 51 } else { 52 }])
             },
             |process| Ok(if process == 52 { session_leader } else { 7 }),
+            |_| Ok(false),
         )
         .expect("both complete censuses must be observable");
         assert_eq!(presence, ProcessSessionPresence::Live);
@@ -1326,6 +1341,7 @@ mod tests {
                 Ok(vec![51])
             },
             |_| Err(io::Error::from_raw_os_error(libc::ESRCH)),
+            |_| Ok(false),
         )
         .expect("ESRCH members are exact absence");
         assert_eq!(presence, ProcessSessionPresence::Absent);
@@ -1344,6 +1360,7 @@ mod tests {
                 }
             },
             |_| Ok(7),
+            |_| Ok(false),
         )
         .expect_err("an incomplete second census must fail closed");
         assert!(census_error.to_string().contains("truncated census"));
@@ -1354,10 +1371,88 @@ mod tests {
                 session_leader,
                 || Ok(vec![51]),
                 |_| Err(io::Error::from_raw_os_error(error_code)),
+                |_| Ok(false),
             )
             .expect_err("non-ESRCH getsid failure must stay unknown");
             assert_eq!(observation_error.raw_os_error(), Some(error_code));
         }
+    }
+
+    #[test]
+    fn a_session_member_counts_until_its_exit_is_proven_finished() {
+        let session_leader = 41;
+        let presence = |exit_finished: io::Result<bool>| {
+            let exit_finished = Cell::new(Some(exit_finished));
+            observe_process_session_presence_with(
+                session_leader,
+                || Ok(vec![51]),
+                |_| Ok(session_leader),
+                |_| {
+                    exit_finished
+                        .take()
+                        .unwrap_or_else(|| Err(io::Error::other("asked twice")))
+                },
+            )
+            .unwrap()
+        };
+
+        assert_eq!(presence(Ok(false)), ProcessSessionPresence::Live);
+        assert_eq!(
+            presence(Err(io::Error::from_raw_os_error(libc::EACCES))),
+            ProcessSessionPresence::Live,
+            "an unreadable exit state is not absence"
+        );
+        let finished = Cell::new(0);
+        assert_eq!(
+            observe_process_session_presence_with(
+                session_leader,
+                || Ok(vec![51]),
+                |_| Ok(session_leader),
+                |_| {
+                    finished.set(finished.get() + 1);
+                    Ok(true)
+                },
+            )
+            .unwrap(),
+            ProcessSessionPresence::Absent,
+            "a member that only waits to be reaped cannot act"
+        );
+        assert_eq!(finished.get(), 2, "both censuses check the member");
+    }
+
+    /// Nothing reaps a killed session leader until its parent waits for it.
+    /// Until then it is still a member of its session, but it cannot act
+    /// (#1556).
+    #[test]
+    fn a_session_whose_only_member_exited_unreaped_is_absent() {
+        let provider = TestProvider::idle();
+        let leader = u32::try_from(provider.leader).unwrap();
+        assert_eq!(
+            observe_process_session_presence(leader).unwrap(),
+            ProcessSessionPresence::Live
+        );
+
+        // SAFETY: the direct child is unreaped, so its id still names it.
+        assert_eq!(unsafe { libc::kill(provider.leader, libc::SIGKILL) }, 0);
+        // SAFETY: siginfo_t is plain C data that waitid fills in; WNOWAIT
+        // waits for this child's exit and leaves it unreaped.
+        let mut exit = unsafe { std::mem::zeroed::<libc::siginfo_t>() };
+        assert_eq!(
+            unsafe {
+                libc::waitid(
+                    libc::P_PID,
+                    leader,
+                    &mut exit,
+                    libc::WEXITED | libc::WNOWAIT,
+                )
+            },
+            0
+        );
+
+        assert_eq!(
+            observe_process_session_presence(leader).unwrap(),
+            ProcessSessionPresence::Absent
+        );
     }
 
     #[test]

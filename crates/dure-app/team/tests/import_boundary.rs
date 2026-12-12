@@ -8,7 +8,7 @@ use std::process::Command;
 use serde_json::{Value, json};
 
 /// Crates the core may depend on. Anything else is an adapter's business.
-const ALLOWED_DEPENDENCIES: &[&str] = &["serde", "serde_json", "sha2"];
+const ALLOWED_DEPENDENCIES: &[&str] = &["serde", "serde_json", "sha2", "unicode-security"];
 
 const FORBIDDEN_SOURCE_REFERENCES: &[&str] = &[
     "tokio",

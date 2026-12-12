@@ -107,7 +107,7 @@ export const plugins: Record<string, string> = {
 	"plugins.issueTracker.close.action": "이슈 닫기",
 	"plugins.issueTracker.close.paneTitle": "{id} 닫기",
 	"plugins.issueTracker.delete.action": "이슈 삭제…",
-	"plugins.issueTracker.delete.confirm": "{id}을(를) 영구 삭제할까요? 래퍼 명령이 전용 pane에서 실행됩니다.",
+	"plugins.issueTracker.delete.confirm": "{id} 이슈를 영구 삭제할까요? 래퍼 명령이 전용 pane에서 실행됩니다.",
 	"plugins.issueTracker.delete.confirmLabel": "삭제",
 	"plugins.issueTracker.delete.paneTitle": "{id} 삭제",
 	"plugins.issueTracker.detail.notes": "노트",

@@ -11,12 +11,15 @@ import {
 	publishRestoreAllOffer,
 	resetRestoreAllForTest,
 } from "@/lib/sessions/managed/managedRestoreAllOffer";
+import {
+	clearHmuxPaneHealth,
+	getHmuxPaneHealth,
+} from "@/lib/terminal/hmuxPaneHealthStore";
 import { useStore } from "@/store";
 import { agentFixture } from "@/test/agentFixtures";
 
 vi.mock("@/lib/sessions/managed/automaticManagedRehostService", () => ({
 	observeManagedRebootRecovery: vi.fn(),
-	publishRebootRecoveryPaneState: vi.fn(),
 	recoverRebootStaleManagedAgent: vi.fn(),
 }));
 
@@ -40,11 +43,13 @@ function dependencies(
 		observe: vi.fn(async () => []),
 		recover: vi.fn(async () => true),
 		inspectWorktree: vi.fn(async () => "present" as const),
-		publishPaneState: vi.fn(),
 		exclusive: (operation) => operation(),
 		...patch,
 	};
 }
+
+const paneHealth = (agentId: string) =>
+	getHmuxPaneHealth(`space-${agentId}:agent:${agentId}`);
 
 const named = (agentId: string) => ({
 	identity: `identity-${agentId}`,
@@ -54,6 +59,9 @@ const named = (agentId: string) => ({
 
 beforeEach(() => {
 	resetRestoreAllForTest();
+	for (const id of ["a", "b", "c", "d"]) {
+		clearHmuxPaneHealth(`space-${id}:agent:${id}`);
+	}
 	useStore.setState({
 		agents: ["a", "b", "c", "d", "e"].map((id) =>
 			agentFixture({ id, name: `Agent ${id}` }),
@@ -63,7 +71,13 @@ beforeEach(() => {
 
 describe("restore all agents", () => {
 	it("restores each agent once and reports every one it could not, with the reason", async () => {
+		const statesDuringFirst: unknown[] = [];
 		const recover = vi.fn(async (candidate: { agentId: string }) => {
+			if (candidate.agentId === "a") {
+				statesDuringFirst.push(
+					...["a", "b", "c", "d"].map((id) => paneHealth(id)?.state),
+				);
+			}
 			if (candidate.agentId === "c") return false;
 			if (candidate.agentId === "d") throw new Error("backend refused");
 			return true;
@@ -104,16 +118,18 @@ describe("restore all agents", () => {
 			],
 			failed: [named("d")],
 		});
-		expect(deps.publishPaneState).toHaveBeenCalledWith(
-			expect.objectContaining({ agentId: "d" }),
-			"error",
-			"restore_all_failed",
-		);
-		expect(deps.publishPaneState).toHaveBeenCalledWith(
-			expect.objectContaining({ agentId: "b" }),
-			"error",
-			"worktree_missing",
-		);
+		// Every queued pane shows its turn coming; only a failure outlasts it.
+		expect(statesDuringFirst).toEqual(Array(4).fill("recovering"));
+		expect(paneHealth("a")).toBeUndefined();
+		expect(paneHealth("b")).toMatchObject({
+			state: "error",
+			reason: "worktree_missing",
+		});
+		expect(paneHealth("c")).toBeUndefined();
+		expect(paneHealth("d")).toMatchObject({
+			state: "error",
+			reason: "restore_all_failed",
+		});
 	});
 
 	it("does not mark a pane failed once its successor exists", async () => {
@@ -127,11 +143,7 @@ describe("restore all agents", () => {
 
 		await restoreAllManagedAgents(deps);
 
-		expect(deps.publishPaneState).not.toHaveBeenCalledWith(
-			expect.anything(),
-			"error",
-			expect.anything(),
-		);
+		expect(paneHealth("a")).toBeUndefined();
 		expect(getRestoreAllState()).toMatchObject({ failed: [named("a")] });
 	});
 

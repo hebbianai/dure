@@ -1,0 +1,902 @@
+use super::*;
+use base64::Engine as _;
+use dure_hub_protocol::push::{
+    ApnsEnvironment, PushId, PushLanguage, PushPreference, PushSubscription,
+};
+use dure_phone_hub::alerts::{Held, Occasion, Subject};
+use dure_phone_hub::push::{Answer, PushHttp, SignedRequest, Unreachable};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc;
+use std::time::Duration;
+
+/// Where a held send says it arrived, and what lets it through.
+type Gate = (mpsc::Sender<()>, Arc<Mutex<mpsc::Receiver<()>>>);
+
+/// A push service that answers each phone as it is told to, 202 by default,
+/// and keeps what it was sent: the phone's token and the event id.
+#[derive(Default)]
+struct Service {
+    answers: Mutex<HashMap<String, Result<Answer, Unreachable>>>,
+    sent: Mutex<Vec<(String, String)>>,
+    /// While set, each send says it arrived and waits, at most 5 s, to be
+    /// let through.
+    gate: Mutex<Option<Gate>>,
+}
+
+impl Service {
+    fn answer(&self, to: &str, answer: Result<Answer, Unreachable>) {
+        self.answers.lock().unwrap().insert(to.repeat(32), answer);
+    }
+
+    /// What was sent since the last time this was asked, by token's first
+    /// two letters and event id.
+    fn take(&self) -> Vec<(String, String)> {
+        let mut sent = std::mem::take(&mut *self.sent.lock().unwrap());
+        sent.sort();
+        sent
+    }
+}
+
+impl PushHttp for Service {
+    fn post(&self, _: &reqwest::Url, request: &SignedRequest) -> Result<Answer, Unreachable> {
+        let request = serde_json::to_value(request).unwrap();
+        let message = base64::engine::general_purpose::STANDARD
+            .decode(request["message"].as_str().unwrap())
+            .unwrap();
+        let message: serde_json::Value = serde_json::from_slice(&message).unwrap();
+        let token = message["subscription"]["token"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let event = message["event"]["eventId"].as_str().unwrap().to_string();
+        let gate = self.gate.lock().unwrap().clone();
+        if let Some((arrived, release)) = gate {
+            arrived.send(()).unwrap();
+            let _ = release.lock().unwrap().recv_timeout(Duration::from_secs(5));
+        }
+        self.sent
+            .lock()
+            .unwrap()
+            .push((token[..2].to_string(), event));
+        self.answers
+            .lock()
+            .unwrap()
+            .get(&token)
+            .copied()
+            .unwrap_or(Ok(Answer::from(202)))
+    }
+}
+
+/// A hub's home with its identity and registry, the service its alerts go
+/// to, and a clock the test moves.
+struct Hub {
+    home: tempfile::TempDir,
+    registry: Arc<DeviceRegistry>,
+    service: Arc<Service>,
+    push: Arc<PushService>,
+    clock: Arc<AtomicU64>,
+}
+
+impl Hub {
+    fn new() -> Self {
+        Self::with_endpoint(Some("https://push.invalid/v1/".into()))
+    }
+
+    fn with_endpoint(endpoint: Option<String>) -> Self {
+        let home = tempfile::tempdir().unwrap();
+        dure_phone_hub::identity::load_or_create_certificate(home.path()).unwrap();
+        let service = Arc::new(Service::default());
+        Self {
+            registry: Arc::new(DeviceRegistry::new(home.path())),
+            push: Arc::new(PushService::reached_through(endpoint, service.clone())),
+            service,
+            home,
+            clock: Arc::new(AtomicU64::new(1_000_000)),
+        }
+    }
+
+    /// Pair a phone whose alerts go to `to`, repeated.
+    fn phone(&self, to: &str) {
+        let device = self.registry.register("phone".into()).unwrap();
+        let subscription = PushSubscription {
+            token: to.repeat(32).try_into().unwrap(),
+            environment: ApnsEnvironment::Sandbox,
+            preference: PushPreference::All,
+            language: PushLanguage::En,
+        };
+        self.registry
+            .set_push(&device.token, Some(subscription))
+            .unwrap();
+    }
+
+    fn owner(&self) -> Arc<AlertOwner> {
+        let clock = Arc::clone(&self.clock);
+        AlertOwner::with_clock(
+            self.home.path(),
+            Box::new(move || clock.load(Ordering::SeqCst)),
+        )
+    }
+
+    fn later(&self, by: Duration) {
+        self.clock
+            .fetch_add(u64::try_from(by.as_millis()).unwrap(), Ordering::SeqCst);
+    }
+
+    async fn raise(&self, owner: &Arc<AlertOwner>, alert: Alert) -> Raised {
+        self.raise_as(owner, alert, Producer::Screen, AgentFacts::default())
+            .await
+    }
+
+    async fn raise_as(
+        &self,
+        owner: &Arc<AlertOwner>,
+        alert: Alert,
+        from: Producer,
+        facts: AgentFacts,
+    ) -> Raised {
+        owner
+            .raise(
+                Arc::clone(&self.registry),
+                Arc::clone(&self.push),
+                alert,
+                from,
+                facts,
+            )
+            .await
+    }
+
+    fn file(&self) -> PathBuf {
+        self.home.path().join(FILE)
+    }
+
+    /// Put `bytes` where the record is, owner-only as the hub writes it.
+    fn write_record(&self, bytes: &str) {
+        use std::io::Write as _;
+        use std::os::unix::fs::OpenOptionsExt as _;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(self.file())
+            .unwrap()
+            .write_all(bytes.as_bytes())
+            .unwrap();
+    }
+}
+
+fn alert(event_id: &str, occasion: Occasion) -> Alert {
+    Alert {
+        event_id: event_id.to_string(),
+        about: Some(Subject {
+            key: PushId::try_from("managed_1".to_string()).unwrap(),
+            provider: None,
+        }),
+        occasion,
+    }
+}
+
+fn finished(turn: &str) -> Alert {
+    alert(
+        &format!("hmux:s:7:turn:{turn}"),
+        Occasion::TurnFinished { reply: None },
+    )
+}
+
+fn approval(id: &str) -> Alert {
+    alert(
+        &format!("hmux:s:7:attention:{id}"),
+        Occasion::Approval { answer: None },
+    )
+}
+
+fn sent(to: &str, event: &Alert) -> (String, String) {
+    (to.to_string(), event.event_id.clone())
+}
+
+#[tokio::test]
+async fn an_episode_goes_to_each_phone_once_also_after_a_restart() {
+    let hub = Hub::new();
+    hub.phone("aa");
+    hub.phone("bb");
+    let owner = hub.owner();
+    assert_eq!(
+        hub.raise(&owner, finished("1")).await,
+        Raised::Sent { phones: 2 }
+    );
+    assert_eq!(
+        hub.service.take(),
+        [sent("aa", &finished("1")), sent("bb", &finished("1"))]
+    );
+    assert_eq!(hub.raise(&owner, finished("1")).await, Raised::AlreadySent);
+    owner.close(true);
+
+    let next = hub.owner();
+    assert_eq!(hub.raise(&next, finished("1")).await, Raised::AlreadySent);
+    assert_eq!(hub.service.take(), []);
+}
+
+/// A phone the service took an alert for is not sent it again while another
+/// phone is tried again (#1246 S3 review, change 1).
+#[tokio::test]
+async fn only_the_phone_that_failed_is_tried_again() {
+    let hub = Hub::new();
+    hub.phone("aa");
+    hub.phone("bb");
+    hub.service.answer("aa", Ok(Answer::from(500)));
+    let owner = hub.owner();
+    assert!(matches!(
+        hub.raise(&owner, finished("1")).await,
+        Raised::Failed(_)
+    ));
+    assert_eq!(hub.service.take().len(), 2);
+
+    assert!(matches!(
+        hub.raise(&owner, finished("1")).await,
+        Raised::Failed(_)
+    ));
+    assert_eq!(hub.service.take(), [], "not before its wait");
+
+    hub.later(Duration::from_secs(5));
+    hub.service.answer("aa", Ok(Answer::from(202)));
+    assert_eq!(
+        hub.raise(&owner, finished("1")).await,
+        Raised::Sent { phones: 1 }
+    );
+    assert_eq!(hub.service.take(), [sent("aa", &finished("1"))]);
+    assert_eq!(hub.raise(&owner, finished("1")).await, Raised::AlreadySent);
+}
+
+/// 403 and 422 are final for that phone; 429 is tried again when the
+/// service says, not sooner.
+#[tokio::test]
+async fn a_refusal_is_final_and_a_busy_service_is_tried_when_it_says() {
+    let hub = Hub::new();
+    for (to, status) in [("aa", 403), ("bb", 422)] {
+        hub.phone(to);
+        hub.service.answer(to, Ok(Answer::from(status)));
+    }
+    hub.phone("cc");
+    hub.service.answer(
+        "cc",
+        Ok(Answer {
+            status: 429,
+            retry_after: Some(Duration::from_secs(120)),
+        }),
+    );
+    let owner = hub.owner();
+    assert!(matches!(
+        hub.raise(&owner, approval("attention-1")).await,
+        Raised::Failed(_)
+    ));
+    assert_eq!(hub.service.take().len(), 3);
+
+    hub.later(Duration::from_secs(60));
+    hub.raise(&owner, approval("attention-1")).await;
+    assert_eq!(hub.service.take(), [], "the service asked for 120 s");
+
+    hub.later(Duration::from_secs(60));
+    hub.service.answer("cc", Ok(Answer::from(202)));
+    assert_eq!(
+        hub.raise(&owner, approval("attention-1")).await,
+        Raised::Sent { phones: 1 }
+    );
+    assert_eq!(hub.service.take(), [sent("cc", &approval("attention-1"))]);
+}
+
+/// A nudge and a pass that raise one episode at the same time send it once
+/// (change 4).
+#[tokio::test(flavor = "multi_thread")]
+async fn one_episode_raised_twice_at_once_is_sent_once() {
+    let hub = Arc::new(Hub::new());
+    hub.phone("aa");
+    let (arrived, sending) = mpsc::channel();
+    let (release, released) = mpsc::channel();
+    *hub.service.gate.lock().unwrap() = Some((arrived, Arc::new(Mutex::new(released))));
+    let owner = hub.owner();
+    let first = tokio::spawn({
+        let (hub, owner) = (Arc::clone(&hub), Arc::clone(&owner));
+        async move { hub.raise(&owner, finished("1")).await }
+    });
+    tokio::task::spawn_blocking(move || sending.recv_timeout(Duration::from_secs(5)))
+        .await
+        .unwrap()
+        .expect("the first send reached the service");
+
+    assert_eq!(hub.raise(&owner, finished("1")).await, Raised::AlreadySent);
+    release.send(()).unwrap();
+    assert_eq!(first.await.unwrap(), Raised::Sent { phones: 1 });
+    assert_eq!(hub.service.take(), [sent("aa", &finished("1"))]);
+}
+
+/// Unreadable is not absent: such a record is moved aside, never read as no
+/// record, and the hub goes on with an empty one (change 5).
+#[tokio::test]
+async fn a_record_that_cannot_be_read_is_set_aside() {
+    let other_version = serde_json::json!({ "alerts_version": 2, "sent": [] }).to_string();
+    let too_large = format!(
+        "{{\"alerts_version\":1,\"sent\":[\"{}\"]}}",
+        "a".repeat(usize::try_from(MAX_FILE_BYTES).unwrap())
+    );
+    let fine = serde_json::json!({ "alerts_version": 1, "sent": [] }).to_string();
+    for (number, (unreadable, owner_only)) in [
+        ("{ not json", true),
+        (other_version.as_str(), true),
+        (too_large.as_str(), true),
+        (fine.as_str(), false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let hub = Hub::new();
+        hub.phone("aa");
+        if owner_only {
+            hub.write_record(unreadable);
+        } else {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::write(hub.file(), unreadable).unwrap();
+            std::fs::set_permissions(hub.file(), std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        let owner = hub.owner();
+        let aside = hub.home.path().join(format!("{FILE}.unreadable-1"));
+        assert_eq!(
+            std::fs::read_to_string(aside).unwrap(),
+            unreadable,
+            "case {number}"
+        );
+        assert_eq!(
+            hub.raise(&owner, finished("1")).await,
+            Raised::Sent { phones: 1 }
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_record_keeps_the_newest_episodes() {
+    let hub = Hub::new();
+    hub.phone("aa");
+    let ids: Vec<String> = (0..MAX_SENT + 88)
+        .map(|turn| finished(&turn.to_string()).event_id)
+        .collect();
+    let record = serde_json::json!({ "alerts_version": 1, "sent": ids });
+    hub.write_record(&record.to_string());
+    let owner = hub.owner();
+    assert_eq!(
+        hub.raise(&owner, finished(&(MAX_SENT + 87).to_string()))
+            .await,
+        Raised::AlreadySent
+    );
+    assert_eq!(
+        hub.raise(&owner, finished("0")).await,
+        Raised::Sent { phones: 1 }
+    );
+}
+
+/// After the host lock goes nothing is written, so a late send of the old
+/// host never undoes what the next one wrote.
+#[tokio::test]
+async fn nothing_is_written_once_the_lock_goes() {
+    let hub = Hub::new();
+    hub.phone("aa");
+    let owner = hub.owner();
+    hub.raise(&owner, finished("1")).await;
+    owner.close(true);
+    let before = std::fs::read(hub.file()).unwrap();
+    assert_eq!(
+        hub.raise(&owner, finished("2")).await,
+        Raised::Sent { phones: 1 }
+    );
+    assert_eq!(std::fs::read(hub.file()).unwrap(), before);
+
+    let next = hub.owner();
+    assert_eq!(
+        hub.raise(&next, finished("2")).await,
+        Raised::Sent { phones: 1 }
+    );
+}
+
+#[tokio::test]
+async fn a_new_home_begins_with_nothing_sent() {
+    let hub = Hub::new();
+    hub.phone("aa");
+    let owner = hub.owner();
+    hub.raise(&owner, finished("1")).await;
+    owner.home_is_new();
+    assert_eq!(
+        hub.raise(&owner, finished("1")).await,
+        Raised::Sent { phones: 1 }
+    );
+}
+
+/// The watch's alert is held by the person's rules, and is not recorded as
+/// sent: the screen, which applied the rules itself, may still send that
+/// episode. That the watch does not raise it again is its ledger's.
+#[tokio::test]
+async fn the_watch_is_held_by_the_rules_and_the_screen_is_not() {
+    let hub = Hub::new();
+    hub.phone("aa");
+    let owner = hub.owner();
+    let muted = AgentFacts {
+        muted: true,
+        ..AgentFacts::default()
+    };
+    assert_eq!(
+        hub.raise_as(&owner, finished("1"), Producer::Watch, muted)
+            .await,
+        Raised::Held(Held::Muted)
+    );
+    assert!(!owner.was_sent(&finished("1").event_id));
+    assert_eq!(
+        hub.raise_as(&owner, finished("1"), Producer::Screen, muted)
+            .await,
+        Raised::Sent { phones: 1 },
+        "the screen applied the rules itself"
+    );
+}
+
+const MANAGED: AgentFacts = AgentFacts {
+    muted: false,
+    dispatched_worker: false,
+    managed: true,
+};
+
+const MANAGED_TURNS: AlertRules = AlertRules {
+    managed_agent_done: true,
+};
+
+/// The person's rules the screen told are written at once, so the next host
+/// in this home follows them, also after a crash. Until a screen tells
+/// them, they are off.
+#[tokio::test]
+async fn the_persons_rules_are_the_next_hosts() {
+    let hub = Hub::new();
+    hub.phone("aa");
+    let owner = hub.owner();
+    assert_eq!(
+        hub.raise_as(&owner, finished("1"), Producer::Watch, MANAGED)
+            .await,
+        Raised::Held(Held::ManagedAgent)
+    );
+    owner.follow_rules(MANAGED_TURNS);
+
+    // The host stops without closing the record.
+    let next = hub.owner();
+    assert_eq!(
+        hub.raise_as(&next, finished("1"), Producer::Watch, MANAGED)
+            .await,
+        Raised::Sent { phones: 1 }
+    );
+}
+
+/// A record a build before the rules wrote is read, with the rules off.
+#[tokio::test]
+async fn a_record_from_before_the_rules_reads_them_as_off() {
+    let hub = Hub::new();
+    hub.phone("aa");
+    hub.write_record(&format!(
+        r#"{{"alerts_version":1,"seeded":true,"sent":["{}"]}}"#,
+        finished("0").event_id
+    ));
+    let owner = hub.owner();
+    assert_eq!(
+        hub.raise(&owner, finished("0")).await,
+        Raised::AlreadySent,
+        "the record was read"
+    );
+    assert_eq!(
+        hub.raise_as(&owner, finished("1"), Producer::Watch, MANAGED)
+            .await,
+        Raised::Held(Held::ManagedAgent)
+    );
+}
+
+/// A new home keeps the person's rules, and the next host in it has them,
+/// though the screen that tells them again changes nothing.
+#[tokio::test]
+async fn a_new_home_keeps_the_persons_rules() {
+    let hub = Hub::new();
+    hub.phone("aa");
+    let owner = hub.owner();
+    owner.follow_rules(MANAGED_TURNS);
+    std::fs::remove_file(hub.file()).unwrap();
+    owner.home_is_new();
+    owner.follow_rules(MANAGED_TURNS);
+    owner.close(true);
+
+    let next = hub.owner();
+    assert_eq!(
+        hub.raise_as(&next, finished("1"), Producer::Watch, MANAGED)
+            .await,
+        Raised::Sent { phones: 1 }
+    );
+}
+
+/// Rules the record could not be written with are written with what the
+/// watch heard next, so a host that stops without closing leaves them.
+#[tokio::test]
+async fn rules_that_could_not_be_written_are_written_with_what_the_watch_heard() {
+    let hub = Hub::new();
+    hub.phone("aa");
+    let owner = hub.owner();
+    std::fs::create_dir_all(hub.file().join("in-the-way")).unwrap();
+    owner.follow_rules(MANAGED_TURNS);
+    std::fs::remove_dir_all(hub.file()).unwrap();
+    owner.keep_heard().await;
+
+    // The host stops without closing the record.
+    let next = hub.owner();
+    assert_eq!(
+        hub.raise_as(&next, finished("1"), Producer::Watch, MANAGED)
+            .await,
+        Raised::Sent { phones: 1 }
+    );
+}
+
+/// Rules the record could not be written with hold here all the same, as
+/// any change of the record does.
+#[tokio::test]
+async fn rules_that_could_not_be_written_hold_here() {
+    let hub = Hub::new();
+    hub.phone("aa");
+    let owner = hub.owner();
+    std::fs::create_dir_all(hub.file().join("in-the-way")).unwrap();
+    owner.follow_rules(MANAGED_TURNS);
+    assert!(hub.file().is_dir());
+    assert_eq!(
+        hub.raise_as(&owner, finished("1"), Producer::Watch, MANAGED)
+            .await,
+        Raised::Sent { phones: 1 }
+    );
+}
+
+#[tokio::test]
+async fn an_episode_no_phone_takes_is_not_sent_later() {
+    let hub = Hub::new();
+    let owner = hub.owner();
+    assert_eq!(hub.raise(&owner, finished("1")).await, Raised::NoPhone);
+    hub.phone("aa");
+    assert_eq!(hub.raise(&owner, finished("1")).await, Raised::AlreadySent);
+}
+
+/// A finished turn is news while its push lives; a wait is tried for as long
+/// as it is raised.
+#[tokio::test]
+async fn a_finished_turn_is_given_up_once_its_push_expires() {
+    let hub = Hub::new();
+    hub.phone("aa");
+    hub.service.answer("aa", Err(Unreachable));
+    let owner = hub.owner();
+    hub.raise(&owner, finished("1")).await;
+    hub.raise(&owner, approval("attention-1")).await;
+    hub.service.take();
+
+    hub.later(Duration::from_secs(6 * 60));
+    assert_eq!(hub.raise(&owner, finished("1")).await, Raised::AlreadySent);
+    assert!(matches!(
+        hub.raise(&owner, approval("attention-1")).await,
+        Raised::Failed(_)
+    ));
+    assert_eq!(hub.service.take(), [sent("aa", &approval("attention-1"))]);
+}
+
+/// With no push service nothing reaches a phone, and trying again changes
+/// nothing (change 1).
+#[tokio::test]
+async fn no_push_service_is_final() {
+    let hub = Hub::with_endpoint(None);
+    hub.phone("aa");
+    let owner = hub.owner();
+    assert!(matches!(
+        hub.raise(&owner, finished("1")).await,
+        Raised::Failed(_)
+    ));
+    assert_eq!(hub.raise(&owner, finished("1")).await, Raised::AlreadySent);
+    assert_eq!(hub.service.take(), []);
+}
+
+fn heard(epoch: &str, turns: u64, waits: &[&str]) -> Heard {
+    Heard {
+        epoch: epoch.to_string(),
+        turns,
+        waits: waits.iter().map(|wait| (*wait).to_string()).collect(),
+    }
+}
+
+fn keys(keys: &[&str]) -> BTreeSet<String> {
+    keys.iter().map(|key| (*key).to_string()).collect()
+}
+
+/// The agent bound to the session `key`, in these tests.
+fn agent(key: &str) -> AgentIdV1 {
+    AgentIdV1::new(format!("agent-{key}")).unwrap()
+}
+
+/// A pass that listed the agents bound to the sessions `bound` and read
+/// those of `read`.
+fn pass(bound: BTreeSet<String>) -> WatchPass {
+    WatchPass {
+        agents: bound.iter().map(|key| agent(key)).collect(),
+        bound,
+        binding_unread: false,
+    }
+}
+
+/// What the watch heard is kept for the newest agents by their last change,
+/// each with its newest waits, also by the next host (change 5).
+#[tokio::test]
+async fn the_record_keeps_what_was_heard_of_the_newest_agents() {
+    let hub = Hub::new();
+    let owner = hub.owner();
+    owner.watch_starts();
+    let every: Vec<String> = (0..MAX_AGENTS + 2)
+        .map(|number| format!("session-{number:03}"))
+        .collect();
+    for key in &every {
+        hub.later(Duration::from_millis(1));
+        owner.hear(key, &agent(key), heard("e1", 1, &[]));
+    }
+    // Hearing the same again is no change; a new turn is.
+    hub.later(Duration::from_millis(1));
+    owner.hear("session-001", &agent("session-001"), heard("e1", 1, &[]));
+    owner.hear("session-000", &agent("session-000"), heard("e1", 2, &[]));
+    let listed = every.iter().cloned().collect();
+    owner.end_pass(true, pass(listed)).await;
+    owner.close(true);
+
+    let next = hub.owner();
+    assert_eq!(next.heard("session-000"), Some(heard("e1", 2, &[])));
+    for dropped in ["session-001", "session-002"] {
+        assert_eq!(next.heard(dropped), None, "{dropped}");
+    }
+    assert_eq!(next.heard("session-003"), Some(heard("e1", 1, &[])));
+    let waits: Vec<String> = (0..HEARD_WAITS + 2)
+        .map(|wait| format!("attention-{wait}"))
+        .collect();
+    let record = serde_json::json!({
+        "alerts_version": 1,
+        "agents": { "session-a": { "epoch": "e1", "turns": 0, "waits": waits } },
+    });
+    let later = Hub::new();
+    later.write_record(&record.to_string());
+    let newest: Vec<&str> = waits[2..].iter().map(String::as_str).collect();
+    assert_eq!(
+        later.owner().heard("session-a"),
+        Some(heard("e1", 0, &newest))
+    );
+}
+
+/// A complete pass forgets the agents it did not list: their session is no
+/// longer the binding of an open agent. A pass cut short forgets nothing
+/// (change 5).
+#[tokio::test]
+async fn a_complete_pass_forgets_the_sessions_it_did_not_list() {
+    let hub = Hub::new();
+    let owner = hub.owner();
+    owner.watch_starts();
+    owner.hear("session-a", &agent("session-a"), heard("e1", 1, &[]));
+    owner.hear("session-b", &agent("session-b"), heard("e1", 1, &[]));
+    owner.end_pass(false, pass(keys(&["session-a"]))).await;
+    assert!(owner.heard("session-b").is_some());
+    owner.end_pass(true, pass(keys(&["session-a"]))).await;
+    assert!(owner.heard("session-a").is_some());
+    assert_eq!(owner.heard("session-b"), None);
+}
+
+/// A pass that could not read some agent's binding does not know which
+/// sessions are bound now: it forgets nothing, and an agent it could not read
+/// is still owed its first look (change 5).
+#[tokio::test]
+async fn a_binding_that_cannot_be_read_keeps_what_was_heard_and_the_first_look() {
+    let hub = Hub::new();
+    let owner = hub.owner();
+    owner.watch_starts();
+    for key in ["session-a", "session-b"] {
+        owner.hear(key, &agent(key), heard("e1", 1, &[]));
+    }
+    let mut unread = pass(keys(&["session-a"]));
+    unread
+        .agents
+        .extend([agent("session-b"), agent("session-c")]);
+    unread.binding_unread = true;
+    owner.end_pass(true, unread).await;
+    assert!(owner.heard("session-b").is_some());
+    assert_eq!(owner.first_look(&agent("session-c")), FirstLook::Seed);
+    assert_eq!(owner.first_look(&agent("session-d")), FirstLook::Record);
+    owner.end_pass(true, pass(keys(&["session-a"]))).await;
+    assert_eq!(owner.heard("session-b"), None);
+}
+
+/// A build before the watch reads the record this one writes: what the watch
+/// adds has a default, under the same version.
+#[tokio::test]
+async fn a_build_before_the_watch_reads_its_record() {
+    #[derive(Deserialize)]
+    struct Before {
+        alerts_version: u32,
+        #[serde(default)]
+        sent: VecDeque<String>,
+        #[serde(default)]
+        pending: BTreeMap<String, serde_json::Value>,
+    }
+    let hub = Hub::new();
+    hub.phone("aa");
+    let owner = hub.owner();
+    owner.watch_starts();
+    hub.raise(&owner, finished("1")).await;
+    owner.hear(
+        "session-a",
+        &agent("session-a"),
+        heard("e1", 1, &["attention-1"]),
+    );
+    owner.end_pass(true, pass(keys(&["session-a"]))).await;
+    owner.close(true);
+    let written: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(hub.file()).unwrap()).unwrap();
+    assert!(written["agents"]["session-a"].is_object());
+    assert!(written["closed_at_ms"].is_u64());
+    let before: Before = serde_json::from_value(written).unwrap();
+    assert_eq!(before.alerts_version, VERSION);
+    assert_eq!(before.sent, [finished("1").event_id]);
+    assert!(before.pending.is_empty());
+}
+
+/// How the watch first looks at an agent follows how current the record is
+/// (design 7.2, change 5).
+#[tokio::test]
+async fn the_first_look_follows_how_current_the_record_is() {
+    let hub = Hub::new();
+    // No record: what is pending was told before. An agent that pass listed
+    // and did not hear is still owed that look; one listed later is new.
+    let first = hub.owner();
+    first.watch_starts();
+    assert_eq!(first.first_look(&agent("session-a")), FirstLook::Seed);
+    first.hear("session-a", &agent("session-a"), heard("e1", 1, &[]));
+    assert_eq!(first.first_look(&agent("session-a")), FirstLook::Record);
+    first
+        .end_pass(true, pass(keys(&["session-a", "session-b"])))
+        .await;
+    assert_eq!(first.first_look(&agent("session-b")), FirstLook::Seed);
+    assert_eq!(first.first_look(&agent("session-c")), FirstLook::Record);
+    // b closed before its Host answered: no agent is owed its first look.
+    first.end_pass(true, pass(keys(&["session-a"]))).await;
+    first.close(true);
+
+    // Closed just now, with the watch's last complete pass: a handover.
+    let next = hub.owner();
+    next.watch_starts();
+    assert_eq!(next.first_look(&agent("session-c")), FirstLook::Record);
+    // It writes, and stops without closing.
+    next.hear("session-a", &agent("session-a"), heard("e1", 2, &[]));
+    next.end_pass(true, pass(keys(&["session-a"]))).await;
+    drop(next);
+    let after_crash = hub.owner();
+    after_crash.watch_starts();
+    assert_eq!(
+        after_crash.first_look(&agent("session-c")),
+        FirstLook::WaitsOnly
+    );
+
+    // A clean close more than a minute before the watch starts.
+    let clean = hub.owner();
+    clean.watch_starts();
+    clean.hear("session-a", &agent("session-a"), heard("e1", 2, &[]));
+    clean.end_pass(true, pass(keys(&["session-a"]))).await;
+    clean.close(true);
+    hub.later(Duration::from_secs(61));
+    let late = hub.owner();
+    late.watch_starts();
+    assert_eq!(late.first_look(&agent("session-c")), FirstLook::WaitsOnly);
+
+    // A record that cannot be read is not no record.
+    let unreadable = Hub::new();
+    unreadable.write_record("{ not json");
+    let owner = unreadable.owner();
+    owner.watch_starts();
+    assert_eq!(owner.first_look(&agent("session-a")), FirstLook::WaitsOnly);
+    // A new home has none.
+    owner.home_is_new();
+    assert_eq!(owner.first_look(&agent("session-a")), FirstLook::Seed);
+}
+
+/// An agent still owed its first look keeps it when the watch starts again
+/// here, however current the record is then. A host that closes while one is
+/// owed does not hand the next a current record.
+#[tokio::test]
+async fn an_agent_owed_its_first_look_keeps_it_when_the_watch_starts_again() {
+    let hub = Hub::new();
+    let owner = hub.owner();
+    owner.watch_starts();
+    owner.hear("session-a", &agent("session-a"), heard("e1", 1, &[]));
+    owner
+        .end_pass(true, pass(keys(&["session-a", "session-b", "session-c"])))
+        .await;
+    owner.watch_stops();
+    owner.watch_starts();
+    assert_eq!(owner.first_look(&agent("session-b")), FirstLook::Seed);
+    assert_eq!(owner.first_look(&agent("session-d")), FirstLook::Record);
+    owner.hear("session-b", &agent("session-b"), heard("e1", 4, &[]));
+    owner.close(true);
+
+    let next = hub.owner();
+    next.watch_starts();
+    assert_eq!(next.first_look(&agent("session-c")), FirstLook::WaitsOnly);
+    next.close(true);
+
+    // Owed as the record was then, it stays so when the watch starts again
+    // with a record current now.
+    let after = hub.owner();
+    after.watch_starts();
+    after.end_pass(true, pass(keys(&["session-c"]))).await;
+    after.watch_stops();
+    after.watch_starts();
+    assert_eq!(after.first_look(&agent("session-c")), FirstLook::WaitsOnly);
+    assert_eq!(after.first_look(&agent("session-d")), FirstLook::Record);
+}
+
+/// The watch seeds a record it never ended a complete pass on, as one a
+/// build before it wrote. A record nobody could read is compared, by this
+/// host and by the next, even when this one writes nothing else (change 5).
+#[tokio::test]
+async fn only_a_record_the_watch_never_compared_with_is_seeded() {
+    let hub = Hub::new();
+    hub.write_record(r#"{ "alerts_version": 1, "sent": ["hmux:s:e1:turn:1"] }"#);
+    let owner = hub.owner();
+    owner.watch_starts();
+    assert_eq!(owner.first_look(&agent("session-a")), FirstLook::Seed);
+    owner.hear("session-a", &agent("session-a"), heard("e1", 1, &[]));
+    owner.end_pass(true, pass(keys(&["session-a"]))).await;
+    owner.close(true);
+    let next = hub.owner();
+    next.watch_starts();
+    assert_eq!(next.first_look(&agent("session-b")), FirstLook::Record);
+
+    let unreadable = Hub::new();
+    unreadable.write_record("{ not json");
+    unreadable.owner().close(true);
+    let next = unreadable.owner();
+    next.watch_starts();
+    assert_eq!(next.first_look(&agent("session-a")), FirstLook::WaitsOnly);
+}
+
+/// The owner sends the screen's alert as it comes, whether the watch runs or
+/// not: the hub holds one for the watch before it asks. What the screen sent
+/// first the watch does not send again, and once the lock went the watch
+/// raises nothing more.
+#[tokio::test]
+async fn the_owner_sends_the_screens_alert_as_it_comes() {
+    let hub = Hub::new();
+    hub.phone("aa");
+    let owner = hub.owner();
+    owner.watch_starts();
+    owner.end_pass(true, pass(keys(&["managed_1"]))).await;
+    assert!(owner.watch_runs());
+    assert_eq!(
+        hub.raise(&owner, finished("1")).await,
+        Raised::Sent { phones: 1 }
+    );
+    assert_eq!(hub.service.take(), [sent("aa", &finished("1"))]);
+    assert_eq!(
+        hub.raise_as(
+            &owner,
+            finished("1"),
+            Producer::Watch,
+            AgentFacts::default()
+        )
+        .await,
+        Raised::AlreadySent
+    );
+    owner.watch_stops();
+    assert!(!owner.watch_runs());
+
+    owner.close(true);
+    assert_eq!(
+        hub.raise_as(
+            &owner,
+            finished("5"),
+            Producer::Watch,
+            AgentFacts::default()
+        )
+        .await,
+        Raised::NotHosted
+    );
+}

@@ -623,6 +623,9 @@ fn validate_exited(
             field: "failure.code",
         });
     }
+    // A provider exit diagnostic is not checked here: its reader holds it to
+    // its bounds (`ProviderExitDiagnostic::bounded`), so a diagnostic a later
+    // Host shapes differently never costs a reader the session's exit record.
     Ok(())
 }
 

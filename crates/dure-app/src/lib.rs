@@ -63,7 +63,7 @@ mod workflow;
 
 pub use agent_bootstrap::{
     AgentBootstrapV1, agent_bootstrap_project_id, agent_bootstrap_runtime_workspace,
-    agent_bootstrap_workspace_id,
+    agent_bootstrap_workspace_id, is_agent_bootstrap_project,
 };
 pub use agent_dispatch_stop::*;
 pub use agent_goal::*;

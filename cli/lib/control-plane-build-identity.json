@@ -116,6 +116,7 @@
       "orchestration.interaction.replace_key_v1",
       "orchestration.interaction.answer_sender_v1",
       "orchestration.dispatch.deadline_v1",
+      "phone_hub.v1",
       "plugin.slack",
       "slack.connector.v1",
       "backend.scope.v1",

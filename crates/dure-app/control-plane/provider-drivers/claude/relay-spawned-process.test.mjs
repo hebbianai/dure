@@ -99,12 +99,10 @@ async function withNativeRelay(run, expectedExitCode = 0) {
 
 function nativeSpawn(endpoint, launchCapability, stateDirectory, options = {}) {
 	const abortController = options.abortController ?? new AbortController();
-	const diagnostics = [];
 	const spawn = createClaudeRelaySpawner({
 		endpoint,
 		identity: options.identity ?? identity,
 		launchCapability,
-		onDiagnostic: (diagnostic) => diagnostics.push(diagnostic),
 	});
 	const child = spawn({
 		command: process.execPath,
@@ -123,7 +121,7 @@ function nativeSpawn(endpoint, launchCapability, stateDirectory, options = {}) {
 		signal: abortController.signal,
 	});
 	child.stdin.on("error", () => {});
-	return { abortController, child, diagnostics };
+	return { abortController, child };
 }
 
 function createEchoServer(observeFrame = () => {}) {
@@ -182,12 +180,15 @@ function createEchoServer(observeFrame = () => {}) {
 							identity,
 						}),
 					);
+					// Shaped as an older relay's Exit, which still carried
+					// Claude's stderr tail.
 					socket.end(
 						encodeRelayFrame({
 							kind: RelayFrameKind.exit,
 							sequence: relaySequence++,
 							identity,
-							metadata: { code: 0, signal: null, stderrTruncated: false },
+							metadata: { code: 0, signal: null, stderrTruncated: true },
+							payload: Buffer.from("an older relay's stderr tail"),
 						}),
 					);
 				}
@@ -698,13 +699,13 @@ test(
 );
 
 test(
-	"native relay preserves chunked bytes, EOF, bounded stderr, and nonzero exit",
+	"native relay preserves chunked bytes, EOF, and nonzero exit",
 	{ skip: !relayBinary, timeout: 10_000 },
 	async () => {
 		await withNativeRelay(async ({ endpoint, launchCapability, root }) => {
 			const stateDirectory = path.join(root, "child-state");
 			fs.mkdirSync(stateDirectory, { mode: 0o700 });
-			const { child, diagnostics } = nativeSpawn(
+			const { child } = nativeSpawn(
 				endpoint,
 				launchCapability,
 				stateDirectory,
@@ -723,10 +724,6 @@ test(
 			assert.deepEqual(Buffer.concat(output), input);
 			assert.equal(child.exitCode, 23);
 			assert.equal(child.signalCode, null);
-			assert.equal(diagnostics.length, 1);
-			assert.equal(Buffer.byteLength(diagnostics[0].stderrTail), 2_048);
-			assert.equal(diagnostics[0].stderrTail.endsWith("-stderr-end"), true);
-			assert.equal(diagnostics[0].stderrTruncated, true);
 		});
 	},
 );

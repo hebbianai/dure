@@ -431,8 +431,8 @@ fn only_who_manages_the_organization_sets_a_limit_and_only_one_that_can_hold() {
     }
     assert_eq!(world.host.written(), written);
 
-    // Setting writes the limit, and one count against what one person
-    // changes. Setting the same again, or removing what is not there,
+    // Setting writes the limit, and one count against what one person does to
+    // manage the organization. Setting the same again, or removing what is not there,
     // writes nothing.
     assert_eq!(world.run("prn-mina", posts(per_minute(5))), Ok(Reply::Done));
     assert_eq!(world.host.written(), written + 2);
@@ -806,19 +806,20 @@ fn an_agent_takes_only_so_much_from_others_and_everything_from_its_owner() {
 }
 
 #[test]
-fn a_message_that_counts_against_nothing_writes_no_count() {
+fn a_message_writes_no_count_but_those_everyone_has() {
     let Seated { mut world, .. } = seated();
     // A person's message that reaches no agent, where no run is counted:
-    // the message, its author's read mark and one log entry.
+    // the message, its author's read mark and one log entry, and what its
+    // author and what everyone wrote.
     let written = world.host.written();
     world.post("prn-zoe", "general", None, "hello", &[]);
-    assert_eq!(world.host.written(), written + 3);
-    // An agent's message that reaches nobody: the message, one count
+    assert_eq!(world.host.written(), written + 5);
+    // An agent's message that reaches nobody: the message, one more count
     // against its own rate and one log entry. Its read mark stays where it
     // was, since it had not read what came before.
     let message = world.message("general", None, "noted", &[]);
     agent_posted(world.as_agent("prn-mina", "lead", NOW, message));
-    assert_eq!(world.host.written(), written + 3 + 3);
+    assert_eq!(world.host.written(), written + 5 + 5);
 }
 
 #[test]

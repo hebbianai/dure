@@ -42,6 +42,30 @@ describe("SafeMarkdown", () => {
 		expect(screen.queryByText("<script>bad()</script>")).toBeNull();
 	});
 
+	// line-breaking.css wraps a message by its own language where the
+	// window's would wrap it wrong (#1521). Tests run in a Korean window.
+	it("gives Japanese text its language in a Korean window, its UI the window's", () => {
+		const japanese = render(
+			<SafeMarkdown
+				markdown={"設定画面を**直しました**。\n\n```\npnpm test\n```"}
+			/>,
+		);
+		expect(japanese.container.firstElementChild?.getAttribute("lang")).toBe(
+			"ja",
+		);
+		const [copy] = screen.getAllByRole("button", {
+			name: t("common.copyCode"),
+		});
+		expect(copy.getAttribute("lang")).toBe("ko");
+		cleanup();
+		const korean = render(
+			<SafeMarkdown markdown={"설정 화면을 고쳤습니다."} />,
+		);
+		expect(korean.container.firstElementChild?.hasAttribute("lang")).toBe(
+			false,
+		);
+	});
+
 	it("opens only explicit HTTP links through the supplied authority", () => {
 		const onOpenExternal = vi.fn();
 		render(

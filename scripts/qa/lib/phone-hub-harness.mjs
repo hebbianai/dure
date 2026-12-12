@@ -7,13 +7,13 @@
 // phone does. This module starts the relay, pairs that phone into the hub's
 // identity directory before the host starts, reads what the host made of
 // the identity, and runs a script. Starting and stopping the host is its own
-// runner's job: the desktop app's QA runner today, the backend later.
+// runner's job: the desktop app's QA runner, also for the backend it starts.
 //
 // Everything runs in disposable roots the caller makes. Nothing here signals
 // a process it did not start: the relay is stopped by the process group it
 // was given.
 
-import { spawn, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import net from "node:net";
@@ -22,6 +22,9 @@ import path from "node:path";
 export const DEVICES_FILE = "hub-devices.json";
 export const SERVER_ID_FILE = "hub-server-id";
 export const CERTIFICATE_FILE = "hub-certificate.der";
+const PRIVATE_KEY_FILE = "hub-certificate-key.der";
+/** What an app writes when the person turns its hub on (`src-tauri/src/hub/autostart.rs`). */
+const AUTOSTART_FILE = "hub-autostart.json";
 const DEVICES_VERSION = 1;
 
 /** The fingerprint the phone pins: `SHA256:` and the DER's unpadded base64 digest. */
@@ -36,6 +39,22 @@ export function readHubIdentity(directory) {
   const der = fs.readFileSync(path.join(directory, CERTIFICATE_FILE));
   if (!serverId) throw new Error(`${SERVER_ID_FILE} is empty`);
   return { serverId, fingerprint: certificateFingerprint(der) };
+}
+
+/**
+ * Leave `directory` as an app does that hosted its hub on `relay`: the
+ * identity it made (`identity.rs`) and the record that its hub is on.
+ */
+export function hostedByAnApp(directory, { relay, address = "127.0.0.1" }) {
+  fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+  const write = (name, bytes) => fs.writeFileSync(path.join(directory, name), bytes, { mode: 0o600, flag: "wx" });
+  const { privateKey } = crypto.generateKeyPairSync("ec", { namedCurve: "P-256" });
+  write(PRIVATE_KEY_FILE, privateKey.export({ type: "pkcs8", format: "der" }));
+  write(CERTIFICATE_FILE, execFileSync("openssl", ["req", "-x509", "-new", "-days", "3650",
+    "-key", path.join(directory, PRIVATE_KEY_FILE), "-keyform", "DER",
+    "-subj", "/CN=Hebbian hub", "-addext", "subjectAltName=DNS:hebbian-hub.local", "-outform", "DER"]));
+  write(SERVER_ID_FILE, crypto.randomBytes(16).toString("base64url"));
+  write(AUTOSTART_FILE, `${JSON.stringify({ hub_autostart_version: 1, address, relay_endpoint: relay })}\n`);
 }
 
 /**
@@ -119,8 +138,9 @@ export async function startLocalRelay({ relayBinary, timeoutMs = 10_000 }) {
 
 /**
  * Run one script through the scripted phone: each step a request in its wire
- * form (`{"kind": "catalog"}`) and how many answer frames to read. Returns
- * one result per step: `{kind, ack, frames}` or `{kind, error, frames}`.
+ * form (`{"kind": "catalog"}`) and how many answer frames to read, the file it
+ * sends or the terminal it opens (`phone_script.rs`). Returns one result per
+ * step: `{kind, ack, frames}`, `{kind, text}` of a terminal, or with `error`.
  */
 export function runPhoneScript({ phoneBinary, relay, identity, token, steps, timeoutMs = 60_000 }) {
   const script = {

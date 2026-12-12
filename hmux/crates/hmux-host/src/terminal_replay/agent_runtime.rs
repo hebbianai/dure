@@ -652,25 +652,10 @@ impl TerminalReplay {
         Ok(self.publish_agent_runtime_state(now))
     }
 
-    /// Whether the running provider reports a question or approval prompt it
-    /// has not moved past. Text and Enter written now would answer that
-    /// prompt for the person, however the provider draws it.
-    #[must_use]
-    pub fn has_open_provider_prompt(&self) -> bool {
-        self.provider_prompt_open
-            && self.agent_runtime_state.as_ref().is_some_and(|state| {
-                state.lifecycle == AgentRuntimeLifecycle::Running
-                    && matches!(
-                        state.attention,
-                        AgentRuntimeAttention::InputRequired
-                            | AgentRuntimeAttention::ApprovalRequired
-                    )
-            })
-    }
-
     /// Whether the terminal's input is its person's right now: they typed
     /// text they have not submitted, the provider reports a question or
-    /// approval prompt it has not moved past, or a dialog holds the keys
+    /// approval prompt it has not moved past and the keys still go to it
+    /// (`has_open_provider_prompt`), or a dialog holds the keys
     /// (`terminal_dialog_open`). Text and Enter written now would merge into
     /// their draft or answer for them, so draft-guarded input waits for this.
     #[must_use]

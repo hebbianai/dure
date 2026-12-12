@@ -1,3 +1,4 @@
+import { messageLanguage } from "@/lib/ui/messageLanguage";
 import { en } from "./locales/en";
 import { ko } from "./locales/ko";
 import {
@@ -11,7 +12,13 @@ import {
 export function currentLanguage(): ResolvedLanguage {
   return typeof navigator !== "undefined"
     ? resolveSettingsLanguage(loadSettingsPreferences().language, navigator.language)
-    : "ko";
+    : "en";
+}
+
+/** The `lang` a message's element needs on this phone: set where the phone's
+ * language would wrap the message wrong (lib/ui/messageLanguage). */
+export function messageLang(text: string): string | undefined {
+  return messageLanguage(text, currentLanguage());
 }
 
 /**

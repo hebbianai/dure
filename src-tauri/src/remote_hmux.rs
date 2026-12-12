@@ -832,7 +832,9 @@ pub(crate) async fn remote_hmux_catalog(
 ) -> Result<RemoteHmuxCatalogReceipt, String> {
     let target = RemoteHmuxTargetRequest::from(&request);
     let host_id = target.host_id.clone();
-    let sessions = tauri::async_runtime::spawn_blocking(move || list_remote_sessions(&target))
+    let sessions = tauri::async_runtime::spawn_blocking(move || {
+        list_remote_sessions(&target, CATALOG_TIMEOUT)
+    })
     .await
     .map_err(|error| format!("remote_hmux_catalog_task_failed: {error}"))??;
     Ok(RemoteHmuxCatalogReceipt {
@@ -874,9 +876,10 @@ pub(crate) async fn remote_hmux_provision(
 
 fn list_remote_sessions(
     target: &RemoteHmuxTargetRequest,
+    within: Duration,
 ) -> Result<Vec<RemoteCatalogSession>, String> {
     let started = Instant::now();
-    let remaining = || CATALOG_TIMEOUT.saturating_sub(started.elapsed());
+    let remaining = || within.saturating_sub(started.elapsed());
     // The compatibility config (a second key-file read) is built only for a
     // box whose gateway predates the facts protocol.
     match list_sessions_with_facts_over_ssh(build_config(target)?, remaining()) {
@@ -891,8 +894,11 @@ fn list_remote_sessions(
 
 pub(crate) fn hub_remote_catalog(
     host: &dure_phone_hub::layout::RemoteHost,
+    within: Duration,
 ) -> Result<Vec<RemoteCatalogSession>, String> {
-    list_remote_sessions(&hub_remote_target(host)?)
+    let until = Instant::now() + within;
+    let target = hub_remote_target(host)?;
+    list_remote_sessions(&target, until.saturating_duration_since(Instant::now()))
 }
 
 /// Asks a box the hub can reach what version control says about one session.
@@ -975,15 +981,18 @@ pub(crate) fn hub_remote_gateway_config(
 fn hub_remote_target(
     host: &dure_phone_hub::layout::RemoteHost,
 ) -> Result<RemoteHmuxTargetRequest, String> {
+    let Some(ssh) = &host.ssh else {
+        return Err(format!("This computer has no SSH address for {}", host.name));
+    };
     Ok(RemoteHmuxTargetRequest {
         host_id: host.id.clone(),
-        host: host.host.clone(),
-        port: host.port,
-        user: host.user.clone(),
-        auth: host.auth.clone(),
-        secret_id: host.secret_id.clone(),
-        key_path: host.key_path.clone(),
-        host_key_fingerprints: known_host_fingerprints(&host.host, host.port)?,
+        host: ssh.host.clone(),
+        port: ssh.port,
+        user: ssh.user.clone(),
+        auth: ssh.auth.clone(),
+        secret_id: ssh.secret_id.clone(),
+        key_path: ssh.key_path.clone(),
+        host_key_fingerprints: known_host_fingerprints(&ssh.host, ssh.port)?,
     })
 }
 
@@ -2182,6 +2191,21 @@ mod tests {
                 initial_prompt_accepted: false,
             },
         )
+    }
+
+    /// A box known by name alone is out of reach, and the phone is told so
+    /// by name, before any SSH is tried.
+    #[test]
+    fn a_box_with_no_ssh_address_is_refused_by_name() {
+        let named = dure_phone_hub::layout::RemoteHost {
+            id: "box-1".into(),
+            name: "Gate".into(),
+            ssh: None,
+        };
+        assert_eq!(
+            hub_remote_target(&named).err().as_deref(),
+            Some("This computer has no SSH address for Gate")
+        );
     }
 
     #[test]

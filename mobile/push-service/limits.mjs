@@ -12,9 +12,10 @@ const DAY = 24 * HOUR;
 /**
  * `capacity` tokens per key, one more every `refillMs`. `check` and `take`
  * answer 0 when the request may go ahead, otherwise the seconds to wait.
- * `reserve` keeps that many tokens back for requests that pass none.
+ * The last `reserve` tokens are kept for requests marked `priority`, so they
+ * are also the first a refill restores.
  */
-export function createBuckets({ capacity, refillMs, maxKeys = 100_000, now = Date.now }) {
+export function createBuckets({ capacity, refillMs, reserve = 0, maxKeys = 100_000, now = Date.now }) {
   const buckets = new Map();
   const level = (bucket, at) => Math.min(capacity, bucket.tokens + (at - bucket.at) / refillMs);
   const wait = (tokens) => Math.max(1, Math.ceil(((1 - tokens) * refillMs) / 1000));
@@ -23,11 +24,11 @@ export function createBuckets({ capacity, refillMs, maxKeys = 100_000, now = Dat
     for (const [key, bucket] of buckets) if (level(bucket, at) >= capacity) buckets.delete(key);
     return buckets.size < maxKeys;
   };
-  const check = (key, { reserve = 0 } = {}) => {
+  const check = (key, { priority = false } = {}) => {
     const at = now();
     const bucket = buckets.get(key);
-    if (!bucket) return room(at) ? (capacity - reserve >= 1 ? 0 : wait(capacity - reserve)) : Math.ceil(refillMs / 1000);
-    const tokens = level(bucket, at) - reserve;
+    if (!bucket && !room(at)) return Math.ceil(refillMs / 1000);
+    const tokens = (bucket ? level(bucket, at) : capacity) - (priority ? 0 : reserve);
     return tokens >= 1 ? 0 : wait(tokens);
   };
   return {
@@ -90,12 +91,13 @@ export function createLimits({ now = Date.now } = {}) {
     /** Per token: challenge alerts. */
     tokenChallengesHour: per(3, HOUR),
     tokenChallengesDay: per(10, DAY),
-    /** Per token: alerts, the last {@link APPROVAL_RESERVE} kept for approvals. */
-    tokenSends: per(300, DAY),
-    /** Per proven binding and computer: one computer cannot spend another's. */
-    hubSends: createBuckets({ capacity: 10, refillMs: MINUTE, now }),
+    /**
+     * Alerts, each keeping a reserve that only approvals spend. Per token: 300
+     * a day, the last 50 kept. Per proven binding and computer, so one
+     * computer cannot spend another's: a burst of 10 refilling one a minute,
+     * and 5 more kept.
+     */
+    tokenSends: createBuckets({ capacity: 300, refillMs: DAY / 300, reserve: 50, now }),
+    hubSends: createBuckets({ capacity: 10 + 5, refillMs: MINUTE, reserve: 5, now }),
   };
 }
-
-/** How many of a token's daily alerts only approvals may use. */
-export const APPROVAL_RESERVE = 50;

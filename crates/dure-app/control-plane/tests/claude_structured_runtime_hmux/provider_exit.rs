@@ -1,4 +1,5 @@
 use super::*;
+use hmux_session_protocol::exit::ProviderExitDiagnostic;
 
 /// hebbianai/dure#777 on the real stack: the shared SDK Host, the Claude
 /// process relay in Hmux, and a Claude CLI that ends by itself after a turn.
@@ -38,6 +39,22 @@ async fn a_claude_process_that_ends_by_itself_relaunches_on_the_same_conversatio
     assert_eq!(response["receipt"]["state"], "accepted");
     wait_for_assistant(&service, &interaction, "sdk-echo:exit-after-turn").await;
     wait_for_process_absence(&first.provider_process);
+
+    // Hmux keeps how Claude itself ended, and what it last wrote to stderr,
+    // with the relay session's failure (#1564). Only an exact read of the
+    // session carries it; a catalog row leaves it out.
+    let diagnostic = wait_for_exit_diagnostic(&stack, &first).await;
+    assert_eq!(diagnostic.exit_code, Some(0));
+    assert_eq!(diagnostic.signal, None);
+    assert_eq!(diagnostic.stderr_tail, "fake claude: ending after its turn");
+    assert!(!diagnostic.stderr_truncated);
+    let row = stack
+        .claude_sessions()
+        .into_iter()
+        .find(|descriptor| descriptor.session_id == first.session_id)
+        .and_then(|descriptor| descriptor.failure)
+        .expect("the catalog lists the relay session's failure");
+    assert_eq!(row.provider_diagnostic, None);
 
     // Input meets no runtime, which is what starts a relaunch, instead of
     // failing against the exited Query.
@@ -219,6 +236,32 @@ async fn a_session_the_driver_ends_records_its_failure_and_names_the_error() {
     assert_eq!(failure.exit_code, Some(76), "{failure:?}");
     assert_eq!(failure.code, "provider_exited", "{failure:?}");
     assert_eq!(failure.phase, "provider_runtime", "{failure:?}");
+}
+
+/// The provider exit diagnostic on an exited session's recorded failure, as
+/// an exact read of the session gives it.
+async fn wait_for_exit_diagnostic(
+    stack: &ProductionClaudeStack,
+    session: &SessionDescriptor,
+) -> ProviderExitDiagnostic {
+    let catalog = LocalSessionCatalog::new(&stack.discovery_root);
+    let selector = SessionSelector::new(&session.session_id, Some(session.workspace_id.clone()));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let diagnostic = catalog
+            .open(&selector)
+            .ok()
+            .and_then(|exact| exact.exact_descriptor().failure)
+            .and_then(|failure| failure.provider_diagnostic);
+        if let Some(diagnostic) = diagnostic {
+            return diagnostic;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "Hmux kept no exit diagnostic with the relay session's failure"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 }
 
 /// The provider and conversation the live Hmux session holds, once it holds

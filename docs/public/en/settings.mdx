@@ -38,6 +38,21 @@ These controls are available in Basic. Choose light, dark or system appearance a
 
 Choose the app language in **General**: English, Korean, Chinese, Japanese, Spanish, French or Portuguese. In **Notifications**, select the events and sounds that should get your attention, including how focused work is handled.
 
+## Use Dure from your phone
+
+Pair a phone under **Settings → Mobile**. The Dure backend keeps the phone's connection, so quitting Dure does not disconnect it.
+
+While Dure is closed, the phone still lists the agents on this computer, also ones you start meanwhile with `dure run --account default`. You can open their terminals and conversations, reply, and answer approvals. When an agent in a terminal session asks for approval, asks a question, or finishes or fails a turn, the phone still gets an alert. With Dure closed it can come up to about 15 seconds later. These need Dure open:
+
+- changed files, commits and pull requests
+- starting an agent from the phone, sending it a file, switching its account or changing its settings
+- agents on SSH servers
+- alerts from agents on the chat runtime, and whether an agent is working or waiting in the phone's list
+
+The phone can list agents that your sidebar does not show, such as one started from a terminal while Dure was closed.
+
+To end a phone's access, remove it under **Settings → Mobile**. The app has no other switch to turn the phone connection off.
+
 ## Updates and provider choices
 
 Use **General → Check for updates** to check the Mac app. Review and choose the offered download/installation actions; a check alone does not install or restart anything. Follow [Install and update Dure](/en/install) for older betas that require manual replacement.

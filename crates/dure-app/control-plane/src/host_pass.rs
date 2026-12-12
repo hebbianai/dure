@@ -1,0 +1,693 @@
+//! One pass reads the Hmux Hosts of this backend's native terminal Agents.
+//!
+//! A native terminal Agent's state lives only in its Host. Every 15 s, with
+//! mutation authority, the pass lists the Agents, probes their exact Hosts in
+//! bounded batches and hands each reading to the readers that asked for that
+//! Agent. Account recovery is one reader. The pass lists recovery's candidates
+//! unless a reader widens it to every open native terminal Agent; a reader
+//! still sees only the Agents it asks for.
+//!
+//! Between two passes the same loop reads a few Agents again, for the readers
+//! that read between passes (the phone hub's watch): every 5 s, the Agents
+//! whose last reading showed them working, and at once, the Agents someone
+//! nudged it to read ([`Nudges`]). Such a read lists nothing and completes no
+//! pass.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use dure_app::{AgentCheckpointBindingAuthorityV1, AgentIdV1, DomainStore};
+use dure_app_sqlite::NativeTerminalAgentV1;
+use serde::Deserialize;
+use tokio::sync::{Notify, watch};
+use tokio::time::{Duration, Instant, MissedTickBehavior};
+
+use crate::agent_runtime_session_lookup::session_owners;
+use crate::hmux_session_inspection::{
+    AgentRuntimeActivity, AgentRuntimeAttention, AgentRuntimeLifecycle, AgentRuntimeState,
+};
+use crate::{ServiceState, query_hmux_sessions};
+
+const PASS_INTERVAL: Duration = Duration::from_secs(15);
+/// The quick pace, between two passes, of the Agents last read working.
+const QUICK_INTERVAL: Duration = Duration::from_secs(5);
+/// One probe batch, the most targets `hmux session probe-batch` takes.
+const BATCH: u32 = hmux_client::MAX_EXACT_SESSION_PROBE_TARGETS as u32;
+/// Shared by discovery and the batch's probes, inside the query timeout.
+pub(crate) const PROBE_BUDGET: Duration = Duration::from_secs(2);
+/// How many Agents a nudged session is read for: one per exact generation,
+/// and a few legacy duplicates.
+const SESSION_OWNERS: u32 = 4;
+/// How many sessions a read may wait for, and are remembered as not here.
+const MAX_NUDGED: usize = BATCH as usize;
+/// How long a session no Host answered for is answered so without a read.
+const NOT_HERE_FOR: Duration = Duration::from_secs(30);
+
+/// What one Agent's exact Host shows in one pass.
+pub(crate) struct HostReading {
+    pub(crate) agent_id: AgentIdV1,
+    /// The checkpoint's Host generation the probe observed.
+    pub(crate) authority: AgentCheckpointBindingAuthorityV1,
+    pub(crate) runtime: AgentRuntimeState,
+    /// The same state as the Host reported it, for a reader that reads more
+    /// of it than [`AgentRuntimeState`] keeps.
+    pub(crate) reported: serde_json::Value,
+}
+
+impl HostReading {
+    pub(crate) fn terminal_epoch(&self) -> &str {
+        &self.authority.terminal_epoch
+    }
+
+    /// Whether the Host reported the agent at work: neither waiting on a
+    /// person, nor idle, nor exited.
+    fn working(&self) -> bool {
+        self.runtime.lifecycle != AgentRuntimeLifecycle::Exited
+            && self.runtime.activity == AgentRuntimeActivity::Working
+            && self.runtime.attention == AgentRuntimeAttention::None
+    }
+}
+
+/// A read between two passes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Between {
+    /// The quick pace: the Agents whose last reading showed them working.
+    Quick,
+    /// The Agents bound to the sessions someone nudged the pass to read.
+    Nudged,
+}
+
+/// One user of the pass's readings.
+pub(crate) trait HostReader: Send {
+    /// Whether the pass lists every open native terminal Agent instead of
+    /// only account recovery's candidates. Asked of every reader as each pass
+    /// starts, so a reader settles there what it does in the pass.
+    fn widens(&mut self, _state: &ServiceState) -> bool {
+        false
+    }
+
+    /// Whether to read this listed Agent's Host in this pass. Asked once per
+    /// Agent and pass, with its checkpoint authority when it has one; the
+    /// Host of an Agent without one is never probed. An Agent only the
+    /// widening lists is not offered while its authority cannot be read: it
+    /// goes to [`HostReader::unread`] instead.
+    fn wants(
+        &mut self,
+        state: &ServiceState,
+        agent: &NativeTerminalAgentV1,
+        authority: Option<&AgentCheckpointBindingAuthorityV1>,
+    ) -> bool;
+
+    /// The pass skips this Agent, which only the widening lists, because its
+    /// authority cannot be read: which session it is bound to is not known
+    /// in this pass.
+    fn unread(&mut self, _state: &ServiceState, _agent: &NativeTerminalAgentV1) {}
+
+    /// What the Host of an Agent this reader wanted shows now. A Host that
+    /// does not answer gives no reading.
+    fn read(&mut self, state: &ServiceState, reading: &HostReading);
+
+    /// The pass ended. It is `complete` when it read every listed Agent; a
+    /// store or payload failure cuts it short.
+    fn finish(&mut self, complete: bool);
+
+    /// Whether this reader reads `between` two passes now. Asked as each
+    /// such read starts. A reader that says yes is handed the read's readings
+    /// of the Agents it wanted in the last pass, or was nudged to read, and
+    /// then `finish(false)`: a read between passes never completes one.
+    fn reads_between(&mut self, _state: &ServiceState, _between: Between) -> bool {
+        false
+    }
+
+    /// Whether this reader acts on `reading` as it is handed it now. A
+    /// nudged read answers that a session is here only with such a reading
+    /// ([`Nudges::here`]).
+    fn acts_on(&self, _reading: &HostReading) -> bool {
+        false
+    }
+
+    /// Whether this reader may read again, between two passes, the Agents
+    /// it read working. The pass keeps them for the quick pace only for
+    /// such a reader, so with none it never wakes for one.
+    fn reads_working(&self) -> bool {
+        false
+    }
+}
+
+/// Asks the pass to read Agents between two passes, by the Hmux session
+/// their current binding names. Clones share one queue, which holds at most
+/// one read per session: the nudges that come while a probe runs become one
+/// read after it, and no session is probed twice at once.
+#[derive(Clone, Default)]
+pub(crate) struct Nudges(Arc<NudgeQueue>);
+
+#[derive(Default)]
+struct NudgeQueue {
+    waiting: Mutex<Waiting>,
+    nudged: Notify,
+}
+
+/// An answer to whoever waits for a session's read: whether a Host answered.
+type Answer = watch::Sender<Option<bool>>;
+
+#[derive(Default)]
+struct Waiting {
+    /// The sessions to read, with whoever waits for each one's answer.
+    sessions: BTreeMap<String, Option<Answer>>,
+    /// The sessions no Host answered for lately, and since when.
+    not_here: HashMap<String, Instant>,
+}
+
+impl Waiting {
+    /// The read of `session`, waiting already or now, unless the queue is full.
+    fn admit(&mut self, session: &str) -> Option<&mut Option<Answer>> {
+        if self.sessions.len() >= MAX_NUDGED && !self.sessions.contains_key(session) {
+            return None;
+        }
+        Some(self.sessions.entry(session.to_owned()).or_default())
+    }
+}
+
+impl Nudges {
+    fn waiting(&self) -> MutexGuard<'_, Waiting> {
+        self.0
+            .waiting
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+    }
+
+    /// Read the Agent bound to `session` soon.
+    pub(crate) fn nudge(&self, session: &str) {
+        if self.waiting().admit(session).is_some() {
+            self.0.nudged.notify_one();
+        }
+    }
+
+    /// Read the Agent bound to `session` now, and say whether a Host of this
+    /// computer answered for an Agent of this backend bound to it with a
+    /// reading a reader acts on ([`HostReader::acts_on`]). A session with no
+    /// such reading is answered so for [`NOT_HERE_FOR`] without a read.
+    /// `None` when it was not read within [`PROBE_BUDGET`], or could not be.
+    pub(crate) async fn here(&self, session: &str) -> Option<bool> {
+        let mut answer = {
+            let mut waiting = self.waiting();
+            if waiting
+                .not_here
+                .get(session)
+                .is_some_and(|since| since.elapsed() < NOT_HERE_FOR)
+            {
+                return Some(false);
+            }
+            waiting
+                .admit(session)?
+                .get_or_insert_with(|| watch::channel(None).0)
+                .subscribe()
+        };
+        self.0.nudged.notify_one();
+        tokio::time::timeout(PROBE_BUDGET, answer.wait_for(Option::is_some))
+            .await
+            .ok()?
+            .ok()
+            .and_then(|here| *here)
+    }
+
+    /// Once a read waits.
+    pub(crate) async fn nudged(&self) {
+        self.0.nudged.notified().await;
+    }
+
+    /// Wakes the pass if a read still waits: a reader that sat it out caught
+    /// up.
+    pub(crate) fn wake(&self) {
+        if self.waits() {
+            self.0.nudged.notify_one();
+        }
+    }
+
+    fn waits(&self) -> bool {
+        !self.waiting().sessions.is_empty()
+    }
+
+    fn take(&self) -> BTreeMap<String, Option<Answer>> {
+        std::mem::take(&mut self.waiting().sessions)
+    }
+
+    /// A reader acted on a reading of `session` now, or none did.
+    fn heard(&self, session: &str, here: bool) {
+        let mut waiting = self.waiting();
+        waiting
+            .not_here
+            .retain(|_, since| since.elapsed() < NOT_HERE_FOR);
+        if here {
+            waiting.not_here.remove(session);
+        } else if waiting.not_here.len() < MAX_NUDGED {
+            waiting.not_here.insert(session.to_owned(), Instant::now());
+        }
+    }
+}
+
+/// Reads the Hosts every 15 s while this backend has mutation authority,
+/// and between two passes what [`HostPass::keep_reading`] reads, until the
+/// task is aborted.
+pub(crate) async fn run(
+    state: Arc<ServiceState>,
+    mut readers: Vec<Box<dyn HostReader>>,
+    nudges: Nudges,
+) {
+    let mut readers = readers
+        .iter_mut()
+        .map(|reader| &mut **reader as &mut dyn HostReader)
+        .collect::<Vec<_>>();
+    HostPass::default()
+        .keep_reading(&state, &mut readers, &nudges)
+        .await;
+}
+
+/// The passes of one reading loop.
+#[derive(Default)]
+pub(crate) struct HostPass {
+    /// The Agent the last pass began with.
+    began_with: Option<AgentIdV1>,
+    /// The Agents whose last reading, since the last pass began, showed them
+    /// working.
+    working: Vec<Target>,
+}
+
+/// A Host to probe, and the readers that asked for it.
+#[derive(Clone)]
+struct Target {
+    agent_id: AgentIdV1,
+    authority: AgentCheckpointBindingAuthorityV1,
+    readers: Vec<usize>,
+}
+
+impl HostPass {
+    /// A pass every 15 s. Between two passes, for the readers that read
+    /// between: a quick read of the working Agents 5 s after the last pass
+    /// or quick read, which a nudge does not put off, and each nudge's read
+    /// once the pass is free.
+    pub(crate) async fn keep_reading(
+        &mut self,
+        state: &ServiceState,
+        readers: &mut [&mut dyn HostReader],
+        nudges: &Nudges,
+    ) {
+        let mut timer = tokio::time::interval(PASS_INTERVAL);
+        timer.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        // When the working Agents are read next, while some work.
+        let mut quick: Option<Instant> = None;
+        loop {
+            let between = tokio::select! {
+                biased;
+                _ = timer.tick() => None,
+                () = tokio::time::sleep_until(quick.unwrap_or_else(Instant::now)),
+                    if quick.is_some() => Some(Between::Quick),
+                () = nudges.nudged() => Some(Between::Nudged),
+            };
+            if !state.is_mutation_authority() {
+                quick = None;
+                continue;
+            }
+            let outcome = match between {
+                None => self.read(state, readers).await,
+                Some(Between::Quick) => self.read_working(state, readers).await,
+                Some(Between::Nudged) => self.read_nudged(state, readers, nudges).await,
+            };
+            if let Err(code) = outcome {
+                eprintln!("Dure Host pass failed: {code}");
+            }
+            if between != Some(Between::Nudged) || quick.is_none() {
+                quick = (!self.working.is_empty()).then(|| Instant::now() + QUICK_INTERVAL);
+            }
+        }
+    }
+
+    /// Lists the Agents, probes the Hosts the readers want and hands each
+    /// reader its readings, then ends the pass for every reader.
+    pub(crate) async fn read(
+        &mut self,
+        state: &ServiceState,
+        readers: &mut [&mut dyn HostReader],
+    ) -> Result<(), &'static str> {
+        let outcome = self.read_hosts(state, readers).await;
+        for reader in readers.iter_mut() {
+            reader.finish(outcome.is_ok());
+        }
+        outcome
+    }
+
+    async fn read_hosts(
+        &mut self,
+        state: &ServiceState,
+        readers: &mut [&mut dyn HostReader],
+    ) -> Result<(), &'static str> {
+        let mut every_agent = false;
+        for reader in readers.iter_mut() {
+            every_agent |= reader.widens(state);
+        }
+        self.working.clear();
+        let mut agents = list(state, every_agent).await?;
+        self.rotate(&mut agents);
+        let mut targets = Vec::new();
+        for agent in &agents {
+            let authority = match state
+                .store
+                .agent_checkpoint_binding_authority(&agent.agent_id)
+                .await
+            {
+                Ok(authority) => authority,
+                // An Agent only the widening lists costs only its own reading,
+                // so recovery's candidates are read as without the widening.
+                Err(error) if !agent.recovery_candidate => {
+                    eprintln!(
+                        "Dure Host pass skipped Agent {}: its checkpoint authority is unreadable: \
+                         {error}",
+                        agent.agent_id
+                    );
+                    for reader in readers.iter_mut() {
+                        reader.unread(state, agent);
+                    }
+                    continue;
+                }
+                Err(_) => return Err("host_pass_store_failed"),
+            };
+            let wanted_by = readers
+                .iter_mut()
+                .enumerate()
+                .filter_map(|(index, reader)| {
+                    reader
+                        .wants(state, agent, authority.as_ref())
+                        .then_some(index)
+                })
+                .collect::<Vec<_>>();
+            if let Some(authority) = authority
+                && !wanted_by.is_empty()
+            {
+                targets.push(Target {
+                    agent_id: agent.agent_id.clone(),
+                    authority,
+                    readers: wanted_by,
+                });
+            }
+        }
+        self.read_targets(state, readers, &targets).await?;
+        Ok(())
+    }
+
+    /// The quick pace: reads again, for the readers that read between now,
+    /// the Agents whose last reading showed them working. It lists nothing,
+    /// moves no rotation and completes no pass. With nobody working, it asks
+    /// no reader and probes nothing.
+    pub(crate) async fn read_working(
+        &mut self,
+        state: &ServiceState,
+        readers: &mut [&mut dyn HostReader],
+    ) -> Result<(), &'static str> {
+        if self.working.is_empty() {
+            return Ok(());
+        }
+        let takers = takers(state, readers, Between::Quick);
+        let targets = self
+            .working
+            .iter()
+            .filter_map(|target| {
+                let readers = target
+                    .readers
+                    .iter()
+                    .copied()
+                    .filter(|&index| takers[index])
+                    .collect::<Vec<_>>();
+                (!readers.is_empty()).then(|| Target {
+                    agent_id: target.agent_id.clone(),
+                    authority: target.authority.clone(),
+                    readers,
+                })
+            })
+            .collect::<Vec<_>>();
+        let outcome = self.read_targets(state, readers, &targets).await;
+        end_between(readers, &takers);
+        outcome.map(drop)
+    }
+
+    /// Reads the Agents bound to the sessions `nudges` names, for the readers
+    /// that read between now, and tells whoever asked whether a Host
+    /// answered. While no reader takes them, they wait. A session the store
+    /// cannot look up gets no answer.
+    pub(crate) async fn read_nudged(
+        &mut self,
+        state: &ServiceState,
+        readers: &mut [&mut dyn HostReader],
+        nudges: &Nudges,
+    ) -> Result<(), &'static str> {
+        if !nudges.waits() {
+            return Ok(());
+        }
+        let takers = takers(state, readers, Between::Nudged);
+        let taking = (0..takers.len())
+            .filter(|&index| takers[index])
+            .collect::<Vec<_>>();
+        if taking.is_empty() {
+            return Ok(());
+        }
+        let waiting = nudges.take();
+        let mut targets = Vec::new();
+        let mut looked_up = BTreeSet::new();
+        for session in waiting.keys() {
+            let Some(owners) = session_owners(state, session, None, SESSION_OWNERS).await else {
+                continue;
+            };
+            looked_up.insert(session.as_str());
+            targets.extend(owners.into_iter().map(|authority| Target {
+                agent_id: authority.binding.agent_id.clone(),
+                authority,
+                readers: taking.clone(),
+            }));
+        }
+        let outcome = self.read_targets(state, readers, &targets).await;
+        end_between(readers, &takers);
+        let answered = outcome?;
+        for (session, answer) in &waiting {
+            if !looked_up.contains(session.as_str()) {
+                continue;
+            }
+            let here = answered.contains(session);
+            nudges.heard(session, here);
+            if let Some(answer) = answer {
+                let _ = answer.send(Some(here));
+            }
+        }
+        Ok(())
+    }
+
+    /// Probes `targets` in batches and hands each reading to the readers that
+    /// asked for its Agent. Keeps the Agents read working for the quick pace,
+    /// for the readers that read them so, and returns the sessions with a
+    /// reading one of its readers acts on. Each batch's readers are asked
+    /// that before they are handed any of its readings.
+    async fn read_targets(
+        &mut self,
+        state: &ServiceState,
+        readers: &mut [&mut dyn HostReader],
+        targets: &[Target],
+    ) -> Result<BTreeSet<String>, &'static str> {
+        let mut answered = BTreeSet::new();
+        for batch in targets.chunks(BATCH as usize) {
+            let readings = probe(state, batch)
+                .await?
+                .into_iter()
+                .map(|(target, runtime, reported)| {
+                    let reading = HostReading {
+                        agent_id: target.agent_id.clone(),
+                        authority: target.authority.clone(),
+                        runtime,
+                        reported,
+                    };
+                    let acted_on = target
+                        .readers
+                        .iter()
+                        .any(|&index| readers[index].acts_on(&reading));
+                    (target, reading, acted_on)
+                })
+                .collect::<Vec<_>>();
+            for (target, reading, acted_on) in readings {
+                for &index in &target.readers {
+                    readers[index].read(state, &reading);
+                }
+                self.working
+                    .retain(|working| working.agent_id != target.agent_id);
+                let pacing = target
+                    .readers
+                    .iter()
+                    .copied()
+                    .filter(|&index| readers[index].reads_working())
+                    .collect::<Vec<_>>();
+                if reading.working() && !pacing.is_empty() {
+                    self.working.push(Target {
+                        agent_id: target.agent_id.clone(),
+                        authority: target.authority.clone(),
+                        readers: pacing,
+                    });
+                }
+                if acted_on {
+                    answered.insert(target.authority.binding.session_id.clone());
+                }
+            }
+        }
+        Ok(answered)
+    }
+
+    /// Begins with the Agent after the one the last pass began with, and
+    /// wraps around. Each Agent in turn leads the first batch, so a slow
+    /// Host does not starve the same Agents of every pass.
+    fn rotate(&mut self, agents: &mut [NativeTerminalAgentV1]) {
+        let start = self.began_with.as_ref().map_or(0, |began_with| {
+            agents.partition_point(|agent| agent.agent_id <= *began_with)
+        });
+        agents.rotate_left(if start == agents.len() { 0 } else { start });
+        self.began_with = agents.first().map(|agent| agent.agent_id.clone());
+    }
+}
+
+/// Which readers read `between` now, by their place.
+fn takers(
+    state: &ServiceState,
+    readers: &mut [&mut dyn HostReader],
+    between: Between,
+) -> Vec<bool> {
+    readers
+        .iter_mut()
+        .map(|reader| reader.reads_between(state, between))
+        .collect()
+}
+
+/// Ends a read between two passes for the readers that took it.
+fn end_between(readers: &mut [&mut dyn HostReader], takers: &[bool]) {
+    for (reader, took) in readers.iter_mut().zip(takers) {
+        if *took {
+            reader.finish(false);
+        }
+    }
+}
+
+/// Every Agent of this pass in Agent order: recovery's candidates, or every
+/// open native terminal Agent.
+async fn list(
+    state: &ServiceState,
+    every_agent: bool,
+) -> Result<Vec<NativeTerminalAgentV1>, &'static str> {
+    let mut agents = Vec::<NativeTerminalAgentV1>::new();
+    loop {
+        let after = agents.last().map(|agent| agent.agent_id.clone());
+        let page = if every_agent {
+            state
+                .store
+                .agent_native_terminal_agents(after.as_ref(), BATCH)
+                .await
+        } else {
+            state
+                .store
+                .agent_native_recovery_candidates(after.as_ref(), BATCH)
+                .await
+                .map(|page| page.into_iter().map(Into::into).collect())
+        }
+        .map_err(|_| "host_pass_store_failed")?;
+        let complete = page.len() < BATCH as usize;
+        agents.extend(page);
+        if complete {
+            return Ok(agents);
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProbeBatchReceipt {
+    results: Vec<ProbeReceipt>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProbeReceipt {
+    session_id: String,
+    workspace_id: String,
+    status: String,
+    runner_principal: Option<String>,
+    runner_instance: Option<String>,
+    channel_epoch: Option<String>,
+    host_instance_id: Option<String>,
+    terminal_epoch: Option<String>,
+    /// Read on its own, so one Host's unreadable state hides only its own
+    /// reading instead of the whole batch.
+    agent_runtime_state: Option<serde_json::Value>,
+}
+
+impl ProbeReceipt {
+    /// The healthy probe of exactly this checkpoint's Host generation.
+    fn observes(&self, authority: &AgentCheckpointBindingAuthorityV1) -> bool {
+        self.status == "healthy"
+            && self.session_id == authority.binding.session_id
+            && self.workspace_id == authority.runtime_workspace_id
+            && self.runner_principal.as_deref() == Some(authority.runner_principal.as_str())
+            && self.runner_instance.as_deref() == Some(authority.runner_instance.as_str())
+            && self.channel_epoch.as_deref() == Some(authority.channel_epoch.as_str())
+            && self.host_instance_id.as_deref() == Some(authority.host_instance_id.as_str())
+            && self.terminal_epoch.as_deref() == Some(authority.terminal_epoch.as_str())
+    }
+
+    fn runtime(&self) -> Option<(AgentRuntimeState, serde_json::Value)> {
+        let reported = self.agent_runtime_state.clone()?;
+        Some((serde_json::from_value(reported.clone()).ok()?, reported))
+    }
+}
+
+/// Probes one batch of exact Hosts and returns what each shows of its agent.
+/// A Host the batch cannot reach shows nothing.
+async fn probe<'a>(
+    state: &ServiceState,
+    batch: &'a [Target],
+) -> Result<Vec<(&'a Target, AgentRuntimeState, serde_json::Value)>, &'static str> {
+    if batch.is_empty() {
+        return Ok(Vec::new());
+    }
+    let selectors = batch
+        .iter()
+        .map(|target| {
+            serde_json::json!({
+                "sessionId": target.authority.binding.session_id,
+                "workspaceId": target.authority.runtime_workspace_id,
+            })
+        })
+        .collect::<Vec<_>>();
+    let Ok(value) = query_hmux_sessions(
+        &state.hmux_identity,
+        &[
+            "session".into(),
+            "probe-batch".into(),
+            "--targets-json".into(),
+            serde_json::Value::Array(selectors).to_string(),
+            "--probe-budget-ms".into(),
+            PROBE_BUDGET.as_millis().to_string(),
+            "--include-runtime-state".into(),
+        ],
+    )
+    .await
+    else {
+        return Ok(Vec::new());
+    };
+    let receipt: ProbeBatchReceipt =
+        serde_json::from_value(value).map_err(|_| "hmux_session_payload_invalid")?;
+    Ok(batch
+        .iter()
+        .filter_map(|target| {
+            let probe = receipt
+                .results
+                .iter()
+                .find(|probe| probe.observes(&target.authority))?;
+            let (runtime, reported) = probe.runtime()?;
+            Some((target, runtime, reported))
+        })
+        .collect())
+}
+
+#[cfg(test)]
+pub(crate) mod tests;

@@ -7,6 +7,8 @@ import {
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { useTeamFlowsView } from "@/lib/team/flows/flowsViewStore";
 import { HOLD_LIMIT_MS } from "@/lib/team/flows/workspaceFlows";
+import { cn } from "@/lib/utils";
+import { OPAQUE_SURFACE_CLASS } from "@/lib/ui/menuSurface";
 
 /** The frame every workspace flow opens in. While a request whose answer
  * lives only here runs, it cannot be dismissed, up to `HOLD_LIMIT_MS`: past
@@ -40,7 +42,7 @@ export function TeamFlowDialog({
 			<DialogContent
 				// Opaque: these are decision surfaces (design/SOUL.md section 4),
 				// and what sits behind them must not read through.
-				className="bg-glass-pane backdrop-blur-none sm:max-w-md dark:bg-glass-pane"
+				className={cn(OPAQUE_SURFACE_CLASS, "sm:max-w-md")}
 				dismiss={dismissible ? "all" : "none"}
 				showCloseButton={dismissible}
 				onOpenAutoFocus={onOpenAutoFocus}

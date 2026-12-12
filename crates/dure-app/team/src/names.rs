@@ -105,6 +105,11 @@ names!(
         MEMBER_MENTIONS = "member.mentions",
         MEMBER_RELAYS = "member.relays",
         MEMBER_CHANGES = "member.changes",
+        MEMBER_WRITES = "member.writes",
+        MEMBER_AGENT_WRITES = "member.agent_writes",
+        MEMBER_MARKS = "member.marks",
+        MEMBER_MANAGING = "member.managing",
+        MEMBER_CHANNELS = "member.channels",
         MEMBER_ALERTS = "member.alerts",
         MEMBER_RELAY_ALERTS = "member.relay_alerts",
         AGENT_INCOMING = "agent.incoming",
@@ -113,6 +118,7 @@ names!(
         MEMBER_SUPERSEDED = "member.superseded",
         AGENT_RUN = "conversation.agent_run",
         ORGANIZATION_INVITES = "organization.invites",
+        ORGANIZATION_EVENTS = "organization.events",
     ]
 );
 

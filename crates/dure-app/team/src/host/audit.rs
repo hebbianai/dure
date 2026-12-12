@@ -15,11 +15,15 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::page::{Filling, page_limit};
 use super::search::searched;
 use super::{Caller, Change, Command, Host, Query, Refusal};
+use crate::admission::{LIMITS, LimitPlace};
 use crate::audit::{AuditEntry, AuditRecord, Denial, GENESIS, MAX_DENIALS_RECORDED, seal, window};
+use crate::id::{InviteId, PrincipalId};
+use crate::identity;
 use crate::names::action;
-use crate::policy::{Actor, Context, DenyReason, MAX_PAGE};
+use crate::policy::{Actor, Context, DenyReason};
 use crate::resource::ResourceRef;
 
 /// What was asked of a host.
@@ -43,7 +47,8 @@ pub struct AuditPage {
 enum Kept {
     /// Each time it changes something. It can be done and undone for
     /// ever, so it is one of only so many changes its caller makes in a
-    /// while ([`MEMBER_CHANGES`]).
+    /// while ([`MEMBER_CHANGES`]), or of so many to manage the organization
+    /// ([`MEMBER_MANAGING`]).
     Change,
     /// Each time it changes something. Bounded by what it acts on: a
     /// message is removed once.
@@ -86,7 +91,9 @@ impl Host<'_> {
                     within(conversation),
                     Kept::Change,
                 ),
-                Command::Seal { .. } => (action::ORGANIZATION_MANAGE, organization(), Kept::Each),
+                Command::Seal { .. } | Command::Unfreeze { .. } => {
+                    (action::ORGANIZATION_MANAGE, organization(), Kept::Each)
+                }
                 Command::Invite { .. } => (action::MEMBER_INVITE, organization(), Kept::Change),
                 // An invite is taken back once, and nothing may keep an owner
                 // from it.
@@ -209,6 +216,12 @@ impl Host<'_> {
                 Query::PendingJoins { .. } => {
                     (action::MEMBER_CONFIRM, organization(), Kept::Denied)
                 }
+                // Who is in a conversation shows nothing said there.
+                Query::ChannelMembers { conversation, .. } => (
+                    action::CONVERSATION_READ,
+                    within(conversation),
+                    Kept::Denied,
+                ),
                 Query::Conversations { .. } | Query::Granted { .. } | Query::Unsupported => {
                     return None;
                 }
@@ -284,11 +297,14 @@ impl Host<'_> {
             &self.organization_ref(),
             context,
         )?;
-        let limit = limit.clamp(1, MAX_PAGE);
-        let mut entries = self.facts.audit_after(after, limit + 1);
-        let more = entries.len() > limit;
-        entries.truncate(limit);
-        Ok(AuditPage { entries, more })
+        let limit = page_limit(limit);
+        let found = self.facts.audit_after(after, limit + 1);
+        let all = found.len();
+        let entries = Filling::up_to(limit).fill(found)?;
+        Ok(AuditPage {
+            more: entries.len() < all,
+            entries,
+        })
     }
 }
 
@@ -321,6 +337,13 @@ pub(super) fn witnessed(
                 Some(Refusal::Revoked { .. } | Refusal::JoinRefused) => {
                     Some(Denial::of(DenyReason::Standing))
                 }
+                // Who reached a limit, and which. An agent that is told to
+                // gather what it has is only paced.
+                Some(Refusal::Limited {
+                    limit,
+                    digest: false,
+                    ..
+                }) => Some(Denial::limited(limit)),
                 // Refused for what it said, not for who asked: nothing to
                 // audit.
                 Some(_) => return Vec::new(),
@@ -353,6 +376,7 @@ pub(super) fn witnessed(
         action: action::of(attempted),
         resource,
         denied,
+        about: about(request),
     };
     let window = window(caller.context.now_ms);
     if once && host.facts.audited_in(&record, &window) {
@@ -366,10 +390,19 @@ pub(super) fn witnessed(
     // asked: registering more agents records no more. The one that
     // reaches the bound is written to say that more follow unrecorded,
     // so nobody uses the bound up to be denied unseen.
+    // A limit someone reached is recorded once for each limit, and apart from
+    // those, so neither keeps the other from being seen.
     let mut record = record;
-    if record.denied.is_some() {
+    if let Some(denied) = &record.denied {
         let bound = MAX_DENIALS_RECORDED;
-        match host.facts.denials_in(&record.caller, &window, bound + 1) {
+        let most = bound + 1 + LIMITS.len();
+        let before = host.facts.denials_in(&record.caller, &window, most);
+        if denied.is_limited() && before.contains(denied) {
+            return Vec::new();
+        }
+        let others = before.iter().filter(|before| !before.is_limited());
+        match others.count() {
+            _ if denied.is_limited() => {}
             recorded if recorded < bound => {}
             recorded if recorded == bound => {
                 record.denied = Some(Denial::more_not_recorded());
@@ -377,17 +410,95 @@ pub(super) fn witnessed(
             _ => return Vec::new(),
         }
     }
+    vec![appended(host, record)]
+}
+
+/// `record`, after the newest entry of the audit.
+fn appended(host: &Host<'_>, record: AuditRecord) -> Change {
     let (seq, previous) = host
         .facts
         .audit_tail()
         .map_or((0, GENESIS.to_string()), |tail| (tail.seq, tail.hash));
-    vec![Change::Audit(seal(seq + 1, &previous, record))]
+    Change::Audit(seal(seq + 1, &previous, record))
+}
+
+/// Whom a request is about, when that is someone besides who asked and the
+/// resource it is recorded on does not name them.
+fn about(request: Request<'_>) -> Option<PrincipalId> {
+    let Request::Command(command) = request else {
+        return None;
+    };
+    match command {
+        Command::AddMember { person, .. } => Some(person.clone()),
+        // Someone who waits under an invite is nobody to the owners who did
+        // not make it (D0 11), and all owners read the audit: answering or
+        // turning them away names nobody. Confirming them names a member of
+        // the log.
+        // Whom the entry lets in or takes out, also one given back to a host.
+        Command::ConfirmMember { certificate: entry }
+        | Command::RemoveMember { statement: entry }
+        | Command::ExtendLog { entry, .. } => match &entry.statement.change {
+            identity::Change::Member { member, .. } => Some(member.principal.clone()),
+            identity::Change::Removal { departed, .. } | identity::Change::Leave { departed } => {
+                Some(departed.principal.clone())
+            }
+            identity::Change::Unknown => None,
+        },
+        Command::Moderate { name, .. } => Some(name.principal.clone()),
+        Command::SetLimit {
+            place: LimitPlace::Principal { id },
+            ..
+        } => Some(id.clone()),
+        Command::SeatAgent { agent, .. } => Some(agent.clone()),
+        _ => None,
+    }
+}
+
+/// What the audit records of a join that failed (D0 5.2): that whoever held
+/// the invite asked to join, and why it was refused, each time. A join under
+/// an invite this host does not have writes nothing: who holds no invite of
+/// the organization writes nothing to its audit.
+pub(super) fn join_failed(
+    host: &Host<'_>,
+    invite: &InviteId,
+    now_ms: i64,
+    refusal: &Refusal,
+) -> Vec<Change> {
+    if host.facts.invite(invite).is_none() {
+        return Vec::new();
+    }
+    let holder = PrincipalId::of_invite(invite);
+    let record = AuditRecord {
+        at_ms: now_ms,
+        principal: holder.clone(),
+        caller: holder,
+        device: None,
+        home: None,
+        for_whom: Vec::new(),
+        action: action::of(action::ORGANIZATION_JOIN),
+        resource: host.organization_ref(),
+        denied: Some(why(refusal)),
+        about: None,
+    };
+    vec![appended(host, record)]
+}
+
+/// A refusal as the audit names it: a denial by its reason, anything else by
+/// its code.
+fn why(refusal: &Refusal) -> Denial {
+    if let Refusal::Denied(reason) = refusal {
+        return Denial::of(*reason);
+    }
+    let written = serde_json::to_value(refusal).unwrap_or_default();
+    let code = written["refused"].as_str().unwrap_or("unknown").to_string();
+    Denial::try_from(code).unwrap_or_else(|_| Denial::of(DenyReason::Unknown))
 }
 
 #[cfg(test)]
 mod tests {
     use serde_json::{Value, json};
 
+    use super::super::decide::Ceiling;
     use super::*;
     use crate::file::Received;
     use crate::id::{ClientId, OrgId, ResourceId};
@@ -397,9 +508,10 @@ mod tests {
 
     /// Every request, what is recorded of it, on what and how often. Each is
     /// written out, so that a request that stops being counted, or is recorded
-    /// as something else, is seen here.
+    /// as something else, is seen here. So is a command that another ceiling
+    /// holds, and a request that relies on another feature.
     #[test]
-    fn each_request_is_recorded_as_written_here() {
+    fn each_request_is_recorded_and_held_as_written_here() {
         let organization = OrgId::new("org-harbor").expect("valid");
         let facts = OrganizationFacts {
             kind: OrganizationKind::Team,
@@ -413,6 +525,7 @@ mod tests {
             keys: &crate::memory::NoKeys,
             cursors: &crate::memory::PlainCursors,
             route: store.route(),
+            features: crate::host::feature::EVERY,
         };
         let check = |request: Request<'_>, name: &Value, expected: Option<(&str, &str, Kept)>| {
             let found = host.attempted(request);
@@ -421,8 +534,75 @@ mod tests {
                 .map(|(action, on, kept)| (*action, on.id.as_str(), *kept));
             assert_eq!(found, expected, "{name}");
         };
+        let held = |command: &Command, document: &Value| {
+            let ceiling = match document["do"].as_str().expect("a name") {
+                "seal" | "cancel_invite" | "answer_join" | "reveal_join" | "confirm_member"
+                | "refuse_join" | "remove_member" | "leave_organization" | "extend_log"
+                | "settle" | "something_newer" => Ceiling::None,
+                "moderate" | "set_limit" | "set_retention" => Ceiling::Managing,
+                "mark_read" | "set_notifications" | "mute_person" | "follow_thread" => {
+                    Ceiling::Marks
+                }
+                "leave" | "unseat_agent" | "delete" => Ceiling::Own,
+                "create_channel" | "open_dm" | "join" | "add_member" | "invite"
+                | "keep_superseded" | "register_agent" | "set_managers" | "seat_agent" | "post"
+                | "upload" | "edit" | "react" => Ceiling::Everyones,
+                other => panic!("{other} is not written here"),
+            };
+            assert_eq!(Ceiling::of(command), ceiling, "{document}");
+            let requires = match document["do"].as_str().expect("a name") {
+                "create_channel" | "open_dm" | "join" | "leave" | "add_member" => {
+                    vec!["conversations.manage.v1"]
+                }
+                "post" | "edit" | "delete" => {
+                    let more = [
+                        ("thread", "threads.v1"),
+                        ("mentions", "mentions.people.v1"),
+                        ("signature", "signatures.v1"),
+                    ];
+                    let more = more.iter().filter(|(field, _)| !document[field].is_null());
+                    let posts = std::iter::once("messages.post.v1");
+                    posts.chain(more.map(|(_, feature)| *feature)).collect()
+                }
+                "react" => vec!["reactions.v1"],
+                "mark_read" => vec!["read_state.v1"],
+                "upload" => vec!["files.v1"],
+                "moderate" => vec!["moderation.v1"],
+                "set_limit" => vec!["limits.v1"],
+                "set_retention" => vec!["retention.v1"],
+                "set_notifications" | "mute_person" | "follow_thread" => {
+                    vec!["notifications.v1"]
+                }
+                "register_agent" | "set_managers" | "seat_agent" | "unseat_agent" | "settle" => {
+                    vec!["agents.v1"]
+                }
+                "extend_log" | "keep_superseded" => vec!["members.v1"],
+                "seal" | "something_newer" => vec![],
+                _ => vec!["join.v1"],
+            };
+            assert_eq!(command.requires(), requires, "{document}");
+        };
+        let relies = |query: &Query, document: &Value| {
+            let requires = match document["read"].as_str().expect("a name") {
+                "conversations" | "timeline" | "granted" => Some("conversations.read.v1"),
+                "thread" => Some("threads.v1"),
+                "members" => Some("members.v1"),
+                "pending_joins" => Some("join.v1"),
+                "watch" => Some("watch.v1"),
+                "attachment" => Some("files.v1"),
+                "search" => Some("search.v1"),
+                "notifications" => Some("notifications.v1"),
+                "audit" => Some("audit.v1"),
+                "hello" | "something_newer" => None,
+                other => panic!("{other} is not written here"),
+            };
+            assert_eq!(query.requires(), requires, "{document}");
+        };
         let org = "org-harbor";
         let there = json!("plans");
+        // What an app signs brings this besides what it says.
+        let log = json!({"seq": 1, "hash": "00".repeat(32)});
+        let signature = json!("00".repeat(64));
         let recorded = |action, on, kept| Some((action, on, kept));
         let commands = [
             (
@@ -470,7 +650,7 @@ mod tests {
                 recorded("organization.manage", org, Kept::Change),
             ),
             (
-                json!({"do": "moderate", "conversation": there, "seq": 1}),
+                json!({"do": "moderate", "conversation": there, "seq": 1, "name": {"principal": "prn-theo", "clientId": "c"}}),
                 recorded("message.moderate", "plans", Kept::Each),
             ),
             (
@@ -482,11 +662,30 @@ mod tests {
                 recorded("thread.reply", "plans", Kept::OthersOnce),
             ),
             (
+                json!({"do": "post", "conversation": there, "body": "x", "mentions": ["prn-theo"], "clientId": "c"}),
+                recorded("message.post", "plans", Kept::OthersOnce),
+            ),
+            (
+                json!({"do": "post", "conversation": there, "body": "x", "clientId": "c",
+                       "sentAtMs": 1, "log": log, "signature": signature}),
+                recorded("message.post", "plans", Kept::OthersOnce),
+            ),
+            (
                 json!({"do": "edit", "conversation": there, "seq": 1, "body": "x"}),
                 recorded("message.edit_own", "plans", Kept::OthersOnce),
             ),
             (
+                json!({"do": "edit", "conversation": there, "seq": 1, "body": "x", "revision": 2,
+                       "editedAtMs": 1, "log": log, "signature": signature}),
+                recorded("message.edit_own", "plans", Kept::OthersOnce),
+            ),
+            (
                 json!({"do": "delete", "conversation": there, "seq": 1}),
+                recorded("message.delete_own", "plans", Kept::OthersOnce),
+            ),
+            (
+                json!({"do": "delete", "conversation": there, "seq": 1, "revision": 2,
+                       "deletedAtMs": 1, "log": log, "signature": signature}),
                 recorded("message.delete_own", "plans", Kept::OthersOnce),
             ),
             (
@@ -525,6 +724,7 @@ mod tests {
             let newer = document["do"] == "something_newer";
             assert_eq!(command == Command::Unsupported, newer, "{document}");
             check(Request::Command(&command), &document, expected);
+            held(&command, &document);
         }
         // No document says what was received.
         let upload = Command::Upload {
@@ -542,6 +742,7 @@ mod tests {
             &json!("upload"),
             recorded("file.upload", "plans", Kept::OthersOnce),
         );
+        held(&upload, &json!({"do": "upload"}));
 
         let latest = json!("latest");
         let queries = [
@@ -590,6 +791,7 @@ mod tests {
             let newer = document["read"] == "something_newer";
             assert_eq!(query == Query::Unsupported, newer, "{document}");
             check(Request::Query(&query), &document, expected);
+            relies(&query, &document);
         }
 
         // Who is in, as the contract writes each request.
@@ -621,6 +823,7 @@ mod tests {
                     &entry["name"],
                     membership(&name("do")),
                 );
+                held(&command, document);
                 seen.insert(name("do"));
             } else if entry["kind"] == "query" {
                 let query: Query = serde_json::from_value(document.clone()).expect("decodes");
@@ -629,6 +832,7 @@ mod tests {
                     &entry["name"],
                     membership(&name("read")),
                 );
+                relies(&query, document);
                 seen.insert(name("read"));
             }
         }

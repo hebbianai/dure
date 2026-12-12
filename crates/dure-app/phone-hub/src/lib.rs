@@ -17,8 +17,10 @@
 
 pub mod agent_chat;
 pub mod agent_setting;
+pub mod alerts;
 pub mod app_host;
 mod attach;
+pub mod attention;
 pub mod catalog;
 pub mod conversation;
 pub mod conversation_watch;
@@ -39,6 +41,7 @@ mod record_images;
 pub mod relay_dial;
 pub mod roundtrip;
 pub mod screen_link;
+pub mod seats;
 pub mod server;
 pub mod session_account;
 pub mod session_file;
@@ -52,3 +55,4 @@ pub mod test_phone;
 #[cfg(test)]
 mod test_relay;
 pub mod watch;
+pub mod watched_approvals;

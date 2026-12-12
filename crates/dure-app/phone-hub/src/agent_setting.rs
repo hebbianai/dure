@@ -57,6 +57,17 @@ impl super::roundtrip::RoundTrip for HubAgentSettingResult {
     }
 }
 
+/// The answer as it crosses the screen link, in the codec the phone reads.
+impl super::screen_link::ScreenKind for HubAgentSettingResult {
+    fn encode_answer(&self) -> Result<Vec<u8>, dure_hub_protocol::frame::FrameError> {
+        dure_hub_protocol::agent_setting::encode(self)
+    }
+
+    fn read_answer(reader: &mut impl std::io::Read) -> Option<Self> {
+        dure_hub_protocol::agent_setting::read(reader).ok()
+    }
+}
+
 /// Change the setting, once the request names an agent.
 pub fn answer(
     sink: Option<&AgentSettingSink>,

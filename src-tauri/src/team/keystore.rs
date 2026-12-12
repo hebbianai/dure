@@ -61,6 +61,13 @@ impl Class {
         }
     }
 
+    /// Whether the system asks the person to confirm it's them before what
+    /// needs their presence. A test root's plain file has nobody to ask, and
+    /// an unbound key cannot count an approval at all.
+    pub fn asks(self) -> bool {
+        self == Self::OsBound
+    }
+
     /// The name a device certificate signs.
     pub fn name(self) -> KeystoreClass {
         KeystoreClass::new(self.spelled()).expect("the contract's classes are names")
@@ -720,6 +727,13 @@ mod tests {
 
     fn qa(root: &Path, account: &Path) -> Keystore {
         Keystore::choose(root, Some(OsStr::new("1")), Some(account), DEV).unwrap()
+    }
+
+    #[test]
+    fn only_a_bound_key_has_the_system_ask_the_person() {
+        assert!(Class::OsBound.asks());
+        assert!(!Class::OsUnbound.asks());
+        assert!(!Class::File.asks());
     }
 
     #[test]

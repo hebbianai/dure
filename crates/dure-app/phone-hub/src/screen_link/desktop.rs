@@ -2,12 +2,14 @@
 //!
 //! The main window publishes when something changes, not when the app attaches.
 //! So a new attachment is told what was published before it, and nothing when
-//! that was nothing: an empty sidebar would replace the one the hub kept.
+//! that was nothing: an empty sidebar would replace the one the hub kept. The
+//! person's alert rules go only to a hub that takes them.
 //!
 //! The other way round the hub tells the phones' terminal widths. When it is
 //! gone its phones are too, and no terminal may stay at a phone's width.
 
 use super::screen::Attachment;
+use crate::alerts::AlertRules;
 use crate::layout::{LayoutState, SidebarLayout};
 use crate::start_agent::LaunchOfferState;
 use crate::terminal_width::Snapshot;
@@ -22,8 +24,12 @@ struct State {
     /// What the main window has published since the app started.
     layout_published: bool,
     offer_published: bool,
+    /// The person's alert rules, once the app read them.
+    alert_rules: Option<AlertRules>,
     /// The task that decides who hosts owns it.
     attachment: Weak<Attachment>,
+    /// Whether its hub takes the alert rules.
+    takes_alert_rules: bool,
     /// How many attachments there were. The last one's number names it.
     attachments: u64,
     /// The widths of the last attachment, once it was told any.
@@ -56,6 +62,17 @@ impl DesktopScreen {
         }
     }
 
+    /// The same for the person's alert rules, to a hub that takes them.
+    pub fn publish_alert_rules(&self, rules: AlertRules) {
+        let mut state = self.state();
+        state.alert_rules = Some(rules);
+        if let Some(attachment) = state.attachment.upgrade()
+            && state.takes_alert_rules
+        {
+            attachment.publish_alert_rules(rules);
+        }
+    }
+
     /// An attachment is about to begin. Its number goes with everything it is
     /// told.
     pub fn attaching(&self) -> u64 {
@@ -65,11 +82,13 @@ impl DesktopScreen {
     }
 
     /// It began: tell the hub what was published before, and from now on.
+    /// The alert rules only when its hub takes them (`takes_alert_rules`).
     pub fn attached(
         &self,
         attachment: &Arc<Attachment>,
         layout: &LayoutState,
         offer: &LaunchOfferState,
+        takes_alert_rules: bool,
     ) {
         let mut state = self.state();
         if state.layout_published {
@@ -78,7 +97,11 @@ impl DesktopScreen {
         if state.offer_published {
             attachment.publish_launch_offer(offer.get());
         }
+        if let Some(rules) = state.alert_rules.filter(|_| takes_alert_rules) {
+            attachment.publish_alert_rules(rules);
+        }
         state.attachment = Arc::downgrade(attachment);
+        state.takes_alert_rules = takes_alert_rules;
     }
 
     /// The hub told attachment `number` the widths. Returns them as the windows

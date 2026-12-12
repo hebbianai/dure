@@ -13,7 +13,7 @@ export const settings: Record<string, string> = {
 	"agents.recovery.exhausted": "사용 가능한 허용 계정이 없습니다. 계정을 선택해 계속하세요.",
 	"agents.recovery.heldOtherOrganization": "허용된 다른 계정은 다른 조직 소속이라 이 대화는 {account}에 남아 있습니다. 계속하려면 계정을 선택하세요.",
 	"agents.recovery.heldPinned": "이 대화는 {account}에 고정되어 있습니다. 계속하려면 계정을 선택하세요.",
-	"agents.recovery.heldUnlisted": "{account}은(는) 자동 복구 대상이 아니라 이 대화는 이 계정에 남아 있습니다. 계속하려면 계정을 선택하세요.",
+	"agents.recovery.heldUnlisted": "{account}은(는) 복구 목록에 없어 이 대화는 이 계정에 남아 있습니다. 계속하려면 계정을 선택하세요.",
 	"agents.recovery.failed": "자동 복구가 멈췄습니다. 계정을 확인하거나 직접 이어가세요.",
 
 	"settings.general.defaultAgentPane.title": "기본 에이전트 pane",
@@ -103,7 +103,7 @@ export const settings: Record<string, string> = {
 	"settings.mobile.connection.startOverDescription": "모든 폰을 다시 페어링해야 합니다.",
 	"settings.mobile.connection.useThisAppsBackend": "이 앱의 백엔드 사용",
 	"settings.accounts.recovery.profileIncompatible": "'{name}' 프로필은 현재 credential-only 구조와 호환되지 않습니다. 기존 경로({path})는 그대로 보존했습니다. {provider}에 다른 이름으로 새 계정을 추가하고 로그인한 뒤 다시 전환하세요.",
-	"settings.accounts.removeConfirm": "'{name}'을(를) 앱 목록에서 제거할까요? 프로필 파일은 삭제되지 않습니다.",
+	"settings.accounts.removeConfirm": "'{name}' 계정을 앱 목록에서 제거할까요? 프로필 파일은 삭제되지 않습니다.",
 	"settings.accounts.removeConfirmLabel": "제거",
 	"settings.dialog.search.noMatch": "'{query}'와 일치하는 설정이 없습니다",
 	"settings.appearance.scheme.legacySelection": "(레거시 선택)",

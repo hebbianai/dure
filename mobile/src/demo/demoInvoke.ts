@@ -307,7 +307,7 @@ function startAgent(hubId: string, input: Args): StartAgentOutcome {
       started: false,
       agent_id: null,
       session_id: null,
-      detail: `${kind.label} 이(가) 이 컴퓨터에 설치되어 있지 않습니다`,
+      detail: `이 컴퓨터에 설치되어 있지 않습니다: ${kind.label}`,
       code: "provider_not_installed",
     };
   }

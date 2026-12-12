@@ -88,17 +88,6 @@ export function runtimeStateLabel(observation) {
     ? `${observation.state}:${observation.stage}` : observation.state;
 }
 
-/** Retry the same action with one exact Agent ID. Execution flags are left
- * out so the retry previews first and returns its own exact Apply command. */
-function exactRunRetry({ action, agentId, opts, backendId }) {
-  return ["runs", action, agentId,
-    ...(["notify", "recovery"].includes(action) ? opts.rest.slice(2) : []),
-    ...(action === "switch-account" ? ["--account", opts.account] : []),
-    ...(action === "open" ? ["--space", opts.space] : []),
-    ...(action === "move" ? ["--project", opts.project] : []),
-    "--backend", backendId];
-}
-
 /** Each candidate by name, with the command that selects only it: by its
  * `selector`, or by the Agent ID its exact `retry` carries when no name can. */
 export function formatRunCandidates(candidates = []) {
@@ -133,23 +122,24 @@ function clientAgentCandidates(registry, selector, backend) {
       providerId: typeof agent.provider === "string" ? agent.provider : null }));
 }
 
-/** The Agent a `dure runs` selector names on this backend: `{ run }` when it
- * has a Run record, or `{ agent, observation }` when it has none. An Agent in
- * the app's list comes before the Runs that used its name earlier, because
- * every project reuses the same names. */
-export async function resolveRunAgent({ selector, action, opts, registry, backend, requestBackend }) {
+/** The Agent a selector names on this backend: `{ run }` when it has a Run
+ * record, or `{ agent, observation }` when it has none. An Agent in the app's
+ * list comes before the Runs that used its name earlier, because every
+ * project reuses the same names. `retry(agentId)` is the command, as
+ * arguments, that repeats the caller's request for one exact candidate. */
+export async function resolveRunAgent({ selector, retry, registry, backend, requestBackend }) {
   const projected = clientAgentCandidates(registry, selector, backend);
   // Only an ID or a Run name can select a record; a listed Agent has its ID.
   const recordSelector = projected.length === 1 ? projected[0].agentId : selector;
   if (projected.length < 2 && isDureDomainIdV1(recordSelector)) {
     const listed = await listRunRecords({ backend, requestBackend, selector: recordSelector });
     if (listed.error) return { error: listed.error };
-    const selection = await selectRunRecord({ page: listed.page, selector: recordSelector, backend, requestBackend,
-      retry: (agentId) => exactRunRetry({ action, agentId, opts, backendId: backend.profile.id }) });
+    const selection = await selectRunRecord({ page: listed.page, selector: recordSelector, retry,
+      backend, requestBackend });
     if (selection.error) return { error: selection.error };
     if (selection.run) return { run: withSelector(registry, selection.run) };
   }
-  return resolveAgentWithoutRun({ selector, action, opts, registry, projected, backend, requestBackend });
+  return resolveAgentWithoutRun({ selector, retry, registry, projected, backend, requestBackend });
 }
 
 export const NATIVE_SESSION_RESOLVE_CAPABILITY = "agent_runtime.native_session.resolve.v1";
@@ -193,7 +183,7 @@ async function sessionAgentCandidates({ selector, backend, requestBackend }) {
 
 /** Resolve an app-launched, resumed or imported Agent that has no spawn
  * receipt. The backend's runtime projection is the authority for the result. */
-async function resolveAgentWithoutRun({ selector, action, opts, registry, projected, backend, requestBackend }) {
+async function resolveAgentWithoutRun({ selector, retry, registry, projected, backend, requestBackend }) {
   const backendId = backend.profile.id;
   let candidates = projected.length ? projected
     : isDureDomainIdV1(selector) ? [{ agentId: selector, name: null, project: null, providerId: null }] : [];
@@ -227,7 +217,7 @@ async function resolveAgentWithoutRun({ selector, action, opts, registry, projec
       ...candidate,
       state: index < MAX_INSPECTED_CANDIDATES
         ? runtimeStateLabel((await inspect(candidate.agentId)).observation) : "not_inspected",
-      retry: exactRunRetry({ action, agentId: candidate.agentId, opts, backendId }),
+      retry: retry(candidate.agentId),
     })));
     return { error: { code: "run_selector_ambiguous", candidates: inspected,
       message: `${candidates.length} Agents ${bySession ? "are bound to Session" : "match"} ${selector}. ` +

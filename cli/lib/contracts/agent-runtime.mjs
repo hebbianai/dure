@@ -326,6 +326,16 @@ function validWorkspaceMove(move, agentId, providerId) {
     typeof authority.binding.providerConversationId === "string" && authority.binding.providerConversationId.length > 0;
 }
 
+/** The execution profile a switch to an account selects: `default` is the
+ * provider default, anything else one registered login at one generation. */
+export const agentExecutionProfile = (account, credentialGeneration) => account === "default"
+  ? { kind: "provider_default" }
+  : { kind: "credential_reference", reference_id: account, credential_generation: credentialGeneration };
+
+/** Whether two execution profiles name the same login, compared field by field as the backend does. */
+export const sameAgentExecutionProfile = (left, right) =>
+  ["kind", "reference_id", "credential_generation"].every((field) => left?.[field] === right?.[field]);
+
 /** Serialize an intent, not an observation-derived recovery plan. Omitted
  * targets inherit backend selection; explicit null model/effort reset it. */
 export function agentRuntimeTransitionBody({

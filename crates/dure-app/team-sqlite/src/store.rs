@@ -8,7 +8,7 @@ use dure_team::host::{
     Answer, Caller, Change, Command, Cursors, Effect, Host, IdSource, Query, Refusal, Reply, Route,
     Served, serve_command, serve_query,
 };
-use dure_team::id::OrgId;
+use dure_team::id::{KeystoreClass, OrgId};
 use dure_team::identity::IdentityKeys;
 use dure_team::policy::Policy;
 use dure_team::principal::OrganizationFacts;
@@ -41,6 +41,26 @@ pub struct Ports {
     pub cursors: Box<dyn Cursors + Send>,
     /// How the host is reached, as its members are told.
     pub route: Route,
+    /// What the host does for them.
+    pub features: &'static [&'static str],
+    /// Whether a device that keeps its keys in a plain file, in a disposable
+    /// test root, counts as one the system binds its keys to (D0 section 7,
+    /// ruling 12). Only a host started for such a test says so, and only a
+    /// development build of this store listens.
+    pub test_keys: bool,
+}
+
+impl Ports {
+    /// The rules this host decides by.
+    fn policy(&self) -> Policy {
+        let policy = Policy::v1();
+        if !(cfg!(debug_assertions) && self.test_keys) {
+            return policy;
+        }
+        policy
+            .with_bound_keystore(KeystoreClass::FILE)
+            .expect("the contract's classes are names")
+    }
 }
 
 /// What one request stored, and what is to be done now that it is.
@@ -108,7 +128,7 @@ impl TeamStore {
     {
         let directory = directory.to_path_buf();
         Self::start(move || {
-            let policy = Policy::v1();
+            let policy = ports.policy();
             let first = |connection: &Connection| {
                 let facts = Facts::new(connection, &organization, &directory, Floors::default());
                 let host = Host {
@@ -118,6 +138,7 @@ impl TeamStore {
                     keys: ports.keys.as_ref(),
                     cursors: ports.cursors.as_ref(),
                     route: &ports.route,
+                    features: ports.features,
                 };
                 let Served {
                     answer,
@@ -284,7 +305,7 @@ impl Organization {
             connection,
             id,
             directory,
-            policy: Policy::v1(),
+            policy: ports.policy(),
             ports,
             ids: Box::new(RandomIds),
             floors: Floors::default(),
@@ -323,6 +344,7 @@ impl Organization {
             keys: self.ports.keys.as_ref(),
             cursors: self.ports.cursors.as_ref(),
             route: &self.ports.route,
+            features: self.ports.features,
         };
         let Served {
             answer,

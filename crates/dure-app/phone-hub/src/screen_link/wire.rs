@@ -12,6 +12,7 @@
 //! change an older peer would misread takes another [`VERSION`] and another
 //! feature in `phone_hub.status`.
 
+use crate::alerts::AlertRules;
 use crate::layout::SidebarLayout;
 use crate::terminal_width::Snapshot;
 use dure_hub_protocol::catalog::HubCatalogEntry;
@@ -105,6 +106,10 @@ pub enum FromScreen {
     Layout { layout: SidebarLayout },
     /// Where a phone may start an agent. Replaces the hub's whole.
     LaunchOffer { offer: HubLaunchOffer },
+    /// The person's alert rules, for the alerts the hub raises itself.
+    /// Replaces the hub's whole. Sent only to a hub whose status lists
+    /// `alerts.v1`; a hub before it reads it as [`FromScreen::Unknown`].
+    AlertRules { rules: AlertRules },
     /// The answer to [`ToScreen::RemoteRowsAsk`].
     RemoteRows {
         id: String,

@@ -85,11 +85,7 @@ pub(super) fn process_group(process: libc::pid_t) -> io::Result<libc::pid_t> {
 #[cfg(target_os = "linux")]
 pub(super) fn observe_process(process_id: u32) -> io::Result<ProcessObservation> {
     let stat = fs::read_to_string(format!("/proc/{process_id}/stat"))?;
-    let suffix = stat
-        .rfind(')')
-        .and_then(|end| stat.get(end + 1..))
-        .ok_or_else(|| io::Error::other("process stat is malformed"))?;
-    let fields = suffix.split_whitespace().collect::<Vec<_>>();
+    let fields = linux_stat_fields(&stat)?;
     let parent_process_id = parse_stat_field(&fields, 1, "parent process id")?;
     let process_group_id = parse_stat_field(&fields, 2, "process group id")?;
     let process_session_id = parse_stat_field(&fields, 3, "process session id")?;
@@ -119,7 +115,41 @@ pub(super) fn observe_process(process_id: u32) -> io::Result<ProcessObservation>
             boot_id,
             ticks: start_ticks,
         },
+        exited: linux_exit_finished(&fields)?,
     })
+}
+
+/// `/proc/<pid>/stat`, or `None` once the process was reaped.
+#[cfg(target_os = "linux")]
+fn read_linux_stat(process: libc::pid_t) -> io::Result<Option<String>> {
+    match fs::read_to_string(format!("/proc/{process}/stat")) {
+        Ok(stat) => Ok(Some(stat)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// The fields of `/proc/<pid>/stat` after the command name, which may itself
+/// hold spaces and parentheses. The state is field 0.
+#[cfg(target_os = "linux")]
+fn linux_stat_fields(stat: &str) -> io::Result<Vec<&str>> {
+    stat.rfind(')')
+        .and_then(|end| stat.get(end + 1..))
+        .map(|suffix| suffix.split_whitespace().collect())
+        .ok_or_else(|| io::Error::other("process stat is malformed"))
+}
+
+/// A zombie (`Z`, or `X` while it is reaped) has run its exit. Linux also
+/// shows a thread-group leader whose own thread exited as `Z` while its other
+/// threads still run, so only the last thread left proves the whole process
+/// exited and the files the threads shared, with their `flock`s, are closed.
+#[cfg(target_os = "linux")]
+fn linux_exit_finished(fields: &[&str]) -> io::Result<bool> {
+    let state = fields
+        .first()
+        .ok_or_else(|| io::Error::other("process stat has no state"))?;
+    let threads: u64 = parse_stat_field(fields, 17, "thread count")?;
+    Ok(matches!(*state, "Z" | "X") && threads <= 1)
 }
 
 #[cfg(target_os = "linux")]
@@ -194,6 +224,7 @@ pub(super) fn observe_process(process_id: u32) -> io::Result<ProcessObservation>
             microseconds: u32::try_from(info.pbi_start_tvusec)
                 .map_err(|_| io::Error::other("process start microseconds are out of range"))?,
         },
+        exited: info.pbi_status == libc::SZOMB,
     })
 }
 
@@ -564,33 +595,36 @@ pub(super) fn process_is_stopped(process: libc::pid_t) -> io::Result<bool> {
     }
 }
 
+/// Whether the process holding this id finished exiting, or was already
+/// reaped. See [`linux_exit_finished`].
 #[cfg(target_os = "linux")]
-pub(super) fn process_is_zombie(process: libc::pid_t) -> io::Result<bool> {
-    Ok(linux_process_state(process)? == b'Z')
+pub(super) fn process_exit_finished(process: libc::pid_t) -> io::Result<bool> {
+    match read_linux_stat(process)? {
+        Some(stat) => linux_exit_finished(&linux_stat_fields(&stat)?),
+        None => Ok(true),
+    }
 }
 
 #[cfg(target_os = "linux")]
 fn linux_process_state(process: libc::pid_t) -> io::Result<u8> {
-    let stat = match fs::read_to_string(format!("/proc/{process}/stat")) {
-        Ok(stat) => stat,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(b'Z'),
-        Err(error) => return Err(error),
+    let Some(stat) = read_linux_stat(process)? else {
+        return Ok(b'Z');
     };
-    stat.rfind(')')
-        .and_then(|end| stat.get(end + 1..))
-        .and_then(|suffix| suffix.split_whitespace().next())
+    linux_stat_fields(&stat)?
+        .first()
         .and_then(|value| value.as_bytes().first())
         .copied()
         .ok_or_else(|| io::Error::other("process stat has no state"))
 }
 
+/// XNU closes a process's files before it marks it `SZOMB`.
 #[cfg(any(target_os = "macos", target_os = "ios"))]
-pub(super) fn process_is_zombie(process: libc::pid_t) -> io::Result<bool> {
+pub(super) fn process_exit_finished(process: libc::pid_t) -> io::Result<bool> {
     Ok(macos_process_info(process)?.pbi_status == libc::SZOMB)
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "ios")))]
-pub(super) fn process_is_zombie(_process: libc::pid_t) -> io::Result<bool> {
+pub(super) fn process_exit_finished(_process: libc::pid_t) -> io::Result<bool> {
     Err(io::Error::other(
         "this platform has no process state inspection adapter",
     ))
@@ -758,5 +792,27 @@ mod tests {
         );
         assert!(verify_hmux_runtime_path(Path::new("/tmp/hebbian")).is_err());
         assert!(verify_hmux_runtime_path(Path::new("/tmp/other-runtime")).is_err());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn only_a_zombie_with_no_thread_left_running_has_exited() {
+        let exited = |command: &str, state: &str, threads: u64| {
+            let stat = format!(
+                "4242 ({command}) {state} 1 4242 4242 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 \
+                 {threads} 0 123456 0 0"
+            );
+            linux_exit_finished(&linux_stat_fields(&stat).unwrap()).unwrap()
+        };
+
+        assert!(exited("sleep", "Z", 1));
+        assert!(exited("sleep", "X", 0));
+        // The leader's own thread exited; the process still runs.
+        assert!(!exited("sleep", "Z", 3));
+        for running in ["R", "S", "D", "T", "t", "I"] {
+            assert!(!exited("sleep", running, 1), "{running}");
+        }
+        // A command name cannot forge the state that follows it.
+        assert!(!exited("x) Z 1 (y", "S", 1));
     }
 }

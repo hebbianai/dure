@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useEffect, useMemo } from "react";
 import { useTeamChannels } from "@/components/team/TeamChannelsContext";
 import { TeamComposer } from "@/components/team/TeamComposer";
 import { TeamSidePanel } from "@/components/team/TeamSidePanel";
@@ -11,7 +11,8 @@ const noThread = () => {};
 
 /** The replies to one message, beside the conversation: the message, every
  * reply and the milestones of the agents working on it, then a composer
- * that answers in this thread. */
+ * that answers in this thread, unless the host says the message was
+ * removed: nothing of it is left to answer. */
 export function TeamThreadPanel({
 	listed,
 	title,
@@ -23,14 +24,16 @@ export function TeamThreadPanel({
 	root: number;
 	onClose(): void;
 }) {
-	const { snapshot } = useTeamChannels();
+	const { snapshot, actions } = useTeamChannels();
 	const id = listed.conversation.id;
+	useEffect(() => actions.show(id, root), [actions, id, root]);
 	const messages = snapshot.messages.get(id);
 	const milestones = snapshot.milestones.get(id);
 	const rows = useMemo(
 		() => timelineRows(messages ?? [], milestones ?? [], { kind: "thread", root }),
 		[messages, milestones, root],
 	);
+	const removed = messages?.some((message) => message.seq === root && message.shownAs === "removed");
 	return (
 		<TeamSidePanel
 			title={t("team.thread.title")}
@@ -44,13 +47,15 @@ export function TeamThreadPanel({
 					inThread
 					onOpenThread={noThread}
 				/>
-				<TeamComposer
-					key={`${id}:${root}`}
-					conversation={id}
-					granted={listed.granted}
-					threadRoot={root}
-					placeholder={t("team.composer.replyPlaceholder")}
-				/>
+				{!removed && (
+					<TeamComposer
+						key={`${id}:${root}`}
+						conversation={id}
+						granted={listed.granted}
+						threadRoot={root}
+						placeholder={t("team.composer.replyPlaceholder")}
+					/>
+				)}
 			</div>
 		</TeamSidePanel>
 	);

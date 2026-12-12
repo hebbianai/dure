@@ -12,7 +12,7 @@ import {
   validSpawnParentAgent,
 } from "./agent-spawn-query.mjs";
 export { resolveClientSpaceTarget as resolveRunPresentationTarget } from "./space-selection.mjs";
-import { parseAgentRuntimeInspectionEnvelope } from "./contracts/agent-runtime.mjs";
+import { parseAgentRuntimeInspectionEnvelope, sameAgentExecutionProfile } from "./contracts/agent-runtime.mjs";
 import { validProjectPath } from "./project-contract.mjs";
 import { checkoutRegistrationMatches } from "./contracts/agent-spawn-worktree.mjs";
 
@@ -67,16 +67,6 @@ function runtimeSource(profile) {
   fail(
     "client_backend_target_invalid",
     "Could not connect the selected backend transport to the Dure client.",
-  );
-}
-
-function sameExecutionProfile(left, right) {
-  if (left?.kind !== right?.kind) return false;
-  if (left?.kind === "provider_default") return true;
-  return (
-    left?.kind === "credential_reference" &&
-    left.reference_id === right.reference_id &&
-    left.credential_generation === right.credential_generation
   );
 }
 
@@ -165,7 +155,7 @@ function presentableRunPlan(report) {
     !SAFE_TOKEN.test(binding?.interactionSessionId ?? "") ||
     binding?.agentId !== plan.agentId ||
     binding?.providerId !== request.providerId ||
-    !sameExecutionProfile(binding?.executionProfile, request.executionProfile) ||
+    !sameAgentExecutionProfile(binding?.executionProfile, request.executionProfile) ||
     !SAFE_TOKEN.test(binding?.runtime?.runtimeGeneration ?? "") ||
     !SAFE_TOKEN.test(binding?.runtime?.providerEpoch ?? "")
   ) {
@@ -220,7 +210,7 @@ export function currentRunPresentationPlan(report, inspection) {
   const request = { ...projected.request, executionProfile: current.executionProfile,
     permissionMode: current.permissionMode };
   if (selected?.interactionProfile !== projected.interactionProfile ||
-      !sameExecutionProfile(current.executionProfile, projected.request.executionProfile) ||
+      !sameAgentExecutionProfile(current.executionProfile, projected.request.executionProfile) ||
       current.permissionMode !== projected.request.permissionMode) {
     fail("client_run_runtime_changed", "The Run's interaction or launch profile has changed; use its current runtime controls.");
   }

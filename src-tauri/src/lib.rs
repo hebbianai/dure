@@ -2155,6 +2155,7 @@ pub fn run() {
     let builder = builder.on_web_content_process_terminate(|webview| {
         mobile_simulator::live::close_window(webview.label());
         dure_agent_transcripts::follow::end_page(webview.label(), true);
+        team::commands::end_page(webview.app_handle(), webview.label());
         let retired_plugin_subscribers = webview
             .app_handle()
             .state::<plugin_issue_tracker::DureIssueTrackerState>()
@@ -2226,6 +2227,14 @@ pub fn run() {
             hub::commands::hub_resume,
             hub::commands::hub_terminal_widths,
             hub::commands::hub_devices,
+            hub::commands::hub_team_space,
+            hub::team_commands::hub_team_create,
+            hub::team_commands::hub_team_delete,
+            hub::team_commands::hub_team_list,
+            hub::team_commands::hub_team_freeze,
+            hub::team_commands::hub_team_unfreeze,
+            hub::team_commands::hub_team_forgettable,
+            hub::team_commands::hub_team_forget,
             hub::commands::hub_device_revoke,
             hub::commands::hub_push_agent_notification,
             hub::commands::hub_pairing_offer,
@@ -2317,6 +2326,7 @@ pub fn run() {
             remote_hmux::remote_hmux_initial_agent_prompt,
             hub::commands::hub_remote_git_status,
             hub::commands::hub_publish_launch_offer,
+            hub::commands::hub_publish_alert_rules,
             hub::commands::hub_start_agent_result,
             hub::commands::hub_session_account_result,
             hub::commands::hub_agent_setting_result,

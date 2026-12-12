@@ -3,6 +3,7 @@ import { backendRequestFailure } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { isDureBackendProfileIdV1, isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import {
+  agentExecutionProfile,
   agentRuntimeHibernateBody,
   agentRuntimeIdleConfigureBody,
   agentRuntimeRepairTarget,
@@ -13,6 +14,7 @@ import {
   parseAgentRuntimeIdleInspection,
   parseRuntimeReclamation,
   parseAgentRuntimeTransitionEnvelope,
+  sameAgentExecutionProfile,
 } from "./contracts/agent-runtime.mjs";
 import { refusalLabel, withSourceBusyGuidance } from "./runtime-source-busy.mjs";
 
@@ -131,10 +133,7 @@ export async function collectAgentRuntimeCommand({
   const failure = (error) => ({ ...base, ok: false, error });
   const lifecycle = action === "hibernate" || action === "wake";
   const accountSwitch = action === "switch" && account !== undefined;
-  const targetExecutionProfile = accountSwitch
-    ? account === "default" ? { kind: "provider_default" }
-      : { kind: "credential_reference", reference_id: account, credential_generation: credentialGeneration }
-    : undefined;
+  const targetExecutionProfile = accountSwitch ? agentExecutionProfile(account, credentialGeneration) : undefined;
   const lifecycleBody = action === "hibernate"
     ? agentRuntimeHibernateBody({ agentId, expectedSourceRevision: expectedRevision })
     : action === "wake"
@@ -205,9 +204,7 @@ export async function collectAgentRuntimeCommand({
         result.receipt.selectionRevision !== expectedRevision + 1
       )) || (accountSwitch && (
         result.receipt.authority?.interactionProfile !== PROFILES[target] ||
-        result.receipt.executionProfile?.kind !== targetExecutionProfile.kind ||
-        (account !== "default" && (result.receipt.executionProfile.reference_id !== account ||
-          result.receipt.executionProfile.credential_generation !== credentialGeneration))
+        !sameAgentExecutionProfile(result.receipt.executionProfile, targetExecutionProfile)
       )) || (idleConfigure && (result.policyRevision !== expectedRevision + 1 ||
         result.configuration !== (idleBody.policy.mode === "enabled" ? "enabled" : "disabled") ||
         result.afterMs !== (idleBody.policy.afterMs ?? null)))) {

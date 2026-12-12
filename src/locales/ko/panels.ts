@@ -155,7 +155,7 @@ export const panels: Record<string, string> = {
 	"panels.fileViewer.mediaPreviewCap": "미리보기 상한(25MB)을 넘어 전체를 재생하지 못할 수 있습니다",
 	"panels.fileViewer.openInDefaultApp": "기본 앱으로 열기",
 	"panels.fileViewer.pdfNotDisplayable": "이 PDF를 표시할 수 없습니다.",
-	"panels.fileViewer.pickCandidate": "{name} 이(가) 여러 곳에 있습니다 — 열 파일을 고르세요",
+	"panels.fileViewer.pickCandidate": "{name} 파일이 여러 곳에 있습니다 — 열 위치를 고르세요",
 	"panels.fileViewer.reloadDiscardEdits": "새로고침 (편집 내용 버림)",
 	"panels.fileViewer.restoredUnsavedEdits": "저장하지 않은 편집 내용을 복구했습니다",
 	"panels.fileViewer.revert": "되돌리기",

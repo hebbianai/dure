@@ -136,6 +136,12 @@ impl Writer<'_> {
             | Change::SetJoin { .. }
             | Change::TurnAway(_)
             | Change::Forget(_) => member::write(self.connection, self.organization, change),
+            Change::Freeze { number } => {
+                // One more than the last: no organization is frozen 2^63 times.
+                let number = i64::try_from(*number).unwrap_or(i64::MAX);
+                sql::FREEZE.write_one(self.connection, [number])
+            }
+            Change::Unfreeze => sql::UNFREEZE.write_one(self.connection, []),
             Change::Log { at_ms, happened } => self.log(*at_ms, happened),
             Change::Audit(entry) => self.audit(entry),
             // An alert is no record. Whoever sends alerts is told of it with
@@ -306,6 +312,7 @@ impl Writer<'_> {
             record.resource.kind.as_str(),
             record.resource.id.as_str(),
             record.denied.as_ref().map(Denial::as_str),
+            record.about.as_ref().map(PrincipalId::as_str),
         ];
         sql::ADD_AUDIT.write_one(self.connection, values)
     }

@@ -111,7 +111,9 @@ const ACTIONS: &[Row] = &[
         .inherits()
         .author_only()
         .requester(),
-    row("message.moderate", MESSAGE).inherits().attested(),
+    // Taking someone else's words down, with the person there: a key that was
+    // copied, or an app left open, takes nothing down.
+    row("message.moderate", MESSAGE).inherits().present(),
     // On the organization.
     row("organization.read", ORGANIZATION),
     row("conversation.create", ORGANIZATION).attested(),

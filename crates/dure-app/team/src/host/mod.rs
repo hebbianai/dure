@@ -10,14 +10,17 @@ mod admit;
 mod agents;
 mod asked;
 mod audit;
+mod channel_members;
 mod command;
 mod decide;
 mod deliver;
 mod directory;
 mod entries;
 mod facts;
+pub mod feature;
 mod files;
 mod found;
+mod frozen;
 mod hello;
 mod ids;
 mod join;
@@ -25,6 +28,7 @@ mod limits;
 mod log;
 mod membership;
 mod notify;
+mod page;
 mod post;
 mod query;
 mod react;
@@ -37,6 +41,7 @@ mod staged;
 mod watch;
 
 pub use audit::AuditPage;
+pub use channel_members::{ChannelMember, ChannelMembersPage};
 pub use command::{
     Acting, Caller, Change, Command, Effect, Outcome, Refusal, Reply, Settlement, Why,
 };
@@ -45,25 +50,27 @@ pub use deliver::{Deliver, Dispatch, dispatch};
 pub use directory::{Newcomer, forgotten};
 pub use entries::{Logged, MAX_REVOKED_ENTRIES, MembersPage};
 pub use facts::{Disk, HostFacts};
+pub use feature::FEATURES;
 pub use found::{Founded, Founding, SEAL_WITHIN_MS, found};
-pub use hello::{Answered, FEATURES, Greeted, Greeting, Hello, Route, You, greeted, speaks};
+pub use frozen::{freeze, goes_on_frozen};
+pub use hello::{Answered, Greeted, Greeting, Hello, Route, You, greeted};
 pub use ids::IdSource;
 pub use join::{
-    Challenge, HostFrame, INVITE_LASTS_MS, JoinerFrame, Joining, MAX_INVITE_CONVERSATIONS,
-    PendingJoin, PendingJoinsPage, RequestFrame, join, opened,
+    Challenge, HostFrame, INVITE_LASTS_MS, JoinerFrame, MAX_INVITE_CONVERSATIONS, PendingJoin,
+    PendingJoinsPage, RequestFrame, opened,
 };
 pub use log::{Happened, LogEntry};
 pub use notify::{Chosen, Notice, announce};
+pub use page::{MAX_PAGE_BYTES, MAX_PAGE_ITEMS};
 pub use query::{Answer, MessagePage, Query, answer};
 pub use read::{Listed, MAX_MENTIONS_COUNTED};
 pub use retention::swept;
 pub use search::{Hits, MAX_SEARCH_BYTES, MAX_SEARCHED, SearchCursor};
-pub use serve::{Served, serve_command, serve_query};
-pub use signed::{SignedDelete, SignedEdit, SignedPost};
-pub use watch::{
-    CURSOR_LASTS_MS, CursorAt, CursorFor, Cursors, Event, MAX_EVENTS, MAX_EVENTS_BYTES, Watched,
-    log_keeps,
+pub use serve::{
+    Served, serve_command, serve_framed_command, serve_framed_query, serve_join, serve_query,
 };
+pub use signed::{SignedDelete, SignedEdit, SignedPost};
+pub use watch::{CURSOR_LASTS_MS, CursorAt, CursorFor, Cursors, Event, Watched, log_keeps};
 
 use crate::id::{Action, DeviceId, OrgId, PrincipalId, ResourceId};
 use crate::identity::IdentityKeys;
@@ -84,6 +91,8 @@ pub struct Host<'a> {
     pub cursors: &'a dyn Cursors,
     /// How this host is reached.
     pub route: &'a Route,
+    /// What it does for its members ([`feature`]).
+    pub features: &'a [&'static str],
 }
 
 impl Host<'_> {

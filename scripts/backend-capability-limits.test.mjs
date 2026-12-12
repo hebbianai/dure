@@ -14,7 +14,7 @@ import { CONTROL_PLANE_CAPABILITIES } from "../cli/lib/control-plane-contract.mj
 //    Clients and backends update independently, and a reader refuses a
 //    capability list or profile catalog larger than its own limit.
 // 2. A new subsystem takes one capability and negotiates its features inside
-//    its own contract, as the planned team.v1 and phone_hub.v1 do.
+//    its own contract, as phone_hub.v1 does and the planned team.v1 will.
 //
 // Readers released before #1289 accept at most 128 capabilities and a 64 KiB
 // profile catalog, so the advertised limit and the catalog write size stay

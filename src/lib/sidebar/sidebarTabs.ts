@@ -1,6 +1,7 @@
 const SIDEBAR_TABS = [
   "work",
   "spaces",
+  "channels",
   "tag",
   "recovery",
   "files",
@@ -24,10 +25,11 @@ export function normalizeSidebarTab(value: unknown): PersistedSidebarTab {
 
 /** What a workspace window's main area shows: the Work view of every agent,
  * or the Spaces deck people arrange and type into. */
-export type MainView = "work" | "spaces";
+export type MainView = "work" | "spaces" | "channels";
 
 /** The ONE rule for the main view: it follows the window's sidebar tab. The
- * Work tab shows Work; every other tab works on Spaces and shows the deck. */
+ * Work tab shows Work and the Channels tab Channels; every other tab works
+ * on Spaces and shows the deck. */
 export function mainViewOf(tab: SidebarTab): MainView {
-  return tab === "work" ? "work" : "spaces";
+  return tab === "work" || tab === "channels" ? tab : "spaces";
 }

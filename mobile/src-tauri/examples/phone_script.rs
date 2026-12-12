@@ -23,6 +23,9 @@
 //! JSON document. It prints `{"ack": …, "frames": [...]}`, or `{"error": …}`
 //! with what arrived before the failure.
 //!
+//! A `stage_session_file_v1` step also has the `file` it sends
+//! (`dure_hub_protocol::session_file::SessionFile`).
+//!
 //! An `attach` step names the terminal to open on that box, as the phone's
 //! terminal screen opens it:
 //!
@@ -34,10 +37,11 @@
 //!
 //! It answers with the screen's text once `expect` is on it, stays attached
 //! for `holdMs`, and then leaves: `detach` says so to the session, `vanish`
-//! closes the connection without a word, like a phone that lost its network.
+//! closes the connection without a word, as when the phone app is killed.
 
 use dure_hub_protocol::frame;
 use dure_hub_protocol::hello::{HubHelloAck, HubRequest};
+use dure_hub_protocol::session_file::{self, SessionFile};
 use dure_mobile_lib::catalog::RemoteSession;
 use dure_mobile_lib::hub_client::{
     attach_tls, dial_relay, fetch_catalog, handshake_for, open_transport,
@@ -79,6 +83,8 @@ struct Step {
     request: HubRequest,
     #[serde(default = "one")]
     frames: usize,
+    /// Sent once the hub acknowledged the phone.
+    file: Option<SessionFile>,
     /// For an `attach` request.
     terminal: Option<Terminal>,
 }
@@ -168,6 +174,9 @@ fn ask(hub: &Hub, step: Step) -> Value {
             .map_err(|error| error.to_string())?;
         let ack =
             handshake_for(&mut tls, &hub.token, step.request).map_err(|error| error.to_string())?;
+        if let Some(file) = &step.file {
+            session_file::write_file(&mut tls, file)?;
+        }
         for _ in 0..step.frames {
             frames
                 .push(frame::read(&mut tls, MAX_ANSWER_BYTES).map_err(|error| error.to_string())?);

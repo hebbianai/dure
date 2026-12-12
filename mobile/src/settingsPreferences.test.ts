@@ -116,9 +116,15 @@ describe("settingsPreferences", () => {
 		});
 	});
 
-	it("resolves automatic language to English only for an English system locale", () => {
+	it("resolves automatic language to Korean only for a Korean system locale", () => {
+		expect(resolveSettingsLanguage("auto", "ko-KR")).toBe("ko");
+		expect(resolveSettingsLanguage("auto", "ko")).toBe("ko");
 		expect(resolveSettingsLanguage("auto", "en-US")).toBe("en");
-		expect(resolveSettingsLanguage("auto", "ja-JP")).toBe("ko");
+		// The phone has no Japanese or Chinese copy; English reads for them.
+		expect(resolveSettingsLanguage("auto", "ja-JP")).toBe("en");
+		expect(resolveSettingsLanguage("auto", "zh-Hans-CN")).toBe("en");
+		// Konkani shares the first two letters, not the language.
+		expect(resolveSettingsLanguage("auto", "kok-IN")).toBe("en");
 		expect(resolveSettingsLanguage("ko", "en-US")).toBe("ko");
 		expect(resolveSettingsLanguage("en", "ko-KR")).toBe("en");
 	});

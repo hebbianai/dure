@@ -12,13 +12,16 @@ use dure_hub_protocol::team::SessionValue;
 use dure_team::id::{DeviceId, OrgId, PrincipalId};
 use serde_json::{json, Value};
 
-use dure_team::host::{Answer, Logged, MembersPage, Refusal};
-use dure_team::id::{Handle, RoleName};
+use dure_team::conversation::{Conversation, ConversationKind, Message, SignedAs, Visibility};
+use dure_team::host::{Answer, Listed, Logged, MembersPage, MessagePage, Refusal};
+use dure_team::id::{ClientId, DeviceKind, Handle, ResourceId, RoleName};
 use dure_team::identity::{
-    Change, Departed, Entry, LogEntry, LogHead, Member as Certified, PublicKey, Signed,
+    Change, Content, Departed, Entry, LogEntry, LogHead, Member as Certified, MemberDevice,
+    MessageName, Place, PublicKey, RootName, Signed, Version, Written,
 };
 
 use super::client::{Called, Calls, DeviceClient, Signer, Watching};
+use super::join_record::Invites;
 use super::keys::OrganizationKeys;
 use super::keystore::{test_file_store, Class};
 use super::record::{Host, Joined, Kept, Organizations, Progress};
@@ -115,11 +118,22 @@ impl TestHost {
                 }
             };
             let organization = OrgId::new(host.organization_id.as_str()).unwrap();
-            let kept = self.organizations.find(&organization).unwrap().unwrap();
+            // An organization's record, or a join's that its host named.
+            let progress = match self.organizations.find(&organization).unwrap() {
+                Some(kept) => kept.joined().progress.clone(),
+                None => {
+                    let joinings = self.organizations.joinings().unwrap();
+                    let joining = joinings
+                        .iter()
+                        .find(|record| record.joining().organization == organization)
+                        .expect("a record");
+                    joining.joining().progress.clone()
+                }
+            };
             self.seen.lock().unwrap().push(Seen {
                 exported,
                 token,
-                saved: serde_json::to_value(kept.joined().progress.uses).unwrap(),
+                saved: serde_json::to_value(progress.uses).unwrap(),
                 client_id: client_id.map(str::to_owned),
                 frames: frames.iter().map(|frame| frame.to_vec()).collect(),
             });
@@ -240,6 +254,15 @@ pub(super) fn unreachable() -> Step {
     }
 }
 
+/// A call that went nowhere with `error`, no hello sent.
+pub(super) fn failing(error: HubClientError) -> Step {
+    Step {
+        signs: false,
+        opened: None,
+        ended: Err(error),
+    }
+}
+
 pub(super) fn out_of_place() -> HubClientError {
     HubClientError::Protocol("the host sent something else".into())
 }
@@ -268,6 +291,7 @@ pub(super) fn member_under(
     let kept = organizations
         .add(Joined {
             organization: OrgId::new("org-harbor").unwrap(),
+            name: "Harbor".into(),
             host: Host {
                 relay_endpoint: "relay.example:443".into(),
                 server_id: "server-1".into(),
@@ -279,6 +303,7 @@ pub(super) fn member_under(
             person_key: *keys.person(),
             device_key: *keys.device(),
             keystore_class: Class::File.name(),
+            invites: Invites::default(),
             progress: Progress::default(),
         })
         .unwrap();
@@ -336,6 +361,11 @@ pub(super) fn principal(id: &str) -> PrincipalId {
 
 impl Organization {
     pub(super) fn new() -> Self {
+        Self::with_theo_as("organization.member")
+    }
+
+    /// One where Theo, this device's person, holds `role`.
+    pub(super) fn with_theo_as(role: &str) -> Self {
         let (home, keystore) = test_file_store();
         let owner = OrganizationKeys::generate(&keystore).unwrap();
         let root = *owner.person();
@@ -347,7 +377,7 @@ impl Organization {
         };
         organization.certify(OWNER, root, "organization.owner", "ada");
         let theo = *organization.member.keys.person();
-        organization.certify(THEO, theo, "organization.member", "theo");
+        organization.certify(THEO, theo, role, "theo");
         organization
     }
 
@@ -446,4 +476,201 @@ pub(super) fn refused(uses: u64, refusal: Value) -> Step {
         opened: open(uses),
         ended: Err(dure_hub_client::HubClientError::Refused(frame(refusal))),
     }
+}
+
+// --- messages ---------------------------------------------------------
+
+pub(super) fn conversation(kind: ConversationKind) -> Conversation {
+    let (visibility, parties) = match kind {
+        ConversationKind::Dm => (
+            Visibility::Private,
+            Some([
+                PrincipalId::new(OWNER).unwrap(),
+                PrincipalId::new(THEO).unwrap(),
+            ]),
+        ),
+        _ => (Visibility::Open, None),
+    };
+    Conversation {
+        id: ResourceId::new("general").unwrap(),
+        kind,
+        visibility,
+        name: Some("general".into()),
+        parties,
+        last_seq: 10,
+        purged_through: 0,
+    }
+}
+
+/// The log as the host serves it, with the certificate of Theo's device
+/// beside his own entry.
+pub(super) fn page_with_device(organization: &Organization, entries: &[LogEntry]) -> Value {
+    let joined = organization.member.kept.joined();
+    let certificate = Signed::sign(
+        MemberDevice {
+            principal: joined.principal.clone(),
+            device: joined.device.clone(),
+            device_key: joined.device_key,
+            device_kind: DeviceKind::new(DeviceKind::DESKTOP).unwrap(),
+            keystore_class: joined.keystore_class.clone(),
+        },
+        organization.id(),
+        &organization.member.keys,
+        organization.member.keys.person(),
+    )
+    .unwrap();
+    let page = MembersPage {
+        entries: entries
+            .iter()
+            .map(|entry| Logged {
+                entry: entry.clone(),
+                device: (entry.statement.seq == 2).then(|| certificate.clone()),
+            })
+            .collect(),
+        superseded: Vec::new(),
+        more: false,
+    };
+    json!({ "frame": "answer", "document": serde_json::to_value(Answer::Members(page)).unwrap() })
+}
+
+/// A message Theo's device signed, in `conversation` at log `head`.
+pub(super) fn signed(
+    organization: &Organization,
+    conversation: &Conversation,
+    head: LogHead,
+    seq: u64,
+    body: &str,
+    root: Option<&Message>,
+) -> Message {
+    let joined = organization.member.kept.joined();
+    let client_id = ClientId::new(format!("c-{seq}")).unwrap();
+    let name = MessageName {
+        principal: joined.principal.clone(),
+        device: joined.device.clone(),
+        client_id: client_id.clone(),
+    };
+    let root_name = root.map(RootName::of);
+    let written = Written {
+        name: &name,
+        place: Place::of(conversation).unwrap(),
+        head,
+        thread_root: root_name.as_ref(),
+        content: Some(Content {
+            sent_at_ms: 1_000,
+            body,
+            mentions: &[],
+        }),
+    };
+    let signature = written
+        .sign(
+            organization.id(),
+            Version::posted(joined.device.clone()),
+            &organization.member.keys,
+            &joined.device_key,
+        )
+        .unwrap();
+    Message {
+        id: ResourceId::new(format!("m-{seq}")).unwrap(),
+        conversation: conversation.id.clone(),
+        seq,
+        thread_root: root.map(|root| root.seq),
+        author: joined.principal.clone(),
+        on_behalf_of: Vec::new(),
+        body: body.into(),
+        mentions: Vec::new(),
+        client_id,
+        created_at_ms: 0,
+        edited_at_ms: None,
+        deleted_at_ms: None,
+        replies: 0,
+        not_delivered: Vec::new(),
+        reactions: Vec::new(),
+        attachments: Vec::new(),
+        device: Some(joined.device.clone()),
+        sent_at_ms: Some(1_000),
+        signed: Some(SignedAs {
+            log: head,
+            signature,
+        }),
+    }
+}
+
+/// A client that followed the organization's log, Theo's device certificate
+/// with it.
+pub(super) fn following(organization: &Organization) -> (TestHost, DeviceClient) {
+    let host = TestHost::new(
+        &organization.member.organizations,
+        [opens(1, page_with_device(organization, &organization.log))],
+    );
+    let client = client(&organization.member, &host);
+    client.follow(&organization.member.kept).unwrap();
+    (host, client)
+}
+
+/// A message an agent posted through its owner's backend: nobody signs it.
+pub(super) fn agents(conversation: &Conversation, seq: u64, body: &str) -> Message {
+    let mut message = signed(
+        &Organization::new(),
+        conversation,
+        LogHead::START,
+        seq,
+        body,
+        None,
+    );
+    message.author = PrincipalId::new("prn-agent-scout").unwrap();
+    message.client_id = ClientId::new(format!("a-{seq}")).unwrap();
+    message.device = None;
+    message.sent_at_ms = None;
+    message.signed = None;
+    message
+}
+
+/// The host's answer `document`, as a call ends with it.
+pub(super) fn answered(document: Answer) -> Value {
+    json!({ "frame": "answer", "document": serde_json::to_value(document).unwrap() })
+}
+
+pub(super) fn listing(conversations: &[&Conversation]) -> Value {
+    listing_on(conversations, None)
+}
+
+/// A page of the conversations listed, with `next` where the host says more
+/// follow.
+pub(super) fn listing_on(conversations: &[&Conversation], next: Option<ResourceId>) -> Value {
+    answered(Answer::Conversations {
+        items: conversations
+            .iter()
+            .map(|conversation| Listed {
+                conversation: (*conversation).clone(),
+                last_read_seq: 0,
+                unread: 0,
+                mentions: 0,
+                notifications: None,
+                retention: None,
+            })
+            .collect(),
+        next,
+        valid_until_ms: None,
+    })
+}
+
+pub(super) fn messages_page(messages: Vec<Message>) -> Value {
+    answered(Answer::Messages(MessagePage {
+        messages,
+        more: true,
+        following: None,
+    }))
+}
+
+/// A client that followed the log and was listed `general`.
+pub(super) fn listed(
+    organization: &Organization,
+    general: &Conversation,
+) -> (TestHost, DeviceClient) {
+    let (host, client) = following(organization);
+    host.then(opens(2, listing(&[general])));
+    client
+        .conversations(&organization.member.kept, None, 50)
+        .unwrap();
+    (host, client)
 }

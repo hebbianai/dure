@@ -16,19 +16,16 @@ use crate::{
 };
 use dure_app::{AgentIdV1, AgentRecordV1, DomainStore as _};
 use dure_phone_hub::agent_chat::{BackendFailure, ChatBackend, ChatChanges};
-use dure_phone_hub::host::{ChatAgents, ListedChats};
+use dure_phone_hub::host::{ChatAgents, LOCAL_PROFILE, ListedChats};
 use dure_phone_hub::layout::{ChatAgent, SidebarLayout};
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::future::Future;
-use std::sync::mpsc;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 use tokio::runtime::Handle;
 use tokio::sync::Semaphore;
 use tokio::task::JoinHandle;
 
-/// The profile clients know this backend by on its own computer.
-const LOCAL_PROFILE: &str = "local";
 const UNREADABLE: &str = "This computer could not read its chat agents";
 
 /// How many requests of phones run at once. A write goes on after its phone
@@ -55,13 +52,13 @@ impl BackendChats {
     }
 
     /// Wait for `work` for `within`. `None` when it did not end in time.
-    fn wait<T>(&self, within: Duration, work: impl Future<Output = T>) -> Option<T> {
+    pub(super) fn wait<T>(&self, within: Duration, work: impl Future<Output = T>) -> Option<T> {
         self.runtime
             .block_on(async { tokio::time::timeout(within, work).await })
             .ok()
     }
 
-    fn backend(&self) -> Result<Arc<ServiceState>, BackendFailure> {
+    pub(super) fn backend(&self) -> Result<Arc<ServiceState>, BackendFailure> {
         self.backend.upgrade().ok_or_else(|| BackendFailure {
             code: "recovering".to_string(),
             message: "This computer's backend is closing".to_string(),
@@ -179,18 +176,11 @@ impl ChatBackend for BackendChats {
             .wait(within, backend.agent_conversations.subscribe(&body))
             .ok_or_else(BackendFailure::deadline_exceeded)?
             .map_err(|error| failure(agent_conversation_api_error(error)))?;
-        // A change carries no text, so one that waits stands for all that
-        // follow it.
-        let (changed, changes) = mpsc::sync_channel(1);
-        let forwarding = self.runtime.spawn(async move {
-            while subscription.next().await.is_some() {
-                let event = json!({ "kind": "event" });
-                if let Err(mpsc::TrySendError::Disconnected(_)) = changed.try_send(event) {
-                    return;
-                }
-            }
-        });
-        Ok(ChatChanges::new(changes, Forwarding(forwarding)))
+        Ok(ChatChanges::told(|tell| {
+            Forwarding(self.runtime.spawn(async move {
+                while subscription.next().await.is_some() && tell.changed() {}
+            }))
+        }))
     }
 }
 

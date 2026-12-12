@@ -266,7 +266,10 @@ export function useStructuredTerminalAttachmentRecovery({
 			// consume the receipt keeps the visible failure, so its own recovery
 			// (the pill, automatic standalone respawn) still engages.
 			if (attachFailure?.code === "hmux_session_exited") {
-				if (presentSessionExit(attachment, attachFailure.message)) return;
+				if (presentSessionExit(attachment, attachFailure.message)) {
+					onPaneConnectionStateRef.current?.("ended");
+					return;
+				}
 				if (
 					reportFailureForAttachment(
 						attachment,

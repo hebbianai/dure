@@ -6,6 +6,7 @@ import {
 	GitBranch,
 	History,
 	LayoutGrid,
+	MessagesSquare,
 	Plug,
 	Settings,
 	Workflow,
@@ -14,6 +15,7 @@ import { type ReactNode, useMemo } from "react";
 import { PluginMark } from "@/components/plugins/PluginMark";
 import { usePluginPermissionWorkspace } from "@/components/plugins/usePluginPermissionWorkspace";
 import { SshRailIcon } from "@/components/sidebar/RailIcons";
+import { useChannelsTabShown } from "@/components/team/TeamSpaceRoot";
 import { Titled, Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { resolveLang, t } from "@/lib/i18n";
 import {
@@ -77,6 +79,9 @@ import { useStore } from "@/store";
 const RAIL_TABS = [
 	{ id: "work", icon: Bot, label: () => t("work.title") },
 	{ id: "spaces", icon: LayoutGrid, label: () => t("common.space") },
+	// Talking with teammates and their agents: shown only while the team
+	// space is (TeamSpaceRoot), so a release without the team link has none.
+	{ id: "channels", icon: MessagesSquare, label: () => t("team.title") },
 	{ id: "tag", icon: AtSign, label: () => t("tag.title") },
 	// id는 영속 키라 "recovery" 유지 — 라벨만 "세션" 패널로 승격(2026-08-01)
 	{ id: "recovery", icon: History, label: () => t("common.session") },
@@ -142,9 +147,12 @@ export function ActivityRail({
 	const foldedRailTabs = useBasicFoldedRailTabs();
 	// Work belongs to the main window, like Next up: it reveals agents into
 	// that window's Spaces, and only it observes attention for notifications.
+	const channelsShown = useChannelsTabShown();
 	const railTabs = RAIL_TABS.filter(
 		(tab) =>
-			!foldedRailTabs.has(tab.id) && (tab.id !== "work" || isMainWindow()),
+			!foldedRailTabs.has(tab.id) &&
+			(tab.id !== "work" || isMainWindow()) &&
+			(tab.id !== "channels" || channelsShown),
 	);
 	const sidebarTab = useEffectiveSidebarTab();
 	const setSidebarTab = useWindowSidebarStore((state) => state.setTab);

@@ -3,12 +3,12 @@
 use super::log::LogEntry;
 use super::search::SearchCursor;
 use crate::admission::{Counter, CounterKey, Limit, LimitPlace};
-use crate::audit::{AuditEntry, AuditRecord, Window};
+use crate::audit::{AuditEntry, AuditRecord, Denial, Window};
 use crate::conversation::{Conversation, Delivery, Message, Range};
 use crate::file::Upload;
 use crate::id::{
     AgentRef, AttachmentId, ClientId, DeliveryId, DeviceId, Handle, HomeId, InviteId, LimitKind,
-    PrincipalId, ResourceId,
+    PrincipalId, ResourceId, RoleName,
 };
 use crate::identity::{self, EntryHash, Membership, PublicKey};
 use crate::member::{Charter, Device, Invite, Person};
@@ -38,6 +38,14 @@ pub enum Disk {
 pub trait HostFacts: PolicyFacts + Membership {
     /// What the organization was founded as, once it was.
     fn charter(&self) -> Option<Charter>;
+
+    /// Whether its host froze the organization, and no owner opened it again
+    /// since.
+    fn frozen(&self) -> bool;
+
+    /// The number of the newest freeze of the organization, which an unfreeze
+    /// answers: 0 while its host never froze it.
+    fn freezes(&self) -> u64;
 
     /// A person on record: in the membership log, or waiting for it.
     fn person_record(&self, id: &PrincipalId) -> Option<Person>;
@@ -89,7 +97,24 @@ pub trait HostFacts: PolicyFacts + Membership {
     /// out is not among them: it takes no place of one that is in use.
     fn devices_of(&self, principal: &PrincipalId, now_ms: i64, limit: usize) -> Vec<DeviceId>;
 
-    fn channel_named(&self, name: &str) -> Option<ResourceId>;
+    /// The channels whose names look like `name` ([`looks_like`]) among the
+    /// candidates of `principal`, as [`candidate_objects`] finds them: with a
+    /// row of their own, or a row of one of `set_roles` for a set they are in.
+    /// In the order of their ids, at most `limit`. A channel that has no such
+    /// row is never among them, so what is found tells nothing of it.
+    ///
+    /// [`looks_like`]: crate::conversation::looks_like
+    /// [`candidate_objects`]: crate::policy::PolicyFacts::candidate_objects
+    fn channels_like(
+        &self,
+        name: &str,
+        principal: &PrincipalId,
+        set_roles: &[RoleName],
+        limit: usize,
+    ) -> Vec<ResourceId>;
+
+    /// How many channels `creator` made, counted up to `limit`.
+    fn channels_made(&self, creator: &PrincipalId, limit: usize) -> usize;
 
     /// The conversation its creator's request under `client_id` made, if
     /// that request arrived before.
@@ -254,9 +279,9 @@ pub trait HostFacts: PolicyFacts + Membership {
     /// their times: a clock can be set.
     fn audited_in(&self, record: &AuditRecord, window: &Window) -> bool;
 
-    /// How many denials of `window` the audit log holds whose caller is
-    /// `caller`, counted up to `limit`.
-    fn denials_in(&self, caller: &PrincipalId, window: &Window, limit: usize) -> usize;
+    /// Why `caller` was denied, for each denial of theirs that the audit log
+    /// holds of `window`, oldest first, at most `limit`.
+    fn denials_in(&self, caller: &PrincipalId, window: &Window, limit: usize) -> Vec<Denial>;
 
     /// The limit stored for `kind` at exactly `place`, if one was set.
     fn limit(&self, kind: &LimitKind, place: &LimitPlace) -> Option<Limit>;

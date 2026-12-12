@@ -5,10 +5,12 @@ use super::PhoneHubService;
 use super::home::{HostLock, HubHome};
 use dure_hub_protocol::catalog::HubCatalog;
 use dure_hub_protocol::hello::HubRequest;
+use dure_phone_hub::screen_link::screen::{self, Answers, AttachError, Attachment};
 use dure_phone_hub::test_phone;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::net::TcpListener;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -53,6 +55,39 @@ pub(crate) async fn turn_on(hub: &PhoneHubService, relay: &str) -> Value {
     )
     .await;
     wait_registered(hub).await
+}
+
+/// The path of a screen's socket, for `screen::attach`.
+pub(crate) struct Socket(pub(crate) PathBuf);
+
+impl screen::Dial for Socket {
+    fn dial(&self) -> std::io::Result<std::os::unix::net::UnixStream> {
+        std::os::unix::net::UnixStream::connect(&self.0)
+    }
+}
+
+/// Attach to `hub` as the app of `channel` does, at the address
+/// `phone_hub.status` gives now, with `answers` as its screen.
+pub(crate) async fn attach_as(
+    hub: &PhoneHubService,
+    channel: &str,
+    answers: Arc<dyn Answers>,
+) -> Result<Attachment, AttachError> {
+    let status = operation(hub, super::STATUS, json!({ "schemaVersion": 1 })).await;
+    let socket = PathBuf::from(status["screen"]["socket"].as_str().expect("a socket"));
+    let generation = status["screen"]["generation"].as_str().unwrap().to_string();
+    let channel = channel.to_string();
+    tokio::task::spawn_blocking(move || {
+        screen::attach(
+            Arc::new(Socket(socket)),
+            &channel,
+            &generation,
+            answers,
+            |_| {},
+        )
+    })
+    .await
+    .unwrap()
 }
 
 /// A paired phone, from the pair operation's answer.

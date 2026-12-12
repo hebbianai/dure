@@ -5,11 +5,9 @@ import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { runBoundedCommand } from "./bounded-command.mjs";
 import { exactKeys, record } from "./contracts/wire-validation.mjs";
 import { formatDuration } from "./hub-run-records.mjs";
-import {
-  findAgentPane,
-  parseClientPresentation,
-} from "./client-presentation-state.mjs";
+import { findAgentPane, parseClientPresentation } from "./client-presentation-state.mjs";
 import { supportsHmuxCapability } from "./runtime-diagnostics.mjs";
+import { sessionFailureDetail } from "./session-failure-detail.mjs";
 import {
   HMUX_SESSION_PAGINATION_CAPABILITY, SESSION_PAGINATION_CAPABILITY,
   compareSessionIdentities, parseSessionCursor, sessionCursor,
@@ -1062,6 +1060,7 @@ export function formatSessionQuery(report) {
   const lines = sessions.length === 0 ? ["No Dure sessions."] : [
     SESSION_TABLE_HEADER,
     ...sessions.map(sessionTableRow),
+    ...(report.kind === "dure.sessions.show" ? sessionFailureDetail(report.session) : []),
   ];
   const notice = sessionPageNotice(report);
   if (notice) lines.push(notice);

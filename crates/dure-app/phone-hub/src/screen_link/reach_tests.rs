@@ -1,0 +1,519 @@
+//! What the hub reaches through its screen: a phone's list and Attach of a
+//! remote box, and the chats of another backend.
+
+use super::*;
+use crate::agent_chat::{BackendFailure, ChangeTeller, ChatBackend, ChatChanges};
+use crate::host::remote_box_tests::{
+    REMOTE_BOX, SILENT_BOX, assert_ended, attach, frame as framed, read_exactly, rows_of,
+    sessions_reaching,
+};
+use crate::host::{ChatAgents, LOCAL_PROFILE, ListedChats, RemoteBoxes as _, RemoteGateway};
+use crate::layout::{ChatAgent, LayoutState, SidebarLayout};
+use crate::screen_link::chats::{self, ChatsByProfile};
+use crate::screen_link::remote_boxes::{ScreenBoxes, answer_attach};
+use crate::server::{CatalogSource as _, LocalSessions};
+use crate::terminal_width::tests::{ack, fence, hello, receipt, resize};
+use crate::test_hub::{PhoneStream, TestHub};
+use crate::watch::{Change, Changes as _};
+
+const PATIENCE: Duration = Duration::from_secs(10);
+
+/// The desktop app: it reaches one remote box, and `chats` on every backend
+/// that is not this computer's.
+struct Desktop {
+    /// The far end of each gateway it opened, as the box would hold it.
+    boxes: Mutex<Sender<UnixStream>>,
+    chats: Arc<Backend>,
+    widths: Mutex<Sender<Snapshot>>,
+    /// The time it was given to list each box.
+    listed_within: Mutex<Sender<Duration>>,
+}
+
+struct Reached {
+    boxes: Receiver<UnixStream>,
+    chats: Arc<Backend>,
+    widths: Receiver<Snapshot>,
+    listed_within: Receiver<Duration>,
+}
+
+fn desktop() -> (Arc<Desktop>, Reached) {
+    let (opened, boxes) = channel();
+    let (told, widths) = channel();
+    let (given, listed_within) = channel();
+    let chats = Arc::new(Backend::default());
+    let desktop = Desktop {
+        boxes: Mutex::new(opened),
+        chats: Arc::clone(&chats),
+        widths: Mutex::new(told),
+        listed_within: Mutex::new(given),
+    };
+    let reached = Reached {
+        boxes,
+        chats,
+        widths,
+        listed_within,
+    };
+    (Arc::new(desktop), reached)
+}
+
+impl Answers for Desktop {
+    fn serves(&self) -> Vec<String> {
+        [wire::REMOTE_ATTACH, wire::CHAT_REQUEST, wire::CHAT_WATCH]
+            .map(String::from)
+            .into()
+    }
+
+    fn answer(&self, serves: &str, stream: UnixStream) {
+        match serves {
+            wire::REMOTE_ATTACH => answer_attach(stream, |host_id, writable, within| {
+                assert!(writable && within > Duration::from_secs(10), "{within:?}");
+                if host_id != REMOTE_BOX {
+                    return Err("no route to the box".to_string());
+                }
+                let (screen_end, box_end) = UnixStream::pair().unwrap();
+                box_end.set_read_timeout(Some(PATIENCE)).unwrap();
+                self.boxes.lock().unwrap().send(box_end).unwrap();
+                Ok(RemoteGateway::over(screen_end, ()).unwrap())
+            }),
+            wire::CHAT_REQUEST => chats::answer_request(stream, self.chats.as_ref()),
+            wire::CHAT_WATCH => chats::answer_watch(stream, self.chats.as_ref()),
+            other => panic!("{other}"),
+        }
+    }
+
+    fn remote_rows(&self, host_id: &str, within: Duration) -> Result<Vec<HubCatalogEntry>, String> {
+        let _ = self.listed_within.lock().unwrap().send(within);
+        rows_of(host_id)
+    }
+
+    fn terminal_widths(&self, snapshot: Snapshot) {
+        let _ = self.widths.lock().unwrap().send(snapshot);
+    }
+}
+
+fn sessions(hub: &Hub) -> LocalSessions {
+    sessions_reaching(Arc::new(ScreenBoxes::new(Arc::clone(&hub.link))))
+}
+
+/// Why each remote box was not listed, by its id.
+fn unreachable(sessions: &LocalSessions) -> Vec<(String, String)> {
+    let catalog = sessions.catalog();
+    assert!(catalog.sessions.is_empty(), "{:?}", catalog.sessions);
+    let unreachable = catalog.unreachable.into_iter();
+    unreachable.map(|it| (it.box_id, it.detail)).collect()
+}
+
+fn each_box(detail: &str) -> Vec<(String, String)> {
+    [REMOTE_BOX, SILENT_BOX]
+        .map(|host_id| (host_id.to_string(), detail.to_string()))
+        .into()
+}
+
+const NO_SCREEN: &str = "This computer's hub reaches remote servers only while Dure is open";
+const NO_ANSWER: &str = "Dure did not answer for this server";
+
+#[test]
+fn a_remote_box_is_listed_through_the_screen() {
+    let hub = Hub::hosting();
+    let sessions = sessions(&hub);
+    let (desktop, _reached) = desktop();
+    let (screen, _) = hub.attach(desktop);
+
+    let catalog = sessions.catalog();
+    let rows: Vec<_> = catalog
+        .sessions
+        .iter()
+        .map(|row| (row.session_id.as_str(), row.display_title.as_deref()))
+        .collect();
+    assert_eq!(rows, [("seated", Some("Seated")), ("unseated", None)]);
+    assert_eq!(catalog.unreachable.len(), 1);
+    assert_eq!(catalog.unreachable[0].box_id, SILENT_BOX);
+    assert_eq!(catalog.unreachable[0].detail, "no route to the box");
+
+    drop(screen);
+    until("the screen left", || !hub.link.attached());
+    let asked = Instant::now();
+    assert_eq!(unreachable(&sessions), each_box(NO_SCREEN));
+    assert!(asked.elapsed() < SOON, "{:?}", asked.elapsed());
+}
+
+fn until_asked_for_rows(control: &mut UnixStream) {
+    while !matches!(
+        frame::read(control, wire::MAX_CONTROL_BYTES).unwrap(),
+        wire::ToScreen::RemoteRowsAsk { .. }
+    ) {}
+}
+
+/// A list waits for a screen that never answers no longer than it may, and not
+/// at all for one that leaves.
+#[test]
+fn a_remote_box_is_unreachable_in_time_when_the_screen_is_silent_or_leaves() {
+    let hub = Hub::hosting();
+    let boxes = ScreenBoxes::new(Arc::clone(&hub.link));
+    let host = sessions(&hub).layout.remote_host(REMOTE_BOX).unwrap();
+    let (mut control, _) = hub.control("stable", "g-1");
+    let asked = Instant::now();
+    let listed = boxes.catalog(&host, Duration::from_millis(400));
+    assert_eq!(listed, Err(NO_ANSWER.to_string()));
+    assert!((Duration::from_millis(400)..PATIENCE).contains(&asked.elapsed()));
+    until_asked_for_rows(&mut control);
+
+    std::thread::scope(|scope| {
+        let waiting = scope.spawn(|| boxes.catalog(&host, PATIENCE));
+        until_asked_for_rows(&mut control);
+        let left = Instant::now();
+        drop(control);
+        assert_eq!(waiting.join().unwrap(), Err(NO_ANSWER.to_string()));
+        assert!(left.elapsed() < PATIENCE / 2, "{:?}", left.elapsed());
+    });
+}
+
+/// This backend's chat agents, read in no less than the given time.
+struct SlowChats(Duration);
+
+impl ChatAgents for SlowChats {
+    fn list(&self, _: &SidebarLayout, _: Duration) -> ListedChats {
+        std::thread::sleep(self.0);
+        ListedChats::default()
+    }
+
+    fn find(&self, _: &str, _: Duration) -> Result<Option<ChatAgent>, String> {
+        unreachable!("a list finds no agent")
+    }
+}
+
+/// The hub has 16 s for a whole list. A remote box gets 15 s of it at most, and
+/// no more than reading the chat agents left. The screen is told its time, less
+/// what the hub needs to pass the answer on.
+#[test]
+fn a_remote_box_is_given_what_the_list_has_left() {
+    const WHOLE_LIST: Duration = Duration::from_secs(16);
+    const ONE_BOX: Duration = Duration::from_secs(15);
+    let hub = Hub::hosting();
+    let (desktop, reached) = desktop();
+    let (_screen, _) = hub.attach(desktop);
+    let slow = Duration::from_secs(3);
+    for (chats_take, at_most) in [(Duration::ZERO, ONE_BOX), (slow, WHOLE_LIST - slow)] {
+        let mut sessions = sessions(&hub);
+        sessions.chats = Arc::new(SlowChats(chats_take));
+        sessions.catalog();
+        for _ in [REMOTE_BOX, SILENT_BOX] {
+            let within = reached.listed_within.recv_timeout(SOON).unwrap();
+            let given = at_most - Duration::from_secs(2)..at_most;
+            assert!(given.contains(&within), "{within:?} of {at_most:?}");
+        }
+    }
+}
+
+/// A phone attached to the remote box through the screen, and the box's end.
+fn attached(hub: &Hub, reached: &Reached) -> (TestHub, PhoneStream, UnixStream) {
+    let (phone_hub, phone) = attach(sessions(hub), Arc::clone(&hub.widths));
+    let box_end = reached.boxes.recv_timeout(PATIENCE).expect("a gateway");
+    (phone_hub, phone, box_end)
+}
+
+/// The phone's terminal width of a remote box reaches the desktop, which shows
+/// that terminal at it.
+#[test]
+fn a_remote_attach_carries_frames_both_ways_and_its_width_reaches_the_screen() {
+    let hub = Hub::hosting();
+    let (desktop, reached) = desktop();
+    let (_screen, _) = hub.attach(desktop);
+    let (_phone_hub, mut phone, mut box_end) = attached(&hub, &reached);
+
+    let mut exchange = |upstream: Vec<u8>, downstream: Vec<u8>| {
+        phone.write_all(&upstream).unwrap();
+        phone.flush().unwrap();
+        assert_eq!(read_exactly(&mut box_end, upstream.len()), upstream);
+        box_end.write_all(&downstream).unwrap();
+        assert_eq!(read_exactly(&mut phone, downstream.len()), downstream);
+    };
+    exchange(hello(), ack(fence(), true));
+    exchange(resize(1, 1, 53), receipt(1, true));
+    let told = std::iter::from_fn(|| reached.widths.recv_timeout(SOON).ok())
+        .find(|snapshot| !snapshot.observations.is_empty())
+        .expect("the width");
+    assert_eq!(told.observations[0].route, Route::remote(REMOTE_BOX.into()));
+    assert_eq!(told.observations[0].columns, 53);
+
+    // Frames the hub cannot read pass too, whatever their size. They only end
+    // its observation.
+    exchange(framed(&[7; 40]), framed(&[8; 300_000]));
+}
+
+/// Whoever ends it, nobody is left waiting: not the phone, and not a gateway
+/// on the box. The box is quiet in each, so no output is there to notice by.
+#[test]
+fn a_remote_attach_ends_on_both_sides_whoever_ends_it() {
+    type End = fn(&Hub, Attachment, &PhoneStream) -> Option<Attachment>;
+    let ends: [(&str, End); 4] = [
+        ("the phone's connection closes", |_, screen, phone| {
+            phone.sock.shutdown(std::net::Shutdown::Both).unwrap();
+            Some(screen)
+        }),
+        ("the screen detaches", |_, screen, _| {
+            drop(screen);
+            None
+        }),
+        ("the hub closes", |hub, screen, _| {
+            hub.link.close();
+            Some(screen)
+        }),
+        ("the relay link stops", |hub, screen, _| {
+            drop(hub.link.hold());
+            Some(screen)
+        }),
+    ];
+    for (name, end) in ends {
+        let hub = Hub::hosting();
+        let (desktop, reached) = desktop();
+        let (screen, _) = hub.attach(desktop);
+        let (_phone_hub, mut phone, mut box_end) = attached(&hub, &reached);
+        let ended = Instant::now();
+        let _screen = end(&hub, screen, &phone);
+        assert_ended(&mut phone);
+        assert_ended(&mut box_end);
+        assert!(ended.elapsed() < SOON, "{name}: {:?}", ended.elapsed());
+    }
+}
+
+#[test]
+fn a_box_the_screen_cannot_open_or_without_a_screen_is_refused_with_the_reason() {
+    let hub = Hub::hosting();
+    let boxes = ScreenBoxes::new(Arc::clone(&hub.link));
+    let layout = sessions(&hub).layout;
+    let refusal = |host_id: &str| {
+        let host = layout.remote_host(host_id).unwrap();
+        boxes.gateway(&host, true).err().expect("refused")
+    };
+    assert_eq!(refusal(REMOTE_BOX), NO_SCREEN);
+    let (desktop, _reached) = desktop();
+    let (_screen, _) = hub.attach(desktop);
+    assert_eq!(refusal(SILENT_BOX), "no route to the box");
+}
+
+/// A backend that keeps what it was asked.
+#[derive(Default)]
+struct Backend {
+    asked: Mutex<Vec<String>>,
+    /// The watches it serves. Each is dropped with its subscription.
+    watches: Mutex<Vec<ChangeTeller>>,
+    subscribed: Arc<()>,
+}
+
+impl ChatBackend for Backend {
+    fn request(
+        &self,
+        profile_id: &str,
+        operation: &str,
+        body: Value,
+        within: Duration,
+    ) -> Result<Value, BackendFailure> {
+        assert!(within <= PATIENCE);
+        let mut asked = self.asked.lock().unwrap();
+        asked.push(format!("{profile_id} {operation}"));
+        if operation == "refused" {
+            return Err(BackendFailure {
+                code: "agent_conversation_not_found".into(),
+                message: "no such agent".into(),
+            });
+        }
+        Ok(body)
+    }
+
+    fn subscribe(&self, _: &str, _: Value, _: Duration) -> Result<ChatChanges, BackendFailure> {
+        Ok(ChatChanges::told(|tell| {
+            self.watches.lock().unwrap().push(tell);
+            Arc::clone(&self.subscribed)
+        }))
+    }
+}
+
+impl Backend {
+    fn asked(&self) -> Vec<String> {
+        std::mem::take(&mut self.asked.lock().unwrap())
+    }
+
+    fn change(&self) {
+        for watch in self.watches.lock().unwrap().iter() {
+            watch.changed();
+        }
+    }
+
+    fn watched(&self) -> usize {
+        Arc::strong_count(&self.subscribed) - 1
+    }
+}
+
+fn agent(agent_id: &str, profile_id: &str) -> ChatAgent {
+    ChatAgent {
+        agent_id: agent_id.into(),
+        backend_profile_id: profile_id.into(),
+        provider_id: "claude".into(),
+        name: None,
+    }
+}
+
+impl ChatAgents for Backend {
+    fn list(&self, _: &SidebarLayout, _: Duration) -> ListedChats {
+        ListedChats {
+            agents: vec![agent("here", LOCAL_PROFILE)],
+            unread: None,
+        }
+    }
+
+    fn find(&self, agent_id: &str, _: Duration) -> Result<Option<ChatAgent>, String> {
+        Ok((agent_id == "here").then(|| agent("here", LOCAL_PROFILE)))
+    }
+}
+
+/// This computer's backend, and the chats of a hub whose screen shows one agent
+/// of it and one on the backend `remote`.
+fn chats(hub: &Hub) -> (Arc<Backend>, ChatsByProfile<Backend>, SidebarLayout) {
+    let seat = |order: u32| json!({ "desktop": "Workspace", "project": "dure", "title": "Chat", "order": order });
+    let placements = json!({ "here": seat(0), "there": seat(1) });
+    let shown = SidebarLayout {
+        placements: serde_json::from_value(placements).unwrap(),
+        desktop_order: vec!["Workspace".into()],
+        chat_agents: vec![agent("here", LOCAL_PROFILE), agent("there", "remote")],
+        ..Default::default()
+    };
+    let layout = Arc::new(LayoutState::default());
+    layout.set(shown.clone());
+    let own = Arc::new(Backend::default());
+    let chats = ChatsByProfile::new(Arc::clone(&own), Arc::clone(&hub.link), layout);
+    (own, chats, shown)
+}
+
+#[test]
+fn an_agent_on_another_backend_is_listed_only_while_a_screen_is_attached() {
+    let hub = Hub::hosting();
+    let (_own, chats, shown) = chats(&hub);
+    let listed = || -> Vec<(String, String)> {
+        let listed = chats.list(&shown, PATIENCE).agents.into_iter();
+        listed
+            .map(|agent| (agent.agent_id, agent.backend_profile_id))
+            .collect()
+    };
+    let here = ("here".to_string(), LOCAL_PROFILE.to_string());
+    let there = ("there".to_string(), "remote".to_string());
+    // Found also without a screen: the request to it then says why it fails.
+    let found = || {
+        let found = |agent_id| chats.find(agent_id, PATIENCE).unwrap().is_some();
+        found("here") && found("there") && !found("nowhere")
+    };
+
+    assert_eq!(listed(), std::slice::from_ref(&here));
+    assert!(found());
+
+    let (desktop, _reached) = desktop();
+    let (screen, _) = hub.attach(desktop);
+    // This computer's own is listed once, by this backend.
+    assert_eq!(listed(), [here.clone(), there]);
+    assert!(found());
+
+    drop(screen);
+    until("the screen left", || !hub.link.attached());
+    assert_eq!(listed(), [here]);
+    assert!(found());
+}
+
+#[test]
+fn a_request_goes_to_the_backend_the_agent_is_on() {
+    let hub = Hub::hosting();
+    let (own, chats, _) = chats(&hub);
+    let (desktop, reached) = desktop();
+    let send = |profile_id: &str, operation: &str| {
+        chats.request(profile_id, operation, json!({ "text": "hi" }), PATIENCE)
+    };
+
+    // Nobody was asked, so the phone may send it again.
+    let refused = send("remote", "send").unwrap_err();
+    assert_eq!(refused, BackendFailure::screen_unreachable());
+
+    let (_screen, _) = hub.attach(desktop);
+    assert_eq!(send("remote", "send"), Ok(json!({ "text": "hi" })));
+    assert_eq!(
+        send("remote", "refused").unwrap_err().code,
+        "agent_conversation_not_found"
+    );
+    assert_eq!(reached.chats.asked(), ["remote send", "remote refused"]);
+    assert!(own.asked().is_empty());
+
+    assert_eq!(send(LOCAL_PROFILE, "send"), Ok(json!({ "text": "hi" })));
+    assert_eq!(own.asked(), ["local send"]);
+    assert!(reached.chats.asked().is_empty());
+}
+
+/// The screen took the request and left: it may have acted on it, so the phone
+/// must not be told that nothing was done.
+#[test]
+fn a_request_the_screen_took_and_lost_is_not_called_undone() {
+    let hub = Hub::hosting();
+    let (_own, chats, _) = chats(&hub);
+    let (mut control, _) = hub.control_serving("stable", "g-1", wire::CHAT_REQUEST);
+    std::thread::scope(|scope| {
+        let sent = scope.spawn(|| chats.request("remote", "send", Value::Null, PATIENCE));
+        let stream_id = loop {
+            match frame::read(&mut control, wire::MAX_CONTROL_BYTES).unwrap() {
+                wire::ToScreen::Open { stream_id, .. } => break stream_id,
+                _ => continue,
+            }
+        };
+        let mut stream = UnixStream::connect(&hub.path).unwrap();
+        let hello = wire::encode_hello(Stream::Request {
+            attach_id: "attach-1".into(),
+            stream_id,
+        });
+        stream.write_all(&hello.unwrap()).unwrap();
+        let taken: wire::ChatRequest = frame::read(&mut stream, wire::MAX_REQUEST_BYTES).unwrap();
+        assert_eq!(taken.operation, "send");
+        drop(stream);
+        assert_eq!(
+            sent.join().unwrap(),
+            Err(BackendFailure::deadline_exceeded())
+        );
+    });
+}
+
+#[test]
+fn a_watch_tells_each_change_until_either_side_ends_it() {
+    let hub = Hub::hosting();
+    let (_own, chats, _) = chats(&hub);
+    let (desktop, reached) = desktop();
+    let (screen, _) = hub.attach(desktop);
+    let watch = || chats.subscribe("remote", json!({}), PATIENCE).unwrap();
+
+    let first = watch();
+    reached.chats.change();
+    assert_eq!(first.next(SOON), Change::Changed);
+    assert_eq!(first.next(Duration::from_millis(50)), Change::Silent);
+    drop(first);
+    // Noticed at the next change at the latest.
+    until("the phone's watch is let go", || {
+        reached.chats.change();
+        reached.chats.watched() == 0
+    });
+
+    let second = watch();
+    drop(screen);
+    assert_eq!(second.next(SOON), Change::Ended);
+}
+
+/// No change comes to notice by, so the screen looks.
+#[test]
+fn a_quiet_watch_is_let_go_when_the_hub_leaves() {
+    let (hub_end, mut screen_end) = UnixStream::pair().unwrap();
+    let backend = Backend::default();
+    let changes = backend.subscribe("remote", json!({}), PATIENCE).unwrap();
+    std::thread::scope(|scope| {
+        let quiet = Duration::from_millis(50);
+        let following =
+            scope.spawn(move || chats::follow(&changes, quiet, &mut screen_end, b"changed"));
+        std::thread::sleep(quiet * 4);
+        assert!(!following.is_finished(), "a quiet watch stays open");
+        drop(hub_end);
+        until("it is let go", || following.is_finished());
+    });
+    assert_eq!(backend.watched(), 0);
+}

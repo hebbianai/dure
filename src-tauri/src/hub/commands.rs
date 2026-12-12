@@ -282,6 +282,70 @@ pub(super) fn stop_in_app(app: &tauri::AppHandle) {
     state.relay.join();
 }
 
+/// What the team space reads of this computer's phone hub (one switch, the
+/// backend's word): whether the team organizations' link may start here,
+/// and how many the backend hosts. `None` when the hub could not say. The
+/// phone hub's operations are the app's native side's only, so a window
+/// asks here.
+#[derive(Debug, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HubTeamSpace {
+    pub link: bool,
+    pub hosted: usize,
+    /// Why this computer can't found a workspace now, when the hub says so
+    /// before it is asked: `route` while phones can't reach it (no relay).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hosting: Option<&'static str>,
+}
+
+#[tauri::command]
+pub async fn hub_team_space(app: tauri::AppHandle) -> Result<Option<HubTeamSpace>, String> {
+    let hub = super::backend_hub::BackendHub::local(&app)?;
+    let Ok(status) = hub.status().await else {
+        return Ok(None);
+    };
+    let relay = status.relay.endpoint.clone();
+    Ok(Some(
+        team_space_of(&status.hub.features, relay.as_deref(), || async {
+            // Where the link may start, what a founding cut short left is
+            // finished or undone as the app comes up.
+            let settling = app.clone();
+            let _ = tauri::async_runtime::spawn_blocking(move || {
+                super::team_commands::settle(&settling);
+            })
+            .await;
+            // Sealed ones only: one being founded is no workspace yet.
+            hub.team_list().await.map_or(0, |listed| {
+                super::team_commands::hosted_of(&listed, &Default::default()).len()
+            })
+        })
+        .await,
+    ))
+}
+
+/// The switch from what the hub lists: the team link, and only then the
+/// hosted count.
+async fn team_space_of<F: std::future::Future<Output = usize>>(
+    features: &[String],
+    relay: Option<&str>,
+    hosted: impl FnOnce() -> F,
+) -> HubTeamSpace {
+    if features.iter().any(|feature| feature == "team_link.v1") {
+        HubTeamSpace {
+            link: true,
+            hosted: hosted().await,
+            // The hub founds a workspace only where phones reach it.
+            hosting: relay.is_none().then_some("route"),
+        }
+    } else {
+        HubTeamSpace {
+            link: false,
+            hosted: 0,
+            hosting: None,
+        }
+    }
+}
+
 #[tauri::command]
 pub async fn hub_devices(app: tauri::AppHandle) -> Result<Vec<PairedDevice>, String> {
     host::task(&app)?
@@ -436,6 +500,38 @@ impl PhoneHost for InAppHub<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn the_team_space_is_the_hub_s_team_link_and_only_then_what_it_hosts() {
+        let asked = std::cell::Cell::new(false);
+        let hosted = || async {
+            asked.set(true);
+            2
+        };
+        let off = super::team_space_of(&["host.v1".to_string()], None, hosted).await;
+        assert_eq!(
+            off,
+            super::HubTeamSpace {
+                link: false,
+                hosted: 0,
+                hosting: None,
+            }
+        );
+        assert!(!asked.get(), "no list without the link");
+        let link = ["host.v1".to_string(), "team_link.v1".to_string()];
+        let on = super::team_space_of(&link, Some("relay.example:443"), || async { 2 }).await;
+        assert_eq!(
+            on,
+            super::HubTeamSpace {
+                link: true,
+                hosted: 2,
+                hosting: None,
+            }
+        );
+        // No relay yet: phones can't reach it, and the hub founds nothing.
+        let unrouted = super::team_space_of(&link, None, || async { 0 }).await;
+        assert_eq!(unrouted.hosting, Some("route"));
+    }
 
     /// The screen's reply crosses the window boundary as the TypeScript bridge
     /// writes it, and a reading outside 0–100 is clamped rather than wrapped.
@@ -948,6 +1044,16 @@ pub fn hub_publish_launch_offer(
         &state.launch,
         dure_hub_protocol::launch_offer::HubLaunchOffer::published(targets, kinds),
     );
+}
+
+/// The person's alert rules, from the notification settings: at start-up and
+/// on each change. They reach the backend's hub only when it takes them
+/// (`host.rs`); its own alerts follow them while the app is closed.
+#[tauri::command]
+pub fn hub_publish_alert_rules(state: tauri::State<'_, HubState>, managed_agent_done: bool) {
+    state
+        .screen
+        .publish_alert_rules(dure_phone_hub::alerts::AlertRules { managed_agent_done });
 }
 
 /// 화면이 띄운 결과를 기다리는 왕복에 돌려준다.

@@ -6,7 +6,7 @@ export const sidebar: Record<string, string> = {
 	"sidebar.fileTree.deleteRemote.confirmLabel": "삭제",
 	"sidebar.fileTree.deleteRemote.failed": "원격 삭제 실패: {error}",
 	"sidebar.fileTree.deleteRemote.menuItem": "영구 삭제…",
-	"sidebar.fileTree.deleteRemote.success": "{name}을(를) 영구 삭제했습니다",
+	"sidebar.fileTree.deleteRemote.success": "영구 삭제했습니다: {name}",
 	"sidebar.fileTree.emptyFolder": "(비어 있음)",
 	"sidebar.fileTree.loadFailedRetry": "불러오지 못했습니다 — 다시 시도",
 	"sidebar.fileTree.noFiles": "파일이 없습니다",

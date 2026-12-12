@@ -4,6 +4,7 @@ use hmux_client::recovery_journal::{
     RecoveryReservation, RecoveryReservationState, existing_operation::reopen_prepared,
     managed_create_ledger, reserve_prepared, resolve_managed_rehost_current,
 };
+use hmux_client::local_process_generation_retained;
 #[cfg(feature = "terminal-state-stream")]
 use hmux_client::{TerminalSurfaceAccess, TerminalSurfaceAttachment};
 use hmux_host::local_discovery::DiscoveryError;
@@ -1548,9 +1549,11 @@ fn terminate_exact_source_session(
     label: &str,
     process: &ProcessDescriptor,
 ) -> std::result::Result<(), ManagedRehostError> {
-    match probe_local_process_generation(process) {
-        Ok(LocalProcessGenerationStatus::Absent) => return Ok(()),
-        Ok(LocalProcessGenerationStatus::Live) => {}
+    // An exited generation that is not reaped yet still pins its session, and
+    // its surviving members must still be terminated.
+    match local_process_generation_retained(process) {
+        Ok(false) => return Ok(()),
+        Ok(true) => {}
         Err(error) => {
             return Err(ManagedRehostError::unknown(format!(
                 "exact source {label} generation is unobservable: {error}"
@@ -1559,12 +1562,7 @@ fn terminate_exact_source_session(
     }
     let session = match OwnedProcessSession::new(process.process_id) {
         Ok(session) => session,
-        Err(_error)
-            if matches!(
-                probe_local_process_generation(process),
-                Ok(LocalProcessGenerationStatus::Absent)
-            ) =>
-        {
+        Err(_error) if matches!(local_process_generation_retained(process), Ok(false)) => {
             return Ok(());
         }
         Err(error) => {
@@ -1573,10 +1571,7 @@ fn terminate_exact_source_session(
             )));
         }
     };
-    if !matches!(
-        probe_local_process_generation(process),
-        Ok(LocalProcessGenerationStatus::Live)
-    ) {
+    if !matches!(local_process_generation_retained(process), Ok(true)) {
         return require_absent_source_process(label, process);
     }
     let termination = session.terminate(None).map_err(|error| {
@@ -2114,6 +2109,83 @@ fn inject_fault(_point: &str) {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A Host keeps its exited provider unreaped until the rest of the
+    /// provider's session is gone. Such a leader is `Absent` to the probe but
+    /// still pins a session that can hold a running member, and retiring the
+    /// source must still terminate that member (#1556). macOS hides a zombie
+    /// from the process-info calls, so there the exited leader cannot
+    /// authorize the termination.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_exited_unreaped_source_leader_still_has_its_session_terminated() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::os::unix::process::CommandExt;
+        use std::process::Stdio;
+
+        let mut command = std::process::Command::new("/bin/sh");
+        command
+            .args(["-c", "sleep 30 & echo \"$!\"; read _"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped());
+        // SAFETY: pre_exec runs only the async-signal-safe setsid syscall.
+        unsafe {
+            command.pre_exec(|| {
+                if libc::setsid() < 0 {
+                    Err(io::Error::last_os_error())
+                } else {
+                    Ok(())
+                }
+            });
+        }
+        let mut leader = command.spawn().unwrap();
+        let mut line = String::new();
+        BufReader::new(leader.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        let member = line.trim().parse::<libc::pid_t>().unwrap();
+        let leader_group = libc::pid_t::try_from(leader.id()).unwrap();
+        // SAFETY: getpgid reads kernel metadata of this test's own grandchild.
+        assert_eq!(unsafe { libc::getpgid(member) }, leader_group);
+        let exact = hmux_client::exact_local_process_generation(leader.id()).unwrap();
+        let mut stdin = leader.stdin.take().unwrap();
+        stdin.write_all(b"\n").unwrap();
+        drop(stdin);
+        // SAFETY: siginfo_t is plain C data that waitid fills in; WNOWAIT
+        // waits for this child's exit and leaves it unreaped.
+        let mut exit = unsafe { std::mem::zeroed::<libc::siginfo_t>() };
+        assert_eq!(
+            unsafe {
+                libc::waitid(
+                    libc::P_PID,
+                    leader.id(),
+                    &mut exit,
+                    libc::WEXITED | libc::WNOWAIT,
+                )
+            },
+            0
+        );
+        let probed = probe_local_process_generation(&exact).unwrap();
+        let before = crate::process_session::observe_process_session_presence(leader.id());
+
+        let termination = terminate_exact_source_session("provider", &exact);
+        let after = crate::process_session::observe_process_session_presence(leader.id());
+        // SAFETY: cleanup only. Without job control the member stays in the
+        // leader's process group, whose id this unreaped leader still pins.
+        unsafe { libc::kill(-leader_group, libc::SIGKILL) };
+        leader.wait().unwrap();
+
+        assert_eq!(probed, LocalProcessGenerationStatus::Absent);
+        assert_eq!(
+            before.unwrap(),
+            crate::process_session::ProcessSessionPresence::Live
+        );
+        assert!(termination.is_ok(), "{termination:?}");
+        assert_eq!(
+            after.unwrap(),
+            crate::process_session::ProcessSessionPresence::Absent
+        );
+    }
 
     #[test]
     fn every_rehost_successor_requires_conversation_fenced_stop_authority() {

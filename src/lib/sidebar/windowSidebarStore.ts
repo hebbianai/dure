@@ -24,22 +24,23 @@ const LEGACY_SHARED_STORE_KEY = "agent-ide";
 export interface WindowSidebarStore extends WindowSidebarSnapshot {
 	/** The tab the Spaces view was last shown with, which revealing Spaces
 	 * from Work returns to. Presentation of this window only; not saved. */
-	spacesTab: Exclude<SidebarTab, "work">;
+	spacesTab: DeckTab;
 	selectPluginView: (selection: PluginSidebarSelection | null) => void;
 	openPluginView: (selection: PluginSidebarSelection) => void;
 	toggle: () => void;
 	setTab: (tab: SidebarTab) => void;
-	/** Bring the Spaces deck forward: from Work, back to the tab Spaces was
-	 * last shown with; any other tab already shows it. */
+	/** Bring the Spaces deck forward: from Work or Channels, back to the tab
+	 * Spaces was last shown with; any other tab already shows it. */
 	showSpaces: () => void;
 	setWidth: (width: number) => void;
 }
 
-function spacesTabOf(
-	tab: SidebarTab,
-	previous: Exclude<SidebarTab, "work">,
-): Exclude<SidebarTab, "work"> {
-	return tab === "work" ? previous : tab;
+/** A tab the Spaces deck shows under: every one but those with a main view
+ * of their own. */
+type DeckTab = Exclude<SidebarTab, "work" | "channels">;
+
+function spacesTabOf(tab: SidebarTab, previous: DeckTab): DeckTab {
+	return tab === "work" || tab === "channels" ? previous : tab;
 }
 
 type SaveWindowSidebarState = (snapshot: WindowSidebarSnapshot) => void;
@@ -76,7 +77,9 @@ export function createWindowSidebarStore(
 			})),
 		showSpaces: () =>
 			set((current) =>
-				current.tab === "work" ? { tab: current.spacesTab } : current,
+				current.tab === "work" || current.tab === "channels"
+					? { tab: current.spacesTab }
+					: current,
 			),
 		setWidth: (width) => set({ width: normalizeWindowSidebarWidth(width) }),
 	}));

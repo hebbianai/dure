@@ -4,11 +4,15 @@ use std::collections::BTreeMap;
 
 use super::audit::{Request, witnessed};
 use super::directory::Place;
-use super::log::with_log;
+use super::frozen::goes_on_frozen;
+use super::log::{entries_of, with_log};
 use super::post::Posting;
 use super::staged::Staged;
 use super::{Caller, Change, Command, Effect, Host, IdSource, Outcome, Refusal, Reply, Settlement};
-use crate::admission::{Counter, CounterKey, MEMBER_CHANGES};
+use crate::admission::{
+    Counter, CounterKey, MEMBER_AGENT_WRITES, MEMBER_CHANGES, MEMBER_MANAGING, MEMBER_MARKS,
+    MEMBER_WRITES, ORGANIZATION_EVENTS,
+};
 use crate::conversation::{Conversation, DeliveryState};
 use crate::id::{DeliveryId, PrincipalId, PrincipalKind, ResourceId, RoleName};
 use crate::names::{action, role};
@@ -22,15 +26,36 @@ pub fn decide(
     caller: &Caller,
     command: &Command,
 ) -> Result<Outcome, Refusal> {
+    decide_framed(host, ids, caller, command, &[])
+}
+
+/// Decides one command a member's frame carried, which relies on `frame`
+/// besides what the command is. That is asked where what the command relies
+/// on is: once where the caller stands is settled.
+pub(super) fn decide_framed(
+    host: &Host<'_>,
+    ids: &mut dyn IdSource,
+    caller: &Caller,
+    command: &Command,
+    frame: &[String],
+) -> Result<Outcome, Refusal> {
     // Whoever waits to be let in sends two commands, which ask for themselves
     // who sends them: sealing what they founded, and what a join still needs.
     match (host.place(caller)?, command) {
         (Place::Asked, _) | (_, Command::Seal { .. } | Command::RevealJoin { .. }) => {}
         (Place::Waits, _) => return Err(DenyReason::Standing.into()),
     }
+    // A frozen organization is read-only, but for what its owners do about an
+    // incident, anyone's leave, and the membership entries owners signed (D0 6).
+    if !goes_on_frozen(command) {
+        host.unfrozen()?;
+    }
+    host.offers(caller, command.requires())?;
+    host.speaks(frame)?;
     let mut draft = Draft::new(host, ids, caller);
     let reply = draft.carry_out(command)?;
     draft.admit_change(command)?;
+    draft.admit_write(command)?;
     let effects = std::mem::take(&mut draft.effects);
     let mut changes = draft.finish()?;
     // What a command changed is recorded with the change, or not at all.
@@ -42,6 +67,71 @@ pub fn decide(
         reply,
         effects,
     })
+}
+
+/// What may keep someone from a command for a while.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Ceiling {
+    /// Nothing that counts writes. It is done once for what it is about, and
+    /// whoever may do it must be able to: take someone out or an invite back, or
+    /// say what became of a delivery.
+    None,
+    /// What they did to manage the organization ([`MEMBER_MANAGING`]). Neither
+    /// what they write nor busy agents keep them from that, and what everyone
+    /// writes does only at twice [`ORGANIZATION_EVENTS`].
+    Managing,
+    /// What they said of themselves ([`MEMBER_MARKS`]).
+    Marks,
+    /// What they wrote themselves ([`MEMBER_WRITES`]), or their agents
+    /// ([`MEMBER_AGENT_WRITES`]), and what everyone wrote at twice
+    /// [`ORGANIZATION_EVENTS`]. It takes something of their own away: whoever
+    /// writes as much as everyone may keeps nobody from that.
+    Own,
+    /// What they wrote themselves, and what everyone wrote together
+    /// ([`ORGANIZATION_EVENTS`]).
+    Everyones,
+}
+
+impl Ceiling {
+    pub(super) fn of(command: &Command) -> Self {
+        match command {
+            Command::Seal { .. }
+            | Command::Unfreeze { .. }
+            | Command::CancelInvite { .. }
+            | Command::AnswerJoin { .. }
+            | Command::RevealJoin { .. }
+            | Command::ConfirmMember { .. }
+            | Command::RefuseJoin { .. }
+            | Command::RemoveMember { .. }
+            | Command::LeaveOrganization { .. }
+            | Command::ExtendLog { .. }
+            | Command::Settle { .. }
+            | Command::Unsupported => Self::None,
+            Command::Moderate { .. } | Command::SetLimit { .. } | Command::SetRetention { .. } => {
+                Self::Managing
+            }
+            Command::MarkRead { .. }
+            | Command::SetNotifications { .. }
+            | Command::MutePerson { .. }
+            | Command::FollowThread { .. } => Self::Marks,
+            Command::Leave { .. } | Command::UnseatAgent { .. } | Command::Delete { .. } => {
+                Self::Own
+            }
+            Command::CreateChannel { .. }
+            | Command::OpenDm { .. }
+            | Command::Join { .. }
+            | Command::AddMember { .. }
+            | Command::Invite { .. }
+            | Command::KeepSuperseded { .. }
+            | Command::RegisterAgent { .. }
+            | Command::SetManagers { .. }
+            | Command::SeatAgent { .. }
+            | Command::Post { .. }
+            | Command::Upload { .. }
+            | Command::Edit { .. }
+            | Command::React { .. } => Self::Everyones,
+        }
+    }
 }
 
 /// One transition in the making: what it has decided to write so far.
@@ -77,12 +167,49 @@ impl<'a> Draft<'a> {
     /// like. A command that changed nothing is not counted, and one that
     /// is over the limit changes nothing.
     fn admit_change(&mut self, command: &Command) -> Result<(), Refusal> {
-        if self.changes.is_empty() || !self.host.counts_as_change(command) {
+        let managing = Ceiling::of(command) == Ceiling::Managing;
+        if self.changes.is_empty() || managing || !self.host.counts_as_change(command) {
             return Ok(());
         }
         let gate = self.gate(&MEMBER_CHANGES, Some(&self.caller.principal), None);
         self.admitted(&gate, 1)?;
         self.count(&gate);
+        Ok(())
+    }
+
+    /// Holds whoever writes to what one person may write in a while, and
+    /// everyone together to what the organization's log may take (contract 11).
+    /// As with [`Draft::admit_change`], what changed nothing is not counted, and
+    /// what is over a limit changes nothing.
+    fn admit_write(&mut self, command: &Command) -> Result<(), Refusal> {
+        if self.changes.is_empty() {
+            return Ok(());
+        }
+        let ceiling = Ceiling::of(command);
+        let own = match ceiling {
+            Ceiling::None => None,
+            _ if self.caller.acting.is_some() => Some(&MEMBER_AGENT_WRITES),
+            Ceiling::Managing => Some(&MEMBER_MANAGING),
+            Ceiling::Marks => Some(&MEMBER_MARKS),
+            Ceiling::Own | Ceiling::Everyones => Some(&MEMBER_WRITES),
+        };
+        if let Some(own) = own {
+            let gate = self.gate(own, Some(&self.caller.principal), None);
+            self.admitted(&gate, 1)?;
+            self.count(&gate);
+        }
+        let entries = entries_of(self.host.policy, &self.changes);
+        if entries > 0 {
+            let gate = self.gate(&ORGANIZATION_EVENTS, None, None);
+            match ceiling {
+                Ceiling::None => {}
+                Ceiling::Everyones => self.admitted(&gate, entries)?,
+                Ceiling::Managing | Ceiling::Marks | Ceiling::Own => {
+                    self.admitted(&gate.doubled(), entries)?;
+                }
+            }
+            self.count_more(&gate, entries);
+        }
         Ok(())
     }
 
@@ -135,6 +262,7 @@ impl<'a> Draft<'a> {
                 certificate,
                 device_certificate,
             } => self.seal(certificate, device_certificate),
+            Command::Unfreeze { freeze } => self.unfreeze(&self.themselves()?, *freeze),
             Command::Invite { statement } => self.invite(&self.actor()?, statement),
             Command::CancelInvite { key } => self.cancel_invite(&self.actor()?, key),
             Command::AnswerJoin { principal, answer } => {
@@ -200,9 +328,11 @@ impl<'a> Draft<'a> {
                 seq,
                 signed,
             } => self.delete(&self.actor()?, conversation, *seq, signed.as_ref()),
-            Command::Moderate { conversation, seq } => {
-                self.moderate(&self.actor()?, conversation, *seq)
-            }
+            Command::Moderate {
+                conversation,
+                seq,
+                name,
+            } => self.moderate(&self.actor()?, conversation, *seq, name),
             Command::Upload {
                 conversation,
                 name,
@@ -479,6 +609,7 @@ mod tests {
             keys: &crate::memory::NoKeys,
             cursors: &crate::memory::PlainCursors,
             route: store.route(),
+            features: crate::host::feature::EVERY,
         };
         let caller = Caller {
             principal: owner,

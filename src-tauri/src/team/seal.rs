@@ -135,6 +135,35 @@ impl Seal {
         hmac::verify(&self.hmac_key(), &input(covered), &tag).is_ok()
     }
 
+    /// The tag over `parts`, each after its length, as `label` names them:
+    /// for what is not a record, apart from every record's seal, whose first
+    /// field is the record label.
+    pub(super) fn tag_parts(&self, label: &[u8], parts: &[&[u8]]) -> String {
+        let tag = hmac::sign(&self.hmac_key(), &framed(label, parts));
+        tag.as_ref()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    }
+
+    /// Whether `tag` is this key's over `parts` as `label` names them,
+    /// compared in constant time.
+    pub(super) fn holds_parts(&self, label: &[u8], parts: &[&[u8]], tag: &str) -> bool {
+        let Some(tag) = unhex(tag) else {
+            return false;
+        };
+        hmac::verify(&self.hmac_key(), &framed(label, parts), &tag).is_ok()
+    }
+
+    /// A key of its own for `label`, from this one: the key's tag over the
+    /// label. What it seals is named apart from everything this key tags.
+    pub(super) fn derive(&self, label: &[u8]) -> Zeroizing<[u8; 32]> {
+        let tag = hmac::sign(&self.hmac_key(), &framed(label, &[]));
+        let mut key = Zeroizing::new([0_u8; 32]);
+        key.copy_from_slice(tag.as_ref());
+        key
+    }
+
     fn hmac_key(&self) -> hmac::Key {
         hmac::Key::new(hmac::HMAC_SHA256, self.key.as_ref())
     }
@@ -156,6 +185,17 @@ fn unhex(text: &str) -> Option<[u8; 32]> {
         *byte = value(pair[0])? << 4 | value(pair[1])?;
     }
     Some(tag)
+}
+
+/// `label` and `parts`, each field after its length.
+fn framed(label: &[u8], parts: &[&[u8]]) -> Vec<u8> {
+    let mut input = Vec::new();
+    for field in std::iter::once(label).chain(parts.iter().copied()) {
+        let length = u32::try_from(field.len()).expect("a part is far below 4 GiB");
+        input.extend_from_slice(&length.to_be_bytes());
+        input.extend_from_slice(field);
+    }
+    input
 }
 
 /// The contract's framing (D0, 1.3): each field after its length.

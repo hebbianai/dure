@@ -62,7 +62,8 @@
          {"event": "reacted", "conversation": "cnv-1", "seq": 3, "reactions": [{"emoji": "🎉", "by": ["prn-mina"]}]},
          {"event": "purged", "conversation": "cnv-1", "through": 2},
          {"event": "entered", "conversation": "cnv-1", "principal": "prn-zoe"},
-         {"event": "left", "conversation": "cnv-1", "principal": "prn-zoe"}
+         {"event": "left", "conversation": "cnv-1", "principal": "prn-zoe"},
+         {"event": "members"}
        ],
        "cursor": "c-2", "more": true}}},
     {"name": "that the watcher was away", "kind": "answer",
