@@ -105,8 +105,8 @@ Pane state answers only panes a window has mounted. For every saved pane's sessi
 liveness and idle time in a Space, mounted or not, use dure spaces show <space-id>.
 An Agent pane's ID also selects its Agent for dure read, send and wait, mounted or not.
 Status detached: the pane is mounted but shows no terminal now, because it is too small (it
-shows a status card), behind another tab, in a hidden window or open in its large window. That
-says nothing about its session; dure ls does. The actions the pane lists still work.
+shows a status card), hidden behind another tab, Space or window, or open in its large window.
+That says nothing about its session; dure ls does. The actions the pane lists still work.
 diagnostics.connection (--json) has the connection's last state, reason and time, or null.
 Pane close --exited selects the panes in that Space whose session dure spaces show
 reports exited (never stale or unknown) and lists them without closing anything.

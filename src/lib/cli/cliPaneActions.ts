@@ -82,7 +82,7 @@ export async function dispatchCliPaneActionRequest(
 	}
 
 	let snapshot: PaneActionSnapshot | undefined;
-	// The pane can mount, attach or close meanwhile, so the wait is read again.
+	// The pane can mount, attach or close during a wait, so read it again after.
 	for (let waitedMs = 0; ; ) {
 		snapshot = paneActionSnapshot(paneId);
 		const graceMs = answerGraceMs(snapshot, dependencies.isFallbackWindow());

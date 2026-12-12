@@ -786,8 +786,8 @@ To tidy a Space, `dure spaces show <space-id>` lists every saved pane with its
 session's `LIVE` state (`alive`, `exited`, `unknown`) and `IDLE` time, including
 panes no window has mounted; `client pane state` answers only mounted panes and
 returns `pane_not_found` for the rest. Status `detached` is a mounted pane that
-shows no terminal now: it is too small and shows a status card, it is behind
-another tab, its window is hidden, or its large window has the terminal. That
+shows no terminal now: it is too small and shows a status card, it is hidden
+behind another tab, Space or window, or its large window has the terminal. That
 says nothing about the session (`dure ls` does), and every action the pane lists
 still works. `diagnostics.connection` (`--json`) has the connection's last
 `state`, `reason` and `updatedAtMs`, or null when nothing reported one. Close a
