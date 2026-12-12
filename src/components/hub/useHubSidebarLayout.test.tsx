@@ -100,6 +100,17 @@ describe("useHubSidebarLayout — mobile presentation", () => {
 		expect(presentation()).toMatchObject({ pinned: false });
 	});
 
+	it("tells the phone an agent's last prompt is a message, not a path", () => {
+		useStore.setState({ sessionActivity: { [agent.sessionId]: { text: "Fix the retry" } } });
+		const send = vi.fn();
+		renderHook(() => useHubSidebarLayout(send));
+		expect(lastSent(send).placements["hmux-1"].presentation).toMatchObject({
+			detail: "Fix the retry",
+			detailSource: "activity",
+		});
+		useStore.setState({ sessionActivity: {} });
+	});
+
 	it("publishes changing Git observations without moving the session's placement", () => {
 		useDiffBadges.setState({ badges: {} });
 		const send = vi.fn();

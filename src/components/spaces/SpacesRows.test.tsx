@@ -64,6 +64,23 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
+/** The row's second line as a person sees it: each run of text with its font,
+ * from the nearest element that sets one. */
+function infoLineFonts(): [string, "mono" | "ui"][] {
+  const lines = document.querySelectorAll('[data-slot="overflow-reveal-text-content"]');
+  const line = lines[lines.length - 1];
+  const runs: [string, "mono" | "ui"][] = [];
+  const walker = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);
+  while (walker.nextNode()) {
+    const text = walker.currentNode.textContent ?? "";
+    const font = walker.currentNode.parentElement?.closest(".font-mono") ? "mono" : "ui";
+    const last = runs[runs.length - 1];
+    if (last?.[1] === font) last[0] += text;
+    else runs.push([text, font]);
+  }
+  return runs;
+}
+
 describe("OpenSpaceRow managed promotion", () => {
   const space = {
     key: "term:standalone-1",
@@ -346,6 +363,47 @@ describe("OpenSpaceRow managed promotion", () => {
       ),
     ).toBeTruthy();
     expect(screen.queryByText(/분 전$/)).toBeNull();
+  });
+
+  it("sets the branch and a path in mono, and names and messages in the UI font", () => {
+    const fonts = (detail: string, detailSource: SpaceRowView["detailSource"]) => {
+      const { unmount } = render(
+        row(
+          handlers(),
+          {
+            ...space,
+            desktopName: "Review",
+            branch: "agent/facets",
+            hostLabel: "builder",
+            hostId: "host-1",
+            detail,
+            detailSource,
+          },
+          ["environment", "branch", "machine", "details"],
+          false,
+        ),
+      );
+      const read = infoLineFonts();
+      unmount();
+      return read;
+    };
+    const named = [
+      ["SSH · Review · ", "ui"],
+      ["agent/facets", "mono"],
+    ];
+    expect(fonts("Fix the projection", "activity")).toEqual([
+      ...named,
+      [" · builder · Fix the projection", "ui"],
+    ]);
+    expect(fonts("Projection work", "conversation")).toEqual([
+      ...named,
+      [" · builder · Projection work", "ui"],
+    ]);
+    expect(fonts("worktree/facets", "location")).toEqual([
+      ...named,
+      [" · builder · ", "ui"],
+      ["worktree/facets", "mono"],
+    ]);
   });
 
   it("hides an ineligible shield until the row is hovered, keeping its slot", () => {
@@ -878,9 +936,26 @@ describe("UnopenedAgentRow diff badge", () => {
         prompt: "Restore my prompt",
       });
     });
-    const line = screen.getByText("repo · Restore my prompt");
-    // Words read in the UI font; a path or branch would stand in mono.
-    expect(line.querySelector(".font-mono")).toBeNull();
+    expect(infoLineFonts()).toEqual([["repo · Restore my prompt", "ui"]]);
+  });
+
+  it("sets an agent's branch in mono while it has no prompt", () => {
+    render(
+      <UnopenedAgentRow
+        remote={false}
+        agent={agent}
+        displayState="waiting"
+        unread={false}
+        projectName="repo"
+        detail="agent/diff"
+        onOpen={vi.fn()}
+        onViewDiff={vi.fn()}
+        onFork={vi.fn()}
+        onHide={vi.fn()}
+        onKill={vi.fn()}
+      />,
+    );
+    expect(infoLineFonts()).toEqual([["agent/diff", "mono"]]);
   });
 
   it("loads the exact provider history into the scrolling details body", async () => {

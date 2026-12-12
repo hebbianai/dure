@@ -474,6 +474,11 @@ mod tests {
         });
         let encoded = encode(&current).unwrap();
         assert_eq!(read(&mut encoded.as_slice()).unwrap(), current);
+        // The desktop and the phone name it in TypeScript too.
+        assert_eq!(
+            serde_json::to_value(&current.sessions[0].presentation).unwrap()["detailSource"],
+            "activity"
+        );
         let old = encode(&catalog()).unwrap();
         assert!(
             read(&mut old.as_slice()).unwrap().sessions[0]

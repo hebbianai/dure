@@ -38,6 +38,7 @@ const sessions: HubProbeSession[] = Array.from({ length: 40 }, (_, index) => ({
 			index % 2
 				? "worktree/fix-uiux"
 				: "현재 저장소의 아키텍처를 확인하고 있어요",
+		detailSource: index % 2 ? "location" : "activity",
 		activityAt: Date.now() - (index + 1) * 180_000,
 		displayState:
 			index < 3 ? "waiting" : index % 5 === 0 ? "blocked" : "working",
