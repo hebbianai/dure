@@ -589,10 +589,10 @@ pub(crate) struct OpenCodeEvents {
 }
 
 impl OpenCodeEvents {
-    /// The next event. The stream ends only when OpenCode closes it or its
-    /// socket, however long it is quiet: OpenCode sends nothing, its
-    /// heartbeat included, while its one thread is busy, as for minutes
-    /// while it first installs its config dependencies.
+    /// The next event. Silence never ends the stream, however long: OpenCode
+    /// sends nothing, its heartbeat included, while its one thread is busy,
+    /// as for minutes while it first installs its config dependencies. A
+    /// server that goes away closes the loopback socket, which ends it.
     pub(crate) async fn next(&mut self) -> Result<Value, Error> {
         loop {
             if let Some(end) = frame_end(&self.buffer, self.searched) {

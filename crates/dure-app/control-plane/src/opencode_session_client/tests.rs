@@ -298,9 +298,10 @@ async fn a_message_that_attached_a_file_over_the_record_bound_is_read_with_the_f
     server.await.unwrap();
 }
 
-/// An event stream that writes each part after the server is quiet for its
-/// time, in small pieces, as a large event arrives in many chunks, and then
-/// closes.
+/// An event stream, chunked as OpenCode sends it, that writes each part after
+/// the server is quiet for its time, in small pieces, as a large event
+/// arrives in many chunks. The stream never ends: the server then goes away,
+/// as OpenCode does when it exits.
 async fn event_stream(parts: Vec<(Duration, String)>) -> OpenCodeEvents {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let client = OpenCodeSessionClient::new(
@@ -318,12 +319,12 @@ async fn event_stream(parts: Vec<(Duration, String)>) -> OpenCodeEvents {
             assert_ne!(size, 0);
             head.extend_from_slice(&buffer[..size]);
         }
-        let length = parts.iter().map(|(_, part)| part.len()).sum::<usize>();
-        socket.write_all(format!("HTTP/1.1 200 Fixture\r\nContent-Type: text/event-stream\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n").as_bytes()).await.unwrap();
+        socket.write_all(b"HTTP/1.1 200 Fixture\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n").await.unwrap();
         for (quiet, part) in parts {
             tokio::time::sleep(quiet).await;
             for piece in part.as_bytes().chunks(4093) {
-                socket.write_all(piece).await.unwrap();
+                let chunk = [format!("{:x}\r\n", piece.len()).as_bytes(), piece, b"\r\n"].concat();
+                socket.write_all(&chunk).await.unwrap();
                 socket.flush().await.unwrap();
             }
         }
@@ -390,7 +391,7 @@ async fn a_stream_stays_open_however_long_opencode_is_quiet() {
     // connection driver then ended OpenCode, and Chat lost its provider.
     assert_eq!(events.next().await, Ok(next));
 
-    // A server that closes the stream still ends it.
+    // A server that goes away still ends the stream.
     assert_eq!(events.next().await, Err(Error::Unavailable));
 }
 
