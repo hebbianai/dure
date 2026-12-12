@@ -589,6 +589,10 @@ pub(crate) struct OpenCodeEvents {
 }
 
 impl OpenCodeEvents {
+    /// The next event. Silence never ends the stream, however long: OpenCode
+    /// sends nothing, its heartbeat included, while its one thread is busy,
+    /// as for minutes while it first installs its config dependencies. A
+    /// server that goes away closes the loopback socket, which ends it.
     pub(crate) async fn next(&mut self) -> Result<Value, Error> {
         loop {
             if let Some(end) = frame_end(&self.buffer, self.searched) {
@@ -606,9 +610,10 @@ impl OpenCodeEvents {
                 continue;
             }
             self.searched = self.buffer.len();
-            let chunk = tokio::time::timeout(Duration::from_secs(45), self.response.chunk())
+            let chunk = self
+                .response
+                .chunk()
                 .await
-                .map_err(|_| Error::Unavailable)?
                 .map_err(|_| Error::Unavailable)?
                 .ok_or(Error::Unavailable)?;
             self.kept.keep(&chunk, &mut self.buffer);
