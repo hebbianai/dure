@@ -11,7 +11,7 @@ import { useChannelsView } from "@/lib/team/channelsViewStore";
 import type { TeamReply, TeamRefused, TeamWatched } from "@/lib/team/client/contract";
 import { createFakeTeamHost, type FakeOrganization } from "@/lib/team/client/fakeTeamClient";
 import type { TeamClient } from "@/lib/team/client/teamClient";
-import type { TeamMessage } from "@/lib/team/teamModel";
+import { conversationKey, type TeamMessage } from "@/lib/team/teamModel";
 
 vi.mock("@/components/agents/chat/AgentChatVirtualTimeline", () => ({
 	AgentChatVirtualTimeline: ({ items }: { items: { key: string; content: ReactNode }[] }) =>
@@ -243,6 +243,17 @@ describe("what the person chose, and is not listed yet", () => {
 	it("opens a workspace just joined once it is listed", async () => {
 		const { list } = await view(["org-a"]);
 		choose("org-b");
+		await settle();
+		expect(heading()).toBe("harbor-general");
+		await list(["org-a", "org-b"]);
+		expect(heading()).toBe("cove-general");
+	});
+
+	it("opens a conversation chosen in a workspace still to be listed, as from an alert while the app starts", async () => {
+		const { list } = await view(["org-a"]);
+		expect(heading()).toBe("harbor-general");
+		const general = conversationKey("org-b", "general");
+		act(() => useChannelsView.getState().selectConversation("org-b", general));
 		await settle();
 		expect(heading()).toBe("harbor-general");
 		await list(["org-a", "org-b"]);

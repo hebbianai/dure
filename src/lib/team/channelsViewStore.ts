@@ -64,11 +64,14 @@ export const useChannelsView = create<ChannelsViewState>((set) => ({
 			const held = state.conversations.get(organization);
 			const here = state.organization === organization;
 			// The choice stands until it is there: a conversation in the
-			// workspace shown, or another workspace itself. A conversation
-			// whose workspace is gone is let go of with it.
+			// workspace shown, or another workspace, with what was chosen in
+			// it. A conversation whose workspace was shown and is gone is let
+			// go of with it.
 			const waits =
 				state.awaited !== null &&
-				(here ? state.awaited === held && held !== conversation : state.awaited === state.organization);
+				(here
+					? state.awaited === held && held !== conversation
+					: state.awaited === state.organization || state.shown !== state.organization);
 			if (waits) return state.shown === organization ? state : { shown: organization };
 			const same = conversation === undefined || held === conversation;
 			if (here && same && state.awaited === null && state.shown === organization) return state;
