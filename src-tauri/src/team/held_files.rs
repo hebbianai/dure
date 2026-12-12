@@ -518,6 +518,7 @@ impl Organizations {
     /// instead. Refused as `Stale` when the record or the files are not as
     /// they were at `at`: another program saved since. A record that is gone
     /// gets no memory.
+    #[cfg(test)]
     pub(in crate::team) fn save_chain(
         &self,
         kept: &Kept,

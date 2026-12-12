@@ -314,6 +314,7 @@ fn an_owner_the_app_saw_go_removes_nobody_after_a_host_went_back() {
     // The app starts again; the host went back, and sends Bob's removal.
     quit(&organization.member.organizations);
     host.then(opens(2, page(&before_his_removal)));
+    let by_bob_again = by_bob.clone();
     host.then(refused(3, revoked(by_bob.clone(), Vec::new())));
     // Its proof follows no entry of the app's log, which holds Bob's
     // removal: the host's log, read from its first entry, decides.
@@ -335,6 +336,29 @@ fn an_owner_the_app_saw_go_removes_nobody_after_a_host_went_back() {
         again.follow(&organization.member.kept),
         Ok(Reading::Conflict { head: 4 })
     );
+    assert!(kept(&organization).is_some());
+
+    // With the kept log's files gone, the app reads from the host's first
+    // entry: the proof follows that log, and its signer, whom the app saw
+    // go, removes nobody.
+    quit(&organization.member.organizations);
+    let directory = organization.member.organizations.directory().to_owned();
+    for ending in ["log", "log-journal"] {
+        let id = organization.member.kept.id();
+        let _ = std::fs::remove_file(directory.join(format!("{id}.{ending}")));
+    }
+    host.then(opens(5, page(&before_his_removal)));
+    host.then(refused(6, revoked(by_bob_again, Vec::new())));
+    let fresh = client(&organization.member, &host);
+    for _ in 0..2 {
+        assert_eq!(
+            fresh.follow(&organization.member.kept),
+            Ok(Reading::Broken {
+                head: 3,
+                why: Why::Behind
+            })
+        );
+    }
     assert!(kept(&organization).is_some());
 }
 
@@ -860,11 +884,79 @@ fn a_removal_the_kept_log_shows_stays_seen_whatever_another_program_saved() {
     let mut went_back = before_his_removal.clone();
     went_back.push(by_bob);
     host.then(opens(2, page(&went_back)));
-    assert!(matches!(
+    assert_eq!(
         again.follow(&kept_now),
-        Ok(Reading::Broken { head: 4, .. })
-    ));
+        Ok(Reading::Broken {
+            head: 4,
+            why: Why::Behind
+        })
+    );
     assert!(kept(&organization).is_some());
+    // Bob's removal, read again from the kept log, is what the record saw.
+    let seen = kept(&organization).unwrap().joined().progress.seen.clone();
+    assert!(seen.gone().any(|key| key == bob.person()));
+}
+
+/// What another program saved is read with this log, never joined with what
+/// this one saw, also in the same process (D0 4.1): a removal of this device
+/// that the other's reading counts drops it. This app saw Bob go beside its
+/// log and passed over Bob's removal of Theo; the other program never saw
+/// Bob go.
+#[test]
+fn a_removal_another_program_s_reading_counts_drops_the_keys_in_the_same_process() {
+    let mut organization = Organization::new();
+    let kept_now = organization.member.kept.clone();
+    let (_bob_home, bob_store) = test_file_store();
+    let bob = OrganizationKeys::generate(&bob_store).unwrap();
+    organization.certify("prn-bob", *bob.person(), "organization.owner", "bob");
+    let with_bob = organization.log.clone();
+    let root = kept_now.joined().root_key;
+    let read_as_theo = |entries: &[dure_team::identity::LogEntry]| {
+        let mut log = MembershipLog::read_by(organization.theo(), Seen::default());
+        log.extend(organization.id(), &root, &organization.member.keys, entries)
+            .unwrap();
+        log.seen().clone()
+    };
+    // Elsewhere Ada removed Bob, and this app saw it.
+    let bob_went = organization.next(organization.removal_of("prn-bob", *bob.person()));
+    let saw = read_as_theo(&[with_bob.clone(), vec![bob_went]].concat());
+    organization
+        .member
+        .organizations
+        .update_progress(&kept_now, |progress| progress.seen = saw)
+        .unwrap();
+    let by_bob = organization.signed_by(
+        &bob,
+        *bob.person(),
+        organization.head(),
+        Change::Removal {
+            by: principal("prn-bob"),
+            departed: dure_team::identity::Departed {
+                principal: principal(THEO),
+                person_key: organization.theo(),
+                at_ms: 1,
+            },
+        },
+    );
+    let mut log = with_bob.clone();
+    log.push(by_bob);
+    let host = TestHost::new(
+        &organization.member.organizations,
+        [opens(1, page(&log)), opens(2, page(&[]))],
+    );
+    let client = client(&organization.member, &host);
+    assert_eq!(client.follow(&kept_now), Ok(Reading::Read { head: 4 }));
+    assert!(kept(&organization).is_some());
+    // Another program, which never saw Bob go, saves what it saw.
+    let elsewhere = read_as_theo(&with_bob);
+    organization
+        .member
+        .organizations
+        .update_progress(&kept_now, |progress| progress.seen = elsewhere)
+        .unwrap();
+    assert_eq!(client.follow(&kept_now), Ok(Reading::Removed));
+    assert_eq!(kept(&organization), None);
+    assert_keys_dropped(&organization);
 }
 
 #[test]
@@ -942,10 +1034,13 @@ fn a_log_that_does_not_reach_what_the_app_followed_is_not_its_end() {
     let again = client(&organization.member, &host);
     // The app keeps its own log, and the reading begins with its newest
     // entry: another one there is not the log's end either.
-    assert!(matches!(
+    assert_eq!(
         again.follow(&kept_now),
-        Ok(Reading::Broken { head: 3, .. })
-    ));
+        Ok(Reading::Broken {
+            head: 3,
+            why: Why::Behind
+        })
+    );
     assert_eq!(kept(&organization).unwrap().joined().progress.head, newest);
 }
 

@@ -389,3 +389,43 @@ fn start_up_cost() {
         );
     }
 }
+
+/// A log saved before it grew past the bound: what this process read past it
+/// stays in memory, and is never swapped for the smaller log on disk.
+#[test]
+fn a_log_that_grows_past_its_bound_keeps_what_was_read_in_memory() {
+    let mut organization = Organization::new();
+    let host = TestHost::new(
+        &organization.member.organizations,
+        [opens(1, page(&organization.log))],
+    );
+    let client = client(&organization.member, &host);
+    assert_eq!(
+        client.follow(&organization.member.kept),
+        Ok(Reading::Read { head: 2 })
+    );
+    let saved = progress(&organization).log;
+    assert_ne!(saved.count, 0);
+    for nth in 0_u8..22 {
+        let Ok(person) = dure_team::identity::PublicKey::from_bytes([nth + 1; 32]) else {
+            continue;
+        };
+        let (id, handle) = (format!("prn-n{nth}"), format!("n{nth}"));
+        organization.certify(&id, person, "organization.member", &handle);
+    }
+    let head = organization.head().seq;
+    host.then(opens(2, page(&organization.log[1..])));
+    host.then(opens(3, page(&[])));
+    assert_eq!(
+        client.follow(&organization.member.kept),
+        Ok(Reading::Read { head })
+    );
+    assert_eq!(progress(&organization).log, saved);
+    assert_eq!(progress(&organization).head, organization.head());
+    // The next reading goes on from what this process holds.
+    assert_eq!(
+        client.follow(&organization.member.kept),
+        Ok(Reading::Read { head })
+    );
+    assert_eq!(asked_after(&host), [0, 2, head]);
+}

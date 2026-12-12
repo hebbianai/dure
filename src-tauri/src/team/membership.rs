@@ -149,6 +149,12 @@ impl Followed {
         self.log.head().seq
     }
 
+    /// Whether a reading in this process reached the host's end: until one
+    /// did, the log may be the kept one, or stop at a page that failed.
+    pub(super) fn read_through(&self) -> bool {
+        self.read_through
+    }
+
     /// The certificates of members' devices that came with the log.
     pub(super) fn devices(&self) -> &[DeviceCertificate] {
         &self.kept.body.devices
@@ -288,7 +294,10 @@ impl DeviceClient {
         let mut again = None;
         let mut behind = read.short;
         let joining = kept.is_joining();
-        let saving = !joining && !followed.full && followed.kept.body.has_changes();
+        // Only a chain this app can write: one whose key is gone, or that
+        // could not be cleared, writes nothing until it is read again.
+        let usable = followed.kept.key.is_some() && !followed.kept.tampered;
+        let saving = !joining && !followed.full && usable && followed.kept.body.has_changes();
         let unchanged =
             !saving && followed.log.seen() == &began_with && followed.log.head() == began_head;
         let mut full = false;
@@ -301,11 +310,9 @@ impl DeviceClient {
             behind |=
                 !(known == LogHead::START || followed.log.hash_at(known.seq) == Some(known.hash));
         } else {
-            // Only when another program saved: the entries read again.
-            let entries = match progress.seen == began_with {
-                true => Vec::new(),
-                false => followed.kept.body.entries.clone(),
-            };
+            // Read again with what another program saved, if it saved
+            // before this write: the closure finds out under the lock.
+            let entries = followed.kept.body.entries.clone();
             let read_short = read.short;
             let Followed {
                 log, kept: chain, ..
@@ -461,10 +468,13 @@ impl DeviceClient {
                     None => return Err(failed),
                 },
             };
-            let lacks_newest = !entries
-                .iter()
-                .any(|(entry, _)| entry.statement.seq == newest);
-            if check && !revoked && newest > 0 && lacks_newest {
+            // The host has the newest entry this log holds, the same one: a
+            // host without it, or with another there, went back.
+            let same = entries.iter().any(|(entry, _)| {
+                entry.statement.seq == newest
+                    && entry.hash(&joined.organization) == log.hash_at(newest)
+            });
+            if check && !revoked && newest > 0 && !same {
                 pages.short = true;
                 break;
             }
@@ -526,6 +536,11 @@ impl DeviceClient {
         keys: &OrganizationKeys,
         followed: &mut Followed,
     ) -> Result<(), Failed> {
+        // Past the bound, this process reads on in memory: what it holds is
+        // never swapped for the smaller log on disk.
+        if followed.full {
+            return Ok(());
+        }
         let organizations = &self.organizations;
         // What this process read before the record kept a log, as a join
         // that became an organization: kept from here on, not read again.
