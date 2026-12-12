@@ -4,6 +4,7 @@
 //! that runs out in the middle of a frame loses nothing, and a watch can stop
 //! reading to write a `ping` and go on where it was.
 
+use crate::socket::Socket;
 use dure_hub_protocol::frame;
 use rustls::{ConnectionCommon, SideData, StreamOwned};
 use std::io::{self, Read as _, Write as _};
@@ -18,8 +19,9 @@ pub enum End {
     /// holder of the session's key can do this.
     Closed,
     /// The connection ended without `close_notify`, or in the middle of a
-    /// frame. The relay or the network can do this at will.
-    Lost,
+    /// frame. The relay or the network can do this at will. What this end saw
+    /// of it is for the report.
+    Lost(String),
     /// Nothing came within the wait.
     TimedOut,
     /// What came is not a frame within the bound.
@@ -27,7 +29,7 @@ pub enum End {
 }
 
 pub struct Line<C> {
-    tls: StreamOwned<C, TcpStream>,
+    tls: StreamOwned<C, Socket>,
     /// Bytes read from the session and not yet taken as a frame.
     inbox: Vec<u8>,
 }
@@ -37,7 +39,7 @@ where
     C: DerefMut<Target = ConnectionCommon<S>>,
     S: SideData,
 {
-    pub(crate) fn new(tls: StreamOwned<C, TcpStream>) -> Self {
+    pub(crate) fn new(tls: StreamOwned<C, Socket>) -> Self {
         Self {
             tls,
             inbox: Vec::new(),
@@ -68,7 +70,7 @@ where
         self.tls
             .write_all(bytes)
             .and_then(|()| self.tls.flush())
-            .map_err(|_| End::Lost)
+            .map_err(|error| End::Lost(error.to_string()))
     }
 
     /// The next frame, waiting at most `wait` for it.
@@ -93,18 +95,18 @@ where
             if left.is_zero() {
                 return Ok(None);
             }
-            let _ = self.tls.sock.set_read_timeout(Some(left));
+            let _ = self.tls.sock.0.set_read_timeout(Some(left));
             let mut buffer = [0; 16 * 1024];
             match self.tls.read(&mut buffer) {
                 Ok(0) if self.inbox.is_empty() => return Err(End::Closed),
-                Ok(0) => return Err(End::Lost),
+                Ok(0) => return Err(End::Lost("closed in the middle of a frame".to_string())),
                 Ok(read) => self.inbox.extend_from_slice(&buffer[..read]),
                 Err(error)
                     if matches!(
                         error.kind(),
                         io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
                     ) => {}
-                Err(_) => return Err(End::Lost),
+                Err(error) => return Err(End::Lost(error.to_string())),
             }
         }
     }
@@ -132,18 +134,22 @@ where
     pub fn close(mut self) {
         self.tls.conn.send_close_notify();
         let _ = self.tls.flush();
-        let _ = self.tls.sock.shutdown(Shutdown::Write);
+        let _ = self.tls.sock.0.shutdown(Shutdown::Write);
         // Read on until the other end closes too, or a little while: closing
         // a socket with unread bytes resets it, and a reset could overtake the
         // `close_notify` on the way.
-        let _ = self.tls.sock.set_read_timeout(Some(Duration::from_secs(1)));
+        let _ = self
+            .tls
+            .sock
+            .0
+            .set_read_timeout(Some(Duration::from_secs(1)));
         let mut sink = [0; 1024];
         while matches!(self.tls.sock.read(&mut sink), Ok(read) if read > 0) {}
     }
 
     /// End the session as the network would: no `close_notify`.
     pub fn cut(self) {
-        let _ = self.tls.sock.shutdown(Shutdown::Both);
+        let _ = self.tls.sock.0.shutdown(Shutdown::Both);
     }
 }
 

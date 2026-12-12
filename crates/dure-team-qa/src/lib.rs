@@ -35,6 +35,7 @@ pub mod host;
 pub mod line;
 pub mod report;
 pub mod scenarios;
+mod socket;
 mod under_test;
 
 pub use clocks::Clocks;
