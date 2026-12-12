@@ -17,7 +17,6 @@ function Terminal({ docked, lines }: { docked: boolean; lines: string[] }) {
 		<div ref={surface} data-testid="surface">
 			<div ref={grid} onWheel={terminalWheel}>
 				{lines.map((line, index) => (
-					// biome-ignore lint/suspicious/noArrayIndexKey: a row is its place
 					<div key={index} className="terminal-viewport-row">
 						{line}
 					</div>
