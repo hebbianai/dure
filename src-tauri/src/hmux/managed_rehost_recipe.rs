@@ -1,6 +1,5 @@
 use hmux_client::{
-    ManagedRehostRecipe, PermissionMode, ProviderStateEnvironment,
-    MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
+    ManagedRehostRecipe, PermissionMode, MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
 };
 use std::path::Path;
 
@@ -9,9 +8,7 @@ pub(crate) fn local_create_time_recipe(
     permission_mode: PermissionMode,
     launch_reference: Option<String>,
     shell: &Path,
-    cwd: &Path,
-    provider_state_environment: &ProviderStateEnvironment,
-    path_supplement: Option<&str>,
+    context: &crate::managed_hooks::ManagedExecContext<'_>,
 ) -> Result<Option<ManagedRehostRecipe>, String> {
     let Some(command) = crate::managed_provider_launch::exact_command(
         provider_id,
@@ -23,9 +20,7 @@ pub(crate) fn local_create_time_recipe(
     let command_template = crate::managed_hooks::prepare_managed_exec(
         provider_id,
         &command,
-        provider_state_environment,
-        cwd,
-        path_supplement,
+        context,
     )?
     .into_command_template(shell);
     ManagedRehostRecipe::new(command_template, launch_reference)

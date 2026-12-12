@@ -687,9 +687,7 @@ fn validate_agent_runtime_state_projection(
         return Err(inconsistent("agent_runtime_state.startup_gate"));
     }
     if projection.held_prompts.as_ref().is_some_and(|held| {
-        projection.lifecycle != AgentRuntimeLifecycle::Running
-            || held.count == 0
-            || held.draft.as_ref().is_some_and(|draft| !draft.is_valid())
+        projection.lifecycle != AgentRuntimeLifecycle::Running || !held.is_valid()
     }) {
         return Err(inconsistent("agent_runtime_state.held_prompts"));
     }
@@ -1965,6 +1963,105 @@ mod tests {
     }
 
     #[test]
+    fn held_senders_are_a_few_bounded_identities_within_the_count() {
+        use crate::{HeldMessageSender, MAX_HELD_MESSAGE_SENDER_BYTES, MAX_HELD_MESSAGE_SENDERS};
+
+        let held = |count: u64, senders: Vec<HeldMessageSender>| AgentRuntimeStateProjection {
+            approval_request: None,
+            progress: None,
+            terminal_epoch: "terminal-1".into(),
+            revision: 2,
+            observed_through_output_seq: 4,
+            lifecycle: AgentRuntimeLifecycle::Running,
+            activity: AgentRuntimeActivity::Waiting,
+            attention: AgentRuntimeAttention::None,
+            attention_id: None,
+            source: AgentRuntimeStateSource::ProviderEvent,
+            turn_completed_count: 1,
+            program_status: None,
+            background_work: false,
+            held_prompts: Some(crate::HeldAgentPromptsProjection {
+                count,
+                since_unix_ms: 1_000,
+                draft: None,
+                senders,
+            }),
+            turn_failure: None,
+            startup_gate: None,
+            input_reason: None,
+        };
+        let sender = |agent_id: Option<&str>, label: Option<&str>, messages| HeldMessageSender {
+            agent_id: agent_id.map(str::to_owned),
+            label: label.map(str::to_owned),
+            decision_answer: false,
+            messages,
+        };
+        let valid = |state: AgentRuntimeStateProjection| {
+            frame(FrameBody::AgentRuntimeState(state))
+                .validate(&FrameLimits::default())
+                .is_ok()
+        };
+
+        let answers = |messages| HeldMessageSender {
+            decision_answer: true,
+            ..sender(None, None, messages)
+        };
+        let state = held(
+            7,
+            vec![
+                sender(Some("agent-lead"), None, 3),
+                sender(None, Some("nightly"), 2),
+                sender(None, None, 1),
+                answers(1),
+            ],
+        );
+        assert!(valid(state.clone()));
+        assert_eq!(
+            serde_json::to_value(&state).unwrap()["held_prompts"]["senders"],
+            serde_json::json!([
+                { "agent_id": "agent-lead", "messages": "3" },
+                { "label": "nightly", "messages": "2" },
+                { "messages": "1" },
+                { "decision_answer": true, "messages": "1" },
+            ])
+        );
+        assert!(valid(held(
+            5,
+            vec![sender(None, None, 1); MAX_HELD_MESSAGE_SENDERS]
+        )));
+        for (count, senders) in [
+            (6, vec![sender(None, None, 1); MAX_HELD_MESSAGE_SENDERS + 1]),
+            (2, vec![sender(Some("agent-lead"), None, 3)]),
+            (1, vec![sender(None, None, 0)]),
+            (1, vec![sender(Some("agent-lead"), Some("lead"), 1)]),
+            (
+                1,
+                vec![HeldMessageSender {
+                    decision_answer: true,
+                    ..sender(None, Some("lead"), 1)
+                }],
+            ),
+            (1, vec![sender(None, Some(""), 1)]),
+            (1, vec![sender(None, Some("a\u{1b}[31m"), 1)]),
+            (
+                1,
+                vec![sender(
+                    Some(&"a".repeat(MAX_HELD_MESSAGE_SENDER_BYTES + 1)),
+                    None,
+                    1,
+                )],
+            ),
+        ] {
+            assert!(!valid(held(count, senders)));
+        }
+        // Older Hosts never send it, and decoders without the field ignore it.
+        let mut older = serde_json::to_value(held(6, Vec::new())).unwrap();
+        assert!(older["held_prompts"].get("senders").is_none());
+        older["held_prompts"]["senders"] = serde_json::json!([{ "messages": "1" }]);
+        assert!(serde_json::from_value::<AgentRuntimeStateProjection>(older).is_ok());
+    }
+
+    #[test]
     fn a_held_draft_is_bounded_plain_text_that_debug_never_prints() {
         use crate::{HeldDraftProjection, MAX_HELD_DRAFT_PREVIEW_CHARS};
 
@@ -1986,6 +2083,7 @@ mod tests {
                 count: 6,
                 since_unix_ms: 1_000,
                 draft: Some(draft),
+                senders: Vec::new(),
             }),
             turn_failure: None,
             startup_gate: None,
@@ -2063,6 +2161,7 @@ mod tests {
                 count: 3,
                 since_unix_ms: 1_700_000_000_000,
                 draft: None,
+                senders: Vec::new(),
             }),
             ..valid.clone()
         };
@@ -2111,6 +2210,7 @@ mod tests {
                         count: 0,
                         since_unix_ms: 1_700_000_000_000,
                         draft: None,
+                        senders: Vec::new(),
                     }),
                     ..valid.clone()
                 },
@@ -2939,6 +3039,7 @@ mod tests {
                 count: 3,
                 since_unix_ms: 1_000,
                 draft: None,
+                senders: Vec::new(),
             }),
             turn_failure: None,
             startup_gate: None,

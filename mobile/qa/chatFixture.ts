@@ -10,6 +10,7 @@
  */
 
 import type { AgentRuntimeState } from "../src/agentRuntimeState";
+import type { BackgroundWorkAnswer, BackgroundWorkItem } from "../src/backgroundWork";
 import { CHAT_TRANSCRIPT_LIMIT } from "../src/chat";
 import type { ChatViewOptions } from "../src/chatView";
 import type { ConversationCursor, ConversationEntry, WatchNotice } from "../src/ipc";
@@ -22,6 +23,75 @@ const STEPS = [
 	"Adding libssl-dev to the image and running the build again.",
 	"The build passes on a clean image. Pushing the fix to the branch.",
 ];
+
+const MINUTE = 60_000;
+
+/** The agent's own work while the turn runs (`&work=few|many`): what runs,
+ * then what ended beside it, as the computer lists it. Times are minutes
+ * before the ask. */
+const WORK: Record<"few" | "many", { running: Item[]; ended: Item[] }> = {
+	few: {
+		running: [
+			["subagent", "Review the diff for missed cases", 9, 1],
+			["shell", "Run the test suite", 4],
+		],
+		ended: [
+			["subagent", "Port the parser to the new grammar", 8, undefined, "failed", 3],
+			["monitor", "Watch CI on the branch", 7, undefined, "completed", 6],
+		],
+	},
+	many: {
+		running: [
+			["subagent", "Review the diff for missed cases", 31, 1],
+			["subagent", "Trace why the link step drops libssl", 28, 0],
+			["workflow", "Release checklist", 26, 2],
+			["subagent", "Read the CI image changelog", 22, 4],
+			["shell", "Run the test suite", 19],
+			["shell", "Build the app for the simulator", 14],
+			["monitor", "Watch CI on the branch", 12, 3],
+			["subagent", "Compare the old and new lockfiles", 9, 0],
+			["shell", "Tail the build log", 6],
+		],
+		ended: [
+			["subagent", "Port the parser to the new grammar", 25, undefined, "failed", 2],
+			["shell", "Rebuild the image without cache", 24, undefined, "stopped", 5],
+			["subagent", "Find every caller of the old API", 30, undefined, "failed", 8],
+			["subagent", "Summarize the failing tests", 29, undefined, "completed", 11],
+			["monitor", "Wait for the cache to warm", 27, undefined, "completed", 15],
+		],
+	},
+};
+
+/** kind, label, started, last active, outcome, ended — minutes before the ask. */
+type Item = [string, string, number, number?, string?, number?];
+
+function backgroundWork(work: "few" | "many"): BackgroundWorkAnswer {
+	const now = Date.now();
+	const item = ([kind, label, started, active, outcome, ended]: Item, index: number): BackgroundWorkItem => ({
+		id: `${kind}-${index}`,
+		kind,
+		label,
+		started_unix_ms: now - started * MINUTE,
+		...(active === undefined ? {} : { last_activity_unix_ms: now - active * MINUTE }),
+		...(outcome === undefined || ended === undefined
+			? {}
+			: { end: { outcome, ended_unix_ms: now - ended * MINUTE } }),
+	});
+	const { running, ended } = WORK[work];
+	const count = (kind: string) => running.filter(([each]) => each === kind).length;
+	return {
+		hub_conversation_version: 1,
+		outcome: "listed",
+		items: running.map(item),
+		ended: ended.map((each, index) => item(each, running.length + index)),
+		counts: {
+			subagents: count("subagent"),
+			workflows: count("workflow"),
+			shells: count("shell"),
+			monitors: count("monitor"),
+		},
+	};
+}
 
 /** What a failed turn shows, as Claude Code writes it into its transcript. */
 const API_ERROR = "API Error: Connection error.";
@@ -37,10 +107,15 @@ export interface ChatFixtureOptions {
 	/** Messages unsent text at the prompt holds once a done turn ends, as the
 	 * Host reports them past its grace (#1036). */
 	readonly held?: number;
+	/** The agent's own work beside the turn, listed while it runs. */
+	readonly work?: "none" | "few" | "many";
 }
 
 export interface ChatFixture {
-	readonly options: Pick<ChatViewOptions, "fetch" | "send" | "watch" | "promptWhileWorking">;
+	readonly options: Pick<
+		ChatViewOptions,
+		"fetch" | "send" | "watch" | "promptWhileWorking" | "backgroundWork"
+	>;
 	/** Start the turn; `observe` hears the runtime as it works and ends. */
 	start(observe: (runtime: AgentRuntimeState) => void): void;
 }
@@ -50,6 +125,7 @@ export function createChatFixture({
 	history = 0,
 	end = "done",
 	held = 0,
+	work = "none",
 }: ChatFixtureOptions = {}): ChatFixture {
 	const entries: ConversationEntry[] = Array.from({ length: history }, (_, index): ConversationEntry[] => [
 		{ role: "user", text: `Check step ${index + 1} of the release checklist` },
@@ -132,6 +208,7 @@ export function createChatFixture({
 				return { state: "written_to_pty" };
 			},
 			promptWhileWorking: true,
+			...(work === "none" ? {} : { backgroundWork: async () => backgroundWork(work) }),
 			watch: async (onNotice) => {
 				listener = onNotice;
 				queueMicrotask(() => onNotice("changed"));

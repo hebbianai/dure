@@ -1,0 +1,626 @@
+//! 페어링된 기기 목록. 파일 하나가 진실이다.
+//!
+//! # 왜 메모리에 캐시하지 않나
+//!
+//! 캐시하면 진실이 둘이 된다: 돌고 있는 리스너가 켤 때 읽은 목록과, 설정 화면이
+//! 방금 쓴 파일. 그 둘이 갈라지는 순간이 정확히 취소가 일어나는 순간이다 —
+//! "기기를 지웠는데 계속 붙는다" 는 이 종류의 버그다.
+//!
+//! 그래서 연결마다 파일을 다시 읽는다. 몇백 바이트짜리 JSON 이고 연결은 사람이
+//! 만드는 빈도로만 생기므로, 이 읽기가 비용이 되는 지점은 없다. 대신 등록과
+//! 취소는 다음 연결부터 즉시 반영된다.
+//!
+//! # 왜 목록 전체를 다시 쓰나
+//!
+//! 추가만 하는 형식(append-only)이면 취소가 "지운다" 가 아니라 "지웠다고 적는다"
+//! 가 되고, 그 기록을 못 읽으면 취소가 풀린다. 취소는 실패해도 안전한 쪽으로
+//! 기울어야 하므로, 남길 것만 적고 통째로 바꿔 쓴다.
+
+use super::identity::{self, DeviceToken, IdentityError};
+use fs2::FileExt as _;
+use serde::{Deserialize, Serialize};
+use std::os::unix::fs::OpenOptionsExt as _;
+use std::path::{Path, PathBuf};
+
+const DEVICES_FILE: &str = "hub-devices.json";
+
+/// Held, exclusively, for each load-modify-save of the device list.
+const WRITER_LOCK_FILE: &str = "hub-devices.lock";
+
+/// 이 형식의 판. 모르는 판은 읽지 않는다 — 잘못 읽으면 등록된 기기를 조용히
+/// 잃거나, 더 나쁘게는 취소한 기기를 되살린다.
+const DEVICES_VERSION: u16 = 1;
+
+/// How many removed devices the list remembers, the latest kept.
+///
+/// A phone removed longer ago than that hears "could not connect", as every
+/// phone did before the hub remembered any.
+const REMEMBERED_REMOVALS: usize = 64;
+
+#[derive(Serialize, Deserialize)]
+struct DevicesFile {
+    hub_devices_version: u16,
+    devices: Vec<DeviceToken>,
+    /// [`DeviceList::removed`]. Absent from lists written before it. A build
+    /// from before it drops it when it rewrites the list, which only means the
+    /// phones removed until then are no longer told.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    removed: Vec<String>,
+}
+
+/// The device list as one connection checks a greeting against it.
+#[derive(Debug, Default)]
+pub struct DeviceList {
+    /// Every device registered now.
+    pub devices: Vec<DeviceToken>,
+    /// The SHA-256 of each token this hub removed ([`DeviceRegistry::revoke`]),
+    /// oldest first, at most [`REMEMBERED_REMOVALS`].
+    removed: Vec<String>,
+}
+
+impl DeviceList {
+    /// Whether this hub removed the device that held `token`.
+    ///
+    /// Only then may the hub tell a phone that it was removed. A token it never
+    /// knew says nothing about the phone: it may be on a copy of this hub's
+    /// identity on another computer, or on a list that was lost (#1413).
+    #[must_use]
+    pub fn removed(&self, token: &str) -> bool {
+        self.removed.contains(&token_digest(token))
+    }
+
+    fn remember_removal(&mut self, token: &str) {
+        self.removed.push(token_digest(token));
+        let forgotten = self.removed.len().saturating_sub(REMEMBERED_REMOVALS);
+        self.removed.drain(..forgotten);
+    }
+}
+
+/// Devices with no removal remembered.
+impl From<Vec<DeviceToken>> for DeviceList {
+    fn from(devices: Vec<DeviceToken>) -> Self {
+        Self {
+            devices,
+            removed: Vec::new(),
+        }
+    }
+}
+
+/// A removed token is kept only as this digest. It no longer opens anything,
+/// but there is no reason to keep the secret itself.
+fn token_digest(token: &str) -> String {
+    ring::digest::digest(&ring::digest::SHA256, token.as_bytes())
+        .as_ref()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// 화면이 보는 기기. 토큰은 여기 없다.
+///
+/// 토큰이 프런트엔드로 나가는 유일한 순간은 방금 만들어 QR 에 실을 때 하나뿐이다
+/// (`register` 의 반환값). 목록 조회가 토큰을 함께 주면 그 값이 화면 상태와
+/// 개발자 도구와 로그에 계속 살아 있게 된다.
+///
+/// The desktop app also reads it back from `phone_hub.devices`.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct PairedDevice {
+    pub device_id: String,
+    pub label: String,
+}
+
+/// 기기 목록 파일과 그 위의 쓰기 직렬화.
+pub struct DeviceRegistry {
+    path: PathBuf,
+}
+
+impl DeviceRegistry {
+    pub(super) fn root(&self) -> &Path {
+        self.path
+            .parent()
+            .expect("Device registry is constructed under a root")
+    }
+
+    #[must_use]
+    pub fn new(root: &Path) -> Self {
+        Self {
+            path: root.join(DEVICES_FILE),
+        }
+    }
+
+    /// Every device registered now. With no list file that is nobody, which is
+    /// right for the Settings list and for adding or removing a device; whether
+    /// a list exists at all is [`Self::recorded`]'s answer.
+    pub fn load(&self) -> Result<Vec<DeviceToken>, IdentityError> {
+        Ok(self.snapshot()?.devices)
+    }
+
+    /// The list to check one connection against. With no list file nobody is
+    /// registered and nobody was removed.
+    pub fn snapshot(&self) -> Result<DeviceList, IdentityError> {
+        Ok(self.recorded()?.unwrap_or_default())
+    }
+
+    /// The list as written here, or `None` when there is no list file.
+    ///
+    /// Removing a device writes the list without it and never deletes the
+    /// file, so a missing file means nothing was ever paired here, or the list
+    /// moved away (the backend takes it, #1246) or was lost.
+    pub fn recorded(&self) -> Result<Option<DeviceList>, IdentityError> {
+        let bytes = match std::fs::read(&self.path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(IdentityError::Io(error)),
+        };
+        let file: DevicesFile = serde_json::from_slice(&bytes)
+            .map_err(|_| IdentityError::Corrupt("The device list is not valid JSON"))?;
+        if file.hub_devices_version != DEVICES_VERSION {
+            return Err(IdentityError::Corrupt("Unsupported device list version"));
+        }
+        Ok(Some(DeviceList {
+            devices: file.devices,
+            removed: file.removed,
+        }))
+    }
+
+    /// 화면에 보여줄 목록.
+    pub fn list(&self) -> Result<Vec<PairedDevice>, IdentityError> {
+        Ok(self
+            .load()?
+            .into_iter()
+            .map(|device| PairedDevice {
+                device_id: device.device_id,
+                label: device.label,
+            })
+            .collect())
+    }
+
+    /// 새 기기를 등록하고 그 토큰을 돌려준다.
+    ///
+    /// 돌려주는 값에 토큰이 들어 있는 유일한 자리다 — 호출부는 이것을 QR 에
+    /// 실어 보내고 버려야 한다. 다시 물어볼 방법은 없다(파일에만 남는다).
+    pub fn register(&self, label: String) -> Result<DeviceToken, IdentityError> {
+        let guard = self.writer()?;
+        let mut list = self.snapshot()?;
+        let minted = identity::mint_token(new_device_id()?, label)?;
+        list.devices.push(minted.clone());
+        // 파일에 남긴 뒤에 돌려준다. 순서가 반대면 저장에 실패했을 때 폰은
+        // 재시작하면 죽는 토큰을 QR 로 받아 간다.
+        self.save(&list)?;
+        drop(guard);
+        Ok(minted)
+    }
+
+    /// 기기 하나를 지운다. 없던 기기면 `false` — 오류가 아니다. 취소 버튼을 두
+    /// 번 누른 것은 실패가 아니다.
+    ///
+    /// The list remembers the removal ([`DeviceList::removed`]), so the hub can
+    /// tell that phone it was removed.
+    pub fn revoke(&self, device_id: &str) -> Result<bool, IdentityError> {
+        let guard = self.writer()?;
+        let mut list = self.snapshot()?;
+        let (removed, remaining): (Vec<DeviceToken>, Vec<DeviceToken>) = list
+            .devices
+            .into_iter()
+            .partition(|device| device.device_id == device_id);
+        list.devices = remaining;
+        let changed = !removed.is_empty();
+        if changed {
+            for device in &removed {
+                list.remember_removal(&device.token);
+            }
+            self.save(&list)?;
+        }
+        drop(guard);
+        Ok(changed)
+    }
+
+    /// Recheck pairing under the same writer lock as revocation. An older
+    /// authenticated connection must never recreate a revoked subscription.
+    pub fn set_push(
+        &self,
+        pairing_token: &str,
+        subscription: Option<dure_hub_protocol::push::PushSubscription>,
+    ) -> Result<(), IdentityError> {
+        let _guard = self.writer()?;
+        let mut list = self.snapshot()?;
+        let id = identity::authenticate(pairing_token, &list.devices)
+            .ok_or(IdentityError::Corrupt("Device pairing was revoked"))?
+            .device_id
+            .clone();
+        let device = list
+            .devices
+            .iter_mut()
+            .find(|device| device.device_id == id)
+            .ok_or(IdentityError::Corrupt("Device pairing was revoked"))?;
+        device.push = subscription;
+        self.save(&list)
+    }
+
+    /// APNs may retire a token while the phone concurrently registers a new
+    /// one. Remove only the exact registration the rejected send used.
+    pub fn retire_push(
+        &self,
+        device_id: &str,
+        rejected: &dure_hub_protocol::push::PushSubscription,
+    ) -> Result<(), IdentityError> {
+        let _guard = self.writer()?;
+        let mut list = self.snapshot()?;
+        if let Some(device) = list
+            .devices
+            .iter_mut()
+            .find(|device| device.device_id == device_id)
+        {
+            if device.push.as_ref() == Some(rejected) {
+                device.push = None;
+                self.save(&list)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The writer lock, held until the returned file is dropped. A host that
+    /// moves the whole list takes it too.
+    ///
+    /// Two writes overlapping must not leave one undone, least of all a
+    /// revoke: a writer that loaded the list before the revoke and saved after
+    /// it would bring the revoked device back. The lock is on a file, not in
+    /// memory, so it holds between processes too: the desktop app and a hub
+    /// hosted by the backend, or a host and the one it hands over to. Readers
+    /// take no lock: each reads the one file whole, and a write replaces it
+    /// atomically (`save`).
+    pub fn writer(&self) -> Result<std::fs::File, IdentityError> {
+        std::fs::create_dir_all(self.root())?;
+        let lock = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(self.root().join(WRITER_LOCK_FILE))?;
+        lock.lock_exclusive()?;
+        Ok(lock)
+    }
+
+    /// Every writer saves the list it loaded under the writer lock, removals
+    /// included, so no write forgets one.
+    fn save(&self, list: &DeviceList) -> Result<(), IdentityError> {
+        if let Some(parent) = self.path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let body = serde_json::to_vec_pretty(&DevicesFile {
+            hub_devices_version: DEVICES_VERSION,
+            devices: list.devices.clone(),
+            removed: list.removed.clone(),
+        })
+        .map_err(|error| IdentityError::Generate(error.to_string()))?;
+        // Readers keep a complete snapshot while token or consent changes.
+        // Reuse the private writer, then publish the new file atomically.
+        let temporary = tempfile::NamedTempFile::new_in(self.root())?;
+        identity::write_private(temporary.path(), &body)?;
+        temporary.as_file().sync_all()?;
+        temporary
+            .persist(&self.path)
+            .map_err(|error| IdentityError::Io(error.error))?;
+        Ok(())
+    }
+}
+
+/// 새 기기 id. 난수인 이유: 이름이나 순번을 쓰면 같은 이름의 폰 두 대가 같은
+/// id 를 갖고, 하나를 취소할 때 다른 하나가 함께 죽는다.
+fn new_device_id() -> Result<String, IdentityError> {
+    let mut bytes = [0u8; 8];
+    getrandom::fill(&mut bytes).map_err(|error| {
+        IdentityError::Generate(format!("Could not read random bytes: {error}"))
+    })?;
+    let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+    Ok(format!("device_{hex}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CHILD_ROOT: &str = "DURE_TEST_DEVICE_WRITER_ROOT";
+    const CHILD_TOKEN: &str = "DURE_TEST_DEVICE_WRITER_TOKEN";
+    const CHILD_DEVICE: &str = "DURE_TEST_DEVICE_WRITER_DEVICE";
+
+    fn subscription() -> dure_hub_protocol::push::PushSubscription {
+        dure_hub_protocol::push::PushSubscription {
+            token: "ab".repeat(32).try_into().unwrap(),
+            environment: dure_hub_protocol::push::ApnsEnvironment::Sandbox,
+            preference: dure_hub_protocol::push::PushPreference::All,
+            language: dure_hub_protocol::push::PushLanguage::Ko,
+        }
+    }
+
+    /// The other process of the test below: a phone renewing its alerts and
+    /// the push service retiring them, as fast as it can, until its pairing
+    /// is revoked.
+    #[test]
+    #[ignore = "run by a_revoke_cannot_be_undone_by_a_push_write_in_another_process"]
+    fn push_writer_in_another_process() {
+        let (Some(root), Ok(token), Ok(device_id)) = (
+            std::env::var_os(CHILD_ROOT),
+            std::env::var(CHILD_TOKEN),
+            std::env::var(CHILD_DEVICE),
+        ) else {
+            return;
+        };
+        let registry = DeviceRegistry::new(Path::new(&root));
+        for _ in 0..10_000 {
+            if registry.set_push(&token, Some(subscription())).is_err() {
+                return;
+            }
+            registry.retire_push(&device_id, &subscription()).unwrap();
+        }
+        panic!("the device was never revoked");
+    }
+
+    /// A revoke interleaved with another process's `set_push` and
+    /// `retire_push` never brings the device back: the writer lock holds
+    /// between processes, as it must when the desktop app and the backend
+    /// both reach one registry, or one host hands it to the next.
+    #[test]
+    fn a_revoke_cannot_be_undone_by_a_push_write_in_another_process() {
+        for round in 0..20_u64 {
+            let root = tempfile::tempdir().unwrap();
+            let registry = DeviceRegistry::new(root.path());
+            let device = registry.register("phone".into()).unwrap();
+            let mut writer = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "devices::tests::push_writer_in_another_process",
+                    "--ignored",
+                    "--test-threads=1",
+                ])
+                .env(CHILD_ROOT, root.path())
+                .env(CHILD_TOKEN, &device.token)
+                .env(CHILD_DEVICE, &device.device_id)
+                .stdout(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(5 + round % 7));
+
+            assert!(registry.revoke(&device.device_id).unwrap());
+            assert!(writer.wait().unwrap().success(), "round {round}");
+            assert!(
+                registry
+                    .load()
+                    .unwrap()
+                    .iter()
+                    .all(|paired| paired.device_id != device.device_id),
+                "round {round}: the revoked device came back"
+            );
+        }
+    }
+
+    #[test]
+    fn nothing_registered_is_an_empty_list_rather_than_an_error() {
+        let root = tempfile::tempdir().unwrap();
+        let registry = DeviceRegistry::new(root.path());
+
+        assert_eq!(registry.load().unwrap(), Vec::new());
+        assert_eq!(registry.list().unwrap(), Vec::new());
+    }
+
+    #[test]
+    fn a_registered_device_survives_a_restart() {
+        let root = tempfile::tempdir().unwrap();
+        let minted = DeviceRegistry::new(root.path())
+            .register("내 폰".into())
+            .expect("등록된다");
+
+        // 다른 인스턴스 — 앱을 껐다 켠 것과 같다.
+        let reopened = DeviceRegistry::new(root.path());
+
+        assert_eq!(reopened.load().unwrap(), vec![minted]);
+    }
+
+    /// 진실이 파일 하나여야 한다. 리스너가 들고 있는 인스턴스와 설정 화면이 쓰는
+    /// 인스턴스가 다른 목록을 보면, 그 순간이 정확히 취소가 일어나는 순간이다.
+    #[test]
+    fn one_instance_sees_what_another_just_wrote() {
+        let root = tempfile::tempdir().unwrap();
+        let listener_side = DeviceRegistry::new(root.path());
+        let settings_side = DeviceRegistry::new(root.path());
+
+        assert!(listener_side.load().unwrap().is_empty());
+        let minted = settings_side.register("폰".into()).unwrap();
+
+        assert_eq!(listener_side.load().unwrap(), vec![minted.clone()]);
+
+        settings_side.revoke(&minted.device_id).unwrap();
+        assert!(listener_side.load().unwrap().is_empty());
+    }
+
+    #[test]
+    fn revoking_one_leaves_the_others() {
+        let root = tempfile::tempdir().unwrap();
+        let registry = DeviceRegistry::new(root.path());
+        let phone = registry.register("폰".into()).unwrap();
+        let tablet = registry.register("태블릿".into()).unwrap();
+
+        assert!(registry.revoke(&phone.device_id).unwrap());
+
+        assert_eq!(registry.load().unwrap(), vec![tablet]);
+    }
+
+    /// The hub may tell a phone it was removed only when it removed it: not a
+    /// device still on the list, not a token it never knew.
+    #[test]
+    fn the_list_remembers_the_devices_it_removed() {
+        let root = tempfile::tempdir().unwrap();
+        let registry = DeviceRegistry::new(root.path());
+        let phone = registry.register("폰".into()).unwrap();
+        let tablet = registry.register("태블릿".into()).unwrap();
+
+        assert!(registry.revoke(&phone.device_id).unwrap());
+
+        let list = registry.snapshot().unwrap();
+        assert!(list.removed(&phone.token));
+        assert!(!list.removed(&tablet.token));
+        assert!(!list.removed(&"A".repeat(43)));
+    }
+
+    /// Every later write keeps what the list remembers, and the removed token
+    /// itself is never written down.
+    #[test]
+    fn later_writes_keep_the_removals_and_only_their_digests() {
+        let root = tempfile::tempdir().unwrap();
+        let registry = DeviceRegistry::new(root.path());
+        let phone = registry.register("폰".into()).unwrap();
+        let tablet = registry.register("태블릿".into()).unwrap();
+        assert!(registry.revoke(&phone.device_id).unwrap());
+
+        registry.register("노트북".into()).unwrap();
+        registry
+            .set_push(&tablet.token, Some(subscription()))
+            .unwrap();
+        registry
+            .retire_push(&tablet.device_id, &subscription())
+            .unwrap();
+        assert!(!registry.revoke(&phone.device_id).unwrap());
+
+        assert!(registry.snapshot().unwrap().removed(&phone.token));
+        let written = std::fs::read_to_string(root.path().join(DEVICES_FILE)).unwrap();
+        assert!(!written.contains(&phone.token), "{written}");
+    }
+
+    /// The list stays small: the latest removals are the ones a phone may
+    /// still come back with.
+    #[test]
+    fn only_the_latest_removals_are_remembered() {
+        let root = tempfile::tempdir().unwrap();
+        let registry = DeviceRegistry::new(root.path());
+        let mut removed = Vec::new();
+        for _ in 0..=REMEMBERED_REMOVALS {
+            let phone = registry.register("폰".into()).unwrap();
+            assert!(registry.revoke(&phone.device_id).unwrap());
+            removed.push(phone.token);
+        }
+
+        let list = registry.snapshot().unwrap();
+        assert!(!list.removed(&removed[0]));
+        assert!(removed[1..].iter().all(|token| list.removed(token)));
+    }
+
+    /// A list written before removals were remembered reads as one that
+    /// remembers none.
+    #[test]
+    fn a_list_from_before_removals_were_remembered_still_reads() {
+        let root = tempfile::tempdir().unwrap();
+        let phone = identity::mint_token("device_1".into(), "폰".into()).unwrap();
+        std::fs::write(
+            root.path().join(DEVICES_FILE),
+            serde_json::to_vec(&serde_json::json!({
+                "hub_devices_version": DEVICES_VERSION,
+                "devices": [&phone],
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let list = DeviceRegistry::new(root.path()).snapshot().unwrap();
+        assert_eq!(list.devices, vec![phone.clone()]);
+        assert!(!list.removed(&phone.token));
+    }
+
+    /// 취소 버튼을 두 번 누른 것은 실패가 아니다.
+    #[test]
+    fn revoking_an_unknown_device_says_nothing_changed_rather_than_failing() {
+        let root = tempfile::tempdir().unwrap();
+        let registry = DeviceRegistry::new(root.path());
+        registry.register("폰".into()).unwrap();
+
+        assert!(!registry.revoke("device_없음").unwrap());
+        assert_eq!(registry.load().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn two_devices_never_share_an_id_or_a_token() {
+        let root = tempfile::tempdir().unwrap();
+        let registry = DeviceRegistry::new(root.path());
+
+        // 같은 이름을 준다 — 이름으로 id 를 만들면 여기서 겹친다.
+        let first = registry.register("폰".into()).unwrap();
+        let second = registry.register("폰".into()).unwrap();
+
+        assert_ne!(first.device_id, second.device_id);
+        assert_ne!(first.token, second.token);
+        assert_eq!(registry.load().unwrap().len(), 2);
+    }
+
+    /// 목록 조회는 토큰을 주지 않는다. 주면 그 값이 화면 상태와 개발자 도구와
+    /// 로그에 계속 살아 있게 된다.
+    #[test]
+    fn listing_devices_does_not_hand_out_their_tokens() {
+        let root = tempfile::tempdir().unwrap();
+        let registry = DeviceRegistry::new(root.path());
+        let phone = registry.register("내 폰".into()).unwrap();
+
+        let listed = registry.list().unwrap();
+
+        assert_eq!(
+            listed,
+            vec![PairedDevice {
+                device_id: phone.device_id,
+                label: "내 폰".into()
+            }]
+        );
+        let rendered = serde_json::to_string(&listed).unwrap();
+        assert!(!rendered.contains(&phone.token), "{rendered}");
+    }
+
+    /// 읽을 수 없는 파일을 빈 목록으로 취급하면 등록된 기기를 조용히 잃는다 —
+    /// 그리고 다음 등록이 그 파일을 덮어써 되돌릴 수 없게 만든다.
+    #[test]
+    fn an_unreadable_list_is_named_rather_than_treated_as_empty() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join(DEVICES_FILE), "{ 이건 JSON 이 아니다").unwrap();
+        let registry = DeviceRegistry::new(root.path());
+
+        assert!(matches!(
+            registry.load().unwrap_err(),
+            IdentityError::Corrupt(_)
+        ));
+        assert!(registry.register("폰".into()).is_err());
+    }
+
+    #[test]
+    fn a_version_this_build_does_not_know_is_refused() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(
+            root.path().join(DEVICES_FILE),
+            serde_json::to_vec(&serde_json::json!({
+                "hub_devices_version": 999,
+                "devices": [],
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        assert!(matches!(
+            DeviceRegistry::new(root.path()).load().unwrap_err(),
+            IdentityError::Corrupt(_)
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_list_is_not_readable_by_others() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let root = tempfile::tempdir().unwrap();
+        let registry = DeviceRegistry::new(root.path());
+        registry.register("폰".into()).unwrap();
+
+        let mode = std::fs::metadata(root.path().join(DEVICES_FILE))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+
+        // 토큰이 들어 있다 — 개인키와 같은 값어치다.
+        assert_eq!(mode, 0o600, "{mode:o}");
+    }
+}

@@ -9,10 +9,7 @@ import { observeStructuredPaneClose } from "@/lib/terminal/structuredPaneCloseLi
 import { managedLocalRuntimeLiveness } from "@/lib/terminal/hmuxManagedAttachConcurrency";
 import type { StructuredAgentRuntimeAttachmentFence } from "@/lib/agents/structuredAgentRuntimeProjection";
 import { hmux, type HmuxStructuredTerminalAccess } from "@/lib/ipc";
-import {
-	admitTerminalPresentation,
-	createTerminalPresentationQueue,
-} from "@/lib/terminal/presentation/terminalPresentationQueue";
+import { createTerminalPresentationQueue } from "@/lib/terminal/presentation/terminalPresentationQueue";
 import {
 	type InstalledTerminalViewportFrame,
 	primeStructuredTerminalViewport,
@@ -86,7 +83,7 @@ export function useStructuredTerminalViewportTransport({
 	const desktopId = useWorkspaceRuntimeDesktopId();
 	const workspaceActive = useWorkspaceRuntimeActive();
 	const [access, setAccess] = useState<HmuxStructuredTerminalAccess>(
-		workspaceActive ? "writer" : "read_only",
+		workspaceActive ? "writer" : "hidden",
 	);
 	const attachmentKey = structuredTerminalAttachmentKey(binding);
 	const hostHealthy = useStore((state) =>
@@ -127,14 +124,6 @@ export function useStructuredTerminalViewportTransport({
 	const attachReconnectRef = useRef({ attachmentKey, failures: 0 });
 	const attachedSessionRef = useRef<string | null>(null);
 	const upstreamSequenceRef = useRef<UpstreamSequence | undefined>(undefined);
-	useStructuredTerminalWriterRetirement({
-		workspaceActive,
-		hasRetainedInteraction,
-		replicaRef,
-		upstreamSequenceRef,
-		attachedObserverRef,
-		setAccess,
-	});
 	const selectedCapabilitiesRef = useRef<ReadonlySet<string>>(new Set());
 	const onAttachedRef = useRef(onAttached);
 	const onEventRef = useRef(onEvent);
@@ -201,6 +190,15 @@ export function useStructuredTerminalViewportTransport({
 		pendingRecoveryFailureRef,
 		upstreamSequenceRef,
 	});
+	const retireSettledWriter = useStructuredTerminalWriterRetirement({
+		workspaceActive,
+		hasRetainedInteraction,
+		hasRefusal: failure.hasRefusal,
+		replicaRef,
+		upstreamSequenceRef,
+		attachedObserverRef,
+		setAccess,
+	});
 	const reconnectRequestedRef = useRef<string | undefined>(undefined);
 	const reconnect = useCallback(async () => {
 		if (
@@ -226,7 +224,6 @@ export function useStructuredTerminalViewportTransport({
 			TerminalViewportFrameReplica<InstalledTerminalViewportFrame>
 		>({
 			readRole: () => presentationRoleRef.current,
-			admit: admitTerminalPresentation,
 			isCurrent: (attachment) => isCurrentAttachment(attachment, true),
 			commit: (attachment, candidate) => {
 				lastGoodPresentationRef.current = {
@@ -566,20 +563,15 @@ export function useStructuredTerminalViewportTransport({
 						// canonical replica keeps advancing for fences and receipts, while
 						// the browser retains the last complete pixels until the mode ends.
 						cancelPendingPresentation(attachment);
-					} else if (firstCompleteFrame) {
-						cancelPendingPresentation(attachment);
-						commitPresentation(attachment, reduction.replica);
-					} else if (immediateResizePresentation) {
+					} else if (firstCompleteFrame || immediateResizePresentation) {
 						// The Host's resize receipt barrier orders this authoritative
 						// geometry successor after its receipt. It must not inherit the
 						// background catch-up delay while an older-sized bitmap is held.
-						cancelPendingPresentation(attachment);
 						commitPresentation(attachment, reduction.replica);
 					} else if (immediateInputOutput) {
 						// The Host already coalesced this attachment-local exact input
 						// successor. Flush the same replica commit so React cannot retain an
 						// older visual frame behind an unrelated automatic batch.
-						cancelPendingPresentation(attachment);
 						flushSync(() => commitPresentation(attachment, reduction.replica));
 					} else if (
 						!newInputOutput &&
@@ -592,10 +584,7 @@ export function useStructuredTerminalViewportTransport({
 					) {
 						cancelPendingPresentation(attachment);
 					} else {
-						schedulePresentation(
-							attachment,
-							reduction.replica,
-						);
+						schedulePresentation(attachment, reduction.replica);
 					}
 					if (present && reduction.replica.frame !== null) {
 						resolveFailureWithCompleteFrame(attachment);
@@ -648,10 +637,7 @@ export function useStructuredTerminalViewportTransport({
 				);
 			}
 			if (carrierRecord.kind === "terminal")
-				return consumeTerminalRecord(
-					carrierRecord.decoded,
-					present,
-				);
+				return consumeTerminalRecord(carrierRecord.decoded, present);
 			const { record } = carrierRecord;
 			const semantic = applySemanticProjectionRecord({
 				record,
@@ -663,9 +649,7 @@ export function useStructuredTerminalViewportTransport({
 				},
 				commits: {
 					agentIdentity: (sessionId, identity) => {
-						const state = useStore.getState();
-						state.setSessionAgentPin(sessionId, null);
-						state.setSessionAgent(sessionId, identity.agent);
+						useStore.getState().setSessionAgent(sessionId, identity.agent);
 					},
 					agentRuntimeState: (_sessionId, state, heldDraft) => {
 						runtimeObservation.publish(state);
@@ -678,7 +662,15 @@ export function useStructuredTerminalViewportTransport({
 				},
 			});
 			if (semantic !== undefined) return semantic;
+			// Nothing follows these records, so a frame still waiting for its
+			// paint is the session's last screen: show it before the end.
+			const exited = record.kind === "control" && record.body?.kind === "exit";
+			if ((exited || record.kind === "closed") && replicaRef.current.frame) {
+				commitPresentation(attachment, replicaRef.current);
+			}
 			if (record.kind === "provider_conversation_identity") {
+				const { sessionId, providerId } = record.identity;
+				useStore.getState().setSessionAgent(sessionId, providerId);
 				onProviderConversationIdentityRef.current?.(record.identity, binding);
 			} else if (record.kind === "closed") {
 				const sequence = upstreamSequenceRef.current;
@@ -827,9 +819,14 @@ export function useStructuredTerminalViewportTransport({
 					setReplica(replicaRef.current);
 				}
 				onAttachedRef.current(observerId);
+				retireSettledWriter();
 				await runTerminalRecordDelivery({
 					read: () => attachedSurface.readRecord(),
-					consume: consumeCarrierRecord,
+					consume: (record) => {
+						const open = consumeCarrierRecord(record);
+						if (open) retireSettledWriter();
+						return open;
+					},
 					readRole: () => presentationRoleRef.current,
 					isCurrent: () => attachmentLive && isCurrentAttachment(attachment, true),
 					signal: attachmentAbortController.signal,
@@ -873,6 +870,7 @@ export function useStructuredTerminalViewportTransport({
 		reportRecoverableFailure,
 		recoveryAdmission,
 		resolveFailureWithCompleteFrame,
+		retireSettledWriter,
 		schedulePresentation,
 		surfaceId,
 	]);

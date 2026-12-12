@@ -1,0 +1,71 @@
+{
+  "schemaVersion": 1,
+  "about": "How a prompt Claude Code recorded as a paste reads as the person sent it. Claude Code 2.1.332 writes the pasted text inside <pasted_content id=\"xxxx\"> (an id of exactly four lowercase hexadecimal characters) and the closing tag of the same id, with a newline after the opening tag and before the closing one, and writes a blank line pair before an envelope that starts the message and a newline after one that ends it. Only that envelope and those newlines go; anything else stays as written. Read by claude_pasted_content in dure-provider-transcript, by claudePastedText in src/lib/agents/claudePastedText.ts, and by the Claude history driver (agent-sdk-history.mjs).",
+  "cases": [
+    {
+      "case": "a prompt the Host wrote, as Claude Code 2.1.332 records it",
+      "recorded": "\n\n<pasted_content id=\"ea9c\">\nThis is what CI shows.\n\nRead the attached image 1 before starting: /tmp/0-shot.png\n</pasted_content id=\"ea9c\">\n",
+      "sent": "This is what CI shows.\n\nRead the attached image 1 before starting: /tmp/0-shot.png"
+    },
+    {
+      "case": "a paste between typed lines",
+      "recorded": "look:\n<pasted_content id=\"a1b2\">\none\ntwo\n</pasted_content id=\"a1b2\">\nthanks",
+      "sent": "look:\none\ntwo\nthanks"
+    },
+    {
+      "case": "two pastes on one line",
+      "recorded": "<pasted_content id=\"0000\">\none\n</pasted_content id=\"0000\"> and <pasted_content id=\"ffff\">\ntwo\n</pasted_content id=\"ffff\">",
+      "sent": "one and two"
+    },
+    {
+      "case": "the pasted text keeps its own whitespace; only the envelope's newlines go",
+      "recorded": "\n\n<pasted_content id=\"9f3c\">\n  indented\n\nkept  \n</pasted_content id=\"9f3c\">\n",
+      "sent": "  indented\n\nkept  "
+    },
+    {
+      "case": "text in other scripts",
+      "recorded": "<pasted_content id=\"4d2e\">\n리뷰를 부탁해 ✓\n</pasted_content id=\"4d2e\">",
+      "sent": "리뷰를 부탁해 ✓"
+    },
+    {
+      "case": "a message without a paste keeps all of its whitespace",
+      "recorded": "\n\n  run the tests  \n",
+      "sent": "\n\n  run the tests  \n"
+    },
+    {
+      "case": "a tag the person typed, with another id shape, stays",
+      "recorded": "<pasted_content id=\"A1\"> keep me </pasted_content id=\"A1\">",
+      "sent": "<pasted_content id=\"A1\"> keep me </pasted_content id=\"A1\">"
+    },
+    {
+      "case": "an uppercase id is not Claude Code's",
+      "recorded": "<pasted_content id=\"EA9C\">\nx\n</pasted_content id=\"EA9C\">",
+      "sent": "<pasted_content id=\"EA9C\">\nx\n</pasted_content id=\"EA9C\">"
+    },
+    {
+      "case": "a five-character id is not Claude Code's",
+      "recorded": "<pasted_content id=\"ea9cd\">\nx\n</pasted_content id=\"ea9cd\">",
+      "sent": "<pasted_content id=\"ea9cd\">\nx\n</pasted_content id=\"ea9cd\">"
+    },
+    {
+      "case": "no newline after the opening tag",
+      "recorded": "<pasted_content id=\"ea9c\">x\n</pasted_content id=\"ea9c\">",
+      "sent": "<pasted_content id=\"ea9c\">x\n</pasted_content id=\"ea9c\">"
+    },
+    {
+      "case": "no newline before the closing tag",
+      "recorded": "<pasted_content id=\"ea9c\">\nx</pasted_content id=\"ea9c\">",
+      "sent": "<pasted_content id=\"ea9c\">\nx</pasted_content id=\"ea9c\">"
+    },
+    {
+      "case": "an opening tag never closed",
+      "recorded": "<pasted_content id=\"ea9c\">\nnever closed",
+      "sent": "<pasted_content id=\"ea9c\">\nnever closed"
+    },
+    {
+      "case": "closed by another id",
+      "recorded": "<pasted_content id=\"ea9c\">\nx\n</pasted_content id=\"0b1d\">",
+      "sent": "<pasted_content id=\"ea9c\">\nx\n</pasted_content id=\"0b1d\">"
+    }
+  ]
+}

@@ -7,7 +7,6 @@ import {
 	parseRequestedAgentRunParent,
 	presentedAgentRunParent,
 	reconciledAgentRunParent,
-	withReportedAgentRunParents,
 } from "@/lib/agents/agentRunParent";
 import type { Agent } from "@/types";
 
@@ -251,26 +250,5 @@ describe("a Run parent the backend's Run registry reports (#1054)", () => {
 		expect(
 			reconciledAgentRunParent(session, { agentId: "coordinator" }),
 		).toEqual({ agentId: "coordinator" });
-	});
-
-	it("rewrites only the Agents whose parent changes", () => {
-		const unchanged = agent("work-1", "s-1", { ...session, leadAgentId: "lead" });
-		const missing = agent("work-2", "s-2");
-		const unreported = agent("work-3", "s-3");
-		const agents = [unchanged, missing, unreported];
-		const reported = new Map([
-			["work-1", { ...session, leadAgentId: "lead" }],
-			["work-2", { ...session, leadAgentId: "lead" }],
-		]);
-		const next = withReportedAgentRunParents(agents, reported);
-		expect(next).not.toBe(agents);
-		expect(next[0]).toBe(unchanged);
-		expect(next[1]).toEqual({
-			...missing,
-			runParent: { ...session, leadAgentId: "lead" },
-		});
-		expect(next[2]).toBe(unreported);
-		expect(withReportedAgentRunParents(next, reported)).toBe(next);
-		expect(withReportedAgentRunParents(agents, new Map())).toBe(agents);
 	});
 });

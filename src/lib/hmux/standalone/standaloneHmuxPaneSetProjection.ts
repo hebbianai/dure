@@ -128,10 +128,20 @@ function projectStandaloneHmuxParams(
     ),
     ...(cwd === undefined ? {} : { cwd }),
   };
-  if (cwd === undefined && !sameStandaloneHmuxIdentity(previous, target)) {
-    delete next.cwd;
+  if (!sameStandaloneHmuxIdentity(previous, target)) {
+    if (cwd === undefined) delete next.cwd;
+    delete next.launchCwd;
   }
   return next;
+}
+
+/** A replacement: the pane's shell goes on in `target`, opened in `cwd`. */
+export function projectStandaloneHmuxReplacementParams(
+  current: Record<string, unknown>,
+  target: { sessionId: string; workspaceId: string },
+  cwd: string,
+): Record<string, unknown> {
+  return projectStandaloneHmuxParams(current, target, cwd, replacePaneBinding);
 }
 
 /** An explicit attach: the pane shows an unrelated Session. */

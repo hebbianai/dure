@@ -206,7 +206,7 @@ async fn mixed_version_refresh_keeps_the_agent_lifetime_and_retires_the_duplicat
 
 #[tokio::test]
 #[ignore = "requires DURE_QA_HMUX_RUNTIME and the isolated Hmux process guardian"]
-async fn failed_mixed_version_refresh_preserves_the_source_and_both_claims_until_removal() {
+async fn failed_mixed_version_refresh_preserves_both_claims_until_removal() {
     let fixture = Fixture::new(true).await;
     let (close, original, legacy, retained) = mixed_version_source(&fixture).await;
     let legacy_root = root(&legacy);
@@ -235,9 +235,11 @@ async fn failed_mixed_version_refresh_preserves_the_source_and_both_claims_until
         Ok(ManagedCreateAdvanceResolution::Current(_)
             | ManagedCreateAdvanceResolution::Advanced(_))
     ));
+    // Refresh stops the source before it starts the target, so a target that
+    // cannot start leaves the source stopped. The agent keeps its claim.
     assert_eq!(
         probe_local_process_generation(&legacy.session().descriptor().provider_process).unwrap(),
-        LocalProcessGenerationStatus::Live
+        LocalProcessGenerationStatus::Absent
     );
     assert_eq!(fixture.claims(), 2);
     assert_eq!(
@@ -443,7 +445,7 @@ async fn adopted_legacy_refresh_replays_then_no_longer_consults_git() {
 
 #[tokio::test]
 #[ignore = "requires DURE_QA_HMUX_RUNTIME and the isolated Hmux process guardian"]
-async fn failed_legacy_refresh_preserves_the_live_source_and_original_claim() {
+async fn failed_legacy_refresh_preserves_the_original_claim_of_the_source_it_stopped() {
     let fixture = Fixture::new(true).await;
     let original =
         ManagedCreateReconcileRequest::new("legacy-create", "legacy-session", "workspace").unwrap();
@@ -486,9 +488,11 @@ async fn failed_legacy_refresh_preserves_the_live_source_and_original_claim() {
         Ok(ManagedCreateAdvanceResolution::Current(_)
             | ManagedCreateAdvanceResolution::Advanced(_))
     ));
+    // Refresh stops the source before it starts the target, so a target that
+    // cannot start leaves the source stopped. The agent keeps its claim.
     assert_eq!(
         probe_local_process_generation(&created.session().descriptor().provider_process).unwrap(),
-        LocalProcessGenerationStatus::Live
+        LocalProcessGenerationStatus::Absent
     );
     assert_eq!(fixture.claims(), 1);
     let retained = fixture

@@ -6,17 +6,17 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use dure_app::{
-    AGENT_TIMELINE_SCHEMA_VERSION_V1, AgentClientMessageIdV1, AgentHeldHistoryEndV1,
-    AgentHistoryHydrationDispositionV1, AgentHistorySnapshotV1, AgentInteractionBindingV1,
-    AgentInteractionRequestIdV1, AgentInteractionSessionIdV1, AgentInterruptTurnRequestV1,
-    AgentPendingAnswerIntentV1, AgentPendingRequestDraftV1, AgentPendingRequestKindV1,
-    AgentPendingRequestV1, AgentPendingSnapshotV1, AgentProviderEventCommitV1,
-    AgentProviderEventIdentityV1, AgentProviderGapV1, AgentProviderMessageIdV1,
-    AgentProviderRuntimeFenceV1, AgentStartTurnIntentV1, AgentTimelineItemBodyV1,
-    AgentTimelineItemDraftV1, AgentTimelineItemIdV1, AgentTimelineLifecycleStateV1,
-    AgentTimelineMutationV1, AgentTimelineStore, AgentTimelineStreamIdV1,
-    AgentTimelineTextFragmentV1, AgentTimelineTextKindV1, AgentTimelineToolStateV1,
-    AgentTurnFailureReasonV1, MAX_AGENT_HISTORY_ITEMS_V1,
+    AGENT_PROMPT_STATE_EVIDENCE_KIND_V1, AGENT_TIMELINE_SCHEMA_VERSION_V1, AgentClientMessageIdV1,
+    AgentHeldHistoryEndV1, AgentHistoryHydrationDispositionV1, AgentHistorySnapshotV1,
+    AgentInteractionBindingV1, AgentInteractionRequestIdV1, AgentInteractionSessionIdV1,
+    AgentInterruptTurnRequestV1, AgentPendingAnswerIntentV1, AgentPendingRequestDraftV1,
+    AgentPendingRequestKindV1, AgentPendingRequestV1, AgentPendingSnapshotV1, AgentPromptStateV1,
+    AgentProviderEventCommitV1, AgentProviderEventIdentityV1, AgentProviderGapV1,
+    AgentProviderMessageIdV1, AgentProviderRuntimeFenceV1, AgentStartTurnIntentV1,
+    AgentTimelineItemBodyV1, AgentTimelineItemDraftV1, AgentTimelineItemIdV1,
+    AgentTimelineLifecycleStateV1, AgentTimelineMutationV1, AgentTimelineStore,
+    AgentTimelineStreamIdV1, AgentTimelineTextFragmentV1, AgentTimelineTextKindV1,
+    AgentTimelineToolStateV1, AgentTurnFailureReasonV1, MAX_AGENT_HISTORY_ITEMS_V1,
 };
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -1037,6 +1037,31 @@ fn map_event(
                 observed_at_ms,
             )?);
         }
+        "provider_prompt_state" => {
+            // Claude held a prompt of the running turn without taking it up,
+            // or ended that hold. The row names the prompt by its client
+            // message id, where a reader meets it on the prompt's own message.
+            let reason = "provider_prompt_state_invalid";
+            let prompt = client_message_id(string(payload, "clientMessageId", reason)?)?;
+            let state: AgentPromptStateV1 =
+                serde_json::from_value(payload.get("state").cloned().unwrap_or(Value::Null))
+                    .map_err(|_| ClaudeTimelineBridgeError::new(reason))?;
+            mutations.push(AgentTimelineMutationV1::Append {
+                item: item(
+                    identity,
+                    event.sequence,
+                    "prompt-state",
+                    AgentTimelineItemBodyV1::ProviderEvidence {
+                        namespace: "provider.claude".into(),
+                        kind: AGENT_PROMPT_STATE_EVIDENCE_KIND_V1.into(),
+                        value: json!({ "state": state }),
+                    },
+                    Some(prompt),
+                    None,
+                    observed_at_ms,
+                )?,
+            });
+        }
         "assistant_delta" | "reasoning_delta" | "tool_input_delta" => {
             let provider_message_id = provider_message_id(string(
                 payload,
@@ -1077,22 +1102,6 @@ fn map_event(
                 provider_message_id,
                 finished_at_ms: observed_at_ms,
             });
-            if let Some(error) = payload.get("error").and_then(Value::as_str) {
-                mutations.push(AgentTimelineMutationV1::Append {
-                    item: item(
-                        identity,
-                        event.sequence,
-                        "assistant-error",
-                        AgentTimelineItemBodyV1::Error {
-                            code: "provider_assistant_error".into(),
-                            message: error.into(),
-                        },
-                        None,
-                        None,
-                        observed_at_ms,
-                    )?,
-                });
-            }
         }
         "tool_started" | "tool_result" => {
             let reason = if event.kind == "tool_started" {
@@ -1171,6 +1180,47 @@ fn map_event(
                             namespace: "provider.claude".into(),
                             kind: dure_app::AGENT_USAGE_LIMIT_RESET_EVIDENCE_KIND_V1.into(),
                             value: json!({ "resetsAtMs": resets_at_ms }),
+                        },
+                        Some(client_message_id.clone()),
+                        None,
+                        observed_at_ms,
+                    )?,
+                });
+            }
+            // What Claude itself said stays with the failed turn, before its
+            // failure: its class and status for readers that word the cause,
+            // and its own words as the error row every reader shows.
+            let (cause, words) = if event.kind == "turn_failed" {
+                turn_failure_cause(payload)
+            } else {
+                (None, None)
+            };
+            if let Some(cause) = cause {
+                mutations.push(AgentTimelineMutationV1::Append {
+                    item: item(
+                        identity,
+                        event.sequence,
+                        "turn-failure-cause",
+                        AgentTimelineItemBodyV1::ProviderEvidence {
+                            namespace: "provider.claude".into(),
+                            kind: dure_app::AGENT_TURN_FAILURE_CAUSE_EVIDENCE_KIND_V1.into(),
+                            value: cause,
+                        },
+                        Some(client_message_id.clone()),
+                        None,
+                        observed_at_ms,
+                    )?,
+                });
+            }
+            if let Some(words) = words {
+                mutations.push(AgentTimelineMutationV1::Append {
+                    item: item(
+                        identity,
+                        event.sequence,
+                        "turn-failure-words",
+                        AgentTimelineItemBodyV1::Error {
+                            code: dure_app::AGENT_PROVIDER_ERROR_CODE_V1.into(),
+                            message: words,
                         },
                         Some(client_message_id.clone()),
                         None,
@@ -1386,6 +1436,57 @@ fn object<'a>(
     value
         .as_object()
         .ok_or_else(|| ClaudeTimelineBridgeError::new(reason))
+}
+
+/// The host bounds Claude's words to this; anything longer is not its words.
+const MAX_FAILURE_WORDS_BYTES: usize = 4 * 1024;
+
+/// Claude's own cause of a failed turn as the host forwarded it: the evidence
+/// value (its error class, the failed request's HTTP status and, when the
+/// provider refused the model for the pinned Claude Code, the version it
+/// required) and its words, or the bare class when it gave none. A malformed
+/// part is dropped and never fails the turn's terminal, which is the fact the
+/// timeline keeps.
+fn turn_failure_cause(payload: &Map<String, Value>) -> (Option<Value>, Option<String>) {
+    let Some(cause) = payload.get("cause").and_then(Value::as_object) else {
+        return (None, None);
+    };
+    let error = cause.get("error").and_then(Value::as_str).filter(|class| {
+        (1..=64).contains(&class.len())
+            && class
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+    });
+    let status = cause
+        .get("status")
+        .and_then(Value::as_u64)
+        .filter(|status| (100..=599).contains(status));
+    let required_runtime_version = cause
+        .get("requiredRuntimeVersion")
+        .and_then(Value::as_str)
+        .filter(|version| runtime_version(version));
+    let words = cause
+        .get("message")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|words| !words.is_empty() && words.len() <= MAX_FAILURE_WORDS_BYTES);
+    let evidence = (error.is_some() || status.is_some()).then(|| {
+        let mut value = json!({ "error": error, "status": status });
+        if let Some(version) = required_runtime_version {
+            value["requiredRuntimeVersion"] = json!(version);
+        }
+        value
+    });
+    (evidence, words.or(error).map(str::to_owned))
+}
+
+/// A `major.minor.patch` version of at most a few digits per part.
+fn runtime_version(version: &str) -> bool {
+    let parts = version.split('.').collect::<Vec<_>>();
+    parts.len() == 3
+        && parts
+            .iter()
+            .all(|part| (1..=6).contains(&part.len()) && part.bytes().all(|b| b.is_ascii_digit()))
 }
 
 fn string<'a>(

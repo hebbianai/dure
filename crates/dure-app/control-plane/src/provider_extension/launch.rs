@@ -1,9 +1,10 @@
 use super::*;
 use dure_app::{AgentProviderSessionLaunchPlanV1, AgentProviderSessionLaunchRequestV1};
-use dure_provider_adapter::cli_channel::{channel_dure_command, versioned_install_root};
+use dure_provider_adapter::cli_channel::agent_command_directory;
 use dure_provider_adapter::{
     merge_native_provider_launch_settings, native_provider_launch_settings,
-    native_provider_project_move, native_provider_session_launch_plan,
+    native_provider_moved_account_settings, native_provider_project_move,
+    native_provider_session_launch_plan,
 };
 use dure_provider_profile::claude_settings;
 
@@ -40,17 +41,16 @@ fn native_session_plan(
     Ok(plan)
 }
 
-/// The runtime integration a launch carries. A launch selection may contribute
-/// provider settings (Claude's `ultracode`); they join the settings document
-/// the integration publishes, because Claude reads one `--settings` per launch
-/// and a second one would drop the managed hooks.
+/// The runtime integration a launch carries, with the provider settings the
+/// launch itself adds (Claude's `ultracode`, or a moved conversation's). They
+/// join the settings document the integration publishes, because Claude reads
+/// one `--settings` per launch and a second one would drop the managed hooks.
 fn launch_integration(
     source: &dyn ProviderRuntimeIntegrationSource,
     provider_id: &ProviderIdV1,
-    effort: Option<&AgentSpawnEffortSelectionV1>,
+    settings: serde_json::Map<String, serde_json::Value>,
 ) -> Result<ProviderRuntimeIntegrationV1, ExtensionFailureCodeV1> {
     let integration = source.integration(provider_id)?;
-    let settings = native_provider_launch_settings(provider_id, effort);
     if settings.is_empty() {
         return Ok(integration);
     }
@@ -60,16 +60,14 @@ fn launch_integration(
                 .expect("static failure code is valid"),
         );
     };
-    claude_settings::read(&path)
-        .and_then(|mut document| {
-            merge_native_provider_launch_settings(&mut document, settings);
-            claude_settings::publish_beside(&path, &document)
-        })
-        .map(|path| ProviderRuntimeIntegrationV1::SettingsFile { path })
-        .map_err(|_| {
-            ExtensionFailureCodeV1::new("provider_launch_settings_unavailable")
-                .expect("static failure code is valid")
-        })
+    claude_settings::compose_beside(&path, |document| {
+        merge_native_provider_launch_settings(document, settings);
+    })
+    .map(|path| ProviderRuntimeIntegrationV1::SettingsFile { path })
+    .map_err(|_| {
+        ExtensionFailureCodeV1::new("provider_launch_settings_unavailable")
+            .expect("static failure code is valid")
+    })
 }
 
 fn integrate_session_launch(
@@ -113,29 +111,6 @@ fn bind_launch_channel(
     Ok(())
 }
 
-/// A version's directory of user-facing commands, beside the `bin` directory
-/// that holds this executable. That `bin` also holds the version's private
-/// Node runtime and internal executables; on PATH they would shadow the user's
-/// toolchain, and package managers that derive a global prefix from `node`
-/// would then write into the immutable version.
-const AGENT_COMMAND_DIRECTORY: &str = "commands";
-
-/// The directory a managed launch puts first on PATH for `dure`. From an
-/// installed channel it is the channel's command directory, whose launcher
-/// runs the channel's current version: the agent, and the rehost recipe
-/// recorded for it, then use the installed CLI after an update without a
-/// restart, the way the desktop's own launches already do. A build outside a
-/// channel install with a launcher keeps its version's command directory.
-pub(super) fn agent_command_directory(executable: &Path) -> Option<PathBuf> {
-    let channel = versioned_install_root(executable)
-        .and_then(|root| channel_dure_command(&root).ok().flatten());
-    if let Some(command) = channel {
-        return Some(command.directory);
-    }
-    let directory = executable.parent()?.parent()?.join(AGENT_COMMAND_DIRECTORY);
-    directory.join("dure").is_file().then_some(directory)
-}
-
 pub(super) fn wrap_launch_channel(
     plan: &mut AgentProviderLaunchPlanV1,
     channel: &str,
@@ -173,11 +148,15 @@ impl BundledAgentProvider {
     ) -> Result<AgentProviderSessionLaunchPlanV1, ExtensionFailureCodeV1> {
         let preflight = self.preflight_plan(request.provider_id)?;
         // Resolve the integration once so launch and resume retain one selection.
-        let integration = launch_integration(
-            self.integrations.as_ref(),
-            request.provider_id,
-            request.effort,
-        )?;
+        let mut settings = native_provider_launch_settings(request.provider_id, request.effort);
+        if request.account_moved {
+            merge_native_provider_launch_settings(
+                &mut settings,
+                native_provider_moved_account_settings(request.provider_id),
+            );
+        }
+        let integration =
+            launch_integration(self.integrations.as_ref(), request.provider_id, settings)?;
         let mut plan = native_session_plan(request, project_directory)?;
         plan.launch.executable = preflight.executable;
         integrate_session_launch(request.provider_id, &integration, &mut plan)?;
@@ -217,7 +196,11 @@ impl AgentProviderImplementation for BundledAgentProvider {
         native.executable = preflight.executable;
         apply_provider_runtime_integration(
             provider_id,
-            &launch_integration(self.integrations.as_ref(), provider_id, effort)?,
+            &launch_integration(
+                self.integrations.as_ref(),
+                provider_id,
+                native_provider_launch_settings(provider_id, effort),
+            )?,
             &mut native,
         )?;
         bind_launch_channel(self.integrations.as_ref(), &mut native)?;
@@ -226,24 +209,9 @@ impl AgentProviderImplementation for BundledAgentProvider {
 
     fn session_launch_plan(
         &self,
-        provider_id: &ProviderIdV1,
-        permission_mode: &ProviderPermissionModeV1,
-        model: Option<&AgentSpawnModelSelectionV1>,
-        effort: Option<&AgentSpawnEffortSelectionV1>,
-        provider_conversation_ref: Option<&str>,
-        conversation_placeholder: &str,
+        request: AgentProviderSessionLaunchRequestV1<'_>,
     ) -> Result<AgentProviderSessionLaunchPlanV1, ExtensionFailureCodeV1> {
-        self.session_plan(
-            AgentProviderSessionLaunchRequestV1 {
-                provider_id,
-                permission_mode,
-                model,
-                effort,
-                provider_conversation_ref,
-                conversation_placeholder,
-            },
-            None,
-        )
+        self.session_plan(request, None)
     }
 
     fn project_move_session_launch_plan(
@@ -345,24 +313,9 @@ impl AgentProviderImplementation for NativeAgentProviders {
 
     fn session_launch_plan(
         &self,
-        provider_id: &ProviderIdV1,
-        permission_mode: &ProviderPermissionModeV1,
-        model: Option<&AgentSpawnModelSelectionV1>,
-        effort: Option<&AgentSpawnEffortSelectionV1>,
-        provider_conversation_ref: Option<&str>,
-        conversation_placeholder: &str,
+        request: AgentProviderSessionLaunchRequestV1<'_>,
     ) -> Result<AgentProviderSessionLaunchPlanV1, ExtensionFailureCodeV1> {
-        self.session_plan(
-            AgentProviderSessionLaunchRequestV1 {
-                provider_id,
-                permission_mode,
-                model,
-                effort,
-                provider_conversation_ref,
-                conversation_placeholder,
-            },
-            None,
-        )
+        self.session_plan(request, None)
     }
 
     fn project_move_session_launch_plan(

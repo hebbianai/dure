@@ -10,14 +10,18 @@ import {
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { TextDecoder } from "node:util";
-import { MAX_BACKEND_CAPABILITIES_V1 } from "./backend-capabilities.mjs";
+import { MAX_ACCEPTED_BACKEND_CAPABILITIES_V1 } from "./backend-capabilities.mjs";
 import { isDureBackendProfileIdV1 } from "./contracts/protocol-identity.mjs";
 import { boundedText, record } from "./contracts/wire-validation.mjs";
 
 export const BACKEND_PROFILES_SCHEMA_VERSION = 1;
 export const BACKEND_PROFILES_KIND = "dure.backend_profiles";
 export const BACKEND_PROFILES_FILE = "backend-profiles.json";
-export const MAX_BACKEND_PROFILES_BYTES = 64 * 1024;
+// Profiles store their backend's capability list, so readers accept a catalog
+// sized for MAX_ACCEPTED_BACKEND_CAPABILITIES_V1 while writers stay within the
+// size every reader still in use accepts (backend-capabilities.mjs).
+export const MAX_BACKEND_PROFILES_READ_BYTES = 1024 * 1024;
+export const MAX_BACKEND_PROFILES_WRITE_BYTES = 64 * 1024;
 export const MAX_BACKEND_PROFILES = 32;
 export const DEFAULT_BACKEND_PROFILE_DEADLINE_MS = 10_000;
 export const MAX_BACKEND_PROFILE_DEADLINE_MS = 190_000;
@@ -74,23 +78,41 @@ const MESSAGES = Object.freeze({
   backend_profiles_trust_invalid: "backend profile trust policy is invalid",
   backend_profiles_unknown_field: "backend profiles configuration has an unknown field",
   backend_profiles_add_host_key_unknown:
-    "that SSH host's key is not in known_hosts; connect to it once with ssh, then retry",
+    "that SSH host's key is not in known_hosts",
   backend_profiles_add_key_unavailable:
     "that SSH host's key file is missing or is not an owner-only regular file",
   backend_profiles_add_no_backend:
     "no Dure backend answered on that SSH host; nothing was installed or written",
   backend_profiles_add_password_auth:
-    "an SSH host that uses password authentication cannot be a backend profile; register it with a key file or an SSH agent",
+    "an SSH host that uses password authentication cannot be a backend profile",
   backend_profiles_add_profile_exists:
     "that backend profile ID already points to a different destination",
-  backend_profiles_add_ssh_failed:
-    "could not connect to that SSH host; check its key, SSH agent and network, then retry",
+  backend_profiles_add_ssh_failed: "could not connect to that SSH host",
+});
+
+export const BACKEND_SETUP_GUIDE =
+  "https://docs.dureai.dev/en/cli-and-automation#add-a-remote-backend";
+
+/** What to do about a refusal. It follows the message and its detail, so the
+ * reason is read first and the remedy last. */
+const NEXT_STEPS = Object.freeze({
+  backend_profiles_add_host_key_unknown: "Connect to it once with ssh, then retry",
+  backend_profiles_add_no_backend:
+    "Start one there: on a Linux host, run `dure backend install` from this computer " +
+    "with the same ID and --host, which installs this computer's release there and adds " +
+    "this profile; on a Mac, open the Dure app, then retry; on another host, build the " +
+    "Dure CLI there from the source revision `dure version --json` prints on this " +
+    `computer, run \`dure backend activate\`, then retry. Steps: ${BACKEND_SETUP_GUIDE}`,
+  backend_profiles_add_password_auth: "Register it with a key file or an SSH agent",
+  backend_profiles_add_ssh_failed: "Check its key, SSH agent and network, then retry",
 });
 
 export class BackendProfileError extends Error {
   constructor(code, options = {}) {
     const message = MESSAGES[code] ?? "backend profiles operation failed";
-    super(options.detail === undefined ? message : `${message}: ${options.detail}`, options);
+    const stated = options.detail === undefined ? message : `${message}: ${options.detail}`;
+    const nextStep = NEXT_STEPS[code];
+    super(nextStep === undefined ? stated : `${stated}. ${nextStep}`, options);
     this.code = code;
     this.name = "BackendProfileError";
   }
@@ -302,7 +324,7 @@ function compareVersions(left, right) {
 
 function parseCapabilities(value) {
   const code = "backend_profiles_capabilities_invalid";
-  if (!Array.isArray(value) || value.length > MAX_BACKEND_CAPABILITIES_V1) fail(code);
+  if (!Array.isArray(value) || value.length > MAX_ACCEPTED_BACKEND_CAPABILITIES_V1) fail(code);
   const capabilities = value.map((capability) => {
     if (
       !validBoundedString(capability, 128) ||
@@ -457,7 +479,7 @@ function assertSecureFile(stat) {
   ) {
     fail("backend_profiles_config_unsafe");
   }
-  if (stat.size > BigInt(MAX_BACKEND_PROFILES_BYTES)) {
+  if (stat.size > BigInt(MAX_BACKEND_PROFILES_READ_BYTES)) {
     fail("backend_profiles_config_too_large");
   }
 }

@@ -13,16 +13,19 @@ import {
 	ContextMenuSubContent,
 	ContextMenuSubTrigger,
 } from "@/components/ui/context-menu";
-import { setAgentManagerChoice } from "@/lib/agents/agentManagerChoiceState";
+import { chooseAgentManagers } from "@/lib/agents/agentManagerChoiceState";
+import { reportAgentManagerMoveFailures } from "@/lib/agents/agentManagerMoveReport";
 import type { AgentManagerChoiceV1 } from "@/lib/agents/relations/agentManagerChoice";
 import { t } from "@/lib/i18n";
 import { formatRelativeAge } from "@/lib/ui/relativeAge";
 
 /** A context menu's entries that put agents under another agent of their
- * project, or back at the top level, all in one change: the person names both
- * sides. Likely managers come first; a manager they all share carries the
- * one-of-N mark. Mount it in the menu's content, which Radix mounts only while
- * the menu is open, so a list of rows pays nothing until a right-click. */
+ * project, at the top level, or back under the parent each one's Run
+ * recorded, all in one change: the person names both sides, and the backend
+ * that runs them records it. Likely managers come first; a manager they all
+ * share carries the one-of-N mark. Mount it in the menu's content, which
+ * Radix mounts only while the menu is open, so a list of rows pays nothing
+ * until a right-click. */
 export function AgentManagerMenuItems({
 	agentIds,
 	onMoved,
@@ -31,12 +34,14 @@ export function AgentManagerMenuItems({
 	/** After the agents moved. */
 	onMoved?: () => void;
 }) {
-	const { moving, manager, topLevel, likely, rest } =
+	const { moving, manager, topLevel, overridden, likely, rest } =
 		useAgentManagerOptions(agentIds);
 	const now = useNowTick();
 	const many = moving.length > 1;
 	const move = (choice: AgentManagerChoiceV1) => {
-		setAgentManagerChoice(moving, choice);
+		void chooseAgentManagers(moving, choice).then(
+			reportAgentManagerMoveFailures,
+		);
 		onMoved?.();
 	};
 	const option = (candidate: AgentManagerOption) => (
@@ -76,6 +81,15 @@ export function AgentManagerMenuItems({
 						{many
 							? t("agents.manager.moveManyToTopLevel", { n: moving.length })
 							: t("agents.manager.moveToTopLevel")}
+					</span>
+				</ContextMenuItem>
+			)}
+			{overridden && (
+				<ContextMenuItem onSelect={() => move({ runParent: true })}>
+					<span className="min-w-0 flex-1 truncate">
+						{many
+							? t("agents.manager.moveManyBack", { n: moving.length })
+							: t("agents.manager.moveBack")}
 					</span>
 				</ContextMenuItem>
 			)}

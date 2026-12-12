@@ -250,7 +250,11 @@ describe("dev launch impact authority", () => {
       HMUX_DEV_RUNTIME_INPUTS.filter((input) => input.recursive).map(
         (input) => input.path,
       ),
-    ).toEqual(["hmux", "crates/hebbian-process-sampler"]);
+    ).toEqual([
+      "hmux",
+      "crates/hebbian-process-sampler",
+      "crates/dure-app/provider-hooks",
+    ]);
     for (const path of [
       "hmux/src/runtime.rs",
       "crates/hebbian-process-sampler/src/lib.rs",

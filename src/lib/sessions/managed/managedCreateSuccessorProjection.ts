@@ -16,7 +16,6 @@ type ProjectionState = Pick<
 	| "sessionAgent"
 	| "sessionTitle"
 	| "sessionActivity"
-	| "sessionAgentPin"
 > & {
 	agents: Agent[];
 };
@@ -73,6 +72,5 @@ export function managedCreateSuccessorProjection(
 		sessionAgent: withoutRecordKey(state.sessionAgent, current.sessionId),
 		sessionTitle: withoutRecordKey(state.sessionTitle, current.sessionId),
 		sessionActivity: withoutRecordKey(state.sessionActivity, current.sessionId),
-		sessionAgentPin: withoutRecordKey(state.sessionAgentPin, current.sessionId),
 	};
 }

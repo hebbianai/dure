@@ -1,6 +1,4 @@
 import { definePaneAction } from "@/lib/workspace/pane/paneAction";
-import { writeText } from "@tauri-apps/plugin-clipboard-manager";
-import { Check, Copy, Info } from "lucide-react";
 import {
 	useCallback,
 	useEffect,
@@ -9,11 +7,15 @@ import {
 	useRef,
 	useState,
 } from "react";
+import {
+	CopyFailureDetailsButton,
+	FailureDetailsPanel,
+	ViewFailureDetailsButton,
+} from "@/components/common/FailureDetails";
 import { PanelStatus } from "@/components/common/PanelStatus";
 import { Titled } from "@/components/ui/tooltip";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import { IconButton } from "@/components/ui/icon-button";
 import { usePaneActionPending } from "@/components/workspace/useNamedPaneAction";
 import { usePaneActions } from "@/components/workspace/usePaneActions";
 import { t } from "@/lib/i18n";
@@ -76,7 +78,6 @@ export function StructuredTerminalRecoveryStatus({
 	>("none");
 	const [actionFailure, setActionFailure] =
 		useState<TerminalRecoveryFailure>();
-	const [copiedErrorDetails, setCopiedErrorDetails] = useState(false);
 	const [errorDetailsOpen, setErrorDetailsOpen] = useState(false);
 	const autoResumeAttemptedRef = useRef(false);
 	const worktreeRecoveryRef = useRef(attachRecovery?.worktree);
@@ -85,6 +86,7 @@ export function StructuredTerminalRecoveryStatus({
 	const worktreeBranch = attachRecovery?.worktree?.branch;
 	const startsFresh = attachRecovery?.intent === "start_fresh";
 	const reconnects = attachRecovery?.intent === "reconnect";
+	const continuation = attachRecovery?.continuation;
 	const primaryActionName = attachRecovery?.intent ?? "resume";
 	const rehosting = usePaneActionPending(paneId ?? "", "rehost");
 	const replacing = rehosting || attachRecovery?.transitioning === true;
@@ -94,6 +96,7 @@ export function StructuredTerminalRecoveryStatus({
 	const automaticResumeReady = Boolean(
 		attachRecovery?.automatic &&
 			!signInRequired &&
+			!continuation &&
 			resumeState === "idle" &&
 			(worktreePath === undefined ||
 				worktreeStatus === "present" ||
@@ -184,8 +187,8 @@ export function StructuredTerminalRecoveryStatus({
 
 	// The button's exact handler doubles as the pane's named action so UI and
 	// `dure client pane act` stay one authority with honest action semantics.
-	const worktreeMissing = worktreeStatus === "missing";
-	const signInVisible = signInRequired && !worktreeMissing;
+	const worktreeMissing = worktreeStatus === "missing" && !continuation;
+	const signInVisible = signInRequired && !worktreeMissing && !continuation;
 	const signInRecovery = signInVisible ? attachRecovery?.signIn : undefined;
 	const signInAction = signInRecovery?.signIn;
 	const switchAccountAction = signInRecovery?.switchAccount;
@@ -198,7 +201,9 @@ export function StructuredTerminalRecoveryStatus({
 			...(attachRecovery?.context ? { context: attachRecovery.context } : {}),
 			actions:
 				recoveryVisible && !recovering
-					? {
+					? continuation
+						? { show_agent: async () => continuation.show() }
+						: {
 							[primaryActionName]: reconnects ? reconnectAction : resumeAction,
 							...(worktreeMissing
 								? { recreate_worktree: recreateWorktreeAction }
@@ -241,15 +246,6 @@ export function StructuredTerminalRecoveryStatus({
 		.filter(Boolean)
 		.join("\n");
 
-	const onCopyErrorDetails = useCallback(() => {
-		void writeText(errorDetails)
-			.then(() => {
-				setCopiedErrorDetails(true);
-				setTimeout(() => setCopiedErrorDetails(false), 1500);
-			})
-			.catch(() => {});
-	}, [errorDetails]);
-
 	if (!error || replacing) return null;
 	if (!attachRecovery) {
 		const visibleError = errorMessageId ? t(errorMessageId) : error;
@@ -262,14 +258,7 @@ export function StructuredTerminalRecoveryStatus({
 				dismiss={
 					onDismiss ? { label: t("common.close"), onClick: onDismiss } : undefined
 				}
-				action={
-					<IconButton
-						title={t("terminal.recovery.copyDetails")}
-						onClick={onCopyErrorDetails}
-					>
-						{copiedErrorDetails ? <Check /> : <Copy />}
-					</IconButton>
-				}
+				action={<CopyFailureDetailsButton details={errorDetails} />}
 			>
 				{visibleError}
 			</Alert>
@@ -321,7 +310,11 @@ export function StructuredTerminalRecoveryStatus({
 					)}
 				</p>
 				<p className="text-center text-xs leading-5 text-muted-foreground">
-					{worktreeMissing
+					{continuation
+						? t("terminal.recovery.continuesBody", {
+								name: continuation.agentName,
+							})
+						: worktreeMissing
 						? t("terminal.recovery.worktreeMissingBody", {
 								branch: attachRecovery.worktree?.branch ?? "",
 							})
@@ -366,47 +359,45 @@ export function StructuredTerminalRecoveryStatus({
 							{t("agents.chat.recovery.chooseAccount")}
 						</Button>
 					)}
-					<Button
-						size="sm"
-						variant={
-							worktreeMissing || signInAction || switchAccountAction
-								? "outline"
-								: "default"
-						}
-						onClick={onRecoveryResume}
-					>
-						{t(
-							startsFresh
-								? "agents.conversation.startFresh"
-								: worktreeMissing
-									? "terminal.recovery.resumeWithoutWorktree"
-									: reconnects ? "terminal.recovery.reconnect" : "terminal.recovery.resume",
-						)}
-					</Button>
-					<IconButton
-						title={t("terminal.recovery.copyDetails")}
-						onClick={onCopyErrorDetails}
-					>
-						{copiedErrorDetails ? <Check /> : <Copy />}
-					</IconButton>
-					<IconButton
-						title={t("terminal.recovery.viewDetails")}
-						pressed={errorDetailsOpen}
-						onClick={() => setErrorDetailsOpen((open) => !open)}
-					>
-						<Info />
-					</IconButton>
+					{continuation ? (
+						<Button size="sm" onClick={continuation.show}>
+							<span className="max-w-60 truncate">
+								{t("terminal.recovery.showAgent", {
+									name: continuation.agentName,
+								})}
+							</span>
+						</Button>
+					) : (
+						<Button
+							size="sm"
+							variant={
+								worktreeMissing || signInAction || switchAccountAction
+									? "outline"
+									: "default"
+							}
+							onClick={onRecoveryResume}
+						>
+							{t(
+								startsFresh
+									? "agents.conversation.startFresh"
+									: worktreeMissing
+										? "terminal.recovery.resumeWithoutWorktree"
+										: reconnects ? "terminal.recovery.reconnect" : "terminal.recovery.resume",
+							)}
+						</Button>
+					)}
+					<CopyFailureDetailsButton details={errorDetails} />
+					<ViewFailureDetailsButton
+						open={errorDetailsOpen}
+						onToggle={() => setErrorDetailsOpen((open) => !open)}
+					/>
 				</div>
-				{resumeState === "failed" && (
+				{resumeState === "failed" && !continuation && (
 					<p className="text-xs text-muted-foreground">
 						{t(terminalRecoveryFailureMessageId(actionFailure, reconnects))}
 					</p>
 				)}
-				{errorDetailsOpen && (
-					<pre className="max-h-48 w-full min-w-0 overflow-y-auto rounded-md border border-border/50 bg-muted/30 p-2.5 text-left text-[11px] leading-4 break-words whitespace-pre-wrap text-muted-foreground select-text">
-						{errorDetails}
-					</pre>
-				)}
+				{errorDetailsOpen && <FailureDetailsPanel details={errorDetails} />}
 			</PanelStatus>
 		</div>
 	);

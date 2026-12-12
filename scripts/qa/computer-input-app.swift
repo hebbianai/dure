@@ -79,9 +79,12 @@ final class Receiver: NSObject, NSApplicationDelegate, NSTextViewDelegate {
     edit.submenu = editMenu
     menu.addItem(edit)
     NSApp.mainMenu = menu
-    eventMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-      self?.receivedKeys.append(["characters": event.characters ?? "", "keyCode": Int(event.keyCode),
-                                "flags": event.modifierFlags.rawValue])
+    // Record every physical key event, including modifier presses. A
+    // flagsChanged event has no characters, so never read them for it.
+    eventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp, .flagsChanged]) { [weak self] event in
+      let kind = event.type == .flagsChanged ? "flagsChanged" : event.type == .keyUp ? "keyUp" : "keyDown"
+      self?.receivedKeys.append(["type": kind, "characters": kind == "flagsChanged" ? "" : event.characters ?? "",
+                                "keyCode": Int(event.keyCode), "flags": event.modifierFlags.rawValue])
       return event
     }
     readControl()

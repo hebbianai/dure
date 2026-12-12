@@ -12,6 +12,10 @@
 // already checked, not from their own before..after range, so the range of a
 // replaced run is checked by the run that replaced it. A failed or cancelled
 // run never advances that base, and a failed lookup fails the run.
+//
+// The plan also names the commit it verifiably compared against, so checks
+// relative to a base (the god-file growth check) measure the same change. A
+// run that could not compare has no base and runs those checks without one.
 import { execFileSync } from "node:child_process";
 import { appendFileSync } from "node:fs";
 import { withoutLocalGitOverrides } from "./lib/git-environment.mjs";
@@ -42,6 +46,9 @@ export const RUST_JOB_SCOPES = Object.freeze({
   runRelayChecks: Object.freeze(["relay"]),
 });
 const PLAN_KEYS = Object.freeze(["runCodeChecks", ...Object.keys(RUST_JOB_SCOPES)]);
+// Every plan output: the job selections, then the commit the plan compared
+// against (empty when it could not compare).
+const PLAN_OUTPUT_KEYS = Object.freeze([...PLAN_KEYS, "comparisonBase"]);
 const planOutputName = (key) => key.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`);
 // Each code job must succeed when its plan output selects it and be skipped
 // otherwise.
@@ -151,6 +158,7 @@ export function planPublicCi({
 }) {
   const full = (reason) => ({
     ...Object.fromEntries(PLAN_KEYS.map((key) => [key, true])),
+    comparisonBase: null,
     reason,
   });
   if (eventName !== "push" && eventName !== "pull_request") {
@@ -179,6 +187,7 @@ export function planPublicCi({
     return {
       runCodeChecks: scopes.length > 0,
       ...Object.fromEntries(Object.keys(RUST_JOB_SCOPES).map((job) => [job, selects(job)])),
+      comparisonBase: base.toLowerCase(),
       reason: scopes.length > 0 ? "code-or-shared-inputs" : "documentation-only",
       changedPathCount: paths.length,
       scopes,
@@ -219,7 +228,7 @@ function main() {
     if (!process.env.GITHUB_OUTPUT) throw new Error("GITHUB_OUTPUT is required");
     appendFileSync(
       process.env.GITHUB_OUTPUT,
-      PLAN_KEYS.map((key) => `${planOutputName(key)}=${plan[key]}\n`).join(""),
+      PLAN_OUTPUT_KEYS.map((key) => `${planOutputName(key)}=${plan[key] ?? ""}\n`).join(""),
     );
     console.log(JSON.stringify(plan));
   } else if (command === "push-base") {

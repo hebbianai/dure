@@ -243,6 +243,67 @@ export function planWorktree(input: WorktreePlanInput): WorktreePlan {
   return { ...base, action: "create-new-branch" };
 }
 
+/** The branch and folder an agent gets when its caller names only the agent:
+ *  `agent/<name>` in the default root. */
+export function agentNamedWorktree(
+  repoPath: string,
+  agentName: string,
+): { branch: string; worktreePath: string } {
+  const branch = defaultBranchName(agentName);
+  return {
+    branch,
+    worktreePath: defaultWorktreePath(repoPath, worktreeDirectoryName(branch)),
+  };
+}
+
+export interface NamedAgentWorktreeInput {
+  repoPath: string;
+  agentName: string;
+  /** Where a new branch starts (a fork's source branch); omitted means HEAD. */
+  baseRef?: string;
+  branches: readonly BranchInfo[];
+  worktrees: readonly WorktreeSummary[];
+}
+
+/**
+ * The plan for a caller that names only the agent (a CLI spawn, a fork, a
+ * spawn without the branch picker). It keeps the rule those callers have
+ * always had: a linked checkout already registered at the agent's folder is
+ * reused as it stands, an existing `agent/<name>` branch is checked out, and
+ * otherwise the branch is created from `baseRef`. Whatever the planner
+ * refuses stays refused.
+ */
+export function planNamedAgentWorktree(input: NamedAgentWorktreeInput): WorktreePlan {
+  const { branch, worktreePath } = agentNamedWorktree(input.repoPath, input.agentName);
+  const registered = input.worktrees.find(
+    (worktree) => !worktree.isMain && worktree.path === worktreePath,
+  );
+  if (registered) {
+    return {
+      branch: registered.branch,
+      mode: "existing-branch",
+      action: "adopt-worktree",
+      worktreePath: registered.path,
+      branchExists: true,
+      adoptable: registered,
+    };
+  }
+  return planWorktree({
+    repoPath: input.repoPath,
+    agentName: input.agentName,
+    branch,
+    mode: resolveMode("auto", branch, input.branches),
+    baseRef: input.baseRef,
+    branches: input.branches,
+    worktrees: input.worktrees,
+  });
+}
+
+/** The sentence a blocked plan is refused with, or undefined when it can run. */
+export function worktreePlanRefusal(plan: WorktreePlan): string | undefined {
+  return bannerFor(plan)?.message;
+}
+
 // --- 에이전트 추가 다이얼로그 뷰 로직 (컴포넌트는 얇게, 로직은 여기서) ---
 
 /** 사용자의 모드 선택. `auto`는 입력한 브랜치의 존재 여부로 new/existing을

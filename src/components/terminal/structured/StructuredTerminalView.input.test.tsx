@@ -2472,7 +2472,7 @@ describe("StructuredTerminalView resize transaction", () => {
 		});
 		expect(sentInputIntents("paste")).toHaveLength(0);
 		fireEvent.click(
-			view.getByRole("button", { name: t("terminal.recovery.copyDetails") }),
+			view.getByRole("button", { name: t("common.copyErrorDetails") }),
 		);
 		await waitFor(() => {
 			expect(mocks.writeClipboard).toHaveBeenCalledWith(

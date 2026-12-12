@@ -63,6 +63,9 @@ export const ORCHESTRATION_PAYLOAD_NAMES = Object.freeze([
   "deferred-wake.mjs",
   "contracts/protocol-identity.mjs",
   "contracts/wire-validation.mjs",
+  "contracts/caller-session.mjs",
+  "orchestration-sender-claim.mjs",
+  "backend-capability-accept-limit.json",
 ]);
 
 // A remote delivery also carries the installer its runner imports.

@@ -1,4 +1,8 @@
 import type { Provider } from "@/types";
+import {
+  type NamedProviders,
+  runningProvider,
+} from "@/lib/sessions/runtime/runningProvider";
 import { DEFAULT_NOTIFY_PREFS, type NotifyPrefs } from "@/lib/settings/notifyPrefs";
 
 export interface TerminalBellNotificationInput {
@@ -23,11 +27,9 @@ export function shouldDeliverTerminalBellNotification({
   return !(suppressWhenVisible && visible);
 }
 
-interface TerminalBellNotificationState {
+interface TerminalBellNotificationState extends NamedProviders {
   notifyPrefs: Partial<NotifyPrefs>;
   agents: ReadonlyArray<{ sessionId: string; provider: Provider }>;
-  sessionAgentPin: Record<string, Provider | undefined>;
-  sessionAgent: Record<string, Provider | null | undefined>;
   sessionTitle: Record<string, string | undefined>;
 }
 
@@ -61,8 +63,7 @@ export function createTerminalBellNotificationHandler({
     const registeredAgent = state.agents.find((agent) => agent.sessionId === sessionId);
     const provider =
       providerHint ??
-      state.sessionAgentPin[sessionId] ??
-      state.sessionAgent[sessionId] ??
+      runningProvider(sessionId, state) ??
       registeredAgent?.provider;
     if (
       !shouldDeliverTerminalBellNotification({

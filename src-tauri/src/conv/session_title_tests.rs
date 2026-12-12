@@ -95,7 +95,7 @@ fn claude_saved_session_names_survive_later_prompts_and_rescans() {
     let cwd = temporary.path().join("workspace");
     let root = temporary.path().join("claude");
     let projects = root.join("projects");
-    let project = projects.join(super::super::encode_cwd(&cwd.to_string_lossy()));
+    let project = projects.join(super::super::claude_project_key(&cwd.to_string_lossy()));
     fs::create_dir_all(&cwd).unwrap();
     fs::create_dir_all(&project).unwrap();
     let path = project.join("named-session.jsonl");

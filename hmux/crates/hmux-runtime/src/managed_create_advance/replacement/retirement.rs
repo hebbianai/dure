@@ -1,10 +1,12 @@
 use super::*;
 use hmux_client::recovery_journal::{
-    RecoveryCompletion, RecoveryReservation, RecoveryReservationState,
+    RecoveryCompletion, RecoveryOperationPayload, RecoveryReservation, RecoveryReservationState,
     managed_replacement::{ACTION, PreparedReplacement, identity, replay_request},
     reserve_prepared_observed,
 };
-use hmux_runtime_contract::{ManagedCreateGenerationFence, ManagedCreateReceipt};
+use hmux_runtime_contract::{
+    ManagedCreateGenerationFence, ManagedStopReceipt, ManagedStopReconcileRequest,
+};
 use std::path::Path;
 
 /// Pending execution resumes its frozen launch. Completed replay uses the same
@@ -32,8 +34,19 @@ pub(super) fn resume(
         )
     }?;
     match reserved {
-        RecoveryReservationState::Pending(reservation) => {
-            continue_pending(catalog.discovery_root(), reservation, None).map(Some)
+        RecoveryReservationState::Pending(mut reservation) => {
+            // Before any effect of this replay, as a fresh request before it
+            // reserves: another writer of the target conversation keeps both
+            // live generations, and the refusal changes nothing.
+            if !source_retired(&reservation) {
+                let target =
+                    replacement_root_request(&request).map_err(|error| error.to_string())?;
+                if let Some(refused) = super::refuse_another_target_writer(&request, &target)? {
+                    return Ok(Some(refused));
+                }
+            }
+            replan(catalog.discovery_root(), &mut reservation, &request)?;
+            continue_pending(catalog.discovery_root(), reservation).map(Some)
         }
         RecoveryReservationState::Completed(_) => {
             let target = replacement_root_request(&request).map_err(|error| error.to_string())?;
@@ -42,10 +55,47 @@ pub(super) fn resume(
     }
 }
 
+/// The replay names another conversation than the frozen plan. No one holds
+/// the frozen target: the replacement completes only with it. So it retires
+/// first: one never started or found dead is abandoned, which releases its
+/// writer claim, and one that got Ready is stopped exactly. While it still
+/// starts, the replay is retried. Only the source retirement carries over.
+fn replan(
+    root: &Path,
+    reservation: &mut RecoveryReservation,
+    request: &ManagedCreateRequest,
+) -> Result<(), String> {
+    let payload = &reservation
+        .operation_checkpoint()
+        .ok_or("managed replacement has no prepared operation")?
+        .canonical_payload;
+    let prepared = PreparedReplacement::from_payload(payload, reservation.recovery_id())?;
+    if prepared.request == *request {
+        return Ok(());
+    }
+    let frozen_target =
+        replacement_root_request(&prepared.request).map_err(|error| error.to_string())?;
+    match managed_create_reconcile::reconcile_request(root, &frozen_target) {
+        ManagedCreateReconcileBrokerResponse::NotFound => {}
+        reconciled => {
+            let identity = reconcile_identity(&frozen_target)?;
+            if let Some(stop) = super::exact_generation_retirement(root, &identity, reconciled)? {
+                stop_managed_provider(&stop).map_err(|error| error.to_string())?;
+            }
+        }
+    }
+    let replanned = PreparedReplacement {
+        request: request.clone(),
+        stop: prepared.stop,
+    };
+    reservation.replan_operation_payload(RecoveryOperationPayload::new(
+        serde_json::to_string(&replanned).map_err(|error| error.to_string())?,
+    )?)
+}
+
 pub(super) fn execute(
     request: ManagedCreateRequest,
     stop: ManagedStopRequest,
-    ready: Option<Box<ManagedCreateReceipt>>,
 ) -> Result<ManagedCreateAdvanceBrokerResponse, String> {
     let catalog = LocalSessionCatalog::from_environment().map_err(|error| error.to_string())?;
     let identity = identity(&request);
@@ -63,22 +113,77 @@ pub(super) fn execute(
     }?;
     match reserved {
         RecoveryReservationState::Pending(reservation) => {
-            continue_pending(catalog.discovery_root(), reservation, ready)
+            continue_pending(catalog.discovery_root(), reservation)
         }
         RecoveryReservationState::Completed(_) => {
             let target =
                 replacement_root_request(&prepared.request).map_err(|error| error.to_string())?;
-            Ok(ready
-                .map(ManagedCreateAdvanceBrokerResponse::Advanced)
-                .unwrap_or_else(|| launch_target(&target, false)))
+            Ok(launch_target(&target, false))
         }
     }
+}
+
+/// Stops the frozen source. Ledger retirement is exact to one stop, so a stop
+/// the create ledger already names (a re-planned one cut short, or another
+/// caller's) finishes it first. A frozen stop refused before termination
+/// changed nothing, so a replacement frozen with an older retirement fence
+/// stops the exact generation its create ledger names now, instead of
+/// replaying that refusal. `None` means nothing is left to retire.
+fn retire_source(prepared: &PreparedReplacement) -> Result<Option<ManagedStopReceipt>, String> {
+    if let Some(owner) = retirement_owner(&prepared.stop)? {
+        return reconcile_managed_stop(&owner)
+            .map(Some)
+            .map_err(|error| error.to_string());
+    }
+    let refusal = match stop_managed_provider(&prepared.stop) {
+        Ok(receipt) => return Ok(Some(receipt)),
+        Err(error) if error.changed_nothing() => error.to_string(),
+        Err(error) => return Err(error.to_string()),
+    };
+    match super::source_retirement(&prepared.request)? {
+        None => Ok(None),
+        Some(current) if current != prepared.stop => stop_managed_provider(&current)
+            .map(Some)
+            .map_err(|error| error.to_string()),
+        Some(_) => Err(refusal),
+    }
+}
+
+/// Another stop that the source's create ledger names as its retirement owner.
+fn retirement_owner(stop: &ManagedStopRequest) -> Result<Option<ManagedStopReconcileRequest>, String> {
+    let catalog = LocalSessionCatalog::from_environment().map_err(|error| error.to_string())?;
+    let Some(owner) = managed_create_ledger::retiring_stop_receipt(
+        catalog.discovery_root(),
+        stop.workspace_id(),
+        stop.session_id(),
+    )?
+    .filter(|owner| owner.stop_id() != stop.stop_id()) else {
+        return Ok(None);
+    };
+    let request = ManagedStopRequest::new(owner.stop_id(), owner.session_id(), owner.workspace_id())
+        .and_then(|request| {
+            request.with_expected_fence(
+                owner.runner_principal(),
+                owner.runner_instance(),
+                owner.channel_epoch(),
+                owner.host_instance_id(),
+                owner.terminal_epoch(),
+            )
+        })
+        .and_then(|request| ManagedStopReconcileRequest::from_stop_request(&request))
+        .map_err(|error| error.to_string())?;
+    Ok(Some(request))
+}
+
+fn source_retired(reservation: &RecoveryReservation) -> bool {
+    reservation
+        .operation_checkpoint()
+        .is_some_and(|checkpoint| checkpoint.source_stop_receipt.is_some())
 }
 
 fn continue_pending(
     root: &Path,
     mut reservation: RecoveryReservation,
-    ready: Option<Box<ManagedCreateReceipt>>,
 ) -> Result<ManagedCreateAdvanceBrokerResponse, String> {
     let payload = &reservation
         .operation_checkpoint()
@@ -105,6 +210,10 @@ fn continue_pending(
             .expect("validated complete fence"),
     )
     .map_err(|error| error.to_string())?;
+    // A checkpointed receipt proves the source already retired, so a replay
+    // never asks for a second stop.
+    let retired = source_retired(&reservation);
+    let target = replacement_root_request(&prepared.request).map_err(|error| error.to_string())?;
     // Persist the complete launch before closing source admission or stopping
     // its process. Reconnects consume this journal, never new client hints.
     let closed = {
@@ -116,19 +225,19 @@ fn continue_pending(
     if !closed {
         return Err("managed replacement source has a competing successor or generation".into());
     }
-    let stopped = {
-        #[cfg(unix)]
-        let _phase = broker_timing::phase(Phase::SourceStop);
-        stop_managed_provider(stop)
+    if !retired {
+        let stopped = {
+            #[cfg(unix)]
+            let _phase = broker_timing::phase(Phase::SourceStop);
+            retire_source(&prepared)
+        }?;
+        if let Some(stopped) = stopped {
+            reservation.checkpoint_source_stop_receipt(
+                serde_json::to_string(&stopped).map_err(|error| error.to_string())?,
+            )?;
+        }
     }
-    .map_err(|error| error.to_string())?;
-    reservation.checkpoint_source_stop_receipt(
-        serde_json::to_string(&stopped).map_err(|error| error.to_string())?,
-    )?;
-    let target = replacement_root_request(&prepared.request).map_err(|error| error.to_string())?;
-    let result = ready
-        .map(ManagedCreateAdvanceBrokerResponse::Advanced)
-        .unwrap_or_else(|| launch_target(&target, true));
+    let result = launch_target(&target, true);
     if let ManagedCreateAdvanceBrokerResponse::Advanced(receipt) = &result {
         #[cfg(unix)]
         let _phase = broker_timing::phase(Phase::ReplacementCompletion);

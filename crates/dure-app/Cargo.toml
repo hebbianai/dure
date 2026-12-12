@@ -9,27 +9,51 @@ description = "Tauri-independent application and extension contracts for Dure"
 
 [workspace]
 members = [
+    "agent-transcripts",
     "control-plane",
     "git-checkout",
+    "hub-conversation",
+    "phone-hub",
     "protocol",
     "provider-adapter",
+    "provider-hooks",
     "provider-profile",
     "provider-transcript",
     "session-runtime",
     "source-control",
     "sqlite",
+    "team",
+    "team-sqlite",
 ]
 resolver = "2"
 
 # The control plane refuses executable identities over 256 MiB, and a dev or
-# test build resolves its own executable as one. Linux otherwise links the full
-# DWARF of every crate into each executable, which put the debug control plane
-# at about 570 MB there. Keep debug info beside the objects, as macOS already
-# does by default, so both platforms stay inside that bound. This workspace's
-# control plane is Unix-only; Windows MSVC builds the shared crates through
-# src-tauri, whose own profile applies.
+# test build resolves its own executable as one; the control plane's
+# executable_size_headroom test fails once less than 16 MiB is left. Linux
+# otherwise links the full DWARF of every crate into each executable, which put
+# the debug control plane at about 570 MB there. Keep debug info beside the
+# objects, as macOS already does by default, so both platforms stay inside that
+# bound. This workspace's control plane is Unix-only; Windows MSVC builds the
+# shared crates through src-tauri, whose own profile applies.
+#
+# Line tables, address ranges and symbol names stay in a Linux executable even
+# so. This workspace's members keep line tables only: backtraces and
+# breakpoints still name file and line, and the address ranges of every
+# variable's scope no longer take about 23 MB of the bound. To inspect locals
+# in a debugger, build with CARGO_PROFILE_DEV_DEBUG=full.
 [profile.dev]
 split-debuginfo = "unpacked"
+debug = "line-tables-only"
+
+# Dependencies, including first-party path crates outside this workspace such
+# as Hmux's and orchestration's, carry no debug info, which took the debug
+# control plane with the phone hub from 302 MB to 245 MB. They are optimized
+# for size, which took about 44 MB of code and symbol names off it at 265 MB;
+# that covers build scripts and proc macros too. Debug assertions and overflow
+# checks stay on.
+[profile.dev.package."*"]
+debug = false
+opt-level = "s"
 
 # Executable identity hashes must finish within normal backend startup budgets.
 # Keep SHA-256 optimized in dev/test while retaining the usual debug checks.

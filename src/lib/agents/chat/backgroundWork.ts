@@ -1,10 +1,19 @@
+import {
+	type BackgroundWorkStatus,
+	backgroundWorkShown,
+	backgroundWorkStanding,
+	backgroundWorkTally,
+	formatBackgroundWorkElapsed,
+} from "@/lib/agents/backgroundWorkRows";
 import type { ProviderConversationSubagent } from "@/lib/agents/providerConversationDiscovery";
 import { t } from "@/lib/i18n";
 import type {
+	BackgroundWorkItem,
 	BackgroundWorkKind,
 	BackgroundWorkList,
 } from "@/lib/ipc/conversations";
 import { isLocalHmuxManagedBinding } from "@/lib/terminal/terminalBinding";
+import { formatRelativeAge } from "@/lib/ui/relativeAge";
 import type { AgentRuntimeBindingV1 } from "@/types";
 
 /** How long a view of the background work waits after one read before the
@@ -112,28 +121,82 @@ export function backgroundWorkRows(
 			label: item.label || t(KIND_COPY[item.kind]),
 			progress: steps ? Math.min(1, steps.done / steps.total) : null,
 			steps: steps ? `${steps.done}/${steps.total}` : null,
-			elapsed: formatElapsed(nowMs - item.startedUnixMs),
+			elapsed: formatBackgroundWorkElapsed(nowMs - item.startedUnixMs),
 			tokens: item.tokens == null ? null : formatTokens(item.tokens),
 		};
 	});
 }
 
-/** Items a truncated list counted but did not carry. */
-export function backgroundWorkHiddenCount(list: BackgroundWorkList): number {
-	const { subagents, workflows, shells, monitors } = list.counts;
-	return Math.max(
-		0,
-		subagents + workflows + shells + monitors - list.items.length,
-	);
+/** One piece of an agent's own work as its Work detail lists it: what it
+ * is, where it stands and when it last did something. */
+export interface SessionWorkRow {
+	key: string;
+	label: string;
+	kindLabel: string;
+	status: BackgroundWorkStatus;
+	/** Where it stands in words, with when it ended or last wrote to its
+	 * own records, or how long it has run when they say nothing more (a
+	 * shell): "failed 3m ago", "active just now", "running for 4m". */
+	when: string;
 }
 
-function formatElapsed(ms: number): string {
-	const seconds = Math.max(0, Math.floor(ms / 1000));
-	if (seconds < 60) return `${seconds}s`;
-	const minutes = Math.floor(seconds / 60);
-	if (minutes < 60) return `${minutes}m`;
-	const hours = Math.floor(minutes / 60);
-	return `${hours}h${String(minutes % 60).padStart(2, "0")}m`;
+/** The words for a row's `when`, by where it stands. */
+const WHEN_COPY: Readonly<Record<BackgroundWorkStatus, string>> = {
+	running: "work.backgroundWork.activeAgo",
+	completed: "work.backgroundWork.doneAgo",
+	failed: "work.backgroundWork.failedAgo",
+	stopped: "work.backgroundWork.stoppedAgo",
+};
+
+/** The agent's own work as the shared rule shows it
+ * (`backgroundWorkShown`): what runs, then what ended since the earliest of
+ * it started, as the desktop chose them. Empty while nothing runs. */
+export function sessionWorkRows(
+	list: BackgroundWorkList,
+	nowMs: number,
+): SessionWorkRow[] {
+	return backgroundWorkShown(list).map((item) => sessionWorkRow(item, nowMs));
+}
+
+function sessionWorkRow(
+	item: BackgroundWorkItem,
+	nowMs: number,
+): SessionWorkRow {
+	const kindLabel = t(KIND_COPY[item.kind]);
+	const { status, atUnixMs } = backgroundWorkStanding(item);
+	return {
+		key: `${item.kind}:${item.id}`,
+		label: item.label || kindLabel,
+		kindLabel,
+		status,
+		when:
+			atUnixMs === undefined
+				? t("work.backgroundWork.runningFor", {
+						elapsed: formatBackgroundWorkElapsed(nowMs - item.startedUnixMs),
+					})
+				: t(WHEN_COPY[status], { age: formatRelativeAge(atUnixMs, nowMs) }),
+	};
+}
+
+/** The words the folded line counts each state with. */
+const SUMMARY_COPY: Readonly<Record<BackgroundWorkStatus, string>> = {
+	running: "agents.backgroundWork.running",
+	failed: "work.backgroundWork.failed",
+	stopped: "work.backgroundWork.stopped",
+	completed: "work.backgroundWork.done",
+};
+
+/** The folded line over `rows`, in states only (`backgroundWorkTally`). */
+export function sessionWorkSummary(
+	list: BackgroundWorkList,
+	rows: readonly SessionWorkRow[],
+): string {
+	return backgroundWorkTally(
+		list.counts,
+		rows.map((row) => row.status),
+	)
+		.map(({ status, n }) => t(SUMMARY_COPY[status], { n }))
+		.join(" · ");
 }
 
 function formatTokens(tokens: number): string {

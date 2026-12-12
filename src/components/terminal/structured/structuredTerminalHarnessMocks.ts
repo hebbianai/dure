@@ -40,7 +40,6 @@ export const mocks = {
 	showErrorToast: vi.fn(),
 	setHmuxSessionMetadata: vi.fn(),
 	setSessionAgent: vi.fn(),
-	setSessionAgentPin: vi.fn(),
 	setSessionAgentRuntimeState: vi.fn(),
 	setSessionCwd: vi.fn(),
 	setSessionTitle: vi.fn(),

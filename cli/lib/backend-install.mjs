@@ -1,0 +1,278 @@
+import { createReadStream, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { BOOT_SERVICE_ID } from "./backend-boot-service.mjs";
+import {
+  HOST_FACTS_SCRIPT,
+  HOST_INSTALL_COMMAND,
+  HOST_READINESS_SCRIPT,
+  HOST_ROLLBACK_SCRIPT,
+  assessHost,
+  hostReadiness,
+  hostSteps,
+  installedBuild,
+  parseHostFacts,
+  spaceRefusal,
+  stepOutput,
+  stepRollsBack,
+} from "./backend-install-host.mjs";
+import {
+  backendProfileAddErrorReport,
+  withRegisteredSshHost,
+} from "./backend-profile-add.mjs";
+import { SSH_STDIN_SHELL } from "./backend-transport.mjs";
+import { debDataArchive, debInstalledSizeKiB } from "./deb-archive.mjs";
+import { linuxDebPackage } from "./release-assets.mjs";
+import {
+  ReleaseDownloadError,
+  downloadVerifiedReleaseAsset,
+} from "./release-download.mjs";
+
+// `dure backend install`: set up the Dure backend of this CLI's release on a
+// registered Linux SSH host, then pin its profile like `dure profiles add`.
+//
+// 1. Read the host without changing it, and refuse a host this release
+//    cannot run on, or a downgrade, before downloading anything.
+// 2. Download the release's Linux package and verify it here, before any byte
+//    leaves this machine; refuse a host without room for it.
+// 3. Install it the way a source install does (`dure install --global`, then
+//    `dure backend activate`), keeping the global commands it replaces. If
+//    that fails, or the backend now running is not this build, put them back.
+// 4. Pin the profile; only then set the host up to start the backend when it
+//    boots, prefetch the Claude chat runtime and ask the host's `dure doctor`
+//    what is not ready yet, which cannot fail the install.
+//
+// Running it again installs this CLI's release again, which is how an
+// app-less host follows an update.
+
+const API_VERSION = "dure.backend-install/v1";
+const FACTS_DEADLINE_MS = 60_000;
+const INSTALL_DEADLINE_MS = 30 * 60_000;
+const ROLLBACK_DEADLINE_MS = 60_000;
+const READINESS_DEADLINE_MS = 20 * 60_000;
+const MAX_FACTS_BYTES = 16 * 1024;
+const MAX_OUTPUT_BYTES = 1024 * 1024;
+const SOURCE_BUILD_GUIDE = "https://docs.dureai.dev/en/cli-and-automation#add-a-remote-backend";
+const SOURCE_BUILD_FALLBACK =
+  `To set this host up anyway, build the Dure CLI from source there and run dure backend activate: ${SOURCE_BUILD_GUIDE}`;
+
+const MESSAGES = Object.freeze({
+  backend_install_host_is_mac: "dure backend install sets up Linux hosts",
+  backend_install_host_unsupported:
+    "dure backend install sets up Linux x86_64 and ARM64 hosts with a 64-bit userland",
+  backend_install_libc_unsupported: "this release's Linux backend needs glibc",
+  backend_install_downgrade_refused: "that host runs a newer Dure release",
+  backend_install_disk_insufficient: "that host does not have room for this release",
+  backend_install_ssh_failed:
+    "the connection to that SSH host failed while installing; run the command again",
+  backend_install_package_unreadable:
+    "the release's Linux package has an unexpected layout; nothing was installed",
+  backend_install_host_failed: "installing the Dure backend on that SSH host failed",
+  backend_install_backend_mismatch:
+    "the backend running on that host after activation is not the build just installed",
+});
+
+/** Refusals of a host that a source build there can still serve. */
+const SOURCE_BUILD_REFUSALS = new Set([
+  "backend_install_host_unsupported",
+  "backend_install_libc_unsupported",
+  "backend_install_disk_insufficient",
+  "backend_install_package_unreadable",
+]);
+
+class BackendInstallError extends Error {
+  constructor(code, { detail, cause } = {}) {
+    const stated = detail === undefined ? MESSAGES[code] : `${MESSAGES[code]}: ${detail}`;
+    super(
+      SOURCE_BUILD_REFUSALS.has(code) ? `${stated}. ${SOURCE_BUILD_FALLBACK}` : stated,
+      { cause },
+    );
+    this.code = code;
+    this.name = "BackendInstallError";
+  }
+}
+
+function fail(code, options) {
+  throw new BackendInstallError(code, options);
+}
+
+function runScript(run, script, deadlineMs, maxResponseBytes = MAX_OUTPUT_BYTES) {
+  return run(SSH_STDIN_SHELL, Buffer.from(script, "utf8"), { deadlineMs, maxResponseBytes });
+}
+
+async function readHostFacts(run) {
+  const exchange = await runScript(run, HOST_FACTS_SCRIPT, FACTS_DEADLINE_MS, MAX_FACTS_BYTES);
+  if (exchange?.kind !== "success") {
+    fail("backend_install_ssh_failed", { detail: exchange?.kind ?? "unavailable" });
+  }
+  return parseHostFacts(exchange.stdout);
+}
+
+function readPackage(file) {
+  try {
+    return { data: debDataArchive(file), installedSizeKiB: debInstalledSizeKiB(file) };
+  } catch (error) {
+    fail("backend_install_package_unreadable", { cause: error, detail: error?.message });
+  }
+}
+
+/** Put back the global commands the install replaced; says what happened. */
+async function rollBack(run) {
+  const exchange = await runScript(run, HOST_ROLLBACK_SCRIPT, ROLLBACK_DEADLINE_MS);
+  return exchange?.kind === "success" && exchange.stdout.toString("utf8").includes("restored")
+    ? "The host's previous Dure commands were restored."
+    : "Restoring the host's previous Dure commands failed; run dure backend activate there.";
+}
+
+/** Stream the package's data to the host and install it, or put back what
+ * was there and fail. */
+async function installOnHost(run, file, data) {
+  const archive = createReadStream(file, { start: data.offset, end: data.offset + data.size - 1 });
+  let exchange;
+  try {
+    exchange = await run(HOST_INSTALL_COMMAND, archive, {
+      deadlineMs: INSTALL_DEADLINE_MS,
+      maxResponseBytes: MAX_OUTPUT_BYTES,
+    });
+  } finally {
+    archive.destroy();
+  }
+  const { steps, last } = hostSteps(exchange?.stdout ?? Buffer.alloc(0));
+  if (exchange?.kind !== "success") {
+    if (exchange?.kind !== "nonzero" || last === undefined) {
+      fail("backend_install_ssh_failed", { detail: exchange?.kind ?? "unavailable" });
+    }
+    const output = stepOutput(steps, last);
+    const failure = output ? `${last} step: ${output}` : `${last} step exited with ${exchange.code}`;
+    const restored = stepRollsBack(last) ? ` ${await rollBack(run)}` : "";
+    fail("backend_install_host_failed", { detail: `${failure}${restored}` });
+  }
+  const build = installedBuild(steps);
+  if (build === null) {
+    fail("backend_install_host_failed", {
+      detail: `the host did not report the installed build. ${await rollBack(run)}`,
+    });
+  }
+  if (!build.current) {
+    fail("backend_install_backend_mismatch", {
+      detail: `${build.runningExecutable ?? "no backend"} runs instead of ${build.buildId}. ${await rollBack(run)}`,
+    });
+  }
+  return build;
+}
+
+/** What the host still misses. A connection that ends here leaves the
+ * install in place, so it is reported as an unfinished check. */
+async function readHostReadiness(run) {
+  const exchange = await runScript(run, HOST_READINESS_SCRIPT, READINESS_DEADLINE_MS);
+  const missing =
+    exchange?.kind === "success" ? hostReadiness(hostSteps(exchange.stdout).steps) : null;
+  return missing === null
+    ? { checked: false, missing: [], incomplete: exchange?.kind ?? "unavailable" }
+    : { checked: true, missing };
+}
+
+/**
+ * Install this CLI's release on one registered app SSH host and pin its
+ * profile. `onProgress` hears each stage, since the package is large.
+ */
+export async function installSshBackend(
+  request,
+  {
+    packageVersion,
+    allowDowngrade = false,
+    fetchImpl,
+    publicKey,
+    temporaryRoot = tmpdir(),
+    onProgress = () => {},
+    ...hostDependencies
+  },
+) {
+  return withRegisteredSshHost(request, hostDependencies, async (host) => {
+    const assessed = assessHost(await readHostFacts(host.run), { packageVersion, allowDowngrade });
+    if (assessed.refusal) fail(assessed.refusal.code, { detail: assessed.refusal.detail });
+    const name = linuxDebPackage(assessed.arch, packageVersion);
+    const directory = mkdtempSync(join(temporaryRoot, "dure-backend-install-"));
+    let asset;
+    let build;
+    try {
+      onProgress({ stage: "download", name });
+      asset = await downloadVerifiedReleaseAsset({
+        version: packageVersion,
+        name,
+        directory,
+        ...(fetchImpl === undefined ? {} : { fetchImpl }),
+        ...(publicKey === undefined ? {} : { publicKey }),
+      });
+      const contents = readPackage(asset.file);
+      const noRoom = spaceRefusal(assessed.freeKiB, contents.installedSizeKiB);
+      if (noRoom) fail(noRoom.code, { detail: noRoom.detail });
+      onProgress({ stage: "install", name: asset.name });
+      build = await installOnHost(host.run, asset.file, contents.data);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+    onProgress({ stage: "connect" });
+    const added = await host.pin();
+    onProgress({ stage: "check" });
+    return {
+      schemaVersion: 1,
+      apiVersion: API_VERSION,
+      kind: "dure.backend.install",
+      hostId: added.hostId,
+      release: { version: packageVersion, package: asset.name, sha256: asset.sha256 },
+      previousRelease: assessed.installedVersion,
+      cli: { buildId: build.buildId },
+      readiness: await readHostReadiness(host.run),
+      replaced: added.replaced,
+      profile: added.profile,
+    };
+  });
+}
+
+export function backendInstallErrorReport(error) {
+  const typed =
+    error instanceof BackendInstallError || error instanceof ReleaseDownloadError
+      ? { code: error.code, message: error.message }
+      : backendProfileAddErrorReport(error).error;
+  return {
+    schemaVersion: 1,
+    apiVersion: API_VERSION,
+    kind: "dure.backend.install.error",
+    error: typed,
+  };
+}
+
+function readinessLines({ checked, missing, incomplete }, hostId) {
+  if (!checked) {
+    return [
+      `The backend is installed, but checking what ${hostId} still misses did not finish (${incomplete}).`,
+      "  Run dure backend install again to finish.",
+    ];
+  }
+  const boots = missing.some((item) => item.id === BOOT_SERVICE_ID)
+    ? []
+    : [`${hostId} starts its backend again when it restarts.`];
+  if (missing.length === 0) return [...boots, `${hostId} is ready.`];
+  return [
+    ...boots,
+    `Not ready yet on ${hostId} (run the commands there):`,
+    ...missing.map((item) => `  ✗ ${item.label} — ${item.guidance ?? item.fixCommand ?? item.state}`),
+  ];
+}
+
+export function formatBackendInstallReport(report) {
+  const { id, expected } = report.profile;
+  const previous =
+    report.previousRelease === null || report.previousRelease === report.release.version
+      ? ""
+      : ` (it had ${report.previousRelease})`;
+  return [
+    `Installed Dure ${report.release.version} (${report.cli.buildId}) on SSH host ${report.hostId}${previous}`,
+    `  package: ${report.release.package} sha256:${report.release.sha256}`,
+    `${report.replaced ? "Refreshed" : "Added"} backend profile ${id}`,
+    `  backend: ${expected.backendId}@${expected.generation}`,
+    ...readinessLines(report.readiness, report.hostId),
+    `Use it with --backend ${id}, for example: dure runs list --backend ${id}`,
+  ].join("\n");
+}

@@ -197,3 +197,42 @@ fn a_conversation_nobody_holds_is_not_found_and_an_unsafe_id_is_refused() {
         "provider transcript export is unsupported"
     );
 }
+
+#[test]
+fn a_pi_session_is_found_only_where_the_asker_names_pis_sessions() {
+    let home = tempfile::tempdir().unwrap();
+    let sessions = home.path().join(".pi/agent/sessions");
+    let session = sessions.join("--project--/2026-11-03T00-00-00_pi-conversation.jsonl");
+    write_at(
+        &session,
+        &format!(
+            "{}\n",
+            serde_json::json!({"type":"session","id":"pi-conversation"})
+        ),
+        1_000,
+    );
+
+    let without_pi = ProviderStateRoots::resolve(home.path(), None, None);
+    assert_eq!(
+        newest_conversation_file(&without_pi, &[], "pi", "pi-conversation").unwrap_err(),
+        "provider transcript export is unsupported"
+    );
+    assert_eq!(
+        newest_conversation_file(&without_pi, &[], "pi", "../escape").unwrap_err(),
+        "provider transcript export is unsupported",
+        "refused as unsupported before the id is looked at, as before Pi was searched"
+    );
+
+    let with_pi = ProviderStateRoots {
+        pi_sessions: Some(sessions),
+        ..without_pi
+    };
+    assert_eq!(
+        newest_conversation_file(&with_pi, &[], "pi", "pi-conversation").unwrap(),
+        session.canonicalize().unwrap()
+    );
+    assert_eq!(
+        newest_conversation_file(&with_pi, &[], "pi", "absent").unwrap_err(),
+        "provider conversation was not found"
+    );
+}

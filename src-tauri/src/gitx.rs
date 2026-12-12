@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::shell_words;
-use dure_app::{sanitize_worktree_segment, worktree_directory_name};
+use dure_app::worktree_directory_name;
 use serde::{Deserialize, Serialize};
 
 /// Child Git commands must not inherit repository-routing variables from the
@@ -486,58 +486,6 @@ pub fn provision_worktree_command(plan: &WorktreeProvisionPlan) -> (String, Stri
     }
 }
 
-/// The shell command used to create an agent worktree. Built here so the
-/// exact same command can be executed remotely over ssh.
-/// `from`: 새 브랜치를 딸 기준 ref (포크용, 없으면 HEAD).
-pub fn worktree_command(repo: &str, name: &str, from: Option<&str>) -> (String, String, String) {
-    let branch = format!("agent/{}", sanitize_worktree_segment(name));
-    let wt_path = derived_worktree_path(repo, &branch, None);
-    let from_ref = from
-        .filter(|f| !f.is_empty())
-        .map(|f| format!(" {}", shell_words::quote(f)))
-        .unwrap_or_default();
-    let (repo_q, wt_q, branch_q) = (
-        shell_words::quote(repo),
-        shell_words::quote(&wt_path),
-        shell_words::quote(&branch),
-    );
-    // .git이 파일인 경우(워크트리/서브모듈)나 info/ 폴더가 없을 수 있으므로
-    // rev-parse로 실제 exclude 경로를 구하고, 이 단계는 실패해도 무시(best-effort).
-    let cmd = format!(
-        "cd {repo_q} && mkdir -p .worktrees && \
-         {{ excl=\"$(git rev-parse --git-path info/exclude 2>/dev/null)\"; \
-            if [ -n \"$excl\" ]; then mkdir -p \"$(dirname \"$excl\")\"; \
-            grep -qxF '.worktrees/' \"$excl\" 2>/dev/null || echo '.worktrees/' >> \"$excl\"; fi; }} ; \
-         git worktree prune && \
-         if [ -d {wt_q} ]; then echo 'reusing existing worktree'; \
-         else git worktree add {wt_q} -b {branch_q}{from_ref} 2>&1 || git worktree add {wt_q} {branch_q} 2>&1; fi"
-    );
-    (cmd, wt_path, branch)
-}
-
-pub fn create_worktree(repo: &str, name: &str, from: Option<&str>) -> Result<WorktreeInfo, String> {
-    let branch = format!("agent/{}", sanitize_worktree_segment(name));
-    let wt_path = derived_local_worktree_path(repo, &branch, None);
-    ensure_worktrees_scaffold(repo, None)?;
-    let _ = run_git(repo, &["worktree", "prune"]);
-    if Path::new(&wt_path).is_dir() {
-        validate_registered_worktree(repo, &wt_path)?;
-    } else {
-        let mut args = vec!["worktree", "add", wt_path.as_str(), "-b", branch.as_str()];
-        if let Some(base) = from.map(str::trim).filter(|value| !value.is_empty()) {
-            args.push(base);
-        }
-        if run_git(repo, &args).is_err() {
-            run_git(repo, &["worktree", "add", wt_path.as_str(), branch.as_str()])?;
-        }
-    }
-    // C1: 재사용 경로에서 추측한 agent/<name> 대신 실제 체크아웃 브랜치를 돌려준다.
-    // fork/spawnSaga는 항상 새 고유 이름을 만들어 재사용에 걸리지 않으므로 무해.
-    let real = worktree_actual_branch(&wt_path);
-    let branch = if real == "(detached)" { branch } else { real };
-    Ok(WorktreeInfo { path: wt_path, branch })
-}
-
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct DirEntry {
@@ -677,21 +625,6 @@ mod tests {
         assert_eq!(derived_worktree_path("/r", "feature/b/c", None), "/r/.worktrees/c");
     }
 
-    #[test]
-    fn legacy_worktree_command_derives_its_directory_from_the_agent_branch() {
-        let (_, path, branch) = worktree_command("/r", "Fix auth!", None);
-        assert_eq!(
-            (path.as_str(), branch.as_str()),
-            ("/r/.worktrees/Fix-auth-", "agent/Fix-auth-")
-        );
-        // An empty name must not point the agent at the worktree root itself.
-        let (_, path, branch) = worktree_command("/r/", "", None);
-        assert_eq!(
-            (path.as_str(), branch.as_str()),
-            ("/r/.worktrees/agent", "agent/")
-        );
-    }
-
     /// 고급의 '워크트리 위치'가 실제 생성 경로에 닿는지 — 예전에는 백엔드가
     /// `.worktrees/`를 하드코딩해 무엇을 골라도 같은 곳에 만들어졌다.
     #[test]
@@ -804,7 +737,7 @@ mod tests {
     /// project path must stay inside its quoted word (H3).
     #[cfg(unix)]
     #[test]
-    fn legacy_worktree_command_runs_for_a_repo_path_with_an_apostrophe() {
+    fn ssh_command_runs_for_a_repo_path_with_an_apostrophe() {
         let repo = std::env::temp_dir().join(format!("dure-wt-it's-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&repo);
         std::fs::create_dir_all(&repo).unwrap();
@@ -815,7 +748,15 @@ mod tests {
         run_git(&repo_s, &["config", "commit.gpgSign", "false"]).unwrap();
         run_git(&repo_s, &["commit", "-q", "--allow-empty", "-m", "init"]).unwrap();
 
-        let (cmd, path, branch) = worktree_command(&repo_s, "fix", Some("main"));
+        let plan = WorktreeProvisionPlan {
+            repo: repo_s.clone(),
+            branch: "agent/fix".into(),
+            worktree_path: String::new(),
+            action: WorktreeAction::CreateNewBranch,
+            base_ref: Some("main".into()),
+            worktree_root: None,
+        };
+        let (cmd, path) = provision_worktree_command(&plan);
         let mut shell = Command::new("/bin/sh");
         shell.args(["-c", &cmd]);
         scrub_git_environment(&mut shell);
@@ -823,12 +764,12 @@ mod tests {
 
         assert!(output.status.success(), "{cmd}\n{output:?}");
         assert_eq!(PathBuf::from(&path), repo.join(".worktrees").join("fix"));
-        assert_eq!(
-            run_git(&path, &["symbolic-ref", "--short", "HEAD"])
-                .unwrap()
-                .trim(),
-            branch
+        assert!(
+            String::from_utf8_lossy(&output.stdout).contains("worktree-branch agent/fix\n"),
+            "{output:?}"
         );
+        let excl = std::fs::read_to_string(repo.join(".git/info/exclude")).unwrap_or_default();
+        assert!(excl.lines().any(|l| l == ".worktrees/"), "{excl}");
         let _ = std::fs::remove_dir_all(&repo);
     }
 

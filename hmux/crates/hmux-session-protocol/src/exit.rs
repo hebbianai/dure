@@ -1,5 +1,6 @@
 //! Serialized exit observations shared by discovery and session consumers.
 
+pub use crate::provider_exit_diagnostic::ProviderExitDiagnostic;
 use crate::{Exit, ProcessProof, ProviderConversationIdentityProjection, SessionFence};
 use serde::{Deserialize, Serialize};
 
@@ -42,7 +43,8 @@ pub enum SessionFailureRetryPosture {
 /// One bounded, sanitized terminal failure retained by the runtime authority.
 /// Terminal bytes, provider environment, and credential material never enter
 /// this record; provider adapters must reduce any provider-specific detail to
-/// a safe code and summary before it reaches Hmux.
+/// a safe code and summary before it reaches Hmux. The one exception is the
+/// provider's own exit diagnostic, which the provider redacts and Hmux bounds.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct SessionFailureCapsule {
     pub correlation_id: String,
@@ -56,6 +58,10 @@ pub struct SessionFailureCapsule {
     pub exit_code: Option<i32>,
     pub occurred_unix_ms: u64,
     pub retry_posture: SessionFailureRetryPosture,
+    /// How the program the provider ran ended, when the provider said.
+    /// Older records and providers that run no other program have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_diagnostic: Option<ProviderExitDiagnostic>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

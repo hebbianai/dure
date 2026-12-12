@@ -10,9 +10,9 @@ import {
 import { ensureHeadroom } from "./lib/build-storage-admission.mjs";
 import { BUILD_STORAGE_RESERVATION_ENV } from "./lib/build-storage-reservation.mjs";
 import {
-  BUILD_STORAGE_BUDGETS,
+  BUILD_STORAGE_CLASSES,
   GIB,
-  buildStorageBudget,
+  buildStorageClass,
 } from "./lib/disk-space.mjs";
 
 describe("run-with-build-storage", () => {
@@ -112,8 +112,8 @@ process.stdout.write(JSON.stringify({
       readFileSync(new URL("../package.json", import.meta.url), "utf8"),
     );
     const availableBytes = 12 * 1024 ** 3;
-    const admit = vi.fn(({ requestedBytes }) => ({
-      ok: requestedBytes <= availableBytes,
+    const admit = vi.fn(({ buildClass }) => ({
+      ok: buildStorageClass(buildClass).budgetBytes <= availableBytes,
       message: "fixture storage capacity exceeded",
       reservation: null,
     }));
@@ -125,16 +125,12 @@ process.stdout.write(JSON.stringify({
       );
 
     expect(invoke("mobile-web")).toBe(0);
-    expect(admit.mock.calls[0][0].requestedBytes).toBe(
-      buildStorageBudget("frontend"),
-    );
+    expect(admit.mock.calls[0][0].buildClass).toBe("frontend");
     expect(run.mock.calls[0][1]).toContain(
       "verify:push:mobile-web:implementation",
     );
     expect(() => invoke("mobile-rust")).toThrow("storage capacity exceeded");
-    expect(admit.mock.calls[1][0].requestedBytes).toBe(
-      buildStorageBudget("mobile"),
-    );
+    expect(admit.mock.calls[1][0].buildClass).toBe("mobile");
     expect(run).toHaveBeenCalledOnce();
   });
 
@@ -208,7 +204,7 @@ process.stdout.write(JSON.stringify({
     );
     expect(result.status).toBe(1);
     const kinds = result.stderr.match(/<([^>]+)>/)?.[1].split("|");
-    expect(kinds).toEqual(Object.keys(BUILD_STORAGE_BUDGETS));
+    expect(kinds).toEqual(Object.keys(BUILD_STORAGE_CLASSES));
     for (const kind of kinds) {
       expect(parseBuildStorageCommand([kind, "--", "fixture"])).toEqual({
         kind,
@@ -262,7 +258,6 @@ process.stdout.write(JSON.stringify({
       environment: { PATH: "/bin" },
       label: "frontend build",
       buildClass: "frontend",
-      requestedBytes: buildStorageBudget("frontend"),
     });
     expect(run.mock.calls[0][2].env).toMatchObject({
       [BUILD_STORAGE_RESERVATION_ENV]: "fixture-capability",
@@ -316,6 +311,7 @@ process.stdout.write(JSON.stringify({
         admit: (options) => ensureHeadroom({
           ...options,
           observeAvailableBytes: () => 46 * GIB,
+          observeWarmOutput: () => ({ bytes: 0, targets: [], redirect: null }),
           reclaimOutputs: () => ({ removed: [], removedBytes: 0, availableAfter: 46 * GIB }),
           reserve: () => ({ ok: false, reason: "insufficient_unreserved_space", reservedBytes: 0 }),
           log: () => {},

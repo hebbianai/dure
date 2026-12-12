@@ -1,10 +1,10 @@
 // Whether the provider's prompt takes a person's message, as far as its
-// Host's attention and the program's own word go — the one rule the desktop
-// composer and the phone's Chat both read. It mirrors the Host's prompt
-// admission (`runtime_agent_prompt_admission` in hmux-host), so a composer
-// neither stays closed over a wait the Host admits through nor offers Send
-// over one it refuses; the Host still admits or refuses each prompt. Whether
-// the prompt takes input during a turn is decided apart
+// Host's attention, the provider's turn and the program's own word go — the
+// rules the desktop composer and the phone's Chat both read. They mirror the
+// Host's prompt admission (`runtime_agent_prompt_admission` in hmux-host), so
+// a composer neither stays closed over a wait the Host admits through nor
+// offers Send over one it refuses; the Host still admits or refuses each
+// prompt. Whether the prompt takes input during a turn is decided apart
 // (`agentInputWhileWorking`). The module imports no store, i18n or React, so
 // the phone's build can share it.
 import type { HmuxStateInput } from "@/lib/agents/agentStateModel";
@@ -34,4 +34,24 @@ export function hostPromptTakesMessage(
 	programState: string | undefined,
 ): boolean {
 	return ATTENTION_LEAVES_PROMPT[attention] && programState !== "blocked";
+}
+
+/** What the Host reports about the provider's turn. */
+export interface HostTurnInput {
+	readonly activity: HmuxStateInput["activity"];
+	/** The provider's turn ended, but background work it started (child
+	 * agents, shells, monitors, scheduled wakeups) keeps it working. Older
+	 * Hosts omit it. */
+	readonly backgroundWork?: boolean;
+}
+
+/** Whether the provider's own turn runs. Background work it left running
+ * after its turn ended keeps the agent working, often for hours, but its
+ * turn is over: the Host grants that state only from the report that ended
+ * the turn, drops it when a turn starts, and admits a prompt over it as at
+ * an idle prompt, whatever the program last reported. During a turn the
+ * prompt takes a message only by its provider's rule for input while it
+ * works. */
+export function hostTurnRuns(runtime: HostTurnInput): boolean {
+	return runtime.activity === "working" && runtime.backgroundWork !== true;
 }

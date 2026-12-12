@@ -5,6 +5,7 @@ import type {
 } from "@/lib/qa/qaRuntimeErrorLedger";
 import type { terminalStableDiagnosticSnapshot } from "@/lib/terminal/qa/terminalStableDiagnostics";
 import type { WorkspaceTransitionSample } from "@/lib/workspace/performance/workspacePerformance";
+import type { WorkspaceEnergyEvidence } from "./energyWindows";
 import type { NativePaneFocusEvidence } from "./nativePaneFocus";
 import type { WorkspaceRetentionEvidence } from "./retention";
 import type { WorkspacePerformanceSashGeometryEvidence } from "./sashGeometry";
@@ -58,6 +59,7 @@ declare global {
 			sashTarget?: { readonly x: number; readonly y: number };
 			nativeFocus?: NativePaneFocusEvidence;
 			retention?: WorkspaceRetentionEvidence;
+			energy?: WorkspaceEnergyEvidence;
 			runtimeErrorScope?: QaRuntimeErrorCursor;
 			runtimeErrors?: QaRuntimeErrorSnapshot;
 		};

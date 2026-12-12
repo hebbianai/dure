@@ -206,6 +206,19 @@ describe("promptAdmission", () => {
   it("holds a second prompt until the first one sent during the turn shows", () => {
     expect(promptAdmission(working, { ...offered, unseen: true })).toBe("later");
   });
+
+  /** The Host admits a prompt there as at an idle prompt (#1203). */
+  it("takes a prompt now when only background work runs after the turn ended", () => {
+    const background = runtime({ activity: "working", backgroundWork: true });
+    for (const programStatus of ["done", "working", undefined] as const) {
+      for (const offer of [offered, { whileWorking: false, unseen: true }]) {
+        expect(promptAdmission(runtime({ ...background, programStatus }), offer)).toBe("idle");
+      }
+    }
+    // The chat still says the agent works, and a dialog still holds the text.
+    expect(agentReadiness(background)).toBe("working");
+    expect(promptAdmission(runtime({ ...background, programStatus: "blocked" }), offered)).toBe("later");
+  });
 });
 
 describe("refreshMark", () => {
@@ -492,8 +505,8 @@ describe("chatRows", () => {
         { role: "agent", text: "Done", truncated: true },
       ]),
     ).toEqual([
-      { role: "user", text: "Run the tests", truncated: false, images: [] },
-      { role: "agent", text: "Done", truncated: true, images: [] },
+      { role: "user", text: "Run the tests", truncated: false, images: [], files: [] },
+      { role: "agent", text: "Done", truncated: true, images: [], files: [] },
     ]);
   });
 
@@ -506,10 +519,28 @@ describe("chatRows", () => {
         { role: "user", text: "[Image #1] from an older computer" },
       ]),
     ).toEqual([
-      { role: "user", text: "why is this red? [Image #7]", truncated: false, images: [pasted] },
-      { role: "user", text: "", truncated: false, images: [pasted] },
-      { role: "user", text: "[Image #1] from an older computer", truncated: false, images: [] },
+      { role: "user", text: "why is this red? [Image #7]", truncated: false, images: [pasted], files: [] },
+      { role: "user", text: "", truncated: false, images: [pasted], files: [] },
+      { role: "user", text: "[Image #1] from an older computer", truncated: false, images: [], files: [] },
     ]);
+  });
+
+  it("names the files a person attached from the computer, out of the text, as the computer's chat does", () => {
+    // The computer's composers reference attached files by path
+    // (buildPromptWithAttachments); the phone cannot read those files, so it
+    // names each one.
+    const text = [
+      "This is what CI shows",
+      "",
+      "Read the attached image 1 before starting: /tmp/drop/0-ci.png",
+      "Read the attached image 2 before starting: /tmp/drop/1-build.log",
+    ].join("\n");
+    expect(chatRows([{ role: "user", text }, { role: "user", text: text.split("\n").slice(2).join("\n") }])).toEqual([
+      { role: "user", text: "This is what CI shows", truncated: false, images: [], files: ["0-ci.png", "1-build.log"] },
+      { role: "user", text: "", truncated: false, images: [], files: ["0-ci.png", "1-build.log"] },
+    ]);
+    // An agent's words are never read as attachments.
+    expect(chatRows([{ role: "agent", text }])[0]?.files).toEqual([]);
   });
 });
 

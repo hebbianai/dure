@@ -63,6 +63,36 @@ pub(crate) struct ParsedAgentPromptAdmission {
     /// The prompt across its sender's retries, for the prompts unsent input
     /// holds back.
     key: hmux_host::terminal_replay::AgentPromptKey,
+    /// The distinct messages an inbox wake's sender counted behind it.
+    messages: Option<hmux_host::terminal_replay::HeldMessages>,
+}
+
+/// The distinct messages an inbox wake's sender counted behind it, as the
+/// Host keeps them. The intent was validated, so the bounds hold.
+#[cfg(feature = "terminal-state-stream")]
+fn held_messages(
+    held: &terminal_state_protocol::HeldMessages,
+) -> hmux_host::terminal_replay::HeldMessages {
+    use terminal_state_protocol::held_messages_sender::Sender;
+    hmux_host::terminal_replay::HeldMessages {
+        count: u64::from(held.count),
+        senders: held
+            .senders
+            .iter()
+            .map(|sender| hmux_host::local_protocol::HeldMessageSender {
+                agent_id: match &sender.sender {
+                    Some(Sender::AgentId(agent_id)) => Some(agent_id.clone()),
+                    _ => None,
+                },
+                label: match &sender.sender {
+                    Some(Sender::Label(label)) => Some(label.clone()),
+                    _ => None,
+                },
+                decision_answer: matches!(sender.sender, Some(Sender::DecisionAnswer(_))),
+                messages: u64::from(sender.messages),
+            })
+            .collect(),
+    }
 }
 
 impl InputAdmission {
@@ -174,10 +204,17 @@ impl InputAdmission {
             }
             None => return Err(LEGACY_INITIAL_AGENT_PROMPT_CAPABILITY),
         };
+        let messages = match prompt.target.as_ref() {
+            Some(agent_prompt_input_intent::Target::ExistingConversation(target)) => {
+                target.held_messages.as_ref().map(held_messages)
+            }
+            _ => None,
+        };
         Ok(Self::AgentPrompt(ParsedAgentPromptAdmission {
             target,
             wait,
             key: hmux_host::terminal_replay::AgentPromptKey::of(&prompt.utf8),
+            messages,
         }))
     }
 
@@ -250,7 +287,16 @@ impl InputAdmission {
             return (reason, None);
         }
         // The refusal stands even if the presentation cannot be republished.
-        let held = host.hold_agent_prompt(fence, prompt.key).ok().flatten();
+        let held = host
+            .hold_agent_prompt(
+                fence,
+                hmux_host::terminal_replay::HeldAgentPrompt {
+                    key: prompt.key,
+                    messages: prompt.messages.clone(),
+                },
+            )
+            .ok()
+            .flatten();
         (OperationReceiptReason::UnsubmittedDraft, held)
     }
 
@@ -259,15 +305,17 @@ impl InputAdmission {
     /// unsubmitted draft, or an open question, approval prompt or dialog that
     /// its text would answer, an attention response finds its attention
     /// answered or replaced, or a draft resolution finds a different draft,
-    /// one the Host no longer counts, or keys a dialog would take. Agent
-    /// prompts recheck their own authority.
+    /// one the Host can no longer count or read, or keys a dialog would
+    /// take; an admitted draft resolution acts on the text the person saw
+    /// (`SessionHost::admit_draft_resolution`). Agent prompts recheck their
+    /// own authority.
     /// An open prompt refuses with the draft's reason: either way the
     /// terminal's input is the person's now, and the wire keeps one stable
     /// refusal that older clients already retry.
     #[cfg(feature = "terminal-state-stream")]
     pub(crate) fn refusal_before_first_byte(
         &self,
-        host: &SessionHost,
+        host: &mut SessionHost,
         fence: &SessionFence,
     ) -> Result<Option<OperationReceiptReason>, SessionHostError> {
         Ok(match self {
@@ -280,7 +328,7 @@ impl InputAdmission {
                 .then_some(OperationReceiptReason::AttentionChanged),
             Self::DraftResolution {
                 expected_draft_revision,
-            } => (!host.draft_resolution_admitted(fence, *expected_draft_revision)?)
+            } => (!host.admit_draft_resolution(fence, *expected_draft_revision)?)
                 .then_some(OperationReceiptReason::DraftChanged),
             Self::Ordinary | Self::AgentPrompt(_) => None,
         })

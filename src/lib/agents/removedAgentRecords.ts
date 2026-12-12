@@ -18,7 +18,6 @@ export type RemovedAgentRecordsHost = Pick<
 	| "sessionAgent"
 	| "sessionTitle"
 	| "sessionActivity"
-	| "sessionAgentPin"
 > &
 	Pick<ScmReviewStoreSlice, "diffComments" | "gitStatuses" | "gitStatusErrors">;
 
@@ -54,6 +53,5 @@ export function omitRemovedAgentRecords(
 		sessionAgent: omitRecordKeys(s.sessionAgent, sessionIds),
 		sessionTitle: omitRecordKeys(s.sessionTitle, sessionIds),
 		sessionActivity: omitRecordKeys(s.sessionActivity, sessionIds),
-		sessionAgentPin: omitRecordKeys(s.sessionAgentPin, sessionIds),
 	};
 }

@@ -135,11 +135,9 @@ export function storeMockFactory() {
 			},
 		],
 		sessionAgent: {},
-		sessionAgentPin: {},
 		sessionTitle: {},
 		setHmuxSessionMetadata: mocks.setHmuxSessionMetadata,
 		setSessionAgent: mocks.setSessionAgent,
-		setSessionAgentPin: mocks.setSessionAgentPin,
 		setSessionAgentRuntimeState: mocks.setSessionAgentRuntimeState,
 		beginSessionAgentRuntimeObservation: (sessionId: string) => {
 			const observation =
@@ -789,7 +787,6 @@ export function resetStructuredTerminalHarness(): void {
 	mocks.showErrorToast.mockClear();
 	mocks.setHmuxSessionMetadata.mockClear();
 	mocks.setSessionAgent.mockClear();
-	mocks.setSessionAgentPin.mockClear();
 	mocks.setSessionAgentRuntimeState.mockClear();
 	mocks.setSessionCwd.mockClear();
 	mocks.setSessionTitle.mockClear();

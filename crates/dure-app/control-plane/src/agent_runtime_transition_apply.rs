@@ -513,7 +513,7 @@ async fn observe_replayed_repair(
             let authority = transition.target_authority.as_ref().ok_or_else(|| {
                 super::BackendDispatchError::from("agent_runtime_repair_store_failed")
             })?;
-            transition_receipt(&selection, authority, Some(transition)).map_err(Into::into)
+            transition_receipt(&selection, authority, transition).map_err(Into::into)
         }
         AgentRuntimeTransitionStateV1::RepairRequired => Err(repair_required_error()),
         AgentRuntimeTransitionStateV1::Superseded => Err(superseded_error()),
@@ -602,20 +602,17 @@ pub(crate) async fn inspect_repair_intent(
     })
 }
 
+/// The receipt of a transition that has just applied its target: that
+/// target's authority still names the conversation the transition resumed.
 fn transition_receipt(
     selection: &AgentRuntimeSelectionV1,
     authority: &AgentRuntimeBindingAuthorityV1,
-    transition: Option<&AgentRuntimeTransitionRecordV1>,
+    transition: &AgentRuntimeTransitionRecordV1,
 ) -> Result<AgentRuntimeTransitionApplyReceiptV1, String> {
-    let receipt = runtime_receipt(selection, authority, transition)?;
-    match transition {
-        Some(transition) => authority
-            .validate_for_transition_target(selection, &transition.intent.provider_conversation_ref)
-            .map_err(store_error)?,
-        None => authority
-            .validate_for_selection(selection)
-            .map_err(store_error)?,
-    }
+    let receipt = runtime_receipt(selection, authority, Some(transition))?;
+    authority
+        .validate_for_transition_target(selection, &transition.intent.provider_conversation_ref)
+        .map_err(store_error)?;
     Ok(receipt)
 }
 
@@ -708,7 +705,7 @@ async fn stable_runtime_receipt(
     authority: &AgentRuntimeBindingAuthorityV1,
 ) -> Result<AgentRuntimeTransitionApplyReceiptV1, String> {
     let Some(operation_id) = selection.selected_by_operation_id.as_ref() else {
-        return transition_receipt(selection, authority, None);
+        return runtime_receipt(selection, authority, None);
     };
     if let Some(transition) = state
         .store
@@ -725,7 +722,11 @@ async fn stable_runtime_receipt(
         {
             return Err("agent_runtime_transition_commit_stale".into());
         }
-        return transition_receipt(selection, authority, Some(&transition));
+        // Commit checked the conversation the target resumed. Since then the
+        // live binding may follow a successor its Host verified (Claude's
+        // `/clear` or a continued session id, #747) without a new selection,
+        // so a stable read validates the binding against the selection only.
+        return runtime_receipt(selection, authority, Some(&transition));
     }
     let AgentRuntimeBindingAuthorityV1::NativeCli {
         authority: native_authority,

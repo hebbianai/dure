@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
 	imageTokenNumbers,
+	isShownImageFile,
 	THUMBNAIL_LAYOUT,
 	thumbnailBox,
 	withoutImageTokens,
@@ -68,5 +69,14 @@ describe("thumbnailBox", () => {
 		expect(thumbnailBox(desktop, 2)).toEqual(size(256, 128));
 		expect(thumbnailBox(desktop, 1)).toEqual(size(256, 128));
 		expect(thumbnailBox(phone, 1)).toEqual(size(256, 96));
+	});
+});
+
+describe("which attached files show as thumbnails", () => {
+	it("is the image types every client draws, by extension in any case", () => {
+		for (const name of ["shot.png", "photo.JPG", "a.jpeg", "loop.gif", "x.webp"])
+			expect(isShownImageFile(name), name).toBe(true);
+		for (const name of ["build.log", "diagram.svg", "scan.heic", "png", ".png", "notes"])
+			expect(isShownImageFile(name), name).toBe(false);
 	});
 });

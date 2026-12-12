@@ -81,7 +81,18 @@ export interface HmuxStructuredTerminalAttachReceipt {
 	session?: HmuxSessionSummary;
 }
 
-export type HmuxStructuredTerminalAccess = "read_only" | "writer";
+/** How a pane attaches. A pane on screen is a `writer`. `hidden` keeps the
+ * picture of a pane nobody can see about a second old: it delivers only the
+ * newest frame, once a second, and every other record as it arrives. Showing
+ * the pane replaces a `hidden` attachment with a writer. */
+export type HmuxStructuredTerminalAccess = "hidden" | "writer";
+/** What a structured attachment may see. `read_only` delivers every record
+ * without writing; `semantic` follows the agent's state without its screen,
+ * so the attachment delivers control records only. */
+export type HmuxStructuredTerminalAttachAccess =
+	| HmuxStructuredTerminalAccess
+	| "read_only"
+	| "semantic";
 
 function parseExactSessionTerminationReceipt(
 	expected: {
@@ -177,7 +188,7 @@ export const hmux = {
 		surfaceId: string;
 		sessionId: string;
 		workspaceId?: string;
-		access: HmuxStructuredTerminalAccess;
+		access: HmuxStructuredTerminalAttachAccess;
 	}) => {
 		const arguments_ = {
 			observerId: request.observerId,
@@ -201,7 +212,7 @@ export const hmux = {
 	attachRemoteStructuredTerminal: (request: {
 		observerId: string;
 		surfaceId: string;
-		access: HmuxStructuredTerminalAccess;
+		access: HmuxStructuredTerminalAttachAccess;
 		target: RemoteHmuxCatalogTargetV1;
 		session: RemoteHmuxCatalogSessionV1;
 	}) => {

@@ -16,6 +16,13 @@
  * 마법사이고, 하나라도 있으면 목록이며, 목록에서 '다른 장치와 페어링'은 그
  * 마법사의 2단계로 바로 간다. 파일을 가르면 이 전이가 어느 쪽에도 없는 세
  * 번째 곳으로 밀려난다.
+ *
+ * # When the backend hosts the hub
+ *
+ * Once this app has handed its phone connection to the Dure backend, the
+ * device list comes from there, and a failed read shows the failure instead
+ * of the wizard. When phones cannot connect at all, one notice stands in for
+ * the three states (`PhoneConnectionNotice`). `mobilePageBody` decides which.
  */
 
 import { ArrowRight, Plus, RotateCcw, Smartphone } from "lucide-react";
@@ -24,6 +31,10 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { DialogActionFooter } from "@/components/common/DialogActionFooter";
 import { useCopyFeedback } from "@/components/common/useCopyFeedback";
 import { PageTitle } from "@/components/settings/PageTitle";
+import {
+	MobileNotice,
+	PhoneConnectionNotice,
+} from "@/components/settings/PhoneConnectionNotice";
 import { QrImage } from "@/components/settings/QrImage";
 import { Button } from "@/components/ui/button";
 import {
@@ -35,6 +46,7 @@ import {
 } from "@/components/ui/dialog";
 import { ErrorText } from "@/components/ui/error-text";
 import { Segmented } from "@/components/ui/segmented";
+import { useHubHostState } from "@/lib/hub/useHubHostState";
 import { t } from "@/lib/i18n";
 import {
 	type HubDeviceRevokeFailure,
@@ -48,12 +60,12 @@ import {
 } from "@/lib/ipc";
 import {
 	type MobilePlatform,
+	type MobileStage,
 	MOBILE_INSTALL_URL,
+	mobilePageBody,
 	preferredPairingAddress,
 	splitAroundPlaceholder,
 } from "@/lib/settings/mobilePairing";
-
-type Stage = "install" | "pair";
 
 /**
  * 살아 있는 제안 하나.
@@ -69,13 +81,16 @@ interface Offer {
 }
 
 export function MobileConnectivityPage() {
+	const host = useHubHostState();
 	const [devices, setDevices] = useState<PairedDevice[]>([]);
 	/** 목록을 한 번은 읽었는지. 읽기 전에 마법사를 그리면 등록된 폰이 있는
 	 *  사람에게 화면이 한 번 깜빡인 뒤 목록으로 바뀐다. */
 	const [loaded, setLoaded] = useState(false);
 	/** 사람이 직접 연 단계. 없으면 기기 유무가 정한다. */
-	const [stage, setStage] = useState<Stage | undefined>();
+	const [stage, setStage] = useState<MobileStage | undefined>();
 	const [error, setError] = useState<string | undefined>();
+	/** Why the last device read failed. */
+	const [readError, setReadError] = useState<string | undefined>();
 	const [offer, setOffer] = useState<Offer | undefined>();
 	const [offerError, setOfferError] = useState<string | undefined>();
 	const [revokeFailure, setRevokeFailure] = useState<
@@ -101,11 +116,12 @@ export function MobileConnectivityPage() {
 			const paired = await hubDevices();
 			if (!alive.current) return paired;
 			setDevices(paired);
+			setReadError(undefined);
 			setLoaded(true);
 			return paired;
 		} catch (cause) {
 			if (alive.current) {
-				setError(String(cause));
+				setReadError(String(cause));
 				setLoaded(true);
 			}
 			return undefined;
@@ -114,11 +130,15 @@ export function MobileConnectivityPage() {
 
 	useEffect(() => {
 		alive.current = true;
-		void load();
 		return () => {
 			alive.current = false;
 		};
-	}, [load]);
+	}, []);
+
+	// The list lives where the hub does, so a handover reads it again.
+	useEffect(() => {
+		void load();
+	}, [load, host.route]);
 
 	/**
 	 * 제안 하나를 만든다.
@@ -212,13 +232,22 @@ export function MobileConnectivityPage() {
 		})();
 	};
 
-	const view: Stage | "devices" = stage ?? (devices.length > 0 ? "devices" : "install");
+	const body = mobilePageBody({
+		host,
+		stage,
+		loaded,
+		deviceCount: devices.length,
+		readFailed: readError !== undefined,
+	});
 
 	return (
 		<>
 			<PageTitle title={t("settings.mobilePairing.title")} desc={t("settings.mobile.subtitle")} />
-			{error && <ErrorText className="text-sm">{error}</ErrorText>}
-			{revokeFailure && (
+			{host.notice && <PhoneConnectionNotice notice={host.notice} />}
+			{body !== "notice" && body !== "readFailed" && (error ?? readError) && (
+				<ErrorText className="text-sm">{error ?? readError}</ErrorText>
+			)}
+			{body !== "notice" && revokeFailure && (
 				<Alert icon={false} tone="warn" role="alert" className="grid gap-2 text-sm">
 					<div className="grid gap-1">
 						<p className="font-medium">
@@ -257,14 +286,25 @@ export function MobileConnectivityPage() {
 					</div>
 				</Alert>
 			)}
-			{!loaded && view !== "pair" ? null : view === "devices" ? (
+			{body === "notice" || body === "loading" ? null : body === "readFailed" ? (
+				<MobileNotice
+					sentence={t("settings.mobile.devices.readFailed")}
+					details={readError}
+					action={{
+						label: t("common.retry"),
+						run: async () => {
+							await load();
+						},
+					}}
+				/>
+			) : body === "devices" ? (
 				<DeviceList
 					devices={devices}
 					onAdd={() => setStage("pair")}
 					onRevoke={revoke}
 					revoking={revoking}
 				/>
-			) : view === "install" ? (
+			) : body === "install" ? (
 				<InstallStep onContinue={() => setStage("pair")} />
 			) : (
 				<PairStep
@@ -558,17 +598,13 @@ function DeviceList({
 						className="flex items-center gap-3 border-b border-border px-4 py-3.5 last:border-b-0"
 					>
 						<Smartphone className="size-4 shrink-0 text-muted-foreground" />
-						<div className="flex min-w-0 flex-1 flex-col gap-1">
-							<span className="truncate text-sm font-medium text-foreground">
-								{device.label}
-							</span>
-							{/* 시안은 여기에 "iOS 18.4 · 방금 연결"을 적는다. 허브는 기기의
-							    플랫폼도 마지막 연결 시각도 기록하지 않으므로, 지어내는 대신
-							    실제로 가진 사실 — 그 기기의 id — 를 적는다. */}
-							<span data-selectable className="truncate font-mono text-xs text-muted-foreground">
-								{device.device_id}
-							</span>
-						</div>
+						{/* The mockup reads "iOS 18.4 · just connected" here, but the
+						    hub records neither the platform nor a time. A long id is
+						    no help where a name will do (#1351), so the name stands
+						    alone; the id stays only in the Remove call. */}
+						<span className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">
+							{device.label}
+						</span>
 						<button
 							type="button"
 							onClick={() => onRevoke(device.device_id)}

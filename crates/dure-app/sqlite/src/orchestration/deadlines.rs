@@ -40,7 +40,7 @@ pub(crate) async fn expire(
                 .map_err(|_| corrupt())?,
         };
         match store
-            .transact(&authority, |state| {
+            .transact(&authority, Scope::Authority, |state| {
                 let changed = state.expire_dispatch_deadlines(now_ms)?;
                 Ok((changed, changed > 0))
             })

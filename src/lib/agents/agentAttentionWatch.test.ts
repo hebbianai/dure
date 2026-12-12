@@ -394,6 +394,62 @@ describe("deriveAttentionResolution", () => {
     expect(followed.bumps).toEqual([]);
   });
 
+  it("announces a provider notice a switched Agent's new session opens on", () => {
+    // An account switch or a recovery move replaces the session: a new
+    // terminal epoch whose Host counts attentions from the start again.
+    const notice = (terminalEpoch: string) => ({
+      terminalEpoch,
+      lifecycle: "running" as const,
+      activity: "waiting" as const,
+      attention: "input_required" as const,
+      attentionId: "attention-1",
+      inputReason: "terminal_dialog" as const,
+    });
+    const before = deriveAttentionResolution(
+      prev({ a: "working" }),
+      [src("a", { heuristic: "waiting", hmux: notice("terminal-old") })],
+      {},
+    );
+    expect(before.bumps).toEqual([
+      { agentId: "a", kind: "input", eventId: "hmux:sess-a:terminal-old:attention:attention-1" },
+    ]);
+    const moved = (tiers: Partial<AgentAttentionSource["tiers"]>) => ({
+      ...src("a", tiers),
+      sessionId: "sess-a-moved",
+    });
+    const moving = deriveAttentionResolution(
+      prev({ a: "input" }),
+      [
+        moved({
+          hmux: {
+            terminalEpoch: "terminal-new",
+            lifecycle: "starting",
+            activity: "working",
+            attention: "none",
+          },
+        }),
+      ],
+      {},
+      { approvalSignatures: before.approvalSignatures },
+    );
+    expect(moving.displayStates.a).toBe("connecting");
+    expect(moving.bumps).toEqual([]);
+    const opened = deriveAttentionResolution(
+      prev({ a: "connecting" }),
+      [moved({ heuristic: "waiting", hmux: notice("terminal-new") })],
+      {},
+      { approvalSignatures: moving.approvalSignatures },
+    );
+    expect(opened.displayStates.a).toBe("input");
+    expect(opened.bumps).toEqual([
+      {
+        agentId: "a",
+        kind: "input",
+        eventId: "hmux:sess-a-moved:terminal-new:attention:attention-1",
+      },
+    ]);
+  });
+
   it("provider 사건發 input_required는 그대로 알린다 (턴 사실)", () => {
     const r = deriveAttentionResolution(
       prev({ a: "working" }),

@@ -832,7 +832,9 @@ pub(crate) async fn remote_hmux_catalog(
 ) -> Result<RemoteHmuxCatalogReceipt, String> {
     let target = RemoteHmuxTargetRequest::from(&request);
     let host_id = target.host_id.clone();
-    let sessions = tauri::async_runtime::spawn_blocking(move || list_remote_sessions(&target))
+    let sessions = tauri::async_runtime::spawn_blocking(move || {
+        list_remote_sessions(&target, CATALOG_TIMEOUT)
+    })
     .await
     .map_err(|error| format!("remote_hmux_catalog_task_failed: {error}"))??;
     Ok(RemoteHmuxCatalogReceipt {
@@ -874,9 +876,10 @@ pub(crate) async fn remote_hmux_provision(
 
 fn list_remote_sessions(
     target: &RemoteHmuxTargetRequest,
+    within: Duration,
 ) -> Result<Vec<RemoteCatalogSession>, String> {
     let started = Instant::now();
-    let remaining = || CATALOG_TIMEOUT.saturating_sub(started.elapsed());
+    let remaining = || within.saturating_sub(started.elapsed());
     // The compatibility config (a second key-file read) is built only for a
     // box whose gateway predates the facts protocol.
     match list_sessions_with_facts_over_ssh(build_config(target)?, remaining()) {
@@ -890,9 +893,12 @@ fn list_remote_sessions(
 }
 
 pub(crate) fn hub_remote_catalog(
-    host: &crate::hub::layout::RemoteHost,
+    host: &dure_phone_hub::layout::RemoteHost,
+    within: Duration,
 ) -> Result<Vec<RemoteCatalogSession>, String> {
-    list_remote_sessions(&hub_remote_target(host)?)
+    let until = Instant::now() + within;
+    let target = hub_remote_target(host)?;
+    list_remote_sessions(&target, until.saturating_duration_since(Instant::now()))
 }
 
 /// Asks a box the hub can reach what version control says about one session.
@@ -903,7 +909,7 @@ pub(crate) fn hub_remote_catalog(
 /// that box with the connection it already holds. The phone never names a host,
 /// a path, or a revision — the same bound the gateway request itself keeps.
 pub(crate) fn hub_remote_source_control(
-    host: &crate::hub::layout::RemoteHost,
+    host: &dure_phone_hub::layout::RemoteHost,
     request_id: String,
     session_id: String,
     workspace_id: String,
@@ -938,7 +944,7 @@ pub(crate) fn hub_remote_source_control(
 /// copies of one rule drift, and the copy that matters is the one standing next
 /// to the repository.
 pub(crate) fn hub_remote_file_diff(
-    host: &crate::hub::layout::RemoteHost,
+    host: &dure_phone_hub::layout::RemoteHost,
     request_id: String,
     session_id: String,
     workspace_id: String,
@@ -961,7 +967,7 @@ pub(crate) fn hub_remote_file_diff(
 }
 
 pub(crate) fn hub_remote_gateway_config(
-    host: &crate::hub::layout::RemoteHost,
+    host: &dure_phone_hub::layout::RemoteHost,
     writable: bool,
 ) -> Result<SshExecConfig, String> {
     let config = build_config(&hub_remote_target(host)?)?;
@@ -973,17 +979,20 @@ pub(crate) fn hub_remote_gateway_config(
 }
 
 fn hub_remote_target(
-    host: &crate::hub::layout::RemoteHost,
+    host: &dure_phone_hub::layout::RemoteHost,
 ) -> Result<RemoteHmuxTargetRequest, String> {
+    let Some(ssh) = &host.ssh else {
+        return Err(format!("This computer has no SSH address for {}", host.name));
+    };
     Ok(RemoteHmuxTargetRequest {
         host_id: host.id.clone(),
-        host: host.host.clone(),
-        port: host.port,
-        user: host.user.clone(),
-        auth: host.auth.clone(),
-        secret_id: host.secret_id.clone(),
-        key_path: host.key_path.clone(),
-        host_key_fingerprints: known_host_fingerprints(&host.host, host.port)?,
+        host: ssh.host.clone(),
+        port: ssh.port,
+        user: ssh.user.clone(),
+        auth: ssh.auth.clone(),
+        secret_id: ssh.secret_id.clone(),
+        key_path: ssh.key_path.clone(),
+        host_key_fingerprints: known_host_fingerprints(&ssh.host, ssh.port)?,
     })
 }
 
@@ -1890,7 +1899,7 @@ pub(crate) async fn remote_hmux_structured_terminal_attach(
                 host_id,
                 session,
                 ssh,
-                request.access.into(),
+                request.access,
             )
         },
     )
@@ -1998,9 +2007,7 @@ fn known_host_fingerprints(host: &str, port: u16) -> Result<Vec<String>, String>
         fingerprints.extend(fingerprints_from_known_hosts_search(&output.stdout)?);
     }
     if !enrolled {
-        return Err(format!(
-            "remote_hmux_host_untrusted: {lookup} has no enrolled known_hosts key"
-        ));
+        return Err(unenrolled_host_error(host, port, &lookup));
     }
     if fingerprints.is_empty() {
         return Err(format!(
@@ -2008,6 +2015,20 @@ fn known_host_fingerprints(host: &str, port: u16) -> Result<Vec<String>, String>
         ));
     }
     Ok(fingerprints.into_iter().collect())
+}
+
+/// Dure never trusts a host key on first use, so the way in is OpenSSH's own
+/// prompt, where a person compares the key before accepting it.
+fn unenrolled_host_error(host: &str, port: u16, lookup: &str) -> String {
+    let connect = if port == 22 {
+        format!("ssh {host}")
+    } else {
+        format!("ssh -p {port} {host}")
+    };
+    format!(
+        "remote_hmux_host_untrusted: {lookup} has no enrolled known_hosts key. \
+         Connect once with `{connect}`, check and accept its host key, then try again"
+    )
 }
 
 /// The known_hosts files OpenSSH trusts on this machine: its defaults plus
@@ -2170,6 +2191,21 @@ mod tests {
                 initial_prompt_accepted: false,
             },
         )
+    }
+
+    /// A box known by name alone is out of reach, and the phone is told so
+    /// by name, before any SSH is tried.
+    #[test]
+    fn a_box_with_no_ssh_address_is_refused_by_name() {
+        let named = dure_phone_hub::layout::RemoteHost {
+            id: "box-1".into(),
+            name: "Gate".into(),
+            ssh: None,
+        };
+        assert_eq!(
+            hub_remote_target(&named).err().as_deref(),
+            Some("This computer has no SSH address for Gate")
+        );
     }
 
     #[test]
@@ -2591,6 +2627,19 @@ mod tests {
         assert_eq!(
             user_known_hosts_files(home, None),
             vec![home.join(".ssh/known_hosts"), home.join(".ssh/known_hosts2")]
+        );
+    }
+
+    #[test]
+    fn an_unenrolled_host_names_the_ssh_command_that_enrols_its_key() {
+        assert_eq!(
+            unenrolled_host_error("example.test", 22, "example.test"),
+            "remote_hmux_host_untrusted: example.test has no enrolled known_hosts key. \
+             Connect once with `ssh example.test`, check and accept its host key, then try again"
+        );
+        assert!(
+            unenrolled_host_error("example.test", 2222, "[example.test]:2222")
+                .contains("`ssh -p 2222 example.test`")
         );
     }
 

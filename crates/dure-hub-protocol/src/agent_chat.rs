@@ -168,6 +168,13 @@ pub enum AgentChatItem {
         /// The text was longer than [`MAX_AGENT_CHAT_TEXT_BYTES`] and was cut.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         truncated: bool,
+        /// A person's message the agent has and has not taken up yet: work of
+        /// its own, such as a background task's report or a long tool call,
+        /// runs ahead of it. Only the newest page says so; a page read with
+        /// `before` and rows a phone kept from an earlier answer do not.
+        /// Absent from older desktops, and an older phone ignores it.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        held: bool,
     },
     /// A tool call, by name and state only.
     Tool {
@@ -206,6 +213,12 @@ impl AgentChatItem {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AgentChatTurn {
     pub turn_id: String,
+    /// The agent has not taken up the turn's own message yet
+    /// ([`AgentChatItem::Message`]'s `held`), even when that message is above
+    /// the page: nothing is responding to it yet. Absent from older desktops,
+    /// and an older phone ignores it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub held: bool,
 }
 
 /// One choice of a question.
@@ -641,6 +654,7 @@ mod tests {
             role: AgentChatRole::Agent,
             text: text.to_string(),
             truncated: false,
+            held: false,
         }
     }
 
@@ -653,6 +667,7 @@ mod tests {
             latest: 9,
             turn: Some(AgentChatTurn {
                 turn_id: "turn-1".to_string(),
+                held: false,
             }),
             live_text: None,
             pending: vec![
@@ -861,6 +876,49 @@ mod tests {
         })
         .expect("to value");
         assert_eq!(offered["watch"], serde_json::json!(true));
+    }
+
+    /// A held message and turn cross only when held, so an older desktop's
+    /// answer reads as nothing held, and an older phone, which ignores a
+    /// field it does not know, reads a newer desktop's answer as before.
+    #[test]
+    fn held_is_optional_both_ways() {
+        let older = serde_json::json!({
+            "kind": "message", "sequence": 4, "role": "user", "text": "Fix the build",
+        });
+        let read: AgentChatItem = serde_json::from_value(older.clone()).expect("reads");
+        assert_eq!(serde_json::to_value(&read).expect("to value"), older);
+        let AgentChatItem::Message { held, .. } = read else {
+            panic!("not a message: {read:?}");
+        };
+        assert!(!held);
+        let turn: AgentChatTurn =
+            serde_json::from_value(serde_json::json!({"turn_id": "turn-1"})).expect("reads");
+        assert!(!turn.held);
+
+        let newer = serde_json::to_value(AgentChatTimeline {
+            items: vec![AgentChatItem::Message {
+                sequence: 4,
+                role: AgentChatRole::User,
+                text: "Fix the build".to_string(),
+                truncated: false,
+                held: true,
+            }],
+            turn: Some(AgentChatTurn {
+                turn_id: "turn-1".to_string(),
+                held: true,
+            }),
+            ..timeline(Vec::new())
+        })
+        .expect("to value");
+        assert_eq!(newer["items"][0]["held"], serde_json::json!(true));
+        assert_eq!(newer["turn"]["held"], serde_json::json!(true));
+        let later: AgentChatItem = serde_json::from_value(serde_json::json!({
+            "kind": "message", "sequence": 4, "role": "user", "text": "Fix the build",
+            "a_later_field": true,
+        }))
+        .expect("an unknown field is ignored");
+        assert_eq!(later.sequence(), Some(4));
     }
 
     #[test]

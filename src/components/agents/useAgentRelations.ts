@@ -11,6 +11,7 @@ import {
 	type AgentRelationFacts,
 	agentRelationFactsOf,
 	agentRelationsOf,
+	agentRelationsOfState,
 } from "@/lib/agents/relations/agentRelationFacts";
 import {
 	type AgentRelationSummary,
@@ -18,6 +19,7 @@ import {
 	summarizeAgentRelations,
 } from "@/lib/agents/relations/agentRelations";
 import { shellRelationNodeIndexOf } from "@/lib/agents/relations/shellRelationNodes";
+import { paneRelationKey } from "@/lib/agents/relations/workersWithoutPane";
 import { useStore } from "@/store";
 
 /** Who manages whom among the window's Agents and plain shell rows. The
@@ -27,6 +29,34 @@ export function useAgentRelations(): AgentRelations {
 	const agents = useStore((state) => state.agents);
 	const shells = useStore(shellRelationNodeIndexOf);
 	return useMemo(() => agentRelationsOf({ agents, shells }), [agents, shells]);
+}
+
+const NONE: readonly string[] = [];
+
+/** The relation node a pane stands for: its Agent, or the shell node a
+ * plain shell pane shows (paneRelationKey). */
+export function usePaneRelationKey(pane: {
+	readonly desktopId: string;
+	readonly panelId: string;
+	readonly agentId?: string;
+}): string | undefined {
+	const { desktopId, panelId, agentId } = pane;
+	return useStore((state) =>
+		paneRelationKey(shellRelationNodeIndexOf(state), {
+			desktopId,
+			panelId,
+			agentId,
+		}),
+	);
+}
+
+/** Who `key` manages directly, in start order: an Agent's id or a shell
+ * node's key. The caller re-renders when that list changes, not on every
+ * Agent edit. */
+export function useAgentsManagedBy(key: string | undefined): readonly string[] {
+	return useStore((state) =>
+		key === undefined ? NONE : agentRelationsOfState(state).managedBy(key),
+	);
 }
 
 type Summaries = ReadonlyMap<string, AgentRelationSummary>;

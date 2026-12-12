@@ -5,6 +5,7 @@
 //! generation, then corroborate its UUID and cwd against the transcript. No
 //! latest-file or interactive-picker inference is accepted.
 
+use dure_provider_profile::transcript::claude_project_key;
 use serde::Deserialize;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read};
@@ -47,7 +48,8 @@ struct TranscriptRecord {
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct ProcessStartEvidence {
     unix_ms: u64,
-    utc_label: String,
+    /// The process start as Claude writes it in `procStart`.
+    claude_label: String,
 }
 
 pub(super) fn exact_conversation(
@@ -91,7 +93,7 @@ fn exact_conversation_from_state(
         "conversation_identity_required: Claude projects root is not available yet".to_string()
     })?;
     let project_root = owned_real_directory_if_present(
-        &projects_root.join(encode_cwd(expected_cwd)),
+        &projects_root.join(claude_project_key(&expected_cwd.to_string_lossy())),
         "Claude project",
     )?
     .ok_or_else(|| {
@@ -231,7 +233,7 @@ fn validate_live_session(
     if session.pid != provider_pid
         || session_cwd != expected_cwd
         || !valid_conversation_id(&session.session_id)
-        || session.proc_start != process_start.utc_label
+        || session.proc_start != process_start.claude_label
         || registered_before_process
         || session.kind != "interactive"
         || session.entrypoint != "cli"
@@ -332,19 +334,6 @@ fn validate_transcript(
     }
 }
 
-fn encode_cwd(cwd: &Path) -> String {
-    cwd.to_string_lossy()
-        .chars()
-        .map(|character| {
-            if character.is_ascii_alphanumeric() {
-                character
-            } else {
-                '-'
-            }
-        })
-        .collect()
-}
-
 fn valid_conversation_id(value: &str) -> bool {
     value.len() == 36
         && value.bytes().enumerate().all(|(index, byte)| {
@@ -357,9 +346,23 @@ fn valid_conversation_id(value: &str) -> bool {
 }
 
 fn process_start_evidence(process_start_time: u64) -> Result<ProcessStartEvidence, String> {
-    let unix_ms = process_start_unix_ms(process_start_time).ok_or_else(|| {
+    let unix_ms = hebbian_process_sampler::process_start_unix_ms(process_start_time).ok_or_else(|| {
         "conversation_identity_process_unverified: provider start time is unavailable".to_string()
     })?;
+    // On Linux Claude records the kernel's start ticks (`/proc/<pid>/stat`),
+    // which the sampler reports as they are; elsewhere, the start in UTC.
+    let claude_label = if cfg!(target_os = "linux") {
+        process_start_time.to_string()
+    } else {
+        utc_label(unix_ms)?
+    };
+    Ok(ProcessStartEvidence {
+        unix_ms,
+        claude_label,
+    })
+}
+
+fn utc_label(unix_ms: u64) -> Result<String, String> {
     let seconds = libc::time_t::try_from(unix_ms / 1_000).map_err(|_| {
         "conversation_identity_process_unverified: provider start time is invalid".to_string()
     })?;
@@ -387,48 +390,16 @@ fn process_start_evidence(process_start_time: u64) -> Result<ProcessStartEvidenc
         .ok_or_else(|| {
             "conversation_identity_process_unverified: provider start time is invalid".to_string()
         })?;
-    Ok(ProcessStartEvidence {
-        unix_ms,
-        utc_label: format!(
-            "{weekday} {month} {:>2} {:02}:{:02}:{:02} {}",
-            broken_down.tm_mday,
-            broken_down.tm_hour,
-            broken_down.tm_min,
-            broken_down.tm_sec,
-            broken_down.tm_year + 1900
-        ),
-    })
+    Ok(format!(
+        "{weekday} {month} {:>2} {:02}:{:02}:{:02} {}",
+        broken_down.tm_mday,
+        broken_down.tm_hour,
+        broken_down.tm_min,
+        broken_down.tm_sec,
+        broken_down.tm_year + 1900
+    ))
 }
 
-#[cfg(any(target_os = "macos", target_os = "ios"))]
-pub(crate) fn process_start_unix_ms(process_start_time: u64) -> Option<u64> {
-    process_start_time.checked_div(1_000)
-}
-
-#[cfg(target_os = "linux")]
-pub(crate) fn process_start_unix_ms(process_start_time: u64) -> Option<u64> {
-    let boot_seconds = fs::read_to_string("/proc/stat")
-        .ok()?
-        .lines()
-        .find_map(|line| line.strip_prefix("btime "))?
-        .parse::<u64>()
-        .ok()?;
-    // SAFETY: sysconf reads a process-global constant and has no pointer args.
-    let ticks_per_second = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
-    let ticks_per_second = u64::try_from(ticks_per_second)
-        .ok()
-        .filter(|value| *value > 0)?;
-    boot_seconds.checked_mul(1_000)?.checked_add(
-        process_start_time
-            .checked_mul(1_000)?
-            .checked_div(ticks_per_second)?,
-    )
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux")))]
-pub(crate) fn process_start_unix_ms(_process_start_time: u64) -> Option<u64> {
-    None
-}
 
 #[cfg(test)]
 mod tests {
@@ -438,14 +409,16 @@ mod tests {
     fn process_start() -> ProcessStartEvidence {
         ProcessStartEvidence {
             unix_ms: 1_785_332_411_000,
-            utc_label: "Wed Jul 29 13:40:11 2026".into(),
+            claude_label: "Wed Jul 29 13:40:11 2026".into(),
         }
     }
 
     fn fixture(temp: &tempfile::TempDir, pid: u32, conversation_id: &str, cwd: &Path) -> PathBuf {
         let claude_home = temp.path().join(".claude");
         let sessions = claude_home.join("sessions");
-        let project = claude_home.join("projects").join(encode_cwd(cwd));
+        let project = claude_home
+            .join("projects")
+            .join(claude_project_key(&cwd.to_string_lossy()));
         fs::create_dir_all(&sessions).unwrap();
         fs::create_dir_all(&project).unwrap();
         fs::write(
@@ -455,7 +428,7 @@ mod tests {
                 "sessionId": conversation_id,
                 "cwd": cwd,
                 "startedAt": process_start().unix_ms + 2_000,
-                "procStart": process_start().utc_label,
+                "procStart": process_start().claude_label,
                 "kind": "interactive",
                 "entrypoint": "cli"
             }))
@@ -625,7 +598,7 @@ mod tests {
         let claude_home = fixture(&temp, pid, id, &cwd);
         let transcript = claude_home
             .join("projects")
-            .join(encode_cwd(&cwd))
+            .join(claude_project_key(&cwd.to_string_lossy()))
             .join(format!("{id}.jsonl"));
         fs::write(
             transcript,
@@ -658,7 +631,12 @@ mod tests {
         let pid = 42_424;
         let id = "ea790d0c-6e9b-4b65-aab1-cc93b09ca073";
         let claude_home = fixture(&temp, pid, id, &cwd);
-        fs::remove_dir_all(claude_home.join("projects").join(encode_cwd(&cwd))).unwrap();
+        fs::remove_dir_all(
+            claude_home
+                .join("projects")
+                .join(claude_project_key(&cwd.to_string_lossy())),
+        )
+        .unwrap();
 
         let error =
             exact_conversation_from_state(&claude_home, pid, &cwd, &process_start()).unwrap_err();
@@ -700,7 +678,9 @@ mod tests {
         let pid = 42_424;
         let id = "ea790d0c-6e9b-4b65-aab1-cc93b09ca073";
         let claude_home = fixture(&temp, pid, id, &cwd);
-        let project = claude_home.join("projects").join(encode_cwd(&cwd));
+        let project = claude_home
+            .join("projects")
+            .join(claude_project_key(&cwd.to_string_lossy()));
         fs::remove_dir_all(&project).unwrap();
         fs::write(&project, b"not a directory").unwrap();
 
@@ -722,7 +702,9 @@ mod tests {
         let pid = 42_424;
         let id = "ea790d0c-6e9b-4b65-aab1-cc93b09ca073";
         let claude_home = fixture(&temp, pid, id, &cwd);
-        let project = claude_home.join("projects").join(encode_cwd(&cwd));
+        let project = claude_home
+            .join("projects")
+            .join(claude_project_key(&cwd.to_string_lossy()));
         let elsewhere = temp.path().join("elsewhere");
         fs::rename(&project, &elsewhere).unwrap();
         std::os::unix::fs::symlink(&elsewhere, &project).unwrap();
@@ -736,6 +718,19 @@ mod tests {
         );
     }
 
+    /// `procStart` of records Claude Code 2.1.337 wrote: the start ticks of
+    /// `/proc/<pid>/stat` on Linux, the start in UTC on macOS.
+    #[test]
+    fn the_start_is_labeled_as_claude_records_it() {
+        let (start_time, recorded) = if cfg!(target_os = "linux") {
+            (292_019_188, "292019188")
+        } else {
+            (1_796_541_132_000_000, "Sun Dec  6 07:12:12 2026")
+        };
+
+        assert_eq!(process_start_evidence(start_time).unwrap().claude_label, recorded);
+    }
+
     #[test]
     fn stale_pid_registry_generation_fails_closed() {
         let temp = tempfile::tempdir().unwrap();
@@ -747,7 +742,7 @@ mod tests {
         let claude_home = fixture(&temp, pid, id, &cwd);
         let stale = ProcessStartEvidence {
             unix_ms: process_start().unix_ms + 60_000,
-            utc_label: "Wed Jul 29 13:41:11 2026".into(),
+            claude_label: "Wed Jul 29 13:41:11 2026".into(),
         };
 
         let error = exact_conversation_from_state(&claude_home, pid, &cwd, &stale).unwrap_err();
@@ -766,7 +761,7 @@ mod tests {
         let claude_home = fixture(&temp, pid, id, &cwd);
         let transcript = claude_home
             .join("projects")
-            .join(encode_cwd(&cwd))
+            .join(claude_project_key(&cwd.to_string_lossy()))
             .join(format!("{id}.jsonl"));
         fs::write(
             transcript,

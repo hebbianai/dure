@@ -995,6 +995,7 @@ async fn stale_and_concurrent_decision_answers_fail_closed() {
             option_ids: vec![reference("local", OptionId::new)],
         },
         answered_at_ms: 1_500,
+        sender: None,
     };
     service.answer(first.clone()).await.unwrap();
 
@@ -1033,6 +1034,7 @@ async fn answer_and_completion_each_commit_canonical_state_and_events_together()
             reply_capability: capability("capability.reply.decision-1"),
             answer: DecisionAnswer::Select { option_ids: vec![] },
             answered_at_ms: 2_000,
+            sender: None,
         })
         .await
         .unwrap();
@@ -1770,6 +1772,7 @@ async fn run_conformance(
         reply_capability: capability("capability.reply.decision-1"),
         answer: DecisionAnswer::Select { option_ids: vec![] },
         answered_at_ms: 2_000,
+        sender: None,
     };
     let answered = service.answer(answer_request.clone()).await.unwrap();
     assert_eq!(answered.dispatch_state, DispatchState::Active);

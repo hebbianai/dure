@@ -30,6 +30,7 @@ pub(super) fn prepare_managed_create_request(
         workspace_id,
         provider_id,
         conversation_id,
+        account_moved,
         initial_prompt,
         permission_mode,
         credential_id,
@@ -65,13 +66,14 @@ pub(super) fn prepare_managed_create_request(
         return Err("managed Hmux cwd must be a directory".to_string());
     }
     let path_supplement = crate::managed_hooks::managed_launch_path_supplement(&provider_id, &cwd);
-    let launch_command = crate::managed_hooks::prepare_managed_exec(
-        &provider_id,
-        &command,
-        &provider_state_environment,
-        &cwd,
-        path_supplement.as_deref(),
-    )?;
+    let exec_context = crate::managed_hooks::ManagedExecContext {
+        provider_state_environment: &provider_state_environment,
+        cwd: &cwd,
+        path_supplement: path_supplement.as_deref(),
+        account_moved,
+    };
+    let launch_command =
+        crate::managed_hooks::prepare_managed_exec(&provider_id, &command, &exec_context)?;
     let shell = std::env::var_os("SHELL")
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
@@ -81,9 +83,7 @@ pub(super) fn prepare_managed_create_request(
         permission_mode,
         credential_id.clone(),
         &shell,
-        &cwd,
-        &provider_state_environment,
-        path_supplement.as_deref(),
+        &exec_context,
     )?;
     let create_request = |command| {
         ManagedCreateRequest::new(
@@ -397,6 +397,7 @@ mod tests {
 
         let prepared = prepare_managed_create_request(ManagedCreateLaunch {
             replace_current: true,
+            account_moved: false,
             idempotency_key: "resume-create".to_string(),
             session_id: "resume-session".to_string(),
             workspace_id: "resume-workspace".to_string(),

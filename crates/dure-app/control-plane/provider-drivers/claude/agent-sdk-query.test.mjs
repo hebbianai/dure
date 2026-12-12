@@ -22,12 +22,17 @@ import { createSharedClaudeSdkHost } from "./shared-sdk-host.mjs";
 
 const SESSION_ID = "11111111-2222-4333-8444-555555555555";
 const DCH1_EVENT_MAX_BYTES = 64 * 1024;
+// The fixture CLI stands in for the pinned runtime: the artifact, every
+// factory and every scripted session report the pinned SDK's versions.
+const { claudeCodeVersion: CLAUDE_CODE_VERSION, sdkVersion: SDK_VERSION } = (
+	await loadPinnedClaudeSdkRuntime()
+).metadata;
 const runtimeFixtureRoot = fs.mkdtempSync(path.join(os.tmpdir(), "dure-agent-sdk-runtime-"));
 fs.chmodSync(runtimeFixtureRoot, 0o700);
 const runtimeArtifact = await installClaudeRuntimeArtifact({
-	claudeCodeVersion: "2.1.234",
+	claudeCodeVersion: CLAUDE_CODE_VERSION,
 	runtimeRoot: path.join(runtimeFixtureRoot, "managed"),
-	sdkVersion: "0.3.234",
+	sdkVersion: SDK_VERSION,
 	sourceExecutable: path.resolve(
 		path.dirname(fileURLToPath(import.meta.url)),
 		"../../tests/fixtures/fake-claude-agent-sdk-cli.mjs",
@@ -132,7 +137,7 @@ function binding(index = 1, providerSessionId = SESSION_ID) {
 function initializationMessage(prepared) {
 	return {
 		apiKeySource: "none",
-		claude_code_version: "2.1.234",
+		claude_code_version: CLAUDE_CODE_VERSION,
 		cwd: prepared.cwd,
 		mcp_servers: [],
 		model: "claude-sonnet-4-6",
@@ -351,7 +356,7 @@ function scriptedQuery(
 			cwd: options.cwd,
 				env: {
 					...options.env,
-					CLAUDE_AGENT_SDK_VERSION: "0.3.234",
+					CLAUDE_AGENT_SDK_VERSION: SDK_VERSION,
 					CLAUDE_CODE_ENTRYPOINT: "sdk-ts",
 					...spawnEnvironment,
 				},
@@ -675,10 +680,10 @@ test("the shared owner fences actual Query input across result ACK and reconnect
 	const observed = observations(prepared);
 	const acknowledgement = Promise.withResolvers();
 	const factory = createClaudeAgentSdkQueryFactory({
-		claudeCodeVersion: "2.1.234",
+		claudeCodeVersion: CLAUDE_CODE_VERSION,
 		createRelaySpawner: createRelaySpawnerProbe(observed),
 		runtimeArtifact,
-		sdkVersion: "0.3.234",
+		sdkVersion: SDK_VERSION,
 		startup: scriptedStartup(delayedInterruptQuery(observed, acknowledgement)),
 	});
 	const host = createSharedClaudeSdkHost({
@@ -790,11 +795,11 @@ test("a late interrupt acknowledgement cannot publish after exact Query close", 
 
 async function createController(prepared, observed, query, factoryOptions = {}) {
 	const factory = createClaudeAgentSdkQueryFactory({
-		claudeCodeVersion: "2.1.234",
+		claudeCodeVersion: CLAUDE_CODE_VERSION,
 		createRelaySpawner: createRelaySpawnerProbe(observed),
 		runtimeArtifact,
 		...factoryOptions,
-		sdkVersion: "0.3.234",
+		sdkVersion: SDK_VERSION,
 		startup: scriptedStartup(query),
 	});
 	return factory({
@@ -1196,7 +1201,7 @@ test("one persistent SDK Query receives turns through immutable relay-backed opt
 			cwd: prepared.cwd,
 			env: {
 				...prepared.env,
-				CLAUDE_AGENT_SDK_VERSION: "0.3.234",
+				CLAUDE_AGENT_SDK_VERSION: SDK_VERSION,
 				CLAUDE_CODE_ENTRYPOINT: "sdk-ts",
 				DISABLE_AUTOUPDATER: "1",
 			},
@@ -1792,20 +1797,23 @@ test("large UTF-8 stream deltas are split into bounded lossless events", async (
 	await controller.close();
 });
 
-test("provider failures reject only the active turn and redact raw provider errors", async () => {
+test("provider failures reject only the active turn and keep Claude's words off the event stream", async () => {
 	const prepared = binding(3, null);
 	const observed = observations(prepared);
-	const secret = "credential-secret-must-not-cross-dch1";
+	const words = "internal-failure-words-for-the-turn";
 	const controller = await createController(
 		prepared,
 		observed,
-		scriptedQuery(observed, { resultError: secret }),
+		scriptedQuery(observed, { resultError: words }),
 	);
 	await assert.rejects(
 		controller.startTurn({ clientMessageId: "failed-turn-1", input: "fail" }),
-		/dure_claude_agent_sdk_turn_failed/u,
+		(error) =>
+			/dure_claude_agent_sdk_turn_failed/u.test(error.message) &&
+			error.providerCause.message === `provider failed with ${words}`,
 	);
-	assert.equal(JSON.stringify(observed.events).includes(secret), false);
+	// Only the failed turn carries them, through the host's turn_failed.
+	assert.equal(JSON.stringify(observed.events).includes(words), false);
 	assert.deepEqual(observed.events.map(({ kind }) => kind), [
 		"provider_session_initialized",
 		"provider_user_message",
@@ -1859,6 +1867,41 @@ test("the relay boundary admits only bounded SDK trace context", async () => {
 	assert.equal(rejected.children.length, 0);
 });
 
+test("the relay boundary admits the SDK's own runtime flags only at their fixed values", async () => {
+	const prepared = binding(10, null);
+	const flags = {
+		BUN_ENABLE_CRASH_REPORTING: "0",
+		CLAUDE_CODE_SDK_READS_SESSION_STATE: "1",
+		CLAUDE_CODE_SDK_READS_STARTUP_MARKS: "1",
+	};
+	const accepted = observations(prepared);
+	const controller = await createController(
+		prepared,
+		accepted,
+		scriptedQuery(accepted, { spawnEnvironment: flags }),
+	);
+	assert.deepEqual(
+		Object.fromEntries(
+			Object.keys(flags).map((key) => [key, accepted.spawnOptions[0].env[key]]),
+		),
+		flags,
+	);
+	await controller.close();
+
+	for (const spawnEnvironment of [
+		{ BUN_ENABLE_CRASH_REPORTING: "1" },
+		{ CLAUDE_CODE_SDK_READS_SESSION_STATE: "0" },
+		{ CLAUDE_CODE_SDK_UNKNOWN_FLAG: "1" },
+	]) {
+		const rejected = observations(prepared);
+		await assert.rejects(
+			createController(prepared, rejected, scriptedQuery(rejected, { spawnEnvironment })),
+			/dure_claude_agent_sdk_spawn_environment_mismatch/u,
+		);
+		assert.equal(rejected.children.length, 0);
+	}
+});
+
 test("parallel Query bindings retain distinct credential environments without shared mutation", async () => {
 	const prepared = [binding(7, null), binding(8, null)];
 	const observed = prepared.map((value) => observations(value));
@@ -1870,13 +1913,13 @@ test("parallel Query bindings retain distinct credential environments without sh
 	);
 	const sharedValueBefore = process.env.DURE_CREDENTIAL_SENTINEL;
 	const factory = createClaudeAgentSdkQueryFactory({
-		claudeCodeVersion: "2.1.234",
+		claudeCodeVersion: CLAUDE_CODE_VERSION,
 		createRelaySpawner: (configuration) =>
 			createRelaySpawnerProbe(byRuntime.get(configuration.identity.runtimeGeneration))(
 				configuration,
 			),
 		runtimeArtifact,
-		sdkVersion: "0.3.234",
+		sdkVersion: SDK_VERSION,
 		startup: ({ options }) =>
 			scriptedStartup(
 				scriptedQuery(byCredential.get(options.env.DURE_CREDENTIAL_SENTINEL)),
@@ -1905,10 +1948,10 @@ test("host abort reaches the SDK controller and invalidation closes exactly once
 	const observed = observations(prepared);
 	const hostAbort = new AbortController();
 	const factory = createClaudeAgentSdkQueryFactory({
-		claudeCodeVersion: "2.1.234",
+		claudeCodeVersion: CLAUDE_CODE_VERSION,
 		createRelaySpawner: createRelaySpawnerProbe(observed),
 		runtimeArtifact,
-		sdkVersion: "0.3.234",
+		sdkVersion: SDK_VERSION,
 		startup: scriptedStartup(scriptedQuery(observed)),
 	});
 	const controller = await factory({
@@ -2336,6 +2379,130 @@ test("a host prompt Claude folds into a turn of its own ends with that turn's re
 	await controller.close();
 });
 
+// hebbianai/dure#1135: what the driver publishes about each prompt Claude has
+// not taken up. A short hold keeps these tests fast; a release waits 1 s.
+const PROMPT_WAITING_AFTER_MS = 20;
+
+function promptStates(observed) {
+	return observed.events
+		.filter(({ kind }) => kind === "provider_prompt_state")
+		.map(({ payload }) => payload);
+}
+
+test("a prompt Claude holds behind a turn of its own reads as waiting until Claude takes it up", { timeout: 5_000 }, async () => {
+	const prepared = binding();
+	const observed = observations(prepared);
+	const controller = await createController(
+		prepared,
+		observed,
+		steeredQuery(observed, (output, inputs) => {
+			// Claude is inside a turn of its own, a background task's report,
+			// with no tool boundary ahead: it queues the prompt, finishes its
+			// own turn, then answers the prompt in a turn for it.
+			const prompt = inputs[0].uuid;
+			output.push(commandLifecycle(prompt, "queued"));
+			setTimeout(() => {
+				pushProviderInitiatedTurn(output, observed.bindings.at(-1), "the task finished");
+				output.push(commandLifecycle(prompt, "started"));
+				pushAssistantMessage(output, { delta: "answered", providerMessageId: "message-1" });
+				output.push(successResult(prompt, "answered"));
+				output.push(commandLifecycle(prompt, "completed"));
+			}, 10 * PROMPT_WAITING_AFTER_MS);
+		}),
+		{ promptWaitingAfterMs: PROMPT_WAITING_AFTER_MS },
+	);
+
+	const result = await controller.startTurn({ clientMessageId: "held-prompt-message-1", input: "go" });
+	assert.equal(result.sdkUserMessageId, observed.inputs[0].uuid);
+	assert.deepEqual(promptStates(observed), [
+		{ clientMessageId: "held-prompt-message-1", state: "waiting" },
+		{ clientMessageId: "held-prompt-message-1", state: "started" },
+	]);
+	const kinds = observed.events.map(({ kind }) => kind);
+	assert.ok(
+		kinds.indexOf("provider_prompt_state") < kinds.indexOf("assistant_delta"),
+		"it reads as waiting while Claude still works on its own turn",
+	);
+	await controller.close();
+});
+
+test("a prompt Claude takes up at once publishes no state", { timeout: 5_000 }, async () => {
+	const prepared = binding();
+	const observed = observations(prepared);
+	const controller = await createController(
+		prepared,
+		observed,
+		steeredQuery(observed, (output, inputs) => {
+			const prompt = inputs.at(-1).uuid;
+			output.push(commandLifecycle(prompt, "queued"));
+			output.push(commandLifecycle(prompt, "started"));
+			pushAssistantMessage(output, { delta: "answered", providerMessageId: `message-${inputs.length}` });
+			output.push(successResult(prompt, "answered"));
+			output.push(commandLifecycle(prompt, "completed"));
+		}),
+		{ promptWaitingAfterMs: PROMPT_WAITING_AFTER_MS },
+	);
+
+	await controller.startTurn({ clientMessageId: "prompt-taken-up-message-1", input: "go" });
+	await new Promise((resolve) => setTimeout(resolve, 3 * PROMPT_WAITING_AFTER_MS));
+	assert.deepEqual(promptStates(observed), []);
+	await controller.close();
+});
+
+test("a steer Claude holds behind a tool call and then drops reads as waiting, then canceled", { timeout: 5_000 }, async () => {
+	const prepared = binding();
+	const observed = observations(prepared);
+	const controller = await createController(
+		prepared,
+		observed,
+		steeredQuery(observed, (output, inputs) => {
+			const [prompt, steer] = inputs.map(({ uuid }) => uuid);
+			if (inputs.length === 1) {
+				output.push(commandLifecycle(prompt, "queued"));
+				output.push(commandLifecycle(prompt, "started"));
+				pushAssistantMessage(output, { delta: "working", providerMessageId: "message-1", toolUse: true });
+				return;
+			}
+			// The steer waits for the running tool call to return; Claude then
+			// drops it and ends the turn.
+			output.push(commandLifecycle(steer, "queued"));
+			setTimeout(() => {
+				output.push(commandLifecycle(steer, "cancelled"));
+				output.push(successResult(prompt, "done"));
+			}, 10 * PROMPT_WAITING_AFTER_MS);
+		}),
+		{ promptWaitingAfterMs: PROMPT_WAITING_AFTER_MS },
+	);
+
+	const turn = controller.startTurn({ clientMessageId: "dropped-steer-message-1", input: "work" });
+	await waitForCondition(() => observed.inputs.length === 1);
+	controller.steerTurn({ clientMessageId: "dropped-steer-message-2", input: "also this" });
+	await turn;
+	assert.deepEqual(promptStates(observed), [
+		{ clientMessageId: "dropped-steer-message-2", state: "waiting" },
+		{ clientMessageId: "dropped-steer-message-2", state: "canceled" },
+	]);
+	await controller.close();
+});
+
+test("a held prompt whose turn ended publishes nothing more", { timeout: 5_000 }, async () => {
+	const prepared = binding();
+	const observed = observations(prepared);
+	const controller = await createController(
+		prepared,
+		observed,
+		steeredQuery(observed, (output, inputs) => {
+			output.push(commandLifecycle(inputs[0].uuid, "queued"));
+			output.fail(new Error("stream ended"));
+		}),
+		{ promptWaitingAfterMs: PROMPT_WAITING_AFTER_MS },
+	);
+
+	await assert.rejects(controller.startTurn({ clientMessageId: "ended-turn-message-1", input: "go" }));
+	await new Promise((resolve) => setTimeout(resolve, 3 * PROMPT_WAITING_AFTER_MS));
+	assert.deepEqual(promptStates(observed), []);
+});
+
 // The plain case of hebbianai/dure#1075, with no turn of Claude's own: a
 // steer lands in a running turn, then two inputs queued behind it start one
 // after the other, each as soon as the turn ahead of it has ended. The steer
@@ -2450,7 +2617,7 @@ test("a stream failure between turns names its adapter error to the timeline and
 
 const SDK_USAGE_LIMIT_PREFIXES = Object.freeze(["You've hit your", "Fable 5 requires usage credits"]);
 
-test("a usage-limit result crosses the boundary as a bounded reason, never as text", async () => {
+test("a usage-limit result classifies as a bounded reason, not from the event text", async () => {
 	const prepared = binding(3, null);
 	const observed = observations(prepared);
 	const limitText = "You've hit your limit · resets 3pm (America/Los_Angeles)";
@@ -2517,6 +2684,106 @@ test("a usage-limit failure carries the reset its provider reported, and only th
 		);
 		await controller.close();
 	}
+});
+
+// The synthetic message the pinned CLI emits for a failed API request (as
+// recorded from Claude Code 2.1.234 against a stand-in API, #1230).
+function apiErrorMessage(error, text) {
+	return {
+		error,
+		message: {
+			content: [{ text, type: "text" }],
+			id: "message-api-error",
+			model: "<synthetic>",
+			role: "assistant",
+			type: "message",
+		},
+		parent_tool_use_id: null,
+		session_id: SESSION_ID,
+		type: "assistant",
+		uuid: "dddddddd-0000-4111-8222-333333333333",
+	};
+}
+
+test("a failed turn carries Claude's own class, HTTP status and words as its cause", async () => {
+	const tooNew =
+		"API Error: 400 Claude Code 2.1.234 does not support this model; version 2.1.290 or newer is required.";
+	for (const [error, text, status, reason, requiredRuntimeVersion = null] of [
+		// The provider names the Claude Code version the model needs.
+		["unknown", tooNew, 400, "provider_error", "2.1.290"],
+		["unknown", "API Error: 400 messages: text content blocks must be non-empty", 400, "provider_error"],
+		["model_not_found", "There's an issue with the selected model (claude-qa).", 404, "provider_error"],
+		["server_error", "API Error: Connection dropped (ECONNRESET)", null, "provider_error"],
+		["authentication_failed", "Failed to authenticate. API Error: 401 OAuth token has expired.", 401, "authentication_failed"],
+	]) {
+		const prepared = binding(3, null);
+		const observed = observations(prepared);
+		const controller = await createController(
+			prepared,
+			observed,
+			scriptedQuery(observed, {
+				assistantMessages: false,
+				beforeResult: [apiErrorMessage(error, text)],
+				resultPatch: { api_error_status: status, is_error: true, result: text },
+			}),
+		);
+		await assert.rejects(
+			controller.startTurn({ clientMessageId: "caused-turn-1", input: "go" }),
+			(failure) => {
+				assert.equal(failure.reason, reason);
+				assert.deepEqual(failure.providerCause, {
+					error,
+					message: text,
+					requiredRuntimeVersion,
+					status,
+				});
+				return true;
+			},
+		);
+		// The message that reported it adds no row of its own.
+		assert.deepEqual(
+			observed.events.find(({ kind }) => kind === "assistant_message_completed").payload,
+			{
+				blockCount: 1,
+				parentToolUseId: null,
+				providerMessageId: "message-api-error",
+				providerSessionId: SESSION_ID,
+			},
+		);
+		await controller.close();
+	}
+});
+
+test("a failure's words keep no credential they quote", async () => {
+	const prepared = binding(3, null);
+	const observed = observations(prepared);
+	const controller = await createController(
+		prepared,
+		observed,
+		scriptedQuery(observed, {
+			assistantMessages: false,
+			resultPatch: {
+				is_error: true,
+				result:
+					"API Error: Connection error via https://ops:hunter2@proxy.example:8080 " +
+					"with sk-ant-api03-abcDEF_123 and Authorization: Bearer eyJhbGciOi.payload " +
+					"at /v1/messages?api_key=k-123&beta=true",
+			},
+		}),
+	);
+	await assert.rejects(
+		controller.startTurn({ clientMessageId: "redacted-turn-1", input: "go" }),
+		(failure) => {
+			assert.equal(
+				failure.providerCause.message,
+				"API Error: Connection error via https://***@proxy.example:8080 " +
+					"with sk-ant-*** and Authorization: Bearer *** " +
+					"at /v1/messages?api_key=***&beta=true",
+			);
+			return true;
+		},
+	);
+	await controller.close();
 });
 
 test("an API auth status classifies as authentication_failed and other errors stay provider_error", async () => {

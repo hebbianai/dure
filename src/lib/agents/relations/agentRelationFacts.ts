@@ -1,8 +1,8 @@
 // The client's relation facts, read from its Agents and its plain shells,
 // and the forest they build. An edge is where a person put the Agent
 // (agentManagerChoice.ts), or a Run parent the client recorded when it
-// presented the Run or its backend's Run registry reported it
-// (agentRunParent.ts, agentRunParentSync.ts) — the parent Agent, the parent
+// presented the Run, both as the Agent's backend reports them
+// (agentManagerLinkSync.ts) — the parent Agent, the parent
 // Session's lead, the plain shell showing that Session, or what a pane that
 // showed it before is now — so nothing here reads a backend or persists
 // anything. The forest is rebuilt only when what it reads changes — Agent ids
@@ -28,7 +28,7 @@ import {
 	type ShellRelationNodeIndex,
 	shellRelationNodeIndexOf,
 } from "@/lib/agents/relations/shellRelationNodes";
-import { shellPaneProvider } from "@/lib/spaces/shellRow";
+import { runningProvider } from "@/lib/sessions/runtime/runningProvider";
 import type { AppState } from "@/store";
 
 /** What the forest reads of an Agent. */
@@ -179,21 +179,36 @@ export function agentRelationFactsOf(
 	return { agents: state.agents, shells: shellRelationNodeIndexOf(state) };
 }
 
-/** The relations the store's facts make now, for code outside React. */
+let stateCache:
+	| {
+			agents: AgentRelationFacts["agents"];
+			shells: ShellRelationNodeIndex;
+			relations: AgentRelations;
+	  }
+	| undefined;
+
+/** The relations the store's facts make now, for code outside React and for
+ * selectors. A store snapshot replaces its Agents array on every edit and
+ * keeps its shells index until a shell changes, so the same two give the
+ * same forest without comparing the facts again. */
 export function agentRelationsOfState(
 	state: Pick<AppState, "agents" | "layouts" | "spaces">,
 ): AgentRelations {
-	return agentRelationsOf(agentRelationFactsOf(state));
+	const facts = agentRelationFactsOf(state);
+	const cached = stateCache;
+	if (cached?.agents === facts.agents && cached.shells === facts.shells) {
+		return cached.relations;
+	}
+	const relations = agentRelationsOf(facts);
+	stateCache = { agents: facts.agents, shells: facts.shells, relations };
+	return relations;
 }
 
 /** Whether an Agent's display manager is an agent that follows it: another
  * Agent, or a provider running in the plain shell it was started from. A
  * Run a person typed into a plain shell has that person for its lead. */
 export function isManagedByAnAgent(
-	state: Pick<
-		AppState,
-		"agents" | "layouts" | "spaces" | "sessionAgentPin" | "sessionAgent"
-	>,
+	state: Pick<AppState, "agents" | "layouts" | "spaces" | "sessionAgent">,
 	agentId: string,
 ): boolean {
 	const manager = agentRelationsOfState(state).managerOf(agentId);
@@ -201,6 +216,8 @@ export function isManagedByAnAgent(
 	const shell = shellRelationNodeIndexOf(state).byKey.get(manager);
 	return (
 		!shell ||
-		shell.panes.some((pane) => shellPaneProvider(pane.sessionId, state) !== null)
+		shell.panes.some(
+			(pane) => runningProvider(pane.sessionId, state) !== null,
+		)
 	);
 }

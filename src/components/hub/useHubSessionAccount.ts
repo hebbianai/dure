@@ -3,7 +3,8 @@
  *
  * The decisions are [`createHubSessionAccountAnswerer`]'s; this hook supplies
  * the parts that need a running window — the store, the shared usage
- * snapshot, and the account selector's own transition.
+ * snapshot, the backends' account records, and the account selector's own
+ * transition.
  *
  * # Only the main window
  *
@@ -25,6 +26,7 @@ import { agentCredentialPort } from "@/lib/agents/agentCredentialPort";
 import { createHubSessionAccountAnswerer } from "@/lib/hub/sessionAccountBridge";
 import type { HubSessionAccountDispatch } from "@/lib/hub/sessionAccountWire";
 import { usageRecent } from "@/lib/ipc";
+import { createAccountRecoveryClient } from "@/lib/ipc/dureAccountRecovery";
 import { hubSessionAccountResult } from "@/lib/ipc/system";
 import { paneHmuxSessionId } from "@/lib/spaces/hmuxSessionIdentity";
 import { isMainWindow } from "@/lib/workspace/window/windows";
@@ -44,8 +46,12 @@ export function useHubSessionAccount(): void {
 			agentById: (agentId) =>
 				useStore.getState().agents.find((agent) => agent.id === agentId),
 			accounts: () => useStore.getState().accounts,
+			projects: () => useStore.getState().projects,
 			// The window the desktop selector reads when it opens.
 			usage: () => usageRecent(5),
+			agentRan: async (backendProfileId, provider) =>
+				(await createAccountRecoveryClient(backendProfileId).get(provider))
+					.agentRan,
 			switchAccount: (agentId, targetCredentialId) =>
 				agentCredentialPort(agentId).switch(targetCredentialId),
 			report: hubSessionAccountResult,

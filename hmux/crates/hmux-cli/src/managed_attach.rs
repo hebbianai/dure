@@ -1,7 +1,8 @@
 use crate::terminal_attach_ui::{
-    begin_synchronized_output, finish_synchronized_output, write_terminal_delta,
-    write_terminal_repaint,
+    begin_synchronized_output, finish_synchronized_output, refuse_nested_attach,
+    write_terminal_delta, write_terminal_repaint,
 };
+use clap::Args;
 use hmux_client::{
     AttachedSessionController, ClientError, ControllerEvent, ControllerMutationHandle,
     ControllerReceiptState, LocalSessionController, ManagedAttachRequest, ManagedSessionAttacher,
@@ -10,7 +11,7 @@ use hmux_client::{
 use std::error::Error;
 use std::fmt;
 use std::io::{self, IsTerminal, Read};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
@@ -54,16 +55,29 @@ impl fmt::Display for ManagedAttachError {
 
 impl Error for ManagedAttachError {}
 
-pub(crate) fn attach_local(
-    runtime: PathBuf,
-    runtime_working_directory: PathBuf,
+#[derive(Args, Debug)]
+pub(crate) struct ManagedAttachArgs {
+    /// Exact managed session id.
+    pub(crate) session: String,
+
+    /// Exact workspace id.
+    #[arg(long)]
+    pub(crate) workspace: String,
+}
+
+/// Managed attachment owns discovery through the runtime's authorization
+/// broker, so it reads no local catalog of its own.
+pub(crate) fn execute(
+    args: ManagedAttachArgs,
     discovery_root: Option<&Path>,
-    session_id: String,
-    workspace_id: String,
 ) -> Result<(), Box<dyn Error>> {
-    let request = ManagedAttachRequest::new(session_id.clone(), workspace_id).map_err(|error| {
-        ManagedAttachError::terminal("hmux_managed_attach_request_invalid", error.to_string())
-    })?;
+    refuse_nested_attach(true)?;
+    let runtime = crate::resolve_runtime_executable(None)?;
+    let runtime_working_directory = std::env::current_dir()?.canonicalize()?;
+    let request =
+        ManagedAttachRequest::new(args.session.clone(), args.workspace).map_err(|error| {
+            ManagedAttachError::terminal("hmux_managed_attach_request_invalid", error.to_string())
+        })?;
     let mut attacher = ManagedSessionAttacher::new(runtime, runtime_working_directory);
     if let Some(root) = discovery_root {
         attacher = attacher.with_discovery_root(root);
@@ -71,7 +85,7 @@ pub(crate) fn attach_local(
     let controller = attacher
         .attach(request)
         .map_err(ManagedAttachError::client)?;
-    attach_foreground(controller, &session_id)
+    attach_foreground(controller, &args.session)
 }
 
 pub(crate) fn attach_standalone(session: hmux_client::LocalSession) -> Result<(), Box<dyn Error>> {
@@ -598,6 +612,86 @@ impl Drop for ResizeTracker {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{Cli, Command};
+    use clap::Parser;
+    use std::path::PathBuf;
+
+    #[test]
+    fn parses_exact_local_and_remote_managed_attach_commands() {
+        let cli = Cli::try_parse_from([
+            "hmux",
+            "managed-attach",
+            "session-1",
+            "--workspace",
+            "workspace-1",
+        ])
+        .unwrap();
+        let Command::ManagedAttach(args) = cli.command else {
+            panic!("expected managed attach")
+        };
+        assert_eq!(args.session, "session-1");
+        assert_eq!(args.workspace, "workspace-1");
+
+        let cli = Cli::try_parse_from([
+            "hmux",
+            "remote-managed-attach",
+            "session-1",
+            "--workspace",
+            "workspace-1",
+            "--host",
+            "server.example",
+            "--port",
+            "2222",
+            "--user",
+            "developer",
+            "--connect-timeout-ms",
+            "1000",
+            "--identity-file",
+            "/private/key",
+            "--known-hosts-file",
+            "/private/known_hosts",
+            "--expected-fence-json",
+            "{}",
+        ])
+        .unwrap();
+        let Command::RemoteManagedAttach(args) = cli.command else {
+            panic!("expected remote managed attach")
+        };
+        assert_eq!(args.session, "session-1");
+        assert_eq!(args.workspace, "workspace-1");
+        assert_eq!(args.port, 2222);
+        assert_eq!(args.connect_timeout_ms, 1000);
+        assert_eq!(args.identity_file, Some(PathBuf::from("/private/key")));
+        assert!(!args.ssh_agent);
+        assert_eq!(args.expected_fence_json, "{}");
+
+        let cli = Cli::try_parse_from([
+            "hmux",
+            "remote-managed-attach",
+            "session-1",
+            "--workspace",
+            "workspace-1",
+            "--host",
+            "server.example",
+            "--port",
+            "2222",
+            "--user",
+            "developer",
+            "--connect-timeout-ms",
+            "1000",
+            "--ssh-agent",
+            "--known-hosts-file",
+            "/private/known_hosts",
+            "--expected-fence-json",
+            "{}",
+        ])
+        .unwrap();
+        let Command::RemoteManagedAttach(args) = cli.command else {
+            panic!("expected remote managed attach")
+        };
+        assert!(args.identity_file.is_none());
+        assert!(args.ssh_agent);
+    }
 
     #[test]
     fn terminal_receipt_failures_are_fail_closed() {

@@ -710,3 +710,237 @@ fn a_cron_job_without_the_expected_result_fields_is_left_out() {
         .tool_result(T0 + 20, "tu-2", json!({"id":"abcdef12"}));
     assert!(scheduled(&s, None, T0 + 1_000).is_empty());
 }
+
+fn end(outcome: BackgroundWorkOutcome, at: u64) -> Option<BackgroundWorkEnd> {
+    Some(BackgroundWorkEnd {
+        outcome,
+        ended_unix_ms: at,
+    })
+}
+
+#[test]
+fn ended_items_keep_their_outcome_and_time_most_recent_first() {
+    let mut s = Session::new();
+    shell(&mut s, T0, "tu-1", "b1", "Build the app");
+    shell(&mut s, T0, "tu-2", "b2", "Run the tests");
+    shell(&mut s, T0, "tu-3", "b3", "Tail the log");
+    shell(&mut s, T0, "tu-4", "b4", "Still running");
+    s.notification(T0 + 10_000, "b1", "tu-1", "completed")
+        .notification(T0 + 20_000, "b2", "tu-2", "failed")
+        .tool_use(T0 + 30_000, "tu-stop", "TaskStop", json!({"task_id":"b3"}))
+        // The stop's own end record follows; the first end record decides.
+        .notification(T0 + 31_000, "b3", "tu-3", "killed");
+    let list = s.read(None, T0 + 40_000);
+
+    assert_eq!(list.counts.shells, 1);
+    assert_eq!(list.items[0].id, "b4");
+    assert_eq!(list.items[0].end, None);
+    let ended: Vec<_> = list
+        .ended
+        .iter()
+        .map(|item| (item.id.as_str(), item.label.as_deref(), item.end))
+        .collect();
+    assert_eq!(
+        ended,
+        [
+            (
+                "b3",
+                Some("Tail the log"),
+                end(BackgroundWorkOutcome::Stopped, T0 + 30_000)
+            ),
+            (
+                "b2",
+                Some("Run the tests"),
+                end(BackgroundWorkOutcome::Failed, T0 + 20_000)
+            ),
+            (
+                "b1",
+                Some("Build the app"),
+                end(BackgroundWorkOutcome::Completed, T0 + 10_000)
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_subagent_that_hit_a_usage_limit_ended_failed() {
+    let mut s = Session::new();
+    s.tool_use(
+        T0,
+        "tu-a",
+        "Agent",
+        json!({"description":"Port the parser","prompt":"p","run_in_background":true}),
+    )
+    .tool_result(
+        T0 + 5,
+        "tu-a",
+        json!({"isAsync":true,"status":"async_launched","agentId":"a1"}),
+    );
+    let content = "<task-notification>\n<task-id>a1</task-id>\n<tool-use-id>tu-a</tool-use-id>\n<status>failed</status>\n<summary>Agent \"Port the parser\" failed: Agent terminated early due to an API error: You've hit your limit</summary>\n</task-notification>";
+    s.push(json!({"type":"queue-operation","operation":"enqueue","timestamp":iso(T0 + 90_000),"content":content}));
+    let list = s.read(None, T0 + 100_000);
+
+    assert!(list.items.is_empty());
+    assert_eq!(list.ended.len(), 1);
+    let item = &list.ended[0];
+    assert_eq!(
+        (item.id.as_str(), item.kind, item.label.as_deref()),
+        ("a1", BackgroundWorkKind::Subagent, Some("Port the parser"))
+    );
+    assert_eq!(item.end, end(BackgroundWorkOutcome::Failed, T0 + 90_000));
+    // The summary is the provider's text, never shown as a label.
+    assert!(!format!("{list:?}").contains("API error"));
+}
+
+#[test]
+fn a_foreground_subagent_ends_with_its_result() {
+    let mut s = Session::new();
+    s.tool_use(
+        T0,
+        "tu-f",
+        "Agent",
+        json!({"description":"Map the code","prompt":"p"}),
+    )
+    .tool_use(
+        T0,
+        "tu-g",
+        "Agent",
+        json!({"description":"Map the docs","prompt":"p"}),
+    );
+    assert_eq!(s.read(None, T0 + 1_000).counts.subagents, 2);
+    s.tool_result(
+        T0 + 2_000,
+        "tu-f",
+        json!({"status":"completed","agentId":"a9"}),
+    );
+    s.push(json!({"type":"user","timestamp":iso(T0 + 3_000),"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu-g","content":"API Error: 429","is_error":true}]},"toolUseResult":"Error: API Error: 429"}));
+    let list = s.read(None, T0 + 4_000);
+
+    assert!(list.items.is_empty());
+    let ended: Vec<_> = list
+        .ended
+        .iter()
+        .map(|item| (item.id.as_str(), item.kind, item.end))
+        .collect();
+    assert_eq!(
+        ended,
+        [
+            (
+                "tu-g",
+                BackgroundWorkKind::Subagent,
+                end(BackgroundWorkOutcome::Failed, T0 + 3_000)
+            ),
+            (
+                "tu-f",
+                BackgroundWorkKind::Subagent,
+                end(BackgroundWorkOutcome::Completed, T0 + 2_000)
+            ),
+        ]
+    );
+}
+
+#[test]
+fn running_items_say_when_their_own_records_last_changed() {
+    let mut s = Session::new();
+    shell(&mut s, T0, "tu-1", "b1", "Build the app");
+    s.tool_use(
+        T0,
+        "tu-a",
+        "Agent",
+        json!({"description":"Review the diff","prompt":"p","run_in_background":true}),
+    )
+    .tool_result(
+        T0 + 5,
+        "tu-a",
+        json!({"isAsync":true,"status":"async_launched","agentId":"a1"}),
+    )
+    .tool_use(
+        T0,
+        "tu-m",
+        "Monitor",
+        json!({"command":"tail -f x","description":"CI result","persistent":true}),
+    )
+    .tool_result(
+        T0 + 5,
+        "tu-m",
+        json!({"taskId":"m1","timeoutMs":600_000,"persistent":true}),
+    );
+    for at in [T0 + 60_000, T0 + 120_000] {
+        let event = "<task-notification>\n<task-id>m1</task-id>\n<summary>Monitor event</summary>\n<event>build green</event>\n</task-notification>";
+        s.push(json!({"type":"queue-operation","operation":"enqueue","timestamp":iso(at),"content":event}));
+    }
+    s.write_side(
+        "subagents/agent-a1.jsonl",
+        &json!({"type":"assistant","message":{"id":"x1","usage":{"output_tokens":10}}}).to_string(),
+    );
+    let written = modified_unix_ms(&s.side().join("subagents/agent-a1.jsonl")).unwrap();
+    let list = s.read(None, T0 + 130_000);
+
+    let activity = |id: &str| {
+        list.items
+            .iter()
+            .find(|item| item.id == id)
+            .unwrap()
+            .last_activity_unix_ms
+    };
+    assert_eq!(activity("a1"), Some(written));
+    assert_eq!(activity("m1"), Some(T0 + 120_000));
+    assert_eq!(activity("b1"), None);
+}
+
+#[test]
+fn ended_items_from_an_earlier_process_are_not_listed_and_the_list_is_bounded() {
+    let mut s = Session::new();
+    shell(&mut s, T0, "tu-old", "old", "Left by the previous process");
+    s.notification(T0 + 1_000, "old", "tu-old", "completed");
+    shell(
+        &mut s,
+        T0 + 6_000,
+        "tu-new",
+        "new",
+        "Started by this process",
+    );
+    s.notification(T0 + 7_000, "new", "tu-new", "completed");
+    let list = s.read(Some(T0 + 5_000), T0 + 8_000);
+    let ended: Vec<_> = list.ended.iter().map(|item| item.id.as_str()).collect();
+    assert_eq!(ended, ["new"]);
+
+    let total = MAX_BACKGROUND_WORK_ITEMS + 6;
+    for index in 0..total {
+        let at = T0 + 10_000 + index as u64 * 1_000;
+        let (id, task) = (format!("tu-{index}"), format!("b{index}"));
+        shell(&mut s, at, &id, &task, "Short job");
+        s.notification(at + 500, &task, &id, "completed");
+    }
+    let list = s.read(Some(T0 + 5_000), T0 + 1_000_000);
+
+    assert_eq!(list.ended.len(), MAX_BACKGROUND_WORK_ITEMS);
+    assert_eq!(list.ended[0].id, format!("b{}", total - 1));
+    assert_eq!(
+        list.ended[MAX_BACKGROUND_WORK_ITEMS - 1].id,
+        format!("b{}", total - MAX_BACKGROUND_WORK_ITEMS)
+    );
+}
+
+#[test]
+fn beside_running_keeps_what_ended_since_the_earliest_running_item_started() {
+    let mut s = Session::new();
+    shell(&mut s, T0, "tu-1", "before", "Ended before the rest");
+    s.notification(T0 + 1_000, "before", "tu-1", "completed");
+    shell(&mut s, T0 + 5_000, "tu-2", "running", "Still running");
+    shell(&mut s, T0 + 6_000, "tu-3", "failed", "Failed beside it");
+    s.notification(T0 + 9_000, "failed", "tu-3", "failed");
+    let list = s.read(None, T0 + 10_000).beside_running();
+
+    let ids = |items: &[BackgroundWorkItem]| -> Vec<String> {
+        items.iter().map(|item| item.id.clone()).collect()
+    };
+    assert_eq!(ids(&list.items), ["running"]);
+    assert_eq!(ids(&list.ended), ["failed"]);
+
+    // Once nothing runs, nothing that ended is kept either.
+    s.notification(T0 + 11_000, "running", "tu-2", "completed");
+    let list = s.read(None, T0 + 12_000).beside_running();
+    assert!(list.items.is_empty());
+    assert!(list.ended.is_empty());
+}

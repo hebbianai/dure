@@ -69,12 +69,15 @@ export function saveSettingsPreferences(
 	}
 }
 
+/** Automatic is Korean on a Korean system and English everywhere else: the
+ *  phone has no other catalog, and English reads for more people than Korean
+ *  on a Japanese or Chinese phone (#1521). */
 export function resolveSettingsLanguage(
 	preference: LanguagePreference,
 	systemLanguage: string = navigator.language,
 ): ResolvedLanguage {
 	if (preference !== "auto") return preference;
-	return /^en(?:-|$)/i.test(systemLanguage) ? "en" : "ko";
+	return /^ko(?:-|$)/i.test(systemLanguage) ? "ko" : "en";
 }
 
 export function scrollSensitivity(speed: ScrollSpeed): number {

@@ -10,7 +10,7 @@ use tempfile::TempDir;
 
 use super::{
     valid_profile_id, DureBackendTransportError, FileIdentity, ProfileAuth, ProfileTrust,
-    SshReferences, MAX_CATALOG_BYTES,
+    SshReferences, MAX_SSH_REFERENCE_CATALOG_BYTES,
 };
 
 #[cfg(test)]
@@ -316,7 +316,7 @@ pub(super) fn read_catalog_with_hook(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(_) => return Err(unavailable()),
     };
-    if !owner_only_regular(&path_before, MAX_CATALOG_BYTES) {
+    if !owner_only_regular(&path_before, MAX_SSH_REFERENCE_CATALOG_BYTES) {
         return Err(unavailable());
     }
     let mut file = OpenOptions::new()
@@ -325,7 +325,7 @@ pub(super) fn read_catalog_with_hook(
         .open(path)
         .map_err(|_| unavailable())?;
     let before = file.metadata().map_err(|_| unavailable())?;
-    if !owner_only_regular(&before, MAX_CATALOG_BYTES)
+    if !owner_only_regular(&before, MAX_SSH_REFERENCE_CATALOG_BYTES)
         || !same_snapshot(&path_before, &before)
     {
         return Err(unavailable());
@@ -333,14 +333,14 @@ pub(super) fn read_catalog_with_hook(
     after_open();
     let mut source = Vec::with_capacity(before.len() as usize);
     (&mut file)
-        .take(MAX_CATALOG_BYTES + 1)
+        .take(MAX_SSH_REFERENCE_CATALOG_BYTES + 1)
         .read_to_end(&mut source)
         .map_err(|_| unavailable())?;
     let after = file.metadata().map_err(|_| unavailable())?;
     let path_after = std::fs::symlink_metadata(path).map_err(|_| unavailable())?;
     if source.len() as u64 != before.len()
-        || !owner_only_regular(&after, MAX_CATALOG_BYTES)
-        || !owner_only_regular(&path_after, MAX_CATALOG_BYTES)
+        || !owner_only_regular(&after, MAX_SSH_REFERENCE_CATALOG_BYTES)
+        || !owner_only_regular(&path_after, MAX_SSH_REFERENCE_CATALOG_BYTES)
         || !same_snapshot(&before, &after)
         || !same_snapshot(&after, &path_after)
     {
