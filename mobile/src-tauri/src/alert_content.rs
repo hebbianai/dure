@@ -11,6 +11,7 @@
 
 use crate::{hub_store, push::AlertActions, HubProbe, HubProbeSession};
 use dure_hub_protocol::{
+    catalog::SessionApprovalRequest,
     hello::HubRequest,
     push::{PushAlertContext, PushApproval, PushKind},
 };
@@ -28,6 +29,9 @@ pub struct AlertText {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub subtitle: Option<String>,
     pub body: String,
+    /// The approval it names takes no answer from here: the alert loses its
+    /// Allow once and Deny.
+    pub answered_elsewhere: bool,
 }
 
 /// Longer details are cut here. It is the home card's bound for an answer's
@@ -70,7 +74,10 @@ pub fn read(payload: &[u8], root: &Path) -> Option<AlertText> {
         }
         PushKind::Done | PushKind::Input => None,
     };
-    compose(&probe, row, generic, detail)
+    Some(AlertText {
+        answered_elsewhere: answered_elsewhere(row, context.approval.as_ref()),
+        ..compose(&probe, row, generic, detail)?
+    })
 }
 
 /// The relay's text, which says what happened in the phone's language.
@@ -114,12 +121,32 @@ fn compose(
             title,
             subtitle: Some(generic),
             body,
+            answered_elsewhere: false,
         },
         None => AlertText {
             title,
             subtitle: None,
             body: generic,
+            answered_elsewhere: false,
         },
+    })
+}
+
+/// The request of the approval an alert named, while it is the one pending.
+pub(crate) fn alerted_request<'a>(
+    row: &'a HubProbeSession,
+    alerted: &PushApproval,
+) -> Option<&'a SessionApprovalRequest> {
+    let pending = row.presentation.as_ref()?.approval.as_ref()?;
+    (pending.attention_id == alerted.attention_id.as_str()).then_some(&pending.request)
+}
+
+/// Whether the alert offers an answer the computer does not take now: its
+/// approval is another one's already, or is answered in the terminal.
+fn answered_elsewhere(row: &HubProbeSession, alerted: Option<&PushApproval>) -> bool {
+    alerted.is_some_and(|alerted| {
+        !alerted_request(row, alerted)
+            .is_some_and(|asked| asked.offers("approve") && asked.offers("deny"))
     })
 }
 
@@ -328,6 +355,7 @@ mod tests {
                     tool_name: tool.into(),
                     summary: summary.map(str::to_string),
                     choices: vec!["approve".into(), "deny".into()],
+                    dialog_name: Some("approve Bash: npm test".into()),
                 },
             }),
             ..SessionPresentation::default()
@@ -362,6 +390,7 @@ mod tests {
                 title: "Fix the login · dure".into(),
                 subtitle: Some("An agent is waiting for your approval.".into()),
                 body: "Bash: npm test".into(),
+                answered_elsewhere: false,
             })
         );
         // A newer approval than the alerted one is not what its Allow once answers.
@@ -371,6 +400,41 @@ mod tests {
             approval_detail(row, None).as_deref(),
             Some("Bash: npm test")
         );
+    }
+
+    /// The alert keeps Allow once and Deny only for a request the computer
+    /// takes an answer to now. One older than the request's dialog says
+    /// nothing of it.
+    #[test]
+    fn an_alert_offers_only_an_answer_the_computer_takes() {
+        let asks = |change: fn(&mut SessionApprovalRequest)| {
+            let mut presentation = pending("attention-3", "Bash", Some("npm test"));
+            change(&mut presentation.approval.as_mut().unwrap().request);
+            probe(vec![entry("managed_1", None, presentation)])
+        };
+        let here = asks(|_| ());
+        let elsewhere = asks(|asked| asked.dialog_name = None);
+        let without_deny = asks(|asked| asked.choices.truncate(1));
+        let gone = probe(vec![entry(
+            "managed_1",
+            None,
+            SessionPresentation::default(),
+        )]);
+        for (probe, alerted, taken) in [
+            (&here, "attention-3", true),
+            (&here, "attention-4", false),
+            (&elsewhere, "attention-3", false),
+            (&without_deny, "attention-3", false),
+            (&gone, "attention-3", false),
+        ] {
+            let alerted = self::alerted(alerted);
+            assert_eq!(
+                answered_elsewhere(&probe.sessions[0], Some(&alerted)),
+                !taken,
+                "{alerted:?}"
+            );
+        }
+        assert!(!answered_elsewhere(&elsewhere.sessions[0], None));
     }
 
     #[test]
@@ -392,6 +456,7 @@ mod tests {
                 title: "Fix the login".into(),
                 subtitle: None,
                 body: "An agent finished its turn.".into(),
+                answered_elsewhere: false,
             })
         );
         assert_eq!(approval_detail(&probe.sessions[0], None), None);

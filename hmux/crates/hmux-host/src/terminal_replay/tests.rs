@@ -12,6 +12,7 @@ mod input_while_working;
 mod interrupt_request;
 mod line_reading;
 mod line_steps;
+mod shown_prompt;
 mod startup_gate;
 mod turn_failure;
 
@@ -1437,6 +1438,15 @@ fn state_report(
         turn_failure: None,
         resolved_startup_gate: None,
     }
+}
+
+/// Whether `key` is admitted now as the answer to the attention `id`.
+fn admits(replay: &TerminalReplay, id: &str, key: &str) -> bool {
+    let response = AttentionResponse {
+        expected_attention_id: id.into(),
+        key: Some(key.into()),
+    };
+    replay.attention_response_admitted(&response, ProgramStatusRead::Settled, Instant::now())
 }
 
 fn applied(fold: AgentStateReportFold) -> AgentRuntimeStateProjection {

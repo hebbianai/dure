@@ -2178,6 +2178,8 @@ mod tests {
                     crate::AgentApprovalChoice::Approve,
                     crate::AgentApprovalChoice::Deny,
                 ],
+                dialog: None,
+                dialog_name: None,
             })),
             ..valid.clone()
         };
@@ -3077,8 +3079,8 @@ mod tests {
     #[test]
     fn an_approval_request_rides_only_with_a_valid_pending_approval() {
         use crate::{
-            AgentApprovalChoice, AgentApprovalRequest, AgentRuntimeActivity, AgentRuntimeAttention,
-            AgentStateReport,
+            AgentApprovalChoice, AgentApprovalDialog, AgentApprovalDialogDrawing,
+            AgentApprovalRequest, AgentRuntimeActivity, AgentRuntimeAttention, AgentStateReport,
         };
 
         let request = AgentApprovalRequest {
@@ -3089,7 +3091,27 @@ mod tests {
                 AgentApprovalChoice::ApproveAlways,
                 AgentApprovalChoice::Deny,
             ],
+            dialog: Some(AgentApprovalDialog {
+                name: "approve Bash: cargo test --all".into(),
+                drawing: Some(Box::new(AgentApprovalDialogDrawing {
+                    titles: vec!["Bash command".into()],
+                    subjects: vec![],
+                    lines: vec!["cargo test".into(), "  --all".into()],
+                    more_lines: false,
+                    questions: vec!["Do you want to proceed?".into()],
+                    first_option: "1. Yes".into(),
+                    hint: "esc to cancel".into(),
+                    keys: vec!["1".into(), "Escape".into()],
+                })),
+            }),
+            dialog_name: Some("approve Bash: cargo test --all".into()),
         };
+        // A peer that predates the dialog sends none and ignores this one.
+        let older = serde_json::from_str::<AgentApprovalRequest>(
+            r#"{"tool_name":"Bash","choices":["approve","deny"],"later":1}"#,
+        )
+        .unwrap();
+        assert_eq!((older.dialog, older.dialog_name), (None, None));
         let codec = FrameCodec::new(FrameLimits::default());
         let valid = AgentStateReport {
             approval_request: Some(request.clone()),
@@ -3113,6 +3135,14 @@ mod tests {
         let encoded = codec.encode(&wire).unwrap();
         assert!(String::from_utf8_lossy(&encoded).contains(r#""approve_always""#));
         assert_eq!(codec.decode(&encoded).unwrap(), wire);
+        let mut undrawn = valid.clone();
+        let request_of = undrawn.approval_request.as_mut().unwrap();
+        request_of.dialog.as_mut().unwrap().drawing = None;
+        assert!(
+            frame(FrameBody::AgentStateReport(undrawn))
+                .validate(&FrameLimits::default())
+                .is_ok()
+        );
         // Diagnostics never print the command.
         assert!(!format!("{request:?}").contains("cargo test"));
 
@@ -3123,6 +3153,13 @@ mod tests {
                 approval_request: Some(request),
                 ..valid.clone()
             }
+        };
+        let invalid_dialog = |change: fn(&mut AgentApprovalDialogDrawing)| {
+            let mut report = valid.clone();
+            let request = report.approval_request.as_mut().unwrap();
+            let dialog = request.dialog.as_mut().unwrap();
+            change(dialog.drawing.as_mut().unwrap());
+            report
         };
         for invalid in [
             AgentStateReport {
@@ -3141,6 +3178,24 @@ mod tests {
             }),
             invalid_request(|request| request.choices = vec![AgentApprovalChoice::Approve]),
             invalid_request(|request| request.choices.push(AgentApprovalChoice::Deny)),
+            invalid_request(|request| request.dialog_name = Some(String::new())),
+            invalid_request(|request| request.dialog_name = Some("two\nlines".into())),
+            invalid_request(|request| {
+                request.dialog_name =
+                    Some("x".repeat(crate::AGENT_APPROVAL_REQUEST_MAX_DIALOG_NAME_BYTES + 1));
+            }),
+            invalid_request(|request| request.dialog.as_mut().unwrap().name.clear()),
+            invalid_dialog(|dialog| dialog.keys.clear()),
+            invalid_dialog(|dialog| dialog.titles.clear()),
+            invalid_dialog(|dialog| dialog.questions = vec![" ".into()]),
+            invalid_dialog(|dialog| dialog.first_option = "1.\nYes".into()),
+            invalid_dialog(|dialog| dialog.keys.push(String::new())),
+            invalid_dialog(|dialog| dialog.hint = "\u{1b}".into()),
+            // Nothing in it says what it asks.
+            invalid_dialog(|dialog| dialog.lines.clear()),
+            invalid_dialog(|dialog| dialog.lines = vec!["x".repeat(4097)]),
+            invalid_dialog(|dialog| dialog.lines = vec!["x".repeat(2048); 3]),
+            invalid_dialog(|dialog| dialog.lines = vec!["x".into(); 257]),
         ] {
             let result =
                 frame(FrameBody::AgentStateReport(invalid)).validate(&FrameLimits::default());

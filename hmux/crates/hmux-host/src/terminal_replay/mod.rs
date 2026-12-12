@@ -1,6 +1,7 @@
 mod agent_identity;
 mod agent_progress;
 mod agent_runtime;
+mod approval_dialog;
 mod canonical_snapshot;
 mod causal_reports;
 mod choice_keys;
@@ -29,6 +30,8 @@ mod person_wait;
 mod process_load;
 mod program_status;
 mod provider_prompt;
+mod reported_prompt;
+mod synchronized_update;
 mod terminal_core;
 mod terminal_dialog;
 #[cfg(feature = "ghostty-core")]
@@ -52,7 +55,7 @@ use crate::local_protocol::{
 };
 pub use agent_identity::AgentIdentityObservation;
 pub use agent_runtime::{
-    AgentRuntimeObservation, AgentStateReportFold, AgentStateReportObservation,
+    AgentRuntimeObservation, AgentStateReportFold, AgentStateReportObservation, AttentionResponse,
     ControllerDraftEdit, ProgramStatusRead, SubmitWrite,
 };
 use agent_runtime::{ControllerDraft, PendingControllerInput, SubmittedInput};
@@ -63,7 +66,7 @@ pub use execution_location::ExecutionLocationObservation;
 use held_prompts::HeldAgentPrompts;
 pub use held_prompts::{AgentPromptKey, HeldAgentPrompt, HeldMessages};
 pub use process_load::ProcessLoadObservation;
-use provider_prompt::ProviderPrompt;
+use provider_prompt::{AskedRequest, ProviderPrompt};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use terminal_dialog::SignInConfirmation;
 
@@ -569,6 +572,9 @@ pub struct TerminalReplay {
     agent_runtime_changed_at: Option<Instant>,
     agent_progress: agent_progress::ProgressTracker,
     program_status: program_status::ProgramStatus,
+    synchronized_update: synchronized_update::SynchronizedUpdate,
+    /// When the Host last read output of the program.
+    last_output_at: Option<Instant>,
     working_deadline: Option<WorkingDeadline>,
     pending_turn_completion: Option<PendingTurnCompletion>,
     accepted_turn_completion_id_order: VecDeque<String>,
@@ -627,13 +633,13 @@ pub struct TerminalReplay {
     // on the wire: a new attention identity clears it. See
     // `attention_response_admitted`.
     attention_input_since_raised: bool,
-    // The question or approval prompt the provider last reported: open, left
-    // by key input the program's closed dialog showed answered it, or
-    // closed. Host-owned and not on the wire: it follows the attention
-    // episode like the projected startup gate, except that a completed turn
-    // closes it. The projection keeps that episode's attention through the
-    // completion unless key input since it was raised may have answered it,
-    // but the turn could only end once its prompt was answered or dismissed.
+    // The question or approval prompt the provider last reported: waiting for
+    // the program to show it, open, left once its dialog closed, or closed.
+    // Host-owned and not on the wire: it follows the attention episode like
+    // the projected startup gate, except that a completed turn closes it.
+    // The projection keeps that episode's attention through the completion
+    // unless it may be answered (`attention_may_be_answered`), but the turn
+    // could only end once its prompt was answered or dismissed.
     // See `provider_prompt`.
     provider_prompt: ProviderPrompt,
     // The confirmation the provider shows once it signed in, which its
@@ -946,6 +952,8 @@ impl TerminalReplay {
             agent_runtime_changed_at: None,
             agent_progress: Default::default(),
             program_status: Default::default(),
+            synchronized_update: Default::default(),
+            last_output_at: None,
             working_deadline: None,
             pending_turn_completion: None,
             accepted_turn_completion_id_order: VecDeque::new(),
@@ -965,7 +973,7 @@ impl TerminalReplay {
             fresh_agent_prompt_consumed: false,
             interrupt_requested: false,
             attention_input_since_raised: false,
-            provider_prompt: ProviderPrompt::Closed,
+            provider_prompt: ProviderPrompt::default(),
             sign_in_confirmation: SignInConfirmation::Closed,
             limits,
         })
@@ -1003,6 +1011,8 @@ impl TerminalReplay {
             agent_runtime_changed_at: None,
             agent_progress: Default::default(),
             program_status: Default::default(),
+            synchronized_update: Default::default(),
+            last_output_at: None,
             working_deadline: None,
             pending_turn_completion: None,
             accepted_turn_completion_id_order: VecDeque::new(),
@@ -1021,7 +1031,7 @@ impl TerminalReplay {
             fresh_agent_prompt_consumed: false,
             interrupt_requested: false,
             attention_input_since_raised: false,
-            provider_prompt: ProviderPrompt::Closed,
+            provider_prompt: ProviderPrompt::default(),
             sign_in_confirmation: SignInConfirmation::Closed,
             limits,
         })
@@ -1049,12 +1059,27 @@ impl TerminalReplay {
         self.terminal_state_revision
     }
 
+    /// The Host applies no more of the terminal's output: what the program
+    /// last reported about itself no longer says what it shows, and nothing
+    /// will correct it.
+    pub fn stop_reading_output(&mut self) {
+        self.program_status.clear();
+    }
+
     /// Sequences and parses one complete PTY read. Callers serialize access to
     /// this object at the PTY ownership boundary, which makes a snapshot at N
     /// and the following live delta at N+1 one indivisible ordering contract.
     pub fn ingest_output(
         &mut self,
         bytes: &[u8],
+    ) -> Result<IngestedTerminalOutput, TerminalReplayError> {
+        self.ingest_output_at(bytes, Instant::now())
+    }
+
+    fn ingest_output_at(
+        &mut self,
+        bytes: &[u8],
+        received_at: Instant,
     ) -> Result<IngestedTerminalOutput, TerminalReplayError> {
         if bytes.is_empty() {
             return Err(TerminalReplayError::EmptyOutput);
@@ -1145,8 +1170,9 @@ impl TerminalReplay {
                 label,
             })
         }));
-        let received_at = Instant::now();
         let program_status = self.program_status.ingest(bytes, received_at);
+        self.synchronized_update.ingest(bytes);
+        self.last_output_at = Some(received_at);
         #[cfg(feature = "ghostty-core")]
         let state_changed = presentation_changed || !terminal_events.is_empty();
         #[cfg(not(feature = "ghostty-core"))]
@@ -1576,11 +1602,12 @@ impl TerminalReplay {
     /// observation, applying the provider-authority rules that cannot be
     /// expressed as a plain observation: exited epochs drop the report before
     /// any observation exists, lifecycle is never changed by a report, a
-    /// `none` attention preserves the current attention episode unless the
-    /// turn ended after key input that may have answered it, background work
-    /// alone never ends a limit or a sign-in, and `turn_completed`
-    /// bypasses no-op suppression so completion counts always reach
-    /// subscribers.
+    /// question or approval stands as the program shows it where it can
+    /// (`read_beside_the_program`), a `none` attention preserves the current
+    /// attention episode unless the turn ended and it may be answered,
+    /// background work alone never ends a limit or a sign-in, and
+    /// `turn_completed` bypasses no-op suppression so completion counts
+    /// always reach subscribers.
     pub fn apply_agent_state_report(
         &mut self,
         report: AgentStateReportObservation,
@@ -1617,7 +1644,7 @@ impl TerminalReplay {
             return Err(TerminalReplayError::InvalidAgentRuntimeState);
         }
         if delivered && !self.causal_report_matches(&report)? {
-            return Ok(AgentStateReportFold::NoOp);
+            return self.fold_overtaken_report(report, now);
         }
         if self
             .agent_runtime_state
@@ -1706,7 +1733,7 @@ impl TerminalReplay {
                 // A completed turn is past any question or approval it
                 // asked, and any confirmation. Its projected gate ends when
                 // the completion settles.
-                self.provider_prompt = ProviderPrompt::Closed;
+                self.provider_prompt = ProviderPrompt::default();
                 self.sign_in_confirmation = SignInConfirmation::Closed;
                 return Ok(
                     input_projection.map_or(AgentStateReportFold::NoOp, |projection| {
@@ -1715,6 +1742,10 @@ impl TerminalReplay {
                 );
             }
         }
+        // What the report says once it is read beside the program's dialog.
+        // It is folded as that; whatever says which report arrived, such as
+        // its order and the input it acknowledges, keeps reading `report`.
+        let (seen, prompt_shown) = self.read_beside_the_program(&report, now);
         // Reports never change lifecycle. Without a prior observation the
         // provider is emitting events, so the epoch is observably running.
         let lifecycle = self
@@ -1732,22 +1763,20 @@ impl TerminalReplay {
         // it. After any other failure that work still runs and is busy work,
         // and an approval or a question may be its own, which its next
         // report answers.
-        let activity = if report.reports_only_background_work() && self.stopped_on_its_login() {
+        let activity = if seen.reports_only_background_work() && self.stopped_on_its_login() {
             AgentRuntimeActivity::Waiting
         } else {
-            report.projected_activity()
+            seen.projected_activity()
         };
         // The provider moved past the gate it is stopped at: that ends the
         // episode an idle report would keep. A sign-in at no gate changes
         // nothing here (`signs_in_at_no_gate`).
         let resolves_gate = self.resolves_current_startup_gate(&report);
-        // So does the end of a turn after key input reached the terminal
-        // since its attention was raised (`record_controller_key_input`):
-        // that input may have answered it, such as the person's approval,
-        // and the turn is over, counted or not. A completion without such
-        // input keeps the episode, as any idle report does.
-        let ends_answered_episode = report.turn_completed && self.attention_input_since_raised;
-        let attention = match (activity, report.attention) {
+        // So does the end of a turn, counted or not, once what it asked may
+        // be answered. Without a sign of that a completion keeps the
+        // episode, as any idle report does.
+        let ends_answered_episode = report.turn_completed && self.attention_may_be_answered();
+        let attention = match (activity, seen.attention) {
             (AgentRuntimeActivity::Waiting, AgentRuntimeAttention::None)
                 if resolves_gate || ends_answered_episode =>
             {
@@ -1764,8 +1793,8 @@ impl TerminalReplay {
         // a foreground turn started meanwhile. It is projected only beside
         // working, so a standing episode does not carry it.
         let background_work = activity == AgentRuntimeActivity::Working
-            && report.background_work
-            && (report.activity == AgentRuntimeActivity::Waiting
+            && seen.background_work
+            && (seen.activity == AgentRuntimeActivity::Waiting
                 || self
                     .agent_runtime_state
                     .as_ref()
@@ -1774,7 +1803,7 @@ impl TerminalReplay {
         // waiting report without attention keeps both, as it keeps the
         // attention above, and every other report ends both.
         let keeps_attention_episode = activity == AgentRuntimeActivity::Waiting
-            && report.attention == AgentRuntimeAttention::None
+            && seen.attention == AgentRuntimeAttention::None
             && !report.turn_completed
             && !resolves_gate;
         let startup_gate = report.startup_gate.or(self
@@ -1817,10 +1846,18 @@ impl TerminalReplay {
         } else {
             SignInConfirmation::Closed
         };
+        // Where the program decides, a prompt it shows no request for has
+        // none.
+        let asked = match seen.approval_request.as_ref() {
+            None if prompt_shown.is_none() || seen.attention == AgentRuntimeAttention::None => {
+                AskedRequest::Continued
+            }
+            request => AskedRequest::Is(request),
+        };
         let projection = self
             .fold_agent_runtime_observation_with_request(
                 observation,
-                report.approval_request.as_ref(),
+                asked,
                 arrival.counts_turn(&report),
                 acknowledges_input,
                 now,
@@ -1832,12 +1869,20 @@ impl TerminalReplay {
         if delivered {
             self.remember_report_causality(&report);
         }
-        // A question or approval opens a prompt; the episode's idle reports
-        // keep it, and every other report, a completion included, means the
-        // provider moved past it.
-        self.provider_prompt = self
-            .provider_prompt
-            .after_report(report.attention, keeps_attention_episode);
+        // Where the program shows the provider's prompts, it decides. Else a
+        // question or approval opens one, the episode's idle reports keep it,
+        // and every other report, a completion included, means the provider
+        // moved past it.
+        match prompt_shown {
+            Some(prompt) => self.provider_prompt = prompt,
+            None => self
+                .provider_prompt
+                .follow_report(&report, keeps_attention_episode),
+        }
+        // A turn that leaves background work running is not completed.
+        if report.turn_completed {
+            self.provider_prompt.turn_ended();
+        }
         // Every later report supersedes a pending candidate, even when its
         // activity is unchanged. Retire only after the fallible fold succeeds.
         self.retire_pending_turn_completion();
@@ -2010,11 +2055,16 @@ impl TerminalReplay {
         TerminalReplayError,
     > {
         let reported_conversation_identity = conversation_identity.is_some();
-        if !self.agent_state_report_observation_matches(report.expected_observation.as_ref())
-            || !self.causal_report_matches(&report)?
-        {
+        let observation_matches =
+            self.agent_state_report_observation_matches(report.expected_observation.as_ref());
+        if !observation_matches || !self.causal_report_matches(&report)? {
+            let fold = if observation_matches {
+                self.fold_overtaken_report(report, now)?
+            } else {
+                AgentStateReportFold::NoOp
+            };
             return Ok((
-                AgentStateReportFold::NoOp,
+                fold,
                 reported_conversation_identity
                     .then(|| self.provider_conversation_identity.clone())
                     .flatten(),
@@ -2140,22 +2190,21 @@ impl TerminalReplay {
     ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
         self.fold_agent_runtime_observation_with_request(
             observation,
-            None,
+            AskedRequest::Continued,
             turn_completed,
             acknowledges_input,
             now,
         )
     }
 
-    /// Folds one observation, with the approval request its provider report
-    /// carried. A report without one keeps the request of the approval it
-    /// continues; a reported request while one is pending is a new prompt, so
-    /// it gets a new attention identity and an answer prepared for the old
+    /// Folds one observation, with what is known of the request it asks. A
+    /// request that replaces a pending one, or leaves none, is a new prompt,
+    /// so it gets a new attention identity and an answer prepared for the old
     /// one refuses.
     fn fold_agent_runtime_observation_with_request(
         &mut self,
         observation: AgentRuntimeObservation,
-        reported_request: Option<&crate::local_protocol::AgentApprovalRequest>,
+        asked: AskedRequest<'_>,
         turn_completed: bool,
         acknowledges_input: bool,
         now: Instant,
@@ -2166,10 +2215,12 @@ impl TerminalReplay {
             .as_ref()
             .filter(|current| current.attention == observation.attention);
         let approval_request = match observation.attention {
-            AgentRuntimeAttention::ApprovalRequired => reported_request
-                .cloned()
-                .map(Box::new)
-                .or_else(|| continued.and_then(|current| current.approval_request.clone())),
+            AgentRuntimeAttention::ApprovalRequired => match asked {
+                AskedRequest::Is(request) => request.cloned().map(Box::new),
+                AskedRequest::Continued => {
+                    continued.and_then(|current| current.approval_request.clone())
+                }
+            },
             _ => None,
         };
         // A failure belongs to the error episode it arrived with: the
@@ -2190,7 +2241,7 @@ impl TerminalReplay {
         // reads the same as the last (the same command run twice). Only a
         // report without content, such as the provider's own notice of the
         // prompt it already described, continues the pending approval.
-        let replaces_request = reported_request.is_some()
+        let replaces_request = matches!(asked, AskedRequest::Is(_))
             && continued.is_some_and(|current| current.approval_request.is_some());
         let unchanged = self.agent_runtime_state.as_ref().is_some_and(|current| {
             current.lifecycle == observation.lifecycle

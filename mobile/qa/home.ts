@@ -5,6 +5,7 @@ import {
 	type CensusActions,
 	type CensusModel,
 } from "../src/censusView";
+import { needsYouKey } from "../src/homeNeedsYou";
 import { nextHomeRests } from "../src/homeProjection";
 import { saveHomeViewOptions } from "../src/homeViewPreferences";
 import { preserveHomeScroll } from "../src/homeScroll";
@@ -91,7 +92,7 @@ const actions: CensusActions = {
 			...model,
 			approvalAnswers: {
 				...model.approvalAnswers,
-				[attentionId]: { attentionId, state: "sent" },
+				[needsYouKey(card)]: { attentionId, state: "sent" },
 			},
 		};
 		preserveHomeScroll(root, draw);

@@ -350,6 +350,15 @@ afterEach(() => {
 	useWindowSidebarStore.getState().setTab("spaces");
 });
 
+/** Allows the request in `conversation` once its card takes an answer. */
+async function allowOnceItStood(conversation: HTMLElement) {
+	const allow = within(conversation).getByRole("button", {
+		name: t("agents.chat.allow"),
+	});
+	await waitFor(() => expect(allow.getAttribute("aria-disabled")).toBeNull());
+	fireEvent.click(allow);
+}
+
 describe("Work detail", () => {
 	it("names the agents above it as a breadcrumb at depth four, and a crumb selects its agent", () => {
 		useWorkViewStore.getState().select("d");
@@ -1101,7 +1110,8 @@ describe("Work detail", () => {
 				approvalRequest: {
 					toolName: "Bash",
 					summary: "cargo test -p dure",
-					choices: ["approve", "approve_always", "deny"],
+					choices: ["approve", "deny"],
+					dialogName: "approve Bash: cargo test -p dure",
 				},
 			},
 			"blocked",
@@ -1118,9 +1128,7 @@ describe("Work detail", () => {
 		).toBeTruthy();
 		expect(within(conversation).getByText("cargo test -p dure")).toBeTruthy();
 		expect(sendOf(conversation).disabled).toBe(true);
-		fireEvent.click(
-			within(conversation).getByRole("button", { name: t("agents.chat.allow") }),
-		);
+		await allowOnceItStood(conversation);
 		await waitFor(() =>
 			expect(mocks.answer).toHaveBeenCalledWith(
 				{
@@ -1514,7 +1522,7 @@ describe("Work detail", () => {
 		expect(mocks.terminal).not.toHaveBeenCalled();
 	});
 
-	it("answers a Chat agent's pending request in the column, without a team line", () => {
+	it("answers a Chat agent's pending request in the column, without a team line", async () => {
 		// chatty manages one agent, so a team line would have something to show.
 		useStore.setState({
 			agents: [
@@ -1536,9 +1544,7 @@ describe("Work detail", () => {
 		const conversation = screen.getByRole("region", {
 			name: t("work.conversation.label"),
 		});
-		fireEvent.click(
-			within(conversation).getByRole("button", { name: t("agents.chat.allow") }),
-		);
+		await allowOnceItStood(conversation);
 		expect(asking.answerPending).toHaveBeenCalledWith("request-1", {
 			decision: "allow",
 		});

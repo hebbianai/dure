@@ -17,6 +17,9 @@ export function AgentChatPendingAnswer({
 		<AgentPendingRequestCard
 			pending={pending}
 			busy={session.answeringRequestId !== undefined}
+			stack={session.page?.pendingRequests.map(
+				({ request }) => request.requestId,
+			)}
 			onAnswer={(answer) => {
 				void session
 					.answerPending(pending.request.requestId, answer)

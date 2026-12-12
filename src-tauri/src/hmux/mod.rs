@@ -671,6 +671,8 @@ pub struct ObserverApprovalRequest {
     #[serde(skip_serializing_if = "String::is_empty")]
     pub summary: String,
     pub choices: Vec<hmux_client::AgentApprovalChoice>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dialog_name: Option<String>,
 }
 
 impl fmt::Debug for ObserverApprovalRequest {
@@ -681,6 +683,7 @@ impl fmt::Debug for ObserverApprovalRequest {
             .field("tool_name", &self.tool_name)
             .field("summary_len", &self.summary.len())
             .field("choices", &self.choices)
+            .field("dialog_named", &self.dialog_name.is_some())
             .finish()
     }
 }
@@ -1976,6 +1979,7 @@ fn project_agent_runtime_state(state: AgentRuntimeStateDescriptor) -> ObserverAg
             tool_name: request.tool_name,
             summary: request.summary,
             choices: request.choices,
+            dialog_name: request.dialog_name,
         }),
         held_prompts: state.held_prompts.map(|held| ObserverHeldPrompts {
             count: held.count,

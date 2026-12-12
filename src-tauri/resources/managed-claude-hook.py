@@ -590,6 +590,9 @@ APPROVAL_SUMMARY_FIELDS = frozenset(
         "pattern",
     )
 )
+# A Bash input that asks to run outside the sandbox, which a slimmed event must
+# not lose either.
+UNSANDBOXED_FIELD = "dangerouslyDisableSandbox"
 
 
 def claude_subagent(native):
@@ -834,6 +837,8 @@ def slimmed_events(native):
         if isinstance(tool_input, dict)
         else {}
     )
+    if isinstance(tool_input, dict) and tool_input.get(UNSANDBOXED_FIELD, False) is not False:
+        summarized[UNSANDBOXED_FIELD] = True
     yield slim_event(native, summarized or None)
 
 
@@ -854,6 +859,10 @@ def slim_event(native, tool_input):
         "transcript_path",
         # A subagent's large tool call must not read as the parent's.
         "agent_id",
+        # A permission dialog names the subagent and shows a file's path from
+        # this folder.
+        "agent_type",
+        "cwd",
     ):
         value = native.get(field)
         if isinstance(value, str):
@@ -861,14 +870,9 @@ def slim_event(native, tool_input):
     prompt = native.get("prompt")
     if isinstance(prompt, str):
         minimal["prompt"] = prompt[:SLIM_TEXT_CHARS]
-    # A permission prompt keeps what it asks: its input and whether "don't
-    # ask again" is offered.
+    # A permission prompt keeps what it asks.
     if tool_input is not None:
         minimal["tool_input"] = tool_input
-    suggestions = native.get("permission_suggestions")
-    if isinstance(suggestions, list) and suggestions:
-        # The server reads only whether any suggestion was offered.
-        minimal["permission_suggestions"] = [{}]
     # Preserve explicit empty registries. Everything else may become unknown,
     # but reducing a large body must never manufacture quiescence.
     for field in ("background_tasks", "session_crons"):

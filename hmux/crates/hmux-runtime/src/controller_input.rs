@@ -285,6 +285,12 @@ impl SubmitScanner {
             .map(|(_, fold)| fold.clone())
     }
 
+    /// Whether a paste is still open: keys written now are part of it.
+    #[cfg(feature = "terminal-state-stream")]
+    pub(crate) fn is_in_paste(&self) -> bool {
+        self.in_bracketed_paste
+    }
+
     /// Forget paste and carry state. Called when stream continuity breaks —
     /// a controller change or writer disconnect can strand an unclosed paste
     /// envelope, which would otherwise classify every later Enter as paste

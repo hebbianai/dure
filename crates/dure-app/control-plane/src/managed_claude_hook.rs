@@ -236,6 +236,8 @@ fn bounded_body(raw: Vec<u8>) -> Result<Input, HookFailure> {
         "tool_name",
         "transcript_path",
         "agent_id",
+        "agent_type",
+        "cwd",
     ] {
         if let Some(value) = object.get(field).and_then(Value::as_str) {
             minimal.insert(field.into(), Value::String(value.into()));
@@ -248,10 +250,16 @@ fn bounded_body(raw: Vec<u8>) -> Result<Input, HookFailure> {
         );
     }
     // A permission prompt keeps what it asks: the input field the app
-    // summarizes and whether "don't ask again" is offered. A large Write
-    // keeps its path, never its content.
+    // summarizes, whether it leaves the sandbox, and the folder and agent its
+    // dialog names. A large Write keeps its path, never its content.
     if let Some(input) = object.get("tool_input").and_then(Value::as_object) {
-        let summarized = dure_provider_hooks::native_approval::claude_approval_summary_fields()
+        use dure_provider_hooks::native_approval::{
+            CLAUDE_UNSANDBOXED_FIELD, claude_approval_summary_fields,
+        };
+        let unsandboxed = input
+            .get(CLAUDE_UNSANDBOXED_FIELD)
+            .map(|asks| (CLAUDE_UNSANDBOXED_FIELD.into(), (*asks != false).into()));
+        let summarized = claude_approval_summary_fields()
             .filter_map(|field| {
                 input.get(field).and_then(Value::as_str).map(|value| {
                     (
@@ -260,21 +268,11 @@ fn bounded_body(raw: Vec<u8>) -> Result<Input, HookFailure> {
                     )
                 })
             })
+            .chain(unsandboxed)
             .collect::<serde_json::Map<_, _>>();
         if !summarized.is_empty() {
             minimal.insert("tool_input".into(), Value::Object(summarized));
         }
-    }
-    if object
-        .get("permission_suggestions")
-        .and_then(Value::as_array)
-        .is_some_and(|suggestions| !suggestions.is_empty())
-    {
-        // The app reads only whether any suggestion was offered.
-        minimal.insert(
-            "permission_suggestions".into(),
-            Value::Array(vec![Value::Object(serde_json::Map::new())]),
-        );
     }
     // Empty registries are complete evidence. Nonempty or malformed values
     // may degrade to unknown, but never to fabricated quiescence.

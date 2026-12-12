@@ -6,6 +6,7 @@ import {
   renderAgentChatScreen,
 } from "./agentChatView";
 import { t } from "./i18n";
+import { NEW_CARD_HOLD_MS } from "./requestPress";
 import type { AgentChatActionAnswer, AgentChatTimeline, AgentChatTimelineAnswer, WatchNotice } from "./ipc";
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
@@ -222,6 +223,9 @@ describe("the chat of a chat-owned agent", () => {
       (button) => button.textContent === t("agentChat.permission.allow"),
     );
     allow?.click();
+    expect(options.act).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(allow?.disabled).toBe(false), { timeout: 2 * NEW_CARD_HOLD_MS });
+    allow?.click();
     await flush();
     expect(options.act).toHaveBeenCalledWith({
       kind: "answer",
@@ -229,6 +233,41 @@ describe("the chat of a chat-owned agent", () => {
       requestId: "request-1",
       answer: { kind: "permission", allow: true },
     });
+  });
+
+  it("takes no press meant for the request that stood above", async () => {
+    vi.useFakeTimers();
+    try {
+      const request = (id: string) =>
+        ({ request_id: id, kind: "permission", tool_name: "Bash", display_name: null }) as const;
+      let pending = [request("request-1"), request("request-2")];
+      const { container, options } = open({
+        fetch: vi.fn(async () => answer(timeline({ pending }))),
+        act: vi.fn(async (): Promise<AgentChatActionAnswer> => {
+          pending = [request("request-2")];
+          return { state: "done" };
+        }),
+      });
+      await vi.advanceTimersByTimeAsync(NEW_CARD_HOLD_MS);
+      const press = () => {
+        const allow = [...container.querySelectorAll<HTMLButtonElement>(".agent-chat__card button")].find(
+          (button) => button.textContent === t("agentChat.permission.allow"),
+        );
+        allow?.dispatchEvent(new Event("pointerdown"));
+        allow?.dispatchEvent(new MouseEvent("click", { detail: 1 }));
+      };
+      press();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(container.querySelectorAll(".agent-chat__card")).toHaveLength(1);
+      press();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(options.act).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(NEW_CARD_HOLD_MS);
+      press();
+      expect(options.act).toHaveBeenLastCalledWith(expect.objectContaining({ requestId: "request-2" }));
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("answers a question once every question has an answer", async () => {
@@ -267,7 +306,7 @@ describe("the chat of a chat-owned agent", () => {
     );
     option?.click();
     expect(option?.getAttribute("aria-pressed")).toBe("true");
-    expect(submit?.disabled).toBe(false);
+    await vi.waitFor(() => expect(submit?.disabled).toBe(false), { timeout: 2 * NEW_CARD_HOLD_MS });
     submit?.click();
     await flush();
     expect(options.act).toHaveBeenCalledWith({

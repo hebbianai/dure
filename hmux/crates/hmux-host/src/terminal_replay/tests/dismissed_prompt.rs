@@ -1,9 +1,9 @@
-//! A question or approval the provider reported, left in the terminal with
-//! no report of its own (see `provider_prompt`). Claude Code runs no hook
-//! when Escape denies its permission prompt (#1582), whether the person
-//! pressed it or the Host wrote it as the deny answer, nor when Escape
-//! interrupts the tool it approved (#1584): only its program status moves,
-//! from `blocked` (or from `working` after the approval) to `idle`.
+//! A question or approval left in the terminal, where the provider's reporter
+//! sends no source order (see `provider_prompt`): the program may show
+//! something else than what was asked, so its dialog closing ends a prompt
+//! only after key input reached it, and once the program is `idle`. Claude
+//! Code's hooks are ordered events, and follow the dialog itself
+//! (`shown_prompt`).
 use super::*;
 use crate::local_protocol::{AgentStartupGate, ProgramStatusState};
 
@@ -114,7 +114,7 @@ fn a_dismissed_approval_ends_when_the_program_is_idle() {
             Some(ProgramStatusState::Idle)
         );
         assert!(!replay.has_open_provider_prompt(), "{how}");
-        assert!(!replay.attention_response_admitted(&attention_id), "{how}");
+        assert!(!admits(&replay, &attention_id, "1"), "{how}");
         assert_eq!(
             admission(&replay),
             AgentPromptAdmission::Eligible,
@@ -134,7 +134,7 @@ fn a_dismissed_question_ends_when_the_program_is_idle() {
         (state.attention, state.attention_id.as_deref()),
         (AgentRuntimeAttention::None, None)
     );
-    assert!(!replay.attention_response_admitted(&attention_id));
+    assert!(!admits(&replay, &attention_id, "1"));
 }
 
 /// Without key input since the prompt was raised, nothing answered it: a
@@ -145,11 +145,10 @@ fn a_rest_nobody_answered_ends_nothing() {
     let (mut replay, attention_id) = approval_asked();
     replay.ingest_output(IDLE).unwrap();
     assert_still_asked(&replay, &attention_id);
-    assert!(replay.attention_response_admitted(&attention_id));
 
     let (mut replay, question_id) = asked(AgentRuntimeAttention::InputRequired, QUESTION);
     escape_in_the_terminal(&mut replay);
-    assert!(!replay.attention_response_admitted(&question_id));
+    assert!(!admits(&replay, &question_id, "1"));
     replay
         .apply_agent_state_report(state_report(
             AgentRuntimeActivity::Waiting,
@@ -243,7 +242,7 @@ fn an_approval_whose_work_is_interrupted_ends_when_the_program_is_idle() {
             0
         )
     );
-    assert!(!replay.attention_response_admitted(&attention_id));
+    assert!(!admits(&replay, &attention_id, "1"));
     assert_eq!(admission(&replay), AgentPromptAdmission::Eligible);
 }
 
@@ -258,6 +257,32 @@ fn a_dialog_closed_without_key_input_leaves_nothing() {
     escape_in_the_terminal(&mut replay);
     replay.ingest_output(IDLE).unwrap();
     assert_still_asked(&replay, &attention_id);
+}
+
+/// The program may show another conversation than the one reported: Codex's
+/// driver reports the main one while its `/side` chat is on screen. Keys that
+/// open that chat, or interrupt its turn, say nothing of what the main
+/// conversation asks before or after them.
+#[test]
+fn an_approval_of_a_conversation_off_screen_waits() {
+    for asks_first in [false, true] {
+        let (mut replay, _) = provider_ready_for_agent_prompt();
+        replay.ingest_output(WORKING).unwrap();
+        let ask = |replay: &mut TerminalReplay| {
+            let asked = state_report(
+                AgentRuntimeActivity::Waiting,
+                AgentRuntimeAttention::ApprovalRequired,
+                false,
+            );
+            let asked = applied(replay.apply_agent_state_report(asked).unwrap());
+            asked.attention_id.expect("raised at once, dialog or not")
+        };
+        let asked_first = asks_first.then(|| ask(&mut replay));
+        escape_in_the_terminal(&mut replay);
+        replay.ingest_output(IDLE).unwrap();
+        let attention_id = asked_first.unwrap_or_else(|| ask(&mut replay));
+        assert_still_asked(&replay, &attention_id);
+    }
 }
 
 /// Rest without a dialog the program reported open closes nothing, so it

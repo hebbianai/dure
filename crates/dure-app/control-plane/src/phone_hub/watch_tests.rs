@@ -493,15 +493,15 @@ fn approval(epoch: &str, turns: u64, id: &str) -> Value {
     state(epoch, turns, Some(("approval_required", id)))
 }
 
-/// Both answers of an approval, and the one a provider adds.
+/// Both answers of an approval, and one a provider may add.
 const BOTH: [&str; 3] = ["approve", "approve_always", "deny"];
 
 /// Waiting in `epoch` on the approval `id` of a request to `tool` that
-/// offers `choices`.
+/// offers `choices` while its dialog is on the terminal.
 fn asking(epoch: &str, id: &str, tool: &str, choices: &[&str]) -> Value {
     let mut state = approval(epoch, 0, id);
-    state["approval_request"] =
-        json!({ "tool_name": tool, "summary": format!("{tool} for {id}"), "choices": choices });
+    state["approval_request"] = json!({ "tool_name": tool, "summary": format!("{tool} for {id}"), "choices": choices,
+            "dialog_name": format!("approve {tool}: {id}") });
     state
 }
 
@@ -509,7 +509,8 @@ fn asking(epoch: &str, id: &str, tool: &str, choices: &[&str]) -> Value {
 fn asks(id: &str, tool: &str, choices: &[&str]) -> Value {
     json!({
         "attentionId": id,
-        "request": { "toolName": tool, "summary": format!("{tool} for {id}"), "choices": choices },
+        "request": { "toolName": tool, "summary": format!("{tool} for {id}"), "choices": choices,
+            "dialogName": format!("approve {tool}: {id}") },
     })
 }
 
@@ -1210,13 +1211,19 @@ async fn the_screen_tells_the_hub_the_persons_rule_for_managed_agents() {
 }
 
 /// An approval's ids ride its alert only when the Host holds its request
-/// with both Allow once and Deny; a reply rides a finished turn only while
+/// with both Allow once and Deny and its dialog is on the terminal, whose
+/// answer it takes; a reply rides a finished turn only while
 /// the agent is idle with nothing raised.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_approvals_ids_go_only_with_its_request() {
     let mut watched = Watched::new().await;
-    let request =
-        |choices: &[&str]| json!({ "tool_name": "Bash", "summary": "ls", "choices": choices });
+    let request = |choices: &[&str]| {
+        json!({ "tool_name": "Bash", "summary": "ls", "choices": choices,
+            "dialog_name": "approve Bash: ls" })
+    };
+    let mut elsewhere = approval("e1", 0, "attention-1");
+    elsewhere["approval_request"] = request(&["approve", "deny"]);
+    elsewhere["approval_request"]["dialog_name"] = Value::Null;
     let mut answerable = approval("e1", 0, "attention-1");
     answerable["approval_request"] = request(&["approve", "approve_always", "deny"]);
     let mut without_deny = approval("e1", 0, "attention-1");
@@ -1229,6 +1236,7 @@ async fn an_approvals_ids_go_only_with_its_request() {
         ("answerable", answerable),
         ("unknown", approval("e1", 0, "attention-1")),
         ("without-deny", without_deny),
+        ("elsewhere", elsewhere),
         ("failed", failed),
         ("idle", state("e1", 1, None)),
         ("working", working),
@@ -1257,6 +1265,7 @@ async fn an_approvals_ids_go_only_with_its_request() {
                 json!({ "attentionId": "attention-1", "terminalEpoch": "e1" }),
                 Value::Null
             ),
+            ("elsewhere".to_owned(), Value::Null, Value::Null),
             ("failed".to_owned(), Value::Null, Value::Null),
             (
                 "idle".to_owned(),
@@ -2038,6 +2047,14 @@ async fn the_catalog_shows_the_approval_the_watch_last_read() {
             asks("attention-2", "Read", &answers)
         )]
     );
+
+    // Once its dialog is not on the terminal, it is shown without an answer.
+    let mut elsewhere = asking("e1", "attention-2", "Read", &answers);
+    elsewhere["approval_request"]["dialog_name"] = Value::Null;
+    watched.hosts.show("a", elsewhere);
+    assert_eq!(watched.pass().await, []);
+    let shown = watched.approvals(&["a"]).await;
+    assert_eq!(shown[0].1["request"]["choices"], json!([]));
 
     let mut exited = asking("e1", "attention-3", "Bash", &BOTH);
     exited["lifecycle"] = "exited".into();

@@ -6,13 +6,15 @@
 //! it never changes agent lifecycle, source or completed turns, and clients
 //! show it only alongside the terminal it came from. Agent prompt admission
 //! reads it to refuse: no prompt is written while the program reports
-//! `blocked`, and none during a turn unless it reports `working`. And two
-//! reports reach the Host's attention: a dialog the program keeps reporting
-//! open while no provider report raised an attention is published as
-//! `input_required` with the reason `terminal_dialog` until it closes, and a
-//! dialog the program closes after key input reached the provider's question
-//! or approval leaves that prompt, whose attention ends once the program
-//! reports `idle`.
+//! `blocked`, and none during a turn unless it reports `working`. And its
+//! reports reach the Host's attention in two ways. A dialog the program keeps
+//! reporting open while no provider report raised an attention is published
+//! as `input_required` with the reason `terminal_dialog` until it closes. And
+//! they show whether the provider's question or approval still waits: for a
+//! provider reported with `AgentStateReport::causality` it waits while the
+//! program reports a dialog open; for any other it is over once key input
+//! closed its dialog and the program is `idle`. Either is over when its turn
+//! ended with no dialog open.
 use serde::{Deserialize, Serialize};
 use std::fmt;
 

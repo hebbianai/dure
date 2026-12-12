@@ -49,7 +49,8 @@
   overflow-wrap: anywhere;
 }
 
-.needs-you__problem {
+.needs-you__problem,
+.needs-you__elsewhere {
   margin: 6px 0 0;
 }
 

@@ -947,9 +947,10 @@ fn only_an_ordinary_enter_without_text_can_answer_a_dialog() {
         admission(&existing_prompt(b"inbox message", "conversation-1")),
         admission(&fresh_prompt(b"brief")),
         guarded_admission(&draft_guarded(b"lane report", true)),
-        InputAdmission::AttentionResponse {
+        InputAdmission::AttentionResponse(hmux_host::terminal_replay::AttentionResponse {
             expected_attention_id: "attention-1".into(),
-        },
+            key: Some("1".into()),
+        }),
     ] {
         for text_before_submit in [false, true] {
             assert_eq!(

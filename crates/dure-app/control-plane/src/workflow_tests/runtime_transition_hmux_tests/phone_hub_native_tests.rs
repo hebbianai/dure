@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 /// box's agent, reads its conversation, sends it a prompt and answers its
 /// approval, through a real relay to a real Hmux Host. The provider is a
 /// fixture that records the bytes typed into its terminal, so the test sees
-/// what reached it. The phone names the approval by the Host's attention id,
+/// what reached it, and that draws the approval's dialog. The phone names the approval by the Host's attention id,
 /// as a push about it does.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires isolated real Hmux; use scripts/qa/hmux-control-plane-smoke.mjs"]
@@ -23,7 +23,20 @@ async fn phone_hub_serves_a_phone_from_real_hmux_with_no_app() {
     write_fixture_executable(
         root.path().join("claude-fixture"),
         format!(
-            "#!/bin/sh\nstty raw -echo\nexec cat > '{}'\n",
+            r#"#!/bin/sh
+stty raw -echo
+rule() {{ printf "$1%.0s" $(seq "$(stty size | cut -d' ' -f2)"); }}
+typed='{}'
+exec 3<&0
+(
+  while [ ! -e "$typed.ask" ]; do sleep 0.05; done
+  printf '\033[2J\033[H'; rule ─ <&3; printf '\r\n Bash command\r\n'; rule ╌ <&3
+  printf '\r\n cargo test\r\n'; rule ╌ <&3
+  printf '\r\n Do you want to proceed?\r\n ❯ 1. Yes\r\n   2. No\r\n\r\n esc to cancel\033[7;2H'
+  printf '\033]7501;state=blocked:kind=permission:msg=YXBwcm92ZSBCYXNoOiBjYXJnbyB0ZXN0\007'
+) &
+exec cat > "$typed"
+"#,
             typed.display()
         ),
     );
@@ -124,27 +137,33 @@ async fn phone_hub_serves_a_phone_from_real_hmux_with_no_app() {
     });
 
     // Approve: the approval the Host names, answered with Claude's key.
-    state_reporter::report_approval(
-        &hmux,
-        &source,
-        CONVERSATION,
-        hmux_client::AgentApprovalRequest {
-            tool_name: "Bash".into(),
-            summary: "cargo test".into(),
-            choices: vec![
-                hmux_client::AgentApprovalChoice::Approve,
-                hmux_client::AgentApprovalChoice::ApproveAlways,
-                hmux_client::AgentApprovalChoice::Deny,
-            ],
-        },
-    );
-    let attention_id = hmux_client::inspect_local_session(
-        &hmux_client::LocalSessionCatalog::new(&hmux.discovery),
-        hmux.session(&source),
-    )
-    .agent_runtime_state
-    .and_then(|runtime| runtime.attention_id)
-    .expect("the Host names the approval it projects");
+    let asked = json!({
+        "hook_event_name": "PermissionRequest", "session_id": CONVERSATION,
+        "tool_name": "Bash", "tool_input": { "command": "cargo test" },
+    });
+    let request = dure_provider_hooks::claude::claude_hook_report(&asked, None)
+        .unwrap()
+        .and_then(|claude| claude.report.approval_request)
+        .expect("Claude asks for an approval");
+    let runtime = || {
+        hmux_client::inspect_local_session(
+            &hmux_client::LocalSessionCatalog::new(&hmux.discovery),
+            hmux.session(&source),
+        )
+        .agent_runtime_state
+        .expect("the agent runs")
+    };
+    state_reporter::report_approval(&hmux, &source, CONVERSATION, request, || {
+        fs::write(typed.with_extension("ask"), "").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while runtime().program_status.is_none() {
+            assert!(Instant::now() < deadline, "the Host never read the dialog");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    });
+    let attention_id = runtime()
+        .attention_id
+        .expect("the Host names the approval it projects");
     let answered: HubAgentPromptResult = phone
         .ask(HubRequest::AgentApprovalAnswerV1 {
             box_id: entry.box_id.clone(),

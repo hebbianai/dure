@@ -1,0 +1,289 @@
+//! Whether the live screen shows the dialog an answer would be typed into.
+//!
+//! The program's status names the dialog that waits, also while something
+//! else is drawn over it or holds its keys: a menu, the message the person is
+//! writing, a transcript view. So before the Host types an answer it reads
+//! its own screen, and the whole dialog must stand there as its adapter says
+//! the program draws it (`AgentApprovalDialogDrawing`), as the last thing on it:
+//!
+//! ```text
+//! ──────────────────────────────
+//!  Bash command
+//!  Run the tests
+//!
+//! ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+//!  cargo test
+//! ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+//!
+//!  Do you want to proceed?
+//!  ❯ 1. Yes
+//!    2. No
+//!
+//!  esc to cancel
+//! ```
+//!
+//! Only the rules start at the first column, so no text inside can pass for
+//! one. A text that takes more than one row stands behind a gutter (`│`). The
+//! terminal's cursor stands on the pointer, where the dialog takes its keys.
+//! Whatever is cut, scrolled, half drawn or worded otherwise is not the
+//! dialog: its answer is refused, and the person gives it in the terminal.
+use super::line_reading::RowCell;
+use crate::local_protocol::AgentApprovalDialogDrawing;
+
+const TOP_RULE: &str = "─";
+const REQUEST_RULE: &str = "╌";
+const POINTER: &str = "❯";
+const GUTTER: &str = "│";
+
+/// The columns before a dialog's text, and after it.
+const INDENT: usize = 1;
+const MARGIN: usize = 1;
+/// The gutter and the blank after it.
+const GUTTER_COLUMNS: usize = 2;
+/// The columns before the rest of an option that takes more than one row:
+/// the pointer's, and the number's.
+const OPTION_INDENT: usize = 6;
+
+/// Whether `rows`, the live screen with its cursor at `cursor` (row, column),
+/// shows `dialog` whole, untouched and taking the keys.
+pub(super) fn takes_keys(
+    dialog: &AgentApprovalDialogDrawing,
+    rows: &[Vec<RowCell>],
+    cursor: (u16, u16),
+) -> bool {
+    let rows: Vec<Row> = rows.iter().map(|cells| Row::new(cells)).collect();
+    let cursor = (usize::from(cursor.0), usize::from(cursor.1));
+    find(dialog, &rows, cursor).is_some()
+}
+
+fn find(dialog: &AgentApprovalDialogDrawing, rows: &[Row], cursor: (usize, usize)) -> Option<()> {
+    let top = rows.iter().rposition(|row| row.is_rule(TOP_RULE))?;
+    let mut parts = rows[top + 1..].splitn(3, |row| row.is_rule(REQUEST_RULE));
+    let (head, request, asks) = (parts.next()?, parts.next()?, parts.next()?);
+
+    let (title, under) = head.split_first()?;
+    let title = without_count(title.text_after(INDENT)?);
+    let under = without_blank_end(under);
+    let is_titled = dialog.titles.contains(&title);
+    let is_about_it = dialog.subjects.is_empty()
+        || dialog
+            .subjects
+            .iter()
+            .any(|subject| rows_of(std::slice::from_ref(subject), under) == Some(under.len()));
+    let lines = rows_of(&dialog.lines, request)?;
+    let asks_it = is_titled && is_about_it && (dialog.more_lines || lines == request.len());
+    if !asks_it {
+        return None;
+    }
+
+    let first = asks.iter().position(|row| row.is_pointed_at())?;
+    let pointer = (rows.len() - asks.len() + first, INDENT);
+    let (before, options) = asks.split_at(first);
+    let question = before
+        .iter()
+        .rposition(Row::is_blank)
+        .map_or(before, |blank| &before[blank + 1..]);
+    let question = unspaced(question)?;
+    let is_asked = dialog
+        .questions
+        .iter()
+        .any(|way| without_spaces(way) == question);
+    let is_untouched =
+        options[0].text_after(INDENT)? == format!("{POINTER} {}", dialog.first_option);
+    let hints = after_options(&options[1..])?;
+    let hint = without_spaces(&dialog.hint);
+    let is_hinted = unspaced(without_blank_end(hints))?
+        .split('·')
+        .any(|shown| shown == hint);
+    (is_asked && is_untouched && is_hinted && pointer == cursor).then_some(())
+}
+
+/// `title` without the count of the dialogs that wait (`1 of 2`), which stands
+/// apart at the end of its row when there are more.
+fn without_count(title: String) -> String {
+    let is_number = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+    title
+        .rsplit_once("  ")
+        .filter(|(_, count)| {
+            count
+                .split_once(" of ")
+                .is_some_and(|(at, all)| is_number(at) && is_number(all))
+        })
+        .map(|(title, _)| title.trim_end().to_owned())
+        .unwrap_or(title)
+}
+
+/// What follows the options after the first, which stand numbered on their
+/// own rows with no pointer, and the blank row below them.
+fn after_options<'a, 'b>(rows: &'b [Row<'a>]) -> Option<&'b [Row<'a>]> {
+    let end = rows.iter().position(Row::is_blank)?;
+    let mut number = 1;
+    for row in &rows[..end] {
+        let next = format!("{}.", number + 1);
+        if row
+            .text_after(OPTION_INDENT.saturating_sub(next.len() + 1))
+            .is_some_and(|text| text.starts_with(&next))
+        {
+            number += 1;
+        } else if number == 1 || row.text_after(OPTION_INDENT).is_none() {
+            return None;
+        }
+    }
+    (number > 1).then_some(&rows[end + 1..])
+}
+
+/// How many of `rows` the program wraps `lines` into, from the first. It
+/// breaks a line only where the next word does not fit any more, and puts the
+/// blank before that word and all of it on the next row. A word too long for
+/// that starts where it stands and breaks where the row is full. Any other end
+/// of a row ends its line.
+fn rows_of(lines: &[String], rows: &[Row]) -> Option<usize> {
+    let gutter = rows.first().is_some_and(Row::has_gutter);
+    let start = INDENT + if gutter { GUTTER_COLUMNS } else { 0 };
+    let mut taken = 0;
+    for line in lines {
+        let mut rest = line.as_str();
+        loop {
+            let row = rows.get(taken)?.block(gutter)?;
+            taken += 1;
+            rest = rest.strip_prefix(text_of(row).as_str())?;
+            if rest.is_empty() {
+                break;
+            }
+            let next = rows.get(taken)?;
+            let width = next.columns().saturating_sub(start + MARGIN);
+            let next = next.block(gutter)?;
+            let starts_a_word = rest.starts_with(' ');
+            if row.len() + columns_of_next_word(next) <= width
+                || (starts_a_word && first_word(rest) != first_word(&text_of(next)))
+            {
+                return None;
+            }
+        }
+    }
+    Some(taken)
+}
+
+/// The columns the start of a wrapped row would have needed on the row above:
+/// its blanks and its first word, or, inside a word, one character.
+fn columns_of_next_word(cells: &[RowCell]) -> usize {
+    let blanks = cells
+        .iter()
+        .take_while(|cell| **cell == RowCell::Blank)
+        .count();
+    let word = if blanks > 0 {
+        cells[blanks..]
+            .iter()
+            .take_while(|cell| **cell != RowCell::Blank)
+            .count()
+    } else {
+        1 + usize::from(cells.get(1) == Some(&RowCell::WideTail))
+    };
+    blanks + word
+}
+
+fn first_word(text: &str) -> Option<&str> {
+    text.trim_start_matches(' ').split(' ').next()
+}
+
+fn without_blank_end<'a, 'b>(rows: &'b [Row<'a>]) -> &'b [Row<'a>] {
+    let end = rows.iter().rposition(|row| !row.is_blank());
+    &rows[..end.map_or(0, |last| last + 1)]
+}
+
+/// The text of rows of one wrapped text, without its spaces: the program
+/// drops the one it breaks at.
+fn unspaced(rows: &[Row]) -> Option<String> {
+    rows.iter()
+        .map(|row| row.text_after(INDENT).map(|text| without_spaces(&text)))
+        .collect()
+}
+
+fn without_spaces(text: &str) -> String {
+    text.split(' ').collect()
+}
+
+fn text_of(cells: &[RowCell]) -> String {
+    cells
+        .iter()
+        .map(|cell| match cell {
+            RowCell::Blank => " ",
+            RowCell::Text { text, .. } => text,
+            RowCell::WideTail => "",
+        })
+        .collect()
+}
+
+/// One row of the screen.
+struct Row<'a> {
+    cells: &'a [RowCell],
+    /// The columns up to its last character.
+    end: usize,
+}
+
+impl<'a> Row<'a> {
+    fn new(cells: &'a [RowCell]) -> Self {
+        let end = cells
+            .iter()
+            .rposition(|cell| *cell != RowCell::Blank)
+            .map_or(0, |last| last + 1);
+        Self { cells, end }
+    }
+
+    fn columns(&self) -> usize {
+        self.cells.len()
+    }
+
+    fn is_blank(&self) -> bool {
+        self.end == 0
+    }
+
+    fn shows(&self, column: usize, mark: &str) -> bool {
+        matches!(self.cells.get(column), Some(RowCell::Text { text, .. }) if text == mark)
+    }
+
+    /// `mark` all across it.
+    fn is_rule(&self, mark: &str) -> bool {
+        !self.cells.is_empty() && (0..self.columns()).all(|column| self.shows(column, mark))
+    }
+
+    /// Its cells from `column` on, if nothing stands before that.
+    fn after(&self, column: usize) -> Option<&'a [RowCell]> {
+        let start = column.min(self.end);
+        self.cells[..start]
+            .iter()
+            .all(|cell| *cell == RowCell::Blank)
+            .then(|| &self.cells[start..self.end])
+    }
+
+    /// Its text, if it starts at `column`.
+    fn text_after(&self, column: usize) -> Option<String> {
+        self.after(column)
+            .filter(|cells| !matches!(cells.first(), None | Some(RowCell::Blank)))
+            .map(text_of)
+    }
+
+    fn has_gutter(&self) -> bool {
+        self.after(INDENT).is_some() && self.shows(INDENT, GUTTER)
+    }
+
+    /// Its cells of a text wrapped behind `gutter`, or behind none.
+    fn block(&self, gutter: bool) -> Option<&'a [RowCell]> {
+        if !gutter {
+            return self.after(INDENT);
+        }
+        let start = (INDENT + GUTTER_COLUMNS).min(self.end);
+        (self.has_gutter()
+            && self.cells[INDENT + 1..start.max(INDENT + 1)]
+                .iter()
+                .all(|cell| *cell == RowCell::Blank))
+        .then(|| &self.cells[start..self.end])
+    }
+
+    fn is_pointed_at(&self) -> bool {
+        self.after(INDENT).is_some() && self.shows(INDENT, POINTER)
+    }
+}
+
+#[cfg(test)]
+mod tests;
