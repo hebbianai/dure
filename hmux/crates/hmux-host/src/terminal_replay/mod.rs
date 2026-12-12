@@ -576,6 +576,8 @@ pub struct TerminalReplay {
     report_causality: Option<crate::local_protocol::AgentStateReportCausality>,
     /// See `submitted_over_completed_turn`.
     submitted_over_turn: Option<causal_reports::SubmittedOverTurn>,
+    /// See `completes_turn_of_queued_prompts`.
+    prompts_queued_into: Option<String>,
     provider_conversation_identity: Option<ProviderConversationIdentityProjection>,
     process_load: Option<ProcessLoadObservation>,
     recovered_presentation: Option<RecoveredPresentation>,
@@ -952,6 +954,7 @@ impl TerminalReplay {
             accepted_turn_completion_ids: HashSet::new(),
             report_causality: None,
             submitted_over_turn: None,
+            prompts_queued_into: None,
             provider_conversation_identity: None,
             process_load: None,
             recovered_presentation: None,
@@ -1009,6 +1012,7 @@ impl TerminalReplay {
             accepted_turn_completion_ids: HashSet::new(),
             report_causality: None,
             submitted_over_turn: None,
+            prompts_queued_into: None,
             provider_conversation_identity: None,
             process_load: None,
             recovered_presentation: None,
@@ -1649,8 +1653,7 @@ impl TerminalReplay {
                     return Ok(AgentStateReportFold::NoOp);
                 }
                 let submitted_over = self.submitted_over_completed_turn(&report);
-                let acknowledges_input =
-                    submitted_over.is_none() && report.expected_observation.is_none();
+                let acknowledges_input = self.completion_acknowledges_input(&report);
                 let input_projection =
                     if acknowledges_input && self.pending_controller_input.is_submitted() {
                         self.agent_runtime_state
@@ -2051,6 +2054,7 @@ impl TerminalReplay {
         let previous_completion_ids = self.accepted_turn_completion_ids.clone();
         let previous_report_causality = self.report_causality.clone();
         let previous_submitted_over_turn = self.submitted_over_turn.clone();
+        let previous_prompts_queued_into = self.prompts_queued_into.clone();
         let previous_sign_in_confirmation = self.sign_in_confirmation;
         // A newer report may retire a pending completion before its fallible
         // state fold. Snapshot the bounded identity index with the projections
@@ -2086,6 +2090,7 @@ impl TerminalReplay {
             self.accepted_turn_completion_ids = previous_completion_ids;
             self.report_causality = previous_report_causality;
             self.submitted_over_turn = previous_submitted_over_turn;
+            self.prompts_queued_into = previous_prompts_queued_into;
             self.sign_in_confirmation = previous_sign_in_confirmation;
             self.provider_conversation_identity = previous_conversation_identity;
         }

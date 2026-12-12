@@ -50,9 +50,8 @@ impl TerminalReplay {
         }
         if report.turn_completed {
             return Ok(self.submitted_over_completed_turn(report).is_some()
-                || self.report_causality.as_ref().is_some_and(|current| {
-                    current.work_id.is_some() && current.work_id == incoming.work_id
-                }));
+                || self.reports_current_turn(incoming)
+                || self.completes_turn_of_queued_prompts(incoming));
         }
         // A newer report that the provider signed in ends the gate it is
         // stopped at, which is the provider's own word that it is idle
@@ -118,7 +117,98 @@ impl TerminalReplay {
         .then_some(over.input)
     }
 
+    /// Whether `incoming` names the turn the reporter last began.
+    fn reports_current_turn(
+        &self,
+        incoming: &crate::local_protocol::AgentStateReportCausality,
+    ) -> bool {
+        self.report_causality
+            .as_ref()
+            .is_some_and(|current| current.work_id.is_some() && current.work_id == incoming.work_id)
+    }
+
+    /// Whether the completion `incoming`, which the Host saw no begin for,
+    /// ends the turn that runs queued prompts. A provider reports each prompt
+    /// it queues under the turn that runs then (Claude Code runs
+    /// UserPromptSubmit at once), and when no step of that turn took them up,
+    /// it runs them next without a begin: only the end names that turn. So the
+    /// turn they were queued into has ended, and this names another. Any
+    /// other unseen completion stays obsolete.
+    fn completes_turn_of_queued_prompts(
+        &self,
+        incoming: &crate::local_protocol::AgentStateReportCausality,
+    ) -> bool {
+        self.prompts_queued_into
+            .as_ref()
+            .is_some_and(|turn| incoming.work_id.as_ref() != Some(turn) && self.turn_ended(turn))
+    }
+
+    /// Whether the last reported turn, `turn`, has ended by the provider's
+    /// own reports. Its counted end stands even where a prompt queued while
+    /// its Stop hooks ran was reported under it since. A wait on the person
+    /// is no end.
+    fn turn_ended(&self, turn: &str) -> bool {
+        self.accepted_turn_completion_ids.contains(turn)
+            || self.pending_turn_completion.is_some()
+            || self.agent_runtime_state.as_ref().is_some_and(|current| {
+                current.attention == AgentRuntimeAttention::None
+                    && (current.activity == AgentRuntimeActivity::Waiting
+                        || current.background_work)
+            })
+    }
+
+    /// Whether the completion `report` proves the provider read the input
+    /// submitted before it. The end of the turn the reporter last began does.
+    /// The end of a turn the input landed in does not
+    /// (`submitted_over_completed_turn`), nor does that of a turn the Host saw
+    /// no begin for: the prompts it ran were acknowledged as they were queued.
+    pub(super) fn completion_acknowledges_input(
+        &self,
+        report: &AgentStateReportObservation,
+    ) -> bool {
+        report.expected_observation.is_none()
+            && report
+                .causality
+                .as_ref()
+                .is_none_or(|incoming| self.reports_current_turn(incoming))
+    }
+
+    /// The turn prompts stand queued into once `report` of `incoming` is
+    /// applied. Working on the turn a prompt was submitted over queues it
+    /// there. While earlier ones wait, the report of another turn may be the
+    /// first to name the one that runs them, with the new prompt queued into
+    /// it. Without a new prompt, another turn's begin or end took them up.
+    /// Background work says nothing of the foreground's turns.
+    fn prompts_queued_into_after(
+        &self,
+        report: &AgentStateReportObservation,
+        incoming: &crate::local_protocol::AgentStateReportCausality,
+    ) -> Option<String> {
+        let queued_into = self.prompts_queued_into.as_ref();
+        if report.reports_only_background_work() {
+            return queued_into.cloned();
+        }
+        let works = report.activity == AgentRuntimeActivity::Working;
+        let queues_prompt = works
+            && self.submitted_over_turn.as_ref().is_some_and(|over| {
+                over.input == SubmittedInput::Prompt
+                    && (queued_into.is_some() || incoming.work_id.as_ref() == Some(&over.work_id))
+            });
+        if queues_prompt {
+            return incoming.work_id.clone();
+        }
+        queued_into
+            .filter(|turn| {
+                incoming.work_id.as_ref() == Some(*turn) || !(works || report.turn_completed)
+            })
+            .cloned()
+    }
+
     pub(super) fn remember_report_causality(&mut self, report: &AgentStateReportObservation) {
+        self.prompts_queued_into = report
+            .causality
+            .as_ref()
+            .and_then(|incoming| self.prompts_queued_into_after(report, incoming));
         match &report.causality {
             Some(incoming) => {
                 let work_id = if report.projected_activity() == AgentRuntimeActivity::Working {
