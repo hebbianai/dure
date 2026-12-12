@@ -4,10 +4,7 @@
 // record, so what it shows is what happens. Every other row only states the
 // current fact in a pill: a control that governs nothing is worse than none.
 
-import {
-	telemetryDocsUrl,
-	useTelemetryState,
-} from "@/components/common/useTelemetryState";
+import { useTelemetryState } from "@/components/common/useTelemetryState";
 import { FlatRow } from "@/components/settings/FlatRow";
 import { PageTitle } from "@/components/settings/PageTitle";
 import { useGeneralPageState } from "@/components/settings/useGeneralPageState";
@@ -15,6 +12,7 @@ import { Switch } from "@/components/ui/switch";
 import { resolveLang, t } from "@/lib/i18n";
 import type { TelemetryDisabledReason } from "@/lib/ipc/telemetry";
 import { openExternalUrl } from "@/lib/platform/externalOpen";
+import { publicDocsUrl } from "@/lib/platform/publicDocs";
 import { cn } from "@/lib/utils";
 
 /** The pill for a row with nothing to choose: it states the current fact. */
@@ -82,7 +80,10 @@ function UsageDataControl() {
 				type="button"
 				className="self-start text-xs text-muted-foreground underline underline-offset-4 hover:text-foreground"
 				onClick={() =>
-					void openExternalUrl(telemetryDocsUrl(resolveLang(language)))
+					void openExternalUrl(
+						// The page lists every event and how to turn telemetry off.
+						publicDocsUrl(resolveLang(language), "privacy-and-telemetry"),
+					)
 				}
 			>
 				{t("settings.privacy.usageData.whatIsSent")}
