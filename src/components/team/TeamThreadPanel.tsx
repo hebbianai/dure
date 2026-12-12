@@ -18,11 +18,14 @@ export function TeamThreadPanel({
 	title,
 	root,
 	onClose,
+	onLatestShown,
 }: {
 	listed: TeamListedConversation;
 	title: string;
 	root: number;
 	onClose(): void;
+	/** Told whether the newest reply is on screen. */
+	onLatestShown?: (shown: boolean) => void;
 }) {
 	const { snapshot, actions } = useTeamChannels();
 	const id = listed.conversation.id;
@@ -46,6 +49,7 @@ export function TeamThreadPanel({
 					granted={listed.granted}
 					inThread
 					onOpenThread={noThread}
+					onLatestShown={onLatestShown}
 				/>
 				{!removed && (
 					<TeamComposer
