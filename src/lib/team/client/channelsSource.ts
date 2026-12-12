@@ -195,6 +195,8 @@ export function channelsActions(store: TeamClientStore): TeamChannelsActions {
 			inConversation(conversation, async (organization) => {
 				const shown = shownMessage(organization, conversation, seq);
 				if (!shown) return unknownMessage;
+				if (await store.sendsKeptEdit(organization, conversation, shown.clientId))
+					return { taken: false, notice: { reason: "earlier_not_sent" } };
 				return store.send(organization, {
 					do: "delete",
 					conversation,

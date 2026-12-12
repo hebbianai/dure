@@ -1224,6 +1224,69 @@ describe("a host that shows something else than this app held", () => {
 		store.stop();
 	});
 
+	it("does not say again that its record does not hold, from a read asked before the reset", async () => {
+		const host = createFakeTeamHost(seed());
+		let watched: ((watched: TeamWatched) => void) | undefined;
+		const late = held<void>();
+		let hold = false;
+		const client: TeamClient = {
+			...host.client,
+			watch: (_organization, onWatched) => {
+				watched = onWatched;
+				return () => {};
+			},
+			query: async (organization, query) => {
+				const answer = await host.client.query(organization, query);
+				if (!hold || query.read !== "timeline" || !("answer" in answer) || answer.answer !== "messages") return answer;
+				hold = false;
+				await late.given;
+				// Checked before the reset, with the record that did not hold.
+				return { ...answer, checked: { memoryBroken: true } };
+			},
+		};
+		const store = createTeamClientStore(client, { retryMs: 5, busyMs: 1, visibility: windowShown().visibility });
+		await store.start();
+		const broken = () => channelsSnapshot(store.getState(), "org-studio").organizations[0].memoryBroken;
+		hold = true;
+		const reading = store.show("org-studio", "cnv-design");
+		watched?.({ gap: false, events: [], checked: { memoryBroken: true } });
+		expect(broken()).toBeTruthy();
+		expect(await channelsActions(store).resetMemory("org-studio")).toEqual({ taken: true });
+		late.release();
+		await reading;
+		expect(broken()).toBeUndefined();
+		// Found again after the reset, it is said again.
+		watched?.({ gap: false, events: [], checked: { memoryBroken: true } });
+		expect(broken()).toBeTruthy();
+		store.stop();
+	});
+
+	it("deletes nothing in a closed conversation over an edit another window kept", async () => {
+		const organizations = seed();
+		const [design] = organizations[0].conversations;
+		design.conversation = { ...design.conversation, visibility: "private" };
+		design.messages = [message(1, "prn-mina")];
+		const { client, host, store } = await checking(
+			(query) =>
+				query.read === "conversations" ? { placeConflicts: [{ id: "cnv-design", told: "open" }] } : undefined,
+			organizations,
+		);
+		await store.show("org-studio", "cnv-design");
+		const commands = vi.spyOn(host.client, "command");
+		const kept = vi.spyOn(client, "unsent");
+		kept.mockResolvedValue([{ change: "edit", conversation: "cnv-design", message: "c-1", seq: 1, body: "kept" }]);
+		expect(await channelsActions(store).remove("cnv-design", 1)).toEqual({
+			taken: false,
+			notice: { reason: "earlier_not_sent" },
+		});
+		expect(commands).not.toHaveBeenCalled();
+		// The window knows of it from now on.
+		expect(store.getState().workspaces.get("org-studio")?.unsent).toHaveLength(1);
+		kept.mockResolvedValue([]);
+		expect(await channelsActions(store).remove("cnv-design", 1)).toEqual({ taken: true });
+		store.stop();
+	});
+
 	it("knows its person for an owner before the log says who is in, where they created the workspace", async () => {
 		const organizations = seed();
 		const owns = async (founded: boolean, people = organizations[0].people) => {

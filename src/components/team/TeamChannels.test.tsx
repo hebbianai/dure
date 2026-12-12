@@ -908,6 +908,13 @@ describe("the Channels view", () => {
 		rerender(shown("closed", "edit"));
 		expect(screen.queryByRole("alertdialog")).toBeNull();
 		expect(remove()).toBeNull();
+		// The row is as it was before it asked: its other controls are there,
+		// focus is on it, and the question does not come back by itself.
+		expect(screen.getAllByRole("button", { name: t("team.message.react") }).length).toBeGreaterThan(0);
+		expect(document.activeElement?.closest("[data-slot=team-message]")).toBeTruthy();
+		rerender(shown(undefined, "edit"));
+		expect(screen.queryByRole("alertdialog")).toBeNull();
+		expect(remove()).toBeTruthy();
 	});
 
 	it("closes an open thread's composer with the conversation's", () => {

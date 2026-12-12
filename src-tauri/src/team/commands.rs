@@ -1253,9 +1253,10 @@ fn people_now(device: &Device, kept: &Kept) -> Result<TeamPeople, TeamError> {
         return Err(TeamError::code(REMOVED));
     }
     let membership_conflict = match reading.shows_another() {
-        // Nothing new may be a host that went back. One that can't say now
-        // shows neither.
-        Some(false) => device.client.host_has_our_newest(kept).ok().map(|has| !has),
+        // Nothing new may be a host that went back. One that can't say now,
+        // as when every app comes back to it at once, is asked again: the
+        // window keeps what it shows meanwhile.
+        Some(false) => Some(!device.client.host_has_our_newest(kept)?),
         other => other,
     };
     let people = device.client.people(kept).map_err(TeamError::from)?;

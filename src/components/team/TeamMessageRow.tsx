@@ -103,6 +103,7 @@ export function TeamMessageRow({
 	const here = listed.find((each) => each.conversation.id === message.conversation);
 	const place = here?.conversation;
 	const closed = here?.placeNotice === "closed";
+	// An edit or deletion of one's own message the host has not answered.
 	const unsentChange =
 		message.author === viewer
 			? snapshot.unsent
@@ -136,7 +137,6 @@ export function TeamMessageRow({
 		[message.mentions, directory],
 	);
 	const deleted = message.deletedAtMs !== undefined;
-	// An edit or deletion of one's own message the host has not answered.
 	const line = author && teamPrincipalLine(snapshot, author);
 
 	useEffect(() => {
@@ -153,6 +153,13 @@ export function TeamMessageRow({
 		focusReturn.current = to;
 		setMode("read");
 	};
+	// What it asked to confirm is offered no more: the row is as it was.
+	const withdrawn = mode === "confirmDelete" && !controls.remove;
+	useEffect(() => {
+		if (!withdrawn) return;
+		focusReturn.current = "row";
+		setMode("read");
+	}, [withdrawn]);
 	/** Sends one request and says what the host answered; true when taken. */
 	const request = async (send: () => Promise<TeamOutcome>) => {
 		setBusy(true);

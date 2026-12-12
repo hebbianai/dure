@@ -84,8 +84,11 @@ interface Watching {
 	/** What this app's check found on the batches lately received, numbered
 	 * with the events: an older read's answer does not take it back. */
 	found: { at: number; checked: TeamChecked }[];
-	/** How many events, and batches with something found, were received. */
+	/** How many events, batches with something found and resets there were. */
 	received: number;
+	/** When this app's record was last reset, counted with the events: what
+	 * was read before says nothing of the record kept since. */
+	reset: number;
 	/** Counts the gaps: a read asked before the latest gap has nothing to
 	 * replay over it, since what is shown is read again. */
 	epoch: number;
@@ -221,7 +224,9 @@ export function createTeamClientStore(
 			const acrossGap = !!watch && watch.epoch !== epoch;
 			let due: FollowUps | undefined;
 			update(organization, (held) => {
-				const taken = found.reduce(noteChecked, withAnswer(held, answer, asked));
+				const noted = found.reduce(noteChecked, withAnswer(held, answer, asked));
+				// Of the record as it was before the person reset it.
+				const taken = watch && at < watch.reset ? { ...noted, memoryBroken: held.memoryBroken } : noted;
 				const owed = followUps(taken, since);
 				due = {
 					...owed,
@@ -461,6 +466,7 @@ export function createTeamClientStore(
 			recent: [],
 			found: [],
 			received: 0,
+			reset: 0,
 			epoch: 0,
 			due: { roots: new Map(), list: false, people: false },
 			flushing: false,
@@ -708,7 +714,11 @@ export function createTeamClientStore(
 			if ("refused" in reply) return { taken: false, notice: reply.refused };
 			update(organization, withMemoryReset);
 			const watch = watching.get(organization);
-			if (watch) void reread(organization, watch, generation);
+			if (watch) {
+				watch.received += 1;
+				watch.reset = watch.received;
+				void reread(organization, watch, generation);
+			}
 			return { taken: true };
 		},
 
@@ -716,6 +726,20 @@ export function createTeamClientStore(
 		 * another place: this window's to remember, and no one else's. */
 		writeAnyway(organization: OrganizationId, conversation: ConversationId) {
 			update(organization, (held) => withWritingAnyway(held, conversation));
+		},
+
+		/** Whether a deletion of the person's message `message` would send an
+		 * edit kept for it first, into a conversation that is closed: asked of
+		 * the device, since another window may have made it. */
+		async sendsKeptEdit(organization: OrganizationId, conversation: ConversationId, message: string) {
+			const closed = () => {
+				const held = state.workspaces.get(organization);
+				return !!held && closedPlaces(held.placeConflicts, held.listed).includes(conversation);
+			};
+			if (!closed()) return false;
+			await readUnsent(organization);
+			const unsent = state.workspaces.get(organization)?.unsent ?? [];
+			return closed() && unsent.some((kept) => kept.change === "edit" && kept.message === message);
 		},
 
 		/** Sends the change kept for the person's message `message` again. */
