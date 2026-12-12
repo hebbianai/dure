@@ -1,13 +1,19 @@
 import { t } from "@/lib/i18n";
-import { resolveSshConfigAlias } from "@/lib/ssh/sshConfigAliasRoute";
 import {
+	mustAcceptAddress,
+	resolveSshConfigAlias,
+} from "@/lib/ssh/sshConfigAliasRoute";
+import {
+	followsAliasFreely,
 	type SshConfigHostDraft,
 	sameSshHostAddress,
+	sshConfigRoute,
 } from "@/lib/ssh/sshConfigRegistration";
 import {
 	createSshHostDurably,
 	type SshHostCredentialUpdate,
 	type SshHostRegistrationResult,
+	saveFollowedSshHostAddress,
 	updateSshHostCredentialsDurably,
 } from "@/lib/ssh/sshCredentialLifecycle";
 import type { SshHostConfig } from "@/types";
@@ -40,7 +46,7 @@ export async function registerSshConfigHostDurably(
 	draft: SshConfigHostDraft,
 	password?: string,
 ): Promise<SshHostRegistrationResult> {
-	const address = await resolveSshConfigAlias(draft.sshConfigAlias);
+	const address = (await resolveSshConfigAlias(draft.sshConfigAlias))?.address;
 	// A password was typed for the address that was shown.
 	if (password && address && !sameSshHostAddress(address, draft)) {
 		throw new Error(t("ssh.hostDialog.changedDuringSave"));
@@ -63,4 +69,28 @@ export async function registerSshConfigHostDurably(
 		),
 		created: false,
 	};
+}
+
+/** Saves, and so shows, where the aliases of `hosts` lead now, for those that
+ *  go there without asking. An alias that cannot be followed keeps the address
+ *  it was saved with, and the connection says why. */
+export async function refreshFollowedSshHosts(
+	hosts: readonly SshHostConfig[],
+): Promise<void> {
+	await Promise.all(
+		hosts.filter(followsAliasFreely).map(async (host) => {
+			const { sshConfigAlias } = sshConfigRoute(host);
+			if (!sshConfigAlias) return;
+			const now = await resolveSshConfigAlias(sshConfigAlias, host.host).catch(
+				() => undefined,
+			);
+			if (
+				now &&
+				!sameSshHostAddress(now.address, host) &&
+				!mustAcceptAddress(host, now)
+			) {
+				await saveFollowedSshHostAddress(host.id, sshConfigAlias, now.address);
+			}
+		}),
+	);
 }

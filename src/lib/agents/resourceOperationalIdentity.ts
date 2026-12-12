@@ -9,6 +9,10 @@ import {
 	sshHostCredentialClaim,
 	sshHostSecretId,
 } from "@/lib/ssh/sshCredentialClaim";
+import {
+	followsAliasFreely,
+	sameSshHostAddress,
+} from "@/lib/ssh/sshConfigRegistration";
 import type { Agent, Project, SshHostConfig } from "@/types";
 
 export interface RemovalObservation {
@@ -85,7 +89,9 @@ export function sameProjectOperationalIdentity(
 	);
 }
 
-/** Fields that decide whether an SSH host still denotes the prepared target. */
+/** Fields that decide whether an SSH host still denotes the prepared target.
+ * A Host that follows its alias freely is named by the alias: where that leads
+ * changes with the network or the config, and the Host stays the same. */
 export function sameSshHostOperationalIdentity(
 	current: SshHostConfig | undefined,
 	expected: SshHostConfig | undefined,
@@ -97,9 +103,8 @@ export function sameSshHostOperationalIdentity(
 			current.registrationGeneration === expected.registrationGeneration &&
 			current.sshConfigAlias === expected.sshConfigAlias &&
 			current.followsSshConfig === expected.followsSshConfig &&
-			current.host === expected.host &&
-			current.port === expected.port &&
-			current.user === expected.user &&
+			(followsAliasFreely(current) ||
+				sameSshHostAddress(current, expected)) &&
 			current.auth === expected.auth &&
 			sameSshCredentialClaim(
 				sshHostCredentialClaim(current),

@@ -6,7 +6,6 @@ import type { Project, SshHostConfig } from "@/types";
 import { browseRemoteDirectory, sshConfigHosts } from "@/lib/ipc";
 import {
   normalizeSshConfigAlias,
-  sameSshHostAddress,
   type SshConfigHostDraft,
   sshConfigHostDraft,
   sshConfigRoute,
@@ -17,7 +16,7 @@ import {
 } from "@/lib/ssh/sshCredentialLifecycle";
 import { sshHostSecretId } from "@/lib/ssh/sshCredentialClaim";
 import { parseSshPort } from "@/lib/ssh/sshPort";
-import { resolveSshConfigAlias } from "@/lib/ssh/sshConfigAliasRoute";
+import { mustAcceptAddress, resolveSshConfigAlias } from "@/lib/ssh/sshConfigAliasRoute";
 import { registerSshConfigHostDurably } from "@/lib/ssh/sshConfigRouteLifecycle";
 import { errorMessage } from "@/lib/payloadGuards";
 import { remoteDirectoryInput, remoteDirectoryParent, remoteDirectoryQuery } from "@/lib/ssh/remoteDirectoryBrowser";
@@ -90,19 +89,23 @@ export function AddSshHostDialog({
       ? existing.host
       : undefined;
 
-  // What is shown, and saved, is where the alias leads now. Connections are
-  // refused until a changed address has been saved here. A save that failed
+  // What is shown, and saved, is where the alias leads now. `aliasMoved` says
+  // that connections wait until that has been saved here. A save that failed
   // may have found it changed again.
+  const [aliasMoved, setAliasMoved] = useState(false);
   const [failedSaves, setFailedSaves] = useState(0);
   useEffect(() => {
     if (alias === undefined) return;
     let disposed = false;
     void resolveSshConfigAlias(alias, savedHost)
-      .then((address) => {
-        if (disposed || !address) return;
-        setHost(address.host);
-        setPort(String(address.port));
-        setUser(address.user);
+      .then((now) => {
+        if (disposed || !now) return;
+        setHost(now.address.host);
+        setPort(String(now.address.port));
+        setUser(now.address.user);
+        setAliasMoved(
+          existing !== undefined && savedHost !== undefined && mustAcceptAddress(existing, now),
+        );
       })
       .catch((routeError) => {
         if (!disposed) setError(errorMessage(routeError));
@@ -110,7 +113,7 @@ export function AddSshHostDialog({
     return () => {
       disposed = true;
     };
-  }, [alias, savedHost, configPick, failedSaves]);
+  }, [alias, existing, savedHost, configPick, failedSaves]);
   // Select triggers cannot receive FormField's auto-generated id (the Radix
   // root renders no DOM), so those rows wire htmlFor to explicit trigger ids.
   const fieldId = useId();
@@ -157,11 +160,12 @@ export function AddSshHostDialog({
     setKeyPath(picked.draft.keyPath ?? "");
   };
 
-  /** Leaves the alias: the Host is dialled at the address typed here. A saved
-   *  one starts from its saved address, which its credentials belong to. */
+  /** Leaves the alias: the Host is dialled at the address typed here. While a
+   *  new one waits to be accepted, that starts from the saved address, which
+   *  the saved password belongs to. */
   const enterByHand = () => {
     flushSync(() => {
-      if (existing) {
+      if (existing && aliasMoved) {
         setHost(existing.host);
         setPort(String(existing.port));
         setUser(existing.user);
@@ -177,13 +181,6 @@ export function AddSshHostDialog({
   // way out — the old `parseInt(port, 10) || 22` saved 22 for "abc" and for
   // "0", and stored 99999 and -5 as written (owner report 2026-09-08).
   const parsedPort = parseSshPort(port);
-  // The fields are locked while an alias decides them, so a difference from
-  // the saved Host is the alias's own.
-  const aliasMoved =
-    existing !== undefined &&
-    savedHost !== undefined &&
-    parsedPort.ok &&
-    !sameSshHostAddress(existing, { host, port: parsedPort.port, user });
 
   const submit = async () => {
     if (!host.trim() || !user.trim() || !parsedPort.ok) return;
@@ -219,7 +216,7 @@ export function AddSshHostDialog({
       }
       onClose();
     } catch (submitError) {
-      setError(String(submitError));
+      setError(errorMessage(submitError));
       setFailedSaves((count) => count + 1);
     } finally {
       setBusy(false);
@@ -289,7 +286,7 @@ export function AddSshHostDialog({
             description={
               alias && (
                 <>
-                  {aliasMoved
+                  {existing && aliasMoved
                     ? t("ssh.hostDialog.aliasMoved", {
                         alias,
                         previous: `${existing.user}@${existing.host}:${existing.port}`,

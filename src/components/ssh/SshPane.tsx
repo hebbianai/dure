@@ -20,12 +20,14 @@ import {
   SSH_CONFIG_HOST_DRAG_TYPE,
   type SshConfigHostDraft,
   findRegisteredHost,
+  followsAliasFreely,
   hasSshConfigHostDragType,
   readSshConfigHostDragData,
   serializeSshHostDraft,
   sshConfigHostDraft,
 } from "@/lib/ssh/sshConfigRegistration";
 import { registerSshConfigHostDurably } from "@/lib/ssh/sshConfigRouteLifecycle";
+import { errorMessage } from "@/lib/payloadGuards";
 import { openTerminalPanel } from "@/lib/workspace/dock/terminalOpen";
 import { AddSshHostDialog, AddRemoteProjectDialog } from "@/components/ssh/SshHostDialogs";
 import { useSshPaneState } from "@/components/ssh/useSshPaneState";
@@ -147,6 +149,7 @@ export function SshPane() {
     sshHosts,
     projects,
     activeDesktopId,
+    refreshFollowedAddresses,
   } = useSshPaneState();
 
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
@@ -180,9 +183,15 @@ export function SshPane() {
     }
   }, []);
 
+  // The config can lead an alias elsewhere on another network, so the shown
+  // addresses are read again with it, and when the network comes back.
   useEffect(() => {
     void rescanConfig();
-  }, [rescanConfig]);
+    void refreshFollowedAddresses();
+    const onOnline = () => void refreshFollowedAddresses();
+    window.addEventListener("online", onOnline);
+    return () => window.removeEventListener("online", onOnline);
+  }, [rescanConfig, refreshFollowedAddresses]);
 
   /** 호스트별 원격 프로젝트 */
   const projectsByHost = useMemo(() => {
@@ -199,19 +208,21 @@ export function SshPane() {
   const refresh = async () => {
     setRefreshing(true);
     try {
-      await rescanConfig();
+      await Promise.all([rescanConfig(), refreshFollowedAddresses()]);
     } finally {
       setRefreshing(false);
     }
   };
 
-  const openTerminal = (h: SshHostConfig, cwd?: string) =>
-    openTerminalPanel(activeDesktopId, {
+  const openTerminal = (h: SshHostConfig, cwd?: string) => {
+    if (followsAliasFreely(h)) void refreshFollowedAddresses();
+    return openTerminalPanel(activeDesktopId, {
       kind: "ssh",
       hostId: h.id,
       hostName: h.name,
       cwd,
     });
+  };
 
   /** 설정 파일 호스트를 등록 호스트 초안으로 바꾼다. */
   const draftFor = (h: SshConfigHost): SshConfigHostDraft =>
@@ -223,7 +234,7 @@ export function SshPane() {
     try {
       return (await registerSshConfigHostDurably(draft)).host;
     } catch (error) {
-      await messageDialog(String(error), { kind: "error" });
+      await messageDialog(errorMessage(error), { kind: "error" });
       return undefined;
     }
   };

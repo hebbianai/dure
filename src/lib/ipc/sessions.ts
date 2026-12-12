@@ -479,7 +479,13 @@ export async function remoteHmuxAbandonUnpresented(input: {
 export async function remoteHmuxKnownHostTrust(
 	host: Pick<
 		SshHostConfig,
-		"id" | "host" | "port" | "user" | "sshConfigAlias" | "followsSshConfig"
+		| "id"
+		| "host"
+		| "port"
+		| "user"
+		| "auth"
+		| "sshConfigAlias"
+		| "followsSshConfig"
 	>,
 ): Promise<RemoteHmuxHostTrustV1> {
 	if (!(await backendSupports(BACKEND_FEATURES.hmuxRemoteKnownHostTrust))) {
@@ -491,6 +497,7 @@ export async function remoteHmuxKnownHostTrust(
 			host: host.host,
 			port: host.port,
 			user: host.user,
+			auth: host.auth,
 			...sshConfigRoute(host),
 		},
 	);
@@ -683,13 +690,15 @@ export const sshConfigHosts = () => invoke<SshConfigScan>("ssh_config_hosts");
 
 /** Where a connection to an SSH config alias goes, as `ssh -G` resolves it:
  *  the address, port and account, the proxy it goes through, and why this
- *  platform refuses it, if it does. It fails for an alias the config no longer
- *  defines, when the Host was saved with another address, `savedHost`. */
+ *  platform refuses it, if it does. `lost` tells about an alias the config no
+ *  longer defines, when the Host was saved with another address, `savedHost`. */
 export const sshConfigAliasRoute = (alias: string, savedHost?: string) =>
 	invoke<{
 		host: string;
 		port: number;
 		user: string;
+		ownName: boolean;
+		lost: string | null;
 		route: string | null;
 		refusal: string | null;
 	}>("ssh_config_alias_route", { alias, savedHost });

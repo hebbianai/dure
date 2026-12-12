@@ -5,7 +5,7 @@
 //! never the user's. Keys are enrolled by running the command a refusal
 //! suggests, so these tests also hold that the command works.
 
-use super::route::Local;
+use super::route::{saved_host, Local};
 use super::target::SshTargetRequest;
 use super::{connect_from, exec_on, known_hosts, SshOptions};
 use crate::remote_hmux::build_config_from;
@@ -373,7 +373,8 @@ fn a_host_trusted_for_remote_hmux_is_trusted_by_every_libssh2_connection() {
     };
     // Never trusted: the remote Hmux trust command and libssh2 refuse alike.
     let user = current_username();
-    let russh = local.host_fingerprints(&direct, &user, None).unwrap_err();
+    let saved = saved_host(&direct, &user, None);
+    let russh = local.host_fingerprints(saved, None).unwrap_err();
     let libssh2 = lab.run(&lab.direct()).unwrap_err();
     assert_eq!(russh, libssh2);
 
@@ -386,7 +387,7 @@ fn a_host_trusted_for_remote_hmux_is_trusted_by_every_libssh2_connection() {
         (Some("db.lab"), aliased(&lab, "db.lab")),
     ] {
         // What remote Hmux pins the Host to...
-        let pins = local.host_fingerprints(&direct, &user, alias).unwrap();
+        let pins = local.host_fingerprints(saved, alias).unwrap();
         assert_eq!(lab.run_russh(&opts, pins.clone()).unwrap(), "routed");
         // ...is what libssh2 checks, whether it is handed those pins or
         // looks them up itself.
@@ -410,7 +411,8 @@ fn a_host_known_only_by_its_rsa_key_is_asked_for_that_key() {
         host: "127.0.0.1".into(),
         port: lab.port,
     };
-    let pins = lab.local().host_fingerprints(&endpoint, "", None).unwrap();
+    let saved = saved_host(&endpoint, "", None);
+    let pins = lab.local().host_fingerprints(saved, None).unwrap();
     assert_eq!(
         known_hosts::types_of(&pins, || panic!("the lookup knows the type")),
         ["ssh-rsa"]
@@ -560,14 +562,14 @@ fn a_hashed_entry_is_found_for_a_name_in_another_case() {
     };
     let refusal = lab
         .local()
-        .host_fingerprints(&endpoint, "", None)
+        .host_fingerprints(saved_host(&endpoint, "", None), None)
         .unwrap_err();
     lab.follow(&refusal);
     let enrolled = std::fs::read_to_string(lab.known_hosts()).unwrap();
     assert!(enrolled.contains("\n|1|"), "{enrolled}");
     assert_eq!(
         lab.local()
-            .host_fingerprints(&endpoint, "", None)
+            .host_fingerprints(saved_host(&endpoint, "", None), None)
             .unwrap()
             .len(),
         1
@@ -716,8 +718,7 @@ fn an_alias_gone_from_the_configuration_is_not_dialled() {
     let lab = Lab::start();
     let refusal = lab.run(&aliased(&lab, "localhost")).unwrap_err();
     assert!(
-        refusal.contains("the SSH config gives it no address any more")
-            && refusal.contains("instead of 127.0.0.1"),
+        refusal.starts_with("The SSH config no longer has an address for “localhost”"),
         "{refusal}"
     );
 
@@ -735,10 +736,11 @@ fn an_alias_gone_from_the_configuration_is_not_dialled() {
     assert_eq!(lab.logins(), 0);
 }
 
-/// The configuration can change under a saved Host. Its credentials are for
-/// the machine it was saved with, and saving it again accepts the new one.
+/// The configuration can change under a saved Host. A key follows it, as
+/// `ssh` does. A password is for the machine it was saved with, and saving the
+/// Host again accepts the new one.
 #[test]
-fn an_alias_that_leads_elsewhere_is_not_dialled_until_the_host_is_saved_again() {
+fn an_alias_that_leads_elsewhere_gets_a_password_only_once_the_host_is_saved_again() {
     let lab = Lab::start();
     lab.trust(&[("db-trust", "host_key")]);
     let local = lab.local();
@@ -761,33 +763,55 @@ fn an_alias_that_leads_elsewhere_is_not_dialled_until_the_host_is_saved_again() 
     // Nothing but a `Match` block changes.
     lab.configure("Match originalhost db.lab\n HostName localhost\nMatch all");
     let pins = vec![lab.pin("host_key")];
-    for moved in [
-        lab.run(&alias).unwrap_err(),
-        lab.run_russh(&alias, pins).unwrap_err(),
-    ] {
-        assert!(
-            moved.contains("now leads to")
-                && moved.contains("at localhost, port")
-                && moved.contains("Edit the Host to check the new address and save it"),
-            "{moved}"
-        );
-    }
-    assert_eq!(lab.logins(), logins);
+    assert_eq!(lab.run(&alias).unwrap(), "routed");
+    assert_eq!(lab.run_russh(&alias, pins.clone()).unwrap(), "routed");
+    // The jump host and the endpoint, for each of the two.
+    assert_eq!(lab.logins(), logins + 4);
+
+    let with_password = |opts: &SshOptions| SshOptions {
+        auth: Some("password".into()),
+        password: Some("saved-secret".into()),
+        ..lab.options(&opts.host, opts.port.unwrap(), &opts.user, Some("db.lab"))
+    };
+    let moved = lab.run(&with_password(&alias)).unwrap_err();
+    assert!(
+        moved.contains("now leads to")
+            && moved.contains("at localhost, port")
+            && moved.contains("Edit the Host to check the new address and save it"),
+        "{moved}"
+    );
+    let endpoint = SshEndpoint {
+        host: alias.host.clone(),
+        port: lab.port,
+    };
+    let pinning = saved_host(&endpoint, &alias.user, Some("password"));
+    let unpinned = local.host_fingerprints(pinning, Some("db.lab")).unwrap_err();
+    assert_eq!(unpinned, moved);
+    assert_eq!(lab.logins(), logins + 4);
 
     let (host, port, user) = leads_to("db.lab", Some(&alias.host));
     assert_eq!(host, "localhost");
     let again = lab.options(&host, port, &user, Some("db.lab"));
-    assert_eq!(lab.run(&again).unwrap(), "routed");
+    // The server takes no passwords, but it is asked now.
+    let tried = lab.run(&with_password(&again)).unwrap_err();
+    assert!(tried.starts_with("password auth: "), "{tried}");
 
-    let lost = local.alias_route("gone.example", Some("127.0.0.1"));
-    assert!(lost.unwrap_err().to_string().contains("no address any more"));
+    let route = |alias: &str, saved_host: &str| {
+        serde_json::to_value(local.alias_route(alias, Some(saved_host)).unwrap()).unwrap()
+    };
+    let lost = route("gone.example", "127.0.0.1");
+    assert_eq!(lost["ownName"], true);
+    assert_eq!(
+        lost["lost"],
+        "`ssh -G gone.example` names the host gone.example, and the Host was saved with 127.0.0.1"
+    );
+    assert_eq!(route("gone.example", "gone.example")["lost"], serde_json::Value::Null);
+    assert_eq!(route("db.lab", "127.0.0.1")["ownName"], false);
 
     // One that keeps its route but drops its address leads to its own name,
-    // which is for the person to accept like any other change.
+    // which is a change like any other.
     lab.configure("Host private.example\n ProxyJump jump");
-    let private = leads_to("private.example", Some("127.0.0.1"));
-    assert_eq!(private.0, "private.example");
-    let saved = lab.options("127.0.0.1", lab.port, &user, Some("private.example"));
-    let refusal = lab.run(&saved).unwrap_err();
-    assert!(refusal.contains("at private.example, port 22"), "{refusal}");
+    let private = route("private.example", "127.0.0.1");
+    assert_eq!(private["host"], "private.example");
+    assert_eq!((&private["ownName"], &private["lost"]), (&false.into(), &serde_json::Value::Null));
 }

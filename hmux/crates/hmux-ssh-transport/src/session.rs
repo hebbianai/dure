@@ -14,7 +14,7 @@
 
 use crate::channel::{ChannelEvent, ExecChannelReader, ExecChannelWriter};
 use crate::error::SshTransportError;
-use crate::route::{ConnectCommand, Destination, OpenSsh, ProxyStream, SshRoute};
+use crate::route::{ConnectCommand, Destination, OpenSsh, ProxyStream, SavedHost, SshRoute};
 use russh::client::{Handle, Msg};
 use russh::keys::{
     Algorithm, HashAlg, PrivateKeyWithHashAlg, PublicKeyOrCertificate, decode_secret_key,
@@ -465,16 +465,40 @@ pub(crate) async fn connect_authenticated(
     Ok(session)
 }
 
+/// What a configuration's Host was saved with, for the blocking pool.
+struct Saved {
+    endpoint: SshEndpoint,
+    user: String,
+    sends_password: bool,
+}
+
+impl Saved {
+    fn of(config: &SshExecConfig) -> Self {
+        Self {
+            endpoint: config.endpoint.clone(),
+            user: config.user.clone(),
+            sends_password: matches!(config.authentication, SshAuthentication::Password(_)),
+        }
+    }
+
+    fn host(&self) -> SavedHost<'_> {
+        SavedHost {
+            endpoint: &self.endpoint,
+            user: &self.user,
+            sends_password: self.sends_password,
+        }
+    }
+}
+
 /// The command that enrols another key for this host, from the same lookup its
 /// pins come from. It is asked for only now, and within half of the time left,
 /// so that the refusal itself is never late.
 async fn enrolling_command(config: &SshExecConfig, deadline: Instant) -> Option<ConnectCommand> {
     let openssh = config.host_key.openssh.clone()?;
     let alias = config.route.alias().map(str::to_string);
-    let endpoint = config.endpoint.clone();
-    let user = config.user.clone();
+    let saved = Saved::of(config);
     let limit = deadline.saturating_duration_since(Instant::now()) / 2;
-    tokio::task::spawn_blocking(move || openssh.locate(&endpoint, &user, alias.as_deref(), limit))
+    tokio::task::spawn_blocking(move || openssh.locate(saved.host(), alias.as_deref(), limit))
         .await
         .ok()?
         .ok()
@@ -490,11 +514,10 @@ async fn open_route(
     deadline: Instant,
 ) -> Result<(Destination, Option<ProxyStream>), SshTransportError> {
     let route = config.route.clone();
-    let endpoint = config.endpoint.clone();
-    let user = config.user.clone();
+    let saved = Saved::of(config);
     let limit = deadline.saturating_duration_since(Instant::now());
     tokio::task::spawn_blocking(move || {
-        let mut destination = route.resolve(&endpoint, &user, limit)?;
+        let mut destination = route.resolve(saved.host(), limit)?;
         let proxy = destination.open()?;
         Ok((destination, proxy))
     })

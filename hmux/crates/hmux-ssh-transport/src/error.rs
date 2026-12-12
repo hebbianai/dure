@@ -20,6 +20,16 @@ pub enum SshTransportError {
     Connect { target: String, detail: String },
     /// The route an SSH config alias takes to the host could not be followed.
     Route { alias: String, detail: String },
+    /// The SSH config no longer defines the alias a Host follows, so OpenSSH
+    /// would dial a machine with the alias's own name.
+    AliasLost { alias: String, saved_host: String },
+    /// The alias leads elsewhere than the Host was saved with, and the person
+    /// has not accepted that yet.
+    AliasMoved {
+        alias: String,
+        now: String,
+        saved: String,
+    },
     /// The host presented a key that was not pinned. Reported with the host
     /// and the fingerprint it actually offered, because the legitimate reason
     /// to see this — a rebuilt box — is only actionable if you can see what to
@@ -66,6 +76,16 @@ impl fmt::Display for SshTransportError {
             Self::Route { alias, detail } => write!(
                 formatter,
                 "could not follow the route of SSH config alias {alias}: {detail}"
+            ),
+            Self::AliasLost { alias, .. } => write!(
+                formatter,
+                "The SSH config no longer has an address for \u{201c}{alias}\u{201d}. Restore it \
+                 there, or edit the Host and enter the address by hand"
+            ),
+            Self::AliasMoved { alias, now, saved } => write!(
+                formatter,
+                "\u{201c}{alias}\u{201d} in the SSH config now leads to {now}, but this Host was \
+                 saved as {saved}. Edit the Host to check the new address and save it"
             ),
             Self::HostKeyRejected {
                 target,
@@ -137,6 +157,8 @@ impl SshTransportError {
             Self::Runtime(_) => "hmux_ssh_runtime_unavailable",
             Self::Connect { .. } => "hmux_ssh_unreachable",
             Self::Route { .. } => "hmux_ssh_route_unavailable",
+            Self::AliasLost { .. } => "hmux_ssh_alias_lost",
+            Self::AliasMoved { .. } => "hmux_ssh_alias_moved",
             Self::HostKeyRejected { .. } => "hmux_ssh_host_key_rejected",
             Self::PrivateKey { .. } => "hmux_ssh_key_unusable",
             Self::Agent { .. } => "hmux_ssh_agent_unavailable",

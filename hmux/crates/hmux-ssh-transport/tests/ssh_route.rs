@@ -7,7 +7,7 @@
 #![cfg(unix)]
 
 use hmux_ssh_transport::{
-    HostKeyPolicy, OpenSsh, SshAuthentication, SshEndpoint, SshExecConfig, SshRoute,
+    HostKeyPolicy, OpenSsh, SavedHost, SshAuthentication, SshEndpoint, SshExecConfig, SshRoute,
     execute_bounded_over_ssh,
 };
 use std::net::{TcpListener, TcpStream};
@@ -237,6 +237,14 @@ impl Lab {
             .count()
     }
 
+    /// How many connections the server has seen, its own start included.
+    fn connections(&self) -> usize {
+        std::fs::read_to_string(self.path("sshd.log"))
+            .unwrap_or_default()
+            .matches("Connection from 127.0.0.1")
+            .count()
+    }
+
     fn await_logins(&self, expected: usize) -> usize {
         let deadline = Instant::now() + Duration::from_secs(5);
         while self.logins() < expected && Instant::now() < deadline {
@@ -296,23 +304,31 @@ impl Lab {
 
     fn run_saved_as(
         &self,
-        (host, port, user): (&str, u16, &str),
+        saved: (&str, u16, &str),
         route: SshRoute,
         timeout: Duration,
         host_key: HostKeyPolicy,
     ) -> Result<String, String> {
-        let mut config = SshExecConfig::new(
-            SshEndpoint {
-                host: host.to_string(),
-                port,
-            },
-            user,
-            SshAuthentication::PrivateKey {
-                openssh_pem: std::fs::read_to_string(self.path("client_key")).unwrap(),
-                passphrase: None,
-            },
-            host_key,
-        );
+        let key = SshAuthentication::PrivateKey {
+            openssh_pem: std::fs::read_to_string(self.path("client_key")).unwrap(),
+            passphrase: None,
+        };
+        self.log_in(saved, route, timeout, host_key, key)
+    }
+
+    fn log_in(
+        &self,
+        (host, port, user): (&str, u16, &str),
+        route: SshRoute,
+        timeout: Duration,
+        host_key: HostKeyPolicy,
+        authentication: SshAuthentication,
+    ) -> Result<String, String> {
+        let endpoint = SshEndpoint {
+            host: host.to_string(),
+            port,
+        };
+        let mut config = SshExecConfig::new(endpoint, user, authentication, host_key);
         config.route = route;
         config.command = "printf routed".to_string();
         let output =
@@ -372,37 +388,54 @@ fn a_jump_host_with_an_unknown_key_is_refused_even_where_its_config_would_accept
     );
 }
 
-/// `db.lab` gets its address, port and account from a wildcard block.
+/// `db.lab` gets its address, port and account from a wildcard block. A key
+/// goes wherever that is, and a password only where its Host was saved.
 #[test]
-fn an_alias_is_followed_only_where_its_host_was_saved() {
+fn an_alias_that_leads_elsewhere_is_followed_by_a_key_and_not_by_a_password() {
     let lab = Lab::start();
     let user = current_username();
-    let run = |saved| {
+    let route = || {
         let openssh = OpenSsh::new("ssh", lab.path("config"));
-        lab.run_saved_as(
-            saved,
-            SshRoute::config_alias("db.lab", openssh).unwrap(),
-            COMMAND_TIMEOUT,
-            HostKeyPolicy::pinned([lab.fingerprint("host_key")]),
-        )
+        SshRoute::config_alias("db.lab", openssh).unwrap()
     };
-    for saved in [
+    let pinned = || HostKeyPolicy::pinned([lab.fingerprint("host_key")]);
+    let send_password = |saved| {
+        let password = SshAuthentication::Password("saved-secret".into());
+        lab.log_in(saved, route(), COMMAND_TIMEOUT, pinned(), password)
+            .unwrap_err()
+    };
+    let elsewhere = [
         ("192.0.2.7", lab.port, user.as_str()),
         ("127.0.0.1", 22, &user),
         ("127.0.0.1", lab.port, "someone-else"),
-    ] {
-        let error = run(saved).unwrap_err();
+    ];
+    let connections = lab.connections();
+    for saved in elsewhere {
+        let error = send_password(saved);
         assert!(
             error.contains(&format!(
-                "now leads to {user} at 127.0.0.1, port {}, but this Host was saved as",
-                lab.port
+                "now leads to {user} at 127.0.0.1, port {}, but this Host was saved as {} at",
+                lab.port, saved.2
             )),
             "{error}"
         );
     }
-    assert_eq!(lab.logins(), 0);
-    assert_eq!(run(("127.0.0.1", lab.port, &user)).unwrap(), "routed");
-    assert_eq!(lab.await_logins(2), 2);
+    assert_eq!(lab.connections(), connections, "the server was dialled");
+
+    let here = ("127.0.0.1", lab.port, user.as_str());
+    for (count, saved) in elsewhere.into_iter().chain([here]).enumerate() {
+        assert_eq!(
+            lab.run_saved_as(saved, route(), COMMAND_TIMEOUT, pinned())
+                .unwrap(),
+            "routed"
+        );
+        assert_eq!(lab.await_logins(2 * (count + 1)), 2 * (count + 1));
+    }
+    // Where it was saved, the password is tried.
+    assert!(
+        send_password(here).contains("authentication"),
+        "refused early"
+    );
 }
 
 /// The advice comes from the lookup the pins come from, so it names the
@@ -520,7 +553,12 @@ fn a_name_completed_from_a_search_list_is_the_same_host() {
         port: 2200,
     };
     let locate = |host: &str, alias: Option<&str>| {
-        once_started(|| openssh.locate(&registered(host), "me", alias, COMMAND_TIMEOUT))
+        let saved = SavedHost {
+            endpoint: &registered(host),
+            user: "me",
+            sends_password: true,
+        };
+        once_started(|| openssh.locate(saved, alias, COMMAND_TIMEOUT))
     };
     let (destination, known_host) = locate("box", None).unwrap();
     assert_eq!(destination.endpoint, registered("box"));
@@ -530,7 +568,7 @@ fn a_name_completed_from_a_search_list_is_the_same_host() {
 
     // An alias the configuration lost is gone, however its name is completed.
     let lost = locate("10.0.0.5", Some("box")).unwrap_err();
-    assert!(lost.contains("no address any more"), "{lost}");
+    assert!(lost.contains("no longer has an address"), "{lost}");
     assert!(locate("box", Some("box")).is_ok());
 }
 
@@ -560,7 +598,7 @@ fn an_alias_gone_from_the_configuration_is_refused_before_any_dial() {
     // Saved at 127.0.0.1; nothing defines this alias.
     let error = lab.run("localhost").unwrap_err();
     assert!(
-        error.contains("no address any more") && error.contains("instead of 127.0.0.1"),
+        error.starts_with("The SSH config no longer has an address for “localhost”"),
         "{error}"
     );
     assert_eq!(lab.logins(), 0);

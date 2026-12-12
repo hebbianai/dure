@@ -50,7 +50,7 @@ use crate::hmux_input_contract::{
 use crate::managed_create_resolution::ManagedCreateAdvanceCommandResolution;
 use crate::ssh;
 use crate::ssh::known_hosts;
-use crate::ssh::route::Local as SshLocal;
+use crate::ssh::route::{saved_host, Local as SshLocal};
 use crate::structured_terminal_access::RequestedTerminalSurfaceAccess;
 
 const CATALOG_TIMEOUT: Duration = Duration::from_secs(15);
@@ -966,6 +966,7 @@ fn hub_remote_target(
             &ssh.host,
             ssh.port,
             &ssh.user,
+            &ssh.auth,
             ssh.ssh_config_alias.as_deref(),
         )?,
         ssh_config_alias: ssh.ssh_config_alias.clone(),
@@ -1843,10 +1844,11 @@ pub(crate) async fn remote_hmux_known_host_fingerprints(
     host: String,
     port: u16,
     user: String,
+    auth: String,
     ssh_config_alias: Option<String>,
 ) -> Result<Vec<String>, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        known_hosts::host_fingerprints(&host, port, &user, ssh_config_alias.as_deref())
+        known_hosts::host_fingerprints(&host, port, &user, &auth, ssh_config_alias.as_deref())
     })
         .await
         .map_err(|error| format!("remote_hmux_known_host_task_failed: {error}"))?
@@ -1956,7 +1958,8 @@ pub(crate) fn build_config_from(
     let pins = &request.host_key_fingerprints;
     let known_types = known_hosts::types_of(pins, || {
         // Only to learn the types: a Host with none keeps the usual order.
-        let _ = local.host_fingerprints(&endpoint, &request.user, alias);
+        let saved = saved_host(&endpoint, &request.user, Some(&request.auth));
+        let _ = local.host_fingerprints(saved, alias);
     });
     let host_key = HostKeyPolicy::pinned(pins.iter().cloned())
         .of_types(known_types)

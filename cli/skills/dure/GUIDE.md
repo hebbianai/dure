@@ -941,9 +941,10 @@ Repeated identical key/automatic registrations reuse the saved Host. A Host
 imported from an alias goes where `ssh <alias>` goes. OpenSSH resolves its
 address, account and route (`ProxyJump` hops or `ProxyCommand`) each time Dure
 connects, `Match` and wildcard blocks included. The Host is saved with the
-address, port and user OpenSSH names. When the SSH config later leads somewhere
-else, connections are refused until the person opens the Host in Dure, checks
-the new address and saves it. The jump hosts Dure starts must already be in
+address, port and user OpenSSH names, and shows them. When the SSH config later
+leads somewhere else, a Host that logs in with an agent or key follows it. One
+that logs in with a saved password is refused until the person opens it in Dure,
+checks the new address and saves it. The jump hosts Dure starts must already be in
 `known_hosts`, and nothing prompts. A `ProxyCommand` runs as
 written, so for that route the endpoint's own pinned key is the guarantee.
 Every connection checks the endpoint's key against `known_hosts`, under the

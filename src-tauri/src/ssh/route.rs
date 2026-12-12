@@ -11,7 +11,7 @@ use super::known_hosts;
 use super::SshOptions;
 use hmux_ssh_transport::{
     ask_for_known_types_first, ConnectCommand, Destination, KnownHost, OpenSsh, RouteProcess,
-    SshEndpoint, SshTransportError,
+    SavedHost, SshEndpoint, SshTransportError,
 };
 use serde::Serialize;
 use ssh2::Session;
@@ -31,6 +31,19 @@ const HOST_KEY_PREFERENCE: [&str; 6] = [
     "rsa-sha2-256",
 ];
 
+/// The Host a request describes, which logs in with `auth`.
+pub(crate) fn saved_host<'a>(
+    endpoint: &'a SshEndpoint,
+    user: &'a str,
+    auth: Option<&str>,
+) -> SavedHost<'a> {
+    SavedHost {
+        endpoint,
+        user,
+        sends_password: auth == Some("password"),
+    }
+}
+
 /// The OpenSSH client a connection is resolved and pinned with.
 pub(crate) struct Local {
     pub(crate) openssh: OpenSsh,
@@ -46,12 +59,11 @@ impl Local {
     /// Where a Host goes, and where OpenSSH trusts its key.
     fn locate(
         &self,
-        endpoint: &SshEndpoint,
-        user: &str,
+        saved: SavedHost<'_>,
         ssh_config_alias: Option<&str>,
     ) -> Result<(Destination, KnownHost), String> {
         self.openssh
-            .locate(endpoint, user, ssh_config_alias, CONNECT_TIMEOUT)
+            .locate(saved, ssh_config_alias, CONNECT_TIMEOUT)
             .map_err(|error| error.to_string())
     }
 
@@ -79,11 +91,10 @@ impl Local {
     #[cfg(not(windows))]
     pub(crate) fn host_fingerprints(
         &self,
-        endpoint: &SshEndpoint,
-        user: &str,
+        saved: SavedHost<'_>,
         ssh_config_alias: Option<&str>,
     ) -> Result<Vec<String>, String> {
-        let (destination, known_host) = self.locate(endpoint, user, ssh_config_alias)?;
+        let (destination, known_host) = self.locate(saved, ssh_config_alias)?;
         self.pins(&destination, &known_host)
     }
 }
@@ -141,8 +152,8 @@ pub(super) fn attach(
         host: opts.host.clone(),
         port: opts.port.unwrap_or(22),
     };
-    let (mut destination, known_host) =
-        local.locate(&endpoint, &opts.user, opts.ssh_config_alias.as_deref())?;
+    let saved = saved_host(&endpoint, &opts.user, opts.auth.as_deref());
+    let (mut destination, known_host) = local.locate(saved, opts.ssh_config_alias.as_deref())?;
     let pins = if opts.host_key_fingerprints.is_empty() {
         local.pins(&destination, &known_host)?
     } else {
@@ -201,11 +212,17 @@ fn dial(endpoint: &SshEndpoint) -> Result<TcpStream, String> {
 #[derive(Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct SshConfigAliasRoute {
-    /// The address, port and account `ssh -G` names. A connection is refused
-    /// once they are no longer the ones the Host was saved with.
+    /// The address, port and account `ssh -G` names.
     host: String,
     port: u16,
     user: String,
+    /// The configuration gives the alias no address of its own. A connection
+    /// is then refused once the port or user is not the saved one, as it is
+    /// for a login with a saved password ([`Destination`] decides).
+    own_name: bool,
+    /// What `ssh -G` says about an alias the configuration lost since the Host
+    /// was saved, for the log.
+    lost: Option<String>,
     /// The proxy it goes through, as `ProxyJump bastion` or `ProxyCommand`.
     route: Option<String>,
     /// Why Dure cannot follow that route on this platform.
@@ -221,13 +238,18 @@ impl Local {
         saved_host: Option<&str>,
     ) -> Result<SshConfigAliasRoute, SshTransportError> {
         let (destination, _) = self.openssh.resolve(alias, CONNECT_TIMEOUT)?;
-        if let Some(saved_host) = saved_host {
-            destination.require_defined(alias, saved_host)?;
-        }
+        let host = destination.configured.host.clone();
+        let lost = saved_host
+            .filter(|saved_host| destination.require_defined(alias, saved_host).is_err())
+            .map(|saved_host| {
+                format!("`ssh -G {alias}` names the host {host}, and the Host was saved with {saved_host}")
+            });
         Ok(SshConfigAliasRoute {
-            host: destination.configured.host.clone(),
+            host,
             port: destination.configured.port,
             user: destination.user.clone(),
+            own_name: destination.is_own_name(alias),
+            lost,
             route: destination.proxy().map(str::to_string),
             refusal: destination.refusal().map(|error| error.to_string()),
         })

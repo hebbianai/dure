@@ -8,10 +8,11 @@
 //! Nothing here parses the user's configuration, so a `Match` block or a
 //! wildcard `HostName` resolves exactly as it does for `ssh <alias>`.
 //!
-//! The address and account it names must be the ones the Host was saved with.
-//! Its credentials belong to that machine, so when the configuration changes,
-//! the connection is refused until the person has seen the new address and
-//! saved it.
+//! A password saved for a Host is for the machine and account it was saved
+//! with ([`SavedHost`]). When the configuration leads elsewhere since, such a
+//! Host is refused until the person has seen the new address and saved it. An
+//! agent or a key gives nothing away that could be used again, so a Host that
+//! logs in with one goes where `ssh` goes.
 //!
 //! When the route goes through a proxy, the proxy OpenSSH itself would start
 //! is started here, with its standard input and output on one end of a socket
@@ -95,26 +96,34 @@ impl SshRoute {
         }
     }
 
-    /// Where a connection to a Host saved with `endpoint` and `user` goes. For
-    /// a config alias, `ssh -G` decides, it must answer within `limit`, and it
-    /// must name what the Host was saved with. Without one nothing is asked,
-    /// so a client with no OpenSSH of its own, such as a phone, dials the
-    /// address it was given.
+    /// Where a connection to the Host `saved` goes. For a config alias,
+    /// `ssh -G` decides, and it must answer within `limit`. Without one
+    /// nothing is asked, so a client with no OpenSSH of its own, such as a
+    /// phone, dials the address it was given.
     pub fn resolve(
         &self,
-        endpoint: &SshEndpoint,
-        user: &str,
+        saved: SavedHost<'_>,
         limit: Duration,
     ) -> Result<Destination, SshTransportError> {
         match self {
-            Self::Direct => Ok(Destination::direct(endpoint.clone(), user)),
+            Self::Direct => Ok(Destination::direct(saved.endpoint.clone(), saved.user)),
             Self::ConfigAlias { alias, openssh } => {
                 let (destination, _) = openssh.resolve(alias, limit)?;
-                destination.require_saved(alias, endpoint, user)?;
+                destination.require_saved(alias, saved)?;
                 Ok(destination)
             }
         }
     }
+}
+
+/// What a Host was saved with.
+#[derive(Clone, Copy, Debug)]
+pub struct SavedHost<'a> {
+    pub endpoint: &'a SshEndpoint,
+    pub user: &'a str,
+    /// Whether it logs in with a password, which the machine it reaches
+    /// receives.
+    pub sends_password: bool,
 }
 
 /// The OpenSSH client that resolves and runs a route.
@@ -152,20 +161,19 @@ impl OpenSsh {
         resolve::alias(self, alias, limit).map_err(|detail| route_error(alias, detail))
     }
 
-    /// [`Self::resolve`] for a Host saved with `endpoint` and `user`, through
-    /// its alias when it has one, which must still lead there. A Host without
-    /// one is dialled at that address, and OpenSSH still says where its key is
-    /// trusted.
+    /// [`Self::resolve`] for the Host `saved`, through its alias when it has
+    /// one. A Host without one is dialled at its address, and OpenSSH still
+    /// says where its key is trusted.
     pub fn locate(
         &self,
-        endpoint: &SshEndpoint,
-        user: &str,
+        saved: SavedHost<'_>,
         alias: Option<&str>,
         limit: Duration,
     ) -> Result<(Destination, KnownHost), SshTransportError> {
+        let SavedHost { endpoint, user, .. } = saved;
         if let Some(alias) = alias {
             let (destination, known_host) = self.resolve(alias, limit)?;
-            destination.require_saved(alias, endpoint, user)?;
+            destination.require_saved(alias, saved)?;
             return Ok((destination, known_host));
         }
         let known_host = validate_word(&endpoint.host)
@@ -214,57 +222,49 @@ impl Destination {
         }
     }
 
+    /// Whether `alias` is only a host name to OpenSSH: the configuration gives
+    /// it no address and no proxy, as it gives one that was removed.
+    #[must_use]
+    pub fn is_own_name(&self, alias: &str) -> bool {
+        self.proxy.is_none() && self.configured.host.eq_ignore_ascii_case(alias)
+    }
+
     /// Refuses an alias the configuration no longer defines, for a Host saved
     /// with the address `saved_host`. OpenSSH then takes the alias itself for
     /// a host name, and whoever answers to it would be offered the Host's
-    /// credentials. One that still has a proxy is defined: it dropped its
-    /// address, and its own name is the new one.
+    /// credentials.
     pub fn require_defined(&self, alias: &str, saved_host: &str) -> Result<(), SshTransportError> {
-        if self.proxy.is_none()
-            && self.configured.host.eq_ignore_ascii_case(alias)
-            && !saved_host.eq_ignore_ascii_case(alias)
-        {
-            return Err(route_error(
-                alias,
-                format!(
-                    "the SSH config gives it no address any more, so OpenSSH would connect to a \
-                     host named {alias} instead of {saved_host}. Restore the alias, or edit the \
-                     Host to enter its address by hand"
-                ),
-            ));
+        if self.is_own_name(alias) && !saved_host.eq_ignore_ascii_case(alias) {
+            return Err(SshTransportError::AliasLost {
+                alias: alias.to_string(),
+                saved_host: saved_host.to_string(),
+            });
         }
         Ok(())
     }
 
-    /// Refuses to go anywhere but where the person last saw the Host go. The
-    /// configuration can change under a saved Host, and the credentials saved
-    /// with it are for the machine and the account it was saved with. Saving
-    /// the Host again accepts the new address.
-    fn require_saved(
-        &self,
-        alias: &str,
-        saved: &SshEndpoint,
-        saved_user: &str,
-    ) -> Result<(), SshTransportError> {
-        self.require_defined(alias, &saved.host)?;
-        if self.configured.host.eq_ignore_ascii_case(&saved.host)
-            && self.configured.port == saved.port
-            && self.user == saved_user
-        {
+    /// Refuses a lost alias, and any place but the one `saved` names when the
+    /// login sends a password or the alias is only a name, whose port and user
+    /// may be lost as well. Saving the Host again accepts the new place.
+    fn require_saved(&self, alias: &str, saved: SavedHost<'_>) -> Result<(), SshTransportError> {
+        self.require_defined(alias, &saved.endpoint.host)?;
+        let as_saved = self
+            .configured
+            .host
+            .eq_ignore_ascii_case(&saved.endpoint.host)
+            && self.configured.port == saved.endpoint.port
+            && self.user == saved.user;
+        if as_saved || !(saved.sends_password || self.is_own_name(alias)) {
             return Ok(());
         }
         let shown = |user: &str, endpoint: &SshEndpoint| {
             format!("{user} at {}, port {}", endpoint.host, endpoint.port)
         };
-        Err(route_error(
-            alias,
-            format!(
-                "the SSH config now leads to {}, but this Host was saved as {}. Edit the Host to \
-                 check the new address and save it",
-                shown(&self.user, &self.configured),
-                shown(saved_user, saved)
-            ),
-        ))
+        Err(SshTransportError::AliasMoved {
+            alias: alias.to_string(),
+            now: shown(&self.user, &self.configured),
+            saved: shown(saved.user, saved.endpoint),
+        })
     }
 
     /// The proxy the route goes through, as `ProxyJump bastion` or
@@ -375,50 +375,61 @@ mod tests {
 
     #[test]
     fn a_direct_host_is_dialled_at_its_address_without_asking_openssh() {
-        let destination = SshRoute::Direct
-            .resolve(&endpoint("10.0.0.5"), "dev", Duration::ZERO)
-            .unwrap();
+        let saved = SavedHost {
+            endpoint: &endpoint("10.0.0.5"),
+            user: "dev",
+            sends_password: true,
+        };
+        let destination = SshRoute::Direct.resolve(saved, Duration::ZERO).unwrap();
         assert_eq!(destination.endpoint, endpoint("10.0.0.5"));
         assert_eq!(destination.user, "dev");
         assert!(destination.proxy().is_none());
     }
 
-    #[test]
-    fn an_alias_leads_only_where_its_host_was_saved() {
-        let to = |host: &str, user: &str| Destination::direct(endpoint(host), user);
-        let refusal = |destination: Destination, host: &str, user: &str| {
-            destination
-                .require_saved("db.corp", &endpoint(host), user)
-                .unwrap_err()
-                .to_string()
+    /// What a connection to a Host saved as `user` at `host` says about an
+    /// alias that leads to `now`.
+    fn refusal(now: &Destination, host: &str, user: &str, sends_password: bool) -> Option<String> {
+        let saved = SavedHost {
+            endpoint: &endpoint(host),
+            user,
+            sends_password,
         };
-        let found = to("10.0.0.5", "dev");
-        assert!(
-            found
-                .require_saved("db.corp", &endpoint("10.0.0.5"), "dev")
-                .is_ok()
-        );
-        for moved in [to("10.0.0.9", "dev"), to("10.0.0.5", "root")] {
-            let error = refusal(moved, "10.0.0.5", "dev");
+        now.require_saved("db.corp", saved)
+            .err()
+            .map(|error| error.to_string())
+    }
+
+    #[test]
+    fn a_saved_password_goes_only_where_its_host_was_saved() {
+        let to = |host: &str, user: &str| Destination::direct(endpoint(host), user);
+        let mut other_port = to("10.0.0.5", "dev");
+        other_port.configured.port = 22;
+        for moved in [to("10.0.0.9", "dev"), to("10.0.0.5", "root"), other_port] {
+            let error = refusal(&moved, "10.0.0.5", "dev", true).unwrap();
             assert!(
                 error.contains("saved as dev at 10.0.0.5, port 2222"),
                 "{error}"
             );
+            // An agent or a key follows the alias, as `ssh` does.
+            assert_eq!(refusal(&moved, "10.0.0.5", "dev", false), None);
         }
-        let mut port = to("10.0.0.5", "dev");
-        port.configured.port = 22;
-        assert!(refusal(port, "10.0.0.5", "dev").contains("10.0.0.5, port 22,"));
+        let found = to("10.0.0.5", "dev");
+        assert_eq!(refusal(&found, "10.0.0.5", "dev", true), None);
+    }
 
+    #[test]
+    fn an_alias_the_config_lost_is_refused_for_every_login() {
         // What `ssh -G db.corp` answers once nothing defines the alias.
-        let error = refusal(to("db.corp", "dev"), "10.0.0.5", "dev");
-        assert!(error.contains("instead of 10.0.0.5"), "{error}");
-        // An alias that never named an address loses its account and port.
-        assert!(refusal(to("db.corp", "me"), "db.corp", "dev").contains("now leads to me at"));
-        let bare = to("DB.Corp", "dev");
-        assert!(
-            bare.require_saved("db.corp", &endpoint("db.corp"), "dev")
-                .is_ok()
-        );
+        let lost = Destination::direct(endpoint("DB.Corp"), "dev");
+        for sends_password in [true, false] {
+            let error = refusal(&lost, "10.0.0.5", "dev", sends_password).unwrap();
+            assert!(error.contains("no longer has an address"), "{error}");
+            // An alias that never had another address keeps working, until it
+            // loses its account or its port.
+            assert_eq!(refusal(&lost, "db.corp", "dev", sends_password), None);
+            let error = refusal(&lost, "db.corp", "ops", sends_password).unwrap();
+            assert!(error.contains("now leads to dev at DB.Corp"), "{error}");
+        }
     }
 
     #[test]

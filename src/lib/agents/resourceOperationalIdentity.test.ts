@@ -31,6 +31,30 @@ const host: SshHostConfig = {
 };
 
 describe("resource operational identity", () => {
+	it("names a Host that follows its alias freely by the alias, not by where it leads", () => {
+		const following: SshHostConfig = {
+			...host,
+			auth: "auto",
+			secretId: undefined,
+			sshConfigAlias: "gate",
+			followsSshConfig: true,
+		};
+		const elsewhere = { host: "10.0.8.21", port: 2200, user: "ops" };
+		const same = (current: SshHostConfig, over: Partial<SshHostConfig> = {}) =>
+			sameSshHostOperationalIdentity({ ...current, ...over }, current);
+		expect(same(following, elsewhere)).toBe(true);
+		expect(same(following, { sshConfigAlias: "other" })).toBe(false);
+		expect(same(following, { followsSshConfig: undefined })).toBe(false);
+		// A saved password is for one machine, and so is an address typed by hand.
+		for (const bound of [
+			{ ...following, auth: "password" as const },
+			{ ...following, followsSshConfig: undefined },
+			host,
+		]) {
+			expect(same(bound, elsewhere)).toBe(false);
+		}
+	});
+
 	it("ignores Agent presentation while detecting a different registration", () => {
 		const agent = agentFixture({
 			id: "agent-1",

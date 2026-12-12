@@ -30,21 +30,24 @@ const KEYGEN_TIMEOUT: Duration = Duration::from_secs(5);
 /// Every line of one name, in a file a person may have kept for years.
 const MAX_KEYGEN_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
 
-/// The pins for a Host saved as `user` at `host:port`, looked up as OpenSSH
-/// looks them up for it, through its SSH config alias when it has one. Only
-/// remote Hmux asks, which the Windows build does not have.
+/// The pins for a Host saved as `user` at `host:port` that logs in with
+/// `auth`, looked up as OpenSSH looks them up for it, through its SSH config
+/// alias when it has one. Only remote Hmux asks, which the Windows build does
+/// not have.
 #[cfg(not(windows))]
 pub(crate) fn host_fingerprints(
     host: &str,
     port: u16,
     user: &str,
+    auth: &str,
     ssh_config_alias: Option<&str>,
 ) -> Result<Vec<String>, String> {
     let endpoint = SshEndpoint {
         host: host.to_string(),
         port,
     };
-    super::route::Local::of_user().host_fingerprints(&endpoint, user, ssh_config_alias)
+    let saved = super::route::saved_host(&endpoint, user, Some(auth));
+    super::route::Local::of_user().host_fingerprints(saved, ssh_config_alias)
 }
 
 /// One public key as known_hosts writes it.

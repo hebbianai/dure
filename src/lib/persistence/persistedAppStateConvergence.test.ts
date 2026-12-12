@@ -474,6 +474,33 @@ describe("serialized layout convergence", () => {
 });
 
 describe("Project and SSH-host removal convergence", () => {
+	it.each(["removal-first", "change-first"] as const)(
+		"does not take a new address of a Host that follows its alias for a new Host (%s)",
+		(order) => {
+			const following: SshHostConfig = {
+				...host("host-a", "10.0.0.5"),
+				auth: "auto",
+				sshConfigAlias: "gate",
+				followsSshConfig: true,
+			};
+			const base = appState({ sshHosts: [following] });
+			const change = {
+				...base,
+				sshHosts: [{ ...following, host: "gate.office.example" }],
+			};
+
+			// Another window removed it: the address does not bring it back.
+			const removal = { ...base, sshHosts: [] };
+			expect(convergeOrder(base, change, removal, order).sshHosts).toEqual([]);
+
+			// Another window renamed it: both are kept.
+			const renamed = { ...base, sshHosts: [{ ...following, name: "Gate" }] };
+			expect(convergeOrder(base, change, renamed, order).sshHosts).toEqual([
+				{ ...following, name: "Gate", host: "gate.office.example" },
+			]);
+		},
+	);
+
 	it.each(["change-first", "change-second"] as const)(
 		"preserves a one-sided pane move as one complete placement snapshot (%s)",
 		(order) => {

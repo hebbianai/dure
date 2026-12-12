@@ -38,6 +38,7 @@ vi.mock("@/lib/ssh/sshConfigAliasRoute", async (original) => ({
 
 import { AddSshHostDialog } from "@/components/ssh/SshHostDialogs";
 import { SshPane } from "@/components/ssh/SshPane";
+import { sameSshHostOperationalIdentity } from "@/lib/agents/resourceOperationalIdentity";
 import {
   SSH_CONFIG_HOST_DRAG_TYPE,
   sshConfigHostDraft,
@@ -77,6 +78,14 @@ function configRow(target: string): HTMLElement {
   ).find((el) => el.getAttribute("draggable") === "true");
   if (!row) throw new Error(`설정 파일 행을 찾지 못했습니다: ${target}`);
   return row;
+}
+
+/** What the backend answers for an alias, by default where gate1 was saved. */
+function leadsTo(address: Partial<Pick<SshHostConfig, "host" | "port" | "user">> = {}) {
+  return {
+    address: { host: "10.0.0.1", port: 22, user: "ubuntu", ...address },
+    ownName: false,
+  };
 }
 
 /** jsdom에는 DataTransfer가 없다 — 드래그가 실제로 쓰는 부분만 흉내낸다. */
@@ -338,8 +347,8 @@ describe("SshPane — ~/.ssh/config 호스트", () => {
       ...sshConfigHostDraft(scan.files[0].hosts[0], scan.defaultUser),
       auth: "password" as const,
     };
-    mocks.routeCheck.mockResolvedValueOnce({ host: "10.0.0.7", port: 22, user: "ubuntu" });
-    mocks.routeCheck.mockResolvedValue({ host: "10.0.0.8", port: 22, user: "ubuntu" });
+    mocks.routeCheck.mockResolvedValueOnce(leadsTo({ host: "10.0.0.7" }));
+    mocks.routeCheck.mockResolvedValue(leadsTo({ host: "10.0.0.8" }));
     const onClose = vi.fn();
     render(<AddSshHostDialog prefill={draft} onClose={onClose} />);
     await waitFor(() =>
@@ -351,6 +360,52 @@ describe("SshPane — ~/.ssh/config 호스트", () => {
     expect(mocks.sshSecretSet).not.toHaveBeenCalled();
     expect(useStore.getState().sshHosts).toEqual([]);
     expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("updates the shown address of a Host that logs in with a key, and closes nothing", async () => {
+    const host: SshHostConfig = {
+      ...sshConfigHostDraft(scan.files[0].hosts[0], scan.defaultUser),
+      id: "host-gate1",
+      registrationGeneration: "generation-1",
+    };
+    useStore.setState({ sshHosts: [host] });
+    await writeDurableSshProjection({ sshHosts: [host] });
+    render(<SshPane />);
+    await waitFor(() => expect(mocks.routeCheck).toHaveBeenCalledWith("gate1", "10.0.0.1"));
+    expect(useStore.getState().sshHosts).toEqual([host]);
+
+    // The laptop is on another network now.
+    mocks.routeCheck.mockResolvedValue(leadsTo({ host: "gate.office.example", port: 2200 }));
+    fireEvent(window, new Event("online"));
+    await waitFor(() =>
+      expect(useStore.getState().sshHosts).toEqual([
+        { ...host, host: "gate.office.example", port: 2200 },
+      ]),
+    );
+    expect(sameSshHostOperationalIdentity(useStore.getState().sshHosts[0], host)).toBe(true);
+  });
+
+  it("follows the alias in the dialog without asking when no password is saved", async () => {
+    const host: SshHostConfig = {
+      ...sshConfigHostDraft(scan.files[0].hosts[0], scan.defaultUser),
+      id: "host-gate1",
+      registrationGeneration: "generation-1",
+    };
+    useStore.setState({ sshHosts: [host] });
+    await writeDurableSshProjection({ sshHosts: [host] });
+    mocks.routeCheck.mockResolvedValue(leadsTo({ host: "10.0.0.7" }));
+    const onClose = vi.fn();
+    render(<AddSshHostDialog existing={host} onClose={onClose} />);
+    await waitFor(() =>
+      expect(screen.getByLabelText<HTMLInputElement>("호스트").value).toBe("10.0.0.7"),
+    );
+    expect(screen.queryByText(/대신 이 주소로/)).toBeNull();
+
+    // A new name is not a new Host, whatever the address is by now.
+    fireEvent.change(screen.getByLabelText("표시 이름 (선택)"), { target: { value: "Gate" } });
+    fireEvent.click(screen.getByRole("button", { name: "저장" }));
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+    expect(useStore.getState().sshHosts).toEqual([{ ...host, name: "Gate", host: "10.0.0.7" }]);
   });
 
   describe("a saved Host whose alias leads to a new address", () => {
@@ -375,7 +430,7 @@ describe("SshPane — ~/.ssh/config 호스트", () => {
     };
 
     it("shows the new address and saves it only when the person does", async () => {
-      mocks.routeCheck.mockResolvedValue(moved);
+      mocks.routeCheck.mockResolvedValue(leadsTo(moved));
       const onClose = await open();
       await screen.findByText(/별칭\(gate1\)이 ubuntu@10\.0\.0\.1:22 대신 이 주소로/);
       expect(shown()).toEqual(["10.0.0.7", "2200", "ops"]);
@@ -391,8 +446,8 @@ describe("SshPane — ~/.ssh/config 호스트", () => {
     });
 
     it("saves nothing when the alias moved again since the person saw it", async () => {
-      mocks.routeCheck.mockResolvedValueOnce(moved);
-      mocks.routeCheck.mockResolvedValue({ ...moved, host: "10.0.0.8" });
+      mocks.routeCheck.mockResolvedValueOnce(leadsTo(moved));
+      mocks.routeCheck.mockResolvedValue(leadsTo({ ...moved, host: "10.0.0.8" }));
       const onClose = await open();
       await screen.findByText(/별칭\(gate1\)이 ubuntu@10\.0\.0\.1:22 대신 이 주소로/);
       fireEvent.click(screen.getByRole("button", { name: "저장" }));
@@ -409,7 +464,7 @@ describe("SshPane — ~/.ssh/config 호스트", () => {
     });
 
     it("starts from the saved address when the person leaves the alias", async () => {
-      mocks.routeCheck.mockResolvedValue(moved);
+      mocks.routeCheck.mockResolvedValue(leadsTo(moved));
       const onClose = await open();
       await screen.findByText(/대신 이 주소로/);
       fireEvent.click(screen.getByRole("button", { name: "직접 입력" }));
@@ -474,7 +529,7 @@ describe("SshPane — ~/.ssh/config 호스트", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "추가" }));
 
-    await screen.findByText("Error: credential save failed");
+    await screen.findByText("credential save failed");
     expect(useStore.getState().sshHosts).toEqual([
       expect.objectContaining({
         id: successorId,
@@ -549,7 +604,7 @@ describe("SshPane — ~/.ssh/config 호스트", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "추가" }));
 
-    await screen.findByText("Error: credential save failed");
+    await screen.findByText("credential save failed");
     expect(useStore.getState().sshHosts).toEqual([]);
   });
 

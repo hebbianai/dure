@@ -159,7 +159,13 @@ describe("trusted SSH target", () => {
 
 		expect(mocks.invoke).toHaveBeenCalledWith(
 			"remote_hmux_known_host_fingerprints",
-			{ host: "db.corp", port: 22, user: "agent", sshConfigAlias: "db.corp" },
+			{
+				host: "db.corp",
+				port: 22,
+				user: "agent",
+				auth: "auto",
+				sshConfigAlias: "db.corp",
+			},
 		);
 		expect(prepared).toMatchObject({
 			hostId: routed.id,
