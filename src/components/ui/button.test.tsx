@@ -31,7 +31,7 @@ describe("Button wrap", () => {
   afterEach(cleanup);
 
   it.each(["xs", "sm", "default", "lg"] as const)(
-    "lets a %s label go on to the next line and keeps the size's height for one line",
+    "lets a %s label wrap and is at least as high as the size",
     (size) => {
       render(
         <>

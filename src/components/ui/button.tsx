@@ -59,9 +59,9 @@ const buttonVariants = cva(
         "icon-lg": "size-9",
       },
       // For a place that can be narrower than the label, such as a status card:
-      // the label goes on to the next line, inside a word only when the word
-      // alone is too long, and the button grows with it. On one line it looks as
-      // it does without.
+      // the label goes on to the next line where its language breaks, or inside
+      // a word that is too long alone, and the button grows with it. On one line
+      // it looks as it does without.
       wrap: {
         true: "h-auto max-w-full shrink text-left wrap-anywhere whitespace-normal",
       },

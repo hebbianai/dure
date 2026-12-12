@@ -230,7 +230,7 @@ describe("AgentStatusCard", () => {
 			/>,
 			t("common.retry"),
 		],
-	])("keeps the button of %s inside a narrow pane", (_, message, name) => {
+	])("lets the label of the button of %s wrap", (_, message, name) => {
 		render(
 			<AgentStatusCard
 				agent={agent}

@@ -294,7 +294,8 @@ export function ManagedAgentRecoveryBar({
 
 	const choice = (
 		<div className="@container/managed-recovery">
-			<div className="flex flex-col gap-2">
+			{/* In the narrowest pane a label needs the room of the icon before it. */}
+			<div className="flex flex-col gap-2 @max-[120px]/managed-recovery:[&_[data-slot=button]>svg]:hidden">
 				{!recoveryNeeded && (
 					// First, so a short pane shows the way out without scrolling.
 					<div className="flex items-start gap-2">
@@ -355,6 +356,7 @@ export function ManagedAgentRecoveryBar({
 							</div>
 							<Button
 								size="sm"
+								wrap
 								className="@max-[360px]/managed-recovery:self-end"
 								disabled={actionDisabled || !selectedConversationId}
 								onClick={() =>
@@ -381,6 +383,7 @@ export function ManagedAgentRecoveryBar({
 					{onOpenShell && (
 						<Button
 							size="sm"
+							wrap
 							variant="ghost"
 							disabled={actionDisabled}
 							onClick={() => {
@@ -396,6 +399,7 @@ export function ManagedAgentRecoveryBar({
 					)}
 					<Button
 						size="sm"
+						wrap
 						variant={hasExactConversationOption ? "secondary" : "default"}
 						disabled={actionDisabled}
 						onClick={() => void startFreshConversation()}
@@ -405,6 +409,7 @@ export function ManagedAgentRecoveryBar({
 					{storedConversationId && (
 						<Button
 							size="sm"
+							wrap
 							disabled={actionDisabled}
 							onClick={() => void recoverConversation(storedConversationId)}
 						>
