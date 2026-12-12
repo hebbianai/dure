@@ -42,7 +42,7 @@ export const terminal: Record<string, string> = {
 	"terminal.retiredPane.body": "O runtime PTY legacy foi substituído por sessões hmux, então esta sessão não pode mais ser conectada. Feche este pane e abra um novo terminal.",
 	"terminal.commandPane.openFailed": "Não foi possível abrir o pane de comando: {detail}",
 	"terminal.chrome.kill": "Encerrar",
-	"terminal.largeView.open": "Abrir em uma janela grande",
+	"terminal.largeView.open": "Abrir em uma janela ampliada",
 	"terminal.largeView.bringToFront": "Trazer a janela ampliada para a frente",
 	"terminal.largeView.openNotice": "Aberto em uma janela ampliada",
 	"terminal.bell.rang": "O sino do terminal tocou",

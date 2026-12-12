@@ -42,7 +42,7 @@ export const terminal: Record<string, string> = {
 	"terminal.retiredPane.title": "この pane は引退した legacy ターミナルのものです",
 	"terminal.retiredPane.body": "legacy PTY ランタイムは hmux セッションに置き換えられたため、このセッションには再接続できません。この pane を閉じて新しいターミナルを開いてください。",
 	"terminal.chrome.kill": "終了",
-	"terminal.largeView.open": "大きいウィンドウで開く",
+	"terminal.largeView.open": "大きなウインドウで開く",
 	"terminal.largeView.bringToFront": "大きなウインドウを手前に表示",
 	"terminal.largeView.openNotice": "大きなウインドウで開いています",
 	"terminal.bell.rang": "ターミナルベルが鳴りました",
