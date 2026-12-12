@@ -282,7 +282,18 @@ describe("what the person chose, and is not listed yet", () => {
 		await list(["org-b"]);
 		expect(heading()).toBe("cove-general");
 		await create("plans");
+		expect(channelName()).toBeNull();
 		expect(heading()).toBe("plans");
+	});
+
+	it("is settled at once for the workspace shown, too: gone and back, it takes no one along", async () => {
+		const { list } = await view(["org-a", "org-b"]);
+		choose("org-a");
+		await list(["org-b"]);
+		fireEvent.change(composer("cove"), { target: { value: "half a thought" } });
+		await list(["org-a", "org-b"], "org-b");
+		expect(heading()).toBe("cove-general");
+		expect(composer("cove").value).toBe("half a thought");
 	});
 
 	it("is let go of once the person chooses something else", async () => {
