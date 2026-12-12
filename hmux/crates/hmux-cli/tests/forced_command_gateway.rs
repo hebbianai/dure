@@ -1701,6 +1701,77 @@ fn pairing_says_how_to_add_the_key_types_known_hosts_lacks() {
     );
 }
 
+/// Like [`pairing_says_how_to_add_the_key_types_known_hosts_lacks`], with the
+/// target's ED25519 key already on file under another name, in a hashed
+/// known_hosts file: `ssh` adds nothing, the refusal comes back, and its last
+/// advice is followed.
+#[test]
+fn pairing_says_how_to_reuse_a_key_on_file_under_another_name() {
+    let keys = tempfile::tempdir().unwrap();
+    let rsa = keys.path().join("host_rsa");
+    let status = Command::new("ssh-keygen")
+        .args([
+            "-q", "-t", "rsa", "-b", "2048", "-N", "", "-C", "lab-rsa", "-f",
+        ])
+        .arg(&rsa)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let jump = SshdLab::start();
+    let substitute = SshdLab::start();
+    let target = SshdLab::start_with_extra(None, &format!("HostKey {}\n", rsa.display()));
+    target.authorize_line(&target.public_key());
+    // Files the target's ED25519 key under `target-trust-name`.
+    let laptop = AliasLaptop::new(&jump, &target, &substitute);
+    laptop.reach_target(&target, "");
+    let known_as = format!("[127.0.0.1]:{}", target.port);
+    laptop.trust_key(&known_as, &rsa.with_extension("pub"));
+    let status = Command::new("ssh-keygen")
+        .arg("-q")
+        .arg("-H")
+        .arg("-f")
+        .arg(&laptop.known_hosts)
+        .status()
+        .unwrap();
+    assert!(status.success());
+
+    let refused = laptop.pair_known_as(&target, &known_as, &target.public_key());
+    let failure = refused["hosts"][0]["failure"].as_str().unwrap().to_owned();
+    assert!(
+        failure.contains(&format!(
+            "If this message comes back after a full login, that key is already on file under \
+             another name, and ssh does not add it twice: copy its line in known_hosts and put \
+             {known_as} in place of the name it starts with."
+        )),
+        "{failure}"
+    );
+    laptop.run_as_told(quoted_after(&failure, "Connect once with `"), "sleep 2\n");
+    let again = laptop.pair_known_as(&target, &known_as, &target.public_key());
+    assert_eq!(
+        again["hosts"][0]["failure"].as_str(),
+        Some(failure.as_str())
+    );
+
+    // The person copies the line with the server's ED25519 key and puts its
+    // name first.
+    let target_key = std::fs::read_to_string(target.path("host_key.pub")).unwrap();
+    let target_blob = target_key.split_whitespace().nth(1).unwrap();
+    let mut known_hosts = std::fs::read_to_string(&laptop.known_hosts).unwrap();
+    let copied = known_hosts
+        .lines()
+        .find(|line| line.split_whitespace().nth(2) == Some(target_blob))
+        .map(|line| {
+            let (_, rest) = line.split_once(' ').unwrap();
+            format!("{known_as} {rest}\n")
+        })
+        .expect("the key is on file under another name");
+    known_hosts.push_str(&copied);
+    std::fs::write(&laptop.known_hosts, known_hosts).unwrap();
+
+    let answer = laptop.pair_known_as(&target, &known_as, &target.public_key());
+    assert_eq!(answer["hosts"][0]["installed"], true, "{answer}");
+}
+
 /// Pairs with `target` while known_hosts holds another machine's key under
 /// its name, then follows the refusal's advice for a replaced key.
 #[test]

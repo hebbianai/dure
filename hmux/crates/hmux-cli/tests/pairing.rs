@@ -618,7 +618,10 @@ fn a_server_that_proves_no_key_known_hosts_holds_for_it_is_not_paired() {
             "known_hosts, line 1) with `ssh-keygen -R build.example -f {}`, then connect once \
              with `ssh -F none -o StrictHostKeyChecking=ask",
             fixture.known_hosts().display()
-        )) && failure.ends_with("check and accept the new key. Nothing was installed"),
+        )) && failure.ends_with(
+            "check and accept the new key. Removing a line forgets every server it names, and \
+             each of the others is asked about again. Nothing was installed"
+        ),
         "{failure}"
     );
     assert!(

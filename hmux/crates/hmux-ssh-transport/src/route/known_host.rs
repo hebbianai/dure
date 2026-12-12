@@ -269,14 +269,19 @@ impl OtherHostKey {
                 connect: known_host.connect.to_string(),
             };
         }
+        // Two ECDSA keys of different curves are named by their curves.
+        let short = |key_type: &str| key_type_name(key_type, false);
+        let collides = shown_type
+            .is_some_and(|shown| known_types.iter().any(|known| short(known) == short(shown)));
+        let named = |key_type: &str| key_type_name(key_type, collides);
         let mut known = known_types
             .iter()
-            .map(|known| key_type_name(known))
+            .map(|known| named(known))
             .collect::<Vec<_>>();
         known.dedup();
         Self::AnotherType {
             name,
-            shown: shown_type.map(key_type_name),
+            shown: shown_type.map(named),
             known,
             connect: known_host.connect.clone().adding_host_keys().to_string(),
         }
@@ -303,7 +308,10 @@ impl OtherHostKey {
                     "{name} showed {shown} host key, but only {on_file} on file. Connect once \
                      with `{connect}` and log in fully. ssh checks the server by the key it knows \
                      and adds the others. Then try again. If ssh says the key has changed, ask \
-                     whoever runs the server first."
+                     whoever runs the server first. If this message comes back after a full \
+                     login, that key is already on file under another name, and ssh does not add \
+                     it twice: copy its line in known_hosts and put {name} in place of the name \
+                     it starts with."
                 )
             }
             Self::Changed {
@@ -330,7 +338,8 @@ impl OtherHostKey {
                     "{name} showed a different host key than the one on file. Ask whoever runs \
                      the server whether it was changed. Only if they confirm it, remove the old \
                      key{removal}, then connect once with `{connect}`, and check and accept the \
-                     new key."
+                     new key. Removing a line forgets every server it names, and each of the \
+                     others is asked about again."
                 )
             }
         }
@@ -362,12 +371,16 @@ fn forget_command_in(shell: Shell, name: &str, file: &Path) -> String {
     )
 }
 
-/// A key type as `ssh` names it to a person: `ED25519`, `ECDSA`, `RSA`.
-fn key_type_name(key_type: &str) -> String {
+/// A key type as `ssh` names it to a person: `ED25519`, `ECDSA`, `RSA`, with
+/// an ECDSA key's curve where `with_curve`.
+fn key_type_name(key_type: &str, with_curve: bool) -> String {
     let name = match key_type {
         "ssh-ed25519" => "ED25519",
         "ssh-rsa" => "RSA",
         "ssh-dss" => "DSA",
+        "ecdsa-sha2-nistp256" if with_curve => "ECDSA P-256",
+        "ecdsa-sha2-nistp384" if with_curve => "ECDSA P-384",
+        "ecdsa-sha2-nistp521" if with_curve => "ECDSA P-521",
         other if other.starts_with("ecdsa-sha2-") => "ECDSA",
         other if other.starts_with("sk-ssh-ed25519") => "ED25519-SK",
         other if other.starts_with("sk-ecdsa-sha2-") => "ECDSA-SK",
@@ -507,6 +520,19 @@ mod tests {
             unread
                 .sentence()
                 .starts_with("db.corp showed another host key")
+        );
+        let curves = OtherHostKey::of(
+            &known_host,
+            Some("ecdsa-sha2-nistp384"),
+            &["ecdsa-sha2-nistp256".to_string()],
+            &[],
+        );
+        assert!(
+            curves.sentence().starts_with(
+                "db.corp showed an ECDSA P-384 host key, but only its ECDSA P-256 key is on file."
+            ),
+            "{}",
+            curves.sentence()
         );
 
         let filed = [
