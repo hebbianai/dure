@@ -10,6 +10,7 @@ import {
 	type ManagedStopReceiptV2,
 } from "@/lib/hmux/managed/managedRehostTargetReceipt";
 import { hasOnlyKeys, safeOpaqueId } from "@/lib/payloadGuards";
+import { sshConfigRoute } from "@/lib/ssh/sshConfigRegistration";
 import { sshHostSecretId } from "@/lib/ssh/sshCredentialClaim";
 import type { TrustedSshTargetV1 } from "@/lib/ssh/trustedSshTarget";
 import type { SshHostConfig } from "@/types";
@@ -365,6 +366,7 @@ export function planRemoteHmuxCatalogTarget(
 		...(secretId ? { secretId } : {}),
 		...(host.keyPath ? { keyPath: host.keyPath } : {}),
 		hostKeyFingerprints: [...new Set(trust.hostKeyFingerprints)],
+		...sshConfigRoute(host),
 	};
 }
 
