@@ -1827,6 +1827,10 @@ impl TerminalReplay {
                 self.agent_progress = previous_progress;
                 self.sign_in_confirmation = previous_sign_in_confirmation;
             })?;
+        // Every later report supersedes a pending candidate, even when its
+        // activity is unchanged. Retire only after the fallible fold succeeds,
+        // and before the report can say that the candidate's turn goes on.
+        self.retire_pending_turn_completion();
         if delivered {
             self.remember_report_causality(&report);
         }
@@ -1836,9 +1840,6 @@ impl TerminalReplay {
         self.provider_prompt = self
             .provider_prompt
             .after_report(report.attention, keeps_attention_episode);
-        // Every later report supersedes a pending candidate, even when its
-        // activity is unchanged. Retire only after the fallible fold succeeds.
-        self.retire_pending_turn_completion();
         // The report says what the turn did after an Escape the Host saw,
         // even when it leaves the projection unchanged (a later tool call).
         self.interrupt_requested = false;

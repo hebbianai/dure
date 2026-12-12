@@ -519,6 +519,12 @@ fn a_turn_that_goes_on_after_its_end_ends_again() {
     session.works("turn").queues_into("turn").stops("turn");
     session.stops("queued").works("queued").stops("queued");
     session.assert_at_rest_after(3);
+
+    // It goes on before its first end settled, which then was none.
+    let mut session = Session::new();
+    session.works("turn").report(causal(0, "turn", true));
+    session.now -= Duration::from_millis(200);
+    session.works("turn").stops("turn").assert_at_rest_after(1);
 }
 
 /// Escape ends a turn without a report, and Claude Code runs the prompts

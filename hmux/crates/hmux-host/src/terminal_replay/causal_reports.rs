@@ -157,7 +157,7 @@ impl TerminalReplay {
     }
 
     /// Whether the completion `incoming` ends a turn no report began. Claude
-    /// Code reports each prompt it queues under the turn that runs then, and
+    /// Code reports a message it queues under the turn that runs then, and
     /// runs those no step of that turn took up as a turn of their own without
     /// a begin, so only the end names it. A provider runs one turn at a time
     /// and orders its reports, so that turn was the last one, also where the
@@ -177,8 +177,7 @@ impl TerminalReplay {
     /// submitted before it. The end of the turn the reporter last began does.
     /// The end of a turn the input landed in does not
     /// (`submitted_over_completed_turn`), nor does that of a turn no report
-    /// began (`completes_unannounced_turn`): the prompts it ran were
-    /// acknowledged as they were queued.
+    /// began (`completes_unannounced_turn`): nothing says which input it ran.
     pub(super) fn completion_acknowledges_input(
         &self,
         report: &AgentStateReportObservation,
