@@ -68,7 +68,12 @@ export async function mergeThroughQueue({ read, enqueue, describeRemoval, sleep 
     try {
       enqueue(first);
     } catch (error) {
-      return { outcome: "not merged", detail: `the merge queue refused it: ${messageOf(error)}` };
+      // The answer can be lost after GitHub queued it, or someone queued it first,
+      // so it counts as refused only if it is still open and not queued.
+      const now = read();
+      if (!ended(now) && !now.mergeQueueEntry) {
+        return { outcome: "not merged", detail: `it could not be added to the merge queue: ${messageOf(error)}` };
+      }
     }
   }
   let knownRemoval = lastRemoval(first)?.id;

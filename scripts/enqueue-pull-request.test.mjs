@@ -79,9 +79,16 @@ describe("merging through the merge queue", () => {
     const { result, sleeps } = await land([open()], { refuse: "Pull request has merge conflicts" });
     expect(result).toEqual({
       outcome: "not merged",
-      detail: "the merge queue refused it: Pull request has merge conflicts",
+      detail: "it could not be added to the merge queue: Pull request has merge conflicts",
     });
     expect(sleeps).toEqual([]);
+  });
+
+  it("goes on when the pull request was queued although the call failed", async () => {
+    const lost = await land([open(), queued(1), queued(1), merged], { refuse: "HTTP 502" });
+    expect(lost.result).toEqual({ outcome: "merged", detail: MERGED });
+    const unreadable = land([open(), new Error("HTTP 502")], { refuse: "HTTP 502" });
+    await expect(unreadable).rejects.toThrow("HTTP 502");
   });
 
   it("ends when the queue gives the pull request back", async () => {
@@ -201,8 +208,10 @@ esac
       pull: open(),
       mutation: { output: JSON.stringify({ data: null, errors: [{ message: "Required status check is failing" }] }), status: 1 },
     });
-    expect(refused.stdout).toBe("not merged: the merge queue refused it: Required status check is failing\n");
+    expect(refused.stdout).toBe("not merged: it could not be added to the merge queue: Required status check is failing\n");
     expect(refused.status).toBe(1);
+    // The head it read is the only one the queue may take.
+    expect(refused.args()).toMatch(/enqueuePullRequest\(input: \{ pullRequestId: \$id, expectedHeadOid: \$head \}\)/);
     expect(refused.args()).toContain(`-f\nid=PR_1\n-f\nhead=${HEAD}\n`);
   });
 

@@ -133,19 +133,23 @@ describe("dure-lead guide merge policies", () => {
   it("fills the worker's merge step from the policy instead of hard-coding self-merge", () => {
     expect(brief).toContain("If it fails for a real reason, fix it and push. <MERGE>");
     const blocks = [...brief.matchAll(/```text\n([\s\S]*?)```/g)].map(([, body]) => body);
-    // auto variant, review variant, then the brief itself.
-    expect(blocks).toHaveLength(3);
-    expect(blocks[0]).toContain("gh pr merge <pr> --squash`");
-    expect(blocks[0]).toContain("merge queue");
-    expect(blocks[0]).toContain("says `MERGED`");
-    expect(blocks[1]).toContain("do not merge");
-    expect(blocks[1]).not.toContain("gh pr merge");
-    expect(blocks[2]).not.toContain("gh pr merge");
+    // auto variant, its merge queue variant, review variant, then the brief itself.
+    expect(blocks).toHaveLength(4);
+    const [auto, queue, review, worker] = blocks;
+    expect(auto).toContain("gh pr merge <pr> --squash --delete-branch");
+    expect(queue).toContain("enqueuePullRequest");
+    expect(queue).toContain("never use `gh pr merge`");
+    expect(review).toContain("do not merge");
+    expect(review).not.toContain("gh pr merge");
+    expect(worker).not.toContain("gh pr merge");
   });
 
-  it("never deletes a branch in the merge command, which would close a queued pull request", () => {
-    expect(guide).toContain("gh pr merge PR --repo OWNER/REPO --squash`");
-    expect(guide).not.toContain("--delete-branch");
+  it("tells the lead how to find a merge queue and the worker how to see it give a pull request back", () => {
+    expect(guide).toContain("mergeQueue(branch: $branch) { url }");
+    // A pull request the queue removed stays open with green checks of its own.
+    for (const signal of ["isInMergeQueue", "REMOVED_FROM_MERGE_QUEUE_EVENT", "--event merge_group --commit <oid>"]) {
+      expect(brief).toContain(signal);
+    }
   });
 
   it("names the approval signals and forbids the lead from approving its own way through", () => {
