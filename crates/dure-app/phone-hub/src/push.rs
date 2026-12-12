@@ -387,11 +387,16 @@ fn update_subscription(
     let Some(subscription) = subscription else {
         return Ok(());
     };
+    let note = |taken| {
+        registry
+            .note_registration(&phone.device_id, &subscription, taken)
+            .map_err(|error| error.to_string())
+    };
     match ask(&subscription)? {
-        Registration::Taken => registry
-            .note_registration(&phone.device_id, &subscription, true)
-            .map_err(|error| error.to_string()),
-        Registration::Refused(why) | Registration::Unanswered(why) => Err(why),
+        Registration::Taken => note(true),
+        Registration::Refused(why) => note(false).and(Err(why)),
+        // What it said before stands.
+        Registration::Unanswered(why) => Err(why),
     }
 }
 
@@ -526,6 +531,7 @@ fn deliver(
         identity::load_certificate(registry.root()).map_err(|error| error.to_string())?;
     let mut outcome = Vec::new();
     for device in recipients {
+        let registered = device.registered;
         let Some(subscription) = device.push.filter(|s| s.accepts(event.kind)) else {
             continue;
         };
@@ -546,7 +552,8 @@ fn deliver(
         // It may no longer take this computer, or not this one alert: a bare
         // 403 does not say. Refused as a whole, the phone is sent nothing
         // more until the service takes it again.
-        if matches!(answer, Ok(Answer { status: 403, .. }))
+        if registered
+            && matches!(answer, Ok(Answer { status: 403, .. }))
             && let Ok(Registration::Refused(_)) =
                 ask_to_register(registry, Some(push), &subscription)
         {
@@ -875,23 +882,36 @@ mod tests {
     struct Answering {
         register: Option<u16>,
         send: Option<u16>,
+        registrations: std::sync::atomic::AtomicUsize,
     }
 
     impl PushHttp for Answering {
         fn post(&self, url: &Url, _: &SignedRequest) -> Result<Answer, Unreachable> {
             let status = match url.path() {
-                "/v1/register" => self.register,
+                "/v1/register" => {
+                    self.registrations
+                        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    self.register
+                }
                 _ => self.send,
             };
             status.map(Answer::from).ok_or(Unreachable)
         }
     }
 
+    fn answering(register: Option<u16>, send: Option<u16>) -> (Arc<Answering>, PushService) {
+        let answers = Arc::new(Answering {
+            register,
+            send,
+            registrations: std::sync::atomic::AtomicUsize::new(0),
+        });
+        let endpoint = Some("https://push.invalid/v1/send".into());
+        let service = PushService::reached_through(endpoint, answers.clone());
+        (answers, service)
+    }
+
     fn service(register: Option<u16>, send: Option<u16>) -> PushService {
-        PushService::reached_through(
-            Some("https://push.invalid/v1/send".into()),
-            Arc::new(Answering { register, send }),
-        )
+        answering(register, send).1
     }
 
     /// The service took a phone only with a 200 about the subscription the
@@ -912,9 +932,20 @@ mod tests {
             (result == PushSubscriptionResult::Saved, stored.registered)
         };
         assert_eq!(answer(Some(200), &wish), (true, true));
-        for refused in [Some(403), Some(422), Some(503), None] {
-            assert_eq!(answer(refused, &wish), (false, false), "{refused:?}");
+        // The phone sends the same one again each time it comes to the front:
+        // no answer to that changes nothing, and a refusal does.
+        for silent in [Some(503), None] {
+            assert_eq!(answer(silent, &wish), (false, true), "{silent:?}");
         }
+        for refused in [Some(403), Some(422)] {
+            assert_eq!(answer(Some(200), &wish), (true, true));
+            assert_eq!(answer(refused, &wish), (false, false), "{refused:?}");
+            assert_eq!(answer(None, &wish), (false, false));
+        }
+        assert_eq!(answer(Some(200), &wish), (true, true));
+        let mut approvals = wish.clone();
+        approvals.preference = PushPreference::Approvals;
+        assert_eq!(answer(None, &approvals), (false, false));
         assert_eq!(answer(Some(200), &wish), (true, true));
 
         // An answer about an older subscription says nothing of this one.
@@ -987,6 +1018,29 @@ mod tests {
                 "{send}, {register:?}"
             );
         }
+    }
+
+    /// The app hosting the hub sends to a phone the service never took, as it
+    /// did before: each refused alert is one request, not two.
+    #[tokio::test]
+    async fn a_phone_never_taken_has_no_registration_to_ask_about() {
+        let root = tempfile::tempdir().unwrap();
+        identity::load_or_create_certificate(root.path()).unwrap();
+        let registry = Arc::new(DeviceRegistry::new(root.path()));
+        let phone = registry.register("Phone".into()).unwrap();
+        registry
+            .set_push(&phone.token, Some(subscription("aaaa")))
+            .unwrap();
+        let event = serde_json::from_value(serde_json::json!({
+            "kind": "done",
+            "eventId": "hmux:pane-1:7:turn:1",
+        }))
+        .unwrap();
+        let (answers, service) = answering(Some(403), Some(403));
+        let sent = send_agent_notification(registry, Arc::new(service), event, None).await;
+        assert!(sent.is_err());
+        let asked = &answers.registrations;
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 0);
     }
 
     #[test]

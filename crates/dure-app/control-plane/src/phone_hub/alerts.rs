@@ -403,17 +403,16 @@ impl AlertOwner {
             self.settle(&event_id).await;
             return Raised::NoPhone;
         }
-        // With no service at all, sending refuses each phone for good.
         let takers: Vec<String> = wanting
+            .iter()
+            .map(|device| device.device_id.clone())
+            .collect();
+        // With no service at all, sending refuses each phone for good.
+        let not_taken: HashSet<String> = wanting
             .into_iter()
-            .filter(|device| device.registered || !push.configured())
+            .filter(|device| !device.registered && push.configured())
             .map(|device| device.device_id)
             .collect();
-        if takers.is_empty() {
-            // Not dealt with: a wait still open once the service takes a
-            // phone is told then.
-            return Raised::Failed("The push service has not taken this computer's phones".into());
-        }
         let stale = kind == PushKind::Done
             && first_tried_ms + TURN_FINISHED_LIFETIME_MS <= now
             && first_tried_ms != now;
@@ -426,7 +425,9 @@ impl AlertOwner {
             self.settle(&event_id).await;
             return Raised::AlreadySent;
         }
-        let delivered = match push::deliver_alert(
+        let (later, to_try): (HashSet<String>, HashSet<String>) =
+            to_try.into_iter().partition(|id| not_taken.contains(id));
+        let mut delivered = match push::deliver_alert(
             registry,
             push,
             alert.push_event(),
@@ -438,6 +439,14 @@ impl AlertOwner {
             Ok(delivered) => delivered,
             Err(why) => return Raised::Failed(why),
         };
+        // The service has not taken these, so nothing is asked of it. They
+        // are tried again as if it had not answered: an episode still open
+        // once it takes one is told then, and a finished turn gets old.
+        delivered.extend(later.into_iter().map(|id| {
+            let why = "The push service has not taken this phone yet".to_owned();
+            let retry_after = None;
+            (id, Delivery::Later { retry_after, why })
+        }));
         let phones = delivered
             .iter()
             .filter(|(_, delivery)| *delivery == Delivery::Delivered)

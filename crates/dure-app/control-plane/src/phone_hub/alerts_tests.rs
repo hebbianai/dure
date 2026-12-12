@@ -601,10 +601,47 @@ async fn no_push_service_is_final() {
     assert_eq!(hub.service.take(), []);
 }
 
-/// A phone the push service has not taken is sent nothing, and the episode is
-/// not dealt with: it goes once the service took the phone.
+/// A phone the push service has not taken is sent nothing, and the others are
+/// sent theirs once. It is told what is still open once it is taken.
 #[tokio::test]
-async fn a_phone_the_service_has_not_taken_is_sent_nothing_yet() {
+async fn a_phone_the_service_has_not_taken_is_told_once_it_is() {
+    let hub = Hub::new();
+    hub.phone("aa");
+    hub.phone("bb");
+    let phone = hub.registry.load().unwrap().remove(1);
+    let subscription = phone.push.clone().unwrap();
+    let taken = |taken: bool| {
+        hub.registry
+            .note_registration(&phone.device_id, &subscription, taken)
+            .unwrap();
+    };
+    let owner = hub.owner();
+    taken(false);
+    let wait = approval("attention-1");
+    assert!(matches!(
+        hub.raise(&owner, wait.clone()).await,
+        Raised::Failed(_)
+    ));
+    assert_eq!(hub.service.take(), [sent("aa", &wait)]);
+    hub.later(Duration::from_secs(5));
+    assert!(matches!(
+        hub.raise(&owner, wait.clone()).await,
+        Raised::Failed(_)
+    ));
+    assert_eq!(hub.service.take(), []);
+    taken(true);
+    hub.later(Duration::from_secs(10));
+    assert_eq!(
+        hub.raise(&owner, wait.clone()).await,
+        Raised::Sent { phones: 1 }
+    );
+    assert_eq!(hub.service.take(), [sent("bb", &wait)]);
+    assert_eq!(hub.raise(&owner, wait).await, Raised::AlreadySent);
+}
+
+/// A finished turn no phone could be sent is no news once it is old.
+#[tokio::test]
+async fn a_phone_taken_late_is_not_told_an_old_turn() {
     let hub = Hub::new();
     hub.phone("aa");
     let phone = hub.registry.load().unwrap().remove(0);
@@ -616,18 +653,14 @@ async fn a_phone_the_service_has_not_taken_is_sent_nothing_yet() {
     };
     let owner = hub.owner();
     taken(false);
-    for _ in 0..2 {
-        assert!(matches!(
-            hub.raise(&owner, finished("1")).await,
-            Raised::Failed(_)
-        ));
-    }
-    assert_eq!(hub.service.take(), []);
-    taken(true);
-    assert_eq!(
+    assert!(matches!(
         hub.raise(&owner, finished("1")).await,
-        Raised::Sent { phones: 1 }
-    );
+        Raised::Failed(_)
+    ));
+    hub.later(Duration::from_secs(5 * 60));
+    taken(true);
+    assert_eq!(hub.raise(&owner, finished("1")).await, Raised::AlreadySent);
+    assert_eq!(hub.service.take(), []);
 }
 
 fn heard(epoch: &str, turns: u64, waits: &[&str]) -> Heard {

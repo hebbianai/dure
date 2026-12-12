@@ -233,9 +233,13 @@ impl DeviceRegistry {
             .iter_mut()
             .find(|device| device.device_id == id)
             .ok_or(IdentityError::Corrupt("Device pairing was revoked"))?;
+        // The service has not answered for another one yet. A phone sends the
+        // one it has again whenever it comes to the front, and that changes
+        // nothing.
+        if device.push != subscription {
+            device.registered = false;
+        }
         device.push = subscription;
-        // The service has not answered for this one yet.
-        device.registered = false;
         self.save(&list)
     }
 

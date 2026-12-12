@@ -1342,6 +1342,14 @@ async fn the_watch_runs_once_the_push_service_took_a_phone() {
     watched.pushes.registers.store(403, Ordering::SeqCst);
     assert_eq!(asked(&mut watched, secs(40)).await, 1);
     assert_eq!(asked(&mut watched, secs(59 * 60)).await, 0);
+    // Refused while the clock was a day ahead: once it is right, no wait is
+    // longer than an hour.
+    let day = secs(24 * 60 * 60);
+    assert_eq!(asked(&mut watched, day).await, 1);
+    let day = u64::try_from(day.as_millis()).unwrap();
+    watched.clock.fetch_sub(day, Ordering::SeqCst);
+    assert_eq!(asked(&mut watched, secs(0)).await, 1);
+    assert_eq!(asked(&mut watched, secs(59 * 60)).await, 0);
     watched.pushes.registers.store(200, Ordering::SeqCst);
     assert_eq!(asked(&mut watched, secs(60)).await, 1);
     assert_eq!(watched.hosts.probes(), Vec::<Vec<String>>::new());

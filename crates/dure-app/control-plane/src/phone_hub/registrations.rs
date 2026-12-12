@@ -68,7 +68,10 @@ impl Registrations {
                     tries: 0,
                     not_before_ms: 0,
                 });
-            if entry.asking || entry.not_before_ms > now {
+            // No wait is longer than a refusal's: one that is comes from a
+            // clock that was ahead, which is itself a reason to be refused.
+            let wait = entry.not_before_ms.saturating_sub(now);
+            if entry.asking || (1..=REFUSED_WAIT_MS).contains(&wait) {
                 continue;
             }
             entry.asking = true;
