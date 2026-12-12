@@ -31,10 +31,10 @@ pub(crate) fn whole_request(row: &HubProbeSession, approval: &PushApproval) -> O
 /// computer says its text is the whole request, and the tool and its input are
 /// each one line that is shown as it is and fits.
 ///
-/// Two characters are shown and still keep a line from being whole. A
-/// variation selector is invisible, and stays because an emoji's look depends
-/// on it. And Apple documents that a notification's text loses printf escapes
-/// before it is shown, so `date +%s` may not read as it was written.
+/// Two kinds of character are shown and still keep a line from being whole: a
+/// variation selector, which nobody sees, and `%`. Apple documents that a
+/// notification's text loses printf escapes before it is shown, so `date +%s`
+/// may not read as it was written.
 pub(crate) fn request_line(request: &SessionApprovalRequest) -> Option<(String, bool)> {
     let tool = first_line(&request.tool_name)?;
     let Some(input) = request.summary.as_deref().and_then(first_line) else {
@@ -44,8 +44,17 @@ pub(crate) fn request_line(request: &SessionApprovalRequest) -> Option<(String, 
     let asked = request.summary.as_deref().unwrap_or_default();
     let whole = request.whole
         && line == format!("{}: {asked}", request.tool_name)
-        && !line.contains(|character| matches!(character, '%' | '\u{FE00}'..='\u{FE0F}'));
+        && !line.contains(|character| character == '%' || selects_a_look(character));
     Some((line, whole))
+}
+
+/// A variation selector: invisible, and kept in an alert's text because the
+/// look of an emoji or a kanji depends on it.
+fn selects_a_look(character: char) -> bool {
+    matches!(
+        character,
+        '\u{FE00}'..='\u{FE0F}' | '\u{E0100}'..='\u{E01EF}'
+    )
 }
 
 /// A character an alert can show. Controls, the invisible characters that
@@ -72,7 +81,8 @@ fn shown(character: char) -> bool {
                 | '\u{FFF0}'..='\u{FFFB}'
                 | '\u{1BCA0}'..='\u{1BCA3}'
                 | '\u{1D173}'..='\u{1D17A}'
-                | '\u{E0000}'..='\u{E0FFF}'
+                | '\u{E0000}'..='\u{E00FF}'
+                | '\u{E01F0}'..='\u{E0FFF}'
         )
 }
 
@@ -146,14 +156,19 @@ mod tests {
             let (line, whole) =
                 request_line(&request("Bash", Some(&format!("ls{character} -la")))).unwrap();
             assert!(!whole, "{character:?}");
-            let kept = ('\u{FE00}'..='\u{FE0F}').contains(&character);
-            assert_eq!(line == "Bash: ls -la", !kept, "{character:?}");
+            assert_eq!(
+                line == "Bash: ls -la",
+                !selects_a_look(character),
+                "{character:?}"
+            );
         }
         assert_eq!(
             first_line("한글 파일.txt").as_deref(),
             Some("한글 파일.txt")
         );
-        assert_eq!(first_line("❤\u{FE0F}").as_deref(), Some("❤\u{FE0F}"));
+        for emoji_or_kanji in ["❤\u{FE0F}", "葛\u{E0100}城市"] {
+            assert_eq!(first_line(emoji_or_kanji).as_deref(), Some(emoji_or_kanji));
+        }
     }
 
     fn request(tool: &str, summary: Option<&str>) -> SessionApprovalRequest {
