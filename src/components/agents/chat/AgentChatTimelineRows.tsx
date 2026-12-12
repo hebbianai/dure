@@ -128,19 +128,23 @@ const QUIET_WORDS =
 	"opacity-60 transition-opacity duration-150 group-hover/bubble:opacity-100";
 
 /** A person's message. A queued one is the same shape, quieter, and says it
- * waits for the agent to take it up. The images it holds show as thumbnails
- * above its text, and the other files it references as chips under them
- * (`presentUserMessage`); the typed text keeps its exact whitespace. */
+ * waits for the agent to take it up; the first of a run of them says so for
+ * all, and the others only to a screen reader. The images it holds show as
+ * thumbnails above its text, and the other files it references as chips under
+ * them (`presentUserMessage`); the typed text keeps its exact whitespace. */
 function UserBubble({
 	markdown,
 	images,
 	dimmed = false,
 	queued = false,
+	followsQueued = false,
 }: {
 	markdown: string;
 	images?: readonly MessageImageV1[];
 	dimmed?: boolean;
 	queued?: boolean;
+	/** The message above it is queued too. */
+	followsQueued?: boolean;
 }) {
 	const { sent, message } = useMemo(() => {
 		const sent = splitDureSendHeader(markdown);
@@ -167,7 +171,13 @@ function UserBubble({
 			className={`group/bubble ml-auto w-fit max-w-[85%] break-words whitespace-pre-wrap transition-colors duration-150 ${shape} ${quiet ? quietFill : fill}`}
 		>
 			{queued && (
-				<span className="mb-1 block text-[0.85em] text-muted-foreground">
+				<span
+					className={
+						followsQueued
+							? "sr-only"
+							: "mb-1 block text-[0.85em] text-muted-foreground"
+					}
+				>
 					{t("agents.chat.queuedInput")}
 				</span>
 			)}
@@ -501,9 +511,9 @@ function TimelineRow({
 }
 
 /** The transcript's vertical rhythm, the same on every surface that shows
- * one: the rows of a turn sit a row apart, and a turn, or a block outside
- * any turn, ends with the turn separation (`agentChatTimelineItems` says
- * which). */
+ * one: the rows of a turn, and a run of queued messages, sit a row apart, and
+ * a turn, or a block outside any turn, ends with the turn separation
+ * (`agentChatTimelineItems` says which). */
 const TRANSCRIPT_GAP = {
 	row: "pb-2 @2xl/chat:pb-2.5",
 	turn: "pb-chat-turn",
@@ -824,12 +834,17 @@ export const TranscriptContents = memo(function TranscriptContents({
 			),
 		});
 	}
-	for (const input of waiting) {
+	for (const [index, input] of waiting.entries()) {
+		const gap = index < waiting.length - 1 ? "row" : "turn";
 		items.push({
 			key: `waiting:${input.key}`,
 			content: (
-				<div className={`w-full ${TRANSCRIPT_GAP.turn}`}>
-					<UserBubble markdown={input.markdown} queued />
+				<div className={`w-full ${TRANSCRIPT_GAP[gap]}`}>
+					<UserBubble
+						markdown={input.markdown}
+						queued
+						followsQueued={index > 0}
+					/>
 				</div>
 			),
 		});

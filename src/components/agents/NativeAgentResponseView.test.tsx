@@ -674,6 +674,13 @@ describe("Pro conversation view", () => {
 			expect(composer().value).toBe("");
 		}
 		expect(mocks.send.mock.calls.map(([, text]) => text)).toEqual(followUps);
+		// The first of the run says it for all; the others say it only to a
+		// screen reader, and sit close under it.
+		const captions = () =>
+			screen
+				.getAllByText(t("agents.chat.queuedInput"))
+				.map((caption) => !caption.classList.contains("sr-only"));
+		expect(captions()).toEqual([true, false, false]);
 		const shown = () =>
 			followUps
 				.map((text) => screen.getByText(text))
@@ -743,6 +750,20 @@ describe("Pro conversation view", () => {
 		]) {
 			expect(screen.getAllByText(text)).toHaveLength(1);
 		}
+
+		// The first is taken up: the caption moves to the new first.
+		turnGoesOn(
+			{ role: "user", text: "Also check the logs" },
+			{ role: "user", text: "/review the build" },
+		);
+		await waitFor(() =>
+			expect(screen.getAllByText(t("agents.chat.queuedInput"))).toHaveLength(1),
+		);
+		expect(
+			screen
+				.getByText(t("agents.chat.queuedInput"))
+				.classList.contains("sr-only"),
+		).toBe(false);
 	});
 
 	it("shows a message queued behind one sent before the first read once each", async () => {
