@@ -2,6 +2,7 @@
 //! conversations to the push service.
 
 use super::*;
+use crate::agent_conversation_activity::ActivityLifecycle;
 use crate::phone_hub::alerts::ListedChats;
 use dure_app::{
     AgentClientMessageIdV1, AgentExecutionProfileV1, AgentInteractionBindingV1,
@@ -436,6 +437,60 @@ async fn history_a_conversation_gains_is_not_announced() {
     assert_eq!(
         watched.told().await,
         [failed.alert("approval", "attention:f-2")]
+    );
+}
+
+/// A chat agent seen while it starts is no known conversation yet: it may
+/// still gain the history of one, whose last turn failed long ago. What it
+/// fails at once it runs is told.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_old_failure_of_an_agent_seen_starting_is_not_announced() {
+    let mut watched = Watched::hosting().await;
+    watched.phone("aa", PushPreference::All);
+    // Its own watch reads nothing here: the test shows the states itself.
+    watched.watch.on = false;
+    watched.read().await;
+    watched.later(60 * MINUTE);
+    let now = watched.clock.load(Ordering::SeqCst);
+    let mut chat = Chat::join(&watched, "c").await;
+    let clock = Arc::new({
+        let clock = Arc::clone(&watched.clock);
+        move || clock.load(Ordering::SeqCst)
+    });
+    let mut watch = Watch::new(&watched.hosts.state, clock, Arc::default());
+    watch.begin(Some(watched.alerting()));
+    watched
+        .alerting()
+        .owner
+        .end_chats(ListedChats {
+            agents: BTreeSet::new(),
+            complete: true,
+        })
+        .await;
+    let shows = |lifecycle, failure: Option<&str>| AgentActivityV1 {
+        agent_id: chat.binding.agent_id.clone(),
+        interaction_session_id: chat.binding.interaction_session_id.clone(),
+        lifecycle,
+        activity: "waiting",
+        attention: failure.map_or("none", |_| "error"),
+        attention_id: failure.map(str::to_owned),
+        timeline_epoch: chat.binding.timeline_epoch.clone(),
+        turn_completed_sequence: "0".to_owned(),
+    };
+    let starting = shows(ActivityLifecycle::Starting, None);
+    let old = shows(ActivityLifecycle::Running, Some("h-1"));
+    let new = shows(ActivityLifecycle::Running, Some("f-2"));
+    chat.did_at(&watched, &[Did::Failed("h-1")], now - 30 * 60_000)
+        .await;
+    watch.look_at_chat(starting).await;
+    watch.look_at_chat(old).await;
+    assert_eq!(watched.pushes.take(), []);
+    chat.does(&watched, &[Did::Started("s-2"), Did::Failed("f-2")])
+        .await;
+    watch.look_at_chat(new).await;
+    assert_eq!(
+        watched.pushes.take(),
+        [chat.alert("approval", "attention:f-2")]
     );
 }
 
