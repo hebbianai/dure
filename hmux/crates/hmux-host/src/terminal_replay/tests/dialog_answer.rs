@@ -705,28 +705,46 @@ fn type_in_terminal(replay: &mut TerminalReplay, text: &str, read: ProgramStatus
 
 /// Claude Code's permission dialog takes `1` as its first option with no
 /// Enter (#1585). The dialog took the key, so the line holds nothing: the
-/// key waits as an Enter's answer does until the provider reports the
-/// approved tool, and nothing is pending once the person interrupted it and
-/// the program rests.
+/// key waits as an Enter's answer does while the approved tool runs, until
+/// the provider reports or the program rests. Once the person interrupted
+/// the tool and the program rests, nothing is pending and prompts are
+/// admitted. Claude Code 2.1.346 reports no hook while the approved tool
+/// runs; a provider that does acknowledges the answer earlier.
 #[test]
 fn a_digit_that_answers_a_dialog_is_no_draft() {
-    let (mut replay, now) = approval_asked_in_a_turn();
-    type_in_terminal(&mut replay, "1", ProgramStatusRead::Settled);
-    assert!(!replay.has_unsubmitted_controller_draft());
-    assert!(
-        replay.has_pending_controller_input(),
-        "it waits as an answer"
-    );
+    for tool_reported in [false, true] {
+        let (mut replay, now) = approval_asked_in_a_turn();
+        type_in_terminal(&mut replay, "1", ProgramStatusRead::Settled);
+        assert!(!replay.has_unsubmitted_controller_draft());
+        assert!(
+            replay.has_pending_controller_input(),
+            "it waits as an answer"
+        );
 
-    replay.ingest_output(WORKING).unwrap();
-    replay
-        .apply_agent_state_report_at(report(3, "turn-1", false), now)
-        .unwrap();
-    assert!(!replay.has_pending_controller_input());
-    replay.record_controller_interrupt_request().unwrap();
-    replay.ingest_output(IDLE).unwrap();
-    assert!(!replay.has_pending_controller_input());
-    assert!(!replay.has_unsubmitted_controller_draft());
+        replay.ingest_output(WORKING).unwrap();
+        if tool_reported {
+            replay
+                .apply_agent_state_report_at(report(3, "turn-1", false), now)
+                .unwrap();
+        }
+        assert_eq!(
+            replay.has_pending_controller_input(),
+            !tool_reported,
+            "tool reported: {tool_reported}"
+        );
+        replay.record_controller_interrupt_request().unwrap();
+        replay.ingest_output(IDLE).unwrap();
+        assert!(!replay.has_pending_controller_input(), "{tool_reported}");
+        assert!(
+            !replay.has_unsubmitted_controller_draft(),
+            "{tool_reported}"
+        );
+        assert_eq!(
+            admission(&replay),
+            AgentPromptAdmission::Eligible,
+            "tool reported: {tool_reported}"
+        );
+    }
 }
 
 /// The approved turn ends with its Stop. The digit's answer belongs to that

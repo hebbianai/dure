@@ -1,8 +1,9 @@
-//! A question or approval the provider reported, dismissed in the terminal
-//! with no report of its own (#1582). Claude Code runs no hook when Escape
-//! denies its permission prompt, whether the person pressed it or the Host
-//! wrote it as the deny answer: only its program status moves from `blocked`
-//! straight to `idle`.
+//! A question or approval the provider reported, left in the terminal with
+//! no report of its own (see `provider_prompt`). Claude Code runs no hook
+//! when Escape denies its permission prompt (#1582), whether the person
+//! pressed it or the Host wrote it as the deny answer, nor when Escape
+//! interrupts the tool it approved (#1584): only its program status moves,
+//! from `blocked` (or from `working` after the approval) to `idle`.
 use super::*;
 use crate::local_protocol::{AgentStartupGate, ProgramStatusState};
 
@@ -10,6 +11,7 @@ const WORKING: &[u8] = b"\x1b]7501;state=working:app=claude-code\x07";
 const PERMISSION: &[u8] = b"\x1b]7501;state=blocked:kind=permission:app=claude-code\x07";
 const QUESTION: &[u8] = b"\x1b]7501;state=blocked:kind=question:app=claude-code\x07";
 const IDLE: &[u8] = b"\x1b]7501;state=idle:app=claude-code\x07";
+const DONE: &[u8] = b"\x1b]7501;state=done:app=claude-code\x07";
 
 /// A provider in a turn that reported `attention`, with the dialog the
 /// program reports open for it (`dialog`). Returns the attention's name.
@@ -40,9 +42,10 @@ fn approval_asked() -> (TerminalReplay, String) {
     asked(AgentRuntimeAttention::ApprovalRequired, PERMISSION)
 }
 
-/// The Host writes the deny answer (Escape) for a chat card or the phone:
-/// key input, and a key that inserts nothing.
-fn deny_through_the_host(replay: &mut TerminalReplay) {
+/// The Host writes an approval's answer (Escape to deny, a digit to
+/// approve) for a chat card or the phone: key input, and a key that inserts
+/// nothing.
+fn answer_through_the_host(replay: &mut TerminalReplay) {
     replay.record_controller_key_input();
     replay.record_controller_non_inserting_key().unwrap();
 }
@@ -71,9 +74,9 @@ fn assert_still_asked(replay: &TerminalReplay, attention_id: &str) {
 /// attention and no turn counted, a second answer refuses, and a sender's
 /// prompt is admitted again.
 #[test]
-fn a_dismissed_approval_ends_when_the_program_rests() {
+fn a_dismissed_approval_ends_when_the_program_is_idle() {
     for (deny, how) in [
-        (deny_through_the_host as fn(&mut TerminalReplay), "host"),
+        (answer_through_the_host as fn(&mut TerminalReplay), "host"),
         (escape_in_the_terminal, "terminal"),
     ] {
         let (mut replay, attention_id) = approval_asked();
@@ -122,7 +125,7 @@ fn a_dismissed_approval_ends_when_the_program_rests() {
 
 /// A question dismissed the same way ends the same way.
 #[test]
-fn a_dismissed_question_ends_when_the_program_rests() {
+fn a_dismissed_question_ends_when_the_program_is_idle() {
     let (mut replay, attention_id) = asked(AgentRuntimeAttention::InputRequired, QUESTION);
     escape_in_the_terminal(&mut replay);
     replay.ingest_output(IDLE).unwrap();
@@ -164,17 +167,97 @@ fn a_rest_nobody_answered_ends_nothing() {
     assert_still_asked(&replay, &attention_id);
 }
 
-/// An approval the program works past was answered: the provider's own
-/// reports settle that turn. Its rest after the work closes no dialog.
+/// An approval the program works past was answered: its keys no longer go
+/// to it, but its attention stands until the provider reports. A turn the
+/// program finishes, straight from the dialog or after the work, is the
+/// provider's to report, and its completion ends the episode and counts.
 #[test]
-fn an_answer_the_program_works_past_waits_for_the_providers_report() {
+fn an_approval_whose_turn_finishes_waits_for_the_providers_report() {
+    for program in [&[WORKING, DONE][..], &[DONE]] {
+        let (mut replay, attention_id) = approval_asked();
+        answer_through_the_host(&mut replay);
+        for status in program {
+            replay.ingest_output(status).unwrap();
+            let state = replay.agent_runtime_state().unwrap();
+            assert_eq!(state.attention_id.as_deref(), Some(attention_id.as_str()));
+            assert!(!replay.has_open_provider_prompt(), "the keys answered it");
+        }
+        let completed = applied(
+            replay
+                .apply_agent_state_report(state_report(
+                    AgentRuntimeActivity::Waiting,
+                    AgentRuntimeAttention::None,
+                    true,
+                ))
+                .unwrap(),
+        );
+        assert_eq!(
+            (
+                completed.attention,
+                completed.attention_id,
+                completed.turn_completed_count
+            ),
+            (AgentRuntimeAttention::None, None, 1)
+        );
+    }
+}
+
+/// The person approves, and presses Escape while the approved tool runs
+/// (#1584): the program goes from `working` to `idle` and the provider
+/// reports nothing. The idle reports of the episode change none of that,
+/// and the episode ends once the program is idle, as for a dismissed
+/// prompt, with no turn counted.
+#[test]
+fn an_approval_whose_work_is_interrupted_ends_when_the_program_is_idle() {
     let (mut replay, attention_id) = approval_asked();
-    deny_through_the_host(&mut replay);
+    answer_through_the_host(&mut replay);
     replay.ingest_output(WORKING).unwrap();
-    replay.ingest_output(IDLE).unwrap();
+    replay
+        .apply_agent_state_report(state_report(
+            AgentRuntimeActivity::Waiting,
+            AgentRuntimeAttention::None,
+            false,
+        ))
+        .unwrap();
     let state = replay.agent_runtime_state().unwrap();
     assert_eq!(state.attention_id.as_deref(), Some(attention_id.as_str()));
-    assert_eq!(state.attention, AgentRuntimeAttention::ApprovalRequired);
+    assert!(!replay.has_open_provider_prompt());
+
+    escape_in_the_terminal(&mut replay);
+    let ended = replay
+        .ingest_output(IDLE)
+        .unwrap()
+        .agent_runtime_state
+        .expect("the ended episode is published");
+    assert_eq!(
+        (
+            ended.activity,
+            ended.attention,
+            ended.attention_id.as_deref(),
+            ended.turn_completed_count,
+        ),
+        (
+            AgentRuntimeActivity::Waiting,
+            AgentRuntimeAttention::None,
+            None,
+            0
+        )
+    );
+    assert!(!replay.attention_response_admitted(&attention_id));
+    assert_eq!(admission(&replay), AgentPromptAdmission::Eligible);
+}
+
+/// Without key input since it was raised, a prompt is never left: a program
+/// that closes its dialog and later rests did so on its own, and the
+/// provider's reports say what that was.
+#[test]
+fn a_dialog_closed_without_key_input_leaves_nothing() {
+    let (mut replay, attention_id) = approval_asked();
+    replay.ingest_output(WORKING).unwrap();
+    assert!(replay.has_open_provider_prompt());
+    escape_in_the_terminal(&mut replay);
+    replay.ingest_output(IDLE).unwrap();
+    assert_still_asked(&replay, &attention_id);
 }
 
 /// Rest without a dialog the program reported open closes nothing, so it
