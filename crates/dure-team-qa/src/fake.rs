@@ -1,17 +1,17 @@
 //! A host of one team organization, written from the contract's text alone.
 //!
-//! It stands in for the backend that hosts an organization (E1, with the hub's
-//! team gate H3 and its connection accounting H4) until that exists, so the
-//! scenarios run today. It keeps no history and checks no signature of the
-//! team contract: its credentials are its own (an HMAC where `dk1` has an
-//! Ed25519 signature, over the same facts), and its documents carry only the
-//! names a scenario reads. What it does keep is the shape of every answer a
-//! scenario checks: the silent cases of 3.4 and how they end, `open` with the
-//! use count, `revoked` with a proof, the watch's `quiet` and ping deadline,
-//! `feature_missing`, and a pre-auth pool that drops its oldest connection.
+//! It is here to be broken: [`Fault`] breaks one rule on purpose, so each
+//! scenario is shown to notice the host it would let through. The real
+//! backend, which the same scenarios run against (the control plane's
+//! `tests/team_host.rs`), can't be told to do that.
 //!
-//! [`Faults`] breaks one of those on purpose, so each scenario is shown to
-//! notice the host it would let through.
+//! It keeps no history and checks no signature of the team contract: its
+//! credentials are its own (an HMAC where `dk1` has an Ed25519 signature, over
+//! the same facts), and its documents carry only the names a scenario reads.
+//! What it does keep is the shape of every answer a scenario checks: the silent
+//! cases of 3.4 and how they end, `open` with the use count, `revoked` with a
+//! proof, the watch's `quiet` and ping deadline, `feature_missing`, and a
+//! pre-auth pool that drops its oldest connection.
 
 use crate::clocks::Clocks;
 use crate::credential::{Credential, SessionFacts};
@@ -58,6 +58,9 @@ pub enum Fault {
     None,
     /// A member's credential is answered for a kind that is not a team kind.
     ServesExistingKinds,
+    /// A kind that is not a team kind gets the host's silence, which a phone
+    /// takes as its removal.
+    SilencesExistingKinds,
     /// The silent cases end without `close_notify`, as the network could.
     CutsInsteadOfSilence,
     /// A captured credential is taken on another session.
@@ -247,6 +250,8 @@ fn signed_input(device_id: &str, facts: &SessionFacts) -> Vec<u8> {
 enum Verdict {
     /// Nothing at all: one of the silent cases of 3.4.
     Silence,
+    /// Nothing, and no word of the host's either: it judged nobody.
+    NotJudged,
     /// A device that proved its key.
     Member { device_id: String, uses: u64 },
 }
@@ -311,13 +316,14 @@ impl Shared {
             if self.fault != Fault::KeepsEndedInPool {
                 self.leave_pool(ticket);
             }
-            return self.say_nothing(session);
+            return session.cut();
         };
         if self.fault != Fault::PoolCountsMembers {
             self.leave_pool(ticket);
         }
         let (device_id, uses) = match self.verify(&session, &hello.token, &hello.request) {
             Verdict::Silence => return self.say_nothing(session),
+            Verdict::NotJudged => return session.cut(),
             Verdict::Member { device_id, uses } => (device_id, uses),
         };
         if session.ack(&device_id).is_err() {
@@ -345,8 +351,8 @@ impl Shared {
             HubRequest::TeamCommandV1 { .. } => {
                 self.finish(session, &frames::refused("unsupported", None));
             }
-            // Served only under `Fault::ServesExistingKinds`: `verify` says
-            // nothing to any other kind.
+            // Served only under `Fault::ServesExistingKinds`: `verify` judges
+            // no other kind.
             _ => self.finish(
                 session,
                 &Frame::of(json!({ "frame": "answer", "document": {} })),
@@ -356,22 +362,23 @@ impl Shared {
 
     /// Who the hello proves, or the host's silence (3.4).
     fn verify(&self, session: &Session, token: &str, request: &HubRequest) -> Verdict {
-        let Some(exporter) = session.exporter() else {
-            return Verdict::Silence;
-        };
-        let Some((device_id, _)) = split_dk1(token) else {
-            return Verdict::Silence;
-        };
         let organization_id = match request {
             HubRequest::TeamQueryV1 { organization_id }
             | HubRequest::TeamCommandV1 {
                 organization_id, ..
             }
             | HubRequest::TeamWatchV1 { organization_id } => organization_id.clone(),
-            // A credential is signed over the organization a team kind names;
-            // another kind names none, so nothing it carries verifies.
+            // A phone's kinds, whoever asks. The phones pin the same
+            // certificate, so it may be one that a relay brought here.
             _ if self.fault == Fault::ServesExistingKinds => self.organization_id.clone(),
-            _ => return Verdict::Silence,
+            _ if self.fault == Fault::SilencesExistingKinds => return Verdict::Silence,
+            _ => return Verdict::NotJudged,
+        };
+        let Some(exporter) = session.exporter() else {
+            return Verdict::Silence;
+        };
+        let Some((device_id, _)) = split_dk1(token) else {
+            return Verdict::Silence;
         };
         if organization_id != self.organization_id {
             return Verdict::Silence;
@@ -411,7 +418,7 @@ impl Shared {
         if let Some(missing) = self.missing(&query) {
             return self.finish(session, &missing);
         }
-        let answer = if query.value.pointer("/document/query") == Some(&json!("hello")) {
+        let answer = if query.value.pointer("/document/read") == Some(&json!("hello")) {
             let log = self.state().log;
             json!({ "answer": "hello", "with": {
                 "organization": { "id": self.organization_id, "name": "QA" },
@@ -420,7 +427,7 @@ impl Shared {
                 "features": self.features(),
             } })
         } else {
-            json!({ "answer": query.value.pointer("/document/query") })
+            json!({ "answer": query.value.pointer("/document/read") })
         };
         self.finish(
             session,

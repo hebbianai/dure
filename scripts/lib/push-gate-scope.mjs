@@ -456,14 +456,16 @@ function scopesForKnownPath(path) {
     return ["app-core", "desktop", "hub-client", "hub-protocol", "mobile-rust", "relay", "team-qa"];
   }
   // No product links the hub client yet. The team scenarios do, and the phone
-  // hub takes it as a *dev*-dependency, to test its team gate with the client a
-  // member's app uses. Each crate that links it adds its gate here.
+  // hub and the control plane take it as a *dev*-dependency, to test a team's
+  // host with the client a member's app uses. Each crate that links it adds its
+  // gate here.
   if (path.startsWith("crates/dure-hub-client/")) {
     return ["app-core", "hub-client", "team-qa"];
   }
-  // QA only: no product and no other crate links the team scenarios.
+  // QA only: no product links the team scenarios. The control plane takes them
+  // as a *dev*-dependency and runs them against the real backend.
   if (path.startsWith("crates/dure-team-qa/")) {
-    return ["team-qa"];
+    return ["app-core", "team-qa"];
   }
   // The relay is a separately deployed service and no shipped product code
   // links it. The phone hub, the hub client, the team scenarios and the

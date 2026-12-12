@@ -72,7 +72,10 @@ pub fn run(host: &dyn HostUnderTest) -> Report {
     let asks = [
         (
             query_kind(host),
-            frames::query(&[LATER_FEATURE], json!({ "query": "conversations" })),
+            frames::query(
+                &[LATER_FEATURE],
+                json!({ "read": "conversations", "limit": 1 }),
+            ),
         ),
         (
             HubRequest::TeamWatchV1 {

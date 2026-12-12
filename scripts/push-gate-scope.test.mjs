@@ -173,9 +173,9 @@ describe("push-gate-scope", () => {
     }
   });
 
-  it("gates the team scenarios through their own verification only", () => {
+  it("gates the team scenarios through their own suite and the backend they run against", () => {
     for (const path of ["crates/dure-team-qa/src/fake.rs", "crates/dure-team-qa/Cargo.lock"]) {
-      expect(classifyChangedPaths([path])).toEqual(["team-qa"]);
+      expect(classifyChangedPaths([path])).toEqual(["app-core", "team-qa"]);
     }
   });
 
