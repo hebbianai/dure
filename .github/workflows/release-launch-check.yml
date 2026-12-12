@@ -89,7 +89,10 @@ jobs:
           DURE_MACOS_SMOKE_EVIDENCE: ${{ runner.temp }}/launch-evidence
           PREVIOUS: ${{ steps.previous.outputs.url }}
         run: |
-          sh scripts/qa/macos-release-launch-check.sh "$RUNNER_TEMP/assets" "$PREVIOUS" | tee "$RUNNER_TEMP/launch.log"
+          # Without pipefail the step would end with tee's status and pass a
+          # failed launch.
+          set -o pipefail
+          sh scripts/qa/macos-release-launch-check.sh "$RUNNER_TEMP/assets" "$PREVIOUS" 2>&1 | tee "$RUNNER_TEMP/launch.log"
           tail -n 1 "$RUNNER_TEMP/launch.log" >> "$GITHUB_STEP_SUMMARY"
       - name: Report a failed launch
         if: failure()
@@ -99,7 +102,12 @@ jobs:
           if [ "$REPORT_ONLY" = true ]; then
             echo "::warning::The app did not start on ${{ matrix.os }}; this release is not held for it. See the job log and launch-evidence-${{ matrix.os }}."
           fi
-          echo "The app did not start on ${{ matrix.os }}: see the job log and launch-evidence-${{ matrix.os }}." >> "$GITHUB_STEP_SUMMARY"
+          {
+            echo "The app did not start on ${{ matrix.os }}: see launch-evidence-${{ matrix.os }}. Last lines:"
+            echo '```'
+            tail -n 15 "$RUNNER_TEMP/launch.log" 2>/dev/null || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

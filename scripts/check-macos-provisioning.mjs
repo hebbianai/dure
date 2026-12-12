@@ -8,6 +8,9 @@
 // group on this runner.
 //
 //   check-macos-provisioning.mjs
+//   check-macos-provisioning.mjs --switch-only
+//     Before the tag exists, reads no secret: only refuses a value of
+//     DURE_RELEASE_ENTITLEMENTS that is neither on nor off.
 //
 // Environment: APPLE_PROVISIONING_PROFILE (base64 of the Developer ID
 // profile; empty means none), APPLE_SIGNING_IDENTITY, DURE_RELEASE_ENTITLEMENTS
@@ -49,12 +52,19 @@ function append(variable, line) {
 }
 
 function main(args) {
-	if (args.length > 0) throw new Error("usage: check-macos-provisioning.mjs");
-	const encoded = (process.env.APPLE_PROVISIONING_PROFILE ?? "").trim();
+	const switchOnly = args.length === 1 && args[0] === "--switch-only";
+	if (args.length > 0 && !switchOnly) {
+		throw new Error("usage: check-macos-provisioning.mjs [--switch-only]");
+	}
+	const encoded = switchOnly ? "" : (process.env.APPLE_PROVISIONING_PROFILE ?? "").trim();
 	const mode = releaseEntitlementMode({
 		profileConfigured: encoded.length > 0,
 		switchValue: process.env.DURE_RELEASE_ENTITLEMENTS ?? "",
 	});
+	if (switchOnly) {
+		console.log(`DURE_RELEASE_ENTITLEMENTS is ${process.env.DURE_RELEASE_ENTITLEMENTS || "unset"}.`);
+		return;
+	}
 	if (!mode.entitled) {
 		console.log(mode.summary);
 		append("GITHUB_STEP_SUMMARY", mode.summary);

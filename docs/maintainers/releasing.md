@@ -397,8 +397,10 @@ The run's `launch` jobs ([release launch check](../../.github/workflows/release-
 start the final app on macOS 15 and 26, the versions hosted runners offer for
 Apple silicon. Each starts it once from a fresh DMG install, and once as an
 update from the release the beta feed offers: that release starts first, then
-its bundle is swapped for this one the way the updater does it. Each must reach a
-running app with a window, its packaged CLI installed and its backend up. For a
+its bundle is swapped for this one the way the updater does it. A fresh install
+must reach a window, install its packaged CLI and start its backend. The updated
+app finds the earlier release's CLI and backend, so it must reach its own window
+and stay up. For a
 release signed with the keychain entitlement, the draft waits for these jobs.
 Without the entitlement they only report. To rehearse the check on a published
 release, dispatch it with `-f tag=vX.Y.Z`. No runner offers macOS 11 to 14 or

@@ -898,9 +898,21 @@ test("only the main executable gets the keychain entitlement, and only once the 
   });
   expect(Object.keys(check.env)).toHaveLength(3);
   expect(workflow.jobs.build.outputs.entitled).toBe("${{ steps.provisioning.outputs.entitled }}");
-  // Before the tag nothing reads the profile.
-  for (const name of ["verification", "host-preflight"])
+  // Before the tag nothing reads the profile; only a typo in the switch is
+  // refused there, while the version is unused.
+  for (const name of ["verification", "host-preflight"]) {
     expect(JSON.stringify(workflow.jobs[name])).not.toContain("PROVISIONING");
+    const jobSteps = workflow.jobs[name].steps;
+    const typo = jobSteps.find((step) => step.name === "Check the keychain entitlement switch");
+    expect(typo, name).toEqual({
+      name: "Check the keychain entitlement switch",
+      env: { DURE_RELEASE_ENTITLEMENTS: "${{ vars.DURE_RELEASE_ENTITLEMENTS }}" },
+      run: "node scripts/check-macos-provisioning.mjs --switch-only",
+    });
+    expect(jobSteps.indexOf(typo), name).toBeGreaterThan(
+      jobSteps.findIndex((step) => step.uses?.startsWith("actions/setup-node@")),
+    );
+  }
 
   // Tauri builds in a subshell that keeps no notarization credentials for an
   // entitled app, which the protected build step then entitles, notarizes and
@@ -959,6 +971,23 @@ test("an entitled build's draft waits for its app to start; an unentitled one on
   expect(job.strategy["fail-fast"]).toBe(false);
   // A report-only run never fails the release run that publishing requires.
   expect(job["continue-on-error"]).toBe("${{ inputs.report_only == true }}");
+  // An unset shell is `bash -e` without pipefail: a piped launch must keep
+  // its own status, or a failed launch passes.
+  const start = job.steps.find((step) => step.name === "Start the app from the DMG and as an update");
+  expect(start.shell).toBeUndefined();
+  expect(start.run.indexOf("set -o pipefail")).toBeGreaterThanOrEqual(0);
+  expect(start.run.indexOf("set -o pipefail")).toBeLessThan(start.run.indexOf("| tee"));
+  const failing = start.run.replace("sh scripts/qa/macos-release-launch-check.sh", "sh -c 'echo launch failed >&2; exit 1'");
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "dure-launch-step-"));
+  try {
+    const result = spawnSync("bash", ["-e", "-c", failing], {
+      env: { PATH: "/usr/bin:/bin", RUNNER_TEMP: temp, GITHUB_STEP_SUMMARY: path.join(temp, "summary") },
+    });
+    expect(result.status).toBe(1);
+    expect(fs.readFileSync(path.join(temp, "launch.log"), "utf8")).toContain("launch failed");
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
   expect(JSON.stringify(check)).not.toContain("secrets.");
   for (const step of job.steps) if (step.uses) expect(step.uses).toMatch(/@[0-9a-f]{40}$/);
 });

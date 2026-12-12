@@ -109,12 +109,23 @@ mkdir -p "$root/home" "$root/dure" "$root/discovery" "$root/tmp" "$root/bin"
 chmod 700 "$root/home" "$root/dure" "$root/discovery" "$root/tmp"
 xcrun swiftc -O -o "$root/bin/process-windows" "$here/macos-process-windows.swift"
 
+has_window() { [ "$("$root/bin/process-windows" "$app_pid")" -gt 0 ]; }
+has_cli() { [ -f "$root/home/.local/share/hebbian-ide-cli/current/install.json" ]; }
+has_backend() { owned_listing "$root" | grep -q 'dure-control-plane serve'; }
+
+# A root an earlier start left, as after an update, may already hold a CLI
+# install and a running backend; only what this start brings counts as its.
+earlier=
+if has_cli || has_backend; then
+  earlier=1
+fi
+
 # The subshell becomes the app in a session of its own, so its process ID is
 # the app's process group.
 (
   unset HMUX_SESSION_ID HMUX_WORKSPACE_ID
   export HOME="$root/home" DURE_HOME="$root/dure" HMUX_DISCOVERY_ROOT="$root/discovery" TMPDIR="$root/tmp"
-  exec perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV or die "exec: $!\n"' -- "$executable"
+  exec perl -MPOSIX -e 'POSIX::setsid(); exec { $ARGV[0] } @ARGV or die "exec: $!\n"' -- "$executable"
 ) >"$log" 2>&1 &
 app_pid=$!
 
@@ -131,10 +142,6 @@ wait_for() {
   done
 }
 
-has_window() { [ "$("$root/bin/process-windows" "$app_pid")" -gt 0 ]; }
-has_cli() { [ -f "$root/home/.local/share/hebbian-ide-cli/current/install.json" ]; }
-has_backend() { owned_listing "$root" | grep -q 'dure-control-plane serve'; }
-
 wait_for "its window" has_window
 wait_for "its packaged Dure CLI install" has_cli
 wait_for "its backend" has_backend
@@ -148,6 +155,11 @@ fi
 screenshot started
 
 version=$(plutil -extract CFBundleShortVersionString raw -o - "$app/Contents/Info.plist")
-summary="Dure $version reached a running app on macOS $(sw_vers -productVersion): window, packaged CLI and backend, still up after 20 s."
+if [ -n "$earlier" ]; then
+  reached="its window, beside the CLI install and backend an earlier start left"
+else
+  reached="its window, its packaged CLI installed and its backend"
+fi
+summary="Dure $version reached a running app on macOS $(sw_vers -productVersion): $reached, still up after 20 s."
 echo "$summary"
 [ -z "$evidence" ] || echo "$summary" >"$evidence/summary.txt"

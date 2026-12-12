@@ -9,6 +9,8 @@
 #      the way the updater does it: the archive unpacked beside the app, then
 #      the two bundles swapped. This release then starts on the earlier one's
 #      data, with that release's backend and Hmux processes still running.
+#      The CLI install and backend it finds are the earlier release's, so here
+#      its own window and the 20 s it stays up are what it must reach.
 # The system checks the signature and the profile at every start. Gatekeeper's
 # first-open confirmation of a quarantined download needs a click, so it stays
 # in the operator's acceptance.

@@ -180,6 +180,13 @@ jobs:
         with:
           node-version-file: .node-version
           package-manager-cache: false
+      # The way back to an unentitled build is one repository variable
+      # (#1441). A value that is neither on nor off is refused now, while the
+      # version is unused, rather than read as either. No secret is read.
+      - name: Check the keychain entitlement switch
+        env:
+          DURE_RELEASE_ENTITLEMENTS: ${{ vars.DURE_RELEASE_ENTITLEMENTS }}
+        run: node scripts/check-macos-provisioning.mjs --switch-only
       # From here until the release-host job the release leases its signing
       # host, so storage-admitted builds and the host's other runners wait
       # instead of competing with it; its own builds carry the lease (#836).
@@ -280,6 +287,13 @@ jobs:
         with:
           node-version-file: .node-version
           package-manager-cache: false
+      # The way back to an unentitled build is one repository variable
+      # (#1441). A value that is neither on nor off is refused now, while the
+      # version is unused, rather than read as either. No secret is read.
+      - name: Check the keychain entitlement switch
+        env:
+          DURE_RELEASE_ENTITLEMENTS: ${{ vars.DURE_RELEASE_ENTITLEMENTS }}
+        run: node scripts/check-macos-provisioning.mjs --switch-only
       - name: Check the signing host session
         run: |
           test "$(uname -m)" = arm64
