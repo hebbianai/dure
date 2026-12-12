@@ -996,7 +996,7 @@ fn after_a_restart_a_listing_that_changed_a_place_is_neither_kept_nor_signed_in(
     assert!(again.kept_conversation(kept, &general.id).is_none());
     host.then(opens(3, listing(&[&private])));
     let read = again.conversations(kept, None, 50).unwrap().document;
-    assert_eq!(read.conflicting, [general.id.clone()]);
+    assert_eq!(read.conflicting, std::slice::from_ref(&general.id));
     assert!(read.items.is_empty(), "{read:?}");
     // It may be all a page has, and the next one is asked for all the same.
     let next = dure_team::id::ResourceId::new("general").unwrap();
@@ -1031,7 +1031,7 @@ fn a_place_the_memory_holds_otherwise_is_not_listed_as_this_process_holds_it() {
 
     host.then(opens(3, listing(&[&general])));
     let read = client.conversations(kept, None, 50).unwrap().document;
-    assert_eq!(read.conflicting, [general.id.clone()]);
+    assert_eq!(read.conflicting, std::slice::from_ref(&general.id));
     assert!(read.items.is_empty(), "{read:?}");
 }
 

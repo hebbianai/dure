@@ -373,7 +373,7 @@ fn a_place_this_app_holds_is_listed_as_held_whatever_the_host_lists() {
     design.id = ResourceId::new("design").unwrap();
     host.then(opens(3, listing(&[&now_a_dm, &design])));
     let read = client.conversations(kept, None, 50).unwrap().document;
-    assert_eq!(read.conflicting, [general.id.clone()]);
+    assert_eq!(read.conflicting, std::slice::from_ref(&general.id));
     let places: Vec<_> = read.items.iter().map(|item| &item.conversation).collect();
     assert_eq!(places, [&general, &design]);
     // What it held stays.
