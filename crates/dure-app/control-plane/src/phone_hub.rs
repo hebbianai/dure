@@ -183,6 +183,9 @@ pub(crate) const OPERATIONS: [&str; 16] = [
 const FIRST_REST: Duration = Duration::from_secs(1);
 const LONGEST_REST: Duration = Duration::from_secs(30);
 
+/// How often a stop that could not be saved is tried again.
+const SAVED_AGAIN: Duration = Duration::from_secs(30);
+
 /// Whether this build hosts the phone hub.
 pub(crate) fn hosts() -> bool {
     crate::control_plane_capabilities()
@@ -211,6 +214,8 @@ pub(crate) struct PhoneHubService {
     /// the screen alerted about, or one a phone wrote to through this hub.
     /// Made with the hub, which may nudge before the pass starts.
     nudges: Nudges,
+    /// Told when something was stopped and could not be saved.
+    stopped_unsaved: tokio::sync::Notify,
 }
 
 /// What the hub's own watch raises alerts through, while this backend hosts
@@ -237,8 +242,8 @@ struct Hosting {
     team: Arc<TeamHost>,
     /// Whether members may reach the team organizations here.
     switch: TeamSwitch,
-    /// What turned it off and is not kept yet: tried again at each request,
-    /// and as this backend ends.
+    /// What turned it off and is not kept yet: tried again at each request, by
+    /// itself (`save_what_was_stopped`), and as this backend ends.
     unsaved: Unsaved,
     /// The team organizations' own link to the relay, and the route it was
     /// started with, while it runs.
@@ -354,6 +359,7 @@ impl PhoneHubService {
             hosting: Mutex::new(None),
             alerting: std::sync::Mutex::new(None),
             nudges: Nudges::default(),
+            stopped_unsaved: tokio::sync::Notify::new(),
         }
     }
 
@@ -433,6 +439,9 @@ impl PhoneHubService {
         } else {
             self.hub_operation(hosting, operation, body).await
         };
+        if hosting.unsaved.any() {
+            self.stopped_unsaved.notify_one();
+        }
         // What changed the hub changes how members reach this host.
         self.refresh_team(hosting).await;
         self.hold_alerting(Some(hosting));
@@ -604,6 +613,9 @@ impl PhoneHubService {
                     "offeredBy": hosting.switch.offered,
                     "chosen": hosting.switch.chosen,
                     "on": hosting.switch.on(),
+                    // Until it is saved, what was stopped comes back with the
+                    // next backend.
+                    "unsaved": hosting.unsaved.any(),
                 }))
             }
             PAIR => {
@@ -671,6 +683,27 @@ impl PhoneHubService {
             eprintln!("[phone-hub] Could not host the phone hub yet: {error}");
             tokio::time::sleep(rest).await;
             rest = (rest * 2).min(LONGEST_REST);
+        }
+    }
+
+    /// Saves what was stopped here and could not be saved, `every` so often
+    /// until it is, also while nobody asks the hub for anything: a computer
+    /// that restarts gives this backend no time to. Never returns.
+    async fn save_what_was_stopped(&self, every: Duration) {
+        loop {
+            self.stopped_unsaved.notified().await;
+            loop {
+                tokio::time::sleep(every).await;
+                let mut hosting = self.hosting.lock().await;
+                let Some(hosting) = hosting.as_mut() else {
+                    break;
+                };
+                self.switch
+                    .keep_stopped(&hosting.lock, &mut hosting.unsaved);
+                if !hosting.unsaved.any() {
+                    break;
+                }
+            }
         }
     }
 
@@ -903,6 +936,7 @@ pub(crate) async fn host_when_active(state: Arc<ServiceState>) {
     state.wait_for_mutation_authority().await;
     let backend = Arc::downgrade(&state);
     state.phone_hub.host_until_hosting(backend).await;
+    state.phone_hub.save_what_was_stopped(SAVED_AGAIN).await;
 }
 
 async fn stop_link(link: &Arc<RelayLink>) {

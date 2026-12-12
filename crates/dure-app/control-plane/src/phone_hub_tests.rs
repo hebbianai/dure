@@ -1724,10 +1724,7 @@ async fn what_cannot_be_kept_still_stops_the_team_link() {
         assert!(!team_link_runs(&service).await, "{name}");
         if asked_again {
             assert_eq!(listed(&service).await, features);
-            // What a backend that is killed leaves.
-            let next = SwitchHome::new(dure_home.path().to_path_buf(), TRIAL_ONLY);
-            let hosting = service.hosting.lock().await;
-            assert!(!next.read(&hosting.as_ref().unwrap().lock).on(), "{name}");
+            assert!(!saved_on(&service, dure_home.path()).await, "{name}");
         }
         service.shutdown().await;
         let next = hosting_offering(dure_home.path(), TRIAL_ONLY).await;
@@ -1745,6 +1742,56 @@ async fn what_cannot_be_kept_still_stops_the_team_link() {
         with_features(&["team_link_choice.v1"])
     );
     service.shutdown().await;
+}
+
+/// A computer that restarts gives its backend no time to save anything, so an
+/// off that could not be saved is saved as soon as it can be, also while
+/// nobody asks the hub for anything.
+#[tokio::test]
+async fn an_off_that_could_not_be_saved_is_saved_by_itself() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let service = hosting_teams(dure_home.path()).await;
+    let off = json!({ "schemaVersion": 1, "on": false });
+    let refused = read_only(dure_home.path(), service.dispatch(TEAM_LINK_SET, &off)).await;
+    assert_eq!(refused.unwrap_err().code, "team_switch_not_kept");
+    assert!(saved_on(&service, dure_home.path()).await);
+    let saved = async {
+        while saved_on(&service, dure_home.path()).await {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    tokio::select! {
+        () = service.save_what_was_stopped(Duration::from_millis(5)) => unreachable!(),
+        saved = tokio::time::timeout(Duration::from_secs(10), saved) => saved.unwrap(),
+    }
+    service.shutdown().await;
+}
+
+/// The person's last word counts: an off that could not be saved is never
+/// saved over a later on, though that could not be saved either.
+#[tokio::test]
+async fn an_unsaved_off_is_never_saved_over_a_later_on() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let service = hosting_teams(dure_home.path()).await;
+    read_only(dure_home.path(), async {
+        for on in [false, true] {
+            let body = json!({ "schemaVersion": 1, "on": on });
+            let refused = service.dispatch(TEAM_LINK_SET, &body).await;
+            assert_eq!(refused.unwrap_err().code, "team_switch_not_kept");
+        }
+    })
+    .await;
+    let on = with_features(&["team_link_choice.v1", "team_link.v1", "team_host.v1"]);
+    assert_eq!(listed(&service).await, on);
+    assert!(saved_on(&service, dure_home.path()).await);
+    service.shutdown().await;
+}
+
+/// What the next backend would read, were this one to end without a word.
+async fn saved_on(service: &PhoneHubService, dure_home: &Path) -> bool {
+    let next = SwitchHome::new(dure_home.to_path_buf(), service.switch.offers);
+    let hosting = service.hosting.lock().await;
+    next.read(&hosting.as_ref().unwrap().lock).on()
 }
 
 /// Off, members find this computer offline, as when it sleeps, while its
@@ -1869,7 +1916,7 @@ async fn a_trial_offer_lets_one_computer_choose_until_it_is_taken_back() {
         let service = &service;
         async move { operation(service, TEAM_TRIAL, body).await }
     };
-    let stands = |by: Value, chosen: bool, on: bool| json!({ "schemaVersion": 1, "offeredBy": by, "chosen": chosen, "on": on });
+    let stands = |by: Value, chosen: bool, on: bool| json!({ "schemaVersion": 1, "offeredBy": by, "chosen": chosen, "on": on, "unsaved": false });
 
     assert_eq!(trial(None).await, stands(Value::Null, false, false));
     assert_eq!(listed(&service).await, with_features(&[]));

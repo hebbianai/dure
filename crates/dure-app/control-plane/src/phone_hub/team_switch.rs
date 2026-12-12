@@ -105,6 +105,12 @@ pub(super) struct Unsaved {
     pub(super) trial: bool,
 }
 
+impl Unsaved {
+    pub(super) fn any(self) -> bool {
+        self.choice || self.trial
+    }
+}
+
 /// Where the choice and the trial offer are kept.
 #[derive(Clone, Debug)]
 pub(super) struct SwitchHome {

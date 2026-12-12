@@ -43,10 +43,11 @@ const NOT_KEPT = {
     "Dure couldn't save that the offer is taken back. It's off now, and Dure saves that as soon as it can. Until then it would come back when Dure's backend restarts, so free some disk space.",
 };
 
-function standing({ offeredBy, on }) {
-  if (!offeredBy) return "Team chat is not offered on this computer.\n";
+function standing({ offeredBy, on, unsaved }) {
+  const pending = unsaved ? "That isn't saved yet: until it is, it would come back when Dure's backend restarts. Free some disk space.\n" : "";
+  if (!offeredBy) return `Team chat is not offered on this computer.\n${pending}`;
   const by = offeredBy === "trial" ? "for an internal trial" : "by its Dure version";
-  const stands = `Team chat is offered on this computer ${by}, and is ${on ? "on" : "off"}.\n`;
+  const stands = `Team chat is offered on this computer ${by}, and is ${on ? "on" : "off"}.\n${pending}`;
   return offeredBy === "trial" ? `${stands}${WONT_MOVE}\n` : stands;
 }
 
@@ -99,10 +100,10 @@ export async function runBackendTeamTrialCommand(
       },
       { ...backend.transportOptions },
     );
-    const { offeredBy, chosen, on } = result;
+    const { offeredBy, chosen, on, unsaved = false } = result;
     stdout.write(
       opts.json
-        ? `${JSON.stringify({ schemaVersion: 1, kind: "dure.backend.team_trial", ok: true, offeredBy, chosen, on })}\n`
+        ? `${JSON.stringify({ schemaVersion: 1, kind: "dure.backend.team_trial", ok: true, offeredBy, chosen, on, unsaved })}\n`
         : report(action, result),
     );
     return 0;

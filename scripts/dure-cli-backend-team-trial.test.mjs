@@ -81,7 +81,15 @@ describe("dure backend team-trial", () => {
 
   it("prints the backend's answer as JSON when asked to", async () => {
     const { out } = await run(["status"], { answer: OFFERED, json: true });
-    expect(JSON.parse(out)).toEqual({ schemaVersion: 1, kind: "dure.backend.team_trial", ok: true, ...OFFERED });
+    expect(JSON.parse(out)).toEqual({ schemaVersion: 1, kind: "dure.backend.team_trial", ok: true, ...OFFERED, unsaved: false });
+  });
+
+  it("says that what was stopped isn't saved yet", async () => {
+    const taken = { offeredBy: null, chosen: true, on: false, unsaved: true };
+    expect((await run(["status"], { answer: taken })).out).toMatch(/not offered on this computer\.\nThat isn't saved yet/);
+    const off = { ...OFFERED, unsaved: true };
+    expect((await run(["status"], { answer: off })).out).toMatch(/and is off\.\nThat isn't saved yet/);
+    expect((await run(["status"], { answer: OFFERED })).out).not.toContain("saved");
   });
 
   it("only ever asks this computer's own backend", async () => {
