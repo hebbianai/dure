@@ -18,6 +18,7 @@ use serde::Deserialize;
 #[path = "provider_credential_profile_marker.rs"]
 mod marker;
 
+use crate::listed_sign_ins::{ListedSignIn, ListedSignIns};
 use crate::provider_login_observation::{ProviderLoginObservationV1, RegisteredLoginObservationV1};
 use dure_provider_profile::claude_login::{self, StoredCredential};
 use marker::{
@@ -598,6 +599,7 @@ pub struct ProviderCredentialProfileRegistry<S> {
     home: PathBuf,
     store: Arc<S>,
     launch_preparer: Arc<dyn ProviderCredentialProfileLaunchPreparer>,
+    listed_sign_ins: ListedSignIns,
 }
 
 impl<S> ProviderCredentialProfileRegistry<S>
@@ -639,6 +641,7 @@ where
             home,
             store,
             launch_preparer,
+            listed_sign_ins: ListedSignIns::default(),
         }
     }
 
@@ -1185,7 +1188,12 @@ where
             Some(false) => Some(false),
             _ => match native_provider_state_environment(provider_id, Some(&resolved)) {
                 Ok(environment) => {
-                    self.listed_sign_in(provider_id, &environment, observed_at_ms)
+                    self.listed_sign_ins
+                        .signed_in(
+                            &profile.credential_generation,
+                            observed_at_ms,
+                            self.listed_sign_in(provider_id, &environment, observed_at_ms),
+                        )
                         .await
                 }
                 Err(_) => None,
@@ -1207,19 +1215,25 @@ where
         provider_id: &ProviderIdV1,
         environment: &ProviderStateEnvironment,
         observed_at_ms: i64,
-    ) -> Option<bool> {
+    ) -> ListedSignIn {
         let stored = self
             .launch_preparer
             .stored_login(provider_id, environment)
             .await;
         if stored == Some(false) {
-            return stored;
+            return ListedSignIn {
+                signed_in: stored,
+                confirmed: false,
+            };
         }
         let status = self
             .launch_preparer
             .login_signed_in(provider_id, environment, observed_at_ms)
             .await;
-        crate::provider_login_observation::listed_sign_in(stored, status)
+        ListedSignIn {
+            signed_in: crate::provider_login_observation::listed_sign_in(stored, status),
+            confirmed: status == Some(true),
+        }
     }
 
     /// Whether the provider says this account's login is signed out, asked
@@ -2309,6 +2323,19 @@ mod tests {
                 if stored == Some(false) { 1 } else { 2 },
                 "{case}"
             );
+            // Listed again, only what the provider confirmed stands.
+            registry
+                .observe_registered_logins(&provider, std::slice::from_ref(&registered), NOW_MS)
+                .await;
+            assert_eq!(
+                preparer.asked.lock().unwrap().len(),
+                match (stored, status) {
+                    (Some(false), _) => 1,
+                    (_, Some(true)) => 2,
+                    _ => 3,
+                },
+                "listed again, {case}"
+            );
         }
     }
 
@@ -2439,6 +2466,28 @@ mod tests {
         let mut expected = [canonical("claude-out"), canonical("claude-work")];
         expected.sort();
         assert_eq!(asked, expected);
+        // Listed again at once, only the login found signed out is asked
+        // about. Recovery asks about either.
+        registry
+            .observe_registered_logins(&claude, &claude_profiles, NOW_S * 1000)
+            .await;
+        assert_eq!(
+            preparer.asked.lock().unwrap()[2..],
+            [canonical("claude-out")]
+        );
+        let signed_in = AgentExecutionProfileV1::CredentialReference {
+            reference_id: "acc-work-a".into(),
+            credential_generation: Some(generation("acc-work-a")),
+        };
+        assert!(
+            !registry
+                .login_signed_out(&claude, &signed_in, NOW_S * 1000)
+                .await
+        );
+        assert_eq!(
+            preparer.asked.lock().unwrap()[3..],
+            [canonical("claude-work")]
+        );
         // A check that found the login signed out needs no question.
         let codex = ProviderIdV1::new("codex").unwrap();
         let codex_logins = registry
@@ -2454,7 +2503,7 @@ mod tests {
                 .and_then(|check| check.error.as_deref()),
             Some("codex_usage_not_signed_in")
         );
-        assert_eq!(preparer.asked.lock().unwrap().len(), 2);
+        assert_eq!(preparer.asked.lock().unwrap().len(), 4);
     }
 
     #[tokio::test]

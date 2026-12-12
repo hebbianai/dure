@@ -69,6 +69,7 @@ mod hub_run_record;
 mod installation_identity;
 mod interaction_wake;
 mod json_rpc_socket_client;
+mod listed_sign_ins;
 pub mod managed_claude_hook;
 pub mod managed_conversation_identity;
 #[cfg(test)]
