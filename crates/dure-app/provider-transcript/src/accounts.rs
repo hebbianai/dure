@@ -11,7 +11,8 @@
 
 use crate::{
     ConversationTurnRole, ProviderConversationTranscript, claude_turn, codex_turn,
-    find_claude_conversation, find_codex_conversation, mtime, safe_id, transcript_from_file,
+    find_claude_conversation, find_codex_conversation, find_pi_conversation, mtime, safe_id,
+    transcript_from_file,
 };
 use serde_json::Value;
 use std::collections::HashSet;
@@ -29,6 +30,9 @@ const MAX_ACCOUNT_PROFILES: usize = 32;
 pub struct ProviderStateRoots {
     pub claude_projects: PathBuf,
     pub codex_sessions: PathBuf,
+    /// Where Pi keeps its sessions, when the asker reads Pi's. Pi has no
+    /// account profiles: its sessions are where it keeps them.
+    pub pi_sessions: Option<PathBuf>,
 }
 
 impl ProviderStateRoots {
@@ -49,6 +53,7 @@ impl ProviderStateRoots {
         Self {
             claude_projects: root(claude_config_dir, ".claude").join("projects"),
             codex_sessions: root(codex_home, ".codex").join("sessions"),
+            pi_sessions: None,
         }
     }
 }
@@ -115,24 +120,25 @@ pub fn read_newest(
 
 /// The most recently written file of an exact conversation. A directory a
 /// profile link resolves to that was already searched is not searched again.
+/// Pi's sessions are searched only when `roots` names where they are.
 pub fn newest_conversation_file(
     roots: &ProviderStateRoots,
     profiles: &[PathBuf],
     provider: &str,
     conversation_id: &str,
 ) -> Result<PathBuf, String> {
-    if !matches!(provider, "claude" | "codex") {
+    let pi_sessions = roots.pi_sessions.as_ref().filter(|_| provider == "pi");
+    if !matches!(provider, "claude" | "codex") && pi_sessions.is_none() {
         return Err("provider transcript export is unsupported".to_string());
     }
     if !safe_id(conversation_id) {
         return Err("provider conversation id is invalid".to_string());
     }
-    let directories: Vec<PathBuf> =
-        if provider == "claude" {
-            std::iter::once(roots.claude_projects.clone())
-                .chain(profiles.iter().map(|profile| profile.join("projects")))
-                .collect()
-        } else {
+    let directories: Vec<PathBuf> = match provider {
+        "claude" => std::iter::once(roots.claude_projects.clone())
+            .chain(profiles.iter().map(|profile| profile.join("projects")))
+            .collect(),
+        "codex" => {
             let default_archive = roots
                 .codex_sessions
                 .parent()
@@ -143,7 +149,9 @@ pub fn newest_conversation_file(
                     [profile.join("sessions"), profile.join("archived_sessions")]
                 }))
                 .collect()
-        };
+        }
+        _ => pi_sessions.into_iter().cloned().collect(),
+    };
     let mut searched = HashSet::new();
     let mut newest: Option<(u64, PathBuf)> = None;
     for directory in directories {
@@ -153,11 +161,13 @@ pub fn newest_conversation_file(
         if !searched.insert(canonical.clone()) {
             continue;
         }
-        let found = if provider == "claude" {
-            find_claude_conversation(&canonical, conversation_id)
-                .map(|(_, path)| (mtime(&path), path))
-        } else {
-            find_codex_conversation(&canonical, conversation_id, 0, &mut 0)
+        let found = match provider {
+            "claude" => find_claude_conversation(&canonical, conversation_id)
+                .map(|(_, path)| (mtime(&path), path)),
+            "pi" => {
+                find_pi_conversation(&canonical, conversation_id).map(|path| (mtime(&path), path))
+            }
+            _ => find_codex_conversation(&canonical, conversation_id, 0, &mut 0),
         };
         if found.as_ref().is_some_and(|(modified, _)| {
             newest

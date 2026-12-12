@@ -115,7 +115,7 @@ describe("conversation project move command", () => {
     expect(apply).toMatchObject({ ok: true, projectMove: { state: "completed" } });
     expect(f.requestBackend.mock.calls[1][1]).toMatchObject({ operation: "agent_runtime.project_move.apply.v1",
       requestId: "request-1", body: { plan: f.plan, confirmRestart: true } });
-    expect(formatAgentProjectMove(preview)).toContain("From: old — /old");
+    expect(formatAgentProjectMove(preview, { agentId: "agent-1", name: "worker", selector: "worker" })).toContain("From: old — /old");
   });
   it("requires a reviewed plan before restart", async () => {
     const f = fixture();

@@ -512,6 +512,9 @@ describe("Dure CLI installation", () => {
     const claudeRelay = path.join(root, "dure-claude-process-relay");
     const sourceDriver = fixtureClaudeDriverRoot(fixtureRepository);
     const sourceDriverDigest = artifactDigest(sourceDriver);
+    const pinnedSdkVersion = JSON.parse(
+      fs.readFileSync(path.join(sourceDriver, "package.json"), "utf8"),
+    ).dependencies["@anthropic-ai/claude-agent-sdk"];
     const sourceRevision = "a".repeat(40);
     writeControlPlaneFixture(controlPlane);
 
@@ -549,6 +552,13 @@ describe("Dure CLI installation", () => {
     expect(artifactDigest(sourceDriver)).toBe(sourceDriverDigest);
 
     const versionRoot = fs.realpathSync(path.join(installRoot, "current"));
+    // `dure version --json` names the commit this build came from.
+    expect(
+      inspectCliIdentity({
+        scriptPath: path.join(versionRoot, "bin", "dure.mjs"),
+        environment: { PATH: "" },
+      }).sourceRevision,
+    ).toBe(sourceRevision);
     const installedRuntime = await import(
       pathToFileURL(
         path.join(versionRoot, "bin", "lib", "agent-runtime-command.mjs"),
@@ -591,7 +601,7 @@ describe("Dure CLI installation", () => {
       JSON.parse(
         fs.readFileSync(path.join(installedDriver, "package.json"), "utf8"),
       ).dependencies["@anthropic-ai/claude-agent-sdk"],
-    ).toBe("0.3.234");
+    ).toBe(pinnedSdkVersion);
     expect(
       fs.statSync(
         path.join(
@@ -635,7 +645,7 @@ describe("Dure CLI installation", () => {
       pathToFileURL(path.join(installedDriver, "sdk-runtime.mjs")).href
     );
     expect((await installedSdkRuntime.loadPinnedClaudeSdk()).sdkVersion).toBe(
-      "0.3.234",
+      pinnedSdkVersion,
     );
 
     const tamperedMetadata = structuredClone(installedMetadata);

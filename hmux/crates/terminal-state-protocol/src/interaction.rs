@@ -17,6 +17,11 @@ pub const MAX_DRAFT_GUARDED_KEYS: usize = 64;
 pub const MAX_ATTENTION_RESPONSE_KEYS: usize = 4;
 /// Longest Host attention identity an attention response names.
 const MAX_ATTENTION_ID_BYTES: usize = 256;
+/// Most senders a held-messages count names; the rest are summed.
+pub const MAX_HELD_MESSAGE_SENDERS: usize = 5;
+/// Longest sender Agent id or label a held-messages count names: the
+/// Backend's own bound for both.
+pub const MAX_HELD_MESSAGE_SENDER_BYTES: usize = 256;
 
 /// Whether a key's legacy encoding is a lone ESC byte: Escape with any
 /// modifiers, and Ctrl+3 and Ctrl+[, which a terminal without key reporting
@@ -144,7 +149,11 @@ pub fn validate_input_intent(intent: &InputIntent) -> Result<(), ProtocolError> 
                         1,
                         256,
                         "agent prompt conversation id is empty or oversized",
-                    )
+                    )?;
+                    target
+                        .held_messages
+                        .as_ref()
+                        .map_or(Ok(()), validate_held_messages)
                 }
                 // Tag 16 originally carried a fresh-only prompt without a
                 // target. Keep that wire record structurally decodable; the
@@ -440,4 +449,48 @@ pub fn encode_input_at_writer(
 ) -> Result<Vec<u8>, ProtocolError> {
     validate_input_ingress(record, authority)?;
     encode_record_for_minor(negotiated_minor, record_id, record)
+}
+
+/// A sender's count of the distinct messages waiting behind a prompt: at
+/// most [`MAX_HELD_MESSAGE_SENDERS`] named senders, each with at least one
+/// message and a bounded plain-text identity, and a total no smaller than
+/// their sum.
+fn validate_held_messages(held: &super::HeldMessages) -> Result<(), ProtocolError> {
+    if held.senders.len() > MAX_HELD_MESSAGE_SENDERS {
+        return Err(ProtocolError::InvalidRecord(
+            "held messages name too many senders",
+        ));
+    }
+    let mut named = 0_u64;
+    for sender in &held.senders {
+        if sender.messages == 0 {
+            return Err(ProtocolError::InvalidRecord(
+                "held messages sender counts no message",
+            ));
+        }
+        if let Some(
+            super::held_messages_sender::Sender::AgentId(identity)
+            | super::held_messages_sender::Sender::Label(identity),
+        ) = &sender.sender
+        {
+            validate_text(
+                identity,
+                1,
+                MAX_HELD_MESSAGE_SENDER_BYTES,
+                "held messages sender is empty or oversized",
+            )?;
+            if identity.chars().any(char::is_control) {
+                return Err(ProtocolError::InvalidRecord(
+                    "held messages sender has a control character",
+                ));
+            }
+        }
+        named += u64::from(sender.messages);
+    }
+    if held.count == 0 || u64::from(held.count) < named {
+        return Err(ProtocolError::InvalidRecord(
+            "held messages count is below its senders' sum",
+        ));
+    }
+    Ok(())
 }

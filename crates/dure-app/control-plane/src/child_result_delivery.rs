@@ -29,12 +29,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use dure_app::{
-    AgentCheckpointBindingAuthorityV1, AgentClientMessageIdV1, AgentIdV1,
-    AgentInteractionBindingV1, AgentInteractionSessionIdV1, AgentRuntimeBindingAuthorityV1,
-    AgentRuntimeCloseStateV1, AgentRuntimeSelectionV1, AgentSpawnJournalStore, AgentSpawnParentV1,
-    AgentSpawnPreviewRequestV1, AgentStartTurnIntentV1, AgentTimelinePageV1, AgentTurnIdV1,
-    ChildResultNotifyV1, DomainStoreErrorV1, OperationIdV1, ProviderIdV1,
-    WorkflowSessionGenerationV1,
+    AgentIdV1, AgentInteractionBindingV1, AgentInteractionSessionIdV1, AgentSpawnParentV1,
+    AgentSpawnPreviewRequestV1, AgentTimelinePageV1, ChildResultNotifyV1, OperationIdV1,
 };
 use hmux_session_protocol::AgentInputReason;
 use serde_json::{Value, json};
@@ -43,27 +39,20 @@ use tokio::sync::broadcast::{self, error::TryRecvError};
 use tokio::time::{Duration, MissedTickBehavior};
 
 use crate::agent_conversation::{
-    AgentConversationErrorV1, AgentConversationNotificationKindV1, AgentConversationNotificationV1,
+    AgentConversationNotificationKindV1, AgentConversationNotificationV1,
 };
-use crate::agent_conversation_api::AgentConversationApiErrorV1;
 use crate::agent_conversation_outcome::{
     ConversationAttention, ConversationOutcome, OUTCOME_TAIL_ROWS, latest_turn_completed, read_tail,
 };
 use crate::agent_final_response::{
     AgentInterface, AnswerSource, chat_answer, cut, inspect_terminal, terminal_source,
 };
-use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_locked};
-use crate::hmux_session_inspection::{
-    AgentRuntimeAttention, AgentRuntimeLifecycle, HmuxSessionInspection,
-};
-use crate::{
-    BackendDispatchError, ExactSessionMessageOpenBody, ServiceState, exact_orchestration_context,
-    now_ms, open_exact_session_message, query_hmux_sessions,
-};
+use crate::agent_inbox::{AgentInbox, InboxMessageIds};
+use crate::hmux_session_inspection::{AgentRuntimeAttention, HmuxSessionInspection};
+use crate::run_links::{ChildRuntime, child_runtime, terminal_exited};
+use crate::{BackendDispatchError, ServiceState, now_ms};
 
 const TICK: Duration = Duration::from_secs(5);
-const LISTING_PAGE: u32 = 256;
-const MAX_LISTING_PAGES: usize = 16;
 const RETRY_BASE_MS: i64 = 5_000;
 const MAX_RETRY_MS: i64 = 5 * 60 * 1_000;
 /// How much of an answer's first paragraph a Message quotes; the parent reads
@@ -74,9 +63,6 @@ const GITHUB: &str = "https://github.com/";
 /// How long one child's settlement may take, so a parent's page of children
 /// answers within its request deadline when one Host does not.
 const SETTLEMENT_TIMEOUT: Duration = Duration::from_millis(1_500);
-/// The parent Agent can't receive now: it is stopped, changing runtime, or
-/// its Session exited. It may receive again, so the child backs off.
-const PARENT_UNAVAILABLE: &str = "child_result_parent_unavailable";
 
 pub(crate) async fn run_loop(state: Arc<ServiceState>) {
     let mut interval = tokio::time::interval(TICK);
@@ -96,6 +82,8 @@ pub(crate) async fn run_loop(state: Arc<ServiceState>) {
 /// front of the interaction store, which remains the durable record.
 pub(crate) struct ChildResultDeliveries {
     children: BTreeMap<OperationIdV1, LinkedChild>,
+    /// How many of the backend's Run links this has taken up.
+    seen_links: usize,
     /// Which chat conversations changed since they were last read.
     changes: broadcast::Receiver<AgentConversationNotificationV1>,
 }
@@ -107,6 +95,7 @@ impl ChildResultDeliveries {
     pub(crate) fn new(state: &ServiceState) -> Self {
         Self {
             children: BTreeMap::new(),
+            seen_links: 0,
             changes: state.agent_conversations.notifications(),
         }
     }
@@ -199,14 +188,6 @@ impl ChildParent {
     }
 }
 
-/// Where a parent receives its children's outcomes now.
-enum ParentInbox {
-    /// A terminal Session's durable inbox; the Session is woken to read it.
-    Session(WorkflowSessionGenerationV1),
-    /// A Chat conversation's queued input, which starts its next turn.
-    Conversation(AgentInteractionBindingV1),
-}
-
 pub(crate) async fn tick(
     state: &ServiceState,
     deliveries: &mut ChildResultDeliveries,
@@ -239,47 +220,24 @@ async fn refresh_children(
     state: &ServiceState,
     deliveries: &mut ChildResultDeliveries,
 ) -> Result<(), BackendDispatchError> {
-    let mut after = None;
-    for _ in 0..MAX_LISTING_PAGES {
-        let page = state
-            .store
-            .parent_linked_agent_spawn_operations(after.as_ref(), LISTING_PAGE)
-            .await
-            .map_err(|_| BackendDispatchError::from("child_result_listing_unavailable"))?;
-        for operation_id in &page {
-            if deliveries.children.contains_key(operation_id) {
-                continue;
-            }
-            let Some(receipt) = state
-                .store
-                .agent_spawn_receipt(operation_id)
-                .await
-                .map_err(|_| BackendDispatchError::from("child_result_listing_unavailable"))?
-            else {
-                continue;
-            };
-            let Some(parent) = ChildParent::of(&receipt.plan.request) else {
-                continue;
-            };
-            deliveries.children.insert(
-                operation_id.clone(),
-                LinkedChild {
-                    agent_id: receipt.plan.agent_id.clone(),
-                    name: receipt.plan.request.agent_name.clone(),
-                    parent,
-                    delivered: None,
-                    heard_turn: None,
-                    failures: 0,
-                    retry_at_ms: 0,
-                    finished: false,
-                    conversation: None,
-                },
-            );
-        }
-        if page.len() < LISTING_PAGE as usize {
-            break;
-        }
-        after = page.last().cloned();
+    state.run_links.refresh(state).await?;
+    let (links, seen) = state.run_links.since(deliveries.seen_links);
+    deliveries.seen_links = seen;
+    for link in links {
+        deliveries
+            .children
+            .entry(link.operation_id)
+            .or_insert(LinkedChild {
+                agent_id: link.agent_id,
+                name: link.name,
+                parent: link.parent,
+                delivered: None,
+                heard_turn: None,
+                failures: 0,
+                retry_at_ms: 0,
+                finished: false,
+                conversation: None,
+            });
     }
     Ok(())
 }
@@ -386,7 +344,7 @@ async fn deliver_outcome(
     if !observed.outcome.reported_under(notify) {
         return Ok(());
     }
-    let Some(inbox) = parent_inbox(state, &child.parent).await? else {
+    let Some(inbox) = AgentInbox::of(state, &child.parent).await? else {
         // The parent is gone; no later outcome can reach it.
         child.finished = true;
         return Ok(());
@@ -403,205 +361,19 @@ async fn deliver_outcome(
         observed.interface,
         final_response.as_deref(),
     );
-    match inbox {
-        ParentInbox::Session(session) => {
-            let id = interaction_id(operation_id, &child.parent, &observed.marker);
-            open_message(state, session, id, title, description_markdown).await?;
-        }
-        ParentInbox::Conversation(binding) => {
-            let id = input_id(operation_id, &child.parent, &observed.marker);
-            queue_input(state, &binding, id, description_markdown).await?;
-        }
-    }
+    let ids = InboxMessageIds {
+        interaction_id: interaction_id(operation_id, &child.parent, &observed.marker),
+        input_id: input_id(operation_id, &child.parent, &observed.marker),
+    };
+    inbox
+        .deliver(state, ids, title, description_markdown)
+        .await?;
     if observed.outcome == ChildOutcome::TurnCompleted {
         child.heard_turn = Some(observed.marker.clone());
     }
     child.delivered = Some(observed.marker);
     child.finished = observed.outcome.ends_run();
     Ok(())
-}
-
-/// Where the parent receives outcomes now, or `None` once it never can
-/// again. A Session that exited is gone. An Agent is reached on the runtime
-/// it runs on now; while it is stopped or changing runtime it can't receive
-/// yet, and the child backs off and tries again. An Agent this backend
-/// doesn't manage is reached in the Session the Run recorded beside it, as a
-/// Session parent is.
-async fn parent_inbox(
-    state: &ServiceState,
-    parent: &ChildParent,
-) -> Result<Option<ParentInbox>, BackendDispatchError> {
-    let (agent_id, recorded_session) = match parent {
-        ChildParent::Session(parent) => return session_inbox(state, parent).await,
-        ChildParent::Agent { agent_id, session } => (agent_id, session),
-    };
-    let observed = {
-        let _guard = state.agent_operations.acquire(agent_id).await;
-        read_locked(state, agent_id).await?
-    };
-    match observed {
-        AgentRuntimeObservedV1::Stable { authority, .. } => match *authority {
-            AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } => {
-                Ok(Some(ParentInbox::Conversation(binding)))
-            }
-            // Moved into its Terminal, the Agent reads its Session's inbox.
-            // The Agent outlives that Session, so an exit is not the end.
-            AgentRuntimeBindingAuthorityV1::NativeCli { authority } => {
-                let session = AgentSpawnParentV1 {
-                    session_id: authority.binding.session_id,
-                    workspace_id: authority.runtime_workspace_id,
-                };
-                match parent_session(state, &session).await? {
-                    Some(session) => Ok(Some(ParentInbox::Session(session))),
-                    None => Err(PARENT_UNAVAILABLE.into()),
-                }
-            }
-        },
-        AgentRuntimeObservedV1::Unmanaged => match recorded_session {
-            Some(session) => session_inbox(state, session).await,
-            // A removed Agent, or one this backend never ran, has no inbox.
-            None => Ok(None),
-        },
-        AgentRuntimeObservedV1::Closed { owner, .. } if !owner.admits_successor() => Ok(None),
-        AgentRuntimeObservedV1::Closed { .. } | AgentRuntimeObservedV1::Transitioning { .. } => {
-            Err(PARENT_UNAVAILABLE.into())
-        }
-    }
-}
-
-/// A terminal Session's inbox, or `None` once the Session exited.
-async fn session_inbox(
-    state: &ServiceState,
-    session: &AgentSpawnParentV1,
-) -> Result<Option<ParentInbox>, BackendDispatchError> {
-    Ok(parent_session(state, session)
-        .await?
-        .map(ParentInbox::Session))
-}
-
-/// Opens the outcome as one Message in the parent Session's inbox, which
-/// wakes the Session to read it.
-async fn open_message(
-    state: &ServiceState,
-    session: WorkflowSessionGenerationV1,
-    interaction_id: String,
-    title: String,
-    description_markdown: String,
-) -> Result<(), BackendDispatchError> {
-    let context = exact_orchestration_context(state, &session).await?;
-    let opened = open_exact_session_message(
-        state,
-        ExactSessionMessageOpenBody {
-            schema_version: agent_orchestration::domain::INTERACTION_SCHEMA_VERSION,
-            session,
-            expected_endpoint_ref: context.endpoint_fence.endpoint_ref.as_str().to_owned(),
-            idempotency_key: interaction_id.clone(),
-            interaction_id,
-            title,
-            description_markdown,
-            opened_at_ms: now_ms()
-                .map_err(|_| BackendDispatchError::from("backend_clock_invalid"))?,
-            sender: None,
-        },
-    )
-    .await;
-    match opened {
-        Ok(_) => Ok(()),
-        // The stable ID already opened this outcome, before a restart.
-        Err(error) if already_opened(&error) => Ok(()),
-        Err(error) => Err(error),
-    }
-}
-
-/// Queues the outcome as the next input of the parent's conversation. The
-/// conversation's queue starts it as a turn once no turn is running and no
-/// request waits for an answer, so a running turn is never interrupted.
-async fn queue_input(
-    state: &ServiceState,
-    binding: &AgentInteractionBindingV1,
-    id: String,
-    input: String,
-) -> Result<(), BackendDispatchError> {
-    let invalid = |_| BackendDispatchError::from("child_result_input_invalid");
-    let intent = AgentStartTurnIntentV1 {
-        schema_version: dure_app::AGENT_TIMELINE_SCHEMA_VERSION_V1,
-        interaction_session_id: binding.interaction_session_id.clone(),
-        runtime: binding.runtime.clone(),
-        turn_id: AgentTurnIdV1::new(id.clone()).map_err(invalid)?,
-        client_message_id: AgentClientMessageIdV1::new(id).map_err(invalid)?,
-        input,
-        requested_at_ms: now_ms()
-            .map_err(|_| BackendDispatchError::from("backend_clock_invalid"))?,
-    };
-    match state.agent_conversations.enqueue_turn_intent(&intent).await {
-        Ok(_) => Ok(()),
-        // A replay carries a new request time, so the same input ID is a
-        // conflict: the stable ID already queued this outcome.
-        Err(AgentConversationErrorV1::Store(DomainStoreErrorV1::IdempotencyConflict {
-            ..
-        })) => Ok(()),
-        Err(error) => Err(AgentConversationApiErrorV1::from(error).code().into()),
-    }
-}
-
-/// A replay carries a new open time, so the same key is a conflict rather
-/// than an idempotent receipt. After the parent's Dispatch rolled over, the
-/// same interaction ID already exists under its authority.
-fn already_opened(error: &BackendDispatchError) -> bool {
-    error.code == "orchestration_idempotency_conflict"
-        || (error.code == "orchestration_state_conflict"
-            && error
-                .details
-                .as_ref()
-                .and_then(|details| details.get("reasonCode"))
-                .is_some_and(|code| code == "interaction_id_exists"))
-}
-
-/// The runtime a child runs on now, as its parent observes it.
-enum ChildRuntime {
-    Terminal(
-        Box<AgentRuntimeSelectionV1>,
-        AgentCheckpointBindingAuthorityV1,
-    ),
-    Chat(AgentInteractionBindingV1),
-    /// Stopped through Dure; this is its outcome.
-    Stopped(ObservedOutcome),
-    /// Closing, between runtimes or not managed: nothing to report yet.
-    Changing,
-}
-
-async fn child_runtime(
-    state: &ServiceState,
-    agent_id: &AgentIdV1,
-) -> Result<ChildRuntime, BackendDispatchError> {
-    let observed = {
-        let _guard = state.agent_operations.acquire(agent_id).await;
-        read_locked(state, agent_id).await?
-    };
-    Ok(match observed {
-        AgentRuntimeObservedV1::Closed { close, .. }
-            if close.state == AgentRuntimeCloseStateV1::Stopped =>
-        {
-            ChildRuntime::Stopped(ObservedOutcome {
-                outcome: ChildOutcome::Stopped,
-                interface: AgentInterface::of(&close.intent.source_authority),
-                marker: format!("stopped:{}", close.intent.operation_id.as_str()),
-                result: None,
-            })
-        }
-        AgentRuntimeObservedV1::Stable {
-            selection,
-            authority,
-        } => match *authority {
-            AgentRuntimeBindingAuthorityV1::NativeCli { authority } => {
-                ChildRuntime::Terminal(selection, authority)
-            }
-            AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } => {
-                ChildRuntime::Chat(binding)
-            }
-        },
-        _ => ChildRuntime::Changing,
-    })
 }
 
 async fn observe_child(
@@ -612,8 +384,20 @@ async fn observe_child(
     let (selection, authority) = match child_runtime(state, &child.agent_id).await? {
         ChildRuntime::Terminal(selection, authority) => (selection, authority),
         ChildRuntime::Chat(binding) => return observe_chat_child(state, child, &binding).await,
-        ChildRuntime::Stopped(stopped) => return Ok(Some(stopped)),
-        ChildRuntime::Changing => return Ok(None),
+        ChildRuntime::Stopped {
+            operation_id,
+            interface,
+        } => {
+            return Ok(Some(ObservedOutcome {
+                outcome: ChildOutcome::Stopped,
+                interface,
+                marker: format!("stopped:{}", operation_id.as_str()),
+                result: None,
+            }));
+        }
+        // Nothing to report: a removed child is nobody's to hear about, and
+        // one between runtimes reports once it settles.
+        ChildRuntime::Gone | ChildRuntime::Changing => return Ok(None),
     };
     let Some(inspection) = inspect_terminal(state, &selection, &authority).await? else {
         return Ok(None);
@@ -709,8 +493,8 @@ async fn read_settlement(
 ) -> Result<Value, BackendDispatchError> {
     let working = json!({ "state": "working" });
     Ok(match child_runtime(state, agent_id).await? {
-        ChildRuntime::Stopped(stopped) => json!({ "state": stopped.outcome.code() }),
-        ChildRuntime::Changing => working,
+        ChildRuntime::Stopped { .. } => json!({ "state": ChildOutcome::Stopped.code() }),
+        ChildRuntime::Gone | ChildRuntime::Changing => working,
         ChildRuntime::Terminal(selection, authority) => {
             // Another provider runs in the Session now.
             let Some(inspection) = inspect_terminal(state, &selection, &authority).await? else {
@@ -787,13 +571,10 @@ fn chat_outcome(
 /// The outcome the Host reports, if any. Working, starting and background
 /// work report nothing; silence and terminal output are never evidence.
 pub(crate) fn classify(inspection: &HmuxSessionInspection) -> Option<ChildOutcome> {
-    if inspection.is_exited_exact() {
+    if terminal_exited(inspection) {
         return Some(ChildOutcome::Exited);
     }
     let runtime = inspection.agent_runtime_state.as_ref()?;
-    if runtime.lifecycle == AgentRuntimeLifecycle::Exited {
-        return Some(ChildOutcome::Exited);
-    }
     match runtime.attention {
         AgentRuntimeAttention::InputRequired => {
             return Some(ChildOutcome::input_wait(inspection.host_input_reason()));
@@ -851,45 +632,6 @@ pub(crate) fn outcome_marker(
         }
         _ => marker,
     }
-}
-
-/// The parent's current generation, or `None` once its Session has exited.
-async fn parent_session(
-    state: &ServiceState,
-    parent: &AgentSpawnParentV1,
-) -> Result<Option<WorkflowSessionGenerationV1>, BackendDispatchError> {
-    let value = query_hmux_sessions(
-        &state.hmux_identity,
-        &[
-            "session".into(),
-            "show".into(),
-            parent.session_id.clone(),
-            "--workspace".into(),
-            parent.workspace_id.clone(),
-        ],
-    )
-    .await?;
-    let inspection: HmuxSessionInspection = serde_json::from_value(value)
-        .map_err(|_| BackendDispatchError::from("hmux_session_payload_invalid"))?;
-    if inspection.session_id != parent.session_id || inspection.workspace_id != parent.workspace_id
-    {
-        return Err("hmux_descriptor_mismatch".into());
-    }
-    if inspection.lifecycle == "exited" {
-        return Ok(None);
-    }
-    // The message path verifies this exact generation again before writing.
-    Ok(Some(WorkflowSessionGenerationV1 {
-        session_id: inspection.session_id,
-        workspace_id: inspection.workspace_id,
-        provider_id: ProviderIdV1::new(inspection.provider_id)
-            .map_err(|_| BackendDispatchError::from("hmux_session_payload_invalid"))?,
-        runner_principal: inspection.runner_principal,
-        runner_instance: inspection.runner_instance,
-        channel_epoch: inspection.channel_epoch,
-        host_instance_id: inspection.host_instance_id,
-        terminal_epoch: inspection.terminal_epoch,
-    }))
 }
 
 /// One inbox Message per outcome and parent. The same outcome always maps to
@@ -1095,6 +837,7 @@ fn github_name(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dure_app::{AgentClientMessageIdV1, AgentTurnIdV1};
     use serde_json::json;
 
     fn inspection(lifecycle: &str, runtime: serde_json::Value) -> HmuxSessionInspection {
@@ -1758,6 +1501,7 @@ mod tests {
                 .into_iter()
                 .map(|id| (OperationIdV1::new(format!("run-{id}")).unwrap(), child(id)))
                 .collect(),
+            seen_links: 0,
             changes,
         };
         let change = |id: &str, kinds: Vec<AgentConversationNotificationKindV1>| {

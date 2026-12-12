@@ -28,6 +28,10 @@ pub fn open_existing_file(path: &Path) -> Result<File, DiscoveryError> {
     storage::open_existing_file(path).map_err(DiscoveryError::from)
 }
 
+pub(super) fn open_current_file(path: &Path) -> Result<File, DiscoveryError> {
+    storage::open_current_file(path).map_err(DiscoveryError::from)
+}
+
 pub fn open_existing_lock_file(path: &Path) -> Result<File, DiscoveryError> {
     storage::open_existing_lock_file(path).map_err(DiscoveryError::from)
 }
@@ -64,26 +68,4 @@ pub(super) fn directory_identity(path: &Path) -> Result<(u64, u64), DiscoveryErr
 #[cfg(windows)]
 pub(super) fn file_facts(path: &Path) -> Result<storage::WindowsFileFacts, DiscoveryError> {
     storage::file_facts(path).map_err(DiscoveryError::from)
-}
-
-pub(super) fn is_atomic_replacement_open_error(error: &DiscoveryError) -> bool {
-    if matches!(
-        error,
-        DiscoveryError::Security {
-            violation: super::SecurityViolation::ReplacedDuringOpen,
-            ..
-        }
-    ) {
-        return true;
-    }
-
-    #[cfg(windows)]
-    {
-        matches!(error, DiscoveryError::Io { source, .. }
-            if source.raw_os_error() == Some(i32::try_from(windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION).expect("Win32 error fits i32")))
-    }
-    #[cfg(not(windows))]
-    {
-        false
-    }
 }

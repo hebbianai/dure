@@ -1,5 +1,7 @@
-import { selectAgents } from "./client-registry.mjs";
+import { backendProfileId, matchingAgents } from "./client-registry.mjs";
+import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { CALLER_AGENT_ID_ENVIRONMENT } from "./contracts/caller-agent-environment.mjs";
+import { callerSession } from "./contracts/caller-session.mjs";
 import {
   AGENT_SPAWN_PARENT_AGENT_CAPABILITY,
   AGENT_SPAWN_PARENT_CLAIM_CAPABILITY,
@@ -22,16 +24,6 @@ function fail(code, message) {
   throw new RunParentError(code, message);
 }
 
-/** The exact Hmux Session this process runs in, when its environment names
- * one. Agents started in a Dure terminal pane inherit these variables. */
-export function callerSessionParent(environment = process.env) {
-  const parent = {
-    sessionId: environment.HMUX_SESSION_ID,
-    workspaceId: environment.HMUX_WORKSPACE_ID,
-  };
-  return validSpawnParent(parent) ? parent : null;
-}
-
 /** What this process knows about the calling agent (a parent claim). A Chat
  * agent's structured runtime names its Agent in DURE_AGENT_ID; inside that
  * runtime HMUX_SESSION_ID, when set, is the runtime's own managed Session
@@ -40,7 +32,7 @@ export function callerSessionParent(environment = process.env) {
 function callerParentClaim(environment) {
   const agent = { agentId: environment[CALLER_AGENT_ID_ENVIRONMENT] };
   if (validSpawnParentAgent(agent)) return agent;
-  const session = callerSessionParent(environment);
+  const session = callerSession(environment);
   return session ? { session } : null;
 }
 
@@ -65,31 +57,30 @@ function localBackend(backend) {
   return backend?.profile?.transport?.kind === "local";
 }
 
-function backendProfileId(backend) {
-  return backend?.profile?.transport?.kind === "ssh" ? backend.profile.id : "local";
-}
-
 /** The one Agent an Agent name, project/name, Agent ID or Session ID names in
- * the app's Agent list. A refusal is coded `<code>_not_found` or
+ * the app's Agent list. With `exactAgentId`, an exact Agent ID the list does
+ * not name, or names while it is unavailable, is that Agent (`{ id }`), for a
+ * caller whose backend confirms it. A refusal is coded `<code>_not_found` or
  * `<code>_ambiguous`, and names `alternative`, another way to say it, when
  * there is one. */
-export function registryAgent(selector, registry, { code = "run_parent", alternative } = {}) {
+export function registryAgent(selector, registry, { code = "run_parent", alternative, exactAgentId = false } = {}) {
+  const listed = registry?.state === "available" ? matchingAgents(registry, selector) : [];
+  if (listed.length === 0 && exactAgentId && isDureDomainIdV1(selector)) return { id: selector };
   if (registry?.state !== "available") {
     fail(
       `${code}_not_found`,
       `The app's Agent list is unavailable to resolve ${selector}.${alternative ? ` Use ${alternative}.` : ""}`,
     );
   }
-  const matches = selectAgents(registry, selector);
-  if (matches.length !== 1) {
+  if (listed.length !== 1) {
     fail(
-      matches.length === 0 ? `${code}_not_found` : `${code}_ambiguous`,
-      matches.length === 0
+      listed.length === 0 ? `${code}_not_found` : `${code}_ambiguous`,
+      listed.length === 0
         ? `No Agent matches ${selector}. List Agents with dure ls${alternative ? `, or use ${alternative}` : ""}.`
-        : `${matches.length} Agents match ${selector}. Use an Agent ID${alternative ? `, or ${alternative}` : ""}.`,
+        : `${listed.length} Agents match ${selector}. Use an Agent ID${alternative ? `, or ${alternative}` : ""}.`,
     );
   }
-  return matches[0];
+  return listed[0];
 }
 
 /** What the app's Agent list says about the agent an Agent name,

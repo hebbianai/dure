@@ -3,7 +3,7 @@ import { EventEmitter } from "node:events";
 import { stripVTControlCharacters } from "node:util";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
-import { collectFilteredSessionQuery } from "../cli/lib/session-query.mjs";
+import { collectFilteredSessionQuery } from "../cli/lib/session-census.mjs";
 import {
   applySessionReport,
   applyTuiKey,
@@ -19,7 +19,7 @@ import {
   runSessionTui,
   TUI_HELP,
 } from "../cli/lib/session-tui.mjs";
-import { LocalBackendError } from "../cli/lib/local-backend.mjs";
+import { LocalBackendError } from "../cli/lib/local-backend-error.mjs";
 import { sshBackendProfile } from "./lib/dure-cli-ssh-fixture.mjs";
 import { hmuxSession } from "./lib/dure-session-test-fixture.mjs";
 

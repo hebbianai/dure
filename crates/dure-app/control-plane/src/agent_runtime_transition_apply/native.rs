@@ -1,9 +1,7 @@
 use std::time::Duration;
 
-#[cfg(test)]
-use dure_app::AgentRuntimeReplacementAuthorityUpdateV1;
 use dure_app::{
-    AGENT_CHECKPOINT_SCHEMA_VERSION_V1, AgentCheckpointBindingAuthorityV1, AgentExecutionProfileV1,
+    AGENT_CHECKPOINT_SCHEMA_VERSION_V1, AgentCheckpointBindingAuthorityV1,
     AgentProviderConversationPlanV1, AgentRuntimeBindingAuthorityV1,
     AgentRuntimeReplacementAuthorityV1, AgentRuntimeSelectionV1, AgentRuntimeTargetFailureKindV1,
     AgentRuntimeTransitionAdvanceV1, AgentRuntimeTransitionRecordV1, DomainStore, OperationIdV1,
@@ -11,6 +9,8 @@ use dure_app::{
     WorkflowSessionLaunchFailureDispositionV1, WorkflowSessionLaunchFailureV1,
     WorkflowSessionLaunchReceiptV1, WorkflowSessionLaunchRequestV1,
 };
+#[cfg(test)]
+use dure_app::{AgentExecutionProfileV1, AgentRuntimeReplacementAuthorityUpdateV1};
 use hmux_client::recovery_journal::managed_create_ledger::ManagedSessionRetirementObservation;
 use hmux_client::{
     LocalSessionCatalog, MANAGED_STOP_OUTCOME_UNKNOWN_CODE, ManagedSessionStopper,
@@ -602,6 +602,17 @@ pub(super) async fn start_target(
     )
     .await;
     let permission_mode = transition.intent.effective_permission_mode();
+    let account_moved = match transition.intent.provider_conversation_ref.as_option() {
+        Some(conversation) => {
+            transition.intent.moves_account()
+                || state
+                    .store
+                    .conversation_moved_account(&source.provider_id, conversation)
+                    .await
+                    .map_err(|error| TargetStartFailure::retryable(store_error(error)))?
+        }
+        None => false,
+    };
     let request = dure_app::AgentProviderSessionLaunchRequestV1 {
         provider_id: &source.provider_id,
         permission_mode: &permission_mode,
@@ -609,20 +620,14 @@ pub(super) async fn start_target(
         effort: launch.effort.as_ref(),
         provider_conversation_ref: transition.intent.provider_conversation_ref.as_option(),
         conversation_placeholder: hmux_client::MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
+        account_moved,
     };
     let provider = match &transition.intent.workspace_move {
         Some(movement) => state.agent_providers.project_move_session_launch_plan(
             request,
             std::path::Path::new(&movement.target_workspace.root_path),
         ),
-        None => state.agent_providers.session_launch_plan(
-            request.provider_id,
-            request.permission_mode,
-            request.model,
-            request.effort,
-            request.provider_conversation_ref,
-            request.conversation_placeholder,
-        ),
+        None => state.agent_providers.session_launch_plan(request),
     }
     .map_err(|error| {
         native_repair(
@@ -881,12 +886,11 @@ async fn target_authority(
     provider_conversation_id: Option<String>,
 ) -> Result<AgentCheckpointBindingAuthorityV1, TargetStartFailure> {
     let source = &transition.intent.source;
-    let credential_reference_id = match &transition.intent.target_execution_profile {
-        AgentExecutionProfileV1::ProviderDefault => None,
-        AgentExecutionProfileV1::CredentialReference { reference_id, .. } => {
-            Some(reference_id.clone())
-        }
-    };
+    let credential_reference_id = transition
+        .intent
+        .target_execution_profile
+        .reference_id()
+        .map(str::to_owned);
     let existing = state
         .store
         .agent_checkpoint_binding_authority(&source.agent_id)

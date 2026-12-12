@@ -22,11 +22,17 @@ import {
   writeRegistry,
 } from "./lib/dure-session-test-fixture.mjs";
 import { FUNCTIONAL_DEADLINE_MS, sshBackendProfile } from "./lib/dure-cli-ssh-fixture.mjs";
-import { LocalBackendError } from "../cli/lib/local-backend.mjs";
+import { LocalBackendError } from "../cli/lib/local-backend-error.mjs";
 import { RECOVERY_WAITS_CAPABILITY } from "../cli/lib/recovery-waits.mjs";
-import { collectSessionQuery, sessionQueryExitCode } from "../cli/lib/session-query.mjs";
+import { collectLiveFirstSessionQuery } from "../cli/lib/session-census.mjs";
+import {
+  collectSessionQuery,
+  sessionPageNotice,
+  sessionQueryExitCode,
+} from "../cli/lib/session-query.mjs";
 import { collectAllBackendsSessionQuery } from "../cli/lib/session-query-all-backends.mjs";
-import { withRecoveryWaits } from "../cli/lib/session-query-collector.mjs";
+import { withBackendProjections, withRecoveryWaits } from "../cli/lib/session-query-collector.mjs";
+import { NATIVE_SESSION_RESOLVE_CAPABILITY } from "../cli/lib/run-agent-selection.mjs";
 
 const temporaryRoots = [];
 
@@ -581,11 +587,9 @@ describe("dure ls canonical session projection", () => {
     expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
     const parsed = JSON.parse(result.stdout);
     expect(parsed.sessions.map((session) => session.sessionId)).toEqual(["runtime-native-successor"]);
-    expect(parsed).toMatchObject({ inventoryComplete: true, truncation: { items: false, omittedCount: 0 } });
-    // Without --alive the bounded first page still reports its truncation.
-    const unfiltered = JSON.parse(runSessionCli(root, hmux, ["ls", "--json"]).stdout);
-    expect(unfiltered.truncation.items).toBe(true);
-    expect(unfiltered.sessions.map((session) => session.sessionId)).not.toContain("runtime-native-successor");
+    expect(parsed).toMatchObject({
+      inventoryComplete: true, aliveComplete: true, truncation: { items: false, omittedCount: 0 },
+    });
   });
 
   it("keeps --alive to the first page with its truncation when Hmux cannot paginate", () => {
@@ -600,7 +604,154 @@ describe("dure ls canonical session projection", () => {
     const result = runSessionCli(root, hmux, ["ls", "--alive"]);
 
     expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
-    expect(result.stdout).toContain("Inventory truncated.");
+    expect(result.stdout).toContain("Inventory truncated; live sessions may be missing.");
+  });
+
+  describe("plain dure ls lists live Sessions first", () => {
+    const exited = { lifecycle: "exited", health: "exited", manifestLifecycle: "exited",
+      effectiveLifecycle: "exited", exit: { kind: "normal", exit_code: 0 } };
+    const paginated = {
+      capabilities: ["bounded_session_catalog_query_v1", "bounded_session_catalog_pagination_v1"],
+    };
+    const ids = (report) => report.sessions.map((session) => session.sessionId);
+
+    it("puts live Sessions before finished ones on a page that holds the whole census", () => {
+      const root = temporaryRoot();
+      const hmux = installHmuxStub(root, [hmuxSession(1, exited), hmuxSession(2)]);
+
+      const parsed = JSON.parse(runSessionCli(root, hmux, ["ls", "--json"]).stdout);
+
+      expect(ids(parsed)).toEqual(["session-2", "session-1"]);
+      expect(parsed).toMatchObject({ inventoryComplete: true, aliveComplete: true });
+    });
+
+    it("lists a live Session that finished Sessions push past the first page (#1255)", () => {
+      const root = temporaryRoot();
+      // A workspace with a long history of finished runs: the first page fills
+      // with them while a teammate that is still running sorts after them.
+      const hmux = installHmuxStub(root, [
+        ...Array.from({ length: 140 }, (_, index) => hmuxSession(index + 1, exited)),
+        hmuxSession(141, { session_id: "teammate", workspace_id: "workspace-zz-team" }),
+      ], paginated);
+
+      const result = runSessionCli(root, hmux, ["ls", "--json"]);
+
+      expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
+      const parsed = JSON.parse(result.stdout);
+      expect(ids(parsed)[0]).toBe("teammate");
+      expect(parsed.sessions).toHaveLength(128);
+      expect(parsed).toMatchObject({
+        inventoryComplete: false,
+        aliveComplete: true,
+        truncation: { items: true, omittedCount: 13 },
+      });
+      expect(parsed).not.toHaveProperty("pagination");
+      const table = runSessionCli(root, hmux, ["ls"]).stdout.trim().split("\n");
+      expect(table[1].split("\t")[0]).toBe("teammate");
+      expect(table.at(-1)).toBe(
+        "Every live session is listed. Not shown: 13 sessions that are not alive. " +
+          "Use dure ls --cursor start to enumerate all pages.",
+      );
+    });
+
+    it("keeps the first page, live rows first, when Hmux cannot paginate", () => {
+      const root = temporaryRoot();
+      const hmux = installHmuxStub(root, [
+        hmuxSession(1),
+        ...Array.from({ length: 128 }, (_, index) => hmuxSession(index + 2, exited)),
+        hmuxSession(130, { session_id: "teammate", workspace_id: "workspace-zz-team" }),
+      ]);
+
+      const parsed = JSON.parse(runSessionCli(root, hmux, ["ls", "--json"]).stdout);
+
+      expect(ids(parsed)[0]).toBe("session-1");
+      expect(ids(parsed)).not.toContain("teammate");
+      expect(parsed).toMatchObject({
+        aliveComplete: false, truncation: { items: true, omittedCount: 2 },
+      });
+      expect(runSessionCli(root, hmux, ["ls"]).stdout.trim().split("\n").at(-1)).toBe(
+        "Inventory truncated; live sessions may be missing. " +
+          "Use dure ls --cursor start to enumerate all pages.",
+      );
+    });
+
+    it("says live Sessions may be missing when more are alive than a page holds", () => {
+      const root = temporaryRoot();
+      const hmux = installHmuxStub(
+        root,
+        Array.from({ length: 130 }, (_, index) => hmuxSession(index + 1)),
+        paginated,
+      );
+
+      const parsed = JSON.parse(runSessionCli(root, hmux, ["ls", "--json"]).stdout);
+
+      expect(parsed.sessions).toHaveLength(128);
+      expect(parsed).toMatchObject({
+        aliveComplete: false, truncation: { items: true, omittedCount: 2 },
+      });
+    });
+
+    // Projected rows and pages for collecting without Hmux.
+    const row = (id, health) => ({
+      sessionId: `session-${id}`, workspaceId: "workspace-1",
+      liveness: { state: { healthy: "alive", exited: "exited" }[health] ?? "unknown", health },
+    });
+    const page = (sessions, { maxItems = 128, nextCursor } = {}) => ({
+      kind: "dure.sessions.list", sessions, inventoryComplete: false, observationComplete: true,
+      truncation: { items: true, omittedCount: 5000 }, limits: { maxItems },
+      durationMs: 1, source: { kind: "local_hmux" },
+      ...(nextCursor === undefined ? {} : { pagination: { nextCursor, consistency: "live" } }),
+    });
+
+    it("says live Sessions may be missing when the census outlasts the pages it reads", async () => {
+      let pages = 0;
+      const collect = async ({ cursor }) => {
+        if (cursor === undefined) return page([row(0, "exited")]);
+        pages += 1;
+        return page([row(pages, "healthy")], { nextCursor: `after-${pages}` });
+      };
+
+      const listing = await collectLiveFirstSessionQuery({}, collect);
+
+      expect(pages).toBe(16);
+      expect(ids(listing)).toEqual([
+        ...Array.from({ length: 16 }, (_, index) => `session-${index + 1}`),
+        "session-0",
+      ]);
+      expect(listing).toMatchObject({ aliveComplete: false, truncation: { items: true } });
+      expect(sessionPageNotice(listing)).toBe(
+        "Inventory truncated; live sessions may be missing. " +
+          "Use dure ls --cursor start to enumerate all pages.",
+      );
+    });
+
+    it("counts a left-out row it could not probe as possibly live", async () => {
+      const listing = (left) => collectLiveFirstSessionQuery({}, async ({ cursor }) =>
+        cursor === undefined
+          ? page([row(1, "exited")], { maxItems: 1 })
+          : page([row(1, "exited"), row(2, left)], { maxItems: 1, nextCursor: null }));
+
+      const unprobed = await listing("unprobed");
+      const exited = await listing("exited");
+
+      expect(ids(unprobed)).toEqual(["session-1"]);
+      expect(unprobed).toMatchObject({ aliveComplete: false, truncation: { omittedCount: 1 } });
+      expect(exited).toMatchObject({ aliveComplete: true, truncation: { omittedCount: 1 } });
+      expect(sessionPageNotice(exited)).toBe(
+        "Every live session is listed. Not shown: 1 session that is not alive. " +
+          "Use dure ls --cursor start to enumerate all pages.",
+      );
+    });
+
+    it("keeps an explicit cursor page in census order", () => {
+      const root = temporaryRoot();
+      const hmux = installHmuxStub(root, [hmuxSession(1, exited), hmuxSession(2)], paginated);
+
+      const parsed = JSON.parse(runSessionCli(root, hmux, ["ls", "--cursor", "start", "--json"]).stdout);
+
+      expect(ids(parsed)).toEqual(["session-1", "session-2"]);
+      expect(parsed).toMatchObject({ aliveComplete: true, pagination: { nextCursor: null } });
+    });
   });
 
   it("filters sessions with --hide-provider to exclude specific providers", () => {
@@ -773,11 +924,13 @@ describe("dure ls --all-backends", () => {
       complete: false,
       partial: true,
       inventoryComplete: false,
+      // The unreachable backend may run live Sessions nobody could list.
+      aliveComplete: false,
       source: { kind: "all_backends", appDaemonRequired: false },
       sessions: [{ backendProfileId: "remote-build", sessionId: "session-1" }],
     });
     expect(report.backends).toEqual([
-      expect.objectContaining({ backendProfileId: "remote-build", status: "ok" }),
+      expect.objectContaining({ backendProfileId: "remote-build", status: "ok", aliveComplete: true }),
       expect.objectContaining({
         backendProfileId: "remote-down",
         status: "error",
@@ -856,14 +1009,17 @@ describe("dure ls --all-backends", () => {
 
     expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
     expect(result.stdout).toContain(
-      "remote-build: Inventory truncated. Use dure ls --cursor start --backend remote-build to enumerate all pages.",
+      "remote-build: Inventory truncated; live sessions may be missing. " +
+        "Use dure ls --cursor start --backend remote-build to enumerate all pages.",
     );
     const json = JSON.parse(
       runSessionCli(root, unusedHmux(root), ["ls", "--all-backends", "--json"], environment).stdout,
     );
     expect(json.truncation).toEqual({ items: true, omittedCount: 1 });
+    expect(json.aliveComplete).toBe(false);
     expect(json.backends[0]).toMatchObject({
       backendProfileId: "remote-build",
+      aliveComplete: false,
       truncation: { items: true, omittedCount: 1 },
     });
   });
@@ -1016,44 +1172,134 @@ describe("dure ls --all-backends", () => {
   });
 });
 
+const SESSION_CAPABILITIES = [
+  "sessions.list",
+  "sessions.list.bounded_catalog_v1",
+  "sessions.read",
+  "sessions.show",
+];
+
+function remoteAgent(id, sessionIndex) {
+  return {
+    id, name: id, displayName: id, sessionId: `session-${sessionIndex}`,
+    provider: "codex", worktree: "/repo",
+    runtimeBinding: {
+      runtime: "hmux_managed_v1", source: "ssh", hostId: "remote-build",
+      ...hostGeneration({ sessionId: `session-${sessionIndex}`, workspaceId: `workspace-${sessionIndex}` }),
+    },
+  };
+}
+
+function remoteEnvironment(root, remote) {
+  return {
+    PATH: `${remote.bin}:${process.env.PATH}`,
+    DURE_BACKEND_KNOWN_HOSTS_FILE: remote.knownHostsFile,
+    DURE_BACKEND_SSH_REFERENCE_PROFILE: "remote-build",
+    DURE_SESSION_REQUEST_LOG: remote.requestLog,
+  };
+}
+
+function requestedOperations(remote) {
+  return readFileSync(remote.requestLog, "utf8").trim().split("\n")
+    .map((line) => JSON.parse(line).operation).sort();
+}
+
+function rowOf(stdout, sessionId) {
+  return stdout.trim().split("\n").find((line) => line.startsWith(`${sessionId}\t`)).split("\t");
+}
+
+function managedLocalCatalog(root, capabilities) {
+  const socketPath = join(root, "backend", "control-plane.sock");
+  const profile = {
+    id: "local",
+    default: true,
+    transport: { kind: "local", endpoint: { kind: "unix_socket", path: socketPath } },
+    auth: { kind: "peer" },
+    trust: { kind: "local_peer" },
+    expected: {
+      backendId: "dure-local",
+      generation: `local-v1-${"1".repeat(32)}`,
+      protocol: { minimum: { major: 1, minor: 0 }, maximum: { major: 1, minor: 0 } },
+      capabilities,
+    },
+    deadlineMs: FUNCTIONAL_DEADLINE_MS,
+  };
+  mkdirSync(join(root, "backend"), { recursive: true, mode: 0o700 });
+  writeFileSync(
+    join(root, "backend-profiles.json"),
+    JSON.stringify({ schemaVersion: 1, kind: "dure.backend_profiles", profiles: [profile] }),
+    { mode: 0o600 },
+  );
+  return { profile, socketPath };
+}
+
+// Answers each request with `resultOf(request)`, as this machine's backend.
+function localBackendServer(profile, resultOf) {
+  const requests = [];
+  const server = createServer((socket) => {
+    let source = "";
+    socket.on("data", (chunk) => {
+      source += chunk.toString("utf8");
+      if (!source.includes("\n")) return;
+      const request = JSON.parse(source.trim());
+      requests.push(request);
+      socket.end(`${JSON.stringify({
+        schemaVersion: 1,
+        apiVersion: "dure.backend-transport/v1",
+        kind: "dure.backend.response",
+        requestId: request.requestId,
+        backend: {
+          id: profile.expected.backendId,
+          generation: profile.expected.generation,
+          protocol: { major: 1, minor: 0 },
+          capabilities: profile.expected.capabilities,
+          observedAtMs: Date.now(),
+        },
+        result: resultOf(request),
+      })}\n`);
+    });
+  });
+  return { requests, server };
+}
+
+function listen(server, socketPath) {
+  return new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(socketPath, () => {
+      server.off("error", reject);
+      chmodSync(socketPath, 0o600);
+      resolve();
+    });
+  });
+}
+
+// The listing must not block this process: the backend answers from here.
+function runSessionCliAsync(root, hmux, args) {
+  const cliPath = fileURLToPath(new URL("../cli/dure.mjs", import.meta.url));
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath,
+      [cliPath, ...args, "--deadline-ms", String(FUNCTIONAL_DEADLINE_MS)], {
+        env: { PATH: process.env.PATH, DURE_APP_CHANNEL: "stable", DURE_HOME: root, DURE_HMUX_BIN: hmux },
+      });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (chunk) => { stdout += chunk; });
+    child.stderr.on("data", (chunk) => { stderr += chunk; });
+    child.on("error", reject);
+    child.on("close", (status) => resolve({ status, stdout, stderr }));
+  });
+}
+
+function localAgent(id) {
+  return {
+    id, name: id, displayName: id, sessionId: "session-1", provider: "codex", worktree: "/repo",
+    runtimeBinding: { runtime: "hmux_managed_v1", source: "local", hostId: "local", ...hostGeneration() },
+  };
+}
+
 describe("dure ls recovery waits", () => {
-  const SESSION_CAPABILITIES = [
-    "sessions.list",
-    "sessions.list.bounded_catalog_v1",
-    "sessions.read",
-    "sessions.show",
-  ];
   // 2h 10m and a margin for the listing itself, so the column is exact.
   const inTwoHoursTenMinutes = () => Date.now() + (2 * 60 + 10) * 60_000 + 30_000;
-
-  function remoteAgent(id, sessionIndex) {
-    return {
-      id, name: id, displayName: id, sessionId: `session-${sessionIndex}`,
-      provider: "codex", worktree: "/repo",
-      runtimeBinding: {
-        runtime: "hmux_managed_v1", source: "ssh", hostId: "remote-build",
-        ...hostGeneration({ sessionId: `session-${sessionIndex}`, workspaceId: `workspace-${sessionIndex}` }),
-      },
-    };
-  }
-
-  function remoteEnvironment(root, remote) {
-    return {
-      PATH: `${remote.bin}:${process.env.PATH}`,
-      DURE_BACKEND_KNOWN_HOSTS_FILE: remote.knownHostsFile,
-      DURE_BACKEND_SSH_REFERENCE_PROFILE: "remote-build",
-      DURE_SESSION_REQUEST_LOG: remote.requestLog,
-    };
-  }
-
-  function requestedOperations(remote) {
-    return readFileSync(remote.requestLog, "utf8").trim().split("\n")
-      .map((line) => JSON.parse(line).operation).sort();
-  }
-
-  function rowOf(stdout, sessionId) {
-    return stdout.trim().split("\n").find((line) => line.startsWith(`${sessionId}\t`)).split("\t");
-  }
 
   it("shows when each waiting Agent continues, from the backend that lists it", () => {
     const root = temporaryRoot();
@@ -1114,94 +1360,6 @@ describe("dure ls recovery waits", () => {
     ]);
   });
 
-  function managedLocalCatalog(root, capabilities) {
-    const socketPath = join(root, "backend", "control-plane.sock");
-    const profile = {
-      id: "local",
-      default: true,
-      transport: { kind: "local", endpoint: { kind: "unix_socket", path: socketPath } },
-      auth: { kind: "peer" },
-      trust: { kind: "local_peer" },
-      expected: {
-        backendId: "dure-local",
-        generation: `local-v1-${"1".repeat(32)}`,
-        protocol: { minimum: { major: 1, minor: 0 }, maximum: { major: 1, minor: 0 } },
-        capabilities,
-      },
-      deadlineMs: FUNCTIONAL_DEADLINE_MS,
-    };
-    mkdirSync(join(root, "backend"), { recursive: true, mode: 0o700 });
-    writeFileSync(
-      join(root, "backend-profiles.json"),
-      JSON.stringify({ schemaVersion: 1, kind: "dure.backend_profiles", profiles: [profile] }),
-      { mode: 0o600 },
-    );
-    return { profile, socketPath };
-  }
-
-  function localBackendServer(profile, waits) {
-    const requests = [];
-    const server = createServer((socket) => {
-      let source = "";
-      socket.on("data", (chunk) => {
-        source += chunk.toString("utf8");
-        if (!source.includes("\n")) return;
-        const request = JSON.parse(source.trim());
-        requests.push(request);
-        socket.end(`${JSON.stringify({
-          schemaVersion: 1,
-          apiVersion: "dure.backend-transport/v1",
-          kind: "dure.backend.response",
-          requestId: request.requestId,
-          backend: {
-            id: profile.expected.backendId,
-            generation: profile.expected.generation,
-            protocol: { major: 1, minor: 0 },
-            capabilities: profile.expected.capabilities,
-            observedAtMs: Date.now(),
-          },
-          result: { schemaVersion: 1, waits },
-        })}\n`);
-      });
-    });
-    return { requests, server };
-  }
-
-  function listen(server, socketPath) {
-    return new Promise((resolve, reject) => {
-      server.once("error", reject);
-      server.listen(socketPath, () => {
-        server.off("error", reject);
-        chmodSync(socketPath, 0o600);
-        resolve();
-      });
-    });
-  }
-
-  // The listing must not block this process: the backend answers from here.
-  function runSessionCliAsync(root, hmux, args) {
-    const cliPath = fileURLToPath(new URL("../cli/dure.mjs", import.meta.url));
-    return new Promise((resolve, reject) => {
-      const child = spawn(process.execPath,
-        [cliPath, ...args, "--deadline-ms", String(FUNCTIONAL_DEADLINE_MS)], {
-          env: { PATH: process.env.PATH, DURE_APP_CHANNEL: "stable", DURE_HOME: root, DURE_HMUX_BIN: hmux },
-        });
-      let stdout = "";
-      let stderr = "";
-      child.stdout.on("data", (chunk) => { stdout += chunk; });
-      child.stderr.on("data", (chunk) => { stderr += chunk; });
-      child.on("error", reject);
-      child.on("close", (status) => resolve({ status, stdout, stderr }));
-    });
-  }
-
-  function localAgent(id) {
-    return {
-      id, name: id, displayName: id, sessionId: "session-1", provider: "codex", worktree: "/repo",
-      runtimeBinding: { runtime: "hmux_managed_v1", source: "local", hostId: "local", ...hostGeneration() },
-    };
-  }
-
   it("asks this machine's running backend for plain dure ls", async () => {
     const root = mkdtempSync(join(tmpdir(), "dure-lsw-"));
     temporaryRoots.push(root);
@@ -1209,9 +1367,9 @@ describe("dure ls recovery waits", () => {
     writeRegistry(root, [localAgent("agent-local")]);
     const { profile, socketPath } = managedLocalCatalog(root, ["sessions.list", RECOVERY_WAITS_CAPABILITY]);
     const resumeAtMs = inTwoHoursTenMinutes();
-    const backend = localBackendServer(profile, [
+    const backend = localBackendServer(profile, () => ({ schemaVersion: 1, waits: [
       { agentId: "agent-local", attemptId: "attempt-1", resumeAtMs },
-    ]);
+    ] }));
     await listen(backend.server, socketPath);
 
     try {
@@ -1273,5 +1431,174 @@ describe("dure ls recovery waits", () => {
     // A backend that could not be resolved is unknown, not this machine's.
     expect(failed.sessions[0].recoveryWaits).toBeNull();
     expect(plain.sessions[0].recoveryWaits).toHaveLength(1);
+  });
+});
+
+describe("dure ls names the Agent of a live Session the app does not list (#1295)", () => {
+  const LOOKUP_CAPABILITIES = [
+    "sessions.list",
+    NATIVE_SESSION_RESOLVE_CAPABILITY,
+    "agent_runtime.projection.inspect",
+    "agent_spawn.list",
+  ];
+  const AGENTS = 11;
+  const ACCOUNT = 12;
+
+  // A Run started without a window: the backend binds agent-run-2 to
+  // session-2 and its Run record names it, while the app never registered it.
+  function backendResults({ binding = {}, generation = {} } = {}) {
+    const workspace = { workspaceId: "workspace-2", projectId: "project-1", rootPath: "/repo" };
+    return {
+      [NATIVE_SESSION_RESOLVE_CAPABILITY]: {
+        schemaVersion: 1, sessionId: "session-2", complete: true,
+        agents: [{ agentId: "agent-run-2", workspaceId: "workspace-2", bindingGeneration: 1 }],
+      },
+      "agent_runtime.projection.inspect": {
+        schemaVersion: 1, state: "stable",
+        receipt: {
+          schemaVersion: 1, agentId: "agent-run-2", selectionRevision: 1, providerId: "codex",
+          executionProfile: { kind: "credential_reference", reference_id: "acc-run-2", credential_generation: "generation-1" },
+          authority: { interactionProfile: "native_cli", authority: {
+            schemaVersion: 1, runnerPrincipal: "runner", runnerInstance: "runner-1", channelEpoch: "7",
+            hostInstanceId: "host-1", terminalEpoch: "terminal-1", ...generation,
+            runtimeWorkspaceId: "workspace-2",
+            binding: { agentId: "agent-run-2", sessionId: "session-2", runtimeKindId: "runtime.hmux",
+              credentialReferenceId: "acc-run-2", bindingGeneration: 1, ...binding },
+          } },
+        },
+        projectionContext: {
+          schemaVersion: 1, identity: { kind: "registered" },
+          agent: { agentId: "agent-run-2", providerId: "codex", workspaceId: "workspace-2" },
+          workspace, project: { projectId: "project-1", rootPath: "/repo" },
+        },
+      },
+      "agent_spawn.list": {
+        schemaVersion: 1, nextCursor: null,
+        runs: [{ agentId: "agent-run-2", operationId: "spawn-run-2", name: "nightly-refit", providerId: "codex",
+          workspaceId: "workspace-2", projectId: "project-1", launchState: "succeeded",
+          createdAtMs: 1000, updatedAtMs: 2000 }],
+      },
+    };
+  }
+
+  // Plain dure ls on this machine: Hmux lists both Sessions, the app names
+  // the Agent of session-1 only, and this machine's backend answers.
+  async function listLocal(results, capabilities = LOOKUP_CAPABILITIES) {
+    const root = temporaryRoot();
+    const hmux = installHmuxStub(root, [hmuxSession(1), hmuxSession(2)]);
+    writeRegistry(root, [localAgent("agent-app")]);
+    const { profile, socketPath } = managedLocalCatalog(root, capabilities);
+    const backend = localBackendServer(profile, (request) => results[request.operation] ?? { schemaVersion: 1 });
+    await listen(backend.server, socketPath);
+    try {
+      const json = await runSessionCliAsync(root, hmux, ["ls", "--json"]);
+      const table = await runSessionCliAsync(root, hmux, ["ls"]);
+      expect(json.status, `${json.stdout}\n${json.stderr}`).toBe(0);
+      expect(table.status, `${table.stdout}\n${table.stderr}`).toBe(0);
+      return {
+        sessions: JSON.parse(json.stdout).sessions,
+        table: table.stdout,
+        operations: backend.requests.map((request) => request.operation),
+      };
+    } finally {
+      await new Promise((resolve) => backend.server.close(resolve));
+    }
+  }
+
+  it("names the Run and its account from the backend instead of - and unknown", async () => {
+    const { sessions, table, operations } = await listLocal(backendResults());
+
+    expect(sessions.map((session) => [session.sessionId, session.backendProjection])).toEqual([
+      // The app names this row's Agent, so the backend is not asked.
+      ["session-1", null],
+      ["session-2", { state: "current",
+        agents: [{ id: "agent-run-2", name: "nightly-refit", accountReference: "acc-run-2" }] }],
+    ]);
+    expect(rowOf(table, "session-1")[AGENTS]).toBe("agent-app");
+    expect(rowOf(table, "session-2").slice(AGENTS, ACCOUNT + 1)).toEqual(["nightly-refit", "acc-run-2"]);
+    expect(operations.filter((operation) => operation === NATIVE_SESSION_RESOLVE_CAPABILITY)).toHaveLength(2);
+  });
+
+  it("keeps the account unknown when the backend bound the Agent to an earlier runtime", async () => {
+    const { sessions, table } = await listLocal(backendResults({ generation: { terminalEpoch: "terminal-0" } }));
+
+    expect(sessions[1].backendProjection.state).toBe("stale");
+    expect(rowOf(table, "session-2").slice(AGENTS, ACCOUNT + 1)).toEqual(["nightly-refit", "unknown"]);
+  });
+
+  it("names no Agent whose current runtime the backend moved to another Session", async () => {
+    const { sessions, table } = await listLocal(backendResults({ binding: { sessionId: "session-9" } }));
+
+    expect(sessions[1].backendProjection).toEqual({ state: "absent", agents: [] });
+    expect(rowOf(table, "session-2").slice(AGENTS, ACCOUNT + 1)).toEqual(["-", "unknown"]);
+  });
+
+  it("asks nothing more of a backend that predates the lookup", async () => {
+    const { sessions, table, operations } = await listLocal(backendResults(), ["sessions.list"]);
+
+    expect(sessions.map((session) => session.backendProjection)).toEqual([null, null]);
+    expect(rowOf(table, "session-2").slice(AGENTS, ACCOUNT + 1)).toEqual(["-", "unknown"]);
+    expect(operations).toEqual(["backend.release", "backend.release"]);
+  });
+
+  it("asks nothing more of a backend reached over SSH", () => {
+    const root = temporaryRoot();
+    const hmux = installHmuxStub(root, { error: "must not execute" }, { status: 77 });
+    const remote = installRemoteBackendFixture(root, [hmuxSession(1), hmuxSession(2)], {
+      capabilities: [...SESSION_CAPABILITIES, ...LOOKUP_CAPABILITIES.slice(1)],
+      results: backendResults(),
+    });
+    writeRegistry(root, [remoteAgent("remote-agent-1", 1)]);
+
+    const json = runSessionCli(root, hmux, ["ls", "--backend", "remote-build", "--json"], remoteEnvironment(root, remote));
+
+    expect(json.status, `${json.stdout}\n${json.stderr}`).toBe(0);
+    expect(JSON.parse(json.stdout).sessions.map((session) => session.backendProjection)).toEqual([null, null]);
+    expect(requestedOperations(remote)).toEqual(["backend.release", "sessions.list"]);
+  });
+
+  it("reads only live rows the app names none for, from a backend on this machine", async () => {
+    const row = (sessionId, state, agents = []) => ({
+      sessionId, liveness: { state }, clientProjection: { state: agents.length ? "current" : "absent", agents },
+    });
+    const read = [];
+    const collect = withBackendProjections(async () => ({
+      kind: "dure.sessions.list",
+      sessions: [row("named", "alive", [{ id: "agent-app" }]), row("exited", "exited"), row("headless", "alive")],
+    }), {
+      localBackend: { profile: { id: "local", transport: { kind: "local" } } },
+      readProjection: async (backend, session) => {
+        read.push([backend.profile.id, session.sessionId]);
+        return { state: "current", agents: [{ id: "agent-run", accountReference: "acc-1" }] };
+      },
+    });
+
+    const selected = await collect({ backend: { profile: { id: "dev", transport: { kind: "local" } } } });
+    const remote = await collect({ backend: { profile: { id: "remote-build", transport: { kind: "ssh" } } } });
+    const failed = await collect({ backend: { error: new Error("unreachable") } });
+    await collect({ backend: null });
+
+    expect(read).toEqual([["dev", "headless"], ["local", "headless"]]);
+    expect(selected.sessions.map((session) => session.backendProjection?.agents[0].id ?? null))
+      .toEqual([null, null, "agent-run"]);
+    // Neither a backend reached over SSH nor one that could not be resolved
+    // is asked, and the latter is not this machine's either.
+    expect(remote.sessions.map((session) => session.backendProjection)).toEqual([null, null, null]);
+    expect(failed.sessions.map((session) => session.backendProjection)).toEqual([null, null, null]);
+  });
+
+  it("says when recovery continues an Agent only the backend names", async () => {
+    const collect = withRecoveryWaits(withBackendProjections(async () => ({
+      kind: "dure.sessions.list",
+      sessions: [{ sessionId: "headless", liveness: { state: "alive" }, clientProjection: { state: "absent", agents: [] } }],
+    }), {
+      readProjection: async () => ({ state: "current", agents: [{ id: "agent-run", accountReference: "acc-1" }] }),
+    }), {
+      readWaits: async () => [{ agentId: "agent-run", attemptId: "attempt-1", resumeAtMs: 1 }],
+    });
+
+    const report = await collect({ backend: { profile: { id: "local", transport: { kind: "local" } } } });
+
+    expect(report.sessions[0].recoveryWaits).toEqual([{ agentId: "agent-run", attemptId: "attempt-1", resumeAtMs: 1 }]);
   });
 });

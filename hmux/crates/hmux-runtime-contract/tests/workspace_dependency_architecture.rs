@@ -181,15 +181,16 @@ fn target_edges() -> BTreeSet<LocalEdge> {
         // document, so the phone keeps one reader for it. The crate is taken
         // without its TLS feature.
         parent_edge("hmux-cli", "dure-hub-protocol"),
+        // The rules the desktop hub answers a phone's Chat by, over the Host's
+        // descriptors, so a server answers the same questions the same way.
+        parent_edge("hmux-cli", "dure-hub-conversation"),
         // The lean provider transcript reader (serde/std only), shared with
         // the desktop so a server reads conversations by the same rules.
         parent_edge("hmux-cli", "dure-provider-transcript"),
-        // The git read shapes (numstat, commit log, revision guard), serde/std
-        // only, shared with the desktop so a repository reads the same on both.
+        // The git and `gh` read shapes (numstat, commit log, revision and
+        // branch guards, the review read), serde/serde_json/std only, shared
+        // with the desktop so a repository reads the same on both.
         parent_edge("hmux-cli", "dure-source-control"),
-        // The gateway's `gh` read runs under the same leaf OS service that
-        // bounds its git reads. A platform dependency, not app direction.
-        parent_edge("hmux-cli", "hebbian-bounded-process"),
         edge("hmux-client", "hmux-session-protocol"),
         edge("hmux-client", "hmux-local-platform"),
         // Session-file routing reuses leaf OS services behind local-runtime.
@@ -206,6 +207,10 @@ fn target_edges() -> BTreeSet<LocalEdge> {
         // Test runs enable a terminal core on the crate itself, so its own
         // tests build the session host while consumers stay core-free.
         dev_edge("hmux-host", "hmux-host"),
+        // The provider-owned reading of a Claude hook event (serde_json/std
+        // and the session protocol only), shared with the desktop so the
+        // broker decides a remote session's state by the same rules.
+        parent_edge("hmux-runtime", "dure-provider-hooks"),
         edge("hmux-runtime", "hmux-client"),
         edge("hmux-runtime", "hmux-host"),
         edge("hmux-runtime", "hmux-local-platform"),

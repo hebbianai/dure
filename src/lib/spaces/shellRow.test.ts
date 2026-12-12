@@ -10,7 +10,7 @@ import {
 	shellPaneTitle,
 } from "./shellRow";
 
-const NOTHING = { sessionCwd: {}, sessionAgentPin: {}, sessionAgent: {} };
+const NOTHING = { sessionCwd: {}, sessionAgent: {} };
 
 describe("a plain shell pane's title", () => {
 	const title = (
@@ -18,18 +18,11 @@ describe("a plain shell pane's title", () => {
 		state: Parameters<typeof shellPaneSession>[1] = NOTHING,
 	) => shellPaneTitle(shellPaneSession(pane, state));
 
-	it("names the provider found in it, a pinned one first", () => {
+	it("names the provider running in it", () => {
 		const pane = { sessionId: "s1", cwd: "/work/app" };
 		expect(title(pane, { ...NOTHING, sessionAgent: { s1: "codex" } })).toBe(
 			PROVIDERS.codex.label,
 		);
-		expect(
-			title(pane, {
-				...NOTHING,
-				sessionAgent: { s1: "codex" },
-				sessionAgentPin: { s1: "claude" },
-			}),
-		).toBe(PROVIDERS.claude.label);
 	});
 
 	it("names its folder, the live one before the pane's saved one", () => {
@@ -66,7 +59,6 @@ describe("a plain shell pane's mark", () => {
 		source: "provider_event",
 	});
 	const facts = (more: Partial<ShellMarkFacts> = {}): ShellMarkFacts => ({
-		sessionAgentPin: {},
 		sessionAgent: { s1: "claude" },
 		sessionAgentRuntimeState: {},
 		endedSessions: {},

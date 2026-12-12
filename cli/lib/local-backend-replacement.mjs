@@ -18,6 +18,7 @@ import { readVerifiedDescriptorText } from "./fd-verified-read.mjs";
 import {
   LOCAL_EXECUTABLE_IDENTITY_KEYS,
   parseLocalExecutableIdentity,
+  sameInstallation,
 } from "./local-backend-executable-identity.mjs";
 
 const INTENT_DIRECTORY = "replacement-intents";
@@ -296,7 +297,7 @@ function parseIntent(source) {
   return intent;
 }
 
-export function descriptorHmuxIdentity(descriptor) {
+function descriptorHmuxIdentity(descriptor) {
   if (
     descriptor.hmuxExecutablePath === undefined ||
     descriptor.hmuxRuntimeExecutablePath === undefined
@@ -320,6 +321,45 @@ export function descriptorHmuxIdentity(descriptor) {
     discoveryDevice: descriptor.hmuxDiscoveryDevice,
     discoveryInode: descriptor.hmuxDiscoveryInode,
   };
+}
+
+// Whether a descriptor records the same payload as the observed control plane
+// and Hmux toolchain: the same bytes, wherever they are installed.
+export function descriptorRecordsPayload(
+  descriptor,
+  controlPlaneIdentity,
+  hmuxIdentity,
+) {
+  const recorded = parseLocalExecutableIdentity(descriptor.controlPlaneIdentity);
+  const observed = parseLocalExecutableIdentity(controlPlaneIdentity);
+  return (
+    recorded !== null &&
+    observed !== null &&
+    recorded.executableSize === observed.executableSize &&
+    recorded.executableSha256 === observed.executableSha256 &&
+    descriptor.hmuxExecutableSize === hmuxIdentity.executableSize &&
+    descriptor.hmuxExecutableSha256 === hmuxIdentity.executableSha256 &&
+    descriptor.hmuxRuntimeExecutableSize === hmuxIdentity.runtimeExecutableSize &&
+    descriptor.hmuxRuntimeExecutableSha256 === hmuxIdentity.runtimeExecutableSha256 &&
+    descriptor.hmuxDiscoveryRoot === hmuxIdentity.discoveryRoot
+  );
+}
+
+// Whether a descriptor records the observed control plane and Hmux toolchain
+// as installed files. A running service runs exactly the recorded files. One
+// that is not running may be one a reboot stopped, whose filesystems a remount
+// gave other device numbers, so it restarts from the same installation.
+export function descriptorRecordsInstallation(
+  descriptor,
+  controlPlaneIdentity,
+  hmuxIdentity,
+  { running },
+) {
+  const matches = running ? isDeepStrictEqual : sameInstallation;
+  return (
+    matches(descriptor.controlPlaneIdentity, controlPlaneIdentity) &&
+    matches(descriptorHmuxIdentity(descriptor), hmuxIdentity)
+  );
 }
 
 function descriptorControlPlaneIdentityMatches(descriptor, identity) {

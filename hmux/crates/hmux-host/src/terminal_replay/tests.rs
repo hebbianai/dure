@@ -1,12 +1,17 @@
 mod approval_request;
 mod background_work;
 mod causal_reports;
+mod choice_keys;
 mod controller_input;
 mod dialog_answer;
+mod dismissed_prompt;
 mod draft_resolution;
+mod emptied_line;
 mod held_prompts;
 mod input_while_working;
 mod interrupt_request;
+mod line_reading;
+mod line_steps;
 mod startup_gate;
 mod turn_failure;
 
@@ -1442,7 +1447,12 @@ fn applied(fold: AgentStateReportFold) -> AgentRuntimeStateProjection {
 }
 
 fn provider_ready_for_agent_prompt() -> (TerminalReplay, AgentRuntimeStateProjection) {
-    let mut replay = replay_with_limits(TerminalReplayLimits::default());
+    provider_ready(replay_with_limits(TerminalReplayLimits::default()))
+}
+
+/// `replay` with a provider that reported its conversation and waits at its
+/// prompt.
+fn provider_ready(mut replay: TerminalReplay) -> (TerminalReplay, AgentRuntimeStateProjection) {
     replay
         .observe_provider_conversation_identity(ProviderConversationIdentityObservation::new(
             "codex",

@@ -198,3 +198,19 @@ export function buildInitialAgentRegistration(input: {
 		...credential,
 	};
 }
+
+/** The name of the account an Agent runs on, as its rows and menus show it;
+ * undefined for the provider's own login or an account this app does not
+ * list. */
+export function agentAccountName(
+	agent: Pick<
+		Agent,
+		"executionProfile" | "runtimeBinding" | "credentialId" | "accountId"
+	>,
+	accounts: readonly Pick<AccountProfile, "id" | "name">[],
+): string | undefined {
+	const referenceId = agentCredentialReferenceId(agent);
+	return referenceId === undefined
+		? undefined
+		: accounts.find((account) => account.id === referenceId)?.name;
+}

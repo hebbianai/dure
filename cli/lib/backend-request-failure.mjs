@@ -6,7 +6,7 @@ import { backendTransportErrorReport } from "./backend-transport.mjs";
 import {
   LocalBackendError,
   localBackendErrorReport,
-} from "./local-backend.mjs";
+} from "./local-backend-error.mjs";
 
 function projectLocalBackendReceipt(report) {
   return {
@@ -26,6 +26,17 @@ export function backendRequestFailure(error, profile) {
     return backendProfilesErrorReport(error).error;
   }
   return backendTransportErrorReport(error, profile).error;
+}
+
+/** Why the selected backend can't do `what`, or null when its profile
+ * declares `capability`. */
+export function backendCapabilityUnsupported(backend, capability, what) {
+  if (backend?.profile?.expected?.capabilities?.includes(capability) === true) return null;
+  return {
+    code: "backend_capability_unsupported",
+    message: `The selected backend can't ${what}. Update Dure on that host.`,
+    details: { capability },
+  };
 }
 
 /**

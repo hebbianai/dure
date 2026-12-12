@@ -1,35 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// 의존 경계 게이트 (dependency-cruiser) — 2026-08-01 폴더 정리와 함께 도입.
+// Dependency boundary gate (dependency-cruiser), introduced with the
+// 2026-08-01 folder cleanup.
 //
-// 역할 분담: architecture-fitness(자체 게이트)는 "양"의 라쳇(god-file 줄 수,
-// 파일별 invoke 횟수, 평면 루트 파일 수)을, 이 설정은 "방향"의 동결(모듈 간
-// 의존 방향·신규 위반자 차단)을 맡는다. 실행: pnpm depcruise (verify:frontend
-// 에 포함). 예외 목록은 도입 시점(2026-08-01)의 실측 동결이다 — 새 항목 추가
-// 금지, 줄이는 것만 허용.
+// The architecture-fitness gate ratchets quantities (god-file lines, direct
+// invoke sites per file, flat root files); this config freezes directions
+// (which modules may depend on which, and no new violators). Run it with
+// pnpm depcruise (part of verify:frontend). Exception lists may only shrink.
 
-/** 도입 시점에 이미 @tauri-apps/api/core를 직접 임포트하던 파일들.
- *  fitness 게이트의 directTauriInvoke baseline과 같은 부채 집합 — 새 파일이
- *  ipc/ 밖에서 invoke를 직접 쓰는 것은 여기서도 즉시 에러다. */
-const DIRECT_TAURI_CORE_DEBT = [
-	"^src/App\\.tsx$",
-	"^src/components/agents/AccountsDialog\\.tsx$",
-	"^src/components/panels/SshPanel\\.tsx$",
-	"^src/components/panels/TerminalPanel\\.tsx$",
-	"^src/components/settings/SettingsDialog\\.tsx$",
-	"^src/components/ssh/SshPane\\.tsx$",
-	"^src/lib/agents/automations\\.ts$",
-	"^src/lib/persistence/registry\\.ts$",
-	"^src/lib/platform/share\\.ts$",
-	"^src/lib/scm/git\\.ts$",
-	"^src/lib/sessions/sessionLifecycle\\.ts$",
-	"^src/lib/settings/notify\\.ts$",
-	"^src/lib/terminal/term\\.ts$",
-	"^src/lib/terminal/terminalLocalProject\\.ts$",
-	"^src/qa\\.ts$",
-	"^src/qa/hmuxWindowFocus\\.tsx$",
-	"^src/store\\.ts$",
-];
+/** Files that still import @tauri-apps/api/core outside src/lib/ipc/ are the
+ *  architecture-fitness gate's directTauriInvoke debt. That gate fails on an
+ *  allowance the code no longer uses, so this list stays exactly the files
+ *  that still need it, and any other file importing the module is an error. */
+const DIRECT_TAURI_CORE_DEBT = Object.keys(
+	require("./scripts/architecture-fitness-baseline.json").directTauriInvoke,
+).map((filename) => `^${filename.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`);
 
 module.exports = {
 	options: {

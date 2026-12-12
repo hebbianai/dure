@@ -42,6 +42,28 @@ export const STAGED_OUTPUTS = Object.freeze([
   "src-tauri/target/release/dure",
 ]);
 const COMPILE_CACHES = new Set(["none", "sccache"]);
+// Runs the sccache server in the foreground inside this process tree, so the
+// priority guard also keeps it out of background QoS (a daemonized server left
+// the tree and was demoted, #836). The build starts once the server listens:
+// a compile before that would start a separate daemon. The server's statistics
+// go to $1 before it stops.
+const SCCACHE_AROUND_BUILD = `
+stats=$1; shift
+SCCACHE_START_SERVER=1 SCCACHE_IDLE_TIMEOUT=0 sccache &
+server=$!
+tries=0
+until nc -z 127.0.0.1 "\${SCCACHE_SERVER_PORT:-4226}" 2>/dev/null; do
+  kill -0 "$server" 2>/dev/null || { echo "the sccache server exited before it listened" >&2; exit 1; }
+  tries=$((tries + 1)); [ "$tries" -le 300 ] || { echo "the sccache server did not listen within 30 s" >&2; kill "$server"; exit 1; }
+  sleep 0.1
+done
+"$@"
+status=$?
+sccache --show-stats --stats-format json > "$stats" || true
+sccache --stop-server > /dev/null 2>&1 || true
+wait "$server" || true
+exit "$status"
+`;
 const CARGO_FINISHED = /Finished\S* `release` profile \[optimized\] target\(s\) in (?:(\d+)m )?([\d.]+)s/;
 
 /** Milliseconds of every release Cargo build a build log reports, in order. */
@@ -66,6 +88,12 @@ export function digestTree(root, entries) {
   };
   for (const entry of entries) visit(entry);
   return digests;
+}
+
+/** The command the priority guard runs: the release build, around its own sccache server if any. */
+export function guardedBuildCommand(compileCache, statsFile) {
+  const build = [...RELEASE_BUILD_COMMAND, "--no-bundle"];
+  return compileCache === "sccache" ? ["sh", "-c", SCCACHE_AROUND_BUILD, "sh", statsFile, ...build] : build;
 }
 
 /** sccache's request counts from `--show-stats --stats-format json`, or null. */
@@ -108,22 +136,25 @@ async function build({ label, ref, compileCache, out, workspace = process.cwd() 
   if (fs.existsSync(proofRoot)) throw new Error(`${proofRoot} already exists`);
   const env = { ...process.env, CARGO_INCREMENTAL: "0", DURE_GHOSTTY_VT_CACHE_ROOT: proofRoot };
   delete env.RUSTC_WRAPPER;
-  if (compileCache === "sccache") {
-    env.RUSTC_WRAPPER = "sccache";
-    execFileSync("sccache", ["--zero-stats"], { env, stdio: "ignore" });
-  }
+  if (compileCache === "sccache") env.RUSTC_WRAPPER = "sccache";
   const logFile = out.replace(/\.json$/, ".log");
+  const statsFile = out.replace(/\.json$/, ".sccache.json");
   const started = Date.now();
   const exitCode = await runLogged(
     "node",
-    ["../scripts/run-with-foreground-priority.mjs", "--label", `release build rehearsal (${label})`, "--", ...RELEASE_BUILD_COMMAND, "--no-bundle"],
+    [
+      "../scripts/run-with-foreground-priority.mjs",
+      "--label",
+      `release build rehearsal (${label})`,
+      "--",
+      ...guardedBuildCommand(compileCache, statsFile),
+    ],
     { cwd: source, env, logFile },
   );
   const durationMs = Date.now() - started;
-  const stats =
-    compileCache === "sccache"
-      ? sccacheCounts(JSON.parse(execFileSync("sccache", ["--show-stats", "--stats-format", "json"], { env, encoding: "utf8" })))
-      : null;
+  const stats = compileCache === "sccache" && fs.existsSync(statsFile)
+    ? sccacheCounts(JSON.parse(fs.readFileSync(statsFile, "utf8") || "null"))
+    : null;
   const free = fs.statfsSync(temp);
   const result = {
     label,

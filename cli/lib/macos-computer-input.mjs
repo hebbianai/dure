@@ -17,41 +17,106 @@ export function createMacComputerDesktop() {
   ObjC.bindFunction("CFDataGetBytePtr", ["void *", ["void *"]]);
   ObjC.bindFunction("UCKeyTranslate", ["int", ["void *", "unsigned short", "unsigned short", "unsigned int", "unsigned int", "unsigned int", "void *", "unsigned long", "void *", "void *"]]);
   var events = Application("System Events");
-  function keyForCharacter(character) {
+  // Modifier keys as a person presses them: the left key's code, the flags it
+  // sets (generic and left-device bits) and its Carbon state for UCKeyTranslate.
+  var MODIFIER_KEYS = {
+    "command down": { code: 55, flags: 0x100008 },
+    "shift down": { code: 56, flags: 0x20002, carbon: 2 },
+    "option down": { code: 58, flags: 0x80020, carbon: 8 },
+    "control down": { code: 59, flags: 0x40001 },
+  };
+  // Layout levels searched in order for a character. type uses only the first
+  // two: Option can act as Meta in terminals, so Option characters stay text.
+  var LAYOUT_LEVELS = [[], ["shift down"], ["option down"], ["shift down", "option down"]];
+  var TEXT_LEVEL_COUNT = 2;
+  // A person types digits and symbols on the main keys; keypad keys can mean
+  // something else (application keypad mode), so they never produce characters.
+  var KEYPAD_CODES = [65, 67, 69, 71, 75, 76, 78, 81, 82, 83, 84, 85, 86, 87, 88, 89, 91, 92, 95];
+  var DELIVERY_SETTLE_MS = 50;
+  function createLayoutKeys() {
     // Resolve against the current ASCII-capable layout, including punctuation
     // modifiers. Do not assume ANSI/US key positions or switch the user's IME.
     var source = $.TISCopyCurrentASCIICapableKeyboardLayoutInputSource();
     var layout = $.TISGetInputSourceProperty(source, $.kTISPropertyUnicodeKeyLayoutData);
     var data = $.CFDataGetBytePtr(layout);
-    var shifts = [0, 2, 8, 10]; // Carbon shift/option bits, after >> 8.
-    for (var shiftIndex = 0; shiftIndex < shifts.length; shiftIndex++) {
+    var keys = Object.create(null);
+    var scannedLevels = 0;
+    function scan(level) {
+      var modifiers = LAYOUT_LEVELS[level];
+      var state = modifiers.reduce(function (bits, name) { return bits | MODIFIER_KEYS[name].carbon; }, 0);
       for (var code = 0; code < 128; code++) {
+        if (KEYPAD_CODES.indexOf(code) >= 0) continue;
         var dead = $.NSMutableData.dataWithLength(4);
         var length = $.NSMutableData.dataWithLength(8);
         var output = $.NSMutableData.dataWithLength(8);
-        var status = $.UCKeyTranslate(data, code, 0, shifts[shiftIndex], $.LMGetKbdType(), 1, dead.mutableBytes, 4, length.mutableBytes, output.mutableBytes);
+        var status = $.UCKeyTranslate(data, code, 0, state, $.LMGetKbdType(), 1, dead.mutableBytes, 4, length.mutableBytes, output.mutableBytes);
         var text = ObjC.unwrap($.NSString.alloc.initWithDataEncoding(output, $.NSUTF16LittleEndianStringEncoding));
-        if (status === 0 && text && text.replace(/\u0000+$/, "") === character) {
-          return { code: code, flags: (shifts[shiftIndex] & 2 ? 131072 : 0) | (shifts[shiftIndex] & 8 ? 524288 : 0) };
-        }
+        text = status === 0 && text ? text.replace(/\u0000+$/, "") : "";
+        // Printable characters, plus Tab and Return; a line feed is typed with Return.
+        if (!text || /[\u0000-\u0008\u000a-\u000c\u000e-\u001f\u007f]/.test(text)) continue;
+        var key = { code: code, level: level, modifiers: modifiers };
+        if (!(text in keys)) keys[text] = key;
+        if (text === "\r" && !("\n" in keys)) keys["\n"] = key;
       }
     }
-    throw new Error("The key is unavailable in the current keyboard layout. Use type for Unicode text.");
+    return function (character, levelCount) {
+      while (!(character in keys) && scannedLevels < levelCount) scan(scannedLevels++);
+      var key = keys[character];
+      return key && key.level < levelCount ? key : null;
+    };
   }
-  function postKey(target, code, flags, character, checkTarget) {
-    var source = $.CGEventSourceCreate(-1); // Private state: do not inherit held modifiers.
-    var down = $.CGEventCreateKeyboardEvent(source, code, true);
-    var up = $.CGEventCreateKeyboardEvent(source, code, false);
-    $.CGEventSetFlags(down, flags);
-    $.CGEventSetFlags(up, flags);
-    if (character !== undefined) {
-      var bytes = $(character).dataUsingEncoding($.NSUTF16LittleEndianStringEncoding);
-      $.CGEventKeyboardSetUnicodeString(down, character.length, bytes.bytes);
-      $.CGEventKeyboardSetUnicodeString(up, character.length, bytes.bytes);
+  function keyEvent(source, code, down, flags, text) {
+    var event = $.CGEventCreateKeyboardEvent(source, code, down);
+    $.CGEventSetFlags(event, flags);
+    if (text !== undefined) {
+      var bytes = $(text).dataUsingEncoding($.NSUTF16LittleEndianStringEncoding);
+      $.CGEventKeyboardSetUnicodeString(event, text.length, bytes.bytes);
     }
+    return event;
+  }
+  // One keystroke as a keyboard produces it: each modifier key goes down, then
+  // the key, then the modifiers come up in reverse. Apps that read physical
+  // keys (web VNC and remote-desktop canvases) need the modifier presses, not
+  // only flags. All events are built first so nothing interrupts a held key.
+  function postKeystroke(target, keystroke, checkTarget) {
+    var source = $.CGEventSourceCreate(-1); // Private state: do not inherit held modifiers.
+    var flags = 0;
+    var sequence = [];
+    keystroke.modifiers.forEach(function (name) {
+      flags |= MODIFIER_KEYS[name].flags;
+      sequence.push(keyEvent(source, MODIFIER_KEYS[name].code, true, flags));
+    });
+    sequence.push(keyEvent(source, keystroke.code, true, flags, keystroke.text));
+    sequence.push(keyEvent(source, keystroke.code, false, flags, keystroke.text));
+    keystroke.modifiers.slice().reverse().forEach(function (name) {
+      flags &= ~MODIFIER_KEYS[name].flags;
+      sequence.push(keyEvent(source, MODIFIER_KEYS[name].code, false, flags));
+    });
     checkTarget();
-    $.CGEventPostToPid(target.pid, down);
-    $.CGEventPostToPid(target.pid, up);
+    sequence.forEach(function (event) { $.CGEventPostToPid(target.pid, event); });
+    // Posting is buffered: events still queued when this process exits are
+    // lost. A synchronous HID state query flushes them to the window server.
+    $.CGEventSourceFlagsState(1); // kCGEventSourceStateHIDSystemState
+  }
+  // System Events keystroke can remap non-Latin text through the current
+  // keyboard layout. Attach each exact Unicode scalar, and press the layout's
+  // key for it when one exists without Option; other characters go as text on
+  // key code 0. Do not use or replace the user's clipboard.
+  function textKeystrokes(text, layoutKey) {
+    return Array.from(text).map(function (character) {
+      var key = layoutKey(character, TEXT_LEVEL_COUNT) || { code: 0, modifiers: [] };
+      return { code: key.code, modifiers: key.modifiers, text: character };
+    });
+  }
+  function chordKeystroke(action, layoutKey) {
+    var key = action.code !== undefined ? { code: action.code, modifiers: [] } : layoutKey(action.character, LAYOUT_LEVELS.length);
+    if (!key) throw new Error("The key is unavailable in the current keyboard layout. Use type for Unicode text.");
+    return { code: key.code, modifiers: action.modifiers.concat(key.modifiers.filter(function (name) {
+      return action.modifiers.indexOf(name) < 0;
+    })) };
+  }
+  function wait(milliseconds) {
+    $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(milliseconds / 1000));
   }
   function snapshot(pid) {
     var app = $.NSRunningApplication.runningApplicationWithProcessIdentifier(pid);
@@ -77,7 +142,7 @@ export function createMacComputerDesktop() {
     },
     observe: function (pid) {
       // NSRunningApplication/NSWorkspace observations refresh on the run loop.
-      $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(0.001));
+      wait(1);
       var value = snapshot(pid);
       if (value) value.frontmostPid = Number($.NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier);
       return value;
@@ -89,31 +154,20 @@ export function createMacComputerDesktop() {
       return !app.isNil() && !app.terminated && Boolean(app.activateWithOptions($.NSApplicationActivateIgnoringOtherApps));
     },
     now: function () { return Number($.NSProcessInfo.processInfo.systemUptime) * 1000; },
-    wait: function (milliseconds) {
-      $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(milliseconds / 1000));
-    },
+    wait: wait,
     send: function (request, target, checkTarget) {
       if (!$.CGPreflightPostEventAccess()) throw new Error("Accessibility permission is required to send input.");
-      if (request.sub === "type") {
-        // System Events keystroke can remap non-Latin text through the current
-        // keyboard layout. Preserve each Unicode scalar and address its events
-        // to the pinned PID. Do not use or replace the user's clipboard.
-        for (var index = 0; index < request.text.length; index++) {
-          var character = request.text[index];
-          var code = request.text.charCodeAt(index);
-          if (code >= 0xD800 && code <= 0xDBFF && index + 1 < request.text.length) {
-            var next = request.text.charCodeAt(index + 1);
-            if (next >= 0xDC00 && next <= 0xDFFF) character += request.text[++index];
-          }
-          postKey(target, 0, 0, character, checkTarget);
-        }
-      }
-      else {
-        var action = request.keyAction;
-        var key = action.code !== undefined ? { code: action.code, flags: 0 } : keyForCharacter(action.character);
-        var modifierFlags = { "command down": 1048576, "control down": 262144, "option down": 524288, "shift down": 131072 };
-        action.modifiers.forEach(function (modifier) { key.flags |= modifierFlags[modifier]; });
-        postKey(target, key.code, key.flags, undefined, checkTarget);
+      var layoutKey = createLayoutKeys();
+      var keystrokes = request.sub === "type"
+        ? textKeystrokes(request.text, layoutKey)
+        : [chordKeystroke(request.keyAction, layoutKey)];
+      try {
+        keystrokes.forEach(function (keystroke) { postKeystroke(target, keystroke, checkTarget); });
+      } finally {
+        // The window server drops posted events that the target has not taken
+        // yet when this process exits. A WebKit target took the last one within
+        // 10 ms of posting in QA; stay alive several times that long.
+        wait(DELIVERY_SETTLE_MS);
       }
     },
   };

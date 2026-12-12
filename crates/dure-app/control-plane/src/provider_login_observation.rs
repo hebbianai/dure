@@ -10,6 +10,7 @@ use std::fs;
 use std::io::Read;
 use std::path::Path;
 
+use dure_app::{ProviderOrganizationKindV1, ProviderOrganizationV1};
 use serde::{Serialize, Serializer};
 use serde_json::Value;
 
@@ -23,10 +24,14 @@ const CLAUDE_USAGE_CACHE: &str = ".dure/usage/claude-rate-limits";
 const CLAUDE_USAGE_CHECK: &str = "claude-usage-snapshots.json";
 const CODEX_USAGE_CACHE: &str = "codex-usage-snapshots.json";
 const CODEX_NOT_SIGNED_IN: &str = "codex_usage_not_signed_in";
+/// Where a Codex login's ID token names its ChatGPT plan.
+const CODEX_PLAN_CLAIM: &str = "/https:~1~1api.openai.com~1auth/chatgpt_plan_type";
 const MAX_USAGE_CACHE_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_LOGIN_RECORD_BYTES: u64 = 16 * 1024 * 1024;
 /// Provider names longer than this are not shown or matched.
 const MAX_PROVIDER_NAME_CHARS: usize = 64;
+/// Organization names longer than this are not shown.
+const MAX_ORGANIZATION_NAME_CHARS: usize = 80;
 
 /// One provider limit window that had not reset when this host looked.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
@@ -124,6 +129,8 @@ pub(crate) struct ProviderLoginObservationV1 {
     /// The provider account this login signs in as, when the provider records
     /// it. Two logins with one account share its limits.
     pub(crate) account: Option<String>,
+    /// The organization this login signs in to, when the provider records it.
+    pub(crate) organization: Option<ProviderOrganizationV1>,
     /// False when the app's latest check found the login signed out.
     pub(crate) signed_in: Option<bool>,
 }
@@ -183,6 +190,10 @@ pub(crate) struct RegisteredLoginObservationV1 {
     pub(crate) signed_in: Option<bool>,
     /// `None` when nothing describes the login's use.
     pub(crate) usage: Option<LoginUsageV1>,
+    /// The organization the login signs in to; omitted when unknown, which
+    /// recovery treats as another organization than any agent's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) organization: Option<ProviderOrganizationV1>,
 }
 
 /// Whether a model selection (`fable`, `claude-fable-5-2`, `opus[1m]`) runs
@@ -243,10 +254,21 @@ pub(crate) fn observe(
                 .profile_directory
                 .unwrap_or(location.platform_home)
                 .join(".claude.json");
+            let record = read_json(&record, MAX_LOGIN_RECORD_BYTES);
+            let account = |field: &str| {
+                record
+                    .as_ref()
+                    .and_then(|record| record.get("oauthAccount")?.get(field))
+            };
             ProviderLoginObservationV1 {
                 usage: with_newer_status_line(check, status_line),
-                account: read_json(&record, MAX_LOGIN_RECORD_BYTES)
-                    .and_then(|record| text(record.pointer("/oauthAccount/accountUuid"))),
+                account: text(account("accountUuid")),
+                organization: organization(
+                    provider_id,
+                    account("organizationUuid"),
+                    account("organizationName"),
+                    account("organizationType"),
+                ),
                 signed_in: None,
             }
         }
@@ -261,9 +283,24 @@ pub(crate) fn observe(
                 Some(directory) => directory.join("auth.json"),
                 None => location.platform_home.join(".codex/auth.json"),
             };
+            let auth = read_json(&auth, MAX_LOGIN_RECORD_BYTES);
+            let tokens = auth.as_ref().and_then(|auth| auth.get("tokens"));
+            let workspace = tokens.and_then(|tokens| tokens.get("account_id"));
+            // The ChatGPT workspace is both the account and its organization;
+            // the plan is a claim of the ID token the login stored.
+            let claims = tokens
+                .and_then(|tokens| tokens.get("id_token")?.as_str())
+                .and_then(jwt_claims);
             ProviderLoginObservationV1 {
-                account: read_json(&auth, MAX_LOGIN_RECORD_BYTES)
-                    .and_then(|auth| text(auth.pointer("/tokens/account_id"))),
+                account: text(workspace),
+                organization: organization(
+                    provider_id,
+                    workspace,
+                    None,
+                    claims
+                        .as_ref()
+                        .and_then(|claims| claims.pointer(CODEX_PLAN_CLAIM)),
+                ),
                 ..check
             }
         }
@@ -326,6 +363,77 @@ fn text(value: Option<&Value>) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// An organization by the provider's ID for it, with its name when it is fit
+/// to show (one line of at most `MAX_ORGANIZATION_NAME_CHARS` characters) and
+/// the login's plan with whose organization it makes it.
+fn organization(
+    provider_id: &str,
+    id: Option<&Value>,
+    name: Option<&Value>,
+    plan: Option<&Value>,
+) -> Option<ProviderOrganizationV1> {
+    let plan = text(plan).filter(|plan| shown_identifier(plan));
+    Some(ProviderOrganizationV1 {
+        id: text(id)?,
+        name: text(name)
+            .map(|name| name.trim().to_owned())
+            .filter(|name| {
+                !name.is_empty()
+                    && name.chars().count() <= MAX_ORGANIZATION_NAME_CHARS
+                    && !name.chars().any(char::is_control)
+            }),
+        kind: plan
+            .as_deref()
+            .and_then(|plan| plan_kind(provider_id, plan)),
+        plan,
+    })
+}
+
+/// Each provider's plan names, by whose organization the plan makes the
+/// login's: an individual's own, or a company's. A plan not listed is not
+/// known, so recovery treats its organization as another one.
+const PLAN_KINDS: &[(&str, &[&str], ProviderOrganizationKindV1)] = &[
+    (
+        "claude",
+        &["claude_free", "claude_pro", "claude_max"],
+        ProviderOrganizationKindV1::Personal,
+    ),
+    (
+        "claude",
+        &["claude_team", "claude_enterprise"],
+        ProviderOrganizationKindV1::Company,
+    ),
+    (
+        "codex",
+        &["free", "go", "plus", "pro", "prolite"],
+        ProviderOrganizationKindV1::Personal,
+    ),
+    (
+        "codex",
+        &["team", "business", "enterprise", "edu", "education"],
+        ProviderOrganizationKindV1::Company,
+    ),
+];
+
+fn plan_kind(provider_id: &str, plan: &str) -> Option<ProviderOrganizationKindV1> {
+    PLAN_KINDS
+        .iter()
+        .find(|(provider, plans, _)| *provider == provider_id && plans.contains(&plan))
+        .map(|(_, _, kind)| *kind)
+}
+
+/// The claims of a JSON Web Token a provider stored for its login, read
+/// without checking its signature: the provider's own record of the login,
+/// not a credential this host verifies.
+fn jwt_claims(token: &str) -> Option<Value> {
+    use base64::Engine as _;
+    let payload = token.split('.').nth(1)?;
+    let source = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(payload.trim_end_matches('='))
+        .ok()?;
+    serde_json::from_slice(&source).ok()
+}
+
 /// A provider's name for a model a client can show ("Fable 5.1"): a letter
 /// or digit, then letters, digits, spaces, dots, underscores or hyphens.
 fn shown_model_name(name: &str) -> bool {
@@ -337,9 +445,9 @@ fn shown_model_name(name: &str) -> bool {
         })
 }
 
-/// A provider's identifier for a window Dure does not know that a client
-/// can show ("seven_day_lantern").
-fn shown_window_name(name: &str) -> bool {
+/// A provider's identifier, for a window Dure does not know or a plan, that
+/// a client can show ("seven_day_lantern", "claude_max").
+fn shown_identifier(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= MAX_PROVIDER_NAME_CHARS
         && name
@@ -355,7 +463,7 @@ impl ModelUsageWindowV1 {
 
 impl OtherUsageWindowV1 {
     fn is_shown(&self) -> bool {
-        shown_window_name(&self.name)
+        shown_identifier(&self.name)
     }
 }
 
@@ -625,6 +733,7 @@ fn codex_check(
             ..LoginUsageV1::default()
         },
         account: None,
+        organization: None,
         signed_in: signed_out.then_some(false),
     }
 }

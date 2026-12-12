@@ -1,0 +1,71 @@
+import type { CSSProperties } from "react";
+import { AgentActivityGlyph } from "@/components/agents/AgentActivityGlyph";
+import { avatarTint } from "@/lib/team/principalLine";
+import type { TeamPrincipal } from "@/lib/team/teamModel";
+import { agentDisplayState } from "@/lib/team/teamNotices";
+import { cn } from "@/lib/utils";
+
+/** A person's initial on their own soft tint, from the source graph's lane
+ * hues mixed into the surface, so it reads the same in both themes. */
+function tintStyle(id: string): CSSProperties {
+	const lane = `var(--scm-lane-${avatarTint(id)})`;
+	return {
+		background: `color-mix(in oklch, ${lane} 22%, var(--background))`,
+		color: `color-mix(in oklch, ${lane} 45%, var(--foreground))`,
+	};
+}
+
+/** Who a row is about. 24 leads an author row; 16 sits in a list beside a
+ * name. An agent is its provider glyph with its live state on the corner,
+ * the mark every agent surface draws; a person is their initial. */
+export function TeamAvatar({
+	principal,
+	size,
+	className,
+}: {
+	principal: TeamPrincipal | undefined;
+	size: 16 | 24;
+	className?: string;
+}) {
+	const box = size === 24 ? "size-6" : "size-4";
+	if (principal?.kind === "agent") {
+		const glyph = (
+			<AgentActivityGlyph
+				provider={principal.provider}
+				activity={agentDisplayState(principal.state)}
+				size={14}
+			/>
+		);
+		return size === 24 ? (
+			<span
+				className={cn(
+					"flex shrink-0 items-center justify-center rounded-full bg-glass-tint-selected",
+					box,
+					className,
+				)}
+			>
+				{glyph}
+			</span>
+		) : (
+			<span className={cn("flex shrink-0 items-center justify-center", box, className)}>
+				{glyph}
+			</span>
+		);
+	}
+	const initial = Array.from(principal?.name.trim() ?? "")[0] ?? "?";
+	return (
+		<span
+			aria-hidden="true"
+			style={principal ? tintStyle(principal.id) : undefined}
+			className={cn(
+				"flex shrink-0 items-center justify-center rounded-full leading-none font-medium uppercase",
+				!principal && "bg-glass-tint-selected text-muted-foreground",
+				size === 24 ? "text-[11px]" : "text-[9px]",
+				box,
+				className,
+			)}
+		>
+			{initial}
+		</span>
+	);
+}

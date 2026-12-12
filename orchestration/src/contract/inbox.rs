@@ -47,6 +47,24 @@ pub struct InboxBacklog {
     /// held or being claimed. Every attempt for the same backlog names the
     /// same one, and so does every delivery the written digest covers.
     pub named: DeliveryReceiptId,
+    /// The distinct Messages waiting for the endpoint to take a prompt, by
+    /// sender, most first: those whose wakes are held, and the one being
+    /// claimed. A Message a newer repeat or replacement superseded is left
+    /// out, since its wake moved to the newer one. Answers to the worker's
+    /// own Decisions that record who gave them count here by that sender.
+    /// With `held_answers`, this is what the worker's prompt holds back, as
+    /// the Host shows it to a person.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub held: Vec<SenderBacklog>,
+    /// The answers to the worker's own Decisions waiting the same way that
+    /// record no sender, such as a person's answer in the app or any answer
+    /// recorded before answers had senders. They count as answers.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub held_answers: usize,
+}
+
+fn is_zero(value: &usize) -> bool {
+    *value == 0
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

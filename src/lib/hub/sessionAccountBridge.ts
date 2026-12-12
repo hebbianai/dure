@@ -24,9 +24,20 @@
  * watching inside the deadline the question carries and says `in_progress`,
  * so the phone tells the person the switch is still running rather than
  * inviting a second press.
+ *
+ * # Whether an Agent ran, from the session's own backend
+ *
+ * A switch registers the account it moves to on the backend that hosts the
+ * session (`agentRuntimeTransitionBackendProfileId`), so that backend is the
+ * one asked. A session no backend hosts is not asked about, and this
+ * computer's backend never stands in for another's. The read stops at the
+ * same deadline: a backend still starting or recovering leaves the marks out
+ * rather than costing the phone its answer.
  */
 
+import type { RecoveryProfile } from "@/lib/agents/accountRecoveryContract";
 import type { AgentCredentialTransitionResult } from "@/lib/agents/agentCredentialTransition";
+import { agentRuntimeTransitionBackendProfileId } from "@/lib/agents/agentRuntimeProfileSwitch";
 import { credentialSwitchFailureDescription } from "@/lib/agents/credentialSwitchFailureDescription";
 import {
 	sessionAccountChoices,
@@ -42,7 +53,7 @@ import type {
 import { t } from "@/lib/i18n";
 import type { UsageRecentReport } from "@/lib/ipc";
 import { DureAgentRuntimeSourceActiveError } from "@/lib/ipc/dureAgentRuntime";
-import type { AccountProfile, Agent } from "@/types";
+import type { AccountProfile, Agent, Project, Provider } from "@/types";
 
 export interface SessionAccountPorts {
 	/** The agent whose hmux session the phone named, by the catalog's id. */
@@ -50,9 +61,18 @@ export interface SessionAccountPorts {
 	/** The same agent after a transition, which may have replaced its session. */
 	readonly agentById: (agentId: string) => Agent | undefined;
 	readonly accounts: () => readonly AccountProfile[];
+	/** The projects whose hosts name the backend a session runs on. */
+	readonly projects: () => readonly Project[];
 	/** The shared usage snapshot the selector reads. Usage is advisory: a
 	 * rejection only leaves the readings out. */
 	readonly usage: () => Promise<UsageRecentReport>;
+	/** The logins one backend ran an Agent on for a provider
+	 * (`provider_recovery.get`'s `agentRan`); null from a backend that
+	 * predates the list. Advisory like usage. */
+	readonly agentRan: (
+		backendProfileId: string,
+		provider: Provider,
+	) => Promise<readonly RecoveryProfile[] | null>;
 	/** The selector's transition. */
 	readonly switchAccount: (
 		agentId: string,
@@ -124,14 +144,39 @@ export function createHubSessionAccountAnswerer(
 	const presses = new Map<string, Press>();
 	const now = ports.now ?? Date.now;
 
+	/** Whether an Agent ran on each account, from the backend that hosts the
+	 * session; null when none does, it cannot say, or not by `until`. */
+	async function readAgentRan(
+		agent: Agent,
+		until: number,
+	): Promise<readonly RecoveryProfile[] | null> {
+		const backendProfileId = agentRuntimeTransitionBackendProfileId(
+			agent,
+			ports.projects().find((project) => project.id === agent.projectId),
+		);
+		if (!backendProfileId) return null;
+		const read = ports
+			.agentRan(backendProfileId, agent.provider)
+			.catch(() => null);
+		return (await watch(read, until)) ?? null;
+	}
+
 	async function choices(
 		agent: Agent | undefined,
+		until: number,
 	): Promise<SessionAccountChoiceReply[]> {
 		if (!agent) return [];
-		const report = sessionAccountUsageObservable(agent)
-			? await ports.usage().catch(() => null)
-			: null;
-		return sessionAccountChoices(agent, ports.accounts(), report, now() / 1000);
+		const [usage, ran] = await Promise.all([
+			sessionAccountUsageObservable(agent)
+				? ports.usage().catch(() => null)
+				: null,
+			readAgentRan(agent, until),
+		]);
+		return sessionAccountChoices(agent, ports.accounts(), {
+			usage,
+			nowSec: now() / 1000,
+			agentRan: ran,
+		});
 	}
 
 	function remember(actionId: string, press: Press): void {
@@ -143,10 +188,10 @@ export function createHubSessionAccountAnswerer(
 		}
 	}
 
-	async function watch(
-		settled: Promise<Settled>,
+	async function watch<T>(
+		settled: Promise<T>,
 		until: number,
-	): Promise<Settled | undefined> {
+	): Promise<T | undefined> {
 		let timer: ReturnType<typeof setTimeout> | undefined;
 		const stopped = new Promise<undefined>((resolve) => {
 			timer = setTimeout(() => resolve(undefined), Math.max(0, until - now()));
@@ -169,14 +214,14 @@ export function createHubSessionAccountAnswerer(
 		if (!settled) {
 			return {
 				outcome: "in_progress",
-				accounts: await choices(agent),
+				accounts: await choices(agent, until),
 				detail: t("sessions.hubAccountSwitch.stillSwitching"),
 				code: "still_switching",
 			};
 		}
 		if (settled.kind === "refused")
 			return refused(settled.detail, settled.code);
-		return { outcome: settled.kind, accounts: await choices(agent) };
+		return { outcome: settled.kind, accounts: await choices(agent, until) };
 	}
 
 	async function decide(
@@ -198,8 +243,9 @@ export function createHubSessionAccountAnswerer(
 		if (!sessionAccountSwitchable(agent)) {
 			return refused(t("sessions.hubAccountSwitch.unsupported"), "unsupported");
 		}
-		if (!request) return { outcome: "listed", accounts: await choices(agent) };
-		const target = sessionAccountChoices(agent, ports.accounts(), null, 0).find(
+		if (!request)
+			return { outcome: "listed", accounts: await choices(agent, until) };
+		const target = sessionAccountChoices(agent, ports.accounts()).find(
 			(choice) => choice.accountId === request.account_id,
 		);
 		if (!target) {

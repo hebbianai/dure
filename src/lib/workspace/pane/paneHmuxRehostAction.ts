@@ -10,6 +10,7 @@ import {
 	inspectStandaloneHmuxRecovery,
 } from "@/lib/hmux/standalone/standaloneHmuxRecovery";
 import { executeManagedBindingRecovery } from "@/lib/sessions/managed/managedAgentRecoveryReceipt";
+import { sessionHasAgent } from "@/lib/sessions/runtime/runningProvider";
 import { replacePaneBinding } from "@/lib/terminal/paneBindingLineage";
 import {
 	hmuxManagedBinding,
@@ -64,6 +65,22 @@ export async function executeLocalHmuxPaneRehost({
 	persistParameters,
 }: LocalHmuxPaneRehostContext): Promise<void> {
 	const workflow = localHmuxRehostWorkflow(binding);
+	// An agent's shell, standalone or managed, goes on as a managed Agent with
+	// its conversation; restarting the shell would end the agent.
+	if (
+		workflow &&
+		sessionHasAgent(binding.sessionId, useStore.getState()) &&
+		isHmuxProviderSessionSourceBinding(binding, component)
+	) {
+		const prepared = await prepareHmuxSessionConversion({
+			sourceSessionId: binding.sessionId,
+			sourceWorkspaceId: binding.workspaceId,
+			panelId,
+			target: "managed",
+		});
+		await commitPreparedHmuxSessionConversion(prepared);
+		return;
+	}
 	if (workflow === "standalone") {
 		const inspection = await inspectStandaloneHmuxRecovery(panelId);
 		if (!inspection) throw new Error("standalone Hmux pane is not rehostable");
@@ -76,24 +93,6 @@ export async function executeLocalHmuxPaneRehost({
 		binding.source !== "local"
 	) {
 		throw new Error("local Hmux pane is not rehostable");
-	}
-	const state = useStore.getState();
-	const detectedProvider =
-		state.agents.find((agent) => agent.sessionId === binding.sessionId)?.provider ??
-		state.sessionAgentPin[binding.sessionId] ??
-		state.sessionAgent[binding.sessionId];
-	if (
-		detectedProvider &&
-		isHmuxProviderSessionSourceBinding(binding, component)
-	) {
-		const prepared = await prepareHmuxSessionConversion({
-			sourceSessionId: binding.sessionId,
-			sourceWorkspaceId: binding.workspaceId,
-			panelId,
-			target: "managed",
-		});
-		await commitPreparedHmuxSessionConversion(prepared);
-		return;
 	}
 	const managedShell = await tryUpgradeManagedHmuxShell(
 		{ targetPanelId: panelId, confirmRestart: true, forceRestart: true },

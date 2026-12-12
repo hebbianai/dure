@@ -48,6 +48,8 @@ export interface CensusModel {
    * about the census, and `census.ts` is where that judgement already lives.
    */
   readonly emptyMessage: string;
+  /** Paired computers that have not listed their sessions yet (`unreadHubs`). */
+  readonly awaiting?: readonly string[];
   /**
    * The selected tab. Presentation state, so it lives in the phone's store.
    *
@@ -278,7 +280,13 @@ export function renderHomeScreen(model: CensusModel, actions: CensusActions): HT
   if (!pins.length && !selected?.rows.length && !folds.length) {
     const hidden = projected.hidden > 0 ? t("세션 {count}개가 모두 사이드바 밖에 있습니다 — 노트북 앱에서 데스크탑에 올려 둔 것이 여기 보입니다", { count: projected.hidden }) : undefined;
     const filtered = Object.values(options.filters).some(values => values.length);
-    body.append(emptyBody(model, filtered ? t("spaces.empty.noMatches") : hidden));
+    // A filter hides nothing while no session has been read.
+    const unread = !model.census.length && model.hubs.every((hub) => hub.sessions.length === 0);
+    body.append(
+      unread && model.awaiting?.length
+        ? awaitingBody(model, model.awaiting)
+        : emptyBody(model, filtered ? t("spaces.empty.noMatches") : hidden),
+    );
   }
   screen.append(body);
   if (model.viewMenu) {
@@ -324,6 +332,8 @@ function foldToggle(kind: TreeFold, count: number, open: boolean, toggle: () => 
  * only one of them is that. So the mockup's *layout* is used for all five and
  * the first line comes from whichever fact is actually true:
  *
+ * - a paired computer has not listed its sessions yet → not this screen but
+ *   `awaitingBody`: there may be sessions, and the app is still asking;
  * - a computer answered, nothing failed, and it has nothing running → the
  *   mockup's sentence, with that computer's own name;
  * - anything else → the sentence `census.ts` already decided, which knows the
@@ -361,6 +371,33 @@ function emptyBody(model: CensusModel, note: string | undefined): HTMLElement {
   body.append(element("br"));
   body.append(element("span", undefined, t("+를 눌러 에이전트를 시작하세요.")));
   block.append(body);
+  return block;
+}
+
+/**
+ * Nothing to list, and `computers` have not answered yet.
+ *
+ * The loader, where the empty screen has the mark: the census asks them again
+ * every two seconds for as long as Home is up. "+" starts an agent on a
+ * computer that answers, so it is named only where one has.
+ */
+function awaitingBody(model: CensusModel, computers: readonly string[]): HTMLElement {
+  const block = element("div", "home__empty");
+  const title =
+    computers.length === 1
+      ? t("home.awaiting.one", { computer: computers[0] })
+      : t("home.awaiting.many", { count: computers.length });
+  const connected = soleReachableHub(model);
+  const body = element("p", "home__empty-body");
+  if (connected === undefined) body.append(t("home.awaiting.body"));
+  else {
+    body.append(
+      t("{hub}에 연결됨.", { hub: connected }),
+      element("br"),
+      t("+를 눌러 에이전트를 시작하세요."),
+    );
+  }
+  block.append(loader(20), element("p", "home__empty-title", title), body);
   return block;
 }
 

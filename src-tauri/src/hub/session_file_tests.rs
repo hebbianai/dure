@@ -1,12 +1,18 @@
-use super::*;
-use crate::hub::{
+//! A phone's pasted file reaches the desktop's own private file writer
+//! (`dropped_files`) through the hub, as the screen's round trip stages it.
+
+use base64::Engine as _;
+use dure_hub_protocol::session_file::{self, SessionFile, SessionFileResult};
+use dure_hub_protocol::{frame, hello};
+use dure_phone_hub::{
     catalog::{HubCatalog, HUB_CATALOG_VERSION},
     devices::DeviceRegistry,
     identity,
+    roundtrip::Deliver,
     server::{CatalogSource, HubServer, HubServices},
+    session_file::SessionFileRequest,
 };
-use base64::Engine as _;
-use dure_hub_protocol::hello;
+use std::io::Write as _;
 use std::net::TcpStream;
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
@@ -28,7 +34,7 @@ impl CatalogSource for EmptyCatalog {
     }
 }
 struct Writer(Arc<AtomicUsize>);
-impl SessionFileSink for Writer {
+impl Deliver<SessionFileRequest, SessionFileResult> for Writer {
     fn deliver(&self, request: SessionFileRequest) -> SessionFileResult {
         assert_eq!(request.session_id, "paste-session");
         self.0.fetch_add(1, Ordering::SeqCst);

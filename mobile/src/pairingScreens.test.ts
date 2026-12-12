@@ -170,6 +170,17 @@ describe("confirm", () => {
     expect(host.querySelector(".confirm__sessions")).toBeNull();
   });
 
+  it("leaves the address out for a computer reached through the relay", () => {
+    const host = renderConfirm(
+      { ...offer, endpoint: undefined },
+      { back: () => {}, cancel: () => {}, connect: () => {} },
+    );
+
+    const facts = [...host.querySelectorAll(".confirm__fact")].map((fact) => fact.textContent);
+    expect(facts[0]).toBe(t("밖에서도 연결됩니다"));
+    expect(host.textContent ?? "").not.toContain(":0");
+  });
+
   it("shows the count once there is one", () => {
     const host = renderConfirm(
       { ...offer, sessionCount: 3 },

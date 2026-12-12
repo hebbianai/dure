@@ -8,6 +8,7 @@ import type { AlertActions, PushActivation } from "./pushActivation";
 import type { ServerReport } from "./census";
 import type { ServerEntry } from "./servers";
 import type { RemoteSession } from "./sessions";
+import type { SessionAccountOutcome } from "./sessionAccountWire";
 
 export type SessionResolution =
   | { state: "resolved"; session: RemoteSession }
@@ -114,6 +115,8 @@ export interface HubProbe {
   layout_note: string | null;
   direct_pairing: PairingOutcome | null;
   direct_pairing_error: CommandError | null;
+  /** Why a computer just paired could not list its sessions. `sessions` is then unread, not empty. */
+  list_error?: CommandError;
   /** 대답하지 못한 상자. 목록에서 빼면 없는 상자로 읽힌다. */
   unreachable: string[];
 }
@@ -157,60 +160,6 @@ export interface StartAgentOutcome {
   agent_id: string | null;
   /** 띄웠어도 없을 수 있다 — 제공자에 따라 세션 id 는 나중에 생긴다. */
   session_id: string | null;
-  detail: string | null;
-  code: string | null;
-}
-
-/** The usage the paired computer's account selector shows for one account. */
-export interface SessionAccountUsage {
-  /** 0–100, rounded as the computer draws it. */
-  used_percent: number;
-  window: "five_hour" | "weekly";
-  /** The computer's compact duration, e.g. `3h 40m`. Absent when not reported. */
-  resets_in?: string | null;
-}
-
-/**
- * A limit the provider keeps beside the account's general one, such as one
- * model's own weekly window. It can be full while the general one has room.
- */
-export interface SessionAccountSeparateLimit {
-  /** The provider's name for it (a model name). Absent when it gave none. */
-  name?: string | null;
-  /** 0–100, rounded as the computer draws it. */
-  used_percent: number;
-  /** Absent when the provider does not say which period it covers. */
-  window?: "five_hour" | "weekly" | null;
-  /** The computer's compact duration, e.g. `1d 2h`. Absent when not reported. */
-  resets_in?: string | null;
-}
-
-/** One account the computer's selector offers for a session's provider. */
-export interface SessionAccountChoice {
-  /** Absent: the provider's default account. */
-  account_id?: string | null;
-  /** Absent for the default account, which the phone names itself. */
-  label?: string | null;
-  current: boolean;
-  /** A switch to this account waits for the running turn to end. */
-  pending: boolean;
-  /** Absent when nothing was observed — never drawn as 0% or 100%. */
-  usage?: SessionAccountUsage | null;
-  /** The separate limits in use. Absent from a computer that predates them. */
-  separate_limits?: SessionAccountSeparateLimit[] | null;
-}
-
-type SessionAccountOutcomeKind =
-  | "listed"
-  | "switched"
-  | "scheduled"
-  | "in_progress"
-  | "refused";
-
-/** The computer's answer to an account read or switch. A refusal is a result. */
-export interface SessionAccountOutcome {
-  outcome: SessionAccountOutcomeKind;
-  accounts: SessionAccountChoice[];
   detail: string | null;
   code: string | null;
 }
@@ -333,9 +282,9 @@ type AgentChatRefusal =
   | "unavailable"
   | "unknown";
 
-/** One row of a chat-owned agent's conversation (#562), oldest first. */
+/** One row of a chat-owned agent's conversation (#562), oldest first. `held`: not taken up yet (newest page only). */
 export type AgentChatItem =
-  | { kind: "message"; sequence: number; role: "user" | "agent"; text: string; truncated?: boolean }
+  | { kind: "message"; sequence: number; role: "user" | "agent"; text: string; truncated?: boolean; held?: boolean }
   /** A tool call, by name and state only: its input never leaves the computer. */
   | { kind: "tool"; sequence: number; name: string; state: "running" | "completed" | "failed" | "canceled" | "unknown" }
   | { kind: "status"; sequence: number; state: "turn_failed" | "turn_canceled" | "session_failed" | "session_exited" | "unknown" }
@@ -369,8 +318,8 @@ export interface AgentChatTimeline {
   history_complete: boolean;
   /** The newest timeline position. */
   latest: number;
-  /** The running turn. */
-  turn?: { turn_id: string } | null;
+  /** The running turn. `held`: the agent has not taken up its own message yet. */
+  turn?: { turn_id: string; held?: boolean } | null;
   /** What the agent is writing in the running turn. */
   live_text?: string | null;
   pending: AgentChatPending[];
@@ -936,11 +885,8 @@ export const ipc = {
     invoke<"online" | "offline" | "hub" | "link">("pairing_flow_for", { scanned }),
 
   /**
-   * 허브 QR 하나로 그 컴퓨터에 붙어 세션 목록을 받는다.
-   *
-   * 붙은 **뒤에** 저장한다. 그래서 이 호출이 성공했다는 것은 곧 그 컴퓨터가
-   * `hubList`에 한 줄로 남았다는 뜻이고, 다음부터는 `hubOpen`이 재스캔 없이
-   * 같은 길을 간다.
+   * Pairs with the computer whose code was scanned. An answer means it is in
+   * `hubList` and `hubOpen` reaches it without a scan, even with a `list_error`.
    */
   hubProbe: (scanned: string, deviceLabel: string) =>
     invoke<HubProbe>("hub_probe", { scanned, deviceLabel }),

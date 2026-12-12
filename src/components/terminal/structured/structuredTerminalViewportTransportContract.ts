@@ -1,10 +1,10 @@
 import type { IDockviewPanelProps } from "dockview-react";
 import type { MutableRefObject } from "react";
-import type { HmuxSessionExitReceipt } from "@/lib/terminal/structuredTerminalRecord";
 import type {
 	InputReceipt,
 	ResizeReceipt,
 } from "@/contracts/terminalStateProtocol";
+import type { HeldDraft } from "@/lib/agents/heldPrompts";
 import type {
 	HmuxProviderConversationIdentity,
 	HmuxSessionSummary,
@@ -23,11 +23,12 @@ import type {
 	TerminalViewportFrameReplica,
 	TerminalViewportIntentFence,
 } from "@/lib/terminal/state/terminalViewportFrameReplica";
+import type { HmuxSessionExitReceipt } from "@/lib/terminal/structuredTerminalRecord";
 import type { StructuredTerminalRecoveryAdmission } from "@/lib/terminal/structuredTerminalRecoveryAdmission";
 import type { TerminalAttachTimingEvent } from "@/lib/terminal/terminalAttachPerformance";
 import type { HmuxPaneBindingV1 } from "@/lib/terminal/terminalBinding";
 import type { TerminalReplicaTiming } from "@/lib/terminal/terminalDeliveryTimingFacts";
-import type { HmuxPaneHealthState } from "@/lib/terminal/terminalHealth";
+import type { HmuxPaneConnectionState } from "@/lib/terminal/terminalHealth";
 
 export interface ViewportIntentInputFence {
 	readonly schemaMinor: number;
@@ -177,12 +178,15 @@ export interface UseStructuredTerminalViewportTransportOptions {
 		workingDirectory: HmuxWorkingDirectory,
 		attachedBinding: HmuxPaneBindingV1,
 	) => void;
+	/** The unsent text that holds the agent's prompts, for this pane only;
+	 * `undefined` once there is none the Host counted. */
+	readonly onHeldDraft?: (heldDraft: HeldDraft | undefined) => void;
 	readonly onInputReceipt?: (receipt: InputReceipt) => void;
 	readonly onViewportFrameReceived?: (
 		receipt: StructuredTerminalViewportFrameReceipt,
 	) => void;
 	readonly onPaneConnectionState?: (
-		state: Extract<HmuxPaneHealthState, "connecting" | "recovering" | "error">,
+		state: HmuxPaneConnectionState,
 		reason?: string,
 	) => void;
 	readonly onExit?: (receipt: HmuxSessionExitReceipt) => void;

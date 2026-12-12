@@ -1,0 +1,170 @@
+name: Release build rehearsal build
+
+# One build of the release build rehearsal (release-build-rehearsal.yml): the
+# release's toolchain setup and build command on the hosted macOS runner the
+# release uses, without signing or any secret. Each build first waits its
+# hosted macOS turn, so main and release runs go first between builds (#836).
+on:
+  workflow_call:
+    inputs:
+      label:
+        required: true
+        type: string
+      ref:
+        required: true
+        type: string
+      compile_cache:
+        description: none, or sccache
+        required: true
+        type: string
+      restore_cache:
+        description: Start from the cache an earlier build of this run saved
+        required: false
+        default: false
+        type: boolean
+      save_cache:
+        description: Keep this build's cache for a later build of this run
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+env:
+  CACHE_ARTIFACT: release-build-rehearsal-cache-${{ github.run_id }}
+
+jobs:
+  macos-turn:
+    name: Hosted macOS turn
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/hosted-macos-turn.yml
+
+  build:
+    name: Rehearse a release build
+    needs: macos-turn
+    runs-on: macos-15
+    # One release build takes about 70 minutes.
+    timeout-minutes: 120
+    env:
+      # The release compiles this public, write-only telemetry token in.
+      DURE_TELEMETRY_KEY: ${{ vars.DURE_TELEMETRY_KEY }}
+      LABEL: ${{ inputs.label }}
+      REF: ${{ inputs.ref }}
+      COMPILE_CACHE: ${{ inputs.compile_cache }}
+    steps:
+      - name: Isolate release tool state
+        run: |
+          printf '%s\n' \
+            "RUSTUP_HOME=$RUNNER_TEMP/dure-rustup-home" \
+            "NODE_COMPILE_CACHE=$RUNNER_TEMP/dure-node-cache" \
+            "SCCACHE_DIR=$RUNNER_TEMP/sccache" \
+            "SCCACHE_CACHE_SIZE=30G" >> "$GITHUB_ENV"
+          mkdir "$RUNNER_TEMP/rehearsal"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          path: source
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      # The release build's own toolchain setup, step for step.
+      - name: Isolate Cargo home
+        working-directory: source
+        env:
+          CARGO_HOME: ${{ runner.temp }}/hebbian-cargo-home
+          CARGO_TARGET_DIR: ""
+          HEBBIAN_CI_RUNNER_TEMP: ${{ runner.temp }}
+        run: sh scripts/prepare-ci-cargo-home.sh
+      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
+        env:
+          HOME: ${{ runner.temp }}/hebbian-rustup-profile-home
+        with:
+          toolchain: 1.97.1
+          targets: x86_64-unknown-linux-musl,aarch64-unknown-linux-musl
+      - name: Install the Ghostty VT proof toolchain
+        run: rustup toolchain install 1.85.0 --profile minimal
+      - name: Enable the pinned package manager
+        run: corepack enable
+      - name: Install the pinned sccache
+        if: inputs.compile_cache == 'sccache'
+        run: |
+          sh scripts/install-pinned-sccache.sh "$RUNNER_TEMP/sccache-bin"
+          echo "$RUNNER_TEMP/sccache-bin" >> "$GITHUB_PATH"
+      # Every artifact transfer gets a bounded second attempt: a transient
+      # artifact-service timeout discarded a finished 66-minute build once
+      # (run 46651063627). The restore's duration is what reusing a cache costs.
+      - name: Restore the cache an earlier build saved
+        id: restore
+        if: inputs.restore_cache
+        continue-on-error: true
+        timeout-minutes: 20
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ env.CACHE_ARTIFACT }}
+          path: ${{ runner.temp }}/sccache
+      - name: Restore the cache an earlier build saved, again
+        if: inputs.restore_cache && steps.restore.outcome == 'failure'
+        timeout-minutes: 20
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ env.CACHE_ARTIFACT }}
+          path: ${{ runner.temp }}/sccache
+      - name: Build
+        run: node scripts/release-build-rehearsal.mjs build --label "$LABEL" --ref "$REF" --compile-cache "$COMPILE_CACHE" --out "$RUNNER_TEMP/rehearsal/$LABEL.json"
+      - name: Keep the build's result
+        id: result
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 5
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-build-rehearsal-${{ inputs.label }}
+          path: |
+            ${{ runner.temp }}/rehearsal/*.json
+            ${{ runner.temp }}/rehearsal/*.log
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Keep the build's result, again
+        if: always() && steps.result.outcome == 'failure'
+        timeout-minutes: 5
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-build-rehearsal-${{ inputs.label }}
+          path: |
+            ${{ runner.temp }}/rehearsal/*.json
+            ${{ runner.temp }}/rehearsal/*.log
+          if-no-files-found: ignore
+          retention-days: 14
+          overwrite: true
+      # The save's duration and the artifact's size are what keeping a cache costs.
+      - name: Save the cache for a later build
+        id: save
+        if: inputs.save_cache
+        continue-on-error: true
+        timeout-minutes: 20
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ env.CACHE_ARTIFACT }}
+          path: ${{ runner.temp }}/sccache
+          if-no-files-found: error
+          retention-days: 1
+      - name: Save the cache for a later build, again
+        if: inputs.save_cache && steps.save.outcome == 'failure'
+        timeout-minutes: 20
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ env.CACHE_ARTIFACT }}
+          path: ${{ runner.temp }}/sccache
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true

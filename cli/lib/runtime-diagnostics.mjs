@@ -13,11 +13,12 @@ import {
   join,
   resolve,
 } from "node:path";
+import { formatAppExitLines, inspectAppExit } from "./app-run-record.mjs";
 import { runtimeIdentityFindings } from "./app-bundle-identity.mjs";
 import { loopbackFetch } from "./loopback-fetch.mjs";
 import { formatHubRunLines } from "./hub-run-records.mjs";
 import { comparePackageVersions } from "./package-version.mjs";
-import { resolveChannelCommand } from "./dure-cli-channel-launcher.mjs";
+import { resolveChannelCommand, validAppIdentity } from "./dure-cli-channel-launcher.mjs";
 import { parseWebviewDiagnostics } from "./contracts/webview-diagnostics.mjs";
 import { parsePaneRecoveryDiagnostics } from "./contracts/pane-recovery-diagnostics.mjs";
 import { parseLocalApiHealth } from "./contracts/local-api-health.mjs";
@@ -118,9 +119,12 @@ function installedIdentity(resolvedScriptPath) {
   ) {
     return null;
   }
+  const app = descriptor.bundle?.app;
   return {
     packageVersion: descriptor.packageVersion,
     buildId: descriptor.buildId,
+    // The build ID's suffix is a content digest; this is the Git commit.
+    sourceRevision: validAppIdentity(app) ? (app.sourceRevision ?? null) : null,
     installation: "immutable",
     installDescriptorPath: descriptorPath,
   };
@@ -138,6 +142,7 @@ function sourceIdentity(resolvedScriptPath) {
   return {
     packageVersion: manifest.version,
     buildId: null,
+    sourceRevision: null,
     installation: "source",
     installDescriptorPath: null,
   };
@@ -153,6 +158,7 @@ function identityMetadata(resolvedScriptPath) {
     sourceIdentity(resolvedScriptPath) || {
       packageVersion: "unknown",
       buildId: null,
+      sourceRevision: null,
       installation: "unknown",
       installDescriptorPath: null,
     }
@@ -183,9 +189,26 @@ function inspectChannelLauncher(scriptPath, installation, environment) {
  * install while working perfectly in the repository and in tests. See #923.
  */
 export function cliPackageVersion(scriptPath) {
+  return scriptIdentity(scriptPath).metadata.packageVersion;
+}
+
+/**
+ * The verified launcher of this CLI's channel when it selects another build
+ * than the script running now, or null. A managed Session keeps the CLI it
+ * started with on its PATH; after an update, this launcher runs the current one.
+ */
+export function currentChannelLauncher(scriptPath, environment = process.env) {
+  if (!scriptPath) return null;
+  const { resolvedPath, metadata } = scriptIdentity(scriptPath);
+  const launcher = inspectChannelLauncher(resolvedPath, metadata.installation, environment);
+  return launcher && launcher.buildId !== metadata.buildId ? launcher : null;
+}
+
+/** The script a `dure` process runs, with symlinks resolved, and its build. */
+function scriptIdentity(scriptPath) {
   const absoluteScriptPath = absolutePath(scriptPath);
-  return identityMetadata(realpath(absoluteScriptPath) || absoluteScriptPath)
-    .packageVersion;
+  const resolvedPath = realpath(absoluteScriptPath) || absoluteScriptPath;
+  return { resolvedPath, metadata: identityMetadata(resolvedPath) };
 }
 
 export function inspectCliIdentity({
@@ -197,9 +220,7 @@ export function inspectCliIdentity({
   const safeInvokedAs = /^[A-Za-z0-9._-]{1,64}$/.test(invokedAs || "")
     ? invokedAs
     : "unknown";
-  const absoluteScriptPath = absolutePath(scriptPath);
-  const resolvedPath = realpath(absoluteScriptPath) || absoluteScriptPath;
-  const metadata = identityMetadata(resolvedPath);
+  const { resolvedPath, metadata } = scriptIdentity(scriptPath);
   const discovered = pathCommand("dure", environment);
   return {
     schemaVersion: 1,
@@ -208,6 +229,7 @@ export function inspectCliIdentity({
     deprecatedInvocation: DEPRECATED_COMMANDS.has(safeInvokedAs),
     packageVersion: metadata.packageVersion,
     buildId: metadata.buildId,
+    sourceRevision: metadata.sourceRevision,
     installation: metadata.installation,
     invocationPath: absolutePath(invocationPath),
     resolvedPath,
@@ -469,6 +491,12 @@ export async function inspectAppRuntime({
   };
 }
 
+/** The running app, and how the last one ended: both live in the channel's control directory. */
+export async function inspectApp({ controlDirectory }) {
+  const app = await inspectAppRuntime({ descriptorPath: join(controlDirectory, "server.json") });
+  return { ...app, lastExit: inspectAppExit({ controlDirectory, app }) };
+}
+
 /** Package freshness is independent of the app's frontend/backend protocol check. */
 function cliFreshness(cli, app) {
   const comparedTo = app.state === "running" &&
@@ -592,6 +620,19 @@ export function formatVersion(identity) {
   return `dure ${identity.packageVersion}${build}`;
 }
 
+/** `dure version --json`. */
+export function versionReport(identity) {
+  return {
+    schemaVersion: 1,
+    command: identity.command,
+    packageVersion: identity.packageVersion,
+    buildId: identity.buildId,
+    sourceRevision: identity.sourceRevision,
+    installation: identity.installation,
+    binary: identity.resolvedPath,
+  };
+}
+
 function bundleLine(bundle) {
   return `${label(bundle.bundlePath)} (${label(bundle.version)}) [${label(bundle.location)}]`;
 }
@@ -666,6 +707,7 @@ export function formatDiagnosticReport(report) {
     `  worktree_overlay: ${label(compatibility.detail?.frontendWorktreeOverlay)}`,
     `  compatibility: ${compatibility.mode ?? compatibility.state}`,
     ...formatLocalApi(report.app.localApi),
+    ...formatAppExitLines(report.app.lastExit),
     "webview:",
     `  state: ${webview?.state ?? "unavailable"}`,
     `  retained_events: ${webview?.events.length ?? 0}`,

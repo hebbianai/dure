@@ -773,14 +773,15 @@ mod permission_tests {
             None,
         );
         let plan = registry
-            .session_launch_plan(
-                &dure_app::ProviderIdV1::new("claude").unwrap(),
-                &ProviderPermissionModeV1::Default,
-                None,
-                Some(&AgentSpawnEffortSelectionV1::parse("ultracode").unwrap()),
-                None,
-                MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
-            )
+            .session_launch_plan(dure_app::AgentProviderSessionLaunchRequestV1 {
+                provider_id: &dure_app::ProviderIdV1::new("claude").unwrap(),
+                permission_mode: &ProviderPermissionModeV1::Default,
+                model: None,
+                effort: Some(&AgentSpawnEffortSelectionV1::parse("ultracode").unwrap()),
+                provider_conversation_ref: None,
+                conversation_placeholder: MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
+                account_moved: false,
+            })
             .unwrap()
             .unwrap();
         let profile = root.path().join("accounts/claude-work");
@@ -1290,13 +1291,22 @@ fn deliver_agent_prompt(
             &expected_conversation(request, provider_conversation_id)?,
             PROMPT_DELIVERY_TIMEOUT,
         ),
+        // Another agent's message reaches a provider whose prompt takes typed
+        // input during a turn at its next step, as the person's own prompt
+        // does; the Host still refuses while a question, an approval, a
+        // dialog or the person's unsent input is open.
         WorkflowPromptDeliveryIntentV1::AgentMessage {
             provider_conversation_id,
             limit_resets_at_ms,
+            held_messages,
         } => surface.send_existing_agent_message_confirmed(
             request.handoff.clone(),
             &expected_conversation(request, provider_conversation_id)?,
+            dure_provider_adapter::native_provider_accepts_input_while_working(
+                &request.session.provider_id,
+            ),
             limit_resets_at_ms.and_then(|resets_at_ms| u64::try_from(resets_at_ms).ok()),
+            held_messages.as_ref().map(hmux_held_messages).as_ref(),
             PROMPT_DELIVERY_TIMEOUT,
         ),
     };
@@ -1314,6 +1324,24 @@ fn deliver_agent_prompt(
         });
     let _ = surface.detach();
     result
+}
+
+/// The Host's form of the distinct messages a wake counted behind the
+/// worker's prompt.
+fn hmux_held_messages(held: &dure_app::HeldMessagesV1) -> hmux_client::HeldMessages {
+    hmux_client::HeldMessages {
+        count: held.count,
+        senders: held
+            .senders
+            .iter()
+            .map(|sender| hmux_client::HeldMessageSender {
+                agent_id: sender.agent_id.clone(),
+                label: sender.label.clone(),
+                decision_answer: sender.decision_answer,
+                messages: sender.messages,
+            })
+            .collect(),
+    }
 }
 
 fn expected_conversation(

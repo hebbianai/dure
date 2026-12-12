@@ -46,7 +46,10 @@
 				"flock",
 				"dpkg-deb",
 				"readelf",
-				"sccache"
+				"wmctrl",
+				"xdotool",
+				"import",
+				"dbus-run-session"
 			]
 		},
 		"cli": {

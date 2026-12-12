@@ -131,6 +131,13 @@ impl HmuxSessionInspection {
             .map(AgentRuntimeState::turn_completed_count)
     }
 
+    /// The Host's count of the changes to what it publishes about the agent.
+    pub(crate) fn runtime_revision(&self) -> Option<&str> {
+        self.agent_runtime_state
+            .as_ref()
+            .map(|state| state.revision())
+    }
+
     /// The Host's ID for the pending question, approval or error. A new
     /// request gets a new ID, even within one turn.
     pub(crate) fn attention_id(&self) -> Option<&str> {
@@ -159,6 +166,30 @@ impl HmuxSessionInspection {
         serde_json::from_value(token)
             .ok()
             .filter(|reason| *reason != hmux_session_protocol::AgentInputReason::Unknown)
+    }
+
+    /// Whether a running provider does nothing until a person answers it in
+    /// its terminal. A missing sign-in is not such a wait: recovery can move
+    /// the conversation to another account instead.
+    pub(crate) fn awaits_person(&self) -> bool {
+        self.agent_runtime_state.as_ref().is_some_and(|state| {
+            state.lifecycle == AgentRuntimeLifecycle::Running
+                && state.attention == AgentRuntimeAttention::InputRequired
+                && !state.is_signed_out()
+        })
+    }
+
+    pub(crate) fn is_agent_working(&self) -> bool {
+        self.agent_runtime_state.as_ref().is_some_and(|state| {
+            state.lifecycle == AgentRuntimeLifecycle::Running
+                && state.activity == AgentRuntimeActivity::Working
+        })
+    }
+
+    pub(crate) fn has_background_work(&self) -> bool {
+        self.agent_runtime_state
+            .as_ref()
+            .is_some_and(|state| state.background_work)
     }
 
     pub(crate) fn is_agent_quiescent(&self) -> bool {
@@ -229,11 +260,15 @@ impl HmuxSessionInspection {
             AgentRuntimeLifecycle::Exited => return AgentBusyReason::StateUnavailable,
             AgentRuntimeLifecycle::Running => {}
         }
+        // The Host also raises `input_required` for unsent input that holds
+        // the agent's messages. Nothing asks for an answer there.
+        let holds_messages =
+            self.host_input_reason() == Some(hmux_session_protocol::AgentInputReason::HeldPrompts);
         AgentActivityEvidence {
-            attention_required: state.attention != AgentRuntimeAttention::None,
+            attention_required: state.attention != AgentRuntimeAttention::None && !holds_messages,
             background_work: state.background_work,
             working: state.activity == AgentRuntimeActivity::Working,
-            input_pending: self.controller_input_pending == Some(true),
+            input_pending: holds_messages || self.controller_input_pending == Some(true),
         }
         .busy_reason()
         .unwrap_or(AgentBusyReason::StateUnavailable)
@@ -391,6 +426,10 @@ impl AgentRuntimeState {
     fn turn_completed_count(&self) -> u64 {
         canonical_u64(&self.turn_completed_count)
             .expect("validated Hmux runtime state must retain a canonical completion count")
+    }
+
+    pub(crate) fn revision(&self) -> &str {
+        &self.revision
     }
 
     pub(crate) fn attention_id(&self) -> Option<&str> {
@@ -775,6 +814,32 @@ mod tests {
         let parsed = parse(&unknown);
         assert_eq!(parsed.settled_turn_failure(), None);
         assert!(parsed.managed_stop_quiescence_fence().is_err());
+    }
+
+    /// A dialog in the terminal waits for a person; a missing sign-in is
+    /// recovery's to answer, and a running turn or an exit waits for nobody.
+    #[test]
+    fn only_an_unanswered_question_awaits_a_person() {
+        let awaits = |change: &dyn Fn(&mut serde_json::Value)| {
+            let mut observed = inspection();
+            let state = &mut observed["agentRuntimeState"];
+            state["activity"] = json!("waiting");
+            state["attention"] = json!("input_required");
+            state["attention_id"] = json!("attention-3");
+            change(state);
+            parse_exact_hmux_session(&serde_json::to_vec(&observed).unwrap(), &expected())
+                .unwrap()
+                .awaits_person()
+        };
+        assert!(awaits(&|_| ()));
+        assert!(awaits(
+            &|state| state["input_reason"] = json!("terminal_dialog")
+        ));
+        assert!(!awaits(&|state| state["startup_gate"] = json!("login")));
+        assert!(!awaits(&|state| {
+            state["attention"] = json!("none");
+            state["attention_id"] = serde_json::Value::Null;
+        }));
     }
 
     /// A provider stopped at its sign-in, on a Host that projects the gate,

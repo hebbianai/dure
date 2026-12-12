@@ -9,6 +9,10 @@ pub(super) fn operation_body_capability(
         )
     {
         Some("browser.profile_recovery.v1")
+    } else if operation == "provider_recovery.put" && body.get("groups").is_some() {
+        // A backend with recovery groups also has account recovery and
+        // continuing after a reset.
+        Some("account_recovery.boundary.v1")
     } else if operation == "provider_recovery.put" && body.get("continueAfterReset").is_some() {
         // A backend with this switch also has account recovery.
         Some("account_recovery.continue_after_reset.v1")
@@ -49,11 +53,15 @@ pub(super) fn operation_capability(operation: &str) -> Option<&'static str> {
         "backend.release" => Some("backend.release.v1"),
         "workspace_environment.invoke" => Some("workspace_environment.v1"),
         "agent_goal.get" | "agent_goal.put" => Some("agent_goal.v1"),
+        "agent_manager.links" | "agent_manager.choose" => Some("agent_manager.v1"),
         "provider_recovery.get"
         | "provider_recovery.put"
         | "provider_recovery.observe_usage"
         | "agent_recovery.read" => Some("account_recovery.v1"),
         "agent_recovery.waits" => Some("account_recovery.waits.v1"),
+        "agent_recovery.pin.get" | "agent_recovery.pin.put" => {
+            Some("account_recovery.boundary.v1")
+        }
         "browser.resource" => Some("browser.resource.v1"),
         "slack.connector" => Some("slack.connector.v1"),
         "agent_conversation.answer_pending" => Some("agent_conversation.answer_pending"),
@@ -79,7 +87,11 @@ pub(super) fn operation_capability(operation: &str) -> Option<&'static str> {
         "agent_runtime.inspect" => Some("agent_runtime.inspect"),
         "agent_runtime.native_rehost.reconcile" => Some("agent_runtime.native_rehost.reconcile"),
         "agent_runtime.native_resume.publish" => Some("agent_runtime.native_resume.publish"),
-        "agent_runtime.projection.inspect" => Some("agent_runtime.projection.inspect"),
+        // A backend that predates the question refuses it, and a launch then
+        // starts without the answer.
+        "agent_runtime.projection.inspect" | "agent_runtime.conversation_account.inspect" => {
+            Some("agent_runtime.projection.inspect")
+        }
         "agent_runtime.repair" => Some("agent_runtime.repair"),
         "agent_runtime.repair_intent.inspect.v1" => Some("agent_runtime.repair_intent.inspect.v1"),
         "agent_runtime.stop" => Some("agent_runtime.stop"),
@@ -113,12 +125,51 @@ pub(super) fn operation_capability(operation: &str) -> Option<&'static str> {
         "workflow.delegate_once" => Some("workflow.delegate_once"),
         "workflow.delegate_once.complete" => Some("workflow.delegate_once.complete"),
         "workflow.delegate_once.show" => Some("workflow.delegate_once.show"),
+        // The phone hub's operations share one slot; `phone_hub.status`
+        // lists what it speaks inside it (`phone_hub.rs`).
+        "phone_hub.status"
+        | "phone_hub.enable"
+        | "phone_hub.pair"
+        | "phone_hub.devices"
+        | "phone_hub.revoke"
+        | "phone_hub.alert"
+        | "phone_hub.start_over"
+        | "phone_hub.team_create"
+        | "phone_hub.team_seal"
+        | "phone_hub.team_list"
+        | "phone_hub.team_freeze"
+        | "phone_hub.team_unfreeze"
+        | "phone_hub.team_delete" => Some("phone_hub.v1"),
         _ => None,
     }
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_phone_hub_operations_need_its_one_capability() {
+        for operation in [
+            "phone_hub.status",
+            "phone_hub.enable",
+            "phone_hub.pair",
+            "phone_hub.devices",
+            "phone_hub.revoke",
+            "phone_hub.alert",
+            "phone_hub.start_over",
+            "phone_hub.team_create",
+            "phone_hub.team_seal",
+            "phone_hub.team_list",
+            "phone_hub.team_freeze",
+            "phone_hub.team_unfreeze",
+            "phone_hub.team_delete",
+        ] {
+            assert_eq!(super::operation_capability(operation), Some("phone_hub.v1"));
+        }
+        // The app never turns the backend's hub off: removing a device is
+        // the only off switch it offers.
+        assert_eq!(super::operation_capability("phone_hub.disable"), None);
+    }
+
     #[test]
     fn schedule_runtime_observation_requires_explicit_compatible_read() {
         for operation in ["schedule.occurrences", "schedule.inspect"] {
@@ -197,6 +248,22 @@ mod tests {
             ),
             Some("account_recovery.v1")
         );
+        // Groups need the backend that keeps to the organization boundary.
+        assert_eq!(
+            operation_body_capability(
+                "provider_recovery.put",
+                &serde_json::json!({"continueAfterReset": true, "groups": []})
+            ),
+            Some("account_recovery.boundary.v1")
+        );
+        // Keeping one agent on its account is part of the same boundary.
+        for operation in ["agent_recovery.pin.get", "agent_recovery.pin.put"] {
+            assert_eq!(
+                operation_body_capability(operation, &serde_json::json!({})),
+                Some("account_recovery.boundary.v1"),
+                "{operation}"
+            );
+        }
     }
 
     #[test]

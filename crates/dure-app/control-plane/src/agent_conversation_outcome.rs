@@ -8,16 +8,18 @@
 //! the goal and committed rows. Streamed text belongs to the active turn and is
 //! never evidence on its own.
 use dure_app::{
-    AgentGoalStatusV1, AgentIdV1, AgentInteractionBindingV1, AgentInteractionRequestIdV1,
-    AgentPendingRequestKindV1, AgentRuntimeBindingAuthorityV1, AgentRuntimeCloseStateV1,
-    AgentTimelineItemBodyV1, AgentTimelineItemIdV1, AgentTimelineLifecycleStateV1,
-    AgentTimelineMessageRoleV1, AgentTimelinePageV1, AgentTimelineReadDirectionV1,
-    AgentTimelineReadRequestV1, AgentTimelineReadV1, AgentTimelineStore, DomainStoreErrorV1,
+    AgentGoalStatusV1, AgentIdV1, AgentInteractionBindingV1, AgentInteractionProfileV1,
+    AgentInteractionRequestIdV1, AgentPendingRequestKindV1, AgentRuntimeBindingAuthorityV1,
+    AgentRuntimeCloseStateV1, AgentTimelineItemBodyV1, AgentTimelineItemIdV1,
+    AgentTimelineLifecycleStateV1, AgentTimelineMessageRoleV1, AgentTimelinePageV1,
+    AgentTimelineReadDirectionV1, AgentTimelineReadRequestV1, AgentTimelineReadV1,
+    AgentTimelineStore, DomainStoreErrorV1,
 };
+use dure_app_sqlite::SqliteDomainStore;
 use serde_json::{Value, json};
 
 use crate::ServiceState;
-use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_locked};
+use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_from};
 
 /// How much of a conversation one outcome reading takes. A finished turn's
 /// row is the newest; its answer is usually just before it.
@@ -174,7 +176,7 @@ pub(crate) enum ChatRuntime {
     /// It runs on this conversation, or is still being stopped: the
     /// conversation is its state.
     Running(AgentInteractionBindingV1),
-    /// A change of runtime is in progress.
+    /// A change of runtime from or to chat is in progress.
     Changing(AgentInteractionBindingV1),
     /// The chat runtime was stopped.
     Stopped(AgentInteractionBindingV1),
@@ -184,10 +186,10 @@ pub(crate) enum ChatRuntime {
 /// or has no managed runtime. It takes no Agent lock; a caller that must not
 /// race an operation holds one.
 pub(crate) async fn chat_runtime(
-    state: &ServiceState,
+    store: &SqliteDomainStore,
     agent_id: &AgentIdV1,
 ) -> Result<Option<ChatRuntime>, String> {
-    Ok(match read_locked(state, agent_id).await? {
+    Ok(match read_from(store, agent_id).await? {
         AgentRuntimeObservedV1::Stable { authority, .. } => match *authority {
             AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } => {
                 Some(ChatRuntime::Running(binding))
@@ -206,8 +208,18 @@ pub(crate) async fn chat_runtime(
                 AgentRuntimeBindingAuthorityV1::NativeCli { .. } => None,
             }
         }
-        AgentRuntimeObservedV1::Transitioning { .. } => state
-            .store
+        // An Agent that ran on chat once keeps that conversation's record, also
+        // while it changes from one terminal to another (it hibernates, or
+        // takes another model).
+        AgentRuntimeObservedV1::Transitioning { transition, .. }
+            if transition.intent.source.interaction_profile
+                != AgentInteractionProfileV1::StructuredProtocol
+                && transition.intent.target_interaction_profile
+                    != AgentInteractionProfileV1::StructuredProtocol =>
+        {
+            None
+        }
+        AgentRuntimeObservedV1::Transitioning { .. } => store
             .agent_interaction_for_agent(agent_id)
             .await
             .map_err(|_| "agent_runtime_observation_store_failed".to_string())?
@@ -223,7 +235,7 @@ pub(crate) async fn chat_runtime(
 pub(crate) async fn observe_agent(state: &ServiceState, agent_id: &AgentIdV1) -> Option<Value> {
     let observed = {
         let _guard = state.agent_operations.acquire(agent_id).await;
-        chat_runtime(state, agent_id).await
+        chat_runtime(&state.store, agent_id).await
     };
     let binding = match observed {
         Ok(Some(ChatRuntime::Running(binding))) => binding,

@@ -102,13 +102,23 @@ describe("push-gate-scope", () => {
   });
 
   it("includes transitive desktop and public API consumers without adding mobile", () => {
-    expect(classifyChangedPaths(["crates/dure-app/src/lib.rs"])).toEqual([
-      "app-core",
-      "desktop",
-      "frontend",
-    ]);
-    // `hmux mobile-gateway` reads with these, so Hmux is a consumer too.
+    // No Hmux crate links the team space's, and they link none of Hmux's.
     for (const path of [
+      "crates/dure-app/src/lib.rs",
+      "crates/dure-app/team/src/lib.rs",
+      "crates/dure-app/team-sqlite/src/schema.sql",
+    ]) {
+      expect(classifyChangedPaths([path]), path).toEqual([
+        "app-core",
+        "desktop",
+        "frontend",
+      ]);
+    }
+    // `hmux mobile-gateway` and the runtime's state-report broker read with
+    // these, so Hmux is a consumer too.
+    for (const path of [
+      "crates/dure-app/hub-conversation/src/transcript.rs",
+      "crates/dure-app/provider-hooks/src/claude.rs",
       "crates/dure-app/provider-transcript/src/lib.rs",
       "crates/dure-app/source-control/src/numstat.rs",
       "crates/dure-app/source-control/Cargo.toml",
@@ -147,19 +157,38 @@ describe("push-gate-scope", () => {
   // a phone in hand — which is the failure this crate exists to prevent.
   it("gates the hub protocol through both the phone and the laptop that link it", () => {
     expect(classifyChangedPaths(["crates/dure-hub-protocol/src/offer.rs"])).toEqual([
+      "app-core",
       "desktop",
+      "hub-client",
       "hub-protocol",
       "mobile-rust",
       "relay",
+      "team-qa",
     ]);
   });
 
+  it("gates the hub client through its own suite and those that test with it", () => {
+    for (const path of ["crates/dure-hub-client/src/lib.rs", "crates/dure-hub-client/Cargo.lock"]) {
+      expect(classifyChangedPaths([path])).toEqual(["app-core", "hub-client", "team-qa"]);
+    }
+  });
+
+  it("gates the team scenarios through their own verification only", () => {
+    for (const path of ["crates/dure-team-qa/src/fake.rs", "crates/dure-team-qa/Cargo.lock"]) {
+      expect(classifyChangedPaths([path])).toEqual(["team-qa"]);
+    }
+  });
+
   // The relay links the protocol crate, not the other way round. A change to
-  // the deployed service must not drag the phone and desktop gates along.
-  it("gates a relay change through the desktop suite that tests against it", () => {
+  // the deployed service must not drag the phone gates along; the desktop
+  // comes along only because its team end-to-end test dials a real relay.
+  it("gates a relay change through the suites that dial a real relay", () => {
     expect(classifyChangedPaths(["crates/dure-relay/src/lib.rs"])).toEqual([
+      "app-core",
       "desktop",
+      "hub-client",
       "relay",
+      "team-qa",
     ]);
     // 폰은 릴레이 크레이트를 링크하지 않는다 — 릴레이로 나가 붙는 것은
     // 노트북이고, 폰은 그 결과로 이어진 소켓만 본다.
@@ -167,7 +196,7 @@ describe("push-gate-scope", () => {
   });
 
   // Nothing in the repository links the feedback intake — not even as a
-  // dev-dependency, which is what pulls `desktop` into a relay change — so
+  // dev-dependency, which is what pulls `app-core` into a relay change — so
   // its own verification is the whole consumer set. Before it had a scope
   // the crate matched no branch at all: fail-closed to every gate, which
   // sounds safe but meant `pnpm feedback:verify` was in no gate's plan, so
@@ -357,6 +386,7 @@ describe("push-gate-scope", () => {
         "mobile-rust",
       ]);
     }
+    // Only the desktop and the phone dial SSH; the backend links none of it.
     expect(
       classifyChangedPaths(["hmux/crates/hmux-ssh-transport/src/lib.rs"]),
     ).toEqual([

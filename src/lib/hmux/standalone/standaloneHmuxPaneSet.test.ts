@@ -23,6 +23,7 @@ vi.mock("@/lib/ipc", () => ({
     upgradeStandalone: mocks.upgradeStandalone,
   },
   homeDir: vi.fn(),
+  inspectLocalDirectory: vi.fn(async (path: string) => path),
 }));
 vi.mock("@/lib/hmux/identity/exactHmuxSessionInspection", () => ({
   inspectHmuxSessionExact: async (target: {

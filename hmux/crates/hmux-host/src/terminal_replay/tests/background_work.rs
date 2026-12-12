@@ -1,5 +1,5 @@
 use super::*;
-use crate::local_protocol::AgentStateReportCausality;
+use crate::local_protocol::{AgentStartupGate, AgentStateReportCausality, AgentTurnFailure};
 
 fn report(
     sequence: u64,
@@ -136,4 +136,111 @@ fn background_work_cannot_grant_readiness_after_attention_or_survive_completion(
         replay.agent_prompt_admission(&target),
         AgentPromptAdmission::Eligible
     );
+}
+
+/// What the provider reports when its turn ended on `failure`, after report 1.
+fn failed_turn(failure: Option<AgentTurnFailure>) -> AgentStateReportObservation {
+    let mut failed = report(2, AgentRuntimeActivity::Waiting, false);
+    failed.attention = AgentRuntimeAttention::Error;
+    failed.turn_failure = failure;
+    failed
+}
+
+/// A usage or rate limit, or an expired sign-in, stops the foreground on its
+/// login until someone acts, and work on that login cannot go on either.
+/// Background work it left running goes on reporting beside it: a
+/// subagent's tool call, or a stop that leaves tasks running, keeps the
+/// episode with its identity, its cause and its gate, so the session still
+/// reads as stopped there and recovery can act on it. The next foreground
+/// turn ends the episode.
+#[test]
+fn background_work_leaves_a_limit_or_a_sign_in_standing() {
+    let mut signed_out = report(2, AgentRuntimeActivity::Waiting, false);
+    signed_out.attention = AgentRuntimeAttention::InputRequired;
+    signed_out.startup_gate = Some(AgentStartupGate::Login);
+    for mut stopped_at in [
+        failed_turn(Some(AgentTurnFailure::RateLimit)),
+        failed_turn(Some(AgentTurnFailure::UsageLimit)),
+        signed_out,
+    ] {
+        stopped_at.working_ttl_ms = None;
+        let (mut replay, _) = provider_ready_for_agent_prompt();
+        let now = Instant::now();
+        replay
+            .apply_agent_state_report_at(report(1, AgentRuntimeActivity::Working, false), now)
+            .unwrap();
+        let stopped = applied(replay.apply_agent_state_report_at(stopped_at, now).unwrap());
+        assert!(stopped.attention_id.is_some());
+        assert!(replay.is_stop_boundary(), "{stopped:?}");
+
+        // A subagent's tool call, then a stop that leaves it running.
+        for (sequence, activity) in [
+            (3, AgentRuntimeActivity::Working),
+            (4, AgentRuntimeActivity::Waiting),
+        ] {
+            assert_eq!(
+                replay
+                    .apply_agent_state_report_at(report(sequence, activity, true), now)
+                    .unwrap(),
+                AgentStateReportFold::NoOp,
+                "{activity:?} beside {stopped:?}"
+            );
+            assert_eq!(replay.agent_runtime_state(), Some(&stopped));
+            assert!(replay.is_stop_boundary(), "{activity:?} beside {stopped:?}");
+        }
+        assert!(
+            replay
+                .expire_agent_runtime_state(now + Duration::from_secs(60))
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(replay.agent_runtime_state(), Some(&stopped));
+
+        let resumed = applied(
+            replay
+                .apply_agent_state_report_at(report(5, AgentRuntimeActivity::Working, false), now)
+                .unwrap(),
+        );
+        assert_eq!(resumed.attention, AgentRuntimeAttention::None);
+        assert_eq!(resumed.attention_id, None);
+        assert_eq!(resumed.turn_failure, None);
+        assert_eq!(resumed.startup_gate, None);
+        assert!(!replay.is_stop_boundary());
+    }
+}
+
+/// Any other failed turn, such as a server error, leaves its login usable,
+/// so the subagent it left running is real work: its tool call reads as
+/// working, and the session is no stop boundary, so a switch that would end
+/// that work is refused as busy.
+#[test]
+fn background_work_after_another_failure_keeps_the_session_busy() {
+    for failure in [Some(AgentTurnFailure::ProviderError), None] {
+        let (mut replay, _) = provider_ready_for_agent_prompt();
+        let now = Instant::now();
+        replay
+            .apply_agent_state_report_at(report(1, AgentRuntimeActivity::Working, false), now)
+            .unwrap();
+        replay
+            .apply_agent_state_report_at(failed_turn(failure), now)
+            .unwrap();
+        assert!(replay.is_stop_boundary(), "{failure:?}");
+
+        let working = applied(
+            replay
+                .apply_agent_state_report_at(report(3, AgentRuntimeActivity::Working, true), now)
+                .unwrap(),
+        );
+        assert_eq!(
+            working.activity,
+            AgentRuntimeActivity::Working,
+            "{failure:?}"
+        );
+        assert_eq!(
+            working.attention,
+            AgentRuntimeAttention::None,
+            "{failure:?}"
+        );
+        assert!(!replay.is_stop_boundary(), "{failure:?}");
+    }
 }

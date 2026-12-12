@@ -4,9 +4,11 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
+import { spawnSync } from "node:child_process";
 import {
   cargoBuildTimes,
   digestTree,
+  guardedBuildCommand,
   RELEASE_BUILD_COMMAND,
   rehearsalReport,
   sccacheCounts,
@@ -14,8 +16,9 @@ import {
 
 const workflow = (file) => parse(fs.readFileSync(new URL(`../.github/workflows/${file}`, import.meta.url), "utf8"));
 const rehearsal = workflow("release-build-rehearsal.yml");
+const rehearsalBuild = workflow("release-build-rehearsal-build.yml");
 const release = workflow("release.yml");
-const rehearsalJob = rehearsal.jobs.rehearse;
+const rehearsalJob = rehearsalBuild.jobs.build;
 const step = (job, name) => job.steps.find((entry) => entry.name === name);
 
 describe("release build rehearsal measurements", () => {
@@ -44,6 +47,46 @@ describe("release build rehearsal measurements", () => {
         "binaries/nested/runtime": sha256("runtime"),
         dure: sha256("dure"),
       });
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("runs its own sccache server in the guarded tree, builds once it listens, then records and stops it", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "dure-rehearsal-sccache-"));
+    try {
+      const executable = (name, body) => fs.writeFileSync(path.join(root, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+      // A foreground server that listens after a moment and runs until asked to stop.
+      executable(
+        "sccache",
+        [
+          'dir=$(dirname "$0")',
+          'if [ "${SCCACHE_START_SERVER:-}" = 1 ]; then',
+          '  [ "$SCCACHE_IDLE_TIMEOUT" = 0 ] || exit 9',
+          '  sleep 0.3; touch "$dir/up"',
+          '  while [ ! -e "$dir/stop" ]; do sleep 0.05; done',
+          '  echo server-stopped >> "$dir/events"; exit 0',
+          "fi",
+          'case "$*" in',
+          '  "--show-stats --stats-format json") echo \'{"stats":{"cache_hits":{"counts":{"Rust":5}}}}\' ;;',
+          '  "--stop-server") touch "$dir/stop" ;;',
+          "  *) exit 7 ;;",
+          "esac",
+        ].join("\n"),
+      );
+      executable("nc", '[ -e "$(dirname "$0")/up" ]');
+      const stats = path.join(root, "stats.json");
+      const [shell, ...wrapper] = guardedBuildCommand("sccache", stats).slice(0, 5);
+      expect(guardedBuildCommand("sccache", stats).slice(5)).toEqual([...RELEASE_BUILD_COMMAND, "--no-bundle"]);
+      const build = ["sh", "-c", `test -e "${root}/up" && echo build >> "${root}/events"; exit 3`];
+      const result = spawnSync(shell, [...wrapper, ...build], {
+        encoding: "utf8",
+        env: { PATH: `${root}:/usr/bin:/bin` },
+      });
+      expect(result.status, result.stderr).toBe(3);
+      expect(fs.readFileSync(path.join(root, "events"), "utf8").trim().split("\n")).toEqual(["build", "server-stopped"]);
+      expect(sccacheCounts(JSON.parse(fs.readFileSync(stats, "utf8")))).toMatchObject({ hits: 5 });
+      expect(guardedBuildCommand("none", stats)).toEqual([...RELEASE_BUILD_COMMAND, "--no-bundle"]);
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
@@ -107,14 +150,19 @@ describe("release build rehearsal wiring", () => {
 
   it("runs only on dispatch, on the release's hosted runner, read-only and without secrets", () => {
     expect(Object.keys(rehearsal.on)).toEqual(["workflow_dispatch"]);
-    expect(rehearsal.permissions).toEqual({ contents: "read" });
-    expect(rehearsalJob["runs-on"]).toBe("macos-15");
-    expect(rehearsalJob.environment).toBeUndefined();
-    expect(JSON.stringify(rehearsal)).not.toMatch(/secrets\.|github\.token|APPLE_|TAURI_SIGNING/);
-    for (const entry of rehearsalJob.steps.filter((entry) => entry.uses)) {
-      expect(entry.uses).toMatch(/^[\w.-]+\/[\w.-]+@[0-9a-f]{40}$/);
-      if (entry.uses.startsWith("actions/checkout@")) expect(entry.with["persist-credentials"]).toBe(false);
+    expect(Object.keys(rehearsalBuild.on)).toEqual(["workflow_call"]);
+    for (const definition of [rehearsal, rehearsalBuild]) {
+      expect(definition.permissions).toEqual({ contents: "read" });
+      expect(JSON.stringify(definition)).not.toMatch(/secrets\.|github\.token|APPLE_|TAURI_SIGNING/);
+      for (const job of Object.values(definition.jobs)) {
+        expect(job.environment).toBeUndefined();
+        for (const entry of (job.steps ?? []).filter((entry) => entry.uses)) {
+          expect(entry.uses).toMatch(/^[\w.-]+\/[\w.-]+@[0-9a-f]{40}$/);
+          if (entry.uses.startsWith("actions/checkout@")) expect(entry.with["persist-credentials"]).toBe(false);
+        }
+      }
     }
+    expect(rehearsalJob["runs-on"]).toBe("macos-15");
   });
 
   it("sets up the toolchain exactly as the release build does", () => {
@@ -136,15 +184,43 @@ describe("release build rehearsal wiring", () => {
   });
 
   it("builds the source cold, fills the cache from the earlier commit, then builds the source warm", () => {
-    const builds = rehearsalJob.steps.filter((entry) => entry.run?.startsWith("node scripts/release-build-rehearsal.mjs build"));
-    expect(builds.map((entry) => entry.run.match(/--label (\S+) --ref "\$(\w+)" --compile-cache (\S+)/).slice(1))).toEqual([
-      ["baseline", "SOURCE_REF", "none"],
-      ["fill", "CACHE_REF", "sccache"],
-      ["warm", "SOURCE_REF", "sccache"],
-    ]);
-    expect(rehearsalJob.env.SOURCE_REF).toBe("${{ inputs.source_ref || github.sha }}");
-    expect(rehearsalJob.env.CACHE_REF).toBe("${{ inputs.cache_ref }}");
-    expect(step(rehearsalJob, "Compare the builds").if).toBe("always()");
+    const source = "${{ inputs.source_ref || github.sha }}";
+    const { baseline, fill, warm, report } = rehearsal.jobs;
+    for (const job of [baseline, fill, warm]) expect(job.uses).toBe("./.github/workflows/release-build-rehearsal-build.yml");
+    expect(baseline.with).toEqual({ label: "baseline", ref: source, compile_cache: "none" });
+    expect(fill.with).toEqual({ label: "fill", ref: "${{ inputs.cache_ref }}", compile_cache: "sccache", save_cache: true });
+    expect(warm.with).toEqual({ label: "warm", ref: source, compile_cache: "sccache", restore_cache: true });
+    // One build after another, so main and release runs can take the runner between them.
+    expect([baseline.needs, fill.needs, warm.needs]).toEqual([undefined, "baseline", "fill"]);
+    expect(report.needs).toEqual(["baseline", "fill", "warm"]);
+    expect(report.if).toBe("always()");
+    expect(step(rehearsalJob, "Build").run).toBe(
+      'node scripts/release-build-rehearsal.mjs build --label "$LABEL" --ref "$REF" --compile-cache "$COMPILE_CACHE" --out "$RUNNER_TEMP/rehearsal/$LABEL.json"',
+    );
+    // The warm build starts from exactly the cache the fill build saved in this run.
+    const saved = step(rehearsalJob, "Save the cache for a later build");
+    const restored = step(rehearsalJob, "Restore the cache an earlier build saved");
+    expect(saved.with.name).toBe(restored.with.name);
+    expect(saved.with.path).toBe(restored.with.path);
+    expect(rehearsalBuild.env.CACHE_ARTIFACT).toBe("release-build-rehearsal-cache-${{ github.run_id }}");
+  });
+
+  it("gives every artifact transfer a bounded second attempt, so a transient timeout loses no build", () => {
+    const transfers = rehearsalJob.steps.filter((entry) => /^actions\/(upload|download)-artifact@/.test(entry.uses ?? ""));
+    const first = transfers.filter((entry) => entry.id);
+    expect(first.map((entry) => entry.id).sort()).toEqual(["restore", "result", "save"]);
+    for (const attempt of first) {
+      expect(attempt["continue-on-error"], attempt.id).toBe(true);
+      expect(attempt["timeout-minutes"], attempt.id).toBeGreaterThan(0);
+      const retry = rehearsalJob.steps[rehearsalJob.steps.indexOf(attempt) + 1];
+      expect(retry.if, attempt.id).toContain(`steps.${attempt.id}.outcome == 'failure'`);
+      expect(retry.uses, attempt.id).toBe(attempt.uses);
+      expect(retry["timeout-minutes"], attempt.id).toBe(attempt["timeout-minutes"]);
+      expect(retry["continue-on-error"], attempt.id).toBeUndefined();
+      // An upload's second attempt replaces whatever the first one left.
+      const overwrite = attempt.uses.startsWith("actions/upload-artifact@") ? { overwrite: true } : {};
+      expect(retry.with, attempt.id).toEqual({ ...attempt.with, ...overwrite });
+    }
   });
 
   it("installs sccache only after its archive matched the pinned digest", () => {

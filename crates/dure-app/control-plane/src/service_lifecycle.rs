@@ -13,6 +13,7 @@ use tokio::task::JoinSet;
 
 use crate::agent_runtime_transition_apply::deferred::idle;
 use crate::hub_run_record::{HubLaunch, HubRun};
+use crate::installation_identity::descriptor_records_installation;
 
 use crate::managed_structured_runtime;
 
@@ -22,13 +23,12 @@ use super::{
     ServiceState, agent_conversation, agent_conversation_api, agent_operation_lock,
     agent_runtime_recovery, assert_owner_directory, assert_owner_regular_file,
     candidate_descriptor_path, control_plane_build_id, descriptor_hmux_identity,
-    descriptor_hmux_identity_matches, descriptor_socket_path_is_valid, ensure_backend_root,
-    handle_connection, now_ms, owner_file, provider_credential_profile, provider_extension,
-    random_generation, read_descriptor, read_replacement_intent,
-    resolve_control_plane_executable_identity, resolve_hmux_toolchain_identity, runtime_extension,
-    schedule_runtime, structured_provider_composition, structured_provider_runtime,
-    valid_generation, valid_replacement_direction, workflow_launch, workspace_git,
-    write_descriptor,
+    descriptor_socket_path_is_valid, ensure_backend_root, handle_connection, now_ms, owner_file,
+    provider_credential_profile, provider_extension, random_generation, read_descriptor,
+    read_replacement_intent, resolve_control_plane_executable_identity,
+    resolve_hmux_toolchain_identity, runtime_extension, schedule_runtime,
+    structured_provider_composition, structured_provider_runtime, valid_generation,
+    valid_replacement_direction, workflow_launch, workspace_git, write_descriptor,
 };
 
 /// The request endpoint projected by the descriptor publication transition.
@@ -317,6 +317,8 @@ impl PreparedControlPlane {
         background_tasks.spawn(crate::dispatch_deadlines::run_loop(Arc::clone(&state)));
         background_tasks.spawn(crate::interaction_wake::retry_loop(Arc::clone(&state)));
         background_tasks.spawn(crate::child_result_delivery::run_loop(Arc::clone(&state)));
+        background_tasks.spawn(crate::storage_warning::run_loop(Arc::clone(&state)));
+        background_tasks.spawn(crate::pull_requests::run_loop(Arc::clone(&state)));
         background_tasks.spawn(schedule_runtime::run_loop(Arc::clone(&state)));
         background_tasks.spawn(schedule_runtime::lifecycle::run_loop(Arc::clone(&state)));
         background_tasks.spawn(crate::workflow_graph::runtime::run_loop(Arc::clone(&state)));
@@ -329,6 +331,7 @@ impl PreparedControlPlane {
         background_tasks.spawn(crate::agent_conversation::continuation::run(Arc::clone(
             &state,
         )));
+        background_tasks.spawn(crate::phone_hub::host_when_active(Arc::clone(&state)));
         let mut connections = JoinSet::new();
         let mut listener_error = None;
         loop {
@@ -364,6 +367,9 @@ impl PreparedControlPlane {
         while connections.join_next().await.is_some() {}
         background_tasks.abort_all();
         while background_tasks.join_next().await.is_some() {}
+        // The relay link stops and is joined before the host lock goes, so a
+        // replacement's registration is the relay's route.
+        state.phone_hub.shutdown().await;
         let slack_retirement = state.slack.shutdown().await;
         let browser_retirement = state.browser.shutdown().await;
         state.store.close().await;
@@ -456,13 +462,18 @@ pub async fn prepare_with_agent_conversation_runtimes(
             activation_source != Some(current.generation.as_str())
                 || generation == current.generation
         }
+        // The generation lock below refuses a running owner, so this restart
+        // compares the recorded installation without its mount device numbers.
         Some(current) => {
             generation != current.generation
                 || current.schema_version != SERVICE_DESCRIPTOR_SCHEMA_VERSION
                 || current.build_id.as_deref() != Some(control_plane_build_id())
                 || activation_source != current.activation_source_generation.as_deref()
-                || current.control_plane_identity.as_ref() != Some(&control_plane_identity)
-                || !descriptor_hmux_identity_matches(current, &hmux_identity)
+                || !descriptor_records_installation(
+                    current,
+                    &control_plane_identity,
+                    &hmux_identity,
+                )
         }
     };
     if invalid_activation || invalid_transition {
@@ -626,9 +637,17 @@ pub async fn prepare_with_agent_conversation_runtimes(
             hmux_identity.clone(),
         ),
         browser: crate::browser_service::BrowserService::new(
-            backend_root,
+            backend_root.clone(),
             &descriptor.generation,
             &options.home,
+        ),
+        phone_hub: crate::phone_hub::PhoneHubService::new(
+            &options.home,
+            hmux_identity.clone(),
+            dure_agent_transcripts::TranscriptLocations::from_environment(),
+            dure_phone_hub::push::PushService::from_environment(),
+            backend_root,
+            &descriptor.generation,
         ),
         descriptor,
         canonical_descriptor_path: descriptor_path,
@@ -657,6 +676,7 @@ pub async fn prepare_with_agent_conversation_runtimes(
         workspace_acquirer: Arc::new(workspace_git::GitWorkspaceAcquirer::with_creation_owners(
             store.clone(),
         )),
+        pull_requests: crate::pull_requests::PullRequestService::on_path(),
         hmux_identity,
         projects_catalog_path,
         store,
@@ -665,14 +685,18 @@ pub async fn prepare_with_agent_conversation_runtimes(
         agent_conversation_runtimes,
         agent_conversations,
         agent_operations: agent_operation_lock::AgentOperationLocks::default(),
-        agent_runtime_changes: Default::default(),
+        run_links: Default::default(),
+        agent_runtime_changes: crate::agent_runtime_changes::topic(),
+        agent_manager_changes: crate::agent_manager::changes_topic(),
         agent_runtime_recovery_wake: Notify::new(),
+        native_recovery_watches: Default::default(),
         stable_runtime_requests: Default::default(),
         managed_rehost_recovery_wake: Notify::new(),
         goal_wakeup: Notify::new(),
         runtime_idle: idle::IdleRuntime::from_environment(),
         project_catalog_lock: Mutex::new(()),
         workflow_lock: Mutex::new(()),
+        agent_manager_lock: Mutex::new(()),
         request_slots: Arc::new(Semaphore::new(MAX_ACTIVE_REQUESTS)),
         subscription_slots: Arc::new(Semaphore::new(MAX_ACTIVE_SUBSCRIPTIONS)),
         connection_slots: Arc::new(Semaphore::new(MAX_ACTIVE_CONNECTIONS)),

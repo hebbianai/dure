@@ -50,12 +50,21 @@ const target: SharedAgentConversationTarget = {
 	},
 };
 beforeEach(() => {
+	// jsdom has no layout; expose a visible viewport to the real virtualizer.
+	vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(
+		function (this: HTMLElement) {
+			return this.hasAttribute("data-index") ? 32 : 600;
+		},
+	);
 	vi.clearAllMocks();
 	Element.prototype.scrollIntoView = vi.fn();
 	setLang("en");
 	useStore.setState({ accounts: [], terminalFontSize: 10 });
 	mocks.usage.mockResolvedValue(null);
-	mocks.accounts.mockResolvedValue([{ id: "work", name: "Team Work" }]);
+	mocks.accounts.mockResolvedValue({
+		choices: [{ id: "work", name: "Team Work" }],
+		choiceOf: (id: string) => id,
+	});
 	mocks.switchAccount.mockResolvedValue({
 		interactionProfile: "structured_protocol",
 		interactionSessionId: "replacement",
@@ -89,7 +98,24 @@ beforeEach(() => {
 				createdAtMs: 1,
 				updatedAtMs: 1,
 			},
-			rows: [],
+			// The failed turn the store's latest failure names; its recoveries
+			// sit under it.
+			rows: (
+				[
+					["start", { type: "lifecycle", state: "turn_started", detail: null }],
+					["failure", { type: "lifecycle", state: "turn_failed", detail: "usage_limit" }],
+				] as const
+			).map(([itemId, body], index) => ({
+				cursor: { epoch: "timeline", sequence: index + 1 },
+				item: {
+					itemId,
+					turnId: "turn",
+					clientMessageId: "message",
+					providerMessageId: null,
+					body,
+					createdAtMs: index + 1,
+				},
+			})),
 			liveText: [],
 			pendingRequests: [],
 			activeTurn: null,
@@ -121,7 +147,10 @@ beforeEach(() => {
 		dismissActionError: vi.fn(),
 	};
 });
-afterEach(cleanup);
+afterEach(() => {
+	cleanup();
+	vi.restoreAllMocks();
+});
 it("offers account switching without an IDE pane and sends retained input only on explicit resend", async () => {
 	render(<SharedAgentConversation target={target} />);
 	fireEvent.click(screen.getByRole("button", { name: "Switch account" }));
@@ -142,6 +171,25 @@ it("offers account switching without an IDE pane and sends retained input only o
 	expect(mocks.session.send).not.toHaveBeenCalled();
 	fireEvent.click(screen.getByRole("button", { name: "Resend last message" }));
 	expect(mocks.session.send).toHaveBeenCalledWith("Retained request");
+});
+it("marks and keeps the conversation's login when it runs on another ID of it", async () => {
+	// The CLI and the app registered one folder: one login, two IDs.
+	mocks.session.page!.binding.executionProfile = {
+		kind: "credential_reference",
+		reference_id: "claude-work",
+		credential_generation: "generation-work",
+	};
+	mocks.accounts.mockResolvedValue({
+		choices: [{ id: "work", name: "Team Work" }],
+		choiceOf: (id: string) => (id === "claude-work" ? "work" : id),
+	});
+	render(<SharedAgentConversation target={target} />);
+	fireEvent.click(screen.getByRole("button", { name: "Switch account" }));
+	const choice = await screen.findByRole("menuitem", { name: /Team Work/ });
+	expect(choice.querySelector(".text-status-run")).not.toBeNull();
+	fireEvent.click(choice);
+	await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+	expect(mocks.switchAccount).not.toHaveBeenCalled();
 });
 it("keeps the failure and conversation after a refused switch", async () => {
 	mocks.switchAccount.mockRejectedValue(

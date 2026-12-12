@@ -3,6 +3,7 @@ mod commands;
 pub(crate) use commands::resolve_channel_dure_payload;
 #[cfg(unix)]
 pub(crate) use commands::resolve_control_plane_companion;
+pub(crate) use dure_provider_adapter::cli_channel::DureChannelCommand;
 
 use hebbian_bounded_process::CommandSpec;
 use serde::{Deserialize, Serialize};
@@ -78,12 +79,6 @@ struct DureCliInstallFailureReceipt {
 struct DureCliInstallFailure {
     code: String,
     message: String,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct DureChannelCommand {
-    pub(crate) directory: PathBuf,
-    pub(crate) executable: PathBuf,
 }
 
 #[derive(Deserialize)]
@@ -385,44 +380,13 @@ fn canonicalize_optional(path: &Path, label: &str) -> Result<Option<PathBuf>, St
     }
 }
 
+/// The app channel's `dure` command, served by its verified launcher
+/// (`dure_provider_adapter::cli_channel`, which the control plane also uses).
 pub(crate) fn resolve_channel_dure_command(
     channel: &str,
     home: &Path,
 ) -> Result<Option<DureChannelCommand>, String> {
-    let install_root = channel_install_root(channel, home);
-    let Some(canonical_root) = canonicalize_optional(&install_root, "Dure CLI install root")?
-    else {
-        return Ok(None);
-    };
-    let directory = canonical_root.join("bin");
-    let Some(canonical_directory) =
-        canonicalize_optional(&directory, "Dure CLI command directory")?
-    else {
-        return Ok(None);
-    };
-    if canonical_directory != directory {
-        return Err("Dure CLI command directory escaped its channel install".to_string());
-    }
-    let launcher = canonical_root.join("launcher").join("dure.mjs");
-    let Some(canonical_launcher) = canonicalize_optional(&launcher, "Dure CLI launcher")? else {
-        return Ok(None);
-    };
-    if canonical_launcher != launcher {
-        return Err("Dure CLI launcher escaped its channel install".to_string());
-    }
-    let Some(executable) =
-        canonicalize_optional(&canonical_directory.join("dure"), "Dure CLI command")?
-    else {
-        return Ok(None);
-    };
-    if executable != canonical_launcher {
-        return Err("Dure CLI command bypassed its verified channel launcher".to_string());
-    }
-    validate_executable_file(&executable, "channel-pinned Dure launcher")?;
-    Ok(Some(DureChannelCommand {
-        directory: canonical_directory,
-        executable,
-    }))
+    dure_provider_adapter::cli_channel::channel_dure_command(&channel_install_root(channel, home))
 }
 
 pub(crate) fn validate_executable_file(path: &Path, label: &str) -> Result<(), String> {

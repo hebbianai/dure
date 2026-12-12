@@ -1,7 +1,9 @@
 use super::*;
+#[cfg(unix)]
+use crate::local_discovery::SecurityViolation;
 use crate::local_discovery::{
     ClaimLinkage, ExitedManifest, HostLifetimeIdentity, LocalEndpoint, LocalEndpointKind,
-    ManifestCommon, ManifestValidationError, SecurityViolation, SessionClass, SessionLookupKey,
+    ManifestCommon, ManifestValidationError, SessionClass, SessionLookupKey,
     SessionRetirementPolicy, StaleDiscoveryReason,
 };
 use crate::local_protocol::{
@@ -10,8 +12,8 @@ use crate::local_protocol::{
 #[cfg(feature = "session-host")]
 use crate::local_protocol::{ScreenSnapshot, ScreenSnapshotEncoding};
 use crate::provider_epoch::{
-    ExitTombstone, ProviderExitKind, SessionFailureCapsule, SessionFailurePhase,
-    SessionFailureRetryPosture,
+    ExitTombstone, ProviderExitDiagnostic, ProviderExitKind, SessionFailureCapsule,
+    SessionFailurePhase, SessionFailureRetryPosture,
 };
 #[cfg(feature = "session-host")]
 use crate::terminal_replay::{
@@ -250,8 +252,31 @@ fn exited_failure_capsule_is_bounded_and_matches_its_tombstone() {
         exit_code: Some(1),
         occurred_unix_ms: 4,
         retry_posture: SessionFailureRetryPosture::Never,
+        provider_diagnostic: Some(ProviderExitDiagnostic::from_stderr_tail(
+            Some(0),
+            None,
+            "Claude's last stderr line\n",
+            false,
+            str::to_owned,
+        )),
     });
     DiscoveryManifest::Exited(exited.clone())
+        .validate(&ManifestLimits::default())
+        .unwrap();
+
+    // A diagnostic outside this reader's bounds is held to them where it is
+    // read; it never costs the session its exit record.
+    let mut unbounded = exited.clone();
+    unbounded
+        .tombstone
+        .failure
+        .as_mut()
+        .unwrap()
+        .provider_diagnostic
+        .as_mut()
+        .unwrap()
+        .stderr_tail = "\u{1b}[2Jcleared".into();
+    DiscoveryManifest::Exited(unbounded)
         .validate(&ManifestLimits::default())
         .unwrap();
 
@@ -2503,6 +2528,7 @@ fn concurrent_registration_creators_cannot_overshoot_capacity() {
 
 #[path = "manifest_store_tests/creation_lookup.rs"]
 mod creation_lookup;
+#[cfg(windows)]
 #[path = "manifest_publication_tests.rs"]
 mod publication;
 

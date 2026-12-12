@@ -45,6 +45,13 @@ Function keys such as F5 are not supported.
 Printable keys must exist in the current ASCII-capable keyboard layout.
 Use type for Unicode text.
 
+type and key press keys as a keyboard does: each modifier is its own key
+press, and type presses each character's key in that layout (with Shift as
+needed). Other characters, such as other scripts, emoji and Option
+characters, go as Unicode text, which apps that read physical keys (web VNC
+and remote-desktop canvases) cannot receive. A remote session behind such a
+page can still lose fast input; inspect the result.
+
 Input needs Accessibility permission; screenshot needs Screen Recording.`;
 
 const COMMAND_OPTIONS = new Map([

@@ -14,7 +14,8 @@ import {
 } from "./accountSwitch";
 import type { HubSessions } from "./allSessions";
 import { t } from "./i18n";
-import type { HubProbeSession, SessionAccountOutcome } from "./ipc";
+import type { HubProbeSession } from "./ipc";
+import type { SessionAccountOutcome } from "./sessionAccountWire";
 import { DEFAULT_SETTINGS_PREFERENCES, saveSettingsPreferences } from "./settingsPreferences";
 
 function session(sessionId: string, overrides: Partial<HubProbeSession> = {}): HubProbeSession {

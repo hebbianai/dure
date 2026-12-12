@@ -7,7 +7,7 @@ import { readProviderCatalog } from "@/lib/ipc/providerCatalog";
 import type { Agent } from "@/types";
 
 vi.mock("@/lib/ipc/providerCatalog", () => ({
-	readProviderCatalog: vi.fn().mockResolvedValue([]),
+	readProviderCatalog: vi.fn().mockResolvedValue({ models: [] }),
 }));
 
 describe("provider catalog scope", () => {

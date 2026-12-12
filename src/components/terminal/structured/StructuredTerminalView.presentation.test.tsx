@@ -456,6 +456,59 @@ describe("StructuredTerminalView resize transaction", () => {
 		await waitFor(() => expect(mocks.detach).toHaveBeenCalledOnce());
 	});
 
+	it.each([
+		[
+			"exits",
+			() =>
+				new TextEncoder().encode(
+					JSON.stringify({
+						kind: "control",
+						body: {
+							kind: "exit",
+							payload: {
+								final_output_seq: "2",
+								exit_code: 1,
+								platform_status: null,
+								reason: "complete",
+							},
+						},
+					}),
+				),
+		],
+		[
+			"is closed for good",
+			() => closedRecord("hmux_session_gone", "session gone", "never"),
+		],
+	] as const)(
+		"shows a background pane's last frame when its session %s before the paint",
+		async (_end, lastRecord) => {
+			const onRecords = installAttachMock();
+			const view = renderTerminalView({ presentationRole: "background" });
+			await waitFor(() => expect(mocks.attach).toHaveBeenCalledOnce());
+			await deliverViewportFrame(onRecords[0], {
+				projectionRevision: 1n,
+				texts: ["still working"],
+			});
+			await deliverRecord(
+				onRecords[0],
+				viewportFrameRecord({
+					projectionRevision: 2n,
+					stateRevision: 2n,
+					throughOutputSeq: 2n,
+					texts: ["fatal: last words"],
+				}),
+			);
+			expect(visibleTerminalText(view.container)).toContain("still working");
+
+			await deliverRecord(onRecords[0], lastRecord());
+			await waitFor(() =>
+				expect(visibleTerminalText(view.container)).toContain(
+					"fatal: last words",
+				),
+			);
+		},
+	);
+
 	it("keeps reading while only the latest background frame waits for paint", async () => {
 		const onRecords = installAttachMock();
 		renderTerminalView({ presentationRole: "background" });

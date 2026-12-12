@@ -24,6 +24,9 @@ name = "hmux-runtime"
 path = "src/main.rs"
 
 [dependencies]
+# What a remote Claude's hook events say, read by the state-report broker with
+# the rules the desktop applies to local sessions (serde_json/std only).
+dure-provider-hooks = { path = "../../../crates/dure-app/provider-hooks" }
 fs2.workspace = true
 hmux-client = { path = "../hmux-client" }
 # The Host runs sessions, so it always needs a terminal core.

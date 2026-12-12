@@ -1,20 +1,21 @@
 import { spawnSync } from "node:child_process";
-import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { artifactDigest } from "../cli/lib/dure-cli-channel-launcher.mjs";
 import {
   createDiagnosticReport,
+  currentChannelLauncher,
   evaluateDiagnosticCheck,
   formatDiagnosticReport,
   inspectAppRuntime,
   inspectCliIdentity,
   parseDiagnosticRequirements,
   supportsHmuxCapability,
+  versionReport,
 } from "../cli/lib/runtime-diagnostics.mjs";
 import { dureCliVersionExpectation } from "./lib/dure-cli-version-test-fixture.mjs";
+import { selectLauncherVersion, writeLauncherVersion } from "./lib/dure-cli-launcher-test-fixture.mjs";
 import { scriptTestEnvironment } from "./lib/script-test-environment.mjs";
 
 const temporaryDirectories = [];
@@ -23,76 +24,6 @@ function temporaryDirectory(name) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), name));
   temporaryDirectories.push(directory);
   return directory;
-}
-
-function writeLauncherVersion({ buildId, executable, installRoot }) {
-  const versionRoot = path.join(installRoot, "versions", buildId);
-  const binaryRoot = path.join(versionRoot, "bin");
-  const libraryRoot = path.join(binaryRoot, "lib");
-  fs.mkdirSync(libraryRoot, { recursive: true });
-  const scriptPath = path.join(binaryRoot, "dure.mjs");
-  fs.writeFileSync(scriptPath, "#!/usr/bin/env node\n", { mode: 0o755 });
-  fs.symlinkSync("dure.mjs", path.join(binaryRoot, "dure"));
-  fs.copyFileSync(
-    path.resolve("cli/lib/dure-cli-channel-launcher.mjs"),
-    path.join(libraryRoot, "dure-cli-channel-launcher.mjs"),
-  );
-  const executablePath = fs.realpathSync(executable);
-  const executableDigest = crypto
-    .createHash("sha256")
-    .update(fs.readFileSync(executablePath))
-    .digest("hex");
-  const metadata = {
-    schemaVersion: 3,
-    buildId,
-    packageVersion: "0.1.4",
-    sourceDigest: crypto.createHash("sha256").update(buildId).digest("hex"),
-    command: "dure",
-    controlPlaneCommand:
-      process.platform === "win32"
-        ? "dure-control-plane.exe"
-        : "dure-control-plane",
-    compatibilityCommands: ["hebbian-ade", "hebbian-ide"],
-    bundle: {
-      schemaVersion: 2,
-      artifactDigest: artifactDigest(versionRoot),
-      app: { schemaVersion: 1, channel: "stable" },
-      controlPlane: { buildId: "dure-control-plane/v1-test" },
-      orchestration: {},
-      hmux: {
-        schemaVersion: 1,
-        channel: "stable",
-        buildId: "hmux-test-v1",
-        executablePath,
-        executableDigest,
-        runtimeExecutablePath: executablePath,
-        runtimeExecutableDigest: executableDigest,
-      },
-    },
-  };
-  fs.writeFileSync(
-    path.join(versionRoot, "install.json"),
-    `${JSON.stringify(metadata)}\n`,
-  );
-  return { scriptPath, versionRoot };
-}
-
-function selectLauncherVersion({ commandDirectory, installRoot, versionRoot }) {
-  const current = path.join(installRoot, "current");
-  const launcher = path.join(installRoot, "launcher", "dure.mjs");
-  const command = path.join(commandDirectory, "dure");
-  fs.mkdirSync(path.dirname(launcher), { recursive: true });
-  fs.mkdirSync(commandDirectory, { recursive: true });
-  fs.rmSync(current, { force: true });
-  fs.symlinkSync(path.relative(installRoot, versionRoot), current);
-  fs.copyFileSync(
-    path.join(versionRoot, "bin", "lib", "dure-cli-channel-launcher.mjs"),
-    launcher,
-  );
-  fs.chmodSync(launcher, 0o755);
-  fs.rmSync(command, { force: true });
-  fs.symlinkSync(launcher, command);
-  return { command, launcher };
 }
 
 afterEach(() => {
@@ -218,6 +149,57 @@ describe("Dure runtime diagnostics", () => {
     });
   });
 
+  it("names the source revision an installed build was made from", () => {
+    const revision = "efb019b368ba145fc98d718c022a49a944756da7";
+    const identityOf = (app) => {
+      const versionRoot = path.join(
+        temporaryDirectory("dure-cli-source-revision-"),
+        "versions",
+        "0.1.4+fixture",
+      );
+      const binary = path.join(versionRoot, "bin", "dure.mjs");
+      fs.mkdirSync(path.dirname(binary), { recursive: true });
+      fs.writeFileSync(binary, "#!/usr/bin/env node\n", { mode: 0o755 });
+      fs.writeFileSync(
+        path.join(versionRoot, "install.json"),
+        JSON.stringify({
+          schemaVersion: 3,
+          command: "dure",
+          packageVersion: "0.1.4",
+          buildId: "0.1.4+fixture",
+          ...(app === undefined ? {} : { bundle: { app } }),
+        }),
+      );
+      return inspectCliIdentity({ scriptPath: binary, environment: { PATH: "" } });
+    };
+
+    const bound = identityOf({ schemaVersion: 2, channel: "stable", sourceRevision: revision });
+    expect(bound.sourceRevision).toBe(revision);
+    expect(versionReport(bound)).toMatchObject({
+      packageVersion: "0.1.4",
+      buildId: "0.1.4+fixture",
+      sourceRevision: revision,
+    });
+    // A tag is not an exact source, and a build installed without a revision has none.
+    for (const app of [
+      { schemaVersion: 2, channel: "stable", sourceRevision: "v0.1.4" },
+      { schemaVersion: 1, channel: "stable" },
+      undefined,
+    ]) {
+      expect(versionReport(identityOf(app)).sourceRevision).toBeNull();
+    }
+  });
+
+  it("has no source revision when running from a checkout", () => {
+    const identity = inspectCliIdentity({
+      scriptPath: path.join(process.cwd(), "cli", "dure.mjs"),
+      environment: { PATH: "" },
+    });
+
+    expect(identity.installation).toBe("source");
+    expect(versionReport(identity).sourceRevision).toBeNull();
+  });
+
   it("recognizes the verified PATH launcher selecting the current payload", () => {
     const root = temporaryDirectory("dure-cli-launcher-diagnostics-");
     const installRoot = path.join(root, "share", "dure-cli");
@@ -319,6 +301,22 @@ describe("Dure runtime diagnostics", () => {
     expect(inspectCliIdentity({ scriptPath: old.scriptPath, environment: { ...environment, DURE_APP_CHANNEL: "dev-other" } }).channelLauncher).toBeNull();
     fs.appendFileSync(selected.launcher, "// tampered\n");
     expect(inspectCliIdentity({ scriptPath: old.scriptPath, environment }).channelLauncher).toBeNull();
+  });
+
+  it("names the channel's current CLI only to a script that is no longer it", () => {
+    const root = temporaryDirectory("dure-cli-current-launcher-");
+    const installRoot = path.join(root, "cli");
+    const executable = path.join(root, "hmux");
+    fs.writeFileSync(executable, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    const old = writeLauncherVersion({ buildId: "0.1.4+old", executable, installRoot });
+    const current = writeLauncherVersion({ buildId: "0.1.4+new", executable, installRoot });
+    const selected = selectLauncherVersion({ commandDirectory: path.join(root, "bin"), installRoot, versionRoot: current.versionRoot });
+    const environment = { HOME: root, DURE_APP_CHANNEL: "stable" };
+    expect(currentChannelLauncher(old.scriptPath, environment))
+      .toMatchObject({ path: fs.realpathSync(selected.launcher), buildId: "0.1.4+new" });
+    expect(currentChannelLauncher(current.scriptPath, environment)).toBeNull();
+    expect(currentChannelLauncher(path.resolve("cli/dure.mjs"), environment)).toBeNull();
+    expect(currentChannelLauncher(undefined, environment)).toBeNull();
   });
 
   it("fences the app descriptor and never emits its bearer token", async () => {

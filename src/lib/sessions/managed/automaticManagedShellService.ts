@@ -7,9 +7,10 @@ import {
 } from "@/lib/scheduling/maintenanceLaneInterval";
 import { hmuxManagedShellReady } from "@/lib/hmux/standalone/hmuxStandaloneRollout";
 import {
-	executeStandaloneHmuxRecovery,
-	inspectStandaloneHmuxRecovery,
-} from "@/lib/hmux/standalone/standaloneHmuxRecovery";
+	restoreStandaloneShell,
+	type StandaloneShellRestore,
+	standaloneShellPaneById,
+} from "@/lib/hmux/standalone/standaloneShellRestore";
 import { hmux } from "@/lib/ipc";
 import {
 	type AutomaticManagedShellCandidate,
@@ -21,6 +22,7 @@ import {
 	observeManagedControlPlane,
 } from "@/lib/sessions/managed/managedControlPlaneObservation";
 import {
+	type AutomaticStandaloneRebootRecoveryCandidate,
 	automaticManagedShellRebootRecoveryCandidates,
 	automaticStandaloneRebootRecoveryCandidates,
 } from "@/lib/sessions/managed/managedRebootRecovery";
@@ -31,12 +33,14 @@ import {
 	managedShellMigrationTargetBinding,
 	projectManagedShellMigrationLayout,
 } from "@/lib/sessions/managed/managedShellMigration";
-import { publishHmuxPaneHealthObservation } from "@/lib/terminal/hmuxPaneHealthStore";
+import { recoverPanesInTurn } from "@/lib/sessions/managed/recoverPanesInTurn";
+import { sessionHasAgent } from "@/lib/sessions/runtime/runningProvider";
 import { isTerminalPaneBindingV1 } from "@/lib/terminal/terminalBinding";
-import { hmuxPaneHealthId } from "@/lib/terminal/terminalHealth";
 import { mountedDockviewEntries } from "@/lib/workspace/dock/dockRegistry";
 import { panelsFromLayout } from "@/lib/workspace/layout/layoutLifecycle";
 import { publishLayoutPush } from "@/lib/workspace/layout/layoutPushChannel";
+import { paneActionPending } from "@/lib/workspace/pane/paneActionRegistry";
+import { runPaneRehost } from "@/lib/workspace/pane/paneRehost";
 import { useStore } from "@/store";
 
 const INITIAL_DELAY_MS = 2_000;
@@ -48,22 +52,6 @@ type Observation = ManagedControlPlaneObservation;
 
 function sourceKey(workspaceId: string, sessionId: string): string {
 	return JSON.stringify([workspaceId, sessionId]);
-}
-
-function publishPaneRecoveryState(
-	candidate: { desktopId: string; panelId: string },
-	state: "recovering" | "error",
-	reason: string,
-): void {
-	const paneHealthId = hmuxPaneHealthId(
-		candidate.desktopId,
-		candidate.panelId,
-	);
-	publishHmuxPaneHealthObservation(paneHealthId, {
-		kind: "connection",
-		state,
-		reason,
-	});
 }
 
 /** 주기 패스는 rehost 서비스와 exact 관측을 공유한다(짧은 TTL). promote의
@@ -156,11 +144,7 @@ function candidates(
 			sourceConsumerCount:
 				consumerCounts.get(sourceKey(binding.workspaceId, binding.sessionId)) ??
 				0,
-			agentDetected: Boolean(
-				state.sessionAgentPin[binding.sessionId] ??
-					state.sessionAgent[binding.sessionId] ??
-					state.agents.some((agent) => agent.sessionId === binding.sessionId),
-			),
+			agentDetected: sessionHasAgent(binding.sessionId, state),
 			desktopVisible:
 				observation.visibleDesktopIds.has(desktopId) ||
 				mountedDesktopIds.has(desktopId),
@@ -229,133 +213,111 @@ async function promote(
 	await retryPendingMigration(payload);
 }
 
+function rebootStaleManagedShells(observation: Observation) {
+	const { agents, layouts, sessionAgent } = useStore.getState();
+	return automaticManagedShellRebootRecoveryCandidates({
+		agents,
+		layouts,
+		sessionAgent,
+		sessions: observation.sessions,
+		visibleDesktopIds: observation.visibleDesktopIds,
+	});
+}
+
+function rebootStaleStandaloneShells(observation: Observation) {
+	const { agents, layouts, sessionAgent } = useStore.getState();
+	return automaticStandaloneRebootRecoveryCandidates({
+		agents,
+		layouts,
+		sessionAgent,
+		sessions: observation.sessions,
+		visibleDesktopIds: observation.visibleDesktopIds,
+	});
+}
+
+/** Bring one stale standalone shell back as the pane's one runtime
+ * replacement: its own recovery and its Rehost wait for it, and one already
+ * running wins. */
+async function restoreStaleStandaloneShell(
+	candidate: AutomaticStandaloneRebootRecoveryCandidate,
+): Promise<StandaloneShellRestore> {
+	const freshObservation = await observe({ maxAgeMs: 0 });
+	const current = freshObservation
+		? rebootStaleStandaloneShells(freshObservation).find(
+				(entry) => entry.identity === candidate.identity,
+			)
+		: undefined;
+	if (!current || paneActionPending(current.panelId, "rehost")) {
+		return "settled";
+	}
+	const pane = await standaloneShellPaneById(current.panelId);
+	return runPaneRehost(current.panelId, () =>
+		restoreStandaloneShell(pane, current.source),
+	);
+}
+
 async function recoverRebootStaleShells(
 	observation: Observation,
 	failedAt: Map<string, number>,
 ): Promise<boolean> {
-	const snapshot = useStore.getState();
-	const claimedSessionIds = new Set([
-		...snapshot.agents.map((agent) => agent.sessionId),
-		...Object.keys(snapshot.sessionAgent),
-		...Object.keys(snapshot.sessionAgentPin),
-	]);
-	const managedCandidates = automaticManagedShellRebootRecoveryCandidates({
-		layouts: snapshot.layouts,
-		sessions: observation.sessions,
-		visibleDesktopIds: observation.visibleDesktopIds,
-		claimedSessionIds,
-	});
-	const standaloneCandidates = automaticStandaloneRebootRecoveryCandidates({
-		layouts: snapshot.layouts,
-		sessions: observation.sessions,
-		visibleDesktopIds: observation.visibleDesktopIds,
-	});
 	const now = Date.now();
-	for (const candidate of [...managedCandidates, ...standaloneCandidates]) {
-		if (now - (failedAt.get(candidate.identity) ?? 0) < FAILURE_COOLDOWN_MS) {
-			continue;
-		}
-		publishPaneRecoveryState(
-			candidate,
-			"recovering",
-			"automatic_reboot_recovery",
-		);
-	}
+	const ready = ({ identity }: { identity: string }) =>
+		now - (failedAt.get(identity) ?? 0) >= FAILURE_COOLDOWN_MS;
 	let changed = false;
-	for (const candidate of managedCandidates) {
-		if (
-			Date.now() - (failedAt.get(candidate.identity) ?? 0) <
-			FAILURE_COOLDOWN_MS
-		) {
-			continue;
-		}
-		try {
-			const result = await tryUpgradeManagedHmuxShell(
-				{
-					targetPanelId: candidate.panelId,
-					confirmRestart: true,
-					forceRestart: true,
-					activate: false,
-				},
-				async () => {
-					const freshObservation = await observe({ maxAgeMs: 0 });
-					if (!freshObservation) return false;
-					const freshState = useStore.getState();
-					const freshClaimedSessionIds = new Set([
-						...freshState.agents.map((agent) => agent.sessionId),
-						...Object.keys(freshState.sessionAgent),
-						...Object.keys(freshState.sessionAgentPin),
-					]);
-					return automaticManagedShellRebootRecoveryCandidates({
-						layouts: freshState.layouts,
-						sessions: freshObservation.sessions,
-						visibleDesktopIds: freshObservation.visibleDesktopIds,
-						claimedSessionIds: freshClaimedSessionIds,
-					}).some((entry) => entry.identity === candidate.identity);
-				},
-			);
-			if (!result) continue;
-			failedAt.delete(candidate.identity);
-			changed = true;
-		} catch (error) {
-			publishPaneRecoveryState(
-				candidate,
-				"error",
-				"automatic_managed_shell_recovery_failed",
-			);
-			failedAt.set(candidate.identity, Date.now());
-			console.warn("[automatic managed-shell reboot recovery]", {
-				error,
-				identity: candidate.identity,
-				panelId: candidate.panelId,
-			});
-		}
-	}
-
-	for (const candidate of standaloneCandidates) {
-		if (
-			Date.now() - (failedAt.get(candidate.identity) ?? 0) <
-			FAILURE_COOLDOWN_MS
-		) {
-			continue;
-		}
-		try {
-			const freshObservation = await observe({ maxAgeMs: 0 });
-			const current = freshObservation
-				? automaticStandaloneRebootRecoveryCandidates({
-						layouts: useStore.getState().layouts,
-						sessions: freshObservation.sessions,
-						visibleDesktopIds: freshObservation.visibleDesktopIds,
-					}).find((entry) => entry.identity === candidate.identity)
-				: undefined;
-			if (!current) continue;
-			const inspection = await inspectStandaloneHmuxRecovery(current.panelId);
-			if (
-				!inspection ||
-				inspection.source.desktopId !== current.desktopId ||
-				inspection.source.panelId !== current.panelId ||
-				inspection.source.sessionId !== current.source.sessionId ||
-				inspection.source.workspaceId !== current.source.workspaceId
-			) {
-				continue;
+	await recoverPanesInTurn(
+		rebootStaleManagedShells(observation).filter(ready),
+		"automatic_reboot_recovery",
+		async (candidate, fail) => {
+			try {
+				const result = await tryUpgradeManagedHmuxShell(
+					{
+						targetPanelId: candidate.panelId,
+						confirmRestart: true,
+						forceRestart: true,
+						activate: false,
+					},
+					async () => {
+						const freshObservation = await observe({ maxAgeMs: 0 });
+						if (!freshObservation) return false;
+						return rebootStaleManagedShells(freshObservation).some(
+							(entry) => entry.identity === candidate.identity,
+						);
+					},
+				);
+				if (!result) return;
+				failedAt.delete(candidate.identity);
+				changed = true;
+			} catch (error) {
+				fail("automatic_managed_shell_recovery_failed");
+				failedAt.set(candidate.identity, Date.now());
+				console.warn("[automatic managed-shell reboot recovery]", {
+					error,
+					identity: candidate.identity,
+					panelId: candidate.panelId,
+				});
 			}
-			await executeStandaloneHmuxRecovery(inspection);
-			failedAt.delete(candidate.identity);
-			changed = true;
-		} catch (error) {
-			publishPaneRecoveryState(
-				candidate,
-				"error",
-				"automatic_standalone_recovery_failed",
-			);
-			failedAt.set(candidate.identity, Date.now());
-			console.warn("[automatic standalone reboot recovery]", {
-				error,
-				identity: candidate.identity,
-				panelId: candidate.panelId,
-			});
-		}
-	}
+		},
+	);
+	await recoverPanesInTurn(
+		rebootStaleStandaloneShells(observation).filter(ready),
+		"automatic_reboot_recovery",
+		async (candidate, fail) => {
+			try {
+				if ((await restoreStaleStandaloneShell(candidate)) === "restored") {
+					failedAt.delete(candidate.identity);
+					changed = true;
+				}
+			} catch (error) {
+				fail("automatic_standalone_recovery_failed");
+				failedAt.set(candidate.identity, Date.now());
+				console.warn("[automatic standalone reboot recovery]", {
+					error,
+					identity: candidate.identity,
+					panelId: candidate.panelId,
+				});
+			}
+		},
+	);
 	return changed;
 }
 

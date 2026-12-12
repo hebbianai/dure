@@ -655,13 +655,20 @@ pub struct AnswerRecord {
     pub answer: DecisionAnswer,
     pub answered_at_ms: i64,
     pub idempotency_key: String,
+    /// Who the answer was given for, as the hosting service recorded it, the
+    /// way a Message records its sender. `answered_by` is the participant
+    /// the Decision's audience grants, which is the same for the lead and
+    /// for a person answering in the app. Answers recorded without one, and
+    /// every answer recorded before answers had senders, have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender: Option<InteractionSender>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case", tag = "state")]
 pub enum DecisionState {
     Open,
-    Answered { receipt: AnswerRecord },
+    Answered { receipt: Box<AnswerRecord> },
 }
 
 /// Who an interaction was sent for, as the hosting service recorded it. The
@@ -696,6 +703,16 @@ impl InteractionSender {
         }
         if let Some(key) = &self.replace_key {
             validate_plain_text("sender.replaceKey", key, MAX_REPLACE_KEY_BYTES, false)?;
+        }
+        Ok(())
+    }
+
+    /// An answer's sender: any valid sender without a replace key, since an
+    /// answer replaces nothing.
+    pub fn validate_for_answer(&self) -> Result<(), ValidationError> {
+        self.validate()?;
+        if self.replace_key.is_some() {
+            return Err(invalid("sender.replaceKey", "unsupported"));
         }
         Ok(())
     }
@@ -804,6 +821,17 @@ impl InteractionRecord {
         }
     }
 
+    /// The answer a Decision was given, once it has one.
+    pub fn answer(&self) -> Option<&AnswerRecord> {
+        match self {
+            Self::Decision {
+                state: DecisionState::Answered { receipt },
+                ..
+            } => Some(receipt.as_ref()),
+            _ => None,
+        }
+    }
+
     /// Whether this Message supersedes `earlier`, and how. Both come from the
     /// same sender (the same Agent, label and replace key) with an Agent the
     /// service resolved from its Session, and go to the same Dispatch for
@@ -865,6 +893,9 @@ impl InteractionRecord {
             }
             if let DecisionState::Answered { receipt } = state {
                 receipt.answered_by.validate()?;
+                if let Some(sender) = &receipt.sender {
+                    sender.validate_for_answer()?;
+                }
                 validate_idempotency_key(&receipt.idempotency_key)?;
                 validate_timestamp("answeredAtMs", receipt.answered_at_ms)?;
                 response.validate_answer(&receipt.answer)?;

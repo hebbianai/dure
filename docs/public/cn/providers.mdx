@@ -52,7 +52,7 @@ Dure 使用你安装的编码智能体 CLI 和提供商账户。模型、认证�
 
 切换账户可能重启提供商进程并恢复对话。请查看切换提示和登录要求；移动面板不会切换账户。远程项目还需要在[远程主机](/cn/remote-and-ssh)上配置提供商。
 
-在无界面服务器上，请在该主机上用提供商自己的 CLI 登录，并指向 `~/.dure/accounts` 下类似 `codex-work` 的目录，同时确保这两个文件夹不对其他用户开放（`chmod 700`）。然后运行 `dure accounts register codex --dir codex-work --backend SERVER`。目录名即账户 ID，重复运行该命令 ID 不变。Dure 不会代为登录，也不会在机器之间复制凭据，这样注册的账户暂时不会显示在桌面账户列表中。运行 `dure accounts help` 可查看确切的登录命令。要在不注册的情况下使用服务器上的提供商默认登录，请运行 `dure runs switch-account RUN --account default --confirm-restart`。
+在无界面服务器上，请在该主机上用提供商自己的 CLI 登录，并指向 `~/.dure/accounts` 下类似 `codex-work` 的目录，同时确保这两个文件夹不对其他用户开放（`chmod 700`）。然后运行 `dure accounts register codex --dir codex-work --backend SERVER`。目录名即账户 ID，重复运行该命令 ID 不变。之后运行 `dure accounts list --backend SERVER` 可查看每个已注册的登录、它在该主机上是否已登录以及用量。Dure 不会代为登录，也不会在机器之间复制凭据。注册在运行桌面应用的这台电脑的后端上的登录，会在打开 **Settings → AI provider accounts**、新建智能体对话框或智能体的账户菜单时加入该应用的账户列表；注册在其他服务器上的登录暂时不会显示。运行 `dure accounts help` 可查看确切的登录命令。要在不注册的情况下使用服务器上的提供商默认登录，请运行 `dure runs switch-account RUN --account default --confirm-restart`。
 
 ## 查看使用量和限额
 
@@ -60,10 +60,12 @@ Claude 和 Codex 使用量控件显示提供商返回的限额和重置时间。
 
 在 **Settings → General → 自动账户恢复 · Beta** 中配置所选服务器的恢复功能。选择提供商，启用恢复，勾选允许服务器使用的账户并保存。对于支持的 Chat 对话，即使关闭所有 Dure 窗口，服务器也能切换账户并继续原来的请求。加入共享工作区不会自动提供您的个人账户。
 
+恢复会把每个代理的工作留在其组织内。它只会把代理移到提供方报告与代理当前账户属于同一组织（Claude 的组织、Codex 的 ChatGPT 工作区）的账户，或在两个不属于任何公司的个人套餐账户（Claude Free、Pro 或 Max；ChatGPT Free、Go、Plus 或 Pro）之间移动。团队、企业、商业或教育套餐的账户只在自己的组织内移动；提供方未报告的组织或套餐视为不同的组织。`dure recovery get` 会显示每个账户的组织和套餐。要允许跨组织移动，请用 `dure recovery put … --groups` 把这些账户放进同一个恢复组。要让某个代理固定使用其账户，请用 `dure run --no-recovery` 启动它，或运行 `dure runs recovery NAME off`。被拒绝的移动会让代理留在原账户上，`dure recovery status` 会说明原因。移动后的终端代理会被告知它离开的账户和组织，以及现在使用的账户和组织。
+
 **在上限重置后继续**（Claude 和 Codex）适用于没有可切换账户的情况，包括只有一个账户时，以及池中其他账户均已退出登录或与失败的账户为同一登录时。如果提供方报告了上限的重置时间，服务器会在重置几分钟后将同一请求继续一次，即使关闭所有 Dure 窗口也会继续。Chat 中失败的轮次会显示继续的时间。终端代理使用其账户用量计最后记录的重置时间，并在同一终端中收到一条继续的提示。等待期间，侧边栏中该代理的行会显示继续的时间，且不计入 Needs you。如果届时上限仍然生效，恢复会停止，对话将等待你处理；不会第二次等待。
 
 优先使用近期用量仍有余量的账户；用量未知或过期不会阻止尝试已允许的账户。失败或结果不确定的尝试会保持可见，不会盲目重发。之后的人类输入优先。仍可手动切换账户，身份验证失败需要处理。
 
-使用 `dure recovery get codex --backend SERVER --json` 查看策略和已注册的账户，使用 `dure recovery status AGENT_ID --backend SERVER --json` 查看恢复结果，使用 `dure recovery waits --backend SERVER` 列出正在等待重置的代理。`dure ls` 的 `CONTINUES` 列显示每个等待中的代理何时继续。运行 `dure recovery help` 可了解指定版本的设置修改和可选用量观测。这些命令直接连接所选服务器。
+使用 `dure recovery get codex --backend SERVER --json` 查看策略和已注册的账户，使用 `dure recovery status NAME --backend SERVER --json` 查看恢复结果，使用 `dure recovery waits --backend SERVER` 列出正在等待重置的代理。`dure ls` 的 `CONTINUES` 列显示每个等待中的代理何时继续。运行 `dure recovery help` 可了解指定版本的设置修改和可选用量观测。这些命令直接连接所选服务器。
 
 默认提供商和权限选项在 **Settings → General**。按实际任务选择权限；[worktree 不是沙箱](/cn/current-limits#文件分离与权限)。

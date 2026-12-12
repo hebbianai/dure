@@ -28,13 +28,15 @@ pub mod browser_tracing;
 pub mod browser_workspace;
 pub mod discovery;
 pub mod exit;
+pub mod provider_exit_diagnostic;
 pub mod transport;
 
 mod frame_codec;
 mod handshake;
 #[doc(hidden)]
 pub mod json_bytes;
-pub(crate) mod json_u64;
+#[doc(hidden)]
+pub mod json_u64;
 mod session_identity;
 mod terminal_default_colors;
 mod terminal_frames;
@@ -57,8 +59,9 @@ pub use terminal_frames::{
     AgentStateReportCausality, AgentStateReportObservationFence, AgentStateReportOutcome,
     AgentStateReportReceipt, AgentTurnFailure, ControlReceipt, ControlReceiptState, ControlRelease,
     ControlRequest, Detach, ErrorCode, ErrorFrame, ExecutionLocation, ExecutionLocationProjection,
-    ExecutionLocationSource, Exit, HeldAgentPromptsProjection, HeldDraftProjection, Input,
-    InputReceipt, InputReceiptState, MAX_HELD_DRAFT_PREVIEW_CHARS,
+    ExecutionLocationSource, Exit, HeldAgentPromptsProjection, HeldDraftProjection,
+    HeldMessageSender, HeldMessages, Input, InputReceipt, InputReceiptState,
+    MAX_HELD_DRAFT_PREVIEW_CHARS, MAX_HELD_MESSAGE_SENDER_BYTES, MAX_HELD_MESSAGE_SENDERS,
     ManagedAuthorizationGrantReceipt, ManagedAuthorizationGrantRequest, ManagedProviderStop,
     ManagedProviderStopConversationFence, ManagedProviderStopQuiescenceFence,
     ManagedProviderStopReceipt, ManagedProviderStopReceiptState, OperationReceiptReason,

@@ -256,10 +256,10 @@ it.each([false, true])("prints named dormant recovery without a native executabl
     ...(confirmed ? ["--confirm-restart"] : [])]);
   expect(output.code, output.stderr).toBe(0);
   expect(output.stdout).toContain(confirmed ? "wake completed" : "dormant runtime");
-  expect(output.stdout).toContain("Wake: dure 'runtime' 'wake' 'agent-1'");
-  expect(output.stdout).toContain("'--expected-revision' '3'");
-  expect(output.stdout).toContain("'--idempotency-key'");
-  expect(output.stdout).toContain("Status: dure 'runtime' 'get' 'agent-1'");
+  expect(output.stdout).toContain("Wake: dure runtime wake agent-1");
+  expect(output.stdout).toContain("--expected-revision 3");
+  expect(output.stdout).toContain("--idempotency-key");
+  expect(output.stdout).toContain("Status: dure runtime get agent-1");
   expect(output.stdout).not.toContain("Publish:");
   expect(calls.map((request) => request.operation)).toEqual([
     "agent_runtime.projection.inspect", ...(confirmed ? ["agent_runtime.wake"] : []),
@@ -450,7 +450,7 @@ it("continues a natively completed restart Hmux holds instead of starting anothe
   const preview = await runCommand(previewArgs.filter((arg) => arg !== "--json"));
   expect(preview.code, preview.stderr).toBe(0);
   expect(preview.stdout).toContain("Hmux already restarted this Agent (operation operation-held), but its binding is not published yet.");
-  expect(preview.stdout).toContain("Finish: dure 'hmux' 'rehost' 'finish' 'agent-1' '--from-session' 'runtime-native-1'");
+  expect(preview.stdout).toContain("Finish: dure hmux rehost finish agent-1 --from-session runtime-native-1");
   expect(preview.stdout).not.toContain("Start:");
   const output = await runCommand([...previewArgs, "--confirm-restart"]);
   expect(output.code, output.stderr).toBe(0);
@@ -707,7 +707,7 @@ it.each([false, true])("relaunches a Chat Agent through the backend's recover wi
   expect(output.stdout).toContain(confirmed ? "agent-1: recover completed (conversation conversation-1)" : "Preview: agent-1 (Chat runtime)");
   expect(output.stdout).toContain(confirmed ? "Its provider had ended. The backend relaunched it on the same conversation."
     : "Nothing was started or reserved.");
-  expect(output.stdout).toContain("Recover: dure 'runs' 'resume' 'agent-1' '--confirm-restart' '--backend' 'fixture' '--json'");
+  expect(output.stdout).toContain("Recover: dure runs resume agent-1 --confirm-restart --backend fixture --json");
   expect(calls.map((request) => request.operation)).toEqual([
     "agent_runtime.projection.inspect", ...(confirmed ? ["agent_conversation.recover"] : []),
   ]);
@@ -737,7 +737,7 @@ it("names a missing Agent's recovery path and lists every same-named Agent with 
   const missing = await runCommand(previewArgs.filter((arg) => arg !== "--json"));
   expect(missing.code).toBe(1);
   expect(missing.stderr).toContain("rehost_name_not_found: No Agent named project/worker");
-  expect(missing.stderr).toContain("dure runs resume <agent-id>");
+  expect(missing.stderr).toContain("dure runs resume <name>");
 
   writeRegistry(root, [projectedAgent, { ...projectedAgent, id: "agent-2", sessionId: "session-2" },
     { ...projectedAgent, id: "agent-3", project: "elsewhere", sessionId: "session-3" }]);
@@ -750,7 +750,7 @@ it("names a missing Agent's recovery path and lists every same-named Agent with 
   ] } });
   const text = await runCommand(["hmux", "rehost", "--name", "worker", "--backend", "fixture"]);
   expect(text.stderr).toContain("3 Agents match worker");
-  expect(text.stderr).toContain("dure 'runs' 'resume' 'agent-2'");
+  expect(text.stderr).toContain("dure runs resume agent-2");
   expect(calls).toEqual([]);
 });
 
@@ -771,7 +771,7 @@ it.each([false, true])("restarts a stopped Agent through the backend transition 
     ...(confirmed ? ["--confirm-restart"] : [])]);
   expect(output.code, output.stderr).toBe(0);
   expect(output.stdout).toContain(confirmed ? "agent-1: restart completed" : "Preview: agent-1 (stopped runtime)");
-  expect(output.stdout).toContain("Restart: dure 'runtime' 'switch' 'agent-1' 'terminal' '--expected-revision' '4'");
+  expect(output.stdout).toContain("Restart: dure runtime switch agent-1 terminal --expected-revision 4");
   expect(calls.map((request) => request.operation)).toEqual([
     "agent_runtime.projection.inspect", ...(confirmed ? ["agent_runtime.transition"] : []),
   ]);

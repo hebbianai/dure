@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
+  agentMayRunOn,
+  agentSelector,
   ambiguousAgentsMessage,
   matchingAgents,
   qualifiedAgentName,
-  selectAgents,
 } from "../cli/lib/client-registry.mjs";
+import { savedClientPresentation, savedPane } from "./lib/dure-session-test-fixture.mjs";
 
 const agent = (id, name, project, sessionId = `session-${id}`) => ({ id, name, project, sessionId });
 
@@ -18,7 +20,6 @@ const registry = { agents: [live, stale, caller] };
 describe("name selection scoped to the caller's project", () => {
   it("selects the caller's own project's Agent for a name several projects share", () => {
     expect(matchingAgents(registry, "reviewer", { callerSessionId: "session-lead" })).toEqual([live]);
-    expect(selectAgents(registry, "reviewer", { callerSessionId: "session-lead" })).toEqual([live]);
   });
 
   it("keeps every match without a caller, or when the caller is not one registered Agent", () => {
@@ -43,7 +44,75 @@ describe("name selection scoped to the caller's project", () => {
 
   it("leaves a unique match and an exact Agent ID unchanged", () => {
     expect(matchingAgents(registry, "beta/reviewer", { callerSessionId: "session-lead" })).toEqual([stale]);
-    expect(selectAgents(registry, "agent-stale", { callerSessionId: "session-lead" })).toEqual([stale]);
+    expect(matchingAgents(registry, "agent-stale", { callerSessionId: "session-lead" })).toEqual([stale]);
+  });
+});
+
+describe("the name that selects one Agent again", () => {
+  it("is the name alone, or project/name when another Agent shares it", () => {
+    expect(agentSelector(registry, caller)).toBe("lead");
+    expect(agentSelector(registry, live)).toBe("alpha/reviewer");
+    expect(matchingAgents(registry, agentSelector(registry, live))).toEqual([live]);
+  });
+
+  it("is none when no name tells two Agents apart", () => {
+    const twin = agent("agent-twin", "reviewer", "alpha");
+    expect(agentSelector({ agents: [live, twin] }, live)).toBeUndefined();
+  });
+});
+
+describe("the backend the app's Agent list places an Agent on", () => {
+  const local = { profile: { id: "local", transport: { kind: "local" } } };
+  const devbox = { profile: { id: "devbox", transport: { kind: "ssh" } } };
+  it.each([
+    ["a terminal Agent", { runtimeBinding: { source: "ssh", hostId: "devbox" } }, false, true],
+    ["a Chat Agent", { interactionProfile: { kind: "structured_protocol", backendProfileId: "local" } }, true, false],
+    ["an Agent it places nowhere", {}, true, true],
+  ])("decides where %s can run", (_case, placed, onLocal, onDevbox) => {
+    expect(agentMayRunOn({ ...live, ...placed }, local)).toBe(onLocal);
+    expect(agentMayRunOn({ ...live, ...placed }, devbox)).toBe(onDevbox);
+  });
+});
+
+// An inbox message names its sender by Agent ID; a reply can use it as is (#1219).
+describe("Agent ID selection", () => {
+  it("selects the Agent with that exact ID", () => {
+    expect(matchingAgents(registry, "agent-live")).toEqual([live]);
+    expect(matchingAgents(registry, "agent-unknown")).toEqual([]);
+  });
+
+  it("puts an exact Agent ID before a name or Session ID that happens to equal it", () => {
+    const namesake = agent("agent-2", "agent-live", "beta", "agent-live");
+    expect(matchingAgents({ agents: [live, namesake] }, "agent-live")).toEqual([live]);
+  });
+});
+
+// The app's saved projection lists every Space's panes, mounted or not (#1211).
+describe("pane ID selection", () => {
+  const withPanes = {
+    ...registry,
+    clientPresentation: savedClientPresentation([
+      savedPane("pane-stale", { agentId: "agent-stale" }),
+      savedPane("pane-shell"),
+      savedPane("pane-gone", { agentId: "agent-removed" }),
+    ]),
+  };
+
+  it("selects the Agent a saved pane shows, even where its name is shared", () => {
+    expect(matchingAgents(withPanes, "pane-stale", { callerSessionId: "session-lead" })).toEqual([stale]);
+  });
+
+  it("selects nothing for a pane without an Agent, an Agent no longer listed or an unknown pane", () => {
+    expect(matchingAgents(withPanes, "pane-shell")).toEqual([]);
+    expect(matchingAgents(withPanes, "pane-gone")).toEqual([]);
+    expect(matchingAgents(withPanes, "pane-unknown")).toEqual([]);
+  });
+
+  it("leaves names first and ignores a projection the CLI cannot read", () => {
+    const named = { ...withPanes, agents: [...withPanes.agents, agent("agent-odd", "pane-stale", "alpha")] };
+    expect(matchingAgents(named, "pane-stale")).toEqual([named.agents[3]]);
+    const unreadable = { ...registry, clientPresentation: { ...withPanes.clientPresentation, schemaVersion: 99 } };
+    expect(matchingAgents(unreadable, "pane-stale")).toEqual([]);
   });
 });
 

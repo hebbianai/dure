@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
-import { LocalBackendError } from "../cli/lib/local-backend.mjs";
+import { LocalBackendError } from "../cli/lib/local-backend-error.mjs";
 import { collectSessionQuery } from "../cli/lib/session-query.mjs";
 import { sessionCursor } from "../cli/lib/session-cursor.mjs";
 import { collectSessionRead } from "../cli/lib/session-read.mjs";
@@ -436,6 +436,7 @@ describe("dure sessions list/show/read", () => {
       exitCode: 1,
       occurredUnixMs: "3000",
       retryPosture: "never",
+      providerDiagnostic: null,
     });
 
     const text = runCli(root, hmux, [
@@ -449,7 +450,95 @@ describe("dure sessions list/show/read", () => {
     expect(text.stdout).toContain(
       "provider_exited_before_conversation_identity (failure_0123456789abcdef)",
     );
+    expect(text.stdout).toContain(
+      "\nFailure: Managed provider exited with status 1 before conversation identity was established.",
+    );
+    expect(text.stdout).not.toContain("program exited");
   });
+
+  it.each([["sessions", "show"], ["inspect"]])(
+    "shows how the provider's program ended and its last stderr lines through %j",
+    (...command) => {
+      const root = temporaryRoot();
+      const failure = (providerDiagnostic) => ({
+        correlation_id: "failure_0123456789abcdef",
+        session_id: "session-1",
+        workspace_id: "workspace-1",
+        terminal_epoch: "terminal-1",
+        code: "provider_exited",
+        phase: "provider_runtime",
+        summary: "Managed provider exited with status 69.",
+        exit_kind: "provider_error",
+        exit_code: 69,
+        occurred_unix_ms: "3000",
+        retry_posture: "never",
+        provider_diagnostic: providerDiagnostic,
+      });
+      const exited = (providerDiagnostic) =>
+        hmuxSession(1, {
+          provider_id: "claude",
+          launch_program: "claude",
+          lifecycle: "exited",
+          manifestLifecycle: "exited",
+          effectiveLifecycle: "exited",
+          health: "exited",
+          exit: {
+            exit_code: 69,
+            platform_status: null,
+            reason: "provider exited with status 69",
+            kind: "providererror",
+          },
+          failure: failure(providerDiagnostic),
+          providerConversationIdentity: null,
+        });
+      const show = (providerDiagnostic, json) => {
+        const hmux = installHmuxStub(root, exited(providerDiagnostic));
+        const result = runCli(root, hmux, [
+          ...command,
+          "session-1",
+          "--workspace",
+          "workspace-1",
+          ...(json ? ["--json"] : []),
+        ]);
+        expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
+        return result.stdout;
+      };
+      const diagnostic = {
+        exit_code: 0,
+        signal: null,
+        stderr_tail: "connecting\nfatal: stream closed",
+        stderr_truncated: true,
+      };
+
+      expect(JSON.parse(show(diagnostic, true)).session.failure.providerDiagnostic).toEqual({
+        exitCode: 0,
+        signal: null,
+        stderrTail: "connecting\nfatal: stream closed",
+        stderrTruncated: true,
+      });
+      expect(show(diagnostic, false)).toContain([
+        "Failure: Managed provider exited with status 69.",
+        "The claude program exited with code 0.",
+        "Its last stderr lines (earlier ones left out):",
+        "  connecting",
+        "  fatal: stream closed",
+      ].join("\n"));
+      expect(show({
+        exit_code: null,
+        signal: "SIGKILL",
+        stderr_tail: "",
+        stderr_truncated: false,
+      }, false)).toContain([
+        "The claude program was ended by SIGKILL.",
+        "It wrote nothing to stderr.",
+      ].join("\n"));
+
+      // A malformed diagnostic leaves the failure, without it.
+      const malformed = JSON.parse(show({ ...diagnostic, stderr_tail: "\u001b[2Jcleared" }, true));
+      expect(malformed.session.failure.code).toBe("provider_exited");
+      expect(malformed.session.failure.providerDiagnostic).toBeNull();
+    },
+  );
 
   it("fails closed on mismatched projections and reports bounded truncation", () => {
     const root = temporaryRoot();

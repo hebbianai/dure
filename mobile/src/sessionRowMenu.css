@@ -107,6 +107,16 @@
   white-space: nowrap;
 }
 
+/* A switch's check, the home view menu's 12px glyph at the right. The box
+   stays when off, so the label never shifts as the switch flips. */
+.row-menu__check {
+  display: flex;
+  width: 16px;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+}
+
 .row-menu__item:active {
   background: var(--glass-chip);
 }

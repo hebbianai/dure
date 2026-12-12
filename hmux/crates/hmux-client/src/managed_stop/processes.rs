@@ -43,15 +43,19 @@ impl LocalSession {
             &current.session_id,
             &current.host_instance_id,
         );
-        // The kernel establishes colocation at connect, before Hello. A stuck
-        // or incompatible Host need not reply to prove which machine owns its
-        // processes; exact OS generations remain the signalling authority.
-        let transport = UnixSocketDialer::open_before(
+        // The kernel names the endpoint's listener at connect, before Hello,
+        // so a stuck or incompatible Host need not reply to prove which
+        // machine owns its processes. Only the exact Host listening there
+        // proves it: any process of this user can replace the socket file and
+        // answer at its path. Exact OS generations remain the signalling
+        // authority.
+        let attestation = UnixSocketDialer::attest_listener_before(
             Path::new(&current.endpoint.address),
             scope.clone(),
+            current.host_process.process_id,
             Some(Instant::now() + timeout),
         )?;
-        let colocation = transport.attestation.witness_for(&scope).map_err(|error| {
+        let colocation = attestation.witness_for(&scope).map_err(|error| {
             ClientError::transport("hmux_managed_stop_unwitnessed", error.to_string())
         })?;
         terminate_verified_process_session(colocation, &current)?;

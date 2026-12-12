@@ -554,6 +554,48 @@ impl RecoveryReservation {
         Ok(())
     }
 
+    /// Replace the plan of a pending operation whose recorded effects stay
+    /// valid under the new one. A checkpointed source stop receipt is kept; an
+    /// operation that already recorded its result cannot be re-planned.
+    pub fn replan_operation_payload(
+        &mut self,
+        canonical_payload: RecoveryOperationPayload,
+    ) -> Result<(), String> {
+        let canonical_payload = canonical_payload.into_inner();
+        let existing = self.operation_checkpoint().cloned().ok_or_else(|| {
+            "hmux_recovery_journal_invalid: operation payload is missing".to_string()
+        })?;
+        if existing.replacement_receipt.is_some() {
+            return Err(
+                "hmux_recovery_idempotency_conflict: a recorded result cannot be re-planned"
+                    .to_string(),
+            );
+        }
+        if existing.canonical_payload == canonical_payload {
+            return Ok(());
+        }
+        let mut candidate = self.record.clone();
+        if matches!(
+            self.fingerprint_binding,
+            FingerprintBinding::CanonicalPayload
+        ) {
+            candidate.request_fingerprint = request_fingerprint(&[&canonical_payload]);
+        }
+        candidate.state = RecoveryRecordState::Reserved {
+            resume_checkpoint: self.resume_checkpoint().cloned(),
+            operation_checkpoint: Some(RecoveryOperationCheckpoint {
+                canonical_payload,
+                ..existing
+            }),
+        };
+        let admission = acquire_admission_lock(&self.directory)?;
+        #[cfg(feature = "local-runtime")]
+        standalone_upgrade::admit_prepared(&admission, &self.directory, &candidate)?;
+        write_record_admitted(&admission, &self.directory, &self.record_path, &candidate)?;
+        self.record = candidate;
+        Ok(())
+    }
+
     pub fn checkpoint_resume(
         &mut self,
         checkpoint: RecoveryResumeCheckpoint,
@@ -715,6 +757,7 @@ pub fn reserve(
             canonical_payload: None,
             legacy_request_fingerprint: None,
             fingerprint_binding: FingerprintBinding::AdmittedRequest,
+            reopen_completed_outcome: None,
         },
         &|_| (),
     )
@@ -745,6 +788,38 @@ pub fn reserve_prepared_observed<G>(
     canonical_payload: Option<String>,
     observe: impl Fn(RecoveryReservationPhase) -> G,
 ) -> Result<RecoveryReservationState, String> {
+    reserve_prepared_with(discovery_root, identity, canonical_payload, None, observe)
+}
+
+/// Reserve like [`reserve_prepared_observed`], except that a completed record
+/// whose outcome is `no_effect_outcome` becomes a fresh reservation of
+/// `canonical_payload`. Name only an outcome that proves the operation changed
+/// nothing, such as a refusal before any effect: the next request is then
+/// admitted and validated against current state instead of replaying that
+/// refusal forever. Every other completion still replays exactly once.
+pub fn reserve_prepared_reopening_observed<G>(
+    discovery_root: &Path,
+    identity: PreparedRecoveryIdentity,
+    canonical_payload: String,
+    no_effect_outcome: &str,
+    observe: impl Fn(RecoveryReservationPhase) -> G,
+) -> Result<RecoveryReservationState, String> {
+    reserve_prepared_with(
+        discovery_root,
+        identity,
+        Some(canonical_payload),
+        Some(no_effect_outcome),
+        observe,
+    )
+}
+
+fn reserve_prepared_with<G>(
+    discovery_root: &Path,
+    identity: PreparedRecoveryIdentity,
+    canonical_payload: Option<String>,
+    reopen_completed_outcome: Option<&str>,
+    observe: impl Fn(RecoveryReservationPhase) -> G,
+) -> Result<RecoveryReservationState, String> {
     if let Some(payload) = canonical_payload.as_deref() {
         validate_operation_payload(payload)?;
     }
@@ -764,6 +839,7 @@ pub fn reserve_prepared_observed<G>(
             canonical_payload: canonical_payload.as_deref(),
             legacy_request_fingerprint: identity.legacy_request_fingerprint.as_deref(),
             fingerprint_binding: FingerprintBinding::CanonicalPayload,
+            reopen_completed_outcome,
         },
         &observe,
     )
@@ -2834,6 +2910,12 @@ fn open_private_new(path: &Path) -> Result<File, String> {
 
 fn open_private_existing(path: &Path, label: &str) -> Result<File, String> {
     private_storage::open_existing_file(path)
+        .map_err(|_| format!("hmux_recovery_journal_invalid: {label} is unreadable"))
+}
+
+/// Opens a file that a reader outside its lock can see atomically replaced.
+fn open_private_current(path: &Path, label: &str) -> Result<File, String> {
+    private_storage::open_current_file(path)
         .map_err(|_| format!("hmux_recovery_journal_invalid: {label} is unreadable"))
 }
 

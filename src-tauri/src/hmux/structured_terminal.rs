@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use hmux_client::{
     ClientError, ConnectionRecord, FrameBody, RetryDirective, SessionDescriptor, SessionSelector,
-    TerminalSurfaceAccess, TerminalSurfaceAttachment, TerminalSurfaceDetachHandle,
+    TerminalSurfaceAttachment, TerminalSurfaceDetachHandle,
     project_agent_identity as project_agent_identity_descriptor,
     project_agent_runtime_state as project_agent_runtime_state_descriptor,
     project_provider_conversation_identity as project_provider_conversation_identity_descriptor,
@@ -22,7 +22,9 @@ use tauri::{
     Manager, State, WebviewWindow,
 };
 
-use crate::structured_terminal_access::RequestedTerminalSurfaceAccess;
+use crate::structured_terminal_access::{
+    RequestedTerminalSurfaceAccess, StructuredTerminalDelivery,
+};
 use crate::AppState;
 
 use super::{
@@ -421,7 +423,7 @@ pub(crate) async fn hmux_structured_terminal_attach(
     let mut receipt = tauri::async_runtime::spawn_blocking(move || {
         let reservation =
             hmux.reserve_structured_terminal(observer_id, surface_id, webview)?;
-        hmux.attach_structured_terminal(reservation, session_id, workspace_id, access.into())
+        hmux.attach_structured_terminal(reservation, session_id, workspace_id, access)
     })
     .await
     .map_err(|error| {
@@ -476,12 +478,63 @@ pub(crate) fn hmux_structured_terminal_upstream(
         .structured_terminal_upstream(&observer_id, record)
 }
 
+/// The unsent text that holds this agent's prompts, as the Host counted it,
+/// for this pane's person to send or clear (`DraftResolutionInputIntent`).
+/// Only the pane's own terminal stream carries it, beside the runtime state
+/// rather than inside it: session listings, the store and the window mirror
+/// keep the count alone, so the person's text stays with the terminal it is
+/// in. `Debug` never prints the text.
+#[derive(Clone, Eq, PartialEq, Serialize)]
+struct ObserverHeldDraft {
+    /// Decimal, like every other u64 the frontend reads.
+    revision: String,
+    preview: String,
+}
+
+impl std::fmt::Debug for ObserverHeldDraft {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ObserverHeldDraft")
+            .field("revision", &self.revision)
+            .field("preview_chars", &self.preview.chars().count())
+            .finish()
+    }
+}
+
+fn held_draft(state: &hmux_client::AgentRuntimeStateDescriptor) -> Option<ObserverHeldDraft> {
+    if state.lifecycle != hmux_client::AgentRuntimeLifecycle::Running {
+        return None;
+    }
+    let draft = state.held_prompts.as_ref()?.draft.as_ref()?;
+    Some(ObserverHeldDraft {
+        revision: draft.revision.to_string(),
+        preview: draft.preview.clone(),
+    })
+}
+
+/// One pane-stream record of the agent's runtime state, with the draft that
+/// holds its prompts beside it.
+fn agent_runtime_state_record<'a>(
+    state: hmux_client::AgentRuntimeStateDescriptor,
+) -> AdapterRecord<'a> {
+    let held_draft = held_draft(&state).map(Box::new);
+    AdapterRecord::AgentRuntimeState {
+        state: project_agent_runtime_state(state),
+        held_draft,
+    }
+}
+
 #[derive(Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum AdapterRecord<'a> {
     Control { body: &'a FrameBody },
     AgentIdentity { identity: ObserverAgentIdentity },
-    AgentRuntimeState { state: ObserverAgentRuntimeState },
+    AgentRuntimeState {
+        state: ObserverAgentRuntimeState,
+        /// Boxed: few records carry one, and every record is this size.
+        #[serde(rename = "heldDraft", skip_serializing_if = "Option::is_none")]
+        held_draft: Option<Box<ObserverHeldDraft>>,
+    },
     WorkingDirectory {
         /// Explicit rename: the container's `rename_all` renames variants, not
         /// struct-variant fields.
@@ -507,12 +560,10 @@ fn project_control_record(body: &FrameBody) -> Result<AdapterRecord<'_>, String>
         FrameBody::AgentIdentity(identity) => AdapterRecord::AgentIdentity {
             identity: project_agent_identity(project_agent_identity_descriptor(identity.clone())),
         },
-        FrameBody::AgentRuntimeState(state) => AdapterRecord::AgentRuntimeState {
-            state: project_agent_runtime_state(project_agent_runtime_state_descriptor(
-                state.clone(),
-            )
-            .map_err(|error| format!("{}: {error}", error.code()))?),
-        },
+        FrameBody::AgentRuntimeState(state) => agent_runtime_state_record(
+            project_agent_runtime_state_descriptor(state.clone())
+                .map_err(|error| format!("{}: {error}", error.code()))?,
+        ),
         FrameBody::WorkingDirectory(projection) => AdapterRecord::WorkingDirectory {
             working_directory: project_working_directory(project_working_directory_descriptor(
                 projection.clone(),
@@ -564,6 +615,7 @@ struct StructuredTerminalPull {
     stop: Arc<AtomicBool>,
     ended: Arc<AtomicBool>,
     conversation_generation: Option<StructuredTerminalGenerationProof>,
+    delivery: StructuredTerminalDelivery,
 }
 
 struct StructuredTerminalPullState {
@@ -673,7 +725,7 @@ impl StructuredTerminalPull {
                 "hmux_structured_pull_retired: terminal surface is detached".to_string(),
             )
         })?;
-        match surface.read_delivery_record() {
+        match self.delivery.read(surface) {
             Ok(ConnectionRecord::TerminalState(record)) => Ok(StructuredTerminalPullRecord {
                 encoded: record,
                 terminal: false,
@@ -933,7 +985,7 @@ impl HmuxManager {
         reservation: StructuredTerminalReservation,
         session_id: String,
         workspace_id: Option<String>,
-        access: TerminalSurfaceAccess,
+        access: RequestedTerminalSurfaceAccess,
     ) -> Result<StructuredTerminalAttachReceipt, StructuredTerminalAttachFailure> {
         let validation = (|| {
             validate_identifier("session id", &session_id)?;
@@ -981,11 +1033,9 @@ impl HmuxManager {
                         .into(),
                 );
             }
-            let connection = session
-                .connect_with_options(TerminalSurfaceAttachment::connection_options(
-                    access,
-                    None,
-                ))?;
+            let connection = session.connect_with_options(
+                TerminalSurfaceAttachment::connection_options(access.surface_access(), None),
+            )?;
             let surface = TerminalSurfaceAttachment::from_connection(connection).map_err(|error| {
                 reservation.fail_cleanup(format!(
                     "hmux_structured_attach_negotiation_unconfirmed: {}: {error}",
@@ -996,6 +1046,7 @@ impl HmuxManager {
             self.attach_structured_terminal_surface(
                 &reservation,
                 surface,
+                access.delivery(),
                 pane_attachment,
                 Some(StructuredTerminalGenerationProof::new(session_descriptor)),
                 Some(session_summary),
@@ -1014,7 +1065,7 @@ impl HmuxManager {
         reservation: StructuredTerminalReservation,
         fence: SessionFence,
         ssh: SshExecConfig,
-        access: TerminalSurfaceAccess,
+        access: RequestedTerminalSurfaceAccess,
         on_host_attach: impl FnOnce() -> Result<(), String>,
     ) -> Result<StructuredTerminalAttachReceipt, StructuredTerminalAttachFailure> {
         let attach_guard = match reservation.begin_attach() {
@@ -1040,7 +1091,7 @@ impl HmuxManager {
                 fence.session_id.clone(),
                 fence.workspace_id.clone(),
             );
-            let surface = attach_terminal_surface_over_ssh(ssh, fence, access)
+            let surface = attach_terminal_surface_over_ssh(ssh, fence, access.surface_access())
             .map_err(|error| {
                 reservation.fail_cleanup(format!(
                     "hmux_structured_remote_attach_unconfirmed: {}: {error}",
@@ -1058,6 +1109,7 @@ impl HmuxManager {
             self.attach_structured_terminal_surface(
                 &reservation,
                 surface,
+                access.delivery(),
                 pane_attachment,
                 None,
                 None,
@@ -1075,6 +1127,7 @@ impl HmuxManager {
         &self,
         reservation: &StructuredTerminalReservation,
         surface: TerminalSurfaceAttachment,
+        delivery: StructuredTerminalDelivery,
         pane_attachment: PaneAttachmentIdentity,
         generation_proof: Option<StructuredTerminalGenerationProof>,
         session: Option<SessionSummary>,
@@ -1093,9 +1146,7 @@ impl HmuxManager {
                 })?);
             }
             if let Some(state) = surface.initial_agent_runtime_state().cloned() {
-                initial_records.push_back(encode_json(&AdapterRecord::AgentRuntimeState {
-                    state: project_agent_runtime_state(state),
-                })?);
+                initial_records.push_back(encode_json(&agent_runtime_state_record(state))?);
             }
             if let Some(working_directory) = surface.initial_working_directory().cloned() {
                 initial_records.push_back(encode_json(&AdapterRecord::WorkingDirectory {
@@ -1113,7 +1164,7 @@ impl HmuxManager {
                     },
                 )?);
             }
-            initial_records.extend(surface.initial_delivery_records().iter().cloned());
+            initial_records.extend(delivery.initial_terminal_records(&surface).iter().cloned());
             let upstream_handles = surface.upstream_handles();
             let interrupt = surface
                 .interrupt_handle()
@@ -1156,6 +1207,7 @@ impl HmuxManager {
             stop: Arc::clone(&stop),
             ended: Arc::new(AtomicBool::new(false)),
             conversation_generation: generation_proof.clone(),
+            delivery,
         };
         let failed_registry = Arc::downgrade(&self.structured_terminals);
         let failed_slot = reservation.slot.clone();
@@ -1715,6 +1767,58 @@ mod tests {
     }
 
     #[test]
+    fn the_pane_stream_carries_the_held_draft_beside_a_count_only_state() {
+        let held = AgentRuntimeStateProjection {
+            activity: AgentRuntimeActivity::Waiting,
+            held_prompts: Some(hmux_host::local_protocol::HeldAgentPromptsProjection {
+                count: 6,
+                since_unix_ms: 1_700_000_000_000,
+                draft: Some(hmux_host::local_protocol::HeldDraftProjection {
+                    revision: 9,
+                    preview: "fix the flaky test".into(),
+                }),
+                senders: Vec::new(),
+            }),
+            ..agent_runtime_state_projection(7)
+        };
+        let serialized = serde_json::to_value(
+            project_control_record(&FrameBody::AgentRuntimeState(held.clone()))
+                .expect("adapter record should project"),
+        )
+        .unwrap();
+        assert_eq!(
+            serialized["heldDraft"],
+            serde_json::json!({ "revision": "9", "preview": "fix the flaky test" })
+        );
+        assert_eq!(
+            serialized["state"]["heldPrompts"],
+            serde_json::json!({ "count": 6, "sinceUnixMs": 1_700_000_000_000_u64 }),
+            "the state the store keeps carries the count, never the text"
+        );
+        let AdapterRecord::AgentRuntimeState { held_draft, .. } =
+            project_control_record(&FrameBody::AgentRuntimeState(held)).unwrap()
+        else {
+            panic!("an agent runtime state record");
+        };
+        let rendered = format!("{:?}", held_draft.unwrap());
+        assert!(!rendered.contains("flaky"), "{rendered}");
+
+        // Without a counted draft, or once the agent stopped, there is none.
+        let exited = AgentRuntimeStateProjection {
+            lifecycle: AgentRuntimeLifecycle::Exited,
+            activity: AgentRuntimeActivity::Waiting,
+            ..agent_runtime_state_projection(8)
+        };
+        for state in [agent_runtime_state_projection(7), exited] {
+            let serialized = serde_json::to_value(
+                project_control_record(&FrameBody::AgentRuntimeState(state)).unwrap(),
+            )
+            .unwrap();
+            assert!(serialized.get("heldDraft").is_none());
+        }
+    }
+
+    #[test]
     fn initial_projection_data_is_not_duplicated_in_the_attach_receipt() {
         let receipt = StructuredTerminalAttachReceipt {
             terminal_epoch: "terminal-1".into(),
@@ -1811,7 +1915,7 @@ mod tests {
                     terminal_epoch: "terminal-1".into(),
                 },
                 ssh,
-                TerminalSurfaceAccess::Writer,
+                RequestedTerminalSurfaceAccess::Writer,
                 || Ok(()),
             )
             .unwrap_err();
@@ -1926,6 +2030,7 @@ mod tests {
             stop,
             ended: Arc::new(AtomicBool::new(false)),
             conversation_generation: None,
+            delivery: StructuredTerminalDelivery::Viewport,
         }
     }
 

@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
+	RecoveryHold,
 	RecoveryWait,
 	RecoveryWaits,
 	SignedOutSwitch,
@@ -15,6 +16,7 @@ import {
 	RECOVERY_FAILED_READS_KEPT,
 	RECOVERY_WAIT_REFRESH_MS,
 	recoveryWaitProfiles,
+	refreshAgentRecovery,
 } from "@/lib/agents/agentRecoveryWaitRuntime";
 import {
 	managedAgentFixture,
@@ -137,6 +139,77 @@ describe("recovery waits", () => {
 		});
 	});
 
+	it("says why a waiting Agent stays, only from its backend and only while it waits", () => {
+		const state = {
+			agents: [terminal("a"), terminal("b", "team"), chat("c", "team")],
+			projects: [project],
+		};
+		const held = (agentId: string, reason: RecoveryHold) => ({
+			agentId,
+			held: reason,
+		});
+		expect(
+			mergeRecoveryWaits(
+				state,
+				new Map([
+					[
+						"local",
+						report(
+							{
+								...lists([wait("a", 10)]),
+								// Another backend's hold never speaks for its Agent.
+								held: [held("a", "pinned"), held("c", "pinned")],
+							},
+							["a"],
+						),
+					],
+					[
+						"team",
+						report(
+							{
+								...lists([wait("c", 30)]),
+								// A hold without a wait says nothing a row shows.
+								held: [held("b", "pinned"), held("c", "other_organization")],
+							},
+							["b", "c"],
+						),
+					],
+				]),
+			),
+		).toEqual({
+			waits: { a: 10, c: 30 },
+			signedOutSwitches: {},
+			unknown: {},
+			held: { a: "pinned", c: "other_organization" },
+		});
+	});
+
+	it("knows each Agent's pin only from a backend that lists them", () => {
+		const state = {
+			agents: [terminal("a"), terminal("b"), chat("c", "team")],
+			projects: [project],
+		};
+		expect(
+			mergeRecoveryWaits(
+				state,
+				new Map([
+					[
+						"local",
+						// Another backend's pin never speaks for its Agent.
+						report({ ...lists([]), pinned: ["a", "c"] }, ["a", "b"]),
+					],
+					// A backend that predates the list says nothing either way.
+					["team", report(lists([]), ["c"])],
+				]),
+			),
+		).toEqual({
+			waits: {},
+			signedOutSwitches: {},
+			unknown: {},
+			pinned: { a: true, b: false },
+		});
+	});
+
 	it("knows nothing yet for an Agent its backend has not answered for", () => {
 		const state = {
 			agents: [terminal("a"), terminal("b"), chat("c", "team")],
@@ -176,6 +249,7 @@ describe("installAgentRecoveryWaitRuntime", () => {
 	function harness(initial: { agents: Agent[]; projects: Project[] }) {
 		let state = initial;
 		const listeners = new Set<() => void>();
+		const refreshes = new Set<(profileId: string) => void>();
 		const published: AgentRecoveryFacts[] = [];
 		const readWaits = vi.fn<(profileId: string) => Promise<RecoveryWaits>>();
 		const deps: AgentRecoveryWaitRuntimeDependencies = {
@@ -186,6 +260,10 @@ describe("installAgentRecoveryWaitRuntime", () => {
 			},
 			readWaits,
 			publish: (facts) => published.push(facts),
+			subscribeRefresh: (listener) => {
+				refreshes.add(listener);
+				return () => refreshes.delete(listener);
+			},
 			setInterval: (listener, ms) => setInterval(listener, ms),
 			clearInterval: (timer) => clearInterval(timer),
 		};
@@ -196,6 +274,9 @@ describe("installAgentRecoveryWaitRuntime", () => {
 			change(next: typeof initial) {
 				state = next;
 				for (const listener of listeners) listener();
+			},
+			refresh(profileId: string) {
+				for (const listener of refreshes) listener(profileId);
 			},
 		};
 	}
@@ -334,6 +415,52 @@ describe("installAgentRecoveryWaitRuntime", () => {
 			"team",
 		]);
 		stop();
+	});
+
+	/** #1329: a pin set from the phone shows on its row and switch at once,
+	 * not at the next refresh. */
+	it("reads a backend again when asked, after a read already under way", async () => {
+		vi.useFakeTimers();
+		const run = harness({
+			agents: [terminal("a"), chat("c", "team")],
+			projects: [project],
+		});
+		run.readWaits.mockResolvedValue({ ...lists([]), pinned: [] });
+		const stop = installAgentRecoveryWaitRuntime(run.deps);
+		await settle();
+		expect(last(run.published)?.pinned).toEqual({ a: false, c: false });
+		run.readWaits.mockClear();
+
+		run.readWaits.mockResolvedValue({ ...lists([]), pinned: ["a"] });
+		run.refresh("local");
+		await settle();
+		expect(run.readWaits.mock.calls).toEqual([["local"]]);
+		expect(last(run.published)?.pinned).toEqual({ a: true, c: false });
+
+		// A read that began before the change may carry the old pin, so one
+		// more follows it; a backend that owns no Agent here is not read.
+		run.readWaits.mockClear();
+		run.readWaits.mockResolvedValue({ ...lists([]), pinned: [] });
+		let answer: (lists: RecoveryWaits) => void = () => {};
+		run.readWaits.mockImplementationOnce(
+			() => new Promise((resolve) => (answer = resolve)),
+		);
+		run.refresh("local");
+		run.refresh("local");
+		run.refresh("elsewhere");
+		await settle();
+		// The read under way answers with the pin as it was before.
+		answer({ ...lists([]), pinned: ["a"] });
+		await settle();
+		expect(run.readWaits.mock.calls).toEqual([["local"], ["local"]]);
+		await settle();
+		expect(last(run.published)?.pinned).toEqual({ a: false, c: false });
+
+		stop();
+		run.readWaits.mockClear();
+		refreshAgentRecovery("local");
+		run.refresh("local");
+		expect(run.readWaits).not.toHaveBeenCalled();
 	});
 });
 

@@ -1,18 +1,20 @@
-//! Read-only provider login status and display identity (email and plan).
+//! Read-only provider login status and display identity (email and plan),
+//! the login Claude Code stored for a config directory, and stamps of where a
+//! login is stored, which tell when it changed.
 //!
 //! Only authentication state and display-safe identity fields cross IPC;
-//! outbound credential transfers keep tokens inside the native adapter.
-//! Missing credentials are distinct from unreadable or unknown formats so the
-//! UI offers login only when unauthenticated state is confirmed.
+//! stored logins and outbound credential transfers keep tokens inside the
+//! native adapter. Missing credentials are distinct from unreadable or
+//! unknown formats so the UI offers login only when unauthenticated state is
+//! confirmed.
 
 use base64::Engine as _;
-use serde::Serialize;
 #[cfg(target_os = "macos")]
-use sha2::{Digest as _, Sha256};
+pub(crate) use dure_provider_profile::claude_login::claude_keychain_service;
+use dure_provider_profile::claude_login::CLAUDE_CREDENTIAL_FILE;
+use serde::Serialize;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-#[cfg(target_os = "macos")]
-use std::process::{Command, Stdio};
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -55,24 +57,128 @@ fn claude_identity_at(config_root: &Path, status: LoginStatus) -> LoginIdentity 
     }
 }
 
-fn file_credential_status(path: &Path) -> LoginStatus {
-    match std::fs::metadata(path) {
-        Ok(metadata) if metadata.is_file() && metadata.len() > 0 => LoginStatus::Authenticated,
-        Ok(_) => LoginStatus::Unknown,
-        Err(error) if error.kind() == ErrorKind::NotFound => LoginStatus::Unauthenticated,
-        Err(_) => LoginStatus::Unknown,
+/// How one place a provider keeps a login was last written, read without the
+/// secret. A sign-in, sign-out, account switch or token refresh rewrites it.
+/// It is only compared, never stored or shown.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum StoredLoginStamp {
+    Absent,
+    /// The store could not be looked at, so it says nothing.
+    Unknown,
+    /// A credential file's metadata, never its contents.
+    File {
+        len: u64,
+        modified: Option<std::time::SystemTime>,
+        node: FileNode,
+    },
+    /// A Keychain item's attributes, its modification time included, never
+    /// its secret.
+    #[cfg(target_os = "macos")]
+    KeychainItem(Vec<u8>),
+}
+
+/// The inode and its last status change, which a replace by rename or any
+/// rewrite moves even within one modification-time tick.
+#[cfg(unix)]
+type FileNode = (u64, i64, i64);
+#[cfg(not(unix))]
+type FileNode = ();
+
+/// A credential file's stamp, through a symlink as the provider reads it.
+pub(crate) fn credential_file_stamp(path: &Path) -> StoredLoginStamp {
+    let metadata = match std::fs::metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == ErrorKind::NotFound => return StoredLoginStamp::Absent,
+        Err(_) => return StoredLoginStamp::Unknown,
+    };
+    #[cfg(unix)]
+    let node = {
+        use std::os::unix::fs::MetadataExt as _;
+        (metadata.ino(), metadata.ctime(), metadata.ctime_nsec())
+    };
+    #[cfg(not(unix))]
+    let node = ();
+    StoredLoginStamp::File {
+        len: metadata.len(),
+        modified: metadata.modified().ok(),
+        node,
     }
 }
 
-#[cfg(target_os = "macos")]
-pub(crate) fn claude_keychain_service(scoped_config_root: Option<&str>) -> String {
-    match scoped_config_root {
-        None => "Claude Code-credentials".to_string(),
-        Some(root) => {
-            let digest = format!("{:x}", Sha256::digest(root.as_bytes()));
-            format!("Claude Code-credentials-{}", &digest[..8])
+/// A stored Claude login that could not be read, so it says nothing.
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) struct StoredLoginUnreadable;
+
+/// The credential Claude Code stored for one config directory: on macOS its
+/// Keychain item (`scoped_config_root` names it for an account profile, `None`
+/// is the default login; `keychain` replaces the search list in tests), else
+/// the directory's credential file, which Claude Code also falls back to.
+/// `Ok(None)` when neither exists. The secret stays in the returned bytes.
+pub(crate) fn read_claude_stored_login(
+    directory: &Path,
+    scoped_config_root: Option<&str>,
+    keychain: Option<&Path>,
+) -> Result<Option<Vec<u8>>, StoredLoginUnreadable> {
+    #[cfg(target_os = "macos")]
+    {
+        let item = read_claude_keychain_login(scoped_config_root, keychain)
+            .map_err(|_| StoredLoginUnreadable)?;
+        if item.is_some() {
+            return Ok(item);
         }
     }
+    #[cfg(not(target_os = "macos"))]
+    let _ = (scoped_config_root, keychain);
+    read_credential_file(&directory.join(CLAUDE_CREDENTIAL_FILE))
+}
+
+fn read_credential_file(path: &Path) -> Result<Option<Vec<u8>>, StoredLoginUnreadable> {
+    use std::io::Read as _;
+    const MAX_CREDENTIAL_BYTES: u64 = 4 * 1024 * 1024;
+    let metadata = match std::fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(StoredLoginUnreadable),
+    };
+    if !metadata.is_file() || metadata.len() > MAX_CREDENTIAL_BYTES {
+        return Err(StoredLoginUnreadable);
+    }
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|file| file.take(MAX_CREDENTIAL_BYTES).read_to_end(&mut bytes))
+        .map_err(|_| StoredLoginUnreadable)?;
+    Ok(Some(bytes))
+}
+
+/// The Claude login in a stored credential. No `Debug`: it holds the token.
+pub(crate) struct ClaudeOAuthLogin {
+    pub(crate) access_token: String,
+    /// When the access token expires; Claude Code renews it on next use.
+    pub(crate) expires_at_ms: Option<u64>,
+}
+
+/// The `claudeAiOauth` login a stored credential holds, `Ok(None)` when it
+/// holds none. The same store keeps Claude Code's other sign-ins, such as MCP
+/// servers', so a stored item alone is not a Claude login.
+pub(crate) fn claude_oauth_login(
+    credential: &[u8],
+) -> Result<Option<ClaudeOAuthLogin>, StoredLoginUnreadable> {
+    let stored: serde_json::Value =
+        serde_json::from_slice(credential).map_err(|_| StoredLoginUnreadable)?;
+    let Some(oauth) = stored
+        .get("claudeAiOauth")
+        .filter(|oauth| oauth.is_object())
+    else {
+        return Ok(None);
+    };
+    Ok(oauth
+        .get("accessToken")
+        .and_then(serde_json::Value::as_str)
+        .filter(|token| !token.is_empty())
+        .map(|token| ClaudeOAuthLogin {
+            access_token: token.to_owned(),
+            expires_at_ms: oauth.get("expiresAt").and_then(serde_json::Value::as_u64),
+        }))
 }
 
 /// Read only the selected profile's native store for an outbound SSH transfer.
@@ -97,23 +203,16 @@ pub(crate) fn read_claude_keychain_credential_from(
 /// `Ok(None)` when the item does not exist. The secret stays in the returned
 /// bytes; no error carries it.
 #[cfg(target_os = "macos")]
-pub(crate) fn read_claude_keychain_login(
+fn read_claude_keychain_login(
     scoped_config_root: Option<&str>,
     keychain: Option<&Path>,
 ) -> Result<Option<Vec<u8>>, String> {
     const MAX_CREDENTIAL_BYTES: usize = 4 * 1024 * 1024;
-    let service = claude_keychain_service(scoped_config_root);
-    let mut command = hebbian_bounded_process::CommandSpec::new("/usr/bin/security");
-    command.args(["find-generic-password", "-s", &service, "-w"]);
-    if let Some(keychain) = keychain {
-        command.arg(keychain);
-    }
-    let output = hebbian_bounded_process::run(
-        &command,
-        std::time::Duration::from_secs(10),
-        MAX_CREDENTIAL_BYTES,
-    )
-    .map_err(|_| "credential_transfer_unavailable: cannot read Claude Keychain".to_string())?;
+    let output =
+        find_claude_keychain_item(scoped_config_root, keychain, &["-w"], MAX_CREDENTIAL_BYTES)
+            .map_err(|_| {
+                "credential_transfer_unavailable: cannot read Claude Keychain".to_string()
+            })?;
     if output.status.code() == Some(44) {
         return Ok(None);
     }
@@ -136,35 +235,67 @@ pub(crate) fn read_claude_keychain_login(
     Ok(Some(output.stdout))
 }
 
+/// Run `security find-generic-password` on the item Claude Code keeps a login
+/// in for one config directory, in `keychain` when given. Without `-w` among
+/// `options` it prints only the item's attributes.
 #[cfg(target_os = "macos")]
-fn claude_credential_status(
-    credential_root: &Path,
+fn find_claude_keychain_item(
     scoped_config_root: Option<&str>,
-) -> LoginStatus {
-    let file_status = file_credential_status(&credential_root.join(".credentials.json"));
-    if file_status == LoginStatus::Authenticated {
-        return file_status;
-    }
+    keychain: Option<&Path>,
+    options: &[&str],
+    max_bytes: usize,
+) -> Result<hebbian_bounded_process::CommandOutput, hebbian_bounded_process::CommandFailure> {
     let service = claude_keychain_service(scoped_config_root);
-    match Command::new("/usr/bin/security")
-        .args(["find-generic-password", "-s", &service])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-    {
-        Ok(status) if status.success() => LoginStatus::Authenticated,
-        Ok(status) if status.code() == Some(44) => file_status,
-        _ => LoginStatus::Unknown,
+    let mut command = hebbian_bounded_process::CommandSpec::new("/usr/bin/security");
+    command.args(["find-generic-password", "-s", &service]);
+    command.args(options);
+    if let Some(keychain) = keychain {
+        command.arg(keychain);
+    }
+    hebbian_bounded_process::run(&command, std::time::Duration::from_secs(10), max_bytes)
+}
+
+/// The stamp of the Keychain item Claude Code keeps a login in for one config
+/// directory (`None` is its default login). `security find-generic-password`
+/// without `-w` lists only the item's attributes, so this never reads the
+/// secret or asks the person for access.
+#[cfg(target_os = "macos")]
+pub(crate) fn claude_keychain_item_stamp(
+    scoped_config_root: Option<&str>,
+    keychain: Option<&Path>,
+) -> StoredLoginStamp {
+    use dure_provider_profile::claude_login::{keychain_item, StoredCredential};
+    const MAX_ATTRIBUTE_BYTES: usize = 64 * 1024;
+    let Ok(output) =
+        find_claude_keychain_item(scoped_config_root, keychain, &[], MAX_ATTRIBUTE_BYTES)
+    else {
+        return StoredLoginStamp::Unknown;
+    };
+    match keychain_item(output.status.code()) {
+        StoredCredential::Present if !output.exceeded_limit => {
+            StoredLoginStamp::KeychainItem(output.stdout)
+        }
+        StoredCredential::Absent => StoredLoginStamp::Absent,
+        _ => StoredLoginStamp::Unknown,
     }
 }
 
-#[cfg(not(target_os = "macos"))]
-fn claude_credential_status(
-    credential_root: &Path,
-    _scoped_config_root: Option<&str>,
+/// Whether Claude Code holds a login for this config directory, as its usage
+/// check reads it. An access token past its expiry still counts: Claude Code
+/// renews it on next use.
+fn claude_login_status(
+    directory: &Path,
+    scoped_config_root: Option<&str>,
+    keychain: Option<&Path>,
 ) -> LoginStatus {
-    file_credential_status(&credential_root.join(".credentials.json"))
+    let Ok(stored) = read_claude_stored_login(directory, scoped_config_root, keychain) else {
+        return LoginStatus::Unknown;
+    };
+    match stored.as_deref().map(claude_oauth_login) {
+        None | Some(Ok(None)) => LoginStatus::Unauthenticated,
+        Some(Ok(Some(_))) => LoginStatus::Authenticated,
+        Some(Err(StoredLoginUnreadable)) => LoginStatus::Unknown,
+    }
 }
 
 /// CODEX_HOME 루트의 `auth.json`에서 `tokens.id_token` JWT payload의
@@ -241,18 +372,15 @@ pub fn account_login_identity(
     dir: Option<String>,
 ) -> Result<LoginIdentity, String> {
     let home = std::env::var("HOME").map_err(|e| e.to_string())?;
-    let root = dir
-        .as_deref()
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from);
+    let dir = dir.as_deref().filter(|value| !value.is_empty());
+    let root = dir.map(PathBuf::from);
     Ok(match provider.as_str() {
         "claude" => {
             let identity_root = root.as_deref().unwrap_or_else(|| Path::new(&home));
             let credential_root = root
-                .as_deref()
-                .map(Path::to_path_buf)
+                .clone()
                 .unwrap_or_else(|| PathBuf::from(&home).join(".claude"));
-            let status = claude_credential_status(&credential_root, dir.as_deref());
+            let status = claude_login_status(&credential_root, dir, None);
             claude_identity_at(identity_root, status)
         }
         "codex" => codex_identity_at(&root.unwrap_or_else(|| PathBuf::from(&home).join(".codex"))),
@@ -305,24 +433,196 @@ mod tests {
         );
     }
 
-    #[test]
-    fn file_credentials_distinguish_absent_empty_and_present() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("credential.json");
-        assert_eq!(file_credential_status(&path), LoginStatus::Unauthenticated,);
-        std::fs::write(&path, "").unwrap();
-        assert_eq!(file_credential_status(&path), LoginStatus::Unknown);
-        std::fs::write(&path, "credential").unwrap();
-        assert_eq!(file_credential_status(&path), LoginStatus::Authenticated);
+    #[cfg(target_os = "macos")]
+    fn security(arguments: &[&str]) -> bool {
+        use hebbian_bounded_process::CommandSpec;
+        let mut command = CommandSpec::new("/usr/bin/security");
+        command.args(arguments);
+        hebbian_bounded_process::run(&command, std::time::Duration::from_secs(10), 64 * 1024)
+            .expect("the private keychain fixture must finish without user interaction")
+            .status
+            .success()
     }
 
+    /// A keychain outside Library/Keychains is private: create never adds it
+    /// to the user's search list. Every write and lookup names this file.
+    #[cfg(target_os = "macos")]
+    fn private_keychain(directory: &Path) -> PathBuf {
+        let keychain = directory.join("fixture.keychain");
+        assert!(security(&[
+            "create-keychain",
+            "-p",
+            "disposable-fixture",
+            keychain.to_str().unwrap(),
+        ]));
+        keychain
+    }
+
+    #[test]
+    fn reads_the_profile_credential_file_and_reports_a_missing_one_as_absent() {
+        let home = tempfile::tempdir().unwrap();
+        #[cfg(target_os = "macos")]
+        let keychain = Some(private_keychain(home.path()));
+        #[cfg(not(target_os = "macos"))]
+        let keychain: Option<PathBuf> = None;
+        let read =
+            || read_claude_stored_login(home.path(), home.path().to_str(), keychain.as_deref());
+        assert_eq!(read(), Ok(None));
+        std::fs::write(home.path().join(CLAUDE_CREDENTIAL_FILE), b"{}").unwrap();
+        assert_eq!(read(), Ok(Some(b"{}".to_vec())));
+    }
+
+    /// Without a Keychain item the credential file answers, and only a
+    /// `claudeAiOauth` login in it counts.
+    #[test]
+    fn a_claude_credential_file_counts_only_with_a_claude_login() {
+        let home = tempfile::tempdir().unwrap();
+        let directory = home.path().join("claude-file-test");
+        std::fs::create_dir(&directory).unwrap();
+        #[cfg(target_os = "macos")]
+        let keychain = Some(private_keychain(home.path()));
+        #[cfg(not(target_os = "macos"))]
+        let keychain: Option<PathBuf> = None;
+        let status = || claude_login_status(&directory, directory.to_str(), keychain.as_deref());
+        let file = directory.join(CLAUDE_CREDENTIAL_FILE);
+        assert_eq!(status(), LoginStatus::Unauthenticated);
+        std::fs::write(
+            &file,
+            r#"{"mcpOAuth":{"server":{"accessToken":"mcp-fixture"}}}"#,
+        )
+        .unwrap();
+        assert_eq!(status(), LoginStatus::Unauthenticated);
+        std::fs::write(&file, r#"{"claudeAiOauth":{"accessToken":""}}"#).unwrap();
+        assert_eq!(status(), LoginStatus::Unauthenticated);
+        // Claude Code renews an expired access token on next use.
+        std::fs::write(
+            &file,
+            r#"{"claudeAiOauth":{"accessToken":"fixture-token","expiresAt":1}}"#,
+        )
+        .unwrap();
+        assert_eq!(status(), LoginStatus::Authenticated);
+        std::fs::write(&file, "not json").unwrap();
+        assert_eq!(status(), LoginStatus::Unknown);
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        assert_eq!(status(), LoginStatus::Unknown);
+    }
+
+    /// Claude Code keeps MCP server sign-ins in the same Keychain item as its
+    /// own login, so the item can outlive the login (#1293).
     #[cfg(target_os = "macos")]
     #[test]
-    fn claude_scoped_keychain_service_uses_the_exact_config_root_hash() {
-        assert_eq!(claude_keychain_service(None), "Claude Code-credentials",);
+    fn a_claude_keychain_item_without_a_claude_login_is_signed_out() {
+        let home = tempfile::tempdir().unwrap();
+        let directory = home.path().join("claude-keychain-test");
+        std::fs::create_dir(&directory).unwrap();
+        let config_root = directory.to_str().unwrap();
+        let keychain = private_keychain(home.path());
+        let write = |secret: &str| {
+            assert!(security(&[
+                "add-generic-password",
+                "-U",
+                "-s",
+                &claude_keychain_service(Some(config_root)),
+                "-a",
+                "dure-login-test",
+                "-w",
+                secret,
+                keychain.to_str().unwrap(),
+            ]));
+        };
+        let status = || claude_login_status(&directory, Some(config_root), Some(&keychain));
+        write(r#"{"mcpOAuth":{"server":{"accessToken":"mcp-fixture"}}}"#);
+        assert_eq!(status(), LoginStatus::Unauthenticated);
+        write(r#"{"claudeAiOauth":{"accessToken":"fixture-token"}}"#);
+        assert_eq!(status(), LoginStatus::Authenticated);
         assert_eq!(
-            claude_keychain_service(Some("/tmp/claude-work")),
-            "Claude Code-credentials-bfc1769a",
+            claude_login_status(&directory, Some("/elsewhere"), Some(&keychain)),
+            LoginStatus::Unauthenticated
+        );
+    }
+
+    /// A credential file's stamp holds while the file is untouched and moves
+    /// with every sign-in that rewrites or replaces it.
+    #[test]
+    fn a_credential_file_stamp_moves_with_each_rewrite() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("auth.json");
+        assert_eq!(credential_file_stamp(&path), StoredLoginStamp::Absent);
+        std::fs::write(&path, "first-secret").unwrap();
+        let first = credential_file_stamp(&path);
+        assert_eq!(credential_file_stamp(&path), first);
+
+        let rewritten_at = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
+        std::fs::write(&path, "other-secret").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(rewritten_at)
+            .unwrap();
+        let rewritten = credential_file_stamp(&path);
+        assert_ne!(rewritten, first);
+
+        let replacement = dir.path().join("auth.json.tmp");
+        std::fs::write(&replacement, "third-secret").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&replacement)
+            .unwrap()
+            .set_modified(rewritten_at)
+            .unwrap();
+        std::fs::rename(&replacement, &path).unwrap();
+        // Same length and modification time: only a Unix inode tells.
+        #[cfg(unix)]
+        assert_ne!(credential_file_stamp(&path), rewritten);
+
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(credential_file_stamp(&path), StoredLoginStamp::Absent);
+    }
+
+    /// The Keychain item's stamp moves when Claude Code writes the login
+    /// again, from its attributes alone.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_claude_keychain_item_stamp_moves_with_each_write_and_never_holds_the_secret() {
+        let home = tempfile::tempdir().unwrap();
+        let config_root = home.path().join("claude-stamp-test");
+        let config_root = config_root.to_str().unwrap();
+        let service = claude_keychain_service(Some(config_root));
+        let keychain = private_keychain(home.path());
+        let keychain_path = keychain.to_str().unwrap();
+        let stamp = || claude_keychain_item_stamp(Some(config_root), Some(&keychain));
+        assert_eq!(stamp(), StoredLoginStamp::Absent);
+        let write = |secret: &str| {
+            assert!(security(&[
+                "add-generic-password",
+                "-U",
+                "-s",
+                &service,
+                "-a",
+                "dure-stamp-test",
+                "-w",
+                secret,
+                keychain_path,
+            ]));
+        };
+        write("first-secret");
+        let first = stamp();
+        let StoredLoginStamp::KeychainItem(attributes) = &first else {
+            panic!("a stored item has attributes: {first:?}");
+        };
+        assert!(!attributes
+            .windows(b"first-secret".len())
+            .any(|window| window == b"first-secret"));
+        assert_eq!(stamp(), first);
+        // The item records its modification time to the second.
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        write("other-secret");
+        assert_ne!(stamp(), first);
+        assert_eq!(
+            claude_keychain_item_stamp(Some("/elsewhere"), Some(&keychain)),
+            StoredLoginStamp::Absent
         );
     }
 

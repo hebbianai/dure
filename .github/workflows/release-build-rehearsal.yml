@@ -1,15 +1,16 @@
 name: Release build rehearsal
 
 # Measures a compile cache for the release build before it enters the release
-# path (#836). On the hosted macOS runner the release uses, with the release's
-# toolchain setup and build command but no signing or secret, one run builds
-# three times from clean outputs (scripts/release-build-rehearsal.mjs):
+# path (#836). Three builds from clean outputs, each its own job on the hosted
+# macOS runner the release uses (release-build-rehearsal-build.yml):
 #   1. baseline: source_ref without a compile cache;
 #   2. fill: cache_ref, such as the previous release's source, with an empty
-#      sccache cache, as the previous release would leave it;
-#   3. warm: source_ref again with that cache.
-# The summary compares the times and fails if the baseline and warm builds of
-# the same commit staged different bytes: a cache may only save time.
+#      sccache cache, which it keeps as a run artifact;
+#   3. warm: source_ref again, starting from that artifact.
+# It is a measurement, not release work: every build first waits its hosted
+# macOS turn, so main and release runs go first, also between builds. The
+# report fails if the baseline and warm builds of the same commit staged
+# different bytes: a cache may only save time.
 on:
   workflow_dispatch:
     inputs:
@@ -31,86 +32,63 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  rehearse:
-    name: Rehearse the release build
-    runs-on: macos-15
-    # Three release builds of about 70 minutes each at most.
-    timeout-minutes: 330
-    env:
-      CACHE_REF: ${{ inputs.cache_ref }}
-      SOURCE_REF: ${{ inputs.source_ref || github.sha }}
-      # The release compiles this public, write-only telemetry token in.
-      DURE_TELEMETRY_KEY: ${{ vars.DURE_TELEMETRY_KEY }}
+  baseline:
+    name: Baseline
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/release-build-rehearsal-build.yml
+    with:
+      label: baseline
+      ref: ${{ inputs.source_ref || github.sha }}
+      compile_cache: none
+
+  fill:
+    name: Fill
+    needs: baseline
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/release-build-rehearsal-build.yml
+    with:
+      label: fill
+      ref: ${{ inputs.cache_ref }}
+      compile_cache: sccache
+      save_cache: true
+
+  warm:
+    name: Warm
+    needs: fill
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/release-build-rehearsal-build.yml
+    with:
+      label: warm
+      ref: ${{ inputs.source_ref || github.sha }}
+      compile_cache: sccache
+      restore_cache: true
+
+  report:
+    name: Compare the builds
+    needs: [baseline, fill, warm]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
     steps:
-      - name: Isolate release tool state
-        run: |
-          printf '%s\n' \
-            "RUSTUP_HOME=$RUNNER_TEMP/dure-rustup-home" \
-            "NODE_COMPILE_CACHE=$RUNNER_TEMP/dure-node-cache" \
-            "SCCACHE_DIR=$RUNNER_TEMP/sccache" \
-            "SCCACHE_CACHE_SIZE=30G" >> "$GITHUB_ENV"
-          mkdir "$RUNNER_TEMP/rehearsal"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.sha }}
           persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ env.SOURCE_REF }}
-          path: source
-          fetch-depth: 0
-          persist-credentials: false
+          sparse-checkout: scripts
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: .node-version
           package-manager-cache: false
-      # The release build's own toolchain setup, step for step.
-      - name: Isolate Cargo home
-        working-directory: source
-        env:
-          CARGO_HOME: ${{ runner.temp }}/hebbian-cargo-home
-          CARGO_TARGET_DIR: ""
-          HEBBIAN_CI_RUNNER_TEMP: ${{ runner.temp }}
-        run: sh scripts/prepare-ci-cargo-home.sh
-      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
-        env:
-          HOME: ${{ runner.temp }}/hebbian-rustup-profile-home
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          toolchain: 1.97.1
-          targets: x86_64-unknown-linux-musl,aarch64-unknown-linux-musl
-      - name: Install the Ghostty VT proof toolchain
-        run: rustup toolchain install 1.85.0 --profile minimal
-      - name: Enable the pinned package manager
-        run: corepack enable
-      - name: Install the pinned sccache
-        run: |
-          sh scripts/install-pinned-sccache.sh "$RUNNER_TEMP/sccache-bin"
-          echo "$RUNNER_TEMP/sccache-bin" >> "$GITHUB_PATH"
-      - name: Build the source without a compile cache
-        run: node scripts/release-build-rehearsal.mjs build --label baseline --ref "$SOURCE_REF" --compile-cache none --out "$RUNNER_TEMP/rehearsal/1-baseline.json"
-      - name: Fill the compile cache from the earlier commit
-        run: node scripts/release-build-rehearsal.mjs build --label fill --ref "$CACHE_REF" --compile-cache sccache --out "$RUNNER_TEMP/rehearsal/2-fill.json"
-      - name: Build the source again with the filled cache
-        run: node scripts/release-build-rehearsal.mjs build --label warm --ref "$SOURCE_REF" --compile-cache sccache --out "$RUNNER_TEMP/rehearsal/3-warm.json"
+          pattern: release-build-rehearsal-{baseline,fill,warm}
+          merge-multiple: true
+          path: ${{ runner.temp }}/rehearsal
       - name: Compare the builds
-        if: always()
-        run: |
-          du -sh "$SCCACHE_DIR" || true
-          node scripts/release-build-rehearsal.mjs report "$RUNNER_TEMP"/rehearsal/*.json
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
-        with:
-          name: release-build-rehearsal-${{ github.run_id }}
-          path: |
-            ${{ runner.temp }}/rehearsal/*.json
-            ${{ runner.temp }}/rehearsal/*.log
-          if-no-files-found: ignore
-          retention-days: 14
-      # How long moving the filled cache between runs would take, and its size.
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: success()
-        with:
-          name: release-compile-cache-trial-${{ github.run_id }}
-          path: ${{ runner.temp }}/sccache
-          if-no-files-found: error
-          retention-days: 1
+        # The builds that wrote a result, in the order baseline, fill, warm.
+        run: node scripts/release-build-rehearsal.mjs report "$RUNNER_TEMP"/rehearsal/*.json

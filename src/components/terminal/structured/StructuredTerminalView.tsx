@@ -16,7 +16,7 @@ import {
 	PointerKind,
 } from "@/contracts/terminalStateProtocol";
 import type { DroppedFilePayload } from "@/lib/files/externalFileDrop";
-import { saveSessionFiles } from "@/lib/files/sessionFileTransfer";
+import { saveTerminalSessionFiles } from "@/lib/files/sessionFileTransfer";
 import { t } from "@/lib/i18n";
 import { useHubTerminalWidth } from "@/lib/hub/useHubTerminalWidth";
 import { TerminalBoxCache } from "@/lib/terminal/geometry/terminalBoxCache";
@@ -226,8 +226,10 @@ export function StructuredTerminalView({
 		quickCommandReceiptObserverRef,
 		inputLatencyReceiptObserverRef,
 		inputLatencyFrameObserverRef,
+		heldDraftObserverRef,
 		onInputReceipt,
 		onViewportFrameReceived,
+		onHeldDraft,
 	} = useStructuredTerminalReceiptObservers(publishPaneHealth);
 	const onLargeViewReturnPrepared = useCallback(() => {
 		terminalProbe?.onLargeViewReturnPrepared?.();
@@ -260,6 +262,7 @@ export function StructuredTerminalView({
 		onEvent: onTerminalEvent,
 		onProviderConversationIdentity,
 		onWorkingDirectory,
+		onHeldDraft,
 		onInputReceipt,
 		onViewportFrameReceived,
 		onPaneConnectionState: (state, reason) =>
@@ -431,6 +434,7 @@ export function StructuredTerminalView({
 		inputReady,
 		observerIdRef,
 		receiptObserverRef: quickCommandReceiptObserverRef,
+		heldDraftObserverRef,
 		readLatestCompleteFrame,
 		sendUserInput: sendUserInput,
 		focus: structuredTextInput.focusPaneInput,
@@ -693,14 +697,15 @@ export function StructuredTerminalView({
 		(files: DroppedFilePayload[]) => {
 			const terminalEpoch = viewportReplica.terminalEpoch;
 			if (!terminalEpoch) throw new Error("session_file_session_unavailable");
-			return saveSessionFiles(
-				binding.source === "local" ? undefined : binding.hostId,
-				files,
+			return saveTerminalSessionFiles(
 				{
+					source: binding.source,
+					hostId: binding.hostId,
 					sessionId: binding.sessionId,
 					workspaceId: binding.workspaceId,
-					terminalEpoch,
 				},
+				terminalEpoch,
+				files,
 			);
 		},
 		[

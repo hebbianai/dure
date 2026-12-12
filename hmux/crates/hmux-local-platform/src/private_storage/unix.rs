@@ -27,9 +27,20 @@ pub fn create_directory(path: &Path) -> Result<(), StorageError> {
 }
 
 pub fn validate_directory(path: &Path) -> Result<(), StorageError> {
+    private_directory_metadata(path).map(|_| ())
+}
+
+pub fn private_directory_metadata(path: &Path) -> Result<PrivateFileMetadata, StorageError> {
     let metadata = fs::symlink_metadata(path)
         .map_err(|error| StorageError::io("inspect private directory", path, error))?;
-    validate_metadata(path, &metadata, ExpectedKind::Directory, DIRECTORY_MODE)
+    validate_metadata(path, &metadata, ExpectedKind::Directory, DIRECTORY_MODE)?;
+    Ok(PrivateFileMetadata {
+        identity: PrivateFileIdentity {
+            volume: metadata.dev(),
+            object: metadata.ino(),
+        },
+        metadata,
+    })
 }
 
 pub fn open_new_file(path: &Path) -> Result<File, StorageError> {
@@ -73,8 +84,22 @@ pub fn open_lock_file(path: &Path) -> Result<File, StorageError> {
     Ok(file)
 }
 
+#[cfg(test)]
+type ExistingFileCheckObserver = Box<dyn FnOnce(&Path)>;
+
+#[cfg(test)]
+thread_local! {
+    /// Runs once between the next existing-file path check and its open.
+    pub(super) static AFTER_EXISTING_FILE_CHECK: std::cell::RefCell<Option<ExistingFileCheckObserver>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 pub fn open_existing_file(path: &Path) -> Result<File, StorageError> {
     let lstat = secure_file_metadata(path)?;
+    #[cfg(test)]
+    if let Some(observer) = AFTER_EXISTING_FILE_CHECK.with_borrow_mut(Option::take) {
+        observer(path);
+    }
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW)
