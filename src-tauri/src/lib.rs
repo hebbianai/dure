@@ -2220,8 +2220,6 @@ pub fn run() {
             mobile_simulator::mobile_simulator_act,
             #[cfg(target_os = "macos")]
             durable_window_exit::set_app_quit_confirmation_copy,
-            mobile_pairing::mobile_pairing_start,
-            mobile_pairing::mobile_pairing_stop,
             mobile_pairing::mobile_pairing_networks,
             mobile_pairing::mobile_pairing_qr,
             hub::commands::hub_resume,
@@ -2504,6 +2502,7 @@ pub fn run() {
         // blocks no UI and the worker cannot keep the process alive.
         if matches!(event, tauri::RunEvent::Exit) {
             app_run.end(durable_exit.exit_cause());
+            hub::commands::stop_open_invites(app);
             app.state::<telemetry::TelemetryRuntime>().shutdown();
         }
         #[cfg(target_os = "macos")]

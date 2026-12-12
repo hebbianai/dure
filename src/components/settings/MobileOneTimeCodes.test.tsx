@@ -51,9 +51,10 @@ beforeEach(() => {
 		listed = listed.filter((device) => device.device_id !== id);
 		return { revoked, failures: [] };
 	});
-	ipc.hubCodeWithdraw.mockImplementation(async (id: string) =>
-		listed.some((device) => device.device_id === id) ? "redeemed" : "withdrawn",
-	);
+	ipc.hubCodeWithdraw.mockImplementation(async (id: string) => ({
+		outcome: listed.some((device) => device.device_id === id) ? "redeemed" : "withdrawn",
+		failures: [],
+	}));
 	ipc.hubHostState.mockResolvedValue({ route: "in_app", notice: null });
 	ipc.onHubHostState.mockResolvedValue(() => {});
 	ipc.mobilePairingNetworks.mockResolvedValue([
@@ -101,9 +102,10 @@ const redeem = (connected: boolean) => {
 };
 
 async function openPairing() {
-	render(<MobileConnectivityPage />);
+	const page = render(<MobileConnectivityPage />);
 	await pass(0);
 	await press("settings.mobile.install.pairCta");
+	return page;
 }
 
 describe("a one-time pairing code", () => {
@@ -224,17 +226,175 @@ describe("a one-time pairing code", () => {
 		expect(ipc.hubPairingOffer).toHaveBeenCalledTimes(2);
 	});
 
-	/** The person went back while the phone was redeeming. */
-	it("keeps the phone that redeemed it while the step was closed", async () => {
+	/** Whoever saw the code could still use it, or only its SSH invite. */
+	it("takes an unused code back when the dialog closes", async () => {
+		const page = await openPairing();
+		page.unmount();
+		expect(ipc.hubCodeWithdraw.mock.calls).toEqual([["phone-1"]]);
+		expect(ipc.hubDeviceRevoke).not.toHaveBeenCalled();
+	});
+
+	it("takes an unused code back on the way to the first step, and draws another", async () => {
 		await openPairing();
 		await press("common.back");
-		redeem(true);
-		await pass(LIFETIME_MS * 2);
+		expect(ipc.hubCodeWithdraw.mock.calls).toEqual([["phone-1"]]);
+
 		await press("settings.mobile.install.pairCta");
+		expect(ipc.hubPairingOffer).toHaveBeenCalledTimes(2);
+		expect(qr()).not.toBeNull();
+		expect(ipc.hubCodeWithdraw).toHaveBeenCalledTimes(1);
+	});
+
+	it("takes nothing back once the person is done", async () => {
+		await openPairing();
+		redeem(true);
+		await pass(2000);
+		await press("common.done");
+		expect(ipc.hubCodeWithdraw).not.toHaveBeenCalled();
+	});
+
+	/** The phone redeemed it a moment before the person went back, and the page
+	 *  had not read the list since. */
+	it("keeps the phone that used it when the person goes back", async () => {
+		await openPairing();
+		redeem(true);
+		await press("common.back");
+		await press("settings.mobile.install.pairCta");
+		await pass(2000);
 
 		expect(screen.getByRole("status").textContent).toContain("Pixel 11");
 		expect(ipc.hubPairingOffer).toHaveBeenCalledTimes(1);
 		expect(ipc.hubDeviceRevoke).not.toHaveBeenCalled();
+	});
+
+	/** Back on the step before the hub has answered for the code left. */
+	it("shows the phone that used it when the person comes straight back", async () => {
+		await openPairing();
+		redeem(true);
+		let answer = (_: unknown) => {};
+		ipc.hubCodeWithdraw.mockImplementationOnce(
+			() =>
+				new Promise((done) => {
+					answer = done;
+				}),
+		);
+		await press("common.back");
+		await press("settings.mobile.install.pairCta");
+		answer({ outcome: "redeemed", failures: [] });
+		await pass(2000);
+
+		expect(screen.getByRole("status").textContent).toContain("Pixel 11");
+		expect(ipc.hubPairingOffer).toHaveBeenCalledTimes(1);
+	});
+
+	it("shows the phone that used it when the person left while asking for a new code", async () => {
+		await openPairing();
+		redeem(true);
+		const answers: (() => void)[] = [];
+		ipc.hubCodeWithdraw.mockImplementation(
+			() =>
+				new Promise((answer) => {
+					answers.push(() => answer({ outcome: "redeemed", failures: [] }));
+				}),
+		);
+		await press("settings.mobile.pair.regenerate");
+		await press("common.back");
+		await press("settings.mobile.install.pairCta");
+		for (const answer of answers) answer();
+		await pass(2000);
+
+		expect(screen.getByRole("status").textContent).toContain("Pixel 11");
+		expect(ipc.hubPairingOffer).toHaveBeenCalledTimes(1);
+	});
+
+	it("takes back a code that was still being drawn when the person left", async () => {
+		let drew = (_: unknown) => {};
+		ipc.hubPairingOffer.mockImplementationOnce(
+			() =>
+				new Promise((answer) => {
+					drawn += 1;
+					drew = answer;
+				}),
+		);
+		await openPairing();
+		await press("common.back");
+		expect(ipc.hubCodeWithdraw).not.toHaveBeenCalled();
+
+		drew({ payload: "dure-hub:4?o=a", device_id: "phone-1", redeemable_for_ms: LIFETIME_MS });
+		await pass(0);
+		expect(ipc.hubCodeWithdraw.mock.calls).toEqual([["phone-1"]]);
+
+		await press("settings.mobile.install.pairCta");
+		expect(qr()).not.toBeNull();
+		expect(ipc.hubPairingOffer).toHaveBeenCalledTimes(2);
+	});
+
+	it("draws none for a step that is gone", async () => {
+		let found = (_: unknown) => {};
+		ipc.mobilePairingNetworks.mockImplementationOnce(
+			() =>
+				new Promise((answer) => {
+					found = answer;
+				}),
+		);
+		const page = await openPairing();
+		page.unmount();
+		found([]);
+		await pass(0);
+		expect(ipc.hubPairingOffer).not.toHaveBeenCalled();
+	});
+
+	/** Someone used only the code's SSH invite, and a server they reached is
+	 *  off now. No device is registered for them. */
+	it("names a server that may still let in whoever used the invite", async () => {
+		await openPairing();
+		const failures = [{ name: "build box", failure: "Offline" }];
+		ipc.hubCodeWithdraw.mockResolvedValueOnce({ outcome: "gone", failures });
+		await press("settings.mobile.pair.regenerate");
+
+		expect(screen.getByRole("alert").textContent).toContain("build box");
+		expect(screen.queryByText(t("settings.mobile.devices.recordKept"))).toBeNull();
+		expect(qr()).not.toBeNull();
+
+		// Only that code's keys, as before: the same phone may be paired too.
+		ipc.hubCodeWithdraw.mockResolvedValueOnce({ outcome: "gone", failures });
+		await press("common.retry");
+		expect(ipc.hubCodeWithdraw).toHaveBeenLastCalledWith("phone-1", false);
+		expect(screen.getByRole("alert").textContent).toContain("build box");
+		expect(screen.queryByText(t("settings.mobile.devices.recordKept"))).toBeNull();
+
+		await press("common.retry");
+		expect(screen.queryByRole("alert")).toBeNull();
+		expect(ipc.hubDeviceRevoke).not.toHaveBeenCalled();
+		// The code on screen is another one.
+		expect(ipc.hubPairingOffer).toHaveBeenCalledTimes(2);
+	});
+
+	it("gives up a server that stays off when the person says so", async () => {
+		await openPairing();
+		const failures = [{ name: "build box", failure: "Offline" }];
+		ipc.hubCodeWithdraw.mockResolvedValue({ outcome: "gone", failures });
+		// Also after the way back, where the first step is on screen.
+		await press("common.back");
+		expect(screen.getByRole("alert").textContent).toContain("build box");
+
+		await press("settings.mobile.devices.forget");
+		await press("settings.mobile.devices.forgetConfirm");
+		expect(ipc.hubCodeWithdraw).toHaveBeenLastCalledWith("phone-1", true);
+		expect(screen.queryByRole("alert")).toBeNull();
+		expect(ipc.hubDeviceRevoke).not.toHaveBeenCalled();
+	});
+
+	it("shows no code while the last one could not be taken back, and tries again", async () => {
+		await openPairing();
+		ipc.hubCodeWithdraw.mockRejectedValueOnce("The backend did not answer");
+		await press("settings.mobile.pair.regenerate");
+		expect(screen.getByText("The backend did not answer")).toBeTruthy();
+		expect(qr()).toBeNull();
+
+		await press("settings.mobile.pair.regenerate");
+		expect(ipc.hubCodeWithdraw.mock.calls).toEqual([["phone-1"], ["phone-1"]]);
+		expect(qr()).not.toBeNull();
 	});
 
 	it("gives an older app the code it reads, and goes back", async () => {
@@ -260,11 +420,16 @@ describe("a one-time pairing code", () => {
 	/** The app asked for a one-time code and its backend cannot draw one. */
 	it("pairs as before with a backend that draws none", async () => {
 		drawsOneTime = false;
-		await openPairing();
+		const page = await openPairing();
 		expect(qr()).not.toBeNull();
 		expect(screen.queryByText(/0\.1\.10/)).toBeNull();
 		expect(button("settings.mobile.pair.useOneTime")).toBeNull();
 		expect(button("common.done")?.disabled).toBe(false);
+
+		// Its device is on the list, where the person can remove it.
+		page.unmount();
+		expect(ipc.hubCodeWithdraw).not.toHaveBeenCalled();
+		expect(ipc.hubDeviceRevoke).not.toHaveBeenCalled();
 	});
 });
 

@@ -17,6 +17,7 @@
 //! redeems codes is out (#1407).
 
 use super::backend_hub::{BackendHub, BackendPairing, PhoneHubRequests};
+use super::open_codes::OpenCodes;
 use crate::mobile_pairing::PairingRevokeFailure;
 use dure_phone_hub::app_host::Route;
 use dure_phone_hub::devices::PairedDevice;
@@ -94,13 +95,27 @@ pub(super) trait SshInvites: Sync {
         address: &str,
         device_id: &str,
     ) -> impl Future<Output = Result<String, String>> + Send;
-    /// Remove the device's keys from every server. The servers it could not
-    /// reach are returned, and with `forget_unreachable` their records go too.
+    /// Remove the keys of the device's phone from every server. The servers it
+    /// could not reach are returned, and with `forget_unreachable` their
+    /// records go too.
     fn revoke(
         &self,
         device_id: &str,
         forget_unreachable: bool,
     ) -> impl Future<Output = Result<Vec<PairingRevokeFailure>, String>> + Send;
+    /// Take back the device's invite: end it if it still waits, and remove the
+    /// keys it gave. What another device of the same phone has stays. The
+    /// servers it could not reach are returned, as from [`Self::revoke`].
+    fn take_back(
+        &self,
+        device_id: &str,
+        forget_unreachable: bool,
+    ) -> impl Future<Output = Result<Vec<PairingRevokeFailure>, String>> + Send;
+    /// Write down that a one-time code was drawn for the device, before its
+    /// invite starts ([`OpenCodes`]).
+    fn open_code(&self, device_id: &str) -> Result<(), String>;
+    /// The code is settled: a phone redeemed it, or its invite is taken back.
+    fn close_code(&self, device_id: &str) -> Result<(), String>;
 }
 
 /// The two hubs a route can pick, and the SSH side every pairing shares.
@@ -171,6 +186,14 @@ pub(super) struct PairingRequest {
     pub one_time: bool,
 }
 
+/// What became of a code the screen took back.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub struct CodeWithdrawal {
+    pub outcome: Withdrawal,
+    /// Servers that may still hold a key from the code's SSH invite.
+    pub failures: Vec<PairingRevokeFailure>,
+}
+
 /// The outcome of removing a device. While a server still holds its keys,
 /// the hub token and the retry record stay.
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -190,27 +213,74 @@ pub(super) async fn pairing_offer(
 }
 
 /// Take back the one-time code drawn for `device_id`, unless a phone has
-/// redeemed it: drawing another code must never remove a phone. A code taken
-/// back also takes back what its QR's SSH invite gave, normally nothing.
+/// redeemed it: drawing another code must never remove a phone. Its SSH invite
+/// is [`settle_code`]'s.
 pub(super) async fn withdraw_code(
     hubs: &impl Hubs,
     route: Route,
     device_id: &str,
 ) -> Result<Withdrawal, String> {
-    on_route!(hubs, route, |host| {
-        let withdrawal = host.withdraw_code(device_id).await?;
-        if withdrawal == Withdrawal::Withdrawn {
-            match hubs.invites().revoke(device_id, false).await {
-                Ok(failures) if failures.is_empty() => {}
-                Ok(failures) => eprintln!(
-                    "[hub] An unused pairing code's SSH keys stay on {} server(s)",
-                    failures.len()
-                ),
-                Err(error) => eprintln!("[hub] Could not check an unused code's SSH keys: {error}"),
-            }
+    on_route!(hubs, route, |host| PhoneHost::withdraw_code(
+        host, device_id
+    )
+    .await)
+}
+
+/// Settle the SSH side of a code [`withdraw_code`] answered for.
+///
+/// The SSH invite in the same QR works without the code. Whoever used only the
+/// invite has keys on the person's servers and is on no list, so a code nobody
+/// redeemed, also one the hub has dropped since, takes those keys back. The
+/// answer is final, so this needs no route, and a server that is off holds up
+/// nothing else.
+pub(super) async fn settle_code(
+    invites: &impl SshInvites,
+    device_id: &str,
+    outcome: Withdrawal,
+    forget_unreachable: bool,
+) -> Result<CodeWithdrawal, String> {
+    let failures = match outcome {
+        Withdrawal::Redeemed => Vec::new(),
+        Withdrawal::Withdrawn | Withdrawal::Gone => {
+            invites.take_back(device_id, forget_unreachable).await?
         }
-        Ok(withdrawal)
-    })
+    };
+    if failures.is_empty() || forget_unreachable {
+        invites.close_code(device_id)?;
+    } else {
+        eprintln!(
+            "[hub] An unused pairing code's SSH keys stay on {} server(s)",
+            failures.len()
+        );
+    }
+    Ok(CodeWithdrawal { outcome, failures })
+}
+
+/// The longest wait between two tries to take a code back. Each one asks every
+/// server the invite reached, and one of them may be gone for good.
+const LONGEST_TAKE_BACK_WAIT: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// Take a code back with `attempt` after `wait`, and then `again` and again,
+/// more and more rarely, until nothing of it is left. The screen does it sooner
+/// when it can; a window that went away, a hub that did not answer and a server
+/// that is off are all made good here.
+pub(super) async fn take_back_until_done<F>(
+    wait: Duration,
+    mut again: Duration,
+    attempt: impl Fn() -> F,
+) where
+    F: Future<Output = Result<CodeWithdrawal, String>>,
+{
+    tokio::time::sleep(wait).await;
+    loop {
+        match attempt().await {
+            Ok(taken) if taken.failures.is_empty() => return,
+            Ok(_) => {}
+            Err(error) => eprintln!("[hub] Could not take back a pairing code: {error}"),
+        }
+        tokio::time::sleep(again).await;
+        again = (again * 2).min(LONGEST_TAKE_BACK_WAIT);
+    }
 }
 
 pub(super) async fn devices(
@@ -284,9 +354,20 @@ async fn offer(
         None => host.register(request.device_label).await?,
     };
     let device_id = granted.device_id;
-    let direct = match invites.start(&address, &device_id).await {
+    let one_time = matches!(granted.grant, OfferGrant::Secret(_));
+    let started = async {
+        if one_time {
+            invites.open_code(&device_id)?;
+        }
+        invites.start(&address, &device_id).await
+    };
+    let direct = match started.await {
         Ok(payload) => payload,
         Err(error) => {
+            if one_time {
+                // Nobody saw its QR. If this fails, the next start settles it.
+                let _ = invites.close_code(&device_id);
+            }
             // Without a QR nobody can use the device; left in the list it
             // would be a ghost the person has to remove.
             if let Err(cleanup) = host.revoke(&device_id).await {
@@ -345,7 +426,14 @@ async fn remove_abandoned(host: &impl PhoneHost, invites: &impl SshInvites) {
         if !still {
             continue;
         }
-        if let Err(error) = revoke(host, invites, &device.device_id, false).await {
+        // Only this pairing's keys: the phone may have paired again since,
+        // under another device.
+        let removed = match invites.take_back(&device.device_id, false).await {
+            Ok(failures) if failures.is_empty() => host.revoke(&device.device_id).await.map(drop),
+            Ok(failures) => Err(format!("{} server(s) keep its key", failures.len())),
+            Err(error) => Err(error),
+        };
+        if let Err(error) = removed {
             eprintln!("[hub] Could not remove an abandoned device: {error}");
         }
     }
@@ -391,6 +479,12 @@ async fn revoke(
         });
     }
     let revoked = host.revoke(device_id).await?;
+    // Its invite may still wait, and nothing could name a key it gave now.
+    match invites.take_back(device_id, false).await {
+        Ok(left) if left.is_empty() => {}
+        Ok(left) => eprintln!("[hub] {} server(s) keep a removed device's key", left.len()),
+        Err(error) => eprintln!("[hub] Could not end a removed device's invite: {error}"),
+    }
     Ok(HubDeviceRevokeOutcome { revoked, failures })
 }
 
@@ -491,7 +585,7 @@ impl Hubs for AppHubs<'_> {
     }
 }
 
-struct AppInvites(tauri::AppHandle);
+pub(super) struct AppInvites(pub tauri::AppHandle);
 
 impl SshInvites for AppInvites {
     async fn start(&self, address: &str, device_id: &str) -> Result<String, String> {
@@ -523,6 +617,33 @@ impl SshInvites for AppInvites {
         .await
         .map_err(|error| error.to_string())?
     }
+
+    async fn take_back(
+        &self,
+        device_id: &str,
+        forget_unreachable: bool,
+    ) -> Result<Vec<PairingRevokeFailure>, String> {
+        let (app, device_id) = (self.0.clone(), device_id.to_string());
+        // As above.
+        tauri::async_runtime::spawn_blocking(move || {
+            crate::mobile_pairing::take_back_ssh_invite(&app, &device_id, forget_unreachable)
+        })
+        .await
+        .map_err(|error| error.to_string())?
+    }
+
+    fn open_code(&self, device_id: &str) -> Result<(), String> {
+        open_codes(&self.0)?.add(device_id)
+    }
+
+    fn close_code(&self, device_id: &str) -> Result<(), String> {
+        open_codes(&self.0)?.remove(device_id)
+    }
+}
+
+/// The codes this app drew and has not settled.
+pub(super) fn open_codes(app: &tauri::AppHandle) -> Result<OpenCodes, String> {
+    Ok(OpenCodes::new(&super::commands::hub_root(app)?))
 }
 
 #[cfg(test)]

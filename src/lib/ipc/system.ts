@@ -350,20 +350,6 @@ export interface NetworkChoice {
 	tailnet: boolean;
 }
 
-/** 페어링이 시작됐고 QR을 그릴 수 있다. 프로세스는 폰을 기다리며 살아 있다. */
-export interface PairingStarted {
-	payload: string;
-	address: string;
-	port: number;
-	ttl_seconds: number;
-}
-
-/** 페어링이 끝났다. `detail`은 CLI가 남긴 문장 그대로다. */
-export interface PairingFinished {
-	ok: boolean;
-	detail: string;
-}
-
 /** QR 한 장. 그리는 것은 화면이 한다 — 크기와 여백을 테마가 정하게. */
 export interface QrMatrix {
 	size: number;
@@ -373,24 +359,6 @@ export interface QrMatrix {
 
 export const mobilePairingNetworks = () =>
 	invoke<NetworkChoice[]>("mobile_pairing_networks");
-
-export const mobilePairingStart = (
-	address: string,
-	port: number,
-	ttlSeconds: number,
-	inventory?: string,
-) =>
-	invoke<PairingStarted>("mobile_pairing_start", {
-		request: {
-			address,
-			port,
-			ttlSeconds,
-			inventory: inventory ?? null,
-			remoteOnly: false,
-		},
-	});
-
-export const mobilePairingStop = () => invoke<void>("mobile_pairing_stop");
 
 export const mobilePairingQr = (payload: string) =>
 	invoke<QrMatrix>("mobile_pairing_qr", { payload });
@@ -511,12 +479,18 @@ export const hubDevices = () => invoke<PairedDevice[]>("hub_devices");
 export const hubDeviceRevoke = (deviceId: string, forgetUnreachable = false) =>
 	invoke<HubDeviceRevokeOutcome>("hub_device_revoke", { deviceId, forgetUnreachable });
 
-/**
- * Take back the one-time code drawn for `deviceId`, unless a phone has used
- * it. `redeemed`: a phone did, and it stays paired.
- */
-export const hubCodeWithdraw = (deviceId: string) =>
-	invoke<"withdrawn" | "redeemed" | "gone">("hub_code_withdraw", { deviceId });
+export interface CodeWithdrawal {
+	/** `redeemed`: a phone used the code, and it stays paired. */
+	outcome: "withdrawn" | "redeemed" | "gone";
+	/** Servers that may still hold a key from the code's SSH invite. The app
+	 *  keeps trying them; asking again does so now. */
+	failures: HubDeviceRevokeFailure[];
+}
+
+/** Take back the one-time code drawn for `deviceId`, unless a phone has used
+ *  it, with the server keys its SSH invite gave. */
+export const hubCodeWithdraw = (deviceId: string, forgetUnreachable = false) =>
+	invoke<CodeWithdrawal>("hub_code_withdraw", { deviceId, forgetUnreachable });
 
 export interface PairingOffer {
 	/** QR로 그릴 문자열. `dure-hub:4?o=…`, or `dure-hub:3?o=…` for older phone

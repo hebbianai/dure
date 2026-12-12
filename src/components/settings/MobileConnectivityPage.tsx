@@ -107,8 +107,11 @@ export function MobileConnectivityPage() {
 	 *  for the reason `offerRef` gives. */
 	const [olderApp, setOlderApp] = useState(false);
 	const olderAppRef = useRef(false);
+	/** `unusedCode`: the keys came from a code no phone redeemed, so no device
+	 *  is registered for them. */
 	const [revokeFailure, setRevokeFailure] = useState<
-		{ deviceId: string; failures: HubDeviceRevokeFailure[] } | undefined
+		| { deviceId: string; failures: HubDeviceRevokeFailure[]; unusedCode?: true }
+		| undefined
 	>();
 	const [confirmForget, setConfirmForget] = useState(false);
 	/** 지금 해지가 도는 기기. 서버들을 ssh 로 도는 동안 화면이 멈춘 것처럼
@@ -124,6 +127,11 @@ export function MobileConnectivityPage() {
 	 */
 	const offerRef = useRef<Offer | undefined>(undefined);
 	const minting = useRef(false);
+	/** Whether the pairing step is on screen. A one-time code is good only
+	 *  while it is ([`openPairing`]). */
+	const pairing = useRef(false);
+	/** The code of a step that was left, while it is taken back. */
+	const leaving = useRef<Promise<void> | undefined>(undefined);
 
 	const load = useCallback(async () => {
 		try {
@@ -154,6 +162,14 @@ export function MobileConnectivityPage() {
 		void load();
 	}, [load, host.route]);
 
+	/** Name the servers that kept a key of a code no phone redeemed. */
+	const showLeftKeys = useCallback(
+		(deviceId: string, failures: HubDeviceRevokeFailure[]) => {
+			if (failures.length > 0) setRevokeFailure({ deviceId, failures, unusedCode: true });
+		},
+		[],
+	);
+
 	/**
 	 * 제안 하나를 만든다.
 	 *
@@ -161,23 +177,34 @@ export function MobileConnectivityPage() {
 	 * 지운다 — 코드 재생성은 새 기기를 하나 더 등록하는 일이고, 지우지 않으면
 	 * 아무도 쓰지 않은 기기가 목록에 남는다. A one-time code is taken back only
 	 * if nobody used it: a phone that did stays, and the page shows it instead
-	 * of a new code. 이미 살아 있는 제안이 있고 바꾸라고 하지 않았으면 아무
-	 * 일도 하지 않는다.
+	 * of a new code. One whose drawing outlasts the step goes back unseen. 이미
+	 * 살아 있는 제안이 있고 바꾸라고 하지 않았으면 아무 일도 하지 않는다.
 	 */
 	const mintOffer = useCallback(async (replace = false) => {
 		if (minting.current) return;
 		if (offerRef.current && !replace) return;
 		minting.current = true;
+		if (leaving.current) {
+			await leaving.current;
+			// A phone had used it: the page shows that phone, not another code.
+			if (offerRef.current) {
+				minting.current = false;
+				return;
+			}
+		}
 		setOfferError(undefined);
 		const previous = offerRef.current?.deviceId;
 		const previousOneTime = offerRef.current?.endsAt !== undefined;
+		const oneTime = ONE_TIME_CODES_SINCE !== undefined && !olderAppRef.current;
 		setOffer(undefined);
 		try {
 			if (previous && previousOneTime) {
-				if ((await hubCodeWithdraw(previous)) === "redeemed") {
+				const taken = await hubCodeWithdraw(previous);
+				if (taken.outcome === "redeemed") {
 					if (alive.current) setOffer(offerRef.current);
 					return;
 				}
+				if (alive.current) showLeftKeys(previous, taken.failures);
 			} else if (previous) {
 				const cleanup = await hubDeviceRevoke(previous);
 				if (!cleanup.revoked && cleanup.failures.length > 0) {
@@ -197,7 +224,7 @@ export function MobileConnectivityPage() {
 			// Retire this identity only after cleanup succeeds, so retries target it.
 			offerRef.current = undefined;
 			const networks = await mobilePairingNetworks();
-			if (!alive.current) return;
+			if (!alive.current || (oneTime && !pairing.current)) return;
 			const asked = momentNow();
 			const made = await hubPairingOffer(
 				t("settings.hubRelay.defaultDeviceName"),
@@ -205,11 +232,16 @@ export function MobileConnectivityPage() {
 				// 빈 문자열이면 백엔드가 기본 릴레이를 쓴다. 고를 것이 하나뿐이라
 				// 화면에서 묻지 않는다.
 				"",
-				ONE_TIME_CODES_SINCE !== undefined && !olderAppRef.current,
+				oneTime,
 			);
 			const matrix = await mobilePairingQr(made.payload);
-			if (!alive.current) return;
 			const left = made.redeemable_for_ms;
+			if (left !== null && !pairing.current) {
+				// Not waited for: back on the step, the person gets another at once.
+				void hubCodeWithdraw(made.device_id).catch(() => {});
+				return;
+			}
+			if (!alive.current) return;
 			offerRef.current = {
 				deviceId: made.device_id,
 				matrix,
@@ -222,13 +254,49 @@ export function MobileConnectivityPage() {
 			setOffer(offerRef.current);
 		} catch (cause) {
 			if (alive.current) {
-				setOffer(offerRef.current);
+				// A one-time code may be gone already, so its QR does not come back.
+				if (!previousOneTime) setOffer(offerRef.current);
 				setOfferError(String(cause));
 			}
 		} finally {
 			minting.current = false;
 		}
-	}, []);
+	}, [showLeftKeys]);
+
+	/**
+	 * The pairing step is on screen until the returned function runs: the
+	 * person went back or finished, or the dialog closed. Then nobody needs the
+	 * one-time code any more, but whoever saw it could still use it, or only
+	 * its SSH invite. So it is taken back, unless a phone has used it. The
+	 * other kind's device is on the list, where the person can remove it.
+	 */
+	const openPairing = useCallback(() => {
+		pairing.current = true;
+		void mintOffer();
+		return () => {
+			pairing.current = false;
+			const code = offerRef.current;
+			if (code?.endsAt === undefined) return;
+			offerRef.current = undefined;
+			setOffer(undefined);
+			leaving.current = (async () => {
+				try {
+					const taken = await hubCodeWithdraw(code.deviceId);
+					if (taken.outcome === "redeemed") {
+						// Back on this step, the person sees the phone that used it.
+						offerRef.current = code;
+						setOffer(code);
+					} else if (alive.current) {
+						showLeftKeys(code.deviceId, taken.failures);
+					}
+				} catch {
+					// The app takes it back itself once its time is up.
+				} finally {
+					leaving.current = undefined;
+				}
+			})();
+		};
+	}, [mintOffer, showLeftKeys]);
 
 	/**
 	 * 기기 하나를 지운다.
@@ -266,7 +334,38 @@ export function MobileConnectivityPage() {
 			if (alive.current) setRevoking(undefined);
 			// The phone that used the code on screen is gone, so is the code.
 			if (removed && alive.current && offerRef.current?.deviceId === deviceId) {
-				void mintOffer(true);
+				if (pairing.current) {
+					void mintOffer(true);
+				} else {
+					offerRef.current = undefined;
+					setOffer(undefined);
+				}
+			}
+		})();
+	};
+
+	/** Try again the servers the notice names, or give them up. */
+	const finishRemoval = (forgetUnreachable = false) => {
+		if (!revokeFailure) return;
+		const { deviceId, unusedCode } = revokeFailure;
+		if (!unusedCode) {
+			revoke(deviceId, forgetUnreachable);
+			return;
+		}
+		if (revoking) return;
+		setRevoking(deviceId);
+		setError(undefined);
+		void (async () => {
+			try {
+				const { failures } = await hubCodeWithdraw(deviceId, forgetUnreachable);
+				if (!alive.current) return;
+				setRevokeFailure(undefined);
+				if (!forgetUnreachable) showLeftKeys(deviceId, failures);
+				setConfirmForget(false);
+			} catch (cause) {
+				if (alive.current) setError(String(cause));
+			} finally {
+				if (alive.current) setRevoking(undefined);
 			}
 		})();
 	};
@@ -292,9 +391,11 @@ export function MobileConnectivityPage() {
 						<p className="font-medium">
 							{t("settings.mobile.devices.revokeFailed")}
 						</p>
-						<p className="text-muted-foreground">
-							{t("settings.mobile.devices.recordKept")}
-						</p>
+						{!revokeFailure.unusedCode && (
+							<p className="text-muted-foreground">
+								{t("settings.mobile.devices.recordKept")}
+							</p>
+						)}
 					</div>
 					<ul className="grid list-disc gap-1 pl-5 font-mono text-xs break-words">
 						{revokeFailure.failures.map((failure) => (
@@ -309,7 +410,7 @@ export function MobileConnectivityPage() {
 							variant="outline"
 							size="sm"
 							disabled={revoking !== undefined}
-							onClick={() => revoke(revokeFailure.deviceId)}
+							onClick={() => finishRemoval()}
 						>
 							{t("common.retry")}
 						</Button>
@@ -350,7 +451,8 @@ export function MobileConnectivityPage() {
 					offer={offer}
 					error={offerError}
 					olderApp={olderApp}
-					mint={mintOffer}
+					onOpen={openPairing}
+					onNew={() => void mintOffer(true)}
 					onRemove={(deviceId) => revoke(deviceId)}
 					onOlderApp={(older) => {
 						if (minting.current) return;
@@ -389,9 +491,7 @@ export function MobileConnectivityPage() {
 						busyLabel={t("settings.mobile.devices.revoking")}
 						busy={revoking !== undefined}
 						variant="destructive"
-						onConfirm={() => {
-							if (revokeFailure) revoke(revokeFailure.deviceId, true);
-						}}
+						onConfirm={() => finishRemoval(true)}
 					/>
 				</DialogContent>
 			</Dialog>
@@ -532,7 +632,8 @@ function PairStep({
 	offer,
 	error,
 	olderApp,
-	mint,
+	onOpen,
+	onNew,
 	onOlderApp,
 	onRemove,
 	onBack,
@@ -542,7 +643,10 @@ function PairStep({
 	error: string | undefined;
 	/** The person asked for the code of an older phone app. */
 	olderApp: boolean;
-	mint: (replace?: boolean) => Promise<void>;
+	/** The step is on screen, until the function it returns runs. */
+	onOpen: () => () => void;
+	/** Draw another code. */
+	onNew: () => void;
 	onOlderApp: (older: boolean) => void;
 	/** Remove the phone that used the code; a new code follows. */
 	onRemove: (deviceId: string) => void;
@@ -550,9 +654,8 @@ function PairStep({
 	onDone: () => void;
 }) {
 	// 없을 때만 만든다 — 뒤로 갔다 돌아온 것은 새 코드를 달라는 뜻이 아니다.
-	useEffect(() => {
-		void mint();
-	}, [mint]);
+	// One-time codes were taken back on the way out, so this draws another.
+	useEffect(() => onOpen(), [onOpen]);
 
 	const state = usePairingCodeState(offer);
 	// A backend may draw the other kind than the one asked for.
@@ -628,7 +731,7 @@ function PairStep({
 				<PairingCodePanel
 					code={offer}
 					state={state}
-					onNew={() => void mint(true)}
+					onNew={onNew}
 					onRemove={() => {
 						if (offer) onRemove(offer.deviceId);
 					}}

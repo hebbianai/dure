@@ -286,6 +286,41 @@ describe("설정 → 모바일", () => {
 		);
 	});
 
+	/** Its device is on the list from the start. Removing it there asks for no
+	 *  other code. */
+	it("registers nothing when the last code's device is removed from the list", async () => {
+		const listed = [
+			{ device_id: "old-a", label: "A" },
+			{ device_id: "old-b", label: "B" },
+		];
+		hubDevices.mockImplementation(async () => [...listed]);
+		hubPairingOffer.mockImplementation(async () => {
+			listed.push({ device_id: "phone-1", label: "Code" });
+			return { payload: "dure-hub:3?o=a", device_id: "phone-1", redeemable_for_ms: null };
+		});
+		hubDeviceRevoke.mockImplementation(async (id?: string) => {
+			listed.splice(0, listed.length, ...listed.filter((device) => device.device_id !== id));
+			return { revoked: true, failures: [] };
+		});
+		const remove = async (label: string) => {
+			const row = (await screen.findByText(label)).closest("li") as HTMLElement;
+			fireEvent.click(within(row).getByRole("button"));
+			await waitFor(() => expect(screen.queryByText(label)).toBeNull());
+		};
+		render(<MobileConnectivityPage />);
+		fireEvent.click(
+			await screen.findByRole("button", { name: t("settings.mobile.devices.add") }),
+		);
+		await screen.findByRole("img", { name: t("settings.mobile.pair.qrAlt") });
+		fireEvent.click(screen.getByRole("button", { name: t("common.back") }));
+
+		await remove("A");
+		await remove("Code");
+
+		expect(hubPairingOffer).toHaveBeenCalledTimes(1);
+		expect(listed).toEqual([{ device_id: "old-b", label: "B" }]);
+	});
+
 	/**
 	 * `hub_pairing_offer`는 부를 때마다 기기를 하나 등록한다. 뒤로 갔다 오는
 	 * 것만으로 새 제안을 만들면, 아무도 쓰지 않은 기기가 목록에 쌓인다.
