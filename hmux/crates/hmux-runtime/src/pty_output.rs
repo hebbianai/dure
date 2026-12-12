@@ -60,9 +60,9 @@ pub(super) fn output_loop(state: Arc<ServerState>) {
 }
 
 /// Applies the output readable at decision time before an input whose
-/// admission reads it. A program draws a dialog and then reports it (OSC 7501
-/// `blocked`), so a decision taken while those bytes still sit in the PTY
-/// would type into the dialog. Returns holding the PTY I/O lock once a read
+/// admission reads it. A program draws a dialog and reports it (OSC 7501
+/// `blocked`) in one go, so a decision taken while those bytes still sit in
+/// the PTY would type into the dialog. Returns holding the PTY I/O lock once a read
 /// finds nothing more, so the decision taken under it reads what the PTY had
 /// for it (`Settled`). A program that keeps writing is read
 /// `MAX_SETTLE_READS` times; the decision then misses what it wrote during

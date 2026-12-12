@@ -791,6 +791,14 @@ describe("Pro conversation view", () => {
 		// Once its dialog is not on the terminal, the card only leads there.
 		asking("attention-8", false);
 		await screen.findByText(t("agents.nativeChat.approval.inTerminal"));
+		// Said once: the composer neither repeats it nor offers the way again.
+		for (const repeated of [
+			"agents.nativeChat.reason.attention",
+			"agents.finalResponse.continueInTerminal",
+			"agents.chat.requestDetails",
+		]) {
+			expect(screen.queryByText(t(repeated))).toBeNull();
+		}
 		expect(screen.queryByRole("alert")).toBeNull();
 		expect(screen.getByText("cargo test -p dure")).toBeTruthy();
 		for (const name of ["deny", "allow", "allowAlways"]) {

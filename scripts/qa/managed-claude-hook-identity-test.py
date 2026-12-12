@@ -200,6 +200,25 @@ class ClaudeHookSlimmingTest(unittest.TestCase):
         for slim in (bounded, summarized):
             self.assertEqual(slim["cwd"], "/fixture")
 
+    def test_slimmed_permission_prompt_keeps_whose_it_is_and_the_sandbox(self):
+        native = {
+            "hook_event_name": "PermissionRequest",
+            "session_id": "fixture-conversation",
+            "agent_id": "agent-1",
+            "agent_type": "Explore",
+            "tool_name": "Bash",
+            "tool_input": {
+                "command": "ls",
+                "description": "x" * 70000,
+                "dangerouslyDisableSandbox": True,
+            },
+        }
+        for form in hook.slimmed_events(native):
+            slim = json.loads(hook.fitting((form,)))
+            self.assertEqual(slim["agent_type"], "Explore")
+            self.assertIs(slim["tool_input"]["dangerouslyDisableSandbox"], True)
+            self.assertEqual(slim["tool_input"]["command"], "ls")
+
     def test_slimmed_body_keeps_the_transcript_path(self):
         native = {
             "hook_event_name": "PreToolUse",

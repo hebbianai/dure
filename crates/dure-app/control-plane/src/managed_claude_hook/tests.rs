@@ -176,6 +176,23 @@ fn an_oversized_permission_prompt_keeps_what_it_asks() {
         serde_json::json!({ "file_path": "/fixture/notes.md" })
     );
     assert_eq!(body["cwd"], "/fixture");
+
+    // A subagent's, which asks to leave the sandbox.
+    let oversized = serde_json::json!({
+        "hook_event_name": "PermissionRequest", "session_id": "fixture",
+        "agent_id": "agent-1", "agent_type": "Explore", "tool_name": "Bash",
+        "tool_input": {
+            "command": "ls", "description": "x".repeat(MAX_BODY_BYTES),
+            "dangerouslyDisableSandbox": true,
+        },
+    });
+    let body = bounded_body(serde_json::to_vec(&oversized).unwrap()).unwrap();
+    let body: Value = serde_json::from_slice(&body.body).unwrap();
+    assert_eq!(body["agent_type"], "Explore");
+    assert_eq!(
+        body["tool_input"],
+        serde_json::json!({ "command": "ls", "dangerouslyDisableSandbox": true })
+    );
 }
 
 #[test]

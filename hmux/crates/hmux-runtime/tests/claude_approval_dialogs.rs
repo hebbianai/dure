@@ -157,13 +157,19 @@ fn claudes_dialogs_take_an_answer_where_they_have_the_keys() {
 #[test]
 fn a_dialog_takes_no_answer_for_another_command() {
     let recordings = recordings(Path::new(KEPT));
-    for (case, other) in [
+    let long = "word".repeat(20);
+    let cases = [
+        ("long-word", format!("echo\n {long} end")),
+        ("long-word-on-its-line", format!("echo {long} end")),
+    ];
+    let cases = cases.iter().map(|(case, other)| (*case, &**other));
+    for (case, other) in cases.chain([
         ("lines", "set -e for n in 1 2; do echo \"$n\" done"),
         ("lines", "set -e\n\nfor n in 1 2; do\necho \"$n\"\ndone"),
         ("command", "npm run\nbuild"),
         ("command", "npm  run build"),
         ("command", "npm run build --all"),
-    ] {
+    ]) {
         let recording = &recordings[case];
         let mut event = recording["event"].as_object().unwrap().clone();
         event["tool_input"]["command"] = other.into();

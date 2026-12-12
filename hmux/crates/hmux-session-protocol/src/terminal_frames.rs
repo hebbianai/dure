@@ -236,8 +236,8 @@ pub struct AgentApprovalDialog {
 /// wraps it, the Host joins the rows.
 #[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
 pub struct AgentApprovalDialogDrawing {
-    /// Its title, any one of these. Whole, or the beginning of it when it
-    /// ends in `…`.
+    /// Its title, any one of these. The count of the dialogs that wait may
+    /// stand at the end of its row.
     pub titles: Vec<String>,
     /// What stands under the title, any one of these; empty when that is no
     /// part of the request.

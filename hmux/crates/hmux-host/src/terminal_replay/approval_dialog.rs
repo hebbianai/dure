@@ -62,9 +62,9 @@ fn find(dialog: &AgentApprovalDialogDrawing, rows: &[Row], cursor: (usize, usize
     let (head, request, asks) = (parts.next()?, parts.next()?, parts.next()?);
 
     let (title, under) = head.split_first()?;
-    let title = title.text_after(INDENT)?;
+    let title = without_count(title.text_after(INDENT)?);
     let under = without_blank_end(under);
-    let is_titled = dialog.titles.iter().any(|way| is_said_by(way, &title));
+    let is_titled = dialog.titles.contains(&title);
     let is_about_it = dialog.subjects.is_empty()
         || dialog
             .subjects
@@ -98,6 +98,21 @@ fn find(dialog: &AgentApprovalDialogDrawing, rows: &[Row], cursor: (usize, usize
     (is_asked && is_untouched && is_hinted && pointer == cursor).then_some(())
 }
 
+/// `title` without the count of the dialogs that wait (`1 of 2`), which stands
+/// apart at the end of its row when there are more.
+fn without_count(title: String) -> String {
+    let is_number = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+    title
+        .rsplit_once("  ")
+        .filter(|(_, count)| {
+            count
+                .split_once(" of ")
+                .is_some_and(|(at, all)| is_number(at) && is_number(all))
+        })
+        .map(|(title, _)| title.trim_end().to_owned())
+        .unwrap_or(title)
+}
+
 /// What follows the options after the first, which stand numbered on their
 /// own rows with no pointer, and the blank row below them.
 fn after_options<'a, 'b>(rows: &'b [Row<'a>]) -> Option<&'b [Row<'a>]> {
@@ -118,9 +133,10 @@ fn after_options<'a, 'b>(rows: &'b [Row<'a>]) -> Option<&'b [Row<'a>]> {
 }
 
 /// How many of `rows` the program wraps `lines` into, from the first. It
-/// breaks a line only where the next word does not fit any more, and leaves
-/// the blank before that word on the next row, so any other end of a row ends
-/// its line.
+/// breaks a line only where the next word does not fit any more, and puts the
+/// blank before that word and all of it on the next row. A word too long for
+/// that starts where it stands and breaks where the row is full. Any other end
+/// of a row ends its line.
 fn rows_of(lines: &[String], rows: &[Row]) -> Option<usize> {
     let gutter = rows.first().is_some_and(Row::has_gutter);
     let start = INDENT + if gutter { GUTTER_COLUMNS } else { 0 };
@@ -136,7 +152,11 @@ fn rows_of(lines: &[String], rows: &[Row]) -> Option<usize> {
             }
             let next = rows.get(taken)?;
             let width = next.columns().saturating_sub(start + MARGIN);
-            if row.len() + columns_of_next_word(next.block(gutter)?) <= width {
+            let next = next.block(gutter)?;
+            let starts_a_word = rest.starts_with(' ');
+            if row.len() + columns_of_next_word(next) <= width
+                || (starts_a_word && first_word(rest) != first_word(&text_of(next)))
+            {
                 return None;
             }
         }
@@ -162,10 +182,8 @@ fn columns_of_next_word(cells: &[RowCell]) -> usize {
     blanks + word
 }
 
-/// Whether `shown` is `way`, or starts with it when it ends in `…`.
-fn is_said_by(way: &str, shown: &str) -> bool {
-    way.strip_suffix('…')
-        .map_or(way == shown, |start| shown.starts_with(start))
+fn first_word(text: &str) -> Option<&str> {
+    text.trim_start_matches(' ').split(' ').next()
 }
 
 fn without_blank_end<'a, 'b>(rows: &'b [Row<'a>]) -> &'b [Row<'a>] {

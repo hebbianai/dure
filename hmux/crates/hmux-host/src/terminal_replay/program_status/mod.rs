@@ -74,9 +74,20 @@ pub(super) struct ProgramStatus {
 /// whether a key that may have answered or dismissed it reached the terminal
 /// since the program reported it, so the program may have closed it before
 /// the Host read so.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct OpenDialog {
     kind: Option<ProgramStatusBlockedKind>,
+    since: Instant,
+    answered: bool,
+    named: NamedDialog,
+}
+
+/// The same of the name the program gives its dialog (`msg`). A program can go
+/// from one dialog to the next without closing any, and only the name then
+/// says so.
+#[derive(Clone, Debug)]
+struct NamedDialog {
+    name: Option<String>,
     since: Instant,
     answered: bool,
 }
@@ -208,7 +219,21 @@ impl ProgramStatus {
     /// keeps the time; one of another kind is another dialog, such as the
     /// permission prompt a program draws once the person answered the last.
     pub(super) fn blocked_since(&self) -> Option<Instant> {
-        self.open_dialog.map(|dialog| dialog.since)
+        self.open_dialog.as_ref().map(|dialog| dialog.since)
+    }
+
+    /// Since when the program has reported its current dialog open under the
+    /// name it gives it now.
+    pub(super) fn dialog_named_since(&self) -> Option<Instant> {
+        self.open_dialog.as_ref().map(|dialog| dialog.named.since)
+    }
+
+    /// Whether the program reports a dialog open that no key may have
+    /// answered or dismissed since it reported it under this name.
+    pub(super) fn named_dialog_unanswered(&self) -> bool {
+        self.open_dialog
+            .as_ref()
+            .is_some_and(|dialog| !dialog.named.answered)
     }
 
     /// The person submitted, pressed Escape or typed a key the dialog took
@@ -229,13 +254,16 @@ impl ProgramStatus {
     pub(super) fn dialog_may_be_answered(&mut self) {
         if let Some(dialog) = &mut self.open_dialog {
             dialog.answered = true;
+            dialog.named.answered = true;
         }
     }
 
     /// Whether the program reports a dialog open that no key may have
     /// answered or dismissed since it reported it.
     pub(super) fn dialog_unanswered(&self) -> bool {
-        self.open_dialog.is_some_and(|dialog| !dialog.answered)
+        self.open_dialog
+            .as_ref()
+            .is_some_and(|dialog| !dialog.answered)
     }
 
     /// The agent exited and took its status along. Returns whether any
@@ -247,25 +275,35 @@ impl ProgramStatus {
 }
 
 /// Follows the root record after one change: the dialog it reports open,
-/// dated from its first report and from any change of kind. Returns whether
-/// the change closed it.
+/// dated from its first report and from any change of kind, and its name from
+/// any change of that too. Returns whether the change closed it.
 fn follow_blocked(
     records: &ProgramStatusRecords,
     open_dialog: &mut Option<OpenDialog>,
     now: Instant,
 ) -> bool {
-    let kind = records
+    let root = records
         .root()
-        .filter(|root| root.state == ProgramStatusState::Blocked)
-        .map(|root| root.blocked_kind);
-    let closed = open_dialog.is_some() && kind.is_none();
-    *open_dialog = kind.map(|kind| match *open_dialog {
-        Some(open) if open.kind == kind => open,
-        _ => OpenDialog {
-            kind,
+        .filter(|root| root.state == ProgramStatusState::Blocked);
+    let before = open_dialog.take();
+    let closed = before.is_some() && root.is_none();
+    *open_dialog = root.map(|root| {
+        let kind = root.blocked_kind;
+        let named = NamedDialog {
+            name: root.message,
             since: now,
             answered: false,
-        },
+        };
+        match before.filter(|open| open.kind == kind) {
+            Some(open) if open.named.name == named.name => open,
+            Some(open) => OpenDialog { named, ..open },
+            None => OpenDialog {
+                kind,
+                since: now,
+                answered: false,
+                named,
+            },
+        }
     });
     closed
 }
@@ -490,6 +528,15 @@ mod tests {
         status.clear();
         assert_eq!(status.blocked_since(), None);
 
+        // Its name is dated on its own.
+        status.ingest(b"\x1b]7501;state=blocked:msg=YQ==\x07", opened);
+        status.ingest(b"\x1b]7501;state=blocked:msg=YQ==\x07", later);
+        assert_eq!(status.dialog_named_since(), Some(opened));
+        status.ingest(b"\x1b]7501;state=blocked:msg=Yg==\x07", later);
+        assert_eq!(status.dialog_named_since(), Some(later));
+        assert_eq!(status.blocked_since(), Some(opened));
+        status.clear();
+
         // A dialog that closes and opens again within one read is new.
         status.ingest(b"\x1b]7501;state=blocked\x07", opened);
         status.ingest(
@@ -514,6 +561,9 @@ mod tests {
         assert!(!status.dialog_unanswered(), "a submit or Escape");
         status.ingest(b"\x1b]7501;state=blocked:msg=YWdhaW4=\x07", at());
         assert!(!status.dialog_unanswered(), "the same dialog again");
+        assert!(status.named_dialog_unanswered(), "under another name");
+        status.dialog_may_be_answered();
+        assert!(!status.named_dialog_unanswered(), "a key under that name");
         status.ingest(b"\x1b]7501;state=blocked:kind=permission\x07", at());
         assert!(status.dialog_unanswered(), "a dialog of another kind");
 

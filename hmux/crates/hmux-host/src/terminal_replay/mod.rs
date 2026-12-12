@@ -1879,6 +1879,10 @@ impl TerminalReplay {
                 .provider_prompt
                 .follow_report(&report, keeps_attention_episode),
         }
+        // A turn that leaves background work running is not completed.
+        if report.turn_completed {
+            self.provider_prompt.turn_ended();
+        }
         // Every later report supersedes a pending candidate, even when its
         // activity is unchanged. Retire only after the fallible fold succeeds.
         self.retire_pending_turn_completion();

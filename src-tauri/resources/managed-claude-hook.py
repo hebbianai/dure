@@ -590,6 +590,9 @@ APPROVAL_SUMMARY_FIELDS = frozenset(
         "pattern",
     )
 )
+# A Bash input that asks to run outside the sandbox, which a slimmed event must
+# not lose either.
+UNSANDBOXED_FIELD = "dangerouslyDisableSandbox"
 
 
 def claude_subagent(native):
@@ -834,6 +837,8 @@ def slimmed_events(native):
         if isinstance(tool_input, dict)
         else {}
     )
+    if isinstance(tool_input, dict) and tool_input.get(UNSANDBOXED_FIELD, False) is not False:
+        summarized[UNSANDBOXED_FIELD] = True
     yield slim_event(native, summarized or None)
 
 
@@ -854,7 +859,9 @@ def slim_event(native, tool_input):
         "transcript_path",
         # A subagent's large tool call must not read as the parent's.
         "agent_id",
-        # A permission dialog shows a file's path from this folder.
+        # A permission dialog names the subagent and shows a file's path from
+        # this folder.
+        "agent_type",
         "cwd",
     ):
         value = native.get(field)

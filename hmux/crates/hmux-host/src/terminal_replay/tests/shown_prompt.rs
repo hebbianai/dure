@@ -810,8 +810,8 @@ fn a_failure_and_a_gate_do_not_follow_the_dialog() {
 
 /// Two requests whose dialogs have one name wait at once: the dialog on the
 /// terminal may be either's, so it is shown without a request and takes no
-/// answer, in any order of reports. So is the next one, while either may
-/// still wait. Once none does, the same command can be asked and answered.
+/// answer, in any order of reports. So is the next one of the turn, however
+/// late. In the next turn the same command can be asked and answered.
 #[test]
 fn requests_that_share_a_name_are_answered_in_the_terminal() {
     type Step = fn(&mut TerminalReplay);
@@ -838,11 +838,135 @@ fn requests_that_share_a_name_are_answered_in_the_terminal() {
 
         let now = Instant::now();
         replay.ingest_output_at(WORKING, now).unwrap();
-        let later = now + Duration::from_secs(2);
+        let later = now + Duration::from_secs(60);
         replay.ingest_output_at(&dialog_of(2), later).unwrap();
         ask_as(&mut replay, 4, 2);
+        assert_waits_in_the_terminal(&replay, case);
+
+        replay.ingest_output(WORKING).unwrap();
+        stop(&mut replay, 5);
+        replay.ingest_output(&dialog_of(2)).unwrap();
+        ask_as(&mut replay, 6, 2);
         assert_asks(&replay, 2);
     }
+}
+
+/// A request whose dialog did not open in time is waited for no longer, but
+/// may still be asked: a background agent's dialog opens only after the
+/// person's own hooks ran. Until the turn and its background work end, no
+/// other request takes an answer under its name.
+#[test]
+fn a_forgotten_request_keeps_its_name() {
+    let forgotten = |background: bool| {
+        let mut replay = if background {
+            with_background_work()
+        } else {
+            in_a_turn()
+        };
+        let now = Instant::now();
+        ask_as(&mut replay, 4, 2);
+        // Another request's dialog, much later, finds it expired.
+        let later = now + Duration::from_secs(10);
+        replay.ingest_output_at(&dialog_of(3), later).unwrap();
+        replay.ingest_output_at(WORKING, later).unwrap();
+        replay
+    };
+    let asked_again = |mut replay: TerminalReplay, sequence| {
+        replay.ingest_output(&dialog_of(2)).unwrap();
+        ask_as(&mut replay, sequence, 2);
+        replay
+    };
+    for background in [false, true] {
+        let replay = asked_again(forgotten(background), 5);
+        assert_waits_in_the_terminal(&replay, "its name again");
+        // Another name is its own.
+        let mut replay = forgotten(background);
+        replay.ingest_output(&dialog_of(5)).unwrap();
+        ask(&mut replay, 5);
+        assert_asks(&replay, 5);
+    }
+
+    // A failed turn says nothing of the dialog that stands.
+    let mut replay = with_background_work();
+    replay.ingest_output(&dialog_of(2)).unwrap();
+    ask_as(&mut replay, 4, 2);
+    assert_asks(&replay, 2);
+    let failed = state_report(
+        AgentRuntimeActivity::Waiting,
+        AgentRuntimeAttention::Error,
+        false,
+    );
+    replay.apply_agent_state_report(event(5, failed)).unwrap();
+    ask_as(&mut replay, 6, 2);
+    assert_waits_in_the_terminal(&replay, "over the dialog of the failed turn");
+
+    // A turn that stops beside its background work leaves that to ask.
+    let mut replay = forgotten(true);
+    let mut stopped = state_report(
+        AgentRuntimeActivity::Waiting,
+        AgentRuntimeAttention::None,
+        false,
+    );
+    stopped.background_work = true;
+    replay.apply_agent_state_report(event(5, stopped)).unwrap();
+    assert_waits_in_the_terminal(&asked_again(replay, 6), "its background work runs");
+    let mut replay = forgotten(false);
+    stop(&mut replay, 5);
+    assert_asks(&asked_again(replay, 6), 2);
+    let mut replay = forgotten(true);
+    replay.ingest_output(IDLE).unwrap();
+    assert_asks(&asked_again(replay, 6), 2);
+}
+
+/// A request is shown only by a dialog that opened at most three seconds
+/// before its report. One that stood longer under its name is another's, and
+/// the request waits for its own.
+#[test]
+fn a_request_is_shown_only_by_a_dialog_that_just_opened() {
+    let ago = |seconds| Instant::now().checked_sub(Duration::from_secs(seconds));
+    for (seconds, shown) in [(2, true), (4, false)] {
+        let mut replay = in_a_turn();
+        let Some(opened) = ago(seconds) else { return };
+        replay.ingest_output_at(&dialog_of(2), opened).unwrap();
+        ask(&mut replay, 2);
+        if shown {
+            assert_asks(&replay, 2);
+            continue;
+        }
+        assert_waits_in_the_terminal(&replay, "another's dialog");
+        // Neither does anything else the program reports meanwhile.
+        replay
+            .ingest_output(b"\x1b]7501;state=working:id=agent:title=YmcgYQ==\x07")
+            .unwrap();
+        assert_waits_in_the_terminal(&replay, "another's dialog");
+        replay.ingest_output(WORKING).unwrap();
+        replay.ingest_output(&dialog_of(2)).unwrap();
+        assert_asks(&replay, 2);
+    }
+
+    // The time is the name's: another dialog stood before it.
+    let Some(opened) = ago(60) else { return };
+    let mut replay = in_a_turn();
+    replay.ingest_output_at(&dialog_of(3), opened).unwrap();
+    replay.ingest_output(&dialog_of(2)).unwrap();
+    ask(&mut replay, 2);
+    assert_asks(&replay, 2);
+}
+
+/// The program goes from an answered dialog to the next one directly. No key
+/// answered that one yet.
+#[test]
+fn the_next_dialog_takes_its_own_answer() {
+    let mut replay = in_a_turn();
+    replay.ingest_output(&dialog_of(2)).unwrap();
+    ask(&mut replay, 2);
+    ask(&mut replay, 3);
+    let first = assert_asks(&replay, 2);
+    replay.record_controller_key_input();
+    replay.record_controller_non_inserting_key().unwrap();
+    assert!(!admits(&replay, &first, "1"));
+    replay.ingest_output(&dialog_of(3)).unwrap();
+    assert_ne!(assert_asks(&replay, 3), first);
 }
 
 /// A dialog that does not show its request as it is still names it: the
@@ -988,20 +1112,28 @@ fn waiting_requests_are_forgotten() {
     replay.ingest_output(&dialog_of(3)).unwrap();
     assert_asks_nothing(&replay, AgentRuntimeActivity::Waiting, "idle");
 
-    // Over the first one's dialog, sixteen more: the last of them push out
-    // none, one more the oldest.
-    for (more, oldest_waits) in [(16, true), (17, false)] {
+    // Over the first one's dialog, sixteen more: those all wait. One more
+    // pushes out the oldest, and then no dialog of the turn is sure to be any
+    // request's, not even the one that stands.
+    for (more, sure) in [(16, true), (17, false)] {
         let mut replay = in_a_turn();
         replay.ingest_output(&dialog_of(2)).unwrap();
         for sequence in 2..=2 + more {
             ask(&mut replay, sequence);
         }
-        replay.ingest_output(&dialog_of(3)).unwrap();
-        if oldest_waits {
-            assert_asks(&replay, 3);
-        } else {
-            assert_waits_in_the_terminal(&replay, "the oldest");
+        for command in [2, 3, 10] {
+            replay.ingest_output(&dialog_of(command)).unwrap();
+            if sure {
+                assert_asks(&replay, command);
+            } else {
+                assert_waits_in_the_terminal(&replay, "one was pushed out");
+            }
         }
+        replay.ingest_output(WORKING).unwrap();
+        stop(&mut replay, 30);
+        replay.ingest_output(&dialog_of(31)).unwrap();
+        ask(&mut replay, 31);
+        assert_asks(&replay, 31);
     }
 }
 

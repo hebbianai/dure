@@ -246,6 +246,7 @@ describe("the Needs you section on home", () => {
 		approvalAnswers: CensusModel["approvalAnswers"] = {},
 	) {
 		const open = vi.fn();
+		const openTerminal = vi.fn();
 		const info = vi.fn();
 		const answerApproval = vi.fn<(card: NeedsYouCard, choice: AgentApprovalChoice) => void>();
 		document.body.replaceChildren(
@@ -253,6 +254,7 @@ describe("the Needs you section on home", () => {
 				{ ...model(sessions), approvalAnswers },
 				{
 					open,
+					openTerminal,
 					info,
 					answerApproval,
 					selectDesktop: () => {},
@@ -263,7 +265,7 @@ describe("the Needs you section on home", () => {
 				},
 			),
 		);
-		return { open, info, answerApproval };
+		return { open, openTerminal, info, answerApproval };
 	}
 	const section = () => document.querySelector(".needs-you");
 	const buttonIn = (card: Element, label: string) => {
@@ -338,7 +340,7 @@ describe("the Needs you section on home", () => {
 
 	it("shows an approval that is answered in the terminal without answers", () => {
 		for (const elsewhere of answeredElsewhere) {
-			const { open } = draw([
+			const { open, openTerminal } = draw([
 				session("asks", "blocked", { presentation: { approval: elsewhere } }),
 			]);
 			const card = document.querySelector(".needs-you__card")!;
@@ -347,10 +349,11 @@ describe("the Needs you section on home", () => {
 				t("chat.approval.inTerminal"),
 			);
 			expect([...card.querySelectorAll("button")].map((button) => button.textContent)).toEqual([
-				t("home.needsYou.open"),
+				t("chat.openTerminal"),
 			]);
-			buttonIn(card, t("home.needsYou.open")).click();
-			expect(open).toHaveBeenCalledOnce();
+			buttonIn(card, t("chat.openTerminal")).click();
+			expect(openTerminal.mock.calls.map(([source]) => source.session.session_id)).toEqual(["asks"]);
+			expect(open).not.toHaveBeenCalled();
 		}
 	});
 

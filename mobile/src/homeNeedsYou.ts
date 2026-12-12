@@ -27,6 +27,7 @@ const CARD_CHOICES: readonly AgentApprovalChoice[] = ["deny", "approve"];
 
 export interface NeedsYouActions {
 	readonly open: (source: UnifiedSource) => void;
+	readonly openTerminal?: (source: UnifiedSource) => void;
 	/**
 	 * Show what the phone knows about a session without attaching: an agent
 	 * that exited cannot be opened, so its card leads here. Without it the
@@ -88,30 +89,35 @@ function terminalWaitText(card: NeedsYouCard): string | undefined {
 
 /**
  * The way from the card to the agent. A running agent opens, on Reply for a
- * question. An agent that exited has no session to attach to, so its card
- * shows the session's details, which say where it ran.
+ * question, and on its terminal for an approval that is answered there. An
+ * agent that exited has no session to attach to, so its card shows the
+ * session's details, which say where it ran.
  */
 function cardAction(
 	card: NeedsYouCard,
 	actions: NeedsYouActions,
+	answeredInTerminal: boolean,
 ): HTMLButtonElement | undefined {
 	const row = card.view.row;
 	const { info } = actions;
+	const open = (answeredInTerminal && actions.openTerminal) || actions.open;
 	const exited =
 		card.status.kind === "unexpected_exit" ||
 		card.status.kind === "sign_in_exit";
 	const run = exited
 		? info && (() => info(row))
-		: () => actions.open(row.source);
+		: () => open(row.source);
 	if (!run) return undefined;
 	const button = element(
 		"button",
 		"needs-you__action",
 		exited
 			? t("sessionInfo.action")
-			: card.status.kind === "input" && !terminalWaitText(card)
-				? t("home.needsYou.reply")
-				: t("home.needsYou.open"),
+			: answeredInTerminal
+				? t("chat.openTerminal")
+				: card.status.kind === "input" && !terminalWaitText(card)
+					? t("home.needsYou.reply")
+					: t("home.needsYou.open"),
 	);
 	button.type = "button";
 	button.addEventListener("click", run);
@@ -138,7 +144,11 @@ function renderCard(
 	ask.textContent = approval
 		? t("chat.approval.title", { tool: approval.request.toolName })
 		: (terminalWaitText(card) ?? needsPersonText(card.status));
-	const open = cardAction(card, actions);
+	const choices = CARD_CHOICES.filter((choice) =>
+		approval?.request.choices.includes(choice),
+	);
+	const answeredInTerminal = approval !== undefined && choices.length === 0;
+	const open = cardAction(card, actions, answeredInTerminal);
 
 	// A card the person answers elsewhere is one line: what it waits for, and
 	// the way to the agent. Many waiting agents must not push the list away.
@@ -164,18 +174,15 @@ function renderCard(
 		problem.setAttribute("role", "alert");
 		item.append(problem);
 	}
-	const choices = CARD_CHOICES.filter((choice) =>
-		approval.request.choices.includes(choice),
-	);
-	if (choices.length === 0)
+	if (answeredInTerminal)
 		item.append(
 			element("p", "needs-you__elsewhere", t("chat.approval.inTerminal")),
 		);
 	const buttons = element("div", "needs-you__actions");
 	open.classList.add(
-		choices.length > 0
-			? "needs-you__action--aside"
-			: "needs-you__action--primary",
+		answeredInTerminal
+			? "needs-you__action--primary"
+			: "needs-you__action--aside",
 	);
 	buttons.append(open);
 	for (const choice of choices) {

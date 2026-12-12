@@ -11,6 +11,7 @@ import {
 	parsePendingPermissionPresentation,
 	parsePendingPlanApproval,
 	parsePendingQuestions,
+	permissionSaysMore,
 } from "@/lib/agents/chat/agentPendingPresentation";
 import { opaqueJsonText } from "@/lib/agents/chat/chatFormat";
 import { Disclosure } from "@/components/ui/disclosure";
@@ -268,6 +269,23 @@ export function AgentPendingRequestCard({
 				: undefined,
 		[pending.request.kind, pending.request.payload],
 	);
+	// Only what the card does not say already.
+	const hasDetails = useMemo(
+		() =>
+			pending.request.kind !== "permission" ||
+			planApproval !== undefined ||
+			permissionSaysMore(pending.request.payload, permission.title, [
+				permission.description,
+				permission.blockedPath,
+				permission.decisionReason,
+			]),
+		[
+			pending.request.kind,
+			pending.request.payload,
+			permission,
+			planApproval,
+		],
+	);
 	return (
 		<section
 			aria-labelledby={
@@ -352,18 +370,20 @@ export function AgentPendingRequestCard({
 				/>
 			)}
 
-			<Disclosure
-				className="mt-3"
-				label={t("agents.chat.requestDetails")}
-				bodyClassName="mt-2"
-				onOpenChange={setDetailsExpanded}
-			>
-				{detailsExpanded && (
-					<CodeBlock maxHeightClass="max-h-56">
-						{opaqueJsonText(pending.request.payload)}
-					</CodeBlock>
-				)}
-			</Disclosure>
+			{hasDetails && (
+				<Disclosure
+					className="mt-3"
+					label={t("agents.chat.requestDetails")}
+					bodyClassName="mt-2"
+					onOpenChange={setDetailsExpanded}
+				>
+					{detailsExpanded && (
+						<CodeBlock maxHeightClass="max-h-56">
+							{opaqueJsonText(pending.request.payload)}
+						</CodeBlock>
+					)}
+				</Disclosure>
+			)}
 
 			{notice && <div className="mt-3">{notice}</div>}
 

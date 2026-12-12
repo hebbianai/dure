@@ -20,8 +20,11 @@
 //! - a prompt whose report finds no dialog, or another one, waits for its own
 //!   (`WaitingPrompt`), and so does one whose report a later event overtook.
 //!   Something may have answered it already, and then none comes;
-//! - two requests that wait at once with one name can not be told apart, so
-//!   their dialogs show neither, until no such request waits any more;
+//! - requests with one name can not be told apart, so while more than one
+//!   may still be asked, their dialogs show none of them. A request the Host
+//!   stopped waiting for may be asked until the turn ends, and one it never
+//!   heard of may have opened the dialog that stands: a request is shown only
+//!   by a dialog that opened at most `REPORT_DELAY` before it was reported;
 //! - the prompt stands while its dialog does, whatever the provider does
 //!   beside it, such as a background agent's tool call. Only a turn that
 //!   failed or finished ends it before. It ends when the dialog closes or
@@ -55,6 +58,7 @@ use crate::local_protocol::{
     AgentRuntimeLifecycle, AgentRuntimeStateProjection, ProgramStatusProjection,
     ProgramStatusState,
 };
+use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
 /// How long a reported prompt waits for its dialog while the program shows
@@ -62,9 +66,16 @@ use std::time::{Duration, Instant};
 /// Host that reads the terminal late ever needs it.
 const DIALOG_READ_DELAY: Duration = Duration::from_secs(1);
 
+/// How long after its dialog opened a request may be reported. The program
+/// opens it as it runs the reporter, which gives up before this.
+const REPORT_DELAY: Duration = Duration::from_secs(3);
+
 /// More prompts than this at once drop the oldest, which then waits as any
 /// dialog no provider reported (`terminal_dialog`).
 const MAX_WAITING_PROMPTS: usize = 16;
+
+/// More names than this of requests nothing waits for are not told apart.
+const MAX_FORGOTTEN_NAMES: usize = 1024;
 
 /// What a fold knows of the request a prompt asks.
 #[derive(Clone, Copy, Debug)]
@@ -82,6 +93,37 @@ pub(super) struct ProviderPrompt {
     episode: PromptEpisode,
     /// Reported prompts the program does not show, oldest first.
     waiting: Vec<WaitingPrompt>,
+    forgotten: ForgottenRequests,
+}
+
+/// Requests of this turn that the Host no longer waits for, though the
+/// program may still ask them: it opens a background agent's dialog only once
+/// the person's own hooks have run, however long they take.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+struct ForgottenRequests {
+    /// The names of their dialogs.
+    names: HashSet<String>,
+    /// There were more than the Host keeps, so any dialog may be one's.
+    uncounted: bool,
+}
+
+impl ForgottenRequests {
+    fn add(&mut self, request: &ReportedPrompt) {
+        let Some(dialog) = request.dialog() else {
+            return;
+        };
+        if self.names.len() == MAX_FORGOTTEN_NAMES {
+            self.uncounted = true;
+        } else {
+            self.names.insert(dialog.name.clone());
+        }
+    }
+
+    fn may_share_its_name_with(&self, request: &ReportedPrompt) -> bool {
+        request
+            .dialog()
+            .is_some_and(|dialog| self.uncounted || self.names.contains(&dialog.name))
+    }
 }
 
 /// The prompt that is raised, or was last.
@@ -106,6 +148,7 @@ enum PromptEpisode {
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct WaitingPrompt {
     prompt: ReportedPrompt,
+    reported_at: Instant,
     /// None while the program shows another prompt, which this one may
     /// follow however long that takes.
     until: Option<Instant>,
@@ -123,12 +166,23 @@ impl ProviderPrompt {
     /// Follows a provider report the program's status says nothing about: a
     /// question or approval opens an episode, an idle report of the same one
     /// (`keeps_attention_episode`) keeps it, and any other report means the
-    /// provider moved past it. What waits for its dialog still does.
+    /// provider moved past it. What waits for its dialog still does, and the
+    /// dialog of the prompt that stood may still be open.
     pub(super) fn follow_report(
         &mut self,
         report: &AgentStateReportObservation,
         keeps_attention_episode: bool,
     ) {
+        let ends = asks(report.attention) || !keeps_attention_episode;
+        if let PromptEpisode::Open {
+            prompt: Some(raised),
+            ..
+        } = &self.episode
+        {
+            if ends {
+                self.forgotten.add(raised);
+            }
+        }
         if asks(report.attention) {
             self.episode = PromptEpisode::Open {
                 prompt: None,
@@ -158,39 +212,61 @@ impl ProviderPrompt {
         matches!(self.episode, PromptEpisode::Open { prompt: None, .. })
     }
 
-    /// `asked` waits for its dialog. A raised prompt with the same name does
-    /// so too: the dialog on the terminal may be either's. An approval that
-    /// says nothing of itself, beside a raised one, is the provider's own
-    /// notice of that.
-    fn wait(&mut self, asked: ReportedPrompt, until: Option<Instant>) {
-        let raised = match &mut self.episode {
-            PromptEpisode::Open {
-                prompt: Some(raised),
-                ..
-            } if raised.attention == AgentRuntimeAttention::ApprovalRequired
+    /// `asked`, reported at `now`, waits for its dialog. So does a raised
+    /// prompt that this leaves unsure: the dialog on the terminal may be
+    /// either's. An approval that says nothing of itself, beside a raised one,
+    /// is the provider's own notice of that.
+    fn wait(&mut self, asked: ReportedPrompt, until: Option<Instant>, now: Instant) {
+        if let PromptEpisode::Open {
+            prompt: Some(raised),
+            ..
+        } = &self.episode
+        {
+            if raised.attention == AgentRuntimeAttention::ApprovalRequired
                 && asked.attention == raised.attention
-                && asked.approval_request.is_none() =>
+                && asked.approval_request.is_none()
             {
                 return;
             }
-            PromptEpisode::Open { prompt, .. } => {
-                prompt.take_if(|raised| raised.shares_its_name_with(&asked))
-            }
-            PromptEpisode::Closed | PromptEpisode::Left => None,
+        }
+        let waits = |prompt| WaitingPrompt {
+            prompt,
+            reported_at: now,
+            until,
         };
-        for prompt in raised.into_iter().chain([asked]) {
-            if self.waiting.len() == MAX_WAITING_PROMPTS {
-                self.waiting.remove(0);
-            }
-            self.waiting.push(WaitingPrompt { prompt, until });
+        self.waiting.push(waits(asked));
+        self.drop_the_oldest();
+        if let PromptEpisode::Open { prompt, .. } = &mut self.episode {
+            let (waiting, forgotten) = (&self.waiting, &self.forgotten);
+            let unsure = prompt.take_if(|raised| {
+                forgotten.may_share_its_name_with(raised)
+                    || waiting
+                        .iter()
+                        .any(|waiting| waiting.prompt.shares_its_name_with(raised))
+            });
+            self.waiting.extend(unsure.map(waits));
+            self.drop_the_oldest();
+        }
+    }
+
+    fn drop_the_oldest(&mut self) {
+        if self.waiting.len() > MAX_WAITING_PROMPTS {
+            self.waiting.remove(0);
+            self.forgotten.uncounted = true;
         }
     }
 
     /// The program shows a dialog, which the waiting prompts may follow, or
     /// none, which leaves them `DIALOG_READ_DELAY`.
     fn follow_dialog(&mut self, open: bool, now: Instant) {
-        self.waiting
-            .retain(|waiting| waiting.until.is_none_or(|until| now <= until));
+        let forgotten = &mut self.forgotten;
+        self.waiting.retain(|waiting| {
+            let waits = waiting.until.is_none_or(|until| now <= until);
+            if !waits {
+                forgotten.add(&waiting.prompt);
+            }
+            waits
+        });
         for waiting in &mut self.waiting {
             waiting.until = if open {
                 None
@@ -200,21 +276,33 @@ impl ProviderPrompt {
         }
     }
 
-    /// Takes the waiting prompt `dialog` shows, unless it may be another's.
-    fn take_shown_by(&mut self, dialog: &ProgramStatusProjection) -> Option<ReportedPrompt> {
-        let shown = self
+    /// Takes the waiting prompt shown by `dialog`, open under its name since
+    /// `named_since`, unless that may be another's.
+    fn take_shown_by(
+        &mut self,
+        dialog: &ProgramStatusProjection,
+        named_since: Option<Instant>,
+    ) -> Option<ReportedPrompt> {
+        let shown = self.waiting.iter().position(|waiting| {
+            waiting.prompt.is_shown_by(dialog)
+                && (waiting.prompt.dialog().is_none()
+                    || named_since.is_some_and(|since| waiting.reported_at <= since + REPORT_DELAY))
+        })?;
+        let prompt = &self.waiting[shown].prompt;
+        let sharing = self
             .waiting
             .iter()
-            .position(|waiting| waiting.prompt.is_shown_by(dialog))?;
-        let (before, after) = self.waiting.split_at(shown + 1);
-        let shown_prompt = &before[shown].prompt;
-        if after
-            .iter()
-            .any(|waiting| waiting.prompt.shares_its_name_with(shown_prompt))
-        {
+            .filter(|waiting| waiting.prompt.shares_its_name_with(prompt));
+        if self.forgotten.may_share_its_name_with(prompt) || sharing.count() > 1 {
             return None;
         }
         Some(self.waiting.remove(shown).prompt)
+    }
+
+    /// The turn ended and nothing of it runs on: nothing it asked still waits.
+    pub(super) fn turn_ended(&mut self) {
+        self.waiting.clear();
+        self.forgotten = ForgottenRequests::default();
     }
 }
 
@@ -242,7 +330,7 @@ impl TerminalReplay {
     pub(super) fn takes_answer(&self, key: &str) -> bool {
         self.reported_prompt()
             .is_some_and(|state| state.approval_request.is_some())
-            && self.program_status.dialog_unanswered()
+            && self.program_status.named_dialog_unanswered()
             && !self.synchronized_update.is_open()
             && self
                 .program_status
@@ -382,14 +470,15 @@ impl TerminalReplay {
             ProgramStatusState::Blocked => {
                 let attention = asked.attention;
                 let stood = self.has_open_provider_prompt() && prompt.shown_by(status).is_some();
-                prompt.wait(asked, None);
+                prompt.wait(asked, None, now);
                 if stood && prompt.shown_by(status).is_some() {
                     // Another prompt stands for this dialog, or this is the
                     // provider's own notice of it.
                     return (without_prompt(AgentRuntimeActivity::Waiting, false), prompt);
                 }
                 // The person is needed, also when this is not its dialog.
-                let shown = prompt.take_shown_by(status);
+                let named_since = self.program_status.dialog_named_since();
+                let shown = prompt.take_shown_by(status, named_since);
                 let raised = shown
                     .clone()
                     .unwrap_or_else(|| ReportedPrompt::of_another(status, attention));
@@ -406,7 +495,7 @@ impl TerminalReplay {
             }
             _ => {
                 prompt.episode = PromptEpisode::Left;
-                prompt.wait(asked, Some(now + DIALOG_READ_DELAY));
+                prompt.wait(asked, Some(now + DIALOG_READ_DELAY), now);
                 (
                     without_prompt(AgentRuntimeActivity::Working, over_background_work),
                     prompt,
@@ -432,7 +521,7 @@ impl TerminalReplay {
         if !overtaken || !asks(report.attention) || self.program_state().is_none() {
             return Ok(AgentStateReportFold::NoOp);
         }
-        self.provider_prompt.wait(prompt_of(&report), None);
+        self.provider_prompt.wait(prompt_of(&report), None, now);
         let raised = self.follow_provider_prompt(false, now)?;
         Ok(raised.map_or(AgentStateReportFold::NoOp, |projection| {
             AgentStateReportFold::Applied(Box::new(projection))
@@ -513,8 +602,9 @@ impl TerminalReplay {
             .waiting
             .last()
             .map(|waiting| waiting.prompt.attention);
+        let named_since = self.program_status.dialog_named_since();
         let shown = blocked
-            .then(|| self.provider_prompt.take_shown_by(status))
+            .then(|| self.provider_prompt.take_shown_by(status, named_since))
             .flatten();
         let stands =
             same_dialog && shown.is_none() && self.provider_prompt.is_open_for_another_dialog();

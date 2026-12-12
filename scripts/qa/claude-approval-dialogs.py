@@ -16,6 +16,7 @@ so no credential is used. --record-only DIR writes the recordings and runs no
 test. Update them on Linux, where the disposable paths are short.
 """
 import argparse
+import base64
 from concurrent.futures import ThreadPoolExecutor
 import fcntl
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -56,12 +57,16 @@ def in_project(name, **fields):
 
 
 # name: (the tool call, columns, what else). `before` are keys the person
-# pressed before a background agent asks, `after` ones into the dialog.
+# pressed before a background agent asks, `after` ones into the dialog. `beside`
+# is what another agent asks at the same time; either may come first.
 CASES = {
     'command': (bash('npm run build'), 100, {}),
     'lines': (bash('set -e\n\nfor n in 1 2; do\n  echo "$n"\ndone'), 100, {}),
     'wrapped-line': (bash(LONG), 60, {}),
+    'long-word': (bash('echo ' + 'word' * 20 + ' end'), 60, {}),
+    'long-word-on-its-line': (bash('echo\n ' + 'word' * 20 + ' end'), 60, {}),
     'agent': (bash('npm run build'), 100, {'before': []}),
+    'two-agents': (bash('npm run build'), 100, {'before': [], 'beside': bash('npm run test')}),
     'create': (('Write', in_project('release notes/a-file-name-too-long-for-one-row.txt', content='one\n')), 44, {}),
     'overwrite': (('Write', in_project('README.md', content='two\n')), 100, {'reads': True}),
     'edit': (('Edit', in_project('README.md', old_string='one', new_string='two')), 100, {'reads': True}),
@@ -81,9 +86,9 @@ class StandIn(ThreadingHTTPServer):
     agent that makes it once `agent_may_ask`."""
     daemon_threads = True
 
-    def __init__(self, call, reads, by_agent, project):
+    def __init__(self, call, reads, agents, project):
         super().__init__(('127.0.0.1', 0), Reply)
-        self.call, self.reads, self.by_agent, self.project = call, reads, by_agent, project
+        self.call, self.reads, self.agents, self.project = call, reads, agents, project
         self.agent_may_ask = threading.Event()
         self.count = 0
 
@@ -102,12 +107,13 @@ class StandIn(ThreadingHTTPServer):
             if results:
                 return []
             self.agent_may_ask.wait(60)
-            return [self.call]
+            return [next(call for number, call in enumerate(self.agents) if f'{AGENT_PROMPT} {number}' in said)]
         if PROMPT not in said or results > self.reads:
             return []
-        if self.by_agent:
-            return [('Agent', {'description': 'Check it', 'prompt': AGENT_PROMPT,
-                               'subagent_type': 'general-purpose', 'run_in_background': True})]
+        if self.agents:
+            return [('Agent', {'description': 'Check it', 'prompt': f'{AGENT_PROMPT} {number}',
+                               'subagent_type': 'general-purpose', 'run_in_background': True})
+                    for number in range(len(self.agents))]
         if results < self.reads:
             return [('Read', {'file_path': str(self.project / 'README.md')})]
         return [self.call]
@@ -182,7 +188,8 @@ class Claude:
                                         'hasCompletedProjectOnboarding': True, 'allowedTools': []}}})
         (home / '.claude.json').write_text(state)
         (home / '.claude' / '.claude.json').write_text(state)
-        keep = f"(cat; echo) >> '{self.hooks}'"
+        # One write each, as two agents can ask at once.
+        keep = f"""printf '%s\\n' "$(cat)" >> '{self.hooks}'"""
         (home / '.claude' / 'settings.json').write_text(json.dumps({
             'permissions': {'defaultMode': 'default', 'ask': ['Bash']},
             'hooks': {'PermissionRequest': [{'hooks': [{'type': 'command', 'command': keep, 'timeout': 5}]}]}}))
@@ -222,6 +229,10 @@ class Claude:
         reports = re.findall(rb'\x1b\]7501;([^\x07\x1b]*)', self.output)
         return next((report for report in reversed(reports) if b':id=' not in report), b'')
 
+    def asked_for(self):
+        """The requests its hook reported."""
+        return [json.loads(line) for line in self.hooks.read_text().splitlines(True) if line.endswith('\n')]
+
     def press(self, keys):
         for key in keys:
             os.write(self.terminal, key)
@@ -246,24 +257,24 @@ def record(case, executable, version):
 
 def record_in(root, case, executable, version):
     (tool, tool_input), columns, rest = CASES[case]
-    by_agent = 'before' in rest
     project = root / 'project'
     project.mkdir()
     (project / 'README.md').write_text('one\n')
     call = (tool, tool_input(project) if callable(tool_input) else tool_input)
-    api = StandIn(call, int(rest.get('reads', False)), by_agent, project)
+    agents = [call, *([rest['beside']] if 'beside' in rest else [])] if 'before' in rest else []
+    api = StandIn(call, int(rest.get('reads', False)), agents, project)
     threading.Thread(target=api.serve_forever, daemon=True).start()
     claude = Claude(executable, root, project, columns, api)
     try:
         claude.wait(lambda: '❯'.encode() in claude.output, f'{case}: Claude did not come to its prompt')
         claude.read(1.5)
         claude.press([PROMPT.encode(), b'\r'])
-        if by_agent:
-            claude.wait(lambda: api.count > 2, f'{case}: the turn did not end')
+        if agents:
+            claude.wait(lambda: api.count > 1 + len(agents), f'{case}: the turn did not end')
             claude.read(1)
             claude.press(rest['before'])
             api.agent_may_ask.set()
-        claude.wait(lambda: claude.hooks.read_bytes().endswith(b'\n') and b'kind=permission' in claude.status(),
+        claude.wait(lambda: len(claude.asked_for()) >= max(1, len(agents)) and b'kind=permission' in claude.status(),
                     f'{case}: Claude did not ask')
         claude.read(1)
         claude.press(rest.get('after', []))
@@ -271,9 +282,13 @@ def record_in(root, case, executable, version):
     finally:
         claude.close()
         api.shutdown()
-    event = json.loads(claude.hooks.read_text().splitlines()[0])
+    # The one whose dialog is open, when there are more.
+    name = base64.b64decode(re.search(rb'msg=([^:]*)', claude.status()).group(1)).decode()
+    events = claude.asked_for()
+    event = next((event for event in events if str(event['tool_input'].get('command')) in name), events[0])
     return {'claude': version, 'case': case, 'takesKeys': rest.get('takes', True), 'rows': ROWS, 'columns': columns,
-            'event': {field: event[field] for field in ('hook_event_name', 'session_id', 'cwd', 'tool_name', 'tool_input')},
+            'event': {field: event[field] for field in (
+                'hook_event_name', 'session_id', 'agent_id', 'agent_type', 'cwd', 'tool_name', 'tool_input') if field in event},
             'output': claude.output.decode()}
 
 

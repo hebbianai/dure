@@ -2656,6 +2656,7 @@ export function startApp(root: HTMLElement): () => void {
       },
       {
         open: actionsOpenSession,
+        openTerminal: (source) => actionsOpenSession(source, "terminal"),
         selectDesktop: (label) => setState({ desktop: label }),
         viewMenu: (homeMenu) => setState({ homeMenu }),
         changeView: (homeOptions) => {
@@ -2740,7 +2741,7 @@ export function startApp(root: HTMLElement): () => void {
   }
 
   /** Attaching from the list, wherever the press came from. */
-  function actionsOpenSession(source: UnifiedSource, intent: "open" | "reconnect" = "open"): void {
+  function actionsOpenSession(source: UnifiedSource, intent: "open" | "terminal" | "reconnect" = "open"): void {
     const origin: SessionSource =
       source.kind === "ssh"
         ? { kind: "ssh", id: source.serverId, label: source.serverLabel }
@@ -2831,7 +2832,7 @@ export function startApp(root: HTMLElement): () => void {
     source: SessionSource,
     session: RemoteSession,
     returnTo: Screen,
-    intent: "open" | "reconnect" = "open",
+    intent: "open" | "terminal" | "reconnect" = "open",
   ): Promise<void> {
     // A chat-owned agent has no terminal: it opens on its chat, and a terminal
     // open beside it is let go first.
@@ -2841,9 +2842,10 @@ export function startApp(root: HTMLElement): () => void {
       return;
     }
     const selected = selectedTerminal(state.screen);
-    if (intent === "open" && selected?.session.session_id === session.session_id &&
+    if (intent !== "reconnect" && selected?.session.session_id === session.session_id &&
       selected.source.kind === source.kind && selected.source.id === source.id) {
       setState({ screen: selected });
+      if (intent === "terminal") switchSessionView("terminal");
       return;
     }
     const generation = ++sessionOpenGeneration;
@@ -2905,6 +2907,7 @@ export function startApp(root: HTMLElement): () => void {
       // A late attempt must not clear a newer selection's loading state.
       if (generation === sessionOpenGeneration) {
         setState({ opening: undefined });
+        if (intent === "terminal") switchSessionView("terminal");
       }
     }
   }

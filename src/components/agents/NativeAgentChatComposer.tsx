@@ -143,6 +143,8 @@ export function NativeAgentChatComposer({
 	const approval = pendingApproval(runtime);
 	const showsApproval = approvalShown(approval, approvalAnswer);
 	const answersHere = showsApproval && approval.request.choices.length > 0;
+	// The card then says so and leads there; the composer need not repeat it.
+	const answersInTerminal = showsApproval && !answersHere;
 	const approvalAnswerHere =
 		approval && approvalAnswer?.attentionId === approval.attentionId
 			? approvalAnswer
@@ -300,7 +302,7 @@ export function NativeAgentChatComposer({
 								busy={approvalAnswerHere?.state === "sending"}
 								onAnswer={(value) => void answer(value)}
 								notice={
-									!answersHere ? (
+									answersInTerminal ? (
 										<div className="flex flex-wrap items-center justify-end gap-2">
 											<p className="min-w-0 flex-1 leading-4 text-foreground">
 												{t("agents.nativeChat.approval.inTerminal")}
@@ -383,11 +385,12 @@ export function NativeAgentChatComposer({
 					chatDraft.setText(value);
 				},
 				readOnly: sending || chatDraft.moving,
-				"aria-describedby": reason ? reasonId : undefined,
+				"aria-describedby":
+					reason && !answersInTerminal ? reasonId : undefined,
 			}}
 			controls={
 				<>
-					{onContinueInTerminal && (
+					{onContinueInTerminal && !answersInTerminal && (
 						<Button
 							type="button"
 							variant="ghost"
@@ -397,7 +400,7 @@ export function NativeAgentChatComposer({
 							{t("agents.finalResponse.continueInTerminal")}
 						</Button>
 					)}
-					{reason && !rehostOffer && (
+					{reason && !rehostOffer && !answersInTerminal && (
 						<span
 							id={reasonId}
 							role="status"

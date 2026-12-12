@@ -29,7 +29,7 @@ fn screen(rows: &[String]) -> Vec<Vec<RowCell>> {
 
 fn asks_for(lines: &[&str]) -> AgentApprovalDialogDrawing {
     AgentApprovalDialogDrawing {
-        titles: vec!["Bash command".into(), "Bash command · from the …".into()],
+        titles: vec!["Bash command".into()],
         subjects: vec![],
         lines: lines.iter().map(|line| (*line).into()).collect(),
         more_lines: false,
@@ -80,11 +80,18 @@ fn takes(dialog: &AgentApprovalDialogDrawing, rows: &[String]) -> bool {
 #[test]
 fn a_dialog_takes_keys_where_it_is_drawn_whole() {
     let test = asks_for(&["cargo test"]);
-    for head in [
-        &[" Bash command", " Run the tests"][..],
-        &[" Bash command · from the general-purpo"],
+    for (head, plain) in [
+        (&[" Bash command"][..], true),
+        (&[" Bash command", " Run the tests"], true),
+        (&[" Bash command                     1 of 12"], true),
+        (&[" Bash command                     1 of it"], false),
+        (&[" Bash command 1 of 2"], false),
+        (&[" Bash command · unsandboxed"], false),
+        (&[" Bash command · unsandboxed       1 of 2"], false),
+        (&[" Bash command · from the Plan agent"], false),
     ] {
-        assert!(takes(&test, &drawn(head, &[" cargo test"])), "{head:?}");
+        let rows = drawn(head, &[" cargo test"]);
+        assert_eq!(takes(&test, &rows), plain, "{head:?}");
     }
     let rows = drawn(&[" Bash command"], &[" cargo test"]);
     assert!(!takes_keys(&test, &screen(&rows), (0, 0)), "the cursor");
@@ -157,12 +164,35 @@ fn the_rows_of_a_request_are_its_lines() {
         // Blank and indented lines.
         (&["a", "", "  b", ""], &[" │ a", " │", " │   b", " │"], true),
         (&["a", "  b"], &[" │ a", " │  b"], false),
-        // A word longer than the row, and one of two columns that misses one.
+        // A word that does not fit a row with its blank starts where it stands.
         (
-            &["ls 0123456789012345678901234567890123456789"],
-            &[" │ ls 012345678901234567890123456789012", " │ 3456789"],
+            &["echo a 0123456789012345678901234567890123456789 b"],
+            &[
+                " │ echo a 01234567890123456789012345678",
+                " │ 90123456789 b",
+            ],
             true,
         ),
+        (
+            &["echo a 0123456789012345678901234567890123456789 b"],
+            &[
+                " │ echo a",
+                " │  01234567890123456789012345678901234",
+                " │ 56789 b",
+            ],
+            false,
+        ),
+        (
+            &["echo a", " 0123456789012345678901234567890123456789 b"],
+            &[
+                " │ echo a",
+                " │  01234567890123456789012345678901234",
+                " │ 56789 b",
+            ],
+            true,
+        ),
+        // It breaks where the row is full, also before a character of two
+        // columns that misses one.
         (
             &["ls 0123456789012345678901234567890123456789"],
             &[" │ ls 01234567890123456789", " │ 01234567890123456789"],
