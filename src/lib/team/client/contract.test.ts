@@ -79,6 +79,20 @@ describe("readShown", () => {
 		expect("refused" in answer || answer.answer !== "conversations" ? [] : answer.items).toHaveLength(2);
 	});
 
+	it("reads what the reader chose to be alerted by, and a level it has no word for as unknown", () => {
+		const items = (with_: unknown) => {
+			const answer = readShown(read({ answer: "conversations", with: with_ }));
+			return "refused" in answer || answer.answer !== "conversations" ? [] : answer.items;
+		};
+		const [chose, nothing] = items(GOLDEN.conversations.with);
+		expect(chose.notifications).toEqual({ level: "mentions", mutedUntilMs: 60000 });
+		expect(nothing).not.toHaveProperty("notifications");
+		const [newer] = items({
+			items: [{ ...GOLDEN.conversations.with.items[0], notifications: { level: "threads_only", mutedUntilMs: null } }],
+		});
+		expect(newer.notifications).toEqual({ level: "unknown" });
+	});
+
 	it("reads a checked page, each message marked by how it was checked", () => {
 		const answer = readShown(read({ ...GOLDEN.messages, with: { ...GOLDEN.messages.with, dropped: 2, memoryBroken: true, placeConflict: true } }));
 		expect(answer).toMatchObject({

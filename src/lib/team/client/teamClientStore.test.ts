@@ -217,6 +217,32 @@ describe("the team client store over a fake host", () => {
 		await vi.waitFor(() => expect(held()?.timelines.get("cnv-design")?.messages[0].replies).toBe(2));
 	});
 
+	it("tells each applied watch batch, with the workspace as held before and after it", async () => {
+		const { host, store, held } = await started();
+		const batches: Parameters<Parameters<typeof store.observeWatched>[0]>[0][] = [];
+		const stop = store.observeWatched((batch) => batches.push(batch));
+		host.act("org-studio", "prn-ray", { do: "post", conversation: "cnv-design", body: "@mina look", mentions: ["prn-mina"], clientId: "x" });
+		await vi.waitFor(() => expect(batches.some((batch) => batch.watched.events.length > 0)).toBe(true));
+		const batch = batches.find((each) => each.watched.events.length > 0);
+		expect(batch?.organization).toBe("org-studio");
+		expect(batch?.before.listed.get("cnv-design")?.conversation.lastSeq).toBe(2);
+		expect(batch?.after.listed.get("cnv-design")?.conversation.lastSeq).toBe(3);
+		expect(batch?.after).toBe(held());
+		stop();
+		const told = batches.length;
+		host.act("org-studio", "prn-ray", { do: "post", conversation: "cnv-design", body: "later", mentions: [], clientId: "y" });
+		await vi.waitFor(() => expect(held()?.listed.get("cnv-design")?.conversation.lastSeq).toBe(4));
+		expect(batches).toHaveLength(told);
+	});
+
+	it("reads who is in a workspace again when asked", async () => {
+		const { host, store, held } = await started();
+		const query = vi.spyOn(host.client, "query");
+		await store.readPeople("org-studio");
+		expect(query.mock.calls.map(([, asked]) => asked)).toEqual([{ read: "people" }]);
+		expect(held()?.people.get("prn-ray")?.name).toBe("Ray");
+	});
+
 	it("reads everything again after a watch gap", async () => {
 		const { host, store, held } = await started();
 		await store.show("org-studio", "cnv-design");

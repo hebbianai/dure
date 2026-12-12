@@ -21,10 +21,30 @@ import type {
 } from "@/lib/team/teamModel";
 
 vi.mock("@/lib/platform/externalOpen", () => ({ openExternalUrl: vi.fn() }));
-// jsdom has no layout to window rows by, so the timeline lists every row.
-vi.mock("@/components/agents/chat/AgentChatVirtualTimeline", () => ({
-	AgentChatVirtualTimeline: ({ items }: { items: { key: string; content: ReactNode }[] }) =>
-		items.map((item) => <div key={item.key}>{item.content}</div>),
+// jsdom has no layout to window rows by, so the timeline lists every row,
+// and says the newest is on screen as `timeline.atEnd` says.
+const timeline = vi.hoisted(() => ({ atEnd: true }));
+vi.mock("@/components/agents/chat/AgentChatVirtualTimeline", async () => {
+	const { useEffect } = await import("react");
+	return {
+		AgentChatVirtualTimeline: ({
+			items,
+			onAtEndChange,
+		}: {
+			items: { key: string; content: ReactNode }[];
+			onAtEndChange?: (atEnd: boolean) => void;
+		}) => {
+			const atEnd = timeline.atEnd;
+			useEffect(() => onAtEndChange?.(atEnd), [atEnd, onAtEndChange]);
+			return items.map((item) => <div key={item.key}>{item.content}</div>);
+		},
+	};
+});
+const said = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/team/chatViews", () => ({ sayChatView: said }));
+vi.mock("@/lib/workspace/window/currentWindowFocus", () => ({
+	currentWindowIsFocused: () => true,
+	subscribeCurrentWindowFocus: () => () => {},
 }));
 
 afterEach(() => {
@@ -138,6 +158,35 @@ function message(extra: Partial<TeamMessage> = {}): TeamMessage {
 	...extra,
 	};
 }
+
+describe("what the conversation tells every window it shows", () => {
+	afterEach(() => {
+		timeline.atEnd = true;
+		useChannelsView.setState({ organization: null, conversations: new Map(), panel: null });
+	});
+
+	it("names the conversation, whether its newest message is on screen, and the open thread's", () => {
+		withSource(<TeamChannelsMain />);
+		expect(said).toHaveBeenLastCalledWith({ organization: "o", conversation: "c", latest: true });
+		act(() => useChannelsView.getState().openPanel({ kind: "thread", root: 1 }));
+		expect(said).toHaveBeenLastCalledWith({
+			organization: "o",
+			conversation: "c",
+			latest: true,
+			thread: { root: 1, latest: true },
+		});
+		cleanup();
+		said.mockClear();
+		timeline.atEnd = false;
+		withSource(<TeamChannelsMain />);
+		expect(said).toHaveBeenLastCalledWith({
+			organization: "o",
+			conversation: "c",
+			latest: false,
+			thread: { root: 1, latest: false },
+		});
+	});
+});
 
 describe("TeamMessageContent", () => {
 	it("never interprets a teammate's markup as HTML", () => {

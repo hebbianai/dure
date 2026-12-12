@@ -276,4 +276,10 @@ export const team: Record<string, string> = {
 	"team.flows.hosting.startOver": "{names} 中的队友将无法再连接到这台电脑，在被重新邀请之前无法回来。",
 	"team.notice.lastOwner": "工作区需要一位所有者。请在此所有者离开前邀请另一位所有者。",
 	"team.flows.settings.soleOwner": "你是唯一的所有者。要离开，请先邀请另一位所有者。",
+	"team.alert.inChannel": "{name}（#{channel}）",
+	"team.alert.mentioned": "提及了你",
+	"team.alert.messaged": "给你发了消息",
+	"team.alert.summaryTitle": "新消息",
+	"team.alert.summary": "{conversations} 个对话中有 {count} 条新消息",
+	"team.alert.summaryOne": "1 个对话中有 {count} 条新消息",
 };

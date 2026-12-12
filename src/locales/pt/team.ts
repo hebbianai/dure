@@ -276,4 +276,10 @@ export const team: Record<string, string> = {
 	"team.flows.hosting.startOver": "Os colegas de {names} perdem o acesso a este computador e só voltam quando forem convidados de novo.",
 	"team.notice.lastOwner": "Um espaço de trabalho precisa de um proprietário. Convide outro proprietário antes que este saia.",
 	"team.flows.settings.soleOwner": "Você é o único proprietário. Para sair, convide outro proprietário antes.",
+	"team.alert.inChannel": "{name} em #{channel}",
+	"team.alert.mentioned": "Mencionou você",
+	"team.alert.messaged": "Enviou uma mensagem para você",
+	"team.alert.summaryTitle": "Novas mensagens",
+	"team.alert.summary": "{count} novas mensagens em {conversations} conversas",
+	"team.alert.summaryOne": "{count} novas mensagens em uma conversa",
 };
