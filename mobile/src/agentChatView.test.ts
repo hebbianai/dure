@@ -285,7 +285,7 @@ describe("the chat of a chat-owned agent", () => {
                     question: "Which database?",
                     options: [{ label: "SQLite" }, { label: "Postgres" }],
                     multi_select: false,
-                    allow_other: false,
+                    allow_other: true,
                     is_secret: false,
                   },
                 ],
@@ -304,11 +304,21 @@ describe("the chat of a chat-owned agent", () => {
     const option = [...container.querySelectorAll<HTMLButtonElement>(".agent-chat__option")].find(
       (button) => button.textContent === "Postgres",
     );
+    const other = container.querySelector<HTMLInputElement>(".agent-chat__other")!;
+    const type = (text: string) => {
+      other.value = text;
+      other.dispatchEvent(new Event("input"));
+    };
+    // The card is still new: it takes text, but no choice and no Submit.
     option?.click();
-    expect(option?.getAttribute("aria-pressed")).toBe("true");
-    // Chosen, but the card is still new.
+    expect(option?.getAttribute("aria-pressed")).toBe("false");
+    type("Mongo");
     expect(submit?.disabled).toBe(true);
     await vi.waitFor(() => expect(submit?.disabled).toBe(false), { timeout: 2 * NEW_CARD_HOLD_MS });
+    type("");
+    expect(submit?.disabled).toBe(true);
+    option?.click();
+    expect(option?.getAttribute("aria-pressed")).toBe("true");
     submit?.click();
     await flush();
     expect(options.act).toHaveBeenCalledWith({
