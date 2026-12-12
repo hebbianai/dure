@@ -4,9 +4,12 @@ import { loopbackFetch } from "./loopback-fetch.mjs";
 const DEFAULT_MAX_RESPONSE_BYTES = 1024 * 1024;
 const MAX_CONFIGURED_RESPONSE_BYTES = 32 * 1024 * 1024;
 const REQUEST_TIMEOUT_MS = 60_000;
+// An app makes its token when it starts and leaves its descriptor behind when
+// it quits, so "unauthorized" is another app that has since taken the port.
 const APP_CONNECTION_ERRORS = new Set([
   "client_unavailable", "client_descriptor_invalid", "client_request_failed",
   "client_request_timeout", "client_response_failed", "client_response_invalid",
+  "unauthorized",
 ]);
 
 export class AppControlClientError extends Error {

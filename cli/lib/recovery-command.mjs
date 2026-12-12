@@ -33,8 +33,9 @@ its host, on any backend: "signed out" when a launch there finds no usable
 login (for Claude, none stored or claude auth status reports it logged out or
 past its time limit; for Codex, the app's latest check found it not signed
 in) or when an agent's provider found the login's sign-in missing or expired
-and no usage reading since shows it signed in again, with the command that
-signs a local profile in again; and the usage the app there last observed:
+and neither a new sign-in nor a usage reading since shows it signed in again,
+with the command that signs a local profile in again; and the usage the app
+there last observed:
 each limit window the provider reports, with its reset time (unknown until
 observed), and a failed latest check. A backend that predates this reports
 neither. For Claude that includes each model's own weekly window (such as

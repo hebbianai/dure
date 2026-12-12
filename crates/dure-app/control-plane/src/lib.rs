@@ -4015,6 +4015,7 @@ async fn dispatch_authorized(
         "provider_launch_defaults.get"
         | "provider_launch_defaults.put"
         | "provider_credential_profile.register"
+        | "provider_credential_profile.select"
         | "provider_catalog.read" => {
             boxed_operation(|| provider_commands::dispatch(state, request)).await
         }

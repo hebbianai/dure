@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   agentRunExitCode, collectAgentRun, resolveAgentRunInteractionPreference, resolveAgentRunInterface,
 } from "../cli/lib/agent-run.mjs";
+import { AppControlClientError } from "../cli/lib/app-control-client.mjs";
 import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
 import {
   canonicalNativeReceipt, receipt, request, succeededNativeReceipt, succeededStructuredReceipt,
@@ -74,6 +75,24 @@ describe("Agent Run pane preference", () => {
     expect(test.requestClient).toHaveBeenCalledOnce();
     expect(test.requestClient).toHaveBeenCalledWith(expect.objectContaining({ descriptor, path: "/agent/launch-preference" }));
     expect(test.requestBackend.mock.calls[0][1].body.interactionPreference).toBe(preference ?? undefined);
+  });
+
+  // #1376: an agent in a pane keeps starting Runs after the app quits.
+  it.each(["client_request_failed", "unauthorized"])("starts a pane's Run as a background one when the app is gone (%s)", async (code) => {
+    const closed = { ...descriptor, capabilities: ["agent.launch_preference_v1", "agent.run_background_v1"] };
+    const gone = async () => { throw new AppControlClientError(code, "gone"); };
+    const resolve = (client) => resolveAgentRunInterface({ descriptor: closed, presenting: true, ...client }, gone);
+    for (const profile of [localProfile, sshProfile]) {
+      expect(await resolve({ profile })).toEqual(await resolve({ profile, presenting: false }));
+    }
+    expect(await resolve({ profile: localProfile })).toEqual(
+      { runtime: undefined, interactionPreference: "native_cli", chatFallback: true });
+  });
+
+  it("stops when an app that answers refuses the preference", async () => {
+    const refused = async () => { throw new AppControlClientError("client_request_refused", "refused"); };
+    await expect(resolveAgentRunInterface({ descriptor, presenting: true, profile: localProfile }, refused))
+      .rejects.toMatchObject({ code: "client_request_refused" });
   });
 
   it("does not create a runtime after a malformed preference reply", async () => {

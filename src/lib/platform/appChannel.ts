@@ -12,3 +12,9 @@ export function configuredFrontendAppChannel(
     undefined
   );
 }
+
+/** This app's channel as the native app names it in its CLI descriptor: an
+ * app built without one is the stable app. */
+export function frontendAppChannel(): string {
+  return configuredFrontendAppChannel() ?? "stable";
+}

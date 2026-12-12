@@ -755,6 +755,55 @@ async fn recovery_configuration_is_shared_and_replays_without_overwriting_newer_
     assert_eq!(runtime.opens.load(Ordering::SeqCst), 0);
 }
 
+/// An app publishes its whole selection, and `provider_recovery.get` serves
+/// each app's selected account to a client that starts a Run without it.
+#[tokio::test]
+async fn recovery_get_serves_the_account_each_app_last_selected() {
+    let (_root, state, _, _) = recovery_fixture(false).await;
+    let select = async |body: Value| {
+        request_over_test_connection(
+            Arc::clone(&state),
+            "provider_credential_profile.select",
+            "provider_credential_profile.register",
+            body,
+        )
+        .await
+    };
+    let selected = async || {
+        request_over_test_connection(
+            Arc::clone(&state),
+            "provider_recovery.get",
+            "account_recovery.v1",
+            json!({ "schemaVersion": 1, "providerId": "codex" }),
+        )
+        .await["result"]["selectedAccounts"]
+            .clone()
+    };
+    assert_eq!(selected().await, json!([]));
+
+    let published = select(json!({ "schemaVersion": 1, "appChannel": "stable",
+        "accounts": { "codex": "acc-work", "claude": "acc-personal" } }))
+    .await;
+    assert_eq!(published["result"], json!({ "schemaVersion": 1 }));
+    let stable = json!([{ "appChannel": "stable", "referenceId": "acc-work" }]);
+    assert_eq!(selected().await, stable);
+
+    for invalid in [
+        json!({ "schemaVersion": 1, "appChannel": "stable" }),
+        json!({ "schemaVersion": 1, "appChannel": "../stable", "accounts": {} }),
+        json!({ "schemaVersion": 1, "appChannel": "stable", "accounts": { "codex": "" } }),
+    ] {
+        assert_eq!(
+            select(invalid).await["error"]["code"],
+            "provider_credential_profile_request_invalid"
+        );
+    }
+    assert_eq!(selected().await, stable);
+
+    select(json!({ "schemaVersion": 1, "appChannel": "stable", "accounts": {} })).await;
+    assert_eq!(selected().await, json!([]));
+}
+
 /// `provider_recovery.get` serves what this host observes about each
 /// registered login, by the rules recovery acts on, only to a caller that
 /// asks behind its capability, and never names the profile directory.
@@ -762,6 +811,7 @@ async fn recovery_configuration_is_shared_and_replays_without_overwriting_newer_
 async fn recovery_get_serves_each_login_observation_when_asked() {
     let (_root, state, _, _) = recovery_pool_fixture(&["signed-out", "spare"], &[], |_, home| {
         let now_s = now_ms().unwrap() / 1000;
+        fs::remove_file(home.join("accounts/codex-signed-out/auth.json")).unwrap();
         fs::write(
             home.join("codex-usage-snapshots.json"),
             serde_json::to_vec(&json!({"schemaVersion": 1, "snapshots": [
@@ -788,6 +838,33 @@ async fn recovery_get_serves_each_login_observation_when_asked() {
     .await;
     assert!(listed["result"].get("logins").is_none(), "{listed}");
     let mut asked = get;
+    // A caller about to launch on one account has only its login observed.
+    for (account, logins) in [("spare", 1), ("unregistered", 0)] {
+        let mut one = asked.clone();
+        one["observeLogin"] = json!(account);
+        let observed = request_over_test_connection(
+            Arc::clone(&state),
+            "provider_recovery.get",
+            "account_recovery.v1",
+            one.clone(),
+        )
+        .await;
+        let result = &observed["result"];
+        assert_eq!(result["logins"].as_array().unwrap().len(), logins);
+        assert_eq!(result["profiles"].as_array().unwrap().len(), 2);
+        for login in result["logins"].as_array().unwrap() {
+            assert_eq!(login["usage"]["fiveHour"]["usedPercent"], 12.0);
+        }
+        one["observeLogins"] = json!(true);
+        let both = request_over_test_connection(
+            Arc::clone(&state),
+            "provider_recovery.get",
+            "account_recovery.v1",
+            one,
+        )
+        .await;
+        assert_eq!(both["error"]["code"], "provider_recovery_request_invalid");
+    }
     asked["observeLogins"] = json!(true);
     let observed = request_over_test_connection(
         Arc::clone(&state),
@@ -831,6 +908,88 @@ async fn recovery_get_serves_each_login_observation_when_asked() {
         spare["usage"]["capturedAtMs"]
     );
     assert!(!observed.to_string().contains("codex-spare"));
+}
+
+/// An Agent's report that a login is signed out stands only until the login
+/// is signed in again, which an observation shows before recovery next reads
+/// the login's usage: a credential written, or a usage reading, since.
+#[tokio::test]
+async fn recovery_get_drops_a_signed_out_report_the_login_has_outlived() {
+    let (_root, state, _, _) = recovery_pool_fixture(&["work"], &[], |_, _| false).await;
+    let home = state.descriptor.database_path.parent().unwrap();
+    let reported_at_s = now_ms().unwrap() / 1000 - 100;
+    let pool = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new().filename(state.store.database_path()),
+    )
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO provider_recovery_usage \
+         (provider_id, reference_id, credential_generation, signed_out_at_ms) \
+         SELECT provider_id, reference_id, credential_generation, ?1 \
+         FROM provider_credential_profiles WHERE reference_id = 'work'",
+    )
+    .bind(reported_at_s * 1000)
+    .execute(&pool)
+    .await
+    .unwrap();
+    pool.close().await;
+    let reported = async |observation: Value| {
+        let mut body = json!({ "schemaVersion": 1, "providerId": "codex" });
+        body.as_object_mut()
+            .unwrap()
+            .extend(observation.as_object().unwrap().clone());
+        let read = request_over_test_connection(
+            Arc::clone(&state),
+            "provider_recovery.get",
+            "account_recovery.v1",
+            body,
+        )
+        .await;
+        read["result"]["signedOut"].as_array().unwrap().len()
+    };
+    // Seconds after the report that the credential was written and the
+    // login's usage was read.
+    for (written, read, standing) in [
+        (-10, None, 1),
+        (-10, Some(-10), 1),
+        (10, None, 0),
+        (-10, Some(10), 0),
+    ] {
+        fs::File::options()
+            .write(true)
+            .open(home.join("accounts/codex-work/auth.json"))
+            .unwrap()
+            .set_modified(
+                std::time::UNIX_EPOCH
+                    + std::time::Duration::from_secs((reported_at_s + written) as u64),
+            )
+            .unwrap();
+        let snapshots: Vec<Value> = read
+            .map(|read: i64| {
+                json!({"credentialId": "work", "capturedAt": reported_at_s + read,
+                    "attemptedAt": reported_at_s + read, "error": null, "rateLimits": []})
+            })
+            .into_iter()
+            .collect();
+        fs::write(
+            home.join("codex-usage-snapshots.json"),
+            json!({"schemaVersion": 1, "snapshots": snapshots}).to_string(),
+        )
+        .unwrap();
+        for observation in [
+            json!({"observeLogin": "work"}),
+            json!({"observeLogins": true}),
+        ] {
+            assert_eq!(
+                reported(observation.clone()).await,
+                standing,
+                "{written} {read:?} {observation}"
+            );
+        }
+        // Without an observation the store's own record is all there is.
+        assert_eq!(reported(json!({})).await, 1);
+    }
 }
 
 /// The account IDs `provider_recovery.get` names as logins an Agent ran on.
@@ -1222,6 +1381,7 @@ async fn recovery_skips_signed_out_full_and_same_logins_the_app_observed() {
                 json!([{"limitId": "codex", "usedPercent": used, "resetsAt": now + 600,
                     "usedPercentWeekly": used, "weeklyResetsAt": now + 6000}])
             };
+            fs::remove_file(home.join("accounts/codex-signed-out/auth.json")).unwrap();
             // The app's latest Codex usage check for each account.
             write(
                 home.join("codex-usage-snapshots.json"),
