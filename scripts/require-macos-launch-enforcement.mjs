@@ -11,7 +11,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { enforcementCases, runProbeCases } from "./lib/macos-keychain-probe.mjs";
+import { enforcementCases, runProbeCases, systemIntegrityStatus } from "./lib/macos-keychain-probe.mjs";
 import {
 	keychainGroup,
 	readEntitlements,
@@ -19,8 +19,7 @@ import {
 	RELEASE_ENTITLEMENTS,
 } from "./lib/macos-provisioning.mjs";
 
-const csrutil = spawnSync("csrutil", ["status"], { encoding: "utf8" });
-const integrity = (csrutil.stdout || csrutil.stderr || "csrutil gave no answer").trim();
+const integrity = systemIntegrityStatus();
 console.log(integrity);
 const workDir = fs.mkdtempSync(path.join(process.env.RUNNER_TEMP || os.tmpdir(), "dure-launch-enforcement-"));
 try {

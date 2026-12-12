@@ -24,6 +24,13 @@ export const ALLOWED = -25300;
 export const REFUSED = -34018;
 export const KILLED = "SIGKILL";
 
+/** What `csrutil status` says about this Mac's System Integrity Protection,
+ * for the log beside the probes' verdicts. */
+export function systemIntegrityStatus() {
+	const result = spawnSync("csrutil", ["status"], { encoding: "utf8" });
+	return (result.stdout || result.stderr || "csrutil gave no answer").trim();
+}
+
 /** How each throwaway bundle is signed: by whom, claiming the release's
  * entitlements or not, with the release's profile embedded or not. */
 const BUILDS = Object.freeze({

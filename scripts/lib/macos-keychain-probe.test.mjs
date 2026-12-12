@@ -10,6 +10,7 @@ import {
 	REFUSED,
 	releaseCases,
 	runProbeCases,
+	systemIntegrityStatus,
 } from "./macos-keychain-probe.mjs";
 
 const group = "TEAM123456.io.hebbian.ade";
@@ -89,6 +90,10 @@ describe.runIf(process.platform === "darwin")("the probes on this Mac", () => {
 	}
 
 	const claimed = `<key>keychain-access-groups</key><array><string>${group}</string></array>`;
+
+	test("System Integrity Protection's status is read for the log", () => {
+		expect(systemIntegrityStatus()).toMatch(/^System Integrity Protection status: (enabled|disabled)/);
+	});
 
 	test("this Mac stops a build claiming the entitlement without a profile", () => {
 		expect(probe(enforcementCases(group), entitlements(claimed))).toEqual([]);

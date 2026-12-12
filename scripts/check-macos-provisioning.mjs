@@ -6,7 +6,8 @@
 // directory, the release's source) for this team and signing certificate with
 // a year left. On this runner, a throwaway bundle signed the same way must get
 // its access group, and the same bundle without the profile must be stopped at
-// launch: a runner that starts it would vouch for nothing.
+// launch: a runner that starts it would vouch for nothing. Logs the runner's
+// System Integrity Protection status beside the result.
 //
 //   check-macos-provisioning.mjs
 //   check-macos-provisioning.mjs --switch-only
@@ -22,7 +23,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { releaseCases, runProbeCases } from "./lib/macos-keychain-probe.mjs";
+import { releaseCases, runProbeCases, systemIntegrityStatus } from "./lib/macos-keychain-probe.mjs";
 import {
 	keychainGroup,
 	provisioningProblems,
@@ -109,8 +110,10 @@ function main(args) {
 	console.log(
 		`The profile authorizes ${Object.keys(entitlements).join(", ")} for ${team}.${RELEASE_BUNDLE_IDENTIFIER} until ${profile.expiration.toISOString().slice(0, 10)}, and the access group answered on this runner.`,
 	);
+	const integrity = systemIntegrityStatus();
+	console.log(integrity);
 	console.log(mode.summary);
-	append("GITHUB_STEP_SUMMARY", mode.summary);
+	append("GITHUB_STEP_SUMMARY", `${mode.summary}\n\nOn the build host: ${integrity}`);
 	append("GITHUB_OUTPUT", ["entitled=true", `entitlements=${entitlementsPath}`, `profile=${profilePath}`].join("\n"));
 }
 
