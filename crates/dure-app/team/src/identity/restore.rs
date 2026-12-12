@@ -13,12 +13,13 @@
 //! only told.
 
 use super::log::{
-    BesideRead, Change, Departed, LogEntry, LoggedPerson, Member, Membership, MembershipLog,
+    BesideRead, Change, Departed, Gone, LogEntry, LoggedPerson, Member, Membership, MembershipLog,
     PersonRef, Seen,
 };
 use super::verify::{Broken, InvalidEntry, NoAuthority, Trust};
 use super::{IdentityKeys, PublicKey};
-use crate::id::OrgId;
+use crate::id::{OrgId, PrincipalId};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The logs an app compares when its host's log differs from its own.
 #[derive(Clone, Copy)]
@@ -59,6 +60,10 @@ pub enum WentBack {
     /// It does not hold from the root key, or a reader would follow it no
     /// further. The app keeps its own log and says so.
     DoesNotHold(Broken),
+    /// The app's own log does not read to its end with this build: an entry
+    /// of a kind it does not know, perhaps from a newer build, or one that
+    /// does not hold. Nothing is compared, and the app says so.
+    OwnLogStops(Broken),
 }
 
 /// What the app does with a host that took another history.
@@ -132,8 +137,22 @@ pub enum WayBack {
 pub struct Returned {
     /// As the host's log has them: maybe under another id than the app saw.
     pub person: Member,
+    /// How the app saw them go.
+    pub went: Went,
     /// The app's person may remove them again herself ([`Reader::may_remove`]).
+    /// Only someone the app saw removed: a leave is told only, so that a
+    /// host can't get an owner to drop the workspace of someone whose leave
+    /// it showed her alone.
     pub removable: bool,
+}
+
+/// How the app saw someone go.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Went {
+    Removed,
+    Left,
+    /// In a log the app read and no longer holds.
+    NotKnown,
 }
 
 /// Why one of her own changes cannot be signed again.
@@ -146,7 +165,9 @@ pub enum Cannot {
     Taken,
     /// The host's log has this very person, by this id and key, but not as
     /// she signed them: as an owner where she signed a member, under another
-    /// handle or name, or out. She is told; nothing is signed.
+    /// handle or name, or out; or exactly as she signed them, but let in by
+    /// someone the app saw go, so not in by her reading. She is told;
+    /// nothing is signed.
     UsedThere,
     /// The host's log gives their handle to someone else.
     HandleTaken,
@@ -196,7 +217,9 @@ impl Reader<'_> {
         // effect. It held when the app followed it; what does not hold now is
         // not compared.
         let mut held = MembershipLog::read_by(self.me.person_key, self.seen.clone());
-        let _ = held.extend(self.organization, self.root_key, self.keys, ours);
+        if let Err(broken) = held.extend(self.organization, self.root_key, self.keys, ours) {
+            return WentBack::OwnLogStops(broken);
+        }
         // The host's log, read from what the app's own log shows it has seen:
         // a stop between two files never forgets a removal.
         let mut followed = MembershipLog::read_by(self.me.person_key, held.seen().clone());
@@ -245,12 +268,22 @@ impl Reader<'_> {
             }
             _ => None,
         }) == Some(self.me.person_key);
+        // Who signed each certificate, as her log had it: the first that
+        // names each id.
+        let mut signers = BTreeMap::new();
+        for entry in &ours {
+            if let Change::Member { by, member } = &entry.statement.change {
+                let signed = (by.clone(), member.clone());
+                signers.entry(member.principal.clone()).or_insert(signed);
+            }
+        }
         let compared = Compared {
             reader: self,
             host: &host,
             followed: &followed,
             held: &held,
             hers,
+            signers,
         };
         let again = if read_beside != BesideRead::All {
             Again::Unread
@@ -402,6 +435,9 @@ struct Compared<'r, 'a> {
     held: &'r MembershipLog,
     /// Whether her log names her id with her own key.
     hers: bool,
+    /// Who signed each certificate in her log, by the id it names: whoever
+    /// signed it, and what it says.
+    signers: BTreeMap<PrincipalId, (PrincipalId, Member)>,
 }
 
 impl Compared<'_, '_> {
@@ -545,12 +581,12 @@ impl Compared<'_, '_> {
                 }
                 // Not of someone the app saw go since: nothing was lost then.
                 // Her own certificate is told: it says who can sign her back.
-                Change::Member { member, .. } => {
+                Change::Member { by, member } => {
                     let person = member.person();
                     let told = !in_for_her(self.followed, &person)
                         && !self.followed.saw_go(&member.person_key)
                         && !not_her(&person);
-                    let anew = self.anew(member);
+                    let anew = !self.can_return(by, member, &mut BTreeSet::new());
                     signer(change).filter(|_| told).map(|by| Lost::Admission {
                         by,
                         person: member.clone(),
@@ -572,23 +608,39 @@ impl Compared<'_, '_> {
         lost
     }
 
-    /// Whether only a new invite brings `member` back as this certificate has
-    /// them: the host's log gave their id, key or handle away, or has them
-    /// otherwise.
-    fn anew(&self, member: &Member) -> bool {
-        let host = self.host;
-        let standing = host
-            .person(&member.principal)
-            .is_some_and(|there| there.is_in() && &there.member == member)
-            && in_for_her(self.followed, &member.person());
-        // The key there is this person's own, under this id or another;
-        // anyone else with the id or the key is someone the app saw named.
-        !standing
-            && (host.key_was_given(&member.person_key)
-                || self.followed.seen().named_other_than(&member.person())
-                || host
-                    .people()
-                    .any(|other| other.member.handle == member.handle))
+    /// Whether the host's log, or a log the app read, gave `member`'s id, key
+    /// or handle to anyone: then nobody can sign this certificate again
+    /// there. The host's log names everyone it gave an id or a key to, and
+    /// the app read it.
+    fn given_away(&self, member: &Member) -> bool {
+        self.host.key_was_given(&member.person_key)
+            || self.followed.seen().named_other_than(&member.person())
+            || (self.host.people()).any(|other| other.member.handle == member.handle)
+    }
+
+    /// Whether the certificate of `member` that `by` signed can be signed
+    /// again on the host's log: nothing of it was given away there, and `by`
+    /// is an owner on both readings now, or is off the host's log with a
+    /// certificate of their own that can be signed again in turn. Each person
+    /// is visited once, so the walk ends at the founder, who signed herself.
+    fn can_return(
+        &self,
+        by: &PrincipalId,
+        member: &Member,
+        visited: &mut BTreeSet<PrincipalId>,
+    ) -> bool {
+        if !visited.insert(member.principal.clone()) || self.given_away(member) {
+            return false;
+        }
+        let Some((signer_by, signer)) = self.signers.get(by) else {
+            return false;
+        };
+        if owner_on_both(self.host, self.followed, &signer.person()) {
+            return true;
+        }
+        // Off the host's log, and never seen go: whoever signed a certificate
+        // that took effect was an owner then, let in by their own first one.
+        !self.followed.saw_go(&signer.person_key) && self.can_return(signer_by, signer, visited)
     }
 
     /// How she comes back as her log had her: nothing when she stands on
@@ -609,19 +661,13 @@ impl Compared<'_, '_> {
             .person(&me.principal)
             .is_some_and(|there| there.is_in() && &there.member == mine)
             && in_for_her(self.followed, me);
-        if standing || mine.person_key != me.person_key {
-            return (!standing).then_some(WayBack::NewInvite);
+        if standing {
+            return None;
         }
-        // Whoever signed it, while they can sign there and the app never saw
-        // them go, and while nothing of hers was given away.
-        let signer = self.held.person(by).map(|signer| signer.member);
-        // She is no owner there, so a certificate she signed herself, the
-        // founder's own, can't be signed again by her.
-        let can_sign = signer
-            .as_ref()
-            .is_some_and(|signer| owner_on_both(self.host, self.followed, &signer.person()));
-        match signer {
-            Some(signer) if can_sign && !self.anew(mine) => Some(WayBack::SignedBy(signer)),
+        let returns =
+            mine.person_key == me.person_key && self.can_return(by, mine, &mut BTreeSet::new());
+        match self.signers.get(by) {
+            Some((_, signer)) if returns => Some(WayBack::SignedBy(signer.clone())),
             _ => Some(WayBack::NewInvite),
         }
     }
@@ -632,19 +678,35 @@ impl Compared<'_, '_> {
             .people()
             .filter(|person| person.is_in() && self.followed.saw_go(&person.member.person_key))
             .map(|person| {
+                let went = self.how_they_went(&person.member.person_key);
                 let departed = Departed {
                     principal: person.member.principal.clone(),
                     person_key: person.member.person_key,
                     at_ms: 0,
                 };
-                Returned {
-                    person: person.member.clone(),
-                    removable: self
+                let removable = went == Went::Removed
+                    && self
                         .reader
                         .removes(self.host, self.followed, &departed)
-                        .is_ok(),
+                        .is_ok();
+                Returned {
+                    person: person.member.clone(),
+                    went,
+                    removable,
                 }
             })
             .collect()
+    }
+
+    /// How the app saw the person with `key` go, as its own log has it.
+    fn how_they_went(&self, key: &PublicKey) -> Went {
+        let gone = (self.held.people())
+            .find(|held| &held.member.person_key == key)
+            .and_then(|held| held.gone);
+        match gone {
+            Some(Gone::Removed { .. }) => Went::Removed,
+            Some(Gone::Left { .. }) => Went::Left,
+            None => Went::NotKnown,
+        }
     }
 }

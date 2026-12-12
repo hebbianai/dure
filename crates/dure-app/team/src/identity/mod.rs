@@ -36,7 +36,7 @@ pub use log::{
     MAX_BESIDE, MAX_PASSED_OVER, Member, Membership, MembershipLog, PersonRef, Seen,
 };
 pub use restore::{
-    Again, Cannot, Logs, Lost, Parted, Reader, Returned, SetAside, WayBack, WentBack,
+    Again, Cannot, Logs, Lost, Parted, Reader, Returned, SetAside, WayBack, Went, WentBack,
 };
 pub use signature::{Content, MessageName, MessageSignature, Place, RootName, Version, Written};
 pub use statement::{NotSigned, Signed, Statement};

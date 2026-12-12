@@ -9,7 +9,7 @@ use dure_team::id::{Handle, OrgId, PrincipalId, RoleName};
 use dure_team::identity::{
     Again, BesideRead, Broken, Cannot, Change, Departed, InvalidEntry, LogEntry, LogHead, Logs,
     Lost, MAX_PASSED_OVER, Member, Membership, MembershipLog, NoAuthority, Parted, PersonRef,
-    PublicKey, Reader, Returned, Seen, Trust, WayBack, WentBack,
+    PublicKey, Reader, Returned, Seen, Trust, WayBack, Went, WentBack,
 };
 use support::keys::TestKeys;
 use support::member::entry;
@@ -986,9 +986,15 @@ fn entries_of_an_unknown_kind_part_the_logs_and_are_not_followed() {
     let ours = Log([ours.0, vec![backup.0[2].clone()]].concat());
     let theirs = unknown(backup.until(2), admission("mina", "zed", "member"));
     let seen = seen_by("mina", &backup.until(2));
+    // Her own log does not read to its end with this build: nothing is
+    // compared, and that is its own answer, not "nothing went back".
     assert!(matches!(
         compare("mina", &seen, &ours, &theirs, &[], &any_device),
-        WentBack::DoesNotHold(Broken::UnknownChange)
+        WentBack::OwnLogStops(Broken::UnknownChange)
+    ));
+    assert!(matches!(
+        compare("mina", &seen, &ours, &backup, &[], &any_device),
+        WentBack::OwnLogStops(Broken::UnknownChange)
     ));
     let theirs = unknown(backup.clone(), admission("mina", "zed", "member"));
     let ours = backup.then("mina", admission("mina", "kim", "member"));
@@ -1110,6 +1116,7 @@ fn someone_she_saw_go_back_under_another_id_is_told() {
         parted.returned,
         [Returned {
             person: eve_again,
+            went: Went::Removed,
             removable: true,
         }]
     );
@@ -1229,6 +1236,103 @@ fn her_way_back_is_who_signed_her_or_a_new_invite_or_none() {
         Again::NotAnOwner {
             back: Some(WayBack::NewInvite)
         }
+    );
+}
+
+/// The lead's recheck, 3a: the way back looks past the signer. Rae let Ada in,
+/// Ada let Kim in, and Mina took Rae out. An honest restore to before Ada:
+/// only Rae signed Ada in, and Rae is gone, so Kim needs a new invite.
+#[test]
+fn a_way_back_through_a_signer_who_cannot_return_is_a_new_invite() {
+    let with_rae = Log::founded().then("mina", admission("mina", "rae", "owner"));
+    let ours = with_rae
+        .clone()
+        .then("rae", admission("rae", "ada", "owner"))
+        .then("ada", admission("ada", "kim", "member"))
+        .then("mina", removal("mina", "rae"));
+    let seen = seen_by("mina", &ours);
+    let theirs = with_rae.then("mina", admission("mina", "zoe", "member"));
+    let parted = compared("mina", &seen, &ours, &theirs);
+    let kim = parted.lost.iter().find(
+        |lost| matches!(lost, Lost::Admission { person, .. } if person.principal == id("kim")),
+    );
+    assert!(
+        matches!(kim, Some(Lost::Admission { anew: true, .. })),
+        "{:?}",
+        parted.lost
+    );
+}
+
+/// 3b: Mina let Ada in, Ada let Zed in. The host went back to before Ada,
+/// and Eve left there. Mina can sign Ada again, and then Ada can sign Zed:
+/// he waits for Ada, and keeps his keys.
+#[test]
+fn a_way_back_through_a_signer_who_can_return_is_signed_by_them() {
+    let backup = Log::founded().then("mina", admission("mina", "eve", "member"));
+    let ours = backup
+        .clone()
+        .then("mina", admission("mina", "ada", "owner"))
+        .then("ada", admission("ada", "zed", "member"));
+    let seen = seen_by("zed", &ours);
+    let theirs = backup.then("eve", leave("eve"));
+    let parted = compared("zed", &seen, &ours, &theirs);
+    assert_eq!(
+        parted.again,
+        Again::NotAnOwner {
+            back: Some(WayBack::SignedBy(member("ada", "owner")))
+        }
+    );
+    // Mina's app tells of Ada's lost admission of Zed the same way.
+    let seen = seen_by("mina", &ours);
+    let parted = compared("mina", &seen, &ours, &theirs);
+    assert!(parted.lost.contains(&Lost::Admission {
+        by: member("ada", "owner"),
+        person: member("zed", "member"),
+        anew: false,
+    }));
+}
+
+/// 3d: her log names her id first with a key the host holds: whoever signed
+/// that is no way back for her. Only a new invite is.
+#[test]
+fn her_way_back_under_another_key_is_a_new_invite() {
+    let with_rae = Log::founded().then("mina", admission("mina", "rae", "owner"));
+    let mut false_ada = member("ada", "owner");
+    false_ada.person_key = TestKeys::public("ada other person");
+    let ours = with_rae.clone().then(
+        "rae",
+        Change::Member {
+            by: id("rae"),
+            member: false_ada,
+        },
+    );
+    let seen = seen_by("ada", &ours);
+    let theirs = with_rae.then("mina", admission("mina", "zoe", "member"));
+    let parted = compared("ada", &seen, &ours, &theirs);
+    assert_eq!(
+        parted.again,
+        Again::NotAnOwner {
+            back: Some(WayBack::NewInvite)
+        }
+    );
+}
+
+/// 3c: a leave the host showed only to Mina, then a go-back: Eve is in on
+/// the host's log again. She is told of, and never offered for removal.
+#[test]
+fn someone_seen_leaving_who_is_back_is_told_and_never_removable() {
+    let backup = harbor_of_three();
+    let ours = backup.clone().then("eve", leave("eve"));
+    let seen = seen_by("mina", &ours);
+    let theirs = backup.then("mina", admission("mina", "zed", "member"));
+    let parted = compared("mina", &seen, &ours, &theirs);
+    assert_eq!(
+        parted.returned,
+        [Returned {
+            person: member("eve", "member"),
+            went: Went::Left,
+            removable: false,
+        }]
     );
 }
 
@@ -1490,7 +1594,10 @@ mod random {
         let may_attest = |_: &Member| attests;
         let parted = match compare(reader, &seen, &ours, &theirs, &beside, &may_attest) {
             WentBack::Parted(parted) => *parted,
-            WentBack::No | WentBack::Shorter(_) | WentBack::DoesNotHold(_) => return,
+            WentBack::No
+            | WentBack::Shorter(_)
+            | WentBack::DoesNotHold(_)
+            | WentBack::OwnLogStops(_) => return,
         };
         let me = who(reader);
         let under_her_id = read(reader, Seen::default(), &ours)
@@ -1610,6 +1717,7 @@ mod random {
             );
             if returned.removable {
                 assert!(owner(&parted.host) && owner(&parted.followed), "{why}");
+                assert_eq!(returned.went, Went::Removed, "{why}: {returned:?}");
             }
             reached.returned += 1;
         }
@@ -1624,15 +1732,47 @@ mod random {
         } = &parted.again
         {
             assert_ne!(signer.principal, me.principal, "{why}");
-            let signs = |log: &MembershipLog| {
-                log.person(&signer.principal).is_some_and(|there| {
+            // An owner who signs there now, or one off the host's log whose
+            // own signer can sign them back in turn, up to one who signs now.
+            let signers: std::collections::BTreeMap<_, _> = ours
+                .0
+                .iter()
+                .rev()
+                .filter_map(|entry| match &entry.statement.change {
+                    Change::Member { by, member } => {
+                        Some((member.principal.clone(), (by.clone(), member.clone())))
+                    }
+                    _ => None,
+                })
+                .collect();
+            let signs_now = |log: &MembershipLog, who: &Member| {
+                log.person(&who.principal).is_some_and(|there| {
                     there.is_in()
                         && there.member.is_owner()
-                        && there.member.person_key == signer.person_key
+                        && there.member.person_key == who.person_key
                 })
             };
-            assert!(signs(&parted.host) && signs(&parted.followed), "{why}");
-            assert!(!parted.followed.saw_go(&signer.person_key), "{why}");
+            let mut at = signer.clone();
+            let mut steps = 0;
+            while !(signs_now(&parted.host, &at)
+                && signs_now(&parted.followed, &at)
+                && !parted.followed.saw_go(&at.person_key))
+            {
+                assert!(!parted.followed.saw_go(&at.person_key), "{why}: {at:?}");
+                assert!(at.is_owner(), "{why}: {at:?}");
+                let on_host = parted.host.people();
+                assert!(
+                    !on_host
+                        .into_iter()
+                        .any(|there| there.member.person_key == at.person_key),
+                    "{why}: {at:?}"
+                );
+                let (by, _) = signers.get(&at.principal).expect("a certificate");
+                assert_ne!(by, &at.principal, "{why}: the founder signs nobody back");
+                at = signers.get(by).expect("a signer").1.clone();
+                steps += 1;
+                assert!(steps <= NAMES.len(), "{why}: no end");
+            }
             reached.signed_back += 1;
         }
 
