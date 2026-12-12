@@ -663,6 +663,31 @@ describe("automatic managed rehost service", () => {
 		},
 	);
 
+	it("tells no window to wait for a session when the Agent's program had exited", async () => {
+		const healthId = "desktop-1:agent:agent-reboot";
+		const inspect =
+			mocks.inspectDisconnectedRecovery.getMockImplementation();
+		let duringTurn: string | undefined;
+		mocks.inspectDisconnectedRecovery.mockImplementation(
+			async (...args: unknown[]) => {
+				duringTurn = getHmuxPaneHealth(healthId)?.state;
+				return { ...(await inspect?.(...args)), sourceLifecycle: "exited" };
+			},
+		);
+		const dispose = installAutomaticManagedRehostService();
+		await vi.advanceTimersByTimeAsync(2_300);
+		dispose();
+
+		expect(duringTurn).toBe("recovering");
+		expect(mocks.executeUnavailableRecovery).not.toHaveBeenCalled();
+		expect(getHmuxPaneHealth(healthId)).toBeUndefined();
+		expect(
+			hmuxPaneRecoveryReports().filter(
+				({ paneHealthId }) => paneHealthId === healthId,
+			),
+		).toEqual([]);
+	});
+
 	it.each(["rejected", "deferred"])(
 		"does not call a completed replacement failed when synchronization is %s, then reconciles without replacing again",
 		async (outcome) => {

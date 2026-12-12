@@ -382,6 +382,16 @@ describe("automatic managed shell service", () => {
 			expect(settled(paneHealthId)).toBe("restored");
 		});
 
+		it("tells no window to wait for a session when there was nothing to restore", async () => {
+			mocks.restoreStandaloneShell.mockResolvedValue("settled");
+
+			await runOnePass();
+
+			expect(mocks.restoreStandaloneShell).toHaveBeenCalledOnce();
+			expect(getHmuxPaneHealth(paneHealthId)).toBeUndefined();
+			expect(settled(paneHealthId)).toBeUndefined();
+		});
+
 		it("stays as it is when an agent ran in it", async () => {
 			useStore.setState({ sessionAgent: { [source.sessionId]: "claude" } });
 

@@ -157,7 +157,7 @@ export function publishHmuxPaneHealthObservation(
 	) {
 		return;
 	}
-	// Only a frame ends a recovery that still runs: the session is back.
+	// Only a frame ends a recovery that still runs: the pane shows a session.
 	const running = runningRecovery(previous);
 	if (running && !recovery) restoringRecoveries.set(paneHealthId, running.id);
 	commitHealth(paneHealthId, { attachment, recovery });
@@ -215,8 +215,8 @@ export function beginHmuxPaneRecovery(
 			}),
 		restoredElsewhere: (waitMs) => {
 			const record = paneHealth.get(paneHealthId)?.recovery;
-			if (record?.sessionReplaced) return end();
-			if (record?.awaitsSession) return;
+			if (record?.running !== recovery || record.awaitsSession) return;
+			if (record.sessionReplaced) return end();
 			update((running) => ({ ...running, awaitsSession: true }));
 			globalThis.setTimeout(end, waitMs);
 		},
