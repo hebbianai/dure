@@ -4,7 +4,8 @@
 //! host's cursor, which this device keeps in memory only: the host takes a
 //! cursor for ten minutes at most, and an app that starts again watches
 //! without one and reads again what it shows. A watch that the network, the
-//! relay or a busy host ended comes back after the wait of 9.6. Only the
+//! relay or a busy host ended comes back after the wait of 9.6, or at once
+//! when this computer's own hub is its host and hosts again. Only the
 //! host's refusal ends it for good: the watcher was removed, or the
 //! organization frozen.
 
@@ -69,11 +70,33 @@ pub struct WatchStop(Arc<(Mutex<Stopping>, Condvar)>);
 #[derive(Default)]
 struct Stopping {
     stopped: bool,
+    /// The host may be back ([`WatchStop::nudge`]): the next wait that is the
+    /// watch's own ends at once.
+    nudged: bool,
     /// Ends the stream that is open now.
     closer: Option<Box<dyn FnOnce() + Send>>,
 }
 
+/// How a wait between two tries ended.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Waited {
+    Over,
+    /// The host may be back: it is tried at once.
+    Nudged,
+    Stopped,
+}
+
 impl WatchStop {
+    /// Tells a watch that its host may be back, which the app learns only of
+    /// this computer's own hub. One that waits to try a lost connection again
+    /// tries at once, and one that is trying does so once more if that fails.
+    /// A wait the host asked for, and the one after its silence, stay as long
+    /// as they are (D0 9.6, 3.4).
+    pub(super) fn nudge(&self) {
+        self.lock().nudged = true;
+        self.0 .1.notify_all();
+    }
+
     pub fn stop(&self) {
         let (stopping, stopped) = &*self.0;
         let closer = {
@@ -103,6 +126,8 @@ impl WatchStop {
             return false;
         }
         stopping.closer = closer;
+        // The host is there: what said it may be has been answered.
+        stopping.nudged = false;
         true
     }
 
@@ -110,15 +135,23 @@ impl WatchStop {
         self.lock().closer = None;
     }
 
-    /// Waits `wait`, or less when the watch is stopped. Says whether to go
-    /// on.
-    fn wait(&self, wait: Duration) -> bool {
-        let (stopping, stopped) = &*self.0;
+    /// Waits `wait`, or less when the watch is stopped or, for a wait of its
+    /// `own`, nudged.
+    pub(super) fn wait(&self, wait: Duration, own: bool) -> Waited {
+        let (stopping, changed) = &*self.0;
         let stopping = stopping.lock().unwrap_or_else(PoisonError::into_inner);
-        let (stopping, _) = stopped
-            .wait_timeout_while(stopping, wait, |stopping| !stopping.stopped)
+        let (mut stopping, _) = changed
+            .wait_timeout_while(stopping, wait, |stopping| {
+                !stopping.stopped && !(own && stopping.nudged)
+            })
             .unwrap_or_else(PoisonError::into_inner);
-        !stopping.stopped
+        if stopping.stopped {
+            Waited::Stopped
+        } else if own && std::mem::take(&mut stopping.nudged) {
+            Waited::Nudged
+        } else {
+            Waited::Over
+        }
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Stopping> {
@@ -151,17 +184,18 @@ impl DeviceClient {
         stop: &WatchStop,
         news: &mut dyn FnMut(WatchNews),
     ) -> WatchEnd {
-        self.watch_waiting(kept, stop, news, &mut |wait| stop.wait(wait))
+        self.watch_waiting(kept, stop, news, &mut |wait, own| stop.wait(wait, own))
     }
 
-    /// As [`Self::watch`], with `wait` to wait between two tries. It says
-    /// whether to go on.
+    /// As [`Self::watch`], with `wait` to wait between two tries. It is told
+    /// whether the wait is the watch's own, which a nudge may end, or one the
+    /// host asked for.
     pub(super) fn watch_waiting(
         &self,
         kept: &Kept,
         stop: &WatchStop,
         news: &mut dyn FnMut(WatchNews),
-        wait: &mut dyn FnMut(Duration) -> bool,
+        wait: &mut dyn FnMut(Duration, bool) -> Waited,
     ) -> WatchEnd {
         let mut cursor = None;
         let mut backoff = Backoff::default();
@@ -177,8 +211,14 @@ impl DeviceClient {
                 }
                 Ended::For(end) => return end,
             };
-            if stop.stopped() || !wait(backoff.next_wait(asked_for)) {
+            if stop.stopped() {
                 return WatchEnd::Stopped;
+            }
+            match wait(backoff.next_wait(asked_for), asked_for.is_none()) {
+                Waited::Over => {}
+                // Not there yet after all, it is tried soon again.
+                Waited::Nudged => backoff = Backoff::default(),
+                Waited::Stopped => return WatchEnd::Stopped,
             }
         }
     }
