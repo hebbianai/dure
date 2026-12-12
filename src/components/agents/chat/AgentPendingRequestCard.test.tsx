@@ -302,6 +302,41 @@ describe("AgentPendingRequestCard", () => {
 			expect(document.activeElement).toBe(allow());
 		});
 
+		it("forgets typing, a scroll and a press that came to nothing", () => {
+			const card = render(asks("request-a", ["request-a"]));
+			const clickOfATool = () => fireEvent.click(allow(), { detail: 0 });
+			// Both began while the card was held.
+			fireEvent.pointerDown(allow());
+			fireEvent.pointerCancel(allow());
+			letItStand();
+			clickOfATool();
+			expect(onAnswer).toHaveBeenCalledTimes(1);
+			card.rerender(asks("request-a", ["request-a", "request-b"]));
+			fireEvent.pointerDown(allow());
+			act(() => vi.advanceTimersByTime(5_000));
+			clickOfATool();
+			expect(onAnswer).toHaveBeenCalledTimes(2);
+			cleanup();
+
+			render(
+				<AgentPendingRequestCard
+					pending={pending("question", questionPayload())}
+					busy={false}
+					onAnswer={onAnswer}
+				/>,
+			);
+			const option = screen.getByRole("radio", { name: "SQLite" });
+			expect(option.closest(".pointer-events-none")).not.toBeNull();
+			fireEvent.keyDown(option, { key: " " });
+			letItStand();
+			expect(option.closest(".pointer-events-none")).toBeNull();
+			fireEvent.click(
+				screen.getByRole("button", { name: t("agents.chat.declineQuestion") }),
+				{ detail: 0 },
+			);
+			expect(onAnswer).toHaveBeenCalledTimes(3);
+		});
+
 		it("is another card in another terminal", () => {
 			const inTerminal = (runtimeGeneration: string) => {
 				const asked = pending("permission", { toolName: "Bash" }, "attention-7");

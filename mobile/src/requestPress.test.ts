@@ -94,6 +94,36 @@ describe("presses on request cards", () => {
 		expect(answered).toEqual(["a"]);
 	});
 
+	it("comes on though the timer fires before the clock says so", () => {
+		const draw = presses();
+		const clock = vi.spyOn(performance, "now");
+		const start = performance.now();
+		clock.mockReturnValue(start);
+		const [button] = draw("a");
+		clock.mockReturnValue(start + NEW_CARD_HOLD_MS - 0.1);
+		vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
+		expect(button.disabled).toBe(true);
+		clock.mockReturnValue(start + NEW_CARD_HOLD_MS + 1);
+		vi.advanceTimersByTime(1);
+		expect(button.disabled).toBe(false);
+		clock.mockRestore();
+	});
+
+	it("forgets a press that became a scroll or never ended in a click", () => {
+		const draw = presses();
+		draw("a", "b");
+		vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
+		const [first, second] = draw("a", "b");
+		down(first);
+		first.dispatchEvent(new Event("pointercancel"));
+		second.click();
+		expect(answered).toEqual(["b"]);
+		down(first);
+		vi.advanceTimersByTime(5_000);
+		second.click();
+		expect(answered).toEqual(["b", "b"]);
+	});
+
 	it("keeps a button off for its own reason too", () => {
 		const presses = createRequestPresses();
 		presses.place(["a"]);

@@ -306,6 +306,8 @@ describe("the chat of a chat-owned agent", () => {
     );
     option?.click();
     expect(option?.getAttribute("aria-pressed")).toBe("true");
+    // Chosen, but the card is still new.
+    expect(submit?.disabled).toBe(true);
     await vi.waitFor(() => expect(submit?.disabled).toBe(false), { timeout: 2 * NEW_CARD_HOLD_MS });
     submit?.click();
     await flush();

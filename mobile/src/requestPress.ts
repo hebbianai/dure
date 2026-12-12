@@ -10,6 +10,9 @@
 /** How long a card takes no press once it is new or may have moved. */
 export const NEW_CARD_HOLD_MS = 500;
 
+/** No click still belongs to a press that began longer ago. */
+const PRESS_MS = 5_000;
+
 export interface RequestPresses {
 	/** The cards as they are drawn now. When they change, any may have moved. */
 	place(keys: readonly string[]): void;
@@ -28,8 +31,8 @@ export function createRequestPresses(): RequestPresses {
 	const now = () => performance.now();
 	let placed = "";
 	let placedAt = now();
-	/** The card the last press began on, or null for one that was held. */
-	let beganOn: string | null | undefined;
+	/** The last press, on the card it began on, or null for one that was held. */
+	let press: { readonly on: string | null; readonly at: number } | undefined;
 	const heldFor = () => placedAt + NEW_CARD_HOLD_MS - now();
 	return {
 		place(keys) {
@@ -40,15 +43,20 @@ export function createRequestPresses(): RequestPresses {
 		},
 		wire(button, key, off, answer) {
 			const refresh = () => {
-				button.disabled = off() || heldFor() > 0;
+				const held = heldFor();
+				button.disabled = off() || held > 0;
+				// Again when a timer fires a moment early, as the clock is coarse.
+				if (held > 0) setTimeout(refresh, Math.ceil(held));
 			};
 			const begin = () => {
-				beganOn = heldFor() > 0 ? null : key;
+				press = { on: heldFor() > 0 ? null : key, at: now() };
 			};
 			refresh();
-			const held = heldFor();
-			if (held > 0) setTimeout(refresh, Math.ceil(held));
 			button.addEventListener("pointerdown", begin);
+			// It became a scroll.
+			button.addEventListener("pointercancel", () => {
+				press = undefined;
+			});
 			button.addEventListener("keydown", (event) => {
 				if (event.key !== "Enter" && event.key !== " ") return;
 				if (!event.repeat) begin();
@@ -56,10 +64,10 @@ export function createRequestPresses(): RequestPresses {
 				else if (event.key === "Enter") event.preventDefault();
 			});
 			button.addEventListener("click", (event) => {
+				const last = press && now() - press.at < PRESS_MS ? press : undefined;
+				press = undefined;
 				// Assistive technology clicks without a pointer or a key.
-				const began =
-					beganOn === key || (beganOn === undefined && event.detail === 0);
-				beganOn = undefined;
+				const began = last ? last.on === key : event.detail === 0;
 				if (began && heldFor() <= 0 && !off()) answer();
 			});
 			return refresh;

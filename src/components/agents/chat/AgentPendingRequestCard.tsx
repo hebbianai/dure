@@ -131,8 +131,9 @@ function PendingQuestionForm({
 								{question.question}
 							</span>
 						</legend>
+						{/* A pointer's press during the hold was not meant for them. */}
 						{question.options.length > 0 && (
-							<div className="space-y-1.5">
+							<div className={cn("space-y-1.5", held && "pointer-events-none")}>
 								{question.options.map((option, optionIndex) => {
 									const isSelected = selected.has(optionIndex);
 									const labelId = `${formId}-q${questionIndex}-o${optionIndex}-label`;
@@ -277,6 +278,9 @@ interface AgentPendingRequestCardProps {
  * comes sooner was meant for what stood there before. */
 const NEW_CARD_HOLD_MS = 500;
 
+/** No click still belongs to a press that began longer ago. */
+const PRESS_MS = 5_000;
+
 /** A pending request and its answers. Each request has a card of its own, so
  * a press answers the request it began on. */
 export function AgentPendingRequestCard(props: AgentPendingRequestCardProps) {
@@ -317,17 +321,21 @@ function RequestCard({
 	stack,
 }: AgentPendingRequestCardProps) {
 	const held = !useStoodAWhile(stack);
-	// Where the last press began: on this card, or on it while it was held.
-	// Assistive technology clicks without beginning one.
-	const press = useRef<"card" | "held">(undefined);
+	// The last press on this card, and whether the card was held as it began.
+	const press = useRef<{ readonly held: boolean; readonly at: number }>(
+		undefined,
+	);
 	const begin = () => {
-		press.current = held ? "held" : "card";
+		press.current = { held, at: performance.now() };
 	};
 	const onAnswer = (answer: unknown, click?: { readonly detail: number }) => {
-		const began =
-			press.current === "card" ||
-			(press.current === undefined && !(click && click.detail > 0));
+		const last =
+			press.current && performance.now() - press.current.at < PRESS_MS
+				? press.current
+				: undefined;
 		press.current = undefined;
+		// Assistive technology clicks without a pointer or a key.
+		const began = last ? !last.held : !(click && click.detail > 0);
 		if (began && !held && !busy) give(answer);
 	};
 	const headingId = useId();
@@ -370,8 +378,13 @@ function RequestCard({
 	return (
 		<section
 			onPointerDownCapture={begin}
+			onPointerCancelCapture={() => {
+				press.current = undefined;
+			}}
 			onKeyDownCapture={(event) => {
 				if (event.key !== "Enter" && event.key !== " ") return;
+				// Typing is no press.
+				if (!(event.target as Element).closest("button")) return;
 				if (!event.repeat) begin();
 				// A key held down answers once, not every card that follows.
 				else if (event.key === "Enter") event.preventDefault();
