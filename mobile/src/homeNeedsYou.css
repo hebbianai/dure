@@ -36,9 +36,8 @@
   min-height: 32px;
 }
 
+/* The whole request, however long: its answers stand below its last line. */
 .needs-you__summary {
-  max-height: 96px;
-  overflow: auto;
   margin: 6px 0 0;
   padding: 6px 8px;
   border-radius: 8px;

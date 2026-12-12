@@ -1,9 +1,22 @@
+/** The Needs you cards in view with their start scrolled out of it, and how far. */
+function cutCards(body: Element | null): Map<string | undefined, number> {
+	const top = body?.getBoundingClientRect().top ?? 0;
+	const cut = new Map<string | undefined, number>();
+	for (const card of body?.querySelectorAll<HTMLElement>("[data-request]") ??
+		[]) {
+		const { top: begins, bottom: ends } = card.getBoundingClientRect();
+		if (begins < top && ends > top) cut.set(card.dataset.request, top - begins);
+	}
+	return cut;
+}
+
 /** A render replaces DOM nodes, so restore the new scroll owner by identity. */
 export function preserveHomeScroll(
 	root: HTMLElement,
 	render: () => void,
 ): void {
 	const top = root.querySelector(".home__body")?.scrollTop ?? 0;
+	const wereCut = cutCards(root.querySelector(".home__body"));
 	const left = root.querySelector(".tabs")?.scrollLeft ?? 0;
 	const group = root.querySelector<HTMLElement>(".home")?.dataset.group;
 	const menu = root.querySelector(".home-menu");
@@ -48,7 +61,14 @@ export function preserveHomeScroll(
 	}
 	const body = root.querySelector(".home__body");
 	const tabs = root.querySelector(".tabs");
-	if (body && root.querySelector<HTMLElement>(".home")?.dataset.group === group)
+	if (
+		body &&
+		root.querySelector<HTMLElement>(".home")?.dataset.group === group
+	) {
 		body.scrollTop = top;
+		// A request that came into the place of another is read from its start.
+		for (const [request, by] of cutCards(body))
+			if (!wereCut.has(request)) body.scrollTop -= by;
+	}
 	if (tabs) tabs.scrollLeft = left;
 }
