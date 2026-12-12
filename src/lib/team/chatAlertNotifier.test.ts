@@ -1,0 +1,242 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { setLang } from "@/lib/i18n";
+import type { ChatAlertNotice, ChatMessagePlace } from "@/lib/team/chatAlerts";
+import {
+	type ChatAlertPorts,
+	createChatAlertNotifier,
+	GATHER_MS,
+	MAX_GATHER_MS,
+	NAME_WAIT_MS,
+} from "@/lib/team/chatAlertNotifier";
+import type { TeamEvent } from "@/lib/team/client/contract";
+import type { AppliedWatch } from "@/lib/team/client/teamClientStore";
+import {
+	applyWatched,
+	emptyWorkspace,
+	withAnswer,
+	type WorkspaceState,
+} from "@/lib/team/client/workspaceState";
+import type { TeamMessage } from "@/lib/team/teamModel";
+
+const message = (
+	seq: number,
+	extra: Partial<TeamMessage> = {},
+): TeamMessage => ({
+	id: `m${seq}`,
+	conversation: "dm-ray",
+	seq,
+	author: "ray",
+	body: `message ${seq}`,
+	mentions: [],
+	clientId: `c${seq}`,
+	createdAtMs: seq,
+	replies: 0,
+	shownAs: "signed",
+	...extra,
+});
+
+function workspace(): WorkspaceState {
+	return withAnswer(
+		emptyWorkspace({ id: "studio", principal: "mina" }),
+		{
+			answer: "conversations",
+			items: [
+				{
+					conversation: {
+						id: "dm-ray",
+						kind: "dm",
+						visibility: "private",
+						parties: ["mina", "ray"],
+						lastSeq: 0,
+					},
+					lastReadSeq: 0,
+					unread: 0,
+					mentions: 0,
+				},
+			],
+		},
+		{ read: "conversations", replace: true },
+	);
+}
+
+const posted = (...messages: TeamMessage[]): TeamEvent[] =>
+	messages.map((each) => ({ event: "posted", message: each }));
+
+/** A batch applied over `before`. */
+function applied(before: WorkspaceState, events: TeamEvent[]): AppliedWatch {
+	const watched = { gap: false, events };
+	return {
+		organization: "studio",
+		before,
+		watched,
+		after: applyWatched(before, watched),
+	};
+}
+
+function harness(overrides: Partial<ChatAlertPorts> = {}) {
+	const sent: ChatAlertNotice[] = [];
+	const names = new Map([["ray", "Ray Kim"]]);
+	const looking: ChatMessagePlace[] = [];
+	const ports = {
+		wanted: vi.fn(() => true),
+		inView: vi.fn((place: ChatMessagePlace) =>
+			looking.some(
+				(each) =>
+					each.conversation === place.conversation &&
+					each.thread === place.thread,
+			),
+		),
+		sends: vi.fn(async () => true),
+		notify: vi.fn(async (notice: ChatAlertNotice) => {
+			sent.push(notice);
+		}),
+		sender: vi.fn((_organization: string, author: string) => names.get(author)),
+		readPeople: vi.fn(),
+		now: () => Date.now(),
+		...overrides,
+	};
+	const notifier = createChatAlertNotifier(ports);
+	return { notifier, ports, sent, names, looking };
+}
+
+beforeEach(() => {
+	setLang("en");
+	vi.useFakeTimers();
+});
+afterEach(() => vi.useRealTimers());
+
+describe("createChatAlertNotifier", () => {
+	it("sends each alert once its burst is gathered", async () => {
+		const { notifier, sent } = harness();
+		notifier.observe(applied(workspace(), posted(message(1))));
+		expect(sent).toEqual([]);
+		await vi.advanceTimersByTimeAsync(GATHER_MS);
+		expect(sent).toEqual([
+			{
+				title: "Ray Kim",
+				body: "message 1",
+				eventId: 'team:["studio","dm-ray",1]',
+			},
+		]);
+	});
+
+	it("gathers batches that come together, and sends a summary for more than three", async () => {
+		const { notifier, sent } = harness();
+		let held = workspace();
+		for (const seq of [1, 2, 3, 4]) {
+			const batch = applied(held, posted(message(seq)));
+			notifier.observe(batch);
+			held = batch.after;
+		}
+		await vi.advanceTimersByTimeAsync(GATHER_MS);
+		expect(sent.map(({ title, body }) => ({ title, body }))).toEqual([
+			{ title: "Ray Kim", body: "4 new messages" },
+		]);
+	});
+
+	it("gathers a burst that arrives over a moment into one summary", async () => {
+		const { notifier, sent } = harness();
+		let held = workspace();
+		for (const seq of [1, 2, 3, 4]) {
+			const batch = applied(held, posted(message(seq)));
+			notifier.observe(batch);
+			held = batch.after;
+			// Each one before the last has waited its whole quiet time.
+			await vi.advanceTimersByTimeAsync(GATHER_MS - 200);
+		}
+		expect(sent).toEqual([]);
+		await vi.advanceTimersByTimeAsync(GATHER_MS);
+		expect(sent.map((notice) => notice.body)).toEqual(["4 new messages"]);
+	});
+
+	it("still alerts a steady stream once the longest gathering is over", async () => {
+		const { notifier, sent } = harness();
+		let held = workspace();
+		const every = GATHER_MS / 2;
+		for (let seq = 1; seq * every <= MAX_GATHER_MS + every; seq += 1) {
+			const batch = applied(held, posted(message(seq)));
+			notifier.observe(batch);
+			held = batch.after;
+			await vi.advanceTimersByTimeAsync(every);
+		}
+		// The stream never paused, yet what came first went out.
+		expect(sent.length).toBeGreaterThan(0);
+	});
+
+	it("sends nothing for a message the person is looking at, then or by the time it is due", async () => {
+		const { notifier, sent, looking } = harness();
+		looking.push({ organization: "studio", conversation: "dm-ray" });
+		notifier.observe(applied(workspace(), posted(message(1))));
+		looking.pop();
+		const second = applied(workspace(), posted(message(2)));
+		notifier.observe(second);
+		looking.push({ organization: "studio", conversation: "dm-ray" });
+		await vi.advanceTimersByTimeAsync(GATHER_MS);
+		expect(sent).toEqual([]);
+	});
+
+	it("sends nothing from a window that does not send the app's alerts, or when they are not wanted", async () => {
+		const elsewhere = harness({ sends: vi.fn(async () => false) });
+		elsewhere.notifier.observe(applied(workspace(), posted(message(1))));
+		await vi.advanceTimersByTimeAsync(GATHER_MS);
+		expect(elsewhere.sent).toEqual([]);
+
+		const off = harness({ wanted: vi.fn(() => false) });
+		off.notifier.observe(applied(workspace(), posted(message(1))));
+		await vi.advanceTimersByTimeAsync(GATHER_MS);
+		expect(off.sent).toEqual([]);
+		expect(off.ports.sends).not.toHaveBeenCalled();
+	});
+
+	it("waits for an author's name, asks for the people once, and sends when it is known", async () => {
+		const { notifier, sent, names, ports } = harness();
+		names.clear();
+		notifier.observe(applied(workspace(), posted(message(1))));
+		notifier.observe(applied(workspace(), posted(message(2))));
+		expect(ports.readPeople).toHaveBeenCalledTimes(1);
+		expect(ports.readPeople).toHaveBeenCalledWith("studio");
+		await vi.advanceTimersByTimeAsync(GATHER_MS * 4);
+		expect(sent).toEqual([]);
+		names.set("ray", "Ray Kim");
+		notifier.recheck();
+		await vi.advanceTimersByTimeAsync(GATHER_MS);
+		expect(sent.map((notice) => notice.title)).toEqual(["Ray Kim", "Ray Kim"]);
+	});
+
+	it("asks for the people again for an author who came while another still waits", async () => {
+		const { notifier, sent, names, ports } = harness();
+		names.clear();
+		notifier.observe(
+			applied(workspace(), posted(message(1, { author: "gone" }))),
+		);
+		expect(ports.readPeople).toHaveBeenCalledTimes(1);
+		await vi.advanceTimersByTimeAsync(3_000);
+		notifier.observe(applied(workspace(), posted(message(2))));
+		expect(ports.readPeople).toHaveBeenCalledTimes(2);
+		names.set("ray", "Ray Kim");
+		notifier.recheck();
+		await vi.advanceTimersByTimeAsync(GATHER_MS);
+		expect(sent.map((notice) => notice.body)).toEqual(["message 2"]);
+	});
+
+	it("lets an alert go when its author is not named in time: an id is never shown", async () => {
+		const { notifier, sent, names } = harness();
+		names.clear();
+		notifier.observe(applied(workspace(), posted(message(1))));
+		await vi.advanceTimersByTimeAsync(NAME_WAIT_MS);
+		names.set("ray", "Ray Kim");
+		notifier.recheck();
+		await vi.advanceTimersByTimeAsync(GATHER_MS);
+		expect(sent).toEqual([]);
+	});
+
+	it("sends nothing once stopped", async () => {
+		const { notifier, sent } = harness();
+		notifier.observe(applied(workspace(), posted(message(1))));
+		notifier.stop();
+		await vi.advanceTimersByTimeAsync(GATHER_MS);
+		notifier.observe(applied(workspace(), posted(message(2))));
+		await vi.advanceTimersByTimeAsync(GATHER_MS);
+		expect(sent).toEqual([]);
+	});
+});

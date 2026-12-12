@@ -4,12 +4,6 @@ const mocks = vi.hoisted(() => ({
 	inspectRuntime: vi.fn(),
 }));
 
-vi.mock("@/lib/agents/agentAttentionNotifier", () => ({
-	installAgentAttentionNotifier: () => () => undefined,
-}));
-vi.mock("@/lib/agents/appIconBadge", () => ({
-	installAppIconBadge: () => () => undefined,
-}));
 vi.mock("@/lib/agents/agentWorkTimeStats", () => ({
 	installAgentWorkTimeStats: () => () => undefined,
 }));
@@ -27,9 +21,6 @@ vi.mock("@/lib/maintenance/discoveryStateGcService", () => ({
 }));
 vi.mock("@/lib/persistence/registry", () => ({
 	startRegistrySync: () => () => undefined,
-}));
-vi.mock("@/lib/settings/notificationActivation", () => ({
-	installNotificationActivationHandler: () => () => undefined,
 }));
 vi.mock("@/lib/spaces/localProjectReconciliation", () => ({
 	reconcilePersistedLocalProjects: async () => undefined,

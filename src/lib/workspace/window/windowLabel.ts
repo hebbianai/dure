@@ -1,6 +1,6 @@
 import type { Space } from "@/types";
 
-const MAIN_WINDOW_LABEL = "main";
+export const MAIN_WINDOW_LABEL = "main";
 /** Must match the `win-*` capability globs in src-tauri/capabilities/. */
 export const SECONDARY_WINDOW_LABEL_PREFIX = "win-";
 
@@ -19,7 +19,16 @@ export function popoutWindowLabel(desktopId: string): string {
  *  may name a window like this, so a native command meant only for full
  *  windows checks the native record instead (src-tauri full_window.rs). */
 export function isFullDesktopWindowLabel(label: string): boolean {
-	return label === MAIN_WINDOW_LABEL || /^win-\d+-\d+$/.test(label);
+	return label === MAIN_WINDOW_LABEL || tornOutWindowOpened(label) !== undefined;
+}
+
+const TORN_OUT_WINDOW_LABEL = /^win-(\d+)-(\d+)$/;
+
+/** When a torn-out full window was opened, as its label says: the time and
+ * the count the native app minted it with. */
+export function tornOutWindowOpened(label: string): readonly [number, number] | undefined {
+	const minted = TORN_OUT_WINDOW_LABEL.exec(label);
+	return minted ? [Number(minted[1]), Number(minted[2])] : undefined;
 }
 
 export function spaceWindowLabel(

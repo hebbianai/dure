@@ -4,6 +4,7 @@ import { resolveCliRunAccount } from "@/lib/cli/cliRunAccount";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { addAgent } from "@/lib/agents/agentRegistration";
 import { dispatchCliAgentNotifyRequest } from "@/lib/agents/agentNotify";
+import { isAlertingWindow } from "@/lib/workspace/window/alertingWindow";
 // Defer startup subscriptions until Tauri injects its IPC bridge.
 import { listenWhenReady as listen } from "@/lib/platform/tauriBridge";
 import { t } from "@/lib/i18n";
@@ -147,7 +148,7 @@ export async function startCliServer(
       if (await dispatchCliAgentNotifyRequest(e.payload, {
         claim: claimCliRequest,
         complete: completeCliRequest,
-        isMainWindow: () => getCurrentWebviewWindow().label === "main",
+        isAlertingWindow,
       })) return;
       if (await dispatchCliUnopenedAgentVisibility(e.payload, {
         claim: claimCliRequest,

@@ -1,8 +1,9 @@
 import { Hash, Lock, Users } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { activityLabel } from "@/components/agents/StatusBits";
 import { useChatContentTypography } from "@/components/agents/chat/useChatContentTypography";
 import { PaneEmptyState } from "@/components/common/PaneEmptyState";
+import { useElementShown } from "@/components/common/useElementShown";
 import { useTeamChannels } from "@/components/team/TeamChannelsContext";
 import { TeamComposer } from "@/components/team/TeamComposer";
 import { TeamMemoryNotice } from "@/components/team/TeamMemoryNotice";
@@ -12,6 +13,7 @@ import { PANEL_REPLACES_CONVERSATION } from "@/components/team/TeamSidePanel";
 import { TeamThreadPanel } from "@/components/team/TeamThreadPanel";
 import { TeamTimeline } from "@/components/team/TeamTimeline";
 import { useChannelsSelection, useReadingMark } from "@/components/team/useChannelsSelection";
+import { useTellChatView } from "@/components/team/useTellChatView";
 import { Button } from "@/components/ui/button";
 import { ToolbarControl } from "@/components/ui/toolbar-control";
 import { t } from "@/lib/i18n";
@@ -78,7 +80,7 @@ function ConversationHeader({
 
 function Conversation({ listed }: { listed: TeamListedConversation }) {
 	const { snapshot, actions } = useTeamChannels();
-	const { panel, openPanel } = useChannelsSelection();
+	const { organization, panel, openPanel } = useChannelsSelection();
 	// The control that opened the side panel, where focus returns when it
 	// closes: the conversation may have been hidden behind it meanwhile.
 	const opener = useRef<HTMLElement | null>(null);
@@ -102,6 +104,24 @@ function Conversation({ listed }: { listed: TeamListedConversation }) {
 	const { fontSize, lineHeight } = useChatContentTypography();
 	const { conversation } = listed;
 	const readMark = useReadingMark(listed);
+	// Whether the newest message, and the open thread's newest reply, are on
+	// screen: a person scrolled up to older ones is not looking at a new one,
+	// nor is one whose side panel took the conversation's place.
+	const [latest, setLatest] = useState(true);
+	const [threadLatest, setThreadLatest] = useState(true);
+	const section = useRef<HTMLElement>(null);
+	const conversationShown = useElementShown(section);
+	const thread = panel?.kind === "thread" ? panel.root : undefined;
+	useTellChatView(
+		organization
+			? {
+					organization: organization.id,
+					conversation: conversation.id,
+					latest: latest && conversationShown,
+					...(thread === undefined ? {} : { thread: { root: thread, latest: threadLatest } }),
+				}
+			: null,
+	);
 	useEffect(() => actions.show(conversation.id), [actions, conversation.id]);
 	const messages = snapshot.messages.get(conversation.id);
 	const milestones = snapshot.milestones.get(conversation.id);
@@ -126,6 +146,7 @@ function Conversation({ listed }: { listed: TeamListedConversation }) {
 			style={{ fontSize, lineHeight }}
 		>
 			<section
+				ref={section}
 				aria-label={shownTitle}
 				className={cn(
 					"@container/chat flex min-w-0 flex-1 flex-col",
@@ -150,6 +171,7 @@ function Conversation({ listed }: { listed: TeamListedConversation }) {
 						granted={listed.granted}
 						inThread={false}
 						onOpenThread={openThread}
+						onLatestShown={setLatest}
 					/>
 				)}
 				<TeamComposer
@@ -166,6 +188,7 @@ function Conversation({ listed }: { listed: TeamListedConversation }) {
 					title={shownTitle}
 					root={panel.root}
 					onClose={close}
+					onLatestShown={setThreadLatest}
 				/>
 			)}
 			{panel?.kind === "members" && (

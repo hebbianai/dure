@@ -1,6 +1,7 @@
 // The app icon's badge: how many agents a human is blocking, the count the
 // Next up chip leads with. The badge belongs to the whole app rather than to
-// a window, so the main window keeps it, as it keeps attention notifications.
+// a window, so the window that shows the app's alerts keeps it
+// (alertingWindow.ts), as it keeps attention notifications.
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { readNextUp } from "@/lib/agents/nextUpNavigation";
@@ -38,9 +39,10 @@ function currentBadgeCount(): number | undefined {
 	return appIconBadgeCount(readNextUp().needsYou.length, prefs.appIconBadge);
 }
 
-/** Keeps the badge on the Needs you count until cleanup, which clears it. The
- * first write always lands, so a badge an earlier page load left behind does
- * not outlive it. */
+/** Keeps the badge on the Needs you count until cleanup. The first write
+ * always lands, so a badge an earlier page load or another window left behind
+ * does not outlive it. Cleanup leaves the badge to the window that keeps it
+ * next: clearing it then could erase what that window already drew. */
 export function installAppIconBadge({
 	setBadge = setWindowBadge,
 	platform = detectDesktopPlatform(),
@@ -79,6 +81,5 @@ export function installAppIconBadge({
 	return () => {
 		stopApp();
 		stopAttention();
-		show(undefined);
 	};
 }

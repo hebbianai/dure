@@ -39,17 +39,20 @@ function RuleLine({ label, tone }: { label: string; tone: "quiet" | "unread" }) 
 
 /** The rows of a conversation or a thread on the chat timeline every Dure
  * conversation uses: windowed, following the newest row, keeping its place
- * when older rows arrive above. */
+ * when older rows arrive above, and saying whether the newest is on screen. */
 export function TeamTimeline({
 	rows,
 	granted,
 	inThread,
 	onOpenThread,
+	onLatestShown,
 }: {
 	rows: readonly TimelineRow[];
 	granted: readonly string[];
 	inThread: boolean;
 	onOpenThread(root: number, opener: HTMLElement): void;
+	/** Told whether the newest message is on screen. */
+	onLatestShown?: (shown: boolean) => void;
 }) {
 	// "Today" becomes "Yesterday" at midnight without a new row.
 	const dayStart = useLocalDayTick();
@@ -102,5 +105,5 @@ export function TeamTimeline({
 			};
 		});
 	}, [rows, granted, inThread, onOpenThread, dayStart]);
-	return <AgentChatVirtualTimeline items={items} layout="start" />;
+	return <AgentChatVirtualTimeline items={items} layout="start" onAtEndChange={onLatestShown} />;
 }

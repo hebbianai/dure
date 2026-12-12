@@ -271,3 +271,16 @@ fn a_full_window_is_the_main_window_under_its_own_label_page_and_title() {
     config.app.windows.remove(1);
     assert!(full_window_config(&config, "win-5-0", WebviewUrl::default(), "Dure".into()).is_err());
 }
+
+#[test]
+fn a_request_every_window_hears_goes_through_main_or_else_a_torn_out_window() {
+    let windows = FullWindows::default();
+    assert_eq!(windows.any_open(), None);
+    windows.opened().insert("win-200-1".to_owned());
+    windows.opened().insert("win-100-0".to_owned());
+    assert_eq!(windows.any_open().as_deref(), Some("win-100-0"));
+    windows.opened().insert(MAIN_WINDOW_LABEL.to_owned());
+    assert_eq!(windows.any_open().as_deref(), Some(MAIN_WINDOW_LABEL));
+    windows.forget(MAIN_WINDOW_LABEL);
+    assert_eq!(windows.any_open().as_deref(), Some("win-100-0"));
+}

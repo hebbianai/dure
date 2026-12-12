@@ -87,6 +87,15 @@ export interface TeamConversation {
 	purgedThrough?: number;
 }
 
+/** What the reader chose to be alerted by in one conversation, as the host
+ * keeps it (`notify::NotificationPref`). A level this build has no word for
+ * reads as `unknown`. */
+export interface TeamNotificationPref {
+	level: "all" | "mentions" | "none" | "unknown";
+	/** Nothing alerts the reader there before this time. */
+	mutedUntilMs?: number;
+}
+
 /** A conversation as its reader lists it (`host::read::Listed`), with the
  * actions the host grants the reader there (`Query::Granted`): a client
  * shows the controls this lists and no others. */
@@ -96,6 +105,8 @@ export interface TeamListedConversation {
 	unread: number;
 	/** Counted up to `MAX_MENTIONS_COUNTED`; that many means "or more". */
 	mentions: number;
+	/** What the reader chose here, when they chose. */
+	notifications?: TeamNotificationPref;
 	granted: readonly string[];
 }
 
