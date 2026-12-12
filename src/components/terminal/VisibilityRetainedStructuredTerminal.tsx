@@ -83,7 +83,8 @@ export function VisibilityRetainedStructuredTerminal({
 		<div
 			ref={surfaceRef}
 			data-pane-surface="own"
-			className="h-full w-full overflow-hidden bg-surface-terminal"
+			// Clipped, not hidden: focusing the input would scroll a hidden box.
+			className="h-full w-full overflow-clip bg-surface-terminal"
 			onPointerEnter={() => setHovered(true)}
 			onPointerLeave={() => setHovered(false)}
 		>

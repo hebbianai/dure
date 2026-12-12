@@ -7,15 +7,16 @@ import {
 
 const WHEEL_LINE_PX = 16;
 
-/** The lower edge of the last row with text, in the text layer's own
- * coordinates. */
-function lastTextBottom(grid: HTMLElement): number {
+const FOLLOWS_TAIL = "data-terminal-follows-tail";
+const MODIFIER_KEYS = new Set(["Shift", "Control", "Alt", "Meta"]);
+
+function lastRowWithText(grid: HTMLElement): HTMLElement | undefined {
 	const rows = grid.querySelectorAll<HTMLElement>(".terminal-viewport-row");
 	for (let index = rows.length - 1; index >= 0; index -= 1) {
 		const row = rows[index];
-		if (row?.textContent?.trim()) return row.offsetTop + row.offsetHeight;
+		if (row?.textContent?.trim()) return row;
 	}
-	return 0;
+	return undefined;
 }
 
 /** Keeps a terminal readable while a message is docked below it, without
@@ -24,9 +25,10 @@ function lastTextBottom(grid: HTMLElement): number {
  * `grid` is the box its rows and columns were measured for. It keeps at least
  * that height: docking a message resizes no session, and one that ended can't
  * reflow when its pane gets smaller. `surface` is what is left to see of it.
- * The text layer is raised inside the box (`--terminal-lift`), so what the
- * terminal draws at its own top, such as find or a refused input, stays where
- * it is; `--terminal-under-dock` is how much of the box the message hides. */
+ * The text layer is raised inside the box (`--terminal-raised`, a `translate`:
+ * a resize holds the layer by its other properties), so what the terminal draws
+ * at its own top, such as find or a refused input, stays where it is.
+ * `--terminal-under-dock` is how much of the box the message hides. */
 export function useDockedTerminalLift(
 	surfaceRef: RefObject<HTMLElement | null>,
 	gridRef: RefObject<HTMLElement | null>,
@@ -39,16 +41,35 @@ export function useDockedTerminalLift(
 		// Exact, not offsetHeight: half a pixel can be one row more.
 		grid.style.minHeight = `${grid.getBoundingClientRect().height}px`;
 		let state: DockedTerminalLift = { lift: 0, following: true };
+		let followedTail = true;
+		const textBottom = () => {
+			const row = lastRowWithText(grid);
+			if (!row) return 0;
+			// Where the row would be if it were not raised.
+			const raised =
+				row.getBoundingClientRect().bottom - grid.getBoundingClientRect().top;
+			return raised + state.lift;
+		};
 		const show = (next: DockedTerminalLift) => {
 			state = next;
-			surface.style.setProperty("--terminal-lift", `${next.lift}px`);
+			surface.style.setProperty(
+				"--terminal-raised",
+				next.lift > 0 ? `0 ${-next.lift}px` : "none",
+			);
 			surface.style.setProperty(
 				"--terminal-under-dock",
 				`${Math.max(0, grid.offsetHeight - surface.clientHeight)}px`,
 			);
 		};
-		const layOut = () =>
-			show(layOutDockedTerminal(state, lastTextBottom(grid), surface.clientHeight));
+		const layOut = () => {
+			// Back at the end of its history, however a person got there.
+			const followsTail =
+				grid.querySelector(`[${FOLLOWS_TAIL}]`)?.getAttribute(FOLLOWS_TAIL) !==
+				"false";
+			if (followsTail && !followedTail) state = { ...state, following: true };
+			followedTail = followsTail;
+			show(layOutDockedTerminal(state, textBottom(), surface.clientHeight));
+		};
 		let frame = 0;
 		const layOutSoon = () => {
 			frame ||= requestAnimationFrame(() => {
@@ -57,7 +78,9 @@ export function useDockedTerminalLift(
 			});
 		};
 		const onWheel = (event: WheelEvent) => {
-			if (event.ctrlKey || event.deltaY === 0) return;
+			// A pinch, and a turn that is rather sideways, are not for this.
+			if (event.ctrlKey || Math.abs(event.deltaY) <= Math.abs(event.deltaX))
+				return;
 			const unit =
 				event.deltaMode === WheelEvent.DOM_DELTA_LINE
 					? WHEEL_LINE_PX
@@ -67,13 +90,20 @@ export function useDockedTerminalLift(
 			const next = scrollDockedTerminal(
 				state,
 				event.deltaY * unit,
-				lastTextBottom(grid),
+				textBottom(),
 				surface.clientHeight,
 			);
 			if (!next) return;
 			event.preventDefault();
 			event.stopPropagation();
 			show(next);
+		};
+		// Typing goes on at the end, so the end is what a person has to see.
+		const onKeyDown = (event: KeyboardEvent) => {
+			if (event.metaKey || event.ctrlKey || event.altKey) return;
+			if (MODIFIER_KEYS.has(event.key) || state.following) return;
+			state = { ...state, following: true };
+			layOut();
 		};
 		layOut();
 		// The message may grow, the pane change size, a live session print on.
@@ -83,15 +113,23 @@ export function useDockedTerminalLift(
 				: new ResizeObserver(layOut);
 		resized?.observe(surface);
 		const printed = new MutationObserver(layOutSoon);
-		printed.observe(grid, { childList: true, characterData: true, subtree: true });
+		printed.observe(grid, {
+			childList: true,
+			characterData: true,
+			subtree: true,
+			attributes: true,
+			attributeFilter: [FOLLOWS_TAIL],
+		});
 		surface.addEventListener("wheel", onWheel, { capture: true, passive: false });
+		surface.addEventListener("keydown", onKeyDown, { capture: true });
 		return () => {
 			cancelAnimationFrame(frame);
 			resized?.disconnect();
 			printed.disconnect();
 			surface.removeEventListener("wheel", onWheel, { capture: true });
+			surface.removeEventListener("keydown", onKeyDown, { capture: true });
 			grid.style.removeProperty("min-height");
-			surface.style.removeProperty("--terminal-lift");
+			surface.style.removeProperty("--terminal-raised");
 			surface.style.removeProperty("--terminal-under-dock");
 		};
 	}, [surfaceRef, gridRef, docked]);

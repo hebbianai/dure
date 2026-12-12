@@ -165,12 +165,12 @@ describe("TerminalView presentation route", () => {
 		// To the pixel fraction, and without a scrollbar's lane: either would
 		// change the grid and resize the session.
 		expect(grid.style.minHeight).toBe("305.6px");
-		expect(surface.className).toContain("overflow-hidden");
-		expect(surface.style.getPropertyValue("--terminal-lift")).toBe("0px");
+		expect(surface.className).toContain("overflow-clip");
+		expect(surface.style.getPropertyValue("--terminal-raised")).toBe("none");
 
 		view.rerender(pane(false));
 		expect(grid.style.minHeight).toBe("");
-		expect(surface.style.getPropertyValue("--terminal-lift")).toBe("");
+		expect(surface.style.getPropertyValue("--terminal-raised")).toBe("");
 		expect(screen.getByTestId("terminal-grid-box")).toBe(grid);
 		box.mockRestore();
 	});

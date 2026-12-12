@@ -795,13 +795,14 @@ export function StructuredTerminalView({
 				data-terminal-surface-id={surfaceId}
 				data-terminal-canonical-columns={installedFrame?.frame.canonicalColumns}
 				data-terminal-viewport-rows={installedFrame?.frame.viewportRows}
+				data-terminal-follows-tail={installedFrame?.frame.followTail}
 				data-terminal-cell-width={
 					paintedPresentationRef.current?.paint.metrics.cellWidth
 				}
 				data-terminal-row-height={
 					paintedPresentationRef.current?.paint.metrics.rowHeight
 				}
-				className="absolute inset-x-0 top-[calc(-1*var(--terminal-lift,0px))] size-full overflow-x-auto overflow-y-hidden scrollbar-none"
+				className="absolute inset-0 size-full overflow-x-auto overflow-y-hidden scrollbar-none [translate:var(--terminal-raised,none)]"
 			>
 				<div
 					ref={terminalContentRef}
