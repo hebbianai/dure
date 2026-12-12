@@ -8,7 +8,10 @@
 //! it has seen, and goes by a reading in this process that reached the host's
 //! end (`membership.rs`).
 
-use dure_team::identity::{DeviceCertificate, LogEntry};
+use std::collections::HashSet;
+
+use dure_team::id::{DeviceId, PrincipalId};
+use dure_team::identity::{DeviceCertificate, LogEntry, PublicKey};
 use serde::de::Error as _;
 use serde::{Deserialize, Serialize};
 
@@ -99,12 +102,26 @@ impl KeptLog {
         if goes_on {
             self.entries.extend(held.entries.into_iter().skip(ours));
         }
-        for device in held.devices {
-            if !self.devices.contains(&device) {
+        self.add_devices(held.devices);
+        as_held
+    }
+
+    /// Takes the entries of `read`, a reading of the log from its first
+    /// entry, for these, and the certificates it has that these lack.
+    pub(super) fn replace_with(&mut self, read: KeptLog) {
+        self.keep_through(0);
+        self.entries = read.entries;
+        self.add_devices(read.devices);
+    }
+
+    /// Adds the certificates of devices these lack, each once.
+    fn add_devices(&mut self, devices: Vec<DeviceCertificate>) {
+        let mut have: HashSet<_> = self.devices.iter().map(device_of).collect();
+        for device in devices {
+            if have.insert(device_of(&device)) {
                 self.devices.push(device);
             }
         }
-        as_held
     }
 
     /// Keeps the entries up to entry `seq`: the log was read again and ended
@@ -116,6 +133,16 @@ impl KeptLog {
             self.cut = Some(self.cut.map_or(keep, |cut| cut.min(keep)));
         }
     }
+}
+
+/// Whose device a certificate is, and which with what key.
+fn device_of(device: &DeviceCertificate) -> (PrincipalId, DeviceId, PublicKey) {
+    let statement = &device.statement;
+    (
+        statement.principal.clone(),
+        statement.device.clone(),
+        statement.device_key,
+    )
 }
 
 #[cfg(test)]

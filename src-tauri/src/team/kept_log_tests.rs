@@ -14,8 +14,8 @@ use super::super::keys::OrganizationKeys;
 use super::super::membership::{Reading, Why};
 use super::super::record::tests::stopping_at;
 use super::super::test_host::{
-    client, conversation, lost, opens, page, page_of, principal, signed, Organization, TestHost,
-    OWNER,
+    client, conversation, lost, opens, page, page_of, principal, refused, revoked, signed,
+    Organization, TestHost, OWNER,
 };
 use super::KeptLog;
 
@@ -958,15 +958,8 @@ fn a_check_the_pages_run_out_before_is_behind() {
 #[test]
 fn a_certificate_beside_someone_else_s_entry_is_not_taken() {
     let organization = Organization::new();
-    let host = TestHost::new(
-        &organization.member.organizations,
-        [opens(1, page(&organization.log))],
-    );
-    client(&organization.member, &host)
-        .follow(&organization.member.kept)
-        .unwrap();
-
-    // Theo's certificate beside Ada's entry, and none beside his own.
+    // Theo's certificate beside Ada's entry, and none beside his own: on the
+    // first reading, and again after each start.
     let joined = organization.member.kept.joined();
     let theo = certificate(
         &organization,
@@ -976,6 +969,13 @@ fn a_certificate_beside_someone_else_s_entry_is_not_taken() {
     );
     let mut misplaced = page(&organization.log);
     misplaced["document"]["with"]["entries"][0]["device"] = serde_json::to_value(&theo).unwrap();
+    let host = TestHost::new(
+        &organization.member.organizations,
+        [opens(1, misplaced.clone())],
+    );
+    let first = client(&organization.member, &host);
+    first.follow(&organization.member.kept).unwrap();
+    assert_eq!(first.devices(&organization.member.kept).unwrap(), []);
     for step in 2..4 {
         quit(&organization.member.organizations);
         host.then(opens(step, misplaced.clone()));
@@ -987,4 +987,275 @@ fn a_certificate_beside_someone_else_s_entry_is_not_taken() {
         assert_eq!(again.devices(&organization.member.kept).unwrap(), []);
     }
     assert_eq!(asked_after(&host), [0, 0, 0]);
+}
+
+/// The host is behind, and reading its log from the first entry fails half
+/// way. The kept log is left as it is: once the host has the newest entry
+/// again, nothing is written, and the next start reads from the kept log.
+#[test]
+fn a_failed_reading_of_a_host_behind_leaves_the_kept_log_as_it_is() {
+    let organization = Organization::new();
+    let host = TestHost::new(
+        &organization.member.organizations,
+        [opens(1, certified(&organization, &organization.log))],
+    );
+    client(&organization.member, &host)
+        .follow(&organization.member.kept)
+        .unwrap();
+    let mark = progress(&organization).log;
+
+    quit(&organization.member.organizations);
+    host.then(opens(2, page(&[])));
+    host.then(lost());
+    let again = client(&organization.member, &host);
+    assert!(again.follow(&organization.member.kept).is_err());
+
+    host.then(opens(3, certified(&organization, &organization.log[1..])));
+    assert_eq!(
+        again.follow(&organization.member.kept),
+        Ok(Reading::Read { head: 2 })
+    );
+    assert_eq!(progress(&organization).log, mark);
+
+    quit(&organization.member.organizations);
+    host.then(opens(4, certified(&organization, &organization.log[1..])));
+    assert_eq!(
+        client(&organization.member, &host).follow(&organization.member.kept),
+        Ok(Reading::Read { head: 2 })
+    );
+    assert_eq!(asked_after(&host).last(), Some(&1));
+    assert_eq!(progress(&organization).log, mark);
+}
+
+/// A check's page that ends at the newest entry the app holds, and says the
+/// host has more, is not the host's end: the reading goes on.
+#[test]
+fn a_check_page_that_ends_at_the_newest_entry_with_more_reads_on() {
+    let mut organization = Organization::new();
+    let host = TestHost::new(
+        &organization.member.organizations,
+        [opens(1, certified(&organization, &organization.log))],
+    );
+    client(&organization.member, &host)
+        .follow(&organization.member.kept)
+        .unwrap();
+    certify_people(&mut organization, 1, 9);
+
+    quit(&organization.member.organizations);
+    let mut ending = certified(&organization, &organization.log[1..2]);
+    ending["document"]["with"]["more"] = serde_json::json!(true);
+    host.then(opens(2, ending));
+    host.then(opens(3, page(&organization.log[2..])));
+    assert_eq!(
+        client(&organization.member, &host).follow(&organization.member.kept),
+        Ok(Reading::Read { head: 3 })
+    );
+    assert_eq!(asked_after(&host), [0, 1, 2]);
+}
+
+/// A certificate in the right name that its person's key did not sign is
+/// not taken, and the real one is asked for at the next start.
+#[test]
+fn a_certificate_its_person_did_not_sign_is_not_taken() {
+    let organization = Organization::new();
+    let joined = organization.member.kept.joined();
+    let theo = certificate(
+        &organization,
+        &organization.member.keys,
+        joined.principal.clone(),
+        joined.device.as_str(),
+    );
+    // Ada's name, Theo's signature.
+    let forged = certificate(
+        &organization,
+        &organization.member.keys,
+        principal(OWNER),
+        "mdev-ada1",
+    );
+    let mut served = page(&organization.log);
+    served["document"]["with"]["entries"][0]["device"] = serde_json::to_value(&forged).unwrap();
+    served["document"]["with"]["entries"][1]["device"] = serde_json::to_value(&theo).unwrap();
+    let host = TestHost::new(
+        &organization.member.organizations,
+        [opens(1, served.clone())],
+    );
+    let first = client(&organization.member, &host);
+    first.follow(&organization.member.kept).unwrap();
+    let whose = |client: &super::super::client::DeviceClient| {
+        let devices = client.devices(&organization.member.kept).unwrap();
+        devices
+            .iter()
+            .map(|device| device.statement.principal.as_str().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(whose(&first), ["prn-theo"]);
+
+    // The same again: Ada still lacks one. Then the real one.
+    for (step, served) in [
+        (2, served),
+        (3, certified(&organization, &organization.log)),
+    ] {
+        quit(&organization.member.organizations);
+        host.then(opens(step, served));
+        let again = client(&organization.member, &host);
+        again.follow(&organization.member.kept).unwrap();
+        let expected: &[&str] = match step {
+            2 => &["prn-theo"],
+            _ => &["prn-theo", OWNER],
+        };
+        assert_eq!(whose(&again), expected);
+    }
+    assert_eq!(asked_after(&host), [0, 0, 0]);
+}
+
+/// While the host is behind, every reading checks again; the certificates
+/// a page lacked are asked for in the first of them only.
+#[test]
+fn missing_certificates_are_asked_for_once_in_a_process() {
+    let mut organization = Organization::new();
+    certify_people(&mut organization, 2, 9);
+    // Ada's certificate only: Theo's is missing.
+    let mut served = page(&organization.log);
+    let ada = certificate(
+        &organization,
+        &organization.owner.1,
+        principal(OWNER),
+        "mdev-ada1",
+    );
+    served["document"]["with"]["entries"][0]["device"] = serde_json::to_value(&ada).unwrap();
+    let host = TestHost::new(&organization.member.organizations, [opens(1, served)]);
+    client(&organization.member, &host)
+        .follow(&organization.member.kept)
+        .unwrap();
+
+    // The host went back to entry 3, and keeps lacking entry 4.
+    quit(&organization.member.organizations);
+    let three = &organization.log[..3];
+    host.then(opens(2, page(&three[1..])));
+    host.then(opens(3, page(three)));
+    host.then(opens(4, page(&three[2..])));
+    let again = client(&organization.member, &host);
+    for _ in 0..2 {
+        assert_eq!(
+            again.follow(&organization.member.kept),
+            Ok(Reading::Broken {
+                head: 3,
+                why: Why::Behind
+            })
+        );
+    }
+    assert_eq!(asked_after(&host), [0, 1, 0, 2]);
+}
+
+/// A host behind whose log ends in an entry that does not hold: behind is
+/// what the reading says, so the window is told.
+#[test]
+fn a_host_behind_whose_log_ends_in_an_entry_that_does_not_hold_is_behind() {
+    let mut organization = Organization::new();
+    let two = organization.head();
+    certify_people(&mut organization, 1, 9);
+    let host = TestHost::new(
+        &organization.member.organizations,
+        [opens(1, certified(&organization, &organization.log))],
+    );
+    client(&organization.member, &host)
+        .follow(&organization.member.kept)
+        .unwrap();
+
+    // Another entry 3, in Ada's name and with Theo's signature.
+    let bad = organization.signed_by(
+        &organization.member.keys,
+        organization.theo(),
+        two,
+        Change::Member {
+            by: principal(OWNER),
+            member: dure_team::identity::Member {
+                principal: principal("prn-zed"),
+                person_key: *organization.owner.1.device(),
+                role: dure_team::id::RoleName::new("organization.member").unwrap(),
+                handle: dure_team::id::Handle::new("zed").unwrap(),
+                display_name: "zed".into(),
+            },
+        },
+    );
+    let theirs = [
+        organization.log[0].clone(),
+        organization.log[1].clone(),
+        bad,
+    ];
+    quit(&organization.member.organizations);
+    host.then(opens(2, page(&theirs[2..])));
+    host.then(opens(3, certified(&organization, &theirs)));
+    assert_eq!(
+        client(&organization.member, &host).follow(&organization.member.kept),
+        Ok(Reading::Broken {
+            head: 2,
+            why: Why::Behind
+        })
+    );
+}
+
+/// A `revoked` as the first answer after a start shows nothing of the host's
+/// log: the check is not done, and the log is read from the first entry.
+#[test]
+fn a_revoked_first_answer_after_a_start_is_no_check() {
+    let mut organization = Organization::new();
+    let xena = PublicKey::from_bytes([9; 32]).unwrap();
+    organization.certify("prn-xena", xena, "organization.member", "xena");
+    let host = TestHost::new(
+        &organization.member.organizations,
+        [opens(1, certified(&organization, &organization.log))],
+    );
+    client(&organization.member, &host)
+        .follow(&organization.member.kept)
+        .unwrap();
+
+    // Xena's removal, after the app's newest entry, as the refusal's proof.
+    let removal = organization.next(organization.removal_of("prn-xena", xena));
+    quit(&organization.member.organizations);
+    host.then(refused(2, revoked(removal, Vec::new())));
+    host.then(opens(3, certified(&organization, &organization.log[..2])));
+    assert_eq!(
+        client(&organization.member, &host).follow(&organization.member.kept),
+        Ok(Reading::Broken {
+            head: 2,
+            why: Why::Behind
+        })
+    );
+    assert_eq!(asked_after(&host), [0, 2, 0]);
+}
+
+/// This device's person was removed while the app was closed. The refusal
+/// first brings entries the app holds, up to its newest, with more to come:
+/// the reading goes on to the removal, and the app is removed (K2's case).
+#[test]
+fn a_removal_whose_refusal_first_brings_only_entries_held_is_found() {
+    use super::super::test_host::THEO;
+    let mut organization = Organization::new();
+    let host = TestHost::new(
+        &organization.member.organizations,
+        [opens(1, page(&organization.log))],
+    );
+    client(&organization.member, &host)
+        .follow(&organization.member.kept)
+        .unwrap();
+    certify_people(&mut organization, 1, 9);
+    let removal = organization.next(organization.removal_of(THEO, organization.theo()));
+
+    quit(&organization.member.organizations);
+    let log = &organization.log;
+    host.then(refused(2, revoked(removal.clone(), log[..2].to_vec())));
+    host.then(refused(3, revoked(removal.clone(), log[2..].to_vec())));
+    host.then(refused(4, revoked(removal, Vec::new())));
+    assert_eq!(
+        client(&organization.member, &host).follow(&organization.member.kept),
+        Ok(Reading::Removed)
+    );
+    assert!(organization
+        .member
+        .organizations
+        .find(organization.id())
+        .unwrap()
+        .is_none());
+    assert_eq!(asked_after(&host), [0, 0, 2, 3]);
 }

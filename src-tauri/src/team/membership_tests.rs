@@ -314,7 +314,14 @@ fn an_owner_the_app_saw_go_removes_nobody_after_a_host_went_back() {
     // The app starts again; the host went back, and sends Bob's removal.
     quit(&organization.member.organizations);
     host.then(opens(2, page(&before_his_removal)));
-    host.then(refused(3, revoked(by_bob, Vec::new())));
+    host.then(refused(3, revoked(by_bob.clone(), Vec::new())));
+    // That refusal shows nothing of the host's log: the log from its first
+    // entry decides, and the host refuses that with Bob's removal too.
+    host.then(refused(
+        4,
+        revoked(by_bob.clone(), before_his_removal.clone()),
+    ));
+    host.then(refused(5, revoked(by_bob, Vec::new())));
     let again = client(&organization.member, &host);
     // Not the log's end: the app followed more than the host now serves.
     assert_eq!(
@@ -1055,12 +1062,7 @@ fn only_the_entries_a_reading_took_are_kept_once_with_their_certificates() {
             Ok(Reading::Read { head: 2 })
         );
     }
-    // A certificate that comes again with an entry the log holds is taken,
-    // once, for whom that entry let in and only while the app lacks one: a
-    // certificate missed once is not missed for good.
-    let devices = client.devices(&organization.member.kept).unwrap();
-    assert_eq!(devices.len(), 1);
-    assert_eq!(devices[0].statement.principal, joined.principal);
+    assert_eq!(client.devices(&organization.member.kept).unwrap(), []);
     let followed = client.followed(&organization.member.kept).unwrap();
     assert_eq!(lock(&followed).kept.body.entries, organization.log);
 }

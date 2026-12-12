@@ -14,11 +14,11 @@
 //! it saves what that reading has seen. Nothing else drops them: not a
 //! refusal without proof, not `frozen`, not silence.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use dure_team::host::{Answer, Hello, Query, Refusal};
-use dure_team::id::PrincipalId;
+use dure_team::id::{OrgId, PrincipalId};
 use dure_team::identity::{
     Broken, Change, DeviceCertificate, Gone, LogEntry, LogHead, Membership, MembershipLog,
     PersonRef, PublicKey, Seen, Trust, Use,
@@ -57,6 +57,9 @@ pub(super) struct Followed {
     /// Whether a reading in this process reached the host's end: until one
     /// did, what this log holds may stop at a page that failed.
     read_through: bool,
+    /// The certificates of devices that a page lacked were asked for again
+    /// in this process.
+    asked_devices: bool,
 }
 
 /// Someone the followed log let in, as the app shows them.
@@ -185,6 +188,16 @@ struct Pages {
     key_use: Option<Use>,
 }
 
+/// Someone the log let in, by their id and key.
+type LetIn = (PrincipalId, PublicKey);
+
+/// Where a reading keeps the entries it took, and whose devices'
+/// certificates it takes when they come again with entries the log holds.
+struct Keeping<'k> {
+    log: &'k mut KeptLog,
+    lacking: HashSet<LetIn>,
+}
+
 /// A page of the log as the host served it: its entries, each with the
 /// certificate of a device of whom it let in, and whether more follow.
 type Served = (Vec<(LogEntry, Option<DeviceCertificate>)>, bool);
@@ -247,30 +260,52 @@ impl DeviceClient {
         // Until a reading in this process reached the host's end, it begins
         // with the newest entry the app holds, to see whether the host still
         // has it: after a start, the host may have gone back meanwhile.
-        let check = !followed.read_through && !kept.is_joining();
+        // The first check in this process begins at the first entry that let
+        // in someone whose device's certificate the app lacks, to ask for it
+        // again; any later one at the newest entry.
+        let checking = !followed.read_through && !kept.is_joining();
+        let (from, lacking) = match checking && !followed.asked_devices {
+            true => lacking_people(
+                &followed.kept.body,
+                &followed.log,
+                &joined.organization,
+                &keys,
+            ),
+            false => (None, HashSet::new()),
+        };
+        followed.asked_devices |= checking;
+        let check = checking.then(|| from.unwrap_or(began_head.seq));
         let Followed {
             log, kept: chain, ..
         } = &mut *followed;
-        let mut read = self.read_on(kept, &keys, log, Some(&mut chain.body), check, None)?;
+        let keeping = Keeping {
+            log: &mut chain.body,
+            lacking,
+        };
+        let mut read = self.read_on(kept, &keys, log, Some(keeping), check, None)?;
         if read.short {
             // While the host is behind, messages are judged and signed on its
             // log, read from its first entry, as before the log was kept. The
             // kept files stay as they are: only a log that reaches the newest
             // entry the record followed is saved. Managing waits for one.
+            // The log and its entries are swapped together, and only for a
+            // reading that came back.
             let mut theirs = MembershipLog::read_by(joined.person_key, log.seen().clone());
-            chain.body.keep_through(0);
+            let mut their_entries = KeptLog::default();
+            let keeping = Keeping {
+                log: &mut their_entries,
+                lacking: HashSet::new(),
+            };
             let served = read.served.take();
-            let again = self.read_on(
-                kept,
-                &keys,
-                &mut theirs,
-                Some(&mut chain.body),
-                false,
-                served,
-            )?;
+            let again = self.read_on(kept, &keys, &mut theirs, Some(keeping), None, served)?;
+            chain.body.replace_with(their_entries);
+            *log = theirs;
             read.key_use = heard(read.key_use, again.key_use);
             read.broken = again.broken;
-            *log = theirs;
+            // The log from its first entry decides, and the proof that came
+            // with it.
+            read.proof = again.proof;
+            read.revoked_broke = again.revoked_broke;
         }
         if read.proof.is_none() && !read.revoked_broke {
             read.proof = proof;
@@ -301,7 +336,7 @@ impl DeviceClient {
                 // nobody.
                 let mut theirs =
                     MembershipLog::read_by(joined.person_key, followed.log.seen().clone());
-                let again = self.read_on(kept, &keys, &mut theirs, None, false, None)?;
+                let again = self.read_on(kept, &keys, &mut theirs, None, None, None)?;
                 read.key_use = heard(read.key_use, again.key_use);
                 removed = Trust {
                     log: &theirs,
@@ -433,12 +468,13 @@ impl DeviceClient {
         Ok((
             match read.broken {
                 _ if conflict => Reading::Conflict { head },
-                Some(why) => Reading::Broken { head, why },
-                // Not the log's end: what the host did not serve.
-                None if behind => Reading::Broken {
+                // Not the log's end: what the host did not serve. Said first,
+                // also when an entry did not hold, so the window is told.
+                _ if behind => Reading::Broken {
                     head,
                     why: Why::Behind,
                 },
+                Some(why) => Reading::Broken { head, why },
                 None => Reading::Read { head },
             },
             key_use,
@@ -447,44 +483,29 @@ impl DeviceClient {
 
     /// Reads `log` on through `members` until the host has no more or ends it
     /// with a `revoked`. Keeps, when asked, the entries that held and the
-    /// certificates that came with them.
+    /// certificates that came with them. With `check`, the host serves again
+    /// the entries this log holds from that one on.
     fn read_on(
         &self,
         kept: &Kept,
         keys: &OrganizationKeys,
         log: &mut MembershipLog,
-        mut kept_with: Option<&mut KeptLog>,
-        check: bool,
+        mut kept_with: Option<Keeping<'_>>,
+        check: Option<u64>,
         mut first: Option<Served>,
     ) -> Result<Pages, Failed> {
         let joined = kept.joined();
+        let organization = &joined.organization;
         let mut pages = Pages::default();
         let mut budget = SeenBudget::of(log);
-        // When asked, the host serves again the entries from the newest this
-        // log holds, or from the first that let in someone whose device's
-        // certificate this app lacks: a host without that newest entry, or
-        // with another entry where this log has one, went back. The log takes
-        // those it holds as held.
+        // When asked, the host serves again the entries from `check` to the
+        // newest this log holds: a host without them, or with another entry
+        // where this log has one, went back. The log takes those it holds as
+        // held.
         let checked_to = log.head().seq;
-        let mut check = check && checked_to > 0;
-        // Whom the app holds a device's certificate of.
-        let mut certified: HashSet<PrincipalId> = kept_with
-            .as_deref()
-            .map(|held| {
-                held.devices
-                    .iter()
-                    .map(|device| device.statement.principal.clone())
-                    .collect()
-            })
-            .unwrap_or_default();
-        let lacking = kept_with
-            .as_deref()
-            .and_then(|held| lacking_device(held, log, &certified))
-            .unwrap_or(checked_to);
-        let mut after = match check {
-            true => lacking.min(checked_to).saturating_sub(1),
-            false => checked_to,
-        };
+        let check = check.filter(|_| checked_to > 0);
+        let mut after = check.map_or(checked_to, |from| from.clamp(1, checked_to) - 1);
+        let mut check = check.is_some();
         for _ in 0..MAX_PAGES {
             let newest = log.head().seq;
             let asked = Query::Members {
@@ -532,29 +553,29 @@ impl DeviceClient {
             };
             // Certificates of devices that come again with entries the log
             // holds are taken too: one missed once is not missed for good.
-            if let Some(held) = kept_with.as_mut() {
+            if let Some(keeping) = kept_with.as_mut() {
                 for (entry, device) in &entries {
-                    // Only for whom the entry let in, and only one this app
-                    // lacks: a host gets nothing kept by serving entries again.
-                    let Change::Member { member, .. } = &entry.statement.change else {
-                        continue;
-                    };
-                    let Some(device) = device
-                        .as_ref()
-                        .filter(|device| device.statement.principal == member.principal)
-                    else {
+                    // Only for whom the entry let in, only one of theirs, and
+                    // once for each this app lacks: a host gets nothing kept
+                    // by serving entries again.
+                    let (Some(person), Some(device)) = (let_in(entry), device) else {
                         continue;
                     };
                     let ours = entry
-                        .hash(&joined.organization)
+                        .hash(organization)
                         .is_some_and(|hash| log.hash_at(entry.statement.seq) == Some(hash));
-                    if ours && certified.insert(member.principal.clone()) {
-                        held.devices.push(device.clone());
+                    if ours
+                        && keeping.lacking.contains(&person)
+                        && certifies(organization, keys, &person, device)
+                    {
+                        keeping.lacking.remove(&person);
+                        keeping.log.devices.push(device.clone());
                     }
                 }
             }
-            // A refusal's entries are its proof, judged on their own.
-            check &= !revoked;
+            // A refusal's entries are the host's log as far as the removal: the
+            // same check holds for them. One without the newest entry this log
+            // holds leaves the check undone.
             if check {
                 let differs = entries.iter().any(|(entry, _)| {
                     let seq = entry.statement.seq;
@@ -566,7 +587,7 @@ impl DeviceClient {
                 let last = entries.last().map(|(entry, _)| entry.statement.seq);
                 if differs {
                     pages.short = true;
-                    pages.served = (after == 0).then(|| (entries.clone(), more));
+                    pages.served = (after == 0 && !revoked).then(|| (entries.clone(), more));
                     break;
                 }
                 if !reached {
@@ -578,7 +599,8 @@ impl DeviceClient {
                         }
                         _ => {
                             pages.short = true;
-                            pages.served = (after == 0).then(|| (entries.clone(), more));
+                            pages.served =
+                                (after == 0 && !revoked).then(|| (entries.clone(), more));
                             break;
                         }
                     }
@@ -589,7 +611,8 @@ impl DeviceClient {
             // Only the entries this reading took, once each, and the
             // certificates that came with them.
             let head = log.head().seq;
-            if let Some(held) = kept_with.as_mut() {
+            if let Some(keeping) = kept_with.as_mut() {
+                let held = &mut *keeping.log;
                 let mut through = newest;
                 for (entry, device) in entries {
                     let seq = entry.statement.seq;
@@ -599,8 +622,10 @@ impl DeviceClient {
                             .hash(&joined.organization)
                             .is_some_and(|hash| log.hash_at(seq) == Some(hash));
                     if taken {
-                        if let Some(device) = device {
-                            certified.insert(device.statement.principal.clone());
+                        let theirs = let_in(&entry).zip(device).filter(|(person, device)| {
+                            certifies(organization, keys, person, device)
+                        });
+                        if let Some((_, device)) = theirs {
                             held.devices.push(device);
                         }
                         held.entries.push(entry);
@@ -624,8 +649,11 @@ impl DeviceClient {
                 }
                 break;
             }
-            // Asked again only from further on: a host cannot keep it here.
-            if !more || head == newest {
+            // Asked again only from further on: a host cannot keep it here. A
+            // page that went no further than where it was asked from ends the
+            // reading; one served again up to the newest entry this log holds
+            // goes on when the host has more.
+            if !more || head <= after {
                 break;
             }
             after = head;
@@ -657,6 +685,9 @@ impl DeviceClient {
             return Ok(());
         }
         let organizations = &self.organizations;
+        // Read first: past here nothing returns before the log and its
+        // entries are set together.
+        let current = self.current_record(kept)?;
         // What this process holds: read on from it when it goes past what is
         // on disk, as after a save that failed, or a join that became an
         // organization.
@@ -672,7 +703,6 @@ impl DeviceClient {
             let _ = followed.kept.load(organizations, kept);
         }
         let as_held = followed.kept.body.take_on(held_before);
-        let current = self.current_record(kept)?;
         let joined = current.joined();
         let progress = &joined.progress;
         // What the kept entries did is in the record already: they are read
@@ -856,6 +886,7 @@ impl DeviceClient {
             full: false,
             began_with: joined.progress.seen.clone(),
             read_through: false,
+            asked_devices: false,
         }));
         logs.insert(kept.id().to_owned(), Arc::clone(&followed));
         Ok(followed)
@@ -929,25 +960,63 @@ impl DeviceClient {
     }
 }
 
-/// The number of the first entry of `held` that let in someone who is in by
-/// `log` and not one of `certified`, whose devices' certificates it holds.
-fn lacking_device(
+/// Who `entry` let in, when it let anyone in.
+fn let_in(entry: &LogEntry) -> Option<LetIn> {
+    match &entry.statement.change {
+        Change::Member { member, .. } => Some((member.principal.clone(), member.person_key)),
+        _ => None,
+    }
+}
+
+/// Whether `device` is the certificate of a device of `person`'s: in their
+/// name, and signed with their key.
+fn certifies(
+    organization: &OrgId,
+    keys: &OrganizationKeys,
+    person: &LetIn,
+    device: &DeviceCertificate,
+) -> bool {
+    device.statement.principal == person.0 && device.holds(organization, &person.1, keys)
+}
+
+/// The people `held` let in who are in by `log`, and of whose devices it
+/// holds no certificate that is theirs; with the number of the first entry
+/// that let one of them in.
+fn lacking_people(
     held: &KeptLog,
     log: &MembershipLog,
-    certified: &HashSet<PrincipalId>,
-) -> Option<u64> {
-    held.entries
-        .iter()
-        .find_map(|entry| match &entry.statement.change {
-            Change::Member { member, .. } => {
-                let in_log = log.person(&member.principal).is_some_and(|there| {
-                    there.is_in() && there.member.person_key == member.person_key
-                });
-                let lacks = !certified.contains(&member.principal);
-                (in_log && lacks).then_some(entry.statement.seq)
-            }
-            _ => None,
-        })
+    organization: &OrgId,
+    keys: &OrganizationKeys,
+) -> (Option<u64>, HashSet<LetIn>) {
+    let mut by_principal: HashMap<&PrincipalId, Vec<&DeviceCertificate>> = HashMap::new();
+    for device in &held.devices {
+        by_principal
+            .entry(&device.statement.principal)
+            .or_default()
+            .push(device);
+    }
+    let (mut first, mut looked, mut lacking) = (None, HashSet::new(), HashSet::new());
+    for entry in &held.entries {
+        let Some(person) = let_in(entry) else {
+            continue;
+        };
+        let in_log = log
+            .person(&person.0)
+            .is_some_and(|there| there.is_in() && there.member.person_key == person.1);
+        if !in_log || !looked.insert(person.clone()) {
+            continue;
+        }
+        let has = by_principal.get(&person.0).is_some_and(|devices| {
+            devices
+                .iter()
+                .any(|device| certifies(organization, keys, &person, device))
+        });
+        if !has {
+            first.get_or_insert(entry.statement.seq);
+            lacking.insert(person);
+        }
+    }
+    (first, lacking)
 }
 
 /// Whether `proof` follows the log: its next entry, naming the log's newest
