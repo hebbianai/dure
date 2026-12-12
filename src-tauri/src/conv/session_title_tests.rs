@@ -161,54 +161,76 @@ fn claude_generated_session_name_is_used_until_the_user_names_it() {
 /// `dure_provider_profile::transcript::inbox_wake` owns these words.
 const WAKE: &str = "Dure inbox message: 02cd4ff143f1\nRead and acknowledge it with the installed dure-orchestration tools.";
 
-fn claude_says(messages: &[&str]) -> String {
-    let records = messages.iter().map(|text| {
-        serde_json::json!({"type": "user", "message": {"content": text}}).to_string()
+/// The titles of one conversation of `messages`, as Claude and Codex record it.
+fn titles(messages: &[&str]) -> [Option<String>; 2] {
+    let jsonl = |record: fn(&str) -> Value| {
+        messages
+            .iter()
+            .map(|text| record(text).to_string())
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let claude = jsonl(|text| serde_json::json!({"type": "user", "message": {"content": text}}));
+    let codex = jsonl(|text| {
+        serde_json::json!({"type": "event_msg", "payload": {"type": "user_message", "message": text}})
     });
-    records.collect::<Vec<_>>().join("\n")
+    [
+        last_message_title_from_windows(Some(&claude), None, claude_turn),
+        last_message_title_from_windows(Some(&codex), None, codex_turn),
+    ]
 }
 
-fn codex_says(messages: &[&str]) -> String {
-    let records = messages.iter().map(|text| {
-        serde_json::json!({"type": "event_msg", "payload": {"type": "user_message", "message": text}})
-            .to_string()
-    });
-    records.collect::<Vec<_>>().join("\n")
+fn pasted(text: &str) -> String {
+    format!("\n\n<pasted_content id=\"49de\">\n{text}\n</pasted_content id=\"49de\">\n")
 }
 
 #[test]
 fn an_inbox_wake_leaves_the_message_before_it_as_the_title() {
-    let pasted = format!("\n\n<pasted_content id=\"49de\">\n{WAKE}\n</pasted_content id=\"49de\">\n");
-    for wake in [WAKE, pasted.as_str()] {
-        let messages = ["Fix the flaky test", wake];
-        assert_eq!(
-            last_claude_message_title(&claude_says(&messages)).as_deref(),
-            Some("Fix the flaky test")
-        );
-    }
-    assert_eq!(
-        last_codex_message_title(&codex_says(&["Fix the flaky test", WAKE])).as_deref(),
-        Some("Fix the flaky test")
-    );
-    assert_eq!(last_claude_message_title(&claude_says(&[WAKE])), None);
+    let asked = Some("Fix the flaky test".to_owned());
+    assert_eq!(titles(&["Fix the flaky test", WAKE]), [asked.clone(), asked.clone()]);
+    assert_eq!(titles(&["Fix the flaky test", &pasted(WAKE)])[0], asked);
+    assert_eq!(titles(&[WAKE]), [None, None]);
 }
 
 #[test]
-fn a_dure_send_title_keeps_its_words_behind_the_header() {
-    // The app takes the header off (`withReadableTitles`), so more than a
-    // header's length has to reach it, from a paste too.
+fn what_claude_writes_into_the_persons_records_is_no_title() {
+    // A wake has the agent load a skill, and Claude Code records its text as
+    // the person's; so it does where they stopped a turn.
+    let records = [
+        serde_json::json!({"type": "user", "message": {"content": "Fix the flaky test"}}),
+        serde_json::json!({"type": "user", "isMeta": true,
+            "message": {"content": [{"type": "text", "text": "Base directory for this skill: /skills/x"}]}}),
+        serde_json::json!({"type": "user",
+            "message": {"content": [{"type": "text", "text": "[Request interrupted by user]"}]}}),
+    ]
+    .map(|record| record.to_string())
+    .join("\n");
+    assert_eq!(
+        last_message_title_from_windows(Some(&records), None, claude_turn).as_deref(),
+        Some("Fix the flaky test")
+    );
+}
+
+#[test]
+fn a_title_arrives_as_the_message_was_sent() {
+    // The app takes off the header and the files below the words
+    // (`withReadableTitles`), which needs both whole and the lines apart.
     let sent = format!(
-        "[dure send · from {} · label {}] Check the changelog links.\nThen report.",
+        "[dure send · from {} · label {}] Check the changelog links.\n\nRead the attached image 1 before starting: /Users/me/.dure/chat-attachments/Screenshot.png",
         "a".repeat(64),
         "b".repeat(64)
     );
-    let read = sent.replace('\n', " ");
-    let pasted = format!("\n\n<pasted_content id=\"49de\">\n{sent}\n</pasted_content id=\"49de\">\n");
-    for recorded in [sent.as_str(), pasted.as_str()] {
-        assert_eq!(
-            last_claude_message_title(&claude_says(&[recorded])).as_deref(),
-            Some(read.as_str())
-        );
-    }
-    assert_eq!(last_codex_message_title(&codex_says(&[&sent])).as_deref(), Some(read.as_str()));
+    assert_eq!(titles(&[&sent]), [Some(sent.clone()), Some(sent.clone())]);
+    assert_eq!(titles(&[&pasted(&sent)])[0], Some(sent));
+}
+
+#[test]
+fn the_newest_window_with_a_message_titles_a_long_conversation() {
+    let says = |text: &str| serde_json::json!({"type": "user", "message": {"content": text}}).to_string();
+    let first = says("Fix the flaky test");
+    let title = |suffix: &str| {
+        last_message_title_from_windows(Some(&first), Some(suffix), claude_turn)
+    };
+    assert_eq!(title(&says("Now the docs")).as_deref(), Some("Now the docs"));
+    assert_eq!(title(&says(WAKE)).as_deref(), Some("Fix the flaky test"));
 }

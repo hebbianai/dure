@@ -1,3 +1,4 @@
+import { withReadableTitles } from "@/lib/agents/conversationTitle";
 import {
 	getProviderConversationDetails,
 	getRemoteProviderConversationDetails,
@@ -261,6 +262,14 @@ export async function loadProviderConversationRecord(
  * execution host is part of the lookup identity, so equal provider
  * conversation IDs on two machines can never cross-read one another. */
 export async function loadProviderConversationDetails(
+	target: ProviderConversationDetailsTarget,
+	hosts: readonly SshHostConfig[],
+): Promise<ProviderConversationDetails> {
+	const details = await readProviderConversationDetails(target, hosts);
+	return { ...details, subagents: withReadableTitles(details.subagents) };
+}
+
+async function readProviderConversationDetails(
 	target: ProviderConversationDetailsTarget,
 	hosts: readonly SshHostConfig[],
 ): Promise<ProviderConversationDetails> {

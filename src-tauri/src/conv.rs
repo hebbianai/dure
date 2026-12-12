@@ -92,10 +92,11 @@ fn path_mtime_secs(path: &Path) -> u64 {
 }
 
 /// The most of a title the app gets. An unnamed conversation is titled by its
-/// last message, which `dure send` may have put a header of well over 64
-/// characters ahead of; the app takes that off (`withReadableTitles`) and
-/// needs words behind it. Each list cuts what its row can't show.
-const MAX_TITLE_CHARS: usize = 256;
+/// last message as it was sent, lines and all: the app takes off the header
+/// `dure send` put ahead of it and the files attached below it
+/// (`withReadableTitles`), so both have to arrive whole. Each list cuts what
+/// its row can't show.
+const MAX_TITLE_CHARS: usize = 1024;
 
 fn clip(s: &str) -> String {
     let t = s.trim();
@@ -169,25 +170,17 @@ fn list_claude_from_root(cwd: &str, root: &Path) -> Vec<Conversation> {
     out
 }
 
-/// The messages of a Codex rollout, in order: Codex's own context in user
-/// records is left out.
-fn codex_messages(content: &str) -> impl DoubleEndedIterator<Item = String> + '_ {
+/// The person's latest message in a Codex rollout, as a title: Codex's own
+/// context in user records is left out.
+fn latest_codex_title(content: &str) -> Option<String> {
     content
         .lines()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
         .filter_map(|value| codex_user_text(&value))
         .filter(|text| !provider_context_injection(text))
-}
-
-/// `text` as a one-line title, or none when it says nothing.
-fn title_line(text: &str) -> Option<String> {
-    let line = clip(&text.split_whitespace().collect::<Vec<_>>().join(" "));
-    (!line.is_empty()).then_some(line)
-}
-
-/// The latest message in a Codex rollout, as a title.
-fn latest_codex_title(content: &str) -> Option<String> {
-    codex_messages(content).filter_map(|text| title_line(&text)).next_back()
+        .map(|text| clip(&text))
+        .filter(|text| !text.is_empty())
+        .next_back()
 }
 
 /// 파일 끝쪽 max_bytes를 읽는다. 경계에서 잘린 앞부분의 불완전한 줄 하나는
@@ -896,7 +889,7 @@ if prov=="codex":
         for line in handle:
           try:
             found=codex_user_text(json.loads(line))
-            if found and not codex_context_injection(found): title=" ".join(found.split()); break
+            if found and not codex_context_injection(found): title=found; break
           except Exception: pass
       add(metadata.get("payload",{}).get("id"),title,os.path.getmtime(file))
     except Exception: pass

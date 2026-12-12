@@ -19,7 +19,7 @@ mod session_title_tests;
 #[path = "transcript_facts.rs"]
 mod transcript_facts;
 use super::codex_thread_index::state_database_path as codex_state_database_path;
-use super::{clip, codex_messages, gemini_user_title, title_line};
+use super::{clip, gemini_user_title};
 use serde_json::Value;
 use sqlx::{
     sqlite::{SqliteConnectOptions, SqlitePoolOptions},
@@ -903,31 +903,38 @@ fn claude_session_settings(
     (suffix.0.or(prefix.0), suffix.1.or(prefix.1))
 }
 
-/// A message as its conversation's title: as it was sent, a paste included.
-/// Dure's inbox wake is nobody's message and gives none, so the message before
-/// it stays the title.
-fn message_title(recorded: String) -> Option<String> {
-    let message = ProviderTranscriptEntry::recorded_prompt(recorded);
-    if message.origin.is_some() {
-        return None;
-    }
-    title_line(&message.text)
-}
-
-/// The last message someone wrote to a Claude conversation, as its title.
-fn last_claude_message_title(content: &str) -> Option<String> {
+/// The last message someone wrote in `content`, as its conversation's title,
+/// read as the turns shown below it are: what the provider wrote into the
+/// person's records itself is none. Dure's inbox wake is nobody's message
+/// either, so the one before it stays the title. Only `content` is searched:
+/// a long conversation whose newest window holds no message is titled by the
+/// last one in its first window.
+fn last_message_title(
+    content: &str,
+    parse: fn(&Value) -> Option<(ConversationTurnRole, String)>,
+) -> Option<String> {
     content
         .lines()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .filter_map(|value| claude_user_text(&value))
-        .filter_map(message_title)
-        .filter(|title| !title.starts_with('<') && !title.starts_with("Caveat:"))
+        .filter_map(|value| parse(&value))
+        .filter(|(role, _)| *role == ConversationTurnRole::User)
+        .map(|(role, text)| ProviderTranscriptEntry::new(role, text, Vec::new()))
+        .filter(|message| message.origin.is_none())
+        .map(|message| clip(&message.text))
+        .filter(|title| !title.is_empty())
         .next_back()
 }
 
-/// The last message someone wrote to a Codex conversation, as its title.
-fn last_codex_message_title(content: &str) -> Option<String> {
-    codex_messages(content).filter_map(message_title).next_back()
+/// The title of a transcript read as a prefix and a suffix: its newest.
+fn last_message_title_from_windows(
+    prefix: Option<&str>,
+    suffix: Option<&str>,
+    parse: fn(&Value) -> Option<(ConversationTurnRole, String)>,
+) -> Option<String> {
+    [suffix, prefix]
+        .into_iter()
+        .flatten()
+        .find_map(|content| last_message_title(content, parse))
 }
 
 fn claude_subagent_id(path: &Path) -> Option<&str> {
@@ -1384,8 +1391,7 @@ fn claude_subagent_preview(
         .and_then(Value::as_str)
         .and_then(|value| bounded_label(value, 96))
         .or_else(|| parent.and_then(|fact| fact.title.clone()))
-        .or_else(|| suffix.and_then(last_claude_message_title))
-        .or_else(|| prefix.and_then(last_claude_message_title))
+        .or_else(|| last_message_title_from_windows(prefix, suffix, claude_turn))
         .unwrap_or_else(|| id.clone());
     let kind = metadata
         .and_then(|value| value.get("agentType"))
@@ -1492,9 +1498,7 @@ fn codex_subagent_preview(
     suffix: Option<&str>,
 ) -> ConversationSubagentPreview {
     let spawn = metadata.pointer("/payload/source/subagent/thread_spawn");
-    let title = suffix
-        .and_then(last_codex_message_title)
-        .or_else(|| last_codex_message_title(prefix))
+    let title = last_message_title_from_windows(Some(prefix), suffix, codex_turn)
         .or_else(|| {
             spawn
                 .and_then(|value| value.get("agent_nickname"))
