@@ -137,7 +137,8 @@ It runs nothing, and prompts sent to it (inbox wakes, scheduled prompts) wait;
 `dure send` says the target is signed out. With account recovery on for the
 provider, Dure moves the conversation to the next allowed, signed-in account
 and sends it one prompt to continue; the login it left reads `signed out` in
-`dure recovery get` until a newer usage reading shows it signed in again.
+`dure recovery get` until someone signs it in again, and recovery moves agents
+to it again once a newer usage reading shows that.
 Without another account, someone signs it in with `/login` in the session.
 
 ## Choose a Run account
