@@ -4,8 +4,10 @@ import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 
 // Each pull request keeps one run of each workflow in flight: a newer update
-// cancels the older run. Nothing else is ever cancelled by a newer run, so a
-// push to main, a dispatch, a release or a schedule always finishes (#836).
+// cancels the older run. No other run in progress is ever cancelled by a newer
+// one through its concurrency group, so a push to main, a dispatch, a release or
+// a schedule always finishes (#836). Runs of replaced merge queue entries are
+// cancelled by a workflow of their own (merge-queue-cleanup.test.mjs).
 const directory = new URL("../.github/workflows/", import.meta.url);
 const workflows = readdirSync(directory)
   .filter((file) => file.endsWith(".yml"))

@@ -442,7 +442,7 @@ app core, desktop and relay check. A failed classification or an unexpectedly sk
 cancelled required job cannot pass this result. A newer update to the same pull
 request cancels its older run, and that cancelled run fails this result. A merge
 queue entry checks its own change on top of `main` and the entries ahead of it,
-and its run is never cancelled by another. Pushes to `main` share one queue: the running push run always finishes, and a newer
+and its run finishes unless GitHub replaces or removes the entry. Pushes to `main` share one queue: the running push run always finishes, and a newer
 push replaces the push run waiting behind it, so push runs no longer overlap. A
 rerun of an older push run queues on its own and replaces nothing. Pushes and
 manual dispatches, including dispatches on a tag or another branch, check from
@@ -498,8 +498,12 @@ Dependabot pull request whose installer run was skipped only after that build
 passes.
 
 Every workflow that pull requests run keeps one run in flight per pull request:
-a newer update cancels the older run. Runs for pushes, merge queue entries,
-dispatches, releases and schedules are never cancelled by a newer run.
+a newer update cancels the older run. Runs for pushes,
+dispatches, releases and schedules are never cancelled by a newer run. When an
+entry of the merge queue fails, or `main` moves outside the queue, GitHub rebuilds
+the entries behind it with new runs; the
+[merge queue cleanup](.github/workflows/merge-queue-cleanup.yml) then cancels the
+old ones, which nothing waits for.
 
 Contributors submit changes to `main` through pull requests. Merging requires
 passing checks and resolved review conversations.
