@@ -10,10 +10,18 @@ import {
 	type ChatMessagePlace,
 	chatAlertCandidates,
 	chatAlertNotices,
+	listedAlert,
+	unlistedMessages,
 	waitingAlertAfter,
+	waitingMessageAfter,
 } from "@/lib/team/chatAlerts";
 import type { AppliedWatch } from "@/lib/team/client/teamClientStore";
-import type { OrganizationId, PrincipalId } from "@/lib/team/teamModel";
+import type { WorkspaceState } from "@/lib/team/client/workspaceState";
+import type {
+	OrganizationId,
+	PrincipalId,
+	TeamMessage,
+} from "@/lib/team/teamModel";
 
 export interface ChatAlertPorts {
 	/** Whether the person wants team chat alerts now. */
@@ -29,6 +37,9 @@ export interface ChatAlertPorts {
 	sender(organization: OrganizationId, author: PrincipalId): string | undefined;
 	/** Reads who is in the organization again. */
 	readPeople(organization: OrganizationId): void;
+	/** What this app holds of the organization now: a message that came
+	 * before its conversation was listed is judged once it is. */
+	workspace(organization: OrganizationId): WorkspaceState | undefined;
 	now?(): number;
 }
 
@@ -51,6 +62,12 @@ export function createChatAlertNotifier(
 	} = {},
 ) {
 	const now = () => ports.now?.() ?? Date.now();
+	/** Messages whose conversation was not listed yet when they came. */
+	let unlisted: {
+		organization: OrganizationId;
+		message: TeamMessage;
+		until: number;
+	}[] = [];
 	let unnamed: { candidate: ChatAlertCandidate; until: number }[] = [];
 	let named: ChatAlert[] = [];
 	/** The authors whose names were asked for while their alerts wait, so
@@ -77,9 +94,20 @@ export function createChatAlertNotifier(
 			void ports.notify(notice).catch(() => {});
 	};
 
-	/** Names what it can; lets go what waited too long. */
+	/** Judges what its conversation's listing lets it, names what it can;
+	 * lets go what waited too long. */
 	const settle = () => {
 		const at = now();
+		const unjudged: typeof unlisted = [];
+		for (const entry of unlisted) {
+			const state = ports.workspace(entry.organization);
+			if (state?.listed.has(entry.message.conversation)) {
+				const candidate = listedAlert(entry.message, state, at);
+				if (candidate && !ports.inView(candidate))
+					unnamed.push({ candidate, until: entry.until });
+			} else if (at < entry.until) unjudged.push(entry);
+		}
+		unlisted = unjudged;
 		const waiting: typeof unnamed = [];
 		for (const entry of unnamed) {
 			const sender = ports.sender(
@@ -103,10 +131,9 @@ export function createChatAlertNotifier(
 			reads.add(entry.candidate.organization);
 		}
 		for (const organization of reads) ports.readPeople(organization);
-		if (waiting.length > 0) {
-			const first = Math.min(...waiting.map((entry) => entry.until));
-			expiring = setTimeout(settle, Math.max(0, first - at));
-		}
+		const untils = [...unlisted, ...waiting].map((entry) => entry.until);
+		if (untils.length > 0)
+			expiring = setTimeout(settle, Math.max(0, Math.min(...untils) - at));
 		// Each newly named alert waits for the burst it may be part of.
 		if (named.length > gatheredCount) {
 			gatheredSince ??= at;
@@ -132,6 +159,21 @@ export function createChatAlertNotifier(
 			});
 			named = named.flatMap((alert) => later(alert) ?? []);
 			gatheredCount = Math.min(gatheredCount, named.length);
+			unlisted = unlisted.flatMap((entry) => {
+				const message = waitingMessageAfter(
+					entry.message,
+					entry.organization,
+					batch.watched,
+					batch.after,
+				);
+				return message ? [{ ...entry, message }] : [];
+			});
+			for (const message of unlistedMessages(batch.watched, batch.after))
+				unlisted.push({
+					organization: batch.after.workspace.id,
+					message,
+					until: at + nameWaitMs,
+				});
 			for (const candidate of chatAlertCandidates(
 				batch.before,
 				batch.watched,
@@ -141,16 +183,18 @@ export function createChatAlertNotifier(
 				if (!ports.inView(candidate))
 					unnamed.push({ candidate, until: at + nameWaitMs });
 			}
-			if (unnamed.length > 0) settle();
+			if (unnamed.length > 0 || unlisted.length > 0) settle();
 		},
-		/** What the store holds changed: a name may be known now. */
+		/** What the store holds changed: a name may be known now, or a
+		 * conversation listed. */
 		recheck() {
-			if (!stopped && unnamed.length > 0) settle();
+			if (!stopped && (unnamed.length > 0 || unlisted.length > 0)) settle();
 		},
 		stop() {
 			stopped = true;
 			clearTimeout(gathering);
 			clearTimeout(expiring);
+			unlisted = [];
 			unnamed = [];
 			named = [];
 		},

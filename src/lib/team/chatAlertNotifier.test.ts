@@ -16,7 +16,7 @@ import {
 	withAnswer,
 	type WorkspaceState,
 } from "@/lib/team/client/workspaceState";
-import type { TeamMessage } from "@/lib/team/teamModel";
+import type { TeamListedConversation, TeamMessage } from "@/lib/team/teamModel";
 
 const message = (
 	seq: number,
@@ -59,6 +59,53 @@ function workspace(): WorkspaceState {
 	);
 }
 
+/** Mina's workspace before its conversations are listed, as the app
+ * starts. */
+const unlisted = () => emptyWorkspace({ id: "studio", principal: "mina" });
+
+/** The same workspace once its list is in: a direct conversation with Ray
+ * and a channel, as they are after `lastSeq`, with what Mina chose there. */
+function listing(
+	lastSeq: number,
+	{
+		read = 0,
+		design,
+	}: { read?: number; design?: { level: "all" | "mentions" | "none" } } = {},
+): WorkspaceState {
+	const item = (conversation: TeamListedConversation["conversation"]) => ({
+		conversation,
+		lastReadSeq: read,
+		unread: lastSeq - read,
+		mentions: 0,
+	});
+	return withAnswer(
+		unlisted(),
+		{
+			answer: "conversations",
+			items: [
+				item({
+					id: "dm-ray",
+					kind: "dm",
+					visibility: "private",
+					parties: ["mina", "ray"],
+					lastSeq,
+				}),
+				{
+					...item({
+						id: "design",
+						kind: "channel",
+						visibility: "open",
+						name: "design",
+						lastSeq,
+					}),
+					...(design ? { notifications: design } : {}),
+				},
+			],
+		},
+		{ read: "conversations", replace: true },
+	);
+}
+
 const posted = (...messages: TeamMessage[]): TeamEvent[] =>
 	messages.map((each) => ({ event: "posted", message: each }));
 
@@ -76,6 +123,8 @@ function applied(before: WorkspaceState, events: TeamEvent[]): AppliedWatch {
 function harness(overrides: Partial<ChatAlertPorts> = {}) {
 	const sent: ChatAlertNotice[] = [];
 	const names = new Map([["ray", "Ray Kim"]]);
+	/** What the store holds of each workspace. */
+	const states = new Map<string, WorkspaceState>();
 	const looking: ChatMessagePlace[] = [];
 	const ports = {
 		wanted: vi.fn(() => true),
@@ -92,11 +141,12 @@ function harness(overrides: Partial<ChatAlertPorts> = {}) {
 		}),
 		sender: vi.fn((_organization: string, author: string) => names.get(author)),
 		readPeople: vi.fn(),
+		workspace: (organization: string) => states.get(organization),
 		now: () => Date.now(),
 		...overrides,
 	};
 	const notifier = createChatAlertNotifier(ports);
-	return { notifier, ports, sent, names, looking };
+	return { notifier, ports, sent, names, looking, states };
 }
 
 beforeEach(() => {
@@ -296,6 +346,73 @@ describe("createChatAlertNotifier", () => {
 				eventId: 'team:["studio","dm-ray",1]',
 			},
 		]);
+	});
+
+	it("judges a message that came before its conversation was listed once the list is in", async () => {
+		const { notifier, sent, states } = harness();
+		const start = unlisted();
+		notifier.observe(applied(start, posted(message(1))));
+		notifier.observe(
+			applied(
+				start,
+				posted(
+					message(2, { conversation: "design", mentions: ["mina"] }),
+					message(3, { conversation: "design" }),
+				),
+			),
+		);
+		await vi.advanceTimersByTimeAsync(GATHER_MS);
+		expect(sent).toEqual([]);
+		states.set("studio", listing(3));
+		notifier.recheck();
+		await vi.advanceTimersByTimeAsync(GATHER_MS);
+		// A direct message and a mention alert; a channel message that names
+		// no one does not.
+		expect(sent).toEqual([
+			{
+				title: "Ray Kim",
+				body: "message 1",
+				eventId: 'team:["studio","dm-ray",1]',
+			},
+			{
+				title: "Ray Kim in #design",
+				body: "message 2",
+				eventId: 'team:["studio","design",2]',
+			},
+		]);
+	});
+
+	it("sends nothing for a message before the list that the list says is muted, read or gone", async () => {
+		const { notifier, sent, states } = harness();
+		const start = unlisted();
+		const brought = applied(
+			start,
+			posted(
+				message(1, { conversation: "design", mentions: ["mina"] }),
+				message(2),
+				message(3),
+			),
+		);
+		notifier.observe(brought);
+		notifier.observe(
+			applied(brought.after, [
+				{ event: "deleted", message: message(3, { deletedAtMs: 9, body: "" }) },
+			]),
+		);
+		states.set("studio", listing(3, { read: 2, design: { level: "none" } }));
+		notifier.recheck();
+		await vi.advanceTimersByTimeAsync(MAX_GATHER_MS);
+		expect(sent).toEqual([]);
+	});
+
+	it("lets a message go whose conversation is not listed in time", async () => {
+		const { notifier, sent, states } = harness();
+		notifier.observe(applied(unlisted(), posted(message(1))));
+		await vi.advanceTimersByTimeAsync(NAME_WAIT_MS);
+		states.set("studio", listing(1));
+		notifier.recheck();
+		await vi.advanceTimersByTimeAsync(MAX_GATHER_MS);
+		expect(sent).toEqual([]);
 	});
 
 	it("lets an alert go when its author is not named in time: an id is never shown", async () => {
