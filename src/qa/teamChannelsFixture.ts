@@ -3,6 +3,7 @@
 // shapes are the view's own (`src/lib/team/teamModel.ts`), so the backend's
 // team contract can stand in for this file without touching the view.
 import type { FakeOrganization } from "@/lib/team/client/fakeTeamClient";
+import { withRestore } from "@/qa/teamRestoreFixture";
 import {
 	type ConversationKey,
 	conversationKey,
@@ -16,7 +17,6 @@ import {
 	type TeamMissingMessages,
 	type TeamPrincipal,
 	type TeamRefusedChange,
-	type TeamRestored,
 	type TeamUnsent,
 } from "@/lib/team/teamModel";
 
@@ -669,57 +669,6 @@ function memoryFixture(prompt: boolean): Written {
 	};
 }
 
-/** "few", where the host was restored from an earlier copy (#1402), as each
- * case comes: it took another history, and these changes it lost are told
- * (`lost`, `many`); it is a shorter copy, given back what it lost while who
- * is in may be out of date (`shorter`); this app can't tell (`unknown`); or
- * it has it all again (`ended`). */
-function restoredFixture(what: "lost" | "many" | "shorter" | "unknown" | "ended", owner = false): Written {
-	const fixture = fewFixture();
-	const open = fixture.start?.organization;
-	const named = (id: string) => {
-		const one = PEOPLE.find((each) => each.id === id);
-		return { principal: id, handle: one?.handle ?? id, ...(one ? { name: one.name } : {}) };
-	};
-	const lost: TeamRestored["lost"] = [
-		{ kind: "removal", person: named("p-theo"), by: named(VIEWER), action: "remove" },
-		{ kind: "admission", person: named("p-ana"), by: named("p-ray"), action: "invite" },
-		{ kind: "leave", person: named("p-ray") },
-	];
-	const more: TeamRestored["lost"] = ["Jo", "Kai", "Lee", "Max", "Noa", "Oli", "Pia", "Rae"].map((name) => ({
-		kind: "admission",
-		person: { principal: `p-${name.toLowerCase()}`, handle: name.toLowerCase(), name },
-		by: named(VIEWER),
-		action: "invite",
-	}));
-	const restored: TeamRestored | undefined =
-		what === "lost"
-			? { lost }
-			: what === "many"
-				? { lost: [...lost, ...more] }
-				: what === "shorter"
-					? { lost: [], sending: true }
-					: what === "unknown"
-						? { lost: [], cannotTell: true }
-						: undefined;
-	return {
-		...fixture,
-		snapshot: {
-			...fixture.snapshot,
-			organizations: fixture.snapshot.organizations.map((organization) =>
-				organization.id === open
-					? {
-							...organization,
-							...(restored ? { membershipConflict: true as const, restored } : { restoreEnded: true as const }),
-							...(what === "shorter" || what === "unknown" ? { peopleOutOfDate: true as const } : {}),
-							...(owner ? { owner: true as const } : {}),
-						}
-					: organization,
-			),
-		},
-	};
-}
-
 /** "few", where the host shows something else than this app followed: the
  * conversation it opens on (a private channel, a direct conversation or an
  * open channel) as another place, the members and some conversations, or
@@ -898,17 +847,17 @@ function written(scenario: TeamChannelsScenario): Written {
 		case "host-members-owner":
 			return otherwiseFixture("members", true);
 		case "host-restored":
-			return restoredFixture("lost");
+			return withRestore(fewFixture(), "lost", { viewer: VIEWER, people: PEOPLE });
 		case "host-restored-owner":
-			return restoredFixture("lost", true);
+			return withRestore(fewFixture(), "lost", { viewer: VIEWER, people: PEOPLE, owner: true });
 		case "host-restored-unknown":
-			return restoredFixture("unknown");
+			return withRestore(fewFixture(), "unknown", { viewer: VIEWER, people: PEOPLE });
 		case "host-restored-shorter":
-			return restoredFixture("shorter");
+			return withRestore(fewFixture(), "shorter", { viewer: VIEWER, people: PEOPLE });
 		case "host-restored-many":
-			return restoredFixture("many", true);
+			return withRestore(fewFixture(), "many", { viewer: VIEWER, people: PEOPLE, owner: true });
 		case "host-restored-ended":
-			return restoredFixture("ended");
+			return withRestore(fewFixture(), "ended", { viewer: VIEWER, people: PEOPLE });
 		case "unsent":
 			return unsentFixture();
 		case "refused":
