@@ -26,6 +26,7 @@ import {
   BACKEND_SSH_REFERENCES_SCHEMA_VERSION,
   MAX_BACKEND_SSH_REFERENCES_BYTES,
   parseBackendSshReferenceCatalog,
+  resolveBackendSshReferencesFromEnvironment,
 } from "./backend-ssh-references.mjs";
 import {
   SSH_GATEWAY_CAPABILITY,
@@ -423,6 +424,53 @@ export async function withRegisteredSshHost(
   } finally {
     rmSync(probeDirectory, { recursive: true, force: true });
   }
+}
+
+/**
+ * Open the host profile `profileId` reaches, with only that profile's own
+ * known_hosts file and credential, for `step`, as `withRegisteredSshHost`
+ * opens a registered app host. Neither the app, the SSH config nor the
+ * person's known_hosts is read, and no trust material is written:
+ * `host.pin()` verifies the backend now running there and rewrites only that
+ * profile's backend identity.
+ */
+export async function withPinnedProfileHost(
+  { profileId },
+  { environment = process.env, sshExchange = exchangeSshBackendRequest },
+  step,
+) {
+  parseProfileId(profileId);
+  const catalogPath = resolveBackendProfilesPath({ environment });
+  const source = readOwnerFile(catalogPath, MAX_BACKEND_PROFILES_READ_BYTES);
+  if (source === null) fail("backend_profiles_config_missing");
+  parseBackendProfiles(source);
+  const profile = JSON.parse(source).profiles.find((candidate) => candidate.id === profileId);
+  if (!profile) fail("backend_profiles_selection_not_found");
+  if (profile.transport.kind !== "ssh" || profile.trust.kind !== "known_hosts") {
+    fail("backend_profiles_update_not_ssh");
+  }
+  const material = resolveBackendSshReferencesFromEnvironment(
+    { auth: profile.auth, profileId, trust: profile.trust },
+    environment,
+  );
+  const run = (command, input, options) =>
+    runOnHost(profile, material, sshExchange, command, input, options);
+  return step({
+    run,
+    destination: `${profile.transport.user}@${profile.transport.host}:${profile.transport.port}`,
+    pin: async () => {
+      const verified = await probeBackendIdentity(profile, material, run, sshExchange);
+      const { profile: written, replaced } = writeProfile(catalogPath, verified);
+      return {
+        schemaVersion: 1,
+        apiVersion: API_VERSION,
+        kind: "dure.backend_profiles.add",
+        hostId: null,
+        replaced,
+        profile: projectBackendProfile(written),
+      };
+    },
+  });
 }
 
 /** Verify and persist an SSH backend profile for a backend already running

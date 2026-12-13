@@ -14,10 +14,12 @@ import {
   parseHostFacts,
   spaceRefusal,
   stepOutput,
+  stepRefusal,
   stepRollsBack,
 } from "./backend-install-host.mjs";
 import {
   backendProfileAddErrorReport,
+  withPinnedProfileHost,
   withRegisteredSshHost,
 } from "./backend-profile-add.mjs";
 import { SSH_STDIN_SHELL } from "./backend-transport.mjs";
@@ -30,6 +32,8 @@ import {
 
 // `dure backend install`: set up the Dure backend of this CLI's release on a
 // registered Linux SSH host, then pin its profile like `dure profiles add`.
+// `dure backend update`: the same on the host an existing profile reaches,
+// over that profile's own known_hosts file and credential (#1751).
 //
 // 1. Read the host without changing it, and refuse a host this release
 //    cannot run on, or a downgrade, before downloading anything.
@@ -42,8 +46,8 @@ import {
 //    boots, prefetch the Claude chat runtime and ask the host's `dure doctor`
 //    what is not ready yet, which cannot fail the install.
 //
-// Running it again installs this CLI's release again, which is how an
-// app-less host follows an update.
+// One computer at a time: the host holds a lock while it installs. A release
+// older than the one installed or running there is refused.
 
 const API_VERSION = "dure.backend-install/v1";
 const FACTS_DEADLINE_MS = 60_000;
@@ -70,6 +74,8 @@ const MESSAGES = Object.freeze({
   backend_install_host_failed: "installing the Dure backend on that SSH host failed",
   backend_install_backend_mismatch:
     "the backend running on that host after activation is not the build just installed",
+  backend_install_host_busy:
+    "another computer is installing or updating Dure on that host; try again when it is done",
 });
 
 /** Refusals of a host that a source build there can still serve. */
@@ -142,6 +148,8 @@ async function installOnHost(run, file, data) {
     if (exchange?.kind !== "nonzero" || last === undefined) {
       fail("backend_install_ssh_failed", { detail: exchange?.kind ?? "unavailable" });
     }
+    const refused = stepRefusal(last);
+    if (refused) fail(refused);
     const output = stepOutput(steps, last);
     const failure = output ? `${last} step: ${output}` : `${last} step exited with ${exchange.code}`;
     const restored = stepRollsBack(last) ? ` ${await rollBack(run)}` : "";
@@ -173,59 +181,117 @@ async function readHostReadiness(run) {
 }
 
 /**
+ * Read an opened host, download and verify this CLI's release for it, then
+ * let `stream` put it on the host (`stream(install)` runs `install()`, which
+ * streams the package and activates it). Refusals all come before the
+ * download, or before a byte reaches the host.
+ */
+async function installRelease(
+  host,
+  { packageVersion, allowDowngrade, downgradeFlag, fetchImpl, publicKey, temporaryRoot, onProgress },
+  stream = (install) => install(),
+) {
+  const assessed = assessHost(await readHostFacts(host.run), {
+    packageVersion,
+    allowDowngrade,
+    downgradeFlag,
+  });
+  if (assessed.refusal) fail(assessed.refusal.code, { detail: assessed.refusal.detail });
+  const name = linuxDebPackage(assessed.arch, packageVersion);
+  const directory = mkdtempSync(join(temporaryRoot, "dure-backend-install-"));
+  try {
+    onProgress({ stage: "download", name });
+    const asset = await downloadVerifiedReleaseAsset({
+      version: packageVersion,
+      name,
+      directory,
+      ...(fetchImpl === undefined ? {} : { fetchImpl }),
+      ...(publicKey === undefined ? {} : { publicKey }),
+    });
+    const contents = readPackage(asset.file);
+    const noRoom = spaceRefusal(assessed.freeKiB, contents.installedSizeKiB);
+    if (noRoom) fail(noRoom.code, { detail: noRoom.detail });
+    onProgress({ stage: "install", name: asset.name });
+    const build = await stream(() => installOnHost(host.run, asset.file, contents.data));
+    return { assessed, asset, build };
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+/** Pin the backend now running, then ask what the host still misses. */
+async function reportInstall(kind, host, { assessed, asset, build }, { packageVersion, onProgress }) {
+  onProgress({ stage: "connect" });
+  const added = await host.pin();
+  onProgress({ stage: "check" });
+  return {
+    schemaVersion: 1,
+    apiVersion: API_VERSION,
+    kind,
+    hostId: added.hostId,
+    release: { version: packageVersion, package: asset.name, sha256: asset.sha256 },
+    previousRelease: assessed.runningVersion ?? assessed.installedVersion,
+    cli: { buildId: build.buildId },
+    readiness: await readHostReadiness(host.run),
+    replaced: added.replaced,
+    profile: added.profile,
+  };
+}
+
+/** The options that choose and fetch the release, apart from those that open
+ * the host. */
+function releaseOptions({
+  packageVersion,
+  allowDowngrade = false,
+  downgradeFlag,
+  fetchImpl,
+  publicKey,
+  temporaryRoot = tmpdir(),
+  onProgress = () => {},
+  ...hostDependencies
+}) {
+  return [
+    { packageVersion, allowDowngrade, downgradeFlag, fetchImpl, publicKey, temporaryRoot, onProgress },
+    hostDependencies,
+  ];
+}
+
+/**
  * Install this CLI's release on one registered app SSH host and pin its
  * profile. `onProgress` hears each stage, since the package is large.
  */
-export async function installSshBackend(
-  request,
-  {
-    packageVersion,
-    allowDowngrade = false,
-    fetchImpl,
-    publicKey,
-    temporaryRoot = tmpdir(),
-    onProgress = () => {},
-    ...hostDependencies
-  },
-) {
-  return withRegisteredSshHost(request, hostDependencies, async (host) => {
-    const assessed = assessHost(await readHostFacts(host.run), { packageVersion, allowDowngrade });
-    if (assessed.refusal) fail(assessed.refusal.code, { detail: assessed.refusal.detail });
-    const name = linuxDebPackage(assessed.arch, packageVersion);
-    const directory = mkdtempSync(join(temporaryRoot, "dure-backend-install-"));
-    let asset;
-    let build;
-    try {
-      onProgress({ stage: "download", name });
-      asset = await downloadVerifiedReleaseAsset({
-        version: packageVersion,
-        name,
-        directory,
-        ...(fetchImpl === undefined ? {} : { fetchImpl }),
-        ...(publicKey === undefined ? {} : { publicKey }),
-      });
-      const contents = readPackage(asset.file);
-      const noRoom = spaceRefusal(assessed.freeKiB, contents.installedSizeKiB);
-      if (noRoom) fail(noRoom.code, { detail: noRoom.detail });
-      onProgress({ stage: "install", name: asset.name });
-      build = await installOnHost(host.run, asset.file, contents.data);
-    } finally {
-      rmSync(directory, { recursive: true, force: true });
-    }
-    onProgress({ stage: "connect" });
-    const added = await host.pin();
-    onProgress({ stage: "check" });
+export function installSshBackend(request, given) {
+  const [options, hostDependencies] = releaseOptions(given);
+  return withRegisteredSshHost(request, hostDependencies, async (host) =>
+    reportInstall("dure.backend.install", host, await installRelease(host, options), options),
+  );
+}
+
+/**
+ * Update the backend profile `profileId` reaches to this CLI's release, over
+ * that profile's own known_hosts file and credential, and pin it again. It
+ * never installs an older release than the one installed or running there. If
+ * installing fails once the host may have changed, the profile is pinned to
+ * whatever backend runs there then; when none answers it is left as it was.
+ */
+export function updateSshBackend(request, given) {
+  const [options, hostDependencies] = releaseOptions({
+    ...given,
+    allowDowngrade: false,
+    downgradeFlag: null,
+  });
+  return withPinnedProfileHost(request, hostDependencies, async (host) => {
+    const installed = await installRelease(host, options, async (install) => {
+      try {
+        return await install();
+      } catch (error) {
+        await host.pin().catch(() => {});
+        throw error;
+      }
+    });
     return {
-      schemaVersion: 1,
-      apiVersion: API_VERSION,
-      kind: "dure.backend.install",
-      hostId: added.hostId,
-      release: { version: packageVersion, package: asset.name, sha256: asset.sha256 },
-      previousRelease: assessed.installedVersion,
-      cli: { buildId: build.buildId },
-      readiness: await readHostReadiness(host.run),
-      replaced: added.replaced,
-      profile: added.profile,
+      ...(await reportInstall("dure.backend.update", host, installed, options)),
+      destination: host.destination,
     };
   });
 }
@@ -243,11 +309,11 @@ export function backendInstallErrorReport(error) {
   };
 }
 
-function readinessLines({ checked, missing, incomplete }, hostId) {
+function readinessLines({ checked, missing, incomplete }, hostId, command) {
   if (!checked) {
     return [
       `The backend is installed, but checking what ${hostId} still misses did not finish (${incomplete}).`,
-      "  Run dure backend install again to finish.",
+      `  Run dure backend ${command} again to finish.`,
     ];
   }
   const boots = missing.some((item) => item.id === BOOT_SERVICE_ID)
@@ -267,12 +333,15 @@ export function formatBackendInstallReport(report) {
     report.previousRelease === null || report.previousRelease === report.release.version
       ? ""
       : ` (it had ${report.previousRelease})`;
+  const update = report.kind === "dure.backend.update";
+  const where = update ? `${report.destination}, the backend of ${id}` : `SSH host ${report.hostId}`;
+  const host = update ? id : report.hostId;
   return [
-    `Installed Dure ${report.release.version} (${report.cli.buildId}) on SSH host ${report.hostId}${previous}`,
+    `${update ? "Updated" : "Installed"} Dure ${report.release.version} (${report.cli.buildId}) on ${where}${previous}`,
     `  package: ${report.release.package} sha256:${report.release.sha256}`,
     `${report.replaced ? "Refreshed" : "Added"} backend profile ${id}`,
     `  backend: ${expected.backendId}@${expected.generation}`,
-    ...readinessLines(report.readiness, report.hostId),
+    ...readinessLines(report.readiness, host, update ? "update" : "install"),
     `Use it with --backend ${id}, for example: dure runs list --backend ${id}`,
   ].join("\n");
 }

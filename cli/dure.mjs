@@ -497,7 +497,7 @@ async function cmdOrchestrationTool(opts) {
 }
 
 async function cmdBackend(subcommand, opts) {
-  const setup = { install: "runBackendInstallCommand", prepare: "runBackendPrepareCommand", "team-trial": "runBackendTeamTrialCommand" };
+  const setup = { install: "runBackendInstallCommand", update: "runBackendUpdateCommand", prepare: "runBackendPrepareCommand", "team-trial": "runBackendTeamTrialCommand" };
   if (Object.hasOwn(setup, subcommand ?? "")) return await cmdBackendSetup(setup[subcommand], opts);
   if (subcommand === "reconcile" || subcommand === "activate") {
     if (
@@ -4304,8 +4304,8 @@ Usage:
                                       Connect to a compatible owner; recover an unavailable local service
   dure backend activate [--backend ID] [--json]
                                       Activate this verified bundle through the managed replacement transaction
-  dure backend install <ID> --host <APP_SSH_HOST_ID> [--allow-downgrade] [--json]
-                                      Install this release's backend on a registered Linux SSH host and add its profile
+  dure backend install <ID> --host <APP_SSH_HOST_ID> [--allow-downgrade] [--json] | update <ID> [--json]
+                                      Install this release's backend on a Linux SSH host and add its profile, or update a profile's
   dure backend prepare [--json]      Download the Claude chat runtime this host's agents need now
   dure server <status|health> ...  Compatibility alias for backend
   dure orch status [--json] [--repo PATH] [--backend ID] [--timeout-ms N] [--cache-ms N]
