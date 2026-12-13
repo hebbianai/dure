@@ -15,10 +15,18 @@ import {
 import { createOrchestrationIntegrationDeliveryPackage } from "./orchestration-integration-bundle.mjs";
 import { isOrchestrationIntegrationReceipt } from "./orchestration-integration.mjs";
 
-const MAX_DELIVERY_BYTES = 256 * 1024;
 const MAX_DELIVERY_RESPONSE_BYTES = 256 * 1024;
-const MAX_DELIVERY_ARCHIVE_BYTES = 512 * 1024;
-const MAX_REMOTE_SCRIPT_BYTES = 512 * 1024;
+// What one delivery may spend of each part of its script. The decoded archive
+// (the base64 payload, a third larger than its files) also bounds the
+// worker's gunzip; the compressed archive is what crosses the wire. All are
+// checked here, and the decoded one again inside the script sent with each
+// delivery. Dure installed on the worker checks none, so an older worker
+// accepts a newer bound.
+const DELIVERY_BUDGETS = Object.freeze({
+  decodedArchive: 1024 * 1024,
+  compressedArchive: 256 * 1024,
+  script: 512 * 1024,
+});
 const DELIVERY_KIND = "dure.orchestration.integration_delivery";
 const DELIVERY_ERROR_KIND = "dure.orchestration.integration_delivery_error";
 const MUTATIONS = new Set(["install", "update", "uninstall"]);
@@ -58,10 +66,12 @@ function fail(code, options) {
   throw new RemoteOrchestrationIntegrationError(code, options);
 }
 
-function bootstrapSource(deliveryPackage) {
+/** The script that delivers a package to an SSH worker's shell, and the bytes
+ * each of its parts spends of its budget in DELIVERY_BUDGETS. */
+export function deliveryScript(deliveryPackage) {
   // Pin file count and decoded content bytes to the generated manifest. The
   // compressed wire budget must not also limit uncompressed file contents.
-  const archiveSource = Buffer.from(
+  const decodedArchive = Buffer.from(
     JSON.stringify({
       schemaVersion: deliveryPackage.schemaVersion,
       kind: deliveryPackage.kind,
@@ -70,17 +80,11 @@ function bootstrapSource(deliveryPackage) {
     }),
     "utf8",
   );
-  if (archiveSource.byteLength > MAX_DELIVERY_ARCHIVE_BYTES) {
-    fail("orchestration_integration_remote_invalid");
-  }
   const contentBytes = deliveryPackage.files.reduce(
     (total, file) => total + Buffer.from(file.content, "base64").byteLength, 0,
   );
-  const archive = gzipSync(archiveSource);
-  if (archive.byteLength > MAX_DELIVERY_BYTES) {
-    fail("orchestration_integration_remote_invalid");
-  }
-  const chunks = archive
+  const compressedArchive = gzipSync(decodedArchive);
+  const chunks = compressedArchive
     .toString("base64")
     .match(/.{1,96}/gu)
     ?.map((chunk) => JSON.stringify(chunk)) ?? [];
@@ -89,7 +93,7 @@ function bootstrapSource(deliveryPackage) {
 const fs = require("node:fs");
 const path = require("node:path");
 const root = fs.realpathSync(process.argv[2]);
-const archive = JSON.parse(require("node:zlib").gunzipSync(Buffer.from(${encoded}, "base64"), { maxOutputLength: ${MAX_DELIVERY_ARCHIVE_BYTES} }).toString("utf8"));
+const archive = JSON.parse(require("node:zlib").gunzipSync(Buffer.from(${encoded}, "base64"), { maxOutputLength: ${DELIVERY_BUDGETS.decodedArchive} }).toString("utf8"));
 if (archive?.schemaVersion !== 1 || archive?.kind !== "dure.orchestration.integration_package" || !Array.isArray(archive.files) || archive.files.length !== ${deliveryPackage.files.length} || !/^[a-f0-9]{64}$/.test(archive.digest)) process.exit(70);
 const digest = crypto.createHash("sha256").update("dure.orchestration.integration-package/v1\\0");
 const seen = new Set();
@@ -151,7 +155,20 @@ DURE_INTEGRATION_DELIVERY_DIGEST='${deliveryPackage.digest}' "$dure_node" "$dure
 `,
     "utf8",
   );
-  if (script.byteLength > MAX_REMOTE_SCRIPT_BYTES) {
+  const parts = { decodedArchive, compressedArchive, script };
+  return {
+    script,
+    budgets: Object.entries(DELIVERY_BUDGETS).map(([part, limit]) => ({
+      part,
+      bytes: parts[part].byteLength,
+      limit,
+    })),
+  };
+}
+
+function bootstrapSource(deliveryPackage) {
+  const { script, budgets } = deliveryScript(deliveryPackage);
+  if (budgets.some(({ bytes, limit }) => bytes > limit)) {
     fail("orchestration_integration_remote_invalid");
   }
   return script;
