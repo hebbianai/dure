@@ -15,6 +15,7 @@ import {
 } from "@/lib/agents/approvalRequest";
 import type { UnifiedRow, UnifiedSource } from "./allSessions";
 import { needsPersonText } from "./agentRowText";
+import { approvalUnshownLine } from "./approvalUnshown";
 import type { ApprovalAnswer } from "./chat";
 import { element, withMessageLang } from "./dom";
 import { homeCardHead, homeCardSection } from "./homeCard";
@@ -198,6 +199,11 @@ function renderCard(
 			element("p", "needs-you__elsewhere", t("chat.approval.inTerminal")),
 		);
 	const buttons = element("div", "needs-you__actions");
+	// What the card leaves to the terminal, read on the way to the answers.
+	const unshown = approvalUnshownLine(approval.request, () =>
+		(actions.openTerminal ?? actions.open)(row.source),
+	);
+	if (unshown) buttons.append(unshown);
 	open.classList.add(
 		answeredInTerminal
 			? "needs-you__action--primary"

@@ -148,6 +148,19 @@ describe("a release", () => {
     expect(decide([preflight, build("in_progress"), supply("completed")]).start).toBe(true);
   });
 
+  it("gets the line back while an entitled build's launch check waits for runners, and only then", () => {
+    const done = [preflight, build("completed"), supply("completed")];
+    const launch = (label, status) => job(label, status, { name: `launch / Launch on ${label}` });
+    expect(decide([...done, launch("macos-15", "queued"), launch("macos-26", "in_progress")])).toEqual({
+      start: false,
+      run: run(10),
+      reason: "has hosted macOS jobs waiting for a runner",
+    });
+    expect(decide([...done, launch("macos-15", "in_progress"), launch("macos-26", "in_progress")]).start).toBe(true);
+    // An unentitled build skips it.
+    expect(decide([...done, named("launch", "completed", { conclusion: "skipped", runner_name: null })]).start).toBe(true);
+  });
+
   it("is let go after the longest time a run may stand at the front", () => {
     // GitHub ends the job that waits after six hours, which would fail the run's
     // checks.
