@@ -8,8 +8,8 @@
 //! worktree reads as unavailable while its transcript is unchanged.
 
 use super::{
-    claude_branch, claude_metadata, claude_session_settings, claude_turn, codex_branch,
-    codex_interaction_kind, codex_is_subagent, codex_session_meta, codex_session_settings,
+    claude_branch, claude_message, claude_metadata, claude_session_settings, claude_turn,
+    codex_branch, codex_interaction_kind, codex_is_subagent, codex_session_meta, codex_session_settings,
     codex_subagent_reference, codex_turn, last_message_title_from_windows,
     recent_turns_from_bounded_windows, record, remote_prefix_with_size, remote_record,
     remote_suffix_with_size, Candidate, CodexSubagentReference, ConversationInteractionKind,
@@ -66,7 +66,7 @@ impl TranscriptOutcome {
             return Self::Skip;
         };
         let title = named_title(prefix, suffix, id)
-            .or_else(|| last_message_title_from_windows(Some(prefix), suffix, claude_turn));
+            .or_else(|| last_message_title_from_windows(Some(prefix), suffix, claude_message));
         let (model, effort) = claude_session_settings(prefix, suffix);
         Self::Conversation(Arc::new(TranscriptFacts {
             provider: "claude",

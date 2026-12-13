@@ -175,7 +175,7 @@ fn titles(messages: &[&str]) -> [Option<String>; 2] {
         serde_json::json!({"type": "event_msg", "payload": {"type": "user_message", "message": text}})
     });
     [
-        last_message_title_from_windows(Some(&claude), None, claude_turn),
+        last_message_title_from_windows(Some(&claude), None, claude_message),
         last_message_title_from_windows(Some(&codex), None, codex_turn),
     ]
 }
@@ -206,8 +206,41 @@ fn what_claude_writes_into_the_persons_records_is_no_title() {
     .map(|record| record.to_string())
     .join("\n");
     assert_eq!(
-        last_message_title_from_windows(Some(&records), None, claude_turn).as_deref(),
+        last_message_title_from_windows(Some(&records), None, claude_message).as_deref(),
         Some("Fix the flaky test")
+    );
+}
+
+#[test]
+fn a_command_the_person_ran_is_no_title() {
+    let asked = Some("Fix the flaky test".to_owned());
+    for (after, record) in [
+        ("/exit", serde_json::json!({"content": "<command-name>/exit</command-name>\n            <command-message>exit</command-message>\n            <command-args></command-args>"})),
+        ("a shell command", serde_json::json!({"content": "<bash-input>git log</bash-input>"})),
+        ("a background task", serde_json::json!({"content": "<task-notification>\n<task-id>1</task-id>\n</task-notification>"})),
+    ] {
+        let records = [
+            serde_json::json!({"type": "user", "message": {"content": "Fix the flaky test"}}),
+            serde_json::json!({"type": "user", "message": record}),
+        ]
+        .map(|record| record.to_string())
+        .join("\n");
+        assert_eq!(
+            last_message_title_from_windows(Some(&records), None, claude_message),
+            asked,
+            "{after}"
+        );
+    }
+    let compacted = [
+        serde_json::json!({"type": "user", "message": {"content": "Fix the flaky test"}}),
+        serde_json::json!({"type": "user", "isCompactSummary": true,
+            "message": {"content": "This session is being continued from a previous conversation."}}),
+    ]
+    .map(|record| record.to_string())
+    .join("\n");
+    assert_eq!(
+        last_message_title_from_windows(Some(&compacted), None, claude_message),
+        asked
     );
 }
 
@@ -229,7 +262,7 @@ fn the_newest_window_with_a_message_titles_a_long_conversation() {
     let says = |text: &str| serde_json::json!({"type": "user", "message": {"content": text}}).to_string();
     let first = says("Fix the flaky test");
     let title = |suffix: &str| {
-        last_message_title_from_windows(Some(&first), Some(suffix), claude_turn)
+        last_message_title_from_windows(Some(&first), Some(suffix), claude_message)
     };
     assert_eq!(title(&says("Now the docs")).as_deref(), Some("Now the docs"));
     assert_eq!(title(&says(WAKE)).as_deref(), Some("Fix the flaky test"));

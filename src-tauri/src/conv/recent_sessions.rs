@@ -903,6 +903,22 @@ fn claude_session_settings(
     (suffix.0.or(prefix.0), suffix.1.or(prefix.1))
 }
 
+/// A Claude turn a title can come from. A command the person ran (`/exit`)
+/// says nothing of what a conversation is about, and neither does other text
+/// Claude Code keeps in tags or its summary of a compacted conversation. A
+/// pasted message stands in a tag too, and is one.
+fn claude_message(value: &Value) -> Option<(ConversationTurnRole, String)> {
+    let tagged = claude_user_text(value).is_some_and(|text| {
+        let sent = ProviderTranscriptEntry::recorded_prompt(text).text;
+        sent.trim_start().starts_with('<')
+    });
+    let summary = value.get("isCompactSummary").and_then(Value::as_bool) == Some(true);
+    if tagged || summary {
+        return None;
+    }
+    claude_turn(value)
+}
+
 /// The last message someone wrote in `content`, as its conversation's title,
 /// read as the turns shown below it are: what the provider wrote into the
 /// person's records itself is none. Dure's inbox wake is nobody's message
@@ -1390,7 +1406,7 @@ fn claude_subagent_preview(
         .and_then(Value::as_str)
         .and_then(|value| bounded_label(value, 96))
         .or_else(|| parent.and_then(|fact| fact.title.clone()))
-        .or_else(|| last_message_title_from_windows(prefix, suffix, claude_turn))
+        .or_else(|| last_message_title_from_windows(prefix, suffix, claude_message))
         .unwrap_or_else(|| id.clone());
     let kind = metadata
         .and_then(|value| value.get("agentType"))
