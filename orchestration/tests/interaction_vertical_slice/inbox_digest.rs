@@ -80,6 +80,7 @@ async fn a_claimed_wake_reports_its_unacknowledged_backlog_by_sender() {
                 messages: 1,
             }],
             held_answers: 0,
+            unread_wake_at_ms: None,
         }),
         "the acknowledged message is not part of it, and only the claimed wake waits"
     );

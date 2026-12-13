@@ -130,6 +130,7 @@ export const team: Record<string, string> = {
 	"team.unsent.tryAllAgain": "Tentar tudo de novo",
 	"team.notice.notSent": "Ainda não enviado: o host não respondeu. Fica guardado e é enviado de novo exatamente como era.",
 	"team.notice.earlierNotSent": "Uma alteração anterior desta mensagem ainda não foi enviada. Tente essa primeiro.",
+	"team.notice.keptEditClosed": "Sua edição desta mensagem ainda não foi enviada, e excluí-la enviaria a edição antes. Para continuar, escolha “Escrever mesmo assim” abaixo.",
 	"team.notice.tooManyUnsent": "{count} alterações ainda não foram enviadas. Nada novo é enviado até que sejam.",
 	"team.notice.notAnOwner": "Só um proprietário pode remover uma mensagem.",
 	"team.notice.alreadyTakenDown": "Esta mensagem já foi removida.",

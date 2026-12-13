@@ -90,4 +90,114 @@ describe("agent transcript CLI adapter", () => {
       scope: { kind: "last", count: 20 },
     });
   });
+
+  it("refuses a Run name two Runs share with each exact transcript command", async () => {
+    const run = {
+      agentId: "agent-work-3",
+      operationId: "spawn-work-3",
+      name: "work-3",
+      providerId: "claude",
+      workspaceId: "workspace-1",
+      projectId: "project-1",
+      launchState: "succeeded",
+      createdAtMs: 1,
+      updatedAtMs: 1,
+    };
+    const other = { ...run, agentId: "agent-work-3b", operationId: "spawn-work-3b", projectId: "project-2" };
+    const requestBackend = vi.fn().mockResolvedValueOnce({
+      result: { schemaVersion: 1, runs: [run, other], nextCursor: null },
+    });
+
+    const transcript = collectBackendAgentTranscript({
+      selector: "work-3",
+      registry: { state: "absent", agents: [] },
+      backend: { profile, transportOptions: {} },
+      entryLimit: 20,
+      requestBackend,
+    });
+
+    await expect(transcript).rejects.toMatchObject({ code: "run_selector_ambiguous" });
+    const { message } = await transcript.catch((error) => error);
+    expect(message).toContain("dure transcript agent-work-3 --backend local");
+    expect(message).toContain("dure transcript agent-work-3b --backend local");
+    expect(requestBackend.mock.calls.map((call) => call[1].operation)).toEqual(["agent_spawn.list"]);
+  });
+
+  it("refuses a Run in another workspace than --workspace names", async () => {
+    const requestBackend = vi.fn().mockResolvedValueOnce({
+      result: {
+        schemaVersion: 1,
+        nextCursor: null,
+        runs: [{
+          agentId: "agent-1",
+          operationId: "spawn-1",
+          name: "work-3",
+          providerId: "codex",
+          workspaceId: "workspace-1",
+          projectId: "project-1",
+          launchState: "succeeded",
+          createdAtMs: 1,
+          updatedAtMs: 1,
+        }],
+      },
+    });
+
+    await expect(collectBackendAgentTranscript({
+      selector: "work-3",
+      registry: { state: "absent", agents: [] },
+      workspaceId: "workspace-2",
+      backend: { profile, transportOptions: {} },
+      entryLimit: 20,
+      requestBackend,
+    })).rejects.toThrow("No Agent work-3 on backend local is in workspace workspace-2.");
+    expect(requestBackend).toHaveBeenCalledTimes(1);
+  });
+
+  it("reads the Run in --workspace when Runs in other workspaces share its name", async () => {
+    const run = {
+      agentId: "agent-1",
+      operationId: "spawn-1",
+      name: "work-3",
+      providerId: "codex",
+      workspaceId: "workspace-1",
+      projectId: "project-1",
+      launchState: "succeeded",
+      createdAtMs: 1,
+      updatedAtMs: 1,
+    };
+    const other = { ...run, agentId: "agent-2", operationId: "spawn-2", workspaceId: "workspace-2" };
+    const requestBackend = vi
+      .fn()
+      .mockResolvedValueOnce({ result: { schemaVersion: 1, runs: [run, other], nextCursor: null } })
+      .mockResolvedValueOnce({ result: { schemaVersion: 1, binding: { ...binding, agentId: "agent-2" } } })
+      .mockResolvedValueOnce({
+        result: {
+          schemaVersion: 1,
+          read: {
+            type: "page",
+            page: {
+              binding: { ...binding, agentId: "agent-2" },
+              rows: [],
+              liveText: [],
+              pendingRequests: [],
+              activeTurn: null, latestFailure: null,
+              finalCursor: { epoch: "timeline-1", sequence: 0 },
+              hasMore: false,
+            },
+          },
+        },
+      });
+
+    const transcript = await collectBackendAgentTranscript({
+      selector: "work-3",
+      registry: { state: "absent", agents: [] },
+      workspaceId: "workspace-2",
+      backend: { profile, transportOptions: {} },
+      entryLimit: 20,
+      requestBackend,
+    });
+
+    expect(transcript.binding.agentId).toBe("agent-2");
+    expect(requestBackend.mock.calls[1][1].body).toEqual({ schemaVersion: 1, agentId: "agent-2" });
+  });
 });

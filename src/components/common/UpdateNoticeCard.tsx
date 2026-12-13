@@ -3,7 +3,7 @@ import { FLOATING_CARD } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Disclosure } from "@/components/ui/disclosure";
 import { IconButton } from "@/components/ui/icon-button";
-import { t } from "@/lib/i18n";
+import { resolveText, t } from "@/lib/i18n";
 import {
 	performUpdateNoticeAction,
 	type UpdateNoticeSnapshot,
@@ -28,11 +28,11 @@ export function UpdateNoticeCard({
 		<section className={`pointer-events-auto p-4 text-foreground ${FLOATING_CARD}`}>
 			<div className="flex items-start gap-3">
 				<div className="min-w-0 flex-1">
-					<h2 className="text-base font-semibold">{notice.title}</h2>
+					<h2 className="text-base font-semibold">{resolveText(notice.title)}</h2>
 					<p className="mt-3 text-sm text-muted-foreground">
-						{notice.description}
+						{resolveText(notice.description)}
 					</p>
-					<p className="mt-2 text-xs text-muted-foreground">{notice.impact}</p>
+					<p className="mt-2 text-xs text-muted-foreground">{resolveText(notice.impact)}</p>
 				</div>
 				{onDismiss ? (
 					<IconButton
@@ -49,7 +49,7 @@ export function UpdateNoticeCard({
 			{notice.details ? (
 				<Disclosure className="mt-3" label={t("common.details")}>
 					<p className="max-h-32 overflow-auto whitespace-pre-wrap break-words text-muted-foreground">
-						{notice.details}
+						{resolveText(notice.details)}
 					</p>
 				</Disclosure>
 			) : null}
@@ -63,10 +63,10 @@ export function UpdateNoticeCard({
 			) : null}
 			{notice.progress ? (
 				<div className="mt-3 space-y-1.5">
-					<p role="status" className="text-xs text-muted-foreground">{notice.progress.label}</p>
+					<p role="status" className="text-xs text-muted-foreground">{resolveText(notice.progress.label)}</p>
 					{notice.progress.percent !== undefined ? (
 						<progress
-							aria-label={notice.progress.label}
+							aria-label={resolveText(notice.progress.label)}
 							value={notice.progress.percent}
 							max={100}
 							className="h-1 w-full appearance-none overflow-hidden rounded-full bg-muted [&::-webkit-progress-bar]:bg-muted [&::-webkit-progress-value]:bg-foreground [&::-moz-progress-bar]:bg-foreground"
@@ -81,9 +81,11 @@ export function UpdateNoticeCard({
 				disabled={notice.phase === "running" || notice.primaryAction.disabled}
 				onClick={() => void performUpdateNoticeAction(notice.sourceRef)}
 			>
-				{notice.phase === "running"
-					? notice.primaryAction.progressLabel
-					: notice.primaryAction.label}
+				{resolveText(
+					notice.phase === "running"
+						? notice.primaryAction.progressLabel
+						: notice.primaryAction.label,
+				)}
 			</Button>
 		</section>
 	);

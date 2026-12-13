@@ -129,6 +129,7 @@ async fn rejected_workspace_cleanup_and_source_repair_survive_missing_destinatio
                     observed_root_id: "observed".into(),
                     registered_repository_id: "repository".into(),
                 }),
+                pending_scheduled_prompts: None,
                 requested_at_ms: 2,
             })
             .unwrap();

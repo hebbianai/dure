@@ -114,6 +114,7 @@ mod tests {
             named: DeliveryReceiptId::new("delivery-0123456789abcdef").unwrap(),
             held: Vec::new(),
             held_answers: 0,
+            unread_wake_at_ms: None,
         }
     }
 

@@ -41,6 +41,7 @@ const save=()=>fs.writeFileSync(stateFile,JSON.stringify(state));
 const answer=value=>{save();console.log(JSON.stringify(value));};
 const fail=(status,message='fixture API refusal')=>{save();console.log(JSON.stringify({status:String(status),message}));console.error('HTTP '+status);process.exit(1);};
 fs.appendFileSync(process.env.RELEASE_TEST_CALLS,JSON.stringify(argv)+'\n');
+if(process.env.RELEASE_TAG_KEY)fs.appendFileSync(process.env.RELEASE_TEST_LEAKS,JSON.stringify(['gh',...argv.slice(0,2)])+'\n');
 const arg=name=>argv[argv.indexOf(name)+1];
 const timeout=key=>{if(!(state.flakyDownloads?.[key]>0))return;state.flakyDownloads[key]--;fs.writeFileSync(path.join(arg('--dir'),'partial-download'),'');save();console.error('read tcp 10.0.0.2:50000->140.82.112.6:443: read: operation timed out');process.exit(1);};
 const sha=bytes=>crypto.createHash('sha1').update('blob '+bytes.length+'\0').update(bytes).digest('hex');
@@ -179,7 +180,19 @@ else{
 
 const fakeGit = `#!/usr/bin/env node
 const cp=require('node:child_process');
-const argv=process.argv.slice(2).map(arg=>arg==='https://github.com/hebbianai/dure.git'?process.env.RELEASE_TEST_BARE:arg);
+const fs=require('node:fs');
+// Both of the repository's URLs reach the fixture's bare remote. A push records
+// which credential it carried, and whether the deploy key was on disk then.
+const remotes=['https://github.com/hebbianai/dure.git','git@github.com:hebbianai/dure.git'];
+const given=process.argv.slice(2);
+// Records any git child that received the tag deploy key in its environment.
+if(process.env.RELEASE_TAG_KEY)fs.appendFileSync(process.env.RELEASE_TEST_LEAKS,JSON.stringify(['git',...given.slice(0,2)])+'\\n');
+if(given.includes('push')&&process.env.RELEASE_TEST_PUSH_REFUSAL){process.stderr.write(process.env.RELEASE_TEST_PUSH_REFUSAL+'\\n');process.exit(1);}
+if(given.includes('push')&&process.env.RELEASE_TEST_PUSHES){
+  const identity=(process.env.GIT_SSH_COMMAND??'').match(/-i '([^']+)'/)?.[1]??null;
+  fs.appendFileSync(process.env.RELEASE_TEST_PUSHES,JSON.stringify({target:given.find(arg=>remotes.includes(arg))??null,identity,keyOnDisk:identity!==null&&fs.existsSync(identity),token:Boolean(process.env.GIT_CONFIG_VALUE_0)})+'\\n');
+}
+const argv=given.map(arg=>remotes.includes(arg)?process.env.RELEASE_TEST_BARE:arg);
 const result=cp.spawnSync('/usr/bin/git',argv,{env:process.env,stdio:'inherit'});
 process.exit(result.status??1);
 `;
@@ -381,6 +394,8 @@ export function createPublicReleaseFixture({ remoteVersion = true, linux = false
     PATH: `${bin}${path.delimiter}${env.PATH}`,
     RELEASE_TEST_STATE: statePath,
     RELEASE_TEST_CALLS: calls,
+    RELEASE_TEST_PUSHES: path.join(root, "pushes.jsonl"),
+    RELEASE_TEST_LEAKS: path.join(root, "leaks.jsonl"),
     RELEASE_TEST_CURL: path.join(root, "curl.jsonl"),
     RELEASE_TEST_BARE: bare,
     GITHUB_REPOSITORY: "hebbianai/dure",

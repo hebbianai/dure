@@ -147,7 +147,7 @@ dure schedule runs daily-review
 
 SSH로 접속하는 다른 컴퓨터에서 에이전트를 실행하려면 그 컴퓨터에서 Dure 백엔드를 시작하고 내 컴퓨터에서 프로필로 고정하세요.
 
-1. 앱에서 그 컴퓨터를 [SSH 호스트로 추가](/ko/remote-and-ssh)하세요. 키 파일이나 SSH 에이전트로 인증해야 하며, 비밀번호로 인증하는 호스트는 백엔드가 될 수 없습니다. 앱이 그 호스트에 Hmux를 설치합니다.
+1. 앱에서 그 컴퓨터를 [SSH 호스트로 추가](/ko/remote-and-ssh)하세요. 키 파일이나 SSH 에이전트로 인증해야 하며, 비밀번호로 인증하는 호스트는 백엔드가 될 수 없습니다. 앱이 그 호스트에 Hmux를 설치합니다. 명령줄에서는 앱이 실행 중일 때 `dure client host add <ssh-config-alias>`(또는 `--hostname <host> --user <user>`)로 똑같이 추가할 수 있으며, 호스트 ID를 출력합니다.
 2. 그 호스트에서 백엔드를 시작하세요. Linux 호스트라면 아래 설명처럼 내 컴퓨터에서 `dure backend install <ID> --host <HOST>`를 실행하세요. 3단계도 함께 처리합니다. Mac이면 그곳에 Dure 앱을 설치하고 여세요. 다른 호스트나 `dure backend install`이 거부한 Linux 호스트에서는 내 CLI와 같은 소스로 그곳에서 Dure CLI를 빌드합니다. 내 컴퓨터에서 `dure version --json`을 실행해 `sourceRevision`을 확인하세요(없으면 릴리스 태그 `v<packageVersion>`을 쓰세요). 호스트에서 그 커밋으로 [개발 설치](https://github.com/hebbianai/dure/blob/main/CONTRIBUTING.md#development-installation)를 준비한 뒤 `pnpm dure:install`과 `dure backend activate`를 실행하세요.
 3. 내 컴퓨터에서 앱의 SSH 호스트 ID로 `dure profiles add <ID> --host <HOST>`를 실행하고 `dure profiles test <ID>`로 확인하세요.
 4. 그 백엔드에서 쓸 프로젝트마다 `dure projects register <project-id> --path <호스트의 절대 경로> --backend <ID>`로 등록하세요.

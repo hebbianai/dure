@@ -19,7 +19,8 @@ import {
 	createTeamClientStore,
 	type TeamClientState,
 } from "@/lib/team/client/teamClientStore";
-import { useChannelsView } from "@/lib/team/channelsViewStore";
+import { choiceToShow, useChannelsView } from "@/lib/team/channelsViewStore";
+import { conversationOf } from "@/lib/team/teamModel";
 
 const NOTHING_HELD: TeamClientState = { workspaces: new Map(), read: false };
 
@@ -58,7 +59,14 @@ export function TeamClientSource({
 		[store],
 	);
 	const state = useSyncExternalStore(subscribe, getState);
-	const organization = useChannelsView((view) => view.organization);
+	// The people are those of the workspace the view shows (`useChannelsSelection`).
+	const organization = useChannelsView((view) => {
+		const choice = choiceToShow(view, (id, conversation) => {
+			const held = state.workspaces.get(id);
+			return !!held && (conversation === undefined || held.listed.has(conversationOf(conversation).conversation));
+		});
+		return choice?.organization ?? view.shown;
+	});
 	const actions = useMemo(
 		() => (store ? channelsActions(store) : undefined),
 		[store],

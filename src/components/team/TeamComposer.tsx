@@ -27,7 +27,7 @@ import {
 } from "@/lib/team/mentionQuery";
 import { nameInWords, teamPrincipalLine } from "@/lib/team/principalLine";
 import {
-	type ConversationId,
+	type ConversationKey,
 	principalName,
 	type TeamNotice,
 	type TeamDraftFile,
@@ -47,7 +47,7 @@ export function TeamComposer({
 	threadRoot,
 	placeholder,
 }: {
-	conversation: ConversationId;
+	conversation: ConversationKey;
 	granted: readonly string[];
 	threadRoot?: number;
 	placeholder: string;
