@@ -579,10 +579,26 @@ pub struct Organizations {
     keystore: Keystore,
 }
 
+/// Where the records are, in the app home's `team` folder.
+pub(super) const RECORDS: &str = "organizations";
+
+/// Where a release that keeps keys in the data-protection keychain keeps its
+/// records.
+const PROTECTED_RECORDS: &str = "organizations-protected";
+
 impl Organizations {
     pub fn new(app_root: &Path, keystore: Keystore) -> Self {
+        // A release that keeps keys in the data-protection keychain keeps its
+        // records apart (#1441). Both keychains have the class `os_bound`,
+        // and neither holds the other's seals, so a record of one is never
+        // read by the other, or held against an organization it joins.
+        let folder = if keystore.protected() {
+            PROTECTED_RECORDS
+        } else {
+            RECORDS
+        };
         Self {
-            directory: app_root.join("team").join("organizations"),
+            directory: app_root.join("team").join(folder),
             keystore,
         }
     }
@@ -3156,6 +3172,33 @@ pub(super) mod tests {
             Some(KeystoreError::Unavailable)
         );
         Seal::remove(&other, kept.id(), kept.generation).unwrap();
+    }
+
+    /// A release that keeps keys in the data-protection keychain keeps its
+    /// records in a folder of their own, and one that keeps them in the
+    /// login keychain keeps them where they always were. Neither reads the
+    /// other's: both are `os_bound`, and neither keychain holds the other's
+    /// seals.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn each_keychain_keeps_its_records_apart() {
+        let temporary = tempfile::tempdir().unwrap();
+        let records = |entitled| {
+            let build = Build {
+                debug: false,
+                system: Class::OsBound,
+                entitled,
+                bound_keychain: None,
+            };
+            let keystore = Keystore::choose(temporary.path(), None, None, build).unwrap();
+            assert_eq!(keystore.protected(), entitled);
+            Organizations::new(temporary.path(), keystore)
+                .directory()
+                .to_path_buf()
+        };
+        let team = temporary.path().join("team");
+        assert_eq!(records(true), team.join("organizations-protected"));
+        assert_eq!(records(false), team.join("organizations"));
     }
 
     #[cfg(unix)]

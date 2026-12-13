@@ -145,9 +145,10 @@ pub(super) struct Build {
     /// Only a release signed with this team's provisioning profile does
     /// (#1441).
     pub(super) entitled: bool,
-    /// Where a build the system binds keys to keeps them on macOS while it
-    /// isn't entitled: the account's login keychain. `None` when it can't be
-    /// found, and then nothing is kept.
+    /// The account's login keychain on macOS: where a build the system binds
+    /// keys to keeps them while it isn't entitled, and where an entitled one
+    /// looks for what the internal trial left. `None` when it can't be found,
+    /// and then nothing is kept or looked for there.
     pub(super) bound_keychain: Option<PathBuf>,
 }
 
@@ -231,6 +232,16 @@ impl Keystore {
     /// What this keystore declares in a device certificate.
     pub fn class(&self) -> Class {
         self.class
+    }
+
+    /// Whether it keeps items in the data-protection keychain. Both keychains
+    /// have the class `os_bound`, and neither holds the other's seals, so
+    /// their records are kept apart (`record.rs`).
+    pub(super) fn protected(&self) -> bool {
+        match &self.place {
+            Place::System(store) => store.protected(),
+            Place::File(_) => false,
+        }
     }
 
     /// Keeps a new item. It always makes one: an item that is already there
@@ -541,6 +552,10 @@ mod platform {
             }
         }
 
+        pub(in super::super) fn protected(&self) -> bool {
+            matches!(self, Self::Protected)
+        }
+
         /// The keychain file a `Default` or `Login` store keeps its items in.
         fn keychain(&self) -> Result<SecKeychain, KeystoreError> {
             match self {
@@ -654,11 +669,17 @@ mod platform {
         if !login.is_file() {
             return Ok(leftovers);
         }
-        // Process-wide while it lasts, and only on a Mac that had the trial.
+        let keychain = SecKeychain::open(login).map_err(|_| KeystoreError::Unavailable)?;
+        // Listing reads attributes only, which never asks.
+        let names = names_in(&keychain, prefix)?;
+        if names.is_empty() {
+            return Ok(leftovers);
+        }
+        // Process-wide while it lasts: only on a Mac that had the trial, once,
+        // and only while there is something to delete.
         let _quiet =
             SecKeychain::disable_user_interaction().map_err(|_| KeystoreError::Unavailable)?;
-        let keychain = SecKeychain::open(login).map_err(|_| KeystoreError::Unavailable)?;
-        for name in names_in(&keychain, prefix)? {
+        for name in names {
             match delete_in(&keychain, &name) {
                 Ok(()) => leftovers.deleted += 1,
                 Err(KeystoreError::Missing) => {}
@@ -995,6 +1016,12 @@ mod platform {
         fn a_build_without_the_access_group_keeps_nothing() {
             let store = Store::Protected;
             let name = format!("test.{}.{}", std::process::id(), line!());
+            // This calls the system under the person's own `HOME`. First make
+            // sure the add names the data-protection keychain and the app's
+            // group, so it can't land in the login keychain instead.
+            let sent = CFDictionary::from_CFType_pairs(&protected::add_attributes(&name, b"x"));
+            let named = |key: &str| sent.find(CFString::new(key)).is_some();
+            assert!(named("nleg") && named("agrp"), "the add must name both");
             assert_eq!(store.add(&name, b"x"), Err(KeystoreError::Unavailable));
             assert_eq!(store.read(&name), Err(KeystoreError::Unavailable));
             assert_eq!(store.delete(&name), Err(KeystoreError::Unavailable));
@@ -1192,6 +1219,10 @@ mod platform {
             _bound_keychain: Option<std::path::PathBuf>,
         ) -> Self {
             Self
+        }
+
+        pub(in super::super) fn protected(&self) -> bool {
+            false
         }
 
         /// These stores have no call that only adds, so looking first is as
