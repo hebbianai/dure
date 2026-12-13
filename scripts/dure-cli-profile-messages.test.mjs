@@ -18,7 +18,7 @@ function run(rest, overrides = {}) {
   }));
   const result = runProfileMessages(rest, {
     backend: backend(), profiles, environment: {}, isTty: true, readLine: async () => "build.example.test",
-    stdout: (text) => output.push(text), request, ...overrides,
+    stdout: (text) => output.push(text), platform: "linux", ...overrides, request,
   });
   return { result, output, request };
 }
@@ -112,7 +112,6 @@ describe("dure profiles messages", () => {
 
   it("says why the backend took no consent, for every refusal it has", async () => {
     for (const [remote, code] of [
-      ["client_link_consent_declined", "profile_messages_declined"],
       ["client_link_consent_busy", "profile_messages_busy"],
       ["client_link_consent_paused", "profile_messages_paused"],
       ["client_link_consent_unavailable", "profile_messages_unavailable"],
@@ -142,16 +141,43 @@ describe("dure profiles messages", () => {
       .toThrow("This computer's backend refused it (backend_operation_unsupported). Nothing was changed.");
   });
 
-  it("after the prompt showed, says what the person answered", async () => {
+  it("after the prompt showed, says what the person answered, or that the prompt may still be open", async () => {
+    const unknown = "The prompt with code 0377 may still be open: confirming it records the consent, and cancelling " +
+      "it changes nothing. See the result with dure profiles messages build-box.";
     for (const [remote, code, message] of [
       ["client_link_consent_declined", "profile_messages_declined", "You didn't confirm on this Mac's prompt. Nothing was changed."],
-      ["client_link_ask_unknown", "profile_messages_ask_unknown",
-        "This computer's backend has no record of this command's prompt any more. Nothing was changed."],
+      ["client_link_consent_unavailable", "profile_messages_unavailable", /^This Mac can't show its confirmation prompt now/],
+      ["client_link_ask_unknown", "profile_messages_outcome_unknown", unknown],
+      ["backend_busy", "profile_messages_outcome_unknown", unknown],
     ]) {
       const late = run(["build-box", "on"], { request: refusing("client_link.consent.wait", remote) });
       await expect(late.result).rejects.toMatchObject({ code, message });
       expect(late.output.join("")).toMatch(/^This command's code: 0377\n/);
     }
+    const lost = run(["build-box", "on"], { request: vi.fn(async (_profile, { operation }) => {
+      if (operation === "client_link.consents") return { result: { asks: "presence", consents: [] } };
+      if (operation === "client_link.consent.ask") return { result: { askId: "a".repeat(32), code: "0377" } };
+      throw new BackendTransportError("backend_transport_unavailable");
+    }) });
+    await expect(lost.result).rejects.toMatchObject({ code: "profile_messages_outcome_unknown", message: unknown });
+  });
+
+  it("says a prompt declined at once closed, not that none opened", async () => {
+    const instant = run(["build-box", "on"], { request: refusing("client_link.consent.ask", "client_link_consent_declined") });
+    await expect(instant.result).rejects.toMatchObject({
+      code: "profile_messages_declined", message: "This Mac's prompt closed at once without a pass. Nothing was changed.",
+    });
+    expect(instant.output).toEqual([]);
+  });
+
+  it("on a Mac, a failure before asking says no prompt was opened", async () => {
+    const failing = () => vi.fn(async () => {
+      throw new BackendTransportError("backend_transport_unavailable");
+    });
+    const mac = run(["build-box", "on"], { platform: "darwin", request: failing() });
+    await expect(mac.result).rejects.toThrow(new RegExp(`${NO_PROMPT.replace(/[.;']/g, "\\$&")}$`));
+    const linux = run(["build-box", "on"], { platform: "linux", request: failing() });
+    await expect(linux.result).rejects.not.toThrow(/No prompt was opened/);
   });
 
   it("never shows a code for a prompt this command didn't open", async () => {

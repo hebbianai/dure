@@ -74,8 +74,6 @@ const REFUSALS = {
   client_link_consent_paused: () => ["profile_messages_paused",
     "This Mac's prompt was shown too recently. Each refusal in a row doubles the wait, up to 10 minutes. " +
     "Try again later. Nothing was changed."],
-  client_link_ask_unknown: () => ["profile_messages_ask_unknown",
-    "This computer's backend has no record of this command's prompt any more. Nothing was changed."],
   client_link_consent_unavailable: () => ["profile_messages_unavailable",
     "This Mac can't show its confirmation prompt now: nobody may be logged in at its screen, or it has no " +
     "password set. Nothing was changed."],
@@ -119,12 +117,28 @@ function beforeAnyPrompt(error) {
   return Object.assign(new Error(`${message} ${NO_PROMPT}`), { code: error?.code ?? "profile_messages_refused" });
 }
 
+/** The answers after which nothing can have changed. */
+const KNOWN_ENDINGS = new Set(["profile_messages_declined", "profile_messages_unavailable", "profile_messages_store_failed"]);
+
+/** A failure after this command showed its prompt's code: unless the backend
+ * said how the prompt ended, the prompt may still be open. */
+function afterThePrompt(error, code, profileId) {
+  if (KNOWN_ENDINGS.has(error?.code)) return error;
+  return refusal(`The prompt with code ${code} may still be open: confirming it records the consent, and ` +
+    `cancelling it changes nothing. See the result with dure profiles messages ${profileId}.`,
+  "profile_messages_outcome_unknown");
+}
+
 /** Has the backend show its prompt; the code and the ask once it is showing. */
 async function askAtThePrompt(backend, request, profileId, scope) {
   let asked;
   try {
     asked = await call(backend, request, "client_link.consent.ask", { schemaVersion: 1, profileId, scope });
   } catch (error) {
+    // A prompt the person or the system declined at once did show, briefly.
+    if (error?.code === "profile_messages_declined") {
+      throw refusal("This Mac's prompt closed at once without a pass. Nothing was changed.", error.code);
+    }
     throw beforeAnyPrompt(error);
   }
   if (!/^\d{4}$/.test(asked?.code ?? "") || typeof asked?.askId !== "string") {
@@ -178,7 +192,7 @@ async function typedHost(profileId, reach, { profiles, environment, isTty, readL
 export async function runProfileMessages(rest, {
   backend, profiles, environment = process.env, isTty = Boolean(process.stdin.isTTY && process.stdout.isTTY),
   readLine, stdout = (text) => process.stdout.write(text),
-  request = performBackendProfileRequest,
+  request = performBackendProfileRequest, platform = process.platform,
 }) {
   const { profileId, action, scope } = parseProfileMessagesArgs(rest);
   if (action === "off") {
@@ -192,14 +206,24 @@ export async function runProfileMessages(rest, {
     return 0;
   }
   const reach = reachOf(scope);
-  const { asks } = await call(backend, request, "client_link.consents", { schemaVersion: 1 });
+  let asks;
+  try {
+    ({ asks } = await call(backend, request, "client_link.consents", { schemaVersion: 1 }));
+  } catch (error) {
+    // On a Mac this command would have asked at the prompt.
+    throw platform === "darwin" ? beforeAnyPrompt(error) : error;
+  }
   const body = { schemaVersion: 1, profileId, scope };
   if (asks === "presence") {
     const { askId, code } = await askAtThePrompt(backend, request, profileId, scope);
     stdout(`This command's code: ${code}\n` +
       `Confirm this Mac's prompt only if it shows code ${code}, and cancel any other. ` +
       "Nothing changes until you confirm.\n");
-    await call(backend, request, "client_link.consent.wait", { schemaVersion: 1, askId });
+    try {
+      await call(backend, request, "client_link.consent.wait", { schemaVersion: 1, askId });
+    } catch (error) {
+      throw afterThePrompt(error, code, profileId);
+    }
   } else {
     body.typedHost = await typedHost(profileId, reach, { profiles, environment, isTty, readLine });
     await call(backend, request, "client_link.consent.put", body);

@@ -40,6 +40,7 @@
 
 use std::fmt::Write as _;
 use std::path::Path;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -75,6 +76,13 @@ const PROMPT_OPEN_AT_MOST: Duration =
 /// How long `consent.ask` gives the system to answer at once, as it does
 /// when it can't show a prompt, before it says the prompt is showing.
 const SHOWING_AFTER: Duration = Duration::from_millis(300);
+
+/// Which came first for a prompt: `ask` handing out its code, or the prompt
+/// ending as one that couldn't be shown. Whichever wins decides how an
+/// ending that isn't a pass is counted.
+const UNDECIDED: u8 = 0;
+const CODE_HANDED_OUT: u8 = 1;
+const ENDED_UNSHOWN: u8 = 2;
 
 const WIRE: CapabilityWire = CapabilityWire {
     schema_version: CLIENT_LINK_SCHEMA_VERSION_V1,
@@ -201,6 +209,8 @@ impl Prompt {
         let ask_id = random_id()?;
         let words = prompt_words(&destination, request.scope, &code, &self.asker.languages());
         let (tell, answer) = watch::channel(None);
+        let shown = Arc::new(AtomicU8::new(UNDECIDED));
+        let decided = Arc::clone(&shown);
         *self.latest.lock().unwrap_or_else(PoisonError::into_inner) = Some(Ask {
             id: ask_id.clone(),
             answer: answer.clone(),
@@ -224,10 +234,23 @@ impl Prompt {
                 .await
                 .unwrap_or(Err(PresenceError::Unavailable));
             let ended_at = clock().unwrap_or(now);
+            // An ending that isn't a pass counts as a refusal, unless the
+            // system said it couldn't show the prompt before `ask` handed
+            // out its code. After that, the prompt was on the screen, however
+            // it ended.
+            let unshown = matches!(said, Err(PresenceError::Busy | PresenceError::Unavailable))
+                && decided
+                    .compare_exchange(
+                        UNDECIDED,
+                        ENDED_UNSHOWN,
+                        Ordering::AcqRel,
+                        Ordering::Acquire,
+                    )
+                    .is_ok();
             let ended = match said {
                 Ok(()) => ClientLinkPromptPauseV1::passed(ended_at),
-                Err(PresenceError::Cancelled | PresenceError::Failed) => claim.refused(ended_at),
-                Err(PresenceError::Busy | PresenceError::Unavailable) => claim.not_shown(ended_at),
+                Err(_) if unshown => claim.not_shown(ended_at),
+                Err(_) => claim.refused(ended_at),
             };
             // Should this fail, the claim stays: a longer pause, never a
             // shorter one.
@@ -258,6 +281,28 @@ impl Prompt {
             if let Some(Err(unanswered)) = answered {
                 return Err(unanswered.error());
             }
+        }
+        if shown
+            .compare_exchange(
+                UNDECIDED,
+                CODE_HANDED_OUT,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_err()
+        {
+            // The system said it couldn't show the prompt just now; its
+            // answer follows.
+            let answered = early
+                .wait_for(Option::is_some)
+                .await
+                .map(|answered| answered.clone())
+                .ok()
+                .flatten();
+            return Err(match answered {
+                Some(Err(unanswered)) => unanswered.error(),
+                _ => refused(PresenceError::Unavailable),
+            });
         }
         Ok(json!({
             "schemaVersion": CLIENT_LINK_SCHEMA_VERSION_V1,

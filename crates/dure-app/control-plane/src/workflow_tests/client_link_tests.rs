@@ -428,6 +428,30 @@ async fn the_pause_grows_with_refusals_and_a_pass_ends_the_run() {
     assert!(pause.holds_at(clock().unwrap()));
 }
 
+/// Once `ask` handed out the code the prompt was on the screen, so any
+/// ending other than a pass counts as a refusal: a late "couldn't show it",
+/// as when the system's own prompt process is stopped, keeps the claim and
+/// its pause.
+#[tokio::test]
+async fn a_prompt_that_ends_unshown_after_its_code_was_given_counts_as_refused() {
+    let (_root, mut state, _, _) = fixture(Vec::new()).await;
+    profiles(&state);
+    for late in [PresenceError::Unavailable, PresenceError::Busy] {
+        pause_ends(&state, 0).await;
+        state.consent_asking = shows(&slow(Err(late), 600));
+        let asked_for = ask(&state, "remote-a", "introduced").await.unwrap();
+        wait(&state, &asked_for).await.unwrap_err();
+        let pause = state
+            .store
+            .client_link_prompt_pause()
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(pause.in_a_row, 1, "{late:?}");
+        assert!(pause.holds_at(clock().unwrap()), "{late:?}");
+    }
+}
+
 /// A pause stamped further ahead than any prompt could have set, as after
 /// the clock moved back, costs at most one pause.
 #[tokio::test]

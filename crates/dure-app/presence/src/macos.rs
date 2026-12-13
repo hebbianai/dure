@@ -9,7 +9,7 @@ use objc2::runtime::{AnyObject, Bool};
 use objc2_foundation::{
     NSArray, NSDictionary, NSError, NSGlobalDomain, NSString, NSURL, NSUserDefaults, ns_string,
 };
-use objc2_local_authentication::{LAContext, LAError, LAPolicy};
+use objc2_local_authentication::{LAContext, LAError, LAErrorDomain, LAPolicy};
 
 use super::{Languages, PresenceError};
 
@@ -56,8 +56,12 @@ fn ask_in(
 ) -> Result<(), PresenceError> {
     let (answer, answered) = mpsc::sync_channel(1);
     let reply = RcBlock::new(move |passed: Bool, error: *mut NSError| {
-        // SAFETY: the system passes null or an error that lives for this call.
-        let code = unsafe { error.as_ref() }.map(|error| error.code());
+        // SAFETY: the system passes null or an error that lives for this
+        // call; the domain is a constant of the framework.
+        let code = unsafe { error.as_ref() }.map(|error| {
+            let ours = error.domain().isEqualToString(unsafe { LAErrorDomain });
+            ours.then(|| error.code())
+        });
         let _ = answer.try_send(outcome(passed.as_bool(), code));
     });
     // SAFETY: the block owns only a channel sender, which may be used from the
@@ -85,13 +89,15 @@ fn ask_in(
 }
 
 /// Only a pass without an error is a person.
-fn outcome(passed: bool, code: Option<isize>) -> Result<(), PresenceError> {
-    match code.map(LAError) {
+/// `code` is `Some(None)` for an error from outside LocalAuthentication,
+/// whose code means nothing here.
+fn outcome(passed: bool, code: Option<Option<isize>>) -> Result<(), PresenceError> {
+    match code.map(|code| code.map(LAError)) {
         None if passed => Ok(()),
-        Some(LAError::UserCancel | LAError::SystemCancel | LAError::AppCancel) => {
+        Some(Some(LAError::UserCancel | LAError::SystemCancel | LAError::AppCancel)) => {
             Err(PresenceError::Cancelled)
         }
-        Some(LAError::AuthenticationFailed) => Err(PresenceError::Failed),
+        Some(Some(LAError::AuthenticationFailed)) => Err(PresenceError::Failed),
         _ => Err(PresenceError::Unavailable),
     }
 }
@@ -130,8 +136,13 @@ mod tests {
             ),
             (false, Some(LAError(-9999)), PresenceError::Unavailable),
         ] {
-            let answer = outcome(passed, code.map(|code| code.0));
+            let answer = outcome(passed, code.map(|code| Some(code.0)));
             assert_eq!(answer.unwrap_err(), expected, "{passed} {code:?}");
+        }
+        // Another domain's code means nothing here, even one that reads as
+        // a cancel in LocalAuthentication's, and never a pass.
+        for passed in [true, false] {
+            assert_eq!(outcome(passed, Some(None)), Err(PresenceError::Unavailable));
         }
     }
 
