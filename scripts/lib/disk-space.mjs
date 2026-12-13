@@ -79,6 +79,15 @@ export const DEFAULT_LOCAL_CACHE_BUDGET_BYTES = 600 * GIB;
  * single-package budget, and `buildStorageClass` fails closed on the old name
  * instead of silently under-booking.
  *
+ * `ios-release` is the App Store build of the phone app
+ * (`ios-app-store-build.mjs`): one release build for one target. It was asked
+ * `mobile`'s 35GiB, which also admits the debug device build and the mobile
+ * Rust gate. A fresh build of 0.1.10 left 2.74GiB (2026-12-13): 2.45 in
+ * mobile/src-tauri/target, 0.12 in Xcode's DerivedData, 0.11 for the library
+ * Xcode links and 0.06 for the archive and the IPA. Free space was not sampled
+ * while it ran, so 6GiB leaves a little more than the same again for what it
+ * writes and removes in between.
+ *
  * `cargoWorkspaces` lists only the workspaces a class is known to build. A
  * rebuild is credited the warm output already in their target directories
  * (`buildStorageRequestBytes`); a workspace missing from the list is never
@@ -87,6 +96,7 @@ export const BUILD_STORAGE_CLASSES = Object.freeze({
   frontend: storageClass(10 * GIB, []),
   cli: storageClass(4 * GIB, ["crates/dure-app"]),
   mobile: storageClass(35 * GIB, ["mobile/src-tauri"]),
+  "ios-release": storageClass(6 * GIB, ["mobile/src-tauri"]),
   full: storageClass(50 * GIB, ["hmux", "src-tauri", "crates/dure-app"]),
   qa: storageClass(50 * GIB, [
     "hmux", "src-tauri", "crates/dure-app", "mobile/src-tauri",
