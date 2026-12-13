@@ -122,7 +122,7 @@ export async function sendToClient({
       case "client_outbox_client_unknown":
         throw refusal("No computer with that ID takes messages from this backend.", "client_outbox_client_unknown");
       case "client_outbox_full":
-        throw refusal("Too many messages wait for that computer, or from this agent. Send again once the computer has read them.", "client_outbox_full");
+        throw refusal("As many messages as may wait already wait: for that agent, for that computer, or from this agent. They leave the outbox as that computer reads them, or after 7 days.", "client_outbox_full");
       case "client_outbox_sender_unknown":
         throw refusal("This backend doesn't know the agent this process runs as, which the message comes from.", "client_outbox_sender_unknown");
       default:

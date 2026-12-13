@@ -259,24 +259,72 @@ async fn count(
     Ok(u32::try_from(count).unwrap_or(u32::MAX))
 }
 
+/// Forgets the oldest settled rows of a computer, or of a sender, past its
+/// row bound, so a new message always has room once nothing waits.
+async fn make_room(
+    connection: &mut SqliteConnection,
+    column: Column,
+    value: &str,
+    bound: u32,
+) -> Result<(), DomainStoreErrorV1> {
+    let (rows, settled) = match column {
+        Column::Client => (ROWS_FOR_CLIENT, OLDEST_SETTLED_FOR_CLIENT),
+        Column::Sender => (ROWS_FROM_SENDER, OLDEST_SETTLED_FROM_SENDER),
+    };
+    let present = count(connection, rows, &[value]).await?;
+    if present < bound {
+        return Ok(());
+    }
+    sqlx::query(settled)
+        .bind(value)
+        .bind(i64::from(present - bound + 1))
+        .execute(&mut *connection)
+        .await
+        .map_err(|error| map_sqlx("make_room_client_outbox", error))?;
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+enum Column {
+    Client,
+    Sender,
+}
+
+const OLDEST_SETTLED_FOR_CLIENT: &str = "DELETE FROM client_outbox_entries WHERE entry_id IN \
+    (SELECT entry_id FROM client_outbox_entries WHERE client_id = ?1 AND state != 'queued' \
+    ORDER BY settled_at_ms, sequence LIMIT ?2)";
+const OLDEST_SETTLED_FROM_SENDER: &str = "DELETE FROM client_outbox_entries WHERE entry_id IN \
+    (SELECT entry_id FROM client_outbox_entries WHERE sender_agent_id = ?1 AND state != 'queued' \
+    ORDER BY settled_at_ms, sequence LIMIT ?2)";
+
 /// Whether one more entry from `sender` for `recipient` on `client_id` would
-/// pass a bound.
+/// pass a waiting bound, after making room among settled rows.
 async fn full(
     connection: &mut SqliteConnection,
     client_id: &str,
     recipient: &str,
     sender: &str,
 ) -> Result<bool, DomainStoreErrorV1> {
+    make_room(
+        connection,
+        Column::Client,
+        client_id,
+        CLIENT_OUTBOX_MAX_ROWS_PER_CLIENT_V1,
+    )
+    .await?;
+    make_room(
+        connection,
+        Column::Sender,
+        sender,
+        CLIENT_OUTBOX_MAX_ROWS_PER_SENDER_V1,
+    )
+    .await?;
     Ok(count(connection, WAITING_FOR_CLIENT, &[client_id]).await?
         >= CLIENT_OUTBOX_MAX_QUEUED_PER_CLIENT_V1
         || count(connection, WAITING_FOR_RECIPIENT, &[client_id, recipient]).await?
             >= CLIENT_OUTBOX_MAX_QUEUED_PER_RECIPIENT_V1
         || count(connection, WAITING_FROM_SENDER, &[sender]).await?
-            >= CLIENT_OUTBOX_MAX_QUEUED_PER_SENDER_V1
-        || count(connection, ROWS_FOR_CLIENT, &[client_id]).await?
-            >= CLIENT_OUTBOX_MAX_ROWS_PER_CLIENT_V1
-        || count(connection, ROWS_FROM_SENDER, &[sender]).await?
-            >= CLIENT_OUTBOX_MAX_ROWS_PER_SENDER_V1)
+            >= CLIENT_OUTBOX_MAX_QUEUED_PER_SENDER_V1)
 }
 
 impl SqliteDomainStore {
@@ -1072,47 +1120,82 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn rows_in_any_state_are_bounded_per_computer_and_sender() {
+    async fn settled_rows_are_bounded_and_never_block_a_new_message() {
         let (_root, store) = store().await;
         read(&store, LAPTOP, 0, 0).await;
-        for n in 0..CLIENT_OUTBOX_MAX_ROWS_PER_SENDER_V1 {
-            send(&store, n, "work-3", &format!("agent-{}", n % 16), 0)
-                .await
-                .unwrap();
+        let row_count = |store: &SqliteDomainStore, sql: &'static str, value: &'static str| {
+            let pool = store.pool.clone();
+            async move {
+                sqlx::query_scalar::<_, i64>(sql)
+                    .bind(value)
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap()
+            }
+        };
+        // One sender settles more than its row bound: its oldest settled
+        // rows are forgotten, and it can still send.
+        for n in 0..CLIENT_OUTBOX_MAX_ROWS_PER_SENDER_V1 + 10 {
+            send(
+                &store,
+                n,
+                "work-3",
+                &format!("agent-{}", n % 16),
+                i64::from(n),
+            )
+            .await
+            .unwrap();
             store
-                .client_outbox_settle(&settle(LAPTOP, &id(n), ClientOutboxOutcomeV1::Delivered), 0)
+                .client_outbox_settle(
+                    &settle(LAPTOP, &id(n), ClientOutboxOutcomeV1::Delivered),
+                    i64::from(n),
+                )
                 .await
                 .unwrap();
         }
         assert_eq!(
-            send(&store, 99_999, "work-3", "agent-x", 0).await,
-            Err(ClientOutboxSendRefusalV1::Full)
+            row_count(&store, ROWS_FROM_SENDER, "work-3").await,
+            i64::from(CLIENT_OUTBOX_MAX_ROWS_PER_SENDER_V1)
         );
-        // The computer's own bound is reached too, from any sender.
         assert_eq!(
-            send(&store, 99_998, "work-4", "agent-x", 0).await,
-            Err(ClientOutboxSendRefusalV1::Full)
+            state(&store, 0, 1_000).await,
+            None,
+            "the oldest settled row went first"
         );
-        // A week after they settled, the rows are forgotten and room returns.
-        send(
-            &store,
-            99_997,
-            "work-3",
-            "agent-x",
-            CLIENT_OUTBOX_ENTRY_TTL_MS_V1,
-        )
-        .await
-        .err();
-        read(&store, LAPTOP, 0, CLIENT_OUTBOX_ENTRY_TTL_MS_V1).await;
-        send(
-            &store,
-            99_996,
-            "work-3",
-            "agent-x",
-            CLIENT_OUTBOX_ENTRY_TTL_MS_V1,
-        )
-        .await
-        .unwrap();
+        // Many senders together reach the computer's bound; settled rows
+        // make room, so the computer is never blocked.
+        let mut n = 100_000;
+        for sender_index in 0..5 {
+            for _ in 0..CLIENT_OUTBOX_MAX_ROWS_PER_SENDER_V1 {
+                n += 1;
+                let agent = format!("filler-{sender_index}");
+                store
+                    .client_outbox_send(
+                        &id(n),
+                        "epoch-a",
+                        &send_to("agent-x", "hi", None),
+                        &sender(&agent),
+                        2_000,
+                    )
+                    .await
+                    .unwrap()
+                    .unwrap();
+                store
+                    .client_outbox_settle(
+                        &settle(LAPTOP, &id(n), ClientOutboxOutcomeV1::Delivered),
+                        2_000,
+                    )
+                    .await
+                    .unwrap();
+            }
+        }
+        assert!(
+            row_count(&store, ROWS_FOR_CLIENT, LAPTOP).await
+                <= i64::from(CLIENT_OUTBOX_MAX_ROWS_PER_CLIENT_V1)
+        );
+        send(&store, 999_999, "work-new", "agent-y", 3_000)
+            .await
+            .unwrap();
     }
 
     #[tokio::test]

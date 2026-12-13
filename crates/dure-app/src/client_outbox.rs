@@ -28,10 +28,12 @@ pub const CLIENT_OUTBOX_MAX_QUEUED_PER_CLIENT_V1: u32 = 256;
 pub const CLIENT_OUTBOX_MAX_QUEUED_PER_RECIPIENT_V1: u32 = 32;
 /// Entries one sending agent may have waiting, over every computer.
 pub const CLIENT_OUTBOX_MAX_QUEUED_PER_SENDER_V1: u32 = 64;
-/// Rows in any state one computer, or one sender, may have. A settled or
-/// expired row keeps where it stood, not what it said.
+/// Rows in any state one computer, or one sender, keeps. A settled or
+/// expired row keeps where it stood, not what it said, and past these the
+/// oldest settled ones are forgotten early, so settled rows never block a
+/// new message. Waiting rows stay within the waiting bounds above.
 pub const CLIENT_OUTBOX_MAX_ROWS_PER_CLIENT_V1: u32 = 1024;
-pub const CLIENT_OUTBOX_MAX_ROWS_PER_SENDER_V1: u32 = 1024;
+pub const CLIENT_OUTBOX_MAX_ROWS_PER_SENDER_V1: u32 = 256;
 /// Computers that may be linked at once; a new one past this is refused.
 pub const CLIENT_OUTBOX_MAX_CLIENTS_V1: u32 = 32;
 /// An entry this close to expiring is no longer handed out, so a computer
@@ -145,7 +147,7 @@ impl ClientOutboxSenderV1 {
 /// What an entry carries. A reader names the kinds it accepts; an entry of
 /// another kind is settled `unsupported` for it instead of being sent.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ClientOutboxContentV1 {
     Message { text: String },
 }
@@ -439,7 +441,8 @@ pub enum ClientOutboxSendRefusalV1 {
     ClientAmbiguous,
     /// The named computer isn't linked.
     ClientUnknown,
-    /// The computer, its agent, or the sender has as many entries as it may.
+    /// As many entries as may wait already wait: for that agent, for that
+    /// computer, or from this sender.
     Full,
 }
 

@@ -2626,6 +2626,39 @@ mod tests {
     }
 
     #[test]
+    fn a_parent_client_is_recorded_inert_and_binds_the_plan_token() {
+        let absent = create_agent_spawn_plan_v1(draft()).unwrap();
+        let mut linked = draft();
+        linked.request.parent_client = Some(AgentSpawnParentClientV1 {
+            client_id: "computer-0123456789".into(),
+            agent_id: AgentIdV1::new("agent-on-the-computer").unwrap(),
+        });
+        let linked = create_agent_spawn_plan_v1(linked).unwrap();
+        // An absent link stays out of the hash, so existing plans keep their
+        // tokens.
+        assert_eq!(
+            absent.plan_token.as_str(),
+            "sha256:86c1d20b95b068995c144845e8412f718a18493528b6d140ede705e6ae681b08"
+        );
+        assert_ne!(linked.plan_token, absent.plan_token);
+        let document = serde_json::to_value(&linked).unwrap();
+        assert_eq!(
+            document["request"]["parentClient"],
+            json!({ "clientId": "computer-0123456789", "agentId": "agent-on-the-computer" })
+        );
+        assert_eq!(
+            serde_json::from_value::<AgentSpawnPlanV1>(document).unwrap(),
+            linked
+        );
+        let mut invalid = draft();
+        invalid.request.parent_client = Some(AgentSpawnParentClientV1 {
+            client_id: "Laptop".into(),
+            agent_id: AgentIdV1::new("agent-on-the-computer").unwrap(),
+        });
+        assert!(create_agent_spawn_plan_v1(invalid).is_err());
+    }
+
+    #[test]
     fn send_delivery_binds_the_plan_token_and_leaves_existing_tokens_unchanged() {
         let mut terminal = draft();
         terminal.request.interaction_preference =

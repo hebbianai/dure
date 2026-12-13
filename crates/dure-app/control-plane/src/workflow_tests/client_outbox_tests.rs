@@ -218,24 +218,33 @@ async fn reads_take_the_outbox_pool_not_the_request_slots() {
         state.slots_for("client_outbox.send"),
         &state.request_slots
     ));
+    // Four reads hold the pool; a fifth finds no slot.
+    let held: Vec<_> = (0..dure_app::CLIENT_OUTBOX_MAX_HELD_READS_V1)
+        .map(|_| Arc::clone(read_slots).try_acquire_owned().unwrap())
+        .collect();
+    assert!(Arc::clone(read_slots).try_acquire_owned().is_err());
+    assert!(Arc::clone(&state.request_slots).try_acquire_owned().is_ok());
+    drop(held);
 }
 
-/// A computer has one read waiting at a time: another of its reads answers
-/// at once, and the waiting one still gets the next message.
+/// A computer has one read waiting: a newer read takes the place, the older
+/// one answers at once, and the newer one gets the next message.
 #[tokio::test]
-async fn a_computer_has_one_read_waiting_at_a_time() {
+async fn a_newer_read_takes_over_from_the_waiting_one() {
     let (_root, state, _, _) = fixture(Vec::new()).await;
     known_agent(&state, "agent-work", "project-one").await;
     outbox_request(&state, "client_outbox.read", read_body(0))
         .await
         .unwrap();
-    let (waiting, (second, elapsed), sent) = tokio::join!(
-        outbox_request(&state, "client_outbox.read", read_body(20_000)),
+    let started = Instant::now();
+    let ((older, older_elapsed), newer, sent) = tokio::join!(
         async {
-            tokio::time::sleep(Duration::from_millis(100)).await;
-            let started = Instant::now();
             let page = outbox_request(&state, "client_outbox.read", read_body(20_000)).await;
             (page, started.elapsed())
+        },
+        async {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            outbox_request(&state, "client_outbox.read", read_body(20_000)).await
         },
         async {
             tokio::time::sleep(Duration::from_millis(400)).await;
@@ -247,10 +256,13 @@ async fn a_computer_has_one_read_waiting_at_a_time() {
             .await
         }
     );
-    assert_eq!(second.unwrap()["entries"], json!([]));
-    assert!(elapsed < Duration::from_millis(300), "{elapsed:?}");
+    assert_eq!(older.unwrap()["entries"], json!([]));
+    assert!(
+        older_elapsed < Duration::from_millis(350),
+        "{older_elapsed:?}"
+    );
     assert_eq!(
-        waiting.unwrap()["entries"][0]["entryId"],
+        newer.unwrap()["entries"][0]["entryId"],
         sent.unwrap()["entryId"]
     );
 }
@@ -320,4 +332,59 @@ async fn a_full_page_fits_the_response_bound_with_its_envelope() {
     );
     let bytes = serde_json::to_vec(&response).unwrap().len();
     assert!(bytes <= 256 * 1024, "{bytes}");
+}
+
+/// A Run started by an agent on a computer records that agent as its
+/// `parentClient`: validated, kept in the Run's request and inert. A
+/// computer ID that isn't one is refused.
+#[tokio::test]
+async fn a_run_records_a_parent_client_and_nothing_follows_it_yet() {
+    let (_root, state, _, _) = fixture(Vec::new()).await;
+    let repository = crate::workspace_git::tests::repository().await;
+    register_project(
+        &state.projects_catalog_path,
+        "client-project".into(),
+        "Client fixture".into(),
+        repository
+            .path()
+            .canonicalize()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .into(),
+    )
+    .unwrap();
+    let authority = BackendRequestAuthority {
+        backend_id: state.descriptor.backend_id.clone(),
+        generation: state.descriptor.generation.clone(),
+    };
+    let body = |client_id: &str| {
+        json!({
+            "schemaVersion": 1,
+            "idempotencyKey": format!("remote-child-{client_id}"),
+            "projectId": "client-project",
+            "providerId": "codex",
+            "agentName": "remote-child",
+            "worktree": { "kind": "project_root" },
+            "promptDigest": null,
+            "parentClient": { "clientId": client_id, "agentId": "agent-on-the-computer" },
+        })
+    };
+    let preview = preview_agent_spawn(&state, &authority, &body("computer-0123456789"))
+        .await
+        .unwrap();
+    assert_eq!(
+        preview["receipt"]["plan"]["request"]["parentClient"],
+        json!({ "clientId": "computer-0123456789", "agentId": "agent-on-the-computer" })
+    );
+    assert!(
+        preview["receipt"]["plan"]["request"]
+            .get("parentAgent")
+            .is_none()
+    );
+    assert!(
+        preview_agent_spawn(&state, &authority, &body("Laptop"))
+            .await
+            .is_err()
+    );
 }

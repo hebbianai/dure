@@ -12,8 +12,9 @@
 //! This backend never connects to a computer and runs nothing a computer
 //! sends: a read and a settlement change only this outbox.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, PoisonError};
 use std::time::Duration;
 
@@ -44,7 +45,14 @@ pub(crate) const SETTLE: &str = "client_outbox.settle";
 pub(crate) struct OutboxRuntime {
     changes: Notify,
     read_slots: Arc<Semaphore>,
-    held: StdMutex<BTreeSet<String>>,
+    held: StdMutex<BTreeMap<String, Holder>>,
+    generations: AtomicU64,
+}
+
+/// The read a computer has waiting now.
+struct Holder {
+    generation: u64,
+    released: Arc<Notify>,
 }
 
 impl Default for OutboxRuntime {
@@ -52,7 +60,8 @@ impl Default for OutboxRuntime {
         Self {
             changes: Notify::new(),
             read_slots: Arc::new(Semaphore::new(CLIENT_OUTBOX_MAX_HELD_READS_V1)),
-            held: StdMutex::new(BTreeSet::new()),
+            held: StdMutex::new(BTreeMap::new()),
+            generations: AtomicU64::new(0),
         }
     }
 }
@@ -63,29 +72,57 @@ impl OutboxRuntime {
         &self.read_slots
     }
 
-    /// Marks that `client_id` has a read waiting, unless one already does.
-    fn hold(&self, client_id: &str) -> Option<HeldRead<'_>> {
-        let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
-        held.insert(client_id.to_owned()).then(|| HeldRead {
+    /// Makes this read the one `client_id` has waiting. A read it already
+    /// had is told to answer now: its connection may be gone, and a
+    /// computer that reads again must not wait behind it.
+    fn hold(&self, client_id: &str) -> HeldRead<'_> {
+        let generation = self.generations.fetch_add(1, Ordering::Relaxed);
+        let released = Arc::new(Notify::new());
+        let previous = self
+            .held
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(
+                client_id.to_owned(),
+                Holder {
+                    generation,
+                    released: Arc::clone(&released),
+                },
+            );
+        if let Some(previous) = previous {
+            previous.released.notify_one();
+        }
+        HeldRead {
             runtime: self,
             client_id: client_id.to_owned(),
-        })
+            generation,
+            released,
+        }
     }
 }
 
-/// One computer's waiting read; dropping it lets the next one wait.
+/// One computer's waiting read. Dropping it frees the place, unless a newer
+/// read took it.
 struct HeldRead<'a> {
     runtime: &'a OutboxRuntime,
     client_id: String,
+    generation: u64,
+    released: Arc<Notify>,
 }
 
 impl Drop for HeldRead<'_> {
     fn drop(&mut self) {
-        self.runtime
+        let mut held = self
+            .runtime
             .held
             .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&self.client_id);
+            .unwrap_or_else(PoisonError::into_inner);
+        if held
+            .get(&self.client_id)
+            .is_some_and(|holder| holder.generation == self.generation)
+        {
+            held.remove(&self.client_id);
+        }
     }
 }
 
@@ -207,8 +244,8 @@ async fn sender(
 /// Reads a computer's page. When nothing waits, it waits up to `waitMs`,
 /// reading again after each send, until an entry comes or the time is up.
 /// Each wait is armed before the read it follows, so no send is missed. A
-/// computer has at most one read waiting: another of its reads answers at
-/// once.
+/// computer has one read waiting: a newer read of it takes the place, and
+/// the older one answers at once.
 async fn read(
     state: &ServiceState,
     request: ClientOutboxReadRequestV1,
@@ -229,14 +266,11 @@ async fn read(
         if !page.entries.is_empty() || Instant::now() >= deadline {
             return encode(&page);
         }
-        if held.is_none() {
-            held = state.client_outbox.hold(&request.client.client_id);
-            if held.is_none() {
-                return encode(&page);
-            }
-        }
-        if tokio::time::timeout_at(deadline, changed).await.is_err() {
-            return encode(&page);
+        let held = held.get_or_insert_with(|| state.client_outbox.hold(&request.client.client_id));
+        tokio::select! {
+            () = &mut changed => {}
+            () = held.released.notified() => return encode(&page),
+            () = tokio::time::sleep_until(deadline) => return encode(&page),
         }
     }
 }
@@ -254,7 +288,9 @@ fn refused(refusal: ClientOutboxSendRefusalV1) -> BackendDispatchError {
             error.with_message("no linked computer has that ID")
         }
         ClientOutboxSendRefusalV1::Full => error
-            .with_message("too many messages wait for that computer, or from this agent")
+            .with_message(
+                "as many messages as may wait already wait: for that agent, for that computer, or from this agent",
+            )
             .with_disposition(BackendFailureDispositionV1::RetrySame),
     }
 }
