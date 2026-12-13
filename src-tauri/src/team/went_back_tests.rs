@@ -359,3 +359,67 @@ fn a_message_signed_on_a_history_kept_beside_the_log_is_judged_on_it() {
         super::super::messages::Shown::Signed { .. }
     ));
 }
+
+/// The lead's ruling on #1402: apps that decide at once give a host back
+/// what it lost about once each entry, not once each app. Eight apps decide
+/// in the same moment, and each sends from its own thread, beginning apart
+/// as the delay from each device's key spreads them. The host ends with
+/// exactly the lost entries, in order, once; and it is asked to take each of
+/// them about once.
+///
+/// The apps here share one record and one device, so the test spreads their
+/// beginnings itself. Apps that began in the very same instant and went at
+/// the same pace would each send every entry: each asks whether the host has
+/// it before any of them gave it.
+#[test]
+fn apps_that_decide_at_once_give_a_host_back_its_entries_about_once() {
+    const APPS: usize = 8;
+    const LOST: usize = 10;
+    let mut organization = Organization::new();
+    let_in(&mut organization, LOST);
+    let kept = organization.member.kept.clone();
+    let host = LogHost::new(organization.id(), &organization.log, 50);
+    on(&organization.member, &host).follow(&kept).unwrap();
+    host.put_back(&organization.log[..2]);
+    let apps: Vec<DeviceClient> = (0..APPS)
+        .map(|_| {
+            quit(&organization.member.organizations);
+            let app = on(&organization.member, &host);
+            app.follow(&kept).unwrap();
+            app
+        })
+        .collect();
+    host.changes();
+
+    std::thread::scope(|scope| {
+        for (nth, app) in apps.iter().enumerate() {
+            let kept = &kept;
+            scope.spawn(move || {
+                std::thread::sleep(Duration::from_millis(40) * nth as u32);
+                loop {
+                    match app.send_back(kept, later()) {
+                        Ok(SendBack::Done) => break,
+                        Ok(SendBack::Sent(_) | SendBack::Stopped) => {
+                            let _ = app.follow(kept);
+                        }
+                        other => panic!("{other:?}"),
+                    }
+                }
+            });
+        }
+    });
+
+    assert_eq!(host.log(), organization.log);
+    let extends = host
+        .changes()
+        .into_iter()
+        .filter(|asked| matches!(asked, Asked::Extend(_)))
+        .count();
+    assert!(
+        (LOST..=LOST + 2 * APPS).contains(&extends),
+        "{extends} commands for {LOST} entries"
+    );
+    for app in &apps {
+        assert_eq!(app.restored(&kept).unwrap(), None);
+    }
+}
