@@ -18,7 +18,7 @@ esac"#
     ))
 }
 
-fn check(ssh: &SystemSsh, host: &InventoryHost) -> Result<(), String> {
+fn check(ssh: &SystemSsh, host: &InventoryHost) -> Result<KeyRoute, String> {
     ssh.require_saved_destination(host, &PAIRING, None)
 }
 
@@ -32,7 +32,7 @@ printf 'user dev\nhostname db.example\nport 2222\ncanonicalizehostname false\n'"
     check(&ssh, &alias()).unwrap();
 
     let asked = std::fs::read_to_string(directory.path().join("argv")).unwrap();
-    let pairing = ssh.command(&alias(), &PAIRING, None).unwrap();
+    let pairing = ssh.command(&alias(), &PAIRING, None, None).unwrap();
     let expected: Vec<String> = std::iter::once("-G".to_owned())
         .chain(
             pairing
@@ -41,6 +41,20 @@ printf 'user dev\nhostname db.example\nport 2222\ncanonicalizehostname false\n'"
         )
         .collect();
     assert_eq!(asked.lines().collect::<Vec<_>>(), expected);
+}
+
+#[test]
+fn the_key_is_checked_where_the_ssh_config_would_skip_that() {
+    let (_directory, ssh) = printing(
+        "user dev\nhostname db.example\nport 2222\nnohostauthenticationforlocalhost yes\n",
+    );
+    assert_eq!(
+        check(&ssh, &alias()).unwrap().checks,
+        ["NoHostAuthenticationForLocalhost=no"]
+    );
+    let (_directory, ssh) =
+        printing("user dev\nhostname db.example\nport 2222\nnohostauthenticationforlocalhost no\n");
+    assert!(check(&ssh, &alias()).unwrap().checks.is_empty());
 }
 
 #[test]
@@ -189,14 +203,59 @@ fn openssh_that_cannot_say_where_the_alias_leads_refuses() {
 }
 
 #[test]
-fn explicit_coordinates_and_an_expired_exchange_ask_nothing() {
+fn explicit_coordinates_are_asked_without_the_ssh_config() {
+    let (directory, ssh) = wrapper(
+        r#"printf '%s\n' "$@" > "$(dirname "$0")/argv"
+printf 'user dev\nhostname db.example\nport 2222\nuserknownhostsfile /k/known_hosts\n'"#,
+    );
+
+    let route = check(&ssh, &host(SshInvocation::Explicit)).unwrap();
+    let known_host = route.known_host;
+
+    assert!(route.checks.is_empty());
+    assert_eq!(known_host.entry, "[db.example]:2222");
+    assert_eq!(known_host.user_files, [PathBuf::from("/k/known_hosts")]);
+    assert_eq!(
+        known_host.connect.to_string(),
+        "ssh -F none -o StrictHostKeyChecking=ask -o BatchMode=no -o ControlPath=none \
+         -o VerifyHostKeyDNS=no -p 2222 -l dev -- db.example"
+    );
+    let asked = std::fs::read_to_string(directory.path().join("argv")).unwrap();
+    assert_eq!(
+        asked.lines().take(3).collect::<Vec<_>>(),
+        ["-G", "-F", "none"]
+    );
+}
+
+#[test]
+fn the_advice_for_explicit_coordinates_logs_in_with_the_saved_key_file() {
+    let (_directory, ssh) = wrapper(r#"printf 'user dev\nhostname db.example\nport 2222\n'"#);
+    let mut host = host(SshInvocation::Explicit);
+    host.auth = "key".into();
+    host.key_path = Some("/keys/db_ed25519".into());
+
+    let route = check(&ssh, &host).unwrap();
+
+    assert_eq!(
+        route.known_host.connect.to_string(),
+        "ssh -F none -o StrictHostKeyChecking=ask -o BatchMode=no -o ControlPath=none \
+         -o VerifyHostKeyDNS=no -p 2222 -l dev -o IdentitiesOnly=yes -i /keys/db_ed25519 -- \
+         db.example"
+    );
+}
+
+#[test]
+fn an_expired_exchange_asks_nothing() {
     let (directory, ssh) = wrapper("touch \"$(dirname \"$0\")/spawned\"");
 
-    check(&ssh, &host(SshInvocation::Explicit)).unwrap();
-    let refusal = ssh
-        .require_saved_destination(&alias(), &PAIRING, Some(Instant::now()))
-        .unwrap_err();
-
-    assert!(refusal.contains("pairing_deadline_elapsed"), "{refusal}");
+    for target in [
+        SshInvocation::Explicit,
+        SshInvocation::ConfigAlias("db-via-bastion".into()),
+    ] {
+        let refusal = ssh
+            .require_saved_destination(&host(target), &PAIRING, Some(Instant::now()))
+            .unwrap_err();
+        assert!(refusal.contains("pairing_deadline_elapsed"), "{refusal}");
+    }
     assert!(!directory.path().join("spawned").exists());
 }
