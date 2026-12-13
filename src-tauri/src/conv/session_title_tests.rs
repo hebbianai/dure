@@ -267,3 +267,22 @@ fn the_newest_window_with_a_message_titles_a_long_conversation() {
     assert_eq!(title(&says("Now the docs")).as_deref(), Some("Now the docs"));
     assert_eq!(title(&says(WAKE)).as_deref(), Some("Fix the flaky test"));
 }
+
+#[test]
+fn the_turns_below_a_title_are_those_someone_took_as_they_wrote_them() {
+    let says = |text: &str| serde_json::json!({"type": "user", "message": {"content": text}});
+    let answers = |text: &str| {
+        serde_json::json!({"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}})
+    };
+    let sent = "[dure send · from lead] Check the links.\n\nThen the images.";
+    let records = [says(&pasted(sent)), answers("All fine.\n\n- links"), says(WAKE), says(&pasted(WAKE))]
+        .map(|record| record.to_string())
+        .join("\n");
+    assert_eq!(
+        serde_json::to_value(latest_recent_turns(&records, claude_turn)).unwrap(),
+        serde_json::json!([
+            {"role": "user", "text": sent},
+            {"role": "agent", "text": "All fine.\n\n- links"}
+        ])
+    );
+}

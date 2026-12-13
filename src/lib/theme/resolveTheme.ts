@@ -146,7 +146,7 @@ const SURFACE_CURVE: Record<"dark" | "light", Partial<Record<UiTokenName, number
     // the same backdrops; see the --glass-menu comment in index.css). Derived
     // like the other glass SURFACES: static left every context/dropdown menu a
     // neutral island under a chromatic scheme (user report, 2026-08-15). Alpha
-    // (75%) stays at the consumer (MENU_SURFACE_CLASS) per the 6-hex contract.
+    // is its own token (--glass-menu-alpha) per the 6-hex contract.
     "glass-menu": 0.163,
   },
   light: {
@@ -331,7 +331,7 @@ export function resolveTheme(
     // 같은 재질)를 쓰므로 앱 안에서 이 토큰을 소비하는 표면은 없다 — 스킴
     // 정의(themeDefinition)의 일부라 파생만 유지한다.
     "glass-dialog": step(curve["glass-dialog"] ?? 0.2995),
-    // 메뉴 유리(MENU_SURFACE_CLASS bg-glass-menu/67·75). 알파는 소비자 소유.
+    // 메뉴 유리(MENU_GLASS_FILL_CLASS). 알파는 index.css --glass-menu-alpha.
     "glass-menu": step(curve["glass-menu"] ?? 0.163),
     // Pane header band. Derived like every other glass SURFACE — left static
     // it was the one neutral island under a chromatic scheme, the same way

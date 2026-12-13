@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useTeamChannels } from "@/components/team/TeamChannelsContext";
 import { useChannelsView } from "@/lib/team/channelsViewStore";
-import type { TeamListedConversation } from "@/lib/team/teamModel";
+import type { ConversationId, TeamListedConversation, TeamPlaceNotice } from "@/lib/team/teamModel";
 import { settle } from "@/lib/team/teamNotices";
 
 /** What the Channels view shows now, shared by its sidebar column and its
@@ -31,6 +31,12 @@ export function useChannelsSelection() {
 		creatingChannel: view.creatingChannel,
 		setCreatingChannel: view.setCreatingChannel,
 	};
+}
+
+/** What `conversation` says where its host tells of it as another place. */
+export function usePlaceNotice(conversation: ConversationId): TeamPlaceNotice | undefined {
+	const { listed } = useChannelsSelection();
+	return listed.find((each) => each.conversation.id === conversation)?.placeNotice;
 }
 
 /** Where the "new" line stays while a conversation is open: the read mark it

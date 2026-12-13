@@ -34,7 +34,10 @@
 
 use super::authorized_keys::{AppliedChange, AuthorizedKeysFile};
 use super::inventory::{HostTarget, InventoryHost};
-use super::system_ssh::SystemSsh;
+use super::system_ssh::{Asking, Candidates, Failure, KeyRoute, Refused, SystemSsh};
+use hmux_ssh_transport::{
+    HostKey, KnownHost, RejectedKey, host_key_type_rank, openssh_host_key_algorithms, trusted_keys,
+};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::time::Instant;
@@ -169,14 +172,26 @@ impl AuthorizedKeyInstaller for SshExecInstaller {
         .map_err(|error| format!("could not encode the install request: {error}"))?;
         let remote_arguments = [self.remote_hmux.as_str(), "pair", "apply-authorized-key"];
         // The phone is given the saved address, so the key goes there or
-        // nowhere. Revoking needs no such check: the recorded pin fences it.
-        self.ssh
+        // nowhere. Revoking needs no such check: it asks for the recorded key.
+        let route = self
+            .ssh
             .require_saved_destination(host, &remote_arguments, deadline)?;
-        let stdout =
-            self.ssh
-                .run_authenticated(host, &remote_arguments, &request, deadline, |pin| {
-                    before_mutation(pin.as_str())
-                })?;
+        let keys = keys_to_ask_for(&route.known_host)?;
+        let stdout = self
+            .ssh
+            .run_authenticated(
+                host,
+                &remote_arguments,
+                &request,
+                deadline,
+                Candidates {
+                    route: &route,
+                    keys: &keys,
+                    asking: Asking::AsThePhone,
+                },
+                |pin| before_mutation(pin.as_str()),
+            )
+            .map_err(|failure| install_refusal(&failure, &route.known_host))?;
         parse_receipt(&stdout, host).map(|receipt| receipt.installed)
     }
 
@@ -194,23 +209,165 @@ impl AuthorizedKeyInstaller for SshExecInstaller {
             entry: entry.to_string(),
         })
         .map_err(|error| format!("could not encode the revoke request: {error}"))?;
+        // A key is reported removed only by the server that proved it holds
+        // the key recorded for it.
+        let marker = entry.split_whitespace().last().unwrap_or(entry);
+        let (route, key) = self
+            .recorded_key(host, expected_host_key_fingerprint)
+            .map_err(|unchecked| unchecked.refusal(marker))?;
         let remote_arguments = [self.remote_hmux.as_str(), "pair", "remove-authorized-key"];
-        let stdout = self.ssh.run_authenticated(
-            host,
-            &remote_arguments,
-            &format!("{request}\n"),
-            None,
-            |observed| match expected_host_key_fingerprint {
-                Some(expected) if observed.as_str() != expected => Err(format!(
-                    "refusing to revoke from {} because its SSH host key changed from {expected} to {}",
-                    host.name,
-                    observed.as_str()
-                )),
-                Some(_) | None => Ok(()),
-            },
-        )?;
+        let stdout = self
+            .ssh
+            .run_authenticated(
+                host,
+                &remote_arguments,
+                &format!("{request}\n"),
+                None,
+                Candidates {
+                    route: &route,
+                    keys: std::slice::from_ref(&key),
+                    asking: Asking::ForTheKeyTried,
+                },
+                |_| Ok(()),
+            )
+            .map_err(|failure| {
+                if failure.refused.is_none() {
+                    return failure.message;
+                }
+                // ssh's own last line already ends its sentence.
+                format!(
+                    "{}. Nothing was removed there. If that server no longer has the key \
+                     recorded for it ({}), remove the line ending `{marker}` from its \
+                     authorized_keys by hand",
+                    failure.message.trim_end_matches('.'),
+                    key.fingerprint
+                )
+            })?;
         Ok(parse_receipt(&stdout, host)?.installed)
     }
+}
+
+impl SshExecInstaller {
+    /// The key recorded for `host`'s server as known_hosts holds it now,
+    /// under the name OpenSSH looks the server up by for pairing's command,
+    /// and how to reach that server. Otherwise, why it can't be checked.
+    pub(crate) fn recorded_key(
+        &self,
+        host: &InventoryHost,
+        pin: Option<&str>,
+    ) -> Result<(KeyRoute, HostKey), Unchecked> {
+        let remote_arguments = [self.remote_hmux.as_str(), "pair", "remove-authorized-key"];
+        let route = self
+            .ssh
+            .key_route(host, &remote_arguments, None)
+            .map_err(Unchecked::by_hand)?;
+        let name = &route.known_host.entry;
+        let pin = pin.ok_or_else(|| {
+            Unchecked::by_hand(format!("no host key was recorded for {}", host.name))
+        })?;
+        let trusted = trusted_keys(&route.known_host).map_err(|untrusted| Unchecked {
+            reason: untrusted.reason(name, &route.known_host),
+            remedy: Remedy::TrustAsAdvised,
+        })?;
+        let key = trusted
+            .into_iter()
+            .find(|key| key.fingerprint == pin)
+            .ok_or_else(|| Unchecked {
+                reason: format!(
+                    "the key recorded for {} ({pin}) is not among the keys known_hosts holds for \
+                     {name}",
+                    host.name
+                ),
+                remedy: Remedy::TrustTheRecordedKey,
+            })?;
+        Ok((route, key))
+    }
+}
+
+/// Why a server's recorded key can't be checked, and what lets the person
+/// remove the key from it.
+#[derive(Debug)]
+pub(crate) struct Unchecked {
+    pub(crate) reason: String,
+    remedy: Remedy,
+}
+
+#[derive(Debug)]
+enum Remedy {
+    /// Only removing the line by hand.
+    ByHand,
+    /// Trusting the server's key as the reason says, then revoking again.
+    TrustAsAdvised,
+    /// Trusting the recorded key, where the server still has it.
+    TrustTheRecordedKey,
+}
+
+impl Unchecked {
+    fn by_hand(reason: String) -> Self {
+        Self {
+            reason,
+            remedy: Remedy::ByHand,
+        }
+    }
+
+    /// The refusal to revoke from that server, for the key whose
+    /// `authorized_keys` line ends with `marker`.
+    fn refusal(&self, marker: &str) -> String {
+        let by_hand = format!("remove the line ending `{marker}` from its authorized_keys by hand");
+        let remedy = match self.remedy {
+            Remedy::ByHand => format!("If that server holds this device's key, {by_hand}"),
+            Remedy::TrustAsAdvised => {
+                format!("Or, if that server holds this device's key, {by_hand}")
+            }
+            Remedy::TrustTheRecordedKey => format!(
+                "If that server still has the key recorded for it, trust that key and revoke \
+                 again; otherwise {by_hand}"
+            ),
+        };
+        format!("{}. Nothing was removed there. {remedy}", self.reason)
+    }
+}
+
+/// Why a server was not paired, with what lets it pair where `ssh` refused
+/// the key it showed: asked as the phone asks, the server showed none of the
+/// keys tried.
+fn install_refusal(failure: &Failure, known_host: &KnownHost) -> String {
+    match failure.refused {
+        None => failure.message.clone(),
+        Some(Refused::NoKeyType) => format!(
+            "{} has no host key of a type the phone checks ({}). Nothing was installed",
+            known_host.entry,
+            openssh_host_key_algorithms()
+        ),
+        Some(Refused::OtherKey) => {
+            let asked = openssh_host_key_algorithms();
+            let asked = asked.split(',').collect::<Vec<_>>();
+            let rejected = RejectedKey::of(known_host, &failure.shown, &asked);
+            format!("{} Nothing was installed", rejected.sentence())
+        }
+    }
+}
+
+/// The keys known_hosts holds for the server pairing reaches, of the types
+/// the phone checks, in the order it asks for them. The pin is the one the
+/// server proves it holds when asked as the phone asks.
+fn keys_to_ask_for(known_host: &KnownHost) -> Result<Vec<HostKey>, String> {
+    let mut keys = trusted_keys(known_host).map_err(|untrusted| {
+        format!(
+            "{}. Nothing was installed",
+            untrusted.reason(&known_host.entry, known_host)
+        )
+    })?;
+    keys.retain(|key| host_key_type_rank(&key.key_type).is_some());
+    keys.sort_by_key(|key| host_key_type_rank(&key.key_type));
+    if keys.is_empty() {
+        return Err(format!(
+            "none of the keys known_hosts holds for {} is of a type the phone can check. Nothing \
+             was installed",
+            known_host.entry
+        ));
+    }
+    Ok(keys)
 }
 
 /// Reads the receipt out of the remote's stdout.

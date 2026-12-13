@@ -34,7 +34,7 @@ use std::sync::{Arc, Mutex};
 use base64::Engine;
 use dure_team::frame::ToHost;
 use dure_team::host::{Command, Reply};
-use dure_team::id::{ClientId, DeviceId, PrincipalId};
+use dure_team::id::{ClientId, DeviceId, PrincipalId, ResourceId};
 use dure_team::identity::{Attestation, Use};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -698,10 +698,6 @@ impl DeviceClient {
         })
     }
 
-    /// Sends every change kept unsent again, as it went, the one kept first
-    /// first. The first with no answer, or a refusal that says nothing of
-    /// it, stops the rest: the host is not taking them now. Being no longer
-    /// in the workspace stops it with that.
     /// Sends the change kept unsent to the person's message `client_id`
     /// again, as it went, and settles it: "Try again" on one message.
     /// Nothing kept for it: nothing is sent.
@@ -723,9 +719,24 @@ impl DeviceClient {
         self.send_again(kept, &message, &now).map(Some)
     }
 
-    pub(super) fn send_all_again(&self, kept: &Kept) -> Result<Again, Failed> {
+    /// Sends every change kept unsent again, as it went, the one kept first
+    /// first, but for those in the conversations `except`: they stay. The
+    /// first with no answer, or a refusal that says nothing of it, stops the
+    /// rest: the host is not taking them now. Being no longer in the
+    /// workspace stops it with that.
+    pub(super) fn send_all_again(
+        &self,
+        kept: &Kept,
+        except: &[ResourceId],
+    ) -> Result<Again, Failed> {
         let joined = kept.joined();
-        let all = self.all_unsent(kept)?;
+        let mut all = self.all_unsent(kept)?;
+        all.retain(|unsent| {
+            !command_of(&unsent.attested)
+                .as_ref()
+                .and_then(conversation_of)
+                .is_some_and(|conversation| except.contains(conversation))
+        });
         let mut again = Again::default();
         for (place, unsent) in all.iter().enumerate() {
             let message = Mine {
@@ -925,6 +936,16 @@ fn same_change(kept: &Command, asked: &Command) -> bool {
 pub(super) fn command_of(attested: &Attested) -> Option<Command> {
     match serde_json::from_slice::<ToHost<Command>>(&attested.frame).ok()? {
         ToHost::Command { document, .. } => Some(document),
+        _ => None,
+    }
+}
+
+/// The conversation a kept change is in.
+fn conversation_of(command: &Command) -> Option<&ResourceId> {
+    match command {
+        Command::Post { conversation, .. }
+        | Command::Edit { conversation, .. }
+        | Command::Delete { conversation, .. } => Some(conversation),
         _ => None,
     }
 }

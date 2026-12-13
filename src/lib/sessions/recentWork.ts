@@ -75,7 +75,11 @@ export interface RecentWorkProjection {
 }
 
 function normalized(value: string): string {
-	return value.normalize("NFKC").toLocaleLowerCase().trim();
+	return value
+		.normalize("NFKC")
+		.toLocaleLowerCase()
+		.replace(/\s+/g, " ")
+		.trim();
 }
 
 function samePath(left: string, right: string): boolean {

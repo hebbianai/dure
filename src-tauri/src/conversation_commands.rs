@@ -303,6 +303,5 @@ pub(crate) fn ssh_list_conversations(
         Some(opts) => ssh::exec_once(&opts, &command)?.stdout,
         None => return Err("ssh session or connection options are required".to_string()),
     };
-    serde_json::from_str(output.trim())
-        .map_err(|error| format!("conversation list parse failed: {error}"))
+    conv::read_remote_list(&provider, &output)
 }

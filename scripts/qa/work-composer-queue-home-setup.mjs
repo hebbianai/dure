@@ -60,8 +60,8 @@ if (scenario !== "terminal-dialog") {
 }
 
 // What the stand-in API answers, step by step, and what the probe sends and
-// looks for in the Work detail. The first turn takes a message sent while it
-// works and answers it; the second asks to run a command, which Claude Code
+// looks for in the Work detail. The first turn takes the messages sent while it
+// works and answers them; the second asks to run a command, which Claude Code
 // asks the person to approve. A scenario runs its own part instead.
 const read = (file) => ({ name: "Read", input: { file_path: path.join(project, file) } });
 writeFileSync(path.join(home, "work-composer-queue-fixture.json"), JSON.stringify({
@@ -75,8 +75,12 @@ writeFileSync(path.join(home, "work-composer-queue-fixture.json"), JSON.stringif
       { text: "Reading the release script itself.", tool: read("scripts/release.sh") },
       { text: "A release builds the archive, tags it and uploads it." },
     ],
-    queued: "Also tell me what the upload step needs before it can run.",
-    answer: "The upload step needs `UPLOAD_URL`: it sends `dist.tar.gz` there with curl, after the tag.",
+    queued: [
+      "Also tell me what the upload step needs before it can run.",
+      "Then say which step fails first without it.",
+      "Keep it to two sentences.",
+    ],
+    answer: "The upload step needs `UPLOAD_URL`: it sends `dist.tar.gz` there with curl, after the tag. Without it the build and the tag still run, and the upload fails first.",
   },
   approval: {
     prompt: "Run the build script so we know it works.",
