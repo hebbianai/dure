@@ -1,7 +1,6 @@
 use super::*;
 use dure_phone_hub::identity::TEAM_SERVER_ID_FILE;
 use std::os::unix::fs::PermissionsExt as _;
-use std::sync::mpsc;
 use std::time::Duration;
 
 /// A desktop app's identity as it keeps it today: certificate, server ID, one
@@ -19,6 +18,13 @@ fn app_identity(app_data: &Path) -> (HubCertificate, String, String) {
     )
     .unwrap();
     (certificate, server_id, token)
+}
+
+/// The host lock, which no other process holds in these tests.
+fn locked(home: &HubHome) -> HostLock {
+    home.try_lock_host()
+        .unwrap()
+        .expect("no other process hosts")
 }
 
 fn hosted(home: &HubHome, lock: &HostLock) -> HostedIdentity {
@@ -39,7 +45,7 @@ fn the_apps_identity_moves_whole_and_phones_keep_their_pin_and_token() {
     let app_data = tempfile::tempdir().unwrap();
     let (certificate, server_id, token) = app_identity(app_data.path());
     let home = HubHome::in_dure_home(dure_home.path());
-    let lock = home.lock_host().unwrap();
+    let lock = locked(&home);
 
     assert!(matches!(home.state(&lock), HomeState::Absent));
     assert_eq!(
@@ -80,7 +86,7 @@ fn a_revoke_that_races_the_move_never_brings_the_phone_back() {
     let app_data = tempfile::tempdir().unwrap();
     let (_, _, token) = app_identity(app_data.path());
     let home = HubHome::in_dure_home(dure_home.path());
-    let lock = home.lock_host().unwrap();
+    let lock = locked(&home);
     let app = DeviceRegistry::new(app_data.path());
     // The revoke has its lock, and has not written yet.
     let revoking = app.writer().unwrap();
@@ -111,7 +117,7 @@ fn an_app_without_an_identity_moves_nothing() {
     let dure_home = tempfile::tempdir().unwrap();
     let app_data = tempfile::tempdir().unwrap();
     let home = HubHome::in_dure_home(dure_home.path());
-    let lock = home.lock_host().unwrap();
+    let lock = locked(&home);
 
     assert_eq!(
         home.adopt(&lock, app_data.path(), "stable").unwrap(),
@@ -128,7 +134,7 @@ fn moving_the_same_identity_again_only_renames_the_apps_copies() {
     let app_data = tempfile::tempdir().unwrap();
     app_identity(app_data.path());
     let home = HubHome::in_dure_home(dure_home.path());
-    let lock = home.lock_host().unwrap();
+    let lock = locked(&home);
     home.adopt(&lock, app_data.path(), "stable").unwrap();
     // As if the crash came before the app's copies were renamed.
     for file in IDENTITY_FILES.iter().chain([&RECORD]) {
@@ -155,7 +161,7 @@ fn a_home_holding_another_identity_is_never_overwritten() {
     let (first, _, _) = app_identity(first_app.path());
     let (second, _, _) = app_identity(second_app.path());
     let home = HubHome::in_dure_home(dure_home.path());
-    let lock = home.lock_host().unwrap();
+    let lock = locked(&home);
     home.adopt(&lock, first_app.path(), "stable").unwrap();
 
     assert_eq!(
@@ -181,7 +187,7 @@ fn a_home_missing_a_file_is_reported_and_never_minted_again() {
     let app_data = tempfile::tempdir().unwrap();
     app_identity(app_data.path());
     let home = HubHome::in_dure_home(dure_home.path());
-    let lock = home.lock_host().unwrap();
+    let lock = locked(&home);
     home.adopt(&lock, app_data.path(), "stable").unwrap();
     fs::remove_file(home.directory().join(KEY)).unwrap();
 
@@ -200,7 +206,7 @@ fn a_copied_home_does_not_take_the_relay_route_on_its_own() {
     let app_data = tempfile::tempdir().unwrap();
     app_identity(app_data.path());
     let home = HubHome::in_dure_home(dure_home.path());
-    let lock = home.lock_host().unwrap();
+    let lock = locked(&home);
     home.adopt(&lock, app_data.path(), "stable").unwrap();
 
     let copied_home = tempfile::tempdir().unwrap();
@@ -210,7 +216,7 @@ fn a_copied_home_does_not_take_the_relay_route_on_its_own() {
     for file in IDENTITY_FILES.iter().chain([&RECORD]) {
         fs::copy(home.directory().join(file), copy.directory().join(file)).unwrap();
     }
-    let copy_lock = copy.lock_host().unwrap();
+    let copy_lock = locked(&copy);
 
     let copied = hosted(&copy, &copy_lock);
     assert!(copied.copied);
@@ -233,7 +239,7 @@ fn renumber(home: &HubHome) {
 fn a_home_whose_volume_was_renumbered_is_no_copy() {
     let dure_home = tempfile::tempdir().unwrap();
     let home = HubHome::in_dure_home(dure_home.path());
-    let lock = home.lock_host().unwrap();
+    let lock = locked(&home);
     home.create(&lock, "stable").unwrap();
     let here = hosted(&home, &lock);
     let relay = Some("relay.example:8787".to_string());
@@ -257,7 +263,7 @@ fn a_staging_directory_left_by_a_crash_does_not_stop_the_move() {
     let app_data = tempfile::tempdir().unwrap();
     app_identity(app_data.path());
     let home = HubHome::in_dure_home(dure_home.path());
-    let lock = home.lock_host().unwrap();
+    let lock = locked(&home);
     let staging = dure_home.path().join(STAGING_DIRECTORY);
     fs::create_dir(&staging).unwrap();
     fs::write(staging.join(CERTIFICATE_FILE), b"half").unwrap();
@@ -269,35 +275,30 @@ fn a_staging_directory_left_by_a_crash_does_not_stop_the_move() {
     assert!(!staging.exists());
 }
 
+/// A second host is told the identity is held, at once and as often as it
+/// asks, until the first lets go; then it holds it.
 #[test]
-fn a_second_host_waits_until_the_first_lets_go() {
+fn a_second_host_holds_the_identity_once_the_first_lets_go() {
     let dure_home = tempfile::tempdir().unwrap();
     let home = HubHome::in_dure_home(dure_home.path());
-    let first = home.lock_host().unwrap();
+    let first = locked(&home);
 
-    let (held, waited) = mpsc::channel();
-    let second = std::thread::spawn({
-        let home = home.clone();
-        move || {
-            let lock = home.lock_host().unwrap();
-            held.send(()).unwrap();
-            drop(lock);
-        }
-    });
-    assert!(
-        waited.recv_timeout(Duration::from_millis(200)).is_err(),
-        "two hosts held the identity at once"
-    );
+    let second = HubHome::in_dure_home(dure_home.path());
+    for _ in 0..2 {
+        assert!(
+            second.try_lock_host().unwrap().is_none(),
+            "two hosts held the identity at once"
+        );
+    }
     drop(first);
-    waited.recv_timeout(Duration::from_secs(5)).unwrap();
-    second.join().unwrap();
+    assert!(second.try_lock_host().unwrap().is_some());
 }
 
 #[test]
 fn a_first_identity_is_minted_only_where_none_is() {
     let dure_home = tempfile::tempdir().unwrap();
     let home = HubHome::in_dure_home(dure_home.path());
-    let lock = home.lock_host().unwrap();
+    let lock = locked(&home);
 
     home.create(&lock, "stable").unwrap();
     let minted = hosted(&home, &lock);
@@ -331,7 +332,7 @@ fn an_identity_moved_from_the_app_brings_no_team_name() {
     app_identity(app_data.path());
     let apps = identity::load_or_create_team_server_id(app_data.path()).unwrap();
     let home = HubHome::in_dure_home(dure_home.path());
-    let lock = home.lock_host().unwrap();
+    let lock = locked(&home);
 
     home.adopt(&lock, app_data.path(), "stable").unwrap();
     assert!(!home.directory().join(TEAM_SERVER_ID_FILE).exists());
@@ -351,7 +352,7 @@ fn an_identity_moved_from_the_app_brings_no_team_name() {
 fn starting_over_takes_the_team_name_away_with_the_certificate() {
     let dure_home = tempfile::tempdir().unwrap();
     let home = HubHome::in_dure_home(dure_home.path());
-    let lock = home.lock_host().unwrap();
+    let lock = locked(&home);
     home.create(&lock, "stable").unwrap();
     let team = identity::load_or_create_team_server_id(&home.directory()).unwrap();
     fs::remove_file(home.directory().join(DEVICES)).unwrap();
@@ -372,7 +373,7 @@ fn starting_over_takes_the_team_name_away_with_the_certificate() {
 fn starting_over_remembers_the_identity_it_set_aside() {
     let dure_home = tempfile::tempdir().unwrap();
     let home = HubHome::in_dure_home(dure_home.path());
-    let lock = home.lock_host().unwrap();
+    let lock = locked(&home);
     home.create(&lock, "stable").unwrap();
     assert!(home.retired(&lock).is_empty());
     let first = identity::load_certificate(&home.directory())
@@ -406,14 +407,14 @@ fn starting_over_remembers_the_identity_it_set_aside() {
 fn starting_over_remembers_nothing_of_a_home_it_did_not_install() {
     let other = tempfile::tempdir().unwrap();
     let theirs = HubHome::in_dure_home(other.path());
-    let their_lock = theirs.lock_host().unwrap();
+    let their_lock = locked(&theirs);
     theirs.create(&their_lock, "beta").unwrap();
     let their_certificate = fs::read(theirs.directory().join(CERTIFICATE_FILE)).unwrap();
 
     // A link to it: not a home of its own.
     let linked = tempfile::tempdir().unwrap();
     let home = HubHome::in_dure_home(linked.path());
-    let lock = home.lock_host().unwrap();
+    let lock = locked(&home);
     std::os::unix::fs::symlink(theirs.directory(), home.directory()).unwrap();
     assert!(matches!(home.state(&lock), HomeState::Broken(_)));
     home.start_over(&lock, "stable").unwrap();
@@ -428,7 +429,7 @@ fn starting_over_remembers_nothing_of_a_home_it_did_not_install() {
     // A copy of it without its key: its record names the home it came from.
     let copied = tempfile::tempdir().unwrap();
     let home = HubHome::in_dure_home(copied.path());
-    let lock = home.lock_host().unwrap();
+    let lock = locked(&home);
     fs::create_dir(home.directory()).unwrap();
     fs::set_permissions(home.directory(), fs::Permissions::from_mode(0o700)).unwrap();
     for file in [CERTIFICATE_FILE, SERVER_ID, DEVICES, RECORD] {
@@ -447,7 +448,7 @@ fn starting_over_remembers_nothing_of_a_home_it_did_not_install() {
 fn starting_over_never_writes_over_a_list_it_cannot_read() {
     let dure_home = tempfile::tempdir().unwrap();
     let home = HubHome::in_dure_home(dure_home.path());
-    let lock = home.lock_host().unwrap();
+    let lock = locked(&home);
     home.create(&lock, "stable").unwrap();
     fs::remove_file(home.directory().join(KEY)).unwrap();
     home.start_over(&lock, "stable").unwrap();

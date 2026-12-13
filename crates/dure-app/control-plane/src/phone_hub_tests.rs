@@ -20,6 +20,9 @@ use dure_phone_hub::terminal_width::Snapshot;
 use std::sync::mpsc;
 use std::time::Duration;
 
+#[path = "phone_hub/who_hosts_tests.rs"]
+mod who_hosts;
+
 /// A toolchain nobody runs: these tests never reach a Host.
 fn toolchain(root: &Path) -> HmuxToolchainIdentity {
     HmuxToolchainIdentity {
@@ -208,36 +211,6 @@ async fn a_drawn_code_registers_the_one_phone_that_redeems_it() {
     service.shutdown().await;
 }
 
-/// A replacement backend waits for the host lock, which the first lets go
-/// only after its relay link has stopped and been joined. It then restores
-/// the relay from the home's record and takes the route.
-#[tokio::test]
-async fn a_replacement_takes_the_relay_route_when_the_first_lets_go() {
-    let dure_home = tempfile::tempdir().unwrap();
-    let first = hosting(dure_home.path()).await;
-    let registered = turn_on(&first, &relay()).await;
-
-    let next = tokio::spawn({
-        let dure_home = dure_home.path().to_path_buf();
-        async move { hosting(&dure_home).await }
-    });
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert!(
-        !next.is_finished(),
-        "two backends hosted one identity at once"
-    );
-
-    first.shutdown().await;
-    let next = tokio::time::timeout(Duration::from_secs(10), next)
-        .await
-        .expect("the replacement never got the host lock")
-        .unwrap();
-    let status = wait_registered(&next).await;
-    assert_eq!(status["serverId"], registered["serverId"]);
-    assert_eq!(status["fingerprint"], registered["fingerprint"]);
-    next.shutdown().await;
-}
-
 /// A backend that restarts while the app is closed still sends the sidebar
 /// its screen last published, without what that screen observed live. A
 /// remote server in it is named, with the reason the phone cannot reach it.
@@ -303,60 +276,6 @@ async fn phones_reach_the_hub_again_after_a_reboot_renumbers_the_volume() {
     assert_eq!(after["home"], "hosted");
     assert_eq!(after["serverId"], before["serverId"]);
     next.shutdown().await;
-}
-
-/// The team organizations are held by whichever backend holds the host
-/// lock: the first closes them before it lets the lock go, and the
-/// replacement opens them as it takes it.
-#[tokio::test]
-async fn a_replacement_holds_the_team_organizations_the_first_let_go() {
-    use dure_team::host::{FEATURES, Route};
-    use dure_team::memory::{NoKeys, PlainCursors};
-    use dure_team_sqlite::{Ports, StoreError, TeamStore};
-
-    let dure_home = tempfile::tempdir().unwrap();
-    let relay = relay();
-    let first = hosting_teams(dure_home.path()).await;
-    turn_on(&first, &relay).await;
-    let created = operation(&first, team_ops::CREATE, create_request("c-harbor")).await;
-    let organization = created["organizationId"].as_str().unwrap();
-    let organization = dure_team::id::OrgId::new(organization).unwrap();
-    let directory = dure_home
-        .path()
-        .join("team/hosted")
-        .join(organization.as_str());
-    let try_open = || {
-        let ports = Ports {
-            stored: Box::new(|_| {}),
-            keys: Box::new(NoKeys),
-            cursors: Box::new(PlainCursors),
-            route: Route {
-                server_id: "test".to_string(),
-                relay: relay.clone(),
-            },
-            features: FEATURES,
-            test_keys: false,
-        };
-        TeamStore::open(&directory, organization.clone(), ports)
-    };
-    assert!(matches!(try_open().await, Err(StoreError::InUse)));
-
-    let next = tokio::spawn({
-        let dure_home = dure_home.path().to_path_buf();
-        async move { hosting(&dure_home).await }
-    });
-    first.shutdown().await;
-    let next = tokio::time::timeout(Duration::from_secs(10), next)
-        .await
-        .expect("the replacement never got the host lock")
-        .unwrap();
-    assert!(
-        matches!(try_open().await, Err(StoreError::InUse)),
-        "the replacement does not hold the organization"
-    );
-
-    next.shutdown().await;
-    try_open().await.unwrap().close().await.unwrap();
 }
 
 /// What Mina's app sends to found a team organization.
@@ -1358,29 +1277,6 @@ async fn starting_over_ends_the_link_of_the_old_identity() {
     assert_ne!(begun["serverId"], before["serverId"]);
     assert_eq!(begun["relay"]["running"], false);
     assert_eq!(begun["relay"]["server_id"], Value::Null);
-    service.shutdown().await;
-}
-
-/// A backend that cannot host at first keeps trying: the app has nothing to
-/// attach to until it does.
-#[tokio::test]
-async fn a_backend_that_cannot_host_yet_tries_again() {
-    let dure_home = tempfile::tempdir().unwrap();
-    let in_the_way = dure_home.path().join("phone-hub.lock");
-    std::fs::create_dir(&in_the_way).unwrap();
-    let service = Arc::new(unhosted(dure_home.path(), PushService::new(None)));
-    let hosting = tokio::spawn({
-        let service = Arc::clone(&service);
-        async move { service.host_until_hosting(Weak::new()).await }
-    });
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert!(!hosting.is_finished());
-    std::fs::remove_dir(&in_the_way).unwrap();
-    tokio::time::timeout(Duration::from_secs(10), hosting)
-        .await
-        .expect("it gave up")
-        .unwrap();
-    operation(&service, STATUS, json!({ "schemaVersion": 1 })).await;
     service.shutdown().await;
 }
 

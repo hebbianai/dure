@@ -17,7 +17,10 @@ use std::time::Duration;
 
 /// The host lock of `dure_home`, taken as the backend that hosts takes it.
 pub(crate) fn host_lock(dure_home: &std::path::Path) -> HostLock {
-    HubHome::in_dure_home(dure_home).lock_host().unwrap()
+    HubHome::in_dure_home(dure_home)
+        .try_lock_host()
+        .unwrap()
+        .expect("no other process hosts")
 }
 
 /// A real relay on loopback.

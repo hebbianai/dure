@@ -14,14 +14,17 @@
 //!
 //! # When it hosts
 //!
-//! Only the backend that is the mutation authority hosts, and only once it
-//! holds the host lock ([`home::HubHome::lock_host`]). A replacement starts
-//! staged while the backend it replaces still serves, so it waits for
-//! authority and then for the lock, which the old backend lets go only after
-//! its relay link has stopped and been joined ([`PhoneHubService::shutdown`]).
-//! The team organizations this backend hosts ([`crate::team`]) are open
-//! exactly while it holds the lock: opened when it begins and closed before
-//! the lock goes.
+//! Only the backend that is the mutation authority hosts, and only while it
+//! is and holds the host lock ([`home::HubHome::try_lock_host`]). A
+//! replacement starts staged while the backend it replaces still serves, so
+//! it waits for authority and then for the lock. The old backend lets go of
+//! the hub as soon as it is no longer the authority, also when its process
+//! goes on running, and only after its relay link has stopped and been
+//! joined ([`PhoneHubService::shutdown`]). Otherwise a replaced backend that
+//! did not exit would keep the phones, with no screen to show them what the
+//! agents do (#1750). The team organizations this backend hosts
+//! ([`crate::team`]) are open exactly while it holds the lock: opened when it
+//! begins and closed before the lock goes.
 //!
 //! # What it serves
 //!
@@ -190,9 +193,16 @@ pub(crate) const OPERATIONS: [&str; 18] = [
     team_ops::DELETE,
 ];
 
-/// The waits between tries to host: the first, and the longest they grow to.
+/// The waits between tries to host that failed: the first, and the longest
+/// they grow to.
 const FIRST_REST: Duration = Duration::from_secs(1);
 const LONGEST_REST: Duration = Duration::from_secs(30);
+
+/// How often the hub looks whether this backend is still the authority, and
+/// tries the host lock while another process holds it. A replaced backend
+/// lets go of the phones within this, and the next one takes them within
+/// this after that.
+const FOLLOW_PACE: Duration = Duration::from_secs(2);
 
 /// How often a stop that could not be saved is tried again.
 const SAVED_AGAIN: Duration = Duration::from_secs(30);
@@ -227,6 +237,9 @@ pub(crate) struct PhoneHubService {
     nudges: Nudges,
     /// Told when something was stopped and could not be saved.
     stopped_unsaved: tokio::sync::Notify,
+    /// Set as the backend ends: hosting stops, and does not begin again
+    /// ([`PhoneHubService::host_while`]).
+    closing: tokio::sync::watch::Sender<bool>,
 }
 
 /// What the hub's own watch raises alerts through, while this backend hosts
@@ -373,6 +386,7 @@ impl PhoneHubService {
             alerting: std::sync::Mutex::new(None),
             nudges: Nudges::default(),
             stopped_unsaved: tokio::sync::Notify::new(),
+            closing: tokio::sync::watch::Sender::new(false),
         }
     }
 
@@ -707,14 +721,56 @@ impl PhoneHubService {
         Ok((Arc::clone(&identity.registry), Arc::clone(&hosting.alerts)))
     }
 
-    /// Host for `backend`, trying again until it does.
-    async fn host_until_hosting(&self, backend: Weak<ServiceState>) {
+    /// Host for `backend` exactly while `current` says it is the mutation
+    /// authority, until [`Self::close`]: take the host lock when another
+    /// process lets go of it, and let go when another backend becomes the
+    /// authority. Returns once it has let go after `close`.
+    ///
+    /// Every change of hosting is made here, one at a time, and runs to its
+    /// end: `close` is seen between two of them. So a hand-over that has
+    /// begun is never cut off with its relay link still running.
+    pub(crate) async fn host_while(&self, backend: Weak<ServiceState>, current: impl Fn() -> bool) {
+        let mut closing = self.closing.subscribe();
         let mut rest = FIRST_REST;
-        while let Err(error) = self.host(Weak::clone(&backend)).await {
-            eprintln!("[phone-hub] Could not host the phone hub yet: {error}");
-            tokio::time::sleep(rest).await;
-            rest = (rest * 2).min(LONGEST_REST);
+        while !*closing.borrow_and_update() {
+            let wait = match self.follow(&backend, current()).await {
+                Ok(()) => {
+                    rest = FIRST_REST;
+                    FOLLOW_PACE
+                }
+                Err(error) => {
+                    eprintln!("[phone-hub] Could not host the phone hub yet: {error}");
+                    let wait = rest;
+                    rest = (rest * 2).min(LONGEST_REST);
+                    wait
+                }
+            };
+            tokio::select! {
+                () = tokio::time::sleep(wait) => {}
+                _ = closing.changed() => {}
+            }
         }
+        self.shutdown().await;
+    }
+
+    /// One step toward hosting exactly while this backend is `current`.
+    async fn follow(&self, backend: &Weak<ServiceState>, current: bool) -> Result<(), String> {
+        let hosting = self.hosting.lock().await.is_some();
+        if current && !hosting {
+            self.try_host(backend).await?;
+        } else if !current && hosting {
+            eprintln!(
+                "[phone-hub] Another backend is the current one: letting go of the phone hub"
+            );
+            self.shutdown().await;
+        }
+        Ok(())
+    }
+
+    /// Stop hosting, and never begin again: the backend ends. Hosting stops
+    /// in [`Self::host_while`], which returns once it has.
+    pub(crate) fn close(&self) {
+        self.closing.send_replace(true);
     }
 
     /// Saves what was stopped here and could not be saved, `every` so often
@@ -738,16 +794,33 @@ impl PhoneHubService {
         }
     }
 
-    /// Take the host lock, waiting while another process holds it, then
-    /// host for `backend`: open the home and restore what it records.
-    pub(crate) async fn host(&self, backend: Weak<ServiceState>) -> Result<(), String> {
-        let home = self.home.clone();
-        let lock = tokio::task::spawn_blocking(move || home.lock_host())
-            .await
+    /// Host for `backend` unless another process holds the host lock: open
+    /// the home and restore what it records. Whether it hosts now.
+    async fn try_host(&self, backend: &Weak<ServiceState>) -> Result<bool, String> {
+        let Some(lock) = self
+            .home
+            .try_lock_host()
             .map_err(|error| error.to_string())?
-            .map_err(|error| error.to_string())?;
-        self.begin(lock, backend).await;
-        Ok(())
+        else {
+            return Ok(false);
+        };
+        self.begin(lock, Weak::clone(backend)).await;
+        Ok(true)
+    }
+
+    /// Host for `backend`, as [`Self::host_while`] does once it holds the
+    /// lock, for tests in which no other backend holds it. A process another
+    /// test forks holds the lock's descriptor until it executes, so the lock
+    /// may be taken for a moment: this tries for a while.
+    #[cfg(test)]
+    pub(crate) async fn host(&self, backend: Weak<ServiceState>) -> Result<(), String> {
+        for _ in 0..400 {
+            if self.try_host(&backend).await? {
+                return Ok(());
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        Err("another process hosts the phone hub".to_string())
     }
 
     async fn begin(&self, lock: HostLock, backend: Weak<ServiceState>) {
@@ -960,16 +1033,19 @@ impl PhoneHubService {
     }
 }
 
-/// Host the phone hub once this backend is the mutation authority and holds
-/// the host lock, then restore what the home records.
+/// Host the phone hub while this backend is the mutation authority and holds
+/// the host lock, and save what was stopped here while it does, until
+/// [`PhoneHubService::close`]. The backend tells it to close rather than
+/// aborting it, and waits for it to return.
 pub(crate) async fn host_when_active(state: Arc<ServiceState>) {
     if !hosts() {
         return;
     }
-    state.wait_for_mutation_authority().await;
-    let backend = Arc::downgrade(&state);
-    state.phone_hub.host_until_hosting(backend).await;
-    state.phone_hub.save_what_was_stopped(SAVED_AGAIN).await;
+    let hub = &state.phone_hub;
+    tokio::select! {
+        () = hub.host_while(Arc::downgrade(&state), || state.is_mutation_authority()) => {}
+        () = hub.save_what_was_stopped(SAVED_AGAIN) => {}
+    }
 }
 
 async fn stop_link(link: &Arc<RelayLink>) {
