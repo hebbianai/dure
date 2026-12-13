@@ -184,6 +184,9 @@ struct Pages {
     /// The page that showed it, when it was asked from the first entry: the
     /// host's log read from there begins with it.
     served: Option<Served>,
+    /// What the host keeps beside its log, in the order it got them, from
+    /// the number asked for on (D0 4.1 rule 5).
+    beside: Vec<LogEntry>,
     /// The most telling of what the host's counts said on the way.
     key_use: Option<Use>,
 }
@@ -199,8 +202,24 @@ struct Keeping<'k> {
 }
 
 /// A page of the log as the host served it: its entries, each with the
-/// certificate of a device of whom it let in, and whether more follow.
-type Served = (Vec<(LogEntry, Option<DeviceCertificate>)>, bool);
+/// certificate of a device of whom it let in; what it keeps beside the log;
+/// and whether more follow.
+struct Served {
+    entries: Vec<(LogEntry, Option<DeviceCertificate>)>,
+    beside: Vec<LogEntry>,
+    more: bool,
+}
+
+/// How a reading asks: with `check`, the host serves again the entries the
+/// log holds from that one on; `first`, a page it has from the host already;
+/// `beside_after`, how many of the entries kept beside the log it read
+/// before.
+#[derive(Default)]
+struct Asking {
+    check: Option<u64>,
+    first: Option<Served>,
+    beside_after: u64,
+}
 
 /// What a reading of the log found.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -284,7 +303,11 @@ impl DeviceClient {
             log: &mut chain.body,
             lacking,
         };
-        let mut read = self.read_on(kept, &keys, log, Some(keeping), check, None)?;
+        let asking = Asking {
+            check,
+            ..Asking::default()
+        };
+        let mut read = self.read_on(kept, &keys, log, Some(keeping), asking)?;
         // Asked for once a check came back, not by one that failed.
         *asked_devices |= checking;
         if read.short {
@@ -301,7 +324,11 @@ impl DeviceClient {
                 lacking: HashSet::new(),
             };
             let served = read.served.take();
-            let again = self.read_on(kept, &keys, &mut theirs, Some(keeping), None, served)?;
+            let asking = Asking {
+                first: served,
+                ..Asking::default()
+            };
+            let again = self.read_on(kept, &keys, &mut theirs, Some(keeping), asking)?;
             chain.body.replace_with(their_entries);
             *log = theirs;
             read.key_use = heard(read.key_use, again.key_use);
@@ -340,7 +367,7 @@ impl DeviceClient {
                 // nobody.
                 let mut theirs =
                     MembershipLog::read_by(joined.person_key, followed.log.seen().clone());
-                let again = self.read_on(kept, &keys, &mut theirs, None, None, None)?;
+                let again = self.read_on(kept, &keys, &mut theirs, None, Asking::default())?;
                 read.key_use = heard(read.key_use, again.key_use);
                 removed = Trust {
                     log: &theirs,
@@ -491,18 +518,22 @@ impl DeviceClient {
     }
 
     /// Reads `log` on through `members` until the host has no more or ends it
-    /// with a `revoked`. Keeps, when asked, the entries that held and the
-    /// certificates that came with them. With `check`, the host serves again
-    /// the entries this log holds from that one on.
+    /// with a `revoked`, as `asking` says. Keeps, when asked, the entries that
+    /// held and the certificates that came with them, and what the host keeps
+    /// beside the log.
     fn read_on(
         &self,
         kept: &Kept,
         keys: &OrganizationKeys,
         log: &mut MembershipLog,
         mut kept_with: Option<Keeping<'_>>,
-        check: Option<u64>,
-        mut first: Option<Served>,
+        asking: Asking,
     ) -> Result<Pages, Failed> {
+        let Asking {
+            check,
+            mut first,
+            beside_after,
+        } = asking;
         let joined = kept.joined();
         let organization = &joined.organization;
         let mut pages = Pages::default();
@@ -525,12 +556,14 @@ impl DeviceClient {
             let newest = log.head().seq;
             let asked = Query::Members {
                 after,
-                superseded_after: 0,
+                superseded_after: beside_after + pages.beside.len() as u64,
                 limit: PAGE,
             };
             // A page this reading has from the host already comes first.
-            let (entries, more, revoked) = if let Some((entries, more)) = first.take() {
-                (entries, more, false)
+            let mut beside = Vec::new();
+            let (entries, more, revoked) = if let Some(served) = first.take() {
+                beside = served.beside;
+                (served.entries, served.more, false)
             } else {
                 match self.query::<Answer>(kept, &["members.v1"], &asked) {
                     Ok(Answered {
@@ -543,6 +576,7 @@ impl DeviceClient {
                             .into_iter()
                             .map(|logged| (logged.entry, logged.device))
                             .collect::<Vec<_>>();
+                        beside = page.superseded.into_iter().map(|kept| kept.entry).collect();
                         (entries, page.more, false)
                     }
                     Ok(Answered { key_use, .. }) => {
@@ -566,6 +600,8 @@ impl DeviceClient {
                     },
                 }
             };
+            let brought_beside = !beside.is_empty();
+            pages.beside.extend(beside.iter().cloned());
             // Certificates of devices that come again with entries the log
             // holds are taken too: one missed once is not missed for good.
             if let Some(keeping) = kept_with.as_mut() {
@@ -613,7 +649,11 @@ impl DeviceClient {
                     // A page asked from the first entry begins the host's log
                     // read from there; a refusal's is asked again, for its
                     // proof.
-                    pages.served = (after == 0 && !revoked).then(|| (entries.clone(), more));
+                    pages.served = (after == 0 && !revoked).then(|| Served {
+                        entries: entries.clone(),
+                        beside: beside.clone(),
+                        more,
+                    });
                     break;
                 }
                 check = false;
@@ -663,10 +703,11 @@ impl DeviceClient {
                 break;
             }
             // Asked again only from further on: a host cannot keep it here. A
-            // page that went no further than where it was asked from ends the
-            // reading; one served again up to the newest entry this log holds
-            // goes on when the host has more.
-            if !more || head <= after {
+            // page that went no further than where it was asked from, and
+            // brought nothing kept beside the log, ends the reading; one served
+            // again up to the newest entry this log holds goes on when the host
+            // has more.
+            if !more || (head <= after && !brought_beside) {
                 break;
             }
             after = head;
