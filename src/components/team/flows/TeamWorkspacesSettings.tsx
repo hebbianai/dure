@@ -281,11 +281,12 @@ function TeamChatSwitch({
 	}, [on]);
 	// Enter confirms, as in every question asked in place; the switch takes
 	// the focus back when it returns and can be pressed, unless the person
-	// went on elsewhere meanwhile.
-	const asked = useRef(false);
+	// went on elsewhere meanwhile. So it does from "Try again", which goes as
+	// it is pressed.
+	const away = useRef(false);
 	useEffect(() => {
-		if (asking === asked.current || (!asking && busy)) return;
-		asked.current = asking;
+		if (asking === away.current || (!asking && busy)) return;
+		away.current = asking;
 		if (asking) confirm.current?.focus();
 		else if (document.activeElement?.contains(toggle.current)) toggle.current?.focus();
 	}, [asking, busy]);
@@ -339,7 +340,17 @@ function TeamChatSwitch({
 			{notice && <TeamInlineNotice notice={notice} />}
 			{/* The switch shows off already: pressing it would turn it on. */}
 			{!on && notice?.reason === "hosting.switch_off" && (
-				<Button type="button" size="xs" variant="outline" className="self-start" disabled={busy} onClick={() => turn(false)}>
+				<Button
+					type="button"
+					size="xs"
+					variant="outline"
+					className="self-start"
+					disabled={busy}
+					onClick={() => {
+						away.current = true;
+						turn(false);
+					}}
+				>
 					{t("common.retry")}
 				</Button>
 			)}

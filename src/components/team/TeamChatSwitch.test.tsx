@@ -374,9 +374,12 @@ describe("the switch in Settings", () => {
 		const said = screen.getByRole("status");
 		expect(within(said).getByText(t("team.notice.hostingSwitchOff"))).toBeTruthy();
 		here.saves = true;
+		// As from the keyboard: the button goes as it is pressed.
+		act(() => button(t("common.retry"))?.focus());
 		await press(button(t("common.retry")));
 		await settled();
 		expect(here.turns).toEqual([false, false]);
 		expect(screen.queryByText(t("team.notice.hostingSwitchOff"))).toBeNull();
+		expect(document.activeElement).toBe(toggle());
 	});
 });
