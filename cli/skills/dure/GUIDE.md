@@ -778,10 +778,12 @@ to nothing (a Host behind a jump host goes through it, which logs in to the
 jump host as any connection does), and `registration.trust` says what it found:
 `known` (ready), `unknown` (nothing on file for it), `changed` (another key is
 on file, or this one is revoked) or `unchecked` (the server or its route could
-not be reached; `advice` says why). `fingerprint` and `keyType` name the key.
-For `unknown` and `changed`, `command` is what the person runs once to check
-and accept it, and `advice` is the sentence to pass on to them. Never accept a
-host key yourself; a changed key is for whoever runs the server to explain.
+not be reached in time; `advice` says why). `fingerprint` and `keyType` name the
+key; they are null when a jump host that isn't trusted stopped the check. For
+`unknown`, `command` is what the person runs once to check and accept the key,
+and `advice` is the sentence to pass on to them. A `changed` key has no command:
+`advice` says to ask whoever runs the server first and how to replace the old
+key. Never accept a host key yourself.
 `profiles add` and `backend install` pin exactly the keys the app trusts for
 the Host, looked up as its connections look them up, and stop with the same
 advice when there are none.

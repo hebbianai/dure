@@ -475,7 +475,7 @@ describe("dure profiles add from the command line", () => {
     );
   });
 
-  /** A disposable machine: fake app on loopback, stub ssh, real ssh-keygen. */
+  /** A disposable machine: fake app on loopback, stub ssh, the app's trusted keys. */
   async function machine({ descriptor }) {
     const home = mkdtempSync(join(tmpdir(), "dure-profile-add-cli-"));
     roots.push(home);

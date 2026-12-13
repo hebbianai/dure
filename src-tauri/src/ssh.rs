@@ -104,6 +104,10 @@ fn expand_path(p: &str) -> std::path::PathBuf {
     std::path::PathBuf::from(expanded)
 }
 
+/// How long a session's blocking steps may take, its key exchange included:
+/// through a route, that also covers the proxy reaching the endpoint.
+pub(crate) const SESSION_TIMEOUT_MS: u32 = 20_000;
+
 pub(crate) fn connect(opts: &SshOptions) -> Result<Session, String> {
     connect_from(opts, &route::Local::of_user())
 }
@@ -113,7 +117,7 @@ pub(crate) fn connect(opts: &SshOptions) -> Result<Session, String> {
 fn connect_from(opts: &SshOptions, local: &route::Local) -> Result<Session, String> {
     let mut sess = Session::new().map_err(|e| e.to_string())?;
     let attached = route::attach(&mut sess, opts, local)?;
-    sess.set_timeout(20_000);
+    sess.set_timeout(SESSION_TIMEOUT_MS);
     sess.handshake()
         .map_err(|e| attached.explain(format!("handshake: {e}")))?;
     attached.verify(&sess)?;

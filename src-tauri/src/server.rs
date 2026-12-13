@@ -48,9 +48,9 @@ const HMUX_REMOTE_SHELL_CLAIMED_REQUEST_TIMEOUT: Duration = Duration::from_secs(
 // take 10s. Stays under the CLI's 60s deadline so the real outcome is reported.
 const PROJECT_ADD_CLAIMED_REQUEST_TIMEOUT: Duration = Duration::from_secs(45);
 // Reading a Host's trusted keys runs `ssh -G` and `ssh-keygen`; adding one also
-// opens its route and reads the key its server shows (10 s to connect, 10 s
-// for the key exchange).
-const SSH_HOST_CLAIMED_REQUEST_TIMEOUT: Duration = Duration::from_secs(45);
+// opens its route and reads the key its server shows, with a connection's 20 s
+// for the key exchange.
+const SSH_HOST_CLAIMED_REQUEST_TIMEOUT: Duration = Duration::from_secs(50);
 const SPAWN_CLAIMED_REQUEST_TIMEOUT: Duration = Duration::from_secs(35);
 const WORKSPACE_IMPORT_CLAIMED_REQUEST_TIMEOUT: Duration = Duration::from_secs(35);
 // Admission plus the OS notification request, which first reads the
@@ -2128,8 +2128,8 @@ mod tests {
     fn a_claimed_ssh_host_request_outlasts_a_key_check_and_answers_before_the_cli_gives_up() {
         for action in ["ssh.host.add", "ssh.host.get"] {
             let budget = claimed_request_timeout(action);
-            // `ssh -G`, a 10 s connect and a 10 s key exchange.
-            assert!(budget > Duration::from_secs(30), "{action}");
+            // `ssh -G`, a 10 s connect and a 20 s key exchange.
+            assert!(budget > Duration::from_secs(40), "{action}");
             assert!(REQUEST_TIMEOUT + budget < Duration::from_secs(60), "{action}");
         }
     }

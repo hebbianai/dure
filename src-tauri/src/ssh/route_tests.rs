@@ -1268,12 +1268,15 @@ fn adding_a_host_reports_the_key_its_server_shows_and_what_to_do() {
     assert_eq!(changed["state"], "changed", "{changed}");
     assert_eq!(changed["fingerprint"], lab.pin("host_key"));
     assert_eq!(changed["refusal"]["reason"], "changed");
+    // The old key goes first, which no one command does.
+    assert_eq!(changed.get("command"), None);
+    assert!(changed["advice"].as_str().unwrap().contains("ssh-keygen -R"), "{changed}");
 
     // The key it shows is revoked: there is nothing to accept.
     lab.trust(&[(&name, "other_key"), ("@revoked *", "host_key")]);
     let revoked = check(&lab.direct());
     assert_eq!(revoked["state"], "changed", "{revoked}");
-    assert_eq!(revoked["command"], serde_json::Value::Null);
+    assert_eq!(revoked.get("command"), None);
     assert_eq!(revoked["refusal"]["reason"], "shownRevoked");
 
     // Known by its RSA key only, it is asked for that type first.

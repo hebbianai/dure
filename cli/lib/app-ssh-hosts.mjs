@@ -33,8 +33,8 @@ export const CLIENT_HOST_ADD_HELP = `Host add uses the app's durable SSH registr
 The returned host.id works with --host here and with dure profiles add and dure backend install.
 An alias imports ~/.ssh/config. Explicit destinations use a key file or normal SSH authentication.
 registration.trust says whether the server's host key is trusted: known, unknown, changed or
-unchecked, with the fingerprint it showed to a handshake that logs in to nothing. For unknown or
-changed it has the person's one-time command and advice to pass on; never accept a key yourself.
+unchecked, with the fingerprint it showed to a handshake that logs in to nothing. Its advice is
+for the person, with their one-time command for an unknown key; never accept a key yourself.
 Registration creates no session. The first terminal open installs Hmux if it is missing.`;
 
 const KEY_CHECK_STATES = new Set(["known", "unknown", "changed", "unchecked"]);

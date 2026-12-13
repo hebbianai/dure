@@ -10,13 +10,11 @@
 use super::known_hosts;
 use super::refusal::{rejected, HostRefusal};
 use super::route::{endpoint_of, open_stream, saved_of, Local, Located};
-use super::SshOptions;
+use super::{SshOptions, SESSION_TIMEOUT_MS};
 use hmux_ssh_transport::{trusted_keys, HostKey, RejectedKey, ShownKey, Untrusted};
 use serde::Serialize;
 use ssh2::Session;
 
-/// How long the server may take to show its key once the stream is open.
-const HANDSHAKE_TIMEOUT_MS: u32 = 10_000;
 
 /// A key OpenSSH accepts for the Host without asking.
 #[derive(Debug, PartialEq, Serialize)]
@@ -73,11 +71,11 @@ pub(crate) enum KeyCheck {
         refusal: HostRefusal,
     },
     /// Another key is on file, or the key it showed is revoked. Whoever runs
-    /// the server says whether it changed; `command` is for after that.
+    /// the server says whether it changed. There is no one command: the old
+    /// key goes first, which `advice` and `refusal` say how to do.
     Changed {
         fingerprint: String,
         key_type: String,
-        command: Option<String>,
         advice: String,
         refusal: Option<HostRefusal>,
     },
@@ -93,7 +91,12 @@ impl Local {
         let saved = saved_of(opts, &endpoint);
         let located = match self.locate(saved, opts.ssh_config_alias.as_deref()) {
             Ok(located) => located,
-            Err(advice) => return TrustedKeys::Untrusted { advice, refusal: None },
+            Err(failure) => {
+                return TrustedKeys::Untrusted {
+                    advice: uncoded(failure),
+                    refusal: None,
+                }
+            }
         };
         match trusted_on_file(&located) {
             Ok(keys) => TrustedKeys::Trusted {
@@ -113,7 +116,11 @@ impl Local {
         let saved = saved_of(opts, &endpoint);
         let mut located = match self.locate(saved, opts.ssh_config_alias.as_deref()) {
             Ok(located) => located,
-            Err(advice) => return KeyCheck::Unchecked { advice },
+            Err(failure) => {
+                return KeyCheck::Unchecked {
+                    advice: uncoded(failure),
+                }
+            }
         };
         if let Some(check) = self.stopped_at_jump_host(&located) {
             return check;
@@ -135,7 +142,6 @@ impl Local {
             return KeyCheck::Changed {
                 fingerprint: key.fingerprint,
                 key_type: key.key_type,
-                command: None,
                 advice: located.destination.moved(alias, saved).to_string(),
                 refusal: None,
             };
@@ -188,7 +194,7 @@ fn shown_key(
 ) -> Result<(HostKey, Vec<&'static str>), String> {
     let mut session = Session::new().map_err(|error| error.to_string())?;
     let (proxy, asked) = open_stream(&mut session, &mut located.destination, known_types)?;
-    session.set_timeout(HANDSHAKE_TIMEOUT_MS);
+    session.set_timeout(SESSION_TIMEOUT_MS);
     let handshake = session.handshake().map_err(|error| {
         let failure = format!("handshake: {error}");
         proxy.as_ref().map_or(failure.clone(), |proxy| proxy.explain(failure))
@@ -221,23 +227,28 @@ fn classify(case: RejectedKey, key: HostKey) -> KeyCheck {
         RejectedKey::Untrusted { why, .. } => *why != Untrusted::Revoked,
         RejectedKey::Other(_) | RejectedKey::Revoked { .. } => false,
     };
-    let refusal = rejected(case);
-    let command = refusal.as_ref().and_then(HostRefusal::connect).map(str::to_string);
-    match refusal {
+    match rejected(case) {
         Some(refusal) if unknown => KeyCheck::Unknown {
             fingerprint: Some(key.fingerprint),
             key_type: Some(key.key_type),
-            command,
+            command: refusal.connect().map(str::to_string),
             advice,
             refusal,
         },
         refusal => KeyCheck::Changed {
             fingerprint: key.fingerprint,
             key_type: key.key_type,
-            command,
             advice,
             refusal,
         },
+    }
+}
+
+/// A connection's refusal, as the sentence it carries without its code.
+fn uncoded(failure: String) -> String {
+    match failure.strip_prefix(known_hosts::UNTRUSTED_CODE) {
+        Some(sentence) => sentence.to_string(),
+        None => failure,
     }
 }
 

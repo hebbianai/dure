@@ -47,13 +47,13 @@ pub(super) fn jump_host_untrusted(known_host: &KnownHost) -> Option<Untrusted> {
 /// [`Untrusted::reason`] words it. The parts are kept for the app, which words
 /// the refusal itself.
 pub(super) fn refusal(known_host: &KnownHost, jump_host: bool, why: &Untrusted) -> String {
-    let text = format!(
-        "remote_hmux_host_untrusted: {}",
-        reason(known_host, jump_host, why)
-    );
+    let text = format!("{UNTRUSTED_CODE}{}", reason(known_host, jump_host, why));
     record(&text, untrusted(known_host, jump_host, why));
     text
 }
+
+/// What a refusal's text starts with, for the app to know it by.
+pub(super) const UNTRUSTED_CODE: &str = "remote_hmux_host_untrusted: ";
 
 /// That refusal's sentence, without its code.
 pub(super) fn reason(known_host: &KnownHost, jump_host: bool, why: &Untrusted) -> String {

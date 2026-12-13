@@ -801,10 +801,10 @@ export type SshKeyCheck =
 			refusal: SshHostRefusal;
 	  }
 	| {
+			/** No one command: the old key goes first, as `advice` says. */
 			state: "changed";
 			fingerprint: string;
 			keyType: string;
-			command: string | null;
 			advice: string;
 			refusal: SshHostRefusal | null;
 	  }
