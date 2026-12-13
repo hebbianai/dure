@@ -36,6 +36,10 @@ struct AgentSpawnPreviewBody {
     parent: Option<AgentSpawnParentV1>,
     #[serde(default)]
     parent_agent: Option<AgentSpawnParentAgentV1>,
+    /// The agent on a computer that started this Run over its profile
+    /// (`client_outbox.v1`); recorded and inert.
+    #[serde(default)]
+    parent_client: Option<AgentSpawnParentClientV1>,
     /// What the caller knows about its parent, recorded from the backend's
     /// binding authority (agent_spawn.parent_claim.v1). It replaces
     /// `parent` and `parentAgent`, which record what the caller reports.
@@ -187,6 +191,7 @@ pub(super) async fn preview_agent_spawn(
         interaction_preference: incoming.interaction_preference,
         parent,
         parent_agent,
+        parent_client: incoming.parent_client,
         send_delivery: incoming.send_delivery,
         agent_name_supplied: incoming.agent_name_supplied,
     };

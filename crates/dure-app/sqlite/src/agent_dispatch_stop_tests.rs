@@ -351,6 +351,7 @@ async fn fixture_with_event_limit(path: &std::path::Path, event_limit: usize) ->
             interaction_preference: None,
             parent: None,
             parent_agent: None,
+            parent_client: None,
             send_delivery: None,
             agent_name_supplied: false,
         },

@@ -333,6 +333,18 @@ pub struct AgentSpawnParentAgentV1 {
     pub agent_id: AgentIdV1,
 }
 
+/// The agent on a computer that uses this backend which started a Run over
+/// its backend profile, as that computer reports it (#1799): the computer's
+/// client outbox ID and its own Agent ID. It is recorded and does nothing
+/// yet; the computer reads the Run's results through the client outbox.
+/// Like the other parent links it grants no authority over either Run.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AgentSpawnParentClientV1 {
+    pub client_id: String,
+    pub agent_id: AgentIdV1,
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AgentSpawnPreviewRequestV1 {
@@ -367,6 +379,8 @@ pub struct AgentSpawnPreviewRequestV1 {
     pub parent: Option<AgentSpawnParentV1>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_agent: Option<AgentSpawnParentAgentV1>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_client: Option<AgentSpawnParentClientV1>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub send_delivery: Option<AgentSpawnSendDeliveryV1>,
 }
@@ -414,6 +428,8 @@ pub struct AgentSpawnPreviewIntentV1 {
     pub parent: Option<AgentSpawnParentV1>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_agent: Option<AgentSpawnParentAgentV1>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_client: Option<AgentSpawnParentClientV1>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub send_delivery: Option<AgentSpawnSendDeliveryV1>,
 }
@@ -644,6 +660,7 @@ pub fn create_agent_spawn_plan_from_defaults_v1(
             interaction_preference: draft.request.interaction_preference,
             parent: draft.request.parent,
             parent_agent: draft.request.parent_agent,
+            parent_client: draft.request.parent_client,
             send_delivery: draft.request.send_delivery,
         },
         agent_id: draft.agent_id,
@@ -685,6 +702,7 @@ pub fn validate_agent_spawn_plan_intent_v1(
             interaction_preference: draft.request.interaction_preference,
             parent: draft.request.parent.clone(),
             parent_agent: draft.request.parent_agent.clone(),
+            parent_client: draft.request.parent_client.clone(),
             send_delivery: draft.request.send_delivery,
         },
         agent_id: draft.agent_id.clone(),
@@ -1461,6 +1479,10 @@ fn validate_draft(draft: &AgentSpawnPlanDraftV1) -> Result<(), AgentSpawnContrac
         validate_token("parentSessionId", &parent.session_id)?;
         validate_token("parentWorkspaceId", &parent.workspace_id)?;
     }
+    if let Some(client) = &draft.request.parent_client {
+        crate::validate_client_outbox_client_id("parentClient.clientId", &client.client_id)
+            .map_err(|_| invalid_plan("parentClient", "names no valid computer"))?;
+    }
     if draft.request.send_delivery.is_some()
         && draft.request.interaction_preference
             != Some(AgentSpawnInteractionPreferenceV1::NativeCli)
@@ -1913,6 +1935,10 @@ fn plan_token(draft: &AgentSpawnPlanDraftV1) -> AgentSpawnPlanTokenV1 {
     if let Some(parent_agent) = draft.request.parent_agent.as_ref() {
         hash_field(&mut hash, "parent_agent", parent_agent.agent_id.as_str());
     }
+    if let Some(client) = draft.request.parent_client.as_ref() {
+        hash_field(&mut hash, "parent_client", &client.client_id);
+        hash_field(&mut hash, "parent_client_agent", client.agent_id.as_str());
+    }
     if let Some(delivery) = draft.request.send_delivery.as_ref() {
         hash_field(&mut hash, "send_delivery", delivery.as_str());
     }
@@ -2156,6 +2182,7 @@ mod tests {
                 interaction_preference: None,
                 parent: None,
                 parent_agent: None,
+                parent_client: None,
                 send_delivery: None,
                 agent_name_supplied: false,
             },

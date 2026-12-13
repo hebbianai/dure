@@ -82,10 +82,11 @@ export async function sendToClient({
   if (!text.trim() || Buffer.byteLength(text, "utf8") > MAX_TEXT_BYTES) {
     throw refusal("A message to a computer holds 1 to 16384 bytes of text.", "dure_send_to_client_invalid");
   }
-  // Tab and newline are kept; other control characters are refused, as the
-  // backend refuses them.
-  if (/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/u.test(text)) {
-    throw refusal("A message to a computer is plain text without control characters.", "dure_send_to_client_invalid");
+  // Tab and newline are kept. Other control characters, line and paragraph
+  // separators and direction controls are refused, as the backend refuses
+  // them: they would break the computer's quoting of the message.
+  if (/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/u.test(text)) {
+    throw refusal("A message to a computer is plain text without control, line separator or direction characters.", "dure_send_to_client_invalid");
   }
   const sender = callerAgentClaim(environment);
   if (!sender) {
@@ -111,7 +112,7 @@ export async function sendToClient({
   } catch (error) {
     switch (remoteCode(error)) {
       case "client_outbox_no_linked_client":
-        throw refusal("No computer takes messages from this backend. The person turns messages on for this host on their computer.", "client_outbox_no_linked_client");
+        throw refusal("No computer reads messages from this backend yet.", "client_outbox_no_linked_client");
       case "client_outbox_client_ambiguous": {
         const clients = await linkedClients(backend, request);
         // Labels are other processes' words, so they are quoted as data.

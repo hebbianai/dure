@@ -52,3 +52,22 @@ async fn the_gateway_still_gives_up_on_a_backend_that_never_answers() {
         "{waited:?}"
     );
 }
+
+/// A computer's outbox read may wait 25 s before it answers; the gateway
+/// relays an answer that comes at the read's whole response deadline.
+#[tokio::test(start_paused = true)]
+async fn the_gateway_relays_an_outbox_read_that_waits_its_whole_deadline() {
+    let read = REQUEST_DEADLINE + crate::client_outbox::READ_WAIT;
+    assert_eq!(read, Duration::from_secs(45));
+    let (gateway, backend) = UnixStream::pair().unwrap();
+    let mut output = Vec::new();
+
+    let (relayed, request) = tokio::join!(
+        relay_gateway(gateway, REQUEST, &mut output),
+        answer_after(backend, read + REQUEST_IO_TIMEOUT),
+    );
+
+    relayed.expect("the gateway must wait for a held outbox read");
+    assert_eq!(request, REQUEST);
+    assert_eq!(output, RESPONSE);
+}
