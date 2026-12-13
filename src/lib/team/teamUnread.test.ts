@@ -8,7 +8,7 @@ import {
 } from "@/lib/team/teamUnread";
 import type { TeamListedConversation } from "@/lib/team/teamModel";
 
-type Listed = Omit<TeamListedConversation, "granted">;
+type Listed = Omit<TeamListedConversation, "granted" | "key">;
 
 const dm = (
 	unread: number,
