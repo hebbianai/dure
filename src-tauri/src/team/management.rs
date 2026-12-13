@@ -792,6 +792,8 @@ mod tests {
             let build = Build {
                 debug: true,
                 system: Class::OsUnbound,
+                entitled: false,
+                bound_keychain: None,
             };
             let root = self.root.path();
             let account = root.join("account");

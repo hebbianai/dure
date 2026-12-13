@@ -180,15 +180,12 @@ jobs:
         with:
           node-version-file: .node-version
           package-manager-cache: false
-      # Every release needs the provisioning profile, since team keys are in
-      # the protected keychain, unless the one repository variable that is the
-      # way back is off (#1441). Both are refused now, while the version is
-      # unused: a missing profile, and a switch value that is neither on nor
-      # off. The step learns whether the profile exists, never what it holds.
-      - name: Require the provisioning profile, or the switch off
+      # The way back to an unentitled build is one repository variable
+      # (#1441). A value that is neither on nor off is refused now, while the
+      # version is unused, rather than read as either. No secret is read.
+      - name: Check the keychain entitlement switch
         env:
           DURE_RELEASE_ENTITLEMENTS: ${{ vars.DURE_RELEASE_ENTITLEMENTS }}
-          PROFILE_CONFIGURED: ${{ secrets.APPLE_PROVISIONING_PROFILE != '' }}
         run: node scripts/check-macos-provisioning.mjs --switch-only
       # From here until the release-host job the release leases its signing
       # host, so storage-admitted builds and the host's other runners wait
@@ -291,15 +288,12 @@ jobs:
         with:
           node-version-file: .node-version
           package-manager-cache: false
-      # Every release needs the provisioning profile, since team keys are in
-      # the protected keychain, unless the one repository variable that is the
-      # way back is off (#1441). Both are refused now, while the version is
-      # unused: a missing profile, and a switch value that is neither on nor
-      # off. The step learns whether the profile exists, never what it holds.
-      - name: Require the provisioning profile, or the switch off
+      # The way back to an unentitled build is one repository variable
+      # (#1441). A value that is neither on nor off is refused now, while the
+      # version is unused, rather than read as either. No secret is read.
+      - name: Check the keychain entitlement switch
         env:
           DURE_RELEASE_ENTITLEMENTS: ${{ vars.DURE_RELEASE_ENTITLEMENTS }}
-          PROFILE_CONFIGURED: ${{ secrets.APPLE_PROVISIONING_PROFILE != '' }}
         run: node scripts/check-macos-provisioning.mjs --switch-only
       - name: Check the signing host session
         run: |
@@ -447,9 +441,8 @@ jobs:
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
         run: sh ../scripts/manage-hosted-signing-keychain.sh prepare
       # Whether the main executable is signed with the keychain entitlement
-      # (#1441): always, but while the repository variable
-      # DURE_RELEASE_ENTITLEMENTS is off, and a missing
-      # APPLE_PROVISIONING_PROFILE stops the release. Before anything
+      # (#1441): only once APPLE_PROVISIONING_PROFILE is set, and not while the
+      # repository variable DURE_RELEASE_ENTITLEMENTS is off. Before anything
       # is built, the profile must authorize the entitlement for this team and
       # identity with a year left, and a throwaway bundle signed the same way
       # must get its keychain access group on this runner. It needs the

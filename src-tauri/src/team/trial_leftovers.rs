@@ -54,13 +54,17 @@ pub(super) fn sweep(app_root: &Path) -> Swept {
 
 fn sweep_with(
     app_root: &Path,
-    delete: impl FnOnce(&Path) -> Result<Leftovers, KeystoreError>,
+    delete: impl FnOnce(&Path) -> Result<Option<Leftovers>, KeystoreError>,
 ) -> Swept {
     if !app_root.join(TRIAL_FILE).exists() || app_root.join(SWEPT_FILE).exists() {
         return Swept::Nothing;
     }
     let leftovers = match delete(app_root) {
-        Ok(leftovers) => leftovers,
+        Ok(Some(leftovers)) => leftovers,
+        // A build that still keeps keys in the login keychain neither looks
+        // nor marks: the first one that keeps them in the protected keychain
+        // still does.
+        Ok(None) => return Swept::Nothing,
         Err(error) => return Swept::Refused(error),
     };
     let note = app_root.join(NOTE_FILE);
@@ -101,18 +105,19 @@ mod tests {
 
     use super::*;
 
-    fn left(deleted: usize, kept: &[&str]) -> Leftovers {
-        Leftovers {
+    fn left(deleted: usize, kept: &[&str]) -> Option<Leftovers> {
+        Some(Leftovers {
             keychain: PathBuf::from("/Users/person/Library/Keychains/login.keychain-db"),
             deleted,
             kept: kept.iter().map(|name| name.to_string()).collect(),
-        }
+        })
     }
 
     #[test]
     fn only_a_mac_that_had_the_trial_looks() {
         let root = tempfile::tempdir().unwrap();
-        let never = |_: &Path| -> Result<Leftovers, KeystoreError> { panic!("no trial, no look") };
+        let never =
+            |_: &Path| -> Result<Option<Leftovers>, KeystoreError> { panic!("no trial, no look") };
         assert_eq!(sweep_with(root.path(), never), Swept::Nothing);
 
         // An offer taken back keeps the file with `on: false`.
@@ -132,8 +137,26 @@ mod tests {
             sweep_with(root.path(), |_| Ok(left(3, &[]))),
             Swept::Deleted(3)
         );
-        let never = |_: &Path| -> Result<Leftovers, KeystoreError> { panic!("swept already") };
+        let never =
+            |_: &Path| -> Result<Option<Leftovers>, KeystoreError> { panic!("swept already") };
         assert_eq!(sweep_with(root.path(), never), Swept::Nothing);
+    }
+
+    /// A release without the access group keeps its keys in the login
+    /// keychain, so it deletes nothing there and leaves no marker: the first
+    /// entitled release on this Mac still sweeps.
+    #[test]
+    fn a_build_that_keeps_keys_in_the_login_keychain_neither_looks_nor_marks() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join(TRIAL_FILE), b"{}").unwrap();
+        assert_eq!(sweep_with(root.path(), |_| Ok(None)), Swept::Nothing);
+        assert!(!root.path().join(SWEPT_FILE).exists());
+        assert!(!root.path().join(NOTE_FILE).exists());
+        assert_eq!(
+            sweep_with(root.path(), |_| Ok(left(2, &[]))),
+            Swept::Deleted(2)
+        );
+        assert!(root.path().join(SWEPT_FILE).exists());
     }
 
     #[test]

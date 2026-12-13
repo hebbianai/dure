@@ -2105,6 +2105,8 @@ pub(super) mod tests {
             Build {
                 debug: true,
                 system: Class::OsUnbound,
+                entitled: false,
+                bound_keychain: None,
             },
         )
         .unwrap();
@@ -3027,16 +3029,16 @@ pub(super) mod tests {
     }
 
     /// Another program of the same user makes a keychain, puts a seal of
-    /// its own in it under a record's seal name and points the default
-    /// keychain at it. A build the system binds keys to keeps seals only in
-    /// the protected keychain (#1441), so it never reads that one: a test
-    /// build, which holds no access group, is refused instead, as a release
-    /// signed without its profile is. Run with `--ignored` under a
-    /// disposable `HOME`: the test makes the keychain there and sets it as
-    /// the default.
+    /// its own in it under the record's seal name, points the default
+    /// keychain at it and rewrites the record. A release without the app's
+    /// access group reads its seals from the login keychain by path, so the
+    /// rewrite fails its check; one with the group keeps them only in the
+    /// protected keychain (#1441), which refuses a test build, since it
+    /// holds no group. Run with `--ignored` under a disposable `HOME`: the
+    /// test makes both keychains there, and stands one in for the login one.
     #[cfg(target_os = "macos")]
     #[test]
-    #[ignore = "makes a keychain and sets the default one, so it needs a disposable HOME"]
+    #[ignore = "makes keychains and sets the default one, so it needs a disposable HOME"]
     fn a_default_keychain_another_program_set_is_never_read() {
         use security_framework::os::macos::keychain::SecKeychain;
 
@@ -3050,39 +3052,110 @@ pub(super) mod tests {
         // hold.
         std::fs::create_dir_all(home.join("Library").join("Preferences")).unwrap();
         let scratch = tempfile::tempdir_in(&home).unwrap();
-        let planted = scratch.path().join("planted.keychain-db");
-        let planted_text = planted.to_str().unwrap();
-        for args in [
-            vec!["create-keychain", "-p", "scratch", planted_text],
-            vec!["unlock-keychain", "-p", "scratch", planted_text],
-            vec!["default-keychain", "-d", "user", "-s", planted_text],
-        ] {
-            let done = std::process::Command::new("security").args(&args).status();
-            assert!(done.unwrap().success(), "{args:?}");
-        }
+        let keychain = |name: &str| {
+            let path = scratch.path().join(name);
+            let path_text = path.to_str().unwrap();
+            for args in [
+                vec!["create-keychain", "-p", "scratch", path_text],
+                vec!["unlock-keychain", "-p", "scratch", path_text],
+            ] {
+                let made = std::process::Command::new("security").args(&args).status();
+                assert!(made.unwrap().success(), "{args:?}");
+            }
+            path
+        };
+        // A scratch keychain whose name holds "login" does not unlock.
+        let login = keychain("bound.keychain-db");
+        let planted = keychain("planted.keychain-db");
         let _quiet = SecKeychain::disable_user_interaction().unwrap();
 
         let root = scratch.path().join("app");
         std::fs::create_dir_all(&root).unwrap();
-        let build = |system| Build {
+        let build = |system, bound_keychain| Build {
             debug: true,
             system,
+            entitled: false,
+            bound_keychain,
         };
-        // The other program's seal, in the default keychain it set.
-        let other = Keystore::choose(&root, None, None, build(Class::OsUnbound)).unwrap();
-        Seal::add(&other, "0f", 1).unwrap();
-        assert!(Seal::read(&other, "0f", 1).is_ok());
+        let bound =
+            Keystore::choose(&root, None, None, build(Class::OsBound, Some(login))).unwrap();
+        let organizations = Organizations::new(&root, bound.clone());
+        let keys = OrganizationKeys::generate(&bound).unwrap();
+        let kept = organizations
+            .add(Joined {
+                person_key: *keys.person(),
+                device_key: *keys.device(),
+                keystore_class: Class::OsBound.name(),
+                invites: Invites::default(),
+                ..joined("org-harbor")
+            })
+            .unwrap();
+        let kept = advance(&organizations, &kept, 1).unwrap();
+        let genuine = std::fs::read(file(&organizations, &kept)).unwrap();
 
-        let bound = Keystore::choose(&root, None, None, build(Class::OsBound)).unwrap();
+        // The other program's keychain becomes the default, with a seal of
+        // its own under the record's seal name, and the record is rewritten
+        // to match it.
+        let set_default = std::process::Command::new("security")
+            .args(["default-keychain", "-d", "user", "-s"])
+            .arg(&planted)
+            .status();
+        assert!(set_default.unwrap().success());
+        let other = Keystore::choose(&root, None, None, build(Class::OsUnbound, None)).unwrap();
+        Seal::add(&other, kept.id(), kept.generation).unwrap();
+        let forged_key = Seal::read(&other, kept.id(), kept.generation).ok().unwrap();
+        let mut saved: serde_json::Value = serde_json::from_slice(&genuine).unwrap();
+        saved["joined"]["rootKey"] = serde_json::json!(key(9).to_string());
+        let body = serde_json::to_string(&saved["joined"]).unwrap();
+        let covered = Covered {
+            version: VERSION,
+            record: kept.id(),
+            generation: kept.generation,
+            state: "kept",
+            body: body.as_bytes(),
+        };
+        saved["seal"] = serde_json::json!(forged_key.tag(covered));
+        std::fs::write(
+            file(&organizations, &kept),
+            serde_json::to_vec(&saved).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(only(&organizations), Err(RecordError::Tampered));
+
+        // The genuine record still holds, and writes go on in the login
+        // keychain whatever the default is.
+        std::fs::write(file(&organizations, &kept), &genuine).unwrap();
+        let next = advance(&organizations, &kept, 2).unwrap();
+        assert_eq!(only(&organizations), Ok(next.clone()));
+        organizations.forget(&next).unwrap();
+        keys.forget().unwrap();
+        assert!(no_seals(&organizations, kept.id()));
+
+        // An entitled build keeps seals only in the protected keychain, so
+        // it reads neither keychain file. A test build doesn't hold the
+        // group, and is refused there.
+        let entitled = Keystore::choose(
+            &root,
+            None,
+            None,
+            Build {
+                entitled: true,
+                ..build(
+                    Class::OsBound,
+                    Some(scratch.path().join("bound.keychain-db")),
+                )
+            },
+        )
+        .unwrap();
         assert!(matches!(
-            Seal::read(&bound, "0f", 1),
+            Seal::read(&entitled, kept.id(), kept.generation),
             Err(Unsealed::Keystore(KeystoreError::Unavailable))
         ));
         assert_eq!(
-            Seal::add(&bound, "0f", 2).err(),
+            Seal::add(&entitled, kept.id(), kept.generation).err(),
             Some(KeystoreError::Unavailable)
         );
-        Seal::remove(&other, "0f", 1).unwrap();
+        Seal::remove(&other, kept.id(), kept.generation).unwrap();
     }
 
     #[cfg(unix)]

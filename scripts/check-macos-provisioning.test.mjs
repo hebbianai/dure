@@ -24,38 +24,24 @@ function check(args, env) {
 	return { status: result.status, stderr: result.stderr, output: read(output), summary: read(summary) };
 }
 
-test("before the tag only the switch and whether the profile exists are read", () => {
+test("before the tag only the switch is read, and a typo in it is refused", () => {
 	for (const value of [undefined, "", "on", "off"]) {
-		const switched = value === undefined ? {} : { DURE_RELEASE_ENTITLEMENTS: value };
-		const result = check(["--switch-only"], { ...switched, PROFILE_CONFIGURED: "true" });
+		const result = check(["--switch-only"], value === undefined ? {} : { DURE_RELEASE_ENTITLEMENTS: value });
 		expect(result.status, value).toBe(0);
 		expect(result.output, value).toBe("");
 	}
-	// No profile: refused unless switched off, while the version is unused.
-	for (const value of [undefined, "on"]) {
-		const switched = value === undefined ? {} : { DURE_RELEASE_ENTITLEMENTS: value };
-		for (const configured of [{}, { PROFILE_CONFIGURED: "false" }]) {
-			const missing = check(["--switch-only"], { ...switched, ...configured });
-			expect(missing.status, value).toBe(1);
-			expect(missing.stderr).toContain("release_entitlement_profile_missing");
-		}
-	}
-	expect(check(["--switch-only"], { DURE_RELEASE_ENTITLEMENTS: "off", PROFILE_CONFIGURED: "false" }).status).toBe(0);
-	const typo = check(["--switch-only"], { DURE_RELEASE_ENTITLEMENTS: "Off", PROFILE_CONFIGURED: "true" });
+	const typo = check(["--switch-only"], { DURE_RELEASE_ENTITLEMENTS: "Off" });
 	expect(typo.status).toBe(1);
 	expect(typo.stderr).toContain("release_entitlement_switch_invalid");
-	// The profile itself is not even looked at.
-	expect(check(["--switch-only"], { APPLE_PROVISIONING_PROFILE: "not base64 at all" }).status).toBe(1);
-	expect(
-		check(["--switch-only"], { APPLE_PROVISIONING_PROFILE: "not base64 at all", PROFILE_CONFIGURED: "true" }).status,
-	).toBe(0);
+	// The profile is not even looked at.
+	expect(check(["--switch-only"], { APPLE_PROVISIONING_PROFILE: "not base64 at all" }).status).toBe(0);
 });
 
-test("without the secret the release is refused, and switched off it is signed without the entitlement", () => {
+test("without the secret, or switched off, the release is signed as before and says so", () => {
 	const before = check([], {});
-	expect(before.status).toBe(1);
-	expect(before.output).toBe("");
-	expect(before.summary).toContain("release_entitlement_profile_missing");
+	expect(before.status).toBe(0);
+	expect(before.output).toBe("entitled=false\n");
+	expect(before.summary).toContain("APPLE_PROVISIONING_PROFILE is not set");
 	const off = check([], { APPLE_PROVISIONING_PROFILE: "c29tZXRoaW5n", DURE_RELEASE_ENTITLEMENTS: "off" });
 	expect(off.status).toBe(0);
 	expect(off.output).toBe("entitled=false\n");

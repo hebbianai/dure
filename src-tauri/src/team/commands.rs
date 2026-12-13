@@ -2526,7 +2526,8 @@ fn plugin_in<R: Runtime>(root: Root) -> TauriPlugin<R> {
                 .name("team-tidy".into())
                 .spawn(move || {
                     // What the internal trial left in the login keychain
-                    // goes first, by name and unread (#1441).
+                    // goes first, by name and unread, once a release keeps
+                    // keys in the protected keychain (#1441).
                     if let Ok(root) = app.state::<TeamState>().root_path() {
                         super::trial_leftovers::sweep(&root);
                     }

@@ -21,12 +21,13 @@ const SWITCH = new Map([
 	["off", false],
 ]);
 
-/** Whether this release signs its main executable with the entitlement. It
- * must, since a release keeps team keys in the protected keychain, which only
- * the entitlement opens (#1441): without the profile secret the release is
- * refused. The repository variable `DURE_RELEASE_ENTITLEMENTS=off` is the way
- * back to a build without it, whose team workspaces then can't open; any
- * other value is a typo that must not pass for either. */
+/** Whether this release signs its main executable with the entitlement. The
+ * profile secret turns it on. The repository variable
+ * `DURE_RELEASE_ENTITLEMENTS=off` turns it back off without touching the
+ * secret, and any other value is a typo that must not pass for either. A
+ * release never waits for the profile: the app looks at run time whether it
+ * holds the keychain access group, and keeps team keys in the login keychain
+ * when it doesn't (#1441). The summary says which keychain shipped. */
 export function releaseEntitlementMode({ profileConfigured, switchValue = "" }) {
 	if (!SWITCH.has(switchValue)) {
 		throw new Error(
@@ -37,18 +38,20 @@ export function releaseEntitlementMode({ profileConfigured, switchValue = "" }) 
 		return {
 			entitled: false,
 			summary:
-				"Signed without the keychain entitlement: the repository variable DURE_RELEASE_ENTITLEMENTS is off. Team workspaces can't open in this build, since their keys are in the protected keychain.",
+				"Signed without the keychain entitlement: the repository variable DURE_RELEASE_ENTITLEMENTS is off. Team keys go to the login keychain; a team workspace made under an entitled release doesn't open in this build.",
 		};
 	}
 	if (!profileConfigured) {
-		throw new Error(
-			"release_entitlement_profile_missing: APPLE_PROVISIONING_PROFILE is not set in the macos-release environment. A release keeps team keys in the protected keychain, which only the profile's entitlement opens (#1441). Set it as docs/maintainers/releasing.md#keychain-entitlement says, or set the repository variable DURE_RELEASE_ENTITLEMENTS to off to release without it.",
-		);
+		return {
+			entitled: false,
+			summary:
+				"Signed without the keychain entitlement, as before #1441: APPLE_PROVISIONING_PROFILE is not set in the macos-release environment. Team keys go to the login keychain.",
+		};
 	}
 	return {
 		entitled: true,
 		summary:
-			"The main executable is signed with the keychain entitlement under the Developer ID provisioning profile (#1441).",
+			"The main executable is signed with the keychain entitlement under the Developer ID provisioning profile (#1441). Team keys go to the data-protection keychain.",
 	};
 }
 
