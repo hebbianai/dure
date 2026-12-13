@@ -475,6 +475,19 @@ function providerAttachments(value) {
   );
 }
 
+/** Who wrote a message the provider records as the user's, when the reader
+ * says it was not the person. The field is additive like the attachments, so
+ * an origin this client does not know leaves the message as it was. */
+function providerEntryOrigin(value) {
+  return record(value) &&
+    value.kind === "inbox_wake" &&
+    token(value.reference) &&
+    Number.isSafeInteger(value.messages) &&
+    value.messages > 0
+    ? { kind: "inbox_wake", reference: value.reference, messages: value.messages }
+    : undefined;
+}
+
 /** Converts a provider-owned transcript into the shared model: a native CLI
  * transcript this module reads, or a page of a provider's history in the same
  * shape that the backend owning a Chat session read for it, as it does for a
@@ -516,6 +529,7 @@ export function agentTranscriptFromProvider({
       );
     }
     const attachments = providerAttachments(entry.attachments);
+    const origin = providerEntryOrigin(entry.origin);
     return {
       id: `provider:${index + 1}`,
       createdAtMs: index,
@@ -523,6 +537,7 @@ export function agentTranscriptFromProvider({
       role: entry.role === "user" ? "user" : "assistant",
       text: entry.text,
       ...(attachments.length > 0 ? { attachments } : {}),
+      ...(origin ? { origin } : {}),
     };
   });
   return transcriptResult(
@@ -642,10 +657,17 @@ function indentedJson(value) {
     .join("\n");
 }
 
+/** Whose message it is: the assistant's, the person's, or Dure's own prompt
+ * telling the agent to read its inbox. */
+function messageAuthor(entry) {
+  if (entry.origin?.kind === "inbox_wake") return "Inbox wake";
+  return entry.role === "user" ? "User" : "Assistant";
+}
+
 function formatEntry(entry) {
   switch (entry.kind) {
     case "message":
-      return `## ${entry.role === "user" ? "User" : "Assistant"}${
+      return `## ${messageAuthor(entry)}${
         entry.held ? " (queued: the agent has not taken it up yet)" : ""
       }\n\n${entry.text}`;
     case "goal_continuation":

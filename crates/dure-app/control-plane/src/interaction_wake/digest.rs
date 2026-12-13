@@ -16,9 +16,10 @@
 //!
 //! Like any wake it starts by naming one delivery, the backlog's `named`, so a
 //! provider turn it starts is matched to that message, and through it to the
-//! messages the digest covered (`named_reference`).
+//! messages the digest covered (`InboxWake::read`).
 use agent_orchestration::contract::{DispatchContextReceipt, InboxBacklog};
 use agent_orchestration::domain::SenderSelector;
+use dure_provider_profile::transcript::inbox_wake::{DigestReads, InboxWake};
 
 /// A backlog of five or more gets one digest instead of a wake naming one
 /// message. Five is the count at which the Host raises "Unsent text is
@@ -34,11 +35,6 @@ const EVENT_READ_SELECTION_CAPABILITY: &str = "event_read_selection_v1";
 /// Senders named one by one; the rest are summed.
 const LISTED_SENDERS: usize = 5;
 
-/// The line after the named reference that marks a digest.
-const STANDS_FOR: &str = "This wake stands for ";
-const UNREAD_SINCE: &str = " unread messages since ";
-const NOTHING_LOST: &str = ". Nothing was dropped or marked read.";
-
 /// Whether the worker's installed tools read newest first or by sender.
 pub(super) fn reads_by_selection(context: &DispatchContextReceipt) -> bool {
     context
@@ -49,49 +45,21 @@ pub(super) fn reads_by_selection(context: &DispatchContextReceipt) -> bool {
 }
 
 pub(super) fn handoff(backlog: &InboxBacklog, reads_by_selection: bool) -> String {
-    let mut lines = vec![
-        format!(
-            "{}{}",
-            super::WAKE_PREFIX,
-            super::wake_reference(backlog.named.as_str())
-        ),
-        format!(
-            "{STANDS_FOR}{}{UNREAD_SINCE}{}{NOTHING_LOST}",
-            backlog.messages,
-            utc_minute(backlog.oldest_recorded_at_ms),
-        ),
-        format!("From: {}.", senders(backlog)),
-    ];
-    match backlog.senders.first() {
-        Some(top) if reads_by_selection => {
-            let sender = serde_json::to_string(&top.sender).unwrap_or_default();
-            lines.extend([
-                r#"Newest first: orchestration_events_read {"order":"newest_first","includeInteractions":true}"#.to_owned(),
-                format!(
-                    r#"One sender: orchestration_events_read {{"sender":{sender},"includeInteractions":true}}"#
-                ),
-                "Selected reads don't acknowledge; acknowledge with an ordinary in-order read once you've handled the backlog.".to_owned(),
-            ]);
-        }
-        _ => lines.push(
-            "Read them oldest first with orchestration_events_read, up to 128 at a time, and acknowledge each page once you have handled it."
-                .to_owned(),
-        ),
-    }
-    lines.join("\n")
-}
-
-/// Whether the text after a wake's named reference is a digest's.
-pub(super) fn stands_for_backlog(rest: &str) -> bool {
-    let line = rest.split('\n').next().unwrap_or_default();
-    line.strip_prefix(STANDS_FOR)
-        .and_then(|line| line.strip_suffix(NOTHING_LOST))
-        .and_then(|line| line.split_once(UNREAD_SINCE))
-        .is_some_and(|(count, since)| {
-            !count.is_empty()
-                && count.bytes().all(|byte| byte.is_ascii_digit())
-                && !since.is_empty()
-        })
+    let top_sender = backlog
+        .senders
+        .first()
+        .filter(|_| reads_by_selection)
+        .map(|top| serde_json::to_string(&top.sender).unwrap_or_default());
+    InboxWake::digest(
+        super::wake_reference(backlog.named.as_str()),
+        backlog.messages,
+        &utc_minute(backlog.oldest_recorded_at_ms),
+        &senders(backlog),
+        match &top_sender {
+            Some(top_sender_json) => DigestReads::Selected { top_sender_json },
+            None => DigestReads::OldestFirst,
+        },
+    )
 }
 
 fn senders(backlog: &InboxBacklog) -> String {
@@ -207,22 +175,17 @@ mod tests {
     }
 
     #[test]
-    fn a_wake_names_its_reference_and_a_persons_text_names_none() {
-        let named = super::super::named_reference;
-        let single = "Dure inbox message: abcdef012345\nRead and acknowledge it with the installed dure-orchestration tools.";
-        assert_eq!(named(single), Some("abcdef012345"));
+    fn a_digest_is_read_back_as_the_wake_it_is() {
         for reads_by_selection in [true, false] {
             let digest = handoff(&backlog(vec![(lead(), 5)]), reads_by_selection);
-            assert_eq!(named(&digest), Some("0123456789ab"), "{digest}");
-        }
-        for text in [
-            "Dure inbox message: abcdef012345",
-            "Dure inbox message: abcdef012345\nPlease look at this.",
-            "Dure inbox message: abcdef012345\nThis wake stands for many unread messages since 2026-11-30 10:02 UTC. Nothing was dropped or marked read.",
-            "Dure inbox message: abcdef012345\nThis wake stands for 5 unread messages since 2026-11-30 10:02 UTC.",
-            "Please read Dure inbox message: abcdef012345\nRead and acknowledge it with the installed dure-orchestration tools.",
-        ] {
-            assert_eq!(named(text), None, "{text}");
+            assert_eq!(
+                InboxWake::read(&digest),
+                Some(InboxWake {
+                    reference: "0123456789ab".into(),
+                    messages: 5
+                }),
+                "{digest}"
+            );
         }
     }
 }

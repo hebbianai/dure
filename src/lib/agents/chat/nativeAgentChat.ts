@@ -18,6 +18,7 @@ import type {
 import { recordedConversationEpoch } from "@/lib/terminal/terminalBinding";
 import type { Agent } from "@/types";
 import {
+	type AgentTranscriptEntryV1,
 	agentTranscriptFromProvider,
 	nativeAgentTranscriptSource,
 	type ProviderConversationTranscriptV1,
@@ -127,10 +128,17 @@ export function nativeAgentPromptBackendProfileId(agent: Agent): string {
 	);
 }
 
+/** A message the person wrote, not one Dure did (`origin`). */
+function personsEntry(
+	entry: ProviderConversationTranscriptV1["entries"][number],
+): boolean {
+	return entry.role === "user" && entry.origin === undefined;
+}
+
 export function nativeTranscriptUserEntries(
 	transcript: ProviderConversationTranscriptV1,
 ): number {
-	return transcript.entries.filter((entry) => entry.role === "user").length;
+	return transcript.entries.filter(personsEntry).length;
 }
 
 /** The composer's draft lives in the shared chat draft store, keyed to the
@@ -192,7 +200,7 @@ function trailingUserText(
 ): string | undefined {
 	for (let index = transcript.entries.length - 1; index >= 0; index -= 1) {
 		const entry = transcript.entries[index];
-		if (entry.role === "user") return comparableText(entry.text);
+		if (personsEntry(entry)) return comparableText(entry.text);
 	}
 	return undefined;
 }
@@ -504,6 +512,32 @@ function joinedTranscriptReads(
 	};
 }
 
+/** What one message of a provider transcript shows as: Dure's inbox wake is
+ * its own kind of row, never the person's message. */
+function messageBody(
+	source: ProviderTranscriptSource,
+	entry: Extract<AgentTranscriptEntryV1, { kind: "message" }>,
+	readHere: boolean,
+): AgentTimelineRowV1["item"]["body"] {
+	if (entry.origin) {
+		return {
+			type: entry.origin.kind,
+			agentId: source.agentId,
+			reference: entry.origin.reference,
+			messages: entry.origin.messages,
+		};
+	}
+	const images = readHere
+		? transcriptMessageImages(source, entry.attachments)
+		: [];
+	return {
+		type: "message",
+		role: entry.role,
+		markdown: entry.text,
+		...(images.length > 0 ? { images } : {}),
+	};
+}
+
 function row(
 	sequence: number,
 	item: Omit<AgentTimelineRowV1["item"], "providerMessageId">,
@@ -644,19 +678,11 @@ export function nativeAgentChatPage({
 		pushToolsThrough(index);
 		if (entry.kind !== "message" || !entry.text.trim()) return;
 		if (entry.role === "user") openTurn(`native-turn:${index + 1}`, 0);
-		const images = readHere
-			? transcriptMessageImages(source, entry.attachments)
-			: [];
 		push({
 			itemId: `native-entry:${index + 1}`,
 			turnId,
 			clientMessageId: turnId,
-			body: {
-				type: "message",
-				role: entry.role,
-				markdown: entry.text,
-				...(images.length > 0 ? { images } : {}),
-			},
+			body: messageBody(source, entry, readHere),
 			createdAtMs: 0,
 		});
 	});

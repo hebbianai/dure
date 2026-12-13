@@ -33,6 +33,7 @@ import {
 	persistedSlice,
 } from "@/lib/persistence/persistedAppState";
 import { sshConfigHostId } from "@/lib/ssh/sshConfigRegistration";
+import { registerSshConfigHostDurably } from "@/lib/ssh/sshConfigRouteLifecycle";
 import {
 	createSshHostDurably,
 	migrateLegacySshCredentials,
@@ -325,6 +326,64 @@ describe("SSH credential lifecycle", () => {
 
 		expect(mocks.recoverCurrentDurableStoreProjection).toHaveBeenCalledOnce();
 		expect(useStore.getState().sshHosts).toEqual([existing]);
+	});
+
+	it("adds an alias again as another Host once the person took the first by hand", async () => {
+		await installState([]);
+		const draft = {
+			name: "gate",
+			sshConfigAlias: "gate",
+			followsSshConfig: true as const,
+			host: "10.0.0.5",
+			port: 22,
+			user: "ops",
+			auth: "auto" as const,
+		};
+		const { host: imported } = await registerSshConfigHostDurably(draft);
+		const byHand = await updateSshHostCredentialsDurably({
+			expected: imported,
+			next: { name: "gate", host: "10.0.0.9", port: 22, user: "root", auth: "password" },
+			password: "for-10.0.0.9",
+		});
+		expect(byHand).toMatchObject({ id: imported.id, host: "10.0.0.9" });
+		expect(byHand.sshConfigAlias).toBeUndefined();
+
+		const again = await registerSshConfigHostDurably(draft);
+
+		expect(again.created).toBe(true);
+		expect(again.host).toMatchObject({ ...draft, auth: "auto" });
+		expect(again.host.id).not.toBe(imported.id);
+		expect(durableHosts()).toEqual([byHand, again.host]);
+	});
+
+	it("makes an older import follow its alias only from the address it was saved with", async () => {
+		const draft = {
+			name: "gate",
+			sshConfigAlias: "gate",
+			followsSshConfig: true as const,
+			host: "10.0.0.5",
+			port: 22,
+			user: "ops",
+			auth: "auto" as const,
+		};
+		const older = (id: string, address: string): SshHostConfig => ({
+			...draft,
+			followsSshConfig: undefined,
+			id,
+			registrationGeneration: "older",
+			host: address,
+		});
+		const edited = older("host-edited", "10.0.0.9");
+		await installState([edited]);
+		const added = await registerSshConfigHostDurably(draft);
+		expect(added.created).toBe(true);
+		expect(durableHosts()).toEqual([edited, added.host]);
+
+		const untouched = older("host-untouched", "10.0.0.5");
+		await installState([untouched]);
+		const found = await registerSshConfigHostDurably(draft);
+		expect(found).toMatchObject({ created: false, host: { id: "host-untouched" } });
+		expect(durableHosts()).toHaveLength(1);
 	});
 
 	it("keeps long config aliases inside the typed credential lifecycle", async () => {
@@ -747,6 +806,9 @@ describe("SSH credential lifecycle", () => {
 			registrationGeneration: undefined,
 			secretId: undefined,
 			password: "legacy-password",
+			sshConfigAlias: "remote",
+			followsSshConfig: true,
+			knownHostsName: "remote-trust",
 		};
 		await installHost(legacy);
 
@@ -754,6 +816,11 @@ describe("SSH credential lifecycle", () => {
 
 		expect(mocks.sshSecretSet).toHaveBeenCalledOnce();
 		const migrated = durableHost();
+		expect(migrated).toMatchObject({
+			sshConfigAlias: "remote",
+			followsSshConfig: true,
+			knownHostsName: "remote-trust",
+		});
 		expect(migrated.registrationGeneration).toHaveLength(16);
 		expect(migrated.credential).toMatchObject({
 			hostId: migrated.id,
