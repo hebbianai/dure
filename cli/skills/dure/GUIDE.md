@@ -1137,9 +1137,9 @@ receipt, rather than asking for a "received" reply or sending twice.
 
 An agent the app does not list, such as one on a backend without the app, is
 found in its backend's records: `dure send <name>` or `dure send <agent-id>`.
-A name agents in several projects share selects the one in your own project;
-otherwise nothing is sent and each candidate is listed with its
-`dure send <agent-id>`. A terminal agent gets the text in the Session it runs
+Of agents that share a name, only those that exist now count, and the one in
+your own project is selected; otherwise nothing is sent and each candidate is
+listed with its `dure send <agent-id>`. A terminal agent gets the text in the Session it runs
 in now. A Chat agent has no terminal to write to: it takes the text (also when
 you name the Session its chat runtime runs in) through its conversation, and
 the receipt says sent, steered or queued only once its backend confirms it.

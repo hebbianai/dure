@@ -3,7 +3,7 @@ import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
 import { parseOpts } from "../cli/lib/cli-options.mjs";
 import { runSendCommand } from "../cli/lib/send-command.mjs";
 import { findUnlistedTarget, sendToUnlistedTarget } from "../cli/lib/send-unlisted-target.mjs";
-import { SHOW, refusal, runOf, sendBackend, sessionRow } from "./fixtures/send-backend.mjs";
+import { SHOW, refusal, runOf, runtimeOf, sendBackend, sessionRow } from "./fixtures/send-backend.mjs";
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -133,6 +133,20 @@ describe("a name that Runs in several projects share", () => {
     const { refusal: refused } = await unlisted("worker", [], f);
     expect(refused).toContain("  worker\tqa\tclosed:stopped\n    dure send agent-term\n");
     expect(refused).toContain("  worker\tweb\tunmanaged\n    dure send agent-web\n");
+  });
+
+  it("selects none of them while one of their runtimes cannot be read", async () => {
+    // agent-term (worker in qa, the sender's project) cannot be read.
+    const running = { "agent-web": terminal("web", "web"), "agent-lead": terminal("lead", "qa") };
+    const unreadable = headless({ agents: running,
+      runs: [runOf({ agentId: "agent-web", name: "worker", projectId: "web", workspaceId: "workspace-web" })],
+      owners: { "session-lead": ["agent-lead"] },
+      answers: { "agent_runtime.projection.inspect": (request) => (request.body.agentId === "agent-term"
+        ? new BackendTransportError("backend_transport_timeout") : runtimeOf(request.body.agentId, running[request.body.agentId])) } });
+    const { refusal: refused, sendExactSession } = await unlisted("worker", [], unreadable, inLeadSession);
+    expect(refused).toContain("2 Runs match worker.");
+    expect(refused).toContain("  worker\tqa\tunavailable\n");
+    expect(sendExactSession).not.toHaveBeenCalled();
   });
 
   it("compares the project each Agent is in now, not the one its Run started in", async () => {

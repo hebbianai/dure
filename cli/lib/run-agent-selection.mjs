@@ -94,8 +94,9 @@ const LIVE_STATES = new Set(["stable", "transitioning"]);
  * several of them share selects the one in the caller's own project when
  * exactly one there has it. Projects come from each Agent's runtime view,
  * which follows a move; a Run record keeps the project it launched in. When
- * no Agent with the name exists now, or too many share it to read, every Run
- * stays a candidate, each labelled with its runtime state. */
+ * no Agent with the name exists now, or too many share it to read, or one of
+ * their runtimes cannot be read (it may be the one meant), every Run stays a
+ * candidate, each labelled with its runtime state. */
 export function liveAgentsInCallerProject({ backend, requestBackend, environment }) {
   const scope = { backend, requestBackend };
   return async (runs) => {
@@ -105,7 +106,7 @@ export function liveAgentsInCallerProject({ backend, requestBackend, environment
       return { entry: { ...entry, state: runtimeStateLabel(observation) }, observation };
     }));
     const live = observed.filter(({ observation }) => LIVE_STATES.has(observation?.state));
-    if (live.length === 0) return observed.map(({ entry }) => entry);
+    if (live.length === 0 || observed.some(({ observation }) => !observation)) return observed.map(({ entry }) => entry);
     const projectId = live.length > 1 ? await callerProjectId({ ...scope, environment }) : null;
     const own = live.filter(({ observation }) => projectId && observation.projectionContext?.project?.projectId === projectId);
     return (own.length === 1 ? own : live).map(({ entry }) => entry);
