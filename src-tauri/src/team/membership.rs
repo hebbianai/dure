@@ -360,6 +360,18 @@ struct Pages {
     key_use: Option<Use>,
 }
 
+/// Everyone `log` let in, with their names and roles as it has them, and
+/// whether they are gone: by the log, or because this app saw them go.
+fn people_of(log: &MembershipLog) -> Vec<Person> {
+    log.people()
+        .filter(|person| person.came.is_some())
+        .map(|person| Person {
+            gone: !person.is_in() || log.saw_go(&person.member.person_key),
+            member: person.member.clone(),
+        })
+        .collect()
+}
+
 /// Someone the log let in, by their id and key.
 pub(super) type LetIn = (PrincipalId, PublicKey);
 
@@ -1222,16 +1234,30 @@ impl DeviceClient {
     /// host's word, nor a log that stopped short.
     pub fn people(&self, kept: &Kept) -> Result<Vec<Person>, Failed> {
         let current = self.current_record(kept)?;
-        let people = self.read_through(kept, &current, |log| {
-            log.people()
-                .filter(|person| person.came.is_some())
-                .map(|person| Person {
-                    gone: !person.is_in() || log.saw_go(&person.member.person_key),
-                    member: person.member.clone(),
-                })
-                .collect()
-        })?;
+        let people = self.read_through(kept, &current, people_of)?;
         Ok(people.unwrap_or_default())
+    }
+
+    /// Who is in by the log this app kept, while the host it follows is
+    /// behind: for a window to show, and to say it may be out of date (the
+    /// lead's ruling on #1402). Nothing is managed, signed or judged on it,
+    /// and who is in as a fact still waits for a reading that reached the
+    /// host's end. None when the app follows no host that is behind.
+    pub fn people_kept(&self, kept: &Kept) -> Result<Option<Vec<Person>>, Failed> {
+        let followed = self.followed(kept)?;
+        let own = match lock(&followed).own.as_ref() {
+            Some(own) => own.entries.clone(),
+            None => return Ok(None),
+        };
+        let joined = kept.joined();
+        let keys = self.organizations.keys(kept).map_err(ClientError::from)?;
+        let current = self.current_record(kept)?;
+        let seen = current.joined().progress.seen.clone();
+        let mut log = MembershipLog::read_by(joined.person_key, seen);
+        match log.extend(&joined.organization, &joined.root_key, &keys, &own) {
+            Ok(_) => Ok(Some(people_of(&log))),
+            Err(_) => Ok(None),
+        }
     }
 
     /// What the record of `kept` holds now.

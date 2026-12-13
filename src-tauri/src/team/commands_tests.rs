@@ -629,21 +629,29 @@ fn a_window_is_told_whether_the_host_shows_another_membership() {
             host.then(unreachable());
         }
         let asked = people_now(&device(&organization, &host), &organization.member.kept);
-        asked.map(|told| (told.people.len(), told.membership_conflict, told.restored))
+        asked.map(|told| {
+            let shown = (
+                told.people.len(),
+                told.membership_conflict,
+                told.out_of_date,
+            );
+            (shown, told.restored)
+        })
     };
-    let told = |people, conflict| Ok((people, Some(conflict), None));
+    let told = |people, conflict| Ok(((people, Some(conflict), false), None));
     assert_eq!(asked(&[page(&whole)]), told(3, false), "as it followed it");
     assert_eq!(asked(&[page(&[])]), told(3, false));
     // The app stays open and the host goes back to before Mina: it lacks her
-    // entry, and its log from the first entry ends before it. Nobody is named
-    // by it, and the window keeps who it shows; the app gives it back.
-    let (people, conflict, restored) = asked(&[exactly(page(&[])), page(&whole[..2])]).unwrap();
-    assert_eq!((people, conflict), (0, Some(true)));
+    // entry, and its log from the first entry ends before it. The log this
+    // app kept names who is in, for display only and said to be out of date
+    // (the lead's ruling); the app gives the host back what it lost.
+    let (shown, restored) = asked(&[exactly(page(&[])), page(&whole[..2])]).unwrap();
+    assert_eq!(shown, (3, Some(true), true));
     assert!(restored.unwrap().sending);
     // It went on from there with another entry in her place: the app
     // follows that, and tells what it lost.
-    let (people, conflict, restored) = asked(&[page(&[whole[1].clone(), other.clone()])]).unwrap();
-    assert_eq!((people, conflict), (3, Some(false)));
+    let (shown, restored) = asked(&[page(&[whole[1].clone(), other.clone()])]).unwrap();
+    assert_eq!(shown, (3, Some(false), false));
     let lost = restored.unwrap().lost;
     assert_eq!(lost.len(), 1);
     assert_eq!(lost[0].person.handle, "mina");
@@ -652,18 +660,17 @@ fn a_window_is_told_whether_the_host_shows_another_membership() {
     assert_eq!(asked(&[]), Err(TeamError::unreachable()));
     gone.set(false);
     // It has the first copy again: the app follows it once more.
-    let (people, conflict, _) = asked(&[page(&whole[2..]), page(&whole)]).unwrap();
-    assert_eq!((people, conflict), (3, Some(false)));
+    let (shown, _) = asked(&[page(&whole[2..]), page(&whole)]).unwrap();
+    assert_eq!(shown, (3, Some(false), false));
     // The app starts again while the host is back before Mina. Its first
-    // question asks from the first entry, for the certificates it lacks.
-    // Nobody is named by a log this process did not follow to its end, and
-    // the window is told why all the same.
+    // question asks from the first entry, for the certificates it lacks. The
+    // log it kept names who is in, out of date, and the window is told why.
     quit(&organization.member.organizations);
-    let (people, conflict, _) = asked(&[page(&whole[..2])]).unwrap();
-    assert_eq!((people, conflict), (0, Some(true)));
+    let (shown, _) = asked(&[page(&whole[..2])]).unwrap();
+    assert_eq!(shown, (3, Some(true), true));
     quit(&organization.member.organizations);
-    let (people, conflict, _) = asked(&[page(&whole)]).unwrap();
-    assert_eq!((people, conflict), (3, Some(false)));
+    let (shown, _) = asked(&[page(&whole)]).unwrap();
+    assert_eq!(shown, (3, Some(false), false));
 }
 
 /// What a page's own read finds in conflict reaches every window that

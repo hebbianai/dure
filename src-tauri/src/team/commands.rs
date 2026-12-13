@@ -1272,6 +1272,11 @@ pub struct TeamPeople {
     /// while there is something to tell.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub restored: Option<TeamRestored>,
+    /// `people` come from the log this app kept, while the host is behind:
+    /// the window says the list may be out of date (the lead's ruling on
+    /// #1402). Nothing is managed on it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub out_of_date: bool,
 }
 
 /// A host that went back, as a window is told it.
@@ -1307,10 +1312,12 @@ pub struct TeamLost {
     pub action: Option<LostAction>,
 }
 
-/// Someone a lost change names.
+/// Someone a lost change names, by the display name and handle of the entry
+/// that let them in (the lead's ruling on #1402: no ids on screen).
 #[derive(Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TeamNamed {
+    /// For the ordinary actions only; never shown.
     pub principal: String,
     pub handle: String,
     /// Their display name, when it is one a person can read.
@@ -1386,7 +1393,16 @@ fn people_now(device: &Device, kept: &Kept) -> Result<TeamPeople, TeamError> {
     // Every reading asks for the newest entry this app holds again first:
     // one that read on to the host's end found nothing went back.
     let membership_conflict = reading.shows_another();
-    let people = device.client.people(kept).map_err(TeamError::from)?;
+    let mut people = device.client.people(kept).map_err(TeamError::from)?;
+    // While the host is behind, the log this app kept names who is in, for
+    // display only.
+    let mut out_of_date = false;
+    if people.is_empty() {
+        if let Some(kept_people) = device.client.people_kept(kept).map_err(TeamError::from)? {
+            people = kept_people;
+            out_of_date = true;
+        }
+    }
     if people.is_empty() && membership_conflict != Some(true) {
         return Err(match reading {
             Reading::Read { .. } => TeamError::unreachable(),
@@ -1402,6 +1418,7 @@ fn people_now(device: &Device, kept: &Kept) -> Result<TeamPeople, TeamError> {
         people: people.into_iter().map(TeamPerson::of).collect(),
         membership_conflict,
         restored,
+        out_of_date,
     })
 }
 
