@@ -1447,14 +1447,26 @@ impl AliasLaptop {
     }
 
     fn revoke(&self, device_id: &str) -> std::process::ExitStatus {
-        Command::new(hmux())
+        self.revoke_saying(device_id).0
+    }
+
+    /// `hmux pair revoke`, with what it printed on either stream.
+    fn revoke_saying(&self, device_id: &str) -> (std::process::ExitStatus, String) {
+        let output = Command::new(hmux())
             .env("HOME", self.home.path())
             .env("HMUX_PAIRING_DEVICES", &self.devices)
             .env("HMUX_PAIRING_SSH", &self.ssh_wrapper)
             .args(["pair", "revoke", device_id, "--remote-hmux"])
             .arg(&self.remote_hmux)
-            .status()
-            .unwrap()
+            .output()
+            .unwrap();
+        let said = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        print!("{said}");
+        (output.status, said)
     }
 
     /// The `authorized_keys` every lab writes, empty when none was written.
@@ -1992,7 +2004,17 @@ fn pairing_and_revoke_take_the_key_the_server_proves_it_holds() {
 
     // The other machine of the pool cannot prove the target's key.
     laptop.point_alias_at(&substitute, TARGET_TRUST);
-    assert!(!laptop.revoke(device_id).success());
+    let (revoked, said) = laptop.revoke_saying(device_id);
+    assert!(!revoked.success());
+    assert!(
+        said.contains(&format!(
+            "before it ran the remote command: Host key verification failed. Nothing was \
+             removed there. If that server no longer has the key recorded for it \
+             ({target_key}), remove the line ending `hmux-pairing:{device_id}` from its \
+             authorized_keys by hand"
+        )),
+        "{said}"
+    );
     assert!(
         laptop.installed_keys().contains("hmux-pairing:"),
         "nothing is removed through a server that did not prove the recorded key"

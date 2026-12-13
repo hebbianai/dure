@@ -235,11 +235,13 @@ impl AuthorizedKeyInstaller for SshExecInstaller {
                 if failure.refused.is_none() {
                     return failure.message;
                 }
+                // ssh's own last line already ends its sentence.
                 format!(
                     "{}. Nothing was removed there. If that server no longer has the key \
                      recorded for it ({}), remove the line ending `{marker}` from its \
                      authorized_keys by hand",
-                    failure.message, key.fingerprint
+                    failure.message.trim_end_matches('.'),
+                    key.fingerprint
                 )
             })?;
         Ok(parse_receipt(&stdout, host)?.installed)
