@@ -662,6 +662,11 @@ export function nativeAgentChatPage({
 			newestTurnStart = index + 1;
 		}
 	});
+	// A read can reach back only into the turn the agent works on: that turn
+	// is still the live one.
+	if (working && newestTurnStart === 0 && olderCursor !== undefined) {
+		openTurn("native-turn:0", 0);
+	}
 	let nextTool = 0;
 	const pushToolsThrough = (position: number) => {
 		for (; nextTool < tools.length; nextTool += 1) {

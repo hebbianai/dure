@@ -529,6 +529,26 @@ describe("native conversation timeline", () => {
 		expect(nativeTranscriptUserEntries(compacted)).toBe(1);
 	});
 
+	it("keeps the running turn live when the read starts inside it", () => {
+		const inside = {
+			...transcript([{ role: "agent", text: "Still reading." }]),
+			olderCursor: 4_096,
+		};
+		const page = (working: boolean) =>
+			nativeAgentChatPage({
+				source,
+				transcript: inside,
+				terminalEpoch: "epoch-1",
+				working,
+				canLoadOlder: true,
+			});
+		expect(page(true).activeTurn).not.toBeNull();
+		expect(blocks(page(true))).toMatchObject([
+			{ state: "active", messages: ["assistant:Still reading."] },
+		]);
+		expect(page(false).activeTurn).toBeNull();
+	});
+
 	it("refuses a transcript for another conversation or provider", () => {
 		for (const mismatched of [
 			transcript([], { conversationId: "conversation-two" }),
