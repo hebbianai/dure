@@ -120,7 +120,7 @@ describe("a send the backend failed", () => {
 	it("says the backend did not answer, not that the CLI installation is at fault", () => {
 		const notice = presentNativeAgentInputFailure(STARTUP_FAILED);
 		expect(notice).toEqual({
-			message: t("agents.nativeChat.error.backendUnanswered"),
+			message: t("agents.nativeChat.error.backendUnreachable"),
 			detail: "backend_reconcile_cli_bootstrap_failed",
 			atMs: AT,
 			retry: true,
@@ -128,17 +128,36 @@ describe("a send the backend failed", () => {
 		expect(notice.message).not.toContain("CLI");
 		for (const code of [
 			"backend_reconcile_failed",
-			"backend_transport_unavailable",
 			"backend_transport_startup_unavailable",
-			"backend_transport_recovery_timeout",
+			"backend_transport_queue_timeout",
 		]) {
 			expect(
 				presentNativeAgentInputFailure(failed(code, "Carried sentence.")),
 			).toMatchObject({
-				message: t("agents.nativeChat.error.backendUnanswered"),
+				message: t("agents.nativeChat.error.backendUnreachable"),
 				detail: code,
 				retry: true,
 			});
+		}
+	});
+
+	it("never says a request that may have been written was not sent", () => {
+		for (const code of [
+			"backend_transport_unavailable",
+			"backend_transport_recovery_timeout",
+			"backend_transport_recovery_unavailable",
+		]) {
+			expect(
+				presentNativeAgentInputFailure(failed(code, "Carried sentence.")),
+			).toEqual({
+				message: "Carried sentence.",
+				detail: code,
+				atMs: AT,
+				retry: false,
+			});
+			expect(
+				nativeAgentInputFailureOver(failed(code), { answeredSince: true }),
+			).toBe(false);
 		}
 	});
 
@@ -176,7 +195,7 @@ describe("a send the backend failed", () => {
 		);
 	});
 
-	it("is over once the backend has answered since and is not older than this app", () => {
+	it("is over once the backend answers again, unless it is older than this app", () => {
 		expect(
 			nativeAgentInputFailureOver(STARTUP_FAILED, { answeredSince: false }),
 		).toBe(false);
@@ -191,12 +210,13 @@ describe("a send the backend failed", () => {
 				{ answeredSince: true, older: OLDER },
 			),
 		).toBe(false);
+		// Not even where this window does not know its release.
 		expect(
 			nativeAgentInputFailureOver(
 				failed("backend_transport_capability_missing"),
 				{ answeredSince: true },
 			),
-		).toBe(true);
+		).toBe(false);
 	});
 });
 

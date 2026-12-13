@@ -123,7 +123,7 @@ export function presentNativeAgentInputFailure(
 			message:
 				cause === "older" || older
 					? olderBackendSentence(older)
-					: t("agents.nativeChat.error.backendUnanswered"),
+					: t("agents.nativeChat.error.backendUnreachable"),
 			detail: code,
 			atMs,
 			retry: true,
@@ -136,11 +136,12 @@ export function presentNativeAgentInputFailure(
 		: { message: code, atMs, retry: false };
 }
 
-/** A send the backend failed is over once the backend has answered since
+/** A send the backend could not take is over once the backend answers again
  * (`backendFailureOver`); every other failure stands until the next send. */
 export function nativeAgentInputFailureOver(
 	{ code }: NativeAgentInputFailure,
 	backend: BackendFailureContext,
 ): boolean {
-	return backendFailureCause(code) !== undefined && backendFailureOver(backend);
+	const cause = backendFailureCause(code);
+	return cause !== undefined && backendFailureOver(cause, backend);
 }

@@ -101,7 +101,7 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.nativeChat.error.terminalDraft": "The terminal has unsent text. Send or clear it in the terminal first.",
 	"agents.nativeChat.error.unconfirmed": "Delivery could not be confirmed. Check the terminal before sending again.",
 	"agents.nativeChat.error.requestInvalid": "This message cannot be sent.",
-	"agents.nativeChat.error.backendUnanswered": "Dure's backend on this computer didn't answer, so the message wasn't sent.",
+	"agents.nativeChat.error.backendUnreachable": "Dure couldn't reach its backend on this computer, so the message wasn't sent.",
 	"agents.nativeChat.error.backendOlder": "This computer's backend runs Dure {version}, older than this app ({app}), so the message wasn't sent. Run \"{command}\" to start the current one.",
 	"agents.nativeChat.error.backendOlderRelease": "This computer's backend runs an older Dure release than this app, so the message wasn't sent. Run \"{command}\" to start the current one.",
 	"agents.nativeChat.reason.approval": "Answer the request above to continue.",

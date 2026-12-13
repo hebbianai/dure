@@ -5,16 +5,14 @@ import {
 } from "@/lib/agents/chat/backendFailure";
 
 describe("backendFailureCause", () => {
-	it("tells a backend that did not answer from one that is older, and from everything else", () => {
+	it("tells a backend the app could not reach from one that is older, and from everything else", () => {
 		for (const code of [
 			"backend_reconcile_cli_bootstrap_failed",
 			"backend_reconcile_failed",
-			"backend_transport_unavailable",
 			"backend_transport_startup_unavailable",
-			"backend_transport_recovery_timeout",
-			"backend_busy",
+			"backend_transport_queue_timeout",
 		]) {
-			expect(backendFailureCause(code), code).toBe("unanswered");
+			expect(backendFailureCause(code), code).toBe("unreachable");
 		}
 		for (const code of [
 			"backend_transport_capability_missing",
@@ -24,11 +22,16 @@ describe("backendFailureCause", () => {
 			expect(backendFailureCause(code), code).toBe("older");
 		}
 		for (const code of [
-			// The answer was lost after sending: it may have been done.
+			// Can follow a request that was written: the answer was lost, or
+			// the recovery that followed it did not finish.
 			"backend_transport_timeout",
 			"backend_transport_eof",
+			"backend_transport_unavailable",
+			"backend_transport_recovery_timeout",
+			"backend_transport_recovery_unavailable",
 			"backend_request_deadline_exceeded",
 			// The backend answered and refused.
+			"backend_busy",
 			"backend_transport_authority_changed",
 			"hmux_agent_prompt_refused",
 			"hmux_capability_missing",
@@ -39,10 +42,25 @@ describe("backendFailureCause", () => {
 });
 
 describe("backendFailureOver", () => {
-	it("ends once the backend answered since, unless it is older than this app", () => {
-		const older = { profileId: "local", version: "0.2.99", appVersion: "0.2.116" };
-		expect(backendFailureOver({ answeredSince: false })).toBe(false);
-		expect(backendFailureOver({ answeredSince: true })).toBe(true);
-		expect(backendFailureOver({ answeredSince: true, older })).toBe(false);
+	const older = {
+		profileId: "local",
+		version: "0.2.99",
+		appVersion: "0.2.116",
+	};
+
+	it("ends an unreachable backend's failure once it answered since, unless it is older than this app", () => {
+		expect(backendFailureOver("unreachable", { answeredSince: false })).toBe(
+			false,
+		);
+		expect(backendFailureOver("unreachable", { answeredSince: true })).toBe(
+			true,
+		);
+		expect(
+			backendFailureOver("unreachable", { answeredSince: true, older }),
+		).toBe(false);
+	});
+
+	it("never ends an older backend's failure on its answers", () => {
+		expect(backendFailureOver("older", { answeredSince: true })).toBe(false);
 	});
 });

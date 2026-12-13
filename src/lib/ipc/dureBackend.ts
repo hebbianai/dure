@@ -74,10 +74,7 @@ export class DureBackendAuthorityFence {
 	}
 }
 
-/** A backend's answer to a request or a subscription, checked once. One that
- * passes is also this window's proof that its profile's backend answers
- * (`dureBackendAnswers`). */
-export function receiveDureBackendEnvelope(
+export function parseDureBackendEnvelope(
 	raw: unknown,
 ): DureBackendResponse | undefined {
 	const envelope = record(raw);
@@ -96,7 +93,6 @@ export function receiveDureBackendEnvelope(
 	) {
 		return undefined;
 	}
-	dureBackendAnswers.note(routeAuthority.profileId);
 	return {
 		backend: {
 			id: envelope.backendId,
@@ -264,7 +260,7 @@ export function createDureBackendRequester({
 				requestFailedMessage,
 			);
 		}
-		const response = receiveDureBackendEnvelope(raw);
+		const response = parseDureBackendEnvelope(raw);
 		if (!response) {
 			// Messages are re-resolved through t() at throw time: a requester
 			// created at module scope receives its option strings before the app
@@ -276,6 +272,10 @@ export function createDureBackendRequester({
 			);
 		}
 		const { backend, routeAuthority, result } = response;
+		// A request waits for the app's backend start, as a send does (a
+		// subscription does not), so its answer proves sends can reach the
+		// backend again.
+		dureBackendAnswers.note(routeAuthority.profileId);
 		if (
 			request?.kind === "exact" &&
 			!sameDureBackendRouteAuthority(request.authority, routeAuthority)

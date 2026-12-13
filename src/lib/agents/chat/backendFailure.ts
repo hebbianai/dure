@@ -1,25 +1,21 @@
 // A failed request that the agent's backend itself explains (#1736): the
-// backend did not answer, or it runs an older Dure release than the request
-// needs (#1724). Chat says which, never that the CLI installation is at
-// fault, and treats the failure as over once the backend has answered since
-// and nothing says it is older than this app.
+// app could not reach or start its backend before sending anything, or the
+// backend runs an older Dure release than the request needs (#1724). Chat
+// says which, never that the CLI installation is at fault.
 
 import { useDureBackendAnsweredSince } from "@/lib/ipc/dureBackendAnswers";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import type { OlderBackendRelease } from "@/lib/platform/backendReleaseWatch";
 
-type BackendFailureCause = "unanswered" | "older";
+type BackendFailureCause = "unreachable" | "older";
 
-/** Refused before anything was sent, because the backend could not be
- * reached, or the app could not start or recover it. Every
- * `backend_reconcile_*` code is one of the app's start or recovery steps. */
-const UNANSWERED: ReadonlySet<string> = new Set([
-	"backend_busy",
+/** Refused before anything was sent: the app's backend start failed (every
+ * `backend_reconcile_*` code is one of its steps) or its request queue to the
+ * backend did not move. A code that can also follow a written request, such
+ * as `backend_transport_unavailable` or a recovery timeout, is not one. */
+const UNREACHABLE: ReadonlySet<string> = new Set([
 	"backend_transport_queue_timeout",
-	"backend_transport_recovery_timeout",
-	"backend_transport_recovery_unavailable",
 	"backend_transport_startup_unavailable",
-	"backend_transport_unavailable",
 ]);
 
 /** The backend answers, but predates the operation. */
@@ -34,8 +30,8 @@ export function backendFailureCause(
 	code: string,
 ): BackendFailureCause | undefined {
 	if (OLDER.has(code)) return "older";
-	return UNANSWERED.has(code) || code.startsWith("backend_reconcile_")
-		? "unanswered"
+	return UNREACHABLE.has(code) || code.startsWith("backend_reconcile_")
+		? "unreachable"
 		: undefined;
 }
 
@@ -48,14 +44,15 @@ export interface BackendFailureContext {
 	readonly older?: OlderBackendRelease;
 }
 
-/** A backend failure is over once the backend has answered since and is not
- * known to be older: an older backend keeps answering what it can, so its
- * answers alone do not end it. */
-export function backendFailureOver({
-	answeredSince,
-	older,
-}: BackendFailureContext): boolean {
-	return answeredSince && !older;
+/** Over once a backend the app could not reach has answered a request since,
+ * and nothing says it is older than this app. A backend too old for the
+ * request keeps answering what it can, so no answer ends that failure; the
+ * next attempt does. */
+export function backendFailureOver(
+	cause: BackendFailureCause,
+	{ answeredSince, older }: BackendFailureContext,
+): boolean {
+	return cause === "unreachable" && answeredSince && !older;
 }
 
 /** The backend context of a failure at `sinceMs` on `profileId`, if any. */

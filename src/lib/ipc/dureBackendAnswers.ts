@@ -1,9 +1,9 @@
 import { useCallback, useSyncExternalStore } from "react";
 
-/** When each backend profile last answered in this window: the moment a
- * request to it or a subscription of it came back with an answer that passed
- * the envelope check (`receiveDureBackendEnvelope`). A failure from before
- * that moment no longer proves the backend is down (#1736). */
+/** When each backend profile last answered a request from this window: the
+ * moment a request through `createDureBackendRequester` came back with an
+ * answer that passed the envelope check. Requests wait for the app's backend
+ * start, so a start failure from before that moment is over (#1736). */
 export class DureBackendAnswers {
 	private readonly latest = new Map<string, number>();
 	private readonly listeners = new Set<() => void>();

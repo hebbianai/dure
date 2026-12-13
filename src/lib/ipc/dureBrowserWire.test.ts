@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { expect, it, vi } from "vitest";
-import { receiveDureBackendEnvelope } from "@/lib/ipc/dureBackend";
+import { parseDureBackendEnvelope } from "@/lib/ipc/dureBackend";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
 import { createDureBrowserClient } from "@/lib/ipc/dureBrowser";
 
@@ -21,7 +21,7 @@ it.runIf(process.env.DURE_BROWSER_DESKTOP_WIRE_RECEIPT)(
 			"replayed",
 		]);
 		for (const [name, result] of Object.entries(replies)) {
-			const parsed = receiveDureBackendEnvelope({
+			const parsed = parseDureBackendEnvelope({
 				schemaVersion: 1,
 				backendId: "backend:desktop",
 				backendGeneration: "generation:desktop",

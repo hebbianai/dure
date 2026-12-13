@@ -576,7 +576,7 @@ describe("Pro conversation view", () => {
 			await screen.findByText("First answer");
 			const alert = await failSend("Are you there?");
 			expect(alert.textContent).toContain(
-				t("agents.nativeChat.error.backendUnanswered"),
+				t("agents.nativeChat.error.backendUnreachable"),
 			);
 			expect(alert.textContent).not.toContain("CLI installation");
 			// When it failed and its code, on a details line under the sentence.
@@ -585,7 +585,7 @@ describe("Pro conversation view", () => {
 				"backend_reconcile_cli_bootstrap_failed",
 			);
 			expect(details?.textContent).not.toContain(
-				t("agents.nativeChat.error.backendUnanswered"),
+				t("agents.nativeChat.error.backendUnreachable"),
 			);
 			expect(composer().value).toBe("Are you there?");
 
@@ -605,7 +605,7 @@ describe("Pro conversation view", () => {
 			expect(composer().value).toBe("Are you there?");
 		});
 
-		it("names an older backend and its fix, and stays while it is older", async () => {
+		it("names an older backend and its fix, and stays until a send gets through", async () => {
 			act(() =>
 				useBackendCompatibilityStore.setState({
 					olderBackends: [
@@ -628,13 +628,19 @@ describe("Pro conversation view", () => {
 					command: "dure backend activate",
 				}),
 			);
-			// It keeps answering what it can; that does not end it.
+			// It keeps answering what it can; that does not end it, nor does
+			// this window no longer knowing its release.
+			await backendAnswers();
+			act(() => useBackendCompatibilityStore.setState({ olderBackends: [] }));
 			await backendAnswers();
 			expect(screen.getByRole("alert")).toBe(alert);
 
-			act(() => useBackendCompatibilityStore.setState({ olderBackends: [] }));
-			await backendAnswers();
-			await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+			// The current backend runs again: Try again sends it.
+			fireEvent.click(
+				within(alert).getByRole("button", { name: t("common.retry") }),
+			);
+			await screen.findByText(t("agents.nativeChat.reason.pending"));
+			expect(screen.queryByRole("alert")).toBeNull();
 		});
 
 		it("keeps a refusal until the next send, whatever the backend answers", async () => {
