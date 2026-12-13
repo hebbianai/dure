@@ -22,7 +22,7 @@ export interface ChannelsChoice {
 }
 
 /** The new-channel field as it was opened once. */
-export interface NewChannelOpened {
+interface NewChannelOpened {
 	organization: OrganizationId;
 }
 
