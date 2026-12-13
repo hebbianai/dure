@@ -140,6 +140,15 @@ impl ConnectCommand {
         self
     }
 
+    /// The same command logging in with the key file at `path` and no other,
+    /// as a caller that names its own key does.
+    #[must_use]
+    pub fn with_identity_file(self, path: &str) -> Self {
+        let mut command = self.with_option("IdentitiesOnly=yes".into());
+        command.options.extend(["-i".into(), path.into()]);
+        command
+    }
+
     /// The same command without the SSH config, for a caller that dials the
     /// address it was given and nothing the config adds.
     #[must_use]

@@ -228,6 +228,23 @@ printf 'user dev\nhostname db.example\nport 2222\nuserknownhostsfile /k/known_ho
 }
 
 #[test]
+fn the_advice_for_explicit_coordinates_logs_in_with_the_saved_key_file() {
+    let (_directory, ssh) = wrapper(r#"printf 'user dev\nhostname db.example\nport 2222\n'"#);
+    let mut host = host(SshInvocation::Explicit);
+    host.auth = "key".into();
+    host.key_path = Some("/keys/db_ed25519".into());
+
+    let route = check(&ssh, &host).unwrap();
+
+    assert_eq!(
+        route.known_host.connect.to_string(),
+        "ssh -F none -o StrictHostKeyChecking=ask -o BatchMode=no -o ControlPath=none \
+         -o VerifyHostKeyDNS=no -p 2222 -l dev -o IdentitiesOnly=yes -i /keys/db_ed25519 -- \
+         db.example"
+    );
+}
+
+#[test]
 fn an_expired_exchange_asks_nothing() {
     let (directory, ssh) = wrapper("touch \"$(dirname \"$0\")/spawned\"");
 

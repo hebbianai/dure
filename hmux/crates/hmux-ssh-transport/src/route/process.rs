@@ -159,7 +159,9 @@ fn read_whole(
                     Ok(0) => return,
                     Ok(read) => {
                         let mut buffer = buffer.lock().unwrap_or_else(PoisonError::into_inner);
-                        if buffer.len() + read > limit {
+                        // Once a chunk is left out, so is the rest, so the
+                        // text kept has no gap.
+                        if unread.load(Ordering::Relaxed) || buffer.len() + read > limit {
                             unread.store(true, Ordering::Relaxed);
                         } else {
                             buffer.extend_from_slice(&chunk[..read]);
@@ -230,6 +232,23 @@ mod tests {
         let mut command = Command::new("/bin/sh");
         command.args(["-c", script]);
         command
+    }
+
+    #[test]
+    fn output_past_the_limit_is_left_out_with_all_that_follows() {
+        let pipe = io::Cursor::new(vec![b'a'; 10])
+            .chain(io::Cursor::new(vec![b'b'; 20]))
+            .chain(io::Cursor::new(vec![b'c'; 5]));
+        let buffer = Arc::default();
+        let unread = Arc::default();
+
+        read_whole(pipe, &buffer, 16, &unread)
+            .unwrap()
+            .join()
+            .unwrap();
+
+        assert_eq!(*buffer.lock().unwrap(), vec![b'a'; 10]);
+        assert!(unread.load(Ordering::Relaxed));
     }
 
     #[test]

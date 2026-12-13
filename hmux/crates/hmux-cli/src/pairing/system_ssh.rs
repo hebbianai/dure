@@ -82,7 +82,16 @@ impl KeyRoute {
                     host: host.host.clone(),
                     port: host.port,
                 };
-                ConnectCommand::to_address(&endpoint, &host.user).without_ssh_config()
+                let connect =
+                    ConnectCommand::to_address(&endpoint, &host.user).without_ssh_config();
+                // The key file pairing's own command logs in with, so that a
+                // command that must log in fully can.
+                match host.key_path.as_deref().filter(|_| host.auth == "key") {
+                    Some(key_path) => {
+                        connect.with_identity_file(&expand_home(key_path).to_string_lossy())
+                    }
+                    None => connect,
+                }
             }
         };
         Self {
