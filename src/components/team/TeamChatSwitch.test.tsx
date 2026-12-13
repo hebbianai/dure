@@ -373,12 +373,16 @@ describe("the switch in Settings", () => {
 		expect(toggle().getAttribute("aria-checked")).toBe("false");
 		const said = screen.getByRole("status");
 		expect(within(said).getByText(t("team.notice.hostingSwitchOff"))).toBeTruthy();
-		here.saves = true;
-		// As from the keyboard: the button goes as it is pressed.
+		// As from the keyboard: the button goes as it is pressed. Back again, it
+		// has the focus, not the switch, which Enter would turn on.
 		act(() => button(t("common.retry"))?.focus());
-		await press(button(t("common.retry")));
+		await press(document.activeElement);
 		await settled();
-		expect(here.turns).toEqual([false, false]);
+		expect(document.activeElement).toBe(button(t("common.retry")));
+		here.saves = true;
+		await press(document.activeElement);
+		await settled();
+		expect(here.turns).toEqual([false, false, false]);
 		expect(screen.queryByText(t("team.notice.hostingSwitchOff"))).toBeNull();
 		expect(document.activeElement).toBe(toggle());
 	});

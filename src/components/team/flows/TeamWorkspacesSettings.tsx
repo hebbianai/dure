@@ -271,6 +271,7 @@ function TeamChatSwitch({
 	const [pressed, setPressed] = useState(false);
 	const toggle = useRef<HTMLButtonElement>(null);
 	const confirm = useRef<HTMLButtonElement>(null);
+	const again = useRef<HTMLButtonElement>(null);
 	const reached = hosted.filter((workspace) => workspace.state !== "unavailable");
 	const asks = reached.length > 0 || unlisted;
 	const asking = pressed && on && asks;
@@ -282,13 +283,14 @@ function TeamChatSwitch({
 	// Enter confirms, as in every question asked in place; the switch takes
 	// the focus back when it returns and can be pressed, unless the person
 	// went on elsewhere meanwhile. So it does from "Try again", which goes as
-	// it is pressed.
+	// it is pressed; where that is offered (still), it takes the focus itself:
+	// the switch shows off, and Enter there would turn team chat on.
 	const away = useRef(false);
 	useEffect(() => {
 		if (asking === away.current || (!asking && busy)) return;
 		away.current = asking;
-		if (asking) confirm.current?.focus();
-		else if (document.activeElement?.contains(toggle.current)) toggle.current?.focus();
+		const next = asking ? confirm.current : (again.current ?? toggle.current);
+		if (asking || document.activeElement?.contains(next)) next?.focus();
 	}, [asking, busy]);
 	const turn = (next: boolean) => void run(() => teamSpace.turn(next), () => setPressed(false));
 	const title = t("team.space.title");
@@ -341,6 +343,7 @@ function TeamChatSwitch({
 			{/* The switch shows off already: pressing it would turn it on. */}
 			{!on && notice?.reason === "hosting.switch_off" && (
 				<Button
+					ref={again}
 					type="button"
 					size="xs"
 					variant="outline"
