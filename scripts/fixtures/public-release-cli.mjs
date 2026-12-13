@@ -90,6 +90,8 @@ if(argv[0]==='api'){
     if(state.releaseDetailError)fail(state.releaseDetailError);
     if(Number(route.split('/').at(-1))!==state.release?.id)fail(404);
     answer(state.releaseDetail??state.release);
+  }else if(route.endsWith('/git/matching-refs/tags/v')){
+    answer(state.tagRefs??[]);
   }else if(route.includes('/git/ref/')){
     if(route.startsWith('repos/hebbianai/dure/')&&state.hasRemoteTag)answer({object:{type:'commit',sha:state.tagSha}});else fail(404);
   }else if(route.includes('/actions/runs/')&&route.includes('/jobs?')){

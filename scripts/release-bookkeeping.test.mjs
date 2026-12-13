@@ -248,6 +248,7 @@ const quiet = (input, remote, options = {}) => ({
 		throw new Error("Cargo must not run");
 	},
 	publishedReleaseTags: () => [],
+	reservedTagCheck: () => "no release run's record names it",
 	log: () => {},
 	...options,
 });
@@ -282,13 +283,31 @@ test("the CLI counts a release between only when its release is published and ta
 	expect(() => runReleaseBookkeeping([input.tag], quiet(input, remote))).toThrow(
 		"release_bookkeeping_transition_invalid",
 	);
-	// Tagged in the canonical repository, but its release is not published:
-	// a release that failed after tagging, or a draft, was never one.
+	// Tagged in the canonical repository, but neither published nor reserved by
+	// a verified release run: no release between.
 	git(input.root, "push", remote, "refs/tags/v0.2.5");
 	git(input.root, "tag", "--delete", "v0.2.5");
-	expect(() => runReleaseBookkeeping([input.tag], quiet(input, remote))).toThrow(
-		"release_bookkeeping_transition_invalid",
-	);
+	const checked = [];
+	expect(() =>
+		runReleaseBookkeeping(
+			[input.tag],
+			quiet(input, remote, {
+				reservedTagCheck: (request) => {
+					checked.push(request);
+					return "its run did not finish its version step";
+				},
+			}),
+		),
+	).toThrow("release_bookkeeping_transition_invalid");
+	// Only the tag between is checked, against the source v0.2.6 stepped from.
+	expect(checked.map(({ tag, sourceSha }) => ({ tag, sourceSha }))).toEqual([
+		{ tag: "v0.2.5", sourceSha: git(input.root, "rev-parse", `${input.tagSha}^`) },
+	]);
+	// Reserved by a verified release run that failed before publishing it, as
+	// v0.2.120 was: a burned version, and a release between.
+	expect(
+		runReleaseBookkeeping([input.tag], quiet(input, remote, { reservedTagCheck: () => null })),
+	).toMatchObject({ currentVersion: "0.2.4", version: "0.2.6" });
 	// Published, and tagged in the canonical repository: one, though this checkout lacks the tag.
 	const published = quiet(input, remote, { publishedReleaseTags: () => ["v0.2.4", "v0.2.5"] });
 	expect(runReleaseBookkeeping([input.tag], published)).toMatchObject({

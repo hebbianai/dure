@@ -566,7 +566,7 @@ test("independently reconstructs a version-only commit and atomically pushes onl
   expect(value.git("rev-parse", "refs/tags/v0.2.29")).toBe(sha);
 });
 
-describe("the next version follows the newest published release (#1598)", () => {
+describe("the next version follows the newest release tag a verified run reserved (#1598)", () => {
   const proof = (version) => ({
     runId: "4242",
     sourceRef: "main",
@@ -582,9 +582,19 @@ describe("the next version follows the newest published release (#1598)", () => 
     prerelease: true,
     body: `notes\n\n<!-- dure-release-v2 ${JSON.stringify(proof(version))} -->`,
   });
-  // GitHub's answers for a release the release workflow made from main.
-  const made = (value, version) => ({
+  // GitHub's answers for a release the release workflow made from main: its tag,
+  // its published release, and its run among the recent release runs.
+  const made = (value, version, { published = true } = {}) => ({
+    "repos/hebbianai/dure/git/matching-refs/tags/v": ["0.2.27", "0.2.28", version].map((tag) => ({
+      ref: `refs/tags/v${tag}`,
+      object: { type: "commit", sha: proof(version).tagSha },
+    })),
+    [`repos/hebbianai/dure/releases/tags/v${version}`]: published ? release(version) : 404,
+    "repos/hebbianai/dure/actions/workflows/release.yml/runs?event=workflow_dispatch&branch=main&per_page=30": {
+      workflow_runs: [{ id: 4242 }],
+    },
     "repos/hebbianai/dure/actions/runs/4242": {
+      id: 4242,
       repository: { full_name: "hebbianai/dure" },
       path: ".github/workflows/release.yml",
       event: "workflow_dispatch",
@@ -635,8 +645,11 @@ describe("the next version follows the newest published release (#1598)", () => 
       selection: selection("0.2.29"),
     });
     expect(preflight(value)).toMatchObject({ tag: "v0.2.30", published: "0.2.29" });
-    // A draft is not published, and nothing published leaves main's versions.
-    value.change({ extraReleases: [release("0.2.29", { draft: true })], routes: {} });
+    // Reserved by a run that failed before publishing it: that version is burned too.
+    value.change({ routes: made(value, "0.2.29", { published: false }), selection: selection("0.2.29") });
+    expect(preflight(value)).toMatchObject({ tag: "v0.2.30", published: "0.2.29" });
+    // No version tags at all leaves main's versions.
+    value.change({ routes: { "repos/hebbianai/dure/git/matching-refs/tags/v": [] } });
     expect(preflight(value)).toMatchObject({ tag: "v0.2.29", published: "" });
     expect(writes(value)).toEqual([]);
   });
@@ -651,10 +664,10 @@ describe("the next version follows the newest published release (#1598)", () => 
     let result = value.run(script, "preflight");
     expect(result.status).toBe(1);
     expect(result.stderr).toContain(
-      "not following the newest published release v0.2.29: its tag commit is not the one its provenance names",
+      "not following the newest release tag v0.2.29: its tag commit does not step from its run's source",
     );
     expect(result.stderr).toContain("release_version_already_reserved: hebbianai/dure/v0.2.29");
-    value.change({ routes: made(value, "0.2.29"), releaseListError: 502 });
+    value.change({ routes: { ...made(value, "0.2.29"), "repos/hebbianai/dure/git/matching-refs/tags/v": 502 } });
     result = value.run(script, "preflight");
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("GitHub could not be read");
@@ -672,7 +685,7 @@ describe("the next version follows the newest published release (#1598)", () => 
     value.change({ selection: selection("0.2.28") });
     const result = value.run(script, "version", candidate);
     expect(result.status).toBe(1);
-    expect(result.stderr).toContain("not following the newest published release v0.2.29: its run was not made for this tag");
+    expect(result.stderr).toContain("not following the newest release tag v0.2.29: no release run's record names it");
     expect(result.stderr).toContain("release_candidate_version_mismatch: the candidate has 0.2.30, this step 0.2.29");
     expect(writes(value)).toEqual([]);
   });
