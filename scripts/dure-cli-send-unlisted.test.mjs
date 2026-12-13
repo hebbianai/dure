@@ -299,6 +299,15 @@ describe("dure send to an Agent its backend found", () => {
     expect(c.f.writes()).toEqual([]);
   });
 
+  it.each([["its Run name", "chatty"], ["its Agent ID", "agent-chat"]])(
+    "refuses --track to a Chat agent named by %s, whose conversation has no inbox", async (_case, target) => {
+      const c = await command([target, "--track", "hello"]);
+      expect(c.failures).toEqual(["chatty is a Chat agent: dure send reaches it through its conversation, which has " +
+        "no inbox for --track. Send without --track; dure transcript agent-chat shows the conversation. Nothing was sent."]);
+      expect(c.sendTracked).not.toHaveBeenCalled();
+      expect(c.f.writes()).toEqual([]);
+    });
+
   it("refuses --workspace that is not the one the Agent runs in", async () => {
     const c = await command(["worker", "--workspace", "workspace-other", "hello"]);
     expect(c.failures).toEqual(["--workspace does not match the selected Agent session"]);

@@ -49,7 +49,8 @@ projects share applies. A terminal Agent takes the text in the Session its backe
 in now. A Chat agent, also named by the Session its chat runtime runs in, takes it in its
 conversation through its backend, never in that runtime's terminal, and the receipt reports
 sent, steered or queued only when the backend confirms it; --no-enter and --window-label
-need the app. A repeated send with the same --idempotency-key is not delivered twice.
+need the app, and --track refuses a Chat agent named by name or Agent ID, since its
+conversation has no inbox. A repeated send with the same --idempotency-key is not delivered twice.
 A lookup that Hmux cannot finish, or whose Host does not answer in time, is tried up to
 three times; if it still fails nothing is written and the same command can be retried.
 Use --workspace to disambiguate. Remote input requires a registered Agent.
@@ -297,8 +298,13 @@ function printDelivery(agent, input, opts) {
  * That choice never falls back to terminal input: what has no inbox form is
  * refused, and so is a send whose target's choice cannot be read. */
 async function deliveryRoute({ track, agent, text, terminalOnly, sendDelivery }) {
-  if (track) return { inbox: true };
   const name = typeof agent === "string" ? agent : agentDisplayName(agent);
+  // A Chat agent found by name or Agent ID has no Session for a tracked message to open in.
+  if (track && agent.chat && !agent.runtimeBinding) {
+    return { refusal: `${name} is a Chat agent: dure send reaches it through its conversation, which has no ` +
+      `inbox for --track. Send without --track; dure transcript ${agent.id} shows the conversation. Nothing was sent.` };
+  }
+  if (track) return { inbox: true };
   let delivery;
   try {
     delivery = await sendDelivery(agent);
