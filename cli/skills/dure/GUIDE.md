@@ -224,12 +224,12 @@ changes exactly when the child reaches another one.
 Exit 0 met, 1 met but a child it returns for needs action, 2 unknown (no linked
 children, or the rest can't be observed), 124 deadline. An idle child that has
 finished a turn stays settled, so `any` returns at once while one is. `next`
-returns only when a child settles anew: on another outcome (a finished turn,
-question, approval, error or exit), or again after working. Every result
-carries `observation.cursor`; pass it as `--after` so the next wait starts from
-that result and a child that settled in between counts. Without `outcomeId`,
-a second question or approval in the same turn counts only if the wait saw the
-child working in between. To follow one child,
+returns only when a child reaches an outcome the wait hasn't seen (a finished
+turn, question, approval, error or exit). Every result carries
+`observation.cursor`; pass it as `--after` so the next wait starts from that
+result and a child that settled in between counts. Without `outcomeId`, a
+child counts again once the wait saw it working, and a second question or
+approval in the same turn counts only then. To follow one child,
 `dure wait AGENT_ID` follows it on either runtime and, without the app, finds it
 by its Run record. A chat-runtime child
 is read through its committed conversation: a finished turn is named by

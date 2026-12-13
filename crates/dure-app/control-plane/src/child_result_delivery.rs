@@ -481,9 +481,10 @@ pub(crate) struct ChildSettlement {
     /// finished turn is a terminal child's `turnCompletedCount` and a chat
     /// child's `turnCompletedSequence`, its position in the conversation.
     pub(crate) reading: Value,
-    /// Names the outcome `reading` reports by the marker its Message uses, so
-    /// a second question in one turn or a new exit reads as a new outcome and
-    /// the same one read again does not. None while there is no outcome.
+    /// Names the outcome `reading` reports by the marker Messages use for that
+    /// outcome, so a second question in one turn or a new exit reads as a new
+    /// outcome and the same one read again does not. None while there is no
+    /// outcome.
     pub(crate) outcome_id: Option<String>,
 }
 

@@ -57,11 +57,11 @@ or the Chat agent whose tool shell runs it.
 A child is settled when it finished a turn and is idle, exited, needs input or approval,
 or its launch failed or stopped short. all waits for every child, any for the first.
 A child stays settled, so any returns at once while one is. next returns when a child
-settles anew: on another outcome (a finished turn, question, approval, error or exit),
-or again after working. Every children result carries observation.cursor; next --after
-CURSOR starts from that result instead of its own first observation, so a child that
-settled in between counts. A backend that names outcomes (outcomeId) tells a second
-question in one turn from the first; an older one only when the wait saw it working.
+reaches an outcome the wait hasn't seen: a finished turn, question, approval, error or
+exit. Every children result carries observation.cursor; next --after CURSOR starts from
+that result instead of its own first observation, so a child that settled in between
+counts. A backend that names outcomes (outcomeId) tells a second question in one turn
+from the first; with an older one a child counts again once the wait saw it working.
 Exit 1 when a child the wait returns for needs action. A backend with
 agent_spawn.children.v1 says where each child stands, by the rule its result Messages use.
 On an older backend each child is read here, a chat-runtime child through its conversation

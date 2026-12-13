@@ -808,7 +808,7 @@ describe("dure wait --children next", () => {
     expect(timedOut.observation.cursor).toMatch(/^c1\.[\w-]+$/u);
   });
 
-  it("counts a child that settles again after working, but not after a failed reading", async () => {
+  it("without outcome IDs, counts a child that settles again after working, but not after a failed reading", async () => {
     const asks = chat("a", { state: "input_required", turnCompletedSequence: "3" });
     const { result, read } = waitOnReported("next", [
       [asks],
@@ -862,6 +862,19 @@ describe("dure wait --children next", () => {
 
     const same = waitOnReported(["next", "--after", first.observation.cursor], [[approval("1".repeat(32))]]);
     expect(await same.result).toMatchObject({ state: "unknown", exitCode: 124 });
+  });
+
+  it("does not count a child that comes back to an outcome it already reported", async () => {
+    const turn = reported("a", { state: "turn_completed", turnCompletedCount: "3" }, { outcomeId: "3".repeat(32) });
+    const dialog = reported("a", { state: "dialog_open", turnCompletedCount: "3" }, { outcomeId: "d".repeat(32) });
+    const busy = reported("a", { state: "working", turnCompletedCount: "3" });
+    const first = await waitOnReported("next", [[turn], [dialog]]).result;
+    expect(first).toMatchObject({ state: "failed", exitCode: 1 });
+
+    // The dialog closed and background work came and went: still turn 3.
+    const after = waitOnReported(["next", "--after", first.observation.cursor], [[turn], [busy], [turn]]);
+    expect(await after.result).toMatchObject({ state: "unknown", exitCode: 124 });
+    expect(after.read.mock.calls.length).toBeGreaterThan(3);
   });
 
   it("reads an exit once, with or without its turn count", async () => {
@@ -920,12 +933,15 @@ describe("dure wait --children next", () => {
   });
 
   it("parses --after only as a cursor for next", () => {
-    const cursor = cursorOf({ "spawn-a": "turn_completed///5" });
-    expect(parseWaitArguments(["--children", "next", "--after", cursor]))
-      .toMatchObject({ subject: "children", childrenMode: "next", childrenAfter: new Map([["spawn-a", "turn_completed///5"]]) });
+    const cursor = cursorOf({ "spawn-a": ["~turn_completed/5/", "f".repeat(32)] });
+    expect(parseWaitArguments(["--children", "next", "--after", cursor])).toMatchObject({
+      subject: "children", childrenMode: "next",
+      childrenAfter: new Map([["spawn-a", ["~turn_completed/5/", "f".repeat(32)]]]),
+    });
     expect(parseWaitArguments(["--children", "next"])).toMatchObject({ childrenAfter: undefined });
     expect(() => parseWaitArguments(["--children", "any", "--after", cursor])).toThrow(/--after/);
-    for (const malformed of ["", "spawn-a", "c1.", "c1.!!", cursorOf(["spawn-a"]), cursorOf({ "spawn-a": 5 }), cursorOf({ "": "x" })]) {
+    for (const malformed of ["", "spawn-a", "c1.", "c1.!!", cursorOf(["spawn-a"]), cursorOf({ "spawn-a": "x" }),
+      cursorOf({ "spawn-a": [] }), cursorOf({ "spawn-a": [5] }), cursorOf({ "spawn-a": Array(5).fill("x") }), cursorOf({ "": ["x"] })]) {
       expect(() => parseWaitArguments(["--children", "next", "--after", malformed])).toThrow(/--after/);
     }
     expect(() => parseWaitArguments(["agent-a", "--after", cursor])).toThrow(/exactly one/);

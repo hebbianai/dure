@@ -38,20 +38,42 @@ export const CHILDREN_WAIT_MODES = Object.freeze(Object.keys(MODES));
 
 const CURSOR_PREFIX = "c1.";
 const MAX_CURSOR_LENGTH = 65536;
+// The outcomes kept per child: a finished turn and the waits after it.
+const KEPT_OUTCOMES = 4;
+// Starts a mark the wait infers itself, where the backend names no outcome.
+const INFERRED = "~";
 
-/** The outcome a settled child's reading reports, as one comparable value.
- * Two readings of one outcome match. */
+/** The outcome a settled child's reading reports, as one comparable value:
+ * the backend's ID, or a mark inferred from the reading. */
 function outcomeMark(child) {
   return child.outcomeId ??
-    [child.state, ...OUTCOME_FIELDS[child.state].map((field) => child[field] ?? "")].join("/");
+    INFERRED + [child.state, ...OUTCOME_FIELDS[child.state].map((field) => child[field] ?? "")].join("/");
+}
+
+/**
+ * The outcomes a child is known to have reached after one more reading, and
+ * whether that reading reports a new one. A failed reading changes nothing.
+ * An inferred mark can't tell a second question in one turn from the first,
+ * so seeing the child work forgets it; an ID is kept, so a child that comes
+ * back to an outcome already seen has nothing new.
+ */
+function afterReading(known, child) {
+  if (UNREAD_CHILD_REASONS.has(child.reason)) return { known, fresh: false };
+  if (!isSettled(child)) return { known: known.filter((mark) => !mark.startsWith(INFERRED)), fresh: false };
+  const mark = outcomeMark(child);
+  return {
+    known: [...known.filter((seen) => seen !== mark), mark].slice(-KEPT_OUTCOMES),
+    fresh: !known.includes(mark),
+  };
 }
 
 function encodeCursor(marks) {
   return CURSOR_PREFIX + Buffer.from(JSON.stringify(Object.fromEntries(marks))).toString("base64url");
 }
 
-/** The settled children an earlier result's `observation.cursor` names,
- * keyed by Run operation ID; null when the text is not such a cursor. */
+/** The outcomes an earlier result's `observation.cursor` knows each child
+ * reached, keyed by Run operation ID; null when the text is not such a
+ * cursor. */
 export function parseChildrenCursor(text) {
   if (typeof text !== "string" || !text.startsWith(CURSOR_PREFIX) || text.length > MAX_CURSOR_LENGTH) return null;
   let marks;
@@ -62,20 +84,19 @@ export function parseChildrenCursor(text) {
   }
   if (marks === null || typeof marks !== "object" || Array.isArray(marks)) return null;
   const entries = Object.entries(marks);
-  return entries.every(([operationId, mark]) => boundedString(operationId) && boundedString(mark))
+  return entries.every(([operationId, known]) => boundedString(operationId) && Array.isArray(known) &&
+      known.length > 0 && known.length <= KEPT_OUTCOMES && known.every((mark) => boundedString(mark)))
     ? new Map(entries)
     : null;
 }
 
 /**
- * Judges each observation of a parent's children for one wait. It keeps
- * the outcome each child last read settled on, so `next` counts a child
- * only when it settles anew: on another outcome, or again after it was seen
- * working. A failed reading keeps what the wait knew; a child it has no
- * reading of yet counts once it reads settled, so a settlement is never
- * hidden at the cost of one early return. The wait starts from `after`, an
- * earlier result's cursor, or else from its own first observation. Every
- * judgement carries the cursor to resume from.
+ * Judges each observation of a parent's children for one wait. `next`
+ * counts a child only when it reports an outcome the wait has not seen. A
+ * child the wait has no reading of yet counts once it reads settled, so a
+ * settlement is never hidden at the cost of one early return. The wait
+ * starts from `after`, an earlier result's cursor, or else from its own
+ * first observation. Every judgement carries the cursor to resume from.
  */
 export function childrenCondition(mode, after = null) {
   const { counted: countedOf, met } = MODES[mode];
@@ -84,14 +105,9 @@ export function childrenCondition(mode, after = null) {
     const marks = new Map();
     const fresh = [];
     for (const child of children) {
-      const last = seen?.get(child.operationId);
-      if (UNREAD_CHILD_REASONS.has(child.reason)) {
-        if (last !== undefined) marks.set(child.operationId, last);
-      } else if (isSettled(child)) {
-        const mark = outcomeMark(child);
-        if (seen && mark !== last) fresh.push(child);
-        marks.set(child.operationId, mark);
-      }
+      const reading = afterReading(seen?.get(child.operationId) ?? [], child);
+      if (seen && reading.fresh) fresh.push(child);
+      if (reading.known.length > 0) marks.set(child.operationId, reading.known);
     }
     seen = marks;
     const counted = countedOf({ settled: children.filter(isSettled), fresh });
