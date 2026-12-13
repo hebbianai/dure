@@ -59,19 +59,17 @@ const CLAUDE_SUMMARY_FIELDS: &[(&str, &str)] = &[
 
 /// The tools whose summarized field can say the whole input, with the fields
 /// beside it that a person allows nothing more by: what Claude calls the
-/// command, how long it may take, and which part of a file is read. The others
+/// command, how long it may take and whether Claude waits for it, neither of
+/// which its own dialog says, and which part of a file is read. The others
 /// always ask more than their field, such as what a `Write` writes, and a hook
 /// that predates `tool_input_slimmed` drops that from a large event.
 const CLAUDE_INPUT_ASIDES: &[(&str, &[&str])] = &[
-    ("Bash", &["description", "timeout"]),
+    ("Bash", &["description", "run_in_background", "timeout"]),
     ("Read", &["limit", "offset"]),
     ("WebSearch", &[]),
     ("Glob", &[]),
     ("Grep", &[]),
 ];
-
-/// The fields of a Bash input that ask nothing while they are `false`.
-const CLAUDE_OFF_WHEN_FALSE: &[&str] = &["run_in_background", CLAUDE_UNSANDBOXED_FIELD];
 
 /// The field of a Bash input that asks to run outside the sandbox.
 pub const CLAUDE_UNSANDBOXED_FIELD: &str = "dangerouslyDisableSandbox";
@@ -361,8 +359,8 @@ fn says_the_whole_input(tool_name: &str, field: &str, input: Option<&Value>) -> 
     input.and_then(Value::as_object).is_some_and(|input| {
         input.iter().all(|(key, value)| {
             let key = key.as_str();
-            let is_off = CLAUDE_OFF_WHEN_FALSE.contains(&key) && *value == Value::Bool(false);
-            key == field || asides.contains(&key) || is_off
+            let is_sandboxed = key == CLAUDE_UNSANDBOXED_FIELD && *value == Value::Bool(false);
+            key == field || asides.contains(&key) || is_sandboxed
         })
     })
 }
@@ -620,6 +618,11 @@ mod tests {
             (0xFFFC, 0xFFFC),
             (0xFA2E, 0xFA2F),
             (0x181A, 0x181F),
+            (0x0590, 0x08FF),
+            (0xFB1D, 0xFDFF),
+            (0xFE70, 0xFEFE),
+            (0x10800, 0x10FFF),
+            (0x1E800, 0x1EFFF),
         ]
         .into_iter()
         .flat_map(|(first, last)| first..=last)
@@ -672,7 +675,7 @@ mod tests {
             (
                 "Bash",
                 serde_json::json!({
-                    "command": "ls", "run_in_background": false, "dangerouslyDisableSandbox": false,
+                    "command": "ls", "run_in_background": true, "dangerouslyDisableSandbox": false,
                 }),
             ),
             ("WebSearch", serde_json::json!({ "query": "two words" })),
@@ -696,10 +699,6 @@ mod tests {
             (
                 "Bash",
                 serde_json::json!({ "command": "ls", "dangerouslyDisableSandbox": true }),
-            ),
-            (
-                "Bash",
-                serde_json::json!({ "command": "ls", "run_in_background": true }),
             ),
             (
                 "WebFetch",
