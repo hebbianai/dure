@@ -122,24 +122,34 @@ function clientAgentCandidates(registry, selector, backend) {
       providerId: typeof agent.provider === "string" ? agent.provider : null }));
 }
 
+function outsideWorkspace(selector, backend, workspaceId) {
+  return { error: { code: "run_not_found",
+    message: `No Agent ${selector} on backend ${backend.profile.id} is in workspace ${workspaceId}.` } };
+}
+
 /** The Agent a selector names on this backend: `{ run }` when it has a Run
  * record, or `{ agent, observation }` when it has none. An Agent in the app's
  * list comes before the Runs that used its name earlier, because every
  * project reuses the same names. `retry(agentId)` is the command, as
- * arguments, that repeats the caller's request for one exact candidate. */
-export async function resolveRunAgent({ selector, retry, registry, backend, requestBackend }) {
+ * arguments, that repeats the caller's request for one exact candidate. With
+ * `workspaceId`, only an Agent in that workspace is selected. */
+export async function resolveRunAgent({ selector, retry, registry, backend, requestBackend, workspaceId }) {
   const projected = clientAgentCandidates(registry, selector, backend);
   // Only an ID or a Run name can select a record; a listed Agent has its ID.
   const recordSelector = projected.length === 1 ? projected[0].agentId : selector;
   if (projected.length < 2 && isDureDomainIdV1(recordSelector)) {
     const listed = await listRunRecords({ backend, requestBackend, selector: recordSelector });
     if (listed.error) return { error: listed.error };
-    const selection = await selectRunRecord({ page: listed.page, selector: recordSelector, retry,
+    const runs = listed.page.runs.filter((entry) => workspaceId === undefined || entry.workspaceId === workspaceId);
+    if (runs.length === 0 && listed.page.runs.length > 0) return outsideWorkspace(selector, backend, workspaceId);
+    const selection = await selectRunRecord({ page: { ...listed.page, runs }, selector: recordSelector, retry,
       backend, requestBackend });
     if (selection.error) return { error: selection.error };
     if (selection.run) return { run: withSelector(registry, selection.run) };
   }
-  return resolveAgentWithoutRun({ selector, retry, registry, projected, backend, requestBackend });
+  const resolved = await resolveAgentWithoutRun({ selector, retry, registry, projected, backend, requestBackend });
+  return workspaceId === undefined || resolved.error || resolved.agent.workspaceId === workspaceId
+    ? resolved : outsideWorkspace(selector, backend, workspaceId);
 }
 
 export const NATIVE_SESSION_RESOLVE_CAPABILITY = "agent_runtime.native_session.resolve.v1";
