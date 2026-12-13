@@ -37,6 +37,7 @@ use hmux_runtime_contract::{StandaloneCreateBrokerResponse, read_json_frame};
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{Read, Write};
+use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
@@ -9458,7 +9459,8 @@ fn pause_exact_test_group(process: &ProcessDescriptor, role: &str) -> PausedTest
 ///
 /// The generation can exit on its own at any point: killing a Host closes its
 /// PTY, which hangs up the provider. Callers wait for that exit, so an exited
-/// generation is the outcome, not a fault, and its group is left alone.
+/// generation is the outcome, not a fault, and its group is left alone. An
+/// exit between the check and the kill leaves the kill no member to signal.
 fn signal_exact_test_group(process: &ProcessDescriptor, expected_group: libc::pid_t, role: &str) {
     let process_id = libc::pid_t::try_from(process.process_id).unwrap();
     // SAFETY: getpgid only reads process-group identity. A failed read means
@@ -9480,9 +9482,61 @@ fn signal_exact_test_group(process: &ProcessDescriptor, expected_group: libc::pi
     }
     let error = std::io::Error::last_os_error();
     assert!(
-        error.raw_os_error() == Some(libc::ESRCH) && !process_generation_is_live(process).unwrap(),
+        group_kill_found_no_member(&error) && !process_generation_is_live(process).unwrap(),
         "could not stop temporary {role} process group: {error}"
     );
+}
+
+/// Whether a refused group kill can mean it found no member left to signal.
+/// Once the group's last member is reaped the kernel answers ESRCH. Darwin
+/// answers EPERM while the group's only members have exited but are not
+/// reaped yet, and also when a live member refuses the signal, so a caller
+/// accepts it only once the exact generation it signaled has exited.
+fn group_kill_found_no_member(error: &std::io::Error) -> bool {
+    match error.raw_os_error() {
+        Some(libc::ESRCH) => true,
+        #[cfg(target_os = "macos")]
+        Some(libc::EPERM) => true,
+        _ => false,
+    }
+}
+
+#[test]
+fn a_group_kill_with_only_an_unreaped_member_left_counts_as_stopped() {
+    let mut child = Command::new("/bin/sleep")
+        .arg("30")
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let group = libc::pid_t::try_from(child.id()).unwrap();
+    child.kill().unwrap();
+    // SAFETY: siginfo_t is plain C data that waitid fills in.
+    let mut exit = unsafe { std::mem::zeroed::<libc::siginfo_t>() };
+    assert_eq!(
+        // SAFETY: waits for this test's own child only. WNOWAIT leaves it
+        // unreaped, the group's only member.
+        unsafe {
+            libc::waitid(
+                libc::P_PID,
+                child.id(),
+                &mut exit,
+                libc::WEXITED | libc::WNOWAIT,
+            )
+        },
+        0
+    );
+
+    // SAFETY: the group belongs to this test's own exited, unreaped child.
+    let refused =
+        (unsafe { libc::kill(-group, libc::SIGKILL) } != 0).then(std::io::Error::last_os_error);
+    child.wait().unwrap();
+
+    if let Some(error) = refused {
+        assert!(
+            group_kill_found_no_member(&error),
+            "a group kill with only an unreaped member left was refused: {error}"
+        );
+    }
 }
 
 fn wait_for_process_generation_exit(process: &ProcessDescriptor, role: &str) {
