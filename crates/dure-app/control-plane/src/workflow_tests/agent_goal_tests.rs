@@ -335,15 +335,14 @@ async fn unsupported_steering_reaches_the_client_without_private_provider_detail
         assert!(!response.to_string().contains("this provider cannot accept"));
     }
     assert!(commands.calls.lock().unwrap().is_empty());
-    let observation = state
-        .store
-        .inspect_agent_input(&steer.interaction_session_id, &steer.client_message_id)
-        .await
-        .unwrap()
-        .unwrap();
+    // Refused before it was recorded: no row says it reached the turn.
     assert!(
-        matches!(observation, dure_app::AgentInputReceiptV1::Turn { receipt }
-        if receipt.state == dure_app::AgentTurnEffectStateV1::Failed && !receipt.newly_prepared)
+        state
+            .store
+            .inspect_agent_input(&steer.interaction_session_id, &steer.client_message_id)
+            .await
+            .unwrap()
+            .is_none()
     );
     let queued = AgentStartTurnIntentV1 {
         client_message_id: dure_app::AgentClientMessageIdV1::new("queued-direction").unwrap(),

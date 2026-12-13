@@ -537,6 +537,42 @@ test("the privileged version writer rejects a patch with an extra runtime change
   expect(writes(value)).toEqual([]);
 });
 
+test("pushes the release branch and tag with the release-tags deploy key when it exists (#1598)", () => {
+  const pushes = (value) =>
+    fs.existsSync(value.env.RELEASE_TEST_PUSHES)
+      ? fs.readFileSync(value.env.RELEASE_TEST_PUSHES, "utf8").trim().split("\n").map((line) => JSON.parse(line))
+      : [];
+  const keyed = fixture({ remoteVersion: false });
+  keyed.env.RELEASE_TAG_KEY = "-----BEGIN OPENSSH PRIVATE KEY-----\nfixture\n-----END OPENSSH PRIVATE KEY-----";
+  const result = keyed.run(script, "version", keyed.candidate);
+  success(result);
+  expect(result.stdout).toContain("Pushing the release branch and tag with the release-tags deploy key.");
+  const [push] = pushes(keyed);
+  expect(push).toMatchObject({ target: "git@github.com:hebbianai/dure.git", keyOnDisk: true, token: false });
+  // The key is gone once the push is over.
+  expect(fs.existsSync(push.identity)).toBe(false);
+  // No other git or gh child received the key.
+  expect(fs.existsSync(keyed.env.RELEASE_TEST_LEAKS)).toBe(false);
+  expect(keyed.git("ls-remote", "--refs", "origin", "refs/tags/v0.2.29")).toContain("refs/tags/v0.2.29");
+  // Without the key, the run's token pushes, as before.
+  const plain = fixture({ remoteVersion: false });
+  const fallback = plain.run(script, "version", plain.candidate);
+  success(fallback);
+  expect(fallback.stdout).toContain("Pushing the release branch and tag with the run's token.");
+  expect(pushes(plain)).toEqual([
+    { target: "https://github.com/hebbianai/dure.git", identity: null, keyOnDisk: false, token: true },
+  ]);
+});
+
+test("shows git's own words when the release push fails", () => {
+  const value = fixture({ remoteVersion: false });
+  value.env.RELEASE_TEST_PUSH_REFUSAL = "remote: refused by the fixture";
+  const result = value.run(script, "version", value.candidate);
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain("git push ended with 1:\nremote: refused by the fixture");
+  expect(result.stderr).toContain("release_atomic_push_unconfirmed");
+});
+
 test("independently reconstructs a version-only commit and atomically pushes only its branch and tag", () => {
   const value = fixture({ remoteVersion: false });
   success(value.run(script, "version", value.candidate));
