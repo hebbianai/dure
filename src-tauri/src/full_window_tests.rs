@@ -381,7 +381,8 @@ fn the_accounts_commands_answer_the_windows_that_hold_panes() {
     }
 
     popout.navigate("https://example.com/".parse().unwrap()).unwrap();
-    assert!(invoke(&popout, "ssh_copy_account", json!({})).is_err());
+    let led_away = invoke(&popout, "ssh_copy_account", json!({})).unwrap_err();
+    assert!(led_away.contains("pane_window_required"), "{led_away}");
 }
 
 /// A name nobody registers guards nothing: a renamed command must take its
@@ -398,11 +399,12 @@ fn the_app_registers_each_listed_command_behind_the_check() {
         .filter_map(|line| line.trim().strip_suffix(','))
         .filter_map(|path| path.rsplit("::").next())
         .collect();
-    for command in FULL_WINDOW_COMMANDS.iter().chain(PANE_WINDOW_COMMANDS) {
-        let count = registered.iter().filter(|name| *name == command).count();
-        assert_eq!(count, 1, "{command}");
-        let listed = [FULL_WINDOW_COMMANDS, PANE_WINDOW_COMMANDS].concat();
-        assert_eq!(listed.iter().filter(|name| *name == command).count(), 1, "{command}");
+    let listed = [FULL_WINDOW_COMMANDS, PANE_WINDOW_COMMANDS].concat();
+    for command in &listed {
+        for names in [&registered, &listed] {
+            let count = names.iter().filter(|name| *name == command).count();
+            assert_eq!(count, 1, "{command}");
+        }
     }
     for (path, source) in test_support::sources() {
         for line in source.lines().filter(|line| line.contains("tauri::command(")) {

@@ -99,15 +99,15 @@ pub(crate) fn caller<R: Runtime>(webview: &Webview<R>) -> Option<String> {
     (full_window && shows_own_page(webview)).then(|| label.to_owned())
 }
 
-/// Whether `webview` is a window that holds panes: a full one, or a popout or a
-/// session window, which a pane was moved to. Those two are known by their
-/// label alone. Only windows that hold panes may create a window, so no other
-/// page can give itself such a label (`capabilities/window-creation.json`).
+/// Whether `webview` shows agents' panes: a full window, a popout, or a session
+/// window, which shows one agent large. The last two are known by their label
+/// alone. Only these windows may create a window, so no other page can give
+/// itself such a label (`capabilities/window-creation.json`).
 fn holds_panes<R: Runtime>(webview: &Webview<R>) -> bool {
-    let moved_to = ["win-popout-", "win-session-"]
+    let labelled = ["win-popout-", "win-session-"]
         .iter()
         .any(|prefix| webview.label().starts_with(prefix));
-    caller(webview).is_some() || (moved_to && shows_own_page(webview))
+    caller(webview).is_some() || (labelled && shows_own_page(webview))
 }
 
 fn shows_own_page<R: Runtime>(webview: &Webview<R>) -> bool {
@@ -154,7 +154,7 @@ pub(crate) const FULL_WINDOW_COMMANDS: &[&str] = &[
     "dure_plugin_permission_enable",
     "dure_plugin_permission_disable",
     "dure_issue_tracker_activate",
-    // Settings: what they install, and what macOS allows the app.
+    // Settings: what they install and share, and what macOS allows the app.
     "claude_collector_install",
     "telemetry_set_choice",
     "notification_request_authorization",
@@ -166,6 +166,7 @@ pub(crate) const FULL_WINDOW_COMMANDS: &[&str] = &[
 /// The app's commands that answer every window that holds panes, and no other:
 /// an agent's pane signs in, switches its account and starts agents wherever it
 /// is shown. A diff, source control or presentation window has no such pane.
+/// The Windows app has a handler of its own without these lists (#1470).
 pub(crate) const PANE_WINDOW_COMMANDS: &[&str] = &[
     // SSH logins the app keeps, and which Hosts use them.
     "ssh_secret_set",

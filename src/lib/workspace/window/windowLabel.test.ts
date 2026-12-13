@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
 	agentSessionWindowLabel,
+	holdsPanes,
 	popoutWindowLabel,
 	presentingWindowLabel,
 	SECONDARY_WINDOW_LABEL_PREFIX,
@@ -16,11 +17,17 @@ describe("workspace window labels", () => {
 		);
 	});
 
-	// The desktop answers an agent pane's account commands in these windows too.
-	it("names the windows panes move to as the desktop knows them", () => {
+	it("knows the windows that show agents' panes, as the desktop does", () => {
 		const desktop = readFileSync("src-tauri/src/full_window.rs", "utf8");
 		for (const label of [popoutWindowLabel("x"), agentSessionWindowLabel("x")]) {
+			expect(holdsPanes(label)).toBe(true);
 			expect(desktop).toContain(`"${label.slice(0, -1)}"`);
+		}
+		for (const label of ["main", "win-1791187000000-0"]) {
+			expect(holdsPanes(label)).toBe(true);
+		}
+		for (const label of ["win-source-control", "win-diff-agent-1", "win-presentation"]) {
+			expect(holdsPanes(label)).toBe(false);
 		}
 	});
 

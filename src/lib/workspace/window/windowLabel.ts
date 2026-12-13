@@ -27,6 +27,17 @@ export function isFullDesktopWindowLabel(label: string): boolean {
 	return label === MAIN_WINDOW_LABEL || /^win-\d+-\d+$/.test(label);
 }
 
+/** A window that shows agents' panes: a full one, a popout or a session
+ *  window. The desktop answers account and login commands only in these
+ *  (src-tauri full_window.rs, `holds_panes`). */
+export function holdsPanes(label: string): boolean {
+	return (
+		isFullDesktopWindowLabel(label) ||
+		label.startsWith(`${SECONDARY_WINDOW_LABEL_PREFIX}popout-`) ||
+		label.startsWith(agentSessionWindowLabel(""))
+	);
+}
+
 export function spaceWindowLabel(
 	space: Pick<Space, "id" | "kind">,
 ): string {
