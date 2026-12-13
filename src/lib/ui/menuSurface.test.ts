@@ -9,7 +9,9 @@ import {
   MENU_LABEL_CLASS,
   MENU_SIDE_OFFSET,
   MENU_SURFACE_CLASS,
+  OPAQUE_SURFACE_CLASS,
 } from "@/lib/ui/menuSurface"
+import { cn } from "@/lib/utils"
 
 describe("menuSurface", () => {
   it("트리거 바로 아래 4px에 메뉴를 연다", () => {
@@ -31,7 +33,15 @@ describe("menuSurface", () => {
     expect(MENU_SURFACE_CLASS).toContain("bg-glass-menu")
     expect(MENU_SURFACE_CLASS).not.toContain("bg-popover")
     expect(MENU_SURFACE_CLASS).toContain("backdrop-blur-[15px]")
+    // 알파는 토큰이 갖는다 — 블러를 못 그리는 WebView에서 한 곳이 100%로 올린다.
+    expect(MENU_SURFACE_CLASS).toContain("bg-glass-menu/(--glass-menu-alpha)")
     expect(MENU_SURFACE_CLASS).toContain("shadow-menu")
+  })
+
+  it("an opaque menu keeps nothing of the glass under it", () => {
+    const opaque = cn(MENU_SURFACE_CLASS, OPAQUE_SURFACE_CLASS).split(" ")
+    expect(opaque.filter((name) => name.includes("bg-"))).toEqual(["bg-glass-pane"])
+    expect(opaque.filter((name) => name.includes("blur"))).toEqual(["backdrop-blur-none"])
   })
 
   it("패널은 항목 둘레에 4px 여백을 준다", () => {

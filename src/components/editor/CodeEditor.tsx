@@ -17,8 +17,9 @@ import {
   history,
   historyKeymap,
   indentWithTab,
-  undo,
   redo,
+  toggleBlockComment,
+  undo,
 } from "@codemirror/commands";
 import {
   bracketMatching,
@@ -216,7 +217,10 @@ export function CodeEditor({
         { key: "Mod-z", preventDefault: true, run: undo },
         { key: "Mod-Shift-z", preventDefault: true, run: redo },
         ...closeBracketsKeymap,
-        ...defaultKeymap,
+        // CodeMirror puts block comments on Ctrl-Shift-A on a Mac, which selects
+        // to the start of the line in every other Mac text field.
+        ...defaultKeymap.filter((binding) => binding.run !== toggleBlockComment),
+        { key: "Alt-A", run: toggleBlockComment },
         ...searchKeymap,
         ...historyKeymap,
         ...foldKeymap,

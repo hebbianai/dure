@@ -53,6 +53,7 @@ import { LEGACY_PRODUCT_COMPATIBILITY } from "@/lib/platform/legacyProductCompat
 import { openNativeDesktopWindow, webviewStorageOptions } from "@/lib/ipc/core";
 import { keepOnTopWindowOptions } from "@/lib/workspace/window/windowKeepOnTop";
 import {
+	agentSessionWindowLabel,
 	popoutWindowLabel,
 	SECONDARY_WINDOW_LABEL_PREFIX,
 } from "@/lib/workspace/window/windowLabel";
@@ -381,7 +382,7 @@ export async function openAgentSessionWindow(
 	title?: string,
 	sourcePaneOwnerId?: string,
 ) {
-  const label = `${SECONDARY_WINDOW_LABEL_PREFIX}session-${agentId}`;
+  const label = agentSessionWindowLabel(agentId);
 	const source = {
 		windowLabel: normalizeAgentSessionSourceWindowLabel(
 			getCurrentWindow().label,

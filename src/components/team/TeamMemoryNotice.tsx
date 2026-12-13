@@ -70,7 +70,7 @@ export function TeamMemoryNotice({
 			<Dialog open={open} onOpenChange={(next) => !busy && setOpen(next)}>
 				<DialogContent
 					// Opaque: a decision surface (design/SOUL.md section 4).
-					className="bg-glass-pane backdrop-blur-none sm:max-w-md dark:bg-glass-pane"
+					className="bg-glass-pane backdrop-blur-none sm:max-w-md"
 					dismiss={busy ? "none" : "all"}
 					showCloseButton={!busy}
 				>

@@ -114,6 +114,7 @@ describe("buildStorageClass", () => {
       frontend: 10 * GIB,
       cli: 4 * GIB,
       mobile: 35 * GIB,
+      "ios-release": 6 * GIB,
       full: 50 * GIB,
       qa: 50 * GIB,
       dev: 20 * GIB,

@@ -1,8 +1,8 @@
 diff --git a/dist/index.js b/dist/index.js
-index 54e1bd29d062ad8cab1568bf43905ee3371faa87..31ecad1a985cacc75ad72ecfc10f70196dfeeafc 100644
+index e3ce9fa9b1127705e39e4380b390f92b0c095f32..8a3a99322a4f9f189ca98b2487b269f5f0e1dad6 100644
 --- a/dist/index.js
 +++ b/dist/index.js
-@@ -615,7 +615,11 @@ var ScrollAreaThumbImpl = /* @__PURE__ */ React2.forwardRef(
+@@ -691,7 +691,11 @@ var ScrollAreaThumbImpl = /* @__PURE__ */ React2.forwardRef(
          }, "handleScroll");
          onThumbPositionChange();
          viewport.addEventListener("scroll", handleScroll);
@@ -16,10 +16,10 @@ index 54e1bd29d062ad8cab1568bf43905ee3371faa87..31ecad1a985cacc75ad72ecfc10f7019
      }, [scrollAreaContext.viewport, debounceScrollEnd, onThumbPositionChange]);
      return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
 diff --git a/dist/index.mjs b/dist/index.mjs
-index b98d4bc14ad4184b2f46b28679fb5f8d55767782..6e9a7c42a588a78a6112325384152b0ff6e7b013 100644
+index b78ea02ff28f878f0099ba2c673468f5cd38a1f6..a3764d435ad87d00e17162bc8033f62daa2681b2 100644
 --- a/dist/index.mjs
 +++ b/dist/index.mjs
-@@ -571,7 +571,11 @@ var ScrollAreaThumbImpl = /* @__PURE__ */ React2.forwardRef(
+@@ -645,7 +645,11 @@ var ScrollAreaThumbImpl = /* @__PURE__ */ React2.forwardRef(
          }, "handleScroll");
          onThumbPositionChange();
          viewport.addEventListener("scroll", handleScroll);

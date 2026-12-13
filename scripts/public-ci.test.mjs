@@ -805,6 +805,54 @@ describe("public CI workflow wiring", () => {
   });
 });
 
+describe("the pinned pnpm in CI", () => {
+  const directory = resolve(repositoryRoot, ".github/workflows");
+  const jobs = readdirSync(directory)
+    .filter((file) => file.endsWith(".yml"))
+    .flatMap((file) =>
+      Object.entries(parse(readFileSync(resolve(directory, file), "utf8")).jobs ?? {}).map(
+        ([name, job]) => ({ job, label: `${file} ${name}` }),
+      ),
+    );
+  const runs = (job) => (job.steps ?? []).map((step) => step.run ?? "");
+  // The script test user prepares pnpm in its own home.
+  const ownPnpm = (run) =>
+    run
+      .split("\n")
+      .filter((line) => !line.includes("ci-script-test-user.sh"))
+      .some((line) => /(?:^|\s)pnpm\s/.test(line));
+
+  it("is downloaded with retries before the first step of a job that runs it", () => {
+    const users = jobs.filter(({ job }) => runs(job).some(ownPnpm));
+    expect(users.map(({ label }) => label)).toEqual(
+      expect.arrayContaining(["public-repository.yml frontend", "release.yml linux-sign"]),
+    );
+    for (const { job, label } of users) {
+      const prepared = runs(job).findIndex((run) => run.includes("ci-prepare-pnpm.mjs"));
+      expect(prepared, label).toBeGreaterThan(-1);
+      expect(prepared, label).toBeLessThanOrEqual(runs(job).findIndex(ownPnpm));
+    }
+    expect(
+      readFileSync(resolve(repositoryRoot, "scripts/ci-script-test-user.sh"), "utf8"),
+    ).toMatch(/node scripts\/ci-prepare-pnpm\.mjs\n\s+pnpm install/);
+  });
+
+  it("does not need the script in a commit that a release or a maintainer names", () => {
+    for (const { job, label } of jobs) {
+      const prepare = runs(job).find((run) => run.includes("ci-prepare-pnpm.mjs"));
+      const checkout = job.steps?.find(
+        (step) => step.uses?.startsWith("actions/checkout@") && !step.with?.path,
+      );
+      if (!prepare) continue;
+      if (job.defaults?.run?.["working-directory"] === "source") {
+        expect(prepare, label).toContain("node ../scripts/ci-prepare-pnpm.mjs");
+      } else if (![undefined, "${{ github.sha }}"].includes(checkout.with?.ref)) {
+        expect(prepare, label).toContain("ci-prepare-pnpm.mjs || corepack enable");
+      }
+    }
+  });
+});
+
 describe("public CI dependency advisories", () => {
   const job = workflow.jobs["dependency-advisories"];
   const dependabot = parse(readFileSync(resolve(repositoryRoot, ".github/dependabot.yml"), "utf8"));
@@ -816,7 +864,7 @@ describe("public CI dependency advisories", () => {
   it("audits every shipped Cargo lockfile that Dependabot keeps updated", () => {
     expect(job.needs).toBe("plan");
     expect(job.if).toBe("${{ needs.plan.outputs.run_code_checks == 'true' }}");
-    const audit = job.steps.at(-1).run;
+    const audit = job.steps.find((step) => step.run?.includes("cargo-audit audit")).run;
     const workspaces = [...audit.matchAll(/(\S+)\/Cargo\.lock/g)].map(([, workspace]) => workspace);
     expect(workspaces).toEqual(["src-tauri", "crates/dure-app", "hmux", "mobile/src-tauri"]);
     for (const workspace of workspaces) {
@@ -828,6 +876,54 @@ describe("public CI dependency advisories", () => {
     expect(directories("cargo")).toEqual(
       expect.arrayContaining(workspaces.map((workspace) => `/${workspace}`)),
     );
+  });
+
+  it("audits every npm tree that ships or builds the product", () => {
+    const step = job.steps.at(-1);
+    const trees = [...step.run.matchAll(/^audit (\S+)/gm)].map(([, tree]) => tree);
+    expect(trees).toEqual([".", "mobile", "crates/dure-app/control-plane/provider-drivers/claude"]);
+    // A failed Cargo audit must not hide what this one finds.
+    expect(step.if).toBe("${{ !cancelled() }}");
+    expect(step.run).toMatch(/\|\| status=1/);
+    expect(step.run.trim().endsWith('exit "$status"')).toBe(true);
+    // Every other tracked tree is named here with why it needs no audit.
+    const unshipped = ["tools/media-capture/compositor/remotion"]; // renders release media
+    const lockfiles = execFileSync("git", [
+      "ls-files", "*pnpm-lock.yaml", "*package-lock.json", "*npm-shrinkwrap.json", "*yarn.lock",
+    ], {
+      cwd: repositoryRoot,
+      encoding: "utf8",
+      env: withoutLocalGitOverrides(),
+    });
+    expect([...trees, ...unshipped].sort()).toEqual(
+      lockfiles.trim().split("\n").map((lockfile) => dirname(lockfile)).sort(),
+    );
+    expect(directories("npm")).toEqual(
+      expect.arrayContaining(trees.map((tree) => (tree === "." ? "/" : `/${tree}`))),
+    );
+  });
+
+  it("finds no npm package in the CLI or the push service, which have no tree to audit", () => {
+    const cli = JSON.parse(readFileSync(resolve(repositoryRoot, "cli/package.json"), "utf8"));
+    for (const kind of ["dependencies", "optionalDependencies", "bundledDependencies"]) {
+      expect(cli[kind], kind).toBeUndefined();
+    }
+    const dockerfile = readFileSync(
+      resolve(repositoryRoot, "mobile/push-service/Dockerfile"),
+      "utf8",
+    );
+    const sources = [...dockerfile.matchAll(/mobile\/\S+\.(?:mjs|ts)(?=\s)/g)].map(String);
+    expect(sources).toEqual(
+      expect.arrayContaining(["mobile/push-service/main.mjs", "mobile/src/locales/en.ts"]),
+    );
+    for (const source of sources) {
+      const imports = readFileSync(resolve(repositoryRoot, source), "utf8").matchAll(
+        /(?:^(?:import|export)\s(?:[^"';]*\sfrom\s)?|\bimport\s*\(\s*)["']([^"']+)["']/gm,
+      );
+      for (const [, specifier] of imports) {
+        expect(specifier, source).toMatch(/^(?:node:|\.{1,2}\/)/);
+      }
+    }
   });
 
   it("keeps every Cargo lockfile under one Dependabot update", () => {

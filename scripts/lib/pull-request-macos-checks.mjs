@@ -42,9 +42,12 @@ export const MACOS_MODULE_FILES = Object.freeze([
 export const MACOS_SIGNING_PATHS = Object.freeze([
   "scripts/bundle-release-dmg.mjs",
   "scripts/check-macos-signing.mjs",
+  "scripts/entitle-macos-release.mjs",
   "scripts/install-macos.sh",
   "scripts/lib/macos-distribution-verification.mjs",
   "scripts/lib/macos-executable-signing.mjs",
+  "scripts/lib/macos-keychain-probe.mjs",
+  "scripts/lib/macos-notarization.mjs",
   "scripts/lib/macos-signing-readiness.mjs",
   "scripts/manage-hosted-signing-keychain.sh",
   "scripts/stage-hmux-runtime.sh",
