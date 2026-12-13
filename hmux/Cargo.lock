@@ -296,9 +296,9 @@ dependencies = [
 
 [[package]]
 name = "cc"
-version = "1.11.2"
+version = "1.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "33ef9e3e8154a45c7a95cff4c1299702106ad94062d7bb85fdc5d3a5afd91d45"
+checksum = "95e45cf2980b2d467be49a9ed942c9179b701063a7ca3d037de7ee9bd67f8d66"
 dependencies = [
  "find-msvc-tools",
  "shlex",
@@ -374,9 +374,9 @@ dependencies = [
 
 [[package]]
 name = "clap"
-version = "4.6.9"
+version = "4.6.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "844c5c0b65be192cb68d570cca1b21a6444431d24e39c084dc0336177015337c"
+checksum = "50066ca966813ca8957ee15361752f19424a8ff620dbe9c8993d9f99d99b04b3"
 dependencies = [
  "clap_builder",
  "clap_derive",
@@ -384,9 +384,9 @@ dependencies = [
 
 [[package]]
 name = "clap_builder"
-version = "4.6.7"
+version = "4.6.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ec0797fb7aeb1406c84efac526901f7ec3ead2124f946b494e72879d4b54704d"
+checksum = "a0ed97c96ef4efb3cc84e09fa388df4463e7cc3224ec38d7b1d9e45749333590"
 dependencies = [
  "anstream",
  "anstyle",
@@ -928,9 +928,9 @@ dependencies = [
 
 [[package]]
 name = "find-msvc-tools"
-version = "0.1.15"
+version = "0.1.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1c66915cc5391097de7a2b0b972e8505aa33c0df401fd3a6811dbdb32881ba48"
+checksum = "4bdf85a5bc8b49a7a104626cda0d7687a65acf630529b5486b88f92a0d1160c1"
 
 [[package]]
 name = "fixedbitset"
@@ -1193,7 +1193,7 @@ dependencies = [
 
 [[package]]
 name = "hmux-cli"
-version = "0.2.113"
+version = "0.2.115"
 dependencies = [
  "argon2",
  "base64 0.23.1",
@@ -1229,7 +1229,7 @@ dependencies = [
 
 [[package]]
 name = "hmux-client"
-version = "0.2.113"
+version = "0.2.115"
 dependencies = [
  "argon2",
  "base64 0.23.1",
@@ -1254,7 +1254,7 @@ dependencies = [
 
 [[package]]
 name = "hmux-host"
-version = "0.2.113"
+version = "0.2.115"
 dependencies = [
  "alacritty_terminal",
  "base64 0.23.1",
@@ -1276,7 +1276,7 @@ dependencies = [
 
 [[package]]
 name = "hmux-local-platform"
-version = "0.2.113"
+version = "0.2.115"
 dependencies = [
  "hmux-session-protocol",
  "libc",
@@ -1286,7 +1286,7 @@ dependencies = [
 
 [[package]]
 name = "hmux-runtime"
-version = "0.2.113"
+version = "0.2.115"
 dependencies = [
  "dure-provider-hooks",
  "fs2",
@@ -1312,7 +1312,7 @@ dependencies = [
 
 [[package]]
 name = "hmux-runtime-contract"
-version = "0.2.113"
+version = "0.2.115"
 dependencies = [
  "hmux-session-protocol",
  "serde",
@@ -1321,7 +1321,7 @@ dependencies = [
 
 [[package]]
 name = "hmux-session-protocol"
-version = "0.2.113"
+version = "0.2.115"
 dependencies = [
  "base64 0.23.1",
  "hebbian-agent-provider",
@@ -1331,7 +1331,7 @@ dependencies = [
 
 [[package]]
 name = "hmux-ssh-transport"
-version = "0.2.113"
+version = "0.2.115"
 dependencies = [
  "hmux-client",
  "hmux-runtime-contract",
@@ -2068,9 +2068,9 @@ checksum = "263a3f48f01e7309e857138bd47f785585b4a005e8e56c6d2824ce91195999c3"
 
 [[package]]
 name = "qrcode"
-version = "0.14.1"
+version = "0.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d68782463e408eb1e668cf6152704bd856c78c5b6417adaee3203d8f4c1fc9ec"
+checksum = "ace1a365f55004297f2cf24acfd96d02966246ca423385273b58a7dc873ee14d"
 
 [[package]]
 name = "quote"
@@ -2748,7 +2748,7 @@ dependencies = [
 
 [[package]]
 name = "terminal-core-ghostty"
-version = "0.2.113"
+version = "0.2.115"
 dependencies = [
  "cc",
  "flate2",
@@ -2760,14 +2760,14 @@ dependencies = [
 
 [[package]]
 name = "terminal-state-protocol"
-version = "0.2.113"
+version = "0.2.115"
 dependencies = [
  "prost",
 ]
 
 [[package]]
 name = "terminal-state-protocol-codegen"
-version = "0.2.113"
+version = "0.2.115"
 dependencies = [
  "prost-build",
  "protoc-bin-vendored",

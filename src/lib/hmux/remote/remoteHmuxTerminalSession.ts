@@ -138,7 +138,7 @@ export async function openRemoteHmuxTerminal(
 				getDockview(input.desktopId)?.getPanel(expected.id)?.api === expected,
 		};
 	}
-	const trust = await remoteHmuxKnownHostTrust(host.id, host.host, host.port);
+	const trust = await remoteHmuxKnownHostTrust(host);
 	const target: RemoteHmuxCatalogTargetV1 = planRemoteHmuxCatalogTarget(
 		hosts,
 		host.id,

@@ -3,22 +3,12 @@
 // a choice through the same call. A choice made in one surface reaches the
 // other while both are mounted; the native side stays the authority.
 import { useCallback, useEffect, useState } from "react";
-import type { Lang } from "@/lib/i18n";
 import {
 	type TelemetryChoice,
 	type TelemetryState,
 	telemetrySetChoice,
 	telemetryState,
 } from "@/lib/ipc/telemetry";
-
-/** The public page that lists every event and how to turn telemetry off, in
- *  the reader's language where the docs tree has one (docs.json languages:
- *  en, cn, ko, jp). */
-export function telemetryDocsUrl(lang: Lang): string {
-	const locale =
-		lang === "ko" ? "ko" : lang === "ja" ? "jp" : lang === "zh" ? "cn" : "en";
-	return `https://docs.dureai.dev/${locale}/privacy-and-telemetry`;
-}
 
 const listeners = new Set<(state: TelemetryState) => void>();
 

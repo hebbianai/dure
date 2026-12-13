@@ -900,6 +900,55 @@ async fn a_turn_after_the_answer_supersedes_the_continuation_uses_real_hmux() {
     }
 }
 
+/// A person who typed right after the switch continued the conversation, even
+/// when their turn ends while the runtime could still be starting. A turn
+/// nobody saw begin is the provider's own, and the continuation still goes out.
+#[tokio::test]
+#[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-native-account-recovery"]
+async fn a_turn_seen_running_after_a_move_supersedes_the_continuation_uses_real_hmux() {
+    for (key, seen, prompts) in [("native-typed", true, 0), ("native-own-turn", false, 1)] {
+        let recovery = native_recovery(key).await;
+        let NativeRecovery {
+            hmux,
+            state,
+            agent_id,
+            source,
+            ..
+        } = &recovery;
+        state_reporter::report_turn_failure(hmux, source, Some(AgentTurnFailure::RateLimit));
+        assert!(advance(state, agent_id).await);
+        let target = current_generation(state, agent_id).await;
+        let report = |activity, completed| {
+            state_reporter::report_conversation(
+                hmux,
+                &target,
+                activity,
+                AgentRuntimeAttention::None,
+                completed,
+                Some(CONVERSATION),
+            );
+        };
+        report(AgentRuntimeActivity::Working, false);
+        if seen {
+            assert!(advance(state, agent_id).await, "{key}");
+        }
+        report(AgentRuntimeActivity::Waiting, true);
+        advance(state, agent_id).await;
+        assert_eq!(recovery.prompts.requests().len(), prompts, "{key}");
+        assert_eq!(recovery_rows(state, agent_id).await, 0, "{key}");
+        agent_runtime_close_apply::apply(
+            state,
+            &format!("close-{key}-fixture"),
+            agent_runtime_close_apply::AgentRuntimeStopBodyV1 {
+                schema_version: 1,
+                agent_id: agent_id.clone(),
+            },
+        )
+        .await
+        .unwrap();
+    }
+}
+
 async fn a_person_who_resumed_first_supersedes_the_attempt() {
     let NativeRecovery {
         hmux,

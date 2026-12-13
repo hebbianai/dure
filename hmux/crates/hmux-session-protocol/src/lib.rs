@@ -51,8 +51,9 @@ pub use session_identity::{
 };
 pub use terminal_default_colors::{InvalidRgbColor, TerminalDefaultColors};
 pub use terminal_frames::{
-    AGENT_APPROVAL_REQUEST_MAX_SUMMARY_BYTES, AGENT_APPROVAL_REQUEST_MAX_TOOL_NAME_BYTES,
-    AGENT_STATE_REPORT_MAX_WORKING_TTL_MS, AgentApprovalChoice, AgentApprovalRequest,
+    AGENT_APPROVAL_REQUEST_MAX_DIALOG_NAME_BYTES, AGENT_APPROVAL_REQUEST_MAX_SUMMARY_BYTES,
+    AGENT_APPROVAL_REQUEST_MAX_TOOL_NAME_BYTES, AGENT_STATE_REPORT_MAX_WORKING_TTL_MS,
+    AgentApprovalChoice, AgentApprovalDialog, AgentApprovalDialogDrawing, AgentApprovalRequest,
     AgentIdentityProjection, AgentIdentitySource, AgentInputReason, AgentProvider,
     AgentRuntimeActivity, AgentRuntimeAttention, AgentRuntimeLifecycle,
     AgentRuntimeStateProjection, AgentRuntimeStateSource, AgentStartupGate, AgentStateReport,
