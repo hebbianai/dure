@@ -586,10 +586,12 @@ fn save_attachments(folder: &Path, files: Vec<DroppedFilePayload>) -> Result<Vec
         .collect())
 }
 
-/// Set the app's attachment folders to private modes at each start, off the
-/// main thread: each folder `0700`, each file `0600`. Says what it changed,
-/// and nothing when there was nothing to change. A folder that is a link is
-/// left to its target, and said so.
+/// Keep the app's attachment folders private at each start, off the main
+/// thread: the group and other bits of each folder and file this account
+/// owns are cleared, walking by descriptor and never through a link
+/// (`dure_private_files::tighten`), and partial files a stopped writer left
+/// are removed. Says what it changed, and nothing when there was nothing to
+/// change. A folder that is a link is left to its target, and said so.
 #[cfg(unix)]
 pub(crate) fn keep_attachment_folders_private() {
     let Ok((root, _)) = crate::app_home::app_root_resolution() else {
@@ -607,8 +609,12 @@ pub(crate) fn keep_attachment_folders_private() {
                 let tightened = dure_private_files::tighten(&path);
                 if tightened != dure_private_files::Tightened::default() {
                     eprintln!(
-                        "[attachments] {folder}: made {} folders and {} files private; {} could not be changed",
-                        tightened.folders, tightened.files, tightened.failed
+                        "[attachments] {folder}: made {} folders and {} files private; left {} files that have other links; removed {} partial files; {} could not be changed",
+                        tightened.folders,
+                        tightened.files,
+                        tightened.linked_files,
+                        tightened.reaped,
+                        tightened.failed
                     );
                 }
             }
@@ -914,7 +920,8 @@ mod tests {
     }
 
     /// A conversation's attachments keep its folder and the person's names,
-    /// private to this account, and a name already there is never replaced.
+    /// private to this account; a name already there is never replaced, and
+    /// the next file of that name gets a free one.
     #[test]
     fn chat_attachments_are_private_and_never_replace_one_another() {
         let temporary = tempfile::tempdir().unwrap();
@@ -936,12 +943,12 @@ mod tests {
             .join("conversation-1");
         assert_eq!(first, [folder.join("shot 1.png").to_string_lossy()]);
         assert_eq!(second, [folder.join("notes.txt").to_string_lossy()]);
-        assert!(save_chat_attachments(
+        let third = save_chat_attachments(
             "conversation-1".to_string(),
             vec![payload("shot 1.png", b"three")],
         )
-        .unwrap_err()
-        .starts_with("dropped_file_destination_exists:"));
+        .unwrap();
+        assert_eq!(third, [folder.join("shot 1-2.png").to_string_lossy()]);
         assert_eq!(fs::read(folder.join("shot 1.png")).unwrap(), b"one");
 
         #[cfg(unix)]
