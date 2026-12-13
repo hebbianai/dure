@@ -10,7 +10,9 @@
 //! - `client_link.consent.remove`: withdraws it, from anywhere.
 //!
 //! Either way this backend reads where the profile points and which host
-//! key it pins itself, and keeps both with the consent.
+//! key it pins itself, and keeps both with the consent, sealed with a key
+//! only it keeps ([`ConsentKeys`]): a row written into its store by hand,
+//! or sealed under an earlier key, never holds.
 //! - `client_link.consents`: how this backend asks, every consent, and
 //!   whether it honours each now.
 //!
@@ -35,8 +37,8 @@
 //!
 //! On macOS consent stops an agent from turning this on through Dure's API
 //! and CLI. Neither way stops code running as the same user that rewrites
-//! Dure's own files, the backend's store among them; nothing inside Dure
-//! can.
+//! Dure's own files or its keychain item, the backend's store and key among
+//! them; nothing inside Dure can.
 
 use std::fmt::Write as _;
 use std::path::Path;
@@ -51,12 +53,18 @@ use dure_app::{
 };
 use dure_backend_client::{ProfileTransport, RuntimeConfig, read_catalog, selected_profile};
 use dure_presence::{Languages, Phrases, PresenceError, fill};
+use hmac::{Hmac, Mac as _};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use sha2::Sha256;
 use tokio::sync::watch;
 
 use crate::capability_wire::{CapabilityWire, clock, random_id};
 use crate::{BackendDispatchError, ServiceState, SqliteDomainStore};
+
+mod consent_key;
+pub(crate) use consent_key::ConsentKeys;
+use consent_key::{Key, KeyError};
 
 pub(crate) const CONSENT_ASK: &str = "client_link.consent.ask";
 pub(crate) const CONSENT_WAIT: &str = "client_link.consent.wait";
@@ -218,6 +226,7 @@ impl Prompt {
         let asker = Arc::clone(&self.asker);
         let store = Arc::clone(&state.store);
         let home = state.home.clone();
+        let keys = state.consent_keys.clone();
         let consent = ClientLinkConsentV1 {
             schema_version: CLIENT_LINK_SCHEMA_VERSION_V1,
             consent_id: random_id()?,
@@ -227,6 +236,7 @@ impl Prompt {
             scope: request.scope,
             granted_via: ClientLinkGrantedViaV1::Presence,
             granted_at_ms: now,
+            mac: String::new(),
         };
         tokio::spawn(async move {
             let _open = open;
@@ -261,6 +271,7 @@ impl Prompt {
                 Ok(()) => record(
                     &store,
                     &home,
+                    &keys,
                     ClientLinkConsentV1 {
                         granted_at_ms: ended_at,
                         ..consent
@@ -471,11 +482,12 @@ pub(crate) async fn invoke(
         CONSENTS => {
             let request: BareBodyV1 = WIRE.parse(body)?;
             WIRE.schema(request.schema_version)?;
+            let key = state.consent_keys.read().ok();
             let consents = consents(state)
                 .await?
                 .into_iter()
                 .map(|consent| {
-                    let holds = honours(state, &consent);
+                    let holds = honours(state, key.as_ref(), &consent);
                     json!({ "consent": consent, "holds": holds })
                 })
                 .collect::<Vec<_>>();
@@ -489,19 +501,25 @@ pub(crate) async fn invoke(
     }
 }
 
-/// Whether this backend honours `consent` now: it was given in a way this
-/// backend takes, and the profile still points where it did and pins what
-/// it did. The link that will read remote outboxes reads only under
-/// consent this backend honours.
+/// Whether this backend honours `consent` now: it is sealed under this
+/// backend's consent key, `key`, it was given in a way this backend takes,
+/// and the profile still points where it did and pins what it did. The
+/// link that will read remote outboxes reads only under consent this
+/// backend honours.
 /// A backend that shows the prompt, on macOS, honours only consent given at
 /// its prompt: a terminal's can have come from an agent that sent the host
 /// itself.
-pub(crate) fn honours(state: &ServiceState, consent: &ClientLinkConsentV1) -> bool {
+pub(crate) fn honours(
+    state: &ServiceState,
+    key: Option<&Key>,
+    consent: &ClientLinkConsentV1,
+) -> bool {
     let taken = match state.consent_asking {
         ConsentAsking::Presence(_) => consent.granted_via == ClientLinkGrantedViaV1::Presence,
         ConsentAsking::Terminal => true,
     };
-    taken
+    key.is_some_and(|key| sealed_under(key, consent))
+        && taken
         && profile_now(state, &consent.profile_id)
             .is_ok_and(|(destination, pin)| consent.holds_for(&destination, &pin))
 }
@@ -534,22 +552,96 @@ async fn put(
         scope: request.scope,
         granted_via: ClientLinkGrantedViaV1::Terminal,
         granted_at_ms: clock()?,
+        mac: String::new(),
     };
-    let consent = record(&state.store, &state.home, consent)
-        .await
-        .map_err(|error| WIRE.store_error(error))?;
+    let consent = record(&state.store, &state.home, &state.consent_keys, consent).await?;
     WIRE.encode(&consent)
 }
 
-/// Keeps `consent`, after forgetting the consents of removed profiles.
+/// Seals `consent` and keeps it, after forgetting the consents of removed
+/// profiles.
 async fn record(
     store: &SqliteDomainStore,
     home: &Path,
+    keys: &ConsentKeys,
     consent: ClientLinkConsentV1,
-) -> Result<ClientLinkConsentV1, dure_app::DomainStoreErrorV1> {
-    forget_removed_profiles(store, home).await?;
-    store.put_client_link_consent(&consent).await?;
+) -> Result<ClientLinkConsentV1, BackendDispatchError> {
+    let key = sealing_key(store, keys).await?;
+    let consent = ClientLinkConsentV1 {
+        mac: seal(&key, &consent),
+        ..consent
+    };
+    forget_removed_profiles(store, home)
+        .await
+        .map_err(|error| WIRE.store_error(error))?;
+    store
+        .put_client_link_consent(&consent)
+        .await
+        .map_err(|error| WIRE.store_error(error))?;
     Ok(consent)
+}
+
+/// This backend's consent key, made the first time it is needed. A new key
+/// drops every consent: none sealed under another can hold, and the person
+/// gives them again.
+async fn sealing_key(
+    store: &SqliteDomainStore,
+    keys: &ConsentKeys,
+) -> Result<Key, BackendDispatchError> {
+    let unavailable = || {
+        BackendDispatchError::terminal("client_link_key_unavailable").with_message(
+            "this backend can't read or make the key it seals consent with: on a Mac, the \
+             login keychain may be locked",
+        )
+    };
+    match keys.read() {
+        Ok(key) => return Ok(key),
+        Err(KeyError::Missing) => {}
+        Err(_) => return Err(unavailable()),
+    }
+    match keys.create() {
+        Ok(key) => {
+            store
+                .clear_client_link_consents()
+                .await
+                .map_err(|error| WIRE.store_error(error))?;
+            Ok(key)
+        }
+        Err(KeyError::Exists) => keys.read().map_err(|_| unavailable()),
+        Err(_) => Err(unavailable()),
+    }
+}
+
+/// The MAC of `consent`'s fields under `key`, in hex.
+fn seal(key: &Key, consent: &ClientLinkConsentV1) -> String {
+    let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("HMAC takes a key of any length");
+    mac.update(&consent.sealed_fields());
+    let mut sealed = String::with_capacity(64);
+    for byte in mac.finalize().into_bytes() {
+        let _ = write!(sealed, "{byte:02x}");
+    }
+    sealed
+}
+
+/// Whether `consent` carries the MAC of its fields under `key`, compared in
+/// constant time.
+fn sealed_under(key: &Key, consent: &ClientLinkConsentV1) -> bool {
+    let Some(given) = hex_bytes(&consent.mac) else {
+        return false;
+    };
+    let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("HMAC takes a key of any length");
+    mac.update(&consent.sealed_fields());
+    mac.verify_slice(&given).is_ok()
+}
+
+fn hex_bytes(hex: &str) -> Option<Vec<u8>> {
+    if hex.len() % 2 != 0 {
+        return None;
+    }
+    (0..hex.len())
+        .step_by(2)
+        .map(|at| u8::from_str_radix(hex.get(at..at + 2)?, 16).ok())
+        .collect()
 }
 
 /// Why the prompt gave no consent.
@@ -657,6 +749,44 @@ mod tests {
             host: "build.example.test".into(),
             port: 2222,
             user: "runner".into(),
+        }
+    }
+
+    /// A seal verifies under its own key only, and only for the fields it
+    /// was made over.
+    #[test]
+    fn a_seal_holds_under_its_key_for_its_fields() {
+        let consent = ClientLinkConsentV1 {
+            schema_version: 1,
+            consent_id: "0".repeat(32),
+            profile_id: "build-box".into(),
+            destination: destination(),
+            host_key_pin: "a".repeat(64),
+            scope: ClientLinkScopeV1::Introduced,
+            granted_via: ClientLinkGrantedViaV1::Presence,
+            granted_at_ms: 1,
+            mac: String::new(),
+        };
+        let key = [7_u8; 32];
+        let sealed = ClientLinkConsentV1 {
+            mac: seal(&key, &consent),
+            ..consent.clone()
+        };
+        sealed.validate().unwrap();
+        assert!(sealed_under(&key, &sealed));
+        assert!(!sealed_under(&[8_u8; 32], &sealed));
+        assert!(!sealed_under(&key, &consent));
+        let widened = ClientLinkConsentV1 {
+            scope: ClientLinkScopeV1::Any,
+            ..sealed.clone()
+        };
+        assert!(!sealed_under(&key, &widened));
+        for broken in ["zz".repeat(32), "0".repeat(63), sealed.mac[..62].to_owned()] {
+            let broken = ClientLinkConsentV1 {
+                mac: broken,
+                ..sealed.clone()
+            };
+            assert!(!sealed_under(&key, &broken));
         }
     }
 

@@ -106,6 +106,15 @@ impl SqliteDomainStore {
         Ok(replaced == 1)
     }
 
+    /// Drops every consent: none can hold under a new key.
+    pub async fn clear_client_link_consents(&self) -> Result<(), DomainStoreErrorV1> {
+        sqlx::query("DELETE FROM client_link_consents")
+            .execute(&self.pool)
+            .await
+            .map_err(|error| map_sqlx("clear_client_link_consents", error))?;
+        Ok(())
+    }
+
     /// Every consent, by profile.
     pub async fn client_link_consents(
         &self,
@@ -149,6 +158,7 @@ mod tests {
             scope,
             granted_via: ClientLinkGrantedViaV1::Terminal,
             granted_at_ms: 1,
+            mac: String::new(),
         }
     }
 
@@ -176,6 +186,8 @@ mod tests {
         assert!(store.remove_client_link_consent("build-box").await.unwrap());
         assert!(!store.remove_client_link_consent("build-box").await.unwrap());
         assert_eq!(store.client_link_consents().await.unwrap().len(), 1);
+        store.clear_client_link_consents().await.unwrap();
+        assert!(store.client_link_consents().await.unwrap().is_empty());
     }
 
     #[tokio::test]

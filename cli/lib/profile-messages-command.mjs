@@ -16,7 +16,7 @@
  * that only slows a hijacked local agent down. Anyone may withdraw it.
  *
  * Neither stops code running as the same user that rewrites Dure's own
- * files.
+ * files or its keychain item.
  */
 import { BackendTransportError, backendTransportErrorReport, performBackendProfileRequest } from "./backend-transport.mjs";
 import { callerClaim } from "./contracts/caller-agent-environment.mjs";
@@ -42,7 +42,7 @@ Windows, give it here in an interactive terminal outside any agent, by typing
 the host. An agent that talks to the backend itself can send the host
 too, so that only slows a hijacked local agent down. Anyone may withdraw
 consent. Neither way stops a program running as you that rewrites Dure's own
-files.`;
+files or its keychain item.`;
 
 function refusal(message, code) {
   return Object.assign(new Error(message), { code });
@@ -86,6 +86,9 @@ const REFUSALS = {
     "Nothing was changed."],
   client_link_request_invalid: () => ["profile_messages_request_invalid",
     "This computer's backend refused the request as malformed. Update Dure on this computer. Nothing was changed."],
+  client_link_key_unavailable: () => ["profile_messages_key_unavailable",
+    "This computer's backend can't read or make the key it seals consent with; on a Mac, the login keychain " +
+    "may be locked. Nothing was changed."],
   client_link_store_failed: () => ["profile_messages_store_failed",
     "This computer's backend couldn't read or record the consent. Nothing was changed."],
 };

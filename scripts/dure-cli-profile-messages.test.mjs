@@ -119,6 +119,7 @@ describe("dure profiles messages", () => {
       ["client_link_profile_unavailable", "profile_messages_profile_unavailable"],
       ["client_link_request_invalid", "profile_messages_request_invalid"],
       ["client_link_store_failed", "profile_messages_store_failed"],
+      ["client_link_key_unavailable", "profile_messages_key_unavailable"],
       ["backend_operation_unsupported", "profile_messages_refused"],
     ]) {
       // Refused before any prompt showed: no code, and nothing to confirm.
@@ -207,7 +208,7 @@ describe("dure profiles messages", () => {
         "prompt with that code.",
       "There an agent can't give consent through Dure's API or CLI, and with nobody logged in at the screen nobody can.",
       "An agent that talks to the backend itself can send the host too, so that only slows a hijacked local agent down.",
-      "Neither way stops a program running as you that rewrites Dure's own files.",
+      "Neither way stops a program running as you that rewrites Dure's own files or its keychain item.",
     ]) {
       expect(help).toContain(sentence);
     }

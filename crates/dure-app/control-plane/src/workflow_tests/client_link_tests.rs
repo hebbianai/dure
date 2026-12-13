@@ -565,6 +565,73 @@ async fn consent_for_a_removed_profile_is_forgotten() {
     );
 }
 
+/// A consent written into the backend's store by hand, or one whose fields
+/// were changed there, never holds: only this backend's key seals one.
+#[tokio::test]
+async fn a_consent_written_into_the_store_never_holds() {
+    let (_root, state, _, _) = fixture(Vec::new()).await;
+    profiles(&state);
+    let given: dure_app::ClientLinkConsentV1 =
+        serde_json::from_value(give(&state, put("remote-a", Some(HOST))).await.unwrap()).unwrap();
+    assert_eq!(given.mac.len(), 64);
+    assert_eq!(listed(&state).await["consents"][0]["holds"], true);
+    for forged in [
+        dure_app::ClientLinkConsentV1 {
+            mac: String::new(),
+            ..given.clone()
+        },
+        dure_app::ClientLinkConsentV1 {
+            mac: "0".repeat(64),
+            ..given.clone()
+        },
+        dure_app::ClientLinkConsentV1 {
+            scope: dure_app::ClientLinkScopeV1::Any,
+            ..given.clone()
+        },
+        dure_app::ClientLinkConsentV1 {
+            profile_id: "remote-b".into(),
+            destination: given.destination.clone(),
+            ..given.clone()
+        },
+    ] {
+        state.store.put_client_link_consent(&forged).await.unwrap();
+        let list = listed(&state).await;
+        let row = list["consents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["consent"]["profileId"] == forged.profile_id.as_str())
+            .unwrap()
+            .clone();
+        assert_eq!(row["holds"], false, "{forged:?}");
+        state.store.put_client_link_consent(&given).await.unwrap();
+    }
+}
+
+/// Without its key, or with a key it can't read, the backend honours no
+/// consent and gives none. A new key drops every consent sealed before it:
+/// the person gives them again.
+#[tokio::test]
+async fn a_new_consent_key_drops_every_consent() {
+    let (root, state, _, _) = fixture(Vec::new()).await;
+    profiles(&state);
+    let key = root.path().join("client-link-consent.key");
+    give(&state, put("remote-a", Some(HOST))).await.unwrap();
+    std::fs::write(&key, b"not a key").unwrap();
+    assert_eq!(listed(&state).await["consents"][0]["holds"], false);
+    assert_eq!(
+        refused(give(&state, put("remote-b", Some(HOST))).await),
+        "client_link_key_unavailable"
+    );
+    std::fs::remove_file(&key).unwrap();
+    assert_eq!(listed(&state).await["consents"][0]["holds"], false);
+    give(&state, put("remote-b", Some(HOST))).await.unwrap();
+    let list = listed(&state).await;
+    assert_eq!(list["consents"].as_array().unwrap().len(), 1);
+    assert_eq!(list["consents"][0]["consent"]["profileId"], "remote-b");
+    assert_eq!(list["consents"][0]["holds"], true);
+}
+
 /// The real prompt, for a hosted macOS runner with its account logged in at
 /// the screen, where the probe workflow takes a screenshot of it: never
 /// where a person works. It runs only with `DURE_SHOW_THE_REAL_PROMPT=1`
