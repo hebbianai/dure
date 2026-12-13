@@ -956,9 +956,13 @@ impl TeamState {
         lock(&self.left).insert(organization.to_owned());
     }
 
-    /// Whether this process left `organization`.
-    fn left(&self, organization: &str) -> bool {
-        lock(&self.left).contains(organization)
+    /// What the watch says of `organization` once its record is gone:
+    /// `team_left` after this process left it, `team_removed` otherwise.
+    fn gone_word(&self, organization: &str) -> &'static str {
+        match lock(&self.left).contains(organization) {
+            true => LEFT,
+            false => REMOVED,
+        }
     }
 
     /// Starts giving a host that went back what it lost, when a reading of
@@ -2577,10 +2581,7 @@ async fn watch<R: Runtime>(
                             Err(Failed {
                                 error: ClientError::Record(RecordError::Missing),
                                 ..
-                            }) => Some(match state.left(organization_id.as_str()) {
-                                true => LEFT,
-                                false => REMOVED,
-                            }),
+                            }) => Some(state.gone_word(organization_id.as_str())),
                             _ => None,
                         };
                         if let Some(code) = code {

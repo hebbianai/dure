@@ -2278,3 +2278,15 @@ fn a_sender_whose_host_is_not_reached_ends() {
     give_back_until_done(&device, &kept, &giving_back);
     assert!(super::super::lock(&giving_back).is_empty());
 }
+
+/// The lead's recheck of #1773, a note: once the record is gone, the watch
+/// says `team_left` after this device's own leave, `team_removed` otherwise.
+#[test]
+fn a_record_gone_by_this_device_s_own_leave_is_said_as_left() {
+    let home = tempfile::tempdir().unwrap();
+    let state = TeamState::new(Root::At(home.path().to_path_buf()), Arc::new(|_| false));
+    assert_eq!(state.gone_word("org-one"), REMOVED);
+    state.left_here("org-one");
+    assert_eq!(state.gone_word("org-one"), LEFT);
+    assert_eq!(state.gone_word("org-two"), REMOVED);
+}

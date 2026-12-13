@@ -775,7 +775,14 @@ fn a_refusal_that_would_come_again_ends_the_attempt() {
     let (organization, host, again) = put_back_to_three();
     let kept = &organization.member.kept;
     host.refuse_extend(dure_team::host::Refusal::KeyInUse);
+    assert!(again.restored(kept).unwrap().unwrap().sending);
     assert_eq!(again.send_back(kept, later()), Ok(SendBack::Stopped));
+    // The person is told at once that nothing is given now (the lead's
+    // recheck, a note).
+    assert!(again
+        .restored(kept)
+        .unwrap()
+        .is_none_or(|told| !told.sending));
     assert_eq!(again.send_back(kept, later()), Ok(SendBack::Done));
     assert_eq!(host.changes(), [Asked::Extend(4)]);
 }
@@ -941,4 +948,69 @@ fn entries_given_to_a_host_that_goes_back_to_where_it_was_go_again() {
     assert_eq!(again.follow(kept), Ok(Reading::Broken { head: 3, why: Why::Behind }));
     assert!(give_back(&again, kept, 8));
     assert_eq!(host.log(), organization.log);
+}
+
+fn limited() -> dure_team::host::Refusal {
+    dure_team::host::Refusal::Limited {
+        limit: dure_team::id::LimitKind::new("member.superseded").unwrap(),
+        digest: false,
+        until_ms: None,
+    }
+}
+
+/// The lead's recheck of #1773, 1: an entry a host refuses to keep beside its
+/// log, short of `limited`, does not go again for that history; the next one
+/// still goes.
+#[test]
+fn an_entry_a_host_refuses_to_keep_beside_its_log_does_not_go_again() {
+    let (organization, host, _) = another_at_four();
+    let kept = &organization.member.kept;
+    host.refuse_keep(dure_team::host::Refusal::KindNotAllowed);
+    let app = on(&organization.member, &host);
+    assert_eq!(app.follow(kept), Ok(Reading::Read { head: 4 }));
+    assert!(give_back(&app, kept, 8));
+    assert_eq!(host.changes(), [Asked::KeepBeside(4), Asked::KeepBeside(5)]);
+    assert!(!app.restored(kept).unwrap().unwrap().set_aside_refused);
+    assert_eq!(app.follow(kept), Ok(Reading::Read { head: 4 }));
+    assert_eq!(app.send_back(kept, later()), Ok(SendBack::Done));
+    assert!(host.changes().is_empty());
+}
+
+/// What another program saved takes the place of what this one read beside
+/// the host's log: that is read again before what the host refused goes
+/// again.
+#[test]
+fn another_program_s_save_sends_nothing_the_host_refused_again() {
+    let (organization, host, theirs) = another_at_four();
+    let kept = &organization.member.kept;
+    let elsewhere = another_after(&organization, &organization.log[..4]);
+    host.keep(std::slice::from_ref(&elsewhere));
+    host.refuse_keep(limited());
+    let app = on(&organization.member, &host);
+    assert_eq!(app.follow(kept), Ok(Reading::Read { head: 4 }));
+    assert!(give_back(&app, kept, 6));
+    assert_eq!(host.changes(), [Asked::KeepBeside(4)]);
+    // Another program saves what it saw, through the host's third entry.
+    let mut log = dure_team::identity::MembershipLog::read_by(
+        organization.theo(),
+        dure_team::identity::Seen::default(),
+    );
+    let root = kept.joined().root_key;
+    log.extend(
+        organization.id(),
+        &root,
+        &organization.member.keys,
+        &theirs[..3],
+    )
+    .unwrap();
+    organization
+        .member
+        .organizations
+        .update_progress(kept, |progress| progress.seen = log.seen().clone())
+        .unwrap();
+    for _ in 0..2 {
+        assert_eq!(app.follow(kept), Ok(Reading::Read { head: 4 }));
+        assert_eq!(app.send_back(kept, later()), Ok(SendBack::Done));
+        assert!(host.changes().is_empty());
+    }
 }
