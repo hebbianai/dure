@@ -16,16 +16,11 @@ import {
 	nativeAgentChatPendingSettled,
 	nativeAgentChatRefreshCursor,
 	nativeAgentChatSeenUnconfirmed,
-	nativeAgentInputFailure,
-	nativeAgentInputMayHaveBeenWritten,
 	nativeAgentPromptBackendProfileId,
 	nativeTranscriptReadFailure,
 	nativeTranscriptToolCalls,
 	nativeTranscriptUserEntries,
-	presentNativeAgentInputError,
 } from "@/lib/agents/chat/nativeAgentChat";
-import { t } from "@/lib/i18n";
-import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import {
 	managedAgentFixture,
 	managedBindingFixture,
@@ -859,91 +854,9 @@ describe("an unconfirmed send", () => {
 			nativeAgentChatSeenUnconfirmed(pending(), snapshot(3)),
 		).toBeUndefined();
 	});
-
-	it.each([
-		"agent_runtime_native_input_unconfirmed",
-		"backend_request_deadline_exceeded",
-		"backend_request_worker_failed",
-		"backend_transport_eof",
-		"backend_transport_timeout",
-	])("treats %s as possibly written and says so", (code) => {
-		expect(nativeAgentInputMayHaveBeenWritten({ code })).toBe(true);
-		expect(presentNativeAgentInputError({ code }).message).toBe(
-			t("agents.nativeChat.error.unconfirmed"),
-		);
-	});
-
-	it("treats a refusal as not written", () => {
-		expect(
-			nativeAgentInputMayHaveBeenWritten({ code: "hmux_agent_prompt_refused" }),
-		).toBe(false);
-	});
 });
 
 describe("native conversation input", () => {
-	it("humanizes known refusals, shows a carried message, and keeps bare unknown tokens verbatim", () => {
-		expect(
-			presentNativeAgentInputError({ code: "hmux_agent_prompt_refused" }),
-		).toEqual({
-			message: t("agents.nativeChat.error.refused"),
-			detail: "hmux_agent_prompt_refused",
-		});
-		expect(
-			presentNativeAgentInputError({
-				code: "hmux_input_draft_pending",
-				message: "Host text",
-			}),
-		).toEqual({
-			message: t("agents.nativeChat.error.terminalDraft"),
-			detail: "hmux_input_draft_pending",
-		});
-		expect(
-			presentNativeAgentInputError({
-				code: "agent_runtime_native_request_invalid",
-			}),
-		).toEqual({
-			message: t("agents.nativeChat.error.requestInvalid"),
-			detail: "agent_runtime_native_request_invalid",
-		});
-		for (const code of [
-			"agent_runtime_native_input_failed",
-			"hmux_capability_missing",
-			"backend_transport_unavailable",
-		]) {
-			expect(
-				presentNativeAgentInputError({ code, message: "Carried sentence." }),
-			).toEqual({ message: "Carried sentence.", detail: code });
-		}
-		expect(
-			presentNativeAgentInputError({ code: "hmux_capability_missing" }),
-		).toEqual({ message: "hmux_capability_missing" });
-		expect(
-			presentNativeAgentInputError({
-				code: "hmux_capability_missing",
-				message: "hmux_capability_missing",
-			}),
-		).toEqual({ message: "hmux_capability_missing" });
-	});
-
-	it("keeps a failure's token and its carried message", () => {
-		expect(
-			nativeAgentInputFailure(
-				new DureBackendRequestError("hmux_capability_missing", "Translated.", {
-					kind: "transport",
-				}),
-			),
-		).toEqual({ code: "hmux_capability_missing", message: "Translated." });
-		expect(
-			nativeAgentInputFailure({ code: "hmux_agent_prompt_refused" }),
-		).toEqual({ code: "hmux_agent_prompt_refused" });
-		expect(nativeAgentInputFailure(new Error(""))).toEqual({
-			code: "agent_runtime_native_input_failed",
-		});
-		expect(nativeAgentInputFailure("boom")).toEqual({
-			code: "agent_runtime_native_input_failed",
-		});
-	});
-
 	it("keys the draft to the pane's Agent and control plane, not one conversation", () => {
 		const agent = {
 			id: "agent-one",

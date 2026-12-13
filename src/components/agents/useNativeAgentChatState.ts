@@ -9,10 +9,10 @@ import { useRuntimeOwnedValue } from "@/components/agents/useRuntimeOwnedValue";
 import type { NativeAgentApprovalAnswer } from "@/lib/agents/chat/nativeAgentApproval";
 import {
 	type NativeAgentChatPendingPrompt,
-	type NativeAgentInputFailure,
 	nativeAgentChatLivePending,
 	nativeAgentChatPendingIdleDeadline,
 } from "@/lib/agents/chat/nativeAgentChat";
+import type { NativeAgentInputFailure } from "@/lib/agents/chat/nativeAgentInputFailure";
 import { nativeTranscriptReads } from "@/lib/agents/chat/nativeTranscriptReads";
 
 /** The conversation's runtime-owned state, kept by the surface that shows

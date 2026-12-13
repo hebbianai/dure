@@ -4,9 +4,10 @@ import {
 	createDureBackendRequester,
 	DureBackendAuthorityFence,
 	dureBackendInvokeFailure,
-	parseDureBackendEnvelope,
+	receiveDureBackendEnvelope,
 	resolveSelectedDureBackendRouteAuthority,
 } from "@/lib/ipc/dureBackend";
+import { dureBackendAnswers } from "@/lib/ipc/dureBackendAnswers";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
 
 function route(
@@ -22,10 +23,10 @@ function route(
 	};
 }
 
-describe("parseDureBackendEnvelope", () => {
+describe("receiveDureBackendEnvelope", () => {
 	it("accepts one generation-fenced structured result", () => {
 		expect(
-			parseDureBackendEnvelope({
+			receiveDureBackendEnvelope({
 				schemaVersion: 1,
 				backendId: "backend-local",
 				backendGeneration: "generation-1",
@@ -41,7 +42,7 @@ describe("parseDureBackendEnvelope", () => {
 
 	it("rejects malformed or unversioned results", () => {
 		expect(
-			parseDureBackendEnvelope({
+			receiveDureBackendEnvelope({
 				schemaVersion: 1,
 				backendId: "backend-local",
 				backendGeneration: "generation-1",
@@ -50,7 +51,7 @@ describe("parseDureBackendEnvelope", () => {
 			}),
 		).toBeUndefined();
 		expect(
-			parseDureBackendEnvelope({
+			receiveDureBackendEnvelope({
 				schemaVersion: 2,
 				backendId: "backend-local",
 				backendGeneration: "generation-1",
@@ -58,6 +59,69 @@ describe("parseDureBackendEnvelope", () => {
 				result: { schemaVersion: 1 },
 			}),
 		).toBeUndefined();
+	});
+});
+
+describe("a backend's answer", () => {
+	const answered = (profileId: string, raw: unknown) => {
+		const before = Date.now() - 1;
+		receiveDureBackendEnvelope(raw);
+		return dureBackendAnswers.answeredSince(profileId, before);
+	};
+
+	it("is this window's proof that its profile's backend answers, once it passes the check", () => {
+		const authority = { ...route(), profileId: "answers-valid" };
+		expect(
+			answered("answers-valid", {
+				schemaVersion: 1,
+				backendId: "backend-local",
+				backendGeneration: "generation-1",
+				routeAuthority: authority,
+				result: { schemaVersion: 1 },
+			}),
+		).toBe(true);
+		expect(
+			answered("answers-malformed", {
+				schemaVersion: 1,
+				backendId: "backend-local",
+				backendGeneration: "generation-1",
+				routeAuthority: { ...route(), profileId: "answers-malformed" },
+				result: {},
+			}),
+		).toBe(false);
+	});
+
+	it("counts a request's answer, and not its failure", async () => {
+		const since = Date.now() - 1;
+		const request = createDureBackendRequester({
+			profileId: "answers-requested",
+			invokeCommand: vi
+				.fn()
+				.mockRejectedValueOnce({ code: "backend_reconcile_failed" })
+				.mockResolvedValueOnce({
+					schemaVersion: 1,
+					backendId: "backend-local",
+					backendGeneration: "generation-1",
+					routeAuthority: { ...route(), profileId: "answers-requested" },
+					result: { schemaVersion: 1 },
+				}),
+			invalidResponseCode: "invalid",
+			invalidResponseMessage: "invalid",
+			backendChangedCode: "changed",
+			backendChangedMessage: "changed",
+			requestFailedCode: "failed",
+			requestFailedMessage: "failed",
+		});
+		await expect(request("projects.list", { schemaVersion: 1 })).rejects.toMatchObject(
+			{ code: "backend_reconcile_failed" },
+		);
+		expect(dureBackendAnswers.answeredSince("answers-requested", since)).toBe(
+			false,
+		);
+		await request("projects.list", { schemaVersion: 1 });
+		expect(dureBackendAnswers.answeredSince("answers-requested", since)).toBe(
+			true,
+		);
 	});
 });
 

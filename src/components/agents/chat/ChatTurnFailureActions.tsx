@@ -7,18 +7,18 @@ import {
 } from "react";
 import { Button } from "@/components/ui/button";
 import type { RecoveryHold } from "@/lib/agents/accountRecoveryContract";
-import {
-	continuationTimeLabel,
-	type TurnFailurePresentation,
-	type TurnFailureRecovery,
-} from "@/lib/agents/chat/turnFailureReason";
 import type {
 	StructuredAgentPaneMoveSideV1,
 	StructuredAgentPaneMoveV1,
 	StructuredAgentPaneRecoveryHeld,
 } from "@/lib/agents/chat/structuredAgentPaneSurface";
+import type {
+	TurnFailurePresentation,
+	TurnFailureRecovery,
+} from "@/lib/agents/chat/turnFailureReason";
 import { currentLang, t } from "@/lib/i18n";
 import { checkForAppUpdatesInSettings } from "@/lib/platform/updater";
+import { clockTimeLabel } from "@/lib/ui/clockTime";
 
 /** Credential recoveries the owning pane can perform. Offered only for a
  * turn whose provider-reported failure justifies them; never inferred from a
@@ -236,7 +236,7 @@ export function ChatTurnFailureActions({
 			t(HELD_CHAT_TEXT[held.reason], { account: held.account }),
 		recovery?.continuesAtMs !== undefined &&
 			t("agents.chat.recovery.continuesAt", {
-				time: continuationTimeLabel(recovery.continuesAtMs, currentLang()),
+				time: clockTimeLabel(recovery.continuesAtMs, currentLang()),
 			}),
 	].filter((note): note is string => typeof note === "string");
 	const resend = handedOff?.resend;

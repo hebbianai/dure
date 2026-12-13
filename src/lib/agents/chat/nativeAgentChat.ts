@@ -9,7 +9,6 @@ import {
 	compareDecimalStrings,
 	isCanonicalDecimalString,
 } from "@/lib/decimalString";
-import { t } from "@/lib/i18n";
 import type {
 	ProviderConversationActivity,
 	ProviderToolCall,
@@ -266,97 +265,6 @@ export function nativeAgentChatLivePending(
 	return pending && !nativeAgentChatPendingSettled(pending, snapshot)
 		? pending
 		: undefined;
-}
-
-/** A refused or failed send: the typed token plus the message the error
- * carried (already translated for refusals raised in the client). */
-export interface NativeAgentInputFailure {
-	readonly code: string;
-	readonly message?: string;
-}
-
-export function nativeAgentInputFailure(
-	cause: unknown,
-): NativeAgentInputFailure {
-	const value =
-		cause !== null && typeof cause === "object"
-			? (cause as { code?: unknown; message?: unknown })
-			: undefined;
-	const code =
-		typeof value?.code === "string" && value.code
-			? value.code
-			: "agent_runtime_native_input_failed";
-	const message =
-		typeof value?.message === "string" && value.message.trim()
-			? value.message
-			: undefined;
-	return message ? { code, message } : { code };
-}
-
-/** Refusal tokens from `agent_runtime.native.input` and the Host prompt
- * admission. A catalogued token reads as its translated sentence; any other
- * token shows the message its error carried; a bare unknown token renders
- * verbatim. The token stays as the diagnostic detail whenever it is not
- * already the message. */
-/** Failures after which the prompt may already be in the terminal: the
- * request was sent and its answer lost. */
-const UNCONFIRMED_INPUT: ReadonlySet<string> = new Set([
-	"agent_runtime_native_input_unconfirmed",
-	"backend_request_deadline_exceeded",
-	"backend_request_worker_failed",
-	"backend_transport_eof",
-	"backend_transport_timeout",
-]);
-
-const INPUT_ERROR_COPY: Record<string, string> = {
-	...Object.fromEntries(
-		[...UNCONFIRMED_INPUT].map((code) => [
-			code,
-			"agents.nativeChat.error.unconfirmed",
-		]),
-	),
-	agent_runtime_native_changed: "agents.nativeChat.error.changed",
-	hmux_agent_prompt_runtime_changed: "agents.nativeChat.error.changed",
-	// The Host inspection the send reads its conversation from: nothing was
-	// written in either case.
-	agent_runtime_native_authority_stale: "agents.nativeChat.error.changed",
-	hmux_runtime_identity_changed: "agents.nativeChat.error.changed",
-	hmux_descriptor_mismatch: "agents.nativeChat.error.changed",
-	hmux_agent_runtime_state_mismatch: "agents.nativeChat.error.changed",
-	hmux_provider_conversation_identity_mismatch:
-		"agents.nativeChat.error.changed",
-	hmux_descriptor_unavailable: "agents.nativeChat.error.refused",
-	hmux_descriptor_timeout: "agents.nativeChat.error.refused",
-	hmux_descriptor_malformed: "agents.nativeChat.error.refused",
-	agent_runtime_native_conversation_missing:
-		"agents.nativeChat.error.conversationMissing",
-	agent_runtime_native_request_invalid:
-		"agents.nativeChat.error.requestInvalid",
-	hmux_agent_prompt_refused: "agents.nativeChat.error.refused",
-	hmux_input_draft_pending: "agents.nativeChat.error.terminalDraft",
-};
-
-/** Whether a failed send may still have reached the terminal: the composer
- * then holds it like a sent prompt, so the provider never queues it twice,
- * and keeps the draft in case it did not. */
-export function nativeAgentInputMayHaveBeenWritten({
-	code,
-}: NativeAgentInputFailure): boolean {
-	return UNCONFIRMED_INPUT.has(code);
-}
-
-export function presentNativeAgentInputError({
-	code,
-	message,
-}: NativeAgentInputFailure): {
-	readonly message: string;
-	readonly detail?: string;
-} {
-	const key = INPUT_ERROR_COPY[code];
-	if (key) return { message: t(key), detail: code };
-	return message && message !== code
-		? { message, detail: code }
-		: { message: code };
 }
 
 const TOOL_CALL_STATES: ReadonlySet<string> = new Set<ProviderToolCallState>([

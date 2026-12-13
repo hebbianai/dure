@@ -34,7 +34,7 @@ import {
 	DureBackendRequestError,
 	dureBackendCapabilityMissing,
 	dureBackendInvokeFailure,
-	parseDureBackendEnvelope,
+	receiveDureBackendEnvelope,
 } from "@/lib/ipc/dureBackend";
 import {
 	type DureBackendRouteAuthorityV1,
@@ -787,7 +787,7 @@ export function createDureAgentConversationClient(options?: {
 					t("ipc.agentConversation.requestFailed"),
 				);
 			}
-			const response = parseDureBackendEnvelope(raw);
+			const response = receiveDureBackendEnvelope(raw);
 			const initial = response
 				? parseAgentTimelineReadV1(response.result.read, readRequest)
 				: undefined;

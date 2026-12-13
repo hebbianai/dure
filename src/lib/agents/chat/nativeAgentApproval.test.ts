@@ -54,10 +54,15 @@ describe("native agent approvals", () => {
 	it("names a stale or undeliverable answer and keeps its token", () => {
 		const changed = presentNativeAgentApprovalError({
 			code: "agent_runtime_native_answer_changed",
+			atMs: 1_000,
 		});
 		expect(changed.detail).toBe("agent_runtime_native_answer_changed");
+		expect(changed.atMs).toBe(1_000);
 		expect(changed.message).not.toBe(changed.detail);
-		const unknown = presentNativeAgentApprovalError({ code: "something_else" });
+		const unknown = presentNativeAgentApprovalError({
+			code: "something_else",
+			atMs: 1_000,
+		});
 		expect(unknown.message).not.toBe("something_else");
 	});
 });

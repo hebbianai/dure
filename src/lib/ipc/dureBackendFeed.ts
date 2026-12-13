@@ -4,7 +4,7 @@ import {
 	type DureBackendInvoke,
 	DureBackendRequestError,
 	dureBackendCapabilityMissing,
-	parseDureBackendEnvelope,
+	receiveDureBackendEnvelope,
 } from "@/lib/ipc/dureBackend";
 import { selectedDureBackendRoute } from "@/lib/ipc/dureBackendRoute";
 import { asRecord as record } from "@/lib/payloadGuards";
@@ -132,7 +132,7 @@ export async function subscribeDureBackendFeed<Event>(
 		if (dureBackendCapabilityMissing(error, feed.capability)) return null;
 		throw error;
 	}
-	const response = parseDureBackendEnvelope(raw);
+	const response = receiveDureBackendEnvelope(raw);
 	const opening = response ? feed.opening(response.result) : undefined;
 	if (!response || !opening) {
 		void invokeCommand("dure_backend_unsubscribe", { subscriptionId }).catch(

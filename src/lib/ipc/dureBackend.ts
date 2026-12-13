@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { t } from "@/lib/i18n";
+import { dureBackendAnswers } from "@/lib/ipc/dureBackendAnswers";
 import {
 	type DureBackendRouteAuthorityV1,
 	exactDureBackendRoute,
@@ -73,7 +74,10 @@ export class DureBackendAuthorityFence {
 	}
 }
 
-export function parseDureBackendEnvelope(
+/** A backend's answer to a request or a subscription, checked once. One that
+ * passes is also this window's proof that its profile's backend answers
+ * (`dureBackendAnswers`). */
+export function receiveDureBackendEnvelope(
 	raw: unknown,
 ): DureBackendResponse | undefined {
 	const envelope = record(raw);
@@ -92,6 +96,7 @@ export function parseDureBackendEnvelope(
 	) {
 		return undefined;
 	}
+	dureBackendAnswers.note(routeAuthority.profileId);
 	return {
 		backend: {
 			id: envelope.backendId,
@@ -259,7 +264,7 @@ export function createDureBackendRequester({
 				requestFailedMessage,
 			);
 		}
-		const response = parseDureBackendEnvelope(raw);
+		const response = receiveDureBackendEnvelope(raw);
 		if (!response) {
 			// Messages are re-resolved through t() at throw time: a requester
 			// created at module scope receives its option strings before the app
