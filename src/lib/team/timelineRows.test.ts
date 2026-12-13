@@ -179,4 +179,14 @@ describe("timelineRows and milestone kinds", () => {
 		);
 		expect(shape(rows)).toEqual(["day", "1", "2+"]);
 	});
+
+	it("says once where the newest message that could not be checked would be", () => {
+		const messages = [message(3, "ray", DAY), message(4, "ray", DAY + MINUTE), message(7, "ray", DAY + 2 * MINUTE)];
+		const scope = { kind: "conversation", lastReadSeq: 9, viewer: "mina" } as const;
+		expect(shape(timelineRows(messages, [], scope, 5))).toEqual(["day", "3", "4+", "missing", "7"]);
+		expect(shape(timelineRows(messages, [], scope, 8))).toEqual(["day", "3", "4+", "7+", "missing"]);
+		expect(shape(timelineRows([], [], scope, 8))).toEqual(["missing"]);
+		// It came to show since.
+		expect(shape(timelineRows(messages, [], scope, 4))).toEqual(["day", "3", "4+", "7+"]);
+	});
 });

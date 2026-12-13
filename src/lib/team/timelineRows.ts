@@ -25,6 +25,9 @@ export type TimelineRow =
 	| { kind: "unread"; key: string }
 	/** In a thread, under its root: how many replies follow. */
 	| { kind: "replies"; key: string; count: number }
+	/** Messages here could not be checked, and are not shown: one line, where
+	 * the newest of them would be. */
+	| { kind: "missing"; key: string }
 	| {
 			kind: "message";
 			key: string;
@@ -86,6 +89,8 @@ export function timelineRows(
 	messages: readonly TeamMessage[],
 	milestones: readonly TeamMilestone[],
 	scope: TimelineScope,
+	/** The number of the newest message not shown in this scope. */
+	missing?: number,
 ): TimelineRow[] {
 	const inScope = (threadRoot: number | undefined, seq?: number) =>
 		scope.kind === "conversation"
@@ -117,7 +122,16 @@ export function timelineRows(
 	let day: number | undefined;
 	let unreadPlaced = scope.kind === "thread";
 	let previous: TeamMessage | undefined;
+	// Not where the message has come to show since.
+	let missingAt = entries.some((entry) => "message" in entry && entry.message.seq === missing) ? undefined : missing;
+	const placeMissing = () => {
+		if (missingAt === undefined) return;
+		rows.push({ kind: "missing", key: "missing" });
+		missingAt = undefined;
+		previous = undefined;
+	};
 	for (const entry of entries) {
+		if (missingAt !== undefined && "message" in entry && entry.message.seq > missingAt) placeMissing();
 		const entryDay = localDayStart(entry.at);
 		const isRoot =
 			scope.kind === "thread" && "message" in entry && entry.message.seq === scope.root;
@@ -171,5 +185,6 @@ export function timelineRows(
 			previous = undefined;
 		}
 	}
+	placeMissing();
 	return rows;
 }

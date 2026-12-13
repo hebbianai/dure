@@ -1,3 +1,4 @@
+import { CircleSlash } from "lucide-react";
 import { useMemo } from "react";
 import {
 	AgentChatVirtualTimeline,
@@ -80,6 +81,21 @@ export function TeamTimeline({
 				return {
 					key: row.key,
 					content: <RuleLine tone="unread" label={t("team.timeline.new")} />,
+				};
+			}
+			if (row.kind === "missing") {
+				return {
+					key: row.key,
+					content: (
+						<p
+							role="status"
+							data-slot="team-messages-missing"
+							className="m-0 grid grid-cols-[1.5rem_minmax(0,1fr)] items-start gap-x-2.5 py-1 text-meta text-muted-foreground"
+						>
+							<CircleSlash aria-hidden="true" className="mt-px size-3.5 justify-self-center" />
+							{t("team.messages.missing")}
+						</p>
+					),
 				};
 			}
 			if (row.kind === "milestone") {
