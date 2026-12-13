@@ -750,10 +750,11 @@ not current. Without `--check`, degraded diagnostics still exit zero.
 
 ## Add a server
 
-Dure keeps its SSH hosts in the desktop app. Every command that works on a
-server takes the host ID the app gave it (`--host APP_SSH_HOST_ID`), and
+Dure keeps its SSH hosts in the desktop app. The commands that set up a server
+take the host ID the app gave it (`--host APP_SSH_HOST_ID`), and
 `dure client host add` adds a host from the CLI, as the app's SSH hosts screen
-does:
+does. Once a backend runs there, other commands reach it through its profile
+with `--backend ID`, never with the host ID:
 
 ```sh
 dure client host add db-prod --json          # a Host alias from ~/.ssh/config
@@ -768,9 +769,10 @@ dure client pane create --host HOST_ID       # a terminal on that host
 
 These commands need the Dure app running on this computer. Without it they
 fail with `client_unavailable`, or `client_request_failed` once the app has
-quit, and say to open Dure or ask the person to; no backend adds a host on its
-own. Adding a host connects to nothing and checks no host key; the first
-connection checks it, as described below.
+quit; `host add`, `backend install` and `profiles add` then say to open Dure or
+ask the person to, and an unknown host ID makes the last two name `host add`.
+No backend adds a host on its own. Adding a host connects to nothing and checks
+no host key; the first connection checks it, as described below.
 
 `host add` imports an SSH config alias or registers explicit connection fields
 through the same durable Host transaction as the GUI. It creates no session and
