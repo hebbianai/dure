@@ -7,14 +7,20 @@ import { boundedString } from "./session-runtime-projection.mjs";
  * every child after another. A child is settled when it finished a turn and
  * is idle, exited, needs input or approval, or its launch failed or stopped
  * short; "working", "launching" and "unobservable" are not.
+ *
+ * Each settled state lists the fields that tell one of its outcomes from
+ * another where the backend doesn't name the outcome (`outcomeId`), as its
+ * own marker does: a turn or a wait by its turn position, an exit by its
+ * Session, a launch once per Run.
  */
-const SETTLED_STATES = new Set([
-  "turn_completed",
-  "exited",
-  "attention_required",
-  "launch_failed",
-  "launch_incomplete",
-]);
+const OUTCOME_FIELDS = Object.freeze({
+  turn_completed: ["turnCompletedCount", "turnCompletedSequence"],
+  attention_required: ["attention", "turnCompletedCount", "turnCompletedSequence"],
+  exited: ["sessionId"],
+  launch_failed: [],
+  launch_incomplete: [],
+});
+const isSettled = (child) => Object.hasOwn(OUTCOME_FIELDS, child.state);
 const ACTION_REQUIRED_STATES = new Set([
   "attention_required",
   "launch_failed",
@@ -33,12 +39,11 @@ export const CHILDREN_WAIT_MODES = Object.freeze(Object.keys(MODES));
 const CURSOR_PREFIX = "c1.";
 const MAX_CURSOR_LENGTH = 65536;
 
-/** A settled child's reading as one comparable value: its state, what it
- * waits on and its turn position. Two readings of one settlement match. */
-function settlementMark(child) {
-  return [child.state, child.attention, child.turnCompletedCount, child.turnCompletedSequence]
-    .map((part) => part ?? "")
-    .join("/");
+/** The outcome a settled child's reading reports, as one comparable value.
+ * Two readings of one outcome match. */
+function outcomeMark(child) {
+  return child.outcomeId ??
+    [child.state, ...OUTCOME_FIELDS[child.state].map((field) => child[field] ?? "")].join("/");
 }
 
 function encodeCursor(marks) {
@@ -64,11 +69,13 @@ export function parseChildrenCursor(text) {
 
 /**
  * Judges each observation of a parent's children for one wait. It keeps
- * each child's last settlement, so `next` counts a child only when it
- * settles anew: it finished another turn, settles differently, or settles
- * again after it was seen working. A failed reading changes nothing. The
- * wait starts from `after`, an earlier result's cursor, or else from its own
- * first observation. Every judgement carries the cursor to resume from.
+ * the outcome each child last read settled on, so `next` counts a child
+ * only when it settles anew: on another outcome, or again after it was seen
+ * working. A failed reading keeps what the wait knew; a child it has no
+ * reading of yet counts once it reads settled, so a settlement is never
+ * hidden at the cost of one early return. The wait starts from `after`, an
+ * earlier result's cursor, or else from its own first observation. Every
+ * judgement carries the cursor to resume from.
  */
 export function childrenCondition(mode, after = null) {
   const { counted: countedOf, met } = MODES[mode];
@@ -80,14 +87,14 @@ export function childrenCondition(mode, after = null) {
       const last = seen?.get(child.operationId);
       if (UNREAD_CHILD_REASONS.has(child.reason)) {
         if (last !== undefined) marks.set(child.operationId, last);
-      } else if (SETTLED_STATES.has(child.state)) {
-        const mark = settlementMark(child);
+      } else if (isSettled(child)) {
+        const mark = outcomeMark(child);
         if (seen && mark !== last) fresh.push(child);
         marks.set(child.operationId, mark);
       }
     }
     seen = marks;
-    const counted = countedOf({ settled: children.filter((child) => SETTLED_STATES.has(child.state)), fresh });
+    const counted = countedOf({ settled: children.filter(isSettled), fresh });
     return {
       met: met(counted, children),
       actionRequired: counted.some((child) => ACTION_REQUIRED_STATES.has(child.state)),

@@ -849,6 +849,29 @@ describe("dure wait --children next", () => {
     expect(await unchanged.result).toMatchObject({ state: "unknown", exitCode: 124 });
   });
 
+  it("tells a second question or approval in one turn by the backend's outcome ID", async () => {
+    const approval = (outcomeId) => reported("a", { state: "approval_required", turnCompletedCount: "5" }, { outcomeId });
+    const first = await waitOnReported("any", [[approval("1".repeat(32))]]).result;
+    expect(first).toMatchObject({ state: "failed", exitCode: 1 });
+    expect(first.observation.children[0]).toMatchObject({ outcomeId: "1".repeat(32) });
+
+    // The lead answered; the child asked again before the next wait started.
+    const again = waitOnReported(["next", "--after", first.observation.cursor], [[approval("2".repeat(32))]]);
+    expect(await again.result).toMatchObject({ state: "failed", exitCode: 1, error: { code: "wait_children_action_required" } });
+    expect(again.read).toHaveBeenCalledTimes(1);
+
+    const same = waitOnReported(["next", "--after", first.observation.cursor], [[approval("1".repeat(32))]]);
+    expect(await same.result).toMatchObject({ state: "unknown", exitCode: 124 });
+  });
+
+  it("reads an exit once, with or without its turn count", async () => {
+    const { result } = waitOnReported("next", [
+      [reported("a", { state: "exited", turnCompletedCount: "3" })],
+      [reported("a", { state: "exited", turnCompletedCount: null })],
+    ]);
+    expect(await result).toMatchObject({ state: "unknown", exitCode: 124 });
+  });
+
   it("keeps waiting on settled children and is unknown only when no child can be observed", async () => {
     const unobservable = reported("u", { state: "unobservable", turnCompletedCount: null });
     expect(await waitOnReported("next", [[finished("a", "5"), unobservable]]).result)
@@ -887,6 +910,13 @@ describe("dure wait --children next", () => {
       resolveContext: resolveContext([finished("a", "6")]), output: (chunk) => { json += chunk; },
     })).toBe(0);
     expect(JSON.parse(json)).toMatchObject({ state: "completed", target: { mode: "next" } });
+
+    // A named parent is quoted, so it never becomes shell syntax.
+    text = "";
+    await runWaitCommand(["--children", "any", "lead $(one)", "--workspace", "workspace-lead", "--timeout", "5"], {
+      resolveContext: resolveContext([finished("a", "5")]), output: (chunk) => { text += chunk; },
+    });
+    expect(text).toMatch(/^next: dure wait --children next --after c1\.[\w-]+ 'lead \$\(one\)' --workspace workspace-lead$/mu);
   });
 
   it("parses --after only as a cursor for next", () => {
@@ -952,6 +982,8 @@ describe("the children request", () => {
       [reported("a", { state: "turn_completed", turnCompletedCount: "-1" })],
       [reported("a", { state: "unavailable" })],
       [reported("a", { state: "working", errorCode: "hmux_descriptor_timeout" })],
+      [reported("a", { state: "turn_completed", turnCompletedCount: "1" }, { outcomeId: "not-an-outcome" })],
+      [run("a", { launchState: "applying", outcomeId: "0".repeat(32) })],
     ]) {
       await expect(answer(runs)).rejects.toMatchObject({ code: "runs_response_invalid" });
     }

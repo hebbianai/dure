@@ -13,6 +13,7 @@ import { boundedString, decimal, sameGeneration } from "./session-runtime-projec
 import { readDelegatedWorkflow } from "./workflow-completion.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { CommandExit } from "./process-exit.mjs";
+import { dureCommandLine } from "./dure-command-line.mjs";
 import { listRunRecords, selectRunRecord } from "./run-agent-selection.mjs";
 import { callerParent, registryParent } from "./run-parent.mjs";
 import { childrenObserver } from "./run-children.mjs";
@@ -56,9 +57,11 @@ or the Chat agent whose tool shell runs it.
 A child is settled when it finished a turn and is idle, exited, needs input or approval,
 or its launch failed or stopped short. all waits for every child, any for the first.
 A child stays settled, so any returns at once while one is. next returns when a child
-settles anew: it finishes another turn, settles differently, or settles again after
-working. Every children result carries observation.cursor; next --after CURSOR starts from
-that result instead of its own first observation, so nothing settled in between is missed.
+settles anew: on another outcome (a finished turn, question, approval, error or exit),
+or again after working. Every children result carries observation.cursor; next --after
+CURSOR starts from that result instead of its own first observation, so a child that
+settled in between counts. A backend that names outcomes (outcomeId) tells a second
+question in one turn from the first; an older one only when the wait saw it working.
 Exit 1 when a child the wait returns for needs action. A backend with
 agent_spawn.children.v1 says where each child stands, by the rule its result Messages use.
 On an older backend each child is read here, a chat-runtime child through its conversation
@@ -400,10 +403,10 @@ export async function collectWait(options, {
 /** The wait for the next child to settle after a children result, for the
  * same parent and backend. */
 function nextChildrenWait(options, cursor) {
-  return ["dure", "wait", "--children", "next", "--after", cursor,
+  return dureCommandLine(["wait", "--children", "next", "--after", cursor,
     ...(options.query === undefined ? [] : [options.query]),
     ...(options.workspaceId === undefined ? [] : ["--workspace", options.workspaceId]),
-    ...(options.backendSpecified ? ["--backend", options.backend] : [])].join(" ");
+    ...(options.backendSpecified ? ["--backend", options.backend] : [])]);
 }
 
 export async function runWaitCommand(args, { resolveContext, hmuxCommand, signal, output = (text) => process.stdout.write(text) }) {

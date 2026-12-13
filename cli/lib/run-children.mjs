@@ -72,10 +72,12 @@ function isChildOf(run, parent) {
     : sameParent(run.parent, parent);
 }
 
-/** A launched Run carries exactly one settlement; any other Run none. */
+/** A launched Run carries exactly one settlement, and may name the outcome
+ * it reports (`outcomeId`); any other Run carries neither. */
 function validSettlement(run) {
   const settlement = run.settlement;
-  if (run.launchState !== "succeeded") return settlement === undefined;
+  if (run.launchState !== "succeeded") return settlement === undefined && run.outcomeId === undefined;
+  if (run.outcomeId !== undefined && !/^[0-9a-f]{32}$/u.test(run.outcomeId)) return false;
   const turn = (value) => value === undefined || value === null || decimal(value);
   return Object.hasOwn(SETTLEMENT_STATES, settlement?.state) &&
     Object.keys(settlement).every((key) => SETTLEMENT_KEYS.has(key)) &&
@@ -86,10 +88,11 @@ function validSettlement(run) {
 }
 
 /** A child from the backend's listing: its launch, otherwise where the
- * backend says it stands. */
+ * backend says it stands and the outcome that is. */
 function settledChild(run) {
   const { state, ...detail } = run.settlement ?? {};
-  return launchState(run) ?? { ...SETTLEMENT_STATES[state], ...detail };
+  return launchState(run) ??
+    { ...SETTLEMENT_STATES[state], ...detail, ...(run.outcomeId ? { outcomeId: run.outcomeId } : {}) };
 }
 
 function invalidResponse() {

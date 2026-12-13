@@ -219,14 +219,17 @@ child with `state` (`turn_completed`, `attention_required`, `exited`,
 `dialog_open`, `held_prompts`, `approval_required` or `error`). A backend with
 `agent_spawn.children.v1` lists the children and says where each stands, by the
 same rule as the result Messages below; on an older backend `dure wait` reads
-each child itself.
+each child itself. A backend that names each outcome adds `outcomeId`, which
+changes exactly when the child reaches another one.
 Exit 0 met, 1 met but a child it returns for needs action, 2 unknown (no linked
 children, or the rest can't be observed), 124 deadline. An idle child that has
 finished a turn stays settled, so `any` returns at once while one is. `next`
-returns only when a child settles anew: it finishes another turn, settles
-differently, or settles again after working. Every result carries
-`observation.cursor`; pass it as `--after` so the next wait starts from that
-result and a child that settled in between is not missed. To follow one child,
+returns only when a child settles anew: on another outcome (a finished turn,
+question, approval, error or exit), or again after working. Every result
+carries `observation.cursor`; pass it as `--after` so the next wait starts from
+that result and a child that settled in between counts. Without `outcomeId`,
+a second question or approval in the same turn counts only if the wait saw the
+child working in between. To follow one child,
 `dure wait AGENT_ID` follows it on either runtime and, without the app, finds it
 by its Run record. A chat-runtime child
 is read through its committed conversation: a finished turn is named by
