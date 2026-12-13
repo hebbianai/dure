@@ -145,6 +145,8 @@ pub(crate) struct Nudges(Arc<NudgeQueue>);
 struct NudgeQueue {
     waiting: Mutex<Waiting>,
     nudged: Notify,
+    #[cfg(test)]
+    patient: std::sync::atomic::AtomicBool,
 }
 
 /// An answer to whoever waits for a session's read: whether a Host answered.
@@ -176,6 +178,23 @@ impl Nudges {
             .unwrap_or_else(|error| error.into_inner())
     }
 
+    /// How long an answer is waited for: [`PROBE_BUDGET`].
+    pub(crate) fn budget(&self) -> Duration {
+        #[cfg(test)]
+        if self.0.patient.load(std::sync::atomic::Ordering::SeqCst) {
+            return Duration::from_secs(60);
+        }
+        PROBE_BUDGET
+    }
+
+    /// Wait a minute for answers from now on. So a test can tell one that
+    /// came from a wait that ran out, however slow its machine is.
+    #[cfg(test)]
+    pub(crate) fn wait_long(&self) {
+        let patient = &self.0.patient;
+        patient.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
     /// Read the Agent bound to `session` soon.
     pub(crate) fn nudge(&self, session: &str) {
         if self.waiting().admit(session).is_some() {
@@ -187,7 +206,7 @@ impl Nudges {
     /// computer answered for an Agent of this backend bound to it with a
     /// reading a reader acts on ([`HostReader::acts_on`]). A session with no
     /// such reading is answered so for [`NOT_HERE_FOR`] without a read.
-    /// `None` when it was not read within [`PROBE_BUDGET`], or could not be.
+    /// `None` when it was not read within [`Self::budget`], or could not be.
     pub(crate) async fn here(&self, session: &str) -> Option<bool> {
         let mut answer = {
             let mut waiting = self.waiting();
@@ -204,7 +223,7 @@ impl Nudges {
                 .subscribe()
         };
         self.0.nudged.notify_one();
-        tokio::time::timeout(PROBE_BUDGET, answer.wait_for(Option::is_some))
+        tokio::time::timeout(self.budget(), answer.wait_for(Option::is_some))
             .await
             .ok()?
             .ok()

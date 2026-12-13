@@ -18,6 +18,7 @@ import {
   SquareSplitVertical,
   TriangleAlert,
   X,} from "lucide-react";
+import { useSshRefusal } from "@/components/ssh/useSshRefusal";
 import { DureLoader } from "@/components/ui/dure-loader";
 import { Titled } from "@/components/ui/tooltip";
 import { PaneChromeIcon } from "@/components/workspace/PaneChromeIcon";
@@ -81,6 +82,7 @@ import { QuickCommandDialog } from "@/components/workspace/QuickCommandDialog";
 import { ErrorText } from "@/components/ui/error-text";
 import { PaneAgentSessionWindowAction } from "@/components/workspace/PaneAgentSessionWindowAction";
 import { PaneInfoDialog } from "@/components/workspace/PaneInfoDialog";
+import { PaneHealthBadge } from "@/components/workspace/PaneHealthBadge";
 import { PaneWorkersChip } from "@/components/workspace/PaneWorkersChip";
 import { planAgentWorktreeRemoval } from "@/lib/scm/worktrees/worktreeRemoval";
 import { useManagedCredentialSwitchHealthState } from "@/lib/sessions/managed/managedCredentialSwitchTransition";
@@ -195,6 +197,7 @@ export function PaneChrome(props: IDockviewPanelHeaderProps) {
     agentSshHost,
     hmuxSessionMetadata,
     hmuxHealth,
+    agentExited,
     getHmuxHealthSnapshot,
     pinned,
     togglePanePin,
@@ -212,6 +215,7 @@ export function PaneChrome(props: IDockviewPanelHeaderProps) {
     pinKey,
     includeSwitchCandidates: paneMenuOpen || paneContextMenuOpen,
   });
+  const { refusal: gitRefusal } = useSshRefusal(gitError);
   const paneActionParams: PaneParams | undefined = component === "agent"
     ? {
         agentId: agent?.id,
@@ -431,7 +435,11 @@ export function PaneChrome(props: IDockviewPanelHeaderProps) {
     hmuxHealth?.state,
   );
   const healthChip = showsHmux
-    ? paneHealthChip(hmuxHealthState, hmuxHealth?.reason)
+    ? paneHealthChip(
+        hmuxHealthState,
+        hmuxHealth?.reason,
+        agentExited && !hmuxHealth?.recovery,
+      )
     : null;
   const conversion = usePaneSessionConversion({
     binding: hmuxBinding,
@@ -631,7 +639,9 @@ export function PaneChrome(props: IDockviewPanelHeaderProps) {
         />
       )}
       {gitError && (
-        <Titled title={t("workspace.pane.gitStatusRefreshFailed", { error: gitError })}>
+        <Titled title={t("workspace.pane.gitStatusRefreshFailed", {
+          error: gitRefusal?.message ?? gitError,
+        })}>
           <span
             className="flex shrink-0"
           >
@@ -641,36 +651,15 @@ export function PaneChrome(props: IDockviewPanelHeaderProps) {
       )}
       <span className="min-w-0 flex-1" aria-hidden="true" />
       {!rehostActions.rehostBusy && healthChip ? (
-        // Our badge geometry (h22, r8) on an opaque achromatic face. A failure
-        // is a sentence plus a glyph, never a coloured fill.
-        <Titled title={paneHealthChipTitle({
-              sessionLabel: displayedHmuxLabel,
-              metadata: displayedHmuxMetadata,
-              healthState: hmuxHealthState,
-              health: hmuxHealth,
-            })}>
-          <span
-            className="flex h-[22px] max-w-40 shrink-0 items-center gap-2 truncate rounded-md border border-glass-hairline bg-glass-pane px-2 text-meta leading-4 font-medium text-muted-foreground"
-          >
-            {/* The 5px dot belongs to session activity; inside a chip it would
-                blur that vocabulary. A hard problem reads as a warning glyph, a
-                transient one as a spinner. */}
-            {healthChip === "recovering" ? (
-              <DureLoader decorative className="shrink-0" />
-            ) : (
-              <TriangleAlert className="size-3 shrink-0 text-status-error" />
-            )}
-            {/* Session name and retirement policy are noise on the pane
-                (Pinpoint report 2026-07-31) — the only signal needed here is
-                "something is wrong"; the full diagnostic, name included, stays
-                in the hover title. */}
-            {healthChip === "connectionError"
-              ? t("workspace.health.connectionError")
-              : healthChip === "notResponding"
-                ? t("workspace.health.notResponding")
-                : t("workspace.health.recovering")}
-          </span>
-        </Titled>
+        <PaneHealthBadge
+          chip={healthChip}
+          detail={paneHealthChipTitle({
+            sessionLabel: displayedHmuxLabel,
+            metadata: displayedHmuxMetadata,
+            healthState: hmuxHealthState,
+            health: hmuxHealth,
+          })}
+        />
       ) : null}
       <PaneAgentSessionWindowAction
         agent={agent}

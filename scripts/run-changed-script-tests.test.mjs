@@ -10,7 +10,6 @@ import {
   runSelectedScriptTests,
   scriptModuleReferences,
   selectChangedScriptTests,
-  vitestArguments,
   scriptTestInvocations,
 } from "./run-changed-script-tests.mjs";
 import {
@@ -19,6 +18,7 @@ import {
   NODE_TEST_PATHS,
   SCRIPT_TEST_PROJECTS,
   scriptTestProjectForPath,
+  vitestArguments,
 } from "./lib/script-test-projects.mjs";
 
 function invocationArguments(selection) {

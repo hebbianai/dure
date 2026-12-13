@@ -27,6 +27,7 @@ import {
   signOutRecovery,
 } from "@/lib/agents/agentStateModel";
 import { structuredAgentTierInputs } from "@/lib/agents/structuredAgentRuntime";
+import { agentSeatKey } from "@/lib/hub/sidebarLayout";
 import { managedLocalRuntimeLiveness } from "@/lib/terminal/hmuxManagedAttachConcurrency";
 import { hasSessionAgentRuntimeObservation } from "@/lib/sessions/runtime/sessionRuntimeStoreSlice";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc";
@@ -35,6 +36,9 @@ import type { Agent } from "@/types";
 export interface AgentAttentionSource {
   agentId: string;
   sessionId: string;
+  /** The key phones know the agent by, which names its events. The backend's
+   *  own watch names the same event alike, so a phone is told it once. */
+  seatKey: string;
   tiers: AgentTierInputs;
   /** This window has not heard from the agent's backend yet, so whether its
    *  recovery moves a sign-out is not known. */
@@ -354,7 +358,7 @@ function stableHostEventId(
 ): string | undefined {
   const epoch = source.tiers.hmux?.terminalEpoch;
   if (!epoch || !discriminator) return undefined;
-  return `hmux:${source.sessionId}:${epoch}:${kind}:${discriminator}`;
+  return `hmux:${source.seatKey}:${epoch}:${kind}:${discriminator}`;
 }
 
 function optionalEventId(eventId: string | undefined): { eventId: string } | object {
@@ -418,6 +422,8 @@ function collectSources(): AgentAttentionSource[] {
     return {
       agentId: agent.id,
       sessionId: agent.sessionId,
+      // An agent switched from a terminal to chat keeps its old session id.
+      seatKey: agentSeatKey(agent) ?? agent.sessionId,
       tiers: {
         heuristic,
         hmuxLiveness: managedLocalRuntimeLiveness(

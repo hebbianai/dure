@@ -1,4 +1,5 @@
 import { PanelStatus } from "@/components/common/PanelStatus";
+import { SshFailure } from "@/components/ssh/SshRefusalNotice";
 import { Button } from "@/components/ui/button";
 import type { GitActionFailure } from "@/lib/scm/desktopGit";
 import { t } from "@/lib/i18n";
@@ -15,12 +16,14 @@ export function GitFailureNote({
   className?: string;
 }) {
   return (
-    <div role="alert" className={cn("break-words", className)}>
-      <p className="text-meta text-destructive">{failure.message}</p>
-      <p className="mt-0.5 font-mono text-[10px] leading-[14px] whitespace-pre-line text-muted-foreground">
-        {failure.detail}
-      </p>
-    </div>
+    <SshFailure error={failure.detail} className={className}>
+      <div role="alert" className={cn("break-words", className)}>
+        <p className="text-meta text-destructive">{failure.message}</p>
+        <p className="mt-0.5 font-mono text-[10px] leading-[14px] whitespace-pre-line text-muted-foreground">
+          {failure.detail}
+        </p>
+      </div>
+    </SshFailure>
   );
 }
 

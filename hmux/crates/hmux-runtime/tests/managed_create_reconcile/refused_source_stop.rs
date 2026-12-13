@@ -298,27 +298,12 @@ fn refresh_broker(
     refresh: &ManagedCreateRequest,
     environment: &[(&str, &std::ffi::OsStr)],
 ) -> Option<ManagedCreateAdvanceBrokerResponse> {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_hmux-runtime"));
-    command
-        .arg("--no-autostart")
-        .arg(MANAGED_CREATE_ADVANCE_BROKER_SUBCOMMAND)
-        .current_dir(&fixture.cwd)
-        .env(hmux_client::DISCOVERY_ROOT_ENV, &fixture.discovery_root)
-        .env_remove("HMUX_BROKER_TIMING_REQUEST")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped());
-    for (name, value) in environment {
-        command.env(name, value);
-    }
-    let mut broker = command.spawn().unwrap();
-    write_json_frame(
-        broker.stdin.as_mut().unwrap(),
+    let (_, response) = run_advance_broker(
+        &fixture.discovery_root,
+        &fixture.cwd,
         &ManagedCreateAdvanceRequest::replace_current(refresh.clone()).unwrap(),
-    )
-    .unwrap();
-    drop(broker.stdin.take());
-    let response = read_json_frame(broker.stdout.as_mut().unwrap()).ok();
-    broker.wait().unwrap();
+        environment,
+    );
     response
 }
 

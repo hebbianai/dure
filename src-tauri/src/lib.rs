@@ -186,6 +186,7 @@ const APP_FEATURES: &[&str] = &[
     // connection goes where OpenSSH resolves it, through its ProxyJump or
     // ProxyCommand route.
     "ssh.config-alias-route-v1",
+    "ssh.host-refusal-v1",
     "git.remote-checkout-helper-v1",
     "git.existing-worktree-v1",
 ];
@@ -1788,6 +1789,7 @@ mod tests {
         assert!(caps.features.contains(&"hmux.managed-launch-prompt-v1"));
         assert!(caps.features.contains(&"hmux.managed-create-chain-stop-v2"));
         assert!(caps.features.contains(&"ssh.config-alias-route-v1"));
+        assert!(caps.features.contains(&"ssh.host-refusal-v1"));
     }
 
     #[test]
@@ -2187,8 +2189,6 @@ pub fn run() {
             mobile_simulator::mobile_simulator_act,
             #[cfg(target_os = "macos")]
             durable_window_exit::set_app_quit_confirmation_copy,
-            mobile_pairing::mobile_pairing_start,
-            mobile_pairing::mobile_pairing_stop,
             mobile_pairing::mobile_pairing_networks,
             mobile_pairing::mobile_pairing_qr,
             hub::commands::hub_resume,
@@ -2203,6 +2203,7 @@ pub fn run() {
             hub::team_commands::hub_team_forgettable,
             hub::team_commands::hub_team_forget,
             hub::commands::hub_device_revoke,
+            hub::commands::hub_code_withdraw,
             hub::commands::hub_push_agent_notification,
             hub::commands::hub_pairing_offer,
             hub::host_state::hub_host_state,
@@ -2267,6 +2268,7 @@ pub fn run() {
             hmux::structured_terminal::hmux_structured_terminal_next,
             hmux::structured_terminal::hmux_structured_terminal_detach,
             hmux::structured_terminal::hmux_structured_terminal_upstream,
+            hmux::structured_terminal::hmux_structured_terminal_set_background,
             hmux::command_input::hmux_command_input,
             hmux::command_input::hmux_initial_agent_prompt,
             hmux_standalone_create,
@@ -2310,6 +2312,7 @@ pub fn run() {
             ssh_prepare_account_overlay,
             sshconfig::ssh_config_hosts,
             ssh::route::ssh_config_alias_route,
+            ssh::refusal::ssh_host_refusal,
             git_status,
             git_availability::git_availability,
             git_repository::local_repository_status,
@@ -2471,6 +2474,7 @@ pub fn run() {
         // blocks no UI and the worker cannot keep the process alive.
         if matches!(event, tauri::RunEvent::Exit) {
             app_run.end(durable_exit.exit_cause());
+            hub::commands::stop_open_invites(app);
             app.state::<telemetry::TelemetryRuntime>().shutdown();
         }
         #[cfg(target_os = "macos")]

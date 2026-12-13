@@ -290,6 +290,15 @@ impl Seen {
     pub fn gone(&self) -> impl Iterator<Item = &PublicKey> {
         self.gone.iter()
     }
+
+    /// Whether any log the app read named this id or this key for someone
+    /// else: with the other key, or with the other id.
+    pub fn named_other_than(&self, person: &PersonRef) -> bool {
+        self.named.iter().any(|named| {
+            named != person
+                && (named.principal == person.principal || named.person_key == person.person_key)
+        })
+    }
 }
 
 /// What the rules ask of a log. Each question is about one entry, person or
@@ -587,6 +596,16 @@ impl MembershipLog {
     /// another log is read with it.
     pub fn seen(&self) -> &Seen {
         &self.seen
+    }
+
+    /// Takes `change` as the next entry, as if it were signed and took effect,
+    /// to ask what may follow it. Only on a copy that is dropped after: the
+    /// entry has no hash before it is signed, and one that names nothing
+    /// stands in for it.
+    pub(super) fn suppose(&mut self, change: &Change) {
+        let seq = self.head().seq + 1;
+        let hash = EntryHash::new([0xff; 32]);
+        self.add(LogHead { seq, hash }, change, true);
     }
 
     fn add(&mut self, LogHead { seq, hash }: LogHead, change: &Change, takes_effect: bool) {

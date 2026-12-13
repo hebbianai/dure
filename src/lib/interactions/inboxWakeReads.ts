@@ -1,6 +1,7 @@
 import { resolveSelectedDureBackendRouteAuthority } from "@/lib/ipc/dureBackend";
 import { createDureOrchestrationTransport } from "@/lib/ipc/dureOrchestration";
 import type { InboxWakeReceiptV1 } from "@/lib/ipc/inboxWakeReceipt";
+import { createKeyedConcurrencyLimit } from "@/lib/scheduling/keyedConcurrencyLimit";
 
 /** An inbox wake, as an agent's conversation shows it. */
 export interface InboxWakeV1 {
@@ -25,8 +26,12 @@ interface Kept {
 	readonly staleAtMs: number;
 }
 
-/** The most wakes whose answers stay kept for rows shown again. */
-const KEPT_WAKES = 256;
+/** The most wakes whose answers stay kept: those of the rows a timeline shows
+ * again, and the last one of every agent in a list. */
+const KEPT_WAKES = 1024;
+/** Reads of one backend in flight at once. A list asks about the last wake of
+ * every agent together, and a backend refuses what it has no room for. */
+const BACKEND_READ_LIMIT = 4;
 /** How long an answer that may still change is kept: a refusal (an older
  * backend, one restarting) or a digest still missing messages. Rows a
  * timeline shows again within it ask nothing. */
@@ -39,6 +44,7 @@ export class InboxWakeReads {
 	/** Least recently kept first. */
 	private readonly kept = new Map<string, Kept>();
 	private readonly reading = new Map<string, Promise<Answer>>();
+	private readonly inTurn = createKeyedConcurrencyLimit(BACKEND_READ_LIMIT);
 
 	constructor(
 		private readonly readWake: ReadWake,
@@ -59,7 +65,9 @@ export class InboxWakeReads {
 		}
 		const started = this.reading.get(key);
 		if (started) return started;
-		const reading = this.readWake(profileId, wake.reference)
+		const reading = this.inTurn(profileId, () =>
+			this.readWake(profileId, wake.reference),
+		)
 			.then(
 				(receipt): Answer => receipt,
 				(): Answer => undefined,

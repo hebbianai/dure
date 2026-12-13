@@ -1,5 +1,5 @@
 use dure_app::{
-    DomainStoreErrorV1, ProviderCredentialProfileDirectoryNameV1,
+    AgentExecutionProfileV1, DomainStoreErrorV1, ProviderCredentialProfileDirectoryNameV1,
     ProviderCredentialProfileRegistrationV1, ProviderCredentialProfileV1, ProviderIdV1,
 };
 use sqlx::{AssertSqlSafe, Row, SqliteConnection, SqlitePool};
@@ -303,6 +303,30 @@ pub(crate) async fn profile_for_launch_reference(
         ));
     }
     rows.into_iter().next().map(decode).transpose()
+}
+
+/// `login` with the credential generation its registered account has now, when
+/// it names an account and no generation: a terminal Agent's selection can
+/// carry the account ID alone. IDs of one login share its generation, so only
+/// with it does one ID match another.
+pub(crate) async fn registered_login_on(
+    connection: &mut SqliteConnection,
+    provider_id: &ProviderIdV1,
+    login: &AgentExecutionProfileV1,
+) -> Result<AgentExecutionProfileV1, DomainStoreErrorV1> {
+    let AgentExecutionProfileV1::CredentialReference {
+        reference_id,
+        credential_generation: None,
+    } = login
+    else {
+        return Ok(login.clone());
+    };
+    Ok(AgentExecutionProfileV1::CredentialReference {
+        reference_id: reference_id.clone(),
+        credential_generation: profile_on(connection, provider_id, reference_id)
+            .await?
+            .map(|registration| registration.profile.credential_generation),
+    })
 }
 
 async fn profile_on(
