@@ -85,8 +85,10 @@ function main(args) {
 	let profile;
 	try {
 		profile = readProvisioningProfile(profilePath, path.join(temp, "profile.plist"));
-	} catch {
-		throw new Error(provisioningRefusal(["it is not a provisioning profile Apple signed: security cms could not read it"]));
+	} catch (error) {
+		// It names what couldn't be read and how: never a profile judged on
+		// values it doesn't hold.
+		throw new Error(provisioningRefusal([error instanceof Error ? error.message : String(error)]));
 	}
 	const request = { profile, team, bundleIdentifier: RELEASE_BUNDLE_IDENTIFIER, entitlements, now: new Date() };
 	const problems = provisioningProblems(request);

@@ -486,6 +486,7 @@ describe("hosted macOS turn wiring", () => {
     }
     expect(gated.sort()).toEqual([
       "linux-desktop.yml packages",
+      "macos-provisioning-check.yml check",
       "public-repository.yml desktop",
       "public-repository.yml hmux",
       "public-repository.yml shared-protocol",
