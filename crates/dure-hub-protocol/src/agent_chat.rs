@@ -512,6 +512,18 @@ pub enum AgentChatDelivery {
     Unknown,
 }
 
+/// Why a refusal happened, in words a phone has its own translation of. A
+/// phone that predates it, or does not know it, shows `detail`.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentChatRefusalReason {
+    /// The computer does not take this Allow: the phone did not show the whole
+    /// request (`crate::allow`).
+    AnswerOnComputer,
+    #[serde(other)]
+    Unknown,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct HubAgentChatActionResult {
     pub hub_agent_chat_version: u16,
@@ -523,6 +535,8 @@ pub struct HubAgentChatActionResult {
     pub code: Option<AgentChatRefusal>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<AgentChatRefusalReason>,
 }
 
 impl HubAgentChatActionResult {
@@ -534,6 +548,7 @@ impl HubAgentChatActionResult {
             delivery,
             code: None,
             detail: None,
+            reason: None,
         }
     }
 
@@ -545,7 +560,15 @@ impl HubAgentChatActionResult {
             delivery: None,
             code: Some(code),
             detail: Some(bounded_detail(detail.into())),
+            reason: None,
         }
+    }
+
+    /// The refusal with words a phone translates itself.
+    #[must_use]
+    pub fn because(mut self, reason: AgentChatRefusalReason) -> Self {
+        self.reason = Some(reason);
+        self
     }
 
     #[must_use]
@@ -556,6 +579,7 @@ impl HubAgentChatActionResult {
             delivery: None,
             code: None,
             detail: Some(bounded_detail(detail.into())),
+            reason: None,
         }
     }
 }
@@ -881,11 +905,33 @@ mod tests {
             HubAgentChatActionResult::done(Some(AgentChatDelivery::Steered)),
             HubAgentChatActionResult::done(Some(AgentChatDelivery::Relaunching)),
             HubAgentChatActionResult::refused(AgentChatRefusal::TurnChanged, "moved"),
+            HubAgentChatActionResult::refused(AgentChatRefusal::Rejected, "Answer it there.")
+                .because(AgentChatRefusalReason::AnswerOnComputer),
             HubAgentChatActionResult::unknown("lost"),
         ] {
             let framed = encode_action(&result).expect("encodes");
             assert_eq!(read_action(&mut framed.as_slice()).expect("reads"), result);
         }
+    }
+
+    /// A phone reads the reason it knows, and the words beside it otherwise.
+    #[test]
+    fn a_refusal_names_its_reason_beside_its_words() {
+        let refused =
+            HubAgentChatActionResult::refused(AgentChatRefusal::Rejected, "Answer it there.")
+                .because(AgentChatRefusalReason::AnswerOnComputer);
+        let value = serde_json::to_value(&refused).unwrap();
+        assert_eq!(value["reason"], "answer_on_computer");
+        assert_eq!(value["detail"], "Answer it there.");
+        let later: HubAgentChatActionResult = serde_json::from_value(serde_json::json!({
+            "hub_agent_chat_version": HUB_AGENT_CHAT_VERSION, "state": "refused",
+            "code": "rejected", "detail": "Words", "reason": "later",
+        }))
+        .unwrap();
+        assert_eq!(later.reason, Some(AgentChatRefusalReason::Unknown));
+        assert_eq!(later.detail.as_deref(), Some("Words"));
+        let plain = serde_json::to_value(HubAgentChatActionResult::done(None)).unwrap();
+        assert!(plain.get("reason").is_none(), "{plain}");
     }
 
     /// A delivery a phone does not know yet reads as `Unknown`, never as a

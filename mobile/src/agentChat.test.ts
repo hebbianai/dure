@@ -166,6 +166,20 @@ describe("agent chat actions", () => {
     });
     expect(actionError("send")).toEqual({ key: "agentChat.notReached", giveBack: true });
   });
+
+  it("says a refusal's reason in its own words, and the computer's for one it does not know", () => {
+    const refused = { state: "refused", code: "rejected", detail: "Answer this on the computer." } as const;
+    expect(actionNotice("answer", { ...refused, reason: "answer_on_computer" })).toEqual({
+      key: "agentChat.refused.answerOnComputer",
+      giveBack: false,
+    });
+    expect(actionNotice("answer", { ...refused, reason: "constructor" })?.key).toBe("agentChat.refused.rejected");
+    expect(actionNotice("answer", { ...refused, reason: "later" })).toEqual({
+      key: "agentChat.refused.rejected",
+      values: { detail: "Answer this on the computer." },
+      giveBack: false,
+    });
+  });
 });
 
 describe("question cards", () => {

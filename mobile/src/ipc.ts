@@ -325,6 +325,8 @@ export interface AgentChatActionAnswer {
   delivery?: "started" | "steered" | "queued" | "relaunching" | "unknown" | null;
   code?: AgentChatRefusal | null;
   detail?: string | null;
+  /** Rust `AgentChatRefusalReason`: what the phone says in its own words instead of `detail`. */
+  reason?: string | null;
 }
 
 /** The phone's answer to a pending request. */

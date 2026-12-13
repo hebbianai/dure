@@ -317,6 +317,7 @@ export const ko: Record<string, string> = {
   "agentChat.refused.rejected": "에이전트가 받지 않았습니다: {detail}",
   "agentChat.refused.rejectedPlain": "에이전트가 받지 않았습니다.",
   "agentChat.refused.unavailable": "컴퓨터가 지금 이 일을 하지 못했습니다. 다시 시도하세요.",
+  "agentChat.refused.answerOnComputer": "컴퓨터가 이 휴대폰의 허용을 받지 않았습니다. 컴퓨터에서 답하세요.",
   "agentChat.uncertain": "전달을 확인하지 못했습니다. 다시 시도하기 전에 대화를 확인하세요.",
   "agentChat.notReached": "컴퓨터에 닿지 못했습니다. 다시 시도하세요.",
   "agentChat.wait.unreachable": "컴퓨터에 닿지 못했습니다. Dure가 다시 시도합니다.",

@@ -980,6 +980,10 @@ fn a_permission_is_allowed_only_as_the_phone_showed_it() {
             refused.detail.as_deref(),
             Some("Answer this on the computer.")
         );
+        assert_eq!(
+            refused.reason,
+            Some(AgentChatRefusalReason::AnswerOnComputer)
+        );
     }
     assert!(
         !backend

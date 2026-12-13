@@ -189,6 +189,10 @@ const REFUSAL_TEXT: Record<string, string> = {
   runtime_unavailable: "agentChat.refused.runtimeUnavailable",
 };
 
+/** A refusal's reason, said in the phone's own words. One it does not know
+ * yet is said by the computer's `detail`. */
+const REASON_TEXT: ReadonlyMap<string, string> = new Map([["answer_on_computer", "agentChat.refused.answerOnComputer"]]);
+
 /** What the screen says about one action's answer. `undefined`: nothing to say. */
 export function actionNotice(
   kind: "send" | "interrupt" | "answer",
@@ -202,6 +206,8 @@ export function actionNotice(
     return undefined;
   }
   if (answer.state === "refused") {
+    const reason = REASON_TEXT.get(answer.reason ?? "");
+    if (reason) return { key: reason, giveBack: kind === "send" };
     const code = answer.code ?? "unknown";
     if (code === "rejected") {
       const detail = answer.detail?.trim();

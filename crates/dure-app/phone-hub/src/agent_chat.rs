@@ -34,9 +34,9 @@ use dure_app::{
 };
 use dure_hub_protocol::agent_chat::{
     AgentChatAnswer, AgentChatDelivery, AgentChatItem, AgentChatOption, AgentChatPending,
-    AgentChatPendingKind, AgentChatQuestion, AgentChatQueued, AgentChatRefusal, AgentChatRole,
-    AgentChatStatus, AgentChatTimeline, AgentChatToolState, AgentChatTurn,
-    HubAgentChatActionResult, HubAgentChatTimelineResult, HubAgentChatWatchEvent,
+    AgentChatPendingKind, AgentChatQuestion, AgentChatQueued, AgentChatRefusal,
+    AgentChatRefusalReason, AgentChatRole, AgentChatStatus, AgentChatTimeline, AgentChatToolState,
+    AgentChatTurn, HubAgentChatActionResult, HubAgentChatTimelineResult, HubAgentChatWatchEvent,
     MAX_AGENT_CHAT_ITEMS, encode_action, encode_timeline, encode_watch_event, valid_action_id,
 };
 use dure_hub_protocol::conversation::normalize_agent_prompt;
@@ -615,7 +615,7 @@ impl Asked<'_> {
         };
         let answer = match provider_answer(bound.binding.provider_id.as_str(), pending, answer) {
             Ok(answer) => answer,
-            Err((code, detail)) => return HubAgentChatActionResult::refused(code, detail),
+            Err(refused) => return refused,
         };
         let body = json!({
             "schemaVersion": 1,
@@ -724,8 +724,9 @@ impl AgentChatSink for BackendAgentChats {
     }
 }
 
-/// What a phone reads when the computer does not take its Allow. A phone that
-/// predates `AllowShown` shows it after "The agent did not take it:".
+/// What a phone that predates `AgentChatRefusalReason` reads when the computer
+/// does not take its Allow, after "The agent did not take it:". A newer phone
+/// says it in its own words.
 const ANSWER_ON_COMPUTER: &str = "Answer this on the computer.";
 
 /// The answer in the shape the desktop's pending card sends.
@@ -733,13 +734,22 @@ fn provider_answer(
     provider_id: &str,
     pending: &AgentPendingRequestV1,
     answer: &AgentChatAnswer,
-) -> Result<Value, Refusal> {
-    let invalid = |detail: &str| Err((AgentChatRefusal::InvalidRequest, detail.to_string()));
+) -> Result<Value, HubAgentChatActionResult> {
+    let invalid = |detail: &str| {
+        Err(HubAgentChatActionResult::refused(
+            AgentChatRefusal::InvalidRequest,
+            detail,
+        ))
+    };
     match (&pending.request.kind, answer) {
         (AgentPendingRequestKindV1::Permission, AgentChatAnswer::Permission { allow, shown }) => {
             let payload = &pending.request.payload;
             if *allow && !takes_phone_allow(provider_id, payload, shown.as_ref()) {
-                return Err((AgentChatRefusal::Rejected, ANSWER_ON_COMPUTER.to_string()));
+                return Err(HubAgentChatActionResult::refused(
+                    AgentChatRefusal::Rejected,
+                    ANSWER_ON_COMPUTER,
+                )
+                .because(AgentChatRefusalReason::AnswerOnComputer));
             }
             Ok(json!({ "decision": if *allow { "allow" } else { "deny" } }))
         }

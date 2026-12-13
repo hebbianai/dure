@@ -714,6 +714,7 @@ export const en: Record<string, string> = {
   "agentChat.refused.rejected": "The agent did not take it: {detail}",
   "agentChat.refused.rejectedPlain": "The agent did not take it.",
   "agentChat.refused.unavailable": "The computer could not do this now. Try again.",
+  "agentChat.refused.answerOnComputer": "The computer did not take Allow from this phone. Answer this on the computer.",
   "agentChat.uncertain": "Delivery could not be confirmed. Check the conversation before you try again.",
   "agentChat.notReached": "The computer could not be reached. Try again.",
   "agentChat.wait.unreachable": "The computer could not be reached. Dure will try again.",
