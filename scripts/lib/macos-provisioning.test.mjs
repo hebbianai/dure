@@ -261,7 +261,7 @@ ${Object.entries(entries)
 		}
 	};
 
-	test("a plutil that gives no JSON extract still reads every part (the macOS 15 runner)", () => {
+	test("a plutil that gives no JSON extract still reads every part (macOS 15)", () => {
 		const read = readFrom(fields, { plutilRefusesJsonExtract: true });
 		expect(read).toMatchObject({
 			platforms: ["OSX"],
@@ -271,6 +271,12 @@ ${Object.entries(entries)
 			expiration: new Date("2044-12-13T00:00:00Z"),
 		});
 		expect(read.certificates).toHaveLength(1);
+	});
+
+	test("what plutil says on standard output, as macOS 15's does, reaches the error", () => {
+		expect(() => readFrom(fields, { plutilSaysOnStandardOutput: "TeamIdentifier" })).toThrow(
+			/^its TeamIdentifier could not be read: .*said on standard output/s,
+		);
 	});
 
 	test("a missing part is an error that names it, never an empty value", () => {
@@ -303,9 +309,14 @@ ${Object.entries(entries)
 /** `readProvisioningProfile` on a property list that a stand-in `security`
  * hands over as if it came out of Apple's signed envelope: making a real one
  * needs Apple's signature. `plutilRefusesJsonExtract` puts a plutil in front
- * that fails every `-extract <key> json`, as the hosted macOS 15 runner's did;
- * `securityFails` makes `security cms` fail. */
-function readThroughStandInSecurity(xml, { plutilRefusesJsonExtract = false, securityFails = false } = {}) {
+ * that fails every `-extract <key> json` and says so on standard output, as
+ * macOS 15's does for a profile, which always holds dates and data;
+ * `plutilSaysOnStandardOutput` names a key whose extract fails with a message
+ * on standard output only; `securityFails` makes `security cms` fail. */
+function readThroughStandInSecurity(
+	xml,
+	{ plutilRefusesJsonExtract = false, plutilSaysOnStandardOutput = "", securityFails = false } = {},
+) {
 	const bin = fs.mkdtempSync(path.join(os.tmpdir(), "dure-stand-in-security-"));
 	const original = process.env.PATH;
 	try {
@@ -314,10 +325,17 @@ function readThroughStandInSecurity(xml, { plutilRefusesJsonExtract = false, sec
 			? `#!/bin/sh\necho "security: not a CMS message" >&2\nexit 1\n`
 			: `#!/bin/sh\ncp "${xml}" "$6"\n`;
 		fs.writeFileSync(path.join(bin, "security"), security, { mode: 0o755 });
+		if (plutilSaysOnStandardOutput) {
+			fs.writeFileSync(
+				path.join(bin, "plutil"),
+				`#!/bin/sh\nif [ "$1" = -extract ] && [ "$2" = ${plutilSaysOnStandardOutput} ]; then\n  echo "$2: what plutil said on standard output"\n  exit 1\nfi\nexec /usr/bin/plutil "$@"\n`,
+				{ mode: 0o755 },
+			);
+		}
 		if (plutilRefusesJsonExtract) {
 			fs.writeFileSync(
 				path.join(bin, "plutil"),
-				`#!/bin/sh\nif [ "$1" = -extract ] && [ "$3" = json ]; then\n  echo "plutil: no JSON extract here" >&2\n  exit 1\nfi\nexec /usr/bin/plutil "$@"\n`,
+				`#!/bin/sh\nif [ "$1" = -extract ] && [ "$3" = json ]; then\n  echo "$6: invalid object in plist for destination format"\n  exit 1\nfi\nexec /usr/bin/plutil "$@"\n`,
 				{ mode: 0o755 },
 			);
 		}

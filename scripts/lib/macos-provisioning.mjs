@@ -156,12 +156,17 @@ function plist(command, args) {
 }
 
 /** A command's output. When it fails, an error whose message is `problem`
- * followed by what the command itself said. */
+ * followed by what the command itself said: plutil on macOS 15 says it on
+ * standard output. */
 function readOrRefuse(problem, command, args) {
 	try {
 		return plist(command, args);
 	} catch (error) {
-		const said = String(error?.stderr ?? "").trim() || String(error?.message ?? error);
+		const said =
+			[error?.stderr, error?.stdout]
+				.map((stream) => String(stream ?? "").trim())
+				.filter(Boolean)
+				.join(" ") || String(error?.message ?? error);
 		throw new Error(`${problem}: ${said}`);
 	}
 }
@@ -175,10 +180,11 @@ const isDictionary = (value) =>
  * takes the property list out of Apple's signed envelope; the system checks
  * that envelope again whenever the app starts.
  *
- * Each part is read in a form plutil gives on every supported macOS. On the
- * hosted macOS 15 runner, `plutil -extract <key> json` failed for every key,
- * so an array or a dictionary is taken out as a property list of its own and
- * then converted to JSON, and a date or a boolean is read as raw text. A part
+ * Each part is read in a form plutil gives on every supported macOS. plutil
+ * on macOS 15 refuses `-extract <key> json` whenever the document holds a
+ * date or data anywhere, and every profile holds both. So an array or a
+ * dictionary is taken out as a property list of its own and then converted
+ * to JSON, and a date or a boolean is read as raw text. A part
  * that is missing, can't be read or isn't the expected type throws an error
  * naming it: a profile is never judged on a value that wasn't read. */
 export function readProvisioningProfile(profilePath, xmlPath) {
