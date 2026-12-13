@@ -340,7 +340,8 @@ fn pairing_arguments(request: &PairingStartRequest) -> Vec<String> {
 /// `mobile-pairing-finished` 이벤트로 나중에 온다.
 ///
 /// Not a command: its payload lets a phone into the person's servers, and no
-/// window asks for one alone (`hub_pairing_offer` checks who asks).
+/// window asks for one alone: `hub_pairing_offer` starts it, for full windows
+/// (`full_window.rs`).
 pub async fn mobile_pairing_start(
     app: tauri::AppHandle,
     request: PairingStartRequest,

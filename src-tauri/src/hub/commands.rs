@@ -360,15 +360,6 @@ pub async fn hub_devices(app: tauri::AppHandle) -> Result<Vec<PairedDevice>, Str
         .await
 }
 
-/// Pairing a phone and removing one are for the app's full windows, where
-/// Settings is ([`crate::team::commands::caller`]): a code is a way into this
-/// computer, and these commands answer any window otherwise.
-fn pairs_phones<R: tauri::Runtime>(webview: &tauri::Webview<R>) -> Result<(), String> {
-    crate::team::commands::caller(webview)
-        .map(drop)
-        .map_err(|_| "This window can't pair or remove phones".to_string())
-}
-
 /// 기기를 지운다. `revoked`는 실제로 지워졌는지 — 없던 기기를 지우는 것은
 /// 실패가 아니다. `forget_unreachable`은 서버에 키가 남을 수 있음을 사용자가
 /// 확인한 뒤에만 온다.
@@ -378,11 +369,9 @@ fn pairs_phones<R: tauri::Runtime>(webview: &tauri::Webview<R>) -> Result<(), St
 #[tauri::command]
 pub async fn hub_device_revoke(
     app: tauri::AppHandle,
-    webview: tauri::Webview,
     device_id: String,
     forget_unreachable: Option<bool>,
 ) -> Result<HubDeviceRevokeOutcome, String> {
-    pairs_phones(&webview)?;
     host::task(&app)?
         .inside(move |route| async move {
             phones::revoke_device(
@@ -407,13 +396,11 @@ pub async fn hub_device_revoke(
 #[tauri::command]
 pub async fn hub_pairing_offer(
     app: tauri::AppHandle,
-    webview: tauri::Webview,
     device_label: String,
     advertised_address: String,
     relay_endpoint: String,
     one_time: bool,
 ) -> Result<PairingOffer, String> {
-    pairs_phones(&webview)?;
     let request = phones::PairingRequest {
         device_label,
         advertised_address,
@@ -480,11 +467,9 @@ pub(super) fn take_back_left_open(app: &tauri::AppHandle) {
 #[tauri::command]
 pub async fn hub_code_withdraw(
     app: tauri::AppHandle,
-    webview: tauri::Webview,
     device_id: String,
     forget_unreachable: Option<bool>,
 ) -> Result<CodeWithdrawal, String> {
-    pairs_phones(&webview)?;
     withdraw_code(app, device_id, forget_unreachable.unwrap_or(false)).await
 }
 
@@ -632,40 +617,6 @@ impl PhoneHost for InAppHub<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// A popout has no Settings, and a page that opens a window may give it
-    /// any label.
-    #[test]
-    fn only_the_apps_full_windows_pair_and_remove_phones() {
-        use crate::full_window::test_support::{self, create_window, window};
-
-        let app = test_support::app(tauri::test::mock_builder());
-        let main = app.get_webview_window("main").unwrap();
-        assert_eq!(pairs_phones(main.as_ref()), Ok(()));
-
-        let popout = window(&app, "win-popout-desk-a");
-        create_window(&main, "win-9-9").unwrap();
-        let named = app.get_webview_window("win-9-9").unwrap();
-        for refused in [&popout, &named] {
-            assert!(pairs_phones(refused.as_ref()).is_err(), "{}", refused.label());
-        }
-    }
-
-    /// These commands take the native runtime's handles, so no mock window can
-    /// call them: their source is read instead.
-    #[test]
-    fn each_command_that_pairs_or_removes_asks_who_calls_first() {
-        for command in ["hub_pairing_offer", "hub_code_withdraw", "hub_device_revoke"] {
-            let (_, after) = include_str!("commands.rs")
-                .split_once(&format!("pub async fn {command}("))
-                .unwrap();
-            let (_, body) = after.split_once(" {\n").unwrap();
-            assert!(
-                body.trim_start().starts_with("pairs_phones(&webview)?;"),
-                "{command}"
-            );
-        }
-    }
 
     #[tokio::test]
     async fn the_team_space_is_the_hub_s_team_link_and_only_then_what_it_hosts() {
