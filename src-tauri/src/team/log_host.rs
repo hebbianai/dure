@@ -19,7 +19,7 @@ use super::client::{Called, Calls, Signer, Watching};
 use super::test_host::{frame, open, page_of};
 
 /// What the host was asked to change, by kind and entry number.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Asked {
     Extend(u64),
     KeepBeside(u64),

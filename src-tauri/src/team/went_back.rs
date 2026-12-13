@@ -123,10 +123,16 @@ pub(super) struct Sending {
     pub(super) entries: VecDeque<Give>,
     /// Not before then: apps that decided at once begin apart.
     pub(super) not_before: Instant,
-    /// What this decision gave already: each entry goes once a decision,
-    /// whatever a host answers and keeps.
+    /// What this decision gave already: each entry goes once until the
+    /// decision is made anew, whatever a host answers and keeps.
     pub(super) given: HashSet<EntryHash>,
 }
+
+/// How often one process gives a host the same entry. A host that went back
+/// again before a reading saw what it was given gets it again; one that
+/// answers `done` and keeps nothing gets it no more often than this, and the
+/// sending ends (K2's review of #1773).
+pub(super) const GIVE_TIMES: u32 = 3;
 
 impl Sending {
     /// A decision's first sending.
@@ -137,6 +143,12 @@ impl Sending {
             not_before,
             given: HashSet::new(),
         }
+    }
+
+    /// Given entries go again, except those given `GIVE_TIMES` already.
+    pub(super) fn give_again(&mut self, gives: &HashMap<EntryHash, u32>) {
+        self.given
+            .retain(|hash| gives.get(hash).is_some_and(|times| *times >= GIVE_TIMES));
     }
 
     /// What it still has to give.

@@ -631,14 +631,18 @@ fn give_back(app: &DeviceClient, kept: &super::super::record::Kept, turns: usize
 }
 
 /// The lead's review of #1773, 1: a host that answers `done` and keeps
-/// nothing gets each entry once a decision, and the sender ends.
+/// nothing gets each entry `GIVE_TIMES` a process, and the sender ends.
 #[test]
 fn a_host_that_keeps_nothing_it_is_given_ends_the_sending() {
     let (organization, host, again) = put_back_to_three();
     let kept = &organization.member.kept;
     host.keep_nothing();
-    assert!(give_back(&again, kept, 6));
-    assert_eq!(host.changes(), [Asked::Extend(4), Asked::Extend(5)]);
+    assert!(give_back(&again, kept, 12));
+    let times = super::GIVE_TIMES as usize;
+    assert_eq!(
+        host.changes(),
+        [Asked::Extend(4), Asked::Extend(5)].repeat(times)
+    );
     assert_eq!(host.log(), organization.log[..3]);
     // Nothing is given now, and the person is not told it is.
     assert!(again
@@ -921,4 +925,20 @@ fn a_host_that_keeps_fewer_beside_its_log_gets_them_again() {
     assert!(give_back(&app, kept, 12));
     assert_eq!(host.log(), theirs);
     assert_eq!(host.beside(), organization.log[3..]);
+}
+
+/// K2's recheck of #1773, 3, the walk of seed 162: entries given back to a
+/// host that goes back to where it was when the app decided, before a reading
+/// saw them, go again.
+#[test]
+fn entries_given_to_a_host_that_goes_back_to_where_it_was_go_again() {
+    let (organization, host, again) = put_back_to_three();
+    let kept = &organization.member.kept;
+    assert_eq!(again.send_back(kept, later()), Ok(SendBack::Sent(2)));
+    assert_eq!(host.log(), organization.log);
+    // The sender reads after each turn, as here: the host is where it was.
+    host.put_back(&organization.log[..3]);
+    assert_eq!(again.follow(kept), Ok(Reading::Broken { head: 3, why: Why::Behind }));
+    assert!(give_back(&again, kept, 8));
+    assert_eq!(host.log(), organization.log);
 }

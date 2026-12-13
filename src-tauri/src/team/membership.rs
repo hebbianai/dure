@@ -98,6 +98,8 @@ pub(super) struct Followed {
     /// that read them all: one that keeps fewer now lost some, and what it
     /// was given or refused goes again.
     host_kept: usize,
+    /// How often this process gave the host each entry, by hash.
+    gives: HashMap<EntryHash, u32>,
     /// Another program's reading took the place of this one's: what the
     /// host keeps beside its log is read anew at the next reading, and what
     /// is pending waits for it.
@@ -144,11 +146,16 @@ impl Followed {
     }
 
     /// The host took `entry` of `decision`, or said it did: it goes no
-    /// more by this decision.
+    /// more until the decision is made anew, which the next reading does: a
+    /// host that took it has another newest entry then, and one that went
+    /// back again meanwhile gets it again.
     pub(super) fn gave(&mut self, decision: u64, entry: Option<EntryHash>) {
-        if let (Some(sending), Some(entry)) = (self.sending_of(decision), entry) {
-            sending.given.insert(entry);
-        }
+        let (Some(sending), Some(entry)) = (self.sending_of(decision), entry) else {
+            return;
+        };
+        sending.given.insert(entry);
+        *self.gives.entry(entry).or_default() += 1;
+        self.decided_on = None;
     }
 
     /// Nothing of the log goes back any more; entries set aside still do.
@@ -284,7 +291,7 @@ impl Followed {
                     true => {
                         if let Some(sending) = self.sending.as_mut() {
                             sending.entries = entries.into();
-                            sending.given.clear();
+                            sending.give_again(&self.gives);
                         }
                     }
                     false => {
@@ -1003,8 +1010,9 @@ impl DeviceClient {
                 if kept_now < followed.host_kept {
                     followed.refused_beside.clear();
                     followed.aside_refused = false;
-                    if let Some(sending) = followed.sending.as_mut() {
-                        sending.given.clear();
+                    let Followed { sending, gives, .. } = &mut *followed;
+                    if let Some(sending) = sending.as_mut() {
+                        sending.give_again(gives);
                     }
                 }
                 followed.host_kept = kept_now;
@@ -1547,6 +1555,7 @@ impl DeviceClient {
             refused_beside: HashSet::new(),
             aside_refused: false,
             host_kept: 0,
+            gives: HashMap::new(),
             beside_partial: false,
         }));
         logs.insert(kept.id().to_owned(), Arc::clone(&followed));
