@@ -27,6 +27,7 @@ import { recoveryText } from "./agentRowText";
 import { homeRows, needsYou, type NeedsYouCard } from "./homeProjection";
 import { t } from "./i18n";
 import { needsYouKey } from "./homeNeedsYou";
+import { preserveHomeScroll } from "./homeScroll";
 import type { PushActivation } from "./pushActivation";
 import { NEW_CARD_HOLD_MS } from "./requestPress";
 import {
@@ -381,6 +382,21 @@ describe("the Needs you section on home", () => {
 		vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
 		allow().dispatchEvent(new MouseEvent("click", { detail: 1 }));
 		expect(answerApproval).not.toHaveBeenCalled();
+	});
+
+	it("gives the focus back to the same request's button, or to none", () => {
+		vi.useFakeTimers();
+		const asks = (id: string) => session(id, "blocked", { presentation: { approval } });
+		const allow = (index: number) =>
+			buttonIn(document.querySelectorAll(".needs-you__card")[index], t("home.needsYou.approve"));
+		draw([asks("one"), asks("two")]);
+		vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
+		allow(1).focus();
+		preserveHomeScroll(document.body, () => draw([asks("one"), asks("two")]));
+		expect(document.activeElement).toBe(allow(1));
+		preserveHomeScroll(document.body, () => draw([asks("one")]));
+		vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
+		expect(document.activeElement).toBe(document.body);
 	});
 
 	it("shows the agent, its project and the approval it asks, with Allow once and Deny", () => {
