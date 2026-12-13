@@ -133,6 +133,7 @@ pub(crate) const FULL_WINDOW_COMMANDS: &[&str] = &[
     "hub_git_status_result",
     "hub_file_diff_result",
     "hub_session_file_result",
+    "hub_push_agent_notification",
     // Plugins: their settings, permissions and the issue tracker.
     "dure_plugin_settings_update",
     "dure_plugin_permission_decide",
