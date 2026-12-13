@@ -10,7 +10,6 @@ use hmux_client::recovery_journal::{
 };
 use hmux_runtime_contract::{
     MANAGED_CONVERSATION_WRITER_CONFLICT_CODE, MANAGED_CREATE_RETIRED_EXACT_CODE,
-    MAX_MANAGED_CREATE_CHAIN_STOP_IDENTITIES,
     ManagedCreateAdvanceBrokerResponse, ManagedCreateAdvanceRequest,
     ManagedCreateReconcileBrokerResponse, ManagedCreateReconcileRequest, ManagedCreateRequest,
     ManagedRehostSourceRecipe, ManagedStopRequest, read_managed_create_advance_request,
@@ -66,13 +65,14 @@ fn execute_advance(mut current_request: ManagedCreateRequest) -> ManagedCreateAd
     let mut hop = 0_usize;
     let mut durable_effect = false;
     let mut current_edge_created_by_call = false;
+    let limit = managed_create_ledger::max_successor_chain_identities();
 
     loop {
-        if hop >= MAX_MANAGED_CREATE_CHAIN_STOP_IDENTITIES {
+        if hop >= limit {
             return ManagedCreateAdvanceBrokerResponse::refused(
                 AUTHORITY_INCONSISTENT_CODE,
                 format!(
-                    "hmux_managed_create_successor_capacity: successor chain exceeds {MAX_MANAGED_CREATE_CHAIN_STOP_IDENTITIES} identities"
+                    "hmux_managed_create_successor_capacity: successor chain exceeds {limit} identities"
                 ),
             );
         }

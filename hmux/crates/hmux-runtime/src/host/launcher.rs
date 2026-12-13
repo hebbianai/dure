@@ -1,16 +1,16 @@
 //! Host process launch, exact readiness reconciliation, and launch packet transport.
 
 use hmux_client::{
-    ConnectionOptions, LocalAttachRole, LocalSessionCatalog, ProcessDescriptor,
-    SESSION_RETIREMENT_ADMIN_CAPABILITY, SessionClass as ClientSessionClass, SessionDescriptor,
-    SessionProbeStatus, SessionSelector, exact_local_process_generation,
-    probe_local_session_exact,
+    ConnectionOptions, LocalAttachRole, LocalProcessGenerationStatus, LocalSessionCatalog,
+    ProcessDescriptor, SESSION_RETIREMENT_ADMIN_CAPABILITY, SessionClass as ClientSessionClass,
+    SessionDescriptor, SessionProbeStatus, SessionSelector, exact_local_process_generation,
+    probe_local_process_generation, probe_local_session_exact,
 };
 use hmux_host::local_discovery::{
     DiscoveryManifest, DiscoveryRoot, LocalEndpointKind, PresentationCheckpointHandoff,
     PresentationCheckpointSource, SessionClass, SessionRetirementPolicy, StaleDiscoveryReason,
 };
-use hmux_host::local_protocol::TerminalDefaultColors;
+use hmux_host::local_protocol::{ProcessProof, TerminalDefaultColors};
 use hmux_runtime_contract::{
     DISCOVERY_REGISTRATION_CAPACITY_EXCEEDED_CODE, HOST_REGISTRATION_CAPACITY_EXIT_CODE,
     ProviderConversationIdentitySeed, ProviderStateEnvironment, StandaloneResurrectionRecipe,
@@ -141,11 +141,26 @@ pub(crate) fn inject_managed_create_fault(point: &str) {
 #[cfg(not(debug_assertions))]
 pub(crate) fn inject_managed_create_fault(_point: &str) {}
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum HostSpawnProbe {
     Absent,
-    Pending,
+    /// The target's manifest names this Host, and it is not Ready yet.
+    Pending(ProcessProof),
     Ready,
+}
+
+/// Only the Host a manifest names makes it Ready. Once that exact process is
+/// gone, waiting longer for the manifest cannot help. A probe that proves
+/// nothing keeps the wait.
+pub(crate) fn pending_host_is_gone(host_process: &ProcessProof) -> bool {
+    let host_process = ProcessDescriptor {
+        process_id: host_process.process_id,
+        start_marker: host_process.start_marker.clone(),
+    };
+    matches!(
+        probe_local_process_generation(&host_process),
+        Ok(LocalProcessGenerationStatus::Absent)
+    )
 }
 
 pub(crate) fn spawn_host(packet: &HostLaunchPacket) -> std::result::Result<(), HostSpawnFailure> {
@@ -235,7 +250,7 @@ where
                 }
             }
         }
-        match probe_host_spawn_target(packet) {
+        let target_abandoned = match probe_host_spawn_target(packet) {
             Ok(HostSpawnProbe::Ready) => return Ok(()),
             Ok(HostSpawnProbe::Absent) => {
                 if let Some(status) = child_exit_status.as_ref() {
@@ -244,13 +259,19 @@ where
                         format!("Hmux Host exited before ready: {status}"),
                     ));
                 }
+                false
             }
-            Ok(HostSpawnProbe::Pending) | Err(_) => {}
-        }
-        if Instant::now() >= deadline {
+            // Another Host may own the pending target, so this child's exit
+            // alone settles nothing.
+            Ok(HostSpawnProbe::Pending(host_process)) => {
+                child_exit_status.is_some() && pending_host_is_gone(&host_process)
+            }
+            Err(_) => false,
+        };
+        if target_abandoned || Instant::now() >= deadline {
             return match probe_host_spawn_target(packet) {
                 Ok(HostSpawnProbe::Ready) => Ok(()),
-                Ok(HostSpawnProbe::Pending) => {
+                Ok(HostSpawnProbe::Pending(_)) => {
                     Err(HostSpawnFailure::uncertain(match child_exit_status {
                         Some(status) => format!(
                             "Hmux Host exited while its exact target remained pending: {status}"
@@ -317,7 +338,7 @@ fn uncertain_host_spawn_after_stop_failure(
     let message = message.into();
     match probe_host_spawn_target(packet) {
         Ok(HostSpawnProbe::Ready) => Ok(()),
-        Ok(HostSpawnProbe::Absent | HostSpawnProbe::Pending) => Err(HostSpawnFailure::uncertain(
+        Ok(HostSpawnProbe::Absent | HostSpawnProbe::Pending(_)) => Err(HostSpawnFailure::uncertain(
             format!("{message}; spawned Host could not be proven stopped: {stop_error}"),
         )),
         Err(probe_error) => Err(HostSpawnFailure::uncertain(format!(
@@ -335,7 +356,7 @@ fn classify_stopped_host_spawn(
     match probe_host_spawn_target(packet) {
         Ok(HostSpawnProbe::Ready) => Ok(()),
         Ok(HostSpawnProbe::Absent) => Err(HostSpawnFailure::definite(message)),
-        Ok(HostSpawnProbe::Pending) => Err(HostSpawnFailure::uncertain(format!(
+        Ok(HostSpawnProbe::Pending(_)) => Err(HostSpawnFailure::uncertain(format!(
             "{message}; the exact target remains pending"
         ))),
         Err(error) => Err(HostSpawnFailure::uncertain(format!(
@@ -349,7 +370,9 @@ fn probe_host_spawn_target(packet: &HostLaunchPacket) -> Result<HostSpawnProbe> 
         return Ok(HostSpawnProbe::Absent);
     }
     let root = DiscoveryRoot::open(&packet.discovery_root)?;
-    let found = match root.find_manifest_by_session(&packet.workspace_id, &packet.session_id) {
+    let found = match root
+        .find_current_manifest_by_session(&packet.workspace_id, &packet.session_id)
+    {
         Ok(found) => found,
         Err(hmux_host::local_discovery::DiscoveryError::SessionNotFound) => {
             return Ok(HostSpawnProbe::Absent);
@@ -358,10 +381,6 @@ fn probe_host_spawn_target(packet: &HostLaunchPacket) -> Result<HostSpawnProbe> 
             reason: StaleDiscoveryReason::MissingManifest,
             ..
         }) => return Ok(HostSpawnProbe::Absent),
-        Err(hmux_host::local_discovery::DiscoveryError::StaleDiscovery {
-            reason: StaleDiscoveryReason::NotReady,
-            ..
-        }) => return Ok(HostSpawnProbe::Pending),
         Err(error) => return Err(error.into()),
     };
     let common = found.manifest.common();
@@ -372,16 +391,16 @@ fn probe_host_spawn_target(packet: &HostLaunchPacket) -> Result<HostSpawnProbe> 
     {
         return Err("Hmux Host target identity conflicts with the launch packet".into());
     }
-    let descriptor = SessionDescriptor::from(found.clone());
-    let DiscoveryManifest::Ready(ready) = found.manifest else {
-        return Ok(HostSpawnProbe::Pending);
-    };
-    if ready.endpoint.kind != LocalEndpointKind::UnixSocket {
-        return Ok(HostSpawnProbe::Pending);
-    }
-    let catalog = LocalSessionCatalog::new(&packet.discovery_root);
-    if !spawn_target_transport_is_ready(&catalog, &descriptor) {
-        return Ok(HostSpawnProbe::Pending);
+    let host_process = common.host_process.clone();
+    let reachable = matches!(
+        &found.manifest,
+        DiscoveryManifest::Ready(ready) if ready.endpoint.kind == LocalEndpointKind::UnixSocket
+    ) && spawn_target_transport_is_ready(
+        &LocalSessionCatalog::new(&packet.discovery_root),
+        &SessionDescriptor::from(found),
+    );
+    if !reachable {
+        return Ok(HostSpawnProbe::Pending(host_process));
     }
     fault_inject_ready_probe_after_match_for_test()?;
     Ok(HostSpawnProbe::Ready)
