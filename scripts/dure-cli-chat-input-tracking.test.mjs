@@ -32,7 +32,9 @@ function append(f, item) {
 
 const promptState = (clientMessageId, turnId, state) => ({ turnId, clientMessageId,
   body: { type: "provider_evidence", namespace: "provider.claude", kind: "prompt_state", value: { state } } });
-const turnEnded = (turnId, state) => ({ turnId, clientMessageId: null, body: { type: "lifecycle", state, detail: null } });
+/** A turn's end as a provider's bridge records it: named by the turn's own
+ * prompt, without a turn ID. */
+const turnEnded = (prompt, state) => ({ turnId: null, clientMessageId: prompt, body: { type: "lifecycle", state, detail: null } });
 
 /** `dure send --track` to agent-chat, then the tracking its file keeps. */
 async function trackedSend(c) {
@@ -61,6 +63,14 @@ describe("dure wait --message on a tracked Chat input", () => {
     expect(await wait()).toMatchObject({ state: "completed", exitCode: 0, observation: { state: "taken_up" } });
   });
 
+  it("completes at once when the turn a sent message started has completed", async () => {
+    const c = conversation();
+    const { input, tracking } = await trackedSend(c);
+    append(c.f, turnEnded(input.receipt.inputId, "turn_completed"));
+    c.f.timeline.activeTurn = null;
+    expect(await waiter(c, tracking)()).toMatchObject({ state: "completed", observation: { state: "taken_up" } });
+  });
+
   it("waits while the provider holds a steer behind other work, and completes when it takes it up", async () => {
     const c = conversation({ running: { turnId: "turn-9", clientMessageId: "prompt-9" } });
     const { input, tracking } = await trackedSend(c);
@@ -84,12 +94,13 @@ describe("dure wait --message on a tracked Chat input", () => {
     expect(await wait()).toMatchObject({ exitCode: 124, observation: { state: "queued" },
       diagnostic: { message: "Queued in agent-chat's conversation until its current turn ends." } });
     // The running turn ends; the queue starts the message's own turn.
-    append(c.f, turnEnded("turn-9", "turn_completed"));
+    append(c.f, turnEnded("prompt-9", "turn_completed"));
     const queued = c.f.inputs.get(tracking.messageIds.queued);
     queued.receipt.state = "dispatched";
     c.f.timeline.activeTurn = { turnId: queued.receipt.intent.turnId, clientMessageId: tracking.messageIds.queued };
     expect(await wait()).toMatchObject({ observation: { state: "reached" } });
-    append(c.f, turnEnded(queued.receipt.intent.turnId, "turn_completed"));
+    append(c.f, turnEnded(tracking.messageIds.queued, "turn_completed"));
+    c.f.timeline.activeTurn = null;
     expect(await wait()).toMatchObject({ state: "completed", observation: { state: "taken_up" } });
   });
 
@@ -113,7 +124,8 @@ describe("dure wait --message on a tracked Chat input", () => {
   it("does not call a message taken up when the turn it joined failed first", async () => {
     const c = conversation({ running: { turnId: "turn-9", clientMessageId: "prompt-9" } });
     const { tracking } = await trackedSend(c);
-    append(c.f, turnEnded("turn-9", "turn_failed"));
+    expect(tracking.runningTurn).toEqual({ turnId: "turn-9", clientMessageId: "prompt-9" });
+    append(c.f, turnEnded("prompt-9", "turn_failed"));
     c.f.timeline.activeTurn = null;
     expect(await waiter(c, tracking)()).toMatchObject({ state: "unknown", exitCode: 2, error: {
       code: "wait_message_turn_ended", message: "The turn it joined ended failed before Dure saw it taken up. " +

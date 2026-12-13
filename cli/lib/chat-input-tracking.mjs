@@ -5,6 +5,7 @@ import {
   ChatInputError, INSPECT_INPUT, READ, READ_CAPABILITY, chatInputIds, conversationRequest, providerFailure,
   sendChatInput,
 } from "./chat-input.mjs";
+import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { record } from "./contracts/wire-validation.mjs";
 import { CHAT_INPUT_TRACKING, MESSAGE_NOT_STORED, writeMessageTracking } from "./tracked-message.mjs";
 
@@ -39,15 +40,20 @@ export async function sendTrackedChatInput({
   const idempotencyKey = randomUUID();
   const ids = chatInputIds(idempotencyKey);
   let receiptPath;
-  const beforeWrite = ({ interactionSessionId, cursor }) => {
+  const beforeWrite = ({ interactionSessionId, cursor, activeTurn }) => {
     if (!record(cursor) || typeof cursor.epoch !== "string" || !Number.isSafeInteger(cursor.sequence)) {
       throw new ChatInputError("chat_conversation_unavailable",
         `The conversation of ${agentId} did not say where it ends, so the message could not be tracked. Nothing was sent.`);
     }
+    // A steer joins the turn running now, whose end its provider names by
+    // that turn's own prompt.
+    const runningTurn = isDureDomainIdV1(activeTurn?.turnId) && isDureDomainIdV1(activeTurn.clientMessageId)
+      ? { turnId: activeTurn.turnId, clientMessageId: activeTurn.clientMessageId } : null;
     try {
       receiptPath = writeMessageTracking({ environment, name: ids.direct.messageId, value: {
         apiVersion: CHAT_INPUT_TRACKING, backendId: backend.profile.id, agentId, interactionSessionId,
-        messageIds: { direct: ids.direct.messageId, queued: ids.queued.messageId }, cursor, sentAtMs: now() } });
+        messageIds: { direct: ids.direct.messageId, queued: ids.queued.messageId }, cursor, runningTurn,
+        sentAtMs: now() } });
     } catch (error) {
       throw new ChatInputError("chat_input_untracked",
         `Could not keep the message's tracking file (${error?.code ?? "write_failed"}). Nothing was sent.`);
@@ -109,10 +115,19 @@ export function chatInputObserver(tracking, { requestBackend = performBackendPro
     if (found.kind === "turn" && receipt?.state === "prepared") return report("reaching");
     const reached = found.kind === "queued" ? receipt?.state === "dispatched" : receipt?.state === "accepted";
     if (!reached) return report("uncertain");
-    // What the timeline says of the prompt and its turn since the tracked cursor.
+    // What the timeline says of the prompt and its turn since the tracked
+    // cursor. A provider names the end of a turn by the turn's own prompt:
+    // the input itself, unless it was steered into the turn running then.
+    const { turnId } = receipt.intent;
+    const turnPrompt = turnId === tracking.runningTurn?.turnId ? tracking.runningTurn.clientMessageId : inputId;
     let activeTurn;
+    let unread = false;
     for (let pages = 0; ; pages += 1) {
-      if (pages === MAX_PAGES_PER_READ) return report("reached");
+      // Rows it has not read yet wait for the next call.
+      if (pages === MAX_PAGES_PER_READ) {
+        unread = true;
+        break;
+      }
       const read = (await call(READ, {
         schemaVersion: 1, interactionSessionId: tracking.interactionSessionId, direction: "after", cursor,
         limit: PAGE_ROWS,
@@ -125,7 +140,7 @@ export function chatInputObserver(tracking, { requestBackend = performBackendPro
         const { item } = row;
         if (item?.clientMessageId === inputId && item.body?.type === "provider_evidence" &&
             item.body.kind === "prompt_state") promptState = item.body.value?.state;
-        if (item?.turnId === receipt.intent.turnId && item.body?.type === "lifecycle" &&
+        if ((item?.turnId === turnId || item?.clientMessageId === turnPrompt) && item.body?.type === "lifecycle" &&
             TURN_ENDS.has(item.body.state)) turnEnd = item.body.state;
         cursor = row.cursor;
       }
@@ -135,8 +150,9 @@ export function chatInputObserver(tracking, { requestBackend = performBackendPro
     if (promptState === "started") return report("taken_up");
     if (promptState === "canceled") return report("dropped", { reason: "provider_dropped" });
     if (promptState === "waiting") return report("held");
+    if (unread) return report("reached");
     if (turnEnd === "turn_completed") return report("taken_up");
-    if (turnEnd || activeTurn?.turnId !== receipt.intent.turnId) return report("turn_ended", { turnEnd: turnEnd ?? null });
+    if (turnEnd || activeTurn?.turnId !== turnId) return report("turn_ended", { turnEnd: turnEnd ?? null });
     // The provider has it and has not said it holds it. Input sent straight
     // to the provider reached it when it was sent; queued input when this
     // wait first saw its turn start.

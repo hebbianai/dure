@@ -106,9 +106,10 @@ export function providerFailure(providerReceipt) {
  * whose inputId is the client message ID the conversation keeps it under.
  * Throws only ChatInputError, when nothing was sent or the outcome is
  * unknown; the message says which, and a send with the same idempotency key
- * is never delivered twice. `beforeWrite({ interactionSessionId, cursor })`
- * runs once before a new key's first write, with the cursor the
- * conversation's timeline ends at then; what it throws sends nothing.
+ * is never delivered twice. `beforeWrite({ interactionSessionId, cursor,
+ * activeTurn })` runs once before a new key's first write, with the cursor
+ * the conversation's timeline ends at then and the turn running then, if
+ * any; what it throws sends nothing.
  * `uncertainNext()` says what to do when the outcome is unknown.
  */
 export async function sendChatInput({
@@ -188,7 +189,7 @@ export async function sendChatInput({
       throw new ChatInputError("chat_conversation_unavailable",
         `The conversation of ${agentId} changed while it was read. Nothing was sent; send again.`);
     }
-    await beforeWrite({ interactionSessionId, cursor: tail.page.finalCursor });
+    await beforeWrite({ interactionSessionId, cursor: tail.page.finalCursor, activeTurn: tail.page.activeTurn ?? null });
     const activeTurnId = tail.page.activeTurn?.turnId;
     outcome = isDureDomainIdV1(activeTurnId)
       ? await write(STEER_TURN, activeTurnId, ids.direct, "turn")

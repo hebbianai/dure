@@ -59,7 +59,8 @@ const nonEmptyStrings = (...values) => values.every((value) => typeof value === 
 function validChatInputTracking(value) {
   return nonEmptyStrings(value.backendId, value.agentId, value.interactionSessionId, value.messageIds?.direct,
     value.messageIds?.queued, value.cursor?.epoch) &&
-    Number.isSafeInteger(value.cursor.sequence) && Number.isSafeInteger(value.sentAtMs);
+    Number.isSafeInteger(value.cursor.sequence) && Number.isSafeInteger(value.sentAtMs) &&
+    (value.runningTurn === null || nonEmptyStrings(value.runningTurn?.turnId, value.runningTurn?.clientMessageId));
 }
 
 /** The tracking file `dure send --track` kept: an inbox message's, or a
