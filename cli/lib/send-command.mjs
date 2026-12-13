@@ -8,6 +8,7 @@ import { isSendBackendUnavailable } from "./send-backend-refusal.mjs";
 import { isSessionExited, sendFailureMessage } from "./send-target-exited.mjs";
 import { callerSession } from "./contracts/caller-session.mjs";
 import { extractToClient, formatToClient } from "./client-outbox-send.mjs";
+import { sendToUnlistedTarget } from "./send-unlisted-target.mjs";
 
 const SEND_HELP = `dure send — Send text to an agent
 
@@ -45,6 +46,12 @@ A name that Agents in several projects share selects the one in the sending Agen
 own project when exactly one there has it; otherwise nothing is sent and the
 candidates are listed. The receipt names the Agent as project/name.
 Unregistered Sessions are inspected through Hmux and input is fenced to that generation.
+A Chat agent that the app's list does not name, such as one on a backend without the app,
+is reached by its Agent ID or by the Session its chat runtime runs in. The text goes into
+its conversation through its backend, never into that runtime's terminal, and the receipt
+reports sent, steered or queued only when the backend confirms it; --no-enter and
+--window-label need the app. A repeated send with the same --idempotency-key is not
+delivered twice.
 A lookup that Hmux cannot finish, or whose Host does not answer in time, is tried up to
 three times; if it still fails nothing is written and the same command can be retried.
 Use --workspace to disambiguate. Remote input requires a registered Agent.
@@ -349,8 +356,9 @@ async function successorAfterExit(error, agent, opts, findSuccessor) {
 export async function runSendCommand(
   args,
   {
-    parseOptions, loadRegistry, resolveAgent, send, sendExactSession, sendTracked, sendDelivery, findSuccessor, sendToClient,
-    fail, environment = process.env,
+    parseOptions, loadRegistry, resolveAgent, send, sendExactSession, targetBackend, requestBackend, sendTracked,
+    sendDelivery, findSuccessor, sendToClient, fail,
+    environment = process.env,
   },
 ) {
   if (args[0] === "--help" || args[0] === "-h") {
@@ -455,8 +463,11 @@ export async function runSendCommand(
     return fail("Input text with its dure send header exceeds 64 KiB. Nothing was sent.");
   }
   if (typeof agent === "string") {
-    const input = await sendExactSession(agent, text, opts);
-    printDelivery({ name: agent }, input, opts);
+    const sent = await sendToUnlistedTarget(agent, text, opts, {
+      backend: await targetBackend(agent), requestBackend, sendExactSession,
+    });
+    if (sent.refusal) return fail(sent.refusal);
+    printDelivery(sent.agent, sent.input, opts);
     return;
   }
   let input;

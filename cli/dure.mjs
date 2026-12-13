@@ -3160,13 +3160,12 @@ async function cmdTui(opts) {
     runSessionTui,
   } = await import("./lib/session-tui.mjs");
   const { loadSessionClientProjection } = await import("./lib/client-registry.mjs");
+  const { recordedLocalBackend } = await import("./lib/session-query-collector.mjs");
   // Across backends, as with dure ls, DURE_BACKEND_PROFILE does not narrow the list.
   const allBackends = opts.allBackends === true;
   const backendRequested = !allBackends &&
     (opts.backendSpecified || Boolean(process.env.DURE_BACKEND_PROFILE?.trim()));
-  const backend = backendRequested
-    ? await backendProfileQueryContext(opts)
-    : null;
+  const backend = backendRequested ? await backendProfileQueryContext(opts) : null;
   const resolveBackend = allBackends
     ? rememberBackendContexts((id) =>
         backendProfileQueryContext({ backendSpecified: true, backend: id }),
@@ -3182,10 +3181,10 @@ async function cmdTui(opts) {
       collect: collectManagedAgents({
         allBackends,
         backend,
+        localBackend: backend ? null : recordedLocalBackend(),
         hmuxCommand: hmuxCommand(),
         resolveBackend,
-        loadRegistry: () =>
-          loadSessionClientProjection({ registryPath: REG, clientId }),
+        loadRegistry: () => loadSessionClientProjection({ registryPath: REG, clientId }),
       }),
     });
   } catch (error) {
@@ -4800,6 +4799,7 @@ async function main() {
       resolveAgent: resolveReadTarget,
       send: sendText,
       sendExactSession,
+      targetBackend: sendTargetBackend,
       findSuccessor: findAgentSessionSuccessor,
       sendTracked: async (agent, text, opts) => {
         const { sendTrackedMessage } = await import("./lib/tracked-message.mjs");
@@ -4807,16 +4807,12 @@ async function main() {
         const backend = await sendTargetBackend(agent);
         return sendTrackedMessage({ sessionId: typeof agent === "string" ? agent : binding?.sessionId, workspaceId: opts.workspace ?? binding?.workspaceId }, text, { backend, hmuxCommand: hmuxCommand(), title: opts.messageTitle, sender: opts.messageSender });
       },
-      sendDelivery: async (agent) => {
-        const [{ sendTargetDelivery }, { performBackendProfileRequest }] = await Promise.all([
-          import("./lib/send-delivery.mjs"), import("./lib/backend-transport.mjs")]);
-        return sendTargetDelivery({ target: agent, backend: await sendTargetBackend(agent),
-          requestBackend: performBackendProfileRequest });
-      },
+      sendDelivery: async (agent) => (await import("./lib/send-delivery.mjs"))
+        .sendTargetDelivery({ target: agent, backend: await sendTargetBackend(agent) }),
       // The outbox is this host's own backend's, whichever profile is selected.
       sendToClient: async (message) => {
         const { sendToClient } = await import("./lib/client-outbox-send.mjs");
-        return sendToClient({ ...message, backend: await backendProfileQueryContext({ backendSpecified: true, backend: "local" }) });
+        return sendToClient({ ...message, backend: await appBackendContext() });
       },
       fail,
     });

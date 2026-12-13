@@ -13,6 +13,8 @@ const manifest = prepareReleaseCandidate({
   baseSha,
   bumpKind,
   outputDirectory,
+  // Set by the release workflow from its admission; empty when nothing is published.
+  publishedVersion: process.env.RELEASE_PUBLISHED_VERSION || null,
 });
 console.log(
   `${manifest.currentVersion} -> ${manifest.version} (${manifest.patchSha256})`,

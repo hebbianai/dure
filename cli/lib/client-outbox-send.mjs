@@ -9,9 +9,7 @@
  * sending agent itself, from the Agent or Session this process runs as.
  */
 import { BackendTransportError, backendTransportErrorReport, performBackendProfileRequest } from "./backend-transport.mjs";
-import { CALLER_AGENT_ID_ENVIRONMENT } from "./contracts/caller-agent-environment.mjs";
-import { callerSession } from "./contracts/caller-session.mjs";
-import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
+import { callerAgentClaim } from "./contracts/caller-session.mjs";
 import { requireSendBackend } from "./send-backend-refusal.mjs";
 
 export const CLIENT_OUTBOX_CAPABILITY = "client_outbox.v1";
@@ -52,15 +50,6 @@ function refusal(message, code) {
   return Object.assign(new Error(`${message} Nothing was sent.`), { code });
 }
 
-/** What this process says about the agent it runs as: a Chat agent's own
- * Agent, or the exact Session a terminal agent runs in. */
-function senderClaim(environment) {
-  const agentId = environment[CALLER_AGENT_ID_ENVIRONMENT];
-  if (isDureDomainIdV1(agentId)) return { agentId };
-  const session = callerSession(environment);
-  return session ? { session } : null;
-}
-
 function remoteCode(error) {
   if (!(error instanceof BackendTransportError)) return undefined;
   return backendTransportErrorReport(error).error.remoteCode;
@@ -98,7 +87,7 @@ export async function sendToClient({
   if (/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/u.test(text)) {
     throw refusal("A message to a computer is plain text without control characters.", "dure_send_to_client_invalid");
   }
-  const sender = senderClaim(environment);
+  const sender = callerAgentClaim(environment);
   if (!sender) {
     throw refusal("dure send --to-client runs inside an agent of this backend, which the message comes from.", "dure_send_to_client_no_sender");
   }
@@ -125,7 +114,8 @@ export async function sendToClient({
         throw refusal("No computer takes messages from this backend. The person turns messages on for this host on their computer.", "client_outbox_no_linked_client");
       case "client_outbox_client_ambiguous": {
         const clients = await linkedClients(backend, request);
-        const listed = clients.map((client) => `${client.clientId} (${client.label})`).join(", ");
+        // Labels are other processes' words, so they are quoted as data.
+        const listed = clients.map((client) => `${client.clientId} (${JSON.stringify(client.label)})`).join(", ");
         throw refusal(`Several computers take messages from this backend${listed ? `: ${listed}` : ""}. Name one with --client ID.`, "client_outbox_client_ambiguous");
       }
       case "client_outbox_client_unknown":

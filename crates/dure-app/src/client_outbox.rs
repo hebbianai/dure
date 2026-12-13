@@ -35,6 +35,9 @@ pub const CLIENT_OUTBOX_LINK_TTL_MS_V1: i64 = 7 * 24 * 60 * 60 * 1000;
 /// The most entries, and bytes of entries, one read returns.
 pub const CLIENT_OUTBOX_MAX_PAGE_ENTRIES_V1: usize = 16;
 pub const CLIENT_OUTBOX_MAX_PAGE_BYTES_V1: usize = 256 * 1024;
+/// The most linked computers `client_outbox.clients` lists, most recent
+/// first.
+pub const CLIENT_OUTBOX_MAX_LISTED_CLIENTS_V1: usize = 16;
 /// The longest a read waits for a first entry.
 pub const CLIENT_OUTBOX_MAX_WAIT_MS_V1: u64 = 25_000;
 /// The most settlements one request carries.
@@ -60,7 +63,7 @@ pub struct ClientOutboxClientV1 {
 impl ClientOutboxClientV1 {
     pub fn validate(&self) -> Result<(), DomainStoreErrorV1> {
         client_id("client.clientId", &self.client_id)?;
-        plain_text("client.label", &self.label, MAX_LABEL_BYTES)
+        label("client.label", &self.label)
     }
 }
 
@@ -364,8 +367,9 @@ impl ClientOutboxSettleRequestV1 {
 pub enum ClientOutboxSendRefusalV1 {
     /// No computer read this outbox within the link time.
     NoLinkedClient,
-    /// Several did, and the request named none of them.
-    ClientAmbiguous(Vec<ClientOutboxLinkedClientV1>),
+    /// Several did, and the request named none of them. The sender lists
+    /// them with `client_outbox.clients`.
+    ClientAmbiguous,
     /// The named computer isn't linked.
     ClientUnknown,
     /// The computer, or the sender, has as many entries waiting as it may.
@@ -377,7 +381,7 @@ impl ClientOutboxSendRefusalV1 {
     pub fn code(&self) -> &'static str {
         match self {
             Self::NoLinkedClient => "client_outbox_no_linked_client",
-            Self::ClientAmbiguous(_) => "client_outbox_client_ambiguous",
+            Self::ClientAmbiguous => "client_outbox_client_ambiguous",
             Self::ClientUnknown => "client_outbox_client_unknown",
             Self::Full => "client_outbox_full",
         }
@@ -453,6 +457,27 @@ fn message_text(text: &str) -> Result<(), DomainStoreErrorV1> {
         return Err(invalid("content.text", "must not hold control characters"));
     }
     Ok(())
+}
+
+/// A computer's label, which other agents here see: 1 to 64 ASCII letters,
+/// digits, spaces, '.', '_' or '-', with no space at either end. Like a
+/// name it carries no formatting, control or direction characters.
+fn label(field: &'static str, value: &str) -> Result<(), DomainStoreErrorV1> {
+    let bytes = value.as_bytes();
+    let valid = !bytes.is_empty()
+        && bytes.len() <= MAX_LABEL_BYTES
+        && value.trim() == value
+        && bytes
+            .iter()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b' ' | b'.' | b'_' | b'-'));
+    if valid {
+        Ok(())
+    } else {
+        Err(invalid(
+            field,
+            "must be 1 to 64 ASCII letters, digits, spaces, '.', '_' or '-', with no space at either end",
+        ))
+    }
 }
 
 fn plain_text(field: &'static str, value: &str, max: usize) -> Result<(), DomainStoreErrorV1> {
@@ -579,6 +604,20 @@ mod tests {
         assert!(read(0, vec![]).validate().is_err());
         assert!(read(0, vec!["message"]).accepts(&message("hi")));
         assert!(!read(0, vec!["childResult"]).accepts(&message("hi")));
+        for bad in [
+            "",
+            " padded",
+            "x). Name none",
+            "laptop\u{202e}",
+            "laptop\u{200b}",
+            &"a".repeat(65),
+        ] {
+            let invalid = ClientOutboxClientV1 {
+                client_id: client.client_id.clone(),
+                label: bad.into(),
+            };
+            assert!(invalid.validate().is_err(), "{bad:?}");
+        }
         for id in ["short", "UPPERCASE-0123456789", &"a".repeat(65)] {
             let invalid = ClientOutboxClientV1 {
                 client_id: id.into(),

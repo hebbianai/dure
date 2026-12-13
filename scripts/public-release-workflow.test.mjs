@@ -621,9 +621,21 @@ test("separates protected workflow helpers from the immutable selected applicati
   expect(checks("host-preflight")).toHaveLength(1);
   expect(checks("host-preflight")[0].with.ref).toBe("${{ github.sha }}");
   expect(workflow.jobs.candidate.env.RELEASE_SOURCE_SHA).toBe("${{ needs.source.outputs.source_sha }}");
+  // The candidate steps from the newest published release that the admission read (#1598).
+  expect(workflow.jobs.source.outputs.published_version).toBe("${{ steps.admission.outputs.published }}");
+  expect(workflow.jobs.candidate.env.RELEASE_PUBLISHED_VERSION).toBe("${{ needs.source.outputs.published_version }}");
   expect(workflow.jobs.version.env.RELEASE_SOURCE_SHA).toBe("${{ needs.source.outputs.source_sha }}");
   expect(workflow.jobs.draft.env.RELEASE_SOURCE_SHA).toBe("${{ needs.source.outputs.source_sha }}");
   expect(workflow.jobs.build.steps[0]["working-directory"]).toBe("${{ github.workspace }}");
+});
+
+test("the typecheck every build runs has more heap than the hosted macOS runner's default (#1598)", () => {
+  // tsc outgrew the macOS runner's default of about 2048 MB in December 2026;
+  // the release build died on it. The build scripts all run this one script.
+  const { scripts } = JSON.parse(fs.readFileSync("package.json", "utf8"));
+  expect(scripts.typecheck).toBe("node --max-old-space-size=4096 node_modules/typescript/bin/tsc --noEmit");
+  for (const name of ["build:implementation", "build:linux", "build:windows"])
+    expect(scripts[name], name).toContain("pnpm typecheck");
 });
 
 test("the DMG is packaged from the signed app with layout retries, a plain fallback and kept logs", () => {

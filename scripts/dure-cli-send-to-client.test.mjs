@@ -80,7 +80,7 @@ describe("sendToClient", () => {
     await expect(send(refusedWith("client_outbox_client_ambiguous", [
       { clientId: "laptop-0123456789abcdef", label: "work laptop", lastSeenAtMs: 1 },
       { clientId: "desktop-0123456789abcdef", label: "desk", lastSeenAtMs: 2 },
-    ]))).rejects.toThrow("laptop-0123456789abcdef (work laptop), desktop-0123456789abcdef (desk). Name one with --client ID");
+    ]))).rejects.toThrow("laptop-0123456789abcdef (\"work laptop\"), desktop-0123456789abcdef (\"desk\"). Name one with --client ID");
     await expect(send(refusedWith("client_outbox_full"))).rejects.toMatchObject({ code: "client_outbox_full" });
     await expect(send(refusedWith("client_outbox_sender_unknown"))).rejects.toMatchObject({ code: "client_outbox_sender_unknown" });
   });

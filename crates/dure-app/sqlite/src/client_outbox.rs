@@ -4,7 +4,8 @@
 //! out and forgets settled ones a week after they settled.
 
 use dure_app::{
-    CLIENT_OUTBOX_ENTRY_TTL_MS_V1, CLIENT_OUTBOX_LINK_TTL_MS_V1, CLIENT_OUTBOX_MAX_PAGE_BYTES_V1,
+    CLIENT_OUTBOX_ENTRY_TTL_MS_V1, CLIENT_OUTBOX_LINK_TTL_MS_V1,
+    CLIENT_OUTBOX_MAX_LISTED_CLIENTS_V1, CLIENT_OUTBOX_MAX_PAGE_BYTES_V1,
     CLIENT_OUTBOX_MAX_PAGE_ENTRIES_V1, CLIENT_OUTBOX_MAX_QUEUED_PER_CLIENT_V1,
     CLIENT_OUTBOX_MAX_QUEUED_PER_SENDER_V1, CLIENT_OUTBOX_SCHEMA_VERSION_V1, ClientOutboxEntryV1,
     ClientOutboxLinkedClientV1, ClientOutboxPageV1, ClientOutboxReadRequestV1,
@@ -77,7 +78,8 @@ fn nonnegative(now_ms: i64) -> Result<(), DomainStoreErrorV1> {
     Ok(())
 }
 
-/// Expires what waited too long and forgets what settled a week ago.
+/// Expires what waited too long, forgets what settled a week ago and the
+/// computers that haven't read for as long.
 async fn tidy(connection: &mut SqliteConnection, now_ms: i64) -> Result<(), DomainStoreErrorV1> {
     sqlx::query(
         "UPDATE client_outbox_entries SET state = 'expired', settled_at_ms = ?1 \
@@ -94,6 +96,11 @@ async fn tidy(connection: &mut SqliteConnection, now_ms: i64) -> Result<(), Doma
     .execute(&mut *connection)
     .await
     .map_err(|error| map_sqlx("prune_client_outbox", error))?;
+    sqlx::query("DELETE FROM client_outbox_clients WHERE last_seen_at_ms <= ?1")
+        .bind(now_ms.saturating_sub(CLIENT_OUTBOX_LINK_TTL_MS_V1))
+        .execute(&mut *connection)
+        .await
+        .map_err(|error| map_sqlx("prune_client_outbox", error))?;
     Ok(())
 }
 
@@ -118,15 +125,19 @@ async fn meta(
     .map_err(|error| map_sqlx("client_outbox_meta", error))
 }
 
+/// Up to `limit` computers that read within the link time, most recent
+/// first.
 async fn linked_clients(
     connection: &mut SqliteConnection,
     now_ms: i64,
+    limit: usize,
 ) -> Result<Vec<ClientOutboxLinkedClientV1>, DomainStoreErrorV1> {
     Ok(sqlx::query_as::<_, (String, String, i64)>(
         "SELECT client_id, label, last_seen_at_ms FROM client_outbox_clients \
-        WHERE last_seen_at_ms > ?1 ORDER BY last_seen_at_ms DESC, client_id",
+        WHERE last_seen_at_ms > ?1 ORDER BY last_seen_at_ms DESC, client_id LIMIT ?2",
     )
     .bind(now_ms.saturating_sub(CLIENT_OUTBOX_LINK_TTL_MS_V1))
+    .bind(i64::try_from(limit).unwrap_or(i64::MAX))
     .fetch_all(&mut *connection)
     .await
     .map_err(|error| map_sqlx("read_client_outbox_clients", error))?
@@ -142,6 +153,22 @@ async fn linked_clients(
 }
 
 /// How many entries wait for a computer, or from a sender.
+async fn is_linked(
+    connection: &mut SqliteConnection,
+    client_id: &str,
+    now_ms: i64,
+) -> Result<bool, DomainStoreErrorV1> {
+    let count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM client_outbox_clients WHERE client_id = ?1 AND last_seen_at_ms > ?2",
+    )
+    .bind(client_id)
+    .bind(now_ms.saturating_sub(CLIENT_OUTBOX_LINK_TTL_MS_V1))
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(|error| map_sqlx("read_client_outbox_clients", error))?;
+    Ok(count > 0)
+}
+
 async fn waiting(
     connection: &mut SqliteConnection,
     query: &'static str,
@@ -195,15 +222,17 @@ impl SqliteDomainStore {
             .begin_immediate_with_retry("client_outbox_send")
             .await?;
         tidy(&mut transaction, now_ms).await?;
-        let linked = linked_clients(&mut transaction, now_ms).await?;
-        let client_id = match (&request.client_id, linked.as_slice()) {
-            (Some(named), _) if linked.iter().any(|client| &client.client_id == named) => {
-                named.clone()
-            }
-            (Some(_), _) => return Ok(Err(ClientOutboxSendRefusalV1::ClientUnknown)),
-            (None, []) => return Ok(Err(ClientOutboxSendRefusalV1::NoLinkedClient)),
-            (None, [only]) => only.client_id.clone(),
-            (None, _) => return Ok(Err(ClientOutboxSendRefusalV1::ClientAmbiguous(linked))),
+        let client_id = match &request.client_id {
+            Some(named) if is_linked(&mut transaction, named, now_ms).await? => named.clone(),
+            Some(_) => return Ok(Err(ClientOutboxSendRefusalV1::ClientUnknown)),
+            None => match linked_clients(&mut transaction, now_ms, 2)
+                .await?
+                .as_slice()
+            {
+                [] => return Ok(Err(ClientOutboxSendRefusalV1::NoLinkedClient)),
+                [only] => only.client_id.clone(),
+                _ => return Ok(Err(ClientOutboxSendRefusalV1::ClientAmbiguous)),
+            },
         };
         if waiting(&mut transaction, WAITING_FOR_CLIENT, &client_id).await?
             >= CLIENT_OUTBOX_MAX_QUEUED_PER_CLIENT_V1
@@ -410,7 +439,7 @@ impl SqliteDomainStore {
         .transpose()
     }
 
-    /// The computers that read this outbox within the link time, most
+    /// Up to 16 computers that read this outbox within the link time, most
     /// recent first.
     pub async fn client_outbox_clients(
         &self,
@@ -422,7 +451,7 @@ impl SqliteDomainStore {
             .acquire()
             .await
             .map_err(|error| map_sqlx("read_client_outbox_clients", error))?;
-        linked_clients(&mut connection, now_ms).await
+        linked_clients(&mut connection, now_ms, CLIENT_OUTBOX_MAX_LISTED_CLIENTS_V1).await
     }
 }
 
@@ -558,10 +587,8 @@ mod tests {
             )
             .await
             .unwrap();
-        let Err(ClientOutboxSendRefusalV1::ClientAmbiguous(clients)) = refused else {
-            panic!("expected ambiguous, got {refused:?}");
-        };
-        assert_eq!(clients.len(), 2);
+        assert_eq!(refused, Err(ClientOutboxSendRefusalV1::ClientAmbiguous));
+        assert_eq!(store.client_outbox_clients(HOUR).await.unwrap().len(), 2);
         let unknown = store
             .client_outbox_send(
                 &id(1),
@@ -627,6 +654,36 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[tokio::test]
+    async fn the_listing_is_bounded_and_forgets_computers_that_stopped_reading() {
+        let (_root, store) = store().await;
+        for n in 0..20 {
+            let client = format!("computer-{n:016}");
+            store
+                .client_outbox_read(
+                    &read(&client, 0, &["message"]),
+                    "epoch-a",
+                    HOUR + i64::from(n),
+                )
+                .await
+                .unwrap();
+        }
+        let listed = store.client_outbox_clients(2 * HOUR).await.unwrap();
+        assert_eq!(listed.len(), CLIENT_OUTBOX_MAX_LISTED_CLIENTS_V1);
+        assert_eq!(listed[0].client_id, format!("computer-{:016}", 19));
+        // A read a link time later forgets every computer that stopped.
+        let later = HOUR + 19 + CLIENT_OUTBOX_LINK_TTL_MS_V1;
+        store
+            .client_outbox_read(&read(LAPTOP, 0, &["message"]), "epoch-a", later)
+            .await
+            .unwrap();
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM client_outbox_clients")
+            .fetch_one(&store.pool)
+            .await
+            .unwrap();
+        assert_eq!(count, 1);
     }
 
     #[tokio::test]

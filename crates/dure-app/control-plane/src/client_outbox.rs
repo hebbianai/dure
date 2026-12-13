@@ -16,16 +16,16 @@ use std::fmt::Write as _;
 use std::time::Duration;
 
 use dure_app::{
-    AgentIdV1, CLIENT_OUTBOX_MAX_WAIT_MS_V1, CLIENT_OUTBOX_SCHEMA_VERSION_V1,
-    ClientOutboxContentV1, ClientOutboxReadRequestV1, ClientOutboxRecipientV1,
-    ClientOutboxSendRefusalV1, ClientOutboxSendRequestV1, ClientOutboxSenderV1,
-    ClientOutboxSettleRequestV1, DomainStore, DomainStoreErrorV1,
+    CLIENT_OUTBOX_MAX_WAIT_MS_V1, CLIENT_OUTBOX_SCHEMA_VERSION_V1, ClientOutboxContentV1,
+    ClientOutboxReadRequestV1, ClientOutboxRecipientV1, ClientOutboxSendRefusalV1,
+    ClientOutboxSendRequestV1, ClientOutboxSenderV1, ClientOutboxSettleRequestV1, DomainStore,
+    DomainStoreErrorV1,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::agent_runtime_session_lookup::session_agent;
-use crate::{BackendDispatchError, BackendFailureDispositionV1, ServiceState, now_ms, valid_token};
+use crate::caller_agent_claim::CallerAgentClaimV1;
+use crate::{BackendDispatchError, BackendFailureDispositionV1, ServiceState, now_ms};
 
 pub(crate) const SEND: &str = "client_outbox.send";
 pub(crate) const STATUS: &str = "client_outbox.status";
@@ -37,26 +37,6 @@ pub(crate) const SETTLE: &str = "client_outbox.settle";
 /// may: the longest wait it may ask for.
 pub(crate) const READ_WAIT: Duration = Duration::from_millis(CLIENT_OUTBOX_MAX_WAIT_MS_V1);
 
-/// What the sending process says about itself: the Agent it runs as (a Chat
-/// agent's `DURE_AGENT_ID`) or the exact Session it runs in. Like a tracked
-/// message's sender it is a claim, not an authenticated identity: every
-/// process here runs as this backend's one user.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct SenderClaimV1 {
-    #[serde(default)]
-    agent_id: Option<AgentIdV1>,
-    #[serde(default)]
-    session: Option<SenderSessionV1>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct SenderSessionV1 {
-    session_id: String,
-    workspace_id: String,
-}
-
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct SendBodyV1 {
@@ -65,7 +45,7 @@ struct SendBodyV1 {
     client_id: Option<String>,
     recipient: ClientOutboxRecipientV1,
     content: ClientOutboxContentV1,
-    sender: SenderClaimV1,
+    sender: CallerAgentClaimV1,
 }
 
 #[derive(Deserialize)]
@@ -147,28 +127,18 @@ async fn send(state: &ServiceState, body: SendBodyV1) -> Result<Value, BackendDi
     }
 }
 
-/// The agent that sends: the claimed Agent when this backend has it,
-/// otherwise the one Agent bound to the claimed Session. A process that is
-/// neither sends nothing.
+/// The agent that sends: the one the sending process claims to run as, when
+/// this backend has it (`CallerAgentClaimV1`). A process that names no such
+/// agent sends nothing. The body has no other field that names a sender.
 async fn sender(
     state: &ServiceState,
-    claim: SenderClaimV1,
+    claim: CallerAgentClaimV1,
 ) -> Result<ClientOutboxSenderV1, BackendDispatchError> {
     let unknown = || {
         BackendDispatchError::terminal("client_outbox_sender_unknown")
             .with_message("only an agent of this backend can leave a message for a computer")
     };
-    let agent_id = match (claim.agent_id, claim.session) {
-        (Some(agent_id), _) => agent_id,
-        (None, Some(session))
-            if valid_token(&session.session_id) && valid_token(&session.workspace_id) =>
-        {
-            session_agent(state, &session.session_id, &session.workspace_id)
-                .await
-                .ok_or_else(unknown)?
-        }
-        _ => return Err(unknown()),
-    };
+    let agent_id = claim.agent(state).await.ok_or_else(unknown)?;
     let record = state
         .store
         .agent(&agent_id)
@@ -212,9 +182,9 @@ fn refused(refusal: ClientOutboxSendRefusalV1) -> BackendDispatchError {
         ClientOutboxSendRefusalV1::NoLinkedClient => error.with_message(
             "no computer that uses this backend takes messages from it; the person turns messages on for this host on their computer",
         ),
-        ClientOutboxSendRefusalV1::ClientAmbiguous(clients) => error
-            .with_message("several computers take messages from this backend; name one")
-            .with_details(json!({ "clients": clients })),
+        ClientOutboxSendRefusalV1::ClientAmbiguous => {
+            error.with_message("several computers take messages from this backend; name one")
+        }
         ClientOutboxSendRefusalV1::ClientUnknown => {
             error.with_message("no linked computer has that ID")
         }
