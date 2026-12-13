@@ -13,6 +13,7 @@ import { t } from "@/lib/i18n";
 import { useChannelsView } from "@/lib/team/channelsViewStore";
 import { useComposerDrafts } from "@/lib/team/composerDrafts";
 import { createFakeTeamHost, type FakeOrganization } from "@/lib/team/client/fakeTeamClient";
+import type { TeamWatched } from "@/lib/team/client/contract";
 import type { TeamClient } from "@/lib/team/client/teamClient";
 
 vi.mock("@/components/agents/chat/AgentChatVirtualTimeline", () => ({
@@ -68,9 +69,24 @@ const settle = (ms = 25) => act(async () => void (await new Promise((done) => se
 async function view(change: (client: TeamClient) => Partial<TeamClient> = () => ({})) {
 	const organization = harbor();
 	const host = createFakeTeamHost([organization]);
-	const client: TeamClient = { ...host.client, ...change(host.client) };
-	const app = (main: boolean) => (
-		<TeamClientSource client={client}>
+	let listed = [ORG];
+	const told = new Set<(watched: TeamWatched) => void>();
+	const client: TeamClient = {
+		...host.client,
+		workspaces: async () => listed.map(() => organization.workspace),
+		watch: (id, onWatched) => {
+			told.add(onWatched);
+			const stop = host.client.watch(id, onWatched);
+			return () => {
+				told.delete(onWatched);
+				stop();
+			};
+		},
+		...change(host.client),
+	};
+	// `anew` is another client over the same host, as after an off and on.
+	const app = (main: boolean, anew?: object) => (
+		<TeamClientSource client={anew ? { ...client } : client}>
 			<TeamChannelsPane />
 			{main && <TeamChannelsMain />}
 		</TeamClientSource>
@@ -80,6 +96,14 @@ async function view(change: (client: TeamClient) => Partial<TeamClient> = () => 
 	await open("plans");
 	return {
 		host,
+		/** The device lists these now, as after the person was removed from one
+		 * or joined it again. */
+		list: async (next: string[]) => {
+			listed = next;
+			for (const tell of told) act(() => tell({ gap: true, events: [], removed: true }));
+			if (told.size === 0) rerender(app(true, {}));
+			await settle(40);
+		},
 		/** Another tab, and back: the whole view goes meanwhile. */
 		away: async () => {
 			rerender(app(false));
@@ -215,5 +239,51 @@ describe("what a person is still writing", () => {
 		await open("plans");
 		expect(screen.queryByText(t("team.notice.denied"))).toBeNull();
 		expect(useComposerDrafts.getState().drafts.size).toBe(0);
+	});
+
+	it("goes on at its end, where the field came back and was not clicked in", async () => {
+		await view();
+		await type("half a thought");
+		await open("random");
+		await open("plans");
+		await press(screen.getByRole("button", { name: t("team.composer.mention") }));
+		expect(composer().value).toBe("half a thought @");
+		expect(composer().selectionStart).toBe("half a thought @".length);
+	});
+
+	it("is told nothing late of a notice it left behind", async () => {
+		let answer = () => {};
+		await view((client) => ({
+			command: async (organization, command) =>
+				command.do === "post"
+					? { refused: { reason: "too_many_unsent", count: 3 } }
+					: client.command(organization, command),
+			tryAllAgain: async () => {
+				await new Promise<void>((done) => {
+					answer = done;
+				});
+				return { refused: { reason: "too_many_unsent", count: 3 } };
+			},
+		}));
+		await write("one too many");
+		await press(screen.getByRole("button", { name: t("team.unsent.tryAllAgain") }));
+		await type("");
+		await open("random");
+		answer();
+		await settle();
+		expect(useComposerDrafts.getState().drafts.size).toBe(0);
+	});
+
+	it("goes with its workspace, and no other's does", async () => {
+		const { list } = await view();
+		await type("half a thought");
+		await list([]);
+		expect(useComposerDrafts.getState().drafts.size).toBe(0);
+		await list([ORG]);
+		await open("plans");
+		expect(composer().value).toBe("");
+		await type("another one");
+		await list([ORG]);
+		expect(composer().value).toBe("another one");
 	});
 });

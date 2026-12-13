@@ -21,6 +21,7 @@ import {
 	type TeamClientStore,
 } from "@/lib/team/client/teamClientStore";
 import { choiceToShow, useChannelsView } from "@/lib/team/channelsViewStore";
+import { useComposerDrafts } from "@/lib/team/composerDrafts";
 import { conversationOf } from "@/lib/team/teamModel";
 
 const NOTHING_HELD: TeamClientState = { workspaces: new Map(), read: false };
@@ -65,6 +66,10 @@ export function TeamClientSource({
 		[store],
 	);
 	const state = useSyncExternalStore(subscribe, getState);
+	// Until the device listed its workspaces, none is known to be missing.
+	useEffect(() => {
+		if (state.read) useComposerDrafts.getState().joined(state.workspaces);
+	}, [state.read, state.workspaces]);
 	// The people are those of the workspace the view shows (`useChannelsSelection`).
 	const organization = useChannelsView((view) => {
 		const choice = choiceToShow(view, (id, conversation) => {

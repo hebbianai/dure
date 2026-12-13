@@ -69,6 +69,16 @@ export function TeamComposer({
 	const setNotice = (said: TeamNotice | undefined) => changeDraft({ notice: said });
 	useEffect(() => () => leave(here), [leave, here]);
 	const [caret, setCaret] = useState(0);
+	// A field that came back starts at its first letter: the person goes on
+	// where the words end. A click says where itself, after this.
+	const entered = useRef(false);
+	const enter = (input: HTMLTextAreaElement) => {
+		if (entered.current) return;
+		entered.current = true;
+		const end = input.value.length;
+		input.setSelectionRange(end, end);
+		setCaret(end);
+	};
 	const { organization } = useChannelsSelection();
 	const place = usePlaceNotice(conversation);
 	const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -216,10 +226,12 @@ export function TeamComposer({
 										variant="attention"
 										onClick={async () => {
 											const outcome = await settle(() => actions.tryAllAgain(organization.id));
-											if (outcome.taken) setNotice(undefined);
-											else if (outcome.notice.reason !== NOT_SENT) setNotice(outcome.notice);
+											const said = outcome.taken ? undefined : outcome.notice;
 											// Fewer are left than before: there is room for this one.
-											else setNotice((outcome.notice.count ?? 0) < (notice.count ?? 0) ? undefined : notice);
+											const room = (said?.count ?? 0) < (notice.count ?? 0);
+											const next = said?.reason !== NOT_SENT ? said : room ? undefined : notice;
+											// Closed or left behind meanwhile, it stays gone.
+											change(here, (now) => (now.notice ? { notice: next } : {}));
 										}}
 									>
 										{t("team.unsent.tryAllAgain")}
@@ -286,6 +298,7 @@ export function TeamComposer({
 					setDraft(value);
 					palette.restart();
 				},
+				onFocus: (event) => enter(event.currentTarget),
 				onSelect: (event) => setCaret(event.currentTarget.selectionStart),
 				onKeyDown: palette.onKeyDown,
 				...broughtFiles<HTMLTextAreaElement>(pick),
@@ -318,12 +331,12 @@ export function TeamComposer({
 							title={t("team.composer.mention")}
 							onClick={() => {
 								const input = inputRef.current;
+								input?.focus();
 								const at = input?.selectionStart ?? draft.length;
 								const before = draft.slice(0, at);
 								const insert = before && !/\s$/.test(before) ? " @" : "@";
 								setDraft(before + insert + draft.slice(at));
 								pendingCaret.current = at + insert.length;
-								input?.focus();
 							}}
 						>
 							<AtSign aria-hidden="true" />
