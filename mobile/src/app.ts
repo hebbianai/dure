@@ -1,6 +1,6 @@
 import { notificationPermission, sendLocalNotification } from "./notificationDelivery";
 import { createPushSync, pushSyncNote, type PushSyncState } from "./pushNotifications";
-import { activatedApproval, activatedRow, saidTheWhole, type PushActivation } from "./pushActivation";
+import { activatedApproval, activatedRow, alertActions, saidTheWhole, type PushActivation } from "./pushActivation";
 import type { RestSighting } from "@/lib/agents/agentIdle";
 import type { SpacesViewOptions } from "@/lib/spaces/spacesViewOptions";
 import { withKey, withoutKey } from "@/lib/state/orderedKeys";
@@ -2726,18 +2726,7 @@ export function startApp(root: HTMLElement): () => void {
    */
   async function syncAlertActions(): Promise<void> {
     try {
-      await ipc.pushAlertActions({
-        ownerCheck: state.settings.approvalBiometric,
-        details: state.settings.alertDetails,
-        approve: t("home.needsYou.approve"),
-        deny: t("home.needsYou.deny"),
-        more: t("notifications.push.approvalMore"),
-        failed: t("notifications.push.answer.failed"),
-        reply: t("home.needsYou.reply"),
-        send: t("chat.composer.send"),
-        placeholder: t("chat.composer.placeholder"),
-        replyFailed: t("notifications.push.reply.failed"),
-      });
+      await ipc.pushAlertActions(alertActions(state.settings));
     } catch {
       return;
     }

@@ -14,6 +14,7 @@ import type {
 } from "@/lib/agents/approvalRequest";
 import { type UnifiedRow, sourceOpenable } from "./allSessions";
 import type { NeedsYouCard } from "./homeProjection";
+import { t } from "./i18n";
 
 /** Rust `PushActivation`: the agent a tapped alert names. */
 export interface PushActivation {
@@ -54,6 +55,25 @@ export interface AlertActions {
 	readonly placeholder: string;
 	/** What the phone says when a reply from an alert did not land. */
 	readonly replyFailed: string;
+}
+
+/** The alert actions under these settings, in the app's language. */
+export function alertActions(settings: {
+	readonly approvalBiometric: boolean;
+	readonly alertDetails: boolean;
+}): AlertActions {
+	return {
+		ownerCheck: settings.approvalBiometric,
+		details: settings.alertDetails,
+		approve: t("home.needsYou.approve"),
+		deny: t("home.needsYou.deny"),
+		more: t("notifications.push.approvalMore"),
+		failed: t("notifications.push.answer.failed"),
+		reply: t("home.needsYou.reply"),
+		send: t("chat.composer.send"),
+		placeholder: t("chat.composer.placeholder"),
+		replyFailed: t("notifications.push.reply.failed"),
+	};
 }
 
 /**
