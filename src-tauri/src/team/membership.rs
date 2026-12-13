@@ -986,32 +986,6 @@ impl DeviceClient {
         Ok(pages)
     }
 
-    /// Whether the host's log still has the newest entry this app followed, in
-    /// its place. A reading asks only for what comes after it, so a host that
-    /// went back and has fewer entries now seems to have nothing new.
-    pub(super) fn host_has_our_newest(&self, kept: &Kept) -> Result<bool, Failed> {
-        let followed = self.followed(kept)?;
-        let head = lock(&followed).newest();
-        if head == LogHead::START {
-            return Ok(true);
-        }
-        let asked = Query::Members {
-            after: head.seq - 1,
-            superseded_after: 0,
-            limit: 1,
-        };
-        match self
-            .query::<Answer>(kept, &["members.v1"], &asked)?
-            .document
-        {
-            Answer::Members(page) => Ok(page.entries.first().is_some_and(|logged| {
-                logged.entry.statement.seq == head.seq
-                    && logged.entry.hash(&kept.joined().organization) == Some(head.hash)
-            })),
-            _ => Err(ClientError::Frame.into()),
-        }
-    }
-
     /// Starts the reading from the log kept beside the record, read again by
     /// the core's rules from the root key with what the record has seen: on
     /// first use, and again when another program saved it since. What it
@@ -1069,8 +1043,12 @@ impl DeviceClient {
             let reaches = known == LogHead::START || log.hash_at(known.seq) == Some(known.hash);
             (read.is_ok(), read.is_ok() && reaches)
         });
-        followed.own_beside = read.is_ok() && own_holds && (reaches || own_reaches);
-        if followed.own_beside {
+        // A stop between the cut and the record: the record still follows the
+        // app's own history, kept beside the log, and the next reading moves
+        // it onto the one the log holds.
+        let stopped = read.is_ok() && !reaches && own_holds && own_reaches;
+        followed.own_beside = stopped;
+        if stopped {
             followed.own = own_history;
         } else if read.is_err() || !reaches {
             // A kept log that does not read to its end with this build, or
@@ -1079,8 +1057,29 @@ impl DeviceClient {
             // entry. Nothing is saved over them until a log reaches it.
             log = MembershipLog::read_by(joined.person_key, progress.seen.clone());
             followed.kept.body.keep_through(0);
+        } else if let Some(own) = own_history.filter(|_| own_holds) {
+            // What the history the app left last lost is told again after a
+            // start, by the log it follows; nothing is sent for it.
+            let me = PersonRef {
+                principal: joined.principal.clone(),
+                person_key: joined.person_key,
+            };
+            let compared = Compared {
+                organization: &joined.organization,
+                root_key: &joined.root_key,
+                keys,
+                me: &me,
+                seen: &progress.seen,
+                followed_to: LogHead::START,
+                own: &own,
+                theirs: &followed.kept.body.entries,
+                beside: &[],
+            };
+            if let Decided::Parted { restored, .. } = compared.decide() {
+                followed.restored = Some(restored);
+            }
         }
-        followed.kept_short = !followed.own_beside && (read.is_err() || !reaches);
+        followed.kept_short = !stopped && (read.is_err() || !reaches);
         // A stop after the kept log's link was written and before the rest
         // of the record: what the log shows, and its newest entry, are saved
         // at once.

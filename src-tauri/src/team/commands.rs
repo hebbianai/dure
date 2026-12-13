@@ -46,6 +46,7 @@ use super::reading::{
 };
 use super::record::{Kept, Organizations};
 use super::watch::{WatchEnd, WatchNews, WatchStop, WatchedPage};
+use super::went_back::{LostAction, LostKind, Named, Restored, SendBack};
 
 #[path = "join_commands.rs"]
 mod join_commands;
@@ -77,6 +78,11 @@ const REMOVED: &str = "team_removed";
 /// log that does not hold: it shows this device another membership. The
 /// workspace stays (D0 11).
 const CONFLICT: &str = "team_membership_conflict";
+
+/// How many times a sender giving a host back what it lost tries again after
+/// the host was not reached, and how long it waits each time.
+const GIVE_BACK_TRIES: u32 = 5;
+const GIVE_BACK_PAUSE: Duration = Duration::from_secs(30);
 /// Too much is already under way for this organization.
 const BUSY: &str = "team_busy";
 /// What the command names is not there as the host shows it and the app
@@ -786,6 +792,9 @@ pub struct TeamState {
     answers: super::join_record::Sent,
     /// The joins this device runs as the joiner (D0 5.2-5.5).
     joins: super::join::JoinState,
+    /// The organizations whose host this device gives back what it lost now,
+    /// by id: one sender each (D0 4.7 rule 3).
+    giving_back: Arc<Mutex<HashSet<String>>>,
 }
 
 /// One call under way for an organization, until it is dropped.
@@ -857,7 +866,38 @@ impl TeamState {
             tokens: std::sync::atomic::AtomicU64::default(),
             answers: super::join_record::Sent::default(),
             joins: super::join::JoinState::default(),
+            giving_back: Arc::default(),
         }
+    }
+
+    /// Gives a host that went back what it lost, on its own clock and outside
+    /// any reading (D0 4.7 rule 3): one sender an organization, until the
+    /// newest decision has nothing left to give. A reading after each turn
+    /// decides what is left, or decides anew.
+    fn give_back(&self, device: Arc<Device>, kept: Kept) {
+        let organization = kept.id().to_owned();
+        if !lock(&self.giving_back).insert(organization.clone()) {
+            return;
+        }
+        let giving_back = Arc::clone(&self.giving_back);
+        std::thread::spawn(move || {
+            let mut failed = 0;
+            loop {
+                match device.client.send_back(&kept, Instant::now()) {
+                    Ok(SendBack::Done) => break,
+                    Ok(SendBack::Wait(delay)) => std::thread::sleep(delay),
+                    Ok(SendBack::Sent(_) | SendBack::Stopped) => {
+                        let _ = device.client.follow(&kept);
+                    }
+                    Err(_) if failed < GIVE_BACK_TRIES => {
+                        failed += 1;
+                        std::thread::sleep(GIVE_BACK_PAUSE);
+                    }
+                    Err(_) => break,
+                }
+            }
+            lock(&giving_back).remove(&organization);
+        });
     }
 
     /// This device's records. One that could not be made is tried again at
@@ -1214,6 +1254,79 @@ pub struct TeamPeople {
     /// neither, and the window keeps what it knew.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub membership_conflict: Option<bool>,
+    /// What the window tells about a host that went back (D0 4.1 rule 4),
+    /// while there is something to tell.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub restored: Option<TeamRestored>,
+}
+
+/// A host that went back, as a window is told it.
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TeamRestored {
+    /// What the host lost can't be told: the log this app kept does not
+    /// reach what it followed.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub cannot_tell: bool,
+    /// What the host lost that someone signed, as this app had it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub lost: Vec<TeamLost>,
+    /// This app gives the host back what it lost.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub sending: bool,
+    /// The host keeps no more of what this app set aside beside its log.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub set_aside_refused: bool,
+}
+
+/// One change the host lost.
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TeamLost {
+    pub kind: LostKind,
+    pub person: TeamNamed,
+    /// Who made it. None for a leave: its person made it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub by: Option<TeamNamed>,
+    /// What the window's person may do about it with the ordinary actions.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub action: Option<LostAction>,
+}
+
+/// Someone a lost change names.
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TeamNamed {
+    pub principal: String,
+    pub handle: String,
+    /// Their display name, when it is one a person can read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+impl TeamRestored {
+    fn of(restored: Restored) -> Self {
+        let named = |named: Named| TeamNamed {
+            principal: named.principal.as_str().to_owned(),
+            handle: named.handle,
+            name: Some(named.name).filter(|name| check_called(name).is_ok()),
+        };
+        Self {
+            cannot_tell: restored.cannot_tell,
+            lost: restored
+                .lost
+                .into_iter()
+                .map(|lost| TeamLost {
+                    kind: lost.kind,
+                    person: named(lost.person),
+                    by: lost.by.map(named),
+                    action: Some(lost.action).filter(|action| *action != LostAction::None),
+                })
+                .collect(),
+            sending: restored.sending,
+            set_aside_refused: restored.set_aside_refused,
+        }
+    }
 }
 
 /// Who is in `organization` and who has gone, by its log as the host has it
@@ -1230,7 +1343,11 @@ async fn people<R: Runtime>(
         let _flight = state.take_off(&organization)?;
         let device = state.device()?;
         let kept = device.kept(organization.as_str())?;
-        people_now(&device, &kept)
+        let told = people_now(&device, &kept)?;
+        if device.client.gives_back(&kept) {
+            state.give_back(Arc::clone(&device), kept);
+        }
+        Ok(told)
     })
     .await
 }
@@ -1252,13 +1369,9 @@ fn people_now(device: &Device, kept: &Kept) -> Result<TeamPeople, TeamError> {
     if reading == Reading::Removed {
         return Err(TeamError::code(REMOVED));
     }
-    let membership_conflict = match reading.shows_another() {
-        // Nothing new may be a host that went back. One that can't say now,
-        // as when every app comes back to it at once, is asked again: the
-        // window keeps what it shows meanwhile.
-        Some(false) => Some(!device.client.host_has_our_newest(kept)?),
-        other => other,
-    };
+    // Every reading asks for the newest entry this app holds again first:
+    // one that read on to the host's end found nothing went back.
+    let membership_conflict = reading.shows_another();
     let people = device.client.people(kept).map_err(TeamError::from)?;
     if people.is_empty() && membership_conflict != Some(true) {
         return Err(match reading {
@@ -1266,9 +1379,15 @@ fn people_now(device: &Device, kept: &Kept) -> Result<TeamPeople, TeamError> {
             _ => TeamError::code(HOST_ERROR),
         });
     }
+    let restored = device
+        .client
+        .restored(kept)
+        .map_err(TeamError::from)?
+        .map(TeamRestored::of);
     Ok(TeamPeople {
         people: people.into_iter().map(TeamPerson::of).collect(),
         membership_conflict,
+        restored,
     })
 }
 

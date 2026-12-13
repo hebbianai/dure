@@ -59,14 +59,16 @@ pub struct LostRow {
     pub action: LostAction,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub enum LostKind {
     Removal,
     Admission,
     Leave,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub enum LostAction {
     Remove,
     Invite,
@@ -327,6 +329,16 @@ pub enum SendBack {
 }
 
 impl DeviceClient {
+    /// Whether the newest decision about a host that went back still has
+    /// entries to give it.
+    pub fn gives_back(&self, kept: &Kept) -> bool {
+        self.followed(kept).is_ok_and(|followed| {
+            lock(&followed)
+                .sending()
+                .is_some_and(|sending| !sending.entries.is_empty())
+        })
+    }
+
     /// What the person is told about a host that went back, as the newest
     /// reading decided.
     pub fn restored(&self, kept: &Kept) -> Result<Option<Restored>, Failed> {

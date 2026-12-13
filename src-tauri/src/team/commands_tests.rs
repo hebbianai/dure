@@ -7,7 +7,8 @@ use super::super::keys::KeysError;
 use super::super::keystore::KeystoreError;
 use super::super::record::RecordError;
 use super::super::test_host::{
-    client, opens, page, refused, revoked, unreachable, Organization, TestHost, OWNER, THEO,
+    client, exactly, opens, page, refused, revoked, unreachable, Organization, TestHost, OWNER,
+    THEO,
 };
 use super::super::watch::Waited;
 use super::*;
@@ -548,10 +549,7 @@ fn who_is_in_is_read_to_the_hosts_end_each_time_a_window_asks() {
     let mut organization = Organization::new();
     let host = TestHost::new(
         &organization.member.organizations,
-        [
-            opens(1, page(&organization.log)),
-            opens(2, page(&organization.log[1..])),
-        ],
+        [opens(1, page(&organization.log))],
     );
     let device = device(&organization, &host);
     let kept = organization.member.kept.clone();
@@ -576,7 +574,6 @@ fn who_is_in_is_read_to_the_hosts_end_each_time_a_window_asks() {
     let mina = *organization.owner.1.device();
     organization.certify("prn-mina", mina, "organization.member", "mina");
     host.then(opens(3, page(&organization.log[read..])));
-    host.then(opens(4, page(&organization.log[read..])));
     let after = asked().unwrap();
     assert_eq!(after.len(), 3);
     let named = after.iter().find(|(id, _)| id == "prn-mina").unwrap();
@@ -586,28 +583,43 @@ fn who_is_in_is_read_to_the_hosts_end_each_time_a_window_asks() {
     host.then(unreachable());
     assert_eq!(asked(), Err(TeamError::unreachable()));
     host.then(opens(5, page(&[])));
-    host.then(opens(6, page(&organization.log[read..])));
     assert_eq!(asked().unwrap(), after);
 }
 
 /// A window is told when the host shows another membership than this app
-/// followed, and when it does no longer. A log that stops at an entry that
-/// does not hold shows neither, and is said to be neither.
+/// followed, and when it does no longer; and what a host that went back
+/// lost (D0 4.1 rule 4). Every reading asks for the newest entry the app
+/// holds again, so an app that stays open finds it too.
 #[test]
 fn a_window_is_told_whether_the_host_shows_another_membership() {
     let mut organization = Organization::new();
     let mina = *organization.owner.1.device();
     organization.certify("prn-mina", mina, "organization.member", "mina");
     let whole = organization.log.clone();
-    organization.certify("prn-bob", mina, "organization.member", "bob");
-    let mut past = organization.log.clone();
-    past.push(organization.next(organization.removal_of("prn-bob", mina)));
+    let two = dure_team::identity::LogHead {
+        seq: 2,
+        hash: whole[1].hash(organization.id()).unwrap(),
+    };
+    // Another entry where Mina's is: Bob let in.
+    let other = organization.signed_by(
+        &organization.owner.1,
+        *organization.owner.1.person(),
+        two,
+        dure_team::identity::Change::Member {
+            by: PrincipalId::new(OWNER).unwrap(),
+            member: dure_team::identity::Member {
+                principal: PrincipalId::new("prn-bob").unwrap(),
+                person_key: dure_team::identity::PublicKey::from_bytes([9; 32]).unwrap(),
+                role: dure_team::id::RoleName::new("organization.member").unwrap(),
+                handle: dure_team::id::Handle::new("bob").unwrap(),
+                display_name: "bob".into(),
+            },
+        },
+    );
     let host = TestHost::new(&organization.member.organizations, []);
     let mut hellos = 0;
-    // What the host serves to each question: what comes after the newest
-    // entry this app has, and, where that held, that entry itself; nothing
-    // more while it is `gone`.
     let gone = std::cell::Cell::new(false);
+    // Each page goes to one question, in order.
     let mut asked = |served: &[Value]| {
         for page in served {
             hellos += 1;
@@ -617,38 +629,41 @@ fn a_window_is_told_whether_the_host_shows_another_membership() {
             host.then(unreachable());
         }
         let asked = people_now(&device(&organization, &host), &organization.member.kept);
-        asked.map(|told| (told.people.len(), told.membership_conflict))
+        asked.map(|told| (told.people.len(), told.membership_conflict, told.restored))
     };
-    let (none, third) = (page(&[]), page(&whole[2..]));
-    assert_eq!(
-        asked(&[page(&whole), third.clone()]),
-        Ok((3, Some(false))),
-        "as it followed it"
-    );
-    assert_eq!(asked(&[none.clone(), third.clone()]), Ok((3, Some(false))));
-    // The app stays open and the host goes back to before Mina: it has
-    // nothing after her entry, nor her entry.
-    assert_eq!(asked(&[none.clone(), none.clone()]), Ok((3, Some(true))));
-    // It went on from there with another entry in that place.
-    assert_eq!(
-        asked(&[none.clone(), page(&whole[1..2])]),
-        Ok((3, Some(true)))
-    );
+    let told = |people, conflict| Ok((people, Some(conflict), None));
+    assert_eq!(asked(&[page(&whole)]), told(3, false), "as it followed it");
+    assert_eq!(asked(&[page(&[])]), told(3, false));
+    // The app stays open and the host goes back to before Mina: it lacks her
+    // entry, and its log from the first entry ends before it. Nobody is named
+    // by it, and the window keeps who it shows; the app gives it back.
+    let (people, conflict, restored) = asked(&[exactly(page(&[])), page(&whole[..2])]).unwrap();
+    assert_eq!((people, conflict), (0, Some(true)));
+    assert!(restored.unwrap().sending);
+    // It went on from there with another entry in her place: the app
+    // follows that, and tells what it lost.
+    let (people, conflict, restored) = asked(&[page(&[whole[1].clone(), other.clone()])]).unwrap();
+    assert_eq!((people, conflict), (3, Some(false)));
+    let lost = restored.unwrap().lost;
+    assert_eq!(lost.len(), 1);
+    assert_eq!(lost[0].person.handle, "mina");
     // It can't say now: nothing is told, and the window asks again.
     gone.set(true);
-    assert_eq!(asked(std::slice::from_ref(&none)), Err(TeamError::unreachable()));
+    assert_eq!(asked(&[]), Err(TeamError::unreachable()));
     gone.set(false);
-    // It has the entry again.
-    assert_eq!(asked(&[none, third.clone()]), Ok((3, Some(false))));
-    // The app starts again while the host is back before Mina. Nobody is
-    // named by a log this process did not follow to its end, and the window
-    // is told why all the same.
+    // It has the first copy again: the app follows it once more.
+    let (people, conflict, _) = asked(&[page(&whole[2..]), page(&whole)]).unwrap();
+    assert_eq!((people, conflict), (3, Some(false)));
+    // The app starts again while the host is back before Mina. Its first
+    // question asks from the first entry, for the certificates it lacks.
+    // Nobody is named by a log this process did not follow to its end, and
+    // the window is told why all the same.
     quit(&organization.member.organizations);
-    assert_eq!(asked(&[page(&whole[..2])]), Ok((0, Some(true))));
+    let (people, conflict, _) = asked(&[page(&whole[..2])]).unwrap();
+    assert_eq!((people, conflict), (0, Some(true)));
     quit(&organization.member.organizations);
-    assert_eq!(asked(&[page(&whole), third]), Ok((3, Some(false))));
-    // One past a gap is another history too.
-    assert_eq!(asked(&[page(&past[4..])]), Ok((3, Some(true))));
+    let (people, conflict, _) = asked(&[page(&whole)]).unwrap();
+    assert_eq!((people, conflict), (3, Some(false)));
 }
 
 /// What a page's own read finds in conflict reaches every window that

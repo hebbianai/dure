@@ -11,9 +11,9 @@ mod chained;
 mod client;
 mod command;
 pub(crate) mod commands;
+mod held;
 #[cfg(all(test, unix))]
 mod e2e_tests;
-mod held;
 pub(crate) mod hosting;
 mod join;
 mod join_record;
