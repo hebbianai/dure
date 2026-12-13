@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { TeamChannelsMain } from "@/components/team/TeamChannelsMain";
@@ -59,18 +59,25 @@ const settle = (ms = 20) =>
 /** The view over two workspaces, `first` of them listed. `list` has the
  * device list others instead, as when the person was removed from one or a
  * join ended: never a choice of theirs. */
-async function view(first: readonly string[]) {
+async function view(first: readonly string[], { late: lateList }: { late?: string } = {}) {
 	const workspaces = [workspace("org-a", "harbor"), workspace("org-b", "cove")];
 	const host = createFakeTeamHost(workspaces);
 	const told = new Map<string, (watched: TeamWatched) => void>();
 	let listed = first;
+	const asked: [organization: string, read: string][] = [];
 	/** The conversations as the host listed them last. */
 	let conversations: readonly string[] = [];
 	/** Held, what the watch tells waits: a host's answer can come first. */
 	let late: (() => void)[] | undefined;
+	let listNow = () => {};
+	const listing = new Promise<void>((resolve) => {
+		listNow = resolve;
+	});
 	const client: TeamClient = {
 		...host.client,
 		query: async (organization, query) => {
+			asked.push([organization, query.read]);
+			if (organization === lateList && query.read === "conversations") await listing;
 			const answer = await host.client.query(organization, query);
 			if ("answer" in answer && answer.answer === "conversations")
 				conversations = answer.items.map((each) => each.conversation.id);
@@ -88,10 +95,10 @@ async function view(first: readonly string[]) {
 			});
 		},
 	};
-	const app = (sidebar: boolean) => (
+	const app = (sidebar: boolean, main = true) => (
 		<TeamClientSource client={client}>
 			{sidebar && <TeamChannelsPane />}
-			<TeamChannelsMain />
+			{main && <TeamChannelsMain />}
 		</TeamClientSource>
 	);
 	const { rerender } = render(app(true));
@@ -105,6 +112,21 @@ async function view(first: readonly string[]) {
 			rerender(app(false));
 			rerender(app(true));
 			await settle();
+		},
+		/** The whole view closed, and opened when told. */
+		close: () => {
+			rerender(app(false, false));
+			return async () => {
+				rerender(app(true));
+				await settle();
+			};
+		},
+		/** What was asked of which host. */
+		asked,
+		/** The workspace whose list came late gives it. */
+		listLate: async () => {
+			listNow();
+			await settle(40);
 		},
 		conversations: () => conversations,
 		holdWatch() {
@@ -141,8 +163,8 @@ async function view(first: readonly string[]) {
 		},
 		/** Which conversations were read, in order. */
 		read: () =>
-			vi.mocked(client.command).mock.calls.flatMap(([, command]) =>
-				command.do === "mark_read" ? [command.conversation] : [],
+			vi.mocked(client.command).mock.calls.flatMap(([organization, command]) =>
+				command.do === "mark_read" ? [[organization, command.conversation] as const] : [],
 			),
 		sent: (what: string) =>
 			vi.mocked(client.command).mock.calls.flatMap(([to, command]) => (command.do === what ? [to] : [])),
@@ -174,13 +196,45 @@ describe("when the view goes to another workspace by itself", () => {
 	});
 
 	it("opens no thread there by the number of one open before", async () => {
-		const { list } = await view(["org-a", "org-b"]);
+		const { list, asked } = await view(["org-a", "org-b"]);
 		fireEvent.click(screen.getByRole("button", { name: new RegExp(t("team.thread.replies.one")) }));
 		await settle();
 		const reply = () => screen.queryByPlaceholderText(t("team.composer.replyPlaceholder"));
 		expect(reply()).toBeTruthy();
 		await list(["org-b"]);
 		expect(heading()).toBe("cove-general");
+		expect(reply()).toBeNull();
+		// Not for a moment: its host is asked for no thread.
+		expect(asked).not.toContainEqual(["org-b", "thread"]);
+	});
+
+	it("has closed the new channel's field left behind when the person comes back", async () => {
+		await view(["org-a", "org-b"]);
+		fireEvent.click(screen.getByRole("button", { name: t("team.sidebar.createChannel") }));
+		expect(channelName()).toBeTruthy();
+		choose("org-b");
+		await settle();
+		choose("org-a");
+		await settle();
+		expect(heading()).toBe("harbor-general");
+		expect(channelName()).toBeNull();
+	});
+
+	it("closes the thread where the conversation it is in is chosen again", async () => {
+		await view(["org-a"]);
+		const reply = () => screen.queryByPlaceholderText(t("team.composer.replyPlaceholder"));
+		const open = async () => {
+			fireEvent.click(screen.getByRole("button", { name: new RegExp(t("team.thread.replies.one")) }));
+			await settle();
+			expect(reply()).toBeTruthy();
+		};
+		await open();
+		// In the sidebar: the thread names its channel too.
+		const sidebar = within(screen.getByRole("navigation", { name: t("team.title") }));
+		fireEvent.click(sidebar.getByRole("button", { name: /harbor-general/ }));
+		expect(reply()).toBeNull();
+		await open();
+		choose("org-a");
 		expect(reply()).toBeNull();
 	});
 
@@ -372,6 +426,54 @@ describe("what the person chose, and is not listed yet", () => {
 		expect(heading()).toBe("cove-general");
 	});
 
+	it("opens first where the app starts with it, though another workspace lists before", async () => {
+		act(() => useChannelsView.getState().selectConversation(conversationKey("org-b", "general")));
+		const { listLate, read } = await view(["org-a", "org-b"], { late: "org-b" });
+		// Harbor is there already, and no one asked for it.
+		expect(screen.queryByRole("heading", { level: 1, name: "harbor-general" })).toBeNull();
+		await listLate();
+		expect(heading()).toBe("cove-general");
+		expect(read().filter(([organization]) => organization === "org-a")).toEqual([]);
+	});
+
+	it("waits no longer where the view was closed meanwhile", async () => {
+		const { host, hold, close } = await view(["org-a"]);
+		await create("random");
+		await toGeneral();
+		vi.useFakeTimers({ shouldAdvanceTime: true });
+		try {
+			const arrive = hold("create_channel");
+			await create("plans");
+			await act(async () => arrive[0]({ reply: "conversation", id: "cnv-later" }));
+			const reopen = close();
+			await act(() => vi.advanceTimersByTimeAsync(CHOICE_WAITS_MS));
+			await reopen();
+			fireEvent.change(writing("harbor-general"), { target: { value: "half a thought" } });
+			act(() => {
+				host.act("org-a", "prn-me", { do: "create_channel", name: "plans", visibility: "open", clientId: "later" });
+				host.restartLog("org-a");
+			});
+			await settle(40);
+			expect(screen.getByRole("button", { name: /plans/ })).toBeTruthy();
+			untouched();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("gives way to what is asked for after it", async () => {
+		const { hold, list } = await view(["org-a"]);
+		await create("random");
+		await toGeneral();
+		choose("org-b");
+		const arrive = hold("open_dm");
+		await startDm("harbor");
+		await list(["org-a", "org-b"]);
+		expect(heading()).toBe("harbor-general");
+		await act(async () => arrive[0]({ reply: "conversation", id: "cnv-random" }));
+		expect(useChannelsView.getState().awaited?.organization).toBe("org-a");
+	});
+
 	it("moves no one meanwhile, also when another workspace comes to be listed first", async () => {
 		for (const waits of ["a workspace", "a conversation"]) {
 			const { list } = await view(["org-b"]);
@@ -510,6 +612,40 @@ describe("an answer that comes after the person went to another workspace", () =
 		expect(heading()).toBe("harbor-general");
 		// It was made all the same: its field is done with.
 		expect(channelName()).toBeNull();
+	});
+
+	it("opens the last of two asked for, whichever host's answer comes first", async () => {
+		for (const order of [[0, 1], [1, 0]]) {
+			const { hold, conversations } = await view(["org-a"]);
+			await create("random");
+			const random = conversations().find((id) => id !== "general") ?? "";
+			await toGeneral();
+			const arrive = hold("create_channel");
+			const dm = hold("open_dm");
+			await create("plans");
+			await startDm("harbor");
+			const answers = [
+				() => arrive[0]({ reply: "conversation", id: "general" }),
+				() => dm[0]({ reply: "conversation", id: random }),
+			];
+			for (const which of order) await act(async () => answers[which]());
+			await settle();
+			expect(heading(), String(order)).toBe("random");
+			cleanup();
+			useChannelsView.setState(useChannelsView.getInitialState(), true);
+		}
+	});
+
+	it("closes no field opened anew in the same workspace since", async () => {
+		const { hold } = await view(["org-a"]);
+		const arrive = hold("create_channel");
+		await create("plans");
+		fireEvent.keyDown(channelName() ?? document.body, { key: "Escape" });
+		expect(channelName()).toBeNull();
+		fireEvent.click(screen.getByRole("button", { name: t("team.sidebar.createChannel") }));
+		fireEvent.change(channelName() ?? document.body, { target: { value: "harbor-news" } });
+		await act(async () => arrive[0]({ reply: "conversation", id: "general" }));
+		expect(channelName()?.value).toBe("harbor-news");
 	});
 
 	it("opens nothing where the view went elsewhere by itself, also once the workspace is back", async () => {

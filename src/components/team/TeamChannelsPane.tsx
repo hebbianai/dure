@@ -1,5 +1,5 @@
 import { Check, ChevronsUpDown, Hash, Lock, Plus } from "lucide-react";
-import { type ReactNode, useId, useMemo, useState } from "react";
+import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
 import { SidebarScrollArea } from "@/components/ui/scroll-area";
 import { useTeamChannels } from "@/components/team/TeamChannelsContext";
 import { TeamAvatar } from "@/components/team/TeamAvatar";
@@ -22,7 +22,7 @@ import {
 	type TeamListedConversation,
 	type TeamNotice,
 } from "@/lib/team/teamModel";
-import { unmoved, useChannelsView } from "@/lib/team/channelsViewStore";
+import { unmoved } from "@/lib/team/channelsViewStore";
 import { organizationControls } from "@/lib/team/grantedControls";
 import { teamPrincipalLine } from "@/lib/team/principalLine";
 import { settle } from "@/lib/team/teamNotices";
@@ -200,6 +200,14 @@ function NewChannelField({
 	const [clientId] = useState(() => crypto.randomUUID());
 	const [busy, setBusy] = useState(false);
 	const [notice, setNotice] = useState<TeamNotice>();
+	// Closed meanwhile, another field may be open in its place: that one stays.
+	const open = useRef(false);
+	useEffect(() => {
+		open.current = true;
+		return () => {
+			open.current = false;
+		};
+	}, []);
 	const create = async () => {
 		const trimmed = name.trim();
 		if (!trimmed || busy) return;
@@ -213,8 +221,9 @@ function NewChannelField({
 			}),
 		);
 		setBusy(false);
-		if (outcome.taken) onCreated(outcome.conversation, here());
-		else setNotice(outcome.notice);
+		if (!outcome.taken) return setNotice(outcome.notice);
+		if (open.current) onClose();
+		onCreated(outcome.conversation, here());
 	};
 	return (
 		<form
@@ -368,9 +377,6 @@ export function TeamChannelsPane({
 									organization={organization.id}
 									onClose={() => setCreatingChannel(false)}
 									onCreated={(conversation, here) => {
-										// Made: its field is done with, not one opened elsewhere since.
-										if (useChannelsView.getState().creatingChannel === organization.id)
-											setCreatingChannel(false);
 										if (here) select(conversation);
 									}}
 								/>
