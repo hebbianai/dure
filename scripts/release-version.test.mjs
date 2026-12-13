@@ -5,6 +5,8 @@ import { afterEach, describe, expect, test } from "vitest";
 import {
   VERSION_FILES,
   bump,
+  compareVersions,
+  laterVersion,
   readUnifiedVersion,
   readVersion,
   writeVersion,
@@ -79,4 +81,16 @@ describe("release version single-source", () => {
     // package.json의 name 필드 뒤 version만 바뀌었는지
     expect(readVersion(VERSION_FILES[0], root)).toBe("0.4.0");
   });
+});
+
+test("compares plain versions by number, and picks the later of two", () => {
+  expect(compareVersions("0.2.99", "0.2.120")).toBeLessThan(0);
+  expect(compareVersions("0.3.0", "0.2.120")).toBeGreaterThan(0);
+  expect(compareVersions("0.2.119", "0.2.119")).toBe(0);
+  expect(laterVersion("0.2.119", "0.2.120")).toBe("0.2.120");
+  expect(laterVersion("0.2.120", "0.2.99")).toBe("0.2.120");
+  expect(laterVersion("0.2.119", null)).toBe("0.2.119");
+  expect(laterVersion("0.2.119", "")).toBe("0.2.119");
+  expect(() => laterVersion("0.2.119", "v0.2.120")).toThrow("not a plain semver");
+  expect(() => laterVersion("main", null)).toThrow("not a plain semver");
 });

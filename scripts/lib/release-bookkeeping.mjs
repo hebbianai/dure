@@ -12,6 +12,7 @@ import {
 import {
 	VERSION_FILES,
 	bump,
+	compareVersions,
 	parseVersion,
 	readUnifiedVersion,
 	readVersionText,
@@ -30,7 +31,7 @@ function git(root, ...args) {
 /** Validate a reserved immutable version-only tag with the Cargo inventory its
  * own source declares, then project only its version onto current source with
  * main's inventory. Never copy a historical file snapshot onto newer main. */
-export function planReleaseBookkeeping({ root, tag, tagSha }) {
+export function planReleaseBookkeeping({ root, tag, tagSha, releaseTags = [] }) {
 	root = realpathSync(root);
 	if (!/^v\d+\.\d+\.\d+$/.test(tag))
 		throw new Error("release_bookkeeping_tag_invalid");
@@ -46,7 +47,23 @@ export function planReleaseBookkeeping({ root, tag, tagSha }) {
 	const readTag = (sha, file) => git(root, "show", `${sha}:${file}`);
 	const prior = JSON.parse(readTag(parent, "package.json")).version;
 	const next = tag.slice(1);
-	if (bump(prior, "patch") !== next && bump(prior, "minor") !== next)
+	// A release steps from its source's version, or from the newest published
+	// release when main's version lines were still behind it (#1598). That
+	// release is a tag between the two, among the canonical repository's tags
+	// (`releaseTags`), not this checkout's.
+	const between = releaseTags
+		.filter((name) => /^v\d+\.\d+\.\d+$/.test(name))
+		.map((name) => name.slice(1))
+		.filter(
+			(version) =>
+				compareVersions(prior, version) < 0 &&
+				compareVersions(version, next) < 0,
+		);
+	if (
+		![prior, ...between].some(
+			(from) => bump(from, "patch") === next || bump(from, "minor") === next,
+		)
+	)
 		throw new Error("release_bookkeeping_transition_invalid");
 	for (const file of VERSION_FILES) {
 		if (

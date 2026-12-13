@@ -24,6 +24,8 @@ export interface ActionErrorPresentation {
 	readonly message: string;
 	/** The raw backend token, kept when it is not already the message. */
 	readonly detail?: string;
+	/** When the action failed, where that is known. */
+	readonly atMs?: number;
 }
 
 export function presentActionError(raw: string): ActionErrorPresentation {

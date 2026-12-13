@@ -13,6 +13,7 @@ import { normalizeFullCommitSha } from "./release-gate.mjs";
 import {
   VERSION_FILES,
   bump,
+  laterVersion,
   readUnifiedVersion,
   writeVersion,
 } from "./release-version.mjs";
@@ -198,6 +199,9 @@ export function prepareReleaseCandidate({
   baseSha: baseInput,
   bumpKind,
   outputDirectory,
+  // The newest published release, from the release's admission, or null. The
+  // next version follows it when main's version lines are still behind it.
+  publishedVersion = null,
   root = process.cwd(),
   updateLocks = updateCargoLocks,
 }) {
@@ -244,7 +248,7 @@ export function prepareReleaseCandidate({
   mkdirSync(artifactRoot, { recursive: true });
 
   const currentVersion = readUnifiedVersion(repositoryRoot);
-  const version = bump(currentVersion, bumpKind);
+  const version = bump(laterVersion(currentVersion, publishedVersion), bumpKind);
   for (const file of VERSION_FILES) {
     writeVersion(file, version, repositoryRoot);
   }

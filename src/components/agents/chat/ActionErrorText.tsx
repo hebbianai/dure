@@ -1,21 +1,34 @@
 import type { ActionErrorPresentation } from "@/lib/agents/chat/actionErrorPresentation";
+import { currentLang } from "@/lib/i18n";
+import { clockTimeLabel } from "@/lib/ui/clockTime";
 import { cn } from "@/lib/utils";
 
-/** An action's error as words, with the raw backend token kept as quiet
- * diagnostic detail when there is one (`presentActionError`,
- * `presentBackendRefusal`). */
+/** An action's error as words, with a quiet details line under them: when
+ * it failed, where that is known, and the raw backend token, where there is
+ * one (`presentActionError`, `presentBackendRefusal`). The token stays out of
+ * the sentence, and both can be selected and copied. */
 export function ActionErrorText({
-	presentation: { message, detail },
+	presentation: { message, detail, atMs },
 	className,
 }: {
 	presentation: ActionErrorPresentation;
 	className?: string;
 }) {
+	const at =
+		atMs === undefined ? undefined : (
+			<time dateTime={new Date(atMs).toISOString()}>
+				{clockTimeLabel(atMs, currentLang())}
+			</time>
+		);
 	return (
-		<span className={cn("min-w-0 flex-1", className)}>
+		<span data-selectable className={cn("min-w-0 flex-1", className)}>
 			{message}
-			{detail && (
-				<code className="ml-1.5 text-[0.85em] opacity-70">{detail}</code>
+			{(at || detail) && (
+				<span className="mt-0.5 block text-[0.85em] opacity-70">
+					{at}
+					{at && detail && " · "}
+					{detail && <code>{detail}</code>}
+				</span>
 			)}
 		</span>
 	);
