@@ -105,6 +105,8 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.nativeChat.approval.title": "Allow {tool}?",
 	"agents.nativeChat.approval.inTerminal": "Answer this request in the terminal.",
 	"agents.nativeChat.approval.openTerminal": "Open the terminal",
+	"agents.nativeChat.approval.unshown.file_change": "Only the file is shown. The change is in the terminal.",
+	"agents.nativeChat.approval.unshown.other": "The whole request is in the terminal.",
 	"agents.nativeChat.approval.error.changed": "Not sent: this request was already answered, or the terminal shows something else. Check the terminal.",
 	"agents.nativeChat.approval.error.unavailable": "This request can't be answered from here. Answer it in the terminal.",
 	"agents.nativeChat.approval.error.unconfirmed": "The answer could not be confirmed. Check the terminal before answering again.",

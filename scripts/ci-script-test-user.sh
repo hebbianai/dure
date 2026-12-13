@@ -94,7 +94,7 @@ case $action in
     rustup install --no-self-update
     pin_rust_toolchain
     rustc -vV
-    corepack enable
+    node scripts/ci-prepare-pnpm.mjs
     pnpm install --frozen-lockfile
     ;;
   run-as-user)

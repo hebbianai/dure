@@ -625,6 +625,8 @@ export const en: Record<string, string> = {
   "chat.approval.approve_always": "Always allow",
   "chat.approval.deny": "Deny",
   "chat.approval.inTerminal": "Answer this request in the terminal.",
+  "chat.approval.unshown.file_change": "Only the file is shown. The change is in the terminal.",
+  "chat.approval.unshown.other": "The whole request is in the terminal.",
   "chat.approval.changed": "Not sent: this request was already answered, or the terminal shows something else. Check the terminal.",
   "chat.approval.unavailable": "This request can't be answered from here. Answer it in the terminal.",
   "chat.approval.unconfirmed": "The answer could not be confirmed. Check the terminal before answering again.",

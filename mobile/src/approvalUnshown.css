@@ -1,0 +1,43 @@
+/* What an approval card leaves to the terminal (`approvalUnshown.ts`): one
+ * line in the card's own ink, a step smaller than its other words, and a
+ * control that opens that terminal. It is the first row of the card's
+ * actions and takes the room they keep above and between them, so its 44px
+ * stand between the request and the answers without pushing them apart. */
+.approval-unshown {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  /* The press highlight reaches 8px past the words on both sides, as a
+     sheet's rows do. */
+  width: calc(100% + 16px);
+  min-height: var(--tap-min);
+  margin: -8px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: inherit;
+  font: 400 12px/16px var(--font-ui);
+  text-align: start;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.approval-unshown:active {
+  background: var(--glass-chrome);
+}
+
+.approval-unshown:focus-visible {
+  outline: 2px solid var(--foreground);
+  outline-offset: -2px;
+}
+
+/* Where a narrow phone breaks it, into two even lines. */
+.approval-unshown__text {
+  min-width: 0;
+  text-wrap: balance;
+}
+
+.approval-unshown__chevron {
+  opacity: 0.7;
+}
