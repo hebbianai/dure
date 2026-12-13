@@ -14,6 +14,7 @@ import {
 import {
 	clearHmuxPaneHealth,
 	getHmuxPaneHealth,
+	hmuxPaneRecoveryReports,
 } from "@/lib/terminal/hmuxPaneHealthStore";
 import { useStore } from "@/store";
 import { agentFixture } from "@/test/agentFixtures";
@@ -51,6 +52,12 @@ function dependencies(
 const paneHealth = (agentId: string) =>
 	getHmuxPaneHealth(`space-${agentId}:agent:${agentId}`);
 
+/** How the pane's recovery was settled, as the other windows hear it. */
+const settled = (agentId: string) =>
+	hmuxPaneRecoveryReports().find(
+		({ paneHealthId }) => paneHealthId === `space-${agentId}:agent:${agentId}`,
+	)?.state;
+
 const named = (agentId: string) => ({
 	identity: `identity-${agentId}`,
 	agentId,
@@ -72,7 +79,10 @@ beforeEach(() => {
 describe("restore all agents", () => {
 	it("restores each agent once and reports every one it could not, with the reason", async () => {
 		const statesDuringFirst: unknown[] = [];
-		const recover = vi.fn(async (candidate: { agentId: string }) => {
+		const recover = vi.fn<RestoreAllDependencies["recover"]>(async (
+			candidate,
+			progress,
+		) => {
 			if (candidate.agentId === "a") {
 				statesDuringFirst.push(
 					...["a", "b", "c", "d"].map((id) => paneHealth(id)?.state),
@@ -80,6 +90,7 @@ describe("restore all agents", () => {
 			}
 			if (candidate.agentId === "c") return false;
 			if (candidate.agentId === "d") throw new Error("backend refused");
+			progress.replacement = { sessionId: "after" } as never;
 			return true;
 		});
 		const deps = dependencies({
@@ -130,6 +141,12 @@ describe("restore all agents", () => {
 			state: "error",
 			reason: "restore_all_failed",
 		});
+		expect(["a", "b", "c", "d"].map(settled)).toEqual([
+			"restored",
+			"failed",
+			undefined,
+			"failed",
+		]);
 	});
 
 	it("does not mark a pane failed once its successor exists", async () => {
@@ -144,6 +161,7 @@ describe("restore all agents", () => {
 		await restoreAllManagedAgents(deps);
 
 		expect(paneHealth("a")).toBeUndefined();
+		expect(settled("a")).toBe("restored");
 		expect(getRestoreAllState()).toMatchObject({ failed: [named("a")] });
 	});
 

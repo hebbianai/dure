@@ -207,7 +207,7 @@ const SWITCH_VALUES = Object.freeze({ notify: CHILD_RESULT_NOTIFY_MODES, recover
 const SELECTOR = /^[^\u0000-\u001f\u007f]{1,512}$/u;
 
 export async function collectRunsCommand({
-  opts, resolveBackend, resolveTarget, descriptor, command,
+  opts, resolveBackend, resolveAppBackend, resolveTarget, descriptor, command,
   requestBackend = performBackendProfileRequest, run, settle, present = presentAgentRunRuntime,
   presentRuntime = presentAgentRuntime, loadRegistry = () => ({ state: "absent", agents: [] }),
   currentDirectory = process.cwd,
@@ -218,7 +218,8 @@ export async function collectRunsCommand({
   const asked = { selector, ...(opts.backendSpecified ? { backendProfileId: opts.backend } : {}) };
   const failure = (error, details = {}) => ({ ...base, ok: false, ...details, error });
   if (opts.conversation !== undefined) {
-    return collectConversationResume({ opts, base, failure, resolveBackend, descriptor, requestBackend, currentDirectory });
+    return collectConversationResume({ opts, base, failure, resolveBackend, resolveAppBackend, descriptor,
+      requestBackend, currentDirectory });
   }
   if (action === "parent") {
     const selectors = opts.rest.slice(1);
@@ -343,7 +344,8 @@ export async function collectRunsCommand({
   }
 }
 
-async function collectConversationResume({ opts, base, failure, resolveBackend, descriptor, requestBackend, currentDirectory }) {
+async function collectConversationResume({ opts, base, failure, resolveBackend, resolveAppBackend, descriptor,
+  requestBackend, currentDirectory }) {
   if (opts.rest.length !== 1 || opts.rest[0] !== "resume" || !isDureDomainIdV1(opts.provider) ||
       (opts.project !== undefined && (opts.path !== undefined || !isDureDomainIdV1(opts.project))) ||
       (opts.path !== undefined && !opts.path) || (opts.account !== undefined && !isDureDomainIdV1(opts.account)) ||
@@ -367,7 +369,7 @@ async function collectConversationResume({ opts, base, failure, resolveBackend, 
     const conversationResume = await collectRunConversationResume({
       conversationId: opts.conversation, providerId: opts.provider, projectId: opts.project, projectPath, worktreePath,
       agentName: opts.name, account: opts.account, idempotencyKey: opts.idempotencyKey,
-      confirmRestart: opts.confirmRestart, backend, requestBackend,
+      confirmRestart: opts.confirmRestart, backend, resolveAppBackend, requestBackend,
       descriptor: typeof descriptor === "function" ? descriptor() : descriptor,
     });
     return { ...base, ok: conversationResume.ok, conversationResume,

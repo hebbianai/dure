@@ -17,7 +17,7 @@ use dure_app::{
     ExtensionFailureCodeV1, ExtensionIdV1, ExtensionImplementation, ExtensionProbeContextV1,
     ExtensionProbeOutcomeV1, HostCompatibilityV1, PROVIDER_RUNTIME_INTEGRATIONS_FILE_V1,
     ProviderIdV1, ProviderPermissionModeV1, ProviderRuntimeIntegrationV1,
-    ProviderRuntimeIntegrationsV1, RegistrationOutcomeV1,
+    ProviderRuntimeIntegrationsV1, RegistrationOutcomeV1, is_app_channel_name_v1,
 };
 use dure_provider_adapter::{
     NativeProviderConversationReference, apply_provider_runtime_integration,
@@ -112,7 +112,7 @@ impl ChannelProviderRuntimeIntegrationSource {
             None => Some(STABLE_CHANNEL.into()),
             Some(value) => value
                 .to_str()
-                .filter(|value| valid_channel(value))
+                .filter(|value| is_app_channel_name_v1(value))
                 .map(str::to_owned),
         };
         let control_dir = channel.as_ref().map(|channel| {
@@ -247,14 +247,6 @@ impl ProviderRuntimeIntegrationSource for ChannelProviderRuntimeIntegrationSourc
                 document: self.document_reference(),
             })
     }
-}
-
-fn valid_channel(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 64
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

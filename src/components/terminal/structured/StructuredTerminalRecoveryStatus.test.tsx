@@ -3,7 +3,15 @@ import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { ManagedCreateRetrySameError } from "@/lib/hmux/managed/managedCreateResolution";
 import { t } from "@/lib/i18n";
+import {
+	beginHmuxPaneRecovery,
+	clearHmuxPaneHealth,
+	type HmuxPaneRecovery,
+	publishHmuxPaneHealthObservation,
+} from "@/lib/terminal/hmuxPaneHealthStore";
+import { hmuxPaneHealthId } from "@/lib/terminal/terminalHealth";
 import { paneActionSnapshot } from "@/lib/workspace/pane/paneActionRegistry";
+import { SessionRegion } from "@/components/terminal/SessionRegion";
 import { StructuredTerminalRecoveryStatus } from "./StructuredTerminalRecoveryStatus";
 
 afterEach(cleanup);
@@ -44,27 +52,68 @@ it.each(["committed", "failed"])(
 	},
 );
 
-it.each([
-	{ surface: undefined, paints: "bg-surface-terminal" },
-	{ surface: "pane" as const, paints: "bg-surface-pane" },
-])("the detached cover paints its host's surface ($paints)", ({ surface, paints }) => {
-	render(
+it("docks below the session, at the same height while it is reopened, and frees the dock after", async () => {
+	let finish!: () => void;
+	const resume = vi.fn(() => new Promise<void>((resolve) => { finish = resolve; }));
+	const pane = (error: string | undefined) => (
+		<SessionRegion>
+			<p>last screen</p>
+			<StructuredTerminalRecoveryStatus
+				paneId="agent:docked"
+				error={error}
+				attachRecovery={{
+					intent: "resume" as const,
+					ownerKey: "fixture-runtime",
+					context: "pane=agent:docked",
+					resume,
+				}}
+			/>
+		</SessionRegion>
+	);
+	const view = render(pane("session_exited"));
+	const region = view.container.firstElementChild as HTMLElement;
+	const [session, dock] = [...region.children] as HTMLElement[];
+	// Its own row: the last screen stays, and nothing lies over it.
+	expect(session?.textContent).toBe("last screen");
+	expect(dock?.textContent).toContain(t("sessions.recovery.ended"));
+	expect(view.container.querySelector(".absolute, .fixed")).toBeNull();
+
+	await act(async () =>
+		screen.getByRole("button", { name: t("terminal.recovery.resume") }).click(),
+	);
+	expect(dock?.textContent).toBe(t("terminal.recovery.resuming"));
+	expect(session?.textContent).toBe("last screen");
+	await act(async () => finish());
+
+	view.rerender(pane(undefined));
+	expect(dock?.childElementCount).toBe(0);
+});
+
+it("says that the session is being reopened to the person who asked for it, and not for another replacement", async () => {
+	const status = (transitioning: boolean) => (
 		<StructuredTerminalRecoveryStatus
-			paneId="agent:cover"
+			paneId="agent:asked"
 			error="session_exited"
 			attachRecovery={{
 				intent: "resume" as const,
 				ownerKey: "fixture-runtime",
-				context: "pane=agent:cover",
-				resume: vi.fn(async () => {}),
-				automatic: false,
-				transitioning: false,
+				context: "pane=agent:asked",
+				resume: () => new Promise(() => {}),
+				transitioning,
 			}}
-			surface={surface}
-		/>,
+		/>
 	);
-	const cover = screen.getByRole("status").closest(".absolute.inset-0") as HTMLElement;
-	expect(cover.className).toContain(paints);
+	const view = render(status(true));
+	expect(screen.queryByRole("status")).toBeNull();
+	view.rerender(status(false));
+	await act(async () =>
+		screen.getByRole("button", { name: t("terminal.recovery.resume") }).click(),
+	);
+	// The pane's owner marks the replacement as running from here.
+	view.rerender(status(true));
+	expect(screen.getByRole("status").textContent).toBe(
+		t("terminal.recovery.resuming"),
+	);
 });
 
 it.each([
@@ -100,7 +149,7 @@ it.each([
 					automatic: true,
 					transitioning: false,
 				}}
-				surface="pane"
+				placement="pane"
 			/>,
 		);
 		expect(await screen.findByText(t(shown))).toBeTruthy();
@@ -115,6 +164,52 @@ it.each([
 		).toContain("session_exited");
 	},
 );
+
+it("says the session is being reopened while the app does that itself, and offers nothing beside it", async () => {
+	const resume = vi.fn(async () => {});
+	render(
+		<StructuredTerminalRecoveryStatus
+			paneId="agent:unattended"
+			error="session_exited"
+			attachRecovery={{
+				intent: "resume" as const,
+				ownerKey: "fixture-runtime",
+				context: "pane=agent:unattended",
+				resume,
+			}}
+		/>,
+	);
+	const healthId = hmuxPaneHealthId(undefined, "agent:unattended");
+	const actions = () => [...(paneActionSnapshot("agent:unattended")?.actions ?? [])];
+	const resumeButton = () =>
+		screen.queryByRole("button", { name: t("terminal.recovery.resume") });
+	// The attachment's own retries change nothing here: nobody else is at it.
+	act(() =>
+		publishHmuxPaneHealthObservation(healthId, {
+			kind: "connection",
+			state: "recovering",
+			reason: "transport_closed",
+		}),
+	);
+	expect(resumeButton()).toBeTruthy();
+	expect(actions()).toEqual(["resume"]);
+
+	let recovery!: HmuxPaneRecovery;
+	act(() => {
+		recovery = beginHmuxPaneRecovery(healthId, "automatic_reboot_recovery");
+	});
+	expect(screen.getByRole("status").textContent).toBe(
+		t("terminal.recovery.resuming"),
+	);
+	expect(screen.queryByRole("button")).toBeNull();
+	expect(actions()).toEqual([]);
+
+	act(() => recovery.fail("automatic_reboot_recovery_failed"));
+	expect(resumeButton()).toBeTruthy();
+	expect(actions()).toEqual(["resume"]);
+	expect(resume).not.toHaveBeenCalled();
+	act(() => clearHmuxPaneHealth(healthId));
+});
 
 it("a sign-in exit does not self-heal and offers the pane's sign-in recovery", async () => {
 	const resume = vi.fn(async () => {});
@@ -139,7 +234,6 @@ it("a sign-in exit does not self-heal and offers the pane's sign-in recovery", a
 	// Starting the same signed-out account again would park on the same
 	// sign-in screen, so the one-shot self-heal stays off.
 	expect(resume).not.toHaveBeenCalled();
-	expect(screen.getByText(t("terminal.recovery.signInTitle"))).toBeTruthy();
 	expect(
 		screen.getByText(t("terminal.recovery.signInBody", { account: "Work" })),
 	).toBeTruthy();

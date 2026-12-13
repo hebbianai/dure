@@ -1,6 +1,8 @@
+import type { ComponentProps } from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { AgentExitedSessionSurface } from "@/components/agents/AgentExitedSessionSurface";
+import { useManagedRecoveryRequest } from "@/components/agents/useManagedRecoveryRequest";
 import { hmuxSessionMetadataKey } from "@/lib/hmux/identity/hmuxSessionMetadata";
 import { t } from "@/lib/i18n";
 import { convertFileSrc } from "@/lib/ipc/core";
@@ -14,6 +16,16 @@ import { requestManagedRecovery } from "@/lib/workspace/pane/paneMenuSignals";
 import { durableAppStorage, useStore } from "@/store";
 import { hmuxSessionSummaryFixture } from "@/test/agentFixtures";
 import { managedRehostAgentFixture } from "@/test/managedRehostFixtures";
+
+/** The surface with the request its pane keeps for it. */
+function ReviewSurface(props: ComponentProps<typeof AgentExitedSessionSurface>) {
+	return (
+		<AgentExitedSessionSurface
+			{...props}
+			recoveryRequest={useManagedRecoveryRequest(props.panelId, props.binding)}
+		/>
+	);
+}
 
 /** Real hidden WebView rendering and action wiring, with native history/create
  * responses intercepted. This fixture must never launch a provider. */
@@ -123,7 +135,7 @@ export async function probeConversationRegistrationReview() {
 		});
 		flushSync(() =>
 			root.render(
-				<AgentExitedSessionSurface
+				<ReviewSurface
 					agentId={source.id}
 					panelId={`agent:${source.id}`}
 					binding={binding}

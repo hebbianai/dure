@@ -303,7 +303,7 @@ function WorkNoConversation({
 			{onOpenLargeWindow && (
 				<Button type="button" variant="ghost" size="xs" onClick={onOpenLargeWindow}>
 					<Expand />
-					{t("work.detail.openLargeWindow")}
+					{t("terminal.largeView.open")}
 				</Button>
 			)}
 		</div>

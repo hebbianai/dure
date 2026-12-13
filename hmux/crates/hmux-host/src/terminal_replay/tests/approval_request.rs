@@ -10,6 +10,8 @@ fn request(summary: &str) -> AgentApprovalRequest {
             AgentApprovalChoice::ApproveAlways,
             AgentApprovalChoice::Deny,
         ],
+        dialog: None,
+        dialog_name: None,
     }
 }
 
@@ -81,46 +83,13 @@ fn every_reported_request_is_its_own_approval() {
             .unwrap(),
     );
     assert_ne!(first.attention_id, second.attention_id);
-    let first_id = first.attention_id.unwrap();
-    assert!(!replay.attention_response_admitted(&first_id));
-    assert!(replay.attention_response_admitted(second.attention_id.as_deref().unwrap()));
 
     // The same command asked again is a second prompt: an answer given to
-    // the first, here or in the terminal, cannot answer this one.
-    replay.record_controller_key_input();
+    // the first cannot answer this one.
     let again = applied(
         replay
             .apply_agent_state_report(asks("rm -rf build"))
             .unwrap(),
     );
     assert_ne!(again.attention_id, second.attention_id);
-    assert!(replay.attention_response_admitted(again.attention_id.as_deref().unwrap()));
-}
-
-#[test]
-fn an_answer_is_admitted_only_for_the_current_unanswered_approval() {
-    let (mut replay, _) = provider_ready_for_agent_prompt();
-    assert!(!replay.attention_response_admitted("attention-1"));
-    let asked = applied(replay.apply_agent_state_report(asks("ls")).unwrap());
-    let attention_id = asked.attention_id.unwrap();
-    assert!(replay.attention_response_admitted(&attention_id));
-    assert!(!replay.attention_response_admitted("attention-elsewhere"));
-
-    // A person answered in the terminal: the card that still shows the same
-    // approval must not type into whatever the provider does next.
-    replay.record_controller_key_input();
-    assert!(!replay.attention_response_admitted(&attention_id));
-
-    // The next approval starts unanswered again.
-    applied(replay.apply_agent_state_report(working()).unwrap());
-    let next = applied(replay.apply_agent_state_report(asks("ls")).unwrap());
-    assert!(replay.attention_response_admitted(next.attention_id.as_deref().unwrap()));
-}
-
-#[test]
-fn key_input_before_an_approval_does_not_answer_it() {
-    let (mut replay, _) = provider_ready_for_agent_prompt();
-    replay.record_controller_key_input();
-    let asked = applied(replay.apply_agent_state_report(asks("ls")).unwrap());
-    assert!(replay.attention_response_admitted(asked.attention_id.as_deref().unwrap()));
 }

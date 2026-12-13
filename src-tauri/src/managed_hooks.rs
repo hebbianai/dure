@@ -30,6 +30,13 @@ use claude::{
 #[cfg(all(test, unix))]
 use claude::native_hook_shim;
 
+/// Publishes the Claude settings as the app does at its start, with a hook
+/// that does nothing.
+#[cfg(all(test, unix))]
+pub(crate) fn publish_claude_settings_for_test(control_dir: &Path) -> std::io::Result<()> {
+    publish_claude_settings_from(control_dir, b"#!/bin/sh\nexit 0\n".to_vec())
+}
+
 #[cfg(test)]
 use crate::managed_hook_rendering::MANAGED_PROVIDER_HOOK_SCRIPT;
 use crate::shell_words;

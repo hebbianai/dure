@@ -24,21 +24,15 @@ async fn source_busy_close_recovery_durably_retains_and_reopens_source() {
 
     let state = Arc::new(state);
     let recovery = tokio::spawn(agent_runtime_recovery::run(Arc::clone(&state)));
-    tokio::time::timeout(std::time::Duration::from_secs(1), async {
-        loop {
-            let close = state
-                .store
-                .agent_runtime_close(&operation_id)
-                .await
-                .unwrap()
-                .unwrap();
-            if close.state == AgentRuntimeCloseStateV1::SourceRetained
-                && attach_count.load(Ordering::SeqCst) == 1
-            {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
+    eventually(async || {
+        let close = state
+            .store
+            .agent_runtime_close(&operation_id)
+            .await
+            .unwrap()
+            .unwrap();
+        close.state == AgentRuntimeCloseStateV1::SourceRetained
+            && attach_count.load(Ordering::SeqCst) == 1
     })
     .await
     .expect("recovery must durably retain and restore the selected source");
@@ -305,19 +299,15 @@ async fn admitted_repair_required_close_recovers_after_db_and_service_restart() 
     drop(state);
     let restarted = Arc::new(restarted);
     let recovery = tokio::spawn(agent_runtime_recovery::run(Arc::clone(&restarted)));
-    tokio::time::timeout(std::time::Duration::from_secs(1), async {
-        loop {
-            let close = restarted
-                .store
-                .agent_runtime_close(&close_operation)
-                .await
-                .unwrap()
-                .unwrap();
-            if close.state == AgentRuntimeCloseStateV1::Stopped {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
+    eventually(async || {
+        restarted
+            .store
+            .agent_runtime_close(&close_operation)
+            .await
+            .unwrap()
+            .unwrap()
+            .state
+            == AgentRuntimeCloseStateV1::Stopped
     })
     .await
     .expect("fresh recovery service must commit the admitted close");

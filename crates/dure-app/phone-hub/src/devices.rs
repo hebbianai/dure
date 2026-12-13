@@ -16,7 +16,7 @@
 //! 가 되고, 그 기록을 못 읽으면 취소가 풀린다. 취소는 실패해도 안전한 쪽으로
 //! 기울어야 하므로, 남길 것만 적고 통째로 바꿔 쓴다.
 
-use super::identity::{self, DeviceToken, IdentityError};
+use super::identity::{self, DeviceToken, IdentityError, Redeemed};
 use fs2::FileExt as _;
 use serde::{Deserialize, Serialize};
 use std::os::unix::fs::OpenOptionsExt as _;
@@ -30,6 +30,11 @@ const WRITER_LOCK_FILE: &str = "hub-devices.lock";
 /// 이 형식의 판. 모르는 판은 읽지 않는다 — 잘못 읽으면 등록된 기기를 조용히
 /// 잃거나, 더 나쁘게는 취소한 기기를 되살린다.
 const DEVICES_VERSION: u16 = 1;
+
+/// How long a phone that redeemed a code may take to connect for the first
+/// time ([`PairedDevice::is_abandoned`]). Long, because a phone can hold its
+/// token and be away for days, and removing it then would undo a pairing.
+const FIRST_CONNECTION_WITHIN_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 
 /// How many removed devices the list remembers, the latest kept.
 ///
@@ -107,6 +112,24 @@ fn token_digest(token: &str) -> String {
 pub struct PairedDevice {
     pub device_id: String,
     pub label: String,
+    /// When a phone used a one-time code, and whether it has connected since:
+    /// the only sign that someone else used it first. Absent for a device
+    /// registered when its code was drawn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redeemed: Option<Redeemed>,
+}
+
+impl PairedDevice {
+    /// Whether nobody holds this device's token, as far as this hub can tell:
+    /// a code was redeemed for it long ago, and no phone ever connected with
+    /// what that gave it.
+    #[must_use]
+    pub fn is_abandoned(&self, now_ms: u64) -> bool {
+        self.redeemed.is_some_and(|redeemed| {
+            !redeemed.connected
+                && now_ms.saturating_sub(redeemed.at_ms) > FIRST_CONNECTION_WITHIN_MS
+        })
+    }
 }
 
 /// 기기 목록 파일과 그 위의 쓰기 직렬화.
@@ -171,6 +194,7 @@ impl DeviceRegistry {
             .map(|device| PairedDevice {
                 device_id: device.device_id,
                 label: device.label,
+                redeemed: device.redeemed,
             })
             .collect())
     }
@@ -180,15 +204,53 @@ impl DeviceRegistry {
     /// 돌려주는 값에 토큰이 들어 있는 유일한 자리다 — 호출부는 이것을 QR 에
     /// 실어 보내고 버려야 한다. 다시 물어볼 방법은 없다(파일에만 남는다).
     pub fn register(&self, label: String) -> Result<DeviceToken, IdentityError> {
-        let guard = self.writer()?;
+        self.add(identity::mint_token(new_device_id()?, label)?)
+    }
+
+    /// Register the phone that redeemed a one-time code at `at_ms`, under the
+    /// id the code reserved.
+    pub(super) fn register_redeemed(
+        &self,
+        device_id: String,
+        label: String,
+        at_ms: u64,
+        redemption: String,
+    ) -> Result<DeviceToken, IdentityError> {
+        self.add(DeviceToken {
+            redeemed: Some(Redeemed {
+                at_ms,
+                connected: false,
+            }),
+            redemption: Some(redemption),
+            ..identity::mint_token(device_id, label)?
+        })
+    }
+
+    fn add(&self, device: DeviceToken) -> Result<DeviceToken, IdentityError> {
+        let _guard = self.writer()?;
         let mut list = self.snapshot()?;
-        let minted = identity::mint_token(new_device_id()?, label)?;
-        list.devices.push(minted.clone());
+        list.devices.push(device.clone());
         // 파일에 남긴 뒤에 돌려준다. 순서가 반대면 저장에 실패했을 때 폰은
         // 재시작하면 죽는 토큰을 QR 로 받아 간다.
         self.save(&list)?;
-        drop(guard);
-        Ok(minted)
+        Ok(device)
+    }
+
+    /// Record that the phone that redeemed a code has connected with its
+    /// token. Nothing to do for a device that was removed meanwhile.
+    pub(super) fn record_connection(&self, device_id: &str) -> Result<(), IdentityError> {
+        let _guard = self.writer()?;
+        let mut list = self.snapshot()?;
+        match list
+            .devices
+            .iter_mut()
+            .find(|device| device.device_id == device_id)
+            .and_then(|device| device.redeemed.as_mut())
+        {
+            Some(redeemed) if !redeemed.connected => redeemed.connected = true,
+            _ => return Ok(()),
+        }
+        self.save(&list)
     }
 
     /// 기기 하나를 지운다. 없던 기기면 `false` — 오류가 아니다. 취소 버튼을 두
@@ -336,7 +398,7 @@ impl DeviceRegistry {
 
 /// 새 기기 id. 난수인 이유: 이름이나 순번을 쓰면 같은 이름의 폰 두 대가 같은
 /// id 를 갖고, 하나를 취소할 때 다른 하나가 함께 죽는다.
-fn new_device_id() -> Result<String, IdentityError> {
+pub(super) fn new_device_id() -> Result<String, IdentityError> {
     let mut bytes = [0u8; 8];
     getrandom::fill(&mut bytes).map_err(|error| {
         IdentityError::Generate(format!("Could not read random bytes: {error}"))
@@ -616,11 +678,62 @@ mod tests {
             listed,
             vec![PairedDevice {
                 device_id: phone.device_id,
-                label: "내 폰".into()
+                label: "내 폰".into(),
+                redeemed: None,
             }]
         );
         let rendered = serde_json::to_string(&listed).unwrap();
         assert!(!rendered.contains(&phone.token), "{rendered}");
+    }
+
+    /// A phone can hold its token and stay away for days, and one that has
+    /// connected, or was registered with its code, is never given up.
+    #[test]
+    fn only_a_phone_that_never_came_back_for_days_is_abandoned() {
+        let now = 1_800_000_000_000;
+        let device = |redeemed| PairedDevice {
+            device_id: "device_1".into(),
+            label: "Phone".into(),
+            redeemed,
+        };
+        let redeemed = |ago_ms: u64, connected| {
+            device(Some(Redeemed {
+                at_ms: now - ago_ms,
+                connected,
+            }))
+        };
+        let week = FIRST_CONNECTION_WITHIN_MS;
+        assert!(redeemed(week + 1, false).is_abandoned(now));
+        assert!(!redeemed(week, false).is_abandoned(now));
+        assert!(!redeemed(week * 9, true).is_abandoned(now));
+        assert!(!device(None).is_abandoned(now));
+        // A clock that was set back.
+        assert!(!redeemed(0, false).is_abandoned(now - week * 2));
+    }
+
+    /// Lists written before one-time codes still read, and gain nothing.
+    #[test]
+    fn a_list_from_before_one_time_codes_reads_as_it_was() {
+        let root = tempfile::tempdir().unwrap();
+        let registry = DeviceRegistry::new(root.path());
+        let written = serde_json::json!({
+            "hub_devices_version": 1,
+            "devices": [{ "device_id": "device_1", "label": "Phone", "token": "t" }],
+        });
+        std::fs::write(
+            root.path().join(DEVICES_FILE),
+            serde_json::to_vec(&written).unwrap(),
+        )
+        .unwrap();
+
+        registry.record_connection("device_1").unwrap();
+        registry.record_connection("device_gone").unwrap();
+
+        assert_eq!(registry.list().unwrap()[0].redeemed, None);
+        let kept: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(root.path().join(DEVICES_FILE)).unwrap())
+                .unwrap();
+        assert_eq!(kept, written);
     }
 
     /// 읽을 수 없는 파일을 빈 목록으로 취급하면 등록된 기기를 조용히 잃는다 —

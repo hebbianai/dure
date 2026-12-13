@@ -2,6 +2,7 @@
 // agents as a tree under their managers (#1286 design v2, 9.1 and 9.8).
 import type {
 	ConversationId,
+	OrganizationId,
 	PrincipalId,
 	TeamAgent,
 	TeamAgentLiveState,
@@ -75,15 +76,34 @@ export function memberTree(
 }
 
 /** How many of a conversation's members its list shows, and whether it
- * has more than it shows: the host has more to list than its page, or
- * lists someone this app can't name. */
+ * has more than it shows: the host has more to list than was read, or
+ * lists someone this app can't name. Undefined while that says nothing:
+ * the members are not read yet, or none of them can be named, as before
+ * the people are read. */
 export function membersShown(
 	snapshot: Pick<TeamChannelsSnapshot, "directory" | "members" | "moreMembers">,
 	conversation: ConversationId,
-): { count: number; more: boolean } {
-	const ids = new Set(snapshot.members.get(conversation) ?? []);
+): { count: number; more: boolean } | undefined {
+	const members = snapshot.members.get(conversation);
+	if (!members) return undefined;
+	const ids = new Set(members);
 	const count = [...ids].filter((id) => snapshot.directory.has(id)).length;
-	return { count, more: count < ids.size || (snapshot.moreMembers?.has(conversation) ?? false) };
+	const more = count < ids.size || (snapshot.moreMembers?.has(conversation) ?? false);
+	return count === 0 && more ? undefined : { count, more };
+}
+
+/** What a conversation's member list leaves out: a further page the host
+ * has, or else someone this app can't name. Nothing until the
+ * organization's people are read, when it can name nobody yet. */
+export function membersLeftOut(
+	snapshot: Pick<TeamChannelsSnapshot, "directory" | "members" | "moreMembers" | "organizationMembers">,
+	organization: OrganizationId,
+	conversation: ConversationId,
+): "page" | "unnamed" | undefined {
+	if (!snapshot.organizationMembers.get(organization)?.length) return undefined;
+	if (snapshot.moreMembers?.has(conversation)) return "page";
+	const members = snapshot.members.get(conversation) ?? [];
+	return members.some((id) => !snapshot.directory.has(id)) ? "unnamed" : undefined;
 }
 
 /** Whether hanging `node` under `manager` would make the tree a ring. */
