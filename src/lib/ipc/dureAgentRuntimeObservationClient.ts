@@ -4,6 +4,7 @@ import type {
 } from "@/lib/ipc/dureAgentRuntimeTypes";
 import type {
 	createDureBackendRequester,
+	DureBackendOperation,
 	DureBackendRequestRouteV1,
 	DureBackendResponse,
 } from "@/lib/ipc/dureBackend";
@@ -51,7 +52,7 @@ export function createRuntimeObservationClient({
 	normalizeError(error: unknown): unknown;
 }): DureAgentRuntimeObservationClient {
 	async function observe(
-		operation: string,
+		operation: DureBackendOperation,
 		body: Record<string, unknown> & { schemaVersion: 1; agentId: string },
 		route: DureBackendRequestRouteV1,
 	) {

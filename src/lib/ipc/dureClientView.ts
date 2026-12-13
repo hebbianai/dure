@@ -3,6 +3,7 @@ import {
 	createDureBackendRequester,
 	DureBackendAuthorityFence,
 	type DureBackendInvoke,
+	type DureBackendOperation,
 	type DureBackendRequestRouteV1,
 	resolveSelectedDureBackendRouteAuthority,
 } from "@/lib/ipc/dureBackend";
@@ -406,7 +407,7 @@ export function createDureClientViewStateTransport(
 		authority: backendAuthority,
 	});
 	const request = async <T>(
-		operation: string,
+		operation: DureBackendOperation,
 		body: Record<string, unknown>,
 		resultKey: string,
 		parse: (value: unknown) => Parsed<T>,

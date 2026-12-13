@@ -7,9 +7,10 @@ import {
 	withScheduleInteractionPreference,
 } from "@/lib/automations/scheduleContract";
 import {
-	dureBackendCapabilityMissing as capabilityMissing,
 	createDureBackendRequester,
+	dureBackendCapabilityMissing as capabilityMissing,
 	type DureBackendInvoke,
+	type DureBackendOperation,
 } from "@/lib/ipc/dureBackend";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
 import { readDureProjects } from "@/lib/ipc/dureProjects";
@@ -46,7 +47,7 @@ export function createScheduleClient(
 		authority,
 	});
 	const observe = async (
-		operation: string,
+		operation: DureBackendOperation,
 		body: Record<string, unknown>,
 		authority: DureBackendRouteAuthorityV1,
 	) => {

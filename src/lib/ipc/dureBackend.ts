@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import type windowBackendOperations from "@/contracts/windowBackendOperations.json";
 import { t } from "@/lib/i18n";
 import {
 	type DureBackendRouteAuthorityV1,
@@ -13,6 +14,8 @@ export type DureBackendInvoke = (
 	command: string,
 	arguments_: Record<string, unknown>,
 ) => Promise<unknown>;
+
+export type DureBackendOperation = keyof typeof windowBackendOperations;
 
 export interface DureBackendIdentity {
 	id: string;
@@ -232,7 +235,7 @@ export function createDureBackendRequester({
 	const backendAuthority = authority ?? new DureBackendAuthorityFence();
 
 	return async (
-		operation: string,
+		operation: DureBackendOperation,
 		body: Record<string, unknown>,
 		request?: DureBackendRequestRouteV1,
 	): Promise<DureBackendResponse> => {
@@ -370,6 +373,6 @@ export async function assertDureBackendRouteAuthority(
 export const probeSelectedDureBackend = () =>
 	invoke("dure_backend_request", {
 		route: selectedDureBackendRoute(),
-		operation: "projects.list",
+		operation: "projects.list" satisfies DureBackendOperation,
 		body: { schemaVersion: 1, maxItems: 1 },
 	});

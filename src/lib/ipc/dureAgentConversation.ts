@@ -29,11 +29,12 @@ import type { ProviderConversationActivity } from "@/lib/ipc/conversations";
 import {
 	createDureBackendRequester,
 	DureBackendAuthorityFence,
+	dureBackendCapabilityMissing,
 	type DureBackendIdentity,
 	type DureBackendInvoke,
-	DureBackendRequestError,
-	dureBackendCapabilityMissing,
 	dureBackendInvokeFailure,
+	type DureBackendOperation,
+	DureBackendRequestError,
 	parseDureBackendEnvelope,
 } from "@/lib/ipc/dureBackend";
 import {
@@ -511,7 +512,7 @@ export function createDureAgentConversationClient(options?: {
 		(() => `chat-subscription-${crypto.randomUUID()}`);
 
 	const requestEffect = async (
-		operation: string,
+		operation: DureBackendOperation,
 		body: Record<string, unknown>,
 		routeAuthority: DureBackendRouteAuthorityV1,
 	) =>
