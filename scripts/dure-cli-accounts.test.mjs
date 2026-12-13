@@ -233,8 +233,17 @@ test("list without a provider lists every provider that has accounts, with the s
     "  No kimi accounts are registered on this backend.",
     "Profile directory names are read from this computer, so they are unknown for remote backend vm.",
     ...FOOTER,
-    "Sign a provider in on this backend's host: dure accounts add PROVIDER --backend vm (see dure accounts help)",
+    "Sign claude or codex in on this backend's host: dure accounts add PROVIDER --backend vm, or add a login " +
+      "signed in there: dure accounts register PROVIDER --dir NAME --backend vm (see dure accounts help)",
   ].join("\n"));
+});
+
+test("list points a provider the backend does not sign in to registering a login signed in there", async () => {
+  const f = fixture(servesListings({}));
+  assert.equal(await runAccountsCommand(["list", "kimi", "--backend", "vm"], f.options), true);
+  assert.equal(f.output.join("\n").split("\n").at(-1),
+    "Add a login signed in on this backend's host: dure accounts register kimi --dir NAME --backend vm " +
+    "(see dure accounts help)");
 });
 
 test("list --json returns each provider's summarized logins", async () => {

@@ -52,6 +52,7 @@ function backend(replies, { listing } = {}) {
 }
 
 function fixture(serve, { codes, interrupt } = {}) {
+  let clock = NOW;
   const output = [];
   const errors = [];
   const requests = [];
@@ -67,8 +68,8 @@ function fixture(serve, { codes, interrupt } = {}) {
     },
     output: (text) => output.push(text),
     errorOutput: (text) => errors.push(text),
-    now: () => NOW,
-    sleep: async () => {},
+    now: () => clock,
+    sleep: async (ms) => { clock += ms; },
     codeReader: codes ? () => ({ next: async () => codes.shift(), close: () => {} }) : undefined,
     onInterrupt: (handler) => { interrupt?.(handler); return () => {}; },
   }, canceled };
@@ -208,7 +209,9 @@ test("--code ends when the provider does not take the code, saying how to send i
   const f = fixture(backend({
     read: [claudeWaiting(2), claudeWaiting(4, { notice: "That doesn't look like the full code." })],
     answer: [claudeWaiting(3)],
-  }));
+  }), { codes: [] });
+  // A person types the code only where the page shows: --code asks for none.
+  f.options.codeReader = () => { throw new Error("--code asked for a code"); };
   assert.equal(await runAccountsCommand(["add", "claude", "--name", "work", "--code", "short",
     "--backend", "vm"], f.options), false);
   // The person already has the page: only the provider's word on the code shows.
@@ -216,6 +219,17 @@ test("--code ends when the provider does not take the code, saying how to send i
   assert.deepEqual(f.errors, ["claude did not take that code: That doesn't look like the full code. The " +
     "sign-in still waits; send the whole code the page shows: dure accounts add claude --name work --code " +
     "CODE --backend vm"]);
+});
+
+test("--code waits out what the provider says just before it signs in", async () => {
+  const f = fixture(backend({
+    read: [claudeWaiting(2), claudeWaiting(4, { notice: "Login successful." }),
+      claudeWaiting(4, { notice: "Login successful." }), signedIn("claude", "claude-work", 5)],
+    answer: [claudeWaiting(3)],
+  }));
+  assert.equal(await runAccountsCommand(["add", "claude", "--name", "work", "--code", "abc#def",
+    "--backend", "vm"], f.options), true);
+  assert.match(f.output.at(-1), /^Signed claude in on backend vm and registered it as account claude-work\./u);
 });
 
 test("--code without a sign-in that waits for one says how to start one", async () => {
@@ -276,16 +290,28 @@ test("interrupting the wait cancels the sign-in on the backend", async () => {
   assert.deepEqual(f.errors, ["The sign-in in codex-1 on backend vm was canceled."]);
 });
 
-test("signing a registered folder in again keeps its account ID and registers nothing", async () => {
+test("signing a registered folder in again names and registers it by the account ID it has", async () => {
   const f = fixture(backend({
+    start: [signIn("codex", "codex-work", 2, { stage: "waiting_for_person", registeredAs: "acc-app",
+      url: "https://auth.openai.com/codex/device", code: "ZML1-2ZVMR" })],
+    read: [signedIn("codex", "codex-work", 3, { registeredAs: "acc-app" })],
+  }, { listing: { schemaVersion: 1, policy: null, signedOut: [], profiles: [{ schemaVersion: 1,
+    providerId: "codex", referenceId: "acc-app", credentialGeneration: "credential-v2-app" }],
+  logins: [{ credentialGeneration: "credential-v2-app", signedIn: true, usage: null }] } }));
+  assert.equal(await runAccountsCommand(["add", "codex", "--name", "work", "--json"], f.options), true);
+  // Registering again under its own ID binds a folder that was replaced since.
+  assert.deepEqual(f.requests.find(({ operation }) => operation === REGISTER).body, { schemaVersion: 1,
+    providerId: "codex", referenceId: "acc-app", profileDirectoryName: "codex-work" });
+  assert.deepEqual(f.output.map((line) => JSON.parse(line).accountId), ["acc-app", "acc-app"]);
+
+  const text = fixture(backend({
     start: [codexWaiting("codex-work", 2)],
     read: [signedIn("codex", "codex-work", 3, { registeredAs: "acc-app" })],
   }, { listing: { schemaVersion: 1, policy: null, signedOut: [], profiles: [{ schemaVersion: 1,
     providerId: "codex", referenceId: "acc-app", credentialGeneration: "credential-v2-app" }],
   logins: [{ credentialGeneration: "credential-v2-app", signedIn: true, usage: null }] } }));
-  assert.equal(await runAccountsCommand(["add", "codex", "--name", "work"], f.options), true);
-  assert.ok(!operations(f).includes("register"));
-  assert.deepEqual(f.output.at(-1).split("\n"), [
+  assert.equal(await runAccountsCommand(["add", "codex", "--name", "work"], text.options), true);
+  assert.deepEqual(text.output.at(-1).split("\n"), [
     "Signed codex in again on backend vm, in account acc-app.",
     "  acc-app  name unknown  usage unknown",
     "Switch a Run to it: dure runs switch-account RUN --account acc-app --backend vm --confirm-restart",

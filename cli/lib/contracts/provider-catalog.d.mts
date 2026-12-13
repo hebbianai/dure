@@ -77,6 +77,9 @@ export interface ProviderSpec {
   loginCmd?: string;
   /** Login without a browser or localhost callback on the provider host. */
   remoteLoginCmd?: string;
+  /** A backend signs this provider in on its own host (`dure accounts add`);
+   *  the control plane's provider_sign_in table has the program. */
+  backendSignIn?: true;
   /** 계정별 설정 디렉터리를 지정하는 환경변수. 있는 프로바이더만 계정 분리·전환을 지원한다. */
   configEnv?: string;
   /** credential root 밖의 canonical 상태를 함께 쓰기 위한 source-owned env assignment. */

@@ -20,9 +20,9 @@
 //! a backend that predates them answers `backend_operation_unsupported`.
 
 mod prompt;
+mod supervision;
 
 use std::path::PathBuf;
-use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -30,13 +30,11 @@ use dure_app::{ProviderCredentialProfileDirectoryNameV1, ProviderIdV1};
 use hmux_client::ProviderStateEnvironment;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
-use tokio::process::{Child, ChildStdin};
 use tokio::sync::{Mutex, mpsc, oneshot, watch};
 use tokio::task::JoinSet;
 
-use crate::owned_process_group::OwnedProcessGroup;
-use prompt::{SignInProgram, plain_text, sign_in_program};
+use prompt::{SignInProgram, sign_in_program};
+use supervision::Supervision;
 
 pub(crate) const START_OPERATION: &str = "provider_credential_profile.sign_in.start";
 pub(crate) const READ_OPERATION: &str = "provider_credential_profile.sign_in.read";
@@ -48,15 +46,10 @@ const SIGN_IN_LIFETIME: Duration = Duration::from_secs(15 * 60);
 const MAX_RUNNING_SIGN_INS: usize = 4;
 /// Finished sign-ins kept for a client's last read.
 const MAX_KEPT_SIGN_INS: usize = 16;
-const MAX_OUTPUT_BYTES: usize = 64 * 1024;
 /// A read waits at most this long for a change: well inside a client's
 /// request deadline.
 const MAX_READ_WAIT: Duration = Duration::from_secs(4);
 const MAX_ANSWER_BYTES: usize = 512;
-/// How long the provider is quiet after an answer before what it said shows.
-const ANSWER_SETTLE: Duration = Duration::from_millis(500);
-/// How long a finished provider's last output is still read.
-const OUTPUT_DRAIN: Duration = Duration::from_millis(500);
 const CONTROL_ACKNOWLEDGEMENT: Duration = Duration::from_secs(2);
 
 #[derive(Deserialize)]
@@ -164,6 +157,9 @@ pub(crate) struct SignInTarget {
     pub(crate) provider_id: ProviderIdV1,
     pub(crate) name: ProviderCredentialProfileDirectoryNameV1,
     pub(crate) registered_as: Option<String>,
+    /// The client named the folder, so a start there joins the sign-in that
+    /// runs in it. A folder the backend named is never shared that way.
+    pub(crate) joins_running: bool,
 }
 
 impl ProviderSignInV1 {
@@ -302,7 +298,8 @@ impl ProviderSignIns {
     }
 
     /// Starts the provider's sign-in in `name` unless one runs there already,
-    /// whose state it then returns. `launch` prepares the folder and finds the
+    /// whose state it then returns, or refuses as `NameTaken` when the target
+    /// does not join one. `launch` prepares the folder and finds the
     /// program, and is called only when a sign-in starts.
     async fn start(
         &self,
@@ -318,7 +315,11 @@ impl ProviderSignIns {
             .iter()
             .find(|session| session.name == name && session.running())
         {
-            return Ok(running.current());
+            return if target.joins_running {
+                Ok(running.current())
+            } else {
+                Err(Refusal::NameTaken)
+            };
         }
         if inner
             .sessions
@@ -418,207 +419,14 @@ impl ProviderSignIns {
     }
 }
 
-/// One running provider sign-in. Dropping it, also when its task is aborted,
-/// stops the provider and everything it started.
-struct Supervision {
-    program: &'static SignInProgram,
-    child: Child,
-    group: Option<OwnedProcessGroup>,
-    _workspace: tempfile::TempDir,
-    lifetime: Duration,
-    state: watch::Sender<ProviderSignInV1>,
-    control: mpsc::Sender<Control>,
-    controls: mpsc::Receiver<Control>,
-}
-
-enum Ending {
-    Exited(Option<std::process::ExitStatus>),
-    Expired,
-    Canceled,
-}
-
-impl Supervision {
-    fn spawn(
-        launch: SignInLaunch,
-        initial: ProviderSignInV1,
-        lifetime: Duration,
-    ) -> Result<Self, SignInFailureV1> {
-        let unavailable = || SignInFailureV1::new("provider_sign_in_unavailable", None);
-        // The provider starts in a folder of its own, so nothing it writes
-        // beside its login lands in a person's folder.
-        let workspace = tempfile::tempdir().map_err(|_| unavailable())?;
-        let mut command = tokio::process::Command::new(&launch.executable);
-        command
-            .args(launch.program.arguments)
-            .current_dir(workspace.path())
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true)
-            .process_group(0);
-        crate::provider_executable::apply_provider_environment(&mut command, &launch.environment);
-        let child = command.spawn().map_err(|_| unavailable())?;
-        let group = OwnedProcessGroup::of(&child).ok_or_else(unavailable)?;
-        let (control, controls) = mpsc::channel(4);
-        Ok(Self {
-            program: launch.program,
-            child,
-            group: Some(group),
-            _workspace: workspace,
-            lifetime,
-            state: watch::channel(initial).0,
-            control,
-            controls,
-        })
-    }
-
-    async fn run(mut self) {
-        let mut stdout = self.child.stdout.take();
-        let mut stderr = self.child.stderr.take();
-        let mut input = self.child.stdin.take();
-        let (mut stdout_chunk, mut stderr_chunk) = ([0u8; 4096], [0u8; 4096]);
-        let mut output = Vec::new();
-        let mut answered_at = None;
-        let expiry = tokio::time::sleep(self.lifetime);
-        tokio::pin!(expiry);
-        // What the provider says after an answer is shown once it has been
-        // quiet for a moment, so its last word before it exits is not.
-        let mut settling: Option<std::pin::Pin<Box<tokio::time::Sleep>>> = None;
-        let ending = loop {
-            tokio::select! {
-                read = next_chunk(&mut stdout, &mut stdout_chunk) => {
-                    append(&mut output, &stdout_chunk[..read]);
-                    self.heard(&output, answered_at, &mut settling);
-                }
-                read = next_chunk(&mut stderr, &mut stderr_chunk) => {
-                    append(&mut output, &stderr_chunk[..read]);
-                    self.heard(&output, answered_at, &mut settling);
-                }
-                () = async { settling.as_mut().unwrap().await }, if settling.is_some() => {
-                    settling = None;
-                    self.publish(&output, answered_at);
-                }
-                status = self.child.wait() => break Ending::Exited(status.ok()),
-                () = &mut expiry => break Ending::Expired,
-                control = self.controls.recv() => match control {
-                    Some(Control::Answer { text, written }) => {
-                        if let Some(writer) = input.as_mut() {
-                            write_answer(writer, &text).await;
-                        }
-                        answered_at = Some(plain_text(&output).len());
-                        self.publish(&output, answered_at);
-                        let _ = written.send(());
-                    }
-                    Some(Control::Cancel) | None => break Ending::Canceled,
-                },
-            }
-        };
-        // Nothing the provider started outlives it, and its pipes close.
-        let _ = self.child.start_kill();
-        drop(self.group.take());
-        if let Ending::Exited(_) = ending {
-            // What the provider printed last says why it stopped.
-            let _ = tokio::time::timeout(OUTPUT_DRAIN, async {
-                append(&mut output, &rest_of(stdout).await);
-                append(&mut output, &rest_of(stderr).await);
-            })
-            .await;
-        }
-        let (stage, failure) = match ending {
-            Ending::Exited(Some(status)) if status.success() => (SignInStageV1::SignedIn, None),
-            Ending::Exited(_) => {
-                let plain = plain_text(&output);
-                let said = answered_at
-                    .and_then(|offset| plain.get(offset..))
-                    .and_then(|answered| self.program.last_line(answered))
-                    .or_else(|| self.program.last_line(&plain));
-                (
-                    SignInStageV1::Failed,
-                    Some(SignInFailureV1::new("provider_sign_in_refused", said)),
-                )
-            }
-            Ending::Expired => (
-                SignInStageV1::Failed,
-                Some(SignInFailureV1::new("provider_sign_in_expired", None)),
-            ),
-            Ending::Canceled => (
-                SignInStageV1::Failed,
-                Some(SignInFailureV1::new("provider_sign_in_canceled", None)),
-            ),
-        };
-        let _ = self.child.wait().await;
-        self.state
-            .send_if_modified(|state| state.end(stage, failure));
-    }
-
-    /// Publishes new output at once before an answer, and once it settles
-    /// after one.
-    fn heard(
-        &self,
-        output: &[u8],
-        answered_at: Option<usize>,
-        settling: &mut Option<std::pin::Pin<Box<tokio::time::Sleep>>>,
-    ) {
-        if answered_at.is_some() {
-            *settling = Some(Box::pin(tokio::time::sleep(ANSWER_SETTLE)));
-        } else {
-            self.publish(output, answered_at);
-        }
-    }
-
-    fn publish(&self, output: &[u8], answered_at: Option<usize>) {
-        let asked = self.program.read(&plain_text(output), answered_at);
-        let stage = if asked.url.is_some() {
-            SignInStageV1::WaitingForPerson
-        } else {
-            SignInStageV1::Starting
-        };
-        self.state
-            .send_if_modified(|state| state.advance(stage, asked));
-    }
-}
-
-/// How many bytes `pipe` put in `chunk` next. A pipe that closes is let go
-/// and reads nothing ever after.
-async fn next_chunk(pipe: &mut Option<impl AsyncRead + Unpin>, chunk: &mut [u8]) -> usize {
-    if let Some(reader) = pipe.as_mut() {
-        match reader.read(chunk).await {
-            Ok(read) if read > 0 => return read,
-            _ => *pipe = None,
-        }
-    }
-    std::future::pending().await
-}
-
-/// What a closed provider's `pipe` still holds, up to the output's bound.
-async fn rest_of(pipe: Option<impl AsyncRead + Unpin>) -> Vec<u8> {
-    let mut rest = Vec::new();
-    if let Some(reader) = pipe {
-        let _ = reader
-            .take(MAX_OUTPUT_BYTES as u64)
-            .read_to_end(&mut rest)
-            .await;
-    }
-    rest
-}
-
-/// Keeps the provider's output up to its bound.
-fn append(output: &mut Vec<u8>, bytes: &[u8]) {
-    let room = MAX_OUTPUT_BYTES.saturating_sub(output.len());
-    output.extend_from_slice(&bytes[..bytes.len().min(room)]);
-}
-
-async fn write_answer(input: &mut ChildStdin, text: &str) {
-    let _ = input.write_all(format!("{text}\n").as_bytes()).await;
-    let _ = input.flush().await;
-}
-
 /// A refusal of the request itself; the sign-in's own outcome is its state.
 #[derive(Debug)]
 enum Refusal {
     Invalid,
     Unsupported,
     Busy,
+    /// Another start took the folder the backend named for this one.
+    NameTaken,
     NotFound,
     NotWaiting,
 }
@@ -628,7 +436,7 @@ impl From<Refusal> for crate::BackendDispatchError {
         match code {
             Refusal::Invalid => Self::terminal("provider_sign_in_request_invalid"),
             Refusal::Unsupported => Self::terminal("provider_sign_in_unsupported"),
-            Refusal::Busy => Self::retry_same(
+            Refusal::Busy | Refusal::NameTaken => Self::retry_same(
                 "provider_sign_in_busy",
                 "too many sign-ins are running on this backend",
             ),
@@ -696,44 +504,7 @@ where
 {
     let sign_ins = profiles.sign_ins();
     let sign_in = match operation {
-        START_OPERATION => {
-            let request: StartBodyV1 = body(request)?;
-            let (provider_id, requested) = parse_target(
-                request.schema_version,
-                request.provider_id,
-                request.profile_directory_name,
-            )?;
-            let program = sign_in_program(provider_id.as_str()).ok_or(Refusal::Unsupported)?;
-            let name = profiles
-                .sign_in_directory_name(&provider_id, requested)
-                .await
-                .map_err(crate::provider_credential_profile_error)?;
-            let registered_as = profiles
-                .registered_account(&provider_id, &name)
-                .await
-                .map_err(crate::provider_credential_profile_error)?;
-            let target = SignInTarget {
-                provider_id,
-                name,
-                registered_as,
-            };
-            sign_ins
-                .start(&target, now_ms, || {
-                    let executable = crate::resolve_provider_executable(program.executable)
-                        .map_err(executable_failure)?;
-                    let environment = profiles
-                        .prepare_sign_in_directory(&target.provider_id, &target.name)
-                        .map_err(|failure| {
-                            SignInFailureV1::new(failure.error.code(), failure.detail)
-                        })?;
-                    Ok(SignInLaunch {
-                        program,
-                        executable,
-                        environment,
-                    })
-                })
-                .await?
-        }
+        START_OPERATION => start(profiles, body(request)?, now_ms).await?,
         READ_OPERATION => {
             let request: ReadBodyV1 = body(request)?;
             let name = named(
@@ -777,6 +548,67 @@ where
         _ => return Err("provider_operation_unsupported".into()),
     };
     Ok(answer(sign_in))
+}
+
+/// How often a start without a name names a folder again after another start
+/// took the same one first.
+const MAX_NAMING_ATTEMPTS: usize = 3;
+
+/// Starts a sign-in in the folder the request names, or else in one the
+/// backend names, which no other start joins.
+async fn start<S>(
+    profiles: &crate::provider_credential_profile::ProviderCredentialProfileRegistry<S>,
+    request: StartBodyV1,
+    now_ms: i64,
+) -> Result<ProviderSignInV1, crate::BackendDispatchError>
+where
+    S: dure_app::ProviderCredentialProfileStore,
+{
+    let (provider_id, requested) = parse_target(
+        request.schema_version,
+        request.provider_id,
+        request.profile_directory_name,
+    )?;
+    let program = sign_in_program(provider_id.as_str()).ok_or(Refusal::Unsupported)?;
+    let joins_running = requested.is_some();
+    for _ in 0..MAX_NAMING_ATTEMPTS {
+        let name = profiles
+            .sign_in_directory_name(&provider_id, requested.clone())
+            .await
+            .map_err(crate::provider_credential_profile_error)?;
+        let registered_as = profiles
+            .registered_account(&provider_id, &name)
+            .await
+            .map_err(crate::provider_credential_profile_error)?;
+        let target = SignInTarget {
+            provider_id: provider_id.clone(),
+            name,
+            registered_as,
+            joins_running,
+        };
+        let started = profiles
+            .sign_ins()
+            .start(&target, now_ms, || {
+                let executable = crate::resolve_provider_executable(program.executable)
+                    .map_err(executable_failure)?;
+                let environment = profiles
+                    .prepare_sign_in_directory(&target.provider_id, &target.name)
+                    .map_err(|failure| {
+                        SignInFailureV1::new(failure.error.code(), failure.detail)
+                    })?;
+                Ok(SignInLaunch {
+                    program,
+                    executable,
+                    environment,
+                })
+            })
+            .await;
+        match started {
+            Err(Refusal::NameTaken) => continue,
+            started => return Ok(started?),
+        }
+    }
+    Err(Refusal::Busy.into())
 }
 
 /// Why the provider's program could not be found, as launches say it.

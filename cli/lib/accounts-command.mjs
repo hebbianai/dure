@@ -5,7 +5,7 @@ import { backendRequestFailure } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { PROVIDERS } from "./contracts/provider-catalog.mjs";
-import { formatRegisteredAccounts, readRegisteredAccounts } from "./recovery-accounts.mjs";
+import { formatRegisteredAccounts, readRegisteredAccounts, SIGN_IN_PROVIDERS } from "./recovery-accounts.mjs";
 
 const HELP_ARGUMENTS = new Set(["help", "--help", "-h"]);
 // A catalog entry's configEnv is what gives its provider separate accounts.
@@ -18,7 +18,7 @@ export const ACCOUNTS_HELP = `dure accounts — sign in, list and register provi
   dure accounts list [PROVIDER] [--backend ID] [--json]
   dure accounts register PROVIDER --dir NAME [--backend ID] [--json]
 
-add signs claude or codex in on the backend's host, also over --backend from
+add signs ${SIGN_IN_PROVIDERS.join(" or ")} in on the backend's host, also over --backend from
 another computer. The backend makes the folder PROVIDER-NAME under that host's
 ~/.dure/accounts (without --name, the first free PROVIDER-N), runs the
 provider's own sign-in there, and prints its page: open it in any browser,

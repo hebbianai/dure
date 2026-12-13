@@ -72,6 +72,7 @@ fn target(provider_id: &str, directory: &str) -> SignInTarget {
         name: name(&provider_id, directory),
         provider_id,
         registered_as: None,
+        joins_running: true,
     }
 }
 
@@ -201,6 +202,17 @@ async fn codex_shows_its_page_and_code_with_the_login_s_environment_until_cancel
         .await
         .unwrap();
     assert_eq!(joined, waiting);
+    // A start in a folder the backend named never joins another's sign-in.
+    let unnamed = SignInTarget {
+        joins_running: false,
+        ..target("codex", "codex-work")
+    };
+    assert!(matches!(
+        sign_ins
+            .start(&unnamed, NOW_MS + 1, || panic!("a second sign-in started"))
+            .await,
+        Err(Refusal::NameTaken)
+    ));
     // Codex reads no code back.
     assert!(matches!(
         sign_ins.answer("codex-work", "X#Y".into()).await,

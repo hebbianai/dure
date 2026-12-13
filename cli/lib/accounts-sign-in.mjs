@@ -9,7 +9,7 @@
 import { createInterface } from "node:readline";
 import { backendRequestFailure } from "./backend-request-failure.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
-import { accountRows, readRegisteredAccounts } from "./recovery-accounts.mjs";
+import { accountRows, readRegisteredAccounts, SIGN_IN_PROVIDERS } from "./recovery-accounts.mjs";
 
 // The sign-in rides on the registration's capability: a backend that predates
 // it answers backend_operation_unsupported.
@@ -27,6 +27,10 @@ const MAX_READ_WAIT_MS = 4_000;
 const MIN_READ_INTERVAL_MS = 1_000;
 // Reads that fail in a row before the wait gives up; the sign-in keeps running.
 const MAX_READ_FAILURES = 3;
+// How long a provider's word on a code sent with --code has to stand while it
+// keeps running before the code counts as not taken: a provider may say it
+// signed in a moment before it exits.
+const CODE_VERDICT_MS = 5_000;
 const PAGE = /^https:\/\/[\x21-\x7e]{1,2040}$/u;
 const ONE_TIME_CODE = /^[A-Z0-9]{3,8}(?:-[A-Z0-9]{3,8})+$/u;
 const SHORT_LINE = /^[^\p{Cc}]{1,300}$/u;
@@ -78,7 +82,8 @@ export function signInGuidance(failure, { providerId, directory }, backendId) {
       return `Backend ${backendId} predates dure accounts add. Update Dure on that host, or sign in ` +
         `there and register the folder with dure accounts register (see dure accounts help).`;
     case "provider_sign_in_unsupported":
-      return `Backend ${backendId} can't sign ${providerId} in. dure accounts add signs in claude and codex.`;
+      return `Backend ${backendId} can't sign ${providerId} in. dure accounts add signs in ` +
+        `${SIGN_IN_PROVIDERS.join(" and ")}; register another login signed in there with dure accounts register.`;
     case "provider_sign_in_busy":
       return `Backend ${backendId} already runs as many sign-ins as it allows. Finish one, then run ${again}`;
     case "provider_sign_in_not_found":
@@ -134,7 +139,8 @@ function personLines(signIn, target, { backendId, interactive, nowMs }) {
 
 function waitingRecord(signIn, target, backendId) {
   return { schemaVersion: 1, kind: "dure.accounts.add", complete: false, stage: signIn.stage,
-    backend: backendId, providerId: target.providerId, accountId: target.directory, url: signIn.url,
+    backend: backendId, providerId: target.providerId, accountId: signIn.registeredAs ?? target.directory,
+    url: signIn.url,
     ...(signIn.code ? { code: signIn.code } : {}), asksForCode: signIn.asksForCode,
     ...(signIn.asksForCode ? { answerCommand: answerCommand(target, backendId) } : {}),
     ...(signIn.notice ? { notice: signIn.notice } : {}),
@@ -169,11 +175,12 @@ export function processInterrupt(handler) {
  * each new thing to do and sending the code they type. Returns the finished
  * sign-in, or null once interrupted, after canceling it on the backend.
  * With `codeSent`, it follows a code this command sent: the person already
- * has the page, and the provider's first word on the code ends the wait. */
+ * has the page, so it shows nothing, and the provider's word on the code
+ * ends the wait once it stands. */
 async function followSignIn(first, target, context, { codeSent = false } = {}) {
   const { backendId, json, output, request, codeReader, onInterrupt, sleep, now, readWaitMs } = context;
   let current = first;
-  let shownPage = codeSent ? JSON.stringify([first.url, first.code, first.asksForCode]) : undefined;
+  let shownPage;
   let shownNotice;
   // What the provider had asked when the person last answered it.
   let answeredAsk;
@@ -182,12 +189,19 @@ async function followSignIn(first, target, context, { codeSent = false } = {}) {
   let interrupt;
   const interrupted = new Promise((resolve) => { interrupt = () => resolve({ interrupted: true }); });
   const stopListening = onInterrupt(interrupt);
-  const reader = json ? undefined : codeReader?.({ onInterrupt: interrupt });
+  // A person types a code only into the command that shows the page.
+  const reader = json || codeSent ? undefined : codeReader?.({ onInterrupt: interrupt });
+  let noticeSince;
   try {
-    while (!FINISHED.has(current.stage) && !(codeSent && current.notice)) {
+    while (!FINISHED.has(current.stage)) {
+      if (codeSent && current.notice) {
+        noticeSince ??= now();
+        if (now() - noticeSince >= CODE_VERDICT_MS) break;
+      } else noticeSince = undefined;
       const page = JSON.stringify([current.url, current.code, current.asksForCode]);
       const asked = JSON.stringify([page, current.notice]);
-      if (current.stage === "waiting_for_person" && asked !== JSON.stringify([shownPage, shownNotice])) {
+      if (!codeSent && current.stage === "waiting_for_person" &&
+        asked !== JSON.stringify([shownPage, shownNotice])) {
         // A new page shows the whole block; the provider's word on an answer
         // is one line under it.
         if (json) output(JSON.stringify(waitingRecord(current, target, backendId)));
@@ -236,15 +250,17 @@ async function followSignIn(first, target, context, { codeSent = false } = {}) {
   }
 }
 
-/** Registers the signed-in folder as any login, with the folder as its ID. */
-export async function requestRegistration({ providerId, directory }, { backend, requestBackend }) {
+/** Registers a signed-in folder as any login, by default with the folder as
+ * its account ID. */
+export async function requestRegistration({ providerId, directory, referenceId = directory },
+  { backend, requestBackend }) {
   const { result } = await requestBackend(backend.profile, {
     operation: REGISTER_OPERATION, requiredCapabilities: [REGISTER_OPERATION],
-    body: { schemaVersion: 1, providerId, referenceId: directory, profileDirectoryName: directory },
+    body: { schemaVersion: 1, providerId, referenceId, profileDirectoryName: directory },
   }, backend.transportOptions);
   const profile = result?.profile;
   const valid = result?.schemaVersion === 1 && profile?.schemaVersion === 1 &&
-    profile.providerId === providerId && profile.referenceId === directory &&
+    profile.providerId === providerId && profile.referenceId === referenceId &&
     isDureDomainIdV1(profile.credentialGeneration);
   return valid ? result : null;
 }
@@ -319,15 +335,12 @@ export async function addAccount(command, context) {
         message: finished.failure?.message ?? "the sign-in ended without signing in" });
     }
     // A folder registered before keeps its account ID, which may be one the
-    // desktop app chose; only a new folder is registered, by its name.
-    let accountId = finished.registeredAs;
-    if (!accountId) {
-      const registration = await requestRegistration(target, context);
-      if (!registration) {
-        return failed({ code: "accounts_register_response_invalid",
-          message: "The backend returned an invalid account registration." });
-      }
-      accountId = registration.profile.referenceId;
+    // desktop app chose; a new folder takes its name. Registering again also
+    // binds a folder that was replaced since, and changes nothing otherwise.
+    const accountId = finished.registeredAs ?? target.directory;
+    if (!await requestRegistration({ ...target, referenceId: accountId }, context)) {
+      return failed({ code: "accounts_register_response_invalid",
+        message: "The backend returned an invalid account registration." });
     }
     const listed = await listedAccount(providerId, accountId, context);
     output(json ? JSON.stringify({ schemaVersion: 1, kind: "dure.accounts.add", complete: true,
