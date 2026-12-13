@@ -21,19 +21,10 @@ export const AGENT_SPAWN_CHILDREN_CAPABILITY = "agent_spawn.children.v1";
 const CHILDREN_OPERATION = "agent_spawn.children";
 const MAX_CHILD_LISTING_PAGES = 64;
 
-// The settled states a parent is woken for. "working" and "launching" are not.
-export const SETTLED_CHILD_STATES = new Set([
-  "turn_completed",
-  "exited",
-  "attention_required",
-  "launch_failed",
-  "launch_incomplete",
-]);
-export const ACTION_REQUIRED_CHILD_STATES = new Set([
-  "attention_required",
-  "launch_failed",
-  "launch_incomplete",
-]);
+/** Why a child reads as working without being read: its observation failed,
+ * or the Host has not confirmed its Session generation. A wait keeps what it
+ * last read of that child. */
+export const UNREAD_CHILD_REASONS = new Set(["observation_unavailable", "host_generation_unobserved"]);
 
 /** The state of each settlement the backend reports for a launched child.
  * A child stopped through Dure has ended like one whose provider exited; a
