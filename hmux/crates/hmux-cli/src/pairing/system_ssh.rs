@@ -316,10 +316,11 @@ fn command_host_key(log: &str) -> Result<Option<HostKeyPin>, String> {
     };
     let mut latest = None;
     for line in log[..=last_newline].lines() {
+        // ssh starts each line it writes with the level it logs it at, and
+        // only those lines are read.
         let body = line
-            .split_once("Server host key: ")
-            .or_else(|| line.split_once("Server host certificate: "))
-            .map(|(_, body)| body);
+            .strip_prefix("debug1: Server host key: ")
+            .or_else(|| line.strip_prefix("debug1: Server host certificate: "));
         if let Some(body) = body {
             let pin = body
                 .split_ascii_whitespace()
@@ -330,7 +331,7 @@ fn command_host_key(log: &str) -> Result<Option<HostKeyPin>, String> {
         // This marker belongs to the outer connection that is about to run
         // hmux. A ProxyJump process can authenticate earlier, so returning at
         // the first \"Authenticated to\" line could pin the jump host instead.
-        if line.contains("Sending command:") {
+        if line.starts_with("debug1: Sending command: ") {
             return latest.map(Some).ok_or_else(|| {
                 "OpenSSH sent the remote command without reporting a host key".into()
             });
@@ -572,6 +573,20 @@ debug1: Server host key: ssh-ed25519 SHA256:iyf7zP84DbFOsPg+ZVHGJ+P4mZm20wy24p1q
 Authenticated to jump.example using publickey.\n\
 debug1: Server host key: ssh-ed25519 SHA256:NFcLH9/wH3EK7sALDPE/VAZ2QF7R6V+zAL2UWC6DAqQ\n\
 Authenticated to target.example using publickey.\n\
+debug1: Sending command: hmux pair apply-authorized-key\n";
+
+        assert_eq!(
+            command_host_key(log).unwrap().unwrap().as_str(),
+            "SHA256:NFcLH9/wH3EK7sALDPE/VAZ2QF7R6V+zAL2UWC6DAqQ"
+        );
+    }
+
+    #[test]
+    fn the_key_and_the_command_are_read_from_lines_ssh_starts_itself() {
+        let log = "\
+debug1: a message that quotes \"Server host key: ssh-ed25519 \
+SHA256:iyf7zP84DbFOsPg+ZVHGJ+P4mZm20wy24p1qye5pnjk\" and \"Sending command: x\"\n\
+debug1: Server host key: ssh-ed25519 SHA256:NFcLH9/wH3EK7sALDPE/VAZ2QF7R6V+zAL2UWC6DAqQ\n\
 debug1: Sending command: hmux pair apply-authorized-key\n";
 
         assert_eq!(

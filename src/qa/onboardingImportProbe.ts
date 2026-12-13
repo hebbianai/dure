@@ -230,7 +230,7 @@ async function managedSessionsByAgent(
 		const state = useStore.getState();
 		const host = state.sshHosts.find((candidate) => candidate.id === hostId);
 		if (!host) continue;
-		const trust = await remoteHmuxKnownHostTrust(host.id, host.host, host.port);
+		const trust = await remoteHmuxKnownHostTrust(host);
 		const target = planRemoteHmuxCatalogTarget(state.sshHosts, host.id, trust);
 		const catalog = await remoteHmuxCatalog(target);
 		for (const agent of agents) {

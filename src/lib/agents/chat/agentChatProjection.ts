@@ -402,6 +402,7 @@ function isTurnContent(row: AgentTimelineRowV1): boolean {
 	switch (row.item.body.type) {
 		case "message":
 		case "goal_continuation":
+		case "inbox_wake":
 		case "pending_answer":
 		case "reasoning":
 		case "tool":

@@ -26,6 +26,7 @@ import {
 	remoteHmuxStandaloneCreate,
 	sshConfigHosts,
 } from "@/lib/ipc";
+import { canFollowAlias } from "@/lib/ssh/sshConfigAliasRoute";
 import { registerSshLoginHostDurably } from "@/lib/ssh/sshCredentialLifecycle";
 import { sameHmuxManagedLaunchBinding } from "@/lib/terminal/managedBindingEquality";
 import { replacePaneBinding } from "@/lib/terminal/paneBindingLineage";
@@ -156,7 +157,13 @@ export async function handleRemoteHmuxShellHandoff(
 		host = (await registerSshLoginHostDurably(candidate)).host;
 	}
 
-	const trust = await remoteHmuxKnownHostTrust(host.id, host.host, host.port);
+	// `ssh` itself goes where the alias leads now, without this Host's saved
+	// password.
+	if (!(await canFollowAlias(host, request.destination.port))) {
+		return { ok: false, fallback: true };
+	}
+
+	const trust = await remoteHmuxKnownHostTrust(host);
 	const target = planRemoteHmuxCatalogTarget(
 		useStore.getState().sshHosts,
 		host.id,

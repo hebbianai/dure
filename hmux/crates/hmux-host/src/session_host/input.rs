@@ -1,9 +1,9 @@
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use super::{ProviderEpoch, SessionHost, SessionHostError};
 use crate::local_protocol::{AgentRuntimeStateProjection, SessionFence};
 use crate::terminal_replay::{
-    ControllerDraftEdit, HeldAgentPrompt, ProgramStatusRead, SubmitWrite,
+    AttentionResponse, ControllerDraftEdit, HeldAgentPrompt, ProgramStatusRead, SubmitWrite,
 };
 
 impl SessionHost {
@@ -196,9 +196,10 @@ impl SessionHost {
     }
 
     /// Records a bare Escape that reached the PTY. During a provider-reported
-    /// working turn it is the only sign of a person interrupting that turn,
-    /// so the Host admits agent prompts while the pane stays busy for idle
-    /// replacement, account switches and hibernation.
+    /// working turn it may be a person interrupting that turn, which the
+    /// provider need not report, so the Host admits agent prompts while the
+    /// pane stays busy for idle replacement, account switches and
+    /// hibernation.
     pub fn record_controller_interrupt_request(
         &mut self,
         expected_fence: &SessionFence,
@@ -246,11 +247,14 @@ impl SessionHost {
     }
 
     /// Rechecks one attention response under the caller's serialized PTY
-    /// writer: the attention it names is current and unanswered.
+    /// writer, decided on `read`: the attention it names is current and
+    /// unanswered, and its key goes to that attention's dialog; see
+    /// `TerminalReplay::attention_response_admitted`.
     pub fn attention_response_admitted(
         &self,
         expected_fence: &SessionFence,
-        expected_attention_id: &str,
+        response: &AttentionResponse,
+        read: ProgramStatusRead,
     ) -> Result<bool, SessionHostError> {
         let ProviderEpoch::Running { replay, .. } = &self.current else {
             return Err(SessionHostError::SessionExited);
@@ -258,7 +262,7 @@ impl SessionHost {
         expected_fence
             .ensure_matches(replay.fence())
             .map_err(|_| SessionHostError::FenceMismatch)?;
-        Ok(replay.attention_response_admitted(expected_attention_id))
+        Ok(replay.attention_response_admitted(response, read, Instant::now()))
     }
 
     /// Rechecks one draft resolution under the caller's serialized PTY

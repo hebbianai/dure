@@ -1,9 +1,10 @@
 use crate::{
     hub_conversation::{ApprovalAnswerInput, PromptInput},
     hub_store::HubEntry,
-    CommandError, HubProbe,
+    CommandError, HubProbe, HubProbeSession,
 };
 use dure_hub_protocol::{
+    catalog::SessionApprovalRequest,
     conversation::{AgentPromptState, HubAgentPromptResult},
     push::{
         PushAlertContext, PushApproval, PushId, PushLanguage, PushPreference, PushRefusal,
@@ -229,9 +230,22 @@ fn alert_answer(
     }
 }
 
+/// The request of the approval an alert named, while it is the one pending in
+/// that terminal. A Host counts its attention ids from each terminal's start.
+pub(crate) fn alerted_request<'a>(
+    row: &'a HubProbeSession,
+    alerted: &PushApproval,
+) -> Option<&'a SessionApprovalRequest> {
+    let pending = row.presentation.as_ref()?.approval.as_ref()?;
+    (row.session.terminal_epoch == alerted.terminal_epoch.as_str()
+        && pending.attention_id == alerted.attention_id.as_str())
+    .then_some(&pending.request)
+}
+
 /// The answer the screen's card for this agent would send: the catalog
-/// names the box and workspace, the alert the approval. The Host admits it
-/// only while that exact approval of that process is still pending.
+/// names the box and workspace, the alert the approval. It goes out only
+/// while the computer offers that choice for that approval, and the Host
+/// admits it only while that approval of that process is still pending.
 fn approval_target(
     probe: &HubProbe,
     session: &PushId,
@@ -242,6 +256,7 @@ fn approval_target(
         .sessions
         .iter()
         .find(|row| row.session.session_id == session.as_str() && row.approval_answer)?;
+    alerted_request(row, approval).filter(|asked| asked.offers(choice))?;
     Some(ApprovalAnswerInput {
         box_id: row.box_id.clone(),
         workspace_id: row.session.workspace_id.clone(),
@@ -664,6 +679,9 @@ pub async fn sync_push_notifications(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dure_hub_protocol::catalog::{
+        SessionApproval, SessionApprovalRequest, SessionPresentation,
+    };
 
     /// The computer every alert in these tests comes from, as the phone
     /// paired it.
@@ -868,6 +886,22 @@ mod tests {
         assert_eq!(FailureNotice::about(&unnamed, "body".into()), None);
     }
 
+    /// The approval `approval_alert` names, whose dialog is on the terminal.
+    fn pending_approval() -> SessionPresentation {
+        SessionPresentation {
+            approval: Some(SessionApproval {
+                attention_id: "attention-3".into(),
+                request: SessionApprovalRequest {
+                    tool_name: "Bash".into(),
+                    summary: Some("npm test".into()),
+                    choices: vec!["approve".into(), "deny".into()],
+                    dialog_name: Some("approve Bash: npm test".into()),
+                },
+            }),
+            ..SessionPresentation::default()
+        }
+    }
+
     /// A computer's catalog as the phone reads it: each session with whether
     /// it serves the agent's conversation and answers its approvals.
     fn probe_of(sessions: &[(&str, bool, bool)]) -> HubProbe {
@@ -876,7 +910,7 @@ mod tests {
                 session_id: session.into(),
                 session_name: None,
                 display_title: None,
-                presentation: None,
+                presentation: Some(pending_approval()),
                 workspace_id: "workspace_0123456789abcdef".into(),
                 session_class: "managed".into(),
                 lifecycle: "ready".into(),
@@ -955,7 +989,14 @@ mod tests {
 
     #[test]
     fn an_alert_answer_names_the_catalog_target_and_the_alerted_approval() {
-        let probe = probe_of(&[("managed_1", true, true), ("managed_2", true, false)]);
+        let alerted_process = |sessions: &[(&str, bool, bool)]| {
+            let mut probe = probe_of(sessions);
+            for row in &mut probe.sessions {
+                row.session.terminal_epoch = "7".into();
+            }
+            probe
+        };
+        let probe = alerted_process(&[("managed_1", true, true), ("managed_2", true, false)]);
         let (context, _) = approval_alert(Some(false));
         let (_, session, approval) = context.answerable().unwrap();
         let input = approval_target(&probe, session, approval, "approve").unwrap();
@@ -977,6 +1018,21 @@ mod tests {
                 "approve"
             )
         );
+        // Nor does an answer go out for a choice the computer does not offer
+        // now: one it never had, a request whose dialog is not on the
+        // terminal, another request, or none.
+        assert!(approval_target(&probe, session, approval, "approve_always").is_none());
+        for change in [
+            (|asked| asked.request.dialog_name = None) as fn(&mut SessionApproval),
+            |asked| asked.attention_id = "attention-4".into(),
+        ] {
+            let mut probe = alerted_process(&[("managed_1", true, true)]);
+            let presentation = probe.sessions[0].presentation.as_mut().unwrap();
+            change(presentation.approval.as_mut().unwrap());
+            assert!(approval_target(&probe, session, approval, "approve").is_none());
+            probe.sessions[0].presentation = None;
+            assert!(approval_target(&probe, session, approval, "approve").is_none());
+        }
         // A computer that does not answer this agent's approvals is not asked.
         let other: PushId = "managed_2".to_string().try_into().unwrap();
         assert!(approval_target(&probe, &other, approval, "approve").is_none());

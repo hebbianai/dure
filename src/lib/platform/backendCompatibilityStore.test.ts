@@ -10,7 +10,7 @@ import {
   useBackendCompatibilityStore,
 } from "@/lib/platform/backendCompatibilityStore";
 
-function compat(mode: string, backendBuild: string | null) {
+function compat(mode: string, backendBuild: string | null, packageVersion?: string) {
   return {
     mode,
     comparisonBasis: "runtime-fingerprint",
@@ -21,6 +21,7 @@ function compat(mode: string, backendBuild: string | null) {
     backend: backendBuild
       ? {
           buildId: backendBuild,
+          packageVersion,
           runtimeFingerprint: `git-object-v1:${"a".repeat(40)}`,
         }
       : null,
@@ -31,7 +32,7 @@ function compat(mode: string, backendBuild: string | null) {
 beforeEach(() => {
   vi.useFakeTimers();
   resetFrameBudgetSchedulerForTest();
-  useBackendCompatibilityStore.setState({ compatibility: null });
+  useBackendCompatibilityStore.setState({ compatibility: null, olderBackends: [] });
 });
 
 afterEach(() => {
@@ -74,6 +75,25 @@ describe("backend compatibility watch", () => {
     const calls = vi.mocked(appCompatibility).mock.calls.length;
     await vi.advanceTimersByTimeAsync(180_000);
     expect(vi.mocked(appCompatibility).mock.calls.length).toBe(calls);
+  });
+
+  it("publishes the configured backends that run an older release than the app", async () => {
+    vi.mocked(appCompatibility).mockResolvedValue(
+      compat("current", "0.2.86+front", "0.2.86") as never,
+    );
+    const older = [{ profileId: "build-vm", version: "0.2.63", appVersion: "0.2.86" }];
+    const olderBackendReleases = vi.fn(async () => older);
+    const stop = startBackendCompatibilityWatch(60_000, olderBackendReleases);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(olderBackendReleases).toHaveBeenCalledWith("0.2.86");
+    expect(useBackendCompatibilityStore.getState().olderBackends).toEqual(older);
+
+    // The backend was updated; the next pass clears the notice.
+    olderBackendReleases.mockResolvedValue([]);
+    await vi.advanceTimersByTimeAsync(60_000 + 300);
+    expect(useBackendCompatibilityStore.getState().olderBackends).toEqual([]);
+    stop();
   });
 
   it("keeps the last state when a probe fails", async () => {
