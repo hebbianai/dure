@@ -10,7 +10,8 @@ use dure_app::{
     PROVIDER_CREDENTIAL_PROFILE_SCHEMA_VERSION_V1, ProviderCredentialProfileDirectoryNameV1,
     ProviderCredentialProfileRegistrationV1, ProviderCredentialProfileStore,
     ProviderCredentialProfileV1, ProviderIdV1, ProviderOrganizationV1, ProviderRecoveryLoginV1,
-    ProviderRecoveryPolicyV1, ProviderRecoveryUsageV1, provider_credential_environment_policy_v1,
+    ProviderRecoveryPolicyV1, ProviderRecoverySignedOutV1, ProviderRecoveryUsageV1,
+    provider_credential_environment_policy_v1,
 };
 use hmux_client::ProviderStateEnvironment;
 use serde::Deserialize;
@@ -18,6 +19,7 @@ use serde::Deserialize;
 #[path = "provider_credential_profile_marker.rs"]
 mod marker;
 
+use crate::listed_sign_ins::{ListedSignIn, ListedSignIns};
 use crate::provider_login_observation::{
     CODEX_CREDENTIAL_FILE, ProviderLoginObservationV1, RegisteredLoginObservationV1, StoredLoginV1,
     file_written_at_ms, keychain_item_written_at_ms,
@@ -623,6 +625,7 @@ pub struct ProviderCredentialProfileRegistry<S> {
     home: PathBuf,
     store: Arc<S>,
     launch_preparer: Arc<dyn ProviderCredentialProfileLaunchPreparer>,
+    listed_sign_ins: ListedSignIns,
 }
 
 impl<S> ProviderCredentialProfileRegistry<S>
@@ -664,6 +667,7 @@ where
             home,
             store,
             launch_preparer,
+            listed_sign_ins: ListedSignIns::default(),
         }
     }
 
@@ -1163,10 +1167,16 @@ where
     /// credential generation, for clients to show: its use, and whether a
     /// launch finds it signed in, by the rules recovery decides with. A login
     /// whose profile directory does not resolve here is left out.
+    ///
+    /// For a list, `listed_with` has the reports that a login is signed out.
+    /// An answer already under way will do for it, and so will what the
+    /// provider confirmed a moment ago unless such a report still stands. A
+    /// caller about to launch passes `None` and gets an answer of its own.
     pub(crate) async fn observe_registered_logins(
         &self,
         provider_id: &ProviderIdV1,
         registered: &[ProviderCredentialProfileV1],
+        listed_with: Option<&[ProviderRecoverySignedOutV1]>,
         observed_at_ms: i64,
     ) -> Vec<RegisteredLoginObservationV1> {
         let mut logins: Vec<&ProviderCredentialProfileV1> = Vec::new();
@@ -1179,7 +1189,13 @@ where
             }
         }
         futures_util::future::join_all(logins.into_iter().map(|profile| {
-            self.observe_registered_login(provider_id, registered, profile, observed_at_ms)
+            self.observe_registered_login(
+                provider_id,
+                registered,
+                profile,
+                listed_with,
+                observed_at_ms,
+            )
         }))
         .await
         .into_iter()
@@ -1192,6 +1208,7 @@ where
         provider_id: &ProviderIdV1,
         registered: &[ProviderCredentialProfileV1],
         profile: &ProviderCredentialProfileV1,
+        listed_with: Option<&[ProviderRecoverySignedOutV1]>,
         observed_at_ms: i64,
     ) -> Option<RegisteredLoginObservationV1> {
         let execution_profile = AgentExecutionProfileV1::CredentialReference {
@@ -1205,24 +1222,39 @@ where
             .flatten()?;
         let login =
             self.observe_resolved_login(provider_id, registered, Some(&resolved), observed_at_ms);
-        // A check that found the login signed out needs no question.
-        let (signed_in, written_at_ms) = match login.signed_in {
-            Some(false) => (Some(false), None),
-            _ => match native_provider_state_environment(provider_id, Some(&resolved)) {
-                Ok(environment) => {
-                    self.listed_sign_in(provider_id, &environment, observed_at_ms)
-                        .await
-                }
-                Err(_) => (None, None),
-            },
+        let generation = &profile.credential_generation;
+        let observation = |sign_in: &ListedSignIn| RegisteredLoginObservationV1 {
+            credential_generation: generation.clone(),
+            signed_in: sign_in.signed_in,
+            renewed_at_ms: sign_in.written_at_ms.max(login.usage.captured_at_ms),
+            usage: Some(login.usage.clone()).filter(|usage| !usage.is_unknown()),
+            organization: login.organization.clone(),
         };
-        Some(RegisteredLoginObservationV1 {
-            credential_generation: profile.credential_generation.clone(),
-            signed_in,
-            renewed_at_ms: written_at_ms.max(login.usage.captured_at_ms),
-            usage: Some(login.usage).filter(|usage| !usage.is_unknown()),
-            organization: login.organization,
-        })
+        // A check that found the login signed out needs no question.
+        if login.signed_in == Some(false) {
+            return Some(observation(&ListedSignIn::SIGNED_OUT));
+        }
+        let Ok(environment) = native_provider_state_environment(provider_id, Some(&resolved))
+        else {
+            return Some(observation(&ListedSignIn::default()));
+        };
+        let ask = self.listed_sign_in(provider_id, &environment, observed_at_ms);
+        let sign_in = match listed_with {
+            Some(reports) => {
+                let earlier_counts = |earlier: &ListedSignIn| {
+                    let earlier = observation(earlier);
+                    reports
+                        .iter()
+                        .filter(|report| report.profile.credential_generation == *generation)
+                        .all(|report| earlier.supersedes(report))
+                };
+                self.listed_sign_ins
+                    .sign_in(generation, observed_at_ms, earlier_counts, ask)
+                    .await
+            }
+            None => ask.await,
+        };
+        Some(observation(&sign_in))
     }
 
     /// Whether the account listing shows a login launched with this
@@ -1234,22 +1266,23 @@ where
         provider_id: &ProviderIdV1,
         environment: &ProviderStateEnvironment,
         observed_at_ms: i64,
-    ) -> (Option<bool>, Option<i64>) {
+    ) -> ListedSignIn {
         let stored = self
             .launch_preparer
             .stored_login(provider_id, environment)
             .await;
         if stored.present == Some(false) {
-            return (stored.present, None);
+            return ListedSignIn::SIGNED_OUT;
         }
         let status = self
             .launch_preparer
             .login_signed_in(provider_id, environment, observed_at_ms)
             .await;
-        (
-            crate::provider_login_observation::listed_sign_in(stored.present, status),
-            stored.written_at_ms,
-        )
+        ListedSignIn {
+            signed_in: crate::provider_login_observation::listed_sign_in(stored.present, status),
+            confirmed: status == Some(true),
+            written_at_ms: stored.written_at_ms,
+        }
     }
 
     /// Whether the provider says this account's login is signed out, asked
@@ -2333,7 +2366,12 @@ mod tests {
                 "recovery, {case}"
             );
             let logins = registry
-                .observe_registered_logins(&provider, std::slice::from_ref(&registered), NOW_MS)
+                .observe_registered_logins(
+                    &provider,
+                    std::slice::from_ref(&registered),
+                    Some(&[]),
+                    NOW_MS,
+                )
                 .await;
             assert_eq!(logins.len(), 1, "{case}");
             assert_eq!(logins[0].signed_in, listed, "listing, {case}");
@@ -2343,6 +2381,39 @@ mod tests {
                 preparer.asked.lock().unwrap().len(),
                 if stored == Some(false) { 1 } else { 2 },
                 "{case}"
+            );
+            // Listed again, only what the provider confirmed stands.
+            registry
+                .observe_registered_logins(
+                    &provider,
+                    std::slice::from_ref(&registered),
+                    Some(&[]),
+                    NOW_MS,
+                )
+                .await;
+            assert_eq!(
+                preparer.asked.lock().unwrap().len(),
+                match (stored, status) {
+                    (Some(false), _) => 1,
+                    (_, Some(true)) => 2,
+                    _ => 3,
+                },
+                "listed again, {case}"
+            );
+            // A caller about to launch gets an answer of its own.
+            preparer.asked.lock().unwrap().clear();
+            registry
+                .observe_registered_logins(
+                    &provider,
+                    std::slice::from_ref(&registered),
+                    None,
+                    NOW_MS,
+                )
+                .await;
+            assert_eq!(
+                preparer.asked.lock().unwrap().len(),
+                usize::from(stored != Some(false)),
+                "launching, {case}"
             );
         }
     }
@@ -2428,7 +2499,7 @@ mod tests {
             .cloned()
             .collect::<Vec<_>>();
         let logins = registry
-            .observe_registered_logins(&claude, &claude_profiles, NOW_S * 1000)
+            .observe_registered_logins(&claude, &claude_profiles, Some(&[]), NOW_S * 1000)
             .await;
         let generation = |reference: &str| {
             registered
@@ -2474,10 +2545,32 @@ mod tests {
         let mut expected = [canonical("claude-out"), canonical("claude-work")];
         expected.sort();
         assert_eq!(asked, expected);
+        // Listed again at once, only the login found signed out is asked
+        // about. Recovery asks about either.
+        registry
+            .observe_registered_logins(&claude, &claude_profiles, Some(&[]), NOW_S * 1000)
+            .await;
+        assert_eq!(
+            preparer.asked.lock().unwrap()[2..],
+            [canonical("claude-out")]
+        );
+        let signed_in = AgentExecutionProfileV1::CredentialReference {
+            reference_id: "acc-work-a".into(),
+            credential_generation: Some(generation("acc-work-a")),
+        };
+        assert!(
+            !registry
+                .login_signed_out(&claude, &signed_in, NOW_S * 1000)
+                .await
+        );
+        assert_eq!(
+            preparer.asked.lock().unwrap()[3..],
+            [canonical("claude-work")]
+        );
         // A check that found the login signed out needs no question.
         let codex = ProviderIdV1::new("codex").unwrap();
         let codex_logins = registry
-            .observe_registered_logins(&codex, &registered[4..], NOW_S * 1000)
+            .observe_registered_logins(&codex, &registered[4..], Some(&[]), NOW_S * 1000)
             .await;
         assert_eq!(codex_logins.len(), 1);
         assert_eq!(codex_logins[0].signed_in, Some(false));
@@ -2489,7 +2582,7 @@ mod tests {
                 .and_then(|check| check.error.as_deref()),
             Some("codex_usage_not_signed_in")
         );
-        assert_eq!(preparer.asked.lock().unwrap().len(), 2);
+        assert_eq!(preparer.asked.lock().unwrap().len(), 4);
     }
 
     #[tokio::test]

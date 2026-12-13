@@ -1,7 +1,5 @@
 #[cfg(test)]
-use dure_provider_profile::transcript::{
-    provider_final_response, transcript_from_file, ProviderTranscriptEntry,
-};
+use dure_provider_profile::transcript::{provider_final_response, transcript_from_file};
 use dure_agent_transcripts::TranscriptLocations;
 pub use dure_provider_profile::transcript::{
     ActivityPage, ConversationTurnRole, NewerCursor, ProviderConversationActivity,
@@ -9,8 +7,8 @@ pub use dure_provider_profile::transcript::{
 };
 use dure_provider_profile::transcript::{
     bounded_prefix, bounded_suffix, claude_turn, codex_turn, find_claude_conversation, mtime,
-    read_roots, safe_id, text_content, transcript_name, TranscriptRoots, TranscriptWindows,
-    MAX_TRANSCRIPT_DISCOVERY_ENTRIES,
+    read_roots, safe_id, text_content, transcript_name, ProviderTranscriptEntry, TranscriptRoots,
+    TranscriptWindows, MAX_TRANSCRIPT_DISCOVERY_ENTRIES,
 };
 use serde::Serialize;
 #[path = "pi_sessions.rs"]
@@ -21,7 +19,7 @@ mod session_title_tests;
 #[path = "transcript_facts.rs"]
 mod transcript_facts;
 use super::codex_thread_index::state_database_path as codex_state_database_path;
-use super::{clip, gemini_user_title, latest_codex_title};
+use super::{clip, gemini_user_title};
 use serde_json::Value;
 use sqlx::{
     sqlite::{SqliteConnectOptions, SqlitePoolOptions},
@@ -413,11 +411,9 @@ fn repository_metadata(root: &Path) -> Option<(PathBuf, Option<String>)> {
     Some((common_dir, remote_identity))
 }
 
-fn local_location(cwd: &str) -> Option<LocalLocation> {
-    let original = Path::new(cwd.trim());
-    if !original.is_absolute() {
-        return None;
-    }
+/// Where an absolute working directory stands on this computer now.
+fn local_location(cwd: &str) -> LocalLocation {
+    let original = Path::new(cwd);
     let working_directory_available = original.is_dir();
 
     let mut nearest_existing = original.to_path_buf();
@@ -434,13 +430,13 @@ fn local_location(cwd: &str) -> Option<LocalLocation> {
                     .unwrap_or_else(|_| original.to_path_buf())
                     .to_string_lossy()
                     .into_owned();
-                return Some((
+                return (
                     canonical_cwd,
                     Some(ancestor.to_string_lossy().into_owned()),
                     Some(common_dir.to_string_lossy().into_owned()),
                     remote_identity,
                     working_directory_available,
-                ));
+                );
             }
             if !ancestor.pop() {
                 break;
@@ -449,15 +445,42 @@ fn local_location(cwd: &str) -> Option<LocalLocation> {
     }
 
     let cwd = fs::canonicalize(original).unwrap_or_else(|_| original.to_path_buf());
-    Some((
+    (
         cwd.to_string_lossy().into_owned(),
         None,
         None,
         None,
         working_directory_available,
-    ))
+    )
 }
 
+/// Puts each local record where its working directory is now. Every answer
+/// walks the disk up to the directory's repository and many conversations
+/// share one, so a scan asks once per directory, and only for what it lists.
+fn place_local_records(
+    records: &mut [ProviderConversationRecord],
+    locate: impl Fn(&str) -> LocalLocation,
+) {
+    let mut locations = HashMap::new();
+    for record in records
+        .iter_mut()
+        .filter(|record| record.execution_location == ExecutionLocation::Local)
+    {
+        let location: &LocalLocation = locations
+            .entry(record.cwd.clone())
+            .or_insert_with(|| locate(&record.cwd));
+        (
+            record.cwd,
+            record.repository_root,
+            record.repository_common_dir,
+            record.repository_remote_identity,
+            record.working_directory_available,
+        ) = location.clone();
+    }
+}
+
+/// A conversation on this computer. Its place on the disk is still to be
+/// looked up: `finalize` does that for the records it keeps.
 fn record(
     provider: &str,
     id: &str,
@@ -467,14 +490,8 @@ fn record(
     mtime: u64,
     logical_identity: Option<String>,
 ) -> Option<Candidate> {
-    let (
-        cwd,
-        repository_root,
-        repository_common_dir,
-        repository_remote_identity,
-        working_directory_available,
-    ) = local_location(cwd)?;
-    if !safe_id(id) {
+    let cwd = cwd.trim();
+    if !Path::new(cwd).is_absolute() || !safe_id(id) {
         return None;
     }
     let title = title
@@ -490,12 +507,12 @@ fn record(
             mtime,
             resume_capability: ResumeCapability::Exact,
             interaction_kind: None,
-            working_directory_available,
+            working_directory_available: false,
             execution_location: execution_location(None),
             host_id: None,
-            repository_root,
-            repository_common_dir,
-            repository_remote_identity,
+            repository_root: None,
+            repository_common_dir: None,
+            repository_remote_identity: None,
             branch: None,
             model: None,
             effort: None,
@@ -905,17 +922,53 @@ fn claude_session_settings(
     (suffix.0.or(prefix.0), suffix.1.or(prefix.1))
 }
 
-fn latest_claude_title(content: &str) -> Option<String> {
+/// A Claude turn a title can come from. A command the person ran (`/exit`)
+/// says nothing of what a conversation is about, and neither does other text
+/// Claude Code keeps in tags or its summary of a compacted conversation. A
+/// pasted message stands in a tag too, and is one.
+fn claude_message(value: &Value) -> Option<(ConversationTurnRole, String)> {
+    let tagged = claude_user_text(value).is_some_and(|text| {
+        let sent = ProviderTranscriptEntry::recorded_prompt(text).text;
+        sent.trim_start().starts_with('<')
+    });
+    let summary = value.get("isCompactSummary").and_then(Value::as_bool) == Some(true);
+    if tagged || summary {
+        return None;
+    }
+    claude_turn(value)
+}
+
+/// The last message someone wrote in `content`, as its conversation's title,
+/// read as the turns shown below it are: what the provider wrote into the
+/// person's records itself is none. Dure's inbox wake is nobody's message
+/// either, so the one before it stays the title. Only `content` is searched:
+/// a long conversation whose newest window holds no message is titled by the
+/// last one in its first window.
+fn last_message_title(
+    content: &str,
+    parse: fn(&Value) -> Option<(ConversationTurnRole, String)>,
+) -> Option<String> {
     content
         .lines()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .filter_map(|value| claude_user_text(&value))
-        .filter(|text| {
-            let text = text.trim();
-            !text.is_empty() && !text.starts_with('<') && !text.starts_with("Caveat:")
-        })
-        .map(|text| clip(&text))
-        .next_back()
+        .filter_map(|value| parse(&value))
+        .filter(|(role, _)| *role == ConversationTurnRole::User)
+        .map(|(role, text)| ProviderTranscriptEntry::new(role, text, Vec::new()))
+        .filter(|message| message.origin.is_none())
+        .map(|message| clip(&message.text))
+        .rfind(|title| !title.is_empty())
+}
+
+/// The title of a transcript read as a prefix and a suffix: its newest.
+fn last_message_title_from_windows(
+    prefix: Option<&str>,
+    suffix: Option<&str>,
+    parse: fn(&Value) -> Option<(ConversationTurnRole, String)>,
+) -> Option<String> {
+    [suffix, prefix]
+        .into_iter()
+        .flatten()
+        .find_map(|content| last_message_title(content, parse))
 }
 
 fn claude_subagent_id(path: &Path) -> Option<&str> {
@@ -1372,8 +1425,7 @@ fn claude_subagent_preview(
         .and_then(Value::as_str)
         .and_then(|value| bounded_label(value, 96))
         .or_else(|| parent.and_then(|fact| fact.title.clone()))
-        .or_else(|| suffix.and_then(latest_claude_title))
-        .or_else(|| prefix.and_then(latest_claude_title))
+        .or_else(|| last_message_title_from_windows(prefix, suffix, claude_message))
         .unwrap_or_else(|| id.clone());
     let kind = metadata
         .and_then(|value| value.get("agentType"))
@@ -1480,9 +1532,7 @@ fn codex_subagent_preview(
     suffix: Option<&str>,
 ) -> ConversationSubagentPreview {
     let spawn = metadata.pointer("/payload/source/subagent/thread_spawn");
-    let title = suffix
-        .and_then(latest_codex_title)
-        .or_else(|| latest_codex_title(prefix))
+    let title = last_message_title_from_windows(Some(prefix), suffix, codex_turn)
         .or_else(|| {
             spawn
                 .and_then(|value| value.get("agent_nickname"))
@@ -2511,7 +2561,7 @@ fn finalize(mut candidates: Vec<Candidate>) -> Vec<ProviderConversationRecord> {
     });
     let mut seen_exact = HashSet::new();
     let mut seen_logical = HashSet::new();
-    candidates
+    let mut records = candidates
         .into_iter()
         .filter(|candidate| {
             let source = match candidate.record.execution_location {
@@ -2535,7 +2585,9 @@ fn finalize(mut candidates: Vec<Candidate>) -> Vec<ProviderConversationRecord> {
         })
         .map(|candidate| candidate.record)
         .take(MAX_DISCOVERED_SESSIONS)
-        .collect()
+        .collect::<Vec<_>>();
+    place_local_records(&mut records, local_location);
+    records
 }
 
 async fn discover(roots: &DiscoveryRoots) -> Vec<ProviderConversationRecord> {
@@ -4144,6 +4196,39 @@ mod tests {
     }
 
     #[test]
+    fn a_working_directory_many_conversations_share_is_looked_up_once() {
+        let mut records = ["/work/a", "/work/b", "/work/a", "/work/a"]
+            .iter()
+            .enumerate()
+            .map(|(index, cwd)| {
+                record("claude", &format!("id-{index}"), cwd, None, "Claude", 1, None)
+                    .unwrap()
+                    .record
+            })
+            .collect::<Vec<_>>();
+        records[1].execution_location = ExecutionLocation::Ssh;
+        let asked = std::cell::RefCell::new(Vec::new());
+        place_local_records(&mut records, |cwd| {
+            asked.borrow_mut().push(cwd.to_string());
+            (format!("{cwd}/real"), None, None, None, true)
+        });
+
+        assert_eq!(asked.into_inner(), ["/work/a"]);
+        assert_eq!(
+            records
+                .iter()
+                .map(|record| (record.cwd.as_str(), record.working_directory_available))
+                .collect::<Vec<_>>(),
+            [
+                ("/work/a/real", true),
+                ("/work/b", false),
+                ("/work/a/real", true),
+                ("/work/a/real", true),
+            ]
+        );
+    }
+
+    #[test]
     fn missing_working_directory_is_recorded_without_becoming_available() {
         let temporary = tempfile::tempdir().unwrap();
         let missing = temporary.path().join("removed-worktree");
@@ -4158,8 +4243,10 @@ mod tests {
         )
         .unwrap();
 
-        assert!(!candidate.record.working_directory_available);
-        assert_eq!(candidate.record.cwd, missing.to_string_lossy());
+        let placed = finalize(vec![candidate]).remove(0);
+
+        assert!(!placed.working_directory_available);
+        assert_eq!(placed.cwd, missing.to_string_lossy());
     }
 
     #[test]
@@ -4421,7 +4508,7 @@ mod tests {
             repository_common_dir,
             repository_remote_identity,
             working_directory_available,
-        ) = local_location(&nested_child.to_string_lossy()).unwrap();
+        ) = local_location(&nested_child.to_string_lossy());
         assert!(working_directory_available);
         assert_eq!(cwd, fs::canonicalize(&nested_child).unwrap().to_string_lossy());
         assert_eq!(
@@ -4446,7 +4533,7 @@ mod tests {
             repository_common_dir,
             repository_remote_identity,
             working_directory_available,
-        ) = local_location(&alias_child.to_string_lossy()).unwrap();
+        ) = local_location(&alias_child.to_string_lossy());
         assert!(working_directory_available);
         assert_eq!(cwd, fs::canonicalize(&nested_child).unwrap().to_string_lossy());
         assert_eq!(
@@ -4470,7 +4557,7 @@ mod tests {
         )
         .unwrap();
         let (_, _, separate_common_dir, separate_remote_identity, _) =
-            local_location(&separate_clone.to_string_lossy()).unwrap();
+            local_location(&separate_clone.to_string_lossy());
         assert_ne!(separate_common_dir, repository_common_dir);
         assert_eq!(separate_remote_identity, repository_remote_identity);
 
@@ -4482,7 +4569,7 @@ mod tests {
             repository_common_dir,
             repository_remote_identity,
             working_directory_available,
-        ) = local_location(&standalone.to_string_lossy()).unwrap();
+        ) = local_location(&standalone.to_string_lossy());
         assert!(working_directory_available);
         assert_eq!(cwd, fs::canonicalize(&standalone).unwrap().to_string_lossy());
         assert_eq!(repository_root, None);

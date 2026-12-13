@@ -1,7 +1,7 @@
 [package]
 name = "dure"
 license = "Apache-2.0"
-version = "0.2.115"
+version = "0.2.117"
 description = "Multi-agent AI workspace IDE"
 authors = ["kattpish"]
 edition = "2021"
@@ -115,6 +115,9 @@ dure-agent-transcripts = { path = "../crates/dure-app/agent-transcripts" }
 dure-phone-hub = { path = "../crates/dure-app/phone-hub" }
 hebbian-process-sampler = { path = "../crates/hebbian-process-sampler" }
 hmux-client = { path = "../hmux/crates/hmux-client", default-features = false, features = ["local-runtime", "terminal-state-stream"] }
+# `getifaddrs`: the addresses phone pairing and the phone hub can offer
+# (`src/mobile_pairing.rs`).
+nix = { version = "0.31", default-features = false, features = ["net"] }
 
 [target.'cfg(any(target_os = "macos", windows))'.dependencies]
 # The native confirm of a change the person can't undo (`src/team/commands.rs`

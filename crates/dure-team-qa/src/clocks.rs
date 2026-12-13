@@ -8,9 +8,10 @@ use std::time::Duration;
 /// (contract 9.3).
 pub const QUIET_AFTER: Duration = Duration::from_secs(8);
 
-/// How long a host keeps a connection that has proved nothing (the hub's
-/// `PRE_AUTH_BUDGET`, `crates/dure-app/phone-hub/src/server.rs`).
-pub const PRE_AUTH: Duration = Duration::from_secs(30);
+/// How long a host keeps a connection that never says anything: the hub's
+/// `CONNECTION_TIMEOUT` (`crates/dure-app/phone-hub/src/server.rs`). One that
+/// says a little now and then has its `PRE_AUTH_BUDGET`, ten seconds more.
+pub const PRE_AUTH: Duration = Duration::from_secs(20);
 
 /// How long the relay lets one direction of a connection say nothing
 /// (`dure_relay::PIPE_IDLE_TIMEOUT`, held equal by a test).
@@ -18,10 +19,10 @@ pub const RELAY_IDLE: Duration = Duration::from_secs(15 * 60);
 
 /// The clocks of contract 9.3 and 9.4, and the relay's idle cut, together.
 ///
-/// A scenario run against a real host and relay uses [`Self::CONTRACT`], and
-/// a watch has to be idle for more than a quarter of an hour. The fakes run
-/// on [`Self::FAST`], which keeps the order between the clocks that a
-/// scenario relies on.
+/// The real host runs on [`Self::CONTRACT`]. Behind the relay's own cut, a
+/// watch then has to be idle for more than a quarter of an hour; a relay of a
+/// test's own may cut sooner. The fakes run on [`Self::FAST`], which keeps the
+/// order between the clocks that a scenario relies on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Clocks {
     /// The longest wait for the next frame. A client that reads nothing for
@@ -35,7 +36,7 @@ pub struct Clocks {
     pub ping_timeout: Duration,
     /// How long the relay lets one direction say nothing before it cuts.
     pub relay_idle: Duration,
-    /// How long a host keeps a connection that has proved nothing.
+    /// How long a host keeps a connection that never says anything.
     pub pre_auth: Duration,
 }
 

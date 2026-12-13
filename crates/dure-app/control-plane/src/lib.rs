@@ -69,6 +69,7 @@ mod hub_run_record;
 mod installation_identity;
 mod interaction_wake;
 mod json_rpc_socket_client;
+mod listed_sign_ins;
 pub mod managed_claude_hook;
 pub mod managed_conversation_identity;
 #[cfg(test)]
@@ -110,6 +111,7 @@ use provider_executable::resolve_provider_executable;
 mod provider_model_catalog;
 mod provider_permission;
 mod provider_timeline_journal;
+mod provider_turn_boundary;
 mod provider_turn_settings;
 mod pull_requests;
 mod request_execution;
@@ -124,6 +126,8 @@ mod storage_warning;
 mod structured_provider_composition;
 mod structured_provider_runtime;
 mod team;
+#[cfg(test)]
+mod timeline_bridge_test_support;
 mod work_claim;
 mod workspace_git;
 

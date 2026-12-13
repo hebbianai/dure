@@ -238,6 +238,12 @@ impl TeamHost {
         Arc::clone(wakes.entry(organization.clone()).or_default())
     }
 
+    /// Has every organization's watchers look again.
+    pub(super) fn wake_every_watch(&self) {
+        let wakes = self.wakes.lock().unwrap_or_else(PoisonError::into_inner);
+        wakes.values().for_each(|wake| wake.rise());
+    }
+
     /// Gives what ends a removed device's connections, or takes it away
     /// when the team link stops.
     pub(crate) fn set_closer(&self, closer: Option<Closer>) {

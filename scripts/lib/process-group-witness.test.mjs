@@ -43,7 +43,10 @@ import {
   processLivenessFromObservation,
   observeProcessMembers,
 } from "./process-identity.mjs";
-import { waitForProcessGroupWitnessReadiness } from "./process-group-witness.mjs";
+import {
+  requireCurrentProcessGroup,
+  waitForProcessGroupWitnessReadiness,
+} from "./process-group-witness.mjs";
 
 const fixtureRoots = [];
 const fixtureProcesses = createDevLaunchFixtureRegistry();
@@ -55,6 +58,42 @@ it("allows a transient local witness startup delay beyond one second", async () 
     setTimeout(() => resolve("ready"), 1_100),
   );
   await expect(waitForProcessGroupWitnessReadiness(ready)).resolves.toBe("ready");
+});
+
+function currentProcessIn(groupId) {
+  return async ({ pids }, { timeoutMs }) => ({
+    // A launcher on a busy machine answers later than an ordinary observation.
+    ...(timeoutMs > 2_000
+      ? {
+          status: "complete",
+          members: [{
+            pid: process.pid,
+            groupId,
+            processIdentity: "current-generation",
+            state: "live",
+          }],
+        }
+      : { status: "incomplete", reason: "process_member_observation_timeout" }),
+    scope: { kind: "point", requestedPids: pids },
+  });
+}
+
+it("tells a wrong process group from one it could not observe", async () => {
+  await expect(
+    requireCurrentProcessGroup(41_001, "fixture", currentProcessIn(41_001)),
+  ).resolves.toBeUndefined();
+  await expect(
+    requireCurrentProcessGroup(41_001, "fixture", currentProcessIn(41_002)),
+  ).rejects.toThrow("fixture is not in process group 41001");
+  await expect(
+    requireCurrentProcessGroup(41_001, "fixture", async () => ({
+      status: "incomplete",
+      reason: "process_member_observation_timeout",
+    })),
+  ).rejects.toThrow(
+    "could not observe the process group of the fixture: " +
+      "process_member_observation_timeout",
+  );
 });
 
 function waitFor(predicate, timeoutMs = 3_000, label = "process state") {

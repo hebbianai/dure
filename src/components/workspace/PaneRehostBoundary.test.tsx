@@ -28,15 +28,37 @@ it("keeps the pane mounted, blocks stale input, and restores it after Rehost", (
 			t("workspace.rehost.progress"),
 		);
 		expect(input.closest("[inert]")).not.toBeNull();
+		// The pane's surface is translucent: what is replaced must not show.
+		expect(input.closest("[data-replaced]")?.className).toContain(
+			"data-replaced:opacity-0",
+		);
 		expect(view.queryByRole("textbox")).toBeNull();
 		expect(view.container.querySelector("textarea")).toBe(input);
 	} finally {
 		act(finish);
 	}
 	// Both the draft and DOM identity survive; the terminal is never remounted.
+	expect(input.closest("[data-replaced]")).toBeNull();
 	expect(view.getByRole("textbox")).toBe(input);
 	expect((input as HTMLTextAreaElement).value).toBe("retained draft");
 	expect(view.queryByRole("status")).toBeNull();
+});
+
+it("leaves content that speaks for itself in view, and only blocks its input", () => {
+	const finish = beginPaneActionProgress("agent:card", "rehost");
+	try {
+		const view = render(
+			<PaneRehostBoundary paneId="agent:card" contentSpeaks>
+				<button type="button">Card</button>
+			</PaneRehostBoundary>,
+		);
+		const card = view.getByRole("button", { name: "Card" });
+		expect(card.closest("[inert]")).not.toBeNull();
+		expect(card.closest("[data-replaced]")).toBeNull();
+		expect(view.queryByRole("status")).toBeNull();
+	} finally {
+		finish();
+	}
 });
 
 it("does not show another pane's Rehost progress", () => {

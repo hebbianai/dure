@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 
-import { observeProcessGroupId, observeProcessMembers } from "./lib/process-identity.mjs";
+import { observeProcessMembers } from "./lib/process-identity.mjs";
 import {
   PROCESS_GROUP_WITNESS_PROTOCOL_VERSION,
   processGroupWitnessCanRetire,
   requireProcessGroupSupport,
 } from "./lib/process-group-authority.mjs";
+import { requireCurrentProcessGroup } from "./lib/process-group-witness.mjs";
 
 function parseGroupId(value) {
   if (!/^[1-9][0-9]*$/.test(value ?? "")) {
@@ -24,9 +25,7 @@ async function main() {
     throw new Error("process group witness requires an IPC owner");
   }
   const groupId = parseGroupId(process.argv[2]);
-  if (await observeProcessGroupId(process.pid) !== groupId) {
-    throw new Error("process group witness joined an unexpected group");
-  }
+  await requireCurrentProcessGroup(groupId, "process group witness");
 
   let retained = false;
   let retiring = false;

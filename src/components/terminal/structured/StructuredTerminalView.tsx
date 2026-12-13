@@ -437,6 +437,7 @@ export function StructuredTerminalView({
 		heldDraftObserverRef,
 		readLatestCompleteFrame,
 		sendUserInput: sendUserInput,
+		sendFirstSize: () => void (attachmentLifecycle.hasIssuedGeometryRef.current || commitGeometryRef.current()),
 		focus: structuredTextInput.focusPaneInput,
 	});
 	const { compositionText, inputAttachmentKey } = structuredTextInput;
@@ -795,13 +796,14 @@ export function StructuredTerminalView({
 				data-terminal-surface-id={surfaceId}
 				data-terminal-canonical-columns={installedFrame?.frame.canonicalColumns}
 				data-terminal-viewport-rows={installedFrame?.frame.viewportRows}
+				data-terminal-follows-tail={installedFrame?.frame.followTail}
 				data-terminal-cell-width={
 					paintedPresentationRef.current?.paint.metrics.cellWidth
 				}
 				data-terminal-row-height={
 					paintedPresentationRef.current?.paint.metrics.rowHeight
 				}
-				className="absolute inset-0 size-full overflow-x-auto overflow-y-hidden scrollbar-none"
+				className="absolute inset-0 size-full overflow-x-auto overflow-y-hidden scrollbar-none [translate:var(--terminal-raised,none)]"
 			>
 				<div
 					ref={terminalContentRef}

@@ -5,6 +5,7 @@ export {
 	presentPendingAnswer,
 } from "../../../../cli/lib/contracts/agent-pending-presentation.mjs";
 
+import { isPendingPlanApproval } from "../../../../cli/lib/contracts/agent-pending-presentation.mjs";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import type { AgentPendingRequestV1 } from "@/lib/agents/chat/agentConversationContract";
 
@@ -45,9 +46,6 @@ function saysMore(
 	return Object.values(value).some((item) => saysMore(item, texts));
 }
 
-/** The provider tool whose permission request is a plan-mode exit (Claude). */
-const PLAN_APPROVAL_TOOLS = new Set(["ExitPlanMode"]);
-
 export interface PendingPlanApproval {
 	readonly plan: string | null;
 	readonly planFilePath: string | null;
@@ -63,13 +61,8 @@ function nonEmptyText(value: unknown): string | null {
 export function parsePendingPlanApproval(
 	payload: unknown,
 ): PendingPlanApproval | undefined {
-	if (typeof payload !== "object" || payload === null || Array.isArray(payload)) {
-		return undefined;
-	}
+	if (!isPendingPlanApproval(payload)) return undefined;
 	const request = payload as Record<string, unknown>;
-	if (typeof request.toolName !== "string" || !PLAN_APPROVAL_TOOLS.has(request.toolName)) {
-		return undefined;
-	}
 	const input =
 		typeof request.input === "object" && request.input !== null && !Array.isArray(request.input)
 			? (request.input as Record<string, unknown>)

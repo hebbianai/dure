@@ -1075,8 +1075,11 @@ mod tests {
         }
     }
 
-    /// Forbids every alert, once `alerts` of them are there, and refuses the
-    /// registration.
+    /// How many alerts are sent at once.
+    const BURST: usize = 4;
+
+    /// Forbids every alert, the first [`BURST`] once they are all there, and
+    /// refuses the registration.
     struct Forbidding {
         alerts: std::sync::Barrier,
         sent: std::sync::atomic::AtomicUsize,
@@ -1090,8 +1093,9 @@ mod tests {
                 self.registrations.fetch_add(1, SeqCst);
                 std::thread::sleep(Duration::from_millis(50));
             } else {
-                self.sent.fetch_add(1, SeqCst);
-                self.alerts.wait();
+                if self.sent.fetch_add(1, SeqCst) < BURST {
+                    self.alerts.wait();
+                }
             }
             Ok(Answer::from(403))
         }
@@ -1102,7 +1106,6 @@ mod tests {
     #[tokio::test]
     async fn a_burst_of_forbidden_alerts_asks_about_the_registration_once() {
         use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
-        const BURST: usize = 4;
         let root = tempfile::tempdir().unwrap();
         identity::load_or_create_certificate(root.path()).unwrap();
         let registry = Arc::new(DeviceRegistry::new(root.path()));

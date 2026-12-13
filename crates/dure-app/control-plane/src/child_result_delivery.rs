@@ -458,7 +458,7 @@ async fn read_chat(
     state: &ServiceState,
     binding: &AgentInteractionBindingV1,
 ) -> Result<Option<(AgentTimelinePageV1, Option<ObservedOutcome>)>, BackendDispatchError> {
-    let Some(page) = read_tail(state, binding, OUTCOME_TAIL_ROWS)
+    let Some(page) = read_tail(&state.store, binding, OUTCOME_TAIL_ROWS)
         .await
         .map_err(|_| BackendDispatchError::from("child_result_conversation_unavailable"))?
     else {
@@ -514,7 +514,7 @@ async fn read_settlement(
             let Some((page, outcome)) = read_chat(state, &binding).await? else {
                 return Ok(working);
             };
-            let latest = latest_turn_completed(state, &page.binding)
+            let latest = latest_turn_completed(&state.store, &page.binding)
                 .await
                 .map_err(|_| BackendDispatchError::from("child_result_conversation_unavailable"))?;
             json!({

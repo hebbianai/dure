@@ -12,6 +12,11 @@ const turnFailures = new Map([
   ["runtime_replaced", "This turn failed because its runtime was replaced."],
 ]);
 
+/** Whether Slack itself refused the message. A rate limit, a server error, a
+ * lost connection or a connector that stops says nothing about it. */
+const refusedBySlack = ({ code }) => typeof code === "string" && code.startsWith("slack_") &&
+  !["slack_rate_limited", "slack_http_failed"].includes(code);
+
 function lifecycleMessage({ state, detail }) {
   if (state === "turn_failed") return turnFailures.get(detail) ?? "This turn failed.";
   if (state === "turn_canceled") return "This turn was canceled.";
@@ -168,18 +173,22 @@ export class SlackBridge {
   async send(thread, key, text, blocks) {
     const previous = this.journal.data.outbound[key];
     if (previous?.failed) return;
-    if (previous?.text === text && JSON.stringify(previous.blocks) === JSON.stringify(blocks) && previous.ts) return;
+    if (!previous?.updating && previous?.text === text && JSON.stringify(previous.blocks) === JSON.stringify(blocks) && previous.ts) return;
     let ts = previous?.ts;
     if (previous && !ts) ts = await this.slack.findDelivery(thread, key);
-    this.journal.data.outbound[key] = { text, blocks, ts: ts ?? null };
+    const updating = Boolean(ts);
+    this.journal.data.outbound[key] = { text, blocks, ts: ts ?? null, ...(updating ? { updating } : {}) };
     this.journal.save();
     try {
       const result = await this.slack.write(thread, text, key, ts, blocks);
       if (typeof result.ts !== "string") throw new Error("Slack did not confirm the message timestamp.");
       this.journal.data.outbound[key].ts = result.ts;
+      delete this.journal.data.outbound[key].updating;
       this.journal.save();
     } catch (error) {
-      this.journal.data.outbound[key].failed = true;
+      // An update that Slack did not take for now is sent again at the next
+      // look: it changes a message that stands, and posts nothing twice.
+      if (!updating || refusedBySlack(error)) this.journal.data.outbound[key].failed = true;
       this.journal.save();
       throw error;
     }
@@ -226,7 +235,8 @@ export class SlackBridge {
     if (!thread.agentId) return;
     try {
       const page = await this.conversation(thread);
-      if (!page.native) await this.pending.sync(thread, page);
+      // An agent that works in its terminal now has no request of its chat open.
+      await this.pending.sync(thread, page.native ? {} : page);
       for (const row of page.rows) await this.publish(thread, row.item);
       await this.publishGoal(thread, page.goal);
       if (page.native) {

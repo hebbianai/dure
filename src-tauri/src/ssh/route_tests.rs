@@ -5,11 +5,13 @@
 //! never the user's. Keys are enrolled by running the command a refusal
 //! suggests, so these tests also hold that the command works.
 
+use super::refusal::ssh_host_refusal;
 use super::route::{saved_host, Local, SshConfigAliasHost};
 use super::target::SshTargetRequest;
 use super::{connect_from, exec_on, known_hosts, SshOptions};
 use crate::remote_hmux::build_config_from;
 use hmux_ssh_transport::{execute_bounded_over_ssh, OpenSsh, SshEndpoint};
+use serde_json::json;
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -196,6 +198,11 @@ impl Lab {
     /// OpenSSH's question about the key.
     fn follow(&self, refusal: &str) {
         let command = refusal.split('`').nth(1).expect("a command to run");
+        // The app shows the command from the parts of the refusal.
+        if refusal.contains("remote_hmux_host_untrusted: ") {
+            let parts = serde_json::to_value(ssh_host_refusal(refusal.into())).unwrap();
+            assert_eq!(parts["connect"], command, "{parts}");
+        }
         let answer = self.path("answer-yes");
         std::fs::write(&answer, "#!/bin/sh\necho yes\n").unwrap();
         std::fs::set_permissions(&answer, PermissionsExt::from_mode(0o700)).unwrap();
@@ -369,6 +376,11 @@ fn an_alias_goes_where_openssh_resolves_it_and_is_pinned_under_its_name() {
         unenrolled.starts_with("remote_hmux_host_untrusted: db-trust has no enrolled")
             && unenrolled.contains("-- db.lab`"),
         "{unenrolled}"
+    );
+    let parts = serde_json::to_value(ssh_host_refusal(unenrolled.clone())).unwrap();
+    assert_eq!(
+        (&parts["reason"], &parts["name"], &parts["jumpHost"]),
+        (&json!("unknown"), &json!("db-trust"), &json!(false))
     );
     assert_eq!(lab.logins(), 0);
 
@@ -686,6 +698,11 @@ fn an_unknown_jump_host_is_named_before_the_host_behind_it() {
         refusal.contains("the jump host jump-trust has no enrolled")
             && refusal.contains("-- jump`"),
         "{refusal}"
+    );
+    let parts = serde_json::to_value(ssh_host_refusal(refusal.clone())).unwrap();
+    assert_eq!(
+        (&parts["reason"], &parts["name"], &parts["jumpHost"]),
+        (&json!("unknown"), &json!("jump-trust"), &json!(true))
     );
     assert_eq!(lab.logins(), 0);
     lab.follow(&refusal);

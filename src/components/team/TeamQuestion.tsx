@@ -4,7 +4,7 @@ import { useTeamChannels } from "@/components/team/TeamChannelsContext";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { t } from "@/lib/i18n";
-import { principalNames } from "@/lib/team/principalLine";
+import { nameInWords, principalNames } from "@/lib/team/principalLine";
 import {
 	answerFitsResponse,
 	type DecisionAnswerProjection,
@@ -54,7 +54,7 @@ export function TeamQuestion({ message }: { message: TeamMessage }) {
 		text.trim() !== "" && answerFitsResponse({ kind: "text", value: text }, response);
 	const chosen =
 		answer?.value.kind === "select" ? new Set(answer.value.optionIds) : picked;
-	const by = answer && principalName(snapshot.directory, answer.by);
+	const by = answer && nameInWords(principalName(snapshot.directory, answer.by));
 	const note = answer
 		? answer.value.kind === "text"
 			? t("team.question.answeredText", { name: by ?? "", answer: answer.value.value })

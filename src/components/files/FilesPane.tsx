@@ -8,6 +8,7 @@ import { NewFolderIcon } from "@/components/sidebar/NewFolderIcon";
 import { RecentFileOpensSection } from "@/components/sidebar/RecentFileOpensSection";
 import { useRecentFileOpens } from "@/lib/files/recentFileOpensStore";
 import { SectionHeaderRow, SidebarGroupLabel } from "@/components/sidebar/SidebarItems";
+import { SshFailure } from "@/components/ssh/SshRefusalNotice";
 import { IconButton } from "@/components/ui/icon-button";
 import { Input } from "@/components/ui/input";
 import { createEntryCommand, filesPaneTitle } from "@/lib/files/filesPane";
@@ -138,7 +139,9 @@ export function FilesPane() {
             }}
           />
           {createErr && (
-            <div className="px-1 pt-1 text-meta break-all text-destructive">{createErr}</div>
+            <SshFailure error={createErr} className="px-1 pt-1">
+              <div className="px-1 pt-1 text-meta break-all text-destructive">{createErr}</div>
+            </SshFailure>
           )}
         </div>
       )}

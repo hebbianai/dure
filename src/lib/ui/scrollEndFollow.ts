@@ -1,0 +1,51 @@
+/**
+ * Whether a scrolled list follows its end, so that what arrives at the end
+ * stays in view.
+ *
+ * The person's scrolling decides: a scroll that lands at the end starts
+ * following and one that leaves it stops. Layout never decides. Rows that
+ * replace others, or measure unlike their estimate, can leave the geometry
+ * short of the end for a moment, and a scroll report read against that
+ * geometry is no evidence that the person moved away. So:
+ *
+ * - A report that repeats the last offset decides nothing. WebKit repeats a
+ *   report after a layout, against content that may have grown below it
+ *   since.
+ * - The report of the list's own write can start following but never stop
+ *   it: it arrives a frame after the write, by which time rows may have
+ *   arrived below the written end. Only the next report can be that echo; a
+ *   later scroll to the same offset is the person's.
+ *
+ * Offsets are native scroll positions.
+ */
+export function createScrollEndFollow() {
+	// A list opens at its end.
+	let following = true;
+	let reported: number | undefined;
+	let echo: number | undefined;
+	return {
+		get following() {
+			return following;
+		},
+		/** The list moved its native offset itself. A write that did not move
+		 * it is never reported. */
+		wrote(from: number, to: number) {
+			if (to !== from) echo = to;
+		},
+		/** A scroll report at `offset`, which is or is not at the end. */
+		scrolled(offset: number, atEnd: boolean) {
+			const own = offset === echo;
+			echo = undefined;
+			if (offset === reported) return;
+			reported = offset;
+			if (atEnd) following = true;
+			else if (!own) following = false;
+		},
+		/** An explicit jump to the end. */
+		follow() {
+			following = true;
+		},
+	};
+}
+
+export type ScrollEndFollow = ReturnType<typeof createScrollEndFollow>;

@@ -1,12 +1,15 @@
 import { useCallback, useRef, useSyncExternalStore } from "react";
+import { useSessionDockTaken } from "@/components/terminal/SessionRegion";
 import { StructuredTerminalView } from "@/components/terminal/structured/StructuredTerminalView";
 import type { StructuredTerminalViewProps } from "@/components/terminal/structured/structuredTerminalViewContract";
 import type { TerminalViewProps } from "@/components/terminal/TerminalViewProps";
+import { useDockedTerminalLift } from "@/components/terminal/useDockedTerminalLift";
 import {
 	useWorkspaceRuntimeActive,
 	useWorkspaceTerminalPresentationHover,
 } from "@/components/workspace/WorkspaceRuntimeContext";
 import { cloneTerminalPresentationSnapshot } from "@/lib/terminal/presentation/terminalPresentationSnapshot";
+import { cn } from "@/lib/utils";
 
 const readDocumentVisibility = () => document.visibilityState === "visible";
 const readServerDocumentVisibility = () => true;
@@ -71,28 +74,42 @@ export function VisibilityRetainedStructuredTerminal({
 		props.onFirstPaint?.();
 	}, [clearSnapshot, props.onFirstPaint]);
 
+	const docked = useSessionDockTaken();
+	const surfaceRef = useRef<HTMLDivElement>(null);
+	const gridRef = useRef<HTMLDivElement>(null);
+	useDockedTerminalLift(surfaceRef, gridRef, docked);
+
 	return (
 		<div
+			ref={surfaceRef}
 			data-pane-surface="own"
-			className="relative h-full w-full overflow-hidden bg-surface-terminal"
+			// Clipped, not hidden: focusing the input would scroll a hidden box.
+			className="h-full w-full overflow-clip bg-surface-terminal"
 			onPointerEnter={() => setHovered(true)}
 			onPointerLeave={() => setHovered(false)}
 		>
 			<div
-				ref={snapshotHostRef}
-				aria-hidden="true"
-				data-testid="terminal-presentation-snapshot"
-				className="pointer-events-none absolute inset-0 z-[1] size-full select-none overflow-hidden"
-			/>
-			{documentVisible || !workspaceActive ? (
-				<div ref={liveHostRef} className="absolute inset-0 size-full">
-					<StructuredTerminalView
-						{...props}
-						binding={binding}
-						onFirstPaint={onFirstPaint}
-					/>
-				</div>
-			) : null}
+				ref={gridRef}
+				data-testid="terminal-grid-box"
+				// The session region's height, whatever of it a message takes.
+				className={cn("relative w-full", docked ? "h-[100cqh]" : "h-full")}
+			>
+				<div
+					ref={snapshotHostRef}
+					aria-hidden="true"
+					data-testid="terminal-presentation-snapshot"
+					className="pointer-events-none absolute inset-0 z-[1] size-full select-none overflow-hidden"
+				/>
+				{documentVisible || !workspaceActive ? (
+					<div ref={liveHostRef} className="absolute inset-0 size-full">
+						<StructuredTerminalView
+							{...props}
+							binding={binding}
+							onFirstPaint={onFirstPaint}
+						/>
+					</div>
+				) : null}
+			</div>
 		</div>
 	);
 }
