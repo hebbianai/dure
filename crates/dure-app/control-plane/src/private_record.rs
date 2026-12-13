@@ -57,17 +57,52 @@ pub(crate) fn write<T: Serialize>(path: &Path, value: &T) -> Result<(), ControlP
 /// Replace `path` with `bytes`, owner-only, durably: a reader sees the old
 /// file or the new one whole.
 pub(crate) fn write_bytes(path: &Path, bytes: &[u8]) -> Result<(), ControlPlaneError> {
+    replace_bytes(path, bytes, 0o600)
+}
+
+/// `write_bytes` with an owner-only file `mode`, such as an executable's.
+pub(crate) fn replace_bytes(path: &Path, bytes: &[u8], mode: u32) -> Result<(), ControlPlaneError> {
+    publish(path, bytes, mode, |temporary| fs::rename(temporary, path))
+}
+
+/// Create `path` with `bytes`, owner-only and durably, unless something is
+/// there already: then it stays as it is and this returns false.
+pub(crate) fn create_bytes(path: &Path, bytes: &[u8]) -> Result<bool, ControlPlaneError> {
+    publish(path, bytes, 0o600, |temporary| {
+        let linked = fs::hard_link(temporary, path);
+        fs::remove_file(temporary)?;
+        linked
+    })
+    .map(|()| true)
+    .or_else(|error| match error {
+        ControlPlaneError::Io(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(false),
+        error => Err(error),
+    })
+}
+
+/// Write `bytes` to a new temporary file next to `path`, then `place` it.
+fn publish(
+    path: &Path,
+    bytes: &[u8],
+    mode: u32,
+    place: impl FnOnce(&Path) -> io::Result<()>,
+) -> Result<(), ControlPlaneError> {
+    if mode & 0o077 != 0 {
+        return Err(ControlPlaneError::Invalid(
+            "private record mode must be owner-only",
+        ));
+    }
     let temporary = path.with_extension(format!("tmp-{}-{}", std::process::id(), now_ms()?));
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
-        .mode(0o600)
+        .mode(mode)
         .open(&temporary)?;
     let result = (|| {
         file.write_all(bytes)?;
         file.sync_all()?;
         drop(file);
-        fs::rename(&temporary, path)?;
+        place(&temporary)?;
         File::open(
             path.parent()
                 .ok_or(ControlPlaneError::Invalid("invalid private record path"))?,

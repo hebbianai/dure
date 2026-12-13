@@ -666,7 +666,8 @@ kept. The branch always stays, and a wake restores a removed worktree at its pat
 
 A schedule occurrence starts on the provider's chat runtime when the provider
 has one on the backend's host, like a new agent under the app's Chat default;
-otherwise it is a terminal session, which needs the Dure app on that host. A
+otherwise it is a terminal session, which needs the Dure app on that host
+unless the provider is Claude. A
 chat-runtime occurrence has no terminal Session: `dure schedule runs` names the
 `dure runs show <operation-id>` command, and `dure transcript <agent-id>` reads
 it, and `dure schedule runs` shows whether its turn is working, idle, waiting on

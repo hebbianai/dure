@@ -107,16 +107,19 @@ describe("dure doctor terminal-session launch integration", () => {
           provider: "claude",
           status: "unavailable",
           requirement: "integration_document_missing",
-          reason: "no Dure app has published it",
+          reason: "neither a Dure app nor the backend has published it",
         },
         { provider: "codex", status: "current", requirement: null, reason: null },
       ],
     });
 
     const text = runDoctor(root, MISSING, []);
-    expect(text.stdout).toContain("terminal-session launch integration — Terminal-session Runs need it");
     expect(text.stdout).toContain(
-      `    claude — integration_document_missing: no Dure app has published it (${MISSING.document})`,
+      "terminal-session launch integration — Terminal-session Runs need it; chat Runs (dure run --runtime chat) do not. " +
+        "The backend publishes Claude's when it starts; for other providers, open the Dure app on this host once.",
+    );
+    expect(text.stdout).toContain(
+      `    claude — integration_document_missing: neither a Dure app nor the backend has published it (${MISSING.document})`,
     );
     expect(text.stdout).not.toContain("    codex —");
   });

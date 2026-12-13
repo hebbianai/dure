@@ -30,11 +30,16 @@ const PROVIDER_INTEGRATION_MAX_BYTES: u64 = 64 * 1024;
 const APP_CHANNEL_ENV: &str = "DURE_APP_CHANNEL";
 const STABLE_CHANNEL: &str = "stable";
 
+mod backend_claude;
+#[cfg(test)]
+mod backend_claude_tests;
 #[cfg(test)]
 mod integration_requirement_tests;
 mod launch;
 #[cfg(test)]
 mod launch_tests;
+
+pub(crate) use backend_claude::{BackendClaudeIntegration, publish_backend_claude_integration};
 
 pub(crate) trait ProviderRuntimeIntegrationSource: Send + Sync {
     fn app_channel(&self) -> Option<&str> {
@@ -61,7 +66,8 @@ pub(crate) enum ProviderRuntimeIntegrationRequirement {
     Channel,
     /// The channel directory is not an owner-only directory.
     Directory,
-    /// No Dure app published the integration document for this channel.
+    /// Neither a Dure app nor the backend published the integration
+    /// document for this channel.
     DocumentMissing,
     /// The document is not an owner-only regular file within the size limit.
     DocumentUnsafe,
@@ -290,8 +296,9 @@ fn require_owner_file(path: &Path, executable: bool) -> Result<fs::Metadata, Own
     Ok(metadata)
 }
 
-/// The refusal of a native launch on a host where no Dure app published the
-/// provider's managed integration for this channel.
+/// The refusal of a native launch on a host where nobody published the
+/// provider's managed integration for this channel: a Dure app publishes
+/// every provider's, a backend without one only Claude's.
 pub(crate) const PROVIDER_RUNTIME_INTEGRATION_UNAVAILABLE: &str =
     "provider_runtime_integration_unavailable";
 
