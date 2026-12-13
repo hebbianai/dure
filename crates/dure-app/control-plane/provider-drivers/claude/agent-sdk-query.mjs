@@ -879,7 +879,9 @@ export function createClaudeAgentSdkQueryFactory({
 			validateSession(message);
 			if (message.type === "system" && message.subtype === "init") {
 				if (!spawnedProcess) throw adapterError("initialize_before_spawn");
-				if (message.cwd !== binding.cwd) throw adapterError("initialize_cwd_mismatch");
+				// Claude starts every turn with an init that names the directory
+				// its shell is in now, which a `cd` in a tool call moves. Where
+				// the session runs is the spawn's cwd, checked before launch.
 				if (message.claude_code_version !== claudeCodeVersion) {
 					throw adapterError("initialize_claude_code_version_mismatch");
 				}
