@@ -1100,7 +1100,7 @@ export const ipc = {
    * the expected process and conversation; otherwise the answer is a typed
    * refusal. An error means nothing was written; once the prompt has gone
    * out, a lost answer is the state `unknown`, never an error. With pictures
-   * the prompt has gone out once the last picture has.
+   * the prompt has gone out once the last picture is handed to the connection.
    */
   hubAgentPrompt: (
     hubId: string,

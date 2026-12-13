@@ -1370,14 +1370,16 @@ mod tests {
     #[test]
     fn pictures_the_desktop_would_refuse_are_refused_here() {
         let png = test_pictures::png(4, 3);
+        let limit = usize::try_from(MAX_PROMPT_IMAGE_BYTES).expect("fits");
         let mut over = test_pictures::png(4, 3);
-        over.resize(
-            usize::try_from(MAX_PROMPT_IMAGE_BYTES).expect("fits") + 1,
-            0,
-        );
+        over.resize(limit + 1, 0);
+        // Its base64 is longer than any picture's within the limit: refused
+        // before it is decoded.
+        let mut longer = test_pictures::png(4, 3);
+        longer.resize(limit + 3, 0);
         let mut unstated = b"\x89PNG\r\n\x1a\n".to_vec();
         unstated.resize(64, 0);
-        let cases: [(&str, Vec<PromptPicture>); 8] = [
+        let cases: [(&str, Vec<PromptPicture>); 9] = [
             (
                 "more than five",
                 (0..=MAX_PROMPT_IMAGES)
@@ -1387,6 +1389,7 @@ mod tests {
             ("a type no client draws", vec![picture("image/heic", &png)]),
             ("bytes of another type", vec![picture("image/jpeg", &png)]),
             ("over the size limit", vec![picture("image/png", &over)]),
+            ("too long to decode", vec![picture("image/png", &longer)]),
             (
                 "past the pixel cap",
                 vec![picture("image/png", &test_pictures::png(8_000, 6_000))],
