@@ -66,8 +66,6 @@ function reservedTagSha(root, remote, tag) {
 	return sha;
 }
 
-/** A release between counts only when the canonical repository has its tag
- * and its release is published: one that failed or is a draft never was. */
 /** The canonical repository's version tags between `prior` and `next` that a
  * release stepped from: a published release, or a tag a verified release run
  * reserved and failed after, which burned that version (#1598). */
@@ -82,7 +80,7 @@ function releasesBetween({ remoteTags, publishedTags, prior, next, check }) {
 }
 
 /** Why `tag` is no version a verified release run reserved, read with gh. */
-function readReservedTagRefusal({ root, remote, tag, sourceSha }) {
+function readReservedTagRefusal({ root, remote, tag, sourceSha, records }) {
 	const api = (route) => {
 		try {
 			return JSON.parse(execFileSync("gh", ["api", route], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }));
@@ -95,7 +93,7 @@ function readReservedTagRefusal({ root, remote, tag, sourceSha }) {
 		execFileSync("gh", ["run", "download", runId, "--repo", RELEASE_REPOSITORY, "--name", "release-selection", "--dir", directory], { stdio: "ignore" }),
 	);
 	const workflowSha = git(root, "ls-remote", "--refs", remote, "refs/heads/main").split("\t")[0];
-	return reservedTagRefusal({ tag, api, readSelection, repository: RELEASE_REPOSITORY, sourceSha, workflowSha });
+	return reservedTagRefusal({ tag, api, readSelection, repository: RELEASE_REPOSITORY, sourceSha, workflowSha, records });
 }
 
 function readPublishedReleaseTags() {
@@ -155,6 +153,8 @@ export function runReleaseBookkeeping(
 	const tagSha = reservedTagSha(root, remote, tag);
 	const sourceSha = git(root, "rev-parse", `${tagSha}^`).trim();
 	const prior = JSON.parse(git(root, "show", `${sourceSha}:package.json`)).version;
+	// The checks of the tags between read many of the same runs' records.
+	const records = new Map();
 	const plan = planReleaseBookkeeping({
 		root,
 		tag,
@@ -164,7 +164,7 @@ export function runReleaseBookkeeping(
 			publishedTags: publishedReleaseTags(),
 			prior,
 			next: tag.slice(1),
-			check: (between) => reservedTagCheck({ root, remote, tag: between, sourceSha }),
+			check: (between) => reservedTagCheck({ root, remote, tag: between, sourceSha, records }),
 		}),
 	});
 	const description = describeReleaseBookkeeping(plan);

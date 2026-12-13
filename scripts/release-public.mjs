@@ -171,6 +171,8 @@ function admission(source, current) {
     repository: RELEASE_REPOSITORY,
     sourceSha: source,
     workflowSha: process.env.GITHUB_SHA,
+    // Only a rerun of the version step can find the tag it pushed before.
+    currentRunId: command === "version" && Number(process.env.GITHUB_RUN_ATTEMPT || 1) > 1 ? process.env.GITHUB_RUN_ID : null,
     // The version step runs after the long verification: wait out more of a GitHub outage.
     attempts: command === "version" ? 6 : 3,
     log,

@@ -15,8 +15,12 @@ import { isDeepStrictEqual } from "node:util";
 import { isReleaseTag, releaseProvenance, releaseSelectionRecord } from "./public-release-contract.mjs";
 import { normalizeFullCommitSha } from "./release-gate.mjs";
 
-// The release runs searched for the one that reserved a tag nobody published.
-const RECENT_RUNS = 30;
+// The run that reserved a tag was created before the tag commit, at most as long
+// before it as a workflow run can last. GitHub lists at most 1000 runs for a
+// filtered query.
+const RUN_LIFETIME_MS = 35 * 24 * 60 * 60 * 1000;
+const RUNS_PER_PAGE = 100;
+const RUN_PAGES = 10;
 
 const parts = (tag) => tag.slice(1).split(".").map(BigInt);
 function newer(left, right) {
@@ -26,19 +30,14 @@ function newer(left, right) {
   return index >= 0 && a[index] > b[index];
 }
 
-/** The highest version tag among git refs, or null. A highest tag from which the
- * next version would not be a safe integer is refused, not skipped. */
-export function newestReleaseTag(refs) {
-  let newest = null;
+/** The version tags among git refs, highest first. */
+export function releaseTagsNewestFirst(refs) {
+  const tags = new Set();
   for (const ref of refs) {
     const name = typeof ref?.ref === "string" && ref.ref.startsWith("refs/tags/") ? ref.ref.slice(10) : null;
-    if (!isReleaseTag(name)) continue;
-    if (!newest || newer(name, newest)) newest = name;
+    if (isReleaseTag(name)) tags.add(name);
   }
-  if (!newest) return null;
-  if (!parts(newest).every((value) => value < BigInt(Number.MAX_SAFE_INTEGER)))
-    return { tag: newest, refused: "its tag is not a release version" };
-  return { tag: newest };
+  return [...tags].sort((left, right) => (newer(left, right) ? -1 : newer(right, left) ? 1 : 0));
 }
 
 /** A release-selection record of the expected shape, for `tag` and `runId`. */
@@ -55,44 +54,49 @@ function wellFormed(record, tag, runId) {
   return isDeepStrictEqual(record, releaseSelectionRecord(record, tag, runId));
 }
 
-/** The release run that reserved `tag` and its release-selection record, or null.
- * A published release names its run; otherwise the recent release runs are
- * searched for the one whose record names the tag. A run without a record is not
- * the one. */
-function reservingRun(tag, { read, readSelection, repository }) {
-  const candidates = [];
+/** A run's release-selection record, or null when the run has none: GitHub
+ * lists no such artifact, or only an expired one. A record that GitHub lists
+ * but can't hand over is a failure to read, which throws. */
+function recordOf(runId, { read, readSelection, repository, records }) {
+  if (records.has(runId)) return records.get(runId);
+  const listing = read(`repos/${repository}/actions/runs/${runId}/artifacts?name=release-selection`);
+  if (listing !== null && !Array.isArray(listing?.artifacts)) throw new Error("the run's artifact listing is not a list");
+  const present = (listing?.artifacts ?? []).some(
+    (artifact) => artifact?.name === "release-selection" && artifact.expired !== true,
+  );
+  const record = present ? readSelection(runId) : null;
+  records.set(runId, record);
+  return record;
+}
+
+/** The runs that may have reserved `tag`, most likely first: the run a published
+ * release names, then, only when that one is not it, the release runs created
+ * before the tag commit, newest first. */
+function* candidateRuns(tag, tagCommit, { read, repository }) {
   const published = read(`repos/${repository}/releases/tags/${tag}`);
   if (published) {
     try {
-      candidates.push(releaseProvenance(published).runId);
+      yield String(releaseProvenance(published).runId);
     } catch {
       // Its notes don't name a run; the search below may still find it.
     }
   }
-  const runs = read(
-    `repos/${repository}/actions/workflows/release.yml/runs?event=workflow_dispatch&branch=main&per_page=${RECENT_RUNS}`,
-  )?.workflow_runs;
-  for (const run of Array.isArray(runs) ? runs : []) candidates.push(String(run?.id));
-  for (const runId of new Set(candidates)) {
-    if (!/^[1-9]\d*$/.test(runId)) continue;
-    let record;
-    try {
-      record = readSelection(runId);
-    } catch {
-      continue;
-    }
-    if (record?.tag === tag && wellFormed(record, tag, runId)) return { runId, record };
+  const until = Date.parse(tagCommit?.commit?.committer?.date);
+  if (!Number.isFinite(until)) return;
+  const created = `${new Date(until - RUN_LIFETIME_MS).toISOString()}..${new Date(until).toISOString()}`;
+  for (let page = 1; page <= RUN_PAGES; page++) {
+    const runs = read(
+      `repos/${repository}/actions/workflows/release.yml/runs?event=workflow_dispatch&branch=main` +
+        `&created=${encodeURIComponent(created)}&per_page=${RUNS_PER_PAGE}&page=${page}`,
+    )?.workflow_runs;
+    if (!Array.isArray(runs)) throw new Error("the release run listing is not a list");
+    for (const run of runs) yield String(run?.id);
+    if (runs.length < RUNS_PER_PAGE) return;
   }
-  return null;
 }
 
-/** Why a reserved tag may not be followed, or null when it may. `read` answers
- * null for a route GitHub says is absent, which fails that check, and throws when
- * GitHub cannot answer. */
-function refusal(tag, { read, readSelection, repository, sourceSha, workflowSha }) {
-  const reserved = reservingRun(tag, { read, readSelection, repository });
-  if (!reserved) return "no release run's record names it";
-  const { runId, record } = reserved;
+/** Why the run `runId`, whose record names the tag, did not verifiably reserve it. */
+function runRefusal({ runId, record, tagCommit, read, repository, sourceSha, workflowSha }) {
   const run = read(`repos/${repository}/actions/runs/${runId}`);
   if (
     run?.repository?.full_name !== repository ||
@@ -119,13 +123,25 @@ function refusal(tag, { read, readSelection, repository, sourceSha, workflowSha 
   const versionJobs = Array.isArray(jobs) ? jobs.filter((job) => job?.name === "version") : [];
   if (versionJobs.length !== 1 || versionJobs[0].conclusion !== "success")
     return "its run did not finish its version step";
+  if (tagCommit?.parents?.length !== 1 || tagCommit.parents[0].sha !== record.sourceSha)
+    return "its tag commit does not step from its run's source";
+  const comparison = read(`repos/${repository}/compare/${record.sourceSha}...${sourceSha}`);
+  if (!["ahead", "identical"].includes(comparison?.status))
+    return "its source is not in the new source's history";
+  return null;
+}
+
+/** Why `tag` may not be followed, or null when it may. Every run whose record
+ * names it is tried, and the first that passes every check counts. `read`
+ * answers null for a route GitHub says is absent, which fails that check, and
+ * throws when GitHub cannot answer. */
+function refusal(tag, context) {
+  const { read, repository, currentRunId } = context;
+  if (!parts(tag).every((value) => value < BigInt(Number.MAX_SAFE_INTEGER))) return "its tag is not a release version";
   const ref = read(`repos/${repository}/git/ref/tags/${tag}`);
   if (ref?.object?.type !== "commit" || !/^[0-9a-f]{40}$/.test(ref.object.sha ?? ""))
     return "its tag is not a lightweight tag on a commit";
   const tagSha = ref.object.sha;
-  const commit = read(`repos/${repository}/commits/${tagSha}`);
-  if (commit?.parents?.length !== 1 || commit.parents[0].sha !== record.sourceSha)
-    return "its tag commit does not step from its run's source";
   const manifest = read(`repos/${repository}/contents/package.json?ref=${tagSha}`);
   let version;
   try {
@@ -134,10 +150,20 @@ function refusal(tag, { read, readSelection, repository, sourceSha, workflowSha 
     version = null;
   }
   if (version !== tag.slice(1)) return "its tag commit does not carry the tag's version";
-  const comparison = read(`repos/${repository}/compare/${record.sourceSha}...${sourceSha}`);
-  if (!["ahead", "identical"].includes(comparison?.status))
-    return "its source is not in the new source's history";
-  return null;
+  const tagCommit = read(`repos/${repository}/commits/${tagSha}`);
+  let first = null;
+  const tried = new Set();
+  for (const runId of candidateRuns(tag, tagCommit, context)) {
+    // This release's own run reserves no tag but its own.
+    if (tried.has(runId) || runId === currentRunId || !/^[1-9]\d*$/.test(runId)) continue;
+    tried.add(runId);
+    const record = recordOf(runId, context);
+    if (record?.tag !== tag || !wellFormed(record, tag, runId)) continue;
+    const why = runRefusal({ runId, record, tagCommit, ...context });
+    if (why === null) return null;
+    first ??= why;
+  }
+  return first ?? "no release run's record names it";
 }
 
 /** A readSelection for releaseVersionFloor: `download(runId, directory)` puts a
@@ -172,45 +198,77 @@ function sleep(milliseconds) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds);
 }
 
-/**
- * Why `tag` is not a version a release run verifiably reserved, or null. See
- * releaseVersionFloor for the readers; `sourceSha` is the source that may follow
- * it. A read that fails throws.
- */
-export function reservedTagRefusal({ tag, api, readSelection, repository, sourceSha, workflowSha, attempts = 3, wait = sleep }) {
-  normalizeFullCommitSha(sourceSha);
-  normalizeFullCommitSha(workflowSha);
-  return refusal(tag, { read: retried(api, wait, attempts), readSelection, repository, sourceSha, workflowSha });
-}
-
-/**
- * The version of the newest tag that a verified release run reserved, which the
- * next version follows, or null. `api(route)` reads GitHub's REST API and answers
- * null for an absent route; `readSelection(runId)` reads a release run's
- * release-selection record and throws when the run has none or GitHub cannot
- * answer. Each API read is tried `attempts` times. `workflowSha` is the protected
- * main commit this release runs from. `log` receives why a tag was not followed.
- */
-export function releaseVersionFloor({
+function readers({
   api,
   readSelection,
   repository,
   sourceSha,
   workflowSha,
+  currentRunId = null,
+  records = new Map(),
   attempts = 3,
-  log = () => {},
   wait = sleep,
 }) {
+  normalizeFullCommitSha(sourceSha);
+  normalizeFullCommitSha(workflowSha);
+  return {
+    read: retried(api, wait, attempts),
+    readSelection: retried(readSelection, wait, attempts),
+    repository,
+    sourceSha,
+    workflowSha,
+    currentRunId: currentRunId === null ? null : String(currentRunId),
+    records,
+  };
+}
+
+/**
+ * Why `tag` is not a version a release run verifiably reserved, or null. See
+ * releaseVersionFloor for the readers; `sourceSha` is the source that may follow
+ * it, and `records`, a Map, keeps the records read by run id for later calls.
+ * A read that fails throws.
+ */
+export function reservedTagRefusal({ tag, ...options }) {
+  return refusal(tag, readers(options));
+}
+
+/**
+ * The version of the newest tag that a verified release run reserved, which the
+ * next version follows, or null. `api(route)` reads GitHub's REST API and answers
+ * null for an absent route; `readSelection(runId)` downloads a release run's
+ * release-selection record and throws when it cannot. Each read is tried
+ * `attempts` times. `workflowSha` is the protected main commit this release runs
+ * from. `currentRunId`, given to a rerun of this release's version step, is its
+ * own run: when its record names the newest tag and no other run verifiably
+ * reserved that tag, it is the tag this run pushed before, and the release
+ * before it is the floor. `log` receives why a tag was not followed.
+ */
+export function releaseVersionFloor({ log = () => {}, ...options }) {
   try {
-    const refs = retried(api, wait, attempts)(`repos/${repository}/git/matching-refs/tags/v`);
+    const context = readers(options);
+    const refs = context.read(`repos/${context.repository}/git/matching-refs/tags/v`);
     if (!Array.isArray(refs)) throw new Error("the tag listing is not a list");
-    const newest = newestReleaseTag(refs);
+    const [newest, before] = releaseTagsNewestFirst(refs);
     if (!newest) return null;
-    const why =
-      newest.refused ??
-      reservedTagRefusal({ tag: newest.tag, api, readSelection, repository, sourceSha, workflowSha, attempts, wait });
-    if (why === null) return newest.tag.slice(1);
-    log(`not following the newest release tag ${newest.tag}: ${why}`);
+    let tag = newest;
+    let why;
+    if (context.currentRunId) {
+      const own = recordOf(context.currentRunId, context);
+      if (own?.tag === newest && wellFormed(own, newest, context.currentRunId)) {
+        // Another run that selected the same version may have pushed it: then
+        // it is that run's tag, and this rerun must not take it as its own.
+        why = refusal(newest, context);
+        if (why !== null) [tag, why] = [before, undefined];
+      }
+    }
+    if (!tag) return null;
+    if (why === undefined) why = refusal(tag, context);
+    if (why === null) return tag.slice(1);
+    log(
+      tag === newest
+        ? `not following the newest release tag ${tag}: ${why}`
+        : `not following the release tag ${tag} before this run's own ${newest}: ${why}`,
+    );
   } catch (error) {
     log(`not following any release tag: GitHub could not be read (${String(error?.message ?? error).split("\n")[0]})`);
   }

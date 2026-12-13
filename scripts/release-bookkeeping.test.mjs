@@ -275,6 +275,28 @@ test("the CLI dry run reports the reserved transition without writing", () => {
 	expect(git(input.root, "status", "--porcelain")).toBe("");
 });
 
+test("the CLI's checks of the tags between share the records they read (#1598)", () => {
+	const input = fixture({ version: "0.2.7", between: "0.2.5" });
+	const remote = reserve(input);
+	git(input.root, "tag", "v0.2.6", `${input.tagSha}^`);
+	git(input.root, "push", remote, "refs/tags/v0.2.5", "refs/tags/v0.2.6");
+	const checked = [];
+	expect(() =>
+		runReleaseBookkeeping(
+			[input.tag],
+			quiet(input, remote, {
+				reservedTagCheck: (request) => {
+					checked.push(request);
+					return "no release run's record names it";
+				},
+			}),
+		),
+	).toThrow("release_bookkeeping_transition_invalid");
+	expect(checked.map(({ tag }) => tag).sort()).toEqual(["v0.2.5", "v0.2.6"]);
+	expect(checked[0].records).toBeInstanceOf(Map);
+	expect(checked[1].records).toBe(checked[0].records);
+});
+
 test("the CLI counts a release between only when its release is published and tagged in the canonical repository (#1598)", () => {
 	// v0.2.6 stepped from the published v0.2.5, whose bookkeeping main lacked.
 	const input = fixture({ version: "0.2.6", between: "0.2.5" });
