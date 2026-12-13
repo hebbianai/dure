@@ -1386,13 +1386,17 @@ describe("Pro conversation view", () => {
 		// Said once: the composer neither repeats it nor offers the way again.
 		for (const repeated of [
 			"agents.nativeChat.reason.attention",
-			"agents.finalResponse.continueInTerminal",
 			"agents.chat.requestDetails",
 			"agents.chat.submitAnswer",
 			"agents.chat.declineQuestion",
 		]) {
 			expect(screen.queryByText(t(repeated))).toBeNull();
 		}
+		expect(
+			screen.queryByRole("button", {
+				name: t("agents.finalResponse.continueInTerminal"),
+			}),
+		).toBeNull();
 		fireEvent.click(
 			screen.getByRole("button", {
 				name: t("agents.nativeChat.approval.openTerminal"),
@@ -1433,7 +1437,11 @@ describe("Pro conversation view", () => {
 		showConversation();
 		await screen.findByText(t("agents.nativeChat.reason.attention"));
 		expect(screen.queryByText(t("agents.nativeChat.question.inTerminal"))).toBeNull();
-		expect(screen.getByText(t("agents.finalResponse.continueInTerminal"))).toBeTruthy();
+		expect(
+			screen.getByRole("button", {
+				name: t("agents.finalResponse.continueInTerminal"),
+			}),
+		).toBeTruthy();
 	});
 
 	it("re-reads for a new presentation owner instead of staying on loading", async () => {
