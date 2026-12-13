@@ -621,6 +621,21 @@ async function createRunningFixture(instance, { legacyFrontend = false } = {}) {
   };
 }
 
+/** Ends the frontend the supervisor runs. A restart names the state its client
+ * read, and the supervisor refuses one that names `ready` after it noticed the
+ * loss. So this waits until the supervisor has published that, not only until
+ * the process is gone. */
+async function endIncumbentFrontend(fixture) {
+  const { frontend } = fixture.initialDescriptor;
+  process.kill(frontend.pid, "SIGTERM");
+  await waitFor(
+    () =>
+      processIdentity(frontend.pid) === null &&
+      JSON.parse(readFileSync(fixture.descriptorPath, "utf8")).state ===
+        "preparing",
+  );
+}
+
 function requestFixtureRestart(fixture) {
   return requestDevLaunchRestart({
     root: fixture.worktreeRoot,
@@ -761,10 +776,9 @@ it.runIf(process.platform !== "win32")(
   "cleans an activated frontend group when its leader exits first",
   async () => {
     const fixture = await createRunningFixture("frontend-cleanup");
-    process.kill(fixture.initialDescriptor.frontend.pid, "SIGTERM");
+    await endIncumbentFrontend(fixture);
     await waitFor(
       () =>
-        processIdentity(fixture.initialDescriptor.frontend.pid) === null &&
         processIdentity(
           fixture.initialDescriptor.frontend.processGroup.witness.pid,
         ) === null &&
@@ -1056,10 +1070,7 @@ it("retains a retired frontend identity when convergence fails and succeeds on t
 
 it("fails closed on an unrelated port owner and converges after it leaves", async () => {
   const fixture = await createRunningFixture("frontend-decoy");
-  process.kill(fixture.initialDescriptor.frontend.pid, "SIGTERM");
-  await waitFor(
-    () => processIdentity(fixture.initialDescriptor.frontend.pid) === null,
-  );
+  await endIncumbentFrontend(fixture);
   const listener = createServer((_request, response) => response.end("decoy"));
   await new Promise((resolve, reject) => {
     listener.once("error", reject);
@@ -1145,11 +1156,7 @@ it("prepares a crashed frontend for ordinary parent reload and then reuses it", 
 
 it("accepts a concurrent frontend repair without restarting its successor", async () => {
   const fixture = await createRunningFixture("frontend-race");
-  process.kill(fixture.initialDescriptor.frontend.pid, "SIGTERM");
-  await waitFor(() => {
-    const descriptor = JSON.parse(readFileSync(fixture.descriptorPath, "utf8"));
-    return descriptor.state === "preparing" ? descriptor : null;
-  });
+  await endIncumbentFrontend(fixture);
 
   let concurrentReceipt;
   await expect(
