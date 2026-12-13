@@ -3,6 +3,7 @@
 // pure; reading a profile is the one place that runs a command.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import fs from "node:fs";
 
 /** The release's identifier, and its entitlements file relative to a
  * checkout of the release's source. */
@@ -154,38 +155,94 @@ function plist(command, args) {
 	});
 }
 
+/** A command's output. When it fails, an error whose message is `problem`
+ * followed by what the command itself said. */
+function readOrRefuse(problem, command, args) {
+	try {
+		return plist(command, args);
+	} catch (error) {
+		const said = String(error?.stderr ?? "").trim() || String(error?.message ?? error);
+		throw new Error(`${problem}: ${said}`);
+	}
+}
+
+const isStrings = (value) =>
+	Array.isArray(value) && value.every((item) => typeof item === "string");
+const isDictionary = (value) =>
+	value !== null && typeof value === "object" && !Array.isArray(value);
+
 /** The parts of a provisioning profile the release checks. `security cms`
  * takes the property list out of Apple's signed envelope; the system checks
- * that envelope again whenever the app starts. */
+ * that envelope again whenever the app starts.
+ *
+ * Each part is read in a form plutil gives on every supported macOS. On the
+ * hosted macOS 15 runner, `plutil -extract <key> json` failed for every key,
+ * so an array or a dictionary is taken out as a property list of its own and
+ * then converted to JSON, and a date or a boolean is read as raw text. A part
+ * that is missing, can't be read or isn't the expected type throws an error
+ * naming it: a profile is never judged on a value that wasn't read. */
 export function readProvisioningProfile(profilePath, xmlPath) {
-	plist("security", ["cms", "-D", "-i", profilePath, "-o", xmlPath]);
-	const extract = (key, format) =>
-		plist("plutil", ["-extract", key, format, "-o", "-", xmlPath]);
-	const optional = (key, format, fallback) => {
-		try {
-			return extract(key, format);
-		} catch {
-			return fallback;
-		}
-	};
-	const certificates = [
-		...extract("DeveloperCertificates", "xml1").matchAll(
-			/<data>([^<]*)<\/data>/g,
-		),
-	].map((match) =>
-		createHash("sha1")
-			.update(Buffer.from(match[1].replace(/\s+/g, ""), "base64"))
-			.digest("hex")
-			.toUpperCase(),
+	readOrRefuse(
+		"it is not a provisioning profile Apple signed: security cms could not read it",
+		"security",
+		["cms", "-D", "-i", profilePath, "-o", xmlPath],
 	);
-	return Object.freeze({
-		platforms: JSON.parse(optional("Platform", "json", "[]")),
-		provisionsAllDevices: optional("ProvisionsAllDevices", "raw", "false").trim() === "true",
-		teams: JSON.parse(optional("TeamIdentifier", "json", "[]")),
-		entitlements: JSON.parse(optional("Entitlements", "json", "{}")),
-		expiration: new Date(extract("ExpirationDate", "raw").trim()),
-		certificates,
-	});
+	const unreadable = (key) => `its ${key} could not be read`;
+	const fragment = `${xmlPath}.part.plist`;
+	const collection = (key, expected, fits) => {
+		readOrRefuse(unreadable(key), "plutil", ["-extract", key, "xml1", "-o", fragment, xmlPath]);
+		const json = readOrRefuse(unreadable(key), "plutil", ["-convert", "json", "-o", "-", fragment]);
+		let value;
+		try {
+			value = JSON.parse(json);
+		} catch (error) {
+			throw new Error(`${unreadable(key)}: ${error.message}`);
+		}
+		if (!fits(value)) throw new Error(`${unreadable(key)}: it is not ${expected}`);
+		return value;
+	};
+	const raw = (key) =>
+		readOrRefuse(unreadable(key), "plutil", ["-extract", key, "raw", "-o", "-", xmlPath]).trim();
+	try {
+		const platforms = collection("Platform", "a list of names", isStrings);
+		const teams = collection("TeamIdentifier", "a list of names", isStrings);
+		const entitlements = collection("Entitlements", "a dictionary", isDictionary);
+		const provisionsAllDevices = raw("ProvisionsAllDevices");
+		if (provisionsAllDevices !== "true" && provisionsAllDevices !== "false") {
+			throw new Error(`${unreadable("ProvisionsAllDevices")}: it is not true or false`);
+		}
+		const expiration = new Date(raw("ExpirationDate"));
+		if (Number.isNaN(expiration.getTime())) {
+			throw new Error(`${unreadable("ExpirationDate")}: it is not a date`);
+		}
+		// Certificates are data, which JSON can't hold: read from the list's
+		// own property list.
+		const certificates = [
+			...readOrRefuse(unreadable("DeveloperCertificates"), "plutil", [
+				"-extract",
+				"DeveloperCertificates",
+				"xml1",
+				"-o",
+				"-",
+				xmlPath,
+			]).matchAll(/<data>([^<]*)<\/data>/g),
+		].map((match) =>
+			createHash("sha1")
+				.update(Buffer.from(match[1].replace(/\s+/g, ""), "base64"))
+				.digest("hex")
+				.toUpperCase(),
+		);
+		return Object.freeze({
+			platforms,
+			provisionsAllDevices: provisionsAllDevices === "true",
+			teams,
+			entitlements,
+			expiration,
+			certificates,
+		});
+	} finally {
+		fs.rmSync(fragment, { force: true });
+	}
 }
 
 /** The entitlements a file asks for, as plain values. */

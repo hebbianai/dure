@@ -231,17 +231,96 @@ describe.runIf(process.platform === "darwin")("reading on macOS", () => {
 	});
 });
 
+describe.runIf(process.platform === "darwin")("a profile that can't be read in full", () => {
+	const fields = {
+		DeveloperCertificates: "<array><data>bm90IGEgcmVhbCBjZXJ0aWZpY2F0ZQ==</data></array>",
+		Entitlements: `<dict><key>com.apple.application-identifier</key><string>${team}.io.hebbian.ade</string></dict>`,
+		ExpirationDate: "<date>2044-12-13T00:00:00Z</date>",
+		Platform: "<array><string>OSX</string></array>",
+		ProvisionsAllDevices: "<true/>",
+		TeamIdentifier: `<array><string>${team}</string></array>`,
+	};
+	const plistOf = (entries) =>
+		`<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CreationDate</key><date>2026-12-13T00:00:00Z</date>
+<key>DER-Encoded-Profile</key><data>bm90IGEgcmVhbCBwcm9maWxl</data>
+${Object.entries(entries)
+	.map(([key, value]) => `<key>${key}</key>${value}`)
+	.join("\n")}
+</dict></plist>`;
+	const readFrom = (entries, options) => {
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), "dure-provisioning-"));
+		try {
+			const xml = path.join(root, "profile.plist");
+			fs.writeFileSync(xml, plistOf(entries));
+			return readThroughStandInSecurity(xml, options);
+		} finally {
+			fs.rmSync(root, { recursive: true, force: true });
+		}
+	};
+
+	test("a plutil that gives no JSON extract still reads every part (the macOS 15 runner)", () => {
+		const read = readFrom(fields, { plutilRefusesJsonExtract: true });
+		expect(read).toMatchObject({
+			platforms: ["OSX"],
+			provisionsAllDevices: true,
+			teams: [team],
+			entitlements: { "com.apple.application-identifier": `${team}.io.hebbian.ade` },
+			expiration: new Date("2044-12-13T00:00:00Z"),
+		});
+		expect(read.certificates).toHaveLength(1);
+	});
+
+	test("a missing part is an error that names it, never an empty value", () => {
+		for (const key of Object.keys(fields)) {
+			const { [key]: _missing, ...rest } = fields;
+			expect(() => readFrom(rest), key).toThrow(new RegExp(`^its ${key} could not be read: .*${key}`, "s"));
+		}
+	});
+
+	test("a part of another type is an error that names it", () => {
+		const wrong = {
+			Platform: "<string>OSX</string>",
+			TeamIdentifier: "<array><integer>1</integer></array>",
+			Entitlements: "<array><string>keychain-access-groups</string></array>",
+			ProvisionsAllDevices: "<string>yes</string>",
+			ExpirationDate: "<string>never</string>",
+		};
+		for (const [key, value] of Object.entries(wrong)) {
+			expect(() => readFrom({ ...fields, [key]: value }), key).toThrow(`its ${key} could not be read`);
+		}
+	});
+
+	test("an envelope security cms can't open says so, with what it said", () => {
+		expect(() => readFrom(fields, { securityFails: true })).toThrow(
+			/^it is not a provisioning profile Apple signed: security cms could not read it: .*not a CMS message/s,
+		);
+	});
+});
+
 /** `readProvisioningProfile` on a property list that a stand-in `security`
  * hands over as if it came out of Apple's signed envelope: making a real one
- * needs Apple's signature. */
-function readThroughStandInSecurity(xml) {
+ * needs Apple's signature. `plutilRefusesJsonExtract` puts a plutil in front
+ * that fails every `-extract <key> json`, as the hosted macOS 15 runner's did;
+ * `securityFails` makes `security cms` fail. */
+function readThroughStandInSecurity(xml, { plutilRefusesJsonExtract = false, securityFails = false } = {}) {
 	const bin = fs.mkdtempSync(path.join(os.tmpdir(), "dure-stand-in-security-"));
 	const original = process.env.PATH;
 	try {
 		// security cms -D -i <profile> -o <out>: the out path is the 6th argument.
-		fs.writeFileSync(path.join(bin, "security"), `#!/bin/sh\ncp "${xml}" "$6"\n`, {
-			mode: 0o755,
-		});
+		const security = securityFails
+			? `#!/bin/sh\necho "security: not a CMS message" >&2\nexit 1\n`
+			: `#!/bin/sh\ncp "${xml}" "$6"\n`;
+		fs.writeFileSync(path.join(bin, "security"), security, { mode: 0o755 });
+		if (plutilRefusesJsonExtract) {
+			fs.writeFileSync(
+				path.join(bin, "plutil"),
+				`#!/bin/sh\nif [ "$1" = -extract ] && [ "$3" = json ]; then\n  echo "plutil: no JSON extract here" >&2\n  exit 1\nfi\nexec /usr/bin/plutil "$@"\n`,
+				{ mode: 0o755 },
+			);
+		}
 		process.env.PATH = `${bin}:${original}`;
 		return readProvisioningProfile("unused.provisionprofile", path.join(bin, "out.plist"));
 	} finally {
