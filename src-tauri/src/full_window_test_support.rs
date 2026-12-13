@@ -52,13 +52,23 @@ pub(crate) fn invoke(
     command: &str,
     body: Value,
 ) -> Result<(), String> {
+    invoke_from(window, LOCAL_ORIGIN, command, body)
+}
+
+/// `command` from the page at `url`, shown in `window`.
+pub(crate) fn invoke_from(
+    window: &WebviewWindow<MockRuntime>,
+    url: &str,
+    command: &str,
+    body: Value,
+) -> Result<(), String> {
     tauri::test::get_ipc_response(
         window,
         tauri::webview::InvokeRequest {
             cmd: command.into(),
             callback: tauri::ipc::CallbackFn(0),
             error: tauri::ipc::CallbackFn(1),
-            url: LOCAL_ORIGIN.parse().unwrap(),
+            url: url.parse().unwrap(),
             body: tauri::ipc::InvokeBody::Json(body),
             headers: Default::default(),
             invoke_key: tauri::test::INVOKE_KEY.into(),
@@ -66,6 +76,25 @@ pub(crate) fn invoke(
     )
     .map(|_| ())
     .map_err(|error| error.to_string())
+}
+
+/// Each Rust source of the app: its path under `src`, and its text.
+pub(crate) fn sources() -> Vec<(std::path::PathBuf, String)> {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut folders = vec![root.clone()];
+    let mut sources = Vec::new();
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+            } else if path.extension().is_some_and(|extension| extension == "rs") {
+                let text = std::fs::read_to_string(&path).unwrap();
+                sources.push((path.strip_prefix(&root).unwrap().to_owned(), text));
+            }
+        }
+    }
+    sources
 }
 
 /// What a page asks when it runs `new WebviewWindow(label)`.

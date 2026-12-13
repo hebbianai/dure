@@ -101,6 +101,9 @@ export type TeamEvent =
 	  }
 	| { event: "purged"; conversation: ConversationId; through: number }
 	| { event: "entered" | "left"; conversation: ConversationId; principal: PrincipalId }
+	/** Who is in the organization changed, not how: that is read from the
+	 * log the device client follows (the `people` query). */
+	| { event: "members" }
 	| { event: "unknown" };
 
 /** What a watch tells the view. The host's cursor stays with the device
@@ -324,6 +327,8 @@ function readEvent(value: unknown): TeamEvent {
 			return text(doc.conversation) && text(doc.principal)
 				? { event: doc.event, conversation: doc.conversation, principal: doc.principal }
 				: { event: "unknown" };
+		case "members":
+			return { event: "members" };
 		default:
 			return { event: "unknown" };
 	}
@@ -456,17 +461,18 @@ const ROLES: ReadonlyMap<string, TeamRole> = new Map([
 ]);
 
 /** People as the device client reads them from the log it followed, with
- * their roles there. */
+ * their roles there, and whoever is gone: what they wrote still names them. */
 export function readPeople(value: unknown): readonly TeamPrincipal[] {
 	return each(value, (item) => {
 		const doc = record(item);
-		if (!doc || !text(doc.principal) || !text(doc.handle) || doc.gone === true) return undefined;
+		if (!doc || !text(doc.principal) || !text(doc.handle)) return undefined;
 		return {
 			kind: "person" as const,
 			id: doc.principal,
 			name: text(doc.name) ? doc.name : doc.handle,
 			handle: doc.handle,
 			role: (text(doc.role) && ROLES.get(doc.role)) || "member",
+			...(doc.gone === true ? { gone: true as const } : {}),
 		};
 	});
 }

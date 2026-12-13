@@ -55,6 +55,7 @@ use tokio::sync::{Mutex, Notify, Semaphore};
 
 use super::*;
 use crate::fixture_executable::write_fixture_executable;
+use convergence::{HANG_DEADLINE, eventually};
 
 mod agent_conversation_activity_tests;
 mod agent_conversation_history_tests;
@@ -65,6 +66,7 @@ mod agent_recovery_tests;
 mod child_result_delivery_tests;
 mod child_result_policy_tests;
 mod claude_goal_smoke;
+mod convergence;
 mod conversation_resume_tests;
 mod dispatch_stop_tests;
 mod event_canary_tests;
@@ -904,10 +906,9 @@ fn request() -> DelegateOnceRequestV1 {
 /// Transcript roots no fixture writes to.
 fn no_transcripts() -> dure_agent_transcripts::TranscriptLocations {
     dure_agent_transcripts::TranscriptLocations {
-        roots: dure_provider_profile::transcript::ProviderStateRoots::resolve(
+        roots: dure_provider_profile::transcript::TranscriptRoots::resolve(
             Path::new("/nonexistent-home"),
-            None,
-            None,
+            |_| None,
         ),
         home: None,
     }
@@ -4421,13 +4422,9 @@ async fn runtime_recovery_attaches_each_stable_runtime_once_then_sleeps() {
     let state = Arc::new(state);
     let recovery = tokio::spawn(agent_runtime_recovery::run(Arc::clone(&state)));
 
-    tokio::time::timeout(std::time::Duration::from_secs(1), async {
-        while attach_count.load(Ordering::SeqCst) == 0 {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("startup recovery must attach the selected structured runtime");
+    eventually(async || attach_count.load(Ordering::SeqCst) > 0)
+        .await
+        .expect("startup recovery must attach the selected structured runtime");
     state.agent_runtime_recovery_wake.notify_one();
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     assert_eq!(
@@ -4525,6 +4522,9 @@ async fn runtime_recovery_authority_waits_for_operations_admitted_after_startup(
         workspace_move: None,
         requested_at_ms: 20,
     };
+    // As in production, the Agent's lock keeps recovery, which rescans on its
+    // own interval, off the journal until the target is recorded.
+    let agent_guard = state.agent_operations.acquire(&agent_id).await;
     let admitted = state
         .store
         .admit_agent_runtime_transition(&intent)
@@ -4580,21 +4580,18 @@ async fn runtime_recovery_authority_waits_for_operations_admitted_after_startup(
         })
         .await
         .unwrap();
+    drop(agent_guard);
     state.agent_runtime_recovery_wake.notify_one();
 
-    tokio::time::timeout(std::time::Duration::from_secs(1), async {
-        loop {
-            let transition = state
-                .store
-                .agent_runtime_transition(&intent.operation_id)
-                .await
-                .unwrap()
-                .unwrap();
-            if transition.state == AgentRuntimeTransitionStateV1::Committed {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
+    eventually(async || {
+        state
+            .store
+            .agent_runtime_transition(&intent.operation_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .state
+            == AgentRuntimeTransitionStateV1::Committed
     })
     .await
     .expect("a post-startup wake must commit the durable transition");
@@ -8618,6 +8615,19 @@ async fn exact_session_decision_answer_derives_authority_after_validating_opaque
                 .unwrap()[..12]
         )
     );
+    // A view showing this wake reads the Decision's title and the answer.
+    let woken = invoke_orchestration(
+        &state,
+        "exact-decision-answer-woken",
+        "interaction.wake.inspect",
+        json!({ "schemaVersion": 1, "reference": worker_delivery["receiptId"] }),
+    )
+    .await;
+    assert_eq!(woken["receipt"]["total"], 1);
+    let message = &woken["receipt"]["messages"][0];
+    assert_eq!(message["kind"], "answer");
+    assert_eq!(message["title"], "Choose the deployment scope");
+    assert_eq!(message["text"], "Local");
     let exact_replay = invoke_orchestration(
         &state,
         "exact-decision-answer-replay",

@@ -7,7 +7,9 @@
 
 use super::host;
 use super::host_state::HostStateCell;
-use super::phones::{self, HubDeviceRevokeOutcome, PairingOffer, PhoneHost, Registration};
+use super::phones::{
+    self, CodeWithdrawal, Granted, HubDeviceRevokeOutcome, PairingOffer, PhoneHost,
+};
 use super::screen;
 use dure_hub_protocol::agent_setting::{AgentSettingRefusal, HubAgentSettingResult};
 use dure_hub_protocol::git_status::BranchFacts;
@@ -30,6 +32,8 @@ use dure_phone_hub::host::{this_box_label, THIS_BOX_ID};
 use dure_phone_hub::identity;
 use dure_phone_hub::layout::{LayoutState, SidebarLayout};
 use dure_phone_hub::listener;
+use dure_phone_hub::pairing::OfferGrant;
+use dure_phone_hub::pairing_codes::{PairingCodes, Withdrawal, CODE_LIFETIME};
 use dure_phone_hub::relay_dial;
 use dure_phone_hub::roundtrip::PendingRoundTrips;
 use dure_phone_hub::screen_link::desktop::DesktopScreen;
@@ -46,6 +50,8 @@ use tauri::Manager as _;
 pub struct HubState {
     server: HubServer,
     registry: OnceLock<Arc<DeviceRegistry>>,
+    /// The one-time pairing codes the hub in this app has drawn.
+    codes: Arc<PairingCodes>,
     /// 릴레이와의 연결. QR 이 릴레이 주소를 실을지 여기서 정해진다.
     pub relay: Arc<dure_phone_hub::relay_dial::RelayLink>,
     /// 화면이 내려보낸 사이드바 배치. 카탈로그가 세션마다 여기서 자리를 찾는다.
@@ -113,6 +119,7 @@ fn screen_services(app: &tauri::AppHandle, state: &HubState) -> Result<HubServic
     .changing_agent_settings(screen::round_trip(app, &state.pending_agent_setting))
     .serving_conversations(Arc::new(super::desktop_host::local_conversations()))
     .serving_agent_chats(agent_chats(app, state))
+    .redeeming(Arc::clone(&state.codes))
     .registering_push_with(Arc::new(super::desktop_host::push_service()));
     Ok(match dirs::home_dir() {
         Some(home) => services.browsing_folders_in(home),
@@ -252,8 +259,9 @@ pub(super) fn resume_in_app(app: &tauri::AppHandle) -> Result<(), String> {
     // 포기하면 "항상 켜짐" 이 "네트워크가 바뀌기 전까지" 가 된다.
     let Some(address) = super::autostart::address_to_resume(
         &record.address,
-        &crate::mobile_pairing::network_choices(),
+        &crate::mobile_pairing::network_choices()?,
     ) else {
+        eprintln!("[hub] Not resumed: this computer has no network address a phone can reach");
         return Ok(());
     };
     if address != record.address {
@@ -383,23 +391,102 @@ pub async fn hub_device_revoke(
 /// This is the single setup boundary: it starts the hub when needed,
 /// registers the relay, and embeds the direct SSH/Tailscale inventory invite.
 /// A QR is never returned before the relay is actually reachable.
+///
+/// The screen takes a one-time code back once it stops showing it
+/// ([`hub_code_withdraw`]). Once its time is up the app does so itself.
 #[tauri::command]
 pub async fn hub_pairing_offer(
     app: tauri::AppHandle,
     device_label: String,
     advertised_address: String,
     relay_endpoint: String,
+    one_time: bool,
 ) -> Result<PairingOffer, String> {
     let request = phones::PairingRequest {
         device_label,
         advertised_address,
         relay_endpoint,
+        one_time,
     };
-    host::task(&app)?
+    let asked = app.clone();
+    let offer = host::task(&app)?
         .inside(move |route| async move {
-            phones::pairing_offer(&phones::AppHubs(&app), route, request).await
+            phones::pairing_offer(&phones::AppHubs(&asked), route, request).await
         })
-        .await
+        .await?;
+    if let Some(left) = offer.redeemable_for_ms {
+        let left = std::time::Duration::from_millis(left);
+        take_back_later(app, offer.device_id.clone(), left);
+    }
+    Ok(offer)
+}
+
+/// How long until a code that could not be taken back whole is first tried
+/// again.
+const TAKE_BACK_AGAIN: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// Take back the code drawn for `device_id` after `wait`, until it is done.
+fn take_back_later(app: tauri::AppHandle, device_id: String, wait: std::time::Duration) {
+    tauri::async_runtime::spawn(async move {
+        phones::take_back_until_done(wait, TAKE_BACK_AGAIN, || {
+            withdraw_code(app.clone(), device_id.clone(), false)
+        })
+        .await;
+    });
+}
+
+/// Stop the invite of a code no phone is known to have redeemed, as the app
+/// quits: its QR is gone, and nobody would see who uses it. The other kind's
+/// device is on the list, and its invite goes on.
+pub fn stop_open_invites(app: &tauri::AppHandle) {
+    let invite = app.state::<crate::mobile_pairing::PairingProcess>();
+    for device_id in phones::open_codes(app)
+        .and_then(|codes| codes.all())
+        .unwrap_or_default()
+    {
+        invite.stop_for(&device_id);
+    }
+}
+
+/// Take back the codes the last run of this app left open. An invite it could
+/// not stop, because it crashed, has ended by then too.
+pub(super) fn take_back_left_open(app: &tauri::AppHandle) {
+    match phones::open_codes(app).and_then(|codes| codes.all()) {
+        Ok(left) => {
+            for device_id in left {
+                take_back_later(app.clone(), device_id, CODE_LIFETIME);
+            }
+        }
+        Err(error) => eprintln!("[hub] {error}"),
+    }
+}
+
+/// Take back the one-time code drawn for `device_id`, unless a phone has
+/// redeemed it, and the server keys its SSH invite gave
+/// ([`phones::settle_code`]). `forget_unreachable` as for
+/// [`hub_device_revoke`].
+#[tauri::command]
+pub async fn hub_code_withdraw(
+    app: tauri::AppHandle,
+    device_id: String,
+    forget_unreachable: Option<bool>,
+) -> Result<CodeWithdrawal, String> {
+    withdraw_code(app, device_id, forget_unreachable.unwrap_or(false)).await
+}
+
+async fn withdraw_code(
+    app: tauri::AppHandle,
+    device_id: String,
+    forget_unreachable: bool,
+) -> Result<CodeWithdrawal, String> {
+    let (asked, id) = (app.clone(), device_id.clone());
+    let outcome = host::task(&app)?
+        .inside(move |route| async move {
+            phones::withdraw_code(&phones::AppHubs(&asked), route, &id).await
+        })
+        .await?;
+    let invites = phones::AppInvites(app);
+    phones::settle_code(&invites, &device_id, outcome, forget_unreachable).await
 }
 
 /// The hub this app hosts, as pairing, the device list, revoking and alerts
@@ -419,6 +506,16 @@ impl<'a> InAppHub<'a> {
 
     fn registry(&self) -> Result<Arc<DeviceRegistry>, String> {
         self.state().registry(self.app)
+    }
+
+    /// The certificate a phone pins. Asked before a device or a code is made:
+    /// without it there is no QR to put them in.
+    fn fingerprint(&self) -> Result<String, String> {
+        self.state()
+            .server
+            .status()
+            .fingerprint
+            .ok_or_else(|| HUB_INCOMPLETE.to_string())
     }
 }
 
@@ -448,28 +545,49 @@ impl PhoneHost for InAppHub<'_> {
         hub_relay_start(self.app.clone(), endpoint.to_string())
     }
 
-    async fn register(&self, label: String) -> Result<Registration, String> {
-        let fingerprint = self
-            .state()
-            .server
-            .status()
-            .fingerprint
-            .ok_or_else(|| HUB_INCOMPLETE.to_string())?;
+    async fn register(&self, label: String) -> Result<Granted, String> {
+        let fingerprint = self.fingerprint()?;
         let device = self
             .registry()?
             .register(label)
             .map_err(|error| error.to_string())?;
-        Ok(Registration {
-            device,
+        Ok(Granted {
+            device_id: device.device_id,
+            grant: OfferGrant::Token(device.token),
+            redeemable_for: None,
             fingerprint,
             box_label: this_box_label(),
         })
     }
 
+    async fn draw_code(&self, label: String) -> Result<Option<Granted>, String> {
+        let fingerprint = self.fingerprint()?;
+        let code = self
+            .state()
+            .codes
+            .draw(label)
+            .map_err(|error| error.to_string())?;
+        Ok(Some(Granted {
+            device_id: code.device_id,
+            grant: OfferGrant::Secret(code.secret),
+            redeemable_for: Some(CODE_LIFETIME),
+            fingerprint,
+            box_label: this_box_label(),
+        }))
+    }
+
+    async fn withdraw_code(&self, device_id: &str) -> Result<Withdrawal, String> {
+        self.state()
+            .codes
+            .withdraw(self.registry()?.as_ref(), device_id)
+            .map_err(|error| error.to_string())
+    }
+
     async fn revoke(&self, device_id: &str) -> Result<bool, String> {
         let revoked = self
-            .registry()?
-            .revoke(device_id)
+            .state()
+            .codes
+            .revoke(self.registry()?.as_ref(), device_id)
             .map_err(|error| error.to_string())?;
         if revoked {
             self.state().server.disconnect_device(device_id);

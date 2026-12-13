@@ -210,12 +210,14 @@ async fn moved_account(
 /// What a move to another account ends, so the resumed conversation neither
 /// waits for work that stopped nor assumes a setting that did not carry. The
 /// account profiles share the provider's session records, so the paths the
-/// conversation was given stay valid.
-pub(crate) const NATIVE_MOVE_ENDED: &str = "The move started a new session: anything the \
-    previous one still had running in the background (subagents, workflows, background \
-    commands) or scheduled for later ended with it, and settings switched on for that session \
-    alone are off. Its files, including transcripts, stay readable at the paths you were given; \
-    check what that work finished before you start the rest again.";
+/// conversation was given stay valid. Claude Code brings scheduled prompts
+/// back on resume but not a pending wakeup (#1387).
+pub(crate) const NATIVE_MOVE_ENDED: &str = "The move started a new session: what the previous \
+    one still ran in the background (background commands, subagents, workflows) ended with it, \
+    and so did a wakeup it had set for itself; settings switched on for that session alone are \
+    off. Its files, including transcripts, stay readable at the paths you were given; check what \
+    that work finished before you start the rest again. Prompts you had scheduled for later may \
+    have come back: list them before you schedule any again.";
 
 /// The one prompt a native Agent receives in the same terminal once the limit
 /// that stopped it has reset.
@@ -875,7 +877,7 @@ async fn continue_native(
             .map(|inspection| TargetFacts::of(inspection, conversation.is_some()));
         match target_wait::next_step(
             facts,
-            watches.asked_after_turns(&record.agent_id, epoch),
+            watches.engaged_after_turns(&record.agent_id, epoch),
             now.saturating_sub(committed_at_ms) > NATIVE_TARGET_READY_TIMEOUT_MS,
         ) {
             TargetStep::Deliver => {}

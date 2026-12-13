@@ -1,8 +1,8 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { verifyMacosDistribution } from "./lib/macos-distribution-verification.mjs";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { verifyDistributedCopies, verifyMacosDistribution, verifyReleaseEntitlements } from "./lib/macos-distribution-verification.mjs";
 
 const identity = "Developer ID Application: Fixture (TEAM123456)";
 let root;
@@ -112,4 +112,140 @@ test("refuses a truncated Mach-O resource instead of skipping its signature", ()
 	const check = vi.fn(() => hardened);
 	expect(() => verifyMacosDistribution(assets, identity, check)).toThrow("header_invalid");
 	expect(check.mock.calls.some(([stage]) => stage === "app_ticket")).toBe(false);
+});
+
+describe("the keychain entitlement in the bundle (#1441)", () => {
+	const keychain = Object.freeze({
+		"com.apple.application-identifier": "TEAM123456.io.hebbian.ade",
+		"keychain-access-groups": ["TEAM123456.io.hebbian.ade"],
+	});
+	let bundle;
+	let profilePath;
+	beforeEach(() => {
+		const executable = (relative) => {
+			const file = path.join(assets.app, relative);
+			fs.mkdirSync(path.dirname(file), { recursive: true });
+			const header = Buffer.alloc(32);
+			header.writeUInt32LE(0xfeedfacf, 0);
+			header.writeUInt32LE(2, 12); // MH_EXECUTE
+			fs.writeFileSync(file, header, { mode: 0o755 });
+			return file;
+		};
+		bundle = { app: assets.app, executable: executable("Contents/MacOS/dure") };
+		executable("Contents/MacOS/hmux-runtime");
+		executable("Contents/Resources/resources/dure-cli/bin/node");
+		profilePath = path.join(root, "checked.provisionprofile");
+		fs.writeFileSync(profilePath, "checked profile bytes");
+	});
+	const embed = (bytes) => fs.writeFileSync(path.join(assets.app, "Contents/embedded.provisionprofile"), bytes);
+	const reading = (byFile) => (file) => byFile[path.relative(assets.app, file)] ?? {};
+
+	test("an entitled release has the entitlement on its main executable only, beside the checked profile", () => {
+		embed("checked profile bytes");
+		const read = vi.fn(reading({
+			"Contents/MacOS/dure": keychain,
+			// Vendor-signed Node keeps its own, unrelated entitlements.
+			"Contents/Resources/resources/dure-cli/bin/node": { "com.apple.security.cs.allow-jit": true },
+		}));
+		verifyReleaseEntitlements(bundle, { entitlements: keychain, profilePath }, read);
+		expect(read.mock.calls.map(([file]) => path.relative(assets.app, file))).toEqual([
+			"Contents/MacOS/dure",
+			"Contents/MacOS/hmux-runtime",
+			"Contents/Resources/resources/dure-cli/bin/node",
+		]);
+	});
+
+	test("a sidecar that claims any of it is refused", () => {
+		embed("checked profile bytes");
+		const read = reading({
+			"Contents/MacOS/dure": keychain,
+			"Contents/MacOS/hmux-runtime": { "keychain-access-groups": ["TEAM123456.io.hebbian.ade"] },
+		});
+		expect(() => verifyReleaseEntitlements(bundle, { entitlements: keychain, profilePath }, read)).toThrow(
+			"macos_distribution_entitlement_leak: Contents/MacOS/hmux-runtime claims keychain-access-groups",
+		);
+	});
+
+	test("a main executable without it, or with more, is refused", () => {
+		embed("checked profile bytes");
+		for (const claimed of [{}, { ...keychain, "com.apple.security.get-task-allow": true }]) {
+			expect(() =>
+				verifyReleaseEntitlements(bundle, { entitlements: keychain, profilePath }, reading({ "Contents/MacOS/dure": claimed })),
+			).toThrow("macos_distribution_entitlements_drift");
+		}
+	});
+
+	test("a missing or different embedded profile is refused", () => {
+		const read = reading({ "Contents/MacOS/dure": keychain });
+		expect(() => verifyReleaseEntitlements(bundle, { entitlements: keychain, profilePath }, read)).toThrow("profile_drift");
+		embed("another profile");
+		expect(() => verifyReleaseEntitlements(bundle, { entitlements: keychain, profilePath }, read)).toThrow("profile_drift");
+	});
+
+	test("a release without the entitlement carries none and embeds no profile, as before", () => {
+		verifyReleaseEntitlements(bundle, null, reading({}));
+		expect(() => verifyReleaseEntitlements(bundle, null, reading({ "Contents/MacOS/dure": keychain }))).toThrow(
+			"macos_distribution_entitlements_drift",
+		);
+		embed("checked profile bytes");
+		expect(() => verifyReleaseEntitlements(bundle, null, reading({}))).toThrow("macos_distribution_profile_unexpected");
+	});
+});
+
+describe("the copies people receive (#1441)", () => {
+	const distributed = () => ({
+		...assets,
+		app: path.join(root, "bundle", "Dure.app"),
+		tarball: path.join(root, "bundle", "Dure.app.tar.gz"),
+	});
+	// Stand-ins for tar and hdiutil lay out the unpacked and mounted apps.
+	const laidOut = (calls, fail) => (stage, command, args) => {
+		calls.push([stage, command, args]);
+		if (stage === "archive_unpack") fs.mkdirSync(path.join(args[3], "Contents/Resources"), { recursive: true });
+		if (stage === "dmg_attach") fs.mkdirSync(path.join(args[5], "Dure.app/Contents/Resources"), { recursive: true });
+		if (stage === "dmg_detach") fs.rmSync(path.join(args[1], "Dure.app"), { recursive: true });
+		if (fail?.(stage, args)) throw new Error(`${stage}: refused`);
+		return hardened;
+	};
+
+	test("the app unpacked from the archive as the updater does, and the DMG's app, each pass Apple's acceptance", () => {
+		const calls = [];
+		verifyDistributedCopies(distributed(), identity, laidOut(calls));
+		const [unpack] = calls;
+		expect(unpack.slice(1, 2)).toEqual(["tar"]);
+		expect(unpack[2]).toEqual(["-xzf", distributed().tarball, "-C", unpack[2][3], "--strip-components", "1"]);
+		expect(path.basename(unpack[2][3])).toBe("Dure.app");
+		const attach = calls.find(([stage]) => stage === "dmg_attach");
+		expect(attach[2]).toEqual(["attach", "-nobrowse", "-readonly", "-noautoopen", "-mountpoint", attach[2][5], assets.dmg]);
+		expect(calls.at(-1).slice(0, 2)).toEqual(["dmg_detach", "hdiutil"]);
+		const acceptedOn = (copy) => calls.filter(([, , args]) => args.at(-1) === copy).map(([stage]) => stage);
+		for (const copy of [unpack[2][3], path.join(attach[2][5], "Dure.app")])
+			expect(acceptedOn(copy)).toEqual(["app_signature", "app_identity", "app_ticket", "app_gatekeeper"]);
+		// Nothing is left behind once the volume is detached.
+		expect(fs.existsSync(path.dirname(path.dirname(unpack[2][3])))).toBe(false);
+	});
+
+	test("a volume that won't detach is left alone, with what it holds", () => {
+		const calls = [];
+		const stuck = laidOut(calls, (stage) => stage === "dmg_detach");
+		verifyDistributedCopies(distributed(), identity, (stage, command, args) => {
+			if (stage === "dmg_detach") {
+				calls.push([stage, command, args]);
+				throw new Error("busy");
+			}
+			return stuck(stage, command, args);
+		});
+		const mount = calls.find(([stage]) => stage === "dmg_attach")[2][5];
+		expect(fs.existsSync(path.join(mount, "Dure.app"))).toBe(true);
+		fs.rmSync(path.dirname(mount), { recursive: true });
+	});
+
+	test("a copy that fails acceptance names which copy", () => {
+		expect(() =>
+			verifyDistributedCopies(distributed(), identity, laidOut([], (stage, args) => stage === "app_gatekeeper" && args.at(-1).includes("/updated/"))),
+		).toThrow("macos_distribution_archive_copy_refused: app_gatekeeper: refused");
+		expect(() =>
+			verifyDistributedCopies(distributed(), identity, laidOut([], (stage, args) => stage === "app_ticket" && args.at(-1).includes("/mount/"))),
+		).toThrow("macos_distribution_dmg_copy_refused: app_ticket: refused");
+	});
 });

@@ -140,6 +140,11 @@ export interface FakeTeamHost {
 	/** Puts `principal` in a conversation, as another member's
 	 * `add_member` would. */
 	enter(organization: OrganizationId, conversation: ConversationId, principal: PrincipalId): void;
+	/** Lets `person` into the organization, as an owner's app would: whoever
+	 * watches is told that the membership changed, and not how. */
+	admit(organization: OrganizationId, person: TeamPrincipal): void;
+	/** Takes `principal` out of a conversation. */
+	leave(organization: OrganizationId, conversation: ConversationId, principal: PrincipalId): void;
 	/** Holds every answer to a query until `release` runs, to put events
 	 * between a read and its answer. */
 	holdQueries(): () => void;
@@ -478,6 +483,19 @@ export function createFakeTeamHost(seed: readonly FakeOrganization[]): FakeTeamH
 			if (!org || !where || where.members.includes(principal)) return;
 			where.members.push(principal);
 			append(org, { event: "entered", conversation, principal });
+		},
+		admit: (organization, person) => {
+			const org = held(organization);
+			if (!org) return;
+			org.people = [...org.people.filter((each) => each.id !== person.id), person];
+			append(org, { event: "members" });
+		},
+		leave: (organization, conversation, principal) => {
+			const org = held(organization);
+			const where = org && find(org, conversation);
+			if (!org || !where?.members.includes(principal)) return;
+			where.members = where.members.filter((each) => each !== principal);
+			append(org, { event: "left", conversation, principal });
 		},
 		holdQueries: () => {
 			let release = () => {};

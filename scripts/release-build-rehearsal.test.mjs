@@ -171,7 +171,9 @@ describe("release build rehearsal wiring", () => {
       expect(isolate).toContain(line.trim().replace(/ \\$/, "").replace(/ >> "\$GITHUB_ENV"$/, ""));
     }
     for (const name of ["Isolate Cargo home", "Install the Ghostty VT proof toolchain", "Enable the pinned package manager"]) {
-      expect(step(rehearsalJob, name).run, name).toBe(step(build, name).run);
+      // The release build runs beside the workflow's commit, in its source folder.
+      const release = step(build, name).run.replace("node ../scripts/", "node scripts/");
+      expect(step(rehearsalJob, name).run, name).toBe(release);
       expect(step(rehearsalJob, name).env, name).toEqual(step(build, name).env);
     }
     const toolchain = (job) => job.steps.find((entry) => entry.uses?.startsWith("dtolnay/rust-toolchain@"));

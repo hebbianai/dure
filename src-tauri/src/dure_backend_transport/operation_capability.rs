@@ -50,6 +50,7 @@ pub(super) fn operation_capability(operation: &str) -> Option<&'static str> {
         "agent_runtime.native.input" => Some("agent_runtime.native.input"),
         "agent_runtime.native.answer" => Some("agent_runtime.native.answer"),
         "backend.scope" => Some("backend.scope.v1"),
+        "backend.release" => Some("backend.release.v1"),
         "workspace_environment.invoke" => Some("workspace_environment.v1"),
         "agent_goal.get" | "agent_goal.put" => Some("agent_goal.v1"),
         "agent_manager.links" | "agent_manager.choose" => Some("agent_manager.v1"),
@@ -98,6 +99,9 @@ pub(super) fn operation_capability(operation: &str) -> Option<&'static str> {
         "agent_runtime.project_move.preview.v1" => Some("agent_runtime.project_move.preview.v1"),
         "agent_runtime.project_move.apply.v1" => Some("agent_runtime.project_move.apply.v1"),
         "agent_runtime.transition" => Some("agent_runtime.transition"),
+        "agent_runtime.hibernate" => Some("agent_runtime.hibernate"),
+        "agent_runtime.wake" => Some("agent_runtime.wake"),
+        "agent_runtime.idle.inspect" => Some("agent_runtime.idle.inspect"),
         "agent_checkpoint.binding.ensure" => Some("agent_checkpoint.binding.ensure"),
         "client_view.authority.read" => Some("client_view.authority.read"),
         "client_view.generation.advance" => Some("client_view.generation.advance"),
@@ -113,7 +117,11 @@ pub(super) fn operation_capability(operation: &str) -> Option<&'static str> {
         "provider_catalog.read" => Some("provider_catalog.read"),
         "provider_launch_defaults.get" => Some("provider_launch_defaults.get"),
         "provider_launch_defaults.put" => Some("provider_launch_defaults.put"),
-        "provider_credential_profile.register" => Some("provider_credential_profile.register"),
+        // A backend that predates the selection record refuses the operation,
+        // which costs only Runs started while the app is closed.
+        "provider_credential_profile.register" | "provider_credential_profile.select" => {
+            Some("provider_credential_profile.register")
+        }
         "schedule.list" => Some("schedule.list"),
         "schedule.show" => Some("schedule.show"),
         "schedule.put" => Some("schedule.put"),
@@ -129,6 +137,8 @@ pub(super) fn operation_capability(operation: &str) -> Option<&'static str> {
         "phone_hub.status"
         | "phone_hub.enable"
         | "phone_hub.pair"
+        | "phone_hub.draw_code"
+        | "phone_hub.withdraw_code"
         | "phone_hub.devices"
         | "phone_hub.revoke"
         | "phone_hub.alert"
@@ -151,6 +161,8 @@ mod tests {
             "phone_hub.status",
             "phone_hub.enable",
             "phone_hub.pair",
+            "phone_hub.draw_code",
+            "phone_hub.withdraw_code",
             "phone_hub.devices",
             "phone_hub.revoke",
             "phone_hub.alert",

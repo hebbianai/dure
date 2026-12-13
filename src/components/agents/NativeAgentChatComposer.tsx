@@ -13,7 +13,11 @@ import { useNativeAgentInputWhileWorking } from "@/components/agents/useNativeAg
 import { usePromptAttachments } from "@/components/agents/usePromptAttachments";
 import { Button } from "@/components/ui/button";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
-import { approvalShown, pendingApproval } from "@/lib/agents/approvalRequest";
+import {
+	approvalShown,
+	approvalUnshown,
+	pendingApproval,
+} from "@/lib/agents/approvalRequest";
 import type { AgentChatDraft } from "@/lib/agents/chat/agentChatDraftStoreSlice";
 import {
 	nativeAgentApprovalCardRequest,
@@ -23,11 +27,11 @@ import {
 } from "@/lib/agents/chat/nativeAgentApproval";
 import {
 	nativeAgentChatDraftIdentity,
+	nativeAgentChatPendingAfterSend,
 	nativeAgentChatSeenUnconfirmed,
 	nativeAgentInputFailure,
 	nativeAgentInputMayHaveBeenWritten,
 	nativeAgentPromptBackendProfileId,
-	nativeTranscriptUserEntries,
 	presentNativeAgentInputError,
 } from "@/lib/agents/chat/nativeAgentChat";
 import {
@@ -131,17 +135,27 @@ export function NativeAgentChatComposer({
 
 	// A send that came back unconfirmed kept its draft; once the prompt is
 	// seen the draft goes, so Send cannot queue it a second time.
-	const seenUnconfirmed = nativeAgentChatSeenUnconfirmed(pending, snapshot);
+	const seenUnconfirmed = nativeAgentChatSeenUnconfirmed(pending);
 	useEffect(() => {
-		if (seenUnconfirmed === undefined || !pending) return;
+		if (seenUnconfirmed === undefined) return;
 		chatDraft.updateDraft((current) =>
-			nativeAgentDraftAfterSend(current, seenUnconfirmed),
+			nativeAgentDraftAfterSend(current, seenUnconfirmed.draft),
 		);
-		setPending({ ...pending, unconfirmed: false });
+		setPending(
+			pending.map((prompt) =>
+				prompt === seenUnconfirmed ? { ...prompt, unconfirmed: false } : prompt,
+			),
+		);
 	}, [seenUnconfirmed]);
 
 	const approval = pendingApproval(runtime);
 	const showsApproval = approvalShown(approval, approvalAnswer);
+	const answersHere = showsApproval && approval.request.choices.length > 0;
+	// The card then says so and leads there; the composer need not repeat it.
+	const answersInTerminal = showsApproval && !answersHere;
+	// What the card leaves to the terminal, said beside its answers in plain
+	// words: the way there is the control row's, right under the card.
+	const unshown = showsApproval ? approvalUnshown(approval.request) : undefined;
 	const approvalAnswerHere =
 		approval && approvalAnswer?.attentionId === approval.attentionId
 			? approvalAnswer
@@ -156,7 +170,7 @@ export function NativeAgentChatComposer({
 		sending,
 		pending: livePending,
 		inputWhileWorking,
-		approvalShown: showsApproval,
+		approvalShown: answersHere,
 	});
 	const reason = nativeAgentChatComposerReason(composer);
 	const rehostSource = managedAgentBuildRehostSource(agent);
@@ -213,10 +227,7 @@ export function NativeAgentChatComposer({
 			text,
 			draft: taken,
 			sentAtMs: Date.now(),
-			userEntriesAtSend: snapshot
-				? nativeTranscriptUserEntries(snapshot.transcript)
-				: null,
-			turnCompletedCountAtSend: count,
+			turnCompletedCountBefore: count,
 			whileWorking: composer.whileWorking === true,
 		};
 		const renderedRevision = runtime.revision;
@@ -231,13 +242,15 @@ export function NativeAgentChatComposer({
 			);
 			// The Host may have admitted it at another state than the one
 			// shown: a turn that started meanwhile queues it too.
-			setPending({
-				...sent,
-				whileWorking:
-					sent.whileWorking ||
-					(receipt.admittedRevision !== undefined &&
-						receipt.admittedRevision !== renderedRevision),
-			});
+			setPending(
+				nativeAgentChatPendingAfterSend(livePending, snapshot, {
+					...sent,
+					whileWorking:
+						sent.whileWorking ||
+						(receipt.admittedRevision !== undefined &&
+							receipt.admittedRevision !== renderedRevision),
+				}),
+			);
 			chatDraft.updateDraft((current) =>
 				nativeAgentDraftAfterSend(current, taken),
 			);
@@ -245,7 +258,12 @@ export function NativeAgentChatComposer({
 			const failure = nativeAgentInputFailure(cause);
 			setSendError(failure);
 			if (nativeAgentInputMayHaveBeenWritten(failure)) {
-				setPending({ ...sent, unconfirmed: true });
+				setPending(
+					nativeAgentChatPendingAfterSend(livePending, snapshot, {
+						...sent,
+						unconfirmed: true,
+					}),
+				);
 			}
 		} finally {
 			setSending(undefined);
@@ -298,26 +316,47 @@ export function NativeAgentChatComposer({
 								)}
 								busy={approvalAnswerHere?.state === "sending"}
 								onAnswer={(value) => void answer(value)}
+								aside={
+									unshown &&
+									t(`agents.nativeChat.approval.unshown.${unshown}`)
+								}
 								notice={
-									approvalError && (
-										<ChatAlert className="items-center" role="alert">
-											<span data-selectable className="min-w-0 flex-1">
-												{approvalError.message}
-												<span className="ml-1 font-mono text-[0.85em] opacity-70">
-													{approvalError.detail}
-												</span>
-											</span>
+									answersInTerminal ? (
+										<div className="flex flex-wrap items-center justify-end gap-2">
+											<p className="min-w-0 flex-1 leading-4 text-foreground">
+												{t("agents.nativeChat.approval.inTerminal")}
+											</p>
 											{onContinueInTerminal && (
 												<Button
 													type="button"
-													variant="ghost"
-													size="xs"
+													size="sm"
 													onClick={onContinueInTerminal}
 												>
 													{t("agents.nativeChat.approval.openTerminal")}
 												</Button>
 											)}
-										</ChatAlert>
+										</div>
+									) : (
+										approvalError && (
+											<ChatAlert className="items-center" role="alert">
+												<span data-selectable className="min-w-0 flex-1">
+													{approvalError.message}
+													<span className="ml-1 font-mono text-[0.85em] opacity-70">
+														{approvalError.detail}
+													</span>
+												</span>
+												{onContinueInTerminal && (
+													<Button
+														type="button"
+														variant="ghost"
+														size="xs"
+														onClick={onContinueInTerminal}
+													>
+														{t("agents.nativeChat.approval.openTerminal")}
+													</Button>
+												)}
+											</ChatAlert>
+										)
 									)
 								}
 							/>
@@ -365,11 +404,12 @@ export function NativeAgentChatComposer({
 					chatDraft.setText(value);
 				},
 				readOnly: sending || chatDraft.moving,
-				"aria-describedby": reason ? reasonId : undefined,
+				"aria-describedby":
+					reason && !answersInTerminal ? reasonId : undefined,
 			}}
 			controls={
 				<>
-					{onContinueInTerminal && (
+					{onContinueInTerminal && !answersInTerminal && (
 						<Button
 							type="button"
 							variant="ghost"
@@ -379,7 +419,7 @@ export function NativeAgentChatComposer({
 							{t("agents.finalResponse.continueInTerminal")}
 						</Button>
 					)}
-					{reason && !rehostOffer && (
+					{reason && !rehostOffer && !answersInTerminal && (
 						<span
 							id={reasonId}
 							role="status"

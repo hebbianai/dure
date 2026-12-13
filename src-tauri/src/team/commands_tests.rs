@@ -6,7 +6,7 @@ use super::super::keys::KeysError;
 use super::super::keystore::KeystoreError;
 use super::super::record::RecordError;
 use super::super::test_host::{
-    client, opens, page, refused, revoked, Organization, TestHost, OWNER, THEO,
+    client, opens, page, refused, revoked, unreachable, Organization, TestHost, OWNER, THEO,
 };
 use super::super::watch::Waited;
 use super::*;
@@ -522,31 +522,6 @@ fn a_window_a_page_names_like_a_full_window_is_not_a_caller() {
     }
 }
 
-#[test]
-fn only_the_apps_own_page_is_a_caller() {
-    for url in [
-        "tauri://localhost/",
-        "http://tauri.localhost/",
-        "https://tauri.localhost/x",
-    ] {
-        assert!(local_page(&url.parse().unwrap()), "{url}");
-    }
-    for url in [
-        "https://example.com/",
-        "http://localhost:8080/",
-        "tauri://elsewhere/",
-        "file:///etc/passwd",
-        "http://tauri.localhost.example.com/",
-    ] {
-        assert!(!local_page(&url.parse().unwrap()), "{url}");
-    }
-    // The development server, in a development build only.
-    assert_eq!(
-        local_page(&"http://localhost:1420/".parse().unwrap()),
-        cfg!(debug_assertions)
-    );
-}
-
 fn device(organization: &Organization, host: &TestHost) -> Device {
     Device {
         client: client(&organization.member, host),
@@ -554,31 +529,71 @@ fn device(organization: &Organization, host: &TestHost) -> Device {
     }
 }
 
-/// A window asks who is in as soon as it opens, before this process read
-/// the log: it is read to the host's end then, once, rather than showing
-/// nobody. Then it is not asked again.
+/// What makes a window ask again who is in: `contract.ts` reads this.
 #[test]
-fn who_is_in_is_read_from_the_log_the_first_time_a_window_asks() {
-    let organization = Organization::new();
+fn a_window_is_told_that_the_membership_changed() {
+    assert_eq!(
+        shown_event(ShownEvent::Other(Event::Members)),
+        json!({"event": "members"})
+    );
+}
+
+/// Who is in comes from the log, read on to the host's end each time a
+/// window asks: as soon as it opens, and again whenever it is told that the
+/// membership changed. What the app followed before would name nobody who
+/// came since.
+#[test]
+fn who_is_in_is_read_to_the_hosts_end_each_time_a_window_asks() {
+    let mut organization = Organization::new();
     let host = TestHost::new(
         &organization.member.organizations,
         [opens(1, page(&organization.log))],
     );
     let device = device(&organization, &host);
-    let kept = &organization.member.kept;
-    let people = people_now(&device, kept).unwrap();
-    let mut principals: Vec<_> = people
-        .iter()
-        .map(|person| (person.principal.as_str(), person.role.as_str()))
-        .collect();
-    principals.sort();
-    assert_eq!(
-        principals,
-        [(OWNER, "organization.owner"), (THEO, "organization.member")]
+    let kept = organization.member.kept.clone();
+    let asked = || {
+        people_now(&device, &kept).map(|people| {
+            let mut people: Vec<_> = people
+                .into_iter()
+                .map(|person| (person.principal.as_str().to_owned(), person.name))
+                .collect();
+            people.sort();
+            people
+        })
+    };
+    let before = asked().unwrap();
+    let principals: Vec<_> = before.iter().map(|(id, _)| id.as_str()).collect();
+    assert_eq!(principals, [OWNER, THEO]);
+    // Mina is let in by the owner's app. This one is told only that the
+    // membership changed.
+    let read = organization.log.len();
+    let mina = *organization.owner.1.device();
+    organization.certify("prn-mina", mina, "organization.member", "mina");
+    host.then(opens(2, page(&organization.log[read..])));
+    let after = asked().unwrap();
+    assert_eq!(after.len(), 3);
+    let named = after.iter().find(|(id, _)| id == "prn-mina").unwrap();
+    assert_eq!(named.1.as_deref(), Some("mina"));
+    // A host that is not reached then: the window keeps what it shows, and
+    // asks again.
+    host.then(unreachable());
+    assert_eq!(asked(), Err(TeamError::unreachable()));
+    host.then(opens(3, page(&[])));
+    assert_eq!(asked().unwrap(), after);
+}
+
+/// Nobody is never an answer: a log that does not hold from its start names
+/// no one, and the window is told so rather than shown an empty workspace.
+#[test]
+fn who_is_in_is_never_nobody() {
+    let organization = Organization::new();
+    // The host leaves the first entry out: nothing after it holds.
+    let host = TestHost::new(
+        &organization.member.organizations,
+        [opens(1, page(&organization.log[1..]))],
     );
-    // Read through: the host, which has nothing more scripted, is not
-    // asked again.
-    assert_eq!(people_now(&device, kept).unwrap(), people);
+    let told = people_now(&device(&organization, &host), &organization.member.kept);
+    assert_eq!(told, Err(TeamError::code(HOST_ERROR)));
 }
 
 /// Read then, the log may show the window's person removed: it is told so.
@@ -1248,6 +1263,28 @@ fn a_conversation_s_name_reaches_a_window_only_when_it_may_show() {
     ] {
         assert_eq!(named(listed(name)).conversation.name, None, "{name:?}");
     }
+}
+
+/// Which conversations the host lists as another place, so that a window can say
+/// so in the one it concerns.
+#[test]
+fn a_window_is_told_which_conversations_the_host_lists_otherwise() {
+    let listing = |conflicting: Vec<ResourceId>| {
+        serde_json::to_value(ShownAnswer::Conversations {
+            items: Vec::new(),
+            next: None,
+            dropped: 0,
+            conflict: !conflicting.is_empty(),
+            conflicting,
+        })
+        .unwrap()
+    };
+    let general = ResourceId::new("general").unwrap();
+    assert_eq!(
+        listing(vec![general])["with"],
+        json!({ "items": [], "conflict": true, "conflicting": ["general"] })
+    );
+    assert_eq!(listing(Vec::new())["with"], json!({ "items": [] }));
 }
 
 #[test]

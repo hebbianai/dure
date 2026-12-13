@@ -173,7 +173,7 @@ async function inspectRemoteManagedBuildRehost(
 			"remote managed project or SSH host is unavailable",
 		);
 	}
-	const trust = await remoteHmuxKnownHostTrust(host.id, host.host, host.port);
+	const trust = await remoteHmuxKnownHostTrust(host);
 	const target = planRemoteHmuxCatalogTarget(state.sshHosts, host.id, trust);
 	const catalog = await remoteHmuxCatalog(target);
 	const projected = projectRemoteAutomaticManagedRehostSession(
@@ -291,7 +291,7 @@ async function inspectRemotePaneBuildRehost(
 			"remote_managed_build_rehost_source_changed",
 		);
 	}
-	const trust = await remoteHmuxKnownHostTrust(host.id, host.host, host.port);
+	const trust = await remoteHmuxKnownHostTrust(host);
 	const target = planRemoteHmuxCatalogTarget(state.sshHosts, host.id, trust);
 	const catalog = await remoteHmuxCatalog(target);
 	const remote = exactRemoteCatalogSession(catalog, binding);
@@ -515,7 +515,7 @@ async function reconcileRemotePaneBuildRehost(
 		(candidate) => candidate.id === binding.hostId,
 	);
 	if (!host) return false;
-	const trust = await remoteHmuxKnownHostTrust(host.id, host.host, host.port);
+	const trust = await remoteHmuxKnownHostTrust(host);
 	const target = planRemoteHmuxCatalogTarget(state.sshHosts, host.id, trust);
 	const execution = await reconcileRemoteManagedRehostBroker({
 		purpose: "build_rehost",

@@ -38,10 +38,8 @@ import {
 	rememberAgentSessionSource,
 	subscribeAgentSessionRuntimeState,
 } from "@/lib/workspace/window/agentSessionWindowSource";
-import {
-	followMainWindowAgentRuntime,
-	publishAgentRuntimeToWindows,
-} from "@/lib/workspace/window/agentRuntimeWindowMirror";
+import { agentRuntimeWindowMirror } from "@/lib/workspace/window/agentRuntimeWindowMirror";
+import { paneRecoveryWindowMirror } from "@/lib/workspace/window/paneRecoveryWindowMirror";
 import { subscribeAgentSessionWindowCommands } from "@/lib/workspace/window/agentSessionWindowCommand";
 import { executeAgentSessionWindowCommand } from "@/lib/workspace/window/agentSessionWindowCommandRuntime";
 import {
@@ -55,6 +53,7 @@ import { LEGACY_PRODUCT_COMPATIBILITY } from "@/lib/platform/legacyProductCompat
 import { openNativeDesktopWindow, webviewStorageOptions } from "@/lib/ipc/core";
 import { keepOnTopWindowOptions } from "@/lib/workspace/window/windowKeepOnTop";
 import {
+	agentSessionWindowLabel,
 	popoutWindowLabel,
 	SECONDARY_WINDOW_LABEL_PREFIX,
 } from "@/lib/workspace/window/windowLabel";
@@ -383,7 +382,7 @@ export async function openAgentSessionWindow(
 	title?: string,
 	sourcePaneOwnerId?: string,
 ) {
-  const label = `${SECONDARY_WINDOW_LABEL_PREFIX}session-${agentId}`;
+  const label = agentSessionWindowLabel(agentId);
 	const source = {
 		windowLabel: normalizeAgentSessionSourceWindowLabel(
 			getCurrentWindow().label,
@@ -550,8 +549,14 @@ export function startWebviewKeyboardFocus(): () => void {
   return () => recovery.dispose();
 }
 
+/** Everything only the main window knows and any window may show. */
+const MAIN_WINDOW_MIRRORS = [
+	agentRuntimeWindowMirror,
+	paneRecoveryWindowMirror,
+];
+
 /** Re-read authoritative durable state after another WebView commits it,
- * and hold the main window's Host observations in every other window.
+ * and hold what only the main window knows in every other window.
  * activeSpaceId remains window-local because it is not persisted. */
 export function startWindowSync() {
 	const rehydration = new DurableRehydrationCoordinator(
@@ -566,9 +571,8 @@ export function startWindowSync() {
     (sessionId, state) =>
       useStore.getState().setSessionAgentRuntimeState(sessionId, state),
   );
-  const stopAgentRuntimeMirror = isMainWindow()
-    ? publishAgentRuntimeToWindows()
-    : followMainWindowAgentRuntime();
+  const mirrorSide = isMainWindow() ? "publish" : "follow";
+  const stopMirrors = MAIN_WINDOW_MIRRORS.map((mirror) => mirror[mirrorSide]());
   const onStorage = (event: StorageEvent) => {
 		if (event.key !== DURABLE_APP_STORE_NAME) return;
 		rehydration.request();
@@ -594,7 +598,7 @@ export function startWindowSync() {
 		rehydration.dispose();
     stopAgentSessionCommands();
     stopRuntimeState();
-    stopAgentRuntimeMirror();
+    for (const stopMirror of stopMirrors) stopMirror();
     stopDurableStore();
     void stopManagedRehost.then((stop) => stop());
   };

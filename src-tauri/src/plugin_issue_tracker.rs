@@ -1445,6 +1445,7 @@ impl DureIssueTrackerState {
         Ok(removed)
     }
 
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub fn retire_window(&self, window_label: &str) -> usize {
         let Ok(mut runtime) = self.runtime.lock() else {
             return 0;

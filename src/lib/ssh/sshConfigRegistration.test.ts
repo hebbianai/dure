@@ -4,6 +4,7 @@ import {
   findRegisteredHost,
   isGroupOpen,
   parseSshHostDraft,
+  sameSshHostAddress,
   serializeSshHostDraft,
   sshConfigHostDraft,
   sshConfigHostId,
@@ -30,6 +31,7 @@ describe("sshConfigHostDraft", () => {
     expect(sshConfigHostDraft(configHost(), "kattpish")).toEqual({
       name: "gate1",
       sshConfigAlias: "gate1",
+      followsSshConfig: true,
       host: "10.0.0.1",
       port: 22,
       user: "kattpish",
@@ -47,6 +49,7 @@ describe("sshConfigHostDraft", () => {
     ).toEqual({
       name: "gate1",
       sshConfigAlias: "gate1",
+      followsSshConfig: true,
       host: "10.0.0.1",
       port: 2222,
       user: "root",
@@ -56,16 +59,38 @@ describe("sshConfigHostDraft", () => {
   });
 });
 
+it("compares a literal address in the form OpenSSH prints", () => {
+  const at = (host: string) => ({ host, port: 22, user: "ubuntu" });
+  for (const [written, printed] of [
+    ["2001:0db8::5", "2001:db8::5"],
+    ["FD00:0:0:0:0:0:0:5", "fd00::5"],
+    ["DB.Corp", "db.corp"],
+  ]) {
+    expect(sameSshHostAddress(at(written), at(printed))).toBe(true);
+  }
+  expect(sameSshHostAddress(at("2001:db8::5"), at("2001:db8::6"))).toBe(false);
+});
+
 describe("findRegisteredHost", () => {
   const draft = sshConfigHostDraft(configHost({ user: "ubuntu" }), "kattpish");
 
   it("uses the SSH config alias as the route identity", () => {
     const match = registered({
       sshConfigAlias: "GATE1",
+      followsSshConfig: true,
       host: "different.example",
       user: "other",
     });
     expect(findRegisteredHost([match], draft)).toBe(match);
+  });
+
+  it("finds an import that only records its alias while it is saved with the same address", () => {
+    const imported = registered({ sshConfigAlias: "gate1" });
+    expect(findRegisteredHost([imported], draft)).toBe(imported);
+    const edited = registered({ sshConfigAlias: "gate1", host: "10.0.0.9" });
+    expect(findRegisteredHost([edited], draft)).toBeUndefined();
+    const following = registered({ id: "host-2", sshConfigAlias: "gate1", followsSshConfig: true });
+    expect(findRegisteredHost([edited, imported, following], draft)).toBe(following);
   });
 
   it("does not collapse different config routes with the same endpoint", () => {
@@ -108,6 +133,7 @@ describe("드래그 페이로드", () => {
     expect(parsed).toEqual({
       name: "gate1",
       sshConfigAlias: "gate1",
+      followsSshConfig: true,
       host: "10.0.0.1",
       port: 22,
       user: "kattpish",

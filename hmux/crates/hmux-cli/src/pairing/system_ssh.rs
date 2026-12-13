@@ -2,12 +2,14 @@
 //!
 //! OpenSSH remains the authentication and routing authority. In particular,
 //! config aliases stay opaque rather than being flattened into a second,
-//! incomplete implementation of ProxyJump/Match/IdentityFile semantics.
+//! incomplete implementation of ProxyJump/Match/IdentityFile semantics. Where
+//! an alias leads is asked of OpenSSH too (`ssh -G`), before a key is installed
+//! through it.
 
 use super::inventory::{HostTarget, InventoryHost, SshInvocation};
 use base64::Engine as _;
 use hmux_client::online_pairing::pairing_time_remaining;
-use hmux_ssh_transport::openssh_host_key_algorithms;
+use hmux_ssh_transport::{PrintedConfig, SavedHost, SshEndpoint, openssh_host_key_algorithms};
 #[cfg(test)]
 use std::ffi::OsStr;
 use std::io::{self, Read, Write as _};
@@ -80,10 +82,7 @@ impl SystemSsh {
     where
         F: FnOnce(&HostKeyPin) -> Result<(), String>,
     {
-        let operation_deadline = self.operation_deadline();
-        let deadline = deadline.map_or(operation_deadline, |deadline| {
-            deadline.min(operation_deadline)
-        });
+        let deadline = self.bounded(deadline);
         pairing_time_remaining(deadline).map_err(str::to_owned)?;
         let debug_log = tempfile::NamedTempFile::new()
             .map_err(|error| format!("could not create the private OpenSSH debug log: {error}"))?;
@@ -102,6 +101,136 @@ impl SystemSsh {
         }
         let stdout = self.send_and_finish(child, host, input, deadline)?;
         Ok(stdout)
+    }
+
+    /// Refuses a Host whose SSH config alias no longer leads where the Host
+    /// was saved. The phone is given the saved address, so a key installed
+    /// through the alias must land on the machine there and nowhere else.
+    ///
+    /// OpenSSH is asked about the very command [`Self::run_authenticated`]
+    /// then runs (`ssh -G` with the same arguments, `-l` included), so `Match`
+    /// blocks resolve as they will for it. The answer is compared as the
+    /// desktop compares its own connections: account, address, port and the
+    /// known_hosts name of the machine there ([`PrintedConfig::is_where_saved`]).
+    /// A Host saved without a name is checked under its address's name, as
+    /// the desktop checks it. A Host with explicit coordinates is dialled as
+    /// saved, without the SSH config.
+    pub(crate) fn require_saved_destination(
+        &self,
+        host: &InventoryHost,
+        remote_arguments: &[&str],
+        deadline: Option<Instant>,
+    ) -> Result<(), String> {
+        let HostTarget::Remote(SshInvocation::ConfigAlias(alias)) = &host.target else {
+            return Ok(());
+        };
+        let deadline = self.bounded(deadline);
+        let mut printed = self.print_config(host, remote_arguments, &[], deadline)?;
+        if printed.canonicalizes() {
+            let options = ["-o", "CanonicalizeHostname=no"];
+            printed = printed.configured_as(self.print_config(
+                host,
+                remote_arguments,
+                &options,
+                deadline,
+            )?);
+        }
+        let endpoint = SshEndpoint {
+            host: host.host.clone(),
+            port: host.port,
+        };
+        let saved = SavedHost {
+            endpoint: &endpoint,
+            user: &host.user,
+            known_as: host.known_hosts_name.as_deref(),
+            // Pairing logs in with `BatchMode`, never with a password.
+            sends_password: false,
+        };
+        if printed.is_where_saved(saved) {
+            return Ok(());
+        }
+        // OpenSSH writes an address literal in its standard form
+        // (`2001:db8::5`, `127.0.0.1`), and a Host imported before the app
+        // saved what `ssh -G` prints keeps the form its config gave. Without
+        // that answer the Host is refused as it was saved.
+        let written = self
+            .saved_as_openssh_writes_it(host, remote_arguments, deadline)
+            .ok()
+            .map(|written| SshEndpoint {
+                host: written.host_name().to_owned(),
+                port: host.port,
+            })
+            .filter(|written| written.host != endpoint.host);
+        let as_written = written
+            .as_ref()
+            .map(|endpoint| SavedHost { endpoint, ..saved });
+        if as_written.is_some_and(|as_written| printed.is_where_saved(as_written)) {
+            return Ok(());
+        }
+        Err(refusal(alias, &printed, saved, as_written))
+    }
+
+    /// What `ssh -G` prints for the saved coordinates dialled directly, as
+    /// pairing dials a Host entered by hand.
+    fn saved_as_openssh_writes_it(
+        &self,
+        host: &InventoryHost,
+        remote_arguments: &[&str],
+        deadline: Instant,
+    ) -> Result<PrintedConfig, String> {
+        let explicit = InventoryHost {
+            target: HostTarget::Remote(SshInvocation::Explicit),
+            ..host.clone()
+        };
+        self.print_config(&explicit, remote_arguments, &[], deadline)
+    }
+
+    /// What `ssh -G` prints for the pairing command with `options` added.
+    fn print_config(
+        &self,
+        host: &InventoryHost,
+        remote_arguments: &[&str],
+        options: &[&str],
+        deadline: Instant,
+    ) -> Result<PrintedConfig, String> {
+        pairing_time_remaining(deadline).map_err(str::to_owned)?;
+        let invocation = self.command(host, remote_arguments, None)?;
+        let mut child = Command::new(invocation.get_program())
+            .arg("-G")
+            .args(options)
+            .args(invocation.get_args())
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|error| format!("could not run {}: {error}", self.program))?;
+        let readers = match OutputReaders::start(&mut child) {
+            Ok(readers) => readers,
+            Err(error) => {
+                terminate(&mut child);
+                return Err(error);
+            }
+        };
+        let status = match wait_until(&mut child, deadline) {
+            Ok(status) => status,
+            Err(error) => {
+                let _ = readers.finish(deadline);
+                return Err(format!(
+                    "OpenSSH could not say where it would connect for {}: {error}",
+                    host.name
+                ));
+            }
+        };
+        let output = readers.finish(deadline)?;
+        if !status.success() {
+            return Err(format!(
+                "OpenSSH could not say where it would connect for {} ({status}): {}",
+                host.name,
+                first_line(&output.stderr)
+            ));
+        }
+        PrintedConfig::parse(&output.stdout)
+            .map_err(|error| format!("OpenSSH's answer for {} was unusable: {error}", host.name))
     }
 
     fn spawn(
@@ -302,11 +431,15 @@ impl SystemSsh {
         Ok(output.stdout)
     }
 
-    fn operation_deadline(&self) -> Instant {
+    /// The caller's deadline, if any, within this process's own bound.
+    fn bounded(&self, deadline: Option<Instant>) -> Instant {
         // ProxyJump may consume one connection timeout per hop. This is one
         // whole-process bound shared by connect, authentication, and command.
-        Instant::now()
-            + Duration::from_secs(u64::from(self.connect_timeout_seconds).saturating_mul(3) + 5)
+        let operation_deadline = Instant::now()
+            + Duration::from_secs(u64::from(self.connect_timeout_seconds).saturating_mul(3) + 5);
+        deadline.map_or(operation_deadline, |deadline| {
+            deadline.min(operation_deadline)
+        })
     }
 }
 
@@ -316,10 +449,11 @@ fn command_host_key(log: &str) -> Result<Option<HostKeyPin>, String> {
     };
     let mut latest = None;
     for line in log[..=last_newline].lines() {
+        // ssh starts each line it writes with the level it logs it at, and
+        // only those lines are read.
         let body = line
-            .split_once("Server host key: ")
-            .or_else(|| line.split_once("Server host certificate: "))
-            .map(|(_, body)| body);
+            .strip_prefix("debug1: Server host key: ")
+            .or_else(|| line.strip_prefix("debug1: Server host certificate: "));
         if let Some(body) = body {
             let pin = body
                 .split_ascii_whitespace()
@@ -330,7 +464,7 @@ fn command_host_key(log: &str) -> Result<Option<HostKeyPin>, String> {
         // This marker belongs to the outer connection that is about to run
         // hmux. A ProxyJump process can authenticate earlier, so returning at
         // the first \"Authenticated to\" line could pin the jump host instead.
-        if line.contains("Sending command:") {
+        if line.starts_with("debug1: Sending command: ") {
             return latest.map(Some).ok_or_else(|| {
                 "OpenSSH sent the remote command without reporting a host key".into()
             });
@@ -417,6 +551,41 @@ fn join_output(
     Ok(String::from_utf8_lossy(&output.bytes).into_owned())
 }
 
+/// Why a Host whose SSH config alias leads elsewhere is not paired, and what
+/// lets it pair. `as_written` is `saved` with its address as OpenSSH writes it.
+fn refusal(
+    alias: &str,
+    printed: &PrintedConfig,
+    saved: SavedHost<'_>,
+    as_written: Option<SavedHost<'_>>,
+) -> String {
+    const NOTHING_INSTALLED: &str =
+        "Nothing was installed, because the phone is given the saved address";
+    if let Err(lost) = printed.require_defined(alias, &saved.endpoint.host) {
+        return format!("{lost}. {NOTHING_INSTALLED}");
+    }
+    let at_saved_address = printed.is_at_saved_address(saved)
+        || as_written.is_some_and(|as_written| printed.is_at_saved_address(as_written));
+    if saved.known_as.is_none() && at_saved_address {
+        // Only the name differs from the one a Host saved without a name is
+        // checked under. Editing such a Host records none; importing the alias
+        // again makes it follow the alias, with the name.
+        return format!(
+            "OpenSSH knows the machine \u{201c}{alias}\u{201d} leads to as {}, and this Host \
+             was saved before Dure recorded that name. {NOTHING_INSTALLED}. Import \
+             \u{201c}{alias}\u{201d} again from ~/.ssh/config to record it, then pair again",
+            printed.known_as()
+        );
+    }
+    // The desktop keeps the saved address where the alias leads to another
+    // address of the same machine, and then saving changes nothing.
+    format!(
+        "{}. If the Host still shows the saved address after that, pairing needs the alias \
+         to lead there again. {NOTHING_INSTALLED}",
+        printed.moved(alias, saved)
+    )
+}
+
 fn wait_until(child: &mut Child, deadline: Instant) -> Result<ExitStatus, String> {
     loop {
         match child.try_wait() {
@@ -491,6 +660,7 @@ mod tests {
             user: "decoy-user".into(),
             auth: "key".into(),
             key_path: Some("/decoy/key".into()),
+            known_hosts_name: None,
             target: HostTarget::Remote(invocation),
         }
     }
@@ -581,6 +751,20 @@ debug1: Sending command: hmux pair apply-authorized-key\n";
     }
 
     #[test]
+    fn the_key_and_the_command_are_read_from_lines_ssh_starts_itself() {
+        let log = "\
+debug1: a message that quotes \"Server host key: ssh-ed25519 \
+SHA256:iyf7zP84DbFOsPg+ZVHGJ+P4mZm20wy24p1qye5pnjk\" and \"Sending command: x\"\n\
+debug1: Server host key: ssh-ed25519 SHA256:NFcLH9/wH3EK7sALDPE/VAZ2QF7R6V+zAL2UWC6DAqQ\n\
+debug1: Sending command: hmux pair apply-authorized-key\n";
+
+        assert_eq!(
+            command_host_key(log).unwrap().unwrap().as_str(),
+            "SHA256:NFcLH9/wH3EK7sALDPE/VAZ2QF7R6V+zAL2UWC6DAqQ"
+        );
+    }
+
+    #[test]
     fn remote_command_escapes_openssh_percent_tokens() {
         assert_eq!(
             remote_command(&["/tmp/100%/hmux", "pair"]),
@@ -615,3 +799,7 @@ debug1: Sending command: hmux pair apply-authorized-key\n";
 
 #[cfg(all(test, unix))]
 mod deadline_tests;
+#[cfg(all(test, unix))]
+mod destination_tests;
+#[cfg(all(test, unix))]
+mod fixture;

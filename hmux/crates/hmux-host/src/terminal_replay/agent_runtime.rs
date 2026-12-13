@@ -1,4 +1,4 @@
-use super::line_reading::LineAnchor;
+use super::line_reading::PromptFrame;
 use super::terminal_dialog::SignInConfirmation;
 use super::{
     DEFAULT_WORKING_TTL_MS, DraftText, ReportArrival, TerminalReplay, TerminalReplayError,
@@ -146,6 +146,20 @@ impl AgentStateReportObservation {
     pub(super) fn reports_only_background_work(&self) -> bool {
         self.background_work && !self.turn_completed
     }
+
+    /// What the report says the provider's turn left as it ended: background
+    /// work beside its ready prompt, or nothing once the turn completed.
+    /// None for a report that ends no turn, or one that failed: its provider
+    /// says nothing of that work.
+    pub(super) fn work_left_by_turn(&self) -> Option<bool> {
+        if self.turn_completed {
+            Some(false)
+        } else if self.background_work && self.activity == AgentRuntimeActivity::Waiting {
+            Some(true)
+        } else {
+            None
+        }
+    }
 }
 
 /// Fold outcome for one agent state report. `Applied` carries the projection
@@ -204,6 +218,20 @@ pub enum ProgramStatusRead {
     Unsettled,
 }
 
+/// The person's answer to an attention, from outside the terminal.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AttentionResponse {
+    /// The attention they read.
+    pub expected_attention_id: String,
+    /// The key to write (W3C `KeyboardEvent` `key`), if it is a single one
+    /// pressed alone. An approval takes no other.
+    pub key: Option<String>,
+}
+
+/// How long the program must have written nothing before an approval's answer
+/// on a read that is not settled.
+const ANSWER_QUIET: Duration = Duration::from_millis(250);
+
 /// What an accepted Enter answered, which decides what proves it was taken
 /// up. Ordered by how much that takes: a later submit never shortens the
 /// wait of an earlier one nothing has acknowledged.
@@ -219,7 +247,8 @@ pub(super) enum SubmittedInput {
     /// confirmation's close does.
     DialogAnswer,
     /// The provider's own prompt, typed text, or anything admitted for a
-    /// sender. Only a provider report proves the provider read it.
+    /// sender. Only a provider report proves the provider read it, unless
+    /// the program shows it started no turn (`turnless_submit`).
     Prompt,
 }
 
@@ -247,12 +276,16 @@ pub(super) enum InputAcknowledgement {
     /// confirmation a provider shows after its sign-in, once its grace passed
     /// with the program not working (`SignInConfirmation::Answered`).
     DialogClosed,
+    /// The program rested from the Enter on and is back at its empty prompt:
+    /// the Enter started no turn, so no report will follow it
+    /// (`turnless_submit`).
+    NoTurnStarted,
 }
 
 impl SubmittedInput {
     fn acknowledged_by(self, acknowledgement: InputAcknowledgement) -> bool {
         match acknowledgement {
-            InputAcknowledgement::ProviderReport => true,
+            InputAcknowledgement::ProviderReport | InputAcknowledgement::NoTurnStarted => true,
             InputAcknowledgement::ProgramAtRest | InputAcknowledgement::DialogClosed => {
                 self == Self::DialogAnswer
             }
@@ -266,7 +299,7 @@ impl PendingControllerInput {
     }
 
     /// The submit still waiting for its acknowledgement, if any.
-    fn unacknowledged_submit(self) -> Option<SubmittedInput> {
+    pub(super) fn unacknowledged_submit(self) -> Option<SubmittedInput> {
         match self {
             Self::Submitted(submit)
             | Self::Draft {
@@ -329,6 +362,11 @@ impl ControllerDraftEdit {
     #[must_use]
     pub fn inserted(text: &str) -> Self {
         Self::Inserted(DraftText::from(text))
+    }
+
+    /// Whether it may have put text on the line.
+    fn may_insert(&self) -> bool {
+        matches!(self, Self::Inserted(_) | Self::InsertedUncounted)
     }
 
     /// A key whose effect the Host cannot count, such as an arrow.
@@ -519,6 +557,7 @@ impl TerminalReplay {
     ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
         match self.key_the_dialog_takes(&edit, read) {
             Some(DialogKey::MayAnswer) => {
+                self.line_view.submitted_nothing(None);
                 return self.fold_controller_submit(SubmittedInput::DialogAnswer, None, read);
             }
             Some(DialogKey::Chooses) => return Ok(None),
@@ -553,9 +592,10 @@ impl TerminalReplay {
         {
             self.record_controller_write();
         }
+        let inserts = edit.may_insert();
         let after = self.unsubmitted_controller_draft.clone().apply(edit);
         self.change_controller_draft(after);
-        self.key_reached_line();
+        self.key_reached_line(inserts);
         if let Some(card) = card {
             self.line_view.offered_by(card);
         }
@@ -691,10 +731,12 @@ impl TerminalReplay {
     }
 
     /// Records that a bare Escape reached the PTY. While the provider reports
-    /// an unfinished turn, that keypress is the only sign the Host can see of
-    /// a person interrupting it: Claude Code runs no hook for an interrupt,
-    /// so the turn's working lease would otherwise refuse every prompt until
-    /// a later turn reports. The Host does not guess the provider's state:
+    /// an unfinished turn, that keypress may interrupt it, and Claude Code
+    /// runs no hook for an interrupt, so the turn's working lease would
+    /// otherwise refuse every prompt until a later turn reports. (Work that
+    /// went on from an answered prompt ends once the program is `idle`; see
+    /// `provider_prompt`.) The Host does not guess the provider's state from
+    /// the key:
     /// the projection stays `working` and semantic quiescence stays blocked,
     /// but agent prompt admission treats the prompt as able to take input
     /// until the next provider report or accepted submit. An Escape that
@@ -735,20 +777,45 @@ impl TerminalReplay {
         }
     }
 
-    /// Whether an attention response for `expected_attention_id` may be
-    /// written now: that attention is still the current one and no key input
-    /// reached the PTY since it was raised. The caller checks under the
-    /// serialized PTY writer, so nothing can interleave before the first byte.
+    /// Whether `response` may be written now: the attention it names is still
+    /// the current one, no key input reached the PTY since it was raised, and
+    /// an approval's key goes to the dialog of the request the person read
+    /// (`takes_answer`). The caller checks under the serialized PTY writer, so
+    /// nothing can interleave before the first byte. An approval also needs
+    /// the program's output applied: a settled read, or, where the Host can
+    /// not settle, a program that wrote nothing for `ANSWER_QUIET`.
     /// Only a provider's own attention takes a response: a terminal dialog
     /// nothing reported has no answer the Host could write.
     #[must_use]
-    pub fn attention_response_admitted(&self, expected_attention_id: &str) -> bool {
-        !self.attention_input_since_raised
+    pub fn attention_response_admitted(
+        &self,
+        response: &AttentionResponse,
+        read: ProgramStatusRead,
+        now: Instant,
+    ) -> bool {
+        let is_current = !self.attention_input_since_raised
             && self.agent_runtime_state.as_ref().is_some_and(|state| {
                 state.lifecycle == AgentRuntimeLifecycle::Running
                     && state.attention != AgentRuntimeAttention::None
-                    && state.attention_id.as_deref() == Some(expected_attention_id)
-            })
+                    && state.attention_id.as_deref() == Some(&*response.expected_attention_id)
+            });
+        let output_applied = read == ProgramStatusRead::Settled
+            || self
+                .last_output_at
+                .is_none_or(|at| now.saturating_duration_since(at) >= ANSWER_QUIET);
+        is_current
+            && (self.observed_attention() != AgentRuntimeAttention::ApprovalRequired
+                || (output_applied
+                    && response
+                        .key
+                        .as_deref()
+                        .is_some_and(|key| self.takes_answer(key))))
+    }
+
+    fn observed_attention(&self) -> AgentRuntimeAttention {
+        self.agent_runtime_state
+            .as_ref()
+            .map_or(AgentRuntimeAttention::None, |state| state.attention)
     }
 
     /// Whether a bare Escape reached a provider-reported working turn that no
@@ -794,6 +861,33 @@ impl TerminalReplay {
                 || (state.is_settled_startup_gate()
                     && state.startup_gate == Some(AgentStartupGate::Login))
         })
+    }
+
+    /// What the running provider does at rest with nothing to attend to,
+    /// when no turn's end says what is left: it waits, or the work the last
+    /// turn's end left runs on beside its ready prompt. A turn the person
+    /// interrupts reports no end: Claude Code runs no hook for it, and the
+    /// cron jobs, wakeups and shells left before it outlive it (#1714).
+    pub(super) fn at_rest(&self) -> (AgentRuntimeActivity, bool) {
+        if self.turn_left_work {
+            (AgentRuntimeActivity::Working, true)
+        } else {
+            (AgentRuntimeActivity::Waiting, false)
+        }
+    }
+
+    /// Remembers what the turn `report` ends left (`work_left_by_turn`).
+    pub(super) fn remember_turn_end(&mut self, report: &AgentStateReportObservation) {
+        if let Some(left) = report.work_left_by_turn() {
+            self.turn_left_work = left;
+        }
+    }
+
+    /// Remembers work the turn that `report`, overtaken by a later event,
+    /// ends left: it may still run. Nothing it says ends work, since a newer
+    /// report may already have said what is left.
+    pub(super) fn remember_overtaken_turn_end(&mut self, report: &AgentStateReportObservation) {
+        self.turn_left_work |= report.work_left_by_turn() == Some(true);
     }
 
     /// The gate the running provider last reported it is stopped at, such
@@ -884,20 +978,16 @@ impl TerminalReplay {
         // What the Enter answered depends on the line it submits, so read it
         // before the submit empties it.
         let submitted = self.submitted_input(write);
-        // A prompt written whole, text and Enter in one write, starts where
-        // the cursor stands.
-        let written_whole =
-            write != SubmitWrite::OrdinaryEnter && self.unsubmitted_controller_draft.is_empty();
-        let anchor = written_whole.then(|| self.line_anchor_now()).flatten();
-        self.fold_controller_submit(submitted, anchor, read)
+        let pressed_at = self.enter_reached_line(write);
+        self.fold_controller_submit(submitted, pressed_at, read)
     }
 
-    /// Folds input that answered a dialog or submitted the line, `anchor`
-    /// being where a line written whole with its Enter started.
+    /// Folds input that answered a dialog or submitted the line, an Enter
+    /// among it having been `pressed_at` a prompt the Host could tell.
     fn fold_controller_submit(
         &mut self,
         submitted: SubmittedInput,
-        anchor: Option<LineAnchor>,
+        pressed_at: Option<PromptFrame>,
         read: ProgramStatusRead,
     ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
         let now = Instant::now();
@@ -920,7 +1010,6 @@ impl TerminalReplay {
         {
             self.record_controller_write();
         }
-        self.line_view.submitted(anchor);
         // The submit bytes already crossed the PTY boundary, so the draft is
         // no longer unsubmitted even if the fallible provider fold fails, and
         // the turn it starts has its own reports to answer an earlier Escape.
@@ -932,6 +1021,7 @@ impl TerminalReplay {
         self.interrupt_requested = false;
         if provider_reports_turns {
             self.remember_submit_over_turn(submitted);
+            self.note_program_at_submit(pressed_at);
             self.pending_controller_input = self.pending_controller_input.submitted(submitted);
             // Publishes the prompts it released or the dialog wait it ended.
             return self.republish_presentation(now);

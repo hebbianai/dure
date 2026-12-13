@@ -65,6 +65,7 @@ fn remote_host(id: &str, name: &str) -> InventoryHost {
         user: "kattpish".into(),
         auth: "auto".into(),
         key_path: None,
+        known_hosts_name: None,
         target: HostTarget::Remote(SshInvocation::Explicit),
     }
 }

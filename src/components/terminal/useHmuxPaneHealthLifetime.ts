@@ -1,5 +1,8 @@
-import { useLayoutEffect } from "react";
-import { clearHmuxPaneHealth } from "@/lib/terminal/hmuxPaneHealthStore";
+import { useLayoutEffect, useRef } from "react";
+import {
+	clearHmuxPaneHealth,
+	replaceHmuxPaneSession,
+} from "@/lib/terminal/hmuxPaneHealthStore";
 import { structuredTerminalAttachmentKey } from "@/lib/terminal/structuredTerminalRecordAdapter";
 import type { HmuxPaneBindingV1 } from "@/lib/terminal/terminalBinding";
 
@@ -16,8 +19,14 @@ export function useHmuxPaneHealthLifetime(
 	presentedElsewhere = false,
 ): void {
 	const attachmentKey = binding && structuredTerminalAttachmentKey(binding);
+	const presented = useRef<string | undefined>(undefined);
 	useLayoutEffect(() => {
+		const previous = presented.current;
+		presented.current = paneHealthId && attachmentKey;
 		if (!paneHealthId) return;
+		if (previous && attachmentKey && previous !== attachmentKey) {
+			replaceHmuxPaneSession(paneHealthId);
+		}
 		return () => clearHmuxPaneHealth(paneHealthId);
 	}, [paneHealthId, attachmentKey, presentedElsewhere]);
 }

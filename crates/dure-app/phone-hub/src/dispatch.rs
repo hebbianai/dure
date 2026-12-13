@@ -47,8 +47,8 @@ pub(super) fn serve(
         // `push_registration` and answers a phone that sends it anyway as a
         // desktop that predates the request would.
         //
-        // A redemption that gets here greeted with a device token, and a token
-        // redeems nothing (#1407): no paired phone can register another device.
+        // A redemption never gets here. The server answers it before it looks
+        // for a device (`pairing_codes.rs`).
         //
         // The team kinds are never this caller's: a paired phone's token does
         // not act in a team organization. They are answered to a member's
@@ -72,7 +72,7 @@ pub(super) fn serve(
         HubRequest::UpdatePushSubscriptionV1 { subscription } => write_frame(
             &mut tls,
             frame::encode(
-                &push::answer_subscription(registry, hub.push, &device.token, subscription),
+                &push::answer_subscription(registry, hub.push, device, subscription),
                 dure_hub_protocol::push::MAX_RESULT_BYTES,
             ),
             "the push subscription result",
@@ -290,6 +290,7 @@ pub(super) fn serve(
             expected_terminal_epoch,
             attention_id,
             choice,
+            shown,
         } => write_frame(
             &mut tls,
             dure_hub_protocol::conversation::encode_prompt(&conversation::answer_approval(
@@ -301,6 +302,7 @@ pub(super) fn serve(
                     expected_terminal_epoch,
                     attention_id,
                     choice,
+                    shown,
                 },
             )),
             "the answer result",

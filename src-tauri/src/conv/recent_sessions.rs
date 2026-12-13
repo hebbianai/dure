@@ -1,16 +1,14 @@
 #[cfg(test)]
-use dure_provider_profile::transcript::{
-    provider_final_response, transcript_from_file, ProviderTranscriptEntry,
-};
+use dure_provider_profile::transcript::{provider_final_response, transcript_from_file};
 use dure_agent_transcripts::TranscriptLocations;
 pub use dure_provider_profile::transcript::{
     ActivityPage, ConversationTurnRole, NewerCursor, ProviderConversationActivity,
     ProviderConversationTranscript,
 };
 use dure_provider_profile::transcript::{
-    bounded_prefix, bounded_suffix, claude_turn, codex_content_text, codex_turn,
-    find_claude_conversation, mtime, provider_context_injection, safe_id, text_content,
-    transcript_name, TranscriptWindows, MAX_TRANSCRIPT_DISCOVERY_ENTRIES,
+    bounded_prefix, bounded_suffix, claude_turn, codex_turn, find_claude_conversation, mtime,
+    read_roots, safe_id, text_content, transcript_name, ProviderTranscriptEntry, TranscriptRoots,
+    TranscriptWindows, MAX_TRANSCRIPT_DISCOVERY_ENTRIES,
 };
 use serde::Serialize;
 #[path = "pi_sessions.rs"]
@@ -21,6 +19,7 @@ mod session_title_tests;
 #[path = "transcript_facts.rs"]
 mod transcript_facts;
 use super::codex_thread_index::state_database_path as codex_state_database_path;
+use super::{clip, gemini_user_title};
 use serde_json::Value;
 use sqlx::{
     sqlite::{SqliteConnectOptions, SqlitePoolOptions},
@@ -244,11 +243,9 @@ struct Candidate {
 
 #[derive(Clone)]
 struct DiscoveryRoots {
-    claude_projects: PathBuf,
-    codex_sessions: PathBuf,
+    transcripts: TranscriptRoots,
     codex_state_database: PathBuf,
     gemini: PathBuf,
-    pi_sessions: PathBuf,
     grok: PathBuf,
     opencode_data: PathBuf,
     opencode_db_override: Option<PathBuf>,
@@ -286,33 +283,23 @@ impl DiscoveryRoots {
                     opencode_data.join(value)
                 }
             });
-        let codex_root = transcripts
-            .codex_sessions
-            .parent()
-            .map(Path::to_path_buf)
-            .unwrap_or_default();
+        // Codex keeps its state database beside its sessions, in CODEX_HOME.
         let codex_state_database = codex_state_database_path(
-            &codex_root,
+            transcripts.codex_sessions.parent().unwrap_or(Path::new("")),
             std::env::var_os("CODEX_SQLITE_HOME")
                 .filter(|value| !value.is_empty())
                 .map(PathBuf::from),
         );
 
         Self {
-            claude_projects: transcripts.claude_projects,
-            codex_sessions: transcripts.codex_sessions,
+            transcripts,
             codex_state_database,
             gemini,
-            pi_sessions: transcripts.pi_sessions.unwrap_or_default(),
             grok,
             opencode_data,
             opencode_db_override,
         }
     }
-}
-
-fn clip(value: &str) -> String {
-    value.trim().chars().take(64).collect()
 }
 
 fn referenced_directory(marker: &Path, prefix: &str) -> Option<PathBuf> {
@@ -424,11 +411,9 @@ fn repository_metadata(root: &Path) -> Option<(PathBuf, Option<String>)> {
     Some((common_dir, remote_identity))
 }
 
-fn local_location(cwd: &str) -> Option<LocalLocation> {
-    let original = Path::new(cwd.trim());
-    if !original.is_absolute() {
-        return None;
-    }
+/// Where an absolute working directory stands on this computer now.
+fn local_location(cwd: &str) -> LocalLocation {
+    let original = Path::new(cwd);
     let working_directory_available = original.is_dir();
 
     let mut nearest_existing = original.to_path_buf();
@@ -445,13 +430,13 @@ fn local_location(cwd: &str) -> Option<LocalLocation> {
                     .unwrap_or_else(|_| original.to_path_buf())
                     .to_string_lossy()
                     .into_owned();
-                return Some((
+                return (
                     canonical_cwd,
                     Some(ancestor.to_string_lossy().into_owned()),
                     Some(common_dir.to_string_lossy().into_owned()),
                     remote_identity,
                     working_directory_available,
-                ));
+                );
             }
             if !ancestor.pop() {
                 break;
@@ -460,15 +445,42 @@ fn local_location(cwd: &str) -> Option<LocalLocation> {
     }
 
     let cwd = fs::canonicalize(original).unwrap_or_else(|_| original.to_path_buf());
-    Some((
+    (
         cwd.to_string_lossy().into_owned(),
         None,
         None,
         None,
         working_directory_available,
-    ))
+    )
 }
 
+/// Puts each local record where its working directory is now. Every answer
+/// walks the disk up to the directory's repository and many conversations
+/// share one, so a scan asks once per directory, and only for what it lists.
+fn place_local_records(
+    records: &mut [ProviderConversationRecord],
+    locate: impl Fn(&str) -> LocalLocation,
+) {
+    let mut locations = HashMap::new();
+    for record in records
+        .iter_mut()
+        .filter(|record| record.execution_location == ExecutionLocation::Local)
+    {
+        let location: &LocalLocation = locations
+            .entry(record.cwd.clone())
+            .or_insert_with(|| locate(&record.cwd));
+        (
+            record.cwd,
+            record.repository_root,
+            record.repository_common_dir,
+            record.repository_remote_identity,
+            record.working_directory_available,
+        ) = location.clone();
+    }
+}
+
+/// A conversation on this computer. Its place on the disk is still to be
+/// looked up: `finalize` does that for the records it keeps.
 fn record(
     provider: &str,
     id: &str,
@@ -478,14 +490,8 @@ fn record(
     mtime: u64,
     logical_identity: Option<String>,
 ) -> Option<Candidate> {
-    let (
-        cwd,
-        repository_root,
-        repository_common_dir,
-        repository_remote_identity,
-        working_directory_available,
-    ) = local_location(cwd)?;
-    if !safe_id(id) {
+    let cwd = cwd.trim();
+    if !Path::new(cwd).is_absolute() || !safe_id(id) {
         return None;
     }
     let title = title
@@ -501,12 +507,12 @@ fn record(
             mtime,
             resume_capability: ResumeCapability::Exact,
             interaction_kind: None,
-            working_directory_available,
+            working_directory_available: false,
             execution_location: execution_location(None),
             host_id: None,
-            repository_root,
-            repository_common_dir,
-            repository_remote_identity,
+            repository_root: None,
+            repository_common_dir: None,
+            repository_remote_identity: None,
             branch: None,
             model: None,
             effort: None,
@@ -916,17 +922,53 @@ fn claude_session_settings(
     (suffix.0.or(prefix.0), suffix.1.or(prefix.1))
 }
 
-fn latest_claude_title(content: &str) -> Option<String> {
+/// A Claude turn a title can come from. A command the person ran (`/exit`)
+/// says nothing of what a conversation is about, and neither does other text
+/// Claude Code keeps in tags or its summary of a compacted conversation. A
+/// pasted message stands in a tag too, and is one.
+fn claude_message(value: &Value) -> Option<(ConversationTurnRole, String)> {
+    let tagged = claude_user_text(value).is_some_and(|text| {
+        let sent = ProviderTranscriptEntry::recorded_prompt(text).text;
+        sent.trim_start().starts_with('<')
+    });
+    let summary = value.get("isCompactSummary").and_then(Value::as_bool) == Some(true);
+    if tagged || summary {
+        return None;
+    }
+    claude_turn(value)
+}
+
+/// The last message someone wrote in `content`, as its conversation's title,
+/// read as the turns shown below it are: what the provider wrote into the
+/// person's records itself is none. Dure's inbox wake is nobody's message
+/// either, so the one before it stays the title. Only `content` is searched:
+/// a long conversation whose newest window holds no message is titled by the
+/// last one in its first window.
+fn last_message_title(
+    content: &str,
+    parse: fn(&Value) -> Option<(ConversationTurnRole, String)>,
+) -> Option<String> {
     content
         .lines()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .filter_map(|value| claude_user_text(&value))
-        .filter(|text| {
-            let text = text.trim();
-            !text.is_empty() && !text.starts_with('<') && !text.starts_with("Caveat:")
-        })
-        .map(|text| clip(&text))
-        .next_back()
+        .filter_map(|value| parse(&value))
+        .filter(|(role, _)| *role == ConversationTurnRole::User)
+        .map(|(role, text)| ProviderTranscriptEntry::new(role, text, Vec::new()))
+        .filter(|message| message.origin.is_none())
+        .map(|message| clip(&message.text))
+        .rfind(|title| !title.is_empty())
+}
+
+/// The title of a transcript read as a prefix and a suffix: its newest.
+fn last_message_title_from_windows(
+    prefix: Option<&str>,
+    suffix: Option<&str>,
+    parse: fn(&Value) -> Option<(ConversationTurnRole, String)>,
+) -> Option<String> {
+    [suffix, prefix]
+        .into_iter()
+        .flatten()
+        .find_map(|content| last_message_title(content, parse))
 }
 
 fn claude_subagent_id(path: &Path) -> Option<&str> {
@@ -1036,33 +1078,6 @@ fn collect_claude_with_cache(root: &Path, output: &mut Vec<Candidate>, cache: &T
     }
 }
 
-fn codex_user_text(value: &Value) -> Option<String> {
-    let payload = value.get("payload").unwrap_or(value);
-    if payload.get("type").and_then(Value::as_str) == Some("user_message") {
-        return payload
-            .get("message")
-            .and_then(Value::as_str)
-            .map(str::to_string);
-    }
-    if payload.get("type").and_then(Value::as_str) == Some("message")
-        && payload.get("role").and_then(Value::as_str) == Some("user")
-    {
-        return payload.get("content").and_then(codex_content_text);
-    }
-    None
-}
-
-fn latest_codex_title(content: &str) -> Option<String> {
-    content
-        .lines()
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .filter_map(|value| codex_user_text(&value))
-        .filter(|text| !provider_context_injection(text))
-        .map(|text| text.split_whitespace().collect::<Vec<_>>().join(" "))
-        .filter(|text| !text.is_empty())
-        .map(|text| clip(&text))
-        .next_back()
-}
 
 fn codex_interaction_kind(metadata: &Value) -> Option<ConversationInteractionKind> {
     match metadata.pointer("/payload/originator").and_then(Value::as_str) {
@@ -1410,8 +1425,7 @@ fn claude_subagent_preview(
         .and_then(Value::as_str)
         .and_then(|value| bounded_label(value, 96))
         .or_else(|| parent.and_then(|fact| fact.title.clone()))
-        .or_else(|| suffix.and_then(latest_claude_title))
-        .or_else(|| prefix.and_then(latest_claude_title))
+        .or_else(|| last_message_title_from_windows(prefix, suffix, claude_message))
         .unwrap_or_else(|| id.clone());
     let kind = metadata
         .and_then(|value| value.get("agentType"))
@@ -1434,28 +1448,12 @@ fn claude_subagent_preview(
 
 
 
-fn transcript_for_roots(
-    roots: &DiscoveryRoots,
-    provider: &str,
-    conversation_id: &str,
-) -> Result<ProviderConversationTranscript, String> {
-    dure_provider_profile::transcript::read_roots(
-        &dure_provider_profile::transcript::TranscriptRoots {
-            claude_projects: roots.claude_projects.clone(),
-            codex_sessions: roots.codex_sessions.clone(),
-            pi_sessions: roots.pi_sessions.clone(),
-        },
-        provider,
-        conversation_id,
-    )
-}
-
 pub fn transcript_global(
     provider: &str,
     conversation_id: &str,
 ) -> Result<ProviderConversationTranscript, String> {
-    transcript_for_roots(
-        &DiscoveryRoots::from_environment(),
+    read_roots(
+        &DiscoveryRoots::from_environment().transcripts,
         provider,
         conversation_id,
     )
@@ -1534,9 +1532,7 @@ fn codex_subagent_preview(
     suffix: Option<&str>,
 ) -> ConversationSubagentPreview {
     let spawn = metadata.pointer("/payload/source/subagent/thread_spawn");
-    let title = suffix
-        .and_then(latest_codex_title)
-        .or_else(|| latest_codex_title(prefix))
+    let title = last_message_title_from_windows(Some(prefix), suffix, codex_turn)
         .or_else(|| {
             spawn
                 .and_then(|value| value.get("agent_nickname"))
@@ -2227,16 +2223,6 @@ fn collect_remote_codex(scan: &mut RemoteScan<'_>, root: &Path, output: &mut Vec
     count_codex_subagents(&mut output[output_start..], codex.subagents);
 }
 
-fn gemini_user_title(value: &Value) -> Option<String> {
-    if value.get("type").and_then(Value::as_str) == Some("user") {
-        return value.get("content").and_then(text_content);
-    }
-    value
-        .get("messages")
-        .and_then(Value::as_array)
-        .and_then(|messages| messages.iter().find_map(gemini_user_title))
-}
-
 fn gemini_record(path: &Path, cwd: &str) -> Option<Candidate> {
     let metadata = fs::metadata(path).ok()?;
     if !metadata.is_file() || metadata.len() == 0 {
@@ -2575,7 +2561,7 @@ fn finalize(mut candidates: Vec<Candidate>) -> Vec<ProviderConversationRecord> {
     });
     let mut seen_exact = HashSet::new();
     let mut seen_logical = HashSet::new();
-    candidates
+    let mut records = candidates
         .into_iter()
         .filter(|candidate| {
             let source = match candidate.record.execution_location {
@@ -2599,15 +2585,17 @@ fn finalize(mut candidates: Vec<Candidate>) -> Vec<ProviderConversationRecord> {
         })
         .map(|candidate| candidate.record)
         .take(MAX_DISCOVERED_SESSIONS)
-        .collect()
+        .collect::<Vec<_>>();
+    place_local_records(&mut records, local_location);
+    records
 }
 
 async fn discover(roots: &DiscoveryRoots) -> Vec<ProviderConversationRecord> {
     let mut candidates = Vec::new();
-    collect_claude(&roots.claude_projects, &mut candidates);
-    collect_codex(&roots.codex_sessions, &mut candidates);
+    collect_claude(&roots.transcripts.claude_projects, &mut candidates);
+    collect_codex(&roots.transcripts.codex_sessions, &mut candidates);
     collect_gemini(&roots.gemini, &mut candidates);
-    pi_sessions::collect(&roots.pi_sessions, &mut candidates);
+    pi_sessions::collect(&roots.transcripts.pi_sessions, &mut candidates);
     collect_grok(&roots.grok, &mut candidates);
     collect_opencode_json(&roots.opencode_data, &mut candidates);
     for database in opencode_database_paths(roots) {
@@ -2632,7 +2620,7 @@ async fn details_for_roots(
     }
     match provider {
         "claude" => {
-            let root = roots.claude_projects.clone();
+            let root = roots.transcripts.claude_projects.clone();
             let conversation_id = conversation_id.to_string();
             tauri::async_runtime::spawn_blocking(move || {
                 claude_details(&root, &conversation_id)
@@ -2641,13 +2629,13 @@ async fn details_for_roots(
             .map_err(|error| format!("Claude details task failed: {error}"))?
         }
         "codex" => codex_details(
-            &roots.codex_sessions,
+            &roots.transcripts.codex_sessions,
             &roots.codex_state_database,
             conversation_id,
         )
         .await,
         "pi" => {
-            let root = roots.pi_sessions.clone();
+            let root = roots.transcripts.pi_sessions.clone();
             let conversation_id = conversation_id.to_string();
             tauri::async_runtime::spawn_blocking(move || {
                 pi_sessions::details(&root, &conversation_id)
@@ -2963,11 +2951,9 @@ mod tests {
 
     fn roots(temporary: &tempfile::TempDir) -> DiscoveryRoots {
         DiscoveryRoots {
-            claude_projects: temporary.path().join(".claude/projects"),
-            codex_sessions: temporary.path().join(".codex/sessions"),
+            transcripts: TranscriptRoots::resolve(temporary.path(), |_| None),
             codex_state_database: temporary.path().join(".codex/state_5.sqlite"),
             gemini: temporary.path().join(".gemini"),
-            pi_sessions: temporary.path().join(".pi/agent/sessions"),
             grok: temporary.path().join(".grok"),
             opencode_data: temporary.path().join(".local/share/opencode"),
             opencode_db_override: None,
@@ -2978,7 +2964,7 @@ mod tests {
     fn exports_the_exact_native_codex_conversation_without_context_injections() {
         let temporary = tempfile::tempdir().unwrap();
         let roots = roots(&temporary);
-        let directory = roots.codex_sessions.join("2026/09/01");
+        let directory = roots.transcripts.codex_sessions.join("2026/09/01");
         fs::create_dir_all(&directory).unwrap();
         let conversation_id = "conversation-exact";
         let records = [
@@ -3018,36 +3004,41 @@ mod tests {
         )
         .unwrap();
 
-        let transcript = transcript_for_roots(&roots, "codex", conversation_id).unwrap();
+        let transcript = read_roots(&roots.transcripts, "codex", conversation_id).unwrap();
 
         assert!(transcript.history_complete);
         assert_eq!(
             transcript.entries,
             vec![
-                ProviderTranscriptEntry {
-                    role: ConversationTurnRole::User,
-                    text: "Fix the menu".to_string(),
-                    attachments: Vec::new(),
-                },
-                ProviderTranscriptEntry {
-                    role: ConversationTurnRole::User,
-                    text: "Fix the menu".to_string(),
-                    attachments: Vec::new(),
-                },
-                ProviderTranscriptEntry {
-                    role: ConversationTurnRole::User,
-                    text: "<div>Keep literal markup prompts</div>".to_string(),
-                    attachments: Vec::new(),
-                },
-                ProviderTranscriptEntry {
-                    role: ConversationTurnRole::Agent,
-                    text: "Done".to_string(),
-                    attachments: Vec::new(),
-                },
+                ProviderTranscriptEntry::new(
+                    ConversationTurnRole::User,
+                    "Fix the menu".to_string(),
+                    Vec::new(),
+                ),
+                ProviderTranscriptEntry::new(
+                    ConversationTurnRole::User,
+                    "Fix the menu".to_string(),
+                    Vec::new(),
+                ),
+                ProviderTranscriptEntry::new(
+                    ConversationTurnRole::User,
+                    "<div>Keep literal markup prompts</div>".to_string(),
+                    Vec::new(),
+                ),
+                ProviderTranscriptEntry::new(
+                    ConversationTurnRole::Agent,
+                    "Done".to_string(),
+                    Vec::new(),
+                ),
             ]
         );
 
-        let archived = roots.codex_sessions.parent().unwrap().join("archived_sessions");
+        let archived = roots
+            .transcripts
+            .codex_sessions
+            .parent()
+            .unwrap()
+            .join("archived_sessions");
         fs::create_dir_all(&archived).unwrap();
         fs::rename(
             rollout,
@@ -3055,7 +3046,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            transcript_for_roots(&roots, "codex", conversation_id)
+            read_roots(&roots.transcripts, "codex", conversation_id)
                 .unwrap()
                 .entries,
             transcript.entries
@@ -3136,7 +3127,7 @@ mod tests {
         let temporary = tempfile::tempdir().unwrap();
         let roots = roots(&temporary);
         let cwd = temporary.path().join("work");
-        let project = roots.claude_projects.join("project");
+        let project = roots.transcripts.claude_projects.join("project");
         fs::create_dir_all(&cwd).unwrap();
         fs::create_dir_all(&project).unwrap();
         for (id, is_sidechain) in [
@@ -3158,7 +3149,7 @@ mod tests {
         }
 
         let mut candidates = Vec::new();
-        collect_claude(&roots.claude_projects, &mut candidates);
+        collect_claude(&roots.transcripts.claude_projects, &mut candidates);
         assert_eq!(
             finalize(candidates)
                 .into_iter()
@@ -3177,6 +3168,7 @@ mod tests {
         fs::create_dir_all(&cwd).unwrap();
 
         let claude = roots
+            .transcripts
             .claude_projects
             .join("project/conversation-claude.jsonl");
         fs::create_dir_all(claude.parent().unwrap()).unwrap();
@@ -3232,6 +3224,7 @@ mod tests {
         .unwrap();
 
         let claude_subagents = roots
+            .transcripts
             .claude_projects
             .join("project/conversation-claude/subagents");
         fs::create_dir_all(&claude_subagents).unwrap();
@@ -3262,7 +3255,10 @@ mod tests {
         )
         .unwrap();
 
-        let codex = roots.codex_sessions.join("2026/08/15/rollout.jsonl");
+        let codex = roots
+            .transcripts
+            .codex_sessions
+            .join("2026/08/15/rollout.jsonl");
         fs::create_dir_all(codex.parent().unwrap()).unwrap();
         fs::write(
             &codex,
@@ -3316,6 +3312,7 @@ mod tests {
 
         fs::write(
             roots
+                .transcripts
                 .codex_sessions
                 .join("2026/08/15/rollout-subagent.jsonl"),
             [
@@ -3363,8 +3360,8 @@ mod tests {
         ));
 
         let mut candidates = Vec::new();
-        collect_claude(&roots.claude_projects, &mut candidates);
-        collect_codex(&roots.codex_sessions, &mut candidates);
+        collect_claude(&roots.transcripts.claude_projects, &mut candidates);
+        collect_codex(&roots.transcripts.codex_sessions, &mut candidates);
         let records = finalize(candidates);
         let details = records
             .iter()
@@ -3462,7 +3459,7 @@ mod tests {
         tauri::async_runtime::block_on(async {
             let temporary = tempfile::tempdir().unwrap();
             let roots = roots(&temporary);
-            fs::create_dir_all(&roots.codex_sessions).unwrap();
+            fs::create_dir_all(&roots.transcripts.codex_sessions).unwrap();
             create_codex_authority_state(
                 &roots,
                 &[
@@ -3517,9 +3514,11 @@ mod tests {
             let conversation_id = "legacy-top-level";
             let child_id = "legacy-child";
             let rollout = roots
+                .transcripts
                 .codex_sessions
                 .join("2026/08/27/rollout-legacy-top-level.jsonl");
             let child_rollout = roots
+                .transcripts
                 .codex_sessions
                 .join("2026/08/27/rollout-legacy-child.jsonl");
             fs::create_dir_all(rollout.parent().unwrap()).unwrap();
@@ -3602,7 +3601,7 @@ mod tests {
 
             assert_eq!(
                 exact_codex_input_authority(
-                    &roots.codex_sessions,
+                    &roots.transcripts.codex_sessions,
                     &roots.codex_state_database,
                     conversation_id,
                 )
@@ -3611,7 +3610,7 @@ mod tests {
             );
             assert_eq!(
                 exact_codex_input_authority(
-                    &roots.codex_sessions,
+                    &roots.transcripts.codex_sessions,
                     &roots.codex_state_database,
                     child_id,
                 )
@@ -3639,7 +3638,7 @@ mod tests {
             connection.close().await.unwrap();
             assert_eq!(
                 exact_codex_input_authority(
-                    &roots.codex_sessions,
+                    &roots.transcripts.codex_sessions,
                     &roots.codex_state_database,
                     conversation_id,
                 )
@@ -3648,7 +3647,7 @@ mod tests {
             );
             assert_eq!(
                 exact_codex_input_authority(
-                    &roots.codex_sessions,
+                    &roots.transcripts.codex_sessions,
                     &roots.codex_state_database,
                     child_id,
                 )
@@ -3669,7 +3668,10 @@ mod tests {
         let roots = roots(&temporary);
         let cwd = temporary.path().join("work");
         fs::create_dir_all(&cwd).unwrap();
-        let path = roots.codex_sessions.join("2026/08/15/rollout-keep.jsonl");
+        let path = roots
+            .transcripts
+            .codex_sessions
+            .join("2026/08/15/rollout-keep.jsonl");
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         let body = |parent: &str| {
             serde_json::json!({
@@ -3687,7 +3689,7 @@ mod tests {
 
         let mut warm = HashMap::new();
         collect_codex_subagent_files_with_cache(
-            &roots.codex_sessions,
+            &roots.transcripts.codex_sessions,
             "parent-aaaa",
             &mut 0,
             &mut warm,
@@ -3715,7 +3717,7 @@ mod tests {
         drop(file);
         let mut third = HashMap::new();
         collect_codex_subagent_files_with_cache(
-            &roots.codex_sessions,
+            &roots.transcripts.codex_sessions,
             "parent-aaaa",
             &mut 0,
             &mut third,
@@ -3739,7 +3741,10 @@ mod tests {
         let roots = roots(&temporary);
         let cwd = temporary.path().join("work");
         fs::create_dir_all(&cwd).unwrap();
-        let path = roots.codex_sessions.join("2026/08/15/rollout-sub.jsonl");
+        let path = roots
+            .transcripts
+            .codex_sessions
+            .join("2026/08/15/rollout-sub.jsonl");
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         let body = |parent: &str| {
             serde_json::json!({
@@ -3757,7 +3762,7 @@ mod tests {
 
         let mut first = HashMap::new();
         collect_codex_subagent_files_with_cache(
-            &roots.codex_sessions,
+            &roots.transcripts.codex_sessions,
             "parent-aaaa",
             &mut 0,
             &mut first,
@@ -3775,7 +3780,7 @@ mod tests {
 
         let mut second = HashMap::new();
         collect_codex_subagent_files_with_cache(
-            &roots.codex_sessions,
+            &roots.transcripts.codex_sessions,
             "parent-aaaa",
             &mut 0,
             &mut second,
@@ -3794,7 +3799,7 @@ mod tests {
         drop(file);
         let mut third = HashMap::new();
         collect_codex_subagent_files_with_cache(
-            &roots.codex_sessions,
+            &roots.transcripts.codex_sessions,
             "parent-aaaa",
             &mut 0,
             &mut third,
@@ -3815,7 +3820,10 @@ mod tests {
         let roots = roots(&temporary);
         let cwd = temporary.path().join("work");
         fs::create_dir_all(&cwd).unwrap();
-        let codex = roots.codex_sessions.join("2026/08/15/rollout-cache.jsonl");
+        let codex = roots
+            .transcripts
+            .codex_sessions
+            .join("2026/08/15/rollout-cache.jsonl");
         fs::create_dir_all(codex.parent().unwrap()).unwrap();
         let body = |title: &str| {
             [
@@ -3842,7 +3850,7 @@ mod tests {
         let cache = StampedCache::default();
 
         let mut first = Vec::new();
-        collect_codex_with_cache(&roots.codex_sessions, &mut first, &cache);
+        collect_codex_with_cache(&roots.transcripts.codex_sessions, &mut first, &cache);
         assert_eq!(
             finalize(first).into_iter().next().unwrap().title,
             "Original 1title"
@@ -3857,7 +3865,7 @@ mod tests {
         drop(file);
 
         let mut second = Vec::new();
-        collect_codex_with_cache(&roots.codex_sessions, &mut second, &cache);
+        collect_codex_with_cache(&roots.transcripts.codex_sessions, &mut second, &cache);
         assert_eq!(
             finalize(second).into_iter().next().unwrap().title,
             "Original 1title"
@@ -3869,7 +3877,7 @@ mod tests {
         file.set_modified(touched).unwrap();
         drop(file);
         let mut third = Vec::new();
-        collect_codex_with_cache(&roots.codex_sessions, &mut third, &cache);
+        collect_codex_with_cache(&roots.transcripts.codex_sessions, &mut third, &cache);
         assert_eq!(
             finalize(third).into_iter().next().unwrap().title,
             "Rewritten title"
@@ -3911,6 +3919,7 @@ mod tests {
         let cwd = temporary.path().join("work");
         fs::create_dir_all(&cwd).unwrap();
         let path = roots
+            .transcripts
             .claude_projects
             .join("project/conversation-cache.jsonl");
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -3918,7 +3927,7 @@ mod tests {
         let cache = TranscriptCache::default();
         let listed = |cache: &TranscriptCache| {
             let mut output = Vec::new();
-            collect_claude_with_cache(&roots.claude_projects, &mut output, cache);
+            collect_claude_with_cache(&roots.transcripts.claude_projects, &mut output, cache);
             finalize(output).into_iter().next().unwrap()
         };
         assert_eq!(listed(&cache).title, "Original 1title");
@@ -3949,11 +3958,12 @@ mod tests {
         let cwd = temporary.path().join("worktree");
         fs::create_dir_all(&cwd).unwrap();
         let claude = roots
+            .transcripts
             .claude_projects
             .join("project/conversation-placed.jsonl");
         fs::create_dir_all(claude.parent().unwrap()).unwrap();
         fs::write(&claude, claude_turns(&cwd, &["Work in the worktree"])).unwrap();
-        let codex = roots.codex_sessions.join("2026/12/01/rollout-placed.jsonl");
+        let codex = roots.transcripts.codex_sessions.join("2026/12/01/rollout-placed.jsonl");
         fs::create_dir_all(codex.parent().unwrap()).unwrap();
         fs::write(
             &codex,
@@ -3967,8 +3977,8 @@ mod tests {
         let cache = TranscriptCache::default();
         let listed = |cache: &TranscriptCache| {
             let mut output = Vec::new();
-            collect_claude_with_cache(&roots.claude_projects, &mut output, cache);
-            collect_codex_with_cache(&roots.codex_sessions, &mut output, cache);
+            collect_claude_with_cache(&roots.transcripts.claude_projects, &mut output, cache);
+            collect_codex_with_cache(&roots.transcripts.codex_sessions, &mut output, cache);
             finalize(output)
         };
         let before = listed(&cache);
@@ -3980,6 +3990,7 @@ mod tests {
 
         fs::remove_dir_all(&cwd).unwrap();
         let subagents = roots
+            .transcripts
             .claude_projects
             .join("project/conversation-placed/subagents");
         fs::create_dir_all(&subagents).unwrap();
@@ -4002,7 +4013,10 @@ mod tests {
         let roots = roots(&temporary);
         let cwd = temporary.path().join("work");
         fs::create_dir_all(&cwd).unwrap();
-        let codex = roots.codex_sessions.join("2026/08/15/rollout-large.jsonl");
+        let codex = roots
+            .transcripts
+            .codex_sessions
+            .join("2026/08/15/rollout-large.jsonl");
         fs::create_dir_all(codex.parent().unwrap()).unwrap();
         fs::write(
             &codex,
@@ -4034,7 +4048,7 @@ mod tests {
         .unwrap();
 
         let mut candidates = Vec::new();
-        collect_codex(&roots.codex_sessions, &mut candidates);
+        collect_codex(&roots.transcripts.codex_sessions, &mut candidates);
         let record = finalize(candidates).into_iter().next().unwrap();
 
         assert!(record.recent_turns.is_empty());
@@ -4046,7 +4060,7 @@ mod tests {
     fn a_compressed_codex_rollout_is_listed_with_its_latest_turns() {
         let temporary = tempfile::tempdir().unwrap();
         let roots = roots(&temporary);
-        let day = roots.codex_sessions.join("2026/10/12");
+        let day = roots.transcripts.codex_sessions.join("2026/10/12");
         fs::create_dir_all(&day).unwrap();
         fs::write(
             day.join("rollout-2026-10-12T00-00-00-019f0000-0000-7000-8000-000000000820.jsonl.zst"),
@@ -4057,7 +4071,7 @@ mod tests {
         .unwrap();
 
         let mut candidates = Vec::new();
-        collect_codex(&roots.codex_sessions, &mut candidates);
+        collect_codex(&roots.transcripts.codex_sessions, &mut candidates);
         let records = finalize(candidates);
 
         assert_eq!(records.len(), 1);
@@ -4083,7 +4097,10 @@ mod tests {
         let roots = roots(&temporary);
         let cwd = temporary.path().join("work");
         fs::create_dir_all(&cwd).unwrap();
-        let codex = roots.codex_sessions.join("2026/09/03/rollout-title.jsonl");
+        let codex = roots
+            .transcripts
+            .codex_sessions
+            .join("2026/09/03/rollout-title.jsonl");
         fs::create_dir_all(codex.parent().unwrap()).unwrap();
         fs::write(
             &codex,
@@ -4105,7 +4122,12 @@ mod tests {
         )
         .unwrap();
         fs::write(
-            roots.codex_sessions.parent().unwrap().join("session_index.jsonl"),
+            roots
+                .transcripts
+                .codex_sessions
+                .parent()
+                .unwrap()
+                .join("session_index.jsonl"),
             [
                 serde_json::json!({
                     "id": "conversation-title",
@@ -4122,7 +4144,7 @@ mod tests {
         .unwrap();
 
         let mut candidates = Vec::new();
-        collect_codex(&roots.codex_sessions, &mut candidates);
+        collect_codex(&roots.transcripts.codex_sessions, &mut candidates);
         let record = finalize(candidates).into_iter().next().unwrap();
 
         assert_eq!(record.title, "clean code");
@@ -4135,6 +4157,7 @@ mod tests {
         let cwd = temporary.path().join("work");
         fs::create_dir_all(&cwd).unwrap();
         let codex = roots
+            .transcripts
             .codex_sessions
             .join("2026/08/15/rollout-incomplete-suffix.jsonl");
         fs::create_dir_all(codex.parent().unwrap()).unwrap();
@@ -4166,10 +4189,43 @@ mod tests {
         .unwrap();
 
         let mut candidates = Vec::new();
-        collect_codex(&roots.codex_sessions, &mut candidates);
+        collect_codex(&roots.transcripts.codex_sessions, &mut candidates);
         let record = finalize(candidates).into_iter().next().unwrap();
 
         assert!(record.recent_turns.is_empty());
+    }
+
+    #[test]
+    fn a_working_directory_many_conversations_share_is_looked_up_once() {
+        let mut records = ["/work/a", "/work/b", "/work/a", "/work/a"]
+            .iter()
+            .enumerate()
+            .map(|(index, cwd)| {
+                record("claude", &format!("id-{index}"), cwd, None, "Claude", 1, None)
+                    .unwrap()
+                    .record
+            })
+            .collect::<Vec<_>>();
+        records[1].execution_location = ExecutionLocation::Ssh;
+        let asked = std::cell::RefCell::new(Vec::new());
+        place_local_records(&mut records, |cwd| {
+            asked.borrow_mut().push(cwd.to_string());
+            (format!("{cwd}/real"), None, None, None, true)
+        });
+
+        assert_eq!(asked.into_inner(), ["/work/a"]);
+        assert_eq!(
+            records
+                .iter()
+                .map(|record| (record.cwd.as_str(), record.working_directory_available))
+                .collect::<Vec<_>>(),
+            [
+                ("/work/a/real", true),
+                ("/work/b", false),
+                ("/work/a/real", true),
+                ("/work/a/real", true),
+            ]
+        );
     }
 
     #[test]
@@ -4187,8 +4243,10 @@ mod tests {
         )
         .unwrap();
 
-        assert!(!candidate.record.working_directory_available);
-        assert_eq!(candidate.record.cwd, missing.to_string_lossy());
+        let placed = finalize(vec![candidate]).remove(0);
+
+        assert!(!placed.working_directory_available);
+        assert_eq!(placed.cwd, missing.to_string_lossy());
     }
 
     #[test]
@@ -4212,6 +4270,7 @@ mod tests {
             }
 
             let claude = roots
+                .transcripts
                 .claude_projects
                 .join("project/conversation-claude.jsonl");
             fs::create_dir_all(claude.parent().unwrap()).unwrap();
@@ -4249,6 +4308,7 @@ mod tests {
             .unwrap();
 
             let codex = roots
+                .transcripts
                 .codex_sessions
                 .join("2026/07/31/rollout-codex.jsonl");
             fs::create_dir_all(codex.parent().unwrap()).unwrap();
@@ -4292,7 +4352,7 @@ mod tests {
             )
             .unwrap();
 
-            let pi = roots.pi_sessions.join("project/pi.jsonl");
+            let pi = roots.transcripts.pi_sessions.join("project/pi.jsonl");
             fs::create_dir_all(pi.parent().unwrap()).unwrap();
             fs::write(
                 &pi,
@@ -4448,7 +4508,7 @@ mod tests {
             repository_common_dir,
             repository_remote_identity,
             working_directory_available,
-        ) = local_location(&nested_child.to_string_lossy()).unwrap();
+        ) = local_location(&nested_child.to_string_lossy());
         assert!(working_directory_available);
         assert_eq!(cwd, fs::canonicalize(&nested_child).unwrap().to_string_lossy());
         assert_eq!(
@@ -4473,7 +4533,7 @@ mod tests {
             repository_common_dir,
             repository_remote_identity,
             working_directory_available,
-        ) = local_location(&alias_child.to_string_lossy()).unwrap();
+        ) = local_location(&alias_child.to_string_lossy());
         assert!(working_directory_available);
         assert_eq!(cwd, fs::canonicalize(&nested_child).unwrap().to_string_lossy());
         assert_eq!(
@@ -4497,7 +4557,7 @@ mod tests {
         )
         .unwrap();
         let (_, _, separate_common_dir, separate_remote_identity, _) =
-            local_location(&separate_clone.to_string_lossy()).unwrap();
+            local_location(&separate_clone.to_string_lossy());
         assert_ne!(separate_common_dir, repository_common_dir);
         assert_eq!(separate_remote_identity, repository_remote_identity);
 
@@ -4509,7 +4569,7 @@ mod tests {
             repository_common_dir,
             repository_remote_identity,
             working_directory_available,
-        ) = local_location(&standalone.to_string_lossy()).unwrap();
+        ) = local_location(&standalone.to_string_lossy());
         assert!(working_directory_available);
         assert_eq!(cwd, fs::canonicalize(&standalone).unwrap().to_string_lossy());
         assert_eq!(repository_root, None);
@@ -4611,7 +4671,7 @@ mod tests {
         tauri::async_runtime::block_on(async {
             let temporary = tempfile::tempdir().unwrap();
             let roots = roots(&temporary);
-            let directory = roots.pi_sessions.join("project");
+            let directory = roots.transcripts.pi_sessions.join("project");
             fs::create_dir_all(&directory).unwrap();
             for (id, parent) in [("pi-current", None), ("pi-fork", Some("/old/session.jsonl"))] {
                 let path = directory.join(format!("2026-09-11_{id}.jsonl"));
@@ -4636,13 +4696,13 @@ mod tests {
         tauri::async_runtime::block_on(async {
             let temporary = tempfile::tempdir().unwrap();
             let roots = roots(&temporary);
-            fs::create_dir_all(&roots.pi_sessions).unwrap();
+            fs::create_dir_all(&roots.transcripts.pi_sessions).unwrap();
             for (filename, content) in [
                 ("missing", serde_json::json!({"type": "session", "id": "another", "cwd": temporary.path()}).to_string()),
                 ("malformed", "{not-json}".to_string()),
                 ("relative", serde_json::json!({"type": "session", "id": "relative", "cwd": "relative/path"}).to_string()),
             ] {
-                fs::write(roots.pi_sessions.join(format!("{filename}.jsonl")), content).unwrap();
+                fs::write(roots.transcripts.pi_sessions.join(format!("{filename}.jsonl")), content).unwrap();
                 let details = details_for_roots(&roots, "pi", filename).await.unwrap();
                 assert_eq!(details.input_authority, ProviderConversationInputAuthority::Unverified);
             }
@@ -4655,7 +4715,7 @@ mod tests {
         tauri::async_runtime::block_on(async {
             let temporary = tempfile::tempdir().unwrap();
             let roots = roots(&temporary);
-            let directory = roots.pi_sessions.join("project");
+            let directory = roots.transcripts.pi_sessions.join("project");
             fs::create_dir_all(&directory).unwrap();
             fs::write(directory.join("malformed.jsonl"), "{not-json}\n").unwrap();
             fs::write(

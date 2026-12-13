@@ -1,8 +1,37 @@
+use std::collections::VecDeque;
+
 use super::agent_runtime::SubmittedInput;
 use super::{
     AgentRuntimeActivity, AgentRuntimeAttention, AgentRuntimeStateSource,
     AgentStateReportObservation, TerminalReplay, TerminalReplayError,
 };
+
+const RECENT_TURNS_CAPACITY: usize = 512;
+
+/// The identities of the last `RECENT_TURNS_CAPACITY` turns something was
+/// learned of, oldest first.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub(super) struct RecentTurns(VecDeque<String>);
+
+impl RecentTurns {
+    pub(super) fn contains(&self, turn: &str) -> bool {
+        self.0.iter().any(|known| known == turn)
+    }
+
+    pub(super) fn remember(&mut self, turn: &str) {
+        if self.contains(turn) {
+            return;
+        }
+        if self.0.len() >= RECENT_TURNS_CAPACITY {
+            self.0.pop_front();
+        }
+        self.0.push_back(turn.to_string());
+    }
+
+    fn forget(&mut self, turn: &str) {
+        self.0.retain(|known| known != turn);
+    }
+}
 
 /// A controller submit that landed in a provider-reported turn, kept until
 /// the turn's own end or newer work is reported.
@@ -50,9 +79,8 @@ impl TerminalReplay {
         }
         if report.turn_completed {
             return Ok(self.submitted_over_completed_turn(report).is_some()
-                || self.report_causality.as_ref().is_some_and(|current| {
-                    current.work_id.is_some() && current.work_id == incoming.work_id
-                }));
+                || self.reports_current_turn(incoming)
+                || self.completes_unannounced_turn(incoming));
         }
         // A newer report that the provider signed in ends the gate it is
         // stopped at, which is the provider's own word that it is idle
@@ -118,11 +146,74 @@ impl TerminalReplay {
         .then_some(over.input)
     }
 
+    /// Whether `incoming` names the turn the reporter last began.
+    fn reports_current_turn(
+        &self,
+        incoming: &crate::local_protocol::AgentStateReportCausality,
+    ) -> bool {
+        self.report_causality
+            .as_ref()
+            .is_some_and(|current| current.work_id.is_some() && current.work_id == incoming.work_id)
+    }
+
+    /// Whether the completion `incoming` ends a turn no report began. Claude
+    /// Code reports a message it queues under the turn that runs then, and
+    /// runs those no step of that turn took up as a turn of their own without
+    /// a begin, so only the end names it. A provider runs one turn at a time
+    /// and orders its reports, so that turn was the last one, also where the
+    /// turn before it never ended by report (Escape). A turn the Host did see
+    /// begin, and another supersede, is over: its late end is obsolete.
+    fn completes_unannounced_turn(
+        &self,
+        incoming: &crate::local_protocol::AgentStateReportCausality,
+    ) -> bool {
+        incoming
+            .work_id
+            .as_ref()
+            .is_some_and(|turn| !self.begun_turns.contains(turn))
+    }
+
+    /// Whether the completion `report` proves the provider read the input
+    /// submitted before it. The end of the turn the reporter last began does.
+    /// The end of a turn the input landed in does not
+    /// (`submitted_over_completed_turn`), nor does that of a turn no report
+    /// began (`completes_unannounced_turn`): nothing says which input it ran.
+    pub(super) fn completion_acknowledges_input(
+        &self,
+        report: &AgentStateReportObservation,
+    ) -> bool {
+        report.expected_observation.is_none()
+            && report
+                .causality
+                .as_ref()
+                .is_none_or(|incoming| self.reports_current_turn(incoming))
+    }
+
+    /// Whether the provider is reported through events its source orders,
+    /// each delivered on its own: Claude Code's hooks. No event covers the
+    /// answer to a prompt or an interrupt, one can arrive after what it
+    /// reports is over, and the program shows the conversation they report,
+    /// so the Host reads from the program whether a prompt still waits (see
+    /// `provider_prompt`). It does not for a reporter without source order,
+    /// whose program may show another conversation: Codex's driver reports
+    /// the main one, answers and interrupts included, while its `/side` chat
+    /// is on screen.
+    pub(super) fn provider_reports_ordered_events(&self) -> bool {
+        self.report_causality.is_some()
+    }
+
     pub(super) fn remember_report_causality(&mut self, report: &AgentStateReportObservation) {
         match &report.causality {
             Some(incoming) => {
                 let work_id = if report.projected_activity() == AgentRuntimeActivity::Working {
                     self.submitted_over_turn = None;
+                    if let Some(turn) = &incoming.work_id {
+                        self.begun_turns.remember(turn);
+                        // A turn its Stop hook kept going ends once more.
+                        if !report.background_work {
+                            self.accepted_turn_completions.forget(turn);
+                        }
+                    }
                     incoming.work_id.clone()
                 } else {
                     self.report_causality

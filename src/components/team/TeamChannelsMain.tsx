@@ -8,6 +8,7 @@ import { useTeamChannels } from "@/components/team/TeamChannelsContext";
 import { TeamComposer } from "@/components/team/TeamComposer";
 import { TeamMemoryNotice } from "@/components/team/TeamMemoryNotice";
 import { TeamMemberList } from "@/components/team/TeamMemberList";
+import { TeamName } from "@/components/team/TeamName";
 import { TeamAvatar } from "@/components/team/TeamAvatar";
 import { PANEL_REPLACES_CONVERSATION } from "@/components/team/TeamSidePanel";
 import { TeamThreadPanel } from "@/components/team/TeamThreadPanel";
@@ -19,7 +20,7 @@ import { ToolbarControl } from "@/components/ui/toolbar-control";
 import { t } from "@/lib/i18n";
 import { organizationControls } from "@/lib/team/grantedControls";
 import { membersShown } from "@/lib/team/memberTree";
-import { teamPrincipalLine } from "@/lib/team/principalLine";
+import { nameInWords, teamPrincipalLine } from "@/lib/team/principalLine";
 import {
 	conversationTitle,
 	dmPartner,
@@ -43,9 +44,10 @@ function ConversationHeader({
 	const { snapshot } = useTeamChannels();
 	const { conversation } = listed;
 	const partner = dmPartner(snapshot, conversation);
-	// The members the list shows, and "+" while there are more: "50+".
+	// The members the list shows, and "+" while there are more: "50+". No
+	// number until they and the people who say their names are read.
 	const shown = membersShown(snapshot, conversation.id);
-	const members = `${shown.count}${shown.more ? "+" : ""}`;
+	const members = shown && `${shown.count}${shown.more ? "+" : ""}`;
 	const Glyph = conversation.visibility === "private" ? Lock : Hash;
 	const detail =
 		partner?.kind === "agent"
@@ -61,14 +63,14 @@ function ConversationHeader({
 				<Glyph aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
 			)}
 			<h1 className="m-0 min-w-0 truncate text-xs font-medium text-foreground">
-				{conversationTitle(snapshot, conversation)}
+				<TeamName name={conversationTitle(snapshot, conversation)} />
 			</h1>
 			{detail && <span className="min-w-0 truncate text-meta text-muted-foreground">{detail}</span>}
 			{conversation.kind === "channel" && (
 				<ToolbarControl
-					label={t("team.members.show", { count: members })}
+					label={members ? t("team.members.show", { count: members }) : t("team.members.title")}
 					icon={<Users aria-hidden="true" className="size-3.5" />}
-					status={<span className="tabular-nums">{members}</span>}
+					status={members && <span className="tabular-nums">{members}</span>}
 					aria-pressed={membersOpen}
 					className={cn("ml-auto text-meta", membersOpen && "bg-glass-tint-selected text-foreground")}
 					onClick={(event) => onToggleMembers(event.currentTarget)}
@@ -138,7 +140,8 @@ function Conversation({ listed }: { listed: TeamListedConversation }) {
 		(root: number, from: HTMLElement) => open({ kind: "thread", root }, from),
 		[open],
 	);
-	const title = conversationTitle(snapshot, conversation);
+	const known = conversationTitle(snapshot, conversation);
+	const title = nameInWords(known);
 	const shownTitle = conversation.kind === "channel" ? `#${title}` : title;
 	return (
 		<div
@@ -178,7 +181,11 @@ function Conversation({ listed }: { listed: TeamListedConversation }) {
 					key={conversation.id}
 					conversation={conversation.id}
 					granted={listed.granted}
-					placeholder={t("team.composer.placeholder", { name: shownTitle })}
+					placeholder={
+						known === undefined
+							? t("team.composer.placeholderUnnamed")
+							: t("team.composer.placeholder", { name: shownTitle })
+					}
 				/>
 			</section>
 			{panel?.kind === "thread" && (

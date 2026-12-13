@@ -12,8 +12,10 @@ mod input_while_working;
 mod interrupt_request;
 mod line_reading;
 mod line_steps;
+mod shown_prompt;
 mod startup_gate;
 mod turn_failure;
+mod turnless_submit;
 
 use super::*;
 use crate::local_protocol::{ScreenSnapshotProfile, WorkingDirectorySource};
@@ -1439,6 +1441,15 @@ fn state_report(
     }
 }
 
+/// Whether `key` is admitted now as the answer to the attention `id`.
+fn admits(replay: &TerminalReplay, id: &str, key: &str) -> bool {
+    let response = AttentionResponse {
+        expected_attention_id: id.into(),
+        key: Some(key.into()),
+    };
+    replay.attention_response_admitted(&response, ProgramStatusRead::Settled, Instant::now())
+}
+
 fn applied(fold: AgentStateReportFold) -> AgentRuntimeStateProjection {
     let AgentStateReportFold::Applied(projection) = fold else {
         panic!("expected the report to apply, got {fold:?}");
@@ -2624,7 +2635,7 @@ fn combined_state_and_identity_report_rolls_back_on_late_failure() {
     );
     assert!(
         !replay
-            .accepted_turn_completion_ids
+            .accepted_turn_completions
             .contains("turn-before-failure")
     );
 }

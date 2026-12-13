@@ -43,6 +43,20 @@ test("Slack history reads send their parameters in the GET query", async () => {
   await api.call("conversations.replies", { channel: "C1", ts: "100.001", include_all_metadata: true });
 });
 
+test("a message's text stays within what Slack takes for an update, and its blocks whole", async () => {
+  const sent = [];
+  const api = new SlackApi({ botToken: "fixture-only", fetchApi: async (_url, options) => {
+    sent.push(JSON.parse(options.body));
+    return Response.json({ ok: true, ts: "200.001" });
+  } });
+  const blocks = [{ type: "section", text: { type: "plain_text", text: "x" } }];
+  for (const [index, text] of ["short & sweet", "a".repeat(4000), `${"a".repeat(3997)}<b`, `${"a".repeat(3998)}\u{1f600}b`].entries()) {
+    await api.write({ channelId: `C${index}` }, text, "key", "200.001", blocks);
+  }
+  assert.deepEqual(sent.map(({ text }) => text), ["short &amp; sweet", "a".repeat(4000), `${"a".repeat(3997)}…`, `${"a".repeat(3998)}…`]);
+  assert.ok(sent.every((message) => message.blocks.length === 1));
+});
+
 function rateLimitedApi(controller) {
   const calls = [];
   const api = new SlackApi({ signal: controller.signal, fetchApi: async (url) => {

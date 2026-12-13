@@ -58,6 +58,29 @@ impl TimedSocket {
         set_timeouts(&self.stream, time_left(self.deadline)?.min(IO_TIMEOUT));
         Ok(())
     }
+
+    /// Once the hello is out, a caller hears only that the connection was lost.
+    /// What the system said is written here, with how close it was to the
+    /// deadline. A read that finds the end of the connection is no error, and
+    /// writes nothing.
+    fn log(&self, doing: &str, error: &io::Error) {
+        if !is_a_wait(error) {
+            let left = self.deadline.saturating_duration_since(Instant::now());
+            eprintln!(
+                "[hub] The connection failed while {doing}, {left:?} before its deadline: {error} ({:?})",
+                error.kind()
+            );
+        }
+    }
+}
+
+/// The wait was over or a signal came. A caller is told of the first as a hub
+/// that did not answer, not as a lost connection.
+fn is_a_wait(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+    )
 }
 
 /// What is left until `deadline`.
@@ -84,14 +107,21 @@ fn set_timeouts(stream: &TcpStream, wait: Duration) {
 impl Read for TimedSocket {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         self.arm()?;
-        self.stream.read(buffer)
+        self.stream
+            .read(buffer)
+            .inspect_err(|error| self.log("reading", error))
     }
 }
 
 impl Write for TimedSocket {
     fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
         self.arm()?;
-        match self.stream.write(buffer) {
+        // Linux tells of a reset once, so this may be the only word of it.
+        let written = self
+            .stream
+            .write(buffer)
+            .inspect_err(|error| self.log("writing", error));
+        match written {
             // The other side has gone. What it wrote before may still be here to
             // read, and rustls would hold on to these bytes and fail every read
             // over them. Everything written is followed by a read, which finds

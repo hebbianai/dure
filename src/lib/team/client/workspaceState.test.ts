@@ -161,7 +161,7 @@ describe("applyWatched", () => {
 		const state = applyWatched(workspace(), watched([reply]));
 		expect(seqs(state)).toEqual([1, 2]);
 		expect(state.timelines.get("c")?.messages[0].replies).toBe(1);
-		expect(followUps(state, [reply])).toEqual({ conversations: false, roots: [{ conversation: "c", seq: 1 }] });
+		expect(followUps(state, [reply])).toEqual({ conversations: false, people: false, roots: [{ conversation: "c", seq: 1 }] });
 		const thread = withAnswer(state, { answer: "messages", messages: [message(3, { threadRoot: 1 })], more: false }, { read: "thread", conversation: "c", root: 1, range: "latest" });
 		const again = applyWatched(thread, watched([reply]));
 		expect(again.threads.get(threadKey("c", 1))?.messages).toHaveLength(1);
@@ -215,6 +215,35 @@ describe("applyWatched", () => {
 		expect(whole.moreMembers.has("c")).toBe(false);
 		// Another answer to the members read changes nothing.
 		expect(withAnswer(paged, { answer: "granted", actions: [] }, asked)).toBe(paged);
+	});
+
+	it("adds a further page of members to the list it goes on from, naming nobody twice", () => {
+		const first = { read: "channel_members", conversation: "c" } as const;
+		const paged = withAnswer(workspace(), { answer: "channel_members", members: ["mina"], next: "mina" }, first);
+		// Someone of a later page entered before that page was read.
+		const entered = applyWatched(paged, watched([{ event: "entered", conversation: "c", principal: "ray" }]));
+		const page = { answer: "channel_members", members: ["ray", "theo"], next: "theo" } as const;
+		const more = withAnswer(entered, page, { ...first, after: "mina" });
+		expect(more.members.get("c")).toEqual(["mina", "ray", "theo"]);
+		expect(more.moreMembers.get("c")).toBe("theo");
+		const whole = withAnswer(more, { answer: "channel_members", members: ["zoe"] }, { ...first, after: "theo" });
+		expect(whole.members.get("c")).toEqual(["mina", "ray", "theo", "zoe"]);
+		expect(whole.moreMembers.has("c")).toBe(false);
+	});
+
+	it("passes over a further page the list no longer goes on from", () => {
+		const first = { read: "channel_members", conversation: "c" } as const;
+		const paged = withAnswer(workspace(), { answer: "channel_members", members: ["mina"], next: "mina" }, first);
+		const page = { answer: "channel_members", members: ["zoe"] } as const;
+		expect(withAnswer(paged, page, { ...first, after: "ray" })).toBe(paged);
+		const whole = withAnswer(workspace(), { answer: "channel_members", members: ["mina", "ray"] }, first);
+		expect(withAnswer(whole, page, { ...first, after: "mina" })).toBe(whole);
+	});
+
+	it("asks for the people again when who is in the organization changed, and changes nothing by itself", () => {
+		const held = workspace();
+		expect(replayEvents(held, [{ event: "members" }])).toBe(held);
+		expect(followUps(held, [{ event: "members" }, { event: "members" }])).toEqual({ conversations: false, people: true, roots: [] });
 	});
 
 	it("asks for the list again when the person enters or leaves, passes over what it does not know, and marks a gap stale", () => {

@@ -37,7 +37,12 @@ export function channelsSnapshot(
 			unsent.set(conversation, [...(unsent.get(conversation) ?? []), change]);
 		}
 		for (const [id, person] of held.people) directory.set(id, person);
-		organizationMembers.set(held.workspace.id, [...held.people.keys()]);
+		// Someone gone is named, and in nothing.
+		const isIn = (id: PrincipalId) => {
+			const person = held.people.get(id);
+			return !(person?.kind === "person" && person.gone);
+		};
+		organizationMembers.set(held.workspace.id, [...held.people.keys()].filter(isIn));
 		conversations.set(
 			held.workspace.id,
 			[...held.listed.values()].map((listed) => ({
@@ -45,7 +50,7 @@ export function channelsSnapshot(
 				granted: held.conversationGrants.get(listed.conversation.id) ?? [],
 			})),
 		);
-		for (const [conversation, list] of held.members) members.set(conversation, list);
+		for (const [conversation, list] of held.members) members.set(conversation, list.filter(isIn));
 		for (const conversation of held.moreMembers.keys()) moreMembers.add(conversation);
 		for (const [conversation, window] of held.timelines) messages.set(conversation, window.messages);
 		for (const [key, window] of held.threads) {
@@ -115,6 +120,8 @@ export function channelsActions(store: TeamClientStore): TeamChannelsActions {
 			const organization = organizationOf(conversation);
 			if (organization) void store.show(organization, conversation, threadRoot);
 		},
+		showMoreMembers: (conversation) =>
+			inConversation(conversation, (organization) => store.showMoreMembers(organization, conversation)),
 		post: (conversation, draft, threadRoot) =>
 			inConversation(conversation, async (organization) => {
 				// A reply answers the root the view shows.

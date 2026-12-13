@@ -1807,6 +1807,8 @@ mod tests {
             "phone_hub.enable",
             "phone_hub.disable",
             "phone_hub.pair",
+            "phone_hub.draw_code",
+            "phone_hub.withdraw_code",
             "phone_hub.devices",
             "phone_hub.revoke",
             "phone_hub.alert",
@@ -1937,6 +1939,10 @@ mod tests {
             "agent_runtime.stop",
             "agent_runtime.remove",
             "agent_runtime.transition",
+            // Resume after a failed Resume, and the resource monitor's cleanup.
+            "agent_runtime.hibernate",
+            "agent_runtime.wake",
+            "agent_runtime.idle.inspect",
         ] {
             assert_eq!(operation_capability(operation), Some(operation));
         }
@@ -1993,6 +1999,27 @@ mod tests {
     }
 
     #[test]
+    fn backend_release_is_refused_without_contact_for_a_backend_older_than_the_report() {
+        let capability = operation_capability("backend.release").unwrap();
+        assert_eq!(capability, "backend.release.v1");
+        // A profile records its backend's capabilities when it is added, so a
+        // backend from before the release report declares none for it.
+        let mut selected = ssh_selected(ProfileEndpoint::Tcp {
+            host: "127.0.0.1".into(),
+            port: 4681,
+        });
+        let error = required_capabilities(&selected, capability).unwrap_err();
+        assert_eq!(error.code, "backend_transport_capability_missing");
+        assert_eq!(error.details, Some(json!({ "capability": capability })));
+
+        selected.profile.expected.capabilities.push(capability.into());
+        assert_eq!(
+            required_capabilities(&selected, capability).unwrap(),
+            vec![capability, PERSISTENT_CAPABILITY]
+        );
+    }
+
+    #[test]
     fn checkpoint_binding_uses_its_exact_negotiated_capability() {
         assert_eq!(
             operation_capability("agent_checkpoint.binding.ensure"),
@@ -2045,6 +2072,10 @@ mod tests {
         ] {
             assert_eq!(operation_capability(operation), Some(operation));
         }
+        assert_eq!(
+            operation_capability("provider_credential_profile.select"),
+            Some("provider_credential_profile.register")
+        );
         assert_eq!(
             operation_capability("agent_conversation.read"),
             Some("agent_conversation.read.v7")

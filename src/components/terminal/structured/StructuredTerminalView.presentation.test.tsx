@@ -49,6 +49,7 @@ import {
 	sentRecords,
 	sizeStructuredHost,
 	structuredObserverId,
+	terminalElement,
 	terminalInput,
 	terminalViewport,
 	visibleTerminalText,
@@ -311,6 +312,27 @@ describe("StructuredTerminalView resize transaction", () => {
 			workspacePerformance.snapshot().terminalPresentation.byRole.background
 				.commits - backgroundCommitsBefore,
 		).toBe(1);
+	});
+
+	it("has the native client pace its frames while the person works in another pane", async () => {
+		const records = installAttachMock();
+		const view = renderTerminalView({ presentationRole: "background" });
+		await waitFor(() => expect(mocks.attach).toHaveBeenCalledOnce());
+		await deliverViewportFrame(records[0], { texts: ["background"] });
+		const observerId = structuredObserverId(1);
+		expect(mocks.setBackground.mock.calls).toEqual([[observerId, true]]);
+
+		for (const presentationRole of ["hovered", "foreground"] as const) {
+			view.rerender(terminalElement("session-a", { presentationRole }));
+		}
+		view.rerender(
+			terminalElement("session-a", { presentationRole: "background" }),
+		);
+		// Hovering and focusing are both a person at this pane.
+		expect(mocks.setBackground.mock.calls.slice(1)).toEqual([
+			[observerId, false],
+			[observerId, true],
+		]);
 	});
 
 	it.each([false, true])("reveals a background resize completion with queued output=%s", async (queuedOutput) => {

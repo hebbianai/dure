@@ -59,6 +59,7 @@ const GOLDEN = {
 				{ seq: 44, event: { event: "purged", conversation: "cnv-1", through: 2 } },
 				{ seq: 45, event: { event: "entered", conversation: "cnv-1", principal: "prn-zoe" } },
 				{ seq: 46, event: { event: "left", conversation: "cnv-1", principal: "prn-zoe" } },
+				{ seq: 47, event: { event: "members" } },
 			],
 			next: 46,
 			more: false,
@@ -200,7 +201,7 @@ describe("readNews", () => {
 		if (news.news !== "watched") return;
 		expect(news.watched.gap).toBe(true);
 		expect(news.watched.events.map((event) => event.event)).toEqual([
-			"conversation", "posted", "reacted", "purged", "entered", "left",
+			"conversation", "posted", "reacted", "purged", "entered", "left", "members",
 		]);
 		expect(Object.keys(news.watched).sort()).toEqual(["events", "gap"]);
 	});
@@ -236,7 +237,7 @@ describe("readReplied", () => {
 });
 
 describe("readPeople", () => {
-	it("shows the people still in, by a name it can read or their handle, with their roles in the log", () => {
+	it("reads people by a name it can read or their handle, with their roles in the log and whether they are gone", () => {
 		expect(
 			readPeople([
 				{ principal: "prn-mina", name: "Mina Park", handle: "mina", role: "organization.owner" },
@@ -252,6 +253,7 @@ describe("readPeople", () => {
 			{ kind: "person", id: "prn-theo", name: "theo", handle: "theo", role: "member" },
 			{ kind: "person", id: "prn-ann", name: "ann", handle: "ann", role: "viewer" },
 			{ kind: "person", id: "prn-max", name: "max", handle: "max", role: "member" },
+			{ kind: "person", id: "prn-zoe", name: "Zoe", handle: "zoe", role: "member", gone: true },
 		]);
 	});
 });

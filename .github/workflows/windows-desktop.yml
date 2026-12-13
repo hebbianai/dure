@@ -1,6 +1,12 @@
 name: Windows desktop installer
 
+# A pull request builds it only when it changes what is particular to Windows
+# (the plan job). Nothing else checks the Windows app, the merge queue included, so
+# a scheduled run builds main every night and opens an issue when that fails.
 on:
+  schedule:
+    # 03:17 in Seoul, off the hour.
+    - cron: "17 18 * * *"
   workflow_dispatch:
     inputs:
       ref:
@@ -40,18 +46,55 @@ env:
   BUILD_REF: ${{ inputs.ref || github.sha }}
 
 jobs:
-  # In pull request work the macOS supply waits here while main and release
-  # runs need hosted macOS runners first (#836). A Dependabot pull request
-  # skips the whole build when it opens or updates: the nightly Dependabot
-  # batch (dependabot-windows-batch.yml) dispatches it on the pull request's
-  # branch, and anyone can start that build sooner with
-  # `gh workflow run windows-desktop.yml --ref <branch>`.
+  # The supply takes a hosted macOS runner for 17 minutes, so most pull requests
+  # leave the build to the nightly run (scripts/lib/windows-installer-paths.mjs).
+  # A Dependabot pull request skips the whole build when it opens or updates: the
+  # nightly Dependabot batch (dependabot-windows-batch.yml) dispatches it on the
+  # pull request's branch. That batch knows by a skipped run of this workflow that
+  # a pull request touches the paths above, so they stay as wide as they are.
+  # Anyone can start a build with `gh workflow run windows-desktop.yml --ref <branch>`.
+  #
+  # This job runs for every build, also where there is nothing to decide: GitHub
+  # skips every job below a skipped one, however far below.
+  plan:
+    name: Decide whether to build
+    if: >-
+      ${{ github.event.pull_request.user.login != 'dependabot[bot]' &&
+      (github.event_name != 'schedule' || github.repository == 'hebbianai/dure') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      build: ${{ steps.plan.outputs.build }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Look for changes particular to Windows
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # Empty for a dispatch and the nightly run, which always build.
+          PULL_REQUEST: ${{ github.event.pull_request.number }}
+        run: node scripts/windows-installer-plan.mjs
+
+  # The macOS supply waits here while main and release runs need hosted macOS
+  # runners first (#836).
   macos-turn:
     name: Hosted macOS turn
-    if: github.event.pull_request.user.login != 'dependabot[bot]'
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
     permissions:
       actions: read
       contents: read
+      pull-requests: read
     uses: ./.github/workflows/hosted-macos-turn.yml
 
   supply:
@@ -128,7 +171,8 @@ jobs:
           node-version-file: .node-version
           package-manager-cache: false
       - name: Enable the pinned package manager
-        run: corepack enable
+        # A build of a commit from before this script only enables it.
+        run: node scripts/ci-prepare-pnpm.mjs || corepack enable
       - name: Install pinned dependencies
         run: corepack pnpm install --frozen-lockfile
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -182,3 +226,34 @@ jobs:
         shell: pwsh
         run: |
           & "$env:GITHUB_WORKSPACE\scripts\qa\windows-desktop-smoke.ps1" -Mode VerifyAndStop
+
+  # A red night run on its own is easy to miss, and nothing else builds the Windows
+  # app on main. The issue stays open until somebody closes it; until then every
+  # further failed night adds a comment.
+  report:
+    name: Report a failed night
+    needs: [plan, macos-turn, supply, build]
+    if: >-
+      ${{ always() && github.event_name == 'schedule' &&
+      github.repository == 'hebbianai/dure' && needs.build.result != 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Open an issue, or comment on the open one
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          TITLE: The nightly Windows installer build of main failed
+        run: |
+          body="The [nightly build]($RUN_URL) of $GITHUB_SHA did not finish with a working Windows installer. Pull requests build it only for changes particular to Windows, so any change since the last good night can be the cause."
+          # Only an issue that this workflow's own token opened.
+          issue="$(gh api "repos/$GH_REPO/issues?state=open&creator=github-actions%5Bbot%5D&per_page=100" \
+            --jq '[.[] | select(.title == env.TITLE)][0].number // empty')"
+          if [ -n "$issue" ]; then
+            gh issue comment "$issue" --body "$body"
+          else
+            gh issue create --title "$TITLE" --body "$body"
+          fi

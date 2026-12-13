@@ -78,6 +78,8 @@ export interface CensusActions {
   readonly changeView?: (value: SpacesViewOptions) => void;
   readonly viewMenu?: (section: HomeMenuSection | undefined) => void;
   readonly open: (source: UnifiedSource) => void;
+  /** Opens the agent on its terminal, also when it would open on its chat. */
+  readonly openTerminal?: (source: UnifiedSource) => void;
   readonly selectDesktop: (label: string) => void;
   readonly pair: () => void;
   readonly settings: () => void;

@@ -1,11 +1,14 @@
-import { Check, Copy } from "lucide-react";
-import { useState } from "react";
 import { ProviderGlyph } from "@/components/agents/ProviderLogo";
+import { CopyableCommand } from "@/components/common/CopyableCommand";
+import { SshFailure } from "@/components/ssh/SshRefusalNotice";
 import { Button } from "@/components/ui/button";
 import type { ProviderInstallCommand } from "@/lib/agents/providerInstallCommand";
 import { Disclosure } from "@/components/ui/disclosure";
 import { t } from "@/lib/i18n";
+import { errorMessage } from "@/lib/payloadGuards";
 import { PROVIDERS } from "@/types";
+
+const writeToClipboard = (text: string) => navigator.clipboard.writeText(text);
 
 export interface ProviderSetupFailure {
 	cause: unknown;
@@ -20,9 +23,11 @@ export function ProviderInstallGuidance({
 	if (!failure) return null;
 	return (
 		<div className="space-y-2">
-			<p className="text-meta break-all text-destructive">
-				{String(failure.cause)}
-			</p>
+			<SshFailure error={errorMessage(failure.cause)} className="max-w-none">
+				<p className="text-meta break-all text-destructive">
+					{String(failure.cause)}
+				</p>
+			</SshFailure>
 			{failure.guide && (
 				<Disclosure
 					size="meta"
@@ -47,7 +52,6 @@ export function ProviderInstallCommandRow({
 	entry: ProviderInstallCommand;
 	onInstall?: (entry: ProviderInstallCommand) => void;
 }) {
-	const [copied, setCopied] = useState(false);
 	const label = (
 		<>
 			<ProviderGlyph provider={entry.provider} className="size-3.5" />
@@ -72,32 +76,11 @@ export function ProviderInstallCommandRow({
 					{label}
 				</span>
 			)}
-			<button
-				type="button"
-				aria-label={t("onboarding.checklist.copyCommand", {
-					command: entry.command,
-				})}
-				className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-sm bg-surface-sunken px-2.5 text-left transition-colors hover:bg-glass-tint-hover"
-				onClick={() => {
-					void navigator.clipboard
-						.writeText(entry.command)
-						.then(() => {
-							setCopied(true);
-							setTimeout(() => setCopied(false), 1500);
-						})
-						// The visible command remains available for manual copying.
-						.catch(() => undefined);
-				}}
-			>
-				<span className="min-w-0 flex-1 truncate font-mono text-[11px]/5 text-muted-foreground">
-					{entry.command}
-				</span>
-				{copied ? (
-					<Check className="size-3 shrink-0 text-status-done" />
-				) : (
-					<Copy className="size-3 shrink-0 text-muted-foreground" />
-				)}
-			</button>
+			<CopyableCommand
+				command={entry.command}
+				write={writeToClipboard}
+				className="flex-1"
+			/>
 		</div>
 	);
 }

@@ -36,9 +36,8 @@
   min-height: 32px;
 }
 
+/* All of the request's text, however long: its answers stand below the last line. */
 .needs-you__summary {
-  max-height: 96px;
-  overflow: auto;
   margin: 6px 0 0;
   padding: 6px 8px;
   border-radius: 8px;
@@ -49,7 +48,8 @@
   overflow-wrap: anywhere;
 }
 
-.needs-you__problem {
+.needs-you__problem,
+.needs-you__elsewhere {
   margin: 6px 0 0;
 }
 

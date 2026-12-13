@@ -1,6 +1,9 @@
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { observeProcessGroupId } from "./process-identity.mjs";
+import {
+  observeProcessMembers,
+  processMemberFromObservation,
+} from "./process-identity.mjs";
 import { awaitWindowsJobBinding } from "./windows-process-job.mjs";
 import {
   PROCESS_GROUP_WITNESS_CONTROL_TIMEOUT_MS,
@@ -8,7 +11,7 @@ import {
   requireProcessGroupSupport,
 } from "./process-group-authority.mjs";
 
-// A fresh Node process can take longer than one second to be scheduled while a
+// A fresh process can take longer than one second to be scheduled while a
 // build is saturating the machine. This remains well inside the outer launch
 // handshake deadline and is paid only when startup is actually slow.
 const WITNESS_START_TIMEOUT_MS = 5_000;
@@ -91,13 +94,34 @@ export function waitForProcessGroupWitnessReadiness(operation) {
   );
 }
 
+/** Being in another group and not being observed in time are different
+ * failures, so each one names itself. */
+export async function requireCurrentProcessGroup(
+  groupId,
+  label,
+  observe = observeProcessMembers,
+) {
+  const observation = await observe(
+    { kind: "point", pids: [process.pid] },
+    { timeoutMs: WITNESS_START_TIMEOUT_MS },
+  );
+  const { member } = processMemberFromObservation(process.pid, observation);
+  if (!member) {
+    throw new Error(
+      `could not observe the process group of the ${label}: ` +
+        (observation.reason ?? "process_member_missing"),
+    );
+  }
+  if (member.groupId !== groupId) {
+    throw new Error(`${label} is not in process group ${groupId}`);
+  }
+}
+
 export async function spawnProcessGroupWitness() {
   if (process.platform === "win32") return awaitWindowsJobBinding();
   requireProcessGroupSupport();
   const groupId = process.pid;
-  if (await observeProcessGroupId(process.pid) !== groupId) {
-    throw new Error("development wrapper is not its process group leader");
-  }
+  await requireCurrentProcessGroup(groupId, "development wrapper");
   const child = spawn(process.execPath, [witnessPath, String(groupId)], {
     stdio: ["ignore", "ignore", "ignore", "ipc"],
   });

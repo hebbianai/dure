@@ -14,6 +14,11 @@ export function popoutWindowLabel(desktopId: string): string {
 	return label;
 }
 
+/** One stable window for an agent's large view. */
+export function agentSessionWindowLabel(agentId: string): string {
+	return `${SECONDARY_WINDOW_LABEL_PREFIX}session-${agentId}`;
+}
+
 /** A full workspace window by its label's shape: main, or `win-<time>-<n>`,
  *  the label the native app mints when a desktop tab is torn out. Any page
  *  may name a window like this, so a native command meant only for full
@@ -29,6 +34,17 @@ const TORN_OUT_WINDOW_LABEL = /^win-(\d+)-(\d+)$/;
 export function tornOutWindowOpened(label: string): readonly [number, number] | undefined {
 	const minted = TORN_OUT_WINDOW_LABEL.exec(label);
 	return minted ? [Number(minted[1]), Number(minted[2])] : undefined;
+}
+
+/** A window that shows agents' panes: a full one, a popout or a session
+ *  window. The desktop answers account and login commands only in these
+ *  (src-tauri full_window.rs, `holds_panes`). */
+export function holdsPanes(label: string): boolean {
+	return (
+		isFullDesktopWindowLabel(label) ||
+		label.startsWith(`${SECONDARY_WINDOW_LABEL_PREFIX}popout-`) ||
+		label.startsWith(agentSessionWindowLabel(""))
+	);
 }
 
 export function spaceWindowLabel(

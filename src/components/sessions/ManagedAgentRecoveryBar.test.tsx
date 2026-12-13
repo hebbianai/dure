@@ -13,6 +13,7 @@ import {
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentExitedSessionSurface } from "@/components/agents/AgentExitedSessionSurface";
+import { useManagedRecoveryRequest } from "@/components/agents/useManagedRecoveryRequest";
 import { WorkspaceRuntimeProvider } from "@/components/workspace/WorkspaceRuntimeContext";
 import { hmuxSessionMetadataKey } from "@/lib/hmux/identity/hmuxSessionMetadata";
 import { t } from "@/lib/i18n";
@@ -97,9 +98,14 @@ function RecoverySurfaceHarness() {
 	const activity = useStore(
 		(state) => state.agentActivity[agent.id] ?? "waiting",
 	);
+	const recoveryRequest = useManagedRecoveryRequest(
+		"agent:agent-1",
+		currentAgent?.runtimeBinding,
+	);
 	if (!currentAgent) return null;
 	return (
 		<AgentExitedSessionSurface
+			recoveryRequest={recoveryRequest}
 			agentId={currentAgent.id}
 			panelId="agent:agent-1"
 			binding={currentAgent.runtimeBinding}
@@ -607,9 +613,10 @@ describe("ManagedAgentRecoveryBar", () => {
 			mocks.inspectDisconnectedManagedAgentRecovery,
 		).not.toHaveBeenCalled();
 		expect(onAvailabilityChange).toHaveBeenCalledWith(true, false);
-		expect(container.firstElementChild?.classList.contains("max-h-[50%]")).toBe(
-			true,
-		);
+		// It docks, and leaves the session at least half of the pane.
+		expect(
+			container.querySelector('[data-slot="session-message"]')?.className,
+		).toContain("max-h-[50cqh]");
 	});
 
 	it("leaves a normal exited pane to its terminal actions when inspection is disabled", async () => {
@@ -740,6 +747,9 @@ describe("ManagedAgentRecoveryBar", () => {
 			expect(
 				screen.getAllByRole("button").map((button) => button.textContent?.trim()),
 			).toEqual([t("common.refresh")]);
+			expect(screen.getByRole("button").className).toContain(
+				"whitespace-normal",
+			);
 			// Input is not dead on the strength of a failed census: Ctrl+C must
 			// keep interrupting the provider instead of opening a shell.
 			expect(onAvailabilityChange).toHaveBeenLastCalledWith(true, false);
@@ -1140,6 +1150,33 @@ describe("ManagedAgentRecoveryBar", () => {
 				"agent:agent-1",
 			),
 		);
+	});
+
+	it.each([
+		["the stored conversation", agent.conversationId],
+		["a conversation to pick", undefined],
+	])("lets the label of every button wrap with %s", async (_, conversationId) => {
+		useStore.setState({ agents: [{ ...agent, conversationId }] });
+		mocks.listConversations.mockResolvedValue([
+			{ id: "conversation-1", title: "Recovered conversation", mtime: 1 },
+		]);
+		render(
+			<ManagedAgentRecoveryBar
+				agentId={agent.id}
+				panelId="agent:agent-1"
+				binding={binding}
+				onOpenShell={vi.fn()}
+				onAvailabilityChange={vi.fn()}
+			/>,
+		);
+		await screen.findByRole("button", {
+			name: t("sessions.recovery.resumeExactConversation"),
+		});
+		const buttons = screen.getAllByRole("button");
+		expect(buttons).toHaveLength(3);
+		for (const button of buttons) {
+			expect(button.className).toContain("whitespace-normal");
+		}
 	});
 
 	it("starts a fresh conversation when no exact conversation can be recovered", async () => {

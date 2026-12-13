@@ -391,21 +391,23 @@ frontend tests and builds the web UI; CI splits the frontend tests across three
 shards. The architecture baseline only shrinks: when a change removes debt it
 lists, run `pnpm architecture:ratchet` to drop the unused allowance, and CI also
 rejects growth of a file over 900 lines relative to the change's base.
-`test:scripts` parses every script module and runs the script and CLI
-fixture suites with the repository's existing project boundaries; CI runs the
-same projects as separate jobs, one job per file where a project requires its
-own invocation. `verify:push:hmux-core` formats, tests and lints the Hmux workspace,
-including the exact-pin Ghostty terminal core, and lints the core-free
-`hmux-host` build that the desktop app and the CLI link. It also lints the
-Windows Hmux runtime for `x86_64-pc-windows-msvc`, without the Ghostty core,
-whose C shim needs the Windows SDK. `app:verify` checks the
-generated extension contracts and formats, tests and lints the `crates/dure-app`
-workspace and its provider driver. `verify:push:desktop` stages the Hmux runtime
-sidecar, then tests and lints the desktop crate in `src-tauri`. None of these commands proves a native app or
-live provider workflow works. For Rust, terminal or process-lifecycle changes,
-also include the relevant crate checks and native smoke evidence. Runtime QA
-must use disposable HOME, DURE_HOME and a unique HMUX_DISCOVERY_ROOT through the
-existing QA runners. A separate app channel alone does not isolate runtime data.
+`test:scripts` parses every script module and runs the script and CLI fixture
+suites with the repository's existing project boundaries; CI runs them in one
+job, and the files whose project requires an invocation of their own in a few
+more: there each file runs by itself, one after the other, in an empty home, and
+the job's summary names the files and tests that failed. `verify:push:hmux-core`
+formats, tests and lints the Hmux workspace, including the exact-pin Ghostty
+terminal core, and lints the core-free `hmux-host` build that the desktop app
+and the CLI link. It also lints the Windows Hmux runtime for
+`x86_64-pc-windows-msvc`, without the Ghostty core, whose C shim needs the
+Windows SDK. `app:verify` checks the generated extension contracts and formats,
+tests and lints the `crates/dure-app` workspace and its provider driver.
+`verify:push:desktop` stages the Hmux runtime sidecar, then tests and lints the
+desktop crate in `src-tauri`. None of these commands proves a native app or live
+provider workflow works. For Rust, terminal or process-lifecycle changes, also
+include the relevant crate checks and native smoke evidence. Runtime QA must use
+disposable HOME, DURE_HOME and a unique HMUX_DISCOVERY_ROOT through the existing
+QA runners. A separate app channel alone does not isolate runtime data.
 
 Behavior changes need tests that exercise the actual behavior. For a visible UI
 change, include before/after images or a short video and describe the interaction
@@ -425,12 +427,51 @@ queue, and manual dispatches.
 Documentation-only changes run change classification and documentation checks;
 code suites are skipped. Code, dependency and CI changes, uncertain comparisons,
 and manual dispatches run the complete public checks, except that the Hmux job
-runs only when Hmux or the terminal-state protocol is affected, the app core job
-only when the app core is affected, the desktop job only when `src-tauri` or
-a crate it links or tests against is affected, and the relay job only when the
-relay or the shared protocol it routes is affected. Shared inputs, CI changes,
-uncertain comparisons and manual dispatches select all four. The existing
-[scope classifier](scripts/lib/push-gate-scope.mjs) owns path classification.
+runs only when Hmux, a crate it links, the terminal-state protocol or the one CLI
+command its tests run is affected,
+the app core job only when the app core, a crate it links or a file its tests
+read, such as a module of the `dure` CLI, is affected, the desktop job only when `src-tauri` or
+a crate it links or tests against is affected, the relay job only when the
+relay or the shared protocol it routes is affected, and the shared-protocol job
+only when that protocol, the hub client, the team scenarios or a crate they
+build is affected. Shared inputs, CI changes, uncertain comparisons and manual
+dispatches select all five. A change that selects no job on a hosted macOS
+runner, such as a frontend change, waits for none. The existing
+[scope classifier](scripts/lib/push-gate-scope.mjs) owns path classification, and
+a test holds it to each Rust job's `Cargo.lock`: when a job starts to link another
+crate of this repository, give that crate's path the job's scope there.
+
+A pull request leaves its macOS checks to the merge queue: the Hmux and desktop
+jobs and the macOS part of the shared-protocol job run on its queue entry, on
+the commit the queue then puts on `main`. Its page then shows the check
+`macOS checks run in the merge queue`. The job `Rust lints on Linux` runs their
+formatting check and lints without a Mac, except for code that only macOS builds
+and what links the Ghostty core. It also reports what only Linux sees: mark code
+that only macOS uses with
+`#[cfg_attr(not(target_os = "macos"), allow(dead_code))]`, and an import for it
+with `#[cfg(target_os = "macos")]`. A pull request runs its macOS checks itself
+when it changes [what only a Mac can
+check](scripts/lib/pull-request-macos-checks.mjs): Rust files with a module that
+exists only in a macOS build, native sources, entitlements, signing and release
+files, and the pinned Ghostty core. This decides only where the selected macOS
+checks run; a change that selects none still runs none. To ask for the macOS
+checks otherwise, set the label `ci: macos` before the next push, or run
+`gh workflow run public-repository.yml --ref <branch>`, which runs every check
+on the branch. Every other event runs all the checks it selects, and only those
+runs count as evidence for a commit of `main`. Maintainers can [switch this
+off](docs/maintainers/ci-switches.md) without a merge.
+
+**Run the local gate on a Mac before a change in `src-tauri` or `hmux` is
+queued.** A failure in the queue takes the pull request out and starts the checks
+of everything behind it again.
+
+```sh
+nice -n 10 pnpm verify:push:desktop    # src-tauri
+nice -n 10 pnpm verify:push:hmux-core  # hmux
+```
+
+Say in the pull request's text which of them passed, and on which commit.
+Without a Mac, say so; a maintainer then sets the label `ci: macos`.
 
 The required `Public repository checks` result runs for every pull request, merge
 queue entry, push and manual dispatch. It requires successful classification and documentation
@@ -439,14 +480,18 @@ app core, desktop and relay check. A failed classification or an unexpectedly sk
 cancelled required job cannot pass this result. A newer update to the same pull
 request cancels its older run, and that cancelled run fails this result. A merge
 queue entry checks its own change on top of `main` and the entries ahead of it,
-and its run is never cancelled by another. Pushes to `main` share one queue: the running push run always finishes, and a newer
+and its run finishes unless GitHub replaces or removes the entry. Pushes to `main` share one queue: the running push run always finishes, and a newer
 push replaces the push run waiting behind it, so push runs no longer overlap. A
 rerun of an older push run queues on its own and replaces nothing. Pushes and
 manual dispatches, including dispatches on a tag or another branch, check from
 the newest earlier `main` commit that a successful push or dispatch run of this
 workflow on `main` checked, so they also cover the range of any run that was
-replaced; a failed or cancelled run never moves that starting point. The lookup
-reads the 100 newest successful push runs and dispatch runs on `main` and
+replaced; a failed or cancelled run never moves that starting point. From there
+the starting point moves up through the commits the merge queue checked on top
+of their parent. When that covers every pushed commit, the push run repeats no
+code check; a commit that skipped the queue, and everything above it, is checked
+by the push run. The lookup
+reads the 100 newest successful push, dispatch and merge queue runs each and
 searches the 500 first-parent commits before the run's commit. If the lookup
 fails, the run fails; if it finds no checked commit, the run starts from the
 oldest commit searched and runs the complete checks. Manual dispatches are never
@@ -462,22 +507,49 @@ Pull requests that change the Linux packaging path also run the
 AppImage and Debian packages for x86_64 and arm64 and starts each AppImage under
 a virtual display. It is not part of `Public repository checks`.
 
+The [Windows installer workflow](.github/workflows/windows-desktop.yml) builds
+the installer and starts the packaged app. It is not part of
+`Public repository checks` either, and the merge queue does not run it. It
+builds `main` every night, opening an issue when that fails, and a pull request
+only when that changes [what is particular to
+Windows](scripts/lib/windows-installer-paths.mjs) or has the label `ci: macos`,
+because its inputs take a hosted macOS runner for 17 minutes. For a risky
+change, start it on the branch:
+`gh workflow run windows-desktop.yml --ref <branch>`.
+
 Hosted macOS runners are the account's scarcest runners, and main and release
 work gets them first: the Release workflow on `main`, and the public checks on
-`main`, on an entry of its merge queue or on a release tag. Every other job on a hosted macOS runner (the Hmux,
-desktop and shared-protocol checks of a pull request, the macOS supply of the
-Windows installer and of the Linux packages, a dispatch on another branch such
-as the checks the Dependabot jobs start, and the release build rehearsal) first
-waits for its [hosted macOS turn](.github/workflows/hosted-macos-turn.yml) while
-a release is unfinished, or while a main or merge queue run is queued behind
-another or still has hosted macOS jobs waiting for a runner. Each of these workflows has one run
-waiting on a Linux runner at a time; the others queue behind it without a
-runner, because the account runs at most 20 jobs at once and waiting jobs would
-take the release's places. A run waits for a release for up to 5 hours and for
-main and merge queue runs for up to 90 minutes, and it stops when three checks in a row fail, so
-the wait can delay checks but never skips or fails them; its step summary names
-the runs it waited for. Rerunning only failed jobs does not ask for a new turn,
-so rerun hosted macOS jobs after the release.
+`main`, on an entry of its merge queue or on a release tag. Every other run with
+a job on a hosted macOS runner (a pull request that runs its macOS checks
+itself, the macOS supply of the Windows installer and of the Linux
+packages, a dispatch on another branch such as the checks the Dependabot jobs
+start, and the release build rehearsal) first waits for its [hosted macOS
+turn](.github/workflows/hosted-macos-turn.yml). These runs stand in one line,
+oldest first. Only the run at the front uses a runner to wait, because the
+number of jobs the account may run at once is limited. It starts its macOS jobs
+when no release still has to get the runners for its builds, when neither `main`
+nor its merge queue has a hosted macOS job waiting for a runner, and when the
+run that had its turn before has its runners. So at most one run's jobs stand in
+front of the merge queue's.
+
+The wait can delay checks but never skips or fails them. It ends when neither
+`main` nor the merge queue has moved for 90 minutes and the run before has
+waited for a runner as long, when GitHub can't be read and the run has waited
+that long in all, or after 5 hours at the front; its step summary says what the
+run waited for. Maintainers can [switch this line
+off](docs/maintainers/ci-switches.md) without a merge. Rerunning only failed
+jobs does not ask for a new turn, so rerun hosted macOS jobs only while no
+release, `main` or merge queue job waits for such a runner.
+
+The label `ci: urgent` is for a fix that a release waits for. **Only the lead or
+a maintainer sets it.** Write access is enough to set a label, so this is a
+rule, not a permission: contributors and agents who work on a pull request ask
+for it and don't set it themselves. The public checks of a labelled pull request
+don't wait in the line and only let a release get the runners for its builds
+first. If they already stand in the line, they start again from the beginning.
+The label goes away when the pull request closes. In [a few
+cases](docs/maintainers/ci-switches.md#the-label-for-urgent-pull-requests), such
+as a fork or a conflict, a maintainer does both by hand.
 
 Dependabot pull requests skip the Windows desktop installer when they open or
 update, so a batch of dependency bumps does not crowd those runners during the
@@ -491,8 +563,13 @@ Dependabot pull request whose installer run was skipped only after that build
 passes.
 
 Every workflow that pull requests run keeps one run in flight per pull request:
-a newer update cancels the older run. Runs for pushes, merge queue entries,
-dispatches, releases and schedules are never cancelled by a newer run.
+a newer update cancels the older run. Runs for pushes,
+dispatches, releases and schedules are never cancelled by a newer run. When an
+entry of the merge queue fails, or `main` moves outside the queue, GitHub rebuilds
+the entries behind it with new runs; the
+[merge queue cleanup](.github/workflows/merge-queue-cleanup.yml) then cancels the
+old ones, which nothing waits for. It has a [switch](docs/maintainers/ci-switches.md)
+as well.
 
 Contributors submit changes to `main` through pull requests. Merging requires
 passing checks and resolved review conversations.
@@ -519,9 +596,10 @@ and status-check requirements; force-push, deletion and linear-history rules
 remain in the separate branch-protection ruleset. The existing administrator
 `komojini` retains the previously configured full ruleset bypass.
 
-Every push to `main`, including a maintainer's direct push and the push produced
-by merging a pull request, runs the same checks as any other push, selected from
-the complete pushed range. These runs do not block the push and nobody needs to
+Every push to `main` starts a run of the same checks. A maintainer's direct push
+gets every check its range selects. For commits the merge queue put there, the
+run confirms that the queue checked each of them on top of a checked commit and
+repeats no code check. These runs do not block the push and nobody needs to
 wait for them; they record exact-commit evidence, which official releases require
 (see the [release guide](docs/maintainers/releasing.md)). Contributors with lower
 access remain subject to the required checks and pull-request workflow above.

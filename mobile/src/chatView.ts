@@ -38,9 +38,10 @@
  */
 
 import "./chatView.css";
-import { type AgentApprovalChoice, approvalShown, pendingApproval } from "@/lib/agents/approvalRequest";
+import { type AgentApprovalChoice, type PendingApproval, approvalShown, pendingApproval } from "@/lib/agents/approvalRequest";
 import { PROVIDER_TASK_STATUS } from "@/lib/agents/providerTaskStatus";
 import type { AgentRuntimeState } from "./agentRuntimeState";
+import { type AllowShown, allowShown, approvalUnshownLine } from "./approvalUnshown";
 import iconChevronRight from "./assets/icon-chevron-right.svg";
 import { type BackgroundWorkAnswer, backgroundWorkView } from "./backgroundWork";
 import {
@@ -90,6 +91,7 @@ import { messageRow } from "./chatMessageRow";
 import { agentDot, element, glyph, loader, withMessageLang } from "./dom";
 import { createHubWatch } from "./hubWatch";
 import { t } from "./i18n";
+import { createRequestPresses } from "./requestPress";
 import type {
   AgentPromptAnswer,
   ConversationCursor,
@@ -134,6 +136,7 @@ export interface ChatViewOptions {
     attentionId: string,
     choice: AgentApprovalChoice,
     terminalEpoch: string,
+    shown: AllowShown | undefined,
   ) => Promise<AgentPromptAnswer | undefined>;
   /**
    * Read one image a message names. A computer or a server names images
@@ -290,18 +293,23 @@ export function createChatView(options: ChatViewOptions): ChatController {
 
   // The approval the agent waits on, answered here: what it asks, and the
   // answers its provider offers. The terminal stays one tap away.
-  let approvalAnswer: ApprovalAnswer | undefined;
+  /** This chat's last answer, to the approval `key` names (`approvalKey`). */
+  let approvalAnswer: (ApprovalAnswer & { readonly key: string }) | undefined;
   const approval = element("section", "chat__approval");
   approval.setAttribute("aria-live", "polite");
   const approvalTitle = element("h3", "chat__approval-title");
   const approvalSummary = element("pre", "chat__approval-summary");
   const approvalProblem = element("p", "chat__approval-problem");
   approvalProblem.setAttribute("role", "alert");
+  const approvalElsewhere = element("p", "chat__approval-elsewhere", t("chat.approval.inTerminal"));
   const approvalActions = element("div", "chat__approval-actions");
   const approvalTerminal = element("button", "chat__approval-terminal", t("chat.openTerminal"));
   approvalTerminal.type = "button";
   approvalTerminal.addEventListener("click", () => options.openTerminal());
-  approval.append(approvalTitle, approvalSummary, approvalProblem, approvalActions);
+  const approvalPresses = createRequestPresses();
+  /** The approval the card shows (`approvalKey`). */
+  let approvalDrawn: string | undefined;
+  approval.append(approvalTitle, approvalSummary, approvalProblem, approvalElsewhere, approvalActions);
   approval.hidden = true;
 
   // The agent's subagents, workflows, shells and monitors: one line,
@@ -485,19 +493,24 @@ export function createChatView(options: ChatViewOptions): ChatController {
     status.hidden = parts.length === 0;
   };
 
+  /** A Host counts its attention ids from the start of each terminal. */
+  const approvalKey = (attentionId: string) => JSON.stringify([target().terminalEpoch, attentionId]);
+  const answerTo = (attentionId: string) =>
+    approvalAnswer?.key === approvalKey(attentionId) ? approvalAnswer : undefined;
   const shownApproval = () => {
     const pending = options.answerApproval ? pendingApproval(runtime) : undefined;
-    return approvalShown(pending, approvalAnswer) ? pending : undefined;
+    return approvalShown(pending, pending && answerTo(pending.attentionId)) ? pending : undefined;
   };
 
-  const answerApproval = async (attentionId: string, choice: AgentApprovalChoice) => {
+  const answerApproval = async ({ attentionId, request }: PendingApproval, choice: AgentApprovalChoice) => {
     const answer = options.answerApproval;
-    if (!answer || (approvalAnswer?.attentionId === attentionId && approvalAnswer.state === "sending")) return;
-    approvalAnswer = { attentionId, state: "sending" };
+    if (!answer || answerTo(attentionId)?.state === "sending") return;
+    const key = approvalKey(attentionId);
+    approvalAnswer = { key, attentionId, state: "sending" };
     paint();
     let next: ApprovalAnswer | undefined;
     try {
-      const result = await answer(attentionId, choice, target().terminalEpoch);
+      const result = await answer(attentionId, choice, target().terminalEpoch, allowShown(request, choice));
       const problem = result && approvalAnswerProblem(result);
       next = result === undefined
         ? undefined
@@ -508,33 +521,44 @@ export function createChatView(options: ChatViewOptions): ChatController {
       next = { attentionId, state: "failed", problem: "chat.approval.failed" };
     }
     if (disposed) return;
-    approvalAnswer = next;
+    approvalAnswer = next && { ...next, key };
     paint();
   };
 
   const paintApproval = () => {
     const pending = shownApproval();
     approval.hidden = pending === undefined;
+    const key = pending && approvalKey(pending.attentionId);
+    approvalPresses.place(key ? [key] : []);
+    // Another request is read from its first line.
+    if (key !== approvalDrawn) approval.scrollTop = 0;
+    approvalDrawn = key;
+    approval.dataset.request = key ?? "";
     if (!pending) return;
-    const answer = approvalAnswer?.attentionId === pending.attentionId ? approvalAnswer : undefined;
+    const answer = answerTo(pending.attentionId);
     approvalTitle.textContent = t("chat.approval.title", { tool: pending.request.toolName });
     const requestSummary = pending.request.summary ?? "";
     withMessageLang(approvalSummary, requestSummary).textContent = requestSummary;
     approvalSummary.hidden = !requestSummary;
     approvalProblem.textContent = answer?.problem ? t(answer.problem) : "";
     approvalProblem.hidden = !answer?.problem;
-    const buttons = approvalButtons(pending.request).map((choice) => {
+    const choices = approvalButtons(pending.request);
+    approvalElsewhere.hidden = choices.length > 0;
+    approvalTerminal.classList.toggle("chat__approval-action--primary", choices.length === 0);
+    const buttons = choices.map((choice) => {
       const button = element(
         "button",
         `chat__approval-action${choice === "approve" ? " chat__approval-action--primary" : ""}`,
         t(`chat.approval.${choice}`),
       );
       button.type = "button";
-      button.disabled = answer?.state === "sending";
-      button.addEventListener("click", () => void answerApproval(pending.attentionId, choice));
+      approvalPresses.wire(button, approvalKey(pending.attentionId), () => answer?.state === "sending", () =>
+        void answerApproval(pending, choice));
       return button;
     });
-    approvalActions.replaceChildren(approvalTerminal, ...buttons);
+    // The line that says what the card leaves out is the way to the terminal.
+    const unshown = approvalUnshownLine(pending.request, options.openTerminal);
+    approvalActions.replaceChildren(unshown ?? approvalTerminal, ...buttons);
   };
 
   const paintAttention = () => {

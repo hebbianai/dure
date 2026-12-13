@@ -4,8 +4,10 @@ import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 
 // Each pull request keeps one run of each workflow in flight: a newer update
-// cancels the older run. Nothing else is ever cancelled by a newer run, so a
-// push to main, a dispatch, a release or a schedule always finishes (#836).
+// cancels the older run. No other run in progress is ever cancelled by a newer
+// one through its concurrency group, so a push to main, a dispatch, a release or
+// a schedule always finishes (#836). Runs of replaced merge queue entries are
+// cancelled by a workflow of their own (merge-queue-cleanup.test.mjs).
 const directory = new URL("../.github/workflows/", import.meta.url);
 const workflows = readdirSync(directory)
   .filter((file) => file.endsWith(".yml"))
@@ -38,8 +40,12 @@ const otherRun = (eventName) => ({
   run_attempt: "1",
 });
 
+// Without types, GitHub starts a workflow for opened, reopened and synchronize.
+const runsOnUpdates = ([, workflow]) =>
+  workflow.on?.pull_request && (workflow.on.pull_request.types ?? ["synchronize"]).includes("synchronize");
+
 describe("CI workflow concurrency", () => {
-  it.each(workflows.filter(([, workflow]) => workflow.on?.pull_request))(
+  it.each(workflows.filter(runsOnUpdates))(
     "%s keeps one run in flight per pull request, and a newer update cancels the older one",
     (file, workflow) => {
       const { concurrency } = workflow;
@@ -63,11 +69,18 @@ describe("CI workflow concurrency", () => {
   });
 
   it("finds every workflow pull requests run", () => {
-    expect(workflows.filter(([, workflow]) => workflow.on?.pull_request).map(([file]) => file).sort()).toEqual([
+    expect(workflows.filter(runsOnUpdates).map(([file]) => file).sort()).toEqual([
       "dependabot-cargo-lockfiles.yml",
       "linux-desktop.yml",
       "public-repository.yml",
       "windows-desktop.yml",
     ]);
+  });
+
+  it("never cuts off the restart of urgent checks, which has already cancelled them", () => {
+    const others = workflows.filter((entry) => entry[1].on?.pull_request && !runsOnUpdates(entry));
+    expect(others.map(([file]) => file)).toEqual(["urgent-pull-request.yml"]);
+    const [, { concurrency, jobs }] = others[0];
+    expect([concurrency, ...Object.values(jobs).map((job) => job.concurrency)]).toEqual([undefined, undefined, undefined]);
   });
 });

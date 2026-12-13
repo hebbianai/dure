@@ -9,6 +9,7 @@ import {
 	type CatalogDisplayState,
 	catalogDisplayState,
 } from "@/lib/hub/catalogDisplayState";
+import type { SpaceRowDetail } from "@/lib/spaces/spaceRowDetail";
 import type { SpacesFacetSource } from "@/lib/spaces/spacesViewProjection";
 
 /** The catalog's account line. Mirrors `SessionAccountSummary` in the hub
@@ -30,6 +31,10 @@ export interface SessionPresentation
 		CatalogDisplayState {
 	readonly pinned?: boolean;
 	readonly detail?: string;
+	/** Where `detail` came from (`spaceRowDetail.ts`), so the phone sets a
+	 * path in mono and a message in its UI font. A word on the wire; absent
+	 * without a detail and from older desktops. */
+	readonly detailSource?: string;
 	readonly git?: {
 		readonly ahead: number;
 		readonly behind: number;
@@ -75,9 +80,11 @@ export interface SessionPresentation
 	/** The name of the account the held Agent waits for; absent for the
 	 * provider's default account, which the phone names itself. */
 	readonly heldAccount?: string;
-	/** A person kept the Agent on its account, here, from the phone or with
-	 * the CLI. Known only where `agentSettings` lists `recovery_pinned`;
-	 * absent means not pinned. */
+	/** Recovery keeps the Agent on its account at its next limit: a person
+	 * pinned it, here, from the phone or with the CLI, or its account is not
+	 * allowed for recovery. Turning the phone's switch off then lets recovery
+	 * move it. Known only where `agentSettings` lists `recovery_pinned`;
+	 * absent means recovery may move it. */
 	readonly recoveryPinned?: true;
 	/** The Agent reads connecting because its backend's recovery is moving
 	 * its expired sign-in to another account, as the desktop's attention
@@ -106,6 +113,7 @@ export type SessionAgentRelation = Pick<
 /** What the desktop knows of a row beyond its Spaces facets. */
 type PresentationRow = SpacesFacetSource & {
 	readonly detail?: string;
+	readonly detailSource?: SpaceRowDetail["source"];
 	readonly pinned?: boolean;
 	readonly approval?: PendingApproval;
 	readonly notificationsMuted?: boolean;
@@ -150,6 +158,7 @@ export function sessionPresentation(
 		hostLabel: row.hostLabel,
 		provider: row.provider,
 		detail: row.detail,
+		...(row.detail && row.detailSource ? { detailSource: row.detailSource } : {}),
 		...(git
 			? {
 					git: {

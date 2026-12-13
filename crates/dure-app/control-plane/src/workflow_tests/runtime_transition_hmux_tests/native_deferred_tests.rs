@@ -2,6 +2,7 @@ use super::*;
 use hmux_client::{AgentRuntimeActivity, AgentRuntimeAttention};
 
 mod admission_regressions;
+mod ended_source;
 mod removal;
 mod resume_interop;
 mod scheduled_lifecycle;

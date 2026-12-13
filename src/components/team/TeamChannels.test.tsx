@@ -136,6 +136,7 @@ function actions(): TeamChannelsActions {
 		resetMemory: vi.fn(async () => TAKEN),
 		tryAgain: vi.fn(async () => TAKEN),
 		tryAllAgain: vi.fn(async () => TAKEN),
+		showMoreMembers: vi.fn(async () => TAKEN),
 		takeDown: vi.fn(async () => TAKEN),
 	};
 }
@@ -528,23 +529,192 @@ describe("the Channels view", () => {
 		expect(reply()).toBeNull();
 	});
 
-	it("counts the members the host listed, with a plus and a line in their list while it has more", () => {
+	it("counts the members the host listed, with a plus and Show more in their list while it has more", async () => {
+		const live = snapshot();
+		const asked = actions();
+		const view = (value: TeamChannelsSnapshot) => (
+			<TeamChannelsProvider source={{ snapshot: value, actions: asked }}>
+				<TeamChannelsMain />
+			</TeamChannelsProvider>
+		);
+		const { rerender } = render(view({ ...live, moreMembers: new Set(["c"]) }));
+		fireEvent.click(screen.getByRole("button", { name: t("team.members.show", { count: "3+" }) }));
+		const showMore = () => screen.queryByRole<HTMLButtonElement>("button", { name: t("team.members.showMore") });
+		expect(showMore()).toBeTruthy();
+		expect(screen.queryByText(t("team.members.more"))).toBeNull();
+		// Refused, it says why and can be asked again.
+		vi.mocked(asked.showMoreMembers).mockResolvedValueOnce({ taken: false, notice: { reason: "unavailable" } });
+		showMore()?.focus();
+		await act(async () => showMore()?.click());
+		expect(asked.showMoreMembers).toHaveBeenCalledWith("c");
+		expect(screen.getByRole("status").textContent).toContain(t("team.notice.unavailable"));
+		// While a page is on its way it keeps focus, and asks once.
+		let arrive: (outcome: TeamOutcome) => void = () => {};
+		vi.mocked(asked.showMoreMembers).mockClear();
+		vi.mocked(asked.showMoreMembers).mockReturnValueOnce(
+			new Promise((resolve) => {
+				arrive = resolve;
+			}),
+		);
+		await act(async () => showMore()?.click());
+		expect(showMore()?.getAttribute("aria-busy")).toBe("true");
+		expect(showMore()?.disabled).toBe(false);
+		await act(async () => showMore()?.click());
+		expect(asked.showMoreMembers).toHaveBeenCalledTimes(1);
+		await act(async () => arrive({ taken: true }));
+		expect(showMore()?.getAttribute("aria-busy")).toBe("false");
+		expect(document.activeElement).toBe(showMore());
+		expect(screen.queryByRole("status")).toBeNull();
+		// All there: no more to show, and focus stays in the list it left.
+		rerender(view(live));
+		expect(screen.getByRole("button", { name: t("team.members.show", { count: "3" }) })).toBeTruthy();
+		expect(showMore()).toBeNull();
+		expect(screen.getByRole("complementary", { name: t("team.members.title") }).contains(document.activeElement)).toBe(true);
+		expect(screen.queryByText(t("team.members.more"))).toBeNull();
+		// Someone the list can't name is not counted, and is said to be there.
+		rerender(view({ ...live, members: new Map([["c", ["mina", "ray", "theo", "zed"]]]) }));
+		expect(screen.getByRole("button", { name: t("team.members.show", { count: "3+" }) })).toBeTruthy();
+		expect(screen.getByText(t("team.members.more"))).toBeTruthy();
+	});
+
+	it("leaves focus where the person took it while the last members were on their way", async () => {
+		const live = snapshot();
+		const asked = actions();
+		const view = (value: TeamChannelsSnapshot) => (
+			<TeamChannelsProvider source={{ snapshot: value, actions: asked }}>
+				<TeamChannelsMain />
+			</TeamChannelsProvider>
+		);
+		const { rerender } = render(view({ ...live, moreMembers: new Set(["c"]) }));
+		fireEvent.click(screen.getByRole("button", { name: t("team.members.show", { count: "3+" }) }));
+		await act(async () => screen.getByRole("button", { name: t("team.members.showMore") }).click());
+		const composer = screen.getByRole("textbox");
+		composer.focus();
+		rerender(view(live));
+		expect(screen.queryByRole("button", { name: t("team.members.showMore") })).toBeNull();
+		expect(document.activeElement).toBe(composer);
+	});
+
+	it("shows no id anywhere until the people load: a bar for each name, then the names", () => {
+		const base = snapshot();
+		const [design] = base.conversations.get("o") ?? [];
+		const said = [
+			message({
+				author: "prn-ray",
+				onBehalfOf: ["prn-mina"],
+				replies: 1,
+				reactions: [{ emoji: "👍", by: ["prn-ray", "prn-mina"] }],
+				notDelivered: [{ agent: "prn-theo", reason: "paused" }],
+			}),
+			message({ id: "c:2", seq: 2, threadRoot: 1, author: "prn-theo", body: "a reply" }),
+		];
+		const before: TeamChannelsSnapshot = {
+			...base,
+			viewer: "prn-mina",
+			organizationMembers: new Map([["o", []]]),
+			directory: new Map(),
+			conversations: new Map([
+				[
+					"o",
+					[
+						design,
+						{
+							...design,
+							conversation: { id: "d", kind: "dm", visibility: "private", parties: ["prn-mina", "prn-ray"], lastSeq: 0 },
+						},
+					],
+				],
+			]),
+			members: new Map([["c", ["prn-mina", "prn-ray", "prn-theo"]]]),
+			messages: new Map([["c", said]]),
+			milestones: new Map([
+				[
+					"c",
+					[
+						{
+							id: "m",
+							agent: "prn-theo",
+							kind: "turn.started",
+							atMs: 1,
+							evidence: "observed",
+							conversation: "c",
+							fields: {},
+						},
+					],
+				],
+			]),
+		};
+		const view = (value: TeamChannelsSnapshot) => (
+			<TeamChannelsProvider source={{ snapshot: value, actions: actions() }}>
+				<TeamChannelsPane />
+				<TeamChannelsMain />
+			</TeamChannelsProvider>
+		);
+		const { container, rerender } = render(view(before));
+		const bars = () => container.querySelectorAll("[data-slot='team-name-unknown']").length;
+		const everywhere = () => document.body.innerHTML;
+		expect(everywhere()).not.toContain("prn-");
+		expect(bars()).toBeGreaterThan(1);
+		// No mark stands for a person nobody knows yet.
+		expect(container.textContent).not.toContain("?");
+		fireEvent.click(screen.getByRole("button", { name: t("team.members.title") }));
+		expect(everywhere()).not.toContain("prn-");
+		// A direct conversation, its title the other's name.
+		act(() => useChannelsView.getState().selectConversation("o", "d"));
+		expect(everywhere()).not.toContain("prn-");
+		const placeholder = () => screen.getByRole("textbox").getAttribute("placeholder");
+		expect(placeholder()).toBe(t("team.composer.placeholderUnnamed"));
+		const named = { ...MINA, id: "prn-mina" };
+		const people = [named, { ...RAY, id: "prn-ray" }, { ...THEO, id: "prn-theo", owner: "prn-ray" }] as TeamPrincipal[];
+		rerender(
+			view({
+				...before,
+				organizationMembers: new Map([["o", people.map((each) => each.id)]]),
+				directory: new Map(people.map((each) => [each.id, each])),
+			}),
+		);
+		expect(bars()).toBe(0);
+		expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Ray");
+		expect(placeholder()).toBe(t("team.composer.placeholder", { name: "Ray" }));
+		expect(everywhere()).not.toContain(t("team.someone"));
+		act(() => useChannelsView.getState().selectConversation("o", "c"));
+	});
+
+	it("gives no member count, and nothing to show more of, until the people load", () => {
 		const live = snapshot();
 		const view = (value: TeamChannelsSnapshot) => (
 			<TeamChannelsProvider source={{ snapshot: value, actions: actions() }}>
 				<TeamChannelsMain />
 			</TeamChannelsProvider>
 		);
-		const { rerender } = render(view({ ...live, moreMembers: new Set(["c"]) }));
-		fireEvent.click(screen.getByRole("button", { name: t("team.members.show", { count: "3+" }) }));
-		expect(screen.getByText(t("team.members.more"))).toBeTruthy();
-		rerender(view(live));
-		expect(screen.getByRole("button", { name: t("team.members.show", { count: "3" }) })).toBeTruthy();
+		const { rerender } = render(view({ ...live, members: new Map() }));
+		const control = () => screen.getByRole("button", { name: t("team.members.title") });
+		expect(control().textContent).toBe("");
+		const before = { ...live, directory: new Map(), organizationMembers: new Map([["o", []]]) };
+		rerender(view({ ...before, moreMembers: new Set(["c"]) }));
+		expect(control().textContent).toBe("");
+		fireEvent.click(control());
+		expect(screen.queryByRole("button", { name: t("team.members.showMore") })).toBeNull();
 		expect(screen.queryByText(t("team.members.more"))).toBeNull();
-		// Someone the list can't name is not counted, and is said to be there.
-		rerender(view({ ...live, members: new Map([["c", ["mina", "ray", "theo", "zed"]]]) }));
+		rerender(view({ ...live, moreMembers: new Set(["c"]) }));
 		expect(screen.getByRole("button", { name: t("team.members.show", { count: "3+" }) })).toBeTruthy();
+	});
+
+	it("says there are members it can't name, or offers the next page, where it can name none of them", () => {
+		const live = { ...snapshot(), members: new Map([["c", ["zed"]]]) };
+		const view = (value: TeamChannelsSnapshot) => (
+			<TeamChannelsProvider source={{ snapshot: value, actions: actions() }}>
+				<TeamChannelsMain />
+			</TeamChannelsProvider>
+		);
+		const { rerender } = render(view(live));
+		const control = screen.getByRole("button", { name: t("team.members.title") });
+		expect(control.textContent).toBe("");
+		fireEvent.click(control);
 		expect(screen.getByText(t("team.members.more"))).toBeTruthy();
+		rerender(view({ ...live, moreMembers: new Set(["c"]) }));
+		expect(screen.getByRole("button", { name: t("team.members.showMore") })).toBeTruthy();
+		expect(screen.queryByText(t("team.members.more"))).toBeNull();
 	});
 
 	it("heads the people among a channel's members only while agents are listed too", () => {
