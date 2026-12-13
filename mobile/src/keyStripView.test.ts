@@ -31,9 +31,9 @@ const cell = (screen: HTMLElement, label: string): HTMLButtonElement | undefined
  * One finger, pressed on a chip and moved along the row.
  *
  * The handlers read one field — `clientX` — so a `MouseEvent` dispatched under
- * the pointer type goes down the real listener path. It names no pointer, and
- * jsdom's `setPointerCapture` refuses every pointer but its own mouse, which is
- * never pressed, so the chip stands in for it.
+ * the pointer type goes down the real listener path. jsdom refuses pointer
+ * capture for it: the event names no pointer, and the chip is in no document.
+ * So the drag stands in for `setPointerCapture`.
  */
 function drag(chip: HTMLElement | null, [from, to]: readonly [number, number]): void {
   if (!chip) throw new Error("no chip to drag");
