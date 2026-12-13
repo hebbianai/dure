@@ -5,7 +5,7 @@
 //! wrong generation or loop forever on a stale identity, so discovery is a
 //! first-class request to `hmux mobile-gateway`.
 
-use crate::{ChannelCompletion, SshAuthentication, SshExecConfig, SshTransportError};
+use crate::{ChannelCompletion, SshExecConfig, SshTransportError};
 use hmux_client::{SessionRetirementPolicy, SessionRetirementReceipt};
 use hmux_session_protocol::{
     ErrorCode, FrameBody, FrameLimits, InputReceipt, InputReceiptState, PROTOCOL_V1, SessionFence,
@@ -412,7 +412,7 @@ pub fn list_sessions_with_facts_over_ssh(
     timeout: Duration,
 ) -> Result<Vec<RemoteCatalogSession>, CatalogError> {
     let limit = Limit::total(timeout)?;
-    let session_facts_ssh = ssh_config_for_retry(&ssh);
+    let session_facts_ssh = ssh.clone();
     match list_sessions_over_ssh_version(
         ssh,
         limit,
@@ -426,32 +426,6 @@ pub fn list_sessions_with_facts_over_ssh(
             GATEWAY_CATALOG_VERSION_SESSION_FACTS,
         ),
         result => result,
-    }
-}
-
-/// Duplicates connection material only for one typed catalog-version retry.
-/// Keeping this private avoids making secret-bearing authentication generally
-/// cloneable while preserving the public one-config listing API.
-fn ssh_config_for_retry(ssh: &SshExecConfig) -> SshExecConfig {
-    let authentication = match &ssh.authentication {
-        SshAuthentication::PrivateKey {
-            openssh_pem,
-            passphrase,
-        } => SshAuthentication::PrivateKey {
-            openssh_pem: openssh_pem.clone(),
-            passphrase: passphrase.clone(),
-        },
-        SshAuthentication::Agent => SshAuthentication::Agent,
-        SshAuthentication::Password(password) => SshAuthentication::Password(password.clone()),
-    };
-    SshExecConfig {
-        endpoint: ssh.endpoint.clone(),
-        user: ssh.user.clone(),
-        authentication,
-        host_key: ssh.host_key.clone(),
-        command: ssh.command.clone(),
-        connect_timeout: ssh.connect_timeout,
-        write_admission_timeout: ssh.write_admission_timeout,
     }
 }
 

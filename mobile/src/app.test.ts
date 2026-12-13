@@ -5093,6 +5093,35 @@ describe("페어링한 컴퓨터", () => {
     expect(invocations.filter((entry) => entry.command === "attach_hub_session")).toHaveLength(1);
   });
 
+  it("opens the terminal straight from the card of an approval that is answered there", async () => {
+    hubRows = [hubRow()];
+    hubCatalogSessions = [{
+      ...remoteSession(),
+      session_id: "hub-live",
+      workspace_id: "agent-ide",
+      provider_id: "claude",
+      launch_program: null,
+      box_id: "this-laptop",
+      box_label: "맥북",
+      conversation: true,
+      approval_answer: true,
+      presentation: {
+        displayState: "blocked",
+        approval: { attentionId: "attention-3", request: { toolName: "Bash", summary: "cargo test", choices: [] } },
+      },
+    }];
+    const root = await launch();
+    const open = pick(root, ".needs-you__card .needs-you__action--primary");
+    expect(open.textContent).toBe(t("chat.openTerminal"));
+    open.click();
+    await settle();
+
+    expect(pick(root, '.session__view[data-view="terminal"]').getAttribute("aria-selected")).toBe("true");
+    expect(root.querySelector(".chat")).toBeNull();
+    expect(root.querySelector(".tray")).not.toBeNull();
+    expect(invocations.filter((entry) => entry.command === "attach_hub_session")).toHaveLength(1);
+  });
+
   it("copies a code block from the agent's answer onto the clipboard", async () => {
     const root = await openConversation();
 

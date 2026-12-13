@@ -42,6 +42,8 @@ const REGISTERED: Project[] = [
 
 function record(cwd: string, mtime: number) {
 	return {
+		provider: "claude",
+		id: `conversation in ${cwd}`,
 		executionLocation: "local",
 		cwd,
 		repositoryRoot: cwd,

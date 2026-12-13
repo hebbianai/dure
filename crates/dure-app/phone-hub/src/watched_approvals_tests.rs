@@ -84,7 +84,8 @@ fn asking(attention_id: &str) -> WatchedApproval {
             request: SessionApprovalRequest {
                 tool_name: "Bash".into(),
                 summary: Some("ls -la".into()),
-                choices: vec!["approve".into(), "approve_always".into(), "deny".into()],
+                choices: vec!["approve".into(), "deny".into()],
+                dialog_name: Some("approve Bash: ls -la".into()),
             },
         },
     }
@@ -182,7 +183,8 @@ fn the_catalog_serves_what_the_watch_read_on_that_sessions_row_alone() {
                     "request": {
                         "toolName": "Bash",
                         "summary": "ls -la",
-                        "choices": ["approve", "approve_always", "deny"],
+                        "choices": ["approve", "deny"],
+                        "dialogName": "approve Bash: ls -la",
                     },
                 },
             }),
@@ -286,6 +288,8 @@ fn the_approval_is_what_the_desktop_publishes() {
         tool_name: "Ba\u{200B}sh".into(),
         summary: summary.into(),
         choices: vec![AgentApprovalChoice::Approve, AgentApprovalChoice::Deny],
+        dialog: None,
+        dialog_name: Some("approve Bash: x".into()),
     };
     let shown = approval("attention-1", &request("rm -rf\u{202E}gpj.exe\n\tbuild"));
     assert_eq!(
@@ -296,9 +300,17 @@ fn the_approval_is_what_the_desktop_publishes() {
                 tool_name: "Bash".into(),
                 summary: Some("rm -rfgpj.exe\n\tbuild".into()),
                 choices: vec!["approve".into(), "deny".into()],
+                dialog_name: Some("approve Bash: x".into()),
             },
         }
     );
+    // Without its dialog on the terminal, no choice can be given.
+    let elsewhere = AgentApprovalRequest {
+        dialog_name: None,
+        ..request("ls")
+    };
+    let shown = approval("attention-1", &elsewhere).request;
+    assert_eq!((shown.choices, shown.dialog_name), (vec![], None));
     for nothing in ["", "\u{200B}\u{FEFF}"] {
         assert_eq!(
             approval("attention-1", &request(nothing)).request.summary,
