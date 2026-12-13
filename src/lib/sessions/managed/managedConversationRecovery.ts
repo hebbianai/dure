@@ -58,7 +58,11 @@ export async function recoverManagedConversationPane(
 			}
 			let woken: Awaited<ReturnType<typeof wakeClosedManagedLineage>>;
 			try {
-				woken = await wakeClosedManagedLineage(agentId, conversationId);
+				woken = await wakeClosedManagedLineage(
+					agentId,
+					conversationId,
+					agent?.runtimeBinding?.sessionId,
+				);
 			} catch (wakeFailure) {
 				recordManagedRecoveryFailure("lineage_wake", agentId, wakeFailure);
 				throw wakeFailure;
