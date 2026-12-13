@@ -4,6 +4,7 @@ import {
 	isShownImageFile,
 	withoutImageTokens,
 } from "@/lib/agents/chat/imagePresentation";
+import { splitDureNotice } from "@/lib/agents/dureNotice";
 import { splitDureSendHeader } from "@/lib/agents/dureSendHeader";
 import { t } from "@/lib/i18n";
 import { sanitizeSessionTitle } from "@/lib/sessions/sessionTitle";
@@ -20,8 +21,10 @@ const MAX_LINE_LENGTH = 200;
  * tokens). A line has no image record to check a token against, and Claude
  * Code writes one only for an image it attached, so every token leaves. A
  * prompt that was only images says how many; one of only other files names
- * them. */
+ * them. Dure's notice, such as a child Run's result, is its title. */
 export function promptWords(prompt: string): string {
+	const notice = splitDureNotice(prompt);
+	if (notice) return notice.title;
 	const { body, attachments } = splitPromptAttachments(
 		splitDureSendHeader(prompt)?.body ?? prompt,
 	);

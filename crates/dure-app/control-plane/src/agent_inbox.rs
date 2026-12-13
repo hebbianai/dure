@@ -1,8 +1,9 @@
 //! Where a Message the backend writes reaches the Agent or Session that
 //! started a Run. A terminal Session receives one durable Message through the
 //! same path as `dure send --track` and is woken to read it. A Chat Agent
-//! receives the text as queued input in its conversation, which starts its
-//! next turn once no turn is running, so a running turn is never interrupted.
+//! receives it as input in its conversation, headed as Dure's notice
+//! ([`notice_input`]): a running turn takes it at the provider's next step,
+//! and otherwise it starts the next turn. A running turn is never interrupted.
 //!
 //! Each Message carries IDs its sender derives from what it reports, which
 //! are also its idempotency keys: a restarted control plane that sends the
@@ -12,12 +13,10 @@
 
 use dure_app::{
     AgentClientMessageIdV1, AgentInteractionBindingV1, AgentRuntimeBindingAuthorityV1,
-    AgentSpawnParentV1, AgentStartTurnIntentV1, AgentTurnIdV1, DomainStoreErrorV1, ProviderIdV1,
+    AgentSpawnParentV1, AgentStartTurnIntentV1, AgentTurnIdV1, ProviderIdV1,
     WorkflowSessionGenerationV1,
 };
 
-use crate::agent_conversation::AgentConversationErrorV1;
-use crate::agent_conversation_api::AgentConversationApiErrorV1;
 use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_locked};
 use crate::child_result_delivery::ChildParent;
 use crate::hmux_session_inspection::HmuxSessionInspection;
@@ -41,7 +40,7 @@ pub(crate) struct InboxMessageIds {
 pub(crate) enum AgentInbox {
     /// A terminal Session's durable inbox; the Session is woken to read it.
     Session(WorkflowSessionGenerationV1),
-    /// A Chat conversation's queued input, which starts its next turn.
+    /// A Chat conversation, which takes the Message as its agent's input.
     Conversation(AgentInteractionBindingV1),
 }
 
@@ -93,7 +92,7 @@ impl AgentInbox {
     }
 
     /// Sends one Message: `title` and `markdown` to a Session's inbox, or
-    /// `markdown` alone as a conversation's next input.
+    /// both as one notice into a conversation.
     pub(crate) async fn deliver(
         self,
         state: &ServiceState,
@@ -106,7 +105,8 @@ impl AgentInbox {
                 open_message(state, session, ids.interaction_id, title, markdown).await
             }
             Self::Conversation(binding) => {
-                queue_input(state, &binding, ids.input_id, markdown).await
+                let input = notice_input(&title, &markdown);
+                deliver_input(state, &binding, ids.input_id, input).await
             }
         }
     }
@@ -196,9 +196,25 @@ async fn open_message(
     }
 }
 
-/// Queues the Message as the next input of the conversation. Its queue starts
-/// it as a turn once no turn is running and no request waits for an answer.
-async fn queue_input(
+/// A Message as input to a conversation: one header line that says Dure
+/// wrote it and gives its title, `[dure · TITLE]`, then a blank line and
+/// the Message. The title is made one line. A client shows such input as
+/// Dure's notice rather than the person's message; the header is no proof of
+/// who wrote it. The reader is `src/lib/agents/dureNotice.ts`, and both
+/// follow `testdata/dure-notice-v1.json`.
+fn notice_input(title: &str, markdown: &str) -> String {
+    let title = title
+        .split(|c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+        .filter(|part| !part.trim().is_empty())
+        .map(str::trim)
+        .collect::<Vec<_>>()
+        .join(" ");
+    format!("[dure · {title}]\n\n{markdown}")
+}
+
+/// Gives the conversation one notice, which its agent hears at its next
+/// step ([`crate::agent_conversation_api::AgentConversationApi::deliver_input`]).
+async fn deliver_input(
     state: &ServiceState,
     binding: &AgentInteractionBindingV1,
     id: String,
@@ -215,15 +231,11 @@ async fn queue_input(
         requested_at_ms: now_ms()
             .map_err(|_| BackendDispatchError::from("backend_clock_invalid"))?,
     };
-    match state.agent_conversations.enqueue_turn_intent(&intent).await {
-        Ok(_) => Ok(()),
-        // A replay carries a new request time, so the same input ID is a
-        // conflict: the stable ID already queued this Message.
-        Err(AgentConversationErrorV1::Store(DomainStoreErrorV1::IdempotencyConflict {
-            ..
-        })) => Ok(()),
-        Err(error) => Err(AgentConversationApiErrorV1::from(error).code().into()),
-    }
+    state
+        .agent_conversations
+        .deliver_input(&intent)
+        .await
+        .map_err(|error| error.code().into())
 }
 
 /// A replay carries a new open time, so the same key is a conflict rather
@@ -237,4 +249,28 @@ fn already_opened(error: &BackendDispatchError) -> bool {
                 .as_ref()
                 .and_then(|details| details.get("reasonCode"))
                 .is_some_and(|code| code == "interaction_id_exists"))
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::Value;
+
+    /// The desktop reads the header with the same table
+    /// (`src/lib/agents/dureNotice.test.ts`).
+    #[test]
+    fn a_notice_is_headed_as_the_shared_table_says() {
+        let vectors: Value =
+            serde_json::from_str(include_str!("../testdata/dure-notice-v1.json")).unwrap();
+        assert_eq!(vectors["schemaVersion"], 1);
+        let notices = vectors["notices"].as_array().unwrap();
+        assert!(!notices.is_empty());
+        for notice in notices {
+            let text = |key: &str| notice[key].as_str().unwrap();
+            assert_eq!(
+                super::notice_input(text("title"), text("markdown")),
+                text("input"),
+                "{notice}"
+            );
+        }
+    }
 }

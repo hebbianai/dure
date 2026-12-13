@@ -207,6 +207,38 @@ describe("agent conversation contract", () => {
 		});
 	});
 
+	it("reads Dure's notice apart from the person's message", () => {
+		const value = read();
+		const row = (role: string, markdown: string) => ({
+			...value.page.rows[0],
+			item: {
+				...value.page.rows[0].item,
+				body: { type: "message", role, markdown },
+			},
+		});
+		const notice =
+			"[dure · work-6 finished a turn]\n\nYour child Run **work-6** finished a turn.";
+		const parsed = parseAgentTimelineReadV1(
+			{ ...value, page: { ...value.page, rows: [row("user", notice)] } },
+			request(),
+		);
+		expect(parsed?.type === "page" && parsed.page.rows[0].item.body).toEqual({
+			type: "dure_notice",
+			title: "work-6 finished a turn",
+			markdown: "Your child Run **work-6** finished a turn.",
+		});
+		// The agent quoting it is its own words.
+		const quoted = parseAgentTimelineReadV1(
+			{ ...value, page: { ...value.page, rows: [row("assistant", notice)] } },
+			request(),
+		);
+		expect(quoted?.type === "page" && quoted.page.rows[0].item.body).toEqual({
+			type: "message",
+			role: "assistant",
+			markdown: notice,
+		});
+	});
+
 	it("reads a confirmed answer with its retained request and runtime", () => {
 		const value = read();
 		const pending = {

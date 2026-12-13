@@ -1,3 +1,4 @@
+import { dureNoticeRow } from "@/lib/agents/dureNotice";
 import type {
 	AgentProviderRuntimeFenceV1,
 	AgentExecutionProfileV1,
@@ -415,11 +416,11 @@ function parseTimelineBody(
 			return hasOnlyKeys(candidate, ["type", "role", "markdown"]) &&
 				(candidate.role === "user" || candidate.role === "assistant") &&
 				boundedText(candidate.markdown)
-				? {
+				? (dureNoticeRow(candidate.role, candidate.markdown) ?? {
 						type: "message",
 						role: candidate.role,
 						markdown: candidate.markdown,
-					}
+					})
 				: undefined;
 		case "goal_continuation":
 			return hasOnlyKeys(candidate, ["type", "objective", "goal_revision"]) &&

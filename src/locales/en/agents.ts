@@ -279,6 +279,7 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.chat.answer.allowed": "Request allowed",
 	"agents.chat.answer.declined": "Request declined",
 	"agents.chat.goal.continuing": "Continuing goal",
+	"agents.chat.notice.label": "Notice from Dure",
 	"agents.chat.inbox.label": "Inbox",
 	"agents.chat.inbox.message": "Inbox message",
 	"agents.chat.inbox.digest": "Inbox · {n} messages",

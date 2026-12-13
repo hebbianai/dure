@@ -1,9 +1,11 @@
 import { Inbox } from "lucide-react";
-import type { ReactNode } from "react";
-import { ChatDisclosure } from "@/components/agents/chat/ChatDisclosure";
-import { ChatMarkdown } from "@/components/agents/chat/ChatMarkdown";
+import {
+	NOTICE_LINE,
+	NoticeDisclosure,
+	NoticeSeparator,
+	NoticeText,
+} from "@/components/agents/chat/ChatNotice";
 import { useInboxWake } from "@/components/agents/chat/useInboxWake";
-import { DisclosureChevron } from "@/components/ui/disclosure-chevron";
 import { messageLang, t } from "@/lib/i18n";
 import {
 	type InboxMessagePresentation,
@@ -20,58 +22,11 @@ function MessageLine({ message }: { message: InboxMessagePresentation }) {
 					{t("agents.chat.inbox.from", { sender: message.sender })}
 				</span>
 			)}
-			{message.sender && <Separator />}
+			{message.sender && <NoticeSeparator />}
 			<span lang={messageLang(message.title)} className="min-w-0 truncate">
 				{message.title}
 			</span>
 		</>
-	);
-}
-
-function Separator() {
-	return <span aria-hidden="true">·</span>;
-}
-
-function MessageText({ message }: { message: InboxMessagePresentation }) {
-	return (
-		<div
-			data-selectable
-			lang={messageLang(message.text)}
-			className="mt-1 border-l border-glass-hairline pl-3 text-muted-foreground"
-		>
-			<ChatMarkdown markdown={message.text} />
-		</div>
-	);
-}
-
-const LINE = "flex items-center gap-1";
-
-/** A line that opens onto what is behind it, or just the line when nothing
- * is. */
-function InboxDisclosure({
-	disclosureKey,
-	line,
-	children,
-}: {
-	disclosureKey: string;
-	line: ReactNode;
-	children?: ReactNode;
-}) {
-	if (!children) return <p className={LINE}>{line}</p>;
-	return (
-		<ChatDisclosure disclosureKey={disclosureKey} className="w-full">
-			{(expanded) => (
-				<>
-					<summary
-						className={`${LINE} cursor-pointer select-none hover:text-foreground/75`}
-					>
-						{line}
-						<DisclosureChevron className="[details[open]>summary>&]:rotate-90" />
-					</summary>
-					{expanded && children}
-				</>
-			)}
-		</ChatDisclosure>
 	);
 }
 
@@ -98,26 +53,26 @@ export function ChatInboxWake({
 	return (
 		<div data-inbox-wake className="w-full text-[0.92em] text-muted-foreground">
 			{!first ? (
-				<p className={LINE}>
+				<p className={NOTICE_LINE}>
 					{glyph}
 					{inboxWakeLabel(count)}
 				</p>
 			) : count === 1 ? (
-				<InboxDisclosure
+				<NoticeDisclosure
 					disclosureKey={`inbox:${rowKey}`}
 					line={
 						<>
 							{glyph}
 							<span className="shrink-0">{t("agents.chat.inbox.label")}</span>
-							<Separator />
+							<NoticeSeparator />
 							<MessageLine message={first} />
 						</>
 					}
 				>
-					{first.text ? <MessageText message={first} /> : null}
-				</InboxDisclosure>
+					{first.text ? <NoticeText markdown={first.text} /> : null}
+				</NoticeDisclosure>
 			) : (
-				<InboxDisclosure
+				<NoticeDisclosure
 					disclosureKey={`inbox:${rowKey}`}
 					line={
 						<>
@@ -129,12 +84,12 @@ export function ChatInboxWake({
 					<ul className="mt-1 flex flex-col gap-1 border-l border-glass-hairline pl-3">
 						{messages.map((message) => (
 							<li key={message.key}>
-								<InboxDisclosure
+								<NoticeDisclosure
 									disclosureKey={`inbox:${rowKey}:${message.key}`}
 									line={<MessageLine message={message} />}
 								>
-									{message.text ? <MessageText message={message} /> : null}
-								</InboxDisclosure>
+									{message.text ? <NoticeText markdown={message.text} /> : null}
+								</NoticeDisclosure>
 							</li>
 						))}
 						{unnamed > 0 && (
@@ -145,7 +100,7 @@ export function ChatInboxWake({
 							</li>
 						)}
 					</ul>
-				</InboxDisclosure>
+				</NoticeDisclosure>
 			)}
 		</div>
 	);

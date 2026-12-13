@@ -12,6 +12,7 @@ import {
 } from "@/components/agents/chat/AgentChatVirtualTimeline";
 import { ChatDisclosure } from "@/components/agents/chat/ChatDisclosure";
 import { ChatInboxWake } from "@/components/agents/chat/ChatInboxWake";
+import { ChatDureNotice } from "@/components/agents/chat/ChatNotice";
 import { ChatMessageFiles } from "@/components/agents/chat/ChatAttachments";
 import { ChatMessageImages } from "@/components/agents/chat/ChatMessageImages";
 import { ChatMarkdown } from "@/components/agents/chat/ChatMarkdown";
@@ -400,6 +401,14 @@ function TimelineRow({
 				<ChatInboxWake
 					agentId={body.agentId}
 					wake={body}
+					rowKey={projected.key}
+				/>
+			);
+		case "dure_notice":
+			return (
+				<ChatDureNotice
+					title={body.title}
+					markdown={body.markdown}
 					rowKey={projected.key}
 				/>
 			);

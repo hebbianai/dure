@@ -27,6 +27,14 @@ describe("promptLine", () => {
 		expect(promptLine(text)).toBe(text);
 	});
 
+	it("is the title of Dure's notice, such as a child Run's result", () => {
+		expect(
+			promptLine(
+				"[dure · work-6 finished a turn]\n\nYour child Run **work-6** finished a turn.",
+			),
+		).toBe("work-6 finished a turn");
+	});
+
 	it("keeps the person's words without the images they attached", () => {
 		expect(promptLine("[Image #1] the fourth bar is off")).toBe(
 			"the fourth bar is off",

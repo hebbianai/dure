@@ -271,13 +271,13 @@ later mode covers it while it is still the child's current outcome. Only a Run
 with a parent has a mode. `--notify` is refused when the Run records no parent.
 
 A parent on the chat runtime (a Run linked by `parentAgent`) gets the same text
-as queued input in its conversation instead
-(`agent_spawn.child_result_delivery.parent_agent.v1`). It never interrupts a
-running turn: it waits in the conversation's queue, behind any input already
-there, and starts the parent's next turn once no turn is running and no request
-waits for an answer. A parent moved into its Terminal reads it in that
-Session's inbox, and a stopped parent gets the child's newest outcome after it
-runs again. A backend without that capability reports nothing to a chat
+in its conversation instead (`agent_spawn.child_result_delivery.parent_agent.v1`),
+headed `[dure · TITLE]`. It never interrupts a running turn: a running turn
+takes it at its next step, and otherwise it waits in the conversation's queue,
+behind any input already there, and starts the parent's next turn once no turn
+is running and no request waits for an answer. A parent moved into its Terminal
+reads it in that Session's inbox, and a stopped parent gets the child's newest
+outcome after it runs again. A backend without that capability reports nothing to a chat
 parent; use `dure wait --children` there.
 
 `--project` and `--path` are mutually exclusive. Both select an existing backend

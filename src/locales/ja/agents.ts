@@ -280,6 +280,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.answer.allowed": "リクエストを許可しました",
 	"agents.chat.answer.declined": "リクエストを拒否しました",
 	"agents.chat.goal.continuing": "目標を継続中",
+	"agents.chat.notice.label": "Dure からのお知らせ",
 	"agents.chat.inbox.label": "受信トレイ",
 	"agents.chat.inbox.message": "受信トレイのメッセージ",
 	"agents.chat.inbox.digest": "受信トレイ · メッセージ {n} 件",
