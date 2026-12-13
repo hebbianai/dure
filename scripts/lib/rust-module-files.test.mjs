@@ -30,13 +30,16 @@ it("finds the Rust files no module declares", () => {
     ["app/src/folder/mod.rs", "mod sibling;"],
     ["app/src/folder/sibling.rs", ""],
     ["app/src/elsewhere/named.rs", ""],
+    ["app/src/named.rs", "// left over: the module is elsewhere"],
     ["app/src/included.rs", "mod beside_it;"],
     ["app/src/beside_it.rs", ""],
     ["app/src/tests/nested.rs", ""],
     ["app/src/left_out.rs", "mod below_it;"],
     ["app/src/left_out/below_it.rs", ""],
     ["app/src/bin/command.rs", ""],
-    ["app/tests/suite.rs", "mod support;"],
+    // Reaches plain.rs in another way than the library does.
+    ["app/tests/suite.rs", 'mod support;\n#[path = "../src/plain.rs"]\nmod plain;\nconst TEXT: &str = include_str!("../src/read.rs");'],
+    ["app/src/read.rs", "// only read as text"],
     ["app/tests/support/mod.rs", ""],
     ["app/tests/unused/helper.rs", ""],
     ["app/tools/tool.rs", ""],
@@ -44,6 +47,8 @@ it("finds the Rust files no module declares", () => {
   expect(undeclaredRustFiles(files)).toEqual([
     "app/src/left_out.rs",
     "app/src/left_out/below_it.rs",
+    "app/src/named.rs",
+    "app/src/read.rs",
     "app/tests/unused/helper.rs",
   ]);
 });
@@ -58,6 +63,7 @@ it("a crate compiles every Rust file of the repository", () => {
     .filter((file) => file && existsSync(join(root, file)));
   expect(tracked.length).toBeGreaterThan(1000);
   const files = new Map(tracked.map((file) => [file, readFileSync(join(root, file), "utf8")]));
-  const hint = "Nothing compiles these files. Declare each one with `mod`, or delete it.";
+  const hint =
+    "No crate seems to compile these files. Declare each one with `mod`, or delete it if it is left over. If it is declared, teach rust-module-files.mjs how.";
   expect(undeclaredRustFiles(files), hint).toEqual([]);
 });
