@@ -74,6 +74,8 @@ const STOPPED: &str = "team_stopped";
 /// The membership log this device follows shows its person removed: the
 /// organization's keys and record are gone (D0 11).
 const REMOVED: &str = "team_removed";
+/// The workspace is gone by this device's own leave.
+const LEFT: &str = "team_left";
 /// The host sent a removal that its own membership log does not show, or a
 /// log that does not hold: it shows this device another membership. The
 /// workspace stays (D0 11).
@@ -94,6 +96,25 @@ const GIVE_BACK_TURN: Duration = if cfg!(test) {
 } else {
     Duration::from_secs(2)
 };
+
+/// Gives a host that went back what it lost, in turns, until nothing is left
+/// to give. The turns are taken again only for a decision newer than the one
+/// they began with: a host not reached, or one that answers and keeps
+/// nothing, ends this sender, and a later reading starts it again. Then the
+/// organization leaves `giving_back`, under its lock, unless a decision came
+/// meanwhile.
+fn give_back_until_done(device: &Device, kept: &Kept, giving_back: &Mutex<HashSet<String>>) {
+    loop {
+        let began = device.client.giving(kept);
+        give_back_turns(device, kept);
+        let mut giving = lock(giving_back);
+        let newer = device.client.giving(kept) != began;
+        if !newer || !device.client.gives_back(kept) {
+            giving.remove(kept.id());
+            return;
+        }
+    }
+}
 
 /// Turns of giving a host that went back what it lost, until nothing is left
 /// to give. Turns that gave nothing in a row, and calls that failed in a row,
@@ -839,6 +860,8 @@ pub struct TeamState {
     /// The organizations whose host this device gives back what it lost now,
     /// by id: one sender each (D0 4.7 rule 3).
     giving_back: Arc<Mutex<HashSet<String>>>,
+    /// The organizations this process left, by id.
+    left: Mutex<HashSet<String>>,
 }
 
 /// One call under way for an organization, until it is dropped.
@@ -911,6 +934,7 @@ impl TeamState {
             answers: super::join_record::Sent::default(),
             joins: super::join::JoinState::default(),
             giving_back: Arc::default(),
+            left: Mutex::default(),
         }
     }
 
@@ -924,15 +948,17 @@ impl TeamState {
             return;
         }
         let giving_back = Arc::clone(&self.giving_back);
-        std::thread::spawn(move || loop {
-            give_back_turns(&device, &kept);
-            // Decided while this sender was ending: it goes on.
-            let mut giving = lock(&giving_back);
-            if !device.client.gives_back(&kept) {
-                giving.remove(&organization);
-                return;
-            }
-        });
+        std::thread::spawn(move || give_back_until_done(&device, &kept, &giving_back));
+    }
+
+    /// This process left `organization`: its record is gone by its own leave.
+    pub(super) fn left_here(&self, organization: &str) {
+        lock(&self.left).insert(organization.to_owned());
+    }
+
+    /// Whether this process left `organization`.
+    fn left(&self, organization: &str) -> bool {
+        lock(&self.left).contains(organization)
     }
 
     /// Starts giving a host that went back what it lost, when a reading of
@@ -2546,11 +2572,15 @@ async fn watch<R: Runtime>(
                             Ok(Reading::Removed) => Some(REMOVED),
                             Ok(Reading::Conflict { .. }) => Some(CONFLICT),
                             // Another reading found the removal first and
-                            // dropped the record (K2's review of #1773).
+                            // dropped the record (K2's review of #1773); or
+                            // this process left it.
                             Err(Failed {
                                 error: ClientError::Record(RecordError::Missing),
                                 ..
-                            }) => Some(REMOVED),
+                            }) => Some(match state.left(organization_id.as_str()) {
+                                true => LEFT,
+                                false => REMOVED,
+                            }),
                             _ => None,
                         };
                         if let Some(code) = code {

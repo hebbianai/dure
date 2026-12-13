@@ -130,11 +130,14 @@ impl KeptLog {
     /// Keeps `entries`, the app's own history from where a host's parted
     /// from it, beside the log in place of the one before: the next lesson
     /// saves them with the cut that leaves them.
-    pub(super) fn set_aside(&mut self, entries: Vec<LogEntry>) {
-        if !entries.is_empty() && self.beside != entries {
+    /// Says whether they took the place of another history.
+    pub(super) fn set_aside(&mut self, entries: Vec<LogEntry>) -> bool {
+        let other = !entries.is_empty() && self.beside != entries;
+        if other {
             self.beside = entries;
             self.beside_changed = true;
         }
+        other
     }
 
     /// Takes on what this process held past what the chain holds: entries

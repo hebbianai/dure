@@ -374,6 +374,12 @@ pub enum SendBack {
 }
 
 impl DeviceClient {
+    /// The number of the decision that gives the host something now, or 0.
+    pub fn giving(&self, kept: &Kept) -> u64 {
+        self.followed(kept)
+            .map_or(0, |followed| lock(&followed).giving())
+    }
+
     /// Whether the newest decision about a host that went back still has
     /// entries to give it.
     pub fn gives_back(&self, kept: &Kept) -> bool {
@@ -403,22 +409,24 @@ impl DeviceClient {
         let followed = self.followed(kept)?;
         let organization = &kept.joined().organization;
         let (decision, batch) = {
-            let followed = lock(&followed);
+            let mut followed = lock(&followed);
             let Some(sending) = followed.sending() else {
                 return Ok(SendBack::Done);
             };
+            let (decision, not_before) = (sending.decision, sending.not_before);
             let batch: Vec<_> = sending
                 .to_give(organization)
                 .take(MAX_SEND)
                 .cloned()
                 .collect();
             if batch.is_empty() {
+                followed.nothing_left();
                 return Ok(SendBack::Done);
             }
-            if now < sending.not_before {
-                return Ok(SendBack::Wait(sending.not_before - now));
+            if now < not_before {
+                return Ok(SendBack::Wait(not_before - now));
             }
-            (sending.decision, batch)
+            (decision, batch)
         };
         let mut sent = 0;
         for give in batch {
@@ -465,9 +473,16 @@ impl DeviceClient {
                 Err(failed) => match refusal(&failed) {
                     // For now only, or not answered: the next turn tries it.
                     Some(Refusal::Busy { .. } | Refusal::DiskLow) | None => return Err(failed),
-                    // Each member gives a host only so many to keep beside.
+                    // Each member gives a host only so many to keep beside: none
+                    // of this history goes any more.
                     Some(Refusal::Limited { .. }) if seq.is_none() => {
-                        lock(&followed).refused_aside(decision);
+                        lock(&followed).refused_aside(decision, hash, true);
+                        return Ok(SendBack::Stopped);
+                    }
+                    // An entry it will not keep beside its log does not go
+                    // again for this history.
+                    Some(_) if seq.is_none() => {
+                        lock(&followed).refused_aside(decision, hash, false);
                         return Ok(SendBack::Stopped);
                     }
                     // Anything else the host answers this entry the same

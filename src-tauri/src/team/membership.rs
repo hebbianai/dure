@@ -88,6 +88,12 @@ pub(super) struct Followed {
     /// host's newest entry, how many entries it keeps beside its log, and
     /// the newest of `own`. While they stay the same, so does the decision.
     decided_on: Option<(LogHead, usize, LogHead)>,
+    /// Entries of the history beside the log that the host refused to keep:
+    /// they do not go again for that history.
+    refused_beside: HashSet<EntryHash>,
+    /// The host keeps no more of that history from this member: nothing
+    /// more of it goes.
+    aside_refused: bool,
 }
 
 impl Followed {
@@ -189,18 +195,45 @@ impl Followed {
     pub(super) fn stop(&mut self, decision: u64) {
         if self.sending_of(decision).is_some() {
             self.sending = None;
+            self.nothing_left();
         }
     }
 
-    /// The host keeps no more beside its log from this member.
-    pub(super) fn refused_aside(&mut self, decision: u64) {
+    /// Nothing is left to give: the person is told it is not given now.
+    pub(super) fn nothing_left(&mut self) {
+        if let Some(restored) = self.restored.as_mut() {
+            restored.sending = false;
+        }
+        if self.restored.as_ref() == Some(&Restored::default()) {
+            self.restored = None;
+        }
+    }
+
+    /// The host refused to keep `entry` beside its log: it does not go again
+    /// for this history. `limited`: it keeps no more of it from this member
+    /// at all, and the person is told.
+    pub(super) fn refused_aside(&mut self, decision: u64, entry: Option<EntryHash>, limited: bool) {
         if self.sending_of(decision).is_none() {
             return;
         }
-        self.stop(decision);
-        if let Some(restored) = self.restored.as_mut() {
+        self.refused_beside.extend(entry);
+        if limited {
+            self.aside_refused = true;
+            let restored = self.restored.get_or_insert_with(Restored::default);
             restored.set_aside_refused = true;
         }
+        self.stop(decision);
+    }
+
+    /// The number of the decision that gives the host something now.
+    pub(super) fn giving(&self) -> u64 {
+        self.decision()
+    }
+
+    /// How many entries the host keeps beside its log this app holds.
+    #[cfg(test)]
+    pub(super) fn host_beside_len(&self) -> usize {
+        self.host_beside.len()
     }
 
     /// Takes what a reading decided about a host that went back. What was
@@ -411,6 +444,17 @@ struct Pages {
     key_use: Option<Use>,
 }
 
+/// Whether `entry` gives a name longer than the core takes in a log or
+/// beside it (`Change::is_too_long` in the core).
+fn too_long(entry: &LogEntry) -> bool {
+    match &entry.statement.change {
+        Change::Member { member, .. } => {
+            member.display_name.len() > dure_team::conversation::MAX_NAME_BYTES
+        }
+        _ => false,
+    }
+}
+
 /// What the history the app left last, kept beside `body`'s log, lost on
 /// that log: told again after a start, and after a reading took entries
 /// while it is told.
@@ -586,6 +630,8 @@ impl DeviceClient {
             beside_read,
             host_beside,
             decided_on,
+            refused_beside,
+            aside_refused,
             ..
         } = &mut *followed;
         let keeping = Keeping {
@@ -683,8 +729,12 @@ impl DeviceClient {
             let decision = compared.decide();
             if let Decided::Parted { set_aside, .. } = &decision {
                 // Kept beside the log this app follows now, and saved with the
-                // cut; the host gets those it does not keep yet.
-                chain.body.set_aside(set_aside.clone());
+                // cut; the host gets those it does not keep yet. What it
+                // refused of another history no longer counts.
+                if chain.body.set_aside(set_aside.clone()) {
+                    refused_beside.clear();
+                    *aside_refused = false;
+                }
             }
             // A move onto another history is decided again until it is saved.
             *decided_on = on.filter(|_| !matches!(decision, Decided::Parted { .. }));
@@ -929,15 +979,19 @@ impl DeviceClient {
             }
             // The app's own entries set aside that the host does not keep
             // yet go to it, whatever was decided, also after a start.
+            // Not what it refused, nor anything once it keeps no more from
+            // this member.
             let organization = &joined.organization;
             let pending: Vec<LogEntry> = followed
                 .kept
                 .body
                 .beside
                 .iter()
+                .filter(|_| !followed.aside_refused)
                 .filter(|entry| {
                     entry.hash(organization).is_some_and(|hash| {
                         !followed.host_beside.contains(&hash)
+                            && !followed.refused_beside.contains(&hash)
                             && followed.log.hash_at(entry.statement.seq) != Some(hash)
                     })
                 })
@@ -1057,6 +1111,9 @@ impl DeviceClient {
             let room = MAX_BESIDE.saturating_sub(beside_after as usize + pages.beside.len());
             let fresh: Vec<LogEntry> = beside
                 .iter()
+                // None longer than the core takes: every other part of an
+                // entry has a bound by its type.
+                .filter(|entry| !too_long(entry))
                 .filter(|entry| {
                     entry
                         .hash(organization)
@@ -1457,6 +1514,8 @@ impl DeviceClient {
             beside_read: 0,
             host_beside: HashSet::new(),
             decided_on: None,
+            refused_beside: HashSet::new(),
+            aside_refused: false,
         }));
         logs.insert(kept.id().to_owned(), Arc::clone(&followed));
         Ok(followed)

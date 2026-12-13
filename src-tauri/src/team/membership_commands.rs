@@ -60,6 +60,7 @@ pub(super) async fn leave<R: Runtime>(
             .client
             .leave(&kept, now_ms(), &client_id)
             .map_err(|failed| standing(&device, &kept, failed))?;
+        state.left_here(organization.as_str());
         Ok(())
     })
     .await

@@ -640,6 +640,11 @@ fn a_host_that_keeps_nothing_it_is_given_ends_the_sending() {
     assert!(give_back(&again, kept, 6));
     assert_eq!(host.changes(), [Asked::Extend(4), Asked::Extend(5)]);
     assert_eq!(host.log(), organization.log[..3]);
+    // Nothing is given now, and the person is not told it is.
+    assert!(again
+        .restored(kept)
+        .unwrap()
+        .is_none_or(|told| !told.sending));
 
     // So too for what is set aside beside its log.
     let (organization, host, _) = another_at_four();
@@ -810,4 +815,62 @@ fn a_lost_change_made_again_is_told_no_more() {
     assert_eq!(app.follow(&kept), Ok(Reading::Read { head: 5 }));
     let told = app.restored(&kept).unwrap();
     assert!(told.is_none_or(|told| told.lost.iter().all(|lost| lost.person.handle != "mina")));
+}
+
+/// The lead's recheck of #1773, 1: entries a host refuses to keep beside its
+/// log do not go again for that history; once it keeps no more from this
+/// member, nothing more goes, and the person is told.
+#[test]
+fn what_a_host_will_not_keep_beside_its_log_does_not_go_again() {
+    let (organization, host, _) = another_at_four();
+    let kept = &organization.member.kept;
+    host.refuse_keep(dure_team::host::Refusal::Limited {
+        limit: dure_team::id::LimitKind::new("member.superseded").unwrap(),
+        digest: false,
+        until_ms: None,
+    });
+    let app = on(&organization.member, &host);
+    assert_eq!(app.follow(kept), Ok(Reading::Read { head: 4 }));
+    assert!(give_back(&app, kept, 6));
+    assert_eq!(host.changes(), [Asked::KeepBeside(4)]);
+    let told = app.restored(kept).unwrap().unwrap();
+    assert!(told.set_aside_refused && !told.sending);
+    assert_eq!(app.follow(kept), Ok(Reading::Read { head: 4 }));
+    assert_eq!(app.send_back(kept, later()), Ok(SendBack::Done));
+    assert!(host.changes().is_empty());
+}
+
+/// The lead's recheck, 3: an entry beside the log longer than the core
+/// takes is not held, whatever a host serves.
+#[test]
+fn an_entry_beside_the_log_longer_than_the_core_takes_is_not_held() {
+    let organization = Organization::new();
+    let two = organization.log.clone();
+    let newest = two.last().unwrap();
+    let long = organization.signed_by(
+        &organization.owner.1,
+        *organization.owner.1.person(),
+        LogHead {
+            seq: 2,
+            hash: newest.hash(organization.id()).unwrap(),
+        },
+        Change::Member {
+            by: principal(OWNER),
+            member: dure_team::identity::Member {
+                principal: principal("prn-long"),
+                person_key: PublicKey::from_bytes([88; 32]).unwrap(),
+                role: dure_team::id::RoleName::new("organization.member").unwrap(),
+                handle: dure_team::id::Handle::new("long").unwrap(),
+                display_name: "x".repeat(dure_team::conversation::MAX_NAME_BYTES + 1),
+            },
+        },
+    );
+    let short = another_after(&organization, &two);
+    let host = LogHost::new(organization.id(), &two, 50);
+    host.keep(&[long, short]);
+    let kept = &organization.member.kept;
+    let app = on(&organization.member, &host);
+    assert_eq!(app.follow(kept), Ok(Reading::Read { head: 2 }));
+    let followed = app.followed(kept).unwrap();
+    assert_eq!(super::super::lock(&followed).host_beside_len(), 1);
 }

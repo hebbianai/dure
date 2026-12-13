@@ -45,6 +45,10 @@ struct Hosted {
     repeats_beside: std::sync::atomic::AtomicBool,
     /// Refuses every `extend_log` so.
     refuses_extend: Mutex<Option<Refusal>>,
+    /// Refuses every `keep_superseded` so.
+    refuses_keep: Mutex<Option<Refusal>>,
+    /// Is not reached at all.
+    unreachable: std::sync::atomic::AtomicBool,
     changes: Mutex<Vec<Asked>>,
 }
 
@@ -64,6 +68,8 @@ impl LogHost {
             keeps_nothing: std::sync::atomic::AtomicBool::new(false),
             repeats_beside: std::sync::atomic::AtomicBool::new(false),
             refuses_extend: Mutex::default(),
+            refuses_keep: Mutex::default(),
+            unreachable: std::sync::atomic::AtomicBool::new(false),
             changes: Mutex::default(),
         }))
     }
@@ -101,6 +107,16 @@ impl LogHost {
     /// From now on it refuses every `extend_log` with `refusal`.
     pub(super) fn refuse_extend(&self, refusal: Refusal) {
         *self.0.refuses_extend.lock().unwrap() = Some(refusal);
+    }
+
+    /// From now on it refuses every `keep_superseded` with `refusal`.
+    pub(super) fn refuse_keep(&self, refusal: Refusal) {
+        *self.0.refuses_keep.lock().unwrap() = Some(refusal);
+    }
+
+    /// From now on it is not reached at all.
+    pub(super) fn go_away(&self) {
+        self.0.unreachable.store(true, Ordering::SeqCst);
     }
 
     /// Keeps `entries` beside its log, as apps gave them.
@@ -240,6 +256,12 @@ impl LogHost {
 
 impl Calls for LogHost {
     fn query(&self, host: &TeamHost, sign: Signer<'_>, query: &[u8]) -> Called {
+        if self.0.unreachable.load(Ordering::SeqCst) {
+            return Called {
+                opened: None,
+                ended: Err(HubClientError::Unreachable("gone".into())),
+            };
+        }
         let opened = self.opened(host, sign);
         let asked: ToHost<Query> = serde_json::from_slice(query).unwrap();
         let ToHost::Query {
@@ -274,6 +296,12 @@ impl Calls for LogHost {
         command: &[u8],
         _: &[u8],
     ) -> Called {
+        if self.0.unreachable.load(Ordering::SeqCst) {
+            return Called {
+                opened: None,
+                ended: Err(HubClientError::Unreachable("gone".into())),
+            };
+        }
         let opened = self.opened(host, sign);
         let asked: ToHost<Command> = serde_json::from_slice(command).unwrap();
         let ToHost::Command { document, .. } = asked else {
@@ -291,8 +319,13 @@ impl Calls for LogHost {
             Command::KeepSuperseded { entry } => {
                 let seq = entry.statement.seq;
                 self.0.changes.lock().unwrap().push(Asked::KeepBeside(seq));
-                self.keep_beside(*entry);
-                Ok(())
+                match self.0.refuses_keep.lock().unwrap().clone() {
+                    Some(refusal) => Err(refusal),
+                    None => {
+                        self.keep_beside(*entry);
+                        Ok(())
+                    }
+                }
             }
             other => panic!("not a change of the log: {other:?}"),
         };

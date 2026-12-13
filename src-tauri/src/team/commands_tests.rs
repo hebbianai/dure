@@ -2250,3 +2250,31 @@ fn a_sender_whose_reading_finds_the_device_removed_ends() {
         .unwrap()
         .is_none());
 }
+
+/// The lead's recheck of #1773, 8: a sender whose host is not reached ends
+/// after its tries, and leaves its place for a later reading.
+#[test]
+fn a_sender_whose_host_is_not_reached_ends() {
+    use super::super::log_host::LogHost;
+    let mut organization = Organization::new();
+    let mina = *organization.owner.1.device();
+    organization.certify("prn-mina", mina, "organization.member", "mina");
+    let kept = organization.member.kept.clone();
+    let host = LogHost::new(organization.id(), &organization.log, 50);
+    let device = Device {
+        client: DeviceClient::with_calls(
+            organization.member.organizations.clone(),
+            Box::new(host.clone()),
+        ),
+        organizations: organization.member.organizations.clone(),
+    };
+    device.client.follow(&kept).unwrap();
+    host.put_back(&organization.log[..2]);
+    assert!(device.client.follow(&kept).is_ok());
+    assert!(device.client.gives_back(&kept));
+    host.go_away();
+    let giving_back =
+        std::sync::Mutex::new(std::collections::HashSet::from([kept.id().to_owned()]));
+    give_back_until_done(&device, &kept, &giving_back);
+    assert!(super::super::lock(&giving_back).is_empty());
+}
