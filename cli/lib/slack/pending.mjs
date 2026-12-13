@@ -1,6 +1,6 @@
 import { presentPendingAnswer } from "../contracts/agent-pending-presentation.mjs";
 import { slackKey } from "./event.mjs";
-import { canAnswerQuestions, pendingMessage, pendingModal, pendingPresentation, pendingSubmission } from "./pending-view.mjs";
+import { canAllow, canAnswerQuestions, pendingMessage, pendingModal, pendingPresentation, pendingSubmission } from "./pending-view.mjs";
 
 /** Pending entries are display snapshots and exact answer delivery targets.
  * The conversation authority alone accepts answers and resolves requests. */
@@ -65,7 +65,7 @@ export class SlackPendingRequests {
       if (!result.answer) return { response: { response_action: "errors", errors: result.errors } };
       answer = result.answer;
     } else {
-      if (action.action_id === "dure.pending.allow" && entry.presentation.kind !== "permission") return {};
+      if (action.action_id === "dure.pending.allow" && !canAllow(entry.presentation)) return {};
       answer = { decision: action.action_id === "dure.pending.allow" ? "allow" : "deny" };
     }
     const sourceId = submission ? payload.view.id : action.action_ts;

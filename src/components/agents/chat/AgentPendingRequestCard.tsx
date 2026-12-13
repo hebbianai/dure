@@ -536,7 +536,9 @@ function RequestCard({
 							>
 								{planApproval
 									? t("agents.chat.planApprove")
-									: t("agents.chat.allow")}
+									: permission.allowScope === "turn"
+										? t("agents.chat.allowForTurn")
+										: t("agents.chat.allow")}
 							</Button>
 						)}
 					</div>

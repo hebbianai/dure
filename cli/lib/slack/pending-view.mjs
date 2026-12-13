@@ -12,10 +12,31 @@ const sections = (text) => {
 };
 const button = (action, label, key) => ({ type: "button", action_id: `dure.pending.${action}`, text: plain(label), value: key });
 
+/** The longest request that a message shows whole, in characters. */
+const MAX_REQUEST_CHARACTERS = 12_000;
+const EMOJI = String.raw`\p{Extended_Pictographic}(?:️|\p{Emoji_Modifier})?`;
+// Controls, formats, blanks but the ordinary one, and what a font leaves out.
+// Such a character inside an emoji is part of what is drawn.
+const NOT_DRAWN = new RegExp(String.raw`(${EMOJI}(?:‍${EMOJI})*|[0-9#*]️⃣)|(?![ \n])[\p{C}\p{Z}\p{Default_Ignorable_Code_Point}⠀￼]`, "gu");
+/** Writes a character that Slack would not draw as its code. */
+const drawn = (text) => text.replace(NOT_DRAWN, (found, emoji) => emoji ?? `\\u{${found.codePointAt(0).toString(16)}}`);
+
+function permissionText({ permission, toolName, input }) {
+  return drawn([permission.title ?? "Permission requested", permission.title?.includes(toolName) ? undefined : toolName,
+    permission.description, permission.blockedPath, permission.decisionReason,
+    input === undefined ? undefined : JSON.stringify(input, null, 2)].filter(Boolean).join("\n\n"));
+}
+
+/** Whether the message shows everything that Allow would allow. */
+export function canAllow(presentation) {
+  return presentation.permission?.whole === true && Array.from(permissionText(presentation)).length <= MAX_REQUEST_CHARACTERS;
+}
+
 export function pendingPresentation(request) {
   if (request.kind === "question") return { kind: request.kind, questions: parsePendingQuestions(request.payload) };
   const permission = parsePendingPermissionPresentation(request.payload);
-  return { kind: request.kind, permission, input: request.payload?.input };
+  const toolName = request.payload?.toolName;
+  return { kind: request.kind, permission, ...(typeof toolName === "string" ? { toolName } : {}), input: request.payload?.input };
 }
 
 export function canAnswerQuestions(presentation) {
@@ -28,8 +49,8 @@ export function pendingMessage(entry, attempts) {
   const { permission, questions } = presentation;
   let body;
   if (isPermission) {
-    body = [permission.title ?? "Permission requested", permission.description, permission.blockedPath, permission.decisionReason,
-      presentation.input === undefined ? undefined : JSON.stringify(presentation.input, null, 2)].filter(Boolean).join("\n\n");
+    const characters = Array.from(permissionText(presentation));
+    body = characters.length > MAX_REQUEST_CHARACTERS ? `${characters.slice(0, MAX_REQUEST_CHARACTERS).join("")}…` : characters.join("");
   } else {
     body = questions?.map((question) => [question.question, ...question.options.map((option) =>
       `• ${option.label}${option.description ? ` — ${option.description}` : ""}`)].join("\n")).join("\n\n") ??
@@ -56,11 +77,15 @@ export function pendingMessage(entry, attempts) {
     const actor = latest.message.userName ?? latest.message.userId;
     status.push(`The answer from ${actor} could not be delivered.${entry.resolved || delivered ? "" : " You can answer again."}`);
   } else if (!delivered && !entry.completion && entry.resolved) status.push("This request is no longer pending.");
+  const open = !entry.resolved && !delivered && !entry.completion;
+  if (open && isPermission && !canAllow(presentation)) status.push("This may not be the whole request. To allow it, answer in Dure.");
   const text = [body, ...status, !entry.resolved && !delivered && !isPermission && questions?.some((question) => question.isSecret) ? "Sensitive answers cannot be collected here. You can decline this request." : undefined].filter(Boolean).join("\n\n");
   const blocks = sections(text);
-  if (!entry.resolved && !delivered && !entry.completion) {
+  if (open) {
     const elements = [button("deny", isPermission ? "Deny" : "Decline", key)];
-    if (isPermission) elements.push(button("allow", "Allow once", key));
+    if (isPermission) {
+      if (canAllow(presentation)) elements.push(button("allow", permission.allowScope === "turn" ? "Allow for this turn" : "Allow once", key));
+    }
     else if (canAnswerQuestions(presentation)) elements.push(button("open", "Answer", key));
     blocks.push({ type: "actions", elements });
   }

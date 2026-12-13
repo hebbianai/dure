@@ -386,7 +386,8 @@ pub(super) fn pending_draft(
     let (kind, payload) = if method == "confirm" {
         (
             AgentPendingRequestKindV1::Permission,
-            json!({"presentation":{"title":request.get("title"),"description":request.get("message")},"providerRequest":request}),
+            // The question is all that Pi asks.
+            json!({"presentation":{"title":request.get("title"),"description":request.get("message"),"whole":true},"providerRequest":request}),
         )
     } else {
         let options = match method {
@@ -536,6 +537,10 @@ mod tests {
         assert_eq!(
             pending.payload.pointer("/presentation/description"),
             Some(&json!("Provider context"))
+        );
+        assert_eq!(
+            pending.payload.pointer("/presentation/whole"),
+            Some(&json!(true))
         );
         assert_eq!(
             pending_answer(&confirm, &json!({"decision":"allow"})).unwrap(),

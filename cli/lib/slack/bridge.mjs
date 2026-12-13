@@ -226,7 +226,8 @@ export class SlackBridge {
     if (!thread.agentId) return;
     try {
       const page = await this.conversation(thread);
-      if (!page.native) await this.pending.sync(thread, page);
+      // An agent that works in its terminal now has no request of its chat open.
+      await this.pending.sync(thread, page.native ? {} : page);
       for (const row of page.rows) await this.publish(thread, row.item);
       await this.publishGoal(thread, page.goal);
       if (page.native) {

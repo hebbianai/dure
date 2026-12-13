@@ -35,12 +35,14 @@ use crate::provider_turn_settings::ProviderTurnSettings;
 mod commands;
 mod events;
 mod history;
+mod pending;
 mod projection;
 
 /// Why a Codex turn failed, by the app-server's own error enum; the native
 /// terminal driver reads it too.
 pub(crate) use projection::turn_failure_reason;
 
+use pending::*;
 use projection::*;
 
 const PENDING_RESOLUTION_TIMEOUT: Duration = Duration::from_secs(4);
@@ -407,80 +409,6 @@ where
     }
 }
 
-fn is_mcp_tool_approval(params: &Value) -> bool {
-    params
-        .pointer("/_meta/codex_approval_kind")
-        .and_then(Value::as_str)
-        == Some("mcp_tool_call")
-}
-
-fn normalized_pending_payload(method: &str, id: &Value, params: &Value) -> Value {
-    let provider_request = json!({ "id": id, "method": method, "params": params });
-    if method == "item/tool/requestUserInput" {
-        let questions = params
-            .get("questions")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .map(|question| {
-                let options = question
-                    .get("options")
-                    .filter(|options| options.is_array())
-                    .cloned()
-                    .unwrap_or_else(|| json!([]));
-                json!({
-                    "id": question.get("id"),
-                    "header": question.get("header"),
-                    "question": question.get("question"),
-                    "multiSelect": false,
-                    "allowOther": question.get("isOther").and_then(Value::as_bool).unwrap_or(false),
-                    "isSecret": question.get("isSecret").and_then(Value::as_bool).unwrap_or(false),
-                    "options": options,
-                })
-            })
-            .collect::<Vec<_>>();
-        return json!({ "input": { "questions": questions }, "providerRequest": provider_request });
-    }
-    let mcp_tool_approval =
-        method == "mcpServer/elicitation/request" && is_mcp_tool_approval(params);
-    let description = params
-        .get("message")
-        .filter(|_| mcp_tool_approval)
-        .and_then(Value::as_str)
-        .or_else(|| params.get("reason").and_then(Value::as_str));
-    let description = description.or_else(|| params.get("command").and_then(Value::as_str));
-    let blocked_path = params
-        .get("cwd")
-        .and_then(Value::as_str)
-        .or_else(|| params.get("grantRoot").and_then(Value::as_str));
-    let mut payload = json!({
-        "presentation": {
-            "description": description,
-            "blockedPath": blocked_path,
-        },
-        "providerRequest": provider_request,
-    });
-    if mcp_tool_approval
-        && let Some(meta) = payload
-            .pointer_mut("/providerRequest/params/_meta")
-            .and_then(Value::as_object_mut)
-        && let Some(input) = meta.remove("tool_params")
-    {
-        // Move arguments into the common presentation without growing the bounded payload.
-        payload["input"] = input;
-    }
-    if method == "item/commandExecution/requestApproval"
-        && let Some(route) = payload
-            .pointer_mut("/providerRequest/params")
-            .and_then(Value::as_object_mut)
-        && route.get("command").is_some_and(Value::is_string)
-        && let Some(command) = route.remove("command")
-    {
-        payload["input"] = json!({ "command": command });
-    }
-    payload
-}
-
 /// The provider-owned conversation title ("thread name" in codex UIs) rides
 /// the timeline as durable evidence; pane headers and the Spaces navigator
 /// read the newest value. The agent name stays the only user-renamable
@@ -585,7 +513,7 @@ fn pending_response(
                     }
                 }
             }
-            Ok(json!({ "permissions": permissions, "scope": "turn" }))
+            Ok(json!({ "permissions": permissions, "scope": PERMISSION_GRANT_SCOPE }))
         }
         "item/tool/requestUserInput" => {
             let submitted = answer.get("answers").and_then(Value::as_object);

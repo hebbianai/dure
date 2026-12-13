@@ -142,6 +142,7 @@ export const agents: Record<string, string> = {
 	"agents.catalog.chatRuntimeVersion": "此 Chat 运行的是 {program} {running}",
 	"agents.chat.allow": "允许一次",
 	"agents.chat.allowAlways": "始终允许",
+	"agents.chat.allowForTurn": "本回合内允许",
 	"agents.chat.answerPlaceholder": "输入回答",
 	"agents.chat.attachmentRemove": "移除附件",
 	"agents.chat.attachmentRemoteUnavailable":

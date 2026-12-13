@@ -142,6 +142,7 @@ export const agents: Record<string, string> = {
 	"agents.catalog.chatRuntimeVersion": "このChatは {program} {running} で動作しています",
 	"agents.chat.allow": "今回のみ許可",
 	"agents.chat.allowAlways": "常に許可",
+	"agents.chat.allowForTurn": "このターン中は許可",
 	"agents.chat.answerPlaceholder": "回答を入力",
 	"agents.chat.attachmentRemove": "添付を削除",
 	"agents.chat.attachmentRemoteUnavailable":

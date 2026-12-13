@@ -11,6 +11,8 @@ export function parsePendingPermissionPresentation(payload) {
   return {
     ...(title ? { title } : {}), ...(description ? { description } : {}),
     ...(blockedPath ? { blockedPath } : {}), ...(decisionReason ? { decisionReason } : {}),
+    ...(presentation?.whole === true ? { whole: true } : {}),
+    ...(presentation?.allowScope === "turn" ? { allowScope: "turn" } : {}),
   };
 }
 
