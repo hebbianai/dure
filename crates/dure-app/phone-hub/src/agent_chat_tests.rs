@@ -471,11 +471,9 @@ fn tool_inputs_and_reasoning_never_cross() {
     );
     let encoded = encoded.to_string();
     assert_eq!(encoded.matches(SECRET).count(), 1, "{encoded}");
-    for private in [
-        "secret output",
-        "private thoughts",
-        "Claude wants to run",
-    ] {
+    // The command's path, but not the blocked path beside it.
+    assert_eq!(encoded.matches("/home/someone").count(), 1, "{encoded}");
+    for private in ["secret output", "private thoughts", "Claude wants to run"] {
         assert!(!encoded.contains(private), "{private} crossed: {encoded}");
     }
     let timeline = shown(result);
