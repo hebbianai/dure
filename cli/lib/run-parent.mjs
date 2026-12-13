@@ -1,6 +1,6 @@
 import { backendProfileId, matchingAgents } from "./client-registry.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
-import { callerAgentClaim } from "./contracts/caller-session.mjs";
+import { callerClaim } from "./contracts/caller-agent-environment.mjs";
 import {
   AGENT_SPAWN_PARENT_AGENT_CAPABILITY,
   AGENT_SPAWN_PARENT_CLAIM_CAPABILITY,
@@ -24,9 +24,9 @@ function fail(code, message) {
 }
 
 /** The calling agent as a parent is named when reading its Runs: its Agent,
- * or its exact Session. */
+ * or its exact Session (callerClaim). */
 export function callerParent(environment = process.env) {
-  const claim = callerAgentClaim(environment);
+  const claim = callerClaim(environment);
   return claim && reportedSpawnParent(claim);
 }
 
@@ -145,7 +145,7 @@ export function resolveRunParent({
     }
     return { parent, source: "explicit" };
   }
-  const caller = callerAgentClaim(environment);
+  const caller = callerClaim(environment);
   // The Hmux Session or Agent in this environment belongs to this machine's
   // backend, so it is a parent only for Runs on the local backend.
   if (!caller || !localBackend(backend)) return { parent: undefined, source: "none" };
