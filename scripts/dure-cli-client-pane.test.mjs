@@ -394,6 +394,25 @@ describe("Dure connected-client SSH host registration", () => {
     expect(fixture.requests[0].body.keyPath).toBe(resolve(keyPath));
   });
 
+  it("says the app keeps the host list when no app is running", async () => {
+    const fixture = isolatedHome();
+    const result = await runCli(["client", "host", "add", "ec2-106", "--json"], fixture.environment);
+    expect(result.code).toBe(2);
+    const { error } = JSON.parse(result.stderr);
+    expect(error.code).toBe("client_unavailable");
+    expect(error.message).toContain("Dure keeps SSH hosts in its desktop app: open the Dure app on this computer");
+    expect(error.message).not.toContain("inspect the original delivery");
+  });
+
+  it("says to open the app when it runs without the window that keeps the list", async () => {
+    const fixture = await fixtureClient(() => ({ status: 503,
+      body: { ok: false, error: { code: "frontend_unavailable", message: "Dure window main is unavailable" } } }), ["ssh_hosts.add_v1"]);
+    const result = await runCli(["client", "host", "add", "ec2-106", "--json"], fixture.environment);
+    expect(result.code).toBe(2);
+    expect(JSON.parse(result.stderr).error).toMatchObject({ code: "frontend_unavailable",
+      message: expect.stringMatching(/^Dure window main is unavailable\. Dure keeps SSH hosts in its desktop app/) });
+  });
+
   it("does not report an unpersisted host as registered", async () => {
     const fixture = await fixtureClient(() => ({ status: 200,
       body: { ok: true, registration: { ...registration, persisted: false } } }), ["ssh_hosts.add_v1"]);
@@ -844,6 +863,23 @@ describe("Dure connected-client pane CLI", () => {
       }
     },
   );
+
+  it("gives the caller's advice for the codes it names and the general advice otherwise", async () => {
+    const advice = { client_unavailable: "Open the app that keeps it.", ssh_host_not_found: "Add it first." };
+    const refusing = (code) => async () => new Response(JSON.stringify({ ok: false, error: { code, message: "Refused" } }));
+    const request = (descriptor, options = {}) => requestAppControl({ descriptor, path: "/ssh/hosts/get", ...options })
+      .catch((failure) => failure);
+
+    const missing = await request(null, { advice });
+    expect(missing).toMatchObject({ code: "client_unavailable",
+      message: "No connected Dure client was found. The Dure app must be running. Open the app that keeps it." });
+    const descriptor = { port: 43210, token: "fixture-token" };
+    expect((await request(descriptor, { advice, fetchImpl: refusing("ssh_host_not_found") })).message)
+      .toBe("Refused. Add it first.");
+    // A code the app sends is not looked up on the object's prototype.
+    expect((await request(descriptor, { advice, fetchImpl: refusing("constructor") })).message).toBe("Refused");
+    expect((await request(null)).message).toContain("inspect the original delivery before resending");
+  });
 
   it("points to dure diagnostics when the descriptor says the listener gave up", async () => {
     const localApi = { state: "failed", restarts: 3, consecutiveFailures: 12, skippedProbes: 0,

@@ -44,6 +44,7 @@ fn fresh_observation_projects_only_the_matching_host_generation() {
                 turn_completed_count: "1".into(),
                 program_status: None,
                 background_work: false,
+                scheduled_only: false,
                 held_prompts: None,
                 turn_failure: None,
                 startup_gate: None,

@@ -11,7 +11,8 @@
 
 use crate::{
     ConversationTurnRole, MAX_RECORD_IMAGE_BYTES, ProviderTranscriptAttachment,
-    ProviderTranscriptEntry, TranscriptImage, transcript_record_images_within,
+    ProviderTranscriptEntry, TranscriptEntryOrigin, TranscriptImage,
+    transcript_record_images_within,
 };
 use dure_hub_protocol::conversation::{
     ConversationEntry, ConversationImage, ConversationRefusal, ConversationRole,
@@ -21,10 +22,18 @@ use std::path::Path;
 
 /// One message as the phone reads it: the words as the provider wrote them,
 /// `[Image #N]` tokens included, and the images the person attached, by
-/// reference.
+/// reference. The phone's shape has no place for the provider's summary of a
+/// compacted conversation, which nobody said: it keeps the command the person
+/// typed for it, and is `None` without one.
 #[must_use]
-pub fn conversation_entry(entry: ProviderTranscriptEntry) -> ConversationEntry {
-    ConversationEntry {
+pub fn conversation_entry(entry: ProviderTranscriptEntry) -> Option<ConversationEntry> {
+    let entry = match entry.origin {
+        Some(TranscriptEntryOrigin::ConversationSummary { command, .. }) => {
+            ProviderTranscriptEntry::new(ConversationTurnRole::User, command?, Vec::new())
+        }
+        _ => entry,
+    };
+    Some(ConversationEntry {
         role: match entry.role {
             ConversationTurnRole::User => ConversationRole::User,
             ConversationTurnRole::Agent => ConversationRole::Agent,
@@ -46,7 +55,7 @@ pub fn conversation_entry(entry: ProviderTranscriptEntry) -> ConversationEntry {
                 },
             })
             .collect(),
-    }
+    })
 }
 
 /// The images of the person's message whose record starts at byte `record`

@@ -38,24 +38,58 @@ describe("observeDureBackendRelease", () => {
 		});
 	});
 
-	it("reads a profile without the release capability as a backend from before the report", async () => {
-		const invoke = vi.fn(async () => {
-			throw {
-				code: "backend_transport_capability_missing",
-				message: "the selected backend does not declare a required capability",
-				details: { capability: "backend.release.v1" },
-			};
-		});
+	it("pings a profile without the release capability to learn whether its backend answers", async () => {
+		const missing = {
+			code: "backend_transport_capability_missing",
+			message: "the selected backend does not declare a required capability",
+			details: { capability: "backend.release.v1" },
+		};
+		const answers = answering({ schemaVersion: 1, status: "ready" });
+		const invoke = vi.fn(
+			async (_command: string, arguments_: Record<string, unknown>) => {
+				if (arguments_.operation === "backend.release") throw missing;
+				return answers();
+			},
+		);
 
 		await expect(observeDureBackendRelease(authority, invoke)).resolves.toEqual(
 			{ state: "unreported" },
 		);
+		expect(invoke).toHaveBeenLastCalledWith("dure_backend_request", {
+			route: { kind: "exact", authority },
+			operation: "backend.ping",
+			body: { schemaVersion: 1 },
+		});
+
+		const silent = vi.fn(
+			async (_command: string, arguments_: Record<string, unknown>) => {
+				throw arguments_.operation === "backend.release"
+					? missing
+					: { code: "backend_transport_ssh_failed", message: "ssh exited" };
+			},
+		);
+		await expect(observeDureBackendRelease(authority, silent)).resolves.toEqual(
+			{ state: "unreachable" },
+		);
 	});
 
-	it("does not guess when the backend could not be asked or answered oddly", async () => {
-		const unreachable = vi.fn(async () => {
-			throw { code: "backend_transport_unavailable", message: "ssh failed" };
-		});
+	it("reads a transport that got no answer as unreachable", async () => {
+		for (const code of [
+			"backend_transport_unavailable",
+			"backend_transport_ssh_failed",
+			"backend_transport_timeout",
+			"backend_transport_reference_unavailable",
+		]) {
+			const invoke = vi.fn(async () => {
+				throw { code, message: "no answer" };
+			});
+			await expect(
+				observeDureBackendRelease(authority, invoke),
+			).resolves.toEqual({ state: "unreachable" });
+		}
+	});
+
+	it("does not call a backend unreachable when it answered oddly or this computer refused", async () => {
 		const otherCapability = vi.fn(async () => {
 			throw {
 				code: "backend_transport_capability_missing",
@@ -63,10 +97,26 @@ describe("observeDureBackendRelease", () => {
 				details: { capability: "backend.persistent_connection.v1" },
 			};
 		});
+		const refusals = [
+			"recovering",
+			"backend_transport_handshake_mismatch",
+			"backend_transport_malformed_response",
+			"backend_transport_queue_timeout",
+			"backend_transport_profile_changed",
+		].map((code) =>
+			vi.fn(async () => {
+				throw { code, message: "refused" };
+			}),
+		);
+		// A route that could not be read, with no code of its own.
+		const noCode = vi.fn(async () => {
+			throw new Error("route");
+		});
 
 		for (const invoke of [
-			unreachable,
 			otherCapability,
+			...refusals,
+			noCode,
 			answering({ schemaVersion: 1, version: "0.2" }),
 			answering({ schemaVersion: 1, version: "0.2.63", extra: true }),
 			answering({ schemaVersion: 1 }),

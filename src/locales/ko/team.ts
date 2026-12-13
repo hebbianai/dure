@@ -130,6 +130,7 @@ export const team: Record<string, string> = {
 	"team.unsent.tryAllAgain": "모두 다시 보내기",
 	"team.notice.notSent": "아직 보내지 못했습니다: 호스트가 응답하지 않았습니다. 그대로 보관했다가 똑같이 다시 보냅니다.",
 	"team.notice.earlierNotSent": "이 메시지의 이전 변경을 아직 보내지 못했습니다. 그것부터 다시 보내세요.",
+	"team.notice.keptEditClosed": "이 메시지를 고친 내용이 아직 전송되지 않았습니다. 삭제하면 그 내용이 먼저 전송됩니다. 계속하려면 아래에서 “그래도 쓰기”를 선택하세요.",
 	"team.notice.tooManyUnsent": "아직 보내지 못한 변경이 {count}개 있습니다. 이것들을 보내기 전에는 새로 보내지 않습니다.",
 	"team.notice.notAnOwner": "메시지는 소유자만 내릴 수 있습니다.",
 	"team.notice.alreadyTakenDown": "이 메시지는 이미 내려졌습니다.",
@@ -289,4 +290,10 @@ export const team: Record<string, string> = {
 	"team.flows.hosting.startOver": "{names}의 팀원들은 이 컴퓨터로 연결할 수 없게 되고, 다시 초대받기 전까지 돌아올 수 없습니다.",
 	"team.notice.lastOwner": "워크스페이스에는 소유자가 필요합니다. 이 소유자가 나가기 전에 다른 소유자를 초대하세요.",
 	"team.flows.settings.soleOwner": "유일한 소유자입니다. 나가려면 먼저 다른 소유자를 초대하세요.",
+	"team.alert.inChannel": "#{channel}에서 {name}",
+	"team.alert.mentioned": "나를 멘션했습니다",
+	"team.alert.messaged": "메시지를 보냈습니다",
+	"team.alert.summaryTitle": "새 메시지",
+	"team.alert.summary": "대화 {conversations}개에 새 메시지 {count}개",
+	"team.alert.summaryCount": "새 메시지 {count}개",
 };

@@ -1,9 +1,7 @@
 import { create } from "zustand";
 import { appCompatibility, type AppCompatibility } from "@/lib/ipc";
-import {
-  createBackendReleaseTracker,
-  type OlderBackendRelease,
-} from "@/lib/platform/backendReleaseWatch";
+import { createBackendReleaseTracker } from "@/lib/platform/backendReleaseWatch";
+import { type BackendStatus, backendStatus } from "@/lib/platform/backendStatus";
 import {
   clearMaintenanceLaneInterval,
   setMaintenanceLaneInterval,
@@ -12,24 +10,27 @@ import {
 /** 프론트↔백엔드 빌드 정합 상태 — 타이틀바 칩이 구독한다. */
 interface BackendCompatibilityState {
   compatibility: AppCompatibility | null;
-  /** Configured backend profiles that run an older Dure release than this
-   *  app (#1136). */
-  olderBackends: readonly OlderBackendRelease[];
+  /** How each configured SSH backend stands against this app (#1751), in
+   *  catalog order. */
+  backends: readonly BackendStatus[];
+  /** How this computer's backend stands: Chat names it when it is older than
+   *  this app (#1736). Null until it is read. */
+  localBackend: BackendStatus | null;
 }
 
 export const useBackendCompatibilityStore = create<BackendCompatibilityState>(
-  () => ({ compatibility: null, olderBackends: [] }),
+  () => ({ compatibility: null, backends: [], localBackend: null }),
 );
 
 /** 정합 상태 주기 감시. 트렁크가 빠른 dev에서는 프론트만 vite로 리로드되고
  *  Rust 백엔드는 옛 빌드로 남아 skew가 "나중에" 생긴다 — 부팅 시 1회 검사로는
  *  못 잡는다 (2026-07-28 connection error 사건, bd 5hc). 60초 간격 + 창 복귀
  *  시 재확인하고, 경고 로그는 모드가 바뀔 때만 남긴다.
- *  The same pass compares each configured backend profile's release with this
- *  app's; the tracker asks a backend only when its profile's route changed. */
+ *  The same pass reads how each configured SSH backend stands; the tracker
+ *  decides when a backend is asked again. */
 export function startBackendCompatibilityWatch(
   intervalMs = 60_000,
-  olderBackendReleases = createBackendReleaseTracker(),
+  observeBackends = createBackendReleaseTracker(),
 ): () => void {
   let disposed = false;
   let lastMode: string | undefined;
@@ -57,8 +58,16 @@ export function startBackendCompatibilityWatch(
       }
       const appVersion = compatibility.backend?.packageVersion;
       if (!appVersion) return;
-      const olderBackends = await olderBackendReleases(appVersion);
-      if (!disposed) useBackendCompatibilityStore.setState({ olderBackends });
+      const observed = await observeBackends();
+      const statusOf = (kind: "local" | "ssh") =>
+        observed
+          .filter(({ profile }) => profile.kind === kind)
+          .map((backend) => backendStatus(backend, appVersion));
+      if (!disposed)
+        useBackendCompatibilityStore.setState({
+          backends: statusOf("ssh"),
+          localBackend: statusOf("local")[0] ?? null,
+        });
     } catch {
       /* 백엔드 무응답 — 다음 주기에 재시도 */
     }

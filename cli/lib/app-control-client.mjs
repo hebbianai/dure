@@ -1,3 +1,4 @@
+import { APP_SSH_HOST_ADVICE } from "./app-ssh-hosts.mjs";
 import { parseLocalApiHealth } from "./contracts/local-api-health.mjs";
 import { loopbackFetch } from "./loopback-fetch.mjs";
 
@@ -13,11 +14,21 @@ const APP_CONNECTION_ERRORS = new Set([
   "unauthorized",
 ]);
 
+const CONNECTION_ADVICE =
+  "Run dure diagnostics --json for the selected channel and session-preserving recovery. A connection failure does not prove session exit; inspect the original delivery before resending.";
+
+/** `text` ended with a full stop, so advice can follow it. The app's own
+ * messages often have none. */
+function asSentence(text) {
+  return /[.!?]$/.test(text) ? text : `${text}.`;
+}
+
 export class AppControlClientError extends Error {
-  constructor(code, message, options = {}) {
-    super(APP_CONNECTION_ERRORS.has(code)
-      ? `${message} Run dure diagnostics --json for the selected channel and session-preserving recovery. A connection failure does not prove session exit; inspect the original delivery before resending.`
-      : message, options);
+  /** `options.advice` says what to do next, in place of the general advice
+   * after a connection failure. */
+  constructor(code, message, { advice, ...options } = {}) {
+    const next = advice ?? (APP_CONNECTION_ERRORS.has(code) ? CONNECTION_ADVICE : undefined);
+    super(next === undefined ? message : `${asSentence(message)} ${next}`, options);
     this.name = "AppControlClientError";
     this.code = code;
   }
@@ -52,11 +63,18 @@ export function appCapabilityFeature(descriptor, capability, feature) {
     Array.isArray(features) && features.includes(feature);
 }
 
-function validatedDescriptor(descriptor) {
+/** The caller's advice for `code`; a code the app sends is never a lookup
+ * into the object's prototype. */
+function adviceFor(advice, code) {
+  return Object.hasOwn(advice, code) ? advice[code] : undefined;
+}
+
+function validatedDescriptor(descriptor, advice) {
   if (!descriptor || typeof descriptor !== "object") {
     throw new AppControlClientError(
       "client_unavailable",
       "No connected Dure client was found. The Dure app must be running.",
+      { advice: adviceFor(advice, "client_unavailable") },
     );
   }
   const port = Number(descriptor.port);
@@ -70,7 +88,7 @@ function validatedDescriptor(descriptor) {
   return { ...descriptor, port, token };
 }
 
-function responseError(payload, status) {
+function responseError(payload, status, advice) {
   const serverError =
     payload && typeof payload === "object" && payload.error &&
     typeof payload.error === "object"
@@ -84,7 +102,7 @@ function responseError(payload, status) {
     typeof serverError?.message === "string" && serverError.message
       ? serverError.message
       : `The Dure client request was rejected. (HTTP ${status})`;
-  const error = new AppControlClientError(code, message);
+  const error = new AppControlClientError(code, message, { advice: adviceFor(advice, code) });
   // Typed pane-action refusals carry machine guidance; keep it on the error
   // so agents read {code, retryable, nextAction} instead of prose.
   if (typeof serverError?.retryable === "boolean") {
@@ -179,6 +197,8 @@ async function readBoundedResponseText(
   return new TextDecoder().decode(bytes);
 }
 
+/** `advice` maps a refusal or connection code to what the caller should do
+ * next, for a request whose purpose the general advice does not fit. */
 export async function requestAppControl({
   descriptor,
   path,
@@ -187,8 +207,9 @@ export async function requestAppControl({
   fetchImpl = loopbackFetch,
   maxResponseBytes = DEFAULT_MAX_RESPONSE_BYTES,
   timeoutMs = REQUEST_TIMEOUT_MS,
+  advice = {},
 }) {
-  const client = validatedDescriptor(descriptor);
+  const client = validatedDescriptor(descriptor, advice);
   if (typeof path !== "string" || !path.startsWith("/")) {
     throw new AppControlClientError(
       "client_request_invalid",
@@ -235,7 +256,7 @@ export async function requestAppControl({
         ? `Dure connection refused at 127.0.0.1:${client.port} (ECONNREFUSED). Check that the selected Dure app is running.`
         : `Dure client request failed: ${error instanceof Error ? error.message : String(error)}`) +
         listenerFailed,
-      { cause: error },
+      { cause: error, advice: adviceFor(advice, "client_request_failed") },
     );
   }
   let text;
@@ -265,7 +286,7 @@ export async function requestAppControl({
     );
   }
   if (!response.ok || !payload || payload.ok !== true) {
-    throw responseError(payload, response.status);
+    throw responseError(payload, response.status, advice);
   }
   return payload;
 }
@@ -283,6 +304,7 @@ export async function lookupAppSshHost(hostId, { descriptor, fetchImpl } = {}) {
     path: "/ssh/hosts/get",
     body: { hostId },
     fetchImpl,
+    advice: APP_SSH_HOST_ADVICE,
   });
   if (payload.host?.id !== hostId) {
     throw new AppControlClientError(
