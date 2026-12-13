@@ -995,6 +995,23 @@ describe("native conversation refresh and pending prompt", () => {
 		]);
 	});
 
+	it("keeps a failed /compact when a retry's summary joins its turn", () => {
+		const page = nativeAgentChatPage({
+			source,
+			transcript: transcript([
+				{ role: "user", text: "/compact" },
+				{
+					role: "agent",
+					text: "Summary",
+					origin: { kind: "conversation_summary", trigger: "manual", command: "/compact" },
+				},
+			]),
+			terminalEpoch: "epoch-1",
+			working: false,
+		});
+		expect(blocks(page).map((block) => block.messages)).toEqual([["user:/compact"]]);
+	});
+
 	it("finds a sent /compact in the summary that holds it", () => {
 		const summary = (
 			command?: string,

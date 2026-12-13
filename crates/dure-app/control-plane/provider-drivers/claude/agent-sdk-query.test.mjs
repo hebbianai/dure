@@ -1466,7 +1466,9 @@ test("a compaction is one summary event in the turn it ran in", async () => {
 		`/compact ${"keep ".repeat(16 * 1024)}`,
 		compactionMessages("manual", RECORDED_SUMMARY, { typed: true }),
 	);
-	assert.match(told.summary.command, /^\/compact keep keep .*…$/su);
+	// The person's own message keeps what they told it; the summary stays.
+	assert.equal(told.summary.command, "/compact");
+	assert.equal(told.summary.markdown, markdown);
 	assert.equal(told.summary.trigger, "manual");
 	assert.ok(Buffer.byteLength(JSON.stringify(told)) <= 64 * 1024);
 });

@@ -118,20 +118,14 @@ function* clipped(text) {
 	}
 }
 
-/** `summary`, or the largest form `fits` accepts: its Markdown's beginning,
- * then none of it, then the beginning of what the person told the command,
- * and at last the bare command. */
+/** `summary`, or the largest form `fits` accepts. What the person told the
+ * command goes first, since their own message still shows it: the bare
+ * command, then the Markdown's beginning, half as long each time, and at
+ * last none of it. */
 export function fittedSummary(summary, fits) {
 	if (fits(summary)) return summary;
-	const forms = [
-		...[...clipped(summary.markdown), ""].map((markdown) => ({ ...summary, markdown })),
-		...(summary.command === undefined
-			? []
-			: [...clipped(summary.command), "/compact"].map((command) => ({
-					...summary,
-					command,
-					markdown: "",
-				}))),
-	].map(conversationSummary);
-	return forms.find(fits) ?? conversationSummary({ ...summary, command: undefined, markdown: "" });
+	const bare = summary.command === undefined ? undefined : compactCommand(summary.command)?.split(/\s/u, 1)[0];
+	return [summary.markdown, ...clipped(summary.markdown), ""]
+		.map((markdown) => conversationSummary({ ...summary, command: bare, markdown }))
+		.find(fits) ?? conversationSummary({ ...summary, command: undefined, markdown: "" });
 }
