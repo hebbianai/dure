@@ -29,7 +29,10 @@ async function chatAgentOf(target, workspaceId, scope) {
     return observation.state === "stable" &&
       observation.receipt.authority?.interactionProfile === "structured_protocol" ? target : null;
   }
-  const chatRuntime = (await resolveSessionOwners({ ...scope, sessionId: target, workspaceId }))?.chatRuntime;
+  const owners = await resolveSessionOwners({ ...scope, sessionId: target, workspaceId });
+  // A terminal Agent's own Session is never a Chat runtime's.
+  if (!owners || owners.agentIds.length > 0) return null;
+  const { chatRuntime } = owners;
   if (chatRuntime?.state === "unknown") {
     throw refusal("dure_send_chat_runtime_unsettled",
       `A chat runtime on this backend is starting or stopping, so Dure cannot tell yet whether ${target} is its ` +

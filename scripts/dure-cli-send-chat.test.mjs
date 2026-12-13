@@ -190,6 +190,9 @@ describe("dure send to a target the app's Agent list does not name", () => {
       { [RESOLVE]: (request) => ({ schemaVersion: 1, sessionId: request.body.sessionId, complete: true, agents: [] }) }],
     ["a terminal Agent's ID", "agent-terminal", { "agent_runtime.projection.inspect": (request) =>
       runtimeOf(request.body.agentId, "native_cli") }],
+    ["a terminal Agent's Session while a chat runtime is starting", "session-terminal", { [RESOLVE]: (request) => ({
+      schemaVersion: 1, sessionId: request.body.sessionId, complete: true, chatRuntime: { state: "unknown" },
+      agents: [{ agentId: "agent-terminal", workspaceId: "workspace-1", bindingGeneration: 1 }] }) }],
   ])("writes to %s as an exact Session, as before", async (_case, target, answers) => {
     const { input, sendExactSession, f } = await unlisted(target, [], chatBackend(answers));
     expect(sendExactSession).toHaveBeenCalledTimes(1);
