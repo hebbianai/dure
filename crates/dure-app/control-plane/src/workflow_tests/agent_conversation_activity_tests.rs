@@ -348,6 +348,101 @@ async fn dropped_announcements_are_answered_with_a_fresh_snapshot() {
     );
 }
 
+/// A Chat runtime's provider runs in an Hmux Session whose Host is never told
+/// a turn started, so `sessions.list` and `sessions.show` add to that exact
+/// live generation the runtime's Agent, its account and what its
+/// conversation says it is doing (#1791), as the app reads it.
+#[tokio::test]
+async fn a_session_a_chat_runtime_runs_in_names_its_agent_and_state() {
+    let ChatAgent {
+        _root,
+        mut state,
+        binding,
+        ..
+    } = chat_agent().await;
+    let relay = WorkflowSessionGenerationV1 {
+        session_id: "chat-relay".into(),
+        workspace_id: "workspace-relay".into(),
+        provider_id: binding.provider_id.clone(),
+        runner_principal: "principal-relay".into(),
+        runner_instance: "runner-relay".into(),
+        channel_epoch: "1".into(),
+        host_instance_id: "host-relay".into(),
+        terminal_epoch: "terminal-relay".into(),
+    };
+    let mut runtimes = structured_provider_runtime::StructuredProviderRuntimeRegistry::default();
+    runtimes
+        .register(
+            binding.provider_id.clone(),
+            Arc::new(HostingChatRuntime {
+                session: relay.clone(),
+                binding: binding.clone(),
+            }),
+        )
+        .unwrap();
+    state.structured_runtimes = Arc::new(runtimes);
+    let row = |session: &WorkflowSessionGenerationV1, health: &str| {
+        json!({
+            "session_id": session.session_id,
+            "workspace_id": session.workspace_id,
+            "provider_id": session.provider_id,
+            "runner_principal": session.runner_principal,
+            "runner_instance": session.runner_instance,
+            "channel_epoch": session.channel_epoch,
+            "host_instance_id": session.host_instance_id,
+            "terminal_epoch": session.terminal_epoch,
+            "health": health,
+        })
+    };
+    let listed = |activity: &str| {
+        json!({
+            "agentId": binding.agent_id,
+            "interactionSessionId": binding.interaction_session_id,
+            "lifecycle": "running",
+            "activity": activity,
+            "attention": "none",
+            "timelineEpoch": binding.timeline_epoch,
+            "turnCompletedSequence": "0",
+            "executionProfile": binding.execution_profile,
+        })
+    };
+    let mut successor = relay.clone();
+    successor.terminal_epoch = "terminal-successor".into();
+    let mut rows = vec![
+        row(&relay, "healthy"),
+        row(&successor, "healthy"),
+        row(&relay, "exited"),
+    ];
+    crate::session_chat_runtime::attach(&state, &mut rows).await;
+    assert_eq!(rows[0]["chatRuntime"], listed("waiting"));
+    assert!(
+        rows[1].get("chatRuntime").is_none(),
+        "another generation of the Session runs no Chat runtime"
+    );
+    assert!(
+        rows[2].get("chatRuntime").is_none(),
+        "a Session that is not live runs nothing"
+    );
+
+    // A turn in progress is working, though its Host never heard of it.
+    let mut conversation = ChatConversation {
+        binding: binding.clone(),
+        sequence: 0,
+    };
+    conversation
+        .commit(
+            &state,
+            vec![
+                conversation.message("user-1", AgentTimelineMessageRoleV1::User, "Fix #12"),
+                conversation.lifecycle("started-1", AgentTimelineLifecycleStateV1::TurnStarted),
+            ],
+        )
+        .await;
+    let mut rows = vec![row(&relay, "healthy")];
+    crate::session_chat_runtime::attach(&state, &mut rows).await;
+    assert_eq!(rows[0]["chatRuntime"], listed("working"));
+}
+
 #[tokio::test]
 async fn a_chat_agent_whose_runtime_is_changing_is_starting() {
     let (_root, state, _, _) = fixture(Vec::new()).await;

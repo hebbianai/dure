@@ -1,5 +1,5 @@
-// i18n coverage gate — every semantic ID that src/ hands to t() must exist in
-// all seven catalogs, so English mode never shows an ID or Korean (2026-07-30
+// i18n coverage gate — every semantic ID that src/ hands to t(), or keeps as a
+// message for a later draw (DeferredText), must exist in all seven catalogs, so English mode never shows an ID or Korean (2026-07-30
 // user report). The reverse direction is locked too: a catalog ID that nothing
 // produces is a dead copy (#1032 — 117 IDs outlived their callers in every
 // catalog), and Korean source text is no longer a key at all (#1000 left only
@@ -48,7 +48,33 @@ const SOURCES: SourceFile[] = Array.from(walk(SRC_ROOT), (file) => ({
   text: readFileSync(file, "utf8"),
 }));
 
-/** 소스의 t("…") 리터럴 키를 소스 표기 그대로 수집한 뒤 JS 문자열로 해석한다. */
+const syntaxTrees = new Map<string, ts.SourceFile>();
+
+/** A source's syntax tree, parsed once for both scans. */
+function syntaxTree({ path, text }: SourceFile): ts.SourceFile {
+  let tree = syntaxTrees.get(path);
+  if (!tree) {
+    tree = ts.createSourceFile(path, text, ts.ScriptTarget.Latest);
+    syntaxTrees.set(path, tree);
+  }
+  return tree;
+}
+
+/** The semantic IDs a message kept for a later draw names: `{ key: "…" }`
+ *  (DeferredText, lib/i18n), either branch of `key: a ? "…" : "…"` too. */
+function messageKeys(node: ts.Expression): string[] {
+  if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
+    return SEMANTIC_ID.test(node.text) ? [node.text] : [];
+  }
+  if (ts.isConditionalExpression(node)) {
+    return [...messageKeys(node.whenTrue), ...messageKeys(node.whenFalse)];
+  }
+  if (ts.isParenthesizedExpression(node)) return messageKeys(node.expression);
+  return [];
+}
+
+/** 소스의 t("…") 리터럴 키를 소스 표기 그대로 수집한 뒤 JS 문자열로 해석한다.
+ *  A kept message's key is a use too: its view hands it to t() when it draws. */
 function collectUsedKeys(): Map<string, string[]> {
   const used = new Map<string, string[]>();
   const call = /\bt\(\s*"((?:[^"\\]|\\.)*)"/g;
@@ -57,11 +83,23 @@ function collectUsedKeys(): Map<string, string[]> {
     files.push(file);
     used.set(key, files);
   };
-  for (const { path, text } of SOURCES) {
-    for (const match of text.matchAll(call)) {
+  for (const source of SOURCES) {
+    for (const match of source.text.matchAll(call)) {
       // 이스케이프(\n 등)를 런타임 문자열로 — en 사전 키와 같은 형태로 만든다.
-      add(JSON.parse(`"${match[1]}"`) as string, path);
+      add(JSON.parse(`"${match[1]}"`) as string, source.path);
     }
+    if (source.path.startsWith("locales/")) continue;
+    const visit = (node: ts.Node): void => {
+      if (
+        ts.isPropertyAssignment(node) &&
+        ts.isIdentifier(node.name) &&
+        node.name.text === "key"
+      ) {
+        for (const key of messageKeys(node.initializer)) add(key, source.path);
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(syntaxTree(source));
   }
   return used;
 }
@@ -90,8 +128,8 @@ function composedIdPattern(template: ts.TemplateExpression): RegExp {
 function collectSemanticIdProducers(): (key: string) => boolean {
   const literals = new Set<string>();
   const composed: RegExp[] = [];
-  for (const { path, text } of SOURCES) {
-    if (path.startsWith("locales/")) continue;
+  for (const source of SOURCES) {
+    if (source.path.startsWith("locales/")) continue;
     const visit = (node: ts.Node): void => {
       if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
         if (SEMANTIC_ID.test(node.text)) literals.add(node.text);
@@ -103,7 +141,7 @@ function collectSemanticIdProducers(): (key: string) => boolean {
       }
       ts.forEachChild(node, visit);
     };
-    visit(ts.createSourceFile(path, text, ts.ScriptTarget.Latest));
+    visit(syntaxTree(source));
   }
   return (key) =>
     literals.has(key) || composed.some((pattern) => pattern.test(key));

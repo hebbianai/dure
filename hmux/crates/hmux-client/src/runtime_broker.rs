@@ -27,6 +27,9 @@ where
         label: &'static str,
         error_code: &'static str,
     ) -> Result<Self, ClientError> {
+        // The Hosts this runtime starts run the person's agents and shells.
+        #[cfg(unix)]
+        hebbian_bounded_process::launch_umask::restore(command);
         let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

@@ -5,11 +5,11 @@ import { TeamInlineNotice } from "@/components/team/TeamNotice";
 import { usePlaceNotice } from "@/components/team/useChannelsSelection";
 import { Button } from "@/components/ui/button";
 import { t } from "@/lib/i18n";
-import type { ConversationId, TeamNotice, TeamUnsent } from "@/lib/team/teamModel";
+import type { ConversationKey, TeamNotice, TeamUnsent } from "@/lib/team/teamModel";
 import { settle } from "@/lib/team/teamNotices";
 
 /** "Try again" for one change: it goes exactly as it went, never discarded. */
-function TryAgain({ conversation, message }: { conversation: ConversationId; message: string }) {
+function TryAgain({ conversation, message }: { conversation: ConversationKey; message: string }) {
 	const { actions } = useTeamChannels();
 	const [busy, setBusy] = useState(false);
 	const [refused, setRefused] = useState<TeamNotice>();
@@ -43,7 +43,7 @@ export function TeamUnsentChangeLine({
 	conversation,
 	kept,
 }: {
-	conversation: ConversationId;
+	conversation: ConversationKey;
 	kept: TeamUnsent;
 }) {
 	return (
@@ -63,7 +63,7 @@ export function TeamUnsentPosts({
 	conversation,
 	kept,
 }: {
-	conversation: ConversationId;
+	conversation: ConversationKey;
 	kept: readonly TeamUnsent[];
 }) {
 	if (kept.length === 0) return null;

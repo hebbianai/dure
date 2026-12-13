@@ -82,6 +82,7 @@ import {
 import {
   requestAppControl as requestAppControlRequest,
 } from "./lib/app-control-client.mjs";
+import { APP_SSH_HOST_ID_SOURCE, SERVER_SETUP_HELP } from "./lib/app-ssh-hosts.mjs";
 import { loopbackFetch } from "./lib/loopback-fetch.mjs";
 import { runPerformanceCommand } from "./lib/performance-report.mjs";
 import { bindBundledDureRuntime } from "./lib/dure-cli-bundled-runtime.mjs";
@@ -3160,13 +3161,12 @@ async function cmdTui(opts) {
     runSessionTui,
   } = await import("./lib/session-tui.mjs");
   const { loadSessionClientProjection } = await import("./lib/client-registry.mjs");
+  const { recordedLocalBackend } = await import("./lib/session-query-collector.mjs");
   // Across backends, as with dure ls, DURE_BACKEND_PROFILE does not narrow the list.
   const allBackends = opts.allBackends === true;
   const backendRequested = !allBackends &&
     (opts.backendSpecified || Boolean(process.env.DURE_BACKEND_PROFILE?.trim()));
-  const backend = backendRequested
-    ? await backendProfileQueryContext(opts)
-    : null;
+  const backend = backendRequested ? await backendProfileQueryContext(opts) : null;
   const resolveBackend = allBackends
     ? rememberBackendContexts((id) =>
         backendProfileQueryContext({ backendSpecified: true, backend: id }),
@@ -3182,10 +3182,10 @@ async function cmdTui(opts) {
       collect: collectManagedAgents({
         allBackends,
         backend,
+        localBackend: backend ? null : recordedLocalBackend(),
         hmuxCommand: hmuxCommand(),
         resolveBackend,
-        loadRegistry: () =>
-          loadSessionClientProjection({ registryPath: REG, clientId }),
+        loadRegistry: () => loadSessionClientProjection({ registryPath: REG, clientId }),
       }),
     });
   } catch (error) {
@@ -4253,11 +4253,6 @@ Usage:
                                       Present a local image, video, document or report in one large window in front
   dure client pane close --space-id ID --exited [--yes] [--json]
                                       List a Space's panes whose session exited; --yes closes them
-  dure client project add [PATH] [--space ID_OR_NAME | --space-id ID] [--host ID]
-                                      Add a shared app working location; no pane or worktree creation
-  dure client host add <SSH_CONFIG_ALIAS> [--name NAME] [--json]
-  dure client host add --hostname HOST --user USER [--port PORT] [--identity-file PATH]
-                                      Register an SSH host in the app; returns its ID for --host
   dure client workspace open <pane-id> --space-id ID [--target TARGET]
                                       Open the exact local workspace in an external app
   dure perf report [--projection terminal-input] [--json]
@@ -4304,8 +4299,6 @@ Usage:
                                       Connect to a compatible owner; recover an unavailable local service
   dure backend activate [--backend ID] [--json]
                                       Activate this verified bundle through the managed replacement transaction
-  dure backend install <ID> --host <APP_SSH_HOST_ID> [--allow-downgrade] [--json]
-                                      Install this release's backend on a registered Linux SSH host and add its profile
   dure backend prepare [--json]      Download the Claude chat runtime this host's agents need now
   dure server <status|health> ...  Compatibility alias for backend
   dure orch status [--json] [--repo PATH] [--backend ID] [--timeout-ms N] [--cache-ms N]
@@ -4317,8 +4310,8 @@ Usage:
                                       Live backend/session health requires the reported read-only checks
   dure profiles <list|show|resolve|test> [ID] [--backend ID] [--json]
                                       Inspect, select and test backend profiles independently of the app
-  dure profiles add <ID> --host <APP_SSH_HOST_ID> [--json]
-                                      Pin a Dure backend already running on a registered app SSH host
+
+${SERVER_SETUP_HELP}
 
 <name> is an agent name, project/name to disambiguate, an Agent ID, a session ID, or an agent pane's ID.
 Deprecated compatibility aliases: hebbian-ade, hebbian-ide (same executable)
@@ -4424,7 +4417,7 @@ async function cmdDoctor(opts) {
   }
 }
 
-const PROFILES_USAGE = "dure profiles <list|show|resolve|test> [ID] [--backend ID] [--json]\n       dure profiles add <ID> --host <APP_SSH_HOST_ID> [--json]";
+const PROFILES_USAGE = `dure profiles <list|show|resolve|test> [ID] [--backend ID] [--json]\n       dure profiles add <ID> --host <APP_SSH_HOST_ID> [--json]\n${APP_SSH_HOST_ID_SOURCE}`;
 
 /** Backend setup: `profiles add` and `backend install` read the host from the connected app. */
 async function cmdBackendSetup(command, opts) {
@@ -4774,12 +4767,12 @@ async function main() {
       process.exitCode = await runWaitCommand(cmd === "help" ? ["--help"] : rest, {
         hmuxCommand: hmuxCommand(), signal: interruption.signal,
         resolveContext: async (options) => {
-          if (options.subject === "response") return sessionQueryContext(options, loadSessionClientProjection);
-          if (options.subject !== "children") return { backend: await backendProfileQueryContext(options) };
-          // Children are listed from the backend's Run records; their Sessions
-          // are read the way a single response wait reads one.
+          if (options.subject !== "response" && options.subject !== "children") return { backend: await backendProfileQueryContext(options) };
+          // Run records (children, an agent with no Session in the app's list)
+          // come from the selected backend or else the default one, resolved
+          // only when a wait reads them.
           const context = await sessionQueryContext(options, loadSessionClientProjection);
-          return { ...context, sessionBackend: context.backend, backend: context.backend ?? await backendProfileQueryContext(options) };
+          return { ...context, runBackend: async () => context.backend ?? await backendProfileQueryContext(options) };
         },
       });
     } finally {
@@ -4800,6 +4793,7 @@ async function main() {
       resolveAgent: resolveReadTarget,
       send: sendText,
       sendExactSession,
+      targetBackend: sendTargetBackend,
       findSuccessor: findAgentSessionSuccessor,
       sendTracked: async (agent, text, opts) => {
         const { sendTrackedMessage } = await import("./lib/tracked-message.mjs");
@@ -4807,12 +4801,8 @@ async function main() {
         const backend = await sendTargetBackend(agent);
         return sendTrackedMessage({ sessionId: typeof agent === "string" ? agent : binding?.sessionId, workspaceId: opts.workspace ?? binding?.workspaceId }, text, { backend, hmuxCommand: hmuxCommand(), title: opts.messageTitle, sender: opts.messageSender });
       },
-      sendDelivery: async (agent) => {
-        const [{ sendTargetDelivery }, { performBackendProfileRequest }] = await Promise.all([
-          import("./lib/send-delivery.mjs"), import("./lib/backend-transport.mjs")]);
-        return sendTargetDelivery({ target: agent, backend: await sendTargetBackend(agent),
-          requestBackend: performBackendProfileRequest });
-      },
+      sendDelivery: async (agent) => (await import("./lib/send-delivery.mjs"))
+        .sendTargetDelivery({ target: agent, backend: await sendTargetBackend(agent) }),
       fail,
     });
   }

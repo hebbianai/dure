@@ -38,10 +38,12 @@ mod presented;
 mod process;
 #[cfg(unix)]
 mod proxy;
+mod rejected;
 mod resolve;
 mod trusted;
 #[cfg(not(unix))]
 mod unsupported;
+mod worded;
 
 use crate::error::SshTransportError;
 use crate::session::SshEndpoint;
@@ -54,10 +56,10 @@ pub use presented::Place;
 use proxy::PendingProxy;
 #[cfg(unix)]
 pub use proxy::{ProxyStream, RouteProcess};
+pub use rejected::{RejectedKey, ShownKey};
 pub use resolve::{JumpHost, PrintedConfig};
 pub use trusted::{
-    Filed, HostKey, Untrusted, filed_at, keys_of_one_machine, trusted_fingerprints, trusted_keys,
-    types_of,
+    HostKey, Untrusted, keys_of_one_machine, trusted_fingerprints, trusted_keys, types_of,
 };
 #[cfg(not(unix))]
 use unsupported::PendingProxy;

@@ -36,8 +36,7 @@ use super::authorized_keys::{AppliedChange, AuthorizedKeysFile};
 use super::inventory::{HostTarget, InventoryHost};
 use super::system_ssh::{Asking, Candidates, Failure, KeyRoute, Refused, SystemSsh};
 use hmux_ssh_transport::{
-    HostKey, KnownHost, OtherHostKey, filed_at, host_key_type_rank, openssh_host_key_algorithms,
-    trusted_keys,
+    HostKey, KnownHost, RejectedKey, host_key_type_rank, openssh_host_key_algorithms, trusted_keys,
 };
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -192,7 +191,7 @@ impl AuthorizedKeyInstaller for SshExecInstaller {
                 },
                 |pin| before_mutation(pin.as_str()),
             )
-            .map_err(|failure| install_refusal(failure, &route.known_host, &keys))?;
+            .map_err(|failure| install_refusal(&failure, &route.known_host))?;
         parse_receipt(&stdout, host).map(|receipt| receipt.installed)
     }
 
@@ -330,29 +329,21 @@ impl Unchecked {
 }
 
 /// Why a server was not paired, with what lets it pair where `ssh` refused
-/// the key it showed: known_hosts holds `keys` for it, and asked as the phone
-/// asks, the server showed another.
-fn install_refusal(failure: Failure, known_host: &KnownHost, keys: &[HostKey]) -> String {
+/// the key it showed: asked as the phone asks, the server showed none of the
+/// keys tried.
+fn install_refusal(failure: &Failure, known_host: &KnownHost) -> String {
     match failure.refused {
-        None => failure.message,
+        None => failure.message.clone(),
         Some(Refused::NoKeyType) => format!(
             "{} has no host key of a type the phone checks ({}). Nothing was installed",
             known_host.entry,
             openssh_host_key_algorithms()
         ),
         Some(Refused::OtherKey) => {
-            let known_types = keys
-                .iter()
-                .map(|key| key.key_type.clone())
-                .collect::<Vec<_>>();
-            let filed = filed_at(known_host).unwrap_or_default();
-            let other = OtherHostKey::of(
-                known_host,
-                failure.shown_key_type.as_deref(),
-                &known_types,
-                &filed,
-            );
-            format!("{} Nothing was installed", other.sentence())
+            let asked = openssh_host_key_algorithms();
+            let asked = asked.split(',').collect::<Vec<_>>();
+            let rejected = RejectedKey::of(known_host, &failure.shown, &asked);
+            format!("{} Nothing was installed", rejected.sentence())
         }
     }
 }

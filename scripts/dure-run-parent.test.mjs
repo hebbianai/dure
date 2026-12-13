@@ -323,7 +323,7 @@ describe("dure run from a Chat agent records its Agent", () => {
     const runs = [run("a", { parent: undefined, parentAgent: PARENT_AGENT, sessionId: undefined })];
     const listRuns = vi.fn(async () => ({ page: { schemaVersion: 1, runs, nextCursor: null } }));
     const report = await collectWait(parseWaitArguments(["--children", "all", "--timeout", "5"]), {
-      backend: backend(), sessionBackend: null, environment: CHAT_CALLER_ENV, listRuns,
+      backend: null, runBackend: async () => backend(), environment: CHAT_CALLER_ENV, listRuns,
       querySession: vi.fn(), now: () => 0, pause: async () => {},
     });
     // The link is found; observing a chat child's turns is a later step.
@@ -387,7 +387,9 @@ describe("children of a parent", () => {
   });
 });
 
-function waitFor(mode, runs, sessions, adapters = {}) {
+/** A children wait outside the app: Sessions are read locally, and the Run
+ * records come from `runsBackend`. */
+function waitFor(mode, runs, sessions, { backend: runsBackend = backend(), ...adapters } = {}) {
   let elapsed = 0;
   const querySession = vi.fn(async ({ sessionId }) => {
     const reports = sessions[sessionId];
@@ -399,7 +401,7 @@ function waitFor(mode, runs, sessions, adapters = {}) {
     querySession,
     listRuns,
     result: collectWait(parseWaitArguments(["--children", ...[mode].flat(), "--timeout", "5"]), {
-      backend: backend(), sessionBackend: null, environment: CALLER_ENV, querySession, listRuns,
+      backend: null, runBackend: async () => runsBackend, environment: CALLER_ENV, querySession, listRuns,
       now: () => elapsed, pause: async (ms) => { elapsed += ms; }, ...adapters,
     }),
   };
@@ -606,6 +608,42 @@ describe("dure wait <chat agent>", () => {
     expect(await result).toMatchObject({ state: "completed", exitCode: 0 });
   });
 
+  it("finds the agent on the default backend when no backend was selected and the app's list names no Session", async () => {
+    const runBackend = vi.fn(async () => backend({ capabilities: OBSERVES }));
+    const chat = waitOnAgent("a", [conversation(), conversation(), finishedTurn("1")], { backend: null, runBackend });
+    expect(await chat.result).toMatchObject({ state: "completed", backendId: "local", target: { agentId: "agent-a" } });
+    expect(runBackend).toHaveBeenCalledOnce();
+
+    const bound = vi.fn();
+    const binding = { source: "local", hostId: "local", sessionId: "session-a", workspaceId: "workspace-a" };
+    const inApp = waitOnAgent("a", [], { backend: null, runBackend: bound, registry: registry([{ id: "agent-a", name: "a", runtimeBinding: binding }]) });
+    await inApp.result;
+    expect(bound).not.toHaveBeenCalled();
+    expect(inApp.querySession).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "session-a", backend: null }));
+
+    const missing = Object.assign(new Error("No backend profile is configured."), { code: "backend_profiles_config_missing" });
+    const unreachable = waitOnAgent("a", [], { backend: null, runBackend: async () => ({ error: missing }) });
+    expect(await unreachable.result).toMatchObject({ state: "unknown", exitCode: 2, error: { code: "backend_profiles_config_missing" } });
+
+    const unlisted = waitOnAgent("a", [], {
+      backend: null, runBackend, listRuns: async () => ({ error: { code: "backend_transport_failed", message: "Listing failed." } }),
+    });
+    expect(await unlisted.result).toMatchObject({ backendId: "local", error: { code: "backend_transport_failed" } });
+  });
+
+  it("names the backend it searched when no Run matches and the app's list is unavailable", async () => {
+    const { result, observeRun } = waitOnAgent("typo", []);
+    expect(await result).toMatchObject({ state: "unknown", exitCode: 2, backendId: "local", error: {
+      code: "wait_arguments_invalid", message: expect.stringContaining("No Run record on backend local matches typo"),
+    } });
+    expect(observeRun).not.toHaveBeenCalled();
+  });
+
+  it("reads a Run with nothing to observe yet as unavailable, not as a missing name", async () => {
+    const { result } = waitOnAgent("a", [null]);
+    expect(await result).toMatchObject({ state: "unknown", exitCode: 2, error: { code: "wait_runtime_unavailable" } });
+  });
+
   it("reads a terminal Run without the app through the Session it started in", async () => {
     const { result, querySession } = waitOnAgent("agent-b", [null], { runs: [run("b")] });
     await result;
@@ -684,7 +722,7 @@ function waitOnReported(mode, polls, adapters = {}) {
   return {
     read, fallback,
     result: collectWait(parseWaitArguments(["--children", ...[mode].flat(), "--timeout", "5"]), {
-      backend: backend({ capabilities: REPORTS }), sessionBackend: null, environment: CALLER_ENV,
+      backend: null, runBackend: async () => backend({ capabilities: REPORTS }), environment: CALLER_ENV,
       readChildren: read, ...fallback, now: () => elapsed, pause: async (ms) => { elapsed += ms; }, ...adapters,
     }),
   };

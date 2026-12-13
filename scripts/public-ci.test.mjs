@@ -640,7 +640,7 @@ describe("public CI workflow wiring", () => {
 
   it("pins every action to a full commit and never persists checkout credentials", () => {
     for (const step of steps.filter((step) => step.uses)) {
-      expect(step.uses).toMatch(/^[\w.-]+\/[\w.-]+@[0-9a-f]{40}$/);
+      expect(step.uses).toMatch(/^[\w.-]+(?:\/[\w.-]+)+@[0-9a-f]{40}$/);
       if (step.uses.startsWith("actions/checkout@")) {
         expect(step.with["persist-credentials"], step.uses).toBe(false);
       }
@@ -802,6 +802,42 @@ describe("public CI workflow wiring", () => {
     const proofRoot = job.steps[proof].env.DURE_GHOSTTY_VT_CACHE_ROOT;
     expect(job.steps[cache].with.path).toBe(`${proofRoot}/inputs/v2`);
     expect(job.steps[cache].with.key).toContain("hmux-ghostty-vt-provenance-v2");
+  });
+
+  it.each(["hmux", "desktop"])("takes the finished Ghostty proof for %s from main's cache, and keeps one only on main", (name) => {
+    const { steps } = workflow.jobs[name];
+    const at = (match) => steps.findIndex((step) => match.test(step.uses ?? step.run ?? ""));
+    const [restore, inputs, build, save] = [/cache\/restore@/, /^actions\/cache@/, /ensure-ghostty-vt-proof/, /cache\/save@/].map(at);
+    expect(restore).toBeGreaterThan(-1);
+    expect([restore, inputs, build, save]).toEqual([restore, inputs, build, save].toSorted((left, right) => left - right));
+    const root = steps[build].env.DURE_GHOSTTY_VT_CACHE_ROOT;
+    // What the script looks through, and the same for both steps: GitHub finds a
+    // cache only under the paths it was saved with.
+    expect(steps[restore].with.path.trim().split("\n")).toEqual([`${root}/artifacts`, `${root}/targets`]);
+    expect(steps[save].with.path).toBe(steps[restore].with.path);
+    expect(steps[save].with.key).toBe(`\${{ steps.${steps[restore].id}.outputs.cache-primary-key }}`);
+    // The pin, the recipe and the builder decide what it contains.
+    expect(steps[restore].with.key).toMatch(
+      /-aarch64-apple-darwin-.*hashFiles\('scripts\/ensure-ghostty-vt-proof\.mjs', 'hmux\/crates\/terminal-core-ghostty\/\*\*'\)/,
+    );
+    expect(steps[restore].with["restore-keys"]).toBeUndefined();
+    const runs = (step, ref, hit) =>
+      evaluateExpression(step.if.replaceAll("cache-hit", "cacheHit"), {
+        github: { ref },
+        steps: { "ghostty-proof": { outputs: { cacheHit: hit } } },
+      });
+    expect(runs(steps[save], "refs/heads/main", "")).toBe(true);
+    expect(runs(steps[save], "refs/heads/main", "true")).toBe(false);
+    expect(runs(steps[save], "refs/heads/gh-readonly-queue/main/pr-7-abc", "")).toBe(false);
+    expect(runs(steps[save], "refs/pull/7/merge", "")).toBe(false);
+    expect(runs(steps[inputs], "refs/heads/main", "true")).toBe(false);
+    expect(runs(steps[inputs], "refs/heads/main", "")).toBe(true);
+  });
+
+  it("uses one cache of the finished Ghostty proof for both jobs", () => {
+    const cached = ["hmux", "desktop"].map((name) => workflow.jobs[name].steps.filter((step) => /cache\/(?:restore|save)@/.test(step.uses ?? "")));
+    expect(cached[0]).toHaveLength(2);
+    expect(cached[1]).toEqual(cached[0]);
   });
 });
 
@@ -987,7 +1023,7 @@ describe("Dependabot Cargo lockfile refresh", () => {
 
   it("re-resolves every tracked lockfile without building and reruns the required checks", () => {
     for (const step of job.steps.filter((step) => step.uses)) {
-      expect(step.uses).toMatch(/^[\w.-]+\/[\w.-]+@[0-9a-f]{40}$/);
+      expect(step.uses).toMatch(/^[\w.-]+(?:\/[\w.-]+)+@[0-9a-f]{40}$/);
       if (step.uses.startsWith("actions/checkout@")) {
         expect(step.with["persist-credentials"], step.uses).toBe(false);
       }

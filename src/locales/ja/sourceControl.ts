@@ -47,6 +47,7 @@ export const sourceControl: Record<string, string> = {
 	"scm.graph.goToCurrentCommit": "現在のコミットへ移動",
 	"scm.graph.noBranches": "ブランチなし",
 	"scm.graph.noCommits": "コミットがありません",
+	"scm.hostUnreachable": "Dure は「{host}」に接続できませんでした。",
 	"scm.pane.collapseAll": "すべて折りたたむ",
 	"scm.pane.collapseRepo": "リポジトリを折りたたむ",
 	"scm.pane.expandRepo": "リポジトリを展開",

@@ -1,0 +1,48 @@
+// The Chat runtime that runs in each Session of a Hmux listing of this
+// machine (#1791). A Chat runtime's provider runs in a Session whose Host is
+// never told when a turn starts, so the backend that runs the runtime adds its
+// Agent and state to that Session's row (`chatRuntime`), and a listing through
+// a backend carries it. A Hmux listing reads Hmux itself: it asks this
+// machine's backend once for its own listing of the rows that may run one, and
+// takes each row's `chatRuntime` where the backend saw the same live
+// generation. Reading never starts, stops or resends anything.
+import { collectSessionQuery, sessionIdentity } from "./session-query.mjs";
+import { sameGeneration } from "./session-runtime-projection.mjs";
+
+/** Whether a row of a Hmux listing may run a Chat runtime it does not name: a
+ * live Session the app names no Agent for. */
+function mayRunChatRuntime(session) {
+  return !session.chatRuntime && session.liveness.state === "alive" &&
+    session.clientProjection.agents.length === 0;
+}
+
+/** `sessions` with the Chat runtime `backend` lists in each that may run one,
+ * read in one request that lists those Sessions first. A backend that cannot
+ * say leaves them as they are. */
+export async function attachChatRuntimes(sessions, backend, {
+  collect = collectSessionQuery,
+  deadlineMs,
+  probeBudgetMs,
+  requestBackend,
+  signal,
+} = {}) {
+  const candidates = sessions.filter(mayRunChatRuntime);
+  if (candidates.length === 0) return sessions;
+  const listed = await collect({
+    action: "list",
+    backend,
+    deadlineMs,
+    probeBudgetMs,
+    requestBackend,
+    signal,
+    prioritized: candidates.map(({ sessionId, workspaceId }) => ({ sessionId, workspaceId })),
+  });
+  if (listed.kind !== "dure.sessions.list") return sessions;
+  const byIdentity = new Map(listed.sessions.map((session) => [sessionIdentity(session), session]));
+  return sessions.map((session) => {
+    const shown = mayRunChatRuntime(session) ? byIdentity.get(sessionIdentity(session)) : undefined;
+    return shown?.chatRuntime && sameGeneration(shown.runtime.generation, session.runtime.generation)
+      ? { ...session, chatRuntime: shown.chatRuntime }
+      : session;
+  });
+}

@@ -130,6 +130,7 @@ export const team: Record<string, string> = {
 	"team.unsent.tryAllAgain": "모두 다시 보내기",
 	"team.notice.notSent": "아직 보내지 못했습니다: 호스트가 응답하지 않았습니다. 그대로 보관했다가 똑같이 다시 보냅니다.",
 	"team.notice.earlierNotSent": "이 메시지의 이전 변경을 아직 보내지 못했습니다. 그것부터 다시 보내세요.",
+	"team.notice.keptEditClosed": "이 메시지를 고친 내용이 아직 전송되지 않았습니다. 삭제하면 그 내용이 먼저 전송됩니다. 계속하려면 아래에서 “그래도 쓰기”를 선택하세요.",
 	"team.notice.tooManyUnsent": "아직 보내지 못한 변경이 {count}개 있습니다. 이것들을 보내기 전에는 새로 보내지 않습니다.",
 	"team.notice.notAnOwner": "메시지는 소유자만 내릴 수 있습니다.",
 	"team.notice.alreadyTakenDown": "이 메시지는 이미 내려졌습니다.",

@@ -10,7 +10,7 @@ use super::inventory::{HostTarget, InventoryHost, SshInvocation};
 use base64::Engine as _;
 use hmux_client::online_pairing::pairing_time_remaining;
 use hmux_ssh_transport::{
-    ConnectCommand, HostKey, KnownHost, PrintedConfig, SavedHost, SshEndpoint,
+    ConnectCommand, HostKey, KnownHost, PrintedConfig, SavedHost, ShownKey, SshEndpoint,
     host_key_algorithms_for, openssh_host_key_algorithms,
 };
 #[cfg(test)]
@@ -178,9 +178,9 @@ pub(crate) struct Failure {
     pub(crate) message: String,
     /// How `ssh` refused the server's key, where it did.
     pub(crate) refused: Option<Refused>,
-    /// The type of key the server showed, as `ssh` wrote it, for what to say
-    /// about a refused one.
-    pub(crate) shown_key_type: Option<String>,
+    /// The key the server showed, as `ssh` wrote it, for what to say about a
+    /// refused one.
+    pub(crate) shown: ShownKey,
 }
 
 /// How `ssh` refused a server's key.
@@ -197,7 +197,7 @@ impl From<String> for Failure {
         Self {
             message,
             refused: None,
-            shown_key_type: None,
+            shown: ShownKey::default(),
         }
     }
 }
@@ -215,7 +215,7 @@ enum Waited {
     Ended {
         message: String,
         refused: Option<Refused>,
-        shown_key_type: Option<String>,
+        shown: ShownKey,
     },
     Failed(String),
 }
@@ -284,24 +284,24 @@ impl SystemSsh {
                 Err(Waited::Ended {
                     message,
                     refused: Some(Refused::OtherKey),
-                    shown_key_type,
+                    shown,
                 }) => {
                     other_key = Some(Failure {
                         message,
                         refused: Some(Refused::OtherKey),
-                        shown_key_type,
+                        shown,
                     });
                     continue;
                 }
                 Err(Waited::Ended {
                     message,
                     refused,
-                    shown_key_type,
+                    shown,
                 }) => {
                     return Err(Failure {
                         message,
                         refused,
-                        shown_key_type,
+                        shown,
                     });
                 }
                 Err(Waited::Failed(error)) => {
@@ -620,7 +620,7 @@ impl SystemSsh {
                         last_line(&log)
                     ),
                     refused: refused_by(&log),
-                    shown_key_type: shown_key_type(&log),
+                    shown: shown_key(&log),
                 });
             }
             thread::sleep(DEBUG_LOG_POLL);
@@ -708,13 +708,24 @@ fn refused_by(log: &str) -> Option<Refused> {
     })
 }
 
-/// The type of the last key the server showed, from the line `ssh` writes.
-fn shown_key_type(log: &str) -> Option<String> {
-    log.lines()
+/// The last key the server showed, from the line `ssh` writes: its type and its
+/// fingerprint. `ssh` names the list of revoked keys that a refused one is in.
+fn shown_key(log: &str) -> ShownKey {
+    let mut words = log
+        .lines()
         .rev()
-        .filter_map(|line| line.strip_prefix("debug1: Server host key: "))
-        .find_map(|key| key.split_whitespace().next())
-        .map(str::to_owned)
+        .find_map(|line| line.strip_prefix("debug1: Server host key: "))
+        .unwrap_or_default()
+        .split_whitespace()
+        .map(str::to_owned);
+    ShownKey {
+        key_type: words.next(),
+        fingerprint: words.next(),
+        key: None,
+        revoked: log
+            .lines()
+            .any(|line| line.starts_with("Host key ") && line.contains(" revoked by file ")),
+    }
 }
 
 /// Whether `ssh` has sent the remote command. It writes that line itself; a

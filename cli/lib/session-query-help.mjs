@@ -37,6 +37,13 @@ sent before the reset starts a turn that stops the same way. On current Hosts
 inbox wakes wait for the reset instead when this machine's usage readings record
 it, and are delivered within minutes after it. Hosts that predate the reason show
 error.
+A Chat runtime's provider runs in a Session whose Host is never told when a
+turn starts. On such a row, ACTIVITY is what the Agent's conversation says, as
+the backend that runs it reads it and the app shows it: working during a turn,
+otherwise waiting or the attention it needs. chatRuntime holds it
+({agentId, interactionSessionId, timelineEpoch, lifecycle, activity,
+attention, attentionId, turnCompletedSequence, accountReference}); it is null
+on every other row and from backends that predate it.
 HELD and heldPrompts ({count, sinceMs}) say how many messages, such as inbox
 wakes, the Host refused because unsent text stands at the agent's prompt, and
 since when. They wait until that text is sent or cleared in the terminal; Dure
@@ -58,11 +65,12 @@ stderrTail, stderrTruncated}, null otherwise). Only show reads them; listings
 leave them out.
 AGENTS and ACCOUNT name the Session's Agents and the account each runs on, as
 the app lists them (clientProjection). For a live Session the app names none
-for, such as a Run started without a window, they come from this machine's
-backend when it already runs (backendProjection, null otherwise; a backend
-reached over SSH is not asked, and dure runs show <session-id> names the Agent
-there). ACCOUNT shows unknown when no Agent is bound to the Session's exact
-runtime.
+for, they name the Chat runtime's Agent and the account it was started on
+(chatRuntime), or for a terminal Session, such as a Run started without a
+window, they come from this machine's backend when it already runs
+(backendProjection, null otherwise; a backend reached over SSH is not asked,
+and dure runs show <session-id> names the Agent there). ACCOUNT shows unknown
+when no Agent is bound to the Session's exact runtime.
 For durable Runs after restart, including headless Runs, use dure runs list.
 Plain dure ls lists every live Session first, reading the rest of the census when
 its first page of 128 rows is full, and fills the page with Sessions that are not
