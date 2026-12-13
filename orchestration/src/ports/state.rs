@@ -755,7 +755,9 @@ impl StoreState {
         )?;
         // A read does not prove the recipient handled the Event: an
         // acknowledgement also reads the Events after its cursor. Only an
-        // acknowledged delivery no longer needs its wake.
+        // acknowledged delivery no longer needs its wake, or one whose wake
+        // waited for an earlier wake's read once a read returned its Event
+        // (`wake_held`).
         let unacknowledged =
             self.deliveries[delivery_index].receipt.state != DeliveryState::Acknowledged;
         let current = self.deliveries[delivery_index].receipt.wake.as_ref();

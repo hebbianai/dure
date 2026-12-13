@@ -216,7 +216,7 @@ async fn a_held_backlog_under_five_gets_one_wake_and_the_rest_wait_for_its_read(
 
 /// The worker's in-order read of its inbox after `after`, up to `limit`
 /// Events, acknowledging through `acknowledge` when given.
-async fn worker_read(
+pub(super) async fn worker_read(
     state: &ServiceState,
     context: &Value,
     request_id: &str,

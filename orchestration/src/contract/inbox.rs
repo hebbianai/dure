@@ -62,9 +62,9 @@ pub struct InboxBacklog {
     #[serde(default, skip_serializing_if = "is_zero")]
     pub held_answers: usize,
     /// When a prompt was last written, or claimed to be written, for another
-    /// delivery of this inbox whose Event the endpoint has not read yet. The
-    /// read that prompt starts returns every unacknowledged Event, the one
-    /// being claimed included.
+    /// delivery of this inbox whose Event the endpoint has not read yet, while
+    /// the claimed delivery's Event is unread too. The read that prompt starts
+    /// returns every unacknowledged Event, the claimed one included.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unread_wake_at_ms: Option<i64>,
 }

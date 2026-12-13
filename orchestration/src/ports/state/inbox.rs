@@ -169,6 +169,17 @@ impl StoreState {
             held.iter()
                 .map(|&index| senders.of(self.deliveries[index].receipt.event_cursor)),
         );
+        // A wake waits for an earlier one's read only while its own Event is
+        // unread (`wake_held`), so one already read never waits.
+        let unread_wake_at_ms =
+            if self.deliveries[delivery_index].receipt.state == DeliveryState::Queued {
+                others
+                    .iter()
+                    .filter_map(|&index| self.unread_wake_at(index))
+                    .max()
+            } else {
+                None
+            };
         InboxBacklog {
             messages: cursors.len(),
             oldest_recorded_at_ms: cursors
@@ -186,10 +197,7 @@ impl StoreState {
             named: self.deliveries[named].receipt.receipt_id.clone(),
             held,
             held_answers: answers.len(),
-            unread_wake_at_ms: others
-                .iter()
-                .filter_map(|&index| self.unread_wake_at(index))
-                .max(),
+            unread_wake_at_ms,
         }
     }
 

@@ -152,3 +152,30 @@ async fn a_wake_on_its_way_counts_as_written() {
     let second = inbox.send("second", lead(), "Two.", 1_100).await;
     assert_eq!(ride(&inbox, &second, 1_110).await, Some(1_020));
 }
+
+/// A held wake of a Message already read, but not acknowledged, is retried
+/// as before: it never waits for a later wake's read, since a wake that
+/// waits is held only until its Event is read.
+#[tokio::test]
+async fn a_held_wake_of_a_message_already_read_never_waits_for_a_later_wake() {
+    let inbox = Inbox::new();
+    let held = inbox.send("held", lead(), "One.", 1_000).await;
+    inbox.hold(&held, 1_010).await;
+    let read = inbox
+        .service
+        .read_events(inbox.worker_read(None))
+        .await
+        .unwrap();
+    assert_eq!(read.events.len(), 1);
+    let later = inbox.send("later", lead(), "Two.", 1_100).await;
+    write(&inbox, &later, 1_110).await;
+
+    let claim = inbox
+        .wake(&held, DeliveryWakeTransition::Claim, 1_200)
+        .await;
+    assert!(
+        claim.applied,
+        "a read, unacknowledged Message keeps its retry"
+    );
+    assert_eq!(claim.backlog.unwrap().unread_wake_at_ms, None);
+}
