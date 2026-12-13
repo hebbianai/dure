@@ -534,6 +534,22 @@ describe("dure transcript on a backend", () => {
         },
       ],
     ],
+    [
+      "the app lists a Chat Agent with that name on another backend",
+      [
+        {
+          id: "agent-local-chat",
+          name: "work-3",
+          provider: "claude",
+          project: "local-project",
+          interactionProfile: {
+            kind: "structured_protocol",
+            backendProfileId: "local",
+            interactionSessionId: "interaction-local",
+          },
+        },
+      ],
+    ],
   ])("reads a Run by its name when %s", async (_case, agents) => {
     const backend = remoteWorkerBackend();
     writeRegistry(backend.root, agents);

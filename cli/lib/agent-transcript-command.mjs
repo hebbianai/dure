@@ -3,7 +3,7 @@ import {
   formatAgentTranscript,
 } from "./agent-transcript.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
-import { agentDisplayName, agentMayRunOn, matchingAgents } from "./client-registry.mjs";
+import { agentDisplayName, agentPlacement, matchingAgents } from "./client-registry.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { record } from "./contracts/wire-validation.mjs";
 import { formatRunCandidates, resolveRunAgent } from "./run-agent-selection.mjs";
@@ -27,8 +27,8 @@ it is still busy with work of its own, shows as queued ("held": true with --json
 --workspace helps disambiguate when multiple alive sessions use the same agent name.
 Backend transcripts use the agent's backend profile unless --backend is specified.
 An Agent the app's list does not hold is found on the backend by its Run name, Agent ID,
-Run operation ID or Session ID, as dure runs finds it. With --backend, an Agent the app
-places on another backend does not count.`;
+Run operation ID or Session ID, as dure runs finds it. With --backend, only an Agent the
+app places on that backend counts.`;
 
 const AGENT_CONVERSATION_INSPECT = "agent_conversation.inspect";
 const AGENT_CONVERSATION_READ = "agent_conversation.read";
@@ -66,11 +66,11 @@ function listedAgentLine(agent) {
 }
 
 /** The Agent a transcript query names in the app's Agent list, if any, or why
- * the list cannot tell. With `backend`, an Agent the list places on another
- * backend is not a candidate. */
-export function listedTranscriptAgent(registry, query, { workspaceId, backend } = {}) {
+ * the list cannot tell. With `backendId` (--backend), only an Agent the list
+ * places on that backend profile is a candidate. */
+export function listedTranscriptAgent(registry, query, { workspaceId, backendId } = {}) {
   const named = matchingAgents(registry, query).filter(
-    (agent) => backend === undefined || agentMayRunOn(agent, backend),
+    (agent) => backendId === undefined || agentPlacement(agent) === backendId,
   );
   const matches = workspaceId === undefined
     ? named
@@ -91,12 +91,12 @@ export function listedTranscriptAgent(registry, query, { workspaceId, backend } 
   return { agent: matches[0] };
 }
 
-/** The Agent a selector names on the backend, by the same rules as dure runs.
- * `workspaceId`, when given, must be the selected Agent's workspace. */
+/** The Agent a selector names on the backend, by the same rules as dure runs. */
 async function selectedAgentId({ selector, registry, workspaceId, backend, requestBackend }) {
   const resolved = await resolveRunAgent({
     selector,
     registry,
+    workspaceId,
     backend,
     requestBackend,
     retry: (agentId) => ["transcript", agentId, "--backend", backend.profile.id],
@@ -108,18 +108,12 @@ async function selectedAgentId({ selector, registry, workspaceId, backend, reque
       { code },
     );
   }
-  const selected = resolved.run ?? resolved.agent;
-  if (workspaceId !== undefined && selected.workspaceId !== workspaceId) {
-    throw Object.assign(
-      new Error(`No agent '${selector}' found in workspace '${workspaceId}'.`),
-      { code: "run_not_found" },
-    );
-  }
-  return selected.agentId;
+  return (resolved.run ?? resolved.agent).agentId;
 }
 
 /** The transcript of the Agent `agentId` names exactly, or else of the one
- * `selector` names on the backend. `registry` is the app's Agent list. */
+ * `selector` names on the backend. `registry` is the app's Agent list, as
+ * loadSessionClientProjection reads it. */
 export async function collectBackendAgentTranscript({
   agentId,
   selector,

@@ -1485,24 +1485,18 @@ async function cmdTranscript(query, opts) {
       "Usage: dure transcript <agent-or-id> [-n N | --all] [--workspace ID] [--backend ID] [--json]",
     );
   }
-  const registry = loadClientProjection();
-  // --backend says where the Agent runs, so a same-named Agent the app places
-  // elsewhere is not the one it names.
-  const selectedBackend = opts.backendSpecified
-    ? await backendProfileQueryContext(opts)
-    : undefined;
-  if (selectedBackend?.error) {
-    fail(selectedBackend.error.message ?? String(selectedBackend.error));
-  }
   const {
     collectBackendAgentTranscript,
     formatBackendAgentTranscript,
     listedTranscriptAgent,
   } = await import("./lib/agent-transcript-command.mjs");
-  const { agent, error } = listedTranscriptAgent(registry, query, {
-    workspaceId: opts.workspace,
-    backend: selectedBackend,
-  });
+  // --backend says where the Agent runs, so a same-named Agent the app places
+  // elsewhere is not the one it names.
+  const { agent, error } = listedTranscriptAgent(
+    loadRegistryOptional() ?? { agents: [] },
+    query,
+    { workspaceId: opts.workspace, backendId: opts.backendSpecified ? opts.backend : undefined },
+  );
   if (error) fail(error);
   const profile =
     agent?.interactionProfile?.kind === "structured_protocol"
@@ -1512,13 +1506,9 @@ async function cmdTranscript(query, opts) {
     await writeNativeTranscript(agent, opts);
     return;
   }
-  const backend =
-    selectedBackend ??
-    (await backendProfileQueryContext(
-      profile
-        ? { backendSpecified: true, backend: profile.backendProfileId }
-        : opts,
-    ));
+  const backend = await backendProfileQueryContext(
+    profile ? { backendSpecified: true, backend: profile.backendProfileId } : opts,
+  );
   const interruption = captureInterruption();
   try {
     const transcript = await collectBackendAgentTranscript({
@@ -1528,7 +1518,7 @@ async function cmdTranscript(query, opts) {
             agentId: agent.id,
             expectedInteractionSessionId: profile.interactionSessionId,
           }
-        : { selector: query, registry, workspaceId: opts.workspace }),
+        : { selector: query, registry: loadClientProjection(), workspaceId: opts.workspace }),
       backend,
       deadlineMs:
         opts.deadlineMs === undefined ? undefined : Number(opts.deadlineMs),

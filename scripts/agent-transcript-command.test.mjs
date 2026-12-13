@@ -149,7 +149,55 @@ describe("agent transcript CLI adapter", () => {
       backend: { profile, transportOptions: {} },
       entryLimit: 20,
       requestBackend,
-    })).rejects.toThrow("No agent 'work-3' found in workspace 'workspace-2'.");
+    })).rejects.toThrow("No Agent work-3 on backend local is in workspace workspace-2.");
     expect(requestBackend).toHaveBeenCalledTimes(1);
+  });
+
+  it("reads the Run in --workspace when Runs in other workspaces share its name", async () => {
+    const run = {
+      agentId: "agent-1",
+      operationId: "spawn-1",
+      name: "work-3",
+      providerId: "codex",
+      workspaceId: "workspace-1",
+      projectId: "project-1",
+      launchState: "succeeded",
+      createdAtMs: 1,
+      updatedAtMs: 1,
+    };
+    const other = { ...run, agentId: "agent-2", operationId: "spawn-2", workspaceId: "workspace-2" };
+    const requestBackend = vi
+      .fn()
+      .mockResolvedValueOnce({ result: { schemaVersion: 1, runs: [run, other], nextCursor: null } })
+      .mockResolvedValueOnce({ result: { schemaVersion: 1, binding: { ...binding, agentId: "agent-2" } } })
+      .mockResolvedValueOnce({
+        result: {
+          schemaVersion: 1,
+          read: {
+            type: "page",
+            page: {
+              binding: { ...binding, agentId: "agent-2" },
+              rows: [],
+              liveText: [],
+              pendingRequests: [],
+              activeTurn: null, latestFailure: null,
+              finalCursor: { epoch: "timeline-1", sequence: 0 },
+              hasMore: false,
+            },
+          },
+        },
+      });
+
+    const transcript = await collectBackendAgentTranscript({
+      selector: "work-3",
+      registry: { state: "absent", agents: [] },
+      workspaceId: "workspace-2",
+      backend: { profile, transportOptions: {} },
+      entryLimit: 20,
+      requestBackend,
+    });
+
+    expect(transcript.binding.agentId).toBe("agent-2");
+    expect(requestBackend.mock.calls[1][1].body).toEqual({ schemaVersion: 1, agentId: "agent-2" });
   });
 });
