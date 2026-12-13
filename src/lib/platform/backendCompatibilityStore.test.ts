@@ -46,7 +46,11 @@ function compat(mode: string, backendBuild: string | null, packageVersion?: stri
 beforeEach(() => {
   vi.useFakeTimers();
   resetFrameBudgetSchedulerForTest();
-  useBackendCompatibilityStore.setState({ compatibility: null, backends: [] });
+  useBackendCompatibilityStore.setState({
+    compatibility: null,
+    backends: [],
+    localBackend: null,
+  });
 });
 
 afterEach(() => {
@@ -130,7 +134,13 @@ describe("backend compatibility watch", () => {
       compat("current", "0.2.100+front", "0.2.100") as never,
     );
     const remote = { host: "build.example.test", port: 22, user: "dure" };
+    const local: ObservedBackend = {
+      profile: testDureBackendProfile("local", "local"),
+      remote: null,
+      observation: { state: "reported", version: "0.2.99" },
+    };
     const observeBackends = vi.fn(async (): Promise<readonly ObservedBackend[]> => [
+      local,
       {
         profile: testDureBackendProfile("build-vm", "ssh"),
         remote,
@@ -140,9 +150,16 @@ describe("backend compatibility watch", () => {
     const stop = startBackendCompatibilityWatch(60_000, observeBackends);
     await vi.advanceTimersByTimeAsync(0);
 
+    // Settings lists the SSH backends; this computer's own is kept apart.
     expect(useBackendCompatibilityStore.getState().backends).toEqual([
       { profileId: "build-vm", remote, kind: "behind", version: "0.2.96" },
     ]);
+    expect(useBackendCompatibilityStore.getState().localBackend).toEqual({
+      profileId: "local",
+      remote: null,
+      kind: "behind",
+      version: "0.2.99",
+    });
 
     // The backend was updated; the next pass reads it as current.
     observeBackends.mockResolvedValue([

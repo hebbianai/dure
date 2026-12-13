@@ -2,7 +2,7 @@
   "name": "dure",
   "license": "Apache-2.0",
   "private": true,
-  "version": "0.2.119",
+  "version": "0.2.120",
   "packageManager": "pnpm@10.34.5",
   "engines": {
     "node": "24.15.0"
@@ -23,7 +23,7 @@
     "design:coverage:check": "node design/engine/cli.ts --check",
     "design:coverage:test": "vitest run --config design/engine/vitest.config.ts",
     "verify:push:design-coverage": "corepack pnpm design:coverage:check && corepack pnpm design:coverage:test && corepack pnpm exec vitest run scripts/push-gate-scope.test.mjs",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "node --max-old-space-size=4096 node_modules/typescript/bin/tsc --noEmit",
     "verify:dependencies": "node scripts/node-dependency-preflight.mjs",
     "lint": "biome lint src vite.config.ts vitest.config.ts",
     "test": "pnpm test:src && pnpm test:scripts",
@@ -338,7 +338,8 @@
   },
   "pnpm": {
     "patchedDependencies": {
-      "dockview-core@7.0.4": "patches/dockview-core@7.0.4.patch"
+      "dockview-core@7.0.4": "patches/dockview-core@7.0.4.patch",
+      "@radix-ui/react-scroll-area@1.4.3": "patches/@radix-ui__react-scroll-area@1.4.3.patch"
     }
   }
 }

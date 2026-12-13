@@ -57,21 +57,34 @@ const states = (observed: readonly { observation: { state: string } }[]) =>
 	observed.map(({ observation }) => observation.state);
 
 describe("createBackendReleaseTracker", () => {
-	it("lists every SSH backend in catalog order with where it runs and what it answered", async () => {
+	it("lists every backend in catalog order with where it runs and what it answered", async () => {
+		const local = testDureBackendProfile("local", "local");
 		const vm = testDureBackendProfile("vm", "ssh");
 		const old = testDureBackendProfile("old", "ssh", {
 			missingCapabilities: ["backend.release.v1"],
 		});
 		const { fake } = runtime(
 			{
+				local: { state: "reported", version: "0.2.64" },
 				vm: { state: "reported", version: "0.2.63" },
 				old: { state: "unreported" },
 			},
-			undefined,
-			[testDureBackendProfile("local", "local"), vm, old],
+			async (profileId) =>
+				profileId === "local"
+					? {
+							...authority(profileId),
+							target: { source: "local", hostId: "local" },
+						}
+					: authority(profileId),
+			[local, vm, old],
 		);
 
 		await expect(createBackendReleaseTracker(fake)()).resolves.toEqual([
+			{
+				profile: local,
+				remote: null,
+				observation: { state: "reported", version: "0.2.64" },
+			},
 			{
 				profile: vm,
 				remote: REMOTE,
@@ -79,8 +92,6 @@ describe("createBackendReleaseTracker", () => {
 			},
 			{ profile: old, remote: REMOTE, observation: { state: "unreported" } },
 		]);
-		// The backend on this computer is the app's own.
-		expect(fake.authority).not.toHaveBeenCalledWith("local");
 	});
 
 	it("asks a backend that answered again only after a few minutes, or when its route changes", async () => {
