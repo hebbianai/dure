@@ -13,20 +13,23 @@
 //! The phone downsizes and re-encodes a picture before it sends it, and keeps
 //! to these limits, so it can say why before anything leaves. That is a
 //! courtesy. The computer checks everything again:
-//! - the headers: at most [`MAX_PROMPT_IMAGES`], each of a type in
-//!   [`PromptImageType`] and at most [`MAX_PROMPT_IMAGE_BYTES`] long
-//!   ([`check_headers`]);
-//! - each frame: exactly its header's length once decoded, and leading bytes
+//! - the headers' bounds: at most [`MAX_PROMPT_IMAGES`], each at most
+//!   [`MAX_PROMPT_IMAGE_BYTES`] long ([`check_bounds`]). No phone sends more,
+//!   so headers past them are refused before a picture is read;
+//! - their types: each in [`PromptImageType`] ([`check_types`]). A type this
+//!   computer does not take is refused with a reason once the pictures were
+//!   read off ([`skip_image`]), so the phone hears it;
+//! - each frame: no longer than its header's length allows
+//!   ([`frame_limit`]), exactly that length once decoded, and leading bytes
 //!   that show its header's type ([`PromptImageType::sniff`]).
 //!
-//! It stops at the first picture that fails. A frame is never larger than one
-//! picture's limit, so a computer holds at most one picture at a time.
+//! A computer holds at most one picture at a time.
 //!
 //! # What does not cross
 //!
 //! A path or a name, either way. The computer chooses where a picture lands
 //! and names its file by its place in the prompt and the type it detected
-//! (`image-1.jpg`), and answers as it answers `AgentPromptV1`. The greeting
+//! (`0-image.jpg`), and answers as it answers `AgentPromptV1`. The greeting
 //! keeps no room for names: the longest prompt already fills most of it.
 
 use crate::conversation::{AgentPromptTextError, normalize_agent_prompt};
@@ -165,34 +168,68 @@ impl std::fmt::Display for PromptImageError {
 
 impl std::error::Error for PromptImageError {}
 
-/// Check the headers before any picture is read, and name each one's type.
+/// Check the headers' count and lengths: what bounds the pictures that
+/// follow them.
 ///
 /// # Errors
-/// When the headers break a limit in this module's header.
-pub fn check_headers(
-    headers: &[PromptImageHeader],
-) -> Result<Vec<PromptImageType>, PromptImageError> {
+/// When there is no picture or more than [`MAX_PROMPT_IMAGES`], or one is
+/// empty or longer than [`MAX_PROMPT_IMAGE_BYTES`].
+pub fn check_bounds(headers: &[PromptImageHeader]) -> Result<(), PromptImageError> {
     if headers.is_empty() || headers.len() > MAX_PROMPT_IMAGES {
         return Err(PromptImageError::Count {
             count: headers.len(),
         });
     }
+    match headers
+        .iter()
+        .find(|header| header.bytes == 0 || header.bytes > MAX_PROMPT_IMAGE_BYTES)
+    {
+        Some(header) => Err(PromptImageError::Size {
+            bytes: header.bytes,
+        }),
+        None => Ok(()),
+    }
+}
+
+/// Name each header's type.
+///
+/// # Errors
+/// When a type is not one of [`PromptImageType`].
+pub fn check_types(
+    headers: &[PromptImageHeader],
+) -> Result<Vec<PromptImageType>, PromptImageError> {
     headers
         .iter()
         .map(|header| {
-            let kind = PromptImageType::from_media_type(&header.media_type).ok_or_else(|| {
+            PromptImageType::from_media_type(&header.media_type).ok_or_else(|| {
                 PromptImageError::Type {
                     media_type: header.media_type.clone(),
                 }
-            })?;
-            if header.bytes == 0 || header.bytes > MAX_PROMPT_IMAGE_BYTES {
-                return Err(PromptImageError::Size {
-                    bytes: header.bytes,
-                });
-            }
-            Ok(kind)
+            })
         })
         .collect()
+}
+
+/// Both checks a phone keeps to before it sends: [`check_bounds`], then
+/// [`check_types`].
+///
+/// # Errors
+/// As either.
+pub fn check_headers(
+    headers: &[PromptImageHeader],
+) -> Result<Vec<PromptImageType>, PromptImageError> {
+    check_bounds(headers)?;
+    check_types(headers)
+}
+
+/// The longest frame a picture of `bytes` crosses in: its base64 and the
+/// JSON around it.
+#[must_use]
+pub fn frame_limit(bytes: u64) -> usize {
+    usize::try_from(bytes.min(MAX_PROMPT_IMAGE_BYTES))
+        .map_or(MAX_PROMPT_IMAGE_FRAME_BYTES, |bytes| {
+            bytes.div_ceil(3) * 4 + 64
+        })
 }
 
 /// The person's words beside pictures: what [`normalize_agent_prompt`]
@@ -234,7 +271,7 @@ pub fn read_image(
     header: &PromptImageHeader,
     kind: PromptImageType,
 ) -> Result<Vec<u8>, PromptImageError> {
-    let frame: PromptImageFrame = frame::read(reader, MAX_PROMPT_IMAGE_FRAME_BYTES)
+    let frame: PromptImageFrame = frame::read(reader, frame_limit(header.bytes))
         .map_err(|error| PromptImageError::Frame(error.to_string()))?;
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(frame.data_b64)
@@ -243,6 +280,20 @@ pub fn read_image(
         return Err(PromptImageError::Mismatch);
     }
     Ok(bytes)
+}
+
+/// Computer side: read past the picture `header` announced without looking
+/// at it, so a refusal is heard by a phone that is still sending.
+///
+/// # Errors
+/// When the frame cannot be read.
+pub fn skip_image(
+    reader: &mut impl Read,
+    header: &PromptImageHeader,
+) -> Result<(), PromptImageError> {
+    frame::read_bytes(reader, frame_limit(header.bytes))
+        .map(drop)
+        .map_err(|error| PromptImageError::Frame(error.to_string()))
 }
 
 #[cfg(test)]
@@ -359,7 +410,17 @@ mod tests {
                 Err(PromptImageError::Mismatch)
             );
         }
-        // A frame over one picture's limit is not read at all.
+        // A frame longer than its header allows is not read at all.
+        let stream = sent(&[JPEG, &[0; 200]].concat());
+        assert!(matches!(
+            read_image(
+                &mut stream.as_slice(),
+                &header("image/jpeg", 2),
+                PromptImageType::Jpeg
+            ),
+            Err(PromptImageError::Frame(_))
+        ));
+        // Nor is one over any picture's limit.
         let mut oversized = Vec::new();
         let too_long = vec![0_u8; MAX_PROMPT_IMAGE_FRAME_BYTES];
         oversized.extend_from_slice(&(too_long.len() as u32).to_be_bytes());
@@ -372,6 +433,40 @@ mod tests {
             ),
             Err(PromptImageError::Frame(_))
         ));
+    }
+
+    #[test]
+    fn bounds_and_types_are_checked_apart() {
+        let unknown = [header("image/avif", 10)];
+        assert!(check_bounds(&unknown).is_ok());
+        assert!(matches!(
+            check_types(&unknown),
+            Err(PromptImageError::Type { .. })
+        ));
+        assert!(matches!(
+            check_bounds(&[header("image/png", 0)]),
+            Err(PromptImageError::Size { .. })
+        ));
+    }
+
+    /// A refused picture is read past whole, and the next is read as sent.
+    #[test]
+    fn skips_a_picture_without_looking_at_it() {
+        let mut stream = Vec::new();
+        write_image(&mut stream, JPEG).unwrap();
+        write_image(&mut stream, PNG).unwrap();
+        let mut reader = stream.as_slice();
+        skip_image(&mut reader, &header("image/avif", JPEG.len())).unwrap();
+        assert_eq!(
+            read_image(
+                &mut reader,
+                &header("image/png", PNG.len()),
+                PromptImageType::Png
+            )
+            .unwrap(),
+            PNG
+        );
+        assert!(reader.is_empty());
     }
 
     #[test]

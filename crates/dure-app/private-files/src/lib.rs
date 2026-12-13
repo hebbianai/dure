@@ -8,10 +8,14 @@
 //!
 //! # Who uses it
 //!
-//! - The desktop app, for a paste or drop into a terminal and for the files a
-//!   person attaches in a composer (`src-tauri/src/dropped_files.rs`).
-//! - The backend's phone hub, for the pictures a person attaches on the
-//!   phone (`dure-phone-hub`'s `prompt_images`, #1749).
+//! - The desktop app, for a paste or drop into a terminal
+//!   (`src-tauri/src/dropped_files.rs`, `save_temp_files`).
+//! - The phone hubs, for the pictures a person attaches on the phone
+//!   (`dure-phone-hub`'s `prompt_images`, #1749).
+//!
+//! The desktop's composers still save a message's files with the app's own
+//! publish step (`save_chat_attachments`), which keeps the person's file
+//! names in a folder per conversation.
 //!
 //! Both keep the same limits per message ([`MAX_FILES`], [`MAX_BYTES`]), and
 //! [`PrivateFiles::add`] enforces them, so no caller writes a message past
@@ -74,6 +78,11 @@ pub fn stored_file_name(index: usize, file_name: &str) -> String {
 /// # Errors
 /// When it exists already or cannot be created.
 pub fn create_private_directory(path: &Path) -> std::io::Result<()> {
+    private_directory_builder().create(path)
+}
+
+/// A `0700` directory builder (on Unix).
+fn private_directory_builder() -> fs::DirBuilder {
     #[cfg(unix)]
     let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
@@ -83,7 +92,7 @@ pub fn create_private_directory(path: &Path) -> std::io::Result<()> {
     }
     #[cfg(not(unix))]
     let builder = fs::DirBuilder::new();
-    builder.create(path)
+    builder
 }
 
 /// Create a new private directory under `root` whose name starts with
@@ -140,13 +149,17 @@ pub struct PrivateFiles {
 }
 
 impl PrivateFiles {
-    /// A new private directory for one message, under `root` (created if
-    /// missing) with a name that starts with `prefix`.
+    /// A new private directory for one message, under `root` with a name
+    /// that starts with `prefix`. A missing `root`, and any folder above it,
+    /// is created private too; one that exists keeps its mode.
     ///
     /// # Errors
     /// When the directory cannot be created.
     pub fn create(root: &Path, prefix: &str) -> Result<Self, String> {
-        fs::create_dir_all(root)
+        let mut builder = private_directory_builder();
+        builder
+            .recursive(true)
+            .create(root)
             .map_err(|error| format!("dropped_files_directory_create_failed: {error}"))?;
         Ok(Self::in_directory(create_unique_directory(root, prefix)?))
     }
@@ -285,6 +298,8 @@ mod tests {
             let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode(directory), 0o700);
             assert_eq!(mode(&paths[0]), 0o600);
+            // The root it made for them is private too.
+            assert_eq!(mode(&root.path().join("attachments")), 0o700);
         }
     }
 

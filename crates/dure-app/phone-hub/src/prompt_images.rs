@@ -23,18 +23,22 @@
 //!
 //! # What is checked, and when
 //!
-//! The headers before any picture is read: a prompt whose headers break the
-//! limits is refused at once, and so is one this hub has nowhere to save.
-//! Then each picture as it arrives, one frame at a time, so at most one
+//! The headers first: a prompt whose headers break the bounds is refused at
+//! once. Then each picture as it arrives, one frame at a time, so at most one
 //! picture is held in memory (`dure_hub_protocol::prompt_image`). The words
 //! and the session are checked last, by the prompt itself
-//! (`conversation::answer_prompt`).
+//! (`conversation::answer_prompt`). Any refusal after the bounds reads the
+//! rest of the pictures off first, so the phone hears why.
+//!
+//! What the phone sent wrong is refused `invalid_request`; what this computer
+//! could not do (no folder to save in, a full disk) `unavailable`, which a
+//! phone may ask again.
 
-use super::conversation::{self, BoxRoute, ConversationSink, PromptRequest};
+use super::conversation::{self, BoxRoute, ConversationSink, PromptRequest, Refusal};
 use dure_hub_protocol::conversation::{
     AgentPromptState, ConversationRefusal, HubAgentPromptResult,
 };
-use dure_hub_protocol::prompt_image::{self, PromptImageHeader};
+use dure_hub_protocol::prompt_image::{self, PromptImageError, PromptImageHeader};
 use dure_private_files::PrivateFiles;
 use std::io::Read;
 use std::path::Path;
@@ -53,17 +57,9 @@ pub(crate) fn answer(
     headers: &[PromptImageHeader],
     stream: &mut impl Read,
 ) -> HubAgentPromptResult {
-    let Some(root) = attachments else {
-        return HubAgentPromptResult::refused(
-            ConversationRefusal::Unavailable,
-            "This desktop cannot receive pictures",
-        );
-    };
-    let pictures = match receive(stream, headers, root) {
+    let pictures = match receive(stream, headers, attachments) {
         Ok(pictures) => pictures,
-        Err(detail) => {
-            return HubAgentPromptResult::refused(ConversationRefusal::InvalidRequest, detail);
-        }
+        Err((code, detail)) => return HubAgentPromptResult::refused(code, detail),
     };
     let paths = pictures
         .paths()
@@ -87,28 +83,69 @@ pub(crate) fn answer(
     result
 }
 
+/// The phone's request is unusable: it sent what it should not have.
+fn invalid(detail: impl ToString) -> Refusal {
+    (ConversationRefusal::InvalidRequest, detail.to_string())
+}
+
+/// This computer could not keep the pictures: asking again may work.
+fn unavailable(detail: impl ToString) -> Refusal {
+    (ConversationRefusal::Unavailable, detail.to_string())
+}
+
 /// Read and save every picture, or none.
+///
+/// Headers past the bounds are refused before anything is read: no phone
+/// sends them. Any other refusal reads the rest of the pictures off first,
+/// so a phone still sending hears it. A frame that cannot be read ends the
+/// reading.
 fn receive(
     stream: &mut impl Read,
     headers: &[PromptImageHeader],
-    root: &Path,
-) -> Result<PrivateFiles, String> {
-    let kinds = prompt_image::check_headers(headers).map_err(|error| error.to_string())?;
-    let mut pictures = PrivateFiles::create(root, DIRECTORY_PREFIX)?;
-    for (header, kind) in headers.iter().zip(kinds) {
-        let saved = prompt_image::read_image(stream, header, kind)
-            .map_err(|error| error.to_string())
-            .and_then(|bytes| {
-                pictures
-                    .add(&format!("image.{}", kind.extension()), &bytes)
-                    .map(|_| ())
-            });
-        if let Err(detail) = saved {
-            pictures.discard();
-            return Err(detail);
+    attachments: Option<&Path>,
+) -> Result<PrivateFiles, Refusal> {
+    prompt_image::check_bounds(headers).map_err(invalid)?;
+    let ready = prompt_image::check_types(headers)
+        .map_err(invalid)
+        .and_then(|kinds| {
+            let root =
+                attachments.ok_or_else(|| unavailable("This desktop cannot receive pictures"))?;
+            let pictures = PrivateFiles::create(root, DIRECTORY_PREFIX).map_err(unavailable)?;
+            Ok((kinds, pictures))
+        });
+    let (kinds, mut pictures) = match ready {
+        Ok(ready) => ready,
+        Err(refusal) => {
+            skip(stream, headers);
+            return Err(refusal);
         }
+    };
+    for (index, (header, kind)) in headers.iter().zip(kinds).enumerate() {
+        let refusal = match prompt_image::read_image(stream, header, kind) {
+            Ok(bytes) => match pictures.add(&format!("image.{}", kind.extension()), &bytes) {
+                Ok(_) => continue,
+                Err(detail) => unavailable(detail),
+            },
+            Err(error @ PromptImageError::Frame(_)) => {
+                pictures.discard();
+                return Err(invalid(error));
+            }
+            Err(error) => invalid(error),
+        };
+        pictures.discard();
+        skip(stream, &headers[index + 1..]);
+        return Err(refusal);
     }
     Ok(pictures)
+}
+
+/// Read past the pictures `headers` announce, as far as they can be read.
+fn skip(stream: &mut impl Read, headers: &[PromptImageHeader]) {
+    for header in headers {
+        if prompt_image::skip_image(stream, header).is_err() {
+            return;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -218,14 +255,23 @@ mod tests {
         headers: &[PromptImageHeader],
         pictures: &[&[u8]],
     ) -> HubAgentPromptResult {
-        answer(
-            Some(desk),
-            route,
-            Some(root),
-            request(text),
-            headers,
-            &mut frames(pictures).as_slice(),
-        )
+        let (result, _) = send_reading(desk, Some(root), route, text, headers, pictures);
+        result
+    }
+
+    /// As [`send`], with how many of the bytes sent were left unread.
+    fn send_reading(
+        desk: &Desk,
+        root: Option<&Path>,
+        route: BoxRoute,
+        text: &str,
+        headers: &[PromptImageHeader],
+        pictures: &[&[u8]],
+    ) -> (HubAgentPromptResult, usize) {
+        let sent = frames(pictures);
+        let mut stream = sent.as_slice();
+        let result = answer(Some(desk), route, root, request(text), headers, &mut stream);
+        (result, stream.len())
     }
 
     #[test]
@@ -350,29 +396,71 @@ mod tests {
     fn a_picture_that_is_not_what_its_header_said_leaves_nothing() {
         let home = tempfile::tempdir().unwrap();
         let desk = Desk::answering(HubAgentPromptResult::written("terminal-1", "7"));
-        // The second announces a PNG and is a JPEG; then a shell script.
+        // The first announces a PNG and is a JPEG; then a shell script.
         for (headers, pictures) in [
             (
-                vec![header("image/png", PNG), header("image/png", JPEG)],
-                vec![PNG, JPEG],
+                vec![header("image/png", JPEG), header("image/png", PNG)],
+                vec![JPEG, PNG],
             ),
             (
                 vec![header("image/png", b"#!/bin/sh\n")],
                 vec![b"#!/bin/sh\n".as_slice()],
             ),
         ] {
-            let result = send(
+            let (result, unread) = send_reading(
                 &desk,
-                home.path(),
+                Some(home.path()),
                 BoxRoute::Local,
                 "Look",
                 &headers,
                 &pictures,
             );
             assert_eq!(result.code, Some(ConversationRefusal::InvalidRequest));
+            // The rest was read off, so the phone hears the refusal.
+            assert_eq!(unread, 0);
         }
         assert!(desk.prompts.lock().unwrap().is_empty());
         assert!(left(home.path()).is_empty());
+    }
+
+    /// A type a newer phone might send is refused with a reason it hears.
+    #[test]
+    fn a_type_this_computer_does_not_take_is_refused_once_read_off() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join("chat-attachments");
+        let desk = Desk::answering(HubAgentPromptResult::written("terminal-1", "7"));
+        let (result, unread) = send_reading(
+            &desk,
+            Some(&root),
+            BoxRoute::Local,
+            "Look",
+            &[header("image/avif", PNG), header("image/png", PNG)],
+            &[PNG, PNG],
+        );
+        assert_eq!(result.code, Some(ConversationRefusal::InvalidRequest));
+        assert!(result.detail.unwrap().contains("image/avif"));
+        assert_eq!(unread, 0);
+        assert!(!root.exists());
+    }
+
+    /// The computer could not keep them: the phone may ask again.
+    #[test]
+    fn a_computer_that_cannot_save_says_so() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join("chat-attachments");
+        fs::write(&root, b"not a folder").unwrap();
+        let desk = Desk::answering(HubAgentPromptResult::written("terminal-1", "7"));
+        let (result, unread) = send_reading(
+            &desk,
+            Some(&root),
+            BoxRoute::Local,
+            "Look",
+            &[header("image/png", PNG)],
+            &[PNG],
+        );
+        assert_eq!(result.code, Some(ConversationRefusal::Unavailable));
+        assert_eq!(unread, 0);
+        assert!(desk.prompts.lock().unwrap().is_empty());
     }
 
     /// A phone that stops sending halfway takes its pictures with it.
@@ -392,15 +480,16 @@ mod tests {
         assert!(left(home.path()).is_empty());
     }
 
-    /// Nothing is read or created for headers past the limits.
+    /// Nothing is read or created for headers past the bounds: no phone
+    /// sends them.
     #[test]
-    fn headers_past_the_limits_are_refused_before_a_picture_is_read() {
+    fn headers_past_the_bounds_are_refused_before_a_picture_is_read() {
         let home = tempfile::tempdir().unwrap();
         let root = home.path().join("chat-attachments");
         let desk = Desk::answering(HubAgentPromptResult::written("terminal-1", "7"));
         for headers in [
             vec![header("image/png", PNG); MAX_PROMPT_IMAGES + 1],
-            vec![header("image/heic", PNG)],
+            vec![header("image/png", b"")],
             Vec::new(),
         ] {
             let result = answer(
@@ -419,15 +508,16 @@ mod tests {
     #[test]
     fn a_desktop_with_nowhere_to_save_refuses_pictures() {
         let desk = Desk::answering(HubAgentPromptResult::written("terminal-1", "7"));
-        let result = answer(
-            Some(&desk),
-            BoxRoute::Local,
+        let (result, unread) = send_reading(
+            &desk,
             None,
-            request("Look"),
+            BoxRoute::Local,
+            "Look",
             &[header("image/png", PNG)],
-            &mut frames(&[PNG]).as_slice(),
+            &[PNG],
         );
         assert_eq!(result.code, Some(ConversationRefusal::Unavailable));
+        assert_eq!(unread, 0);
         assert!(desk.prompts.lock().unwrap().is_empty());
     }
 

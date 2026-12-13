@@ -544,14 +544,20 @@ fn delivered_text(
     if request.attachments.is_empty() {
         return Ok(request.text.clone());
     }
-    let routed = route_attachments(catalog, request).map_err(|code| match code.as_str() {
-        "session_file_session_changed"
-        | "session_file_process_changed"
-        | "session_file_ssh_changed" => identity_changed(),
-        _ => HubAgentPromptResult::refused(
-            ConversationRefusal::Unavailable,
-            format!("The pictures could not be given to the session ({code})"),
-        ),
+    let routed = route_attachments(catalog, request).map_err(|error| {
+        // The code alone: an SSH hop's error carries its whole stderr.
+        match error.split(':').next().unwrap_or_default() {
+            "session_file_session_changed"
+            | "session_file_process_changed"
+            | "session_file_ssh_changed" => identity_changed(),
+            code => HubAgentPromptResult::refused(
+                ConversationRefusal::Unavailable,
+                format!(
+                    "The pictures could not be given to the session ({})",
+                    code.chars().take(120).collect::<String>()
+                ),
+            ),
+        }
     })?;
     Ok(dure_app::prompt_with_attachments(&request.text, &routed))
 }
@@ -1034,12 +1040,6 @@ impl ConversationSink for LocalConversations {
             Ok(found) => found,
             Err(refusal) => return refusal,
         };
-        // Where the session's program reads the pictures, before the Host is
-        // asked: an SSH hop in its terminal gets its own copy.
-        let text = match delivered_text(&catalog, &request) {
-            Ok(text) => text,
-            Err(refusal) => return refusal,
-        };
         let mut surface =
             match TerminalSurfaceAttachment::connect_local_agent_prompt(&catalog, &fence) {
                 Ok(surface) => surface,
@@ -1056,6 +1056,15 @@ impl ConversationSink for LocalConversations {
             request.expected_conversation_id.as_deref(),
         ) {
             Ok(expected) => expected,
+            Err(refusal) => {
+                let _ = surface.detach();
+                return refusal;
+            }
+        };
+        // Where the session's program reads the pictures, once the prompt can
+        // go: an SSH hop in its terminal gets its own copy.
+        let text = match delivered_text(&catalog, &request) {
+            Ok(text) => text,
             Err(refusal) => {
                 let _ = surface.detach();
                 return refusal;
