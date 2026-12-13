@@ -177,7 +177,16 @@ else{
 
 const fakeGit = `#!/usr/bin/env node
 const cp=require('node:child_process');
-const argv=process.argv.slice(2).map(arg=>arg==='https://github.com/hebbianai/dure.git'?process.env.RELEASE_TEST_BARE:arg);
+const fs=require('node:fs');
+// Both of the repository's URLs reach the fixture's bare remote. A push records
+// which credential it carried, and whether the deploy key was on disk then.
+const remotes=['https://github.com/hebbianai/dure.git','git@github.com:hebbianai/dure.git'];
+const given=process.argv.slice(2);
+if(given.includes('push')&&process.env.RELEASE_TEST_PUSHES){
+  const identity=(process.env.GIT_SSH_COMMAND??'').match(/-i '([^']+)'/)?.[1]??null;
+  fs.appendFileSync(process.env.RELEASE_TEST_PUSHES,JSON.stringify({target:given.find(arg=>remotes.includes(arg))??null,identity,keyOnDisk:identity!==null&&fs.existsSync(identity),token:Boolean(process.env.GIT_CONFIG_VALUE_0)})+'\\n');
+}
+const argv=given.map(arg=>remotes.includes(arg)?process.env.RELEASE_TEST_BARE:arg);
 const result=cp.spawnSync('/usr/bin/git',argv,{env:process.env,stdio:'inherit'});
 process.exit(result.status??1);
 `;
@@ -378,6 +387,7 @@ export function createPublicReleaseFixture({ remoteVersion = true, linux = false
     PATH: `${bin}${path.delimiter}${env.PATH}`,
     RELEASE_TEST_STATE: statePath,
     RELEASE_TEST_CALLS: calls,
+    RELEASE_TEST_PUSHES: path.join(root, "pushes.jsonl"),
     RELEASE_TEST_CURL: path.join(root, "curl.jsonl"),
     RELEASE_TEST_BARE: bare,
     GITHUB_REPOSITORY: "hebbianai/dure",

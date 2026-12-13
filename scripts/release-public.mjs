@@ -15,6 +15,7 @@ import {
   RELEASE_CANDIDATE_FILES,
   releaseCargoWorkspacesAt,
 } from "./lib/release-candidate.mjs";
+import { releasePushRemote } from "./lib/release-push.mjs";
 import {
   ciEvidenceGaps,
   exactCiEvidenceRuns,
@@ -450,16 +451,6 @@ function version() {
   checkVersionCommit(sha, selected.sourceSha, selected.tag);
   git("tag", selected.tag, sha);
   if (!process.env.GH_TOKEN) throw new Error("release_write_token_required");
-  const auth = Buffer.from(`x-access-token:${process.env.GH_TOKEN}`).toString(
-    "base64",
-  );
-  const pushEnvironment = {
-    ...environment,
-    GIT_TERMINAL_PROMPT: "0",
-    GIT_CONFIG_COUNT: "1",
-    GIT_CONFIG_KEY_0: "http.https://github.com/.extraheader",
-    GIT_CONFIG_VALUE_0: `AUTHORIZATION: basic ${auth}`,
-  };
   const target = `https://github.com/${RELEASE_REPOSITORY}.git`;
   const branch = `refs/heads/release/${selected.tag}`;
   const tagRef = `refs/tags/${selected.tag}`;
@@ -468,23 +459,23 @@ function version() {
     "",
     "release_refs_already_reserved",
   );
-  const pushed = spawnSync(
-    "git",
-    [
-      "-c",
-      "core.hooksPath=/dev/null",
-      "push",
-      "--atomic",
-      target,
-      `HEAD:${branch}`,
-      `${tagRef}:${tagRef}`,
-    ],
-    {
-      env: pushEnvironment,
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "pipe"],
-    },
-  );
+  const remote = releasePushRemote({
+    repository: RELEASE_REPOSITORY,
+    token: process.env.GH_TOKEN,
+    key: process.env.RELEASE_TAG_KEY,
+    environment,
+  });
+  console.log(`Pushing the release branch and tag with ${remote.credential}.`);
+  let pushed;
+  try {
+    pushed = spawnSync(
+      "git",
+      ["-c", "core.hooksPath=/dev/null", "push", "--atomic", remote.target, `HEAD:${branch}`, `${tagRef}:${tagRef}`],
+      { env: remote.env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
+    );
+  } finally {
+    remote.cleanup();
+  }
   const observed = git("ls-remote", "--refs", target, branch, tagRef)
     .split("\n")
     .map((line) => line.split(/\s+/));
