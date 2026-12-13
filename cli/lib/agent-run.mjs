@@ -94,10 +94,27 @@ export async function resolveAgentRunInterface(
   };
 }
 
-function refusedForTerminalIntegration(report) {
+/** Refusals of a terminal plan that the provider's chat runtime does not
+ * share: the host's managed terminal integration, and the provider CLI the
+ * terminal runs, which the chat runtime does not use. */
+const TERMINAL_ONLY_REFUSALS = new Set(["provider_runtime_integration_unavailable", "provider_executable_unavailable"]);
+
+/** What `dure run` says when a Terminal default started in chat instead. */
+export function interactionFallbackNotice(fallback, providerId) {
+  const missing = fallback.reasonCode === "provider_executable_unavailable"
+    ? `${providerId} CLI for a terminal session`
+    : `Dure-managed terminal integration for ${providerId}`;
+  return `The execution host has no ${missing}, so this Run uses its chat runtime instead. ` +
+    "Pass --runtime terminal to require a terminal session.\n";
+}
+
+/** The check a refused terminal plan failed, when chat may not need it. */
+function terminalOnlyRefusal(report) {
   return report.kind === "dure.agent_spawn.error" &&
     report.error?.remoteCode === "agent_spawn_provider_preflight_failed" &&
-    report.error.reasonCode === "provider_runtime_integration_unavailable";
+    TERMINAL_ONLY_REFUSALS.has(report.error.reasonCode)
+    ? report.error.reasonCode
+    : null;
 }
 
 function plannedInteractionProfile(receipt) {
@@ -261,11 +278,12 @@ export async function collectAgentRun({
   let planned = await preview(interactionPreference);
   // A refused plan records nothing, so the same key can ask the backend for
   // its default interface: the provider's chat runtime when it has one.
-  const fellBackToChat = chatFallback && interactionPreference === "native_cli" &&
-    setupCommand === undefined && refusedForTerminalIntegration(planned);
-  if (fellBackToChat) planned = await preview(undefined);
-  const interactionFallback = fellBackToChat
-    ? { from: "native_cli", to: "structured_protocol", reasonCode: "provider_runtime_integration_unavailable" }
+  const refusal = chatFallback && interactionPreference === "native_cli" && setupCommand === undefined
+    ? terminalOnlyRefusal(planned)
+    : null;
+  if (refusal) planned = await preview(undefined);
+  const interactionFallback = refusal
+    ? { from: "native_cli", to: "structured_protocol", reasonCode: refusal }
     : undefined;
   const { presentationProject, ...previewReport } = planned;
   if (agentSpawnQueryExitCode(previewReport) !== 0 || !previewReport.receipt) {

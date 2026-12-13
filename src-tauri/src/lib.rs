@@ -120,7 +120,7 @@ mod standalone_create_request;
 mod server;
 mod share;
 mod shell_corner;
-mod shell_words;
+use dure_app::shell_words;
 // A team member device: its keys, where they are kept and what it records of
 // each organization (#1422). The device client and the team commands are its
 // callers; until they land, this surface is the library's.
