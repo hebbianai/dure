@@ -66,7 +66,7 @@ export async function observeDureBackendRelease(
 		requestFailedCode: "backend_release_request_failed",
 		requestFailedMessage: "ipc.dureRun.requestFailed",
 	});
-	const ask = (operation: string) =>
+	const ask = (operation: "backend.release" | "backend.ping") =>
 		request(operation, { schemaVersion: 1 }, { kind: "exact", authority });
 	try {
 		const version = releaseVersion((await ask("backend.release")).result);

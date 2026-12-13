@@ -1,14 +1,10 @@
-//! Which capability a backend declares for each operation a request can
-//! carry. The transport refuses an operation whose capability the selected
-//! profile lacks before sending anything, so these tables are also the whole
-//! of what this app can ask a backend for.
-
-use serde_json::Value;
+use std::collections::BTreeMap;
+use std::sync::LazyLock;
 
 /// A request whose body asks for more than its operation's capability.
 struct BodyCapability {
     operations: &'static [&'static str],
-    applies: fn(&Value) -> bool,
+    applies: fn(&serde_json::Value) -> bool,
     capability: &'static str,
 }
 
@@ -18,7 +14,7 @@ const BODY_CAPABILITIES: &[BodyCapability] = &[
         operations: &["browser.resource"],
         applies: |body| {
             matches!(
-                body.get("kind").and_then(Value::as_str),
+                body.get("kind").and_then(serde_json::Value::as_str),
                 Some("profile_recover" | "profile_recovery_status")
             )
         },
@@ -53,127 +49,26 @@ const BODY_CAPABILITIES: &[BodyCapability] = &[
         operations: &["schedule.put"],
         applies: |body| {
             body.pointer("/runTemplate/worktree/kind")
-                .and_then(Value::as_str)
+                .and_then(serde_json::Value::as_str)
                 == Some("project_root")
         },
         capability: "schedule.worktree_project_root_v1",
     },
     BodyCapability {
         operations: &["schedule.occurrences", "schedule.inspect"],
-        applies: |body| body.get("includeRuntime").and_then(Value::as_bool) == Some(true),
+        applies: |body| {
+            body.get("includeRuntime")
+                .and_then(serde_json::Value::as_bool)
+                == Some(true)
+        },
         capability: "schedule.runtime_observation_v1",
     },
 ];
 
-/// Each operation and the capability a backend declares for it, one row each.
-#[rustfmt::skip]
-const OPERATION_CAPABILITIES: &[(&str, &str)] = &[
-    ("agent_runtime.native.read", "agent_runtime.native.read"),
-    ("agent_runtime.native.input", "agent_runtime.native.input"),
-    ("agent_runtime.native.answer", "agent_runtime.native.answer"),
-    ("backend.scope", "backend.scope.v1"),
-    ("backend.release", "backend.release.v1"),
-    // Every backend answers it; a profile that predates `backend.release`
-    // is asked this to learn whether its backend can be reached.
-    ("backend.ping", super::PERSISTENT_CAPABILITY),
-    ("workspace_environment.invoke", "workspace_environment.v1"),
-    ("agent_goal.get", "agent_goal.v1"),
-    ("agent_goal.put", "agent_goal.v1"),
-    ("agent_manager.links", "agent_manager.v1"),
-    ("agent_manager.choose", "agent_manager.v1"),
-    ("provider_recovery.get", "account_recovery.v1"),
-    ("provider_recovery.put", "account_recovery.v1"),
-    ("provider_recovery.observe_usage", "account_recovery.v1"),
-    ("agent_recovery.read", "account_recovery.v1"),
-    ("agent_recovery.waits", "account_recovery.waits.v1"),
-    ("agent_recovery.pin.get", "account_recovery.boundary.v1"),
-    ("agent_recovery.pin.put", "account_recovery.boundary.v1"),
-    ("browser.resource", "browser.resource.v1"),
-    ("slack.connector", "slack.connector.v1"),
-    ("agent_conversation.answer_pending", "agent_conversation.answer_pending"),
-    ("agent_conversation.inspect", "agent_conversation.inspect"),
-    ("agent_conversation.interrupt_turn", "agent_conversation.interrupt_turn"),
-    ("agent_conversation.read", "agent_conversation.read.v7"),
-    ("agent_conversation.read_provider_history", "agent_conversation.read_provider_history"),
-    ("agent_conversation.read_queue", "agent_conversation.read_queue"),
-    ("agent_conversation.inspect_input", "agent_conversation.inspect_input"),
-    ("agent_conversation.recover", "agent_conversation.recover"),
-    ("agent_conversation.start_turn", "agent_conversation.start_turn"),
-    ("agent_conversation.continue_turn", "agent_conversation.continue_turn"),
-    ("agent_conversation.enqueue_turn", "agent_conversation.enqueue_turn"),
-    ("agent_conversation.cancel_queued_turn", "agent_conversation.cancel_queued_turn"),
-    ("agent_conversation.steer_turn", "agent_conversation.steer_turn"),
-    ("agent_spawn.apply", "agent_spawn.apply"),
-    ("agent_spawn.preview", "agent_spawn.preview.v2"),
-    ("agent_spawn.list", "agent_spawn.list"),
-    ("agent_spawn.parents", "agent_spawn.parents.v1"),
-    ("agent_spawn.status", "agent_spawn.status"),
-    ("agent_runtime.inspect", "agent_runtime.inspect"),
-    ("agent_runtime.native_rehost.reconcile", "agent_runtime.native_rehost.reconcile"),
-    ("agent_runtime.native_resume.publish", "agent_runtime.native_resume.publish"),
-    // A backend that predates the question refuses it, and a launch then
-    // starts without the answer.
-    ("agent_runtime.projection.inspect", "agent_runtime.projection.inspect"),
-    ("agent_runtime.conversation_account.inspect", "agent_runtime.projection.inspect"),
-    ("agent_runtime.repair", "agent_runtime.repair"),
-    ("agent_runtime.repair_intent.inspect.v1", "agent_runtime.repair_intent.inspect.v1"),
-    ("agent_runtime.stop", "agent_runtime.stop"),
-    ("agent_runtime.remove", "agent_runtime.remove"),
-    ("agent_runtime.project_move.preview.v1", "agent_runtime.project_move.preview.v1"),
-    ("agent_runtime.project_move.apply.v1", "agent_runtime.project_move.apply.v1"),
-    ("agent_runtime.transition", "agent_runtime.transition"),
-    ("agent_runtime.hibernate", "agent_runtime.hibernate"),
-    ("agent_runtime.wake", "agent_runtime.wake"),
-    ("agent_runtime.idle.inspect", "agent_runtime.idle.inspect"),
-    ("agent_checkpoint.binding.ensure", "agent_checkpoint.binding.ensure"),
-    ("client_view.authority.read", "client_view.authority.read"),
-    ("client_view.generation.advance", "client_view.generation.advance"),
-    ("client_view.read", "client_view.read"),
-    ("client_view.write", "client_view.write"),
-    ("dispatch.stop.apply", "dispatch.stop.apply"),
-    ("dispatch.stop.preview", "dispatch.stop.preview"),
-    ("dispatch.stop.status", "dispatch.stop.status"),
-    ("orchestration.invoke", "orchestration.invoke"),
-    ("projects.list", "projects.list"),
-    ("projects.register", "projects.register"),
-    ("projects.show", "projects.show"),
-    ("provider_catalog.read", "provider_catalog.read"),
-    ("provider_launch_defaults.get", "provider_launch_defaults.get"),
-    ("provider_launch_defaults.put", "provider_launch_defaults.put"),
-    // A backend that predates the selection record refuses the operation,
-    // which costs only Runs started while the app is closed.
-    ("provider_credential_profile.register", "provider_credential_profile.register"),
-    ("provider_credential_profile.select", "provider_credential_profile.register"),
-    ("schedule.list", "schedule.list"),
-    ("schedule.show", "schedule.show"),
-    ("schedule.put", "schedule.put"),
-    ("schedule.delete", "schedule.delete"),
-    ("schedule.run_once", "schedule.run_once"),
-    ("schedule.occurrences", "schedule.occurrences"),
-    ("schedule.inspect", "schedule.inspect"),
-    ("workflow.delegate_once", "workflow.delegate_once"),
-    ("workflow.delegate_once.complete", "workflow.delegate_once.complete"),
-    ("workflow.delegate_once.show", "workflow.delegate_once.show"),
-    // The phone hub's operations share one slot; `phone_hub.status`
-    // lists what it speaks inside it (`phone_hub.rs`).
-    ("phone_hub.status", "phone_hub.v1"),
-    ("phone_hub.enable", "phone_hub.v1"),
-    ("phone_hub.pair", "phone_hub.v1"),
-    ("phone_hub.draw_code", "phone_hub.v1"),
-    ("phone_hub.withdraw_code", "phone_hub.v1"),
-    ("phone_hub.devices", "phone_hub.v1"),
-    ("phone_hub.revoke", "phone_hub.v1"),
-    ("phone_hub.alert", "phone_hub.v1"),
-    ("phone_hub.start_over", "phone_hub.v1"),
-    ("phone_hub.team_create", "phone_hub.v1"),
-    ("phone_hub.team_seal", "phone_hub.v1"),
-    ("phone_hub.team_list", "phone_hub.v1"),
-    ("phone_hub.team_freeze", "phone_hub.v1"),
-    ("phone_hub.team_unfreeze", "phone_hub.v1"),
-    ("phone_hub.team_delete", "phone_hub.v1"),
-];
-
-pub(super) fn operation_body_capability(operation: &str, body: &Value) -> Option<&'static str> {
+pub(super) fn operation_body_capability(
+    operation: &str,
+    body: &serde_json::Value,
+) -> Option<&'static str> {
     BODY_CAPABILITIES
         .iter()
         .find(|variant| variant.operations.contains(&operation) && (variant.applies)(body))
@@ -181,26 +76,100 @@ pub(super) fn operation_body_capability(operation: &str, body: &Value) -> Option
         .or_else(|| operation_capability(operation))
 }
 
-pub(super) fn operation_capability(operation: &str) -> Option<&'static str> {
-    OPERATION_CAPABILITIES
-        .iter()
-        .find(|(name, _)| *name == operation)
-        .map(|(_, capability)| *capability)
+/// The backend operations this app sends (`operations.json`), each with the
+/// capability the backend has to declare for it. The backend's own tests send
+/// it every one of them, and the frontend takes the type of an operation's
+/// name from the same file (`src/lib/ipc/dureBackend.ts`).
+///
+/// Two ask for a capability that is not theirs. A backend that predates
+/// `agent_runtime.conversation_account.inspect` refuses it, and a launch then
+/// starts without the answer. One that predates
+/// `provider_credential_profile.select` refuses it too, which costs only Runs
+/// started while the app is closed.
+#[derive(serde::Deserialize)]
+struct Operations {
+    /// Sent by a window. A screen that sends one missing here doesn't compile.
+    screens: BTreeMap<String, String>,
+    /// Sent by QA pages as well, in a development build alone.
+    qa: BTreeMap<String, String>,
+    /// Sent by the app itself, for the phone hub and the phone's chat. No
+    /// window may send one that is only here.
+    app: BTreeMap<String, String>,
 }
 
-/// Every capability a request from one of the app's windows can need. The
-/// operations only the app itself sends (the phone hub's) go to the backend
-/// on this computer, so they are left out.
+static OPERATIONS: LazyLock<Operations> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("operations.json"))
+        .expect("operations.json is three objects of names")
+});
+
+/// The capability of an operation a window may send.
+pub(super) fn window_operation_capability(
+    operation: &str,
+    development: bool,
+) -> Option<&'static str> {
+    let listed = &*OPERATIONS;
+    listed
+        .screens
+        .get(operation)
+        .or_else(|| listed.qa.get(operation).filter(|_| development))
+        .map(String::as_str)
+}
+
+/// Every capability a window's request can need in a release: what screens
+/// send, and what their bodies can ask for beyond it. A configured backend
+/// that lacks one of them can't serve all of this app (#1751). What the app
+/// sends itself goes to the backend on this computer.
 pub(super) fn requestable_capabilities() -> impl Iterator<Item = &'static str> {
-    OPERATION_CAPABILITIES
-        .iter()
-        .filter(|(operation, _)| !super::native_only(operation))
-        .map(|(_, capability)| *capability)
+    OPERATIONS
+        .screens
+        .values()
+        .map(String::as_str)
         .chain(BODY_CAPABILITIES.iter().map(|variant| variant.capability))
+}
+
+/// The capability of an operation the transport carries, for a window or for
+/// the app itself.
+pub(crate) fn operation_capability(operation: &str) -> Option<&'static str> {
+    window_operation_capability(operation, cfg!(debug_assertions))
+        .or_else(|| OPERATIONS.app.get(operation).map(String::as_str))
 }
 
 #[cfg(test)]
 mod tests {
+    /// A QA page's operation is refused in a release, as any other name is.
+    #[test]
+    fn a_release_passes_what_screens_send_and_nothing_of_the_qa_pages() {
+        let listed = &*super::OPERATIONS;
+        for (operation, capability) in &listed.screens {
+            let passed = super::window_operation_capability(operation, false);
+            assert_eq!(passed, Some(capability.as_str()), "{operation}");
+        }
+        for (operation, capability) in &listed.qa {
+            assert_eq!(super::window_operation_capability(operation, false), None);
+            let passed = super::window_operation_capability(operation, true);
+            assert_eq!(passed, Some(capability.as_str()), "{operation}");
+        }
+    }
+
+    /// The phone's chat reaches the backend through the app. What it sends
+    /// stays known when no screen sends it any more.
+    #[test]
+    fn the_phone_s_chat_does_not_depend_on_what_screens_send() {
+        let chat = include_str!("../../../crates/dure-app/phone-hub/src/agent_chat.rs");
+        let names: std::collections::BTreeSet<&str> = chat
+            .split('"')
+            .skip(1)
+            .step_by(2)
+            .filter(|text| text.starts_with("agent_conversation."))
+            .collect();
+        assert!(names.len() >= 8, "{names:?}");
+        for operation in names {
+            let own = super::OPERATIONS.app.get(operation).map(String::as_str);
+            assert!(own.is_some(), "{operation}");
+            assert_eq!(own, super::operation_capability(operation), "{operation}");
+        }
+    }
+
     #[test]
     fn the_phone_hub_operations_need_its_one_capability() {
         for operation in [
@@ -377,9 +346,7 @@ mod tests {
     fn schedule_operations_negotiate_exact_capabilities() {
         for operation in [
             "schedule.list",
-            "schedule.show",
             "schedule.put",
-            "schedule.delete",
             "schedule.run_once",
             "schedule.occurrences",
             "schedule.inspect",

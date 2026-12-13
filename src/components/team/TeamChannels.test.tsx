@@ -112,6 +112,7 @@ function actions(): TeamChannelsActions {
 		tryAgain: vi.fn(async () => TAKEN),
 		tryAllAgain: vi.fn(async () => TAKEN),
 		showMoreMembers: vi.fn(async () => TAKEN),
+		writeAnyway: vi.fn(),
 		takeDown: vi.fn(async () => TAKEN),
 	};
 }
@@ -732,6 +733,237 @@ describe("the Channels view", () => {
 		);
 		return given;
 	}
+
+	type Organization = TeamChannelsSnapshot["organizations"][number];
+	type Listed = NonNullable<ReturnType<TeamChannelsSnapshot["conversations"]["get"]>>[number];
+	/** The channel as a source holds it, with what its host shows otherwise:
+	 * writing there anyway is the source's to remember. */
+	function withHostShowing({
+		organization = {},
+		listed = {},
+		owner,
+		missing,
+	}: {
+		organization?: Partial<Organization>;
+		listed?: Partial<Listed>;
+		owner?: true;
+		missing?: TeamChannelsSnapshot["missing"];
+	}) {
+		const given = actions();
+		function Holder() {
+			const viewer = snapshot();
+			const [shown, setShown] = useState<TeamChannelsSnapshot>({
+				...viewer,
+				organizations: [{ ...viewer.organizations[0], ...organization, ...(owner ? { owner } : {}) }],
+				conversations: new Map([["o", (viewer.conversations.get("o") ?? []).map((each) => ({ ...each, ...listed }))]]),
+				...(missing ? { missing } : {}),
+			});
+			vi.mocked(given.writeAnyway).mockImplementation((conversation) =>
+				setShown((before) => ({
+					...before,
+					conversations: new Map([
+						[
+							"o",
+							(before.conversations.get("o") ?? []).map((each) =>
+								each.conversation.id === conversation ? { ...each, placeNotice: "told" as const } : each,
+							),
+						],
+					]),
+				})),
+			);
+			return (
+				<TeamChannelsProvider source={{ snapshot: shown, actions: given }}>
+					<TeamChannelsMain />
+				</TeamChannelsProvider>
+			);
+		}
+		render(<Holder />);
+		return given;
+	}
+	const said = () => screen.queryAllByRole("status").map((each) => each.textContent?.replace(t("team.host.writeAnyway"), ""));
+	const composer = () => screen.queryByPlaceholderText(t("team.composer.placeholder", { name: "#design" }));
+
+	it("closes the composer where others may read what is written, until the person writes anyway", () => {
+		const given = withHostShowing({ listed: { placeNotice: "closed" } });
+		// What was said still shows, as it was, and can't be added to or changed.
+		expect(screen.getByText("hello")).toBeTruthy();
+		expect(composer()).toBeNull();
+		expect(screen.queryByRole("button", { name: t("team.message.edit") })).toBeNull();
+		expect(said()).toEqual([t("team.host.placeClosed")]);
+
+		fireEvent.click(screen.getByRole("button", { name: t("team.host.writeAnyway") }));
+		expect(given.writeAnyway).toHaveBeenCalledWith("c");
+		expect(document.activeElement).toBe(composer());
+		expect(said()).toEqual([t("team.host.placeTells")]);
+	});
+
+	it("keeps the draft behind a composer that closes, and resends nothing meanwhile", () => {
+		const viewer = snapshot();
+		const shown = (notice?: "closed") => (
+			<TeamChannelsProvider
+				source={{
+					snapshot: {
+						...viewer,
+						conversations: new Map([
+							["o", (viewer.conversations.get("o") ?? []).map((each) => ({ ...each, placeNotice: notice }))],
+						]),
+						unsent: new Map([["c", [{ change: "post" as const, message: "kept-1", body: "not sent" }]]]),
+					},
+					actions: actions(),
+				}}
+			>
+				<TeamChannelsMain />
+			</TeamChannelsProvider>
+		);
+		const { rerender } = render(shown());
+		const typed = composer();
+		if (!typed) throw new Error("no composer");
+		fireEvent.change(typed, { target: { value: "half a thought" } });
+		expect(screen.getByRole("button", { name: t("team.unsent.tryAgain") })).toBeTruthy();
+
+		rerender(shown("closed"));
+		expect(composer()).toBeNull();
+		// It still says that it did not go out.
+		expect(screen.getByText("not sent")).toBeTruthy();
+		expect(screen.queryByRole("button", { name: t("team.unsent.tryAgain") })).toBeNull();
+
+		rerender(shown());
+		expect((composer() as HTMLTextAreaElement).value).toBe("half a thought");
+	});
+
+	it("sends no answer and no edit from a closed conversation, and keeps the edit", () => {
+		const given = actions();
+		const viewer = snapshot();
+		const asked: TeamMessage = message({
+			id: "c:3",
+			seq: 3,
+			author: "theo",
+			body: "Which one?",
+			question: {
+				answerers: "members",
+				response: { kind: "select", minSelections: 1, maxSelections: 1, options: [{ id: "a", label: "This one" }] },
+			},
+		});
+		const shown = (notice?: "closed") => (
+			<TeamChannelsProvider
+				source={{
+					snapshot: {
+						...viewer,
+						messages: new Map([["c", [message(), asked]]]),
+						conversations: new Map([
+							["o", (viewer.conversations.get("o") ?? []).map((each) => ({ ...each, placeNotice: notice }))],
+						]),
+					},
+					actions: given,
+				}}
+			>
+				<TeamChannelsMain />
+			</TeamChannelsProvider>
+		);
+		const { rerender } = render(shown());
+		const option = () => screen.getByRole("button", { name: "This one" }) as HTMLButtonElement;
+		expect(option().disabled).toBe(false);
+		fireEvent.click(screen.getByRole("button", { name: t("team.message.edit") }));
+		const edit = () => screen.getByRole("textbox", { name: t("team.message.editLabel") }) as HTMLTextAreaElement;
+		fireEvent.change(edit(), { target: { value: "hello, again" } });
+
+		rerender(shown("closed"));
+		expect(option().disabled).toBe(true);
+		fireEvent.keyDown(edit(), { key: "Enter" });
+		expect(given.edit).not.toHaveBeenCalled();
+		expect(edit().value).toBe("hello, again");
+
+		rerender(shown());
+		fireEvent.keyDown(edit(), { key: "Enter" });
+		expect(given.edit).toHaveBeenCalledWith("c", 1, "hello, again");
+	});
+
+	it("offers no deletion that would send a kept edit first from a closed conversation", () => {
+		const viewer = snapshot();
+		const shown = (notice?: "closed", change?: "edit") => (
+			<TeamChannelsProvider
+				source={{
+					snapshot: {
+						...viewer,
+						conversations: new Map([
+							["o", (viewer.conversations.get("o") ?? []).map((each) => ({ ...each, placeNotice: notice }))],
+						]),
+						...(change ? { unsent: new Map([["c", [{ change, message: message().clientId, body: "kept" }]]]) } : {}),
+					},
+					actions: actions(),
+				}}
+			>
+				<TeamChannelsMain />
+			</TeamChannelsProvider>
+		);
+		const remove = () => screen.queryByRole("button", { name: t("team.message.delete") });
+		const { rerender } = render(shown("closed"));
+		expect(remove()).toBeTruthy();
+		rerender(shown(undefined, "edit"));
+		const asked = remove();
+		if (!asked) throw new Error("no way to delete");
+		// Asked already when it closes: there is nothing to confirm any more.
+		fireEvent.click(asked);
+		expect(screen.getByRole("alertdialog")).toBeTruthy();
+		rerender(shown("closed", "edit"));
+		expect(screen.queryByRole("alertdialog")).toBeNull();
+		expect(remove()).toBeNull();
+		// The row is as it was before it asked: its other controls are there,
+		// focus is on it, and the question does not come back by itself.
+		expect(screen.getAllByRole("button", { name: t("team.message.react") }).length).toBeGreaterThan(0);
+		expect(document.activeElement?.closest("[data-slot=team-message]")).toBeTruthy();
+		rerender(shown(undefined, "edit"));
+		expect(screen.queryByRole("alertdialog")).toBeNull();
+		expect(remove()).toBeTruthy();
+	});
+
+	it("closes an open thread's composer with the conversation's", () => {
+		withHostShowing({ listed: { placeNotice: "closed" } });
+		fireEvent.click(screen.getByRole("button", { name: new RegExp(t("team.thread.replies.one")) }));
+		expect(screen.queryByPlaceholderText(t("team.composer.replyPlaceholder"))).toBeNull();
+		const [anyway] = screen.getAllByRole("button", { name: t("team.host.writeAnyway") }).slice(-1);
+		fireEvent.click(anyway);
+		expect(document.activeElement).toBe(screen.getByPlaceholderText(t("team.composer.replyPlaceholder")));
+	});
+
+	it("leaves an open channel's composer open under a line that says it", () => {
+		withHostShowing({ listed: { placeNotice: "told" } });
+		expect(composer()).toBeTruthy();
+		expect(said()).toEqual([t("team.host.placeTells")]);
+		expect(screen.queryByRole("button", { name: t("team.host.writeAnyway") })).toBeNull();
+	});
+
+	it("says above any conversation that the host has other members, or that some conversations are left out", () => {
+		withHostShowing({ organization: { membershipConflict: true, leftOut: true } });
+		expect(said()).toEqual([t("team.host.members"), t("team.host.leftOut")]);
+		expect(composer()).toBeTruthy();
+	});
+
+	it("asks an owner to check, not to ask an owner", () => {
+		withHostShowing({
+			owner: true,
+			organization: { membershipConflict: true, leftOut: true },
+			listed: { placeNotice: "closed" },
+		});
+		expect(said()).toEqual([
+			t("team.host.membersOwner"),
+			t("team.host.leftOutOwner"),
+			t("team.host.placeClosedOwner"),
+		]);
+	});
+
+	it("says once where messages could not be checked, at the top and in a thread apart", () => {
+		withHostShowing({ missing: new Map([["c", [{ seq: 3 }]]]) });
+		expect(said()).toEqual([t("team.messages.missing")]);
+		fireEvent.click(screen.getByRole("button", { name: new RegExp(t("team.thread.replies.one")) }));
+		expect(said()).toEqual([t("team.messages.missing")]);
+	});
+
+	it("says nothing of the host while it shows what this app followed", () => {
+		withHostShowing({});
+		expect(said()).toEqual([]);
+		expect(composer()).toBeTruthy();
+	});
 
 	it("says nothing of its record while it holds", () => {
 		withSource(<TeamChannelsMain />);

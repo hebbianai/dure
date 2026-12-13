@@ -296,6 +296,7 @@ fn approval_target(
         expected_terminal_epoch: approval.terminal_epoch.as_str().to_string(),
         attention_id: approval.attention_id.as_str().to_string(),
         choice: choice.to_string(),
+        shown: None,
     })
 }
 

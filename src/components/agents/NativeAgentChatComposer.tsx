@@ -1,3 +1,4 @@
+import { SquareTerminal } from "lucide-react";
 import { type ReactNode, useEffect, useId, useState } from "react";
 import { AgentPendingRequestCard } from "@/components/agents/chat/AgentPendingRequestCard";
 import { ChatAlert } from "@/components/agents/chat/ChatAlert";
@@ -12,6 +13,7 @@ import type { NativeAgentChatState } from "@/components/agents/useNativeAgentCha
 import { useNativeAgentInputWhileWorking } from "@/components/agents/useNativeAgentInputWhileWorking";
 import { usePromptAttachments } from "@/components/agents/usePromptAttachments";
 import { Button } from "@/components/ui/button";
+import { ToolbarControl } from "@/components/ui/toolbar-control";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import {
 	approvalShown,
@@ -27,11 +29,11 @@ import {
 } from "@/lib/agents/chat/nativeAgentApproval";
 import {
 	nativeAgentChatDraftIdentity,
+	nativeAgentChatPendingAfterSend,
 	nativeAgentChatSeenUnconfirmed,
 	nativeAgentInputFailure,
 	nativeAgentInputMayHaveBeenWritten,
 	nativeAgentPromptBackendProfileId,
-	nativeTranscriptUserEntries,
 	presentNativeAgentInputError,
 } from "@/lib/agents/chat/nativeAgentChat";
 import {
@@ -135,13 +137,17 @@ export function NativeAgentChatComposer({
 
 	// A send that came back unconfirmed kept its draft; once the prompt is
 	// seen the draft goes, so Send cannot queue it a second time.
-	const seenUnconfirmed = nativeAgentChatSeenUnconfirmed(pending, snapshot);
+	const seenUnconfirmed = nativeAgentChatSeenUnconfirmed(pending);
 	useEffect(() => {
-		if (seenUnconfirmed === undefined || !pending) return;
+		if (seenUnconfirmed === undefined) return;
 		chatDraft.updateDraft((current) =>
-			nativeAgentDraftAfterSend(current, seenUnconfirmed),
+			nativeAgentDraftAfterSend(current, seenUnconfirmed.draft),
 		);
-		setPending({ ...pending, unconfirmed: false });
+		setPending(
+			pending.map((prompt) =>
+				prompt === seenUnconfirmed ? { ...prompt, unconfirmed: false } : prompt,
+			),
+		);
 	}, [seenUnconfirmed]);
 
 	const approval = pendingApproval(runtime);
@@ -223,10 +229,7 @@ export function NativeAgentChatComposer({
 			text,
 			draft: taken,
 			sentAtMs: Date.now(),
-			userEntriesAtSend: snapshot
-				? nativeTranscriptUserEntries(snapshot.transcript)
-				: null,
-			turnCompletedCountAtSend: count,
+			turnCompletedCountBefore: count,
 			whileWorking: composer.whileWorking === true,
 		};
 		const renderedRevision = runtime.revision;
@@ -241,13 +244,15 @@ export function NativeAgentChatComposer({
 			);
 			// The Host may have admitted it at another state than the one
 			// shown: a turn that started meanwhile queues it too.
-			setPending({
-				...sent,
-				whileWorking:
-					sent.whileWorking ||
-					(receipt.admittedRevision !== undefined &&
-						receipt.admittedRevision !== renderedRevision),
-			});
+			setPending(
+				nativeAgentChatPendingAfterSend(livePending, snapshot, {
+					...sent,
+					whileWorking:
+						sent.whileWorking ||
+						(receipt.admittedRevision !== undefined &&
+							receipt.admittedRevision !== renderedRevision),
+				}),
+			);
 			chatDraft.updateDraft((current) =>
 				nativeAgentDraftAfterSend(current, taken),
 			);
@@ -255,7 +260,12 @@ export function NativeAgentChatComposer({
 			const failure = nativeAgentInputFailure(cause);
 			setSendError(failure);
 			if (nativeAgentInputMayHaveBeenWritten(failure)) {
-				setPending({ ...sent, unconfirmed: true });
+				setPending(
+					nativeAgentChatPendingAfterSend(livePending, snapshot, {
+						...sent,
+						unconfirmed: true,
+					}),
+				);
 			}
 		} finally {
 			setSending(undefined);
@@ -402,14 +412,11 @@ export function NativeAgentChatComposer({
 			controls={
 				<>
 					{onContinueInTerminal && !answersInTerminal && (
-						<Button
-							type="button"
-							variant="ghost"
-							size="xs"
+						<ToolbarControl
+							label={t("agents.finalResponse.continueInTerminal")}
+							icon={<SquareTerminal aria-hidden="true" className="size-3.5" />}
 							onClick={onContinueInTerminal}
-						>
-							{t("agents.finalResponse.continueInTerminal")}
-						</Button>
+						/>
 					)}
 					{reason && !rehostOffer && !answersInTerminal && (
 						<span

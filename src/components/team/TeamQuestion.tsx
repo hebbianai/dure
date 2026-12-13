@@ -17,6 +17,7 @@ import {
 } from "@/lib/team/teamModel";
 import { settle } from "@/lib/team/teamNotices";
 import { TeamInlineNotice } from "@/components/team/TeamNotice";
+import { usePlaceNotice } from "@/components/team/useChannelsSelection";
 import { cn } from "@/lib/utils";
 
 function mayAnswer(question: Question, viewer: string, members: readonly string[]) {
@@ -36,10 +37,13 @@ export function TeamQuestion({ message }: { message: TeamMessage }) {
 	const [text, setText] = useState("");
 	const [busy, setBusy] = useState(false);
 	const [notice, setNotice] = useState<TeamNotice>();
+	const closed = usePlaceNotice(message.conversation) === "closed";
 	if (!question) return null;
 	const members = snapshot.members.get(message.conversation) ?? [];
 	const allowed =
 		!question.answer && mayAnswer(question, snapshot.viewer, members);
+	// An answer goes to the same readers as a message written there.
+	const off = busy || closed;
 	const send = async (value: DecisionAnswerProjection) => {
 		setBusy(true);
 		const outcome = await settle(() =>
@@ -85,12 +89,12 @@ export function TeamQuestion({ message }: { message: TeamMessage }) {
 								size="xs"
 								variant="outline"
 								aria-pressed={on}
-								disabled={!allowed || busy}
+								disabled={!allowed || off}
 								title={option.descriptionMarkdown}
 								className={cn(
 									"max-w-full font-normal disabled:opacity-100",
 									on && "border-foreground/40 bg-glass-tint-selected text-foreground",
-									!on && !allowed && "text-muted-foreground",
+									!on && (!allowed || closed) && "text-muted-foreground",
 								)}
 								onClick={() => {
 									if (single) {
@@ -113,7 +117,7 @@ export function TeamQuestion({ message }: { message: TeamMessage }) {
 							type="button"
 							size="xs"
 							disabled={
-								busy ||
+								off ||
 								!answerFitsResponse({ kind: "select", optionIds: [...picked] }, response)
 							}
 							onClick={() => void send({ kind: "select", optionIds: [...picked] })}
@@ -127,7 +131,7 @@ export function TeamQuestion({ message }: { message: TeamMessage }) {
 					className="flex max-w-md gap-1.5"
 					onSubmit={(event) => {
 						event.preventDefault();
-						if (textFits) void send({ kind: "text", value: text });
+						if (textFits && !off) void send({ kind: "text", value: text });
 					}}
 				>
 					<Input
@@ -136,7 +140,7 @@ export function TeamQuestion({ message }: { message: TeamMessage }) {
 						aria-label={t("team.question.answerLabel")}
 						onChange={(event) => setText(event.target.value)}
 					/>
-					<Button type="submit" size="sm" disabled={busy || !textFits}>
+					<Button type="submit" size="sm" disabled={off || !textFits}>
 						{t("team.question.send")}
 					</Button>
 				</form>

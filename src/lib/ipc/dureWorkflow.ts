@@ -8,6 +8,7 @@ import { t } from "@/lib/i18n";
 import {
 	createDureBackendRequester,
 	type DureBackendInvoke,
+	type DureBackendOperation,
 	DureBackendRequestError,
 	type DureRequestFailureV1,
 } from "@/lib/ipc/dureBackend";
@@ -572,7 +573,7 @@ export function createDureWorkflowTransport(options?: {
 	});
 
 	const request = async (
-		operation: string,
+		operation: DureBackendOperation,
 		body: Record<string, unknown>,
 		routeAuthority: DureBackendRouteAuthorityV1,
 	): Promise<Record<string, unknown>> => {

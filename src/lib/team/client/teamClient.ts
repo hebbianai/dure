@@ -31,6 +31,9 @@ export interface JoinedWorkspace {
 	/** Whether this device can sign management there: an owner's changes,
 	 * an invite. Elsewhere it reads, posts and leaves only. */
 	manages?: boolean;
+	/** The person created it, and so is an owner: known before the log says
+	 * who is in. */
+	founded?: boolean;
 }
 
 /** A message as the view shows it, by what names it to the host. */
@@ -63,8 +66,9 @@ export interface TeamClient {
 	/** Sends the change kept for the person's message `message` (its client
 	 * id) again, as it went; `null` when none is kept. */
 	tryAgain(organization: OrganizationId, message: string): Promise<TeamReply | TeamRefused | null>;
-	/** Sends every kept change again, in order, until one gets no answer. */
-	tryAllAgain(organization: OrganizationId): Promise<TeamAgain | TeamRefused>;
+	/** Sends every kept change again, in order, until one gets no answer;
+	 * those in the conversations `except` stay. */
+	tryAllAgain(organization: OrganizationId, except: readonly ConversationId[]): Promise<TeamAgain | TeamRefused>;
 	/** Takes someone else's message down, as an owner, once the person
 	 * confirmed it at the system's prompt: the one the view shows, named by
 	 * its author and client id, in the thread it shows it in. */
