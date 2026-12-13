@@ -64,6 +64,8 @@ export function sshBackendProfile({
  * responding; `unreachableHosts` does that only for the named hosts, so one
  * stub can serve a healthy backend beside a down one; `capabilities`/`deadlineMs`
  * pin both the stub's advertised backend descriptor and the profile expectation.
+ * `profileId` names the profile, such as `local` for a command that always
+ * selects the local backend.
  */
 export function installRemoteBackendFixture(
   root,
@@ -81,6 +83,7 @@ export function installRemoteBackendFixture(
     // operation -> { code, message }: the backend refuses that operation.
     errors = {},
     unreachableHosts = [],
+    profileId = "remote-build",
   } = {},
 ) {
   const bin = join(root, "bin");
@@ -140,7 +143,7 @@ process.stdout.write(JSON.stringify({
       schemaVersion: 1,
       kind: "dure.backend_profiles",
       profiles: [
-        sshBackendProfile({ defaultProfile: true, capabilities, deadlineMs }),
+        sshBackendProfile({ id: profileId, defaultProfile: true, capabilities, deadlineMs }),
       ],
     }),
     { mode: 0o600 },

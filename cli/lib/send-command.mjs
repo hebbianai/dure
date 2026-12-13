@@ -37,6 +37,9 @@ Options:
 The recipient may be an agent name, project/name, Agent ID (such as the sender an inbox
 message names), exact local managed Session ID, or the ID of a pane that shows the
 Agent (from dure client observe), mounted or not.
+A recipient the app's Agent list does not hold may name a chat Agent on the local
+backend: its Run name, Run ID or Agent ID selects it, so a chat Run is reachable where
+no app runs. A name several Runs there share refuses and lists each one's Agent ID.
 A name that Agents in several projects share selects the one in the sending Agent's
 own project when exactly one there has it; otherwise nothing is sent and the
 candidates are listed. The receipt names the Agent as project/name.
@@ -47,9 +50,9 @@ Use --workspace to disambiguate. Remote input requires a registered Agent.
 When a local Agent's registered Session has exited after a restart or account switch,
 send asks the backend for the Agent's current Session and delivers there once; a note on
 stderr names both Sessions and --json reports the Session used in target.
-Without a current Session, or when a chat Agent's provider has exited, nothing is sent
-and the error names the registration and the exited Session the name matched; it does
-not show whether an Agent with that name runs elsewhere.
+Without a current Session, or when the app reports that a chat Agent's provider has
+exited, nothing is sent and the error names the registration and the exited Session the
+name matched; it does not show whether an Agent with that name runs elsewhere.
 Messages after the recipient may include literal --help or -h text.
 Choose exactly one text source. Newlines and whitespace in file/stdin are preserved.
 Enter is sent by default; use --no-enter to insert without submitting.
@@ -80,6 +83,7 @@ The header marks input that an agent or script sent through dure send. It is not
 security control: a missing header does not prove that a person typed the text. Approvals
 for money, limits or credentials must come from the person in the app, not relayed text.
 Tracked messages require a managed Session and support 'dure wait --message <receiptPath>'.
+A chat Agent has no inbox: --track refuses it, and a plain send reaches its conversation.
 A current backend also records who sent a tracked message: the Agent the backend resolves
 from the Session the CLI runs in, and the --from label apart from it. Like the header,
 neither is an authenticated identity. When that
@@ -119,8 +123,13 @@ Nothing reports later whether the agent read terminal input: a provider stopped 
 usage limit or signed out leaves it unread. When you need to know, send with --track;
 'dure wait --message <receiptPath> --timeout 0' then reports the message queued, its
 wake held, or read, and without --timeout 0 it waits until the agent reads it.
-Structured chat uses the running app and reports sent, steered, queued or drafted.
-With --no-enter, review the structured chat draft and use Send when ready.
+Chat input goes through the running app that lists the Agent and reports sent, steered,
+queued or drafted. Without that app it goes straight to the Agent's conversation on its
+backend: a new turn while the conversation is idle, steered into the running turn, or
+queued for the next turn when the provider cannot steer or is not running (the backend
+starts it again unless the Agent was stopped). --no-enter, --window-label and
+--idempotency-key need the app. With --no-enter, review the structured chat draft and use
+Send when ready.
 Errors go to stderr with non-zero exit status; uncertain delivery is not retried.
 A process watchdog timeout has deliveryState=outcome_unknown. Read and inspect the
 target before retrying; a missing receipt does not prove the message was not sent.
@@ -288,8 +297,13 @@ function printDelivery(agent, input, opts) {
  * That choice never falls back to terminal input: what has no inbox form is
  * refused, and so is a send whose target's choice cannot be read. */
 async function deliveryRoute({ track, agent, text, terminalOnly, sendDelivery }) {
-  if (track) return { inbox: true };
   const name = typeof agent === "string" ? agent : agentDisplayName(agent);
+  // A chat Agent reads its conversation, which takes every send directly.
+  if (track && agent.interactionProfile) {
+    return { refusal: `${name} is a chat Agent, which has no inbox for --track. Send without --track: its ` +
+      `conversation shows the message (dure transcript ${agent.id}). Nothing was sent.` };
+  }
+  if (track) return { inbox: true };
   let delivery;
   try {
     delivery = await sendDelivery(agent);
@@ -338,8 +352,8 @@ async function successorAfterExit(error, agent, opts, findSuccessor) {
 export async function runSendCommand(
   args,
   {
-    parseOptions, loadRegistry, resolveAgent, send, sendExactSession, sendTracked, sendDelivery, findSuccessor, fail,
-    environment = process.env,
+    parseOptions, loadRegistry, resolveAgent, send, sendExactSession, sendTracked, sendDelivery, findChatAgent,
+    findSuccessor, fail, environment = process.env,
   },
 ) {
   if (args[0] === "--help" || args[0] === "-h") {
@@ -373,7 +387,17 @@ export async function runSendCommand(
   if (remaining.includes("--workspace") && !opts.workspace) return fail("--workspace requires an ID");
   if (opts.backendSpecified) return fail("send does not support --backend; use a registered remote Agent.");
   const registry = loadRegistry();
-  const agent = resolveAgent(registry, opts.rest[0]);
+  let agent = resolveAgent(registry, opts.rest[0]);
+  // A selector the app's Agent list does not hold may name a chat Agent on
+  // the backend, such as a Run started with `dure run --runtime chat` where
+  // no app runs. Anything else stays an exact Session ID.
+  if (typeof agent === "string" && findChatAgent) {
+    try {
+      agent = await findChatAgent(agent) ?? agent;
+    } catch (error) {
+      return fail(error.message);
+    }
+  }
   if (typeof agent !== "string" && opts.workspace && opts.workspace !== agent.runtimeBinding?.workspaceId) {
     return fail("--workspace does not match the selected Agent session");
   }

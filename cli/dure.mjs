@@ -981,15 +981,13 @@ async function sendText(
 ) {
 	if (agent.interactionProfile != null) {
 		const { sendStructuredAgentInput } = await import("./lib/structured-agent-input.mjs");
-		try {
-			return await sendStructuredAgentInput({
-				agent, text, enter, windowLabel,
-				idempotencyKey: requestedIdempotencyKey, descriptor: loadServer(),
-			});
-		} catch (error) {
+		return sendStructuredAgentInput({ agent, text, enter, windowLabel, idempotencyKey: requestedIdempotencyKey,
+			descriptor: loadServer(), registry: reg,
+			resolveBackend: (backend) => backendProfileQueryContext({ backendSpecified: true, backend }),
+		}).catch((error) => {
 			if (isSessionExited(error)) throw error;
 			fail(error instanceof Error ? error.message : String(error));
-		}
+		});
 	}
   const binding = controllableHmuxBinding(agent);
   if (binding) {
@@ -1278,7 +1276,7 @@ function writeScreenRead({ text, notice }) {
 }
 
 /** The backend that owns a `dure send` target: an SSH Agent's host, or the
- * local backend for a local Agent or an exact local Session. */
+ * local backend for a local Agent or a selector the app's list does not hold. */
 function sendTargetBackend(agent) {
   const binding = typeof agent === "string" ? null : agent.runtimeBinding;
   return backendProfileQueryContext({ backendSpecified: true, backend: binding?.source === "ssh" ? binding.hostId : "local" });
@@ -4800,6 +4798,8 @@ async function main() {
       resolveAgent: resolveReadTarget,
       send: sendText,
       sendExactSession,
+      findChatAgent: async (selector) => (await import("./lib/agent-conversation-input.mjs"))
+        .findChatAgent({ selector, backend: await sendTargetBackend(selector) }),
       findSuccessor: findAgentSessionSuccessor,
       sendTracked: async (agent, text, opts) => {
         const { sendTrackedMessage } = await import("./lib/tracked-message.mjs");

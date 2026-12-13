@@ -27,6 +27,16 @@ export function isAppConnectionError(error) {
   return error instanceof AppControlClientError && APP_CONNECTION_ERRORS.has(error.code);
 }
 
+/** Whether a request never reached an app: none is running, its descriptor
+ * is unusable, or nothing listens on its port. The app received nothing, so
+ * another route may carry the same request; a timeout or a broken answer is
+ * not this, since the app may have acted. */
+export function isAppUnreached(error) {
+  return error instanceof AppControlClientError && (
+    error.code === "client_unavailable" || error.code === "client_descriptor_invalid" ||
+    (error.code === "client_request_failed" && error.cause?.cause?.code === "ECONNREFUSED"));
+}
+
 export function publicAppControlIdentity(descriptor) {
   const identity = {};
   for (const [key, value] of [
