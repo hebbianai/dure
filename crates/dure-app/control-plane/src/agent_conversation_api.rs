@@ -704,6 +704,9 @@ where
             .map_err(|_| AgentConversationApiErrorV1::RequestInvalid)?;
         let commands = self.commands(&intent.interaction_session_id).await?;
         let receipt = self.service.steer_turn(commands.as_ref(), &intent).await?;
+        // A provider without a mid-turn channel is refused before anything
+        // is recorded now; an older backend recorded the refusal, and a
+        // client replaying that steer still learns to queue instead.
         if receipt.state == dure_app::AgentTurnEffectStateV1::Failed
             && receipt
                 .provider_receipt
