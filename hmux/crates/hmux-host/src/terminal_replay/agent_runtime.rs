@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use crate::local_protocol::{
     AgentRuntimeActivity, AgentRuntimeAttention, AgentRuntimeLifecycle,
     AgentRuntimeStateProjection, AgentRuntimeStateSource, AgentStartupGate,
-    AgentStateReportObservationFence, AgentTurnFailure,
+    AgentStateReportObservationFence, AgentTurnFailure, ProgramStatusState,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -818,10 +818,14 @@ impl TerminalReplay {
     /// Whether a fenced stop whose caller accepts ending scheduled work may
     /// end the provider here: its turn ended with nothing running and only
     /// prompts it scheduled pending, no input is pending at the prompt and no
-    /// Escape is outstanding.
+    /// Escape is outstanding. The program also says when that is over: it
+    /// shows a dialog, or takes up a scheduled prompt, which it reports ahead
+    /// of the provider.
     pub(crate) fn is_scheduled_work_stop_boundary(&self) -> bool {
         !self.has_pending_controller_input()
             && !self.interrupt_requested
+            && !self.terminal_dialog_open()
+            && self.program_state() != Some(ProgramStatusState::Working)
             && self
                 .agent_runtime_state()
                 .is_some_and(AgentRuntimeStateProjection::is_settled_with_scheduled_work)

@@ -340,6 +340,21 @@ fn agent_runtime_state_projection_carries_turn_completed_count() {
 }
 
 #[test]
+fn agent_runtime_state_projection_says_when_only_scheduled_work_is_left() {
+    for scheduled_only in [true, false] {
+        let projected = project_agent_runtime_state(AgentRuntimeStateDescriptor {
+            activity: AgentRuntimeActivity::Working,
+            background_work: true,
+            scheduled_only,
+            ..runtime_state(AgentRuntimeAttention::None)
+        });
+        let serialized = serde_json::to_value(projected).unwrap();
+        assert_eq!(serialized["backgroundWork"], true);
+        assert_eq!(serialized.get("scheduledOnly").is_some(), scheduled_only);
+    }
+}
+
+#[test]
 fn agent_runtime_state_projection_carries_the_sign_in_gate() {
     let projected = project_agent_runtime_state(AgentRuntimeStateDescriptor {
         attention_id: Some("attention-9".into()),

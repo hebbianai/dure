@@ -765,12 +765,35 @@ fn a_background_agents_request_leaves_its_work_in_the_background() {
     }
 }
 
+/// A stop may end a provider with only scheduled prompts left while its
+/// program rests. One that shows a dialog waits for the person, and one at
+/// work took up a scheduled prompt whose report is still on its way.
+#[test]
+fn a_program_that_asks_or_works_is_no_scheduled_work_stop_boundary() {
+    let mut replay = in_a_turn();
+    replay.ingest_output(&dialog_of(2)).unwrap();
+    ask(&mut replay, 2);
+    stop_with_only_scheduled_work(&mut replay, 3);
+    for (status, at_boundary) in [(None, false), (Some(DONE), true), (Some(WORKING), false)] {
+        if let Some(status) = status {
+            replay.ingest_output(status).unwrap();
+        }
+        assert_eq!(
+            replay.is_scheduled_work_stop_boundary(),
+            at_boundary,
+            "{:?}",
+            replay.agent_runtime_state()
+        );
+    }
+}
+
 /// The turn left only prompts scheduled to run later. A request raised after
 /// that asks for work of its own, which runs once it is answered.
 #[test]
 fn work_that_goes_on_after_an_answer_is_not_only_scheduled() {
     let mut replay = in_a_turn();
     stop_with_only_scheduled_work(&mut replay, 3);
+    replay.ingest_output(DONE).unwrap();
     assert!(replay.is_scheduled_work_stop_boundary());
     // The end of the turn overtook the request's report.
     ask_as(&mut replay, 2, 4);

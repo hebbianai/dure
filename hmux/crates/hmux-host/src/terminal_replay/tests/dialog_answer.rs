@@ -650,8 +650,9 @@ fn an_approval_answered_in_the_terminal_ends_with_its_turn() {
 }
 
 /// The same approval in a turn that leaves only scheduled work: the answer is
-/// part of that turn, so its Stop still proves that nothing else is left. A
-/// prompt typed over it does not become part of it.
+/// part of that turn, so its Stop still proves that nothing else is left, also
+/// when the Host reads the dialog's end only later. A prompt typed over it does
+/// not become part of it.
 #[test]
 fn an_approved_turn_can_leave_only_scheduled_work() {
     for prompt_typed in [false, true] {
@@ -670,6 +671,10 @@ fn an_approved_turn_can_leave_only_scheduled_work() {
         replay
             .expire_agent_runtime_state(now + Duration::from_secs(1))
             .unwrap();
+        let state = replay.agent_runtime_state().unwrap();
+        assert_eq!(state.scheduled_only, !prompt_typed, "{state:?}");
+        assert!(!replay.is_scheduled_work_stop_boundary(), "{state:?}");
+        replay.ingest_output(DONE).unwrap();
         assert_eq!(
             replay.is_scheduled_work_stop_boundary(),
             !prompt_typed,
