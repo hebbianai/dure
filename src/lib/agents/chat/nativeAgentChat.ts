@@ -4,9 +4,11 @@ import type {
 	AgentTimelinePageV1,
 	AgentTimelineRowV1,
 } from "@/lib/agents/chat/agentConversationContract";
-import { transcriptMessageImages } from "@/lib/agents/chat/messageImages";
+import {
+	transcriptEntryBody,
+	transcriptEntryShownAtMs,
+} from "@/lib/agents/chat/transcriptEntryBody";
 import { isCanonicalDecimalString } from "@/lib/decimalString";
-import { t } from "@/lib/i18n";
 import type {
 	ProviderConversationActivity,
 	ProviderToolCall,
@@ -15,7 +17,6 @@ import type {
 import { recordedConversationEpoch } from "@/lib/terminal/terminalBinding";
 import type { Agent } from "@/types";
 import {
-	type AgentTranscriptEntryV1,
 	agentTranscriptFromProvider,
 	nativeAgentTranscriptSource,
 	type ProviderConversationTranscriptV1,
@@ -321,13 +322,17 @@ function isCommand(text: string): boolean {
 }
 
 /** What the person said in `transcript`, oldest first, as it was recorded: not
- * what Dure wrote for itself (`origin`), such as an inbox wake. */
+ * what Dure or the provider wrote for itself (`origin`), such as an inbox
+ * wake. The command that had the provider summarize the conversation is held
+ * by that summary. */
 function userTexts(
 	transcript: ProviderConversationTranscriptV1,
 ): readonly string[] {
-	return transcript.entries
-		.filter((entry) => entry.role === "user" && entry.origin === undefined)
-		.map((entry) => entry.text);
+	return transcript.entries.flatMap(({ role, text, origin }) => {
+		if (origin?.kind === "conversation_summary")
+			return origin.command === undefined ? [] : [origin.command];
+		return role === "user" && origin === undefined ? [text] : [];
+	});
 }
 
 /** The prompts sent before any transcript loaded that this one ends with, in
@@ -399,97 +404,6 @@ export function nativeAgentChatSeenUnconfirmed(
 	pending: readonly NativeAgentChatPendingPrompt[],
 ): NativeAgentChatPendingPrompt | undefined {
 	return pending.find(({ unconfirmed, shown }) => unconfirmed && shown);
-}
-
-/** A refused or failed send: the typed token plus the message the error
- * carried (already translated for refusals raised in the client). */
-export interface NativeAgentInputFailure {
-	readonly code: string;
-	readonly message?: string;
-}
-
-export function nativeAgentInputFailure(
-	cause: unknown,
-): NativeAgentInputFailure {
-	const value =
-		cause !== null && typeof cause === "object"
-			? (cause as { code?: unknown; message?: unknown })
-			: undefined;
-	const code =
-		typeof value?.code === "string" && value.code
-			? value.code
-			: "agent_runtime_native_input_failed";
-	const message =
-		typeof value?.message === "string" && value.message.trim()
-			? value.message
-			: undefined;
-	return message ? { code, message } : { code };
-}
-
-/** Refusal tokens from `agent_runtime.native.input` and the Host prompt
- * admission. A catalogued token reads as its translated sentence; any other
- * token shows the message its error carried; a bare unknown token renders
- * verbatim. The token stays as the diagnostic detail whenever it is not
- * already the message. */
-/** Failures after which the prompt may already be in the terminal: the
- * request was sent and its answer lost. */
-const UNCONFIRMED_INPUT: ReadonlySet<string> = new Set([
-	"agent_runtime_native_input_unconfirmed",
-	"backend_request_deadline_exceeded",
-	"backend_request_worker_failed",
-	"backend_transport_eof",
-	"backend_transport_timeout",
-]);
-
-const INPUT_ERROR_COPY: Record<string, string> = {
-	...Object.fromEntries(
-		[...UNCONFIRMED_INPUT].map((code) => [
-			code,
-			"agents.nativeChat.error.unconfirmed",
-		]),
-	),
-	agent_runtime_native_changed: "agents.nativeChat.error.changed",
-	hmux_agent_prompt_runtime_changed: "agents.nativeChat.error.changed",
-	// The Host inspection the send reads its conversation from: nothing was
-	// written in either case.
-	agent_runtime_native_authority_stale: "agents.nativeChat.error.changed",
-	hmux_runtime_identity_changed: "agents.nativeChat.error.changed",
-	hmux_descriptor_mismatch: "agents.nativeChat.error.changed",
-	hmux_agent_runtime_state_mismatch: "agents.nativeChat.error.changed",
-	hmux_provider_conversation_identity_mismatch:
-		"agents.nativeChat.error.changed",
-	hmux_descriptor_unavailable: "agents.nativeChat.error.refused",
-	hmux_descriptor_timeout: "agents.nativeChat.error.refused",
-	hmux_descriptor_malformed: "agents.nativeChat.error.refused",
-	agent_runtime_native_conversation_missing:
-		"agents.nativeChat.error.conversationMissing",
-	agent_runtime_native_request_invalid:
-		"agents.nativeChat.error.requestInvalid",
-	hmux_agent_prompt_refused: "agents.nativeChat.error.refused",
-	hmux_input_draft_pending: "agents.nativeChat.error.terminalDraft",
-};
-
-/** Whether a failed send may still have reached the terminal: the composer
- * then holds it like a sent prompt, so the provider never queues it twice,
- * and keeps the draft in case it did not. */
-export function nativeAgentInputMayHaveBeenWritten({
-	code,
-}: NativeAgentInputFailure): boolean {
-	return UNCONFIRMED_INPUT.has(code);
-}
-
-export function presentNativeAgentInputError({
-	code,
-	message,
-}: NativeAgentInputFailure): {
-	readonly message: string;
-	readonly detail?: string;
-} {
-	const key = INPUT_ERROR_COPY[code];
-	if (key) return { message: t(key), detail: code };
-	return message && message !== code
-		? { message, detail: code }
-		: { message: code };
 }
 
 const TOOL_CALL_STATES: ReadonlySet<string> = new Set<ProviderToolCallState>([
@@ -645,32 +559,6 @@ function joinedTranscriptReads(
 	};
 }
 
-/** What one message of a provider transcript shows as: Dure's inbox wake is
- * its own kind of row, never the person's message. */
-function messageBody(
-	source: ProviderTranscriptSource,
-	entry: Extract<AgentTranscriptEntryV1, { kind: "message" }>,
-	readHere: boolean,
-): AgentTimelineRowV1["item"]["body"] {
-	if (entry.origin) {
-		return {
-			type: entry.origin.kind,
-			agentId: source.agentId,
-			reference: entry.origin.reference,
-			messages: entry.origin.messages,
-		};
-	}
-	const images = readHere
-		? transcriptMessageImages(source, entry.attachments)
-		: [];
-	return {
-		type: "message",
-		role: entry.role,
-		markdown: entry.text,
-		...(images.length > 0 ? { images } : {}),
-	};
-}
-
 function row(
 	sequence: number,
 	item: Omit<AgentTimelineRowV1["item"], "providerMessageId">,
@@ -700,9 +588,8 @@ function row(
  * person's message names the images its record holds
  * (`transcriptMessageImages`), which a row reads when it shows them; a page a
  * backend read names files on that backend, so its messages name none. While
- * the Agent works its open turn is the page's `activeTurn`. Provider
- * entries carry no timestamps, so durations stay unset rather than
- * invented.
+ * the Agent works its open turn is the page's `activeTurn`. Messages carry
+ * no timestamps, so durations stay unset rather than invented.
  *
  * `older` are the older pages loaded above the newest read (oldest first; see
  * `providerHistoryPages`). While older records remain, a view that can read
@@ -785,6 +672,11 @@ export function nativeAgentChatPage({
 			newestTurnStart = index + 1;
 		}
 	});
+	// A read can reach back only into the turn the agent works on: that turn
+	// is still the live one.
+	if (working && newestTurnStart === 0 && olderCursor !== undefined) {
+		openTurn("native-turn:0", 0);
+	}
 	let nextTool = 0;
 	const pushToolsThrough = (position: number) => {
 		for (; nextTool < tools.length; nextTool += 1) {
@@ -811,14 +703,16 @@ export function nativeAgentChatPage({
 	};
 	entries.forEach((entry, index) => {
 		pushToolsThrough(index);
-		if (entry.kind !== "message" || !entry.text.trim()) return;
+		if (entry.kind !== "message") return;
+		// What neither of them said shows even without its words.
+		if (!entry.text.trim() && !entry.origin) return;
 		if (entry.role === "user") openTurn(`native-turn:${index + 1}`, 0);
 		push({
 			itemId: `native-entry:${index + 1}`,
 			turnId,
 			clientMessageId: turnId,
-			body: messageBody(source, entry, readHere),
-			createdAtMs: 0,
+			body: transcriptEntryBody(source, entry, readHere),
+			createdAtMs: transcriptEntryShownAtMs(entry),
 		});
 	});
 	pushToolsThrough(entries.length);

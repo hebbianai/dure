@@ -84,6 +84,8 @@ struct WorkingDeadline {
     state_revision: u64,
 }
 
+/// A turn's reported end that waits to settle: an identified completion, or a
+/// stop that proves only scheduled work is left (`proves_only_scheduled_work`).
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct PendingTurnCompletion {
     expires_at: Instant,
@@ -96,11 +98,11 @@ struct PendingTurnCompletion {
 /// How a provider report reaches the fold.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum ReportArrival {
-    /// As its reporter delivered it. An identified completion then waits to
-    /// settle (`PendingTurnCompletion`) and arrives again from there.
+    /// As its reporter delivered it. A turn's end may then wait to settle
+    /// (`PendingTurnCompletion`) and arrive again from there.
     Delivered,
-    /// An identified completion whose wait to settle passed. It counts its
-    /// turn unless a prompt was submitted over that turn
+    /// A turn's end whose wait to settle passed. A completion counts its turn
+    /// unless a prompt was submitted over that turn
     /// (`submitted_over_completed_turn`).
     Settled { counts_turn: bool },
 }
@@ -580,6 +582,10 @@ pub struct TerminalReplay {
     report_causality: Option<crate::local_protocol::AgentStateReportCausality>,
     /// See `submitted_over_completed_turn`.
     submitted_over_turn: Option<causal_reports::SubmittedOverTurn>,
+    /// A prompt was submitted and no turn began since that would run it. A
+    /// turn's end acknowledges a submit for prompt admission, but does not
+    /// show that the provider read it; see `proves_only_scheduled_work`.
+    prompt_unread: bool,
     /// The turns a report began; see `completes_unannounced_turn`.
     begun_turns: causal_reports::RecentTurns,
     provider_conversation_identity: Option<ProviderConversationIdentityProjection>,
@@ -969,6 +975,7 @@ impl TerminalReplay {
             accepted_turn_completions: Default::default(),
             report_causality: None,
             submitted_over_turn: None,
+            prompt_unread: false,
             begun_turns: Default::default(),
             provider_conversation_identity: None,
             process_load: None,
@@ -1030,6 +1037,7 @@ impl TerminalReplay {
             accepted_turn_completions: Default::default(),
             report_causality: None,
             submitted_over_turn: None,
+            prompt_unread: false,
             begun_turns: Default::default(),
             provider_conversation_identity: None,
             process_load: None,
@@ -1718,10 +1726,6 @@ impl TerminalReplay {
                 // The provider itself reports how the turn ended.
                 self.interrupt_requested = false;
                 let mut report = report;
-                // The observation fence authorized admission. Terminal output
-                // produced while the provider settles is presentation, not a
-                // second authority over whether this turn completed.
-                report.expected_observation = None;
                 if submitted_over.is_some() {
                     self.submitted_over_turn = None;
                 }
@@ -1731,17 +1735,7 @@ impl TerminalReplay {
                     // the turn the prompt starts may carry the same identity.
                     report.turn_completion_id = None;
                 }
-                self.pending_turn_completion = Some(PendingTurnCompletion {
-                    expires_at: now
-                        .checked_add(Duration::from_millis(IDENTIFIED_TURN_COMPLETION_SETTLE_MS))
-                        .unwrap_or(now),
-                    state_revision: self
-                        .agent_runtime_state
-                        .as_ref()
-                        .map(|current| current.revision),
-                    report,
-                    counts_turn,
-                });
+                self.settle_turn_end(report, counts_turn, now);
                 if acknowledges_input {
                     self.acknowledge_provider_report(true);
                 }
@@ -1837,6 +1831,9 @@ impl TerminalReplay {
         };
         let observation = AgentRuntimeObservation {
             background_work,
+            // Published once it settled, never as delivered; see
+            // `proves_only_scheduled_work`.
+            scheduled_only: background_work && report.scheduled_only && !delivered,
             turn_failure: report.turn_failure,
             startup_gate,
             ..AgentRuntimeObservation::new(
@@ -1847,6 +1844,8 @@ impl TerminalReplay {
             )
         };
         let completion_id = report.turn_completion_id.clone();
+        let proves_only_scheduled_work = delivered && self.proves_only_scheduled_work(&report);
+        let ends_turn = self.ends_turn(&report);
         // Background work is no evidence that the provider read submitted input.
         let acknowledges_input = delivered
             && report.expected_observation.is_none()
@@ -1910,8 +1909,9 @@ impl TerminalReplay {
                 .provider_prompt
                 .follow_report(&report, keeps_attention_episode),
         }
-        // A turn that leaves background work running is not completed.
-        if report.turn_completed {
+        // A turn that leaves background work running has not ended for its
+        // prompts: that work may still ask.
+        if ends_turn {
             self.provider_prompt.turn_ended();
         }
         // The report says what the turn did after an Escape the Host saw,
@@ -1944,6 +1944,9 @@ impl TerminalReplay {
         } else {
             None
         };
+        if proves_only_scheduled_work {
+            self.settle_turn_end(report, false, now);
+        }
         Ok(match projection {
             Some(projection) => AgentStateReportFold::Applied(Box::new(projection)),
             None => AgentStateReportFold::NoOp,
@@ -2131,6 +2134,7 @@ impl TerminalReplay {
         let previous_accepted_turn_completions = self.accepted_turn_completions.clone();
         let previous_report_causality = self.report_causality.clone();
         let previous_submitted_over_turn = self.submitted_over_turn.clone();
+        let previous_prompt_unread = self.prompt_unread;
         let previous_begun_turns = self.begun_turns.clone();
         let previous_sign_in_confirmation = self.sign_in_confirmation;
         // A newer report may retire a pending completion before its fallible
@@ -2166,11 +2170,38 @@ impl TerminalReplay {
             self.accepted_turn_completions = previous_accepted_turn_completions;
             self.report_causality = previous_report_causality;
             self.submitted_over_turn = previous_submitted_over_turn;
+            self.prompt_unread = previous_prompt_unread;
             self.begun_turns = previous_begun_turns;
             self.sign_in_confirmation = previous_sign_in_confirmation;
             self.provider_conversation_identity = previous_conversation_identity;
         }
         result
+    }
+
+    /// Holds a turn's reported end through the provider's immediate
+    /// successor-turn boundary. The observation fence authorized admission;
+    /// terminal output drawn meanwhile is presentation, not a second
+    /// authority over how the turn ended.
+    fn settle_turn_end(
+        &mut self,
+        report: AgentStateReportObservation,
+        counts_turn: bool,
+        now: Instant,
+    ) {
+        self.pending_turn_completion = Some(PendingTurnCompletion {
+            expires_at: now
+                .checked_add(Duration::from_millis(IDENTIFIED_TURN_COMPLETION_SETTLE_MS))
+                .unwrap_or(now),
+            state_revision: self
+                .agent_runtime_state
+                .as_ref()
+                .map(|current| current.revision),
+            report: AgentStateReportObservation {
+                expected_observation: None,
+                ..report
+            },
+            counts_turn,
+        });
     }
 
     fn retire_pending_turn_completion(&mut self) {
@@ -2264,6 +2295,7 @@ impl TerminalReplay {
                 && current.attention == observation.attention
                 && current.source == observation.source
                 && current.background_work == observation.background_work
+                && current.scheduled_only == observation.scheduled_only
                 && current.progress == progress
                 && current.approval_request == approval_request
                 && current.turn_failure == turn_failure
@@ -2328,6 +2360,7 @@ impl TerminalReplay {
             turn_completed_count,
             program_status: self.program_status_projection(observation.lifecycle),
             background_work: observation.background_work,
+            scheduled_only: observation.scheduled_only,
             approval_request,
             held_prompts: self.held_prompts_projection(observation.lifecycle),
             turn_failure,

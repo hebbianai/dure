@@ -58,9 +58,11 @@ let prompt = "";
 // `&end=failed` ends the turn on an API error after its second message,
 // `&held=<n>` ends a done turn with unsent text holding n messages,
 // `&work=few|many` lists the agent's own work beside the turn (`&work-open`
-// opens its line, `&work-open=end` scrolls its rows to the last), and
-// `&say=<text>` types and sends text after the agent's first message, or
-// after the error when the turn fails.
+// opens its line, `&work-open=end` scrolls its rows to the last),
+// `&takes=never` is a computer that takes no message during a turn, so one
+// sent then waits on the phone, `&draft=<text>` types text into the field
+// without sending it, and `&say=<text>` types and sends text after the
+// agent's first message, or after the error when the turn fails.
 let view: SessionView | undefined = query.get("view") === "chat" ? "chat" : undefined;
 let panel: SessionPanel = query.has("paste") || view === "chat" ? "none" : "sessions";
 let session = model.hubs[0].sessions[0];
@@ -70,6 +72,7 @@ const chatFixture = createChatFixture({
 	end: query.get("end") === "failed" ? "failed" : "done",
 	held: Number(query.get("held") ?? 0),
 	work: query.get("work") === "many" ? "many" : query.get("work") === "few" ? "few" : "none",
+	whileWorking: query.get("takes") !== "never",
 });
 const chat = createChatView({
 	queueKey: "session-qa",
@@ -228,6 +231,14 @@ if (view === "chat" && query.has("work-open")) {
 		if (rows) rows.scrollTop = rows.scrollHeight;
 	};
 	openWork();
+}
+const draft = query.get("draft");
+if (view === "chat" && draft !== null) {
+	const input = document.querySelector<HTMLTextAreaElement>(".chat__input");
+	if (input) {
+		input.value = draft;
+		input.dispatchEvent(new Event("input", { bubbles: true }));
+	}
 }
 const say = query.get("say");
 if (view === "chat" && say !== null) {

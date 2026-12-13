@@ -16,6 +16,7 @@ fn turn_ended_with_background_work() -> AgentStateReport {
         conversation_identity: None,
         expected_observation: None,
         background_work: true,
+        scheduled_only: false,
         startup_gate: None,
         resolved_startup_gate: None,
         turn_failure: None,

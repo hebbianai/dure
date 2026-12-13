@@ -14,8 +14,8 @@ use dure_app::{AgentExecutionProfileV1, AgentRuntimeReplacementAuthorityUpdateV1
 use hmux_client::recovery_journal::managed_create_ledger::ManagedSessionRetirementObservation;
 use hmux_client::{
     LocalSessionCatalog, MANAGED_STOP_OUTCOME_UNKNOWN_CODE, ManagedSessionStopper,
-    ManagedStopConversationFence, ManagedStopOutcome, ManagedStopRequest,
-    PresentationCheckpointPredecessor,
+    ManagedStopConversationFence, ManagedStopOutcome, ManagedStopQuiescenceFence,
+    ManagedStopRequest, PresentationCheckpointPredecessor,
 };
 use sha2::{Digest, Sha256};
 use tokio::time::{Instant, sleep};
@@ -150,9 +150,7 @@ pub(super) async fn stop_source(
         {
             return Err(SourceStopFailure::SourceRetained);
         }
-        let quiescence = inspection
-            .managed_stop_quiescence_fence()
-            .map_err(|_| SourceStopFailure::SourceRetained)?;
+        let quiescence = source_stop_fence(state, transition, &inspection).await?;
         if !transition.intent.source_stop_policy.accepts_observation(
             quiescence.runtime_revision(),
             quiescence.observed_through_output_seq(),
@@ -188,9 +186,7 @@ pub(super) async fn stop_source(
                 if refreshed.is_exited_exact() {
                     break;
                 }
-                let refreshed_quiescence = refreshed
-                    .managed_stop_quiescence_fence()
-                    .map_err(|_| SourceStopFailure::SourceRetained)?;
+                let refreshed_quiescence = source_stop_fence(state, transition, &refreshed).await?;
                 if refreshed_quiescence == quiescence {
                     return Err(SourceStopFailure::SourceRetained);
                 }
@@ -206,6 +202,34 @@ pub(super) async fn stop_source(
     )
     .await
     .map_err(SourceStopFailure::from)
+}
+
+/// The fence this transition's stop takes at `inspection`: an idle boundary,
+/// or for a restart admitted while the provider held only scheduled prompts,
+/// one that accepts those while they are still the same. Anything else
+/// retains the source, and a retry admits afresh.
+async fn source_stop_fence(
+    state: &ServiceState,
+    transition: &AgentRuntimeTransitionRecordV1,
+    inspection: &HmuxSessionInspection,
+) -> Result<ManagedStopQuiescenceFence, SourceStopFailure> {
+    let intent = &transition.intent;
+    let Some(admitted) = &intent.pending_scheduled_prompts else {
+        return inspection
+            .managed_stop_quiescence_fence()
+            .map_err(|_| SourceStopFailure::SourceRetained);
+    };
+    match super::only_scheduled_prompts(
+        state,
+        &intent.source,
+        inspection,
+        intent.provider_conversation_ref.as_option(),
+    )
+    .await
+    {
+        Some((fence, prompts)) if prompts == *admitted => Ok(fence),
+        _ => Err(SourceStopFailure::SourceRetained),
+    }
 }
 
 pub(crate) async fn stop_current(
@@ -684,7 +708,11 @@ pub(super) async fn start_target(
             provider.resume_arguments,
             &transition.intent.target_execution_profile,
         ),
-        initial_prompt: None,
+        initial_prompt: transition
+            .intent
+            .pending_scheduled_prompts
+            .as_deref()
+            .map(super::scheduled_prompts_notice),
         working_directory,
         prelaunch_command: None,
     };

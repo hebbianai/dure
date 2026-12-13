@@ -26,6 +26,8 @@ mod join_record;
 mod kept_log;
 mod keys;
 mod keystore;
+#[cfg(test)]
+mod log_host;
 mod management;
 mod membership;
 mod membership_changes;
@@ -43,6 +45,7 @@ mod test_flows;
 #[cfg(test)]
 mod test_host;
 mod watch;
+mod went_back;
 
 pub use client::{Answered, ClientError, DeviceClient};
 pub use command::Attested;

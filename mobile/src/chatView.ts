@@ -62,6 +62,7 @@ import {
   refreshMark,
   type SentPrompt,
   sendsNow,
+  sendWaits,
   sentPrompt,
   sentPromptSettled,
   type TranscriptStep,
@@ -570,19 +571,17 @@ export function createChatView(options: ChatViewOptions): ChatController {
 
   const paintComposer = () => {
     fitInput();
-    // The placeholder is true whatever happens to a message; its caption
-    // says whether it went or waits. The button names it for a screen reader.
+    // The placeholder is true whatever happens to a message. While one sent
+    // now would wait, the line over the field says so, and a queued message
+    // says it in its own caption. The button names it for a screen reader.
     const now = sendsNow(admission(), queued !== undefined);
     send.setAttribute("aria-label", now ? t("chat.composer.send") : t("chat.composer.queue"));
     send.disabled = input.value.trim() === "";
-    if (!note) {
-      composerNote.hidden = true;
-      composerNote.textContent = "";
-      return;
-    }
-    const text = note.kind === "problem" ? problemText(note.problem) : returnedText(note.reason);
+    const text = !note ? "" : note.kind === "problem" ? problemText(note.problem) : returnedText(note.reason);
     composerNote.hidden = text === "";
     composerNote.textContent = text;
+    const waits = text === "" && !queued && sendWaits(runtime, admission());
+    frame.showHint(waits ? t("chat.composer.waits") : undefined);
   };
 
   let backgroundAnswer: BackgroundWorkAnswer | undefined;
