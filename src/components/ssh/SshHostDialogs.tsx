@@ -25,6 +25,7 @@ import { remoteDirectoryInput, remoteDirectoryParent, remoteDirectoryQuery } fro
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
+import { SshFailure } from "@/components/ssh/SshRefusalNotice";
 import { ErrorText } from "@/components/ui/error-text";
 import { cn } from "@/lib/utils";
 import { t } from "@/lib/i18n";
@@ -646,7 +647,15 @@ export function AddRemoteProjectDialog({
               </Badge>
             )}
           </div>
-          {error && <ErrorText className="break-all">{error.message}</ErrorText>}
+          {error && (
+            <SshFailure
+              error={error.message}
+              onRetry={error.operation === "browse" ? () => void browse(path || undefined, false) : undefined}
+              className="max-w-none"
+            >
+              <ErrorText className="break-all">{error.message}</ErrorText>
+            </SshFailure>
+          )}
         </div>
         <DialogActionFooter
           cancelLabel={t("common.cancel")}

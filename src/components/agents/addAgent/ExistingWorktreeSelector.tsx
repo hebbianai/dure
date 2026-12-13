@@ -1,5 +1,6 @@
 import { SelectField, SelectOption } from "@/components/ui/select-field";
 import { existingWorktreeOwnershipGuidance } from "@/lib/agents/existingWorktreeOwnershipPresentation";
+import { SshFailure } from "@/components/ssh/SshRefusalNotice";
 import { Button } from "@/components/ui/button";
 import { t } from "@/lib/i18n";
 import type { ExistingWorktreeCandidate } from "@/lib/ipc";
@@ -131,20 +132,22 @@ export function ExistingWorktreeSelector({
 						</p>
 					)}
 					{error && (
-						<div className="flex items-start justify-between gap-3">
-							<p role="alert" className="text-meta break-all text-destructive">
-								{t("agents.worktree.listLoadFailed", { error })}
-							</p>
-							<Button
-								type="button"
-								size="xs"
-								variant="outline"
-								className="shrink-0"
-								onClick={onRetry}
-							>
-								{t("agents.worktree.listRetry")}
-							</Button>
-						</div>
+						<SshFailure error={error} onRetry={onRetry} className="max-w-none">
+							<div className="flex items-start justify-between gap-3">
+								<p role="alert" className="text-meta break-all text-destructive">
+									{t("agents.worktree.listLoadFailed", { error })}
+								</p>
+								<Button
+									type="button"
+									size="xs"
+									variant="outline"
+									className="shrink-0"
+									onClick={onRetry}
+								>
+									{t("agents.worktree.listRetry")}
+								</Button>
+							</div>
+						</SshFailure>
 					)}
 					{inspectingPath === selectedPath && (
 						<p role="status" className="text-meta text-muted-foreground">

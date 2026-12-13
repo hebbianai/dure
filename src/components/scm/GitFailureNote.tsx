@@ -1,4 +1,5 @@
 import { PanelStatus } from "@/components/common/PanelStatus";
+import { SshFailure } from "@/components/ssh/SshRefusalNotice";
 import { Button } from "@/components/ui/button";
 import type { GitActionFailure } from "@/lib/scm/desktopGit";
 import { t } from "@/lib/i18n";
@@ -15,12 +16,14 @@ export function GitFailureNote({
   className?: string;
 }) {
   return (
-    <div role="alert" className={cn("break-words", className)}>
-      <p className="text-meta text-destructive">{failure.message}</p>
-      <p className="mt-0.5 font-mono text-[10px] leading-[14px] whitespace-pre-line text-muted-foreground">
-        {failure.detail}
-      </p>
-    </div>
+    <SshFailure error={failure.detail} className={className}>
+      <div role="alert" className={cn("break-words", className)}>
+        <p className="text-meta text-destructive">{failure.message}</p>
+        <p className="mt-0.5 font-mono text-[10px] leading-[14px] whitespace-pre-line text-muted-foreground">
+          {failure.detail}
+        </p>
+      </div>
+    </SshFailure>
   );
 }
 
@@ -38,16 +41,20 @@ export function GitFailureScreen({
   busy?: boolean;
 }) {
   return (
-    <PanelStatus role="alert" size="xs" className="min-h-0 flex-1 px-6 text-center">
-      <p className="max-w-sm">{failure.message}</p>
-      {failure.detail && (
-        <p className="max-w-md font-mono text-[11px] break-words whitespace-pre-wrap text-muted-foreground/70">
-          {failure.detail}
-        </p>
-      )}
-      <Button type="button" size="xs" variant="outline" onClick={onRefresh} disabled={busy}>
-        {t("common.refresh")}
-      </Button>
+    <PanelStatus size="xs" className="min-h-0 flex-1 px-6">
+      <SshFailure error={failure.detail} onRetry={onRefresh}>
+        <div role="alert" className="flex flex-col items-center gap-2 text-center">
+          <p className="max-w-sm">{failure.message}</p>
+          {failure.detail && (
+            <p className="max-w-md font-mono text-[11px] break-words whitespace-pre-wrap text-muted-foreground/70">
+              {failure.detail}
+            </p>
+          )}
+          <Button type="button" size="xs" variant="outline" onClick={onRefresh} disabled={busy}>
+            {t("common.refresh")}
+          </Button>
+        </div>
+      </SshFailure>
     </PanelStatus>
   );
 }

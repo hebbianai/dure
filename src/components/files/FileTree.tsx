@@ -25,6 +25,7 @@ import { useDirectoryListing } from "@/components/files/useDirectoryListing";
 import { cn } from "@/lib/utils";
 import { t } from "@/lib/i18n";
 import { DisclosureChevron } from "@/components/ui/disclosure-chevron";
+import { SshFailure } from "@/components/ssh/SshRefusalNotice";
 import { ErrorText } from "@/components/ui/error-text";
 import { SearchField } from "@/components/ui/search-field";
 import { SidebarScrollArea } from "@/components/ui/scroll-area";
@@ -55,6 +56,7 @@ import {
 } from "@/lib/files/externalFileDrop";
 import { describeFileTreeFileDropError } from "@/lib/files/fileTreeFileDrop";
 import { publishFileDeletion } from "@/lib/files/fileDeletionEvents";
+import { sshFailureText } from "@/lib/ssh/sshHostRefusal";
 import { showErrorToast, showToast } from "@/lib/toast";
 
 interface Ctx {
@@ -380,7 +382,7 @@ export function FileTree({
   // 펼침·선택·스크롤 모두 같은 트리 키를 쓴다.
   const expansionKey = fileTreeKey(source, hostId, cwd);
   const { selected, setFileTreeSelected, showGitIgnored } = useFileTreeState(expansionKey);
-  const { entries, error } = useDirectoryListing({ path: cwd, source, hostId, showGitIgnored }, refreshRevision);
+  const { entries, error, reload } = useDirectoryListing({ path: cwd, source, hostId, showGitIgnored }, refreshRevision);
   const [query, setQuery] = useState("");
   const [searchState, setSearchState] = useState<FileTreeSearchState | null>(null);
   const [activeSearchIndex, setActiveSearchIndex] = useState(-1);
@@ -431,7 +433,7 @@ export function FileTree({
         showToast(t("sidebar.fileTree.deleteRemote.success", { name: entry.name }));
       } catch (deleteError) {
         showErrorToast(
-          t("sidebar.fileTree.deleteRemote.failed", { error: String(deleteError) }),
+          t("sidebar.fileTree.deleteRemote.failed", { error: await sshFailureText(deleteError) }),
         );
       } finally {
         setDeletingPath(null);
@@ -664,9 +666,11 @@ export function FileTree({
               </div>
             )}
             {visibleSearchState?.error && (
-              <ErrorText className="px-2 py-2 break-all">
-                {visibleSearchState.error}
-              </ErrorText>
+              <SshFailure error={visibleSearchState.error} className="px-2 py-2">
+                <ErrorText className="px-2 py-2 break-all">
+                  {visibleSearchState.error}
+                </ErrorText>
+              </SshFailure>
             )}
             {!searchLoading && !visibleSearchState?.error && searchResults.length === 0 && (
               <div className="px-2 py-2 text-xs text-muted-foreground">
@@ -712,7 +716,11 @@ export function FileTree({
                 {t("common.loading")}
               </div>
             )}
-            {error && <ErrorText className="px-2 py-2 break-all">{error}</ErrorText>}
+            {error && (
+              <SshFailure error={error} onRetry={reload} className="px-2 py-2">
+                <ErrorText className="px-2 py-2 break-all">{error}</ErrorText>
+              </SshFailure>
+            )}
             {entries?.map((r) => (
               <TreeNode
                 key={r.path}

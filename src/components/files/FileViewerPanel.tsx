@@ -25,6 +25,7 @@ import { fileMediaSource } from "@/lib/files/presentedMedia";
 import { useFileViewerPanelState } from "@/components/files/useFileViewerPanelState";
 import { completeFileReveal, useFileReveal } from "@/lib/files/fileReveal";
 import { PanelStatus } from "@/components/common/PanelStatus";
+import { SshFailure } from "@/components/ssh/SshRefusalNotice";
 import { Button } from "@/components/ui/button";
 import { IconButton } from "@/components/ui/icon-button";
 import { RefreshButton } from "@/components/ui/refresh-button";
@@ -155,12 +156,14 @@ export function FileViewerPanel(props: IDockviewPanelProps<FileViewerParams>) {
                 {t("panels.fileViewer.fileGone")}
               </p>
             ) : null}
-            <p
-              className="max-w-md break-all px-4 text-center text-xs opacity-70"
-              data-selectable
-            >
-              {error}
-            </p>
+            <SshFailure error={error} onRetry={() => void document.load(activePath)} className="px-4">
+              <p
+                className="max-w-md break-all px-4 text-center text-xs opacity-70"
+                data-selectable
+              >
+                {error}
+              </p>
+            </SshFailure>
           </PanelStatus>
         ) : loading || !file ? (
           <div className="p-4 text-sm text-muted-foreground">{t("common.loading")}</div>
