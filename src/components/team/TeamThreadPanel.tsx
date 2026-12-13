@@ -29,9 +29,10 @@ export function TeamThreadPanel({
 	useEffect(() => actions.show(id, root), [actions, id, root]);
 	const messages = snapshot.messages.get(id);
 	const milestones = snapshot.milestones.get(id);
+	const missing = snapshot.missing?.get(id)?.find((each) => each.thread === root)?.seq;
 	const rows = useMemo(
-		() => timelineRows(messages ?? [], milestones ?? [], { kind: "thread", root }),
-		[messages, milestones, root],
+		() => timelineRows(messages ?? [], milestones ?? [], { kind: "thread", root }, missing),
+		[messages, milestones, root, missing],
 	);
 	const removed = messages?.some((message) => message.seq === root && message.shownAs === "removed");
 	return (

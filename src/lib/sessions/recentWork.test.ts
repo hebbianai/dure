@@ -192,7 +192,7 @@ describe("recent session projection", () => {
 
 	it("searches and preserves bounded recent-turn previews", () => {
 		const recentTurns = [
-			{ role: "user" as const, text: "Find the session history needle" },
+			{ role: "user" as const, text: "Find the session history\nneedle" },
 			{ role: "agent" as const, text: "The grouped card is ready" },
 		];
 		const result = projectRecentWork({

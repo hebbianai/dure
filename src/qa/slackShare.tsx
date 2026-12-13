@@ -11,7 +11,10 @@ import { homeDir, readFile, writeFile } from "@/lib/ipc";
 import { createDureAgentConversationClient } from "@/lib/ipc/dureAgentConversation";
 import { createDureAgentRunTransport } from "@/lib/ipc/dureAgentRun";
 import { createDureAgentRuntimeClient } from "@/lib/ipc/dureAgentRuntime";
-import { createDureBackendRequester } from "@/lib/ipc/dureBackend";
+import {
+	createDureBackendRequester,
+	type DureBackendQaOperation,
+} from "@/lib/ipc/dureBackend";
 import { createSlackConnectorClient } from "@/lib/ipc/slackConnector";
 import { asRecord } from "@/lib/payloadGuards";
 import { qaLog } from "@/lib/qa/qaLog";
@@ -744,7 +747,7 @@ export function SlackShareQaRoot() {
 				native.interactionProfile === "native_cli",
 				"Expected terminal runtime",
 			);
-			const nativeRequest = createDureBackendRequester({
+			const nativeRequest = createDureBackendRequester<DureBackendQaOperation>({
 				invalidResponseCode: "qa_invalid",
 				invalidResponseMessage: "Invalid native response",
 				backendChangedCode: "qa_changed",

@@ -28,6 +28,11 @@ type ChatComposerInputProps = Omit<
  * auto-growing input and a control row with the primary action on the
  * right. Enter submits; Shift+Enter and IME composition insert a newline.
  * Callers own the draft, the submission and what each control does. */
+/** Where the composer sits in the chat, and its glass box: what takes the
+ * composer's place wears them too. */
+export const CHAT_COMPOSER_INSET = "px-2 pt-0.5 pb-2 @2xl/chat:px-3 @2xl/chat:pb-3";
+export const CHAT_COMPOSER_BOX = `flex flex-col gap-0.5 rounded-xl px-2 py-1.5 backdrop-blur-xl @2xl/chat:rounded-2xl @2xl/chat:px-2.5 ${CHAT_GLASS_SURFACE}`;
+
 export function ChatComposerShell({
 	onSubmit,
 	notices,
@@ -53,7 +58,7 @@ export function ChatComposerShell({
 	const { value, onValueChange, onKeyDown, ...textarea } = input;
 	return (
 		<form
-			className="px-2 pt-0.5 pb-2 @2xl/chat:px-3 @2xl/chat:pb-3"
+			className={CHAT_COMPOSER_INSET}
 			onSubmit={(event) => {
 				event.preventDefault();
 				onSubmit();
@@ -68,10 +73,7 @@ export function ChatComposerShell({
 						</div>
 					)}
 					<div
-						className={cn(
-							"flex flex-col gap-0.5 rounded-xl px-2 py-1.5 backdrop-blur-xl transition-shadow duration-150 focus-within:shadow-menu @2xl/chat:rounded-2xl @2xl/chat:px-2.5",
-							CHAT_GLASS_SURFACE,
-						)}
+						className={cn(CHAT_COMPOSER_BOX, "transition-shadow duration-150 focus-within:shadow-menu")}
 					>
 						{header}
 						{/* The grid mirror owns intrinsic height without a geometry read;

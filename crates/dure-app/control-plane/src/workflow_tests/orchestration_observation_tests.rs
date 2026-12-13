@@ -48,11 +48,10 @@ async fn assert_context_observation(fault: ObservationFault) {
                 )
             }
             ObservationFault::RuntimeChanged => {
-                fs::write(
+                write_fixture_executable(
                     &executable,
                     format!("{original}\n# runtime replaced after backend startup\n"),
-                )
-                .unwrap();
+                );
                 (
                     "orchestration_session_unavailable",
                     "hmux_runtime_identity_changed",
@@ -162,7 +161,7 @@ async fn assert_context_observation(fault: ObservationFault) {
                 .is_none()
         );
 
-        fs::write(&executable, original).unwrap();
+        write_fixture_executable(&executable, original);
         if descriptor.exists() {
             fs::remove_file(&descriptor).unwrap();
         }

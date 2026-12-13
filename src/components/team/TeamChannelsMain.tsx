@@ -5,6 +5,7 @@ import { useChatContentTypography } from "@/components/agents/chat/useChatConten
 import { PaneEmptyState } from "@/components/common/PaneEmptyState";
 import { useTeamChannels } from "@/components/team/TeamChannelsContext";
 import { TeamComposer } from "@/components/team/TeamComposer";
+import { TeamHostNotice } from "@/components/team/TeamHostNotice";
 import { TeamMemoryNotice } from "@/components/team/TeamMemoryNotice";
 import { TeamMemberList } from "@/components/team/TeamMemberList";
 import { TeamName } from "@/components/team/TeamName";
@@ -107,14 +108,16 @@ function Conversation({ listed }: { listed: TeamListedConversation }) {
 	useEffect(() => actions.show(conversation.id), [actions, conversation.id]);
 	const messages = snapshot.messages.get(conversation.id);
 	const milestones = snapshot.milestones.get(conversation.id);
+	const missing = snapshot.missing?.get(conversation.id)?.find((each) => each.thread === undefined)?.seq;
 	const rows = useMemo(
 		() =>
-			timelineRows(messages ?? [], milestones ?? [], {
-				kind: "conversation",
-				lastReadSeq: readMark,
-				viewer: snapshot.viewer,
-			}),
-		[messages, milestones, readMark, snapshot.viewer],
+			timelineRows(
+				messages ?? [],
+				milestones ?? [],
+				{ kind: "conversation", lastReadSeq: readMark, viewer: snapshot.viewer },
+				missing,
+			),
+		[messages, milestones, readMark, snapshot.viewer, missing],
 	);
 	const openThread = useCallback(
 		(root: number, from: HTMLElement) => open({ kind: "thread", root }, from),
@@ -192,9 +195,9 @@ function Conversation({ listed }: { listed: TeamListedConversation }) {
 export function TeamChannelsMain() {
 	const { organization } = useChannelsSelection();
 	const broken = organization?.memoryBroken;
-	// The one line about this app's own record heads whatever shows. The
-	// tree stays the same with or without it, so a reset keeps the draft,
-	// the scroll and the open thread.
+	// What this app found amiss heads whatever shows, a thread too. The tree
+	// stays the same with or without it, so the draft, the scroll and the
+	// open thread stay when a line comes or goes.
 	return (
 		<div className="flex h-full min-h-0 min-w-0 flex-1 flex-col">
 			{organization && broken && (
@@ -204,6 +207,7 @@ export function TeamChannelsMain() {
 					prompt={broken.prompt}
 				/>
 			)}
+			{organization && <TeamHostNotice organization={organization} />}
 			<div className="flex min-h-0 min-w-0 flex-1">
 				<ChannelsMainContent />
 			</div>

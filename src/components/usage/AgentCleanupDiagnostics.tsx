@@ -32,7 +32,7 @@ export function AgentCleanupDiagnostics({
 	return (
 		<Dialog open={open} onOpenChange={setOpen}>
 			<DialogPrimitive.Trigger asChild>{children}</DialogPrimitive.Trigger>
-			<DialogContent className="max-h-[85dvh] overflow-y-auto bg-popover text-popover-foreground backdrop-blur-none backdrop-saturate-100 dark:bg-popover sm:max-w-xl">
+			<DialogContent className="max-h-[85dvh] overflow-y-auto bg-popover text-popover-foreground backdrop-blur-none backdrop-saturate-100 sm:max-w-xl">
 				<DialogHeader className="text-left pr-6">
 					<DialogTitle>{t("usage.cleanup.title")}</DialogTitle>
 					<DialogDescription>

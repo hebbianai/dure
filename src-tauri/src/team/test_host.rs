@@ -634,6 +634,14 @@ pub(super) fn listing(conversations: &[&Conversation]) -> Value {
     listing_on(conversations, None)
 }
 
+/// `conversation` in conflict, as the host tells of it.
+pub(super) fn told_as(conversation: &Conversation) -> super::reading::Conflicting {
+    super::reading::Conflicting {
+        id: conversation.id.clone(),
+        told: Some(conversation.clone()),
+    }
+}
+
 /// A page of the conversations listed, with `next` where the host says more
 /// follow.
 pub(super) fn listing_on(conversations: &[&Conversation], next: Option<ResourceId>) -> Value {

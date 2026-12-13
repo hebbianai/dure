@@ -45,6 +45,14 @@ const RECENT_CHANGE_WINDOW_MS = 2_000;
 // payload; the second check reuses the first.
 const VERIFIED_IN_PROCESS = Symbol.for("dure.cli.verifiedArtifacts");
 
+/**
+ * Whether a file is executable, as the mode bits a release has it with. Who
+ * may run it depends on the umask the payload was unpacked under.
+ */
+function executableBits(mode) {
+  return (mode & 0o111) === 0 ? 0 : 0o111;
+}
+
 function walkArtifact(root, visit, { metadataOnly = false } = {}) {
   const walk = (pathname) => {
     const stat = lstatSync(pathname, { bigint: metadataOnly });
@@ -68,7 +76,7 @@ function walkArtifact(root, visit, { metadataOnly = false } = {}) {
         : {
             name,
             kind: "file",
-            executable: stat.mode & 0o111,
+            executable: executableBits(stat.mode),
             contents: readFileSync(pathname),
           },
     );
@@ -659,6 +667,7 @@ export {
   artifactDigest,
   artifactFingerprint,
   buildSequence,
+  executableBits,
   parseMetadata,
   resolveChannelCommand,
   validAppIdentity,
