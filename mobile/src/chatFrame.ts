@@ -16,9 +16,10 @@
  *   The app replaces its whole tree on every render; one frame lives as long
  *   as its chat and is mounted into each new tree.
  * - **One field holds the text and its controls**, the send button at its
- *   right end. The field grows with its text up to the stylesheet's cap and
- *   then scrolls; a press on the field's own edge puts the caret in it, and
- *   neither Send nor another control in it takes the keyboard down.
+ *   right end, and what is attached on a row above the text. The field grows
+ *   with its text up to the stylesheet's cap and then scrolls; a press on the
+ *   field's own edge puts the caret in it, and neither Send nor another
+ *   control in it takes the keyboard down.
  * - **Pulling the log down asks again.**
  */
 
@@ -68,8 +69,12 @@ export interface ChatFrameOptions {
   readonly top: HTMLElement;
   /** What sits between the log and the composer, in order. */
   readonly aboveComposer?: readonly HTMLElement[];
+  /** Controls inside the field, before the text. */
+  readonly composerLeading?: readonly HTMLElement[];
   /** Controls inside the field, before the send button. */
   readonly composerControls?: readonly HTMLElement[];
+  /** What is attached, inside the field on a row above the text. */
+  readonly composerTray?: HTMLElement;
   /** Pull-to-refresh asks this. */
   readonly refresh: () => void;
 }
@@ -147,7 +152,13 @@ export function createChatFrame(options: ChatFrameOptions): ChatFrame {
   const send = element("button", "chat__send");
   send.type = "button";
   send.append(glyph(iconArrowUp, 16));
-  field.append(input, ...(options.composerControls ?? []), send);
+  field.append(
+    ...(options.composerTray ? [options.composerTray] : []),
+    ...(options.composerLeading ?? []),
+    input,
+    ...(options.composerControls ?? []),
+    send,
+  );
   composer.append(field);
   root.append(scroll, ...(options.aboveComposer ?? []), note, hint, composer);
 

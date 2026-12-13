@@ -30,10 +30,19 @@
  * gives the text back with a note to check the conversation first. Text given
  * back stays stored until the person sends or clears it, so closing the app
  * does not lose it either.
+ *
+ * # Pictures
+ *
+ * A prompt may carry pictures (#1749): up to five, kept with its text through
+ * every step above — queued, added to, sent, given back. The text is stored;
+ * the pictures are held for as long as the app runs, and storage keeps how
+ * many there were. An app opened again finds them gone and gives the text
+ * back saying so (`pictures_lost`).
  */
 
 import { isCommandError } from "./commandError";
 import type { AgentPromptAnswer, ConversationRefusal } from "./ipc";
+import { MAX_PROMPT_PICTURES, type PromptPicture } from "./promptPictures";
 
 /** The protocol's `MAX_AGENT_PROMPT_BYTES`: one prompt rides in the greeting. */
 export const MAX_AGENT_PROMPT_BYTES = 3 * 1024;
@@ -44,6 +53,7 @@ const QUEUE_JOINER = "\n\n";
 export type PromptProblem =
   | { readonly kind: "empty" }
   | { readonly kind: "control" }
+  | { readonly kind: "pictures"; readonly limit: number }
   | { readonly kind: "too_long"; readonly bytes: number; readonly limit: number };
 
 export type NormalizedPrompt =
@@ -56,11 +66,14 @@ const CONTROL = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/;
 
 /**
  * The protocol's `normalize_agent_prompt`, applied before a prompt is queued so
- * the person learns at once what the computer would refuse later.
+ * the person learns at once what the computer would refuse later. Beside
+ * pictures the words may be empty (`normalize_text_beside_images`).
  */
-export function normalizePrompt(text: string): NormalizedPrompt {
+export function normalizePrompt(text: string, hasPictures = false): NormalizedPrompt {
   const normalized = text.replace(/\r\n?/g, "\n");
-  if (normalized.trim() === "") return { ok: false, problem: { kind: "empty" } };
+  if (normalized.trim() === "") {
+    return hasPictures ? { ok: true, text: "" } : { ok: false, problem: { kind: "empty" } };
+  }
   if (CONTROL.test(normalized)) return { ok: false, problem: { kind: "control" } };
   const bytes = new TextEncoder().encode(normalized).length;
   if (bytes > MAX_AGENT_PROMPT_BYTES) {
@@ -81,6 +94,8 @@ type QueueWait = "not_idle" | "attention_pending" | "probe_timeout" | "unreachab
 
 export interface QueuedPrompt {
   readonly text: string;
+  /** Sent with the text, in order; absent when there are none. */
+  readonly pictures?: readonly PromptPicture[];
   readonly target: PromptTarget;
   readonly queuedAtMs: number;
   /** Not persisted: it describes the attempt this app made. */
@@ -97,10 +112,22 @@ export type Enqueued =
   | { readonly kind: "queued"; readonly prompt: QueuedPrompt; readonly added: boolean }
   | { readonly kind: "invalid"; readonly problem: PromptProblem };
 
+/** Two prompts' words as one, the earlier first; empty words add nothing. */
+function joinText(earlier: string, later: string): string {
+  if (earlier === "") return later;
+  return later === "" ? earlier : `${earlier}${QUEUE_JOINER}${later}`;
+}
+
+/** `pictures` as a prompt's field: absent when there are none. */
+function withPictures(pictures: readonly PromptPicture[] | undefined): { pictures?: readonly PromptPicture[] } {
+  return pictures && pictures.length > 0 ? { pictures } : {};
+}
+
 /**
- * Queue `draft`. With a prompt already queued, the draft is added to it — one
- * queued prompt per session, and nothing dropped. When the two together are
- * too long, nothing changes and the draft stays where it was.
+ * Queue `draft` with its `pictures`. With a prompt already queued, the draft
+ * is added to it — one queued prompt per session, and nothing dropped. When
+ * the two together are too long or hold more than five pictures, nothing
+ * changes and the draft stays where it was.
  *
  * The queued prompt keeps the target it was written for.
  */
@@ -109,18 +136,32 @@ export function enqueuePrompt(
   draft: string,
   target: PromptTarget,
   nowMs: number,
+  pictures: readonly PromptPicture[] = [],
 ): Enqueued {
-  const own = normalizePrompt(draft);
+  const own = normalizePrompt(draft, pictures.length > 0);
   if (!own.ok) return { kind: "invalid", problem: own.problem };
-  if (!existing) {
-    return { kind: "queued", added: false, prompt: { text: own.text, target, queuedAtMs: nowMs } };
+  const allPictures = [...(existing?.pictures ?? []), ...pictures];
+  if (allPictures.length > MAX_PROMPT_PICTURES) {
+    return { kind: "invalid", problem: { kind: "pictures", limit: MAX_PROMPT_PICTURES } };
   }
-  const combined = normalizePrompt(`${existing.text}${QUEUE_JOINER}${own.text}`);
+  if (!existing) {
+    return {
+      kind: "queued",
+      added: false,
+      prompt: { text: own.text, target, queuedAtMs: nowMs, ...withPictures(allPictures) },
+    };
+  }
+  const combined = normalizePrompt(joinText(existing.text, own.text), allPictures.length > 0);
   if (!combined.ok) return { kind: "invalid", problem: combined.problem };
   return {
     kind: "queued",
     added: true,
-    prompt: { text: combined.text, target: existing.target, queuedAtMs: existing.queuedAtMs },
+    prompt: {
+      text: combined.text,
+      target: existing.target,
+      queuedAtMs: existing.queuedAtMs,
+      ...withPictures(allPictures),
+    },
   };
 }
 
@@ -131,7 +172,7 @@ export function editQueuedPrompt(queued: QueuedPrompt, draft: string): string {
 
 /** Text given back to the composer never replaces a draft; it goes in front of it. */
 export function returnToComposer(text: string, draft: string): string {
-  return draft.trim() === "" ? text : `${text}${QUEUE_JOINER}${draft}`;
+  return draft.trim() === "" ? text : joinText(text, draft);
 }
 
 /** What the attached agent is doing, as far as sending a prompt goes. */
@@ -171,12 +212,23 @@ const RETRYABLE_REFUSALS: ReadonlySet<ConversationRefusal> = new Set([
 export type ReturnReason =
   | ConversationRefusal
   /** It may have been written: check the conversation before sending again. */
-  | "uncertain";
+  | "uncertain"
+  /** The app closed and opened again: its pictures were not kept. */
+  | "pictures_lost"
+  /** Both: the app closed while it was being sent, so it may have been written, without its pictures. */
+  | "uncertain_pictures_lost";
 
 export type Delivery =
   | { readonly kind: "sent"; readonly text: string }
   | { readonly kind: "kept"; readonly prompt: QueuedPrompt }
   | { readonly kind: "returned"; readonly text: string; readonly reason: ReturnReason };
+
+/** What is given back to the composer, and why. */
+interface GivenBack {
+  readonly text: string;
+  readonly pictures?: readonly PromptPicture[];
+  readonly reason: ReturnReason;
+}
 
 export type DeliveryResult =
   | { readonly kind: "answer"; readonly answer: AgentPromptAnswer }
@@ -227,7 +279,30 @@ export function settleDelivery(prompt: QueuedPrompt, result: DeliveryResult): De
 export interface QueueAfterDelivery {
   readonly queued?: QueuedPrompt;
   readonly sent?: string;
-  readonly returned?: { readonly text: string; readonly reason: ReturnReason };
+  readonly returned?: GivenBack;
+}
+
+/**
+ * What a send during the delivery of `delivered` added to it in `now`: the
+ * words after the delivered ones and the pictures after the delivered ones.
+ * Undefined when nothing was added, or `now` does not start with `delivered`.
+ */
+function addedTo(
+  delivered: QueuedPrompt,
+  now: QueuedPrompt,
+): { readonly text: string; readonly pictures: readonly PromptPicture[] } | undefined {
+  if (now === delivered) return undefined;
+  const prefix = `${delivered.text}${QUEUE_JOINER}`;
+  const text = delivered.text === "" || now.text === delivered.text
+    ? now.text.slice(delivered.text.length)
+    : now.text.startsWith(prefix)
+      ? now.text.slice(prefix.length)
+      : undefined;
+  const sentPictures = delivered.pictures ?? [];
+  const nowPictures = now.pictures ?? [];
+  if (text === undefined || sentPictures.some((picture, index) => nowPictures[index] !== picture)) return undefined;
+  const pictures = nowPictures.slice(sentPictures.length);
+  return text === "" && pictures.length === 0 ? undefined : { text, pictures };
 }
 
 /**
@@ -243,21 +318,18 @@ export function afterDelivery(
   delivery: Delivery,
 ): QueueAfterDelivery {
   const now = current ?? delivered;
-  const prefix = `${delivered.text}${QUEUE_JOINER}`;
-  const added = now !== delivered && now.text.startsWith(prefix)
-    ? now.text.slice(prefix.length)
-    : undefined;
+  const added = addedTo(delivered, now);
   switch (delivery.kind) {
     case "kept":
       return { queued: { ...now, wait: delivery.prompt.wait } };
     case "sent": {
       const rest: QueuedPrompt | undefined = added === undefined
         ? undefined
-        : { text: added, target: now.target, queuedAtMs: now.queuedAtMs };
+        : { text: added.text, target: now.target, queuedAtMs: now.queuedAtMs, ...withPictures(added.pictures) };
       return { sent: delivery.text, ...(rest ? { queued: rest } : {}) };
     }
     case "returned":
-      return { returned: { text: now.text, reason: delivery.reason } };
+      return { returned: { text: now.text, ...withPictures(now.pictures), reason: delivery.reason } };
   }
 }
 
@@ -284,10 +356,13 @@ export function serverQueueKey(serverId: string, workspaceId: string, sessionId:
   return JSON.stringify(["ssh", serverId, workspaceId, sessionId]);
 }
 
-/** What one session has stored: a queued prompt, or text given back to the composer. */
+/**
+ * What one session has stored: a queued prompt, or what was given back to
+ * the composer. `picturesLost` says it had pictures this run no longer holds.
+ */
 export type ChatEntry =
-  | { readonly kind: "queued"; readonly prompt: QueuedPrompt }
-  | { readonly kind: "returned"; readonly text: string; readonly reason: ReturnReason };
+  | { readonly kind: "queued"; readonly prompt: QueuedPrompt; readonly picturesLost?: true }
+  | (GivenBack & { readonly kind: "returned"; readonly picturesLost?: true });
 
 type StoredEntry =
   | {
@@ -297,8 +372,10 @@ type StoredEntry =
       queuedAtMs: number;
       /** Written just before a delivery starts and cleared when it settles. */
       sending?: true;
+      /** How many pictures it holds (`held`). */
+      pictures?: number;
     }
-  | { kind: "returned"; text: string; reason: string };
+  | { kind: "returned"; text: string; reason: string; pictures?: number };
 
 interface StoredQueue {
   readonly version: 1;
@@ -306,6 +383,21 @@ interface StoredQueue {
 }
 
 type QueueStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
+
+/**
+ * The pictures of each stored entry, by storage and session, for as long as
+ * the app runs. Pictures are too large for this storage; it keeps their count.
+ */
+const held = new WeakMap<QueueStorage, Map<string, readonly PromptPicture[]>>();
+
+function heldIn(storage: QueueStorage): Map<string, readonly PromptPicture[]> {
+  let pictures = held.get(storage);
+  if (!pictures) {
+    pictures = new Map();
+    held.set(storage, pictures);
+  }
+  return pictures;
+}
 
 function readStored(storage: QueueStorage): StoredQueue {
   try {
@@ -327,16 +419,21 @@ function readStored(storage: QueueStorage): StoredQueue {
   return { version: 1, prompts: {} };
 }
 
-function storedEntry(value: unknown): ChatEntry | undefined {
+function storedEntry(value: unknown, pictures: readonly PromptPicture[] | undefined): ChatEntry | undefined {
   if (typeof value !== "object" || value === null) return undefined;
-  const { kind, text, target, queuedAtMs, sending, reason } = value as Record<string, unknown>;
+  const { kind, text, target, queuedAtMs, sending, reason, pictures: count } = value as Record<string, unknown>;
   if (typeof text !== "string") return undefined;
+  const expected = typeof count === "number" && count > 0 ? count : 0;
+  const kept = pictures?.length === expected ? withPictures(pictures) : {};
+  const lost = expected > 0 && kept.pictures === undefined ? { picturesLost: true as const } : {};
   if (kind === "returned") {
     // A reason this build does not know still reads as "check first".
     return {
       kind: "returned",
       text,
+      ...kept,
       reason: typeof reason === "string" ? (reason as ReturnReason) : "uncertain",
+      ...lost,
     };
   }
   if (kind !== "queued" || typeof queuedAtMs !== "number") return undefined;
@@ -348,24 +445,33 @@ function storedEntry(value: unknown): ChatEntry | undefined {
     kind: "queued",
     prompt: {
       text,
+      ...kept,
       queuedAtMs,
       target: conversationId === undefined ? { terminalEpoch } : { terminalEpoch, conversationId },
       ...(sending === true ? { interrupted: true } : {}),
     },
+    ...lost,
   };
 }
 
 /** What one session has stored, if anything. Never throws. */
 export function loadChatEntry(storage: QueueStorage | undefined, key: string): ChatEntry | undefined {
   if (!storage) return undefined;
-  return storedEntry(readStored(storage).prompts[key]);
+  return storedEntry(readStored(storage).prompts[key], heldIn(storage).get(key));
 }
 
-function writeEntry(storage: QueueStorage | undefined, key: string, entry: StoredEntry | undefined): void {
+function writeEntry(
+  storage: QueueStorage | undefined,
+  key: string,
+  entry: StoredEntry | undefined,
+  pictures: readonly PromptPicture[] = [],
+): void {
   if (!storage) return;
   const prompts = { ...readStored(storage).prompts };
-  if (entry) prompts[key] = entry;
+  if (entry) prompts[key] = pictures.length > 0 ? { ...entry, pictures: pictures.length } : entry;
   else delete prompts[key];
+  if (entry && pictures.length > 0) heldIn(storage).set(key, pictures);
+  else heldIn(storage).delete(key);
   try {
     if (Object.keys(prompts).length === 0) storage.removeItem(CHAT_QUEUE_STORAGE_KEY);
     else storage.setItem(CHAT_QUEUE_STORAGE_KEY, JSON.stringify({ version: 1, prompts }));
@@ -396,18 +502,21 @@ export function saveQueuedPrompt(
       queuedAtMs: prompt.queuedAtMs,
       ...(sending ? { sending: true as const } : {}),
     },
+    prompt?.pictures,
   );
 }
 
 /**
- * Keep text given back to the composer, with why, until the person sends it
- * or clears it. Empty text forgets it. Never throws.
+ * Keep what was given back to the composer, with why, until the person sends
+ * it or clears it. Empty text without pictures forgets it. Never throws.
  */
 export function saveReturnedDraft(
   storage: QueueStorage | undefined,
   key: string,
   text: string,
   reason: ReturnReason,
+  pictures: readonly PromptPicture[] = [],
 ): void {
-  writeEntry(storage, key, text.trim() === "" ? undefined : { kind: "returned", text, reason });
+  const empty = text.trim() === "" && pictures.length === 0;
+  writeEntry(storage, key, empty ? undefined : { kind: "returned", text, reason }, pictures);
 }

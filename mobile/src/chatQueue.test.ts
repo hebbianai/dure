@@ -19,6 +19,7 @@ import {
   settleDelivery,
 } from "./chatQueue";
 import type { AgentPromptAnswer, ConversationRefusal } from "./ipc";
+import type { PromptPicture } from "./promptPictures";
 
 const TARGET = { terminalEpoch: "terminal-1", conversationId: "conversation-1" };
 
@@ -309,5 +310,107 @@ describe("the persisted queue", () => {
     expect(() => saveQueuedPrompt(throwing, first, queued())).not.toThrow();
     expect(() => saveReturnedDraft(throwing, first, "x", "uncertain")).not.toThrow();
     expect(loadChatEntry(undefined, first)).toBeUndefined();
+  });
+});
+
+describe("pictures with a prompt", () => {
+  const picture = (id: string): PromptPicture => ({ id, mediaType: "image/png", dataB64: "iVBORw0K" });
+  const key = queueKey("hub-1", "box-1", "workspace-1", "session-pictures");
+
+  /** Another storage with the same stored text: the app opened again. */
+  function reopened(): Pick<Storage, "getItem" | "setItem" | "removeItem"> {
+    const raw = new Map([[CHAT_QUEUE_STORAGE_KEY, localStorage.getItem(CHAT_QUEUE_STORAGE_KEY) ?? ""]]);
+    return {
+      getItem: (name) => raw.get(name) ?? null,
+      setItem: (name, value) => void raw.set(name, value),
+      removeItem: (name) => void raw.delete(name),
+    };
+  }
+
+  beforeEach(() => localStorage.clear());
+
+  it("needs no words beside a picture", () => {
+    expect(normalizePrompt("  ", true)).toEqual({ ok: true, text: "" });
+    const result = enqueuePrompt(undefined, "", TARGET, 1_000, [picture("a")]);
+    expect(result).toEqual({
+      kind: "queued",
+      added: false,
+      prompt: { text: "", pictures: [picture("a")], target: TARGET, queuedAtMs: 1_000 },
+    });
+  });
+
+  it("adds a send's pictures after the queued ones, up to five", () => {
+    const first = enqueuePrompt(undefined, "look", TARGET, 1_000, [picture("a"), picture("b")]);
+    if (first.kind !== "queued") throw new Error("queued");
+    const added = enqueuePrompt(first.prompt, "", TARGET, 2_000, [picture("c")]);
+    expect(added).toMatchObject({ kind: "queued", added: true, prompt: { text: "look" } });
+    expect(added.kind === "queued" && added.prompt.pictures?.map((each) => each.id)).toEqual(["a", "b", "c"]);
+
+    const over = enqueuePrompt(first.prompt, "more", TARGET, 2_000, ["c", "d", "e", "f"].map(picture));
+    expect(over).toEqual({ kind: "invalid", problem: { kind: "pictures", limit: 5 } });
+  });
+
+  it("joins words added to pictures alone without a blank line in front", () => {
+    const first = enqueuePrompt(undefined, "", TARGET, 1_000, [picture("a")]);
+    if (first.kind !== "queued") throw new Error("queued");
+    const added = enqueuePrompt(first.prompt, "what is this?", TARGET, 2_000);
+    expect(added.kind === "queued" && added.prompt.text).toBe("what is this?");
+  });
+
+  it("keeps what a send added during the delivery, pictures included", () => {
+    // The queue tells a picture by the object it is, as the composer hands it on.
+    const [a, b] = [picture("a"), picture("b")];
+    const delivered: QueuedPrompt = { ...queued("look"), pictures: [a] };
+    const now: QueuedPrompt = { ...delivered, text: "look\n\nand this", pictures: [a, b] };
+    expect(afterDelivery(delivered, now, { kind: "sent", text: "look" })).toEqual({
+      sent: "look",
+      queued: { text: "and this", pictures: [b], target: TARGET, queuedAtMs: 1_000 },
+    });
+    const picturesOnly: QueuedPrompt = { ...delivered, pictures: [a, b] };
+    expect(afterDelivery(delivered, picturesOnly, { kind: "sent", text: "look" })).toEqual({
+      sent: "look",
+      queued: { text: "", pictures: [b], target: TARGET, queuedAtMs: 1_000 },
+    });
+    const wordsAfterPictures: QueuedPrompt = { ...queued(""), pictures: [a] };
+    expect(
+      afterDelivery(wordsAfterPictures, { ...wordsAfterPictures, text: "why?" }, { kind: "sent", text: "" }),
+    ).toEqual({ sent: "", queued: { text: "why?", target: TARGET, queuedAtMs: 1_000 } });
+    // Pictures that are not the delivered ones in front: what was added cannot be told.
+    expect(
+      afterDelivery(delivered, { ...now, pictures: [picture("a"), b] }, { kind: "sent", text: "look" }),
+    ).toEqual({ sent: "look" });
+  });
+
+  it("gives the pictures back with the words", () => {
+    const delivered: QueuedPrompt = { ...queued("look"), pictures: [picture("a")] };
+    const now: QueuedPrompt = { ...delivered, pictures: [picture("a"), picture("b")] };
+    expect(afterDelivery(delivered, now, { kind: "returned", text: "look", reason: "identity_changed" })).toEqual({
+      returned: { text: "look", pictures: [picture("a"), picture("b")], reason: "identity_changed" },
+    });
+  });
+
+  it("holds the pictures while the app runs, and says they are gone once it opened again", () => {
+    const prompt: QueuedPrompt = { ...queued("look"), pictures: [picture("a"), picture("b")] };
+    saveQueuedPrompt(localStorage, key, prompt);
+    expect(JSON.parse(localStorage.getItem(CHAT_QUEUE_STORAGE_KEY) ?? "{}").prompts[key].pictures).toBe(2);
+    expect(loadChatEntry(localStorage, key)).toEqual({ kind: "queued", prompt });
+    expect(loadChatEntry(reopened(), key)).toEqual({ kind: "queued", prompt: queued("look"), picturesLost: true });
+
+    saveReturnedDraft(localStorage, key, "", "identity_changed", [picture("a")]);
+    expect(loadChatEntry(localStorage, key)).toEqual({
+      kind: "returned",
+      text: "",
+      pictures: [picture("a")],
+      reason: "identity_changed",
+    });
+    expect(loadChatEntry(reopened(), key)).toEqual({
+      kind: "returned",
+      text: "",
+      reason: "identity_changed",
+      picturesLost: true,
+    });
+
+    saveReturnedDraft(localStorage, key, "", "identity_changed");
+    expect(loadChatEntry(localStorage, key)).toBeUndefined();
   });
 });

@@ -9,6 +9,7 @@
  * then starts the turn that answers it.
  */
 
+import { buildPromptWithAttachments } from "@/lib/agents/attachmentPrompt";
 import type { AgentRuntimeState } from "../src/agentRuntimeState";
 import type { BackgroundWorkAnswer, BackgroundWorkItem } from "../src/backgroundWork";
 import { CHAT_TRANSCRIPT_LIMIT } from "../src/chat";
@@ -192,7 +193,7 @@ export function createChatFixture({
 					cursor: cursor(),
 				};
 			},
-			send: async (text) => {
+			send: async (text, _target, pictures) => {
 				// After a failed turn the provider is back at its prompt: the
 				// message starts the turn that answers it.
 				if (failed) {
@@ -208,7 +209,13 @@ export function createChatFixture({
 					return { state: "written_to_pty" };
 				}
 				if (!turnOpen) return { state: "refused", code: "not_idle" };
-				typed.push(text);
+				// As the computer writes it: the words, then a line naming each picture.
+				typed.push(
+					buildPromptWithAttachments(
+						text,
+						pictures.map((_, index) => `/Users/qa/.dure/chat-attachments/phone-qa/${index}-image.png`),
+					),
+				);
 				return { state: "written_to_pty" };
 			},
 			promptWhileWorking: whileWorking,

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { buildPromptWithAttachments } from "@/lib/agents/attachmentPrompt";
 import type { AgentRuntimeState } from "./agentRuntimeState";
 import {
   agentReadiness,
@@ -482,6 +483,20 @@ describe("a sent prompt", () => {
     const after = shown(
       transcriptAnswer({
         entries: [...before.entries, { role: "user", text: "Run the tests" }],
+        cursor: cursor({ turn_open: true }),
+      }),
+    );
+    expect(sentPromptSettled(sent, after)).toBe(true);
+  });
+
+  it("settles when the message comes back with a line naming each picture sent with it", () => {
+    const sent = sentPrompt("look", before, 2);
+    const after = shown(
+      transcriptAnswer({
+        entries: [
+          ...before.entries,
+          { role: "user", text: buildPromptWithAttachments("look", ["/home/a/.dure/chat-attachments/phone-1/0-image.png"]) },
+        ],
         cursor: cursor({ turn_open: true }),
       }),
     );
