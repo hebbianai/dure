@@ -21,7 +21,7 @@ use dure_team::identity::Use;
 use super::client::{Answered, ClientError, DeviceClient, Failed};
 use super::held::{Asked, Page, Span};
 use super::lock;
-use super::messages::{Checked, Shown};
+use super::messages::{numbers, Checked, Shown};
 use super::record::Kept;
 use super::watch::WatchStop;
 
@@ -76,7 +76,26 @@ pub struct ConversationsRead {
     /// their kind, visibility or parties changed. What the app holds wins. An
     /// item says what the conversation is as the app holds it, and one the app
     /// can't say that of is not among the items.
-    pub conflicting: Vec<ResourceId>,
+    pub conflicting: Vec<Conflicting>,
+}
+
+/// A conversation that is another place to the host than to this app.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Conflicting {
+    pub id: ResourceId,
+    /// As the host tells of it now. Nothing where the host told nothing of
+    /// it, and this app's own memory holds it as another place than this
+    /// process does.
+    pub told: Option<Conversation>,
+}
+
+/// Messages of a watch page that were not shown, at one place.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Missing {
+    pub conversation: ResourceId,
+    pub thread: Option<u64>,
+    /// The newest one's number.
+    pub seq: u64,
 }
 
 /// A watch page's events, as the person may see them, in their order.
@@ -87,10 +106,14 @@ pub struct EventsShown {
     pub dropped: usize,
     /// The host shows another membership than the log this app follows.
     pub membership_conflict: bool,
-    /// The host told of a conversation the app holds as another place: its
-    /// kind, visibility or parties changed. The event was dropped, and the
-    /// app keeps what it held.
-    pub place_conflict: bool,
+    /// The conversations the host told of as another place than the app
+    /// holds: their kind, visibility or parties changed. The event was
+    /// dropped, and the app keeps what it held.
+    pub conflicting: Vec<Conflicting>,
+    /// Where messages were not shown since the check let nothing of them
+    /// show: each place once. None while this app's own memory does not
+    /// hold, which is told on its own.
+    pub missing: Vec<Missing>,
     /// This app's own memory of what it verified does not hold.
     pub memory_broken: bool,
     /// Not every message could be checked: the window reads again.
@@ -216,8 +239,11 @@ impl DeviceClient {
                     0 => next,
                     _ => items.last().map(|listed| listed.conversation.id.clone()),
                 };
-                let conflicting =
-                    self.keep_conversations(kept, items.iter().map(|listed| &listed.conversation))?;
+                let conversations = || items.iter().map(|listed| &listed.conversation);
+                let conflicting = conflicting_as_told(
+                    &self.keep_conversations(kept, conversations())?,
+                    conversations(),
+                );
                 let items = self.as_held(kept, items, &conflicting)?;
                 Ok(Answered {
                     document: ConversationsRead {
@@ -233,18 +259,22 @@ impl DeviceClient {
         }
     }
 
-    /// `items` with each of `conflicting` as this app holds it. One it holds
-    /// only in the memory beside the record is left out: that tells another
-    /// place apart, and not which one it was.
+    /// `items` with each of `conflicting` as this app holds it, and how far
+    /// its messages go, which is the host's to say of any. One it holds only
+    /// in the memory beside the record is left out: that tells another place
+    /// apart, and not which one it was.
     fn as_held(
         &self,
         kept: &Kept,
         items: Vec<Listed>,
-        conflicting: &[ResourceId],
+        conflicting: &[Conflicting],
     ) -> Result<Vec<Listed>, Failed> {
         let mut listed = Vec::with_capacity(items.len());
         for mut item in items {
-            if conflicting.contains(&item.conversation.id) {
+            if conflicting
+                .iter()
+                .any(|each| each.id == item.conversation.id)
+            {
                 let Some(held) = self.kept_conversation(kept, &item.conversation.id) else {
                     continue;
                 };
@@ -253,7 +283,10 @@ impl DeviceClient {
                 if self.place_differs(kept, &held)? {
                     continue;
                 }
-                item.conversation = held;
+                item.conversation = Conversation {
+                    last_seq: item.conversation.last_seq,
+                    ..held
+                };
             }
             listed.push(item);
         }
@@ -447,13 +480,14 @@ impl DeviceClient {
         stop: &WatchStop,
         gap: bool,
     ) -> Result<EventsShown, Failed> {
-        let conflicting = self.keep_conversations(
-            kept,
+        let told_of = || {
             events.iter().filter_map(|event| match event {
                 Event::Conversation(conversation) => Some(conversation),
                 _ => None,
-            }),
-        )?;
+            })
+        };
+        let conflicting =
+            conflicting_as_told(&self.keep_conversations(kept, told_of())?, told_of());
         // Which conversation events tell of another place than the app holds,
         // in this process or in its memory: those reach no window.
         let mut otherwise = Vec::new();
@@ -510,7 +544,8 @@ impl DeviceClient {
             events: Vec::new(),
             dropped: 0,
             membership_conflict: false,
-            place_conflict: !conflicting.is_empty(),
+            conflicting,
+            missing: Vec::new(),
             memory_broken: false,
             incomplete: false,
             key_use: None,
@@ -538,6 +573,7 @@ impl DeviceClient {
         } in groups
         {
             let (places, messages): (Vec<usize>, Vec<Message>) = messages.into_iter().unzip();
+            let seqs = numbers(&messages);
             // Not one the app was listed: it gives up on it, and the window
             // reads again.
             let conversation = self.kept_conversation(kept, &id);
@@ -582,7 +618,8 @@ impl DeviceClient {
             };
             judged.push(Judged {
                 conversation,
-                places,
+                thread,
+                places: places.into_iter().zip(seqs).collect(),
                 verdicts,
                 root: root.zip(root_verdicts),
                 delivered,
@@ -597,6 +634,7 @@ impl DeviceClient {
         let mut pages = Vec::with_capacity(known.len() * 2);
         for Judged {
             conversation,
+            thread,
             places,
             verdicts,
             root,
@@ -605,7 +643,7 @@ impl DeviceClient {
         {
             if let Some(conversation) = conversation {
                 let (root, root_verdicts) = root.unzip();
-                held_in.push((conversation, places, root, root_verdicts.is_some()));
+                held_in.push((conversation, thread, places, root, root_verdicts.is_some()));
                 pages.push((root_verdicts, verdicts, delivered));
             }
         }
@@ -638,10 +676,20 @@ impl DeviceClient {
                 Some(gap),
             )
             .map_err(|failed| told(failed, shown.key_use))?;
-        shown.place_conflict |= remembered.place_conflict;
         shown.memory_broken |= remembered.broken;
+        if remembered.place_conflict {
+            for (conversation, ..) in &held_in {
+                let named = |each: &Conflicting| each.id == conversation.id;
+                if !shown.conflicting.iter().any(named) && self.place_differs(kept, conversation)? {
+                    shown.conflicting.push(Conflicting {
+                        id: conversation.id.clone(),
+                        told: None,
+                    });
+                }
+            }
+        }
         let mut remembered = remembered.pages.into_iter();
-        for (conversation, places, root, checked_root) in held_in {
+        for (conversation, thread, places, root, checked_root) in held_in {
             let root_verdict = if checked_root {
                 remembered
                     .next()
@@ -654,7 +702,8 @@ impl DeviceClient {
             };
             let root = root.map(|root| Box::new(RootShown::of(root_verdict, &root)));
             let verdicts = remembered.next().unwrap_or_default();
-            for (at, verdict) in places.into_iter().zip(verdicts) {
+            let mut missing = None;
+            for ((at, seq), verdict) in places.into_iter().zip(verdicts) {
                 match verdict {
                     Some(message) => {
                         slots[at] = Some(ShownEvent::Message {
@@ -664,8 +713,21 @@ impl DeviceClient {
                             root: root.clone(),
                         })
                     }
-                    None => shown.dropped += 1,
+                    None => {
+                        shown.dropped += 1;
+                        // Below it is only the mark retention left.
+                        if seq > conversation.purged_through {
+                            missing = missing.max(Some(seq));
+                        }
+                    }
                 }
+            }
+            if let Some(seq) = missing.filter(|_| !shown.memory_broken) {
+                shown.missing.push(Missing {
+                    conversation: conversation.id.clone(),
+                    thread,
+                    seq,
+                });
             }
         }
         for group in unknown {
@@ -763,6 +825,7 @@ impl DeviceClient {
             Under::Thread(None) => (
                 Checked {
                     dropped: messages.len(),
+                    missing: numbers(&messages).into_iter().max(),
                     ..Checked::default()
                 },
                 None,
@@ -853,6 +916,25 @@ fn listed_name(conversation: &Conversation) -> Option<String> {
         .filter(|name| check_called(name).is_ok())
 }
 
+/// Each of `conflicting` once, as the host told of it last among `told`.
+fn conflicting_as_told<'c>(
+    conflicting: &[ResourceId],
+    told: impl Iterator<Item = &'c Conversation>,
+) -> Vec<Conflicting> {
+    let mut each: Vec<Conflicting> = Vec::new();
+    for conversation in told.filter(|conversation| conflicting.contains(&conversation.id)) {
+        let told = Some(conversation.clone());
+        match each.iter_mut().find(|known| known.id == conversation.id) {
+            Some(known) => known.told = told,
+            None => each.push(Conflicting {
+                id: conversation.id.clone(),
+                told,
+            }),
+        }
+    }
+    each
+}
+
 /// Whether two are the same place: kind, visibility and parties.
 fn same_place(held: &Conversation, listed: &Conversation) -> bool {
     held.kind == listed.kind
@@ -908,7 +990,9 @@ fn cut<T>(items: &mut Vec<T>, limit: usize, keep: Keep) -> usize {
 /// the memory has its say.
 struct Judged {
     conversation: Option<Conversation>,
-    places: Vec<usize>,
+    thread: Option<u64>,
+    /// Where each message is in the page, and its number.
+    places: Vec<(usize, u64)>,
     verdicts: Vec<Option<Shown>>,
     /// The thread's root, and its verdict as a timeline message.
     root: Option<(Message, Vec<Option<Shown>>)>,

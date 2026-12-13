@@ -110,6 +110,7 @@ function channelActions(): TeamChannelsActions {
 		react: vi.fn(async () => TAKEN),
 		answer: vi.fn(async () => TAKEN),
 		markRead: vi.fn(async () => TAKEN),
+		writeAnyway: vi.fn(),
 		readAttachment: vi.fn(async () => ({ mime: "image/png", dataB64: "" })),
 		openAttachment: vi.fn(),
 		createChannel: vi.fn(async () => ({
