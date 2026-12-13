@@ -25,12 +25,13 @@ pub(super) struct KeptLog {
     pub(super) entries: Vec<LogEntry>,
     /// The certificates of members' devices that came with them.
     pub(super) devices: Vec<DeviceCertificate>,
-    /// The app's own entries that a host it followed has another history in
-    /// place of, in their order: kept beside the log, and saved with the cut
-    /// that leaves them (D0 4.1 rule 4), so that what the host lost can still
-    /// be told.
+    /// The app's own histories that a host it followed took another one in
+    /// place of: for each, its entries from where they parted, in order. Kept
+    /// beside the log, and saved with the cut that leaves them (D0 4.1 rule
+    /// 4), so that what the host lost can still be told. The last is the one
+    /// the app left last.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub(super) beside: Vec<LogEntry>,
+    pub(super) beside: Vec<Vec<LogEntry>>,
     /// How many entries, certificates and entries beside the chain holds:
     /// what follows is saved next.
     #[serde(skip)]
@@ -49,7 +50,7 @@ struct Lesson {
     entries: Vec<LogEntry>,
     devices: Vec<DeviceCertificate>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    beside: Vec<LogEntry>,
+    beside: Vec<Vec<LogEntry>>,
 }
 
 impl Body for KeptLog {
@@ -105,15 +106,10 @@ impl KeptLog {
         self.cut.is_some() || self.lengths() != self.saved
     }
 
-    /// The app's own history it left last, when entries are kept beside the
-    /// log: the log's entries before the first of them, then them. Each time
-    /// the app left one, its entries went beside the log in a run of numbers.
+    /// The app's own history it left last, when one is kept beside the log:
+    /// the log's entries before where they parted, then its own.
     pub(super) fn own_history(&self) -> Option<KeptLog> {
-        let start = (1..self.beside.len())
-            .rev()
-            .find(|&at| self.beside[at].statement.seq != self.beside[at - 1].statement.seq + 1)
-            .unwrap_or(0);
-        let last = &self.beside[start..];
+        let last = self.beside.last()?;
         let first = last.first()?;
         let before = usize::try_from(first.statement.seq).ok()?.checked_sub(1)?;
         let mut entries = self.entries.get(..before)?.to_vec();
@@ -125,13 +121,12 @@ impl KeptLog {
         })
     }
 
-    /// Keeps `entries` beside the log, each once: the next lesson saves them
-    /// with whatever cut leaves them.
-    pub(super) fn set_aside(&mut self, entries: impl IntoIterator<Item = LogEntry>) {
-        for entry in entries {
-            if !self.beside.contains(&entry) {
-                self.beside.push(entry);
-            }
+    /// Keeps `entries`, the app's own history from where a host's parted
+    /// from it, beside the log: the next lesson saves them with the cut that
+    /// leaves them. The same history twice in a row is kept once.
+    pub(super) fn set_aside(&mut self, entries: Vec<LogEntry>) {
+        if !entries.is_empty() && self.beside.last() != Some(&entries) {
+            self.beside.push(entries);
         }
     }
 

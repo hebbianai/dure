@@ -83,6 +83,9 @@ const CONFLICT: &str = "team_membership_conflict";
 /// the host was not reached, and how long it waits each time.
 const GIVE_BACK_TRIES: u32 = 5;
 const GIVE_BACK_PAUSE: Duration = Duration::from_secs(30);
+
+/// How long a sender waits between its turns, for the reading after one.
+const GIVE_BACK_TURN: Duration = Duration::from_secs(2);
 /// Too much is already under way for this organization.
 const BUSY: &str = "team_busy";
 /// What the command names is not there as the host shows it and the app
@@ -881,12 +884,23 @@ impl TeamState {
         }
         let giving_back = Arc::clone(&self.giving_back);
         std::thread::spawn(move || {
-            let mut failed = 0;
+            // Turns that gave nothing in a row, and calls that failed: a host
+            // that answers but keeps nothing, or is gone, is left for a later
+            // reading of `people` to try again.
+            let (mut idle, mut failed) = (0, 0);
             loop {
                 match device.client.send_back(&kept, Instant::now()) {
                     Ok(SendBack::Done) => break,
                     Ok(SendBack::Wait(delay)) => std::thread::sleep(delay),
-                    Ok(SendBack::Sent(_) | SendBack::Stopped) => {
+                    Ok(turn) => {
+                        idle = match turn {
+                            SendBack::Sent(given) if given > 0 => 0,
+                            _ => idle + 1,
+                        };
+                        if idle > GIVE_BACK_TRIES {
+                            break;
+                        }
+                        std::thread::sleep(GIVE_BACK_TURN);
                         let _ = device.client.follow(&kept);
                     }
                     Err(_) if failed < GIVE_BACK_TRIES => {

@@ -1,5 +1,5 @@
 //! A host that answers from a log, as the host's `members_page`,
-//! `with_device`, `log_until`, `extend_log` and `keep_superseded` do: for
+//! `with_device`, `extend_log` and `keep_superseded` do: for
 //! readings at any page size, for a host put back from an older copy, and for
 //! apps that give it back what it lost. After K2's trial host of #1679.
 
@@ -16,7 +16,7 @@ use dure_team::identity::{Change, DeviceCertificate, LogEntry, LogHead};
 use serde_json::{json, Value};
 
 use super::client::{Called, Calls, Signer, Watching};
-use super::test_host::{frame, open, page_of, revoked};
+use super::test_host::{frame, open, page_of};
 
 /// What the host was asked to change, by kind and entry number.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -33,10 +33,11 @@ struct Hosted {
     log: Mutex<Vec<LogEntry>>,
     beside: Mutex<Vec<LogEntry>>,
     devices: Mutex<HashMap<String, DeviceCertificate>>,
-    gone: Mutex<Option<LogEntry>>,
     page: usize,
     uses: AtomicU64,
     asked: Mutex<Vec<u64>>,
+    /// Run once a question was answered, before the answer goes back.
+    after_query: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     changes: Mutex<Vec<Asked>>,
 }
 
@@ -49,10 +50,10 @@ impl LogHost {
             log: Mutex::new(log.to_vec()),
             beside: Mutex::default(),
             devices: Mutex::default(),
-            gone: Mutex::default(),
             page,
             uses: AtomicU64::new(0),
             asked: Mutex::default(),
+            after_query: Mutex::default(),
             changes: Mutex::default(),
         }))
     }
@@ -71,20 +72,25 @@ impl LogHost {
         self.0.beside.lock().unwrap().clone()
     }
 
+    /// Runs `hook` once the next question was answered, before its answer
+    /// goes back: what changes then, the asker does not see in it.
+    pub(super) fn after_next_query(&self, hook: impl FnOnce() + Send + 'static) {
+        *self.0.after_query.lock().unwrap() = Some(Box::new(hook));
+    }
+
     /// Keeps `entries` beside its log, as apps gave them.
     pub(super) fn keep(&self, entries: &[LogEntry]) {
-        self.0.beside.lock().unwrap().extend(entries.iter().cloned());
+        self.0
+            .beside
+            .lock()
+            .unwrap()
+            .extend(entries.iter().cloned());
     }
 
     /// Serves `device` beside the entry that let its person in.
     pub(super) fn certify(&self, device: DeviceCertificate) {
         let principal = device.statement.principal.as_str().to_owned();
         self.0.devices.lock().unwrap().insert(principal, device);
-    }
-
-    /// Answers every question with a `revoked` whose proof is `removal`.
-    pub(super) fn revoke(&self, removal: LogEntry) {
-        *self.0.gone.lock().unwrap() = Some(removal);
     }
 
     /// Where each `members` question asked to go on from, since last asked.
@@ -209,25 +215,14 @@ impl Calls for LogHost {
             panic!("not a members query")
         };
         self.0.asked.lock().unwrap().push(after);
-        // As `log_until` and `answer_framed`.
-        if let Some(gone) = self.0.gone.lock().unwrap().clone() {
-            let limit = self.0.page.min(limit).max(1);
-            let entries: Vec<_> = self
-                .log()
-                .into_iter()
-                .filter(|entry| {
-                    entry.statement.seq > after && entry.statement.seq < gone.statement.seq
-                })
-                .take(limit)
-                .collect();
-            return Called {
-                opened,
-                ended: Err(HubClientError::Refused(frame(revoked(gone, entries)))),
-            };
+        let answer = frame(self.members(after, superseded_after, limit));
+        let hook = self.0.after_query.lock().unwrap().take();
+        if let Some(hook) = hook {
+            hook();
         }
         Called {
             opened,
-            ended: Ok(frame(self.members(after, superseded_after, limit))),
+            ended: Ok(answer),
         }
     }
 

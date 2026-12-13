@@ -350,14 +350,20 @@ fn a_message_signed_on_a_history_kept_beside_the_log_is_judged_on_it() {
         hash: beside.hash(organization.id()).unwrap(),
     };
     let message = signed(&organization, &channel, head, 1, "hi", None);
-    let checked = client
-        .check_messages(kept, &channel, vec![message], None)
-        .unwrap();
-    assert_eq!(checked.shown.len(), 1);
-    assert!(matches!(
-        checked.shown[0],
-        super::super::messages::Shown::Signed { .. }
-    ));
+    // Judged on that history at every reading, and what it shows is saved
+    // with the rest: who is in is told each time.
+    for _ in 0..3 {
+        let checked = client
+            .check_messages(kept, &channel, vec![message.clone()], None)
+            .unwrap();
+        assert_eq!(checked.shown.len(), 1);
+        assert!(matches!(
+            checked.shown[0],
+            super::super::messages::Shown::Signed { .. }
+        ));
+        assert_eq!(client.follow(kept), Ok(Reading::Read { head: 3 }));
+        assert!(!client.people(kept).unwrap().is_empty());
+    }
 }
 
 /// The lead's ruling on #1402: apps that decide at once give a host back
@@ -422,4 +428,160 @@ fn apps_that_decide_at_once_give_a_host_back_its_entries_about_once() {
     for app in &apps {
         assert_eq!(app.restored(&kept).unwrap(), None);
     }
+}
+
+/// The app's own changes are never told as lost; the app still gives them to
+/// the host to keep beside its log (the review of 3a).
+#[test]
+fn the_app_s_own_changes_set_aside_go_to_the_host_though_none_is_told() {
+    let organization = Organization::new();
+    let two = organization.log.clone();
+    // Theo lets Yan in himself, as entry 3.
+    let newest = two.last().unwrap();
+    let head = LogHead {
+        seq: 2,
+        hash: newest.hash(organization.id()).unwrap(),
+    };
+    let own = organization.signed_by(
+        &organization.member.keys,
+        organization.theo(),
+        head,
+        Change::Member {
+            by: principal("prn-theo"),
+            member: dure_team::identity::Member {
+                principal: principal("prn-yan"),
+                person_key: PublicKey::from_bytes([77; 32]).unwrap(),
+                role: dure_team::id::RoleName::new("organization.member").unwrap(),
+                handle: dure_team::id::Handle::new("yan").unwrap(),
+                display_name: "yan".into(),
+            },
+        },
+    );
+    let ours = [two.clone(), vec![own.clone()]].concat();
+    let kept = &organization.member.kept;
+    let host = LogHost::new(organization.id(), &ours, 50);
+    on(&organization.member, &host).follow(kept).unwrap();
+    let theirs = [two.clone(), vec![another_after(&organization, &two)]].concat();
+    host.put_back(&theirs);
+    quit(&organization.member.organizations);
+    let again = on(&organization.member, &host);
+    assert_eq!(again.follow(kept), Ok(Reading::Read { head: 3 }));
+    assert_eq!(again.send_back(kept, later()), Ok(SendBack::Sent(1)));
+    assert_eq!(host.beside(), [own]);
+}
+
+/// The app followed the host from one history to another and back again,
+/// and stops between the cut and the record on its second move: the next
+/// start finds the history it left last, and finishes the move (the review
+/// of 3a).
+#[test]
+fn after_moving_back_and_forth_a_stop_still_loses_nothing() {
+    let (organization, host, theirs) = another_at_four();
+    let kept = &organization.member.kept;
+    // To the other history, then back to the first.
+    assert_eq!(
+        on(&organization.member, &host).follow(kept),
+        Ok(Reading::Read { head: 4 })
+    );
+    host.put_back(&organization.log);
+    assert_eq!(
+        on(&organization.member, &host).follow(kept),
+        Ok(Reading::Read { head: 5 })
+    );
+    // And to the other again, stopped between the cut and the record.
+    host.put_back(&theirs);
+    quit(&organization.member.organizations);
+    assert!(super::super::record::tests::stopping_at(
+        "held saved",
+        || {
+            let _ = on(&organization.member, &host).follow(kept);
+        }
+    ));
+    quit(&organization.member.organizations);
+    let again = on(&organization.member, &host);
+    assert_eq!(again.follow(kept), Ok(Reading::Read { head: 4 }));
+    let hash = theirs[3].hash(organization.id()).unwrap();
+    assert_eq!(progress(&organization).head, LogHead { seq: 4, hash });
+    assert!(!again.restored(kept).unwrap().unwrap().cannot_tell);
+}
+
+/// Neither the kept log nor the history beside it reaches the newest entry
+/// the record followed: what the host lost can't be told.
+#[test]
+fn without_a_history_that_reaches_the_record_what_was_lost_can_t_be_told() {
+    let (organization, host, theirs) = another_at_four();
+    let kept = &organization.member.kept;
+    on(&organization.member, &host).follow(kept).unwrap();
+    // Another program followed further than any log this app kept.
+    let further = another_after(&organization, &organization.log);
+    let head = LogHead {
+        seq: further.statement.seq,
+        hash: further.hash(organization.id()).unwrap(),
+    };
+    organization
+        .member
+        .organizations
+        .update_progress(kept, |progress| progress.head = head)
+        .unwrap();
+    quit(&organization.member.organizations);
+    let again = on(&organization.member, &host);
+    assert!(matches!(
+        again.follow(kept),
+        Ok(Reading::Broken {
+            why: Why::Behind,
+            ..
+        })
+    ));
+    assert!(again.restored(kept).unwrap().unwrap().cannot_tell);
+    assert_eq!(again.send_back(kept, later()), Ok(SendBack::Done));
+    assert!(host
+        .changes()
+        .iter()
+        .all(|asked| !matches!(asked, Asked::Extend(_))));
+    assert_eq!(host.log(), theirs);
+}
+
+/// The host took a third history after it showed it lacks the next entry
+/// and before that entry went: it refuses it, and the turn stops.
+#[test]
+fn a_host_that_refuses_an_entry_given_back_stops_the_turn() {
+    let (organization, host, again) = put_back_to_three();
+    let kept = &organization.member.kept;
+    let other = another_after(&organization, &organization.log[..3]);
+    let third = [organization.log[..3].to_vec(), vec![other]].concat();
+    let moved = host.clone();
+    host.after_next_query(move || moved.put_back(&third));
+    assert_eq!(again.send_back(kept, later()), Ok(SendBack::Stopped));
+    assert_eq!(host.changes(), [Asked::Extend(4)]);
+    assert_eq!(again.send_back(kept, later()), Ok(SendBack::Done));
+}
+
+/// A reading decides anew while the host is asked whether it lacks the next
+/// entry: nothing of the older decision goes after that.
+#[test]
+fn a_decision_made_while_the_host_is_asked_stops_the_older_one() {
+    let (organization, host, again) = put_back_to_three();
+    let kept = organization.member.kept.clone();
+    let other = another_after(&organization, &organization.log[..3]);
+    let third = [organization.log[..3].to_vec(), vec![other]].concat();
+    let (asked, answered) = std::sync::mpsc::channel::<()>();
+    let (decided, done) = std::sync::mpsc::channel::<()>();
+    host.after_next_query(move || {
+        asked.send(()).unwrap();
+        done.recv().unwrap();
+    });
+    std::thread::scope(|scope| {
+        let sending = scope.spawn(|| again.send_back(&kept, later()));
+        answered.recv().unwrap();
+        // The host took a third history meanwhile, and a reading decides.
+        host.put_back(&third);
+        let reader = on(&organization.member, &host);
+        let _ = reader.follow(&kept);
+        decided.send(()).unwrap();
+        assert_eq!(sending.join().unwrap(), Ok(SendBack::Stopped));
+    });
+    assert!(host
+        .changes()
+        .iter()
+        .all(|asked| !matches!(asked, Asked::Extend(_))));
 }

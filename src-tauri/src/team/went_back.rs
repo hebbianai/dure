@@ -126,7 +126,11 @@ pub(super) enum Decided {
     /// what was lost.
     Parted {
         restored: Restored,
+        /// What the host does not keep beside its log yet goes to it.
         set_aside: Vec<LogEntry>,
+        /// The app's own history from where the host's parted from it,
+        /// kept beside the log the app follows from now on.
+        own_from: Vec<LogEntry>,
     },
     /// One of the logs does not hold: a reading says so as ever.
     Broken,
@@ -189,6 +193,11 @@ impl Compared<'_> {
                     .iter()
                     .map(|aside| aside.entry.clone())
                     .collect(),
+                own_from: usize::try_from(parted.at)
+                    .ok()
+                    .and_then(|at| self.own.entries.get(at.checked_sub(1)?..))
+                    .unwrap_or_default()
+                    .to_vec(),
             },
             WentBack::DoesNotHold(_) | WentBack::OwnLogStops(_) => Decided::Broken,
         }
@@ -402,6 +411,10 @@ impl DeviceClient {
                     (command, id, None)
                 }
             };
+            // Asked again: a reading may have decided anew while the host was.
+            if lock(&followed).decision() != decision {
+                return Ok(SendBack::Stopped);
+            }
             match self.command(kept, &["members.v1"], &command, &id) {
                 Ok(_) => {
                     let mut followed = lock(&followed);
@@ -416,7 +429,8 @@ impl DeviceClient {
                         lock(&followed).stop(decision);
                         return Ok(SendBack::Stopped);
                     }
-                    Some(Refusal::Limited { .. }) => {
+                    // Each member gives a host only so many to keep beside.
+                    Some(Refusal::Limited { .. }) if seq.is_none() => {
                         lock(&followed).refused_aside(decision);
                         return Ok(SendBack::Stopped);
                     }
@@ -455,7 +469,7 @@ impl DeviceClient {
 /// every try, so a lost reply sends the same change again.
 fn give_id(kind: &str, entry: &LogEntry) -> ClientId {
     let hash = serde_json::to_vec(&entry.statement)
-        .map(|bytes| Sha256::digest(bytes))
+        .map(Sha256::digest)
         .map(|digest| {
             digest[..8]
                 .iter()
