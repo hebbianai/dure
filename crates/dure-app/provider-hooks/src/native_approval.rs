@@ -202,8 +202,8 @@ fn claude_dialog_drawing(
 
 /// Whether the dialog, and a card or an alert, show all of `text` as it is:
 /// Claude draws a tab as blanks and some invisible characters by their code, its
-/// name leaves a secret out as `[REDACTED]`, and nobody sees blanks at the end of
-/// a line.
+/// name leaves a secret out as `[REDACTED]`, nobody sees blanks at the end of a
+/// line, and around right-to-left letters a line is shown in another order.
 #[must_use]
 pub fn is_drawn_as_written(text: &str) -> bool {
     !text.trim().is_empty()
@@ -215,8 +215,22 @@ pub fn is_drawn_as_written(text: &str) -> bool {
                 && (c.is_control()
                     || c.is_whitespace()
                     || is_program_status_format_char(c)
+                    || is_right_to_left(c)
                     || draws_nothing(c))
         })
+}
+
+/// The blocks Unicode sets apart for right-to-left scripts, such as Arabic and
+/// Hebrew.
+fn is_right_to_left(character: char) -> bool {
+    matches!(
+        u32::from(character),
+        0x0590..=0x08FF
+            | 0xFB1D..=0xFDFF
+            | 0xFE70..=0xFEFE
+            | 0x10800..=0x10FFF
+            | 0x1E800..=0x1EFFF
+    )
 }
 
 /// The characters drawn as nothing, or as a blank, that are no format
@@ -545,6 +559,8 @@ mod tests {
             ("Bash", "command", "a\u{200d}b", "Bash: ab"),
             ("Bash", "command", "a \nb", "Bash: a b"),
             ("Bash", "command", "cat [REDACTED]", "Bash: cat [REDACTED]"),
+            ("Bash", "command", "mv \u{5d0} b", "Bash: mv \u{5d0} b"),
+            ("Edit", "file_path", "/\u{645}.txt", "Update: /\u{645}.txt"),
             ("Read", "file_path", "/two\nlines", "Read: /two lines"),
             ("Edit", "file_path", "/two\nlines", "Update: /two lines"),
             ("Write", "file_path", "/", "Write: /"),
@@ -709,6 +725,7 @@ mod tests {
             // What is not drawn as it is written.
             ("Bash", serde_json::json!({ "command": "a\tb" })),
             ("Bash", serde_json::json!({ "command": "a \nb" })),
+            ("Bash", serde_json::json!({ "command": "mv \u{5d0} b" })),
             (
                 "mcp__fixture__lookup",
                 serde_json::json!({ "q": "a\u{202e}b" }),
