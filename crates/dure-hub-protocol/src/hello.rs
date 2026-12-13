@@ -367,8 +367,8 @@ pub enum HubRequest {
         expected_conversation_id: Option<String>,
     },
     /// [`Self::AgentPromptV1`] with pictures (#1749): its fields, and one
-    /// header per picture. The pictures follow the greeting as data frames,
-    /// one per header in order (`prompt_image::write_image`); the text may
+    /// header per picture. The pictures follow the greeting as raw byte
+    /// frames, one per header in order (`prompt_image::write_image`); the text may
     /// be empty beside them (`prompt_image::normalize_text_beside_images`).
     ///
     /// The desktop saves the pictures where the session's program reads them
