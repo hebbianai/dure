@@ -114,6 +114,11 @@ impl LogHost {
         *self.0.refuses_keep.lock().unwrap() = Some(refusal);
     }
 
+    /// From now on it keeps what it is given beside its log again.
+    pub(super) fn keep_again(&self) {
+        *self.0.refuses_keep.lock().unwrap() = None;
+    }
+
     /// From now on it is not reached at all.
     pub(super) fn go_away(&self) {
         self.0.unreachable.store(true, Ordering::SeqCst);

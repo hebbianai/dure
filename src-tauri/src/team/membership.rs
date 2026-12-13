@@ -94,6 +94,14 @@ pub(super) struct Followed {
     /// The host keeps no more of that history from this member: nothing
     /// more of it goes.
     aside_refused: bool,
+    /// How many entries the host kept beside its log at the last reading
+    /// that read them all: one that keeps fewer now lost some, and what it
+    /// was given or refused goes again.
+    host_kept: usize,
+    /// Another program's reading took the place of this one's: what the
+    /// host keeps beside its log is read anew at the next reading, and what
+    /// is pending waits for it.
+    beside_partial: bool,
 }
 
 impl Followed {
@@ -270,9 +278,13 @@ impl Followed {
                     sending.entries.back().and_then(last) == entries.last().and_then(last)
                 });
                 match same {
+                    // Decided anew only when the host's newest entry, what it
+                    // keeps beside its log, or the app's own log changed: what
+                    // was given before goes again (K2's review).
                     true => {
                         if let Some(sending) = self.sending.as_mut() {
                             sending.entries = entries.into();
+                            sending.given.clear();
                         }
                     }
                     false => {
@@ -632,6 +644,7 @@ impl DeviceClient {
             decided_on,
             refused_beside,
             aside_refused,
+            beside_partial,
             ..
         } = &mut *followed;
         let keeping = Keeping {
@@ -747,6 +760,9 @@ impl DeviceClient {
             *beside_read = 0;
             host_beside.clear();
         }
+        // Read from where the last reading stopped, or from the first: all
+        // the host keeps beside its log is known now.
+        *beside_partial = false;
         if !read.beside.is_empty() {
             let _ = log.read_beside(&joined.organization, &joined.root_key, &keys, &read.beside);
             *beside_read += read.beside.len() as u64;
@@ -931,6 +947,7 @@ impl DeviceClient {
             followed.log = log;
             followed.beside_read = 0;
             followed.host_beside.clear();
+            followed.beside_partial = true;
             if removed {
                 let seen = followed.log.seen().clone();
                 drop(followed);
@@ -980,7 +997,18 @@ impl DeviceClient {
             // The app's own entries set aside that the host does not keep
             // yet go to it, whatever was decided, also after a start.
             // Not what it refused, nor anything once it keeps no more from
-            // this member.
+            // this member, until it keeps fewer than it did.
+            if !followed.beside_partial {
+                let kept_now = followed.host_beside.len();
+                if kept_now < followed.host_kept {
+                    followed.refused_beside.clear();
+                    followed.aside_refused = false;
+                    if let Some(sending) = followed.sending.as_mut() {
+                        sending.given.clear();
+                    }
+                }
+                followed.host_kept = kept_now;
+            }
             let organization = &joined.organization;
             let pending: Vec<LogEntry> = followed
                 .kept
@@ -999,7 +1027,9 @@ impl DeviceClient {
                 .collect();
             let host_head = followed.log.head();
             let delay = start_delay(&joined.device_key, organization, host_head);
-            followed.pend_beside(pending, || Instant::now() + delay);
+            if !followed.beside_partial {
+                followed.pend_beside(pending, || Instant::now() + delay);
+            }
         }
         // A log read again may end sooner; it keeps only its own entries.
         followed.kept.body.keep_through(head);
@@ -1516,6 +1546,8 @@ impl DeviceClient {
             decided_on: None,
             refused_beside: HashSet::new(),
             aside_refused: false,
+            host_kept: 0,
+            beside_partial: false,
         }));
         logs.insert(kept.id().to_owned(), Arc::clone(&followed));
         Ok(followed)

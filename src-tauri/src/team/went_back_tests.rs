@@ -874,3 +874,51 @@ fn an_entry_beside_the_log_longer_than_the_core_takes_is_not_held() {
     let followed = app.followed(kept).unwrap();
     assert_eq!(super::super::lock(&followed).host_beside_len(), 1);
 }
+
+/// K2's recheck of #1773, 3: entries given back to a host that then goes
+/// back further, before a reading saw them, go again: a decision made anew
+/// forgets what was given.
+#[test]
+fn entries_given_to_a_host_that_goes_back_again_go_again() {
+    let (organization, host, again) = put_back_to_three();
+    let kept = &organization.member.kept;
+    assert_eq!(again.send_back(kept, later()), Ok(SendBack::Sent(2)));
+    assert_eq!(host.log(), organization.log);
+    // It goes back further, before a reading saw what it was given; the next
+    // reading decides anew.
+    host.put_back(&organization.log[..2]);
+    let _ = again.follow(kept);
+    assert!(give_back(&again, kept, 8));
+    assert_eq!(host.log(), organization.log);
+}
+
+/// K2's recheck, for what is set aside: a host that keeps fewer entries
+/// beside its log than it did, as one put back from a copy, gets again what
+/// it refused or was given.
+#[test]
+fn a_host_that_keeps_fewer_beside_its_log_gets_them_again() {
+    let (organization, host, _) = another_at_four();
+    let kept = &organization.member.kept;
+    // Another member's entry it keeps already; this app's it will not keep.
+    let elsewhere = another_after(&organization, &organization.log[..4]);
+    host.keep(std::slice::from_ref(&elsewhere));
+    host.refuse_keep(dure_team::host::Refusal::Limited {
+        limit: dure_team::id::LimitKind::new("member.superseded").unwrap(),
+        digest: false,
+        until_ms: None,
+    });
+    let app = on(&organization.member, &host);
+    assert_eq!(app.follow(kept), Ok(Reading::Read { head: 4 }));
+    assert!(give_back(&app, kept, 6));
+    assert_eq!(host.changes(), [Asked::KeepBeside(4)]);
+    // Put back from an older copy, which keeps nothing beside its log and
+    // limits no more: the app gives it back what it lost, then its own to
+    // keep beside the log again.
+    let theirs = host.log();
+    host.put_back(&theirs[..3]);
+    host.keep_again();
+    let _ = app.follow(kept);
+    assert!(give_back(&app, kept, 12));
+    assert_eq!(host.log(), theirs);
+    assert_eq!(host.beside(), organization.log[3..]);
+}
