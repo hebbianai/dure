@@ -105,6 +105,26 @@ impl KeptLog {
         self.cut.is_some() || self.lengths() != self.saved
     }
 
+    /// The app's own history it left last, when entries are kept beside the
+    /// log: the log's entries before the first of them, then them. Each time
+    /// the app left one, its entries went beside the log in a run of numbers.
+    pub(super) fn own_history(&self) -> Option<KeptLog> {
+        let start = (1..self.beside.len())
+            .rev()
+            .find(|&at| self.beside[at].statement.seq != self.beside[at - 1].statement.seq + 1)
+            .unwrap_or(0);
+        let last = &self.beside[start..];
+        let first = last.first()?;
+        let before = usize::try_from(first.statement.seq).ok()?.checked_sub(1)?;
+        let mut entries = self.entries.get(..before)?.to_vec();
+        entries.extend(last.iter().cloned());
+        Some(KeptLog {
+            entries,
+            devices: self.devices.clone(),
+            ..KeptLog::default()
+        })
+    }
+
     /// Keeps `entries` beside the log, each once: the next lesson saves them
     /// with whatever cut leaves them.
     pub(super) fn set_aside(&mut self, entries: impl IntoIterator<Item = LogEntry>) {

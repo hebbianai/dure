@@ -219,3 +219,93 @@ fn without_the_kept_log_what_was_lost_can_t_be_told() {
     assert_eq!(again.send_back(&kept, later()), Ok(SendBack::Done));
     assert!(host.changes().is_empty());
 }
+
+/// The record as it is now.
+fn progress(organization: &Organization) -> super::super::record::Progress {
+    organization
+        .member
+        .organizations
+        .find(organization.id())
+        .unwrap()
+        .unwrap()
+        .joined()
+        .progress
+        .clone()
+}
+
+/// The app followed five entries; the host took another history at entry 4.
+fn another_at_four() -> (Organization, LogHost, Vec<LogEntry>) {
+    let mut organization = Organization::new();
+    let_in(&mut organization, 3);
+    let kept = organization.member.kept.clone();
+    let host = LogHost::new(organization.id(), &organization.log, 50);
+    on(&organization.member, &host).follow(&kept).unwrap();
+    let other = another_after(&organization, &organization.log[..3]);
+    let theirs = [organization.log[..3].to_vec(), vec![other]].concat();
+    host.put_back(&theirs);
+    quit(&organization.member.organizations);
+    (organization, host, theirs)
+}
+
+/// D0 4.1 rules 4 and 5: the app follows the history the host took, its own
+/// entries kept beside it, and tells what was lost. The host gets them only
+/// to keep beside its log; after a start, what was lost is told again.
+#[test]
+fn another_history_is_followed_with_the_app_s_own_entries_beside_it() {
+    let (organization, host, theirs) = another_at_four();
+    let kept = &organization.member.kept;
+    let again = on(&organization.member, &host);
+    assert_eq!(again.follow(kept), Ok(Reading::Read { head: 4 }));
+    let hash = theirs[3].hash(organization.id()).unwrap();
+    assert_eq!(progress(&organization).head, LogHead { seq: 4, hash });
+    let restored = again.restored(kept).unwrap().unwrap();
+    let lost: Vec<_> = restored
+        .lost
+        .iter()
+        .map(|lost| lost.person.handle.as_str())
+        .collect();
+    assert_eq!(lost.len(), 2, "{lost:?}");
+    assert_eq!(again.send_back(kept, later()), Ok(SendBack::Sent(2)));
+    assert_eq!(host.beside(), organization.log[3..]);
+    assert_eq!(host.log(), theirs);
+
+    // After a start, the app still follows that history and tells the same.
+    quit(&organization.member.organizations);
+    let third = on(&organization.member, &host);
+    host.changes();
+    assert_eq!(third.follow(kept), Ok(Reading::Read { head: 4 }));
+    assert_eq!(third.restored(kept).unwrap().unwrap().lost, restored.lost);
+    assert_eq!(progress(&organization).head, LogHead { seq: 4, hash });
+    // What the host keeps beside its log already goes again only as done.
+    assert_eq!(third.send_back(kept, later()), Ok(SendBack::Done));
+    assert!(host.changes().is_empty());
+}
+
+/// The lead's condition 3 for PR 3: the cut and what it leaves beside the
+/// log are one write. A stop after it and before the record moved loses
+/// nothing: the next start finds the app's own history beside the log, and
+/// the next reading moves the record.
+#[test]
+fn a_stop_between_the_cut_and_the_record_loses_nothing() {
+    let (organization, host, theirs) = another_at_four();
+    let kept = &organization.member.kept;
+    let before = progress(&organization);
+    assert!(super::super::record::tests::stopping_at(
+        "held saved",
+        || {
+            let _ = on(&organization.member, &host).follow(kept);
+        }
+    ));
+    // The record did not move.
+    assert_eq!(progress(&organization).head, before.head);
+
+    quit(&organization.member.organizations);
+    let again = on(&organization.member, &host);
+    assert_eq!(again.follow(kept), Ok(Reading::Read { head: 4 }));
+    let hash = theirs[3].hash(organization.id()).unwrap();
+    assert_eq!(progress(&organization).head, LogHead { seq: 4, hash });
+    let restored = again.restored(kept).unwrap().unwrap();
+    assert!(!restored.cannot_tell && restored.lost.len() == 2);
+    assert_eq!(again.send_back(kept, later()), Ok(SendBack::Sent(2)));
+    assert_eq!(host.beside(), organization.log[3..]);
+}

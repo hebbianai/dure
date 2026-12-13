@@ -75,6 +75,9 @@ pub(super) struct Followed {
     /// The log this app kept did not reach the newest entry the record
     /// followed when it was read at a start: what a host lost can't be told.
     kept_short: bool,
+    /// `own` is the app's history as kept beside the log it follows, whole
+    /// as it was saved with the cut that left it.
+    own_beside: bool,
 }
 
 impl Followed {
@@ -197,6 +200,7 @@ impl Followed {
     fn caught_up(&mut self) {
         self.kept_short = false;
         self.own = None;
+        self.own_beside = false;
         let parted = self
             .restored
             .as_ref()
@@ -439,6 +443,7 @@ impl DeviceClient {
             false => (None, HashSet::new()),
         };
         let check = checking.then(|| from.unwrap_or(began_head.seq));
+        let followed_own_beside = followed.own_beside;
         let Followed {
             log,
             kept: chain,
@@ -493,6 +498,7 @@ impl DeviceClient {
         // While a host that went back is followed, every reading asks what its
         // log is now to the one this app kept (D0 4.1 rule 4): more of it back,
         // all of it, or another history taken meanwhile.
+        let own_beside = followed_own_beside;
         if let Some(own) = own.as_ref() {
             let current = self.current_record(kept)?;
             let progress = &current.joined().progress;
@@ -506,7 +512,12 @@ impl DeviceClient {
                 keys: &keys,
                 me: &me,
                 seen: &progress.seen,
-                followed_to: progress.head,
+                // The app's history kept beside the log is whole: nothing of
+                // it is missing to tell.
+                followed_to: match own_beside {
+                    true => LogHead::START,
+                    false => progress.head,
+                },
                 own,
                 theirs: &chain.body.entries,
                 beside: &read.beside,
@@ -592,13 +603,19 @@ impl DeviceClient {
         // the one write of the log's chain. Without that write nothing is cut,
         // and the next reading decides again.
         let following = matches!(decided, Some(Decided::Parted { .. }));
+        // The chain holds the cut and what it left beside the log already,
+        // as after a stop between its write and the record's: the record
+        // alone moves.
+        let cut_kept = following && usable && !followed.kept.body.has_changes();
         let saving = !joining
             && !followed.full
             && usable
             && (reaches || following)
             && followed.kept.body.has_changes();
-        let unchanged =
-            !saving && followed.log.seen() == &began_with && followed.log.head() == began_head;
+        let unchanged = !saving
+            && !cut_kept
+            && followed.log.seen() == &began_with
+            && followed.log.head() == began_head;
         let mut full = false;
         let mut moved = false;
         if unchanged && progress.seen == began_with {
@@ -651,7 +668,7 @@ impl DeviceClient {
                 true => chain.save_with(&self.organizations, kept, &mut write),
                 false => Ok(false),
             };
-            moving.set(false);
+            moving.set(cut_kept);
             match saved {
                 Ok(true) => moved = following,
                 // Past the bound: this process reads on in memory.
@@ -667,6 +684,7 @@ impl DeviceClient {
                     self.organizations
                         .update_progress(kept, &mut write)
                         .map_err(ClientError::from)?;
+                    moved = cut_kept;
                 }
             }
         }
@@ -990,7 +1008,21 @@ impl DeviceClient {
         let read = log.extend(&joined.organization, &joined.root_key, keys, entries);
         let known = progress.head;
         let reaches = known == LogHead::START || log.hash_at(known.seq) == Some(known.hash);
-        if read.is_err() || !reaches {
+        // The app's own history kept beside the log it follows: what another
+        // history the host took lost is told again after a start, and a stop
+        // between the cut and the record is finished by the next reading.
+        let own_history = followed.kept.body.own_history();
+        // Whether it holds by the rules, and reaches the record's newest entry.
+        let (own_holds, own_reaches) = own_history.as_ref().map_or((false, false), |own| {
+            let mut log = MembershipLog::read_by(joined.person_key, progress.seen.clone());
+            let read = log.extend(&joined.organization, &joined.root_key, keys, &own.entries);
+            let reaches = known == LogHead::START || log.hash_at(known.seq) == Some(known.hash);
+            (read.is_ok(), read.is_ok() && reaches)
+        });
+        followed.own_beside = read.is_ok() && own_holds && (reaches || own_reaches);
+        if followed.own_beside {
+            followed.own = own_history;
+        } else if read.is_err() || !reaches {
             // A kept log that does not read to its end with this build, or
             // does not reach the newest entry the record followed: its files
             // stay as they are, and the reading starts at the host's first
@@ -998,7 +1030,7 @@ impl DeviceClient {
             log = MembershipLog::read_by(joined.person_key, progress.seen.clone());
             followed.kept.body.keep_through(0);
         }
-        followed.kept_short = read.is_err() || !reaches;
+        followed.kept_short = !followed.own_beside && (read.is_err() || !reaches);
         // A stop after the kept log's link was written and before the rest
         // of the record: what the log shows, and its newest entry, are saved
         // at once.
@@ -1171,6 +1203,7 @@ impl DeviceClient {
             restored: None,
             decisions: 0,
             kept_short: false,
+            own_beside: false,
         }));
         logs.insert(kept.id().to_owned(), Arc::clone(&followed));
         Ok(followed)
