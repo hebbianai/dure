@@ -119,6 +119,7 @@ mod run_links;
 mod schedule_runtime;
 mod workflow_graph;
 use orchestration_invoke::invoke_orchestration;
+mod client_outbox;
 mod service_lifecycle;
 mod storage_api;
 mod storage_pressure;
@@ -730,6 +731,8 @@ struct ServiceState {
     run_links: run_links::RunLinks,
     agent_runtime_changes: agent_change_feed::AgentChangeTopic,
     agent_manager_changes: agent_change_feed::AgentChangeTopic,
+    /// Woken by each client outbox send, for a computer's read waiting on it.
+    client_outbox_changes: Notify,
     agent_runtime_recovery_wake: Notify,
     /// The runtimes an account switch started that recovery waits on.
     native_recovery_watches: agent_recovery::TargetWatches,
@@ -897,6 +900,16 @@ impl BackendDispatchError {
 
     fn terminal(code: &str) -> Self {
         Self::from(code).with_disposition(BackendFailureDispositionV1::Terminal)
+    }
+
+    fn with_message(mut self, message: &str) -> Self {
+        self.message = message.into();
+        self
+    }
+
+    fn with_details(mut self, details: Value) -> Self {
+        self.details = Some(details);
+        self
     }
 
     fn with_disposition(mut self, disposition: BackendFailureDispositionV1) -> Self {
@@ -3912,6 +3925,14 @@ async fn dispatch_authorized(
                 .await
                 .map_err(agent_conversation_api_error)
         }
+        client_outbox::SEND
+        | client_outbox::STATUS
+        | client_outbox::CLIENTS
+        | client_outbox::READ
+        | client_outbox::SETTLE => {
+            boxed_operation(|| client_outbox::invoke(state, &request.operation, &request.body))
+                .await
+        }
         "work_claim.put" | "work_claim.list" | "work_claim.release" => {
             boxed_operation(|| work_claim::invoke(state, &request.operation, &request.body)).await
         }
@@ -4510,8 +4531,14 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UnixStream) -> io::
         let result = validate_request(&request, &state);
         let response = match result {
             Ok(authority) => {
-                let dispatched = match state.admit_request(&request_operation, &state.request_slots)
-                {
+                // A computer's outbox read waits on its own connection, so
+                // it takes an observer's slot, not an ordinary request's.
+                let slots = if request_operation == client_outbox::READ {
+                    &state.subscription_slots
+                } else {
+                    &state.request_slots
+                };
+                let dispatched = match state.admit_request(&request_operation, slots) {
                     Err(refused) => Err(refused),
                     Ok(permit) => {
                         let policy = request_execution::policy_for(

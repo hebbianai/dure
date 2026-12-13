@@ -4,7 +4,7 @@ use std::time::Duration;
 use tokio::sync::OwnedSemaphorePermit;
 use tokio::time::timeout;
 
-use crate::{agent_conversation_api, storage_api};
+use crate::{agent_conversation_api, client_outbox, storage_api};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum ResponseDeadlineAction {
@@ -46,6 +46,12 @@ pub(super) fn policy_for(
         | storage_api::INSPECT_OPERATION
         | storage_api::RECLAIM_OPERATION => RequestExecutionPolicy {
             response_deadline: workflow_deadline,
+            action: ResponseDeadlineAction::CancelOperation,
+        },
+        // A computer's outbox read may wait for a first entry before it
+        // answers, so it has that much longer than an ordinary request.
+        client_outbox::READ => RequestExecutionPolicy {
+            response_deadline: request_deadline.saturating_add(client_outbox::READ_WAIT),
             action: ResponseDeadlineAction::CancelOperation,
         },
         "workflow.delegate_once"

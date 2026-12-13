@@ -82,6 +82,7 @@
       "client_view.generation.advance",
       "client_view.read",
       "client_view.write",
+      "client_outbox.v1",
       "dispatch.stop.apply",
       "dispatch.stop.preview",
       "dispatch.stop.status",

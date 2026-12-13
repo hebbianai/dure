@@ -4813,6 +4813,11 @@ async function main() {
         return sendTargetDelivery({ target: agent, backend: await sendTargetBackend(agent),
           requestBackend: performBackendProfileRequest });
       },
+      // The outbox is this host's own backend's, whichever profile is selected.
+      sendToClient: async (message) => {
+        const { sendToClient } = await import("./lib/client-outbox-send.mjs");
+        return sendToClient({ ...message, backend: await backendProfileQueryContext({ backendSpecified: true, backend: "local" }) });
+      },
       fail,
     });
   }
