@@ -178,7 +178,8 @@ mod tests {
         assert!(!entry_from(&descriptor(), "this-laptop", "이 노트북").conversation_watch);
     }
 
-    /// Every chat this desktop serves takes pictures with a prompt: Claude
+    /// Every chat this desktop serves takes pictures with a prompt, where the
+    /// computer routes a picture to the session's program (Unix): Claude
     /// Code and Codex both read a picture by path. A shell or an exited agent
     /// has no chat to send them to.
     #[test]
@@ -186,11 +187,13 @@ mod tests {
         let mut claude = descriptor();
         claude.session_class = hmux_client::SessionClass::Managed;
         claude.provider_id = "claude".into();
-        assert!(entry_from(&claude, "this-laptop", "이 노트북").prompt_images);
+        let offered = entry_from(&claude, "this-laptop", "이 노트북").prompt_images;
+        assert_eq!(offered, cfg!(unix));
 
         let mut codex = claude.clone();
         codex.provider_id = "codex".into();
-        assert!(entry_from(&codex, "this-laptop", "이 노트북").prompt_images);
+        let offered = entry_from(&codex, "this-laptop", "이 노트북").prompt_images;
+        assert_eq!(offered, cfg!(unix));
 
         let mut exited = claude;
         exited.lifecycle = hmux_client::SessionLifecycle::Exited;

@@ -7,7 +7,8 @@
 //! task, its files keeping the person's own names, a taken name getting the
 //! next free one ([`PrivateFiles::in_folder`], [`names`]). A message is
 //! written whole or not at all: a file that fails takes the message's files
-//! with it, and a folder created for the message alone.
+//! with it, and a folder created for the message alone. So does a message
+//! dropped before it is kept, on any path out of its caller.
 //!
 //! Each file is written under a hidden name of its own ([`PARTIAL_PREFIX`])
 //! and only then given its name, so a name never holds part of a file. The
@@ -164,13 +165,14 @@ enum Names {
 }
 
 /// One message's files, written one at a time into their folder. Kept with
-/// [`Self::keep`], or removed with [`Self::discard`].
+/// [`Self::keep`]; removed with [`Self::discard`], or when dropped unkept.
 #[derive(Debug)]
 pub struct PrivateFiles {
     directory: PathBuf,
     names: Names,
     paths: Vec<PathBuf>,
     bytes: usize,
+    kept: bool,
 }
 
 impl PrivateFiles {
@@ -188,6 +190,7 @@ impl PrivateFiles {
             names: Names::Numbered,
             paths: Vec::new(),
             bytes: 0,
+            kept: false,
         })
     }
 
@@ -212,6 +215,7 @@ impl PrivateFiles {
             names: Names::Kept,
             paths: Vec::new(),
             bytes: 0,
+            kept: false,
         })
     }
 
@@ -300,10 +304,7 @@ impl PrivateFiles {
             return Err(error);
         }
         for (file_name, data) in files {
-            if let Err(error) = self.add(file_name, data) {
-                self.discard();
-                return Err(error);
-            }
+            self.add(file_name, data)?;
         }
         Ok(self.keep())
     }
@@ -322,13 +323,24 @@ impl PrivateFiles {
 
     /// Keep the message's files where they are.
     #[must_use]
-    pub fn keep(self) -> Vec<PathBuf> {
-        self.paths
+    pub fn keep(mut self) -> Vec<PathBuf> {
+        self.kept = true;
+        std::mem::take(&mut self.paths)
     }
 
     /// Remove the files this message wrote, and a folder created for it
-    /// alone ([`Self::create`]). A kept folder stays with its other files.
+    /// alone ([`Self::create`]): what dropping it unkept does. A kept folder
+    /// stays with its other files.
     pub fn discard(self) {
+        drop(self);
+    }
+}
+
+impl Drop for PrivateFiles {
+    fn drop(&mut self) {
+        if self.kept {
+            return;
+        }
         for path in &self.paths {
             let _ = fs::remove_file(path);
         }
@@ -380,6 +392,46 @@ fn keep_folder_private(directory: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Whichever way its caller leaves, a message it did not keep is gone.
+    #[test]
+    fn a_message_dropped_unkept_leaves_nothing() {
+        let root = tempfile::tempdir().unwrap();
+        let mut files = PrivateFiles::create(root.path(), "phone-").unwrap();
+        files.add("shot.png", b"png").unwrap();
+        let directory = files.directory().to_owned();
+        drop(files);
+        assert!(!directory.exists());
+
+        let left = std::panic::catch_unwind(|| {
+            let mut files = PrivateFiles::create(root.path(), "phone-").unwrap();
+            files.add("shot.png", b"png").unwrap();
+            let directory = files.directory().to_owned();
+            std::panic::panic_any(directory);
+        })
+        .unwrap_err();
+        assert!(!left.downcast_ref::<PathBuf>().unwrap().exists());
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
+
+        let mut files = PrivateFiles::create(root.path(), "phone-").unwrap();
+        files.add("shot.png", b"png").unwrap();
+        let kept = files.keep();
+        assert!(kept[0].is_file());
+
+        // In a kept folder only this message's files go.
+        let folder = root.path().join("conversation");
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("earlier.png"), b"earlier").unwrap();
+        let mut files = PrivateFiles::in_folder(&folder).unwrap();
+        files.add("shot.png", b"png").unwrap();
+        drop(files);
+        assert_eq!(
+            fs::read_dir(&folder).unwrap().count(),
+            1,
+            "only the earlier file stays"
+        );
+        assert!(folder.join("earlier.png").is_file());
+    }
 
     #[test]
     fn a_message_is_private_and_keeps_order_and_distinct_duplicate_names() {

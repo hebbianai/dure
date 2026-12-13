@@ -23,3 +23,5 @@ rustls = { version = "0.23", default-features = false, features = ["std"], optio
 [features]
 default = ["tls"]
 tls = ["dep:rustls"]
+# Valid picture headers for other crates' tests (`prompt_image::test_pictures`).
+test-pictures = []

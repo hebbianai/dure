@@ -127,16 +127,22 @@ pub fn offers_approval_answer(
 }
 
 /// Whether the catalog offers pictures with a prompt (`AgentPromptV2`): a
-/// chat this desktop serves. Its agents read a picture by path, as they read
-/// a paste into the desktop's composer (`prompt_images`).
+/// chat this desktop serves, on a computer that routes a picture to where
+/// the session's program reads it ([`ROUTES_PICTURES`]). Its agents read a
+/// picture by path, as they read a paste into the desktop's composer
+/// (`prompt_images`).
 #[must_use]
 pub fn offers_prompt_images(
     session_class: &SessionClass,
     provider_id: &str,
     lifecycle: &SessionLifecycle,
 ) -> bool {
-    offers_conversation(session_class, provider_id, lifecycle)
+    ROUTES_PICTURES && offers_conversation(session_class, provider_id, lifecycle)
 }
+
+/// Whether this computer routes a saved picture to where a session's
+/// program reads it (`hmux_client::session_files`, Unix only).
+pub(crate) const ROUTES_PICTURES: bool = cfg!(unix);
 
 /// Whether the catalog offers a prompt during a turn: a chat this desktop
 /// serves whose provider takes typed input while it works, on a Host that
@@ -375,40 +381,48 @@ pub fn answer_image(
 pub fn answer_prompt(
     sink: Option<&dyn ConversationSink>,
     route: BoxRoute,
-    mut request: PromptRequest,
+    request: PromptRequest,
 ) -> HubAgentPromptResult {
-    let sink = match admit(route, sink, &request.workspace_id, &request.session_id) {
-        Ok(sink) => sink,
-        Err((code, detail)) => return HubAgentPromptResult::refused(code, detail),
-    };
-    // The same normalization the phone applies before sending, so both sides
-    // agree on the bytes and the limit; the refusal names the limit.
-    let normalize = if request.attachments.is_empty() {
-        normalize_agent_prompt
-    } else {
+    match checked_prompt(sink, route, request, false) {
+        Ok((sink, request)) => sink.prompt(request),
+        Err(refusal) => refusal,
+    }
+}
+
+/// The sink to ask and the prompt to give it, once everything this desktop
+/// can rule out without the Host is: whose session it is, its names, and
+/// its words, normalized as the phone normalized them before sending, so
+/// both sides agree on the bytes and the limit. Words may be left out
+/// `beside_images`. Nothing has been read past the greeting when this
+/// refuses.
+pub(crate) fn checked_prompt(
+    sink: Option<&dyn ConversationSink>,
+    route: BoxRoute,
+    mut request: PromptRequest,
+    beside_images: bool,
+) -> Result<(&dyn ConversationSink, PromptRequest), HubAgentPromptResult> {
+    let sink = admit(route, sink, &request.workspace_id, &request.session_id)
+        .map_err(|(code, detail)| HubAgentPromptResult::refused(code, detail))?;
+    let normalize = if beside_images {
         normalize_text_beside_images
+    } else {
+        normalize_agent_prompt
     };
-    request.text = match normalize(&request.text) {
-        Ok(text) => text,
-        Err(error) => {
-            return HubAgentPromptResult::refused(
-                ConversationRefusal::InvalidRequest,
-                error.to_string(),
-            );
-        }
-    };
+    request.text = normalize(&request.text).map_err(|error| {
+        HubAgentPromptResult::refused(ConversationRefusal::InvalidRequest, error.to_string())
+    })?;
     if !bounded_identifier(&request.expected_terminal_epoch)
         || request
             .expected_conversation_id
             .as_deref()
             .is_some_and(|id| !bounded_identifier(id))
     {
-        return HubAgentPromptResult::refused(
+        return Err(HubAgentPromptResult::refused(
             ConversationRefusal::InvalidRequest,
             "The prompt does not name a valid process or conversation",
-        );
+        ));
     }
-    sink.prompt(request)
+    Ok((sink, request))
 }
 
 /// The sink to ask, once the request is this desktop's own and names a
@@ -580,13 +594,14 @@ fn route_attachments(
     )
 }
 
-/// Off Unix a terminal's program reads the paths as they are.
+/// Off Unix no route is known: a picture's path could name another machine's
+/// file once the terminal runs SSH, so none is given ([`ROUTES_PICTURES`]).
 #[cfg(not(unix))]
 fn route_attachments(
     _catalog: &LocalSessionCatalog,
-    request: &PromptRequest,
+    _request: &PromptRequest,
 ) -> Result<Vec<String>, String> {
-    Ok(request.attachments.clone())
+    Err("session_file_route_unsupported".into())
 }
 
 fn identity_changed() -> HubAgentPromptResult {
