@@ -105,6 +105,7 @@ export const agents: Record<string, string> = {
 	"agents.nativeChat.approval.title": "{tool} を許可しますか？",
 	"agents.nativeChat.approval.inTerminal": "このリクエストにはターミナルで回答してください。",
 	"agents.nativeChat.approval.openTerminal": "ターミナルを開く",
+	"agents.nativeChat.question.inTerminal": "この質問にはターミナルで回答してください。",
 	"agents.nativeChat.approval.error.changed": "送信していません。このリクエストはすでに回答済みか、ターミナルに別の内容が表示されています。ターミナルを確認してください。",
 	"agents.nativeChat.approval.error.unavailable": "このリクエストにはここから回答できません。ターミナルで回答してください。",
 	"agents.nativeChat.approval.error.unconfirmed": "回答が届いたか確認できませんでした。もう一度回答する前にターミナルを確認してください。",
@@ -272,6 +273,8 @@ export const agents: Record<string, string> = {
 	"agents.runtime.interruptAndSwitchNow": "ターンを停止して今すぐ切り替え",
 	"agents.runtime.cancelScheduledSwitch": "切り替え予約をキャンセル",
 	"agents.chat.questionRequired": "エージェントが回答を待っています",
+	"agents.chat.questionOtherOption": "別の回答を入力",
+	"agents.chat.questionSelectAny": "当てはまるものをすべて選択",
 	"agents.chat.sensitiveAnswerUnsupported":
 		"機密性の高い回答はChatに保存されません。このリクエストを拒否してTerminalを使用してください。",
 	"agents.chat.reasoning": "推論",

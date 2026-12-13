@@ -105,6 +105,7 @@ export const agents: Record<string, string> = {
 	"agents.nativeChat.approval.title": "{tool} 사용을 허용할까요?",
 	"agents.nativeChat.approval.inTerminal": "이 요청은 터미널에서 답하세요.",
 	"agents.nativeChat.approval.openTerminal": "터미널 열기",
+	"agents.nativeChat.question.inTerminal": "이 질문은 터미널에서 답하세요.",
 	"agents.nativeChat.approval.error.changed": "보내지 않았습니다. 이 요청은 이미 답했거나 터미널에 다른 화면이 떠 있습니다. 터미널을 확인하세요.",
 	"agents.nativeChat.approval.error.unavailable": "이 요청은 여기서 답할 수 없습니다. 터미널에서 답하세요.",
 	"agents.nativeChat.approval.error.unconfirmed": "답이 전달됐는지 확인하지 못했습니다. 다시 답하기 전에 터미널을 확인하세요.",
@@ -271,6 +272,8 @@ export const agents: Record<string, string> = {
 	"agents.runtime.interruptAndSwitchNow": "턴을 중단하고 지금 전환",
 	"agents.runtime.cancelScheduledSwitch": "전환 예약 취소",
 	"agents.chat.questionRequired": "에이전트가 답변을 기다리고 있습니다",
+	"agents.chat.questionOtherOption": "직접 입력하기",
+	"agents.chat.questionSelectAny": "해당하는 것을 모두 고르세요",
 	"agents.chat.sensitiveAnswerUnsupported":
 		"민감한 답변은 Chat에 저장하지 않습니다. 이 요청을 거절한 뒤 Terminal을 사용하세요.",
 	"agents.chat.reasoning": "추론",

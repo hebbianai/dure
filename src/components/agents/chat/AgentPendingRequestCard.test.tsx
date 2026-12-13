@@ -770,4 +770,68 @@ describe("plan approval", () => {
 		);
 		expect(onAnswer).toHaveBeenLastCalledWith({ decision: "allow" });
 	});
+
+	it("shows a question answered elsewhere without a way to answer it here", () => {
+		const checks = {
+			header: "Checks",
+			question: "Which checks should run?",
+			options: [{ label: "Lint", description: "Style and static checks" }, { label: "Tests" }],
+			multiSelect: true,
+			allowOther: true,
+		};
+		const database = questionPayload().input.questions[0];
+		const onAnswer = vi.fn();
+		const view = render(
+			<AgentPendingRequestCard
+				pending={pending("question", {
+					input: { questions: [{ ...database, allowOther: true }, checks] },
+				})}
+				busy={false}
+				onAnswer={onAnswer}
+				answersElsewhere
+				notice={<p>Answer it in the terminal.</p>}
+			/>,
+		);
+		for (const shown of [
+			"Database",
+			"Which database should we use?",
+			"SQLite",
+			"Use the local database",
+			"Postgres",
+			"Checks",
+			"Which checks should run?",
+			"Lint",
+			"Style and static checks",
+			"Tests",
+			t("agents.chat.questionSelectAny"),
+			"Answer it in the terminal.",
+		]) {
+			expect(screen.getByText(shown)).toBeTruthy();
+		}
+		// Each question offers the person's own words, as the terminal does.
+		expect(screen.getAllByText(t("agents.chat.questionOtherOption"))).toHaveLength(2);
+		// Only the one that takes several answers says so.
+		expect(screen.getAllByText(t("agents.chat.questionSelectAny"))).toHaveLength(1);
+		expect(screen.getAllByRole("heading", { level: 4 }).map((h) => h.textContent)).toEqual([
+			"DatabaseWhich database should we use?",
+			"ChecksWhich checks should run?",
+		]);
+		expect(view.container.querySelector("input, textarea, button")).toBeNull();
+		// It says all the payload says, so there are no details to open.
+		expect(screen.queryByText(t("agents.chat.requestDetails"))).toBeNull();
+		expect(onAnswer).not.toHaveBeenCalled();
+	});
+
+	it("shows a permission answered elsewhere without its answers", () => {
+		render(
+			<AgentPendingRequestCard
+				pending={pending("permission", { toolName: "Bash", input: { command: "pwd" } })}
+				busy={false}
+				onAnswer={vi.fn()}
+				answersElsewhere
+			/>,
+		);
+		expect(screen.queryByRole("button", { name: t("agents.chat.allow") })).toBeNull();
+		expect(screen.queryByRole("button", { name: t("agents.chat.deny") })).toBeNull();
+	});
 });

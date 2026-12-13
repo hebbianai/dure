@@ -105,6 +105,7 @@ export const agents: Record<string, string> = {
 	"agents.nativeChat.approval.title": "Permitir {tool}?",
 	"agents.nativeChat.approval.inTerminal": "Responda a esta solicitação no terminal.",
 	"agents.nativeChat.approval.openTerminal": "Abrir o terminal",
+	"agents.nativeChat.question.inTerminal": "Responda a esta pergunta no terminal.",
 	"agents.nativeChat.approval.error.changed": "Não enviado: esta solicitação já foi respondida ou o terminal mostra outra coisa. Verifique o terminal.",
 	"agents.nativeChat.approval.error.unavailable": "Esta solicitação não pode ser respondida daqui. Responda no terminal.",
 	"agents.nativeChat.approval.error.unconfirmed": "Não foi possível confirmar a resposta. Verifique o terminal antes de responder de novo.",
@@ -271,6 +272,8 @@ export const agents: Record<string, string> = {
 	"agents.runtime.interruptAndSwitchNow": "Parar o turno e mudar agora",
 	"agents.runtime.cancelScheduledSwitch": "Cancelar troca agendada",
 	"agents.chat.questionRequired": "O agente precisa de uma resposta",
+	"agents.chat.questionOtherOption": "Digitar outra coisa",
+	"agents.chat.questionSelectAny": "Selecione todas as que se aplicam",
 	"agents.chat.sensitiveAnswerUnsupported":
 		"Respostas confidenciais não são armazenadas no Chat. Recuse esta solicitação e use o Terminal.",
 	"agents.chat.reasoning": "Raciocínio",

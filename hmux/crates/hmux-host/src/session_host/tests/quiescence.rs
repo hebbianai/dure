@@ -290,6 +290,7 @@ fn a_settled_turn_failure_admits_only_its_exact_stop_fence() {
         background_work: false,
         startup_gate: None,
         approval_request: None,
+        question_request: None,
         turn_failure,
         resolved_startup_gate: None,
     };
@@ -402,6 +403,7 @@ fn a_settled_sign_in_gate_admits_its_exact_stop_fence_and_a_question_does_not() 
         background_work: false,
         startup_gate,
         approval_request: None,
+        question_request: None,
         turn_failure: None,
         resolved_startup_gate: None,
     };

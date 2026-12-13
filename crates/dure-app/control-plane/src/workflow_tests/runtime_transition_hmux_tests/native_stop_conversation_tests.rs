@@ -40,6 +40,7 @@ async fn close_after_conversation_report(bound_conversation: Option<&str>) {
                     .unwrap(),
                 AgentStateReport {
                     approval_request: None,
+                    question_request: None,
                     progress: None,
                     identity_only: true,
                     activity: AgentRuntimeActivity::Waiting,

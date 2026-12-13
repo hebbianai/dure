@@ -6,6 +6,7 @@ import {
 	parsePendingPermissionPresentation,
 	parsePendingQuestions,
 	permissionSaysMore,
+	questionSaysMore,
 } from "@/lib/agents/chat/agentPendingPresentation";
 
 describe("agent pending-request presentation", () => {
@@ -189,6 +190,36 @@ describe("agent pending-request presentation", () => {
 			expect(asks(more)).toBe(true);
 		}
 		expect(permissionSaysMore("opaque", undefined, [])).toBe(true);
+	});
+
+	it("tells a question that says more than its card from one that does not", () => {
+		const question = {
+			question: "Which database?",
+			header: "Database",
+			options: [{ label: "SQLite", description: "One file" }],
+			multiSelect: false,
+			allowOther: true,
+		};
+		const asks = (input: object, more: object = {}) =>
+			questionSaysMore({ input, ...more });
+		expect(asks({ questions: [question] })).toBe(false);
+		for (const [input, more] of [
+			[{ questions: [question] }, { toolName: "AskUserQuestion" }],
+			[{ questions: [question], metadata: { source: "x" } }, {}],
+			[{ questions: [{ ...question, preview: "<b>x</b>" }] }, {}],
+			[
+				{
+					questions: [
+						{ ...question, options: [{ label: "SQLite", preview: "x" }] },
+					],
+				},
+				{},
+			],
+		] as const) {
+			expect(asks(input, more)).toBe(true);
+		}
+		expect(questionSaysMore({ input: { questions: [] } })).toBe(true);
+		expect(questionSaysMore("opaque")).toBe(true);
 	});
 
 	it("refuses malformed opaque question payloads", () => {

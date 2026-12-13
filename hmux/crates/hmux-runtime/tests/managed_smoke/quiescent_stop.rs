@@ -30,6 +30,7 @@ fn quiescent_managed_stop_refuses_after_a_reserved_crash_and_controller_input() 
         .with_discovery_root(&discovery_root);
     let report_waiting = || AgentStateReport {
         approval_request: None,
+        question_request: None,
         progress: None,
         identity_only: false,
         activity: hmux_client::AgentRuntimeActivity::Waiting,

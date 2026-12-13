@@ -105,6 +105,7 @@ export const agents: Record<string, string> = {
 	"agents.nativeChat.approval.title": "允许 {tool}？",
 	"agents.nativeChat.approval.inTerminal": "请在终端中回答此请求。",
 	"agents.nativeChat.approval.openTerminal": "打开终端",
+	"agents.nativeChat.question.inTerminal": "请在终端中回答此问题。",
 	"agents.nativeChat.approval.error.changed": "未发送：此请求已有回答，或终端当前显示其他内容。请查看终端。",
 	"agents.nativeChat.approval.error.unavailable": "无法在此回答此请求。请在终端中回答。",
 	"agents.nativeChat.approval.error.unconfirmed": "无法确认回答是否送达。再次回答前请先查看终端。",
@@ -272,6 +273,8 @@ export const agents: Record<string, string> = {
 	"agents.runtime.interruptAndSwitchNow": "停止当前回合并立即切换",
 	"agents.runtime.cancelScheduledSwitch": "取消预约的切换",
 	"agents.chat.questionRequired": "代理需要回答",
+	"agents.chat.questionOtherOption": "输入其他内容",
+	"agents.chat.questionSelectAny": "选择所有适用项",
 	"agents.chat.sensitiveAnswerUnsupported":
 		"敏感回答不会存储在 Chat 中。请拒绝此请求并改用 Terminal。",
 	"agents.chat.reasoning": "推理",

@@ -422,6 +422,7 @@ fn create_managed_with_current_grammar(root: &Path, discovery: &Path, cwd: &Path
         background_work: false,
         startup_gate: None,
         approval_request: None,
+        question_request: None,
         turn_failure: None,
         resolved_startup_gate: None,
     };

@@ -674,6 +674,14 @@ fn validate_agent_runtime_state_projection(
     }) {
         return Err(inconsistent("agent_runtime_state.approval_request"));
     }
+    if projection.question_request.as_ref().is_some_and(|request| {
+        projection.lifecycle != AgentRuntimeLifecycle::Running
+            || projection.attention != AgentRuntimeAttention::InputRequired
+            || projection.startup_gate.is_some()
+            || !request.is_valid()
+    }) {
+        return Err(inconsistent("agent_runtime_state.question_request"));
+    }
     if projection.turn_failure.is_some()
         && (projection.lifecycle != AgentRuntimeLifecycle::Running
             || projection.attention != AgentRuntimeAttention::Error)
@@ -767,6 +775,17 @@ fn validate_agent_state_report(
             || !request.is_valid()
     }) {
         return Err(inconsistent("agent_state_report.approval_request"));
+    }
+    if frame.question_request.as_ref().is_some_and(|request| {
+        frame.identity_only
+            || frame.turn_completed
+            || frame.background_work
+            || frame.activity != AgentRuntimeActivity::Waiting
+            || frame.attention != AgentRuntimeAttention::InputRequired
+            || frame.startup_gate.is_some()
+            || !request.is_valid()
+    }) {
+        return Err(inconsistent("agent_state_report.question_request"));
     }
     if frame.turn_failure.is_some()
         && (frame.identity_only
@@ -1968,6 +1987,7 @@ mod tests {
 
         let held = |count: u64, senders: Vec<HeldMessageSender>| AgentRuntimeStateProjection {
             approval_request: None,
+            question_request: None,
             progress: None,
             terminal_epoch: "terminal-1".into(),
             revision: 2,
@@ -2067,6 +2087,7 @@ mod tests {
 
         let held = |draft: HeldDraftProjection| AgentRuntimeStateProjection {
             approval_request: None,
+            question_request: None,
             progress: None,
             terminal_epoch: "terminal-1".into(),
             revision: 2,
@@ -2137,6 +2158,7 @@ mod tests {
     fn agent_runtime_state_is_fenced_revisioned_and_semantically_consistent() {
         let valid = AgentRuntimeStateProjection {
             approval_request: None,
+            question_request: None,
             progress: None,
             terminal_epoch: "terminal-1".into(),
             revision: 2,
@@ -2303,6 +2325,7 @@ mod tests {
             agent_identity: None,
             agent_runtime_state: Some(AgentRuntimeStateProjection {
                 approval_request: None,
+                question_request: None,
                 progress: None,
                 terminal_epoch: "terminal-1".into(),
                 revision: 3,
@@ -2375,6 +2398,7 @@ mod tests {
     fn conversation_continuations_require_causality_and_an_exact_fence() {
         let report = crate::AgentStateReport {
             approval_request: None,
+            question_request: None,
             progress: None,
             request_id: "continuation".into(),
             identity_only: false,
@@ -2440,6 +2464,7 @@ mod tests {
     fn background_work_is_an_additive_busy_fact_with_a_ready_prompt() {
         let report = crate::AgentStateReport {
             approval_request: None,
+            question_request: None,
             progress: None,
             request_id: "background".into(),
             identity_only: false,
@@ -2486,6 +2511,7 @@ mod tests {
 
         let busy = AgentRuntimeStateProjection {
             approval_request: None,
+            question_request: None,
             progress: None,
             terminal_epoch: "terminal-1".into(),
             revision: 2,
@@ -2544,6 +2570,7 @@ mod tests {
         let codec = FrameCodec::new(FrameLimits::default());
         let valid = AgentStateReport {
             approval_request: None,
+            question_request: None,
             progress: None,
             request_id: "report-1".into(),
             identity_only: false,
@@ -2598,6 +2625,135 @@ mod tests {
     }
 
     #[test]
+    fn a_question_request_rides_only_beside_the_question_it_asks() {
+        use crate::{
+            AgentQuestion, AgentQuestionOption, AgentQuestionRequest, AgentRuntimeActivity,
+            AgentRuntimeAttention, AgentRuntimeLifecycle, AgentRuntimeStateProjection,
+            AgentRuntimeStateSource, AgentStartupGate, AgentStateReport,
+        };
+
+        let request = AgentQuestionRequest {
+            questions: vec![AgentQuestion {
+                header: "Database".into(),
+                question: "Which database?".into(),
+                options: vec![AgentQuestionOption {
+                    label: "SQLite".into(),
+                    description: "One file".into(),
+                }],
+                multi_select: false,
+                other_answer: true,
+            }],
+            dialog: None,
+        };
+        let codec = FrameCodec::new(FrameLimits::default());
+        let valid = AgentStateReport {
+            approval_request: None,
+            question_request: Some(request.clone()),
+            progress: None,
+            request_id: "report-1".into(),
+            identity_only: false,
+            activity: AgentRuntimeActivity::Waiting,
+            attention: AgentRuntimeAttention::InputRequired,
+            turn_completed: false,
+            turn_completion_id: None,
+            causality: None,
+            working_ttl_ms: None,
+            conversation_identity: None,
+            expected_observation: None,
+            background_work: false,
+            startup_gate: None,
+            turn_failure: None,
+            resolved_startup_gate: None,
+        };
+        let wire = frame(FrameBody::AgentStateReport(valid.clone()));
+        let encoded = codec.encode(&wire).unwrap();
+        assert!(String::from_utf8_lossy(&encoded).contains(r#""question":"Which database?""#));
+        assert_eq!(codec.decode(&encoded).unwrap(), wire);
+        let mut unasked = request.clone();
+        unasked.questions.clear();
+        for invalid in [
+            AgentStateReport {
+                attention: AgentRuntimeAttention::ApprovalRequired,
+                ..valid.clone()
+            },
+            AgentStateReport {
+                startup_gate: Some(AgentStartupGate::Login),
+                ..valid.clone()
+            },
+            AgentStateReport {
+                turn_completed: true,
+                ..valid.clone()
+            },
+            AgentStateReport {
+                question_request: Some(unasked.clone()),
+                ..valid.clone()
+            },
+        ] {
+            let result =
+                frame(FrameBody::AgentStateReport(invalid)).validate(&FrameLimits::default());
+            assert!(
+                matches!(
+                    result,
+                    Err(FrameValidationError::Inconsistent { field })
+                        if field == "agent_state_report.question_request"
+                ),
+                "unexpected validation result: {result:?}"
+            );
+        }
+
+        let projection = AgentRuntimeStateProjection {
+            progress: None,
+            terminal_epoch: "terminal-1".into(),
+            revision: 2,
+            observed_through_output_seq: 0,
+            lifecycle: AgentRuntimeLifecycle::Running,
+            activity: AgentRuntimeActivity::Waiting,
+            attention: AgentRuntimeAttention::InputRequired,
+            attention_id: Some("attention-2".into()),
+            source: AgentRuntimeStateSource::ProviderEvent,
+            turn_completed_count: 0,
+            program_status: None,
+            background_work: false,
+            approval_request: None,
+            question_request: Some(Box::new(request)),
+            held_prompts: None,
+            turn_failure: None,
+            startup_gate: None,
+            input_reason: None,
+        };
+        assert!(
+            frame(FrameBody::AgentRuntimeState(projection.clone()))
+                .validate(&FrameLimits::default())
+                .is_ok()
+        );
+        for invalid in [
+            AgentRuntimeStateProjection {
+                attention: AgentRuntimeAttention::ApprovalRequired,
+                ..projection.clone()
+            },
+            AgentRuntimeStateProjection {
+                startup_gate: Some(AgentStartupGate::Login),
+                ..projection.clone()
+            },
+            AgentRuntimeStateProjection {
+                question_request: Some(Box::new(unasked.clone())),
+                ..projection.clone()
+            },
+        ] {
+            let result =
+                frame(FrameBody::AgentRuntimeState(invalid)).validate(&FrameLimits::default());
+            assert!(
+                matches!(
+                    result,
+                    Err(FrameValidationError::Inconsistent { field })
+                        if field == "agent_runtime_state.question_request"
+                ),
+                "unexpected validation result: {result:?}"
+            );
+        }
+    }
+
+    #[test]
     fn a_turn_failure_rides_only_beside_the_error_it_ended_with() {
         use crate::{
             AgentRuntimeActivity, AgentRuntimeAttention, AgentStateReport, AgentTurnFailure,
@@ -2606,6 +2762,7 @@ mod tests {
         let codec = FrameCodec::new(FrameLimits::default());
         let valid = AgentStateReport {
             approval_request: None,
+            question_request: None,
             progress: None,
             request_id: "report-1".into(),
             identity_only: false,
@@ -2687,6 +2844,7 @@ mod tests {
 
         let failed = AgentRuntimeStateProjection {
             approval_request: None,
+            question_request: None,
             progress: None,
             terminal_epoch: "terminal-1".into(),
             revision: 2,
@@ -2789,6 +2947,7 @@ mod tests {
             background_work: false,
             startup_gate: None,
             approval_request: None,
+            question_request: None,
             turn_failure: None,
             resolved_startup_gate: Some(AgentStartupGate::Login),
         };
@@ -2850,6 +3009,7 @@ mod tests {
 
         let signed_out = AgentRuntimeStateProjection {
             approval_request: None,
+            question_request: None,
             progress: None,
             terminal_epoch: "terminal-1".into(),
             revision: 3,
@@ -2937,6 +3097,7 @@ mod tests {
 
         let dialog = AgentRuntimeStateProjection {
             approval_request: None,
+            question_request: None,
             progress: None,
             terminal_epoch: "terminal-1".into(),
             revision: 2,
@@ -3026,6 +3187,7 @@ mod tests {
 
         let held = AgentRuntimeStateProjection {
             approval_request: None,
+            question_request: None,
             progress: None,
             terminal_epoch: "terminal-1".into(),
             revision: 2,
@@ -3120,6 +3282,7 @@ mod tests {
         let codec = FrameCodec::new(FrameLimits::default());
         let valid = AgentStateReport {
             approval_request: Some(request.clone()),
+            question_request: None,
             progress: None,
             request_id: "report-1".into(),
             identity_only: false,
@@ -3226,6 +3389,7 @@ mod tests {
         let codec = FrameCodec::new(FrameLimits::default());
         let valid = AgentStateReport {
             approval_request: None,
+            question_request: None,
             progress: None,
             request_id: "report-1".into(),
             identity_only: false,

@@ -40,6 +40,7 @@ async fn native_binding_follows_a_continued_conversation_uses_real_hmux() {
     // Hook reports are causal, and a continuation must be one.
     let report = |conversation_identity, sequence, turn_completed| AgentStateReport {
         approval_request: None,
+        question_request: None,
         progress: None,
         identity_only: false,
         activity: AgentRuntimeActivity::Waiting,
@@ -198,6 +199,7 @@ async fn ensure_late_conversation(bound_conversation: Option<&str>) {
                 .unwrap(),
             AgentStateReport {
                 approval_request: None,
+                question_request: None,
                 progress: None,
                 identity_only: true,
                 activity: AgentRuntimeActivity::Waiting,
@@ -334,6 +336,7 @@ async fn ensure_late_conversation(bound_conversation: Option<&str>) {
                 .unwrap(),
             AgentStateReport {
                 approval_request: None,
+                question_request: None,
                 progress: None,
                 identity_only: false,
                 activity: AgentRuntimeActivity::Waiting,

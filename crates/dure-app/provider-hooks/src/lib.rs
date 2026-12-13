@@ -8,3 +8,4 @@
 pub mod claude;
 pub mod claude_continuation;
 pub mod native_approval;
+pub mod native_question;

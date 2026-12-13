@@ -316,6 +316,7 @@ const HOST_CAPABILITIES: &[&str] = &[
     hmux_host::local_protocol::AGENT_STATE_REPORT_BACKGROUND_WORK_CAPABILITY,
     hmux_host::local_protocol::AGENT_STATE_REPORT_STARTUP_GATE_CAPABILITY,
     hmux_host::local_protocol::AGENT_STATE_REPORT_APPROVAL_REQUEST_CAPABILITY,
+    hmux_host::local_protocol::AGENT_STATE_REPORT_QUESTION_REQUEST_CAPABILITY,
     hmux_host::local_protocol::AGENT_STATE_REPORT_TURN_FAILURE_CAPABILITY,
     hmux_host::local_protocol::AGENT_STATE_REPORT_STARTUP_GATE_RESOLVED_CAPABILITY,
     "screen_snapshot",
@@ -4932,6 +4933,9 @@ fn serve_client(
     let agent_state_report_approval_request = selected_capabilities.iter().any(|v| {
         v == hmux_host::local_protocol::AGENT_STATE_REPORT_APPROVAL_REQUEST_CAPABILITY
     });
+    let agent_state_report_question_request = selected_capabilities.iter().any(|v| {
+        v == hmux_host::local_protocol::AGENT_STATE_REPORT_QUESTION_REQUEST_CAPABILITY
+    });
     let agent_state_report_turn_failure = selected_capabilities.iter().any(|v| {
         v == hmux_host::local_protocol::AGENT_STATE_REPORT_TURN_FAILURE_CAPABILITY
     });
@@ -5246,6 +5250,7 @@ fn serve_client(
             agent_state_report_background_work,
             agent_state_report_startup_gate,
             agent_state_report_approval_request,
+            agent_state_report_question_request,
             agent_state_report_turn_failure,
             agent_state_report_startup_gate_resolved,
             agent_state_report_causality,
@@ -5318,6 +5323,7 @@ struct ClientPermissions {
     agent_state_report_background_work: bool,
     agent_state_report_startup_gate: bool,
     agent_state_report_approval_request: bool,
+    agent_state_report_question_request: bool,
     agent_state_report_turn_failure: bool,
     agent_state_report_startup_gate_resolved: bool,
     agent_state_report_causality: bool,
@@ -5712,6 +5718,7 @@ fn client_read_loop(
                         background_work: permissions.agent_state_report_background_work,
                         startup_gate: permissions.agent_state_report_startup_gate,
                         approval_request: permissions.agent_state_report_approval_request,
+                        question_request: permissions.agent_state_report_question_request,
                         turn_failure: permissions.agent_state_report_turn_failure,
                         startup_gate_resolved: permissions.agent_state_report_startup_gate_resolved,
                     },
@@ -6496,6 +6503,7 @@ mod tests {
     fn semantic_state_frames_require_explicit_negotiation() {
         let state = FrameBody::AgentRuntimeState(AgentRuntimeStateProjection {
             approval_request: None,
+            question_request: None,
             progress: None,
             terminal_epoch: "terminal-1".into(),
             revision: 1,
@@ -6548,6 +6556,7 @@ mod tests {
             agent_identity: None,
             agent_runtime_state: Some(AgentRuntimeStateProjection {
                 approval_request: None,
+                question_request: None,
                 progress: None,
                 terminal_epoch: "terminal-1".into(),
                 revision: 1,

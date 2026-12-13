@@ -5,7 +5,10 @@ export {
 	presentPendingAnswer,
 } from "../../../../cli/lib/contracts/agent-pending-presentation.mjs";
 
-import { isPendingPlanApproval } from "../../../../cli/lib/contracts/agent-pending-presentation.mjs";
+import {
+	isPendingPlanApproval,
+	parsePendingQuestions,
+} from "../../../../cli/lib/contracts/agent-pending-presentation.mjs";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import type { AgentPendingRequestV1 } from "@/lib/agents/chat/agentConversationContract";
 
@@ -35,6 +38,40 @@ export function permissionSaysMore(
 		}
 		return saysMore(value, texts);
 	});
+}
+
+/** The fields of a question and of its options that a question card shows
+ * (`parsePendingQuestions`). */
+const SHOWN_QUESTION_FIELDS = [
+	"id",
+	"question",
+	"header",
+	"options",
+	"multiSelect",
+	"allowOther",
+	"isSecret",
+];
+const SHOWN_OPTION_FIELDS = ["label", "description"];
+
+/** Whether a question request's payload says more than its card: anything
+ * but the questions and options the card shows, or a shape it cannot read. */
+export function questionSaysMore(payload: unknown): boolean {
+	if (parsePendingQuestions(payload) === undefined) return true;
+	const only = (value: unknown, fields: readonly string[]) =>
+		Object.keys(value as object).every((field) => fields.includes(field));
+	// The parse read every question as an object with its options.
+	const { input } = payload as {
+		input: { questions: { options: object[] }[] };
+	};
+	return !(
+		only(payload, ["input"]) &&
+		only(input, ["questions"]) &&
+		input.questions.every(
+			(question) =>
+				only(question, SHOWN_QUESTION_FIELDS) &&
+				question.options.every((option) => only(option, SHOWN_OPTION_FIELDS)),
+		)
+	);
 }
 
 function saysMore(

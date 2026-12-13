@@ -6,6 +6,10 @@ import type {
 } from "@/lib/agents/approvalRequest";
 import type { AgentPendingRequestV1 } from "@/lib/agents/chat/agentConversationContract";
 import type { NativeAgentInputFailure } from "@/lib/agents/chat/nativeAgentChat";
+import {
+	type NativeAgentRequestPlace,
+	nativeAgentPendingRequest,
+} from "@/lib/agents/chat/nativeAgentPendingRequest";
 import { t } from "@/lib/i18n";
 
 /** The desktop chat's presentation of a native agent's pending approval
@@ -51,28 +55,17 @@ export function nativeAgentApprovalChoice(
  * its title and the command, path or address it acts on as its detail. */
 export function nativeAgentApprovalCardRequest(
 	approval: PendingApproval,
-	{ agentId, terminalEpoch }: { agentId: string; terminalEpoch: string },
+	place: NativeAgentRequestPlace,
 ): AgentPendingRequestV1 {
 	const { toolName, summary } = approval.request;
-	return {
-		interactionSessionId: `native:${agentId}`,
-		runtime: { runtimeGeneration: terminalEpoch, providerEpoch: "native" },
-		request: {
-			requestId: approval.attentionId,
-			kind: "permission",
-			turnId: null,
-			clientMessageId: approval.attentionId,
-			payload: {
-				toolName,
-				...(summary ? { input: { summary } } : {}),
-				presentation: {
-					title: t("agents.nativeChat.approval.title", { tool: toolName }),
-					...(summary ? { description: summary } : {}),
-				},
-			},
-			createdAtMs: 0,
+	return nativeAgentPendingRequest(place, approval.attentionId, "permission", {
+		toolName,
+		...(summary ? { input: { summary } } : {}),
+		presentation: {
+			title: t("agents.nativeChat.approval.title", { tool: toolName }),
+			...(summary ? { description: summary } : {}),
 		},
-	};
+	});
 }
 
 /** One answer from this chat, kept by the pane for the approval it names. */
