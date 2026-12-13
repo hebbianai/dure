@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // A refused Host in source control, after the check for git has passed: the
 // screens show the refusal notice with its command, not "couldn't reach".
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { IDockviewPanelProps } from "dockview-react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setLang, t } from "@/lib/i18n";
@@ -16,6 +16,7 @@ vi.mock("@/lib/workspace/dock/openScmPanel", () => ({ openGitPanel: vi.fn() }));
 vi.mock("@/lib/scm/scmDetailRelay", () => ({ openScmDetailInWindow: vi.fn() }));
 
 import { GitPanel } from "@/components/panels/GitPanel";
+import { GitFailureScreen } from "@/components/scm/GitFailureNote";
 import { SourceControlPane } from "@/components/scm/SourceControlPane";
 
 const HOST = { id: "h", name: "H", host: "h.test", port: 22, user: "dev", auth: "auto" } as SshHostConfig;
@@ -58,6 +59,8 @@ describe("a refused Host", () => {
 	it("in the git pane, reading the checkout", async () => {
 		render(<GitPanel {...paneProps()} />);
 		await expectNotice();
+		// One alert: the notice, not the notice inside the screen's own.
+		expect(screen.getAllByRole("alert")).toHaveLength(1);
 		backend.refused = false;
 		fireEvent.click(screen.getByRole("button", { name: "Try again" }));
 		await screen.findByText(t("panels.git.cleanWorkingTree"));
@@ -70,6 +73,19 @@ describe("a refused Host", () => {
 		backend.refused = true;
 		fireEvent.click(screen.getByRole("button", { name: "Fetch" }));
 		await expectNotice();
+
+		// Once the key is accepted, a refresh that reads the checkout takes the
+		// notice and its command away.
+		backend.refused = false;
+		fireEvent.click(screen.getByRole("button", { name: t("common.refresh") }));
+		await waitFor(() => expect(screen.queryByText(REASON)).toBeNull());
+		expect(screen.queryByRole("alert")).toBeNull();
+	});
+
+	it("holds Try again while the screen is already reading", async () => {
+		render(<GitFailureScreen failure={{ message: "Couldn't read", detail: TEXT }} onRefresh={() => {}} busy />);
+		await expectNotice();
+		expect(screen.getByRole("button", { name: "Try again" })).toHaveProperty("disabled", true);
 	});
 
 	it("in the sidebar, finding the repository", async () => {

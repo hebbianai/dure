@@ -45,7 +45,8 @@ export function GitPanel(props: IDockviewPanelProps<Record<string, unknown>>) {
   const [unreadable, setUnreadable] = useState<GitActionFailure | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [log, setLog] = useState<{ ok: boolean; text: string } | null>(null);
-  /** Why git never answered the last action, shown where its output goes. */
+  /** Why git never answered the last action, shown where its output goes
+   *  until git next answers. */
   const [unanswered, setUnanswered] = useState<GitActionFailure | null>(null);
   const [msg, setMsg] = useState("");
   const revealed = usePaneFirstReveal(props.api);
@@ -57,6 +58,8 @@ export function GitPanel(props: IDockviewPanelProps<Record<string, unknown>>) {
       const read = await gitInfo(project);
       setInfo("unreadable" in read ? null : read);
       setUnreadable("unreadable" in read ? actionFailure("status", read.unreadable) : null);
+      // git answered, so a note that it never did is out of date.
+      setUnanswered(null);
     } catch (error) {
       setInfo(null);
       setUnreadable(actionError("status", error));

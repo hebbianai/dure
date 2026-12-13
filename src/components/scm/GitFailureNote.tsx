@@ -42,17 +42,20 @@ export function GitFailureScreen({
   busy?: boolean;
 }) {
   return (
-    <PanelStatus role="alert" size="xs" className="min-h-0 flex-1 px-6 text-center">
-      <SshFailure error={failure.detail} onRetry={onRefresh}>
-        <p className="max-w-sm">{failure.message}</p>
-        {failure.detail && (
-          <p className="max-w-md font-mono text-[11px] break-words whitespace-pre-wrap text-muted-foreground/70">
-            {failure.detail}
-          </p>
-        )}
-        <Button type="button" size="xs" variant="outline" onClick={onRefresh} disabled={busy}>
-          {t("common.refresh")}
-        </Button>
+    <PanelStatus size="xs" className="min-h-0 flex-1 px-6 text-center">
+      {/* The notice is an alert of its own, so the alert is the column inside. */}
+      <SshFailure error={failure.detail} onRetry={onRefresh} busy={busy}>
+        <div role="alert" className="flex flex-col items-center gap-2">
+          <p className="max-w-sm">{failure.message}</p>
+          {failure.detail && (
+            <p className="max-w-md font-mono text-[11px] break-words whitespace-pre-wrap text-muted-foreground/70">
+              {failure.detail}
+            </p>
+          )}
+          <Button type="button" size="xs" variant="outline" onClick={onRefresh} disabled={busy}>
+            {t("common.refresh")}
+          </Button>
+        </div>
       </SshFailure>
     </PanelStatus>
   );

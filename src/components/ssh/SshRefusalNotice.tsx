@@ -11,10 +11,12 @@ import { cn } from "@/lib/utils";
 function SshRefusalNotice({
 	refusal,
 	onRetry,
+	busy = false,
 	className,
 }: {
 	refusal: SshRefusalView;
 	onRetry?: () => void;
+	busy?: boolean;
 	className?: string;
 }) {
 	return (
@@ -32,7 +34,13 @@ function SshRefusalNotice({
 				</div>
 			))}
 			{onRetry && (
-				<Button type="button" size="xs" variant="outline" onClick={onRetry}>
+				<Button
+					type="button"
+					size="xs"
+					variant="outline"
+					onClick={onRetry}
+					disabled={busy}
+				>
 					{t("common.retry")}
 				</Button>
 			)}
@@ -41,15 +49,18 @@ function SshRefusalNotice({
 }
 
 /** A failure from a Host: the notice for a refused host key, `children` (the
- *  screen's own way to show `error`) for any other. */
+ *  screen's own way to show `error`) for any other. `busy` holds Try again
+ *  while the screen is already trying. */
 export function SshFailure({
 	error,
 	onRetry,
+	busy,
 	className,
 	children,
 }: {
 	error: string | null | undefined;
 	onRetry?: () => void;
+	busy?: boolean;
 	className?: string;
 	children: ReactNode;
 }) {
@@ -57,6 +68,11 @@ export function SshFailure({
 	if (pending) return null;
 	if (!refusal) return children;
 	return (
-		<SshRefusalNotice refusal={refusal} onRetry={onRetry} className={className} />
+		<SshRefusalNotice
+			refusal={refusal}
+			onRetry={onRetry}
+			busy={busy}
+			className={className}
+		/>
 	);
 }
