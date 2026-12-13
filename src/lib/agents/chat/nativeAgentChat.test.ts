@@ -20,15 +20,10 @@ import {
 	nativeAgentChatPendingReleased,
 	nativeAgentChatRefreshCursor,
 	nativeAgentChatSeenUnconfirmed,
-	nativeAgentInputFailure,
-	nativeAgentInputMayHaveBeenWritten,
 	nativeAgentPromptBackendProfileId,
 	nativeTranscriptReadFailure,
 	nativeTranscriptToolCalls,
-	presentNativeAgentInputError,
 } from "@/lib/agents/chat/nativeAgentChat";
-import { t } from "@/lib/i18n";
-import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import {
 	managedAgentFixture,
 	managedBindingFixture,
@@ -517,6 +512,73 @@ describe("native conversation timeline", () => {
 		]);
 	});
 
+	it("shows a compaction's summary in its place in the turn, as no one's message", () => {
+		const recordedAt = "2026-12-13T05:41:07.000Z";
+		const summary = (
+			text: string,
+			at?: string,
+		): ProviderConversationTranscriptV1["entries"][number] => ({
+			role: "agent",
+			text,
+			origin: {
+				kind: "conversation_summary",
+				...(at ? { recordedAt: at } : {}),
+			},
+		});
+		const compacted = transcript([
+			{ role: "user", text: "Start" },
+			{ role: "agent", text: "Working." },
+			summary("Summary:\n1. Start", recordedAt),
+			{ role: "agent", text: "Done." },
+			summary(""),
+		]);
+		const page = nativeAgentChatPage({
+			source,
+			transcript: compacted,
+			terminalEpoch: "epoch-1",
+			working: false,
+		});
+		// One turn runs on around it, and copying the reply leaves it out.
+		expect(blocks(page)).toEqual([
+			{
+				state: "completed",
+				messages: ["user:Start", "assistant:Working.", "assistant:Done."],
+				assistantMarkdown: "Working.\n\nDone.",
+				workedMs: 0,
+			},
+		]);
+		const summaries = page.rows.flatMap(({ item }) =>
+			item.body.type === "conversation_summary"
+				? [[item.body.markdown, item.createdAtMs]]
+				: [],
+		);
+		expect(summaries).toEqual([
+			["Summary:\n1. Start", Date.parse(recordedAt)],
+			// A provider that keeps its summary and the time to itself.
+			["", 0],
+		]);
+	});
+
+	it("keeps the running turn live when the read starts inside it", () => {
+		const inside = {
+			...transcript([{ role: "agent", text: "Still reading." }]),
+			olderCursor: 4_096,
+		};
+		const page = (working: boolean) =>
+			nativeAgentChatPage({
+				source,
+				transcript: inside,
+				terminalEpoch: "epoch-1",
+				working,
+				canLoadOlder: true,
+			});
+		expect(page(true).activeTurn).not.toBeNull();
+		expect(blocks(page(true))).toMatchObject([
+			{ state: "active", messages: ["assistant:Still reading."] },
+		]);
+		expect(page(false).activeTurn).toBeNull();
+	});
+
 	it("refuses a transcript for another conversation or provider", () => {
 		for (const mismatched of [
 			transcript([], { conversationId: "conversation-two" }),
@@ -907,6 +969,30 @@ describe("native conversation refresh and pending prompt", () => {
 		).toBe(1);
 	});
 
+	it("finds a sent /compact in the summary that holds it", () => {
+		const summary = (
+			command?: string,
+		): ProviderConversationTranscriptV1["entries"][number] => ({
+			role: "agent",
+			text: "Summary",
+			origin: {
+				kind: "conversation_summary",
+				trigger: command ? "manual" : "auto",
+				...(command ? { command } : {}),
+			},
+		});
+		const sent = () =>
+			surface().reads(read()).sends("/compact").sends("And the tests");
+		expect(sent().reads(read([summary("/compact")])).live()).toEqual([
+			"And the tests",
+		]);
+		// One the provider wrote by itself answers no command.
+		expect(sent().reads(read([summary()])).live()).toEqual([
+			"/compact",
+			"And the tests",
+		]);
+	});
+
 	it("shows a wake where it landed and the queued messages after it", () => {
 		const page = nativeAgentChatPage({
 			source,
@@ -1217,91 +1303,9 @@ describe("an unconfirmed send", () => {
 		// Confirmed all along: the draft is not touched.
 		expect(seen({ ...held, unconfirmed: false }, snapshot(3))).toBeUndefined();
 	});
-
-	it.each([
-		"agent_runtime_native_input_unconfirmed",
-		"backend_request_deadline_exceeded",
-		"backend_request_worker_failed",
-		"backend_transport_eof",
-		"backend_transport_timeout",
-	])("treats %s as possibly written and says so", (code) => {
-		expect(nativeAgentInputMayHaveBeenWritten({ code })).toBe(true);
-		expect(presentNativeAgentInputError({ code }).message).toBe(
-			t("agents.nativeChat.error.unconfirmed"),
-		);
-	});
-
-	it("treats a refusal as not written", () => {
-		expect(
-			nativeAgentInputMayHaveBeenWritten({ code: "hmux_agent_prompt_refused" }),
-		).toBe(false);
-	});
 });
 
 describe("native conversation input", () => {
-	it("humanizes known refusals, shows a carried message, and keeps bare unknown tokens verbatim", () => {
-		expect(
-			presentNativeAgentInputError({ code: "hmux_agent_prompt_refused" }),
-		).toEqual({
-			message: t("agents.nativeChat.error.refused"),
-			detail: "hmux_agent_prompt_refused",
-		});
-		expect(
-			presentNativeAgentInputError({
-				code: "hmux_input_draft_pending",
-				message: "Host text",
-			}),
-		).toEqual({
-			message: t("agents.nativeChat.error.terminalDraft"),
-			detail: "hmux_input_draft_pending",
-		});
-		expect(
-			presentNativeAgentInputError({
-				code: "agent_runtime_native_request_invalid",
-			}),
-		).toEqual({
-			message: t("agents.nativeChat.error.requestInvalid"),
-			detail: "agent_runtime_native_request_invalid",
-		});
-		for (const code of [
-			"agent_runtime_native_input_failed",
-			"hmux_capability_missing",
-			"backend_transport_unavailable",
-		]) {
-			expect(
-				presentNativeAgentInputError({ code, message: "Carried sentence." }),
-			).toEqual({ message: "Carried sentence.", detail: code });
-		}
-		expect(
-			presentNativeAgentInputError({ code: "hmux_capability_missing" }),
-		).toEqual({ message: "hmux_capability_missing" });
-		expect(
-			presentNativeAgentInputError({
-				code: "hmux_capability_missing",
-				message: "hmux_capability_missing",
-			}),
-		).toEqual({ message: "hmux_capability_missing" });
-	});
-
-	it("keeps a failure's token and its carried message", () => {
-		expect(
-			nativeAgentInputFailure(
-				new DureBackendRequestError("hmux_capability_missing", "Translated.", {
-					kind: "transport",
-				}),
-			),
-		).toEqual({ code: "hmux_capability_missing", message: "Translated." });
-		expect(
-			nativeAgentInputFailure({ code: "hmux_agent_prompt_refused" }),
-		).toEqual({ code: "hmux_agent_prompt_refused" });
-		expect(nativeAgentInputFailure(new Error(""))).toEqual({
-			code: "agent_runtime_native_input_failed",
-		});
-		expect(nativeAgentInputFailure("boom")).toEqual({
-			code: "agent_runtime_native_input_failed",
-		});
-	});
-
 	it("keys the draft to the pane's Agent and control plane, not one conversation", () => {
 		const agent = {
 			id: "agent-one",

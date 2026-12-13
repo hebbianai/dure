@@ -39,7 +39,8 @@ export interface MessageWindow {
 	missing?: number;
 }
 
-type Listed = Omit<TeamListedConversation, "granted">;
+/** As the host lists it: its key is made where the view reads it. */
+type Listed = Omit<TeamListedConversation, "granted" | "key">;
 
 export interface WorkspaceState {
 	workspace: JoinedWorkspace;

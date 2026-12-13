@@ -1,0 +1,107 @@
+//! A hub that its own process serves from a disposable home.
+
+use std::fs;
+use std::io::{Read, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::UnixStream;
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+use tempfile::TempDir;
+
+use crate::fixture_executable::write_fixture_executable;
+
+/// An owner-only home whose Hmux is a program that always fails.
+pub fn home(prefix: &str) -> TempDir {
+    let home = tempfile::Builder::new()
+        .prefix(prefix)
+        .tempdir_in("/tmp")
+        .unwrap();
+    write_fixture_executable(home.path().join("hmux"), b"#!/bin/sh\nexit 1\n");
+    // The managed runtime accepts only an owner-only discovery root.
+    let discovery = home.path().join("hmux-discovery");
+    fs::create_dir(&discovery).unwrap();
+    for directory in [home.path(), &discovery] {
+        fs::set_permissions(directory, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    home
+}
+
+/// The command that serves `root`, for a test to adjust before [`start`].
+pub fn serve_command(root: &Path) -> Command {
+    let hmux = root.join("hmux");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_dure-control-plane"));
+    command
+        .args(["serve", "--home"])
+        .arg(root)
+        .arg("--hmux-bin")
+        .arg(&hmux)
+        .arg("--hmux-runtime-bin")
+        .arg(&hmux)
+        .arg("--hmux-discovery-root")
+        .arg(root.join("hmux-discovery"))
+        .stdout(Stdio::null())
+        .stderr(Stdio::inherit());
+    command
+}
+
+/// Starts the hub and returns once it has published its descriptor.
+pub fn start(root: &Path, command: &mut Command) -> Child {
+    let mut child = command.spawn().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        if descriptor(root).is_some_and(|descriptor| descriptor["processId"] == child.id()) {
+            return child;
+        }
+        if let Some(status) = child.try_wait().unwrap() {
+            panic!("hub exited before it was ready: {status}");
+        }
+        assert!(
+            Instant::now() < deadline,
+            "hub did not publish its descriptor"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+pub fn descriptor(root: &Path) -> Option<Value> {
+    serde_json::from_slice(&fs::read(root.join("backend/control-plane.json")).ok()?).ok()
+}
+
+/// Sends one request to the hub that serves `root` and returns its response.
+pub fn request(root: &Path, operation: &str, body: Value) -> Value {
+    let descriptor = descriptor(root).unwrap();
+    let mut stream = UnixStream::connect(descriptor["socketPath"].as_str().unwrap()).unwrap();
+    let request = json!({
+        "schemaVersion": 1,
+        "apiVersion": "dure.backend-transport/v1",
+        "kind": "dure.backend.request",
+        "requestId": "served-hub-request",
+        "operation": operation,
+        "expected": {
+            "backendId": descriptor["backendId"],
+            "generation": descriptor["generation"],
+            "protocol": {
+                "minimum": { "major": 1, "minor": 0 },
+                "maximum": { "major": 1, "minor": 0 }
+            },
+            "requiredCapabilities": []
+        },
+        "body": body
+    });
+    stream.write_all(format!("{request}\n").as_bytes()).unwrap();
+    let mut response = String::new();
+    stream.read_to_string(&mut response).unwrap();
+    serde_json::from_str(&response).unwrap()
+}
+
+/// Asks the hub that serves `root` to stop and waits until it has.
+pub fn stop(root: &Path, child: &mut Child) {
+    let body = json!({ "schemaVersion": 2, "mode": "stop" });
+    let response = request(root, "backend.shutdown", body);
+    assert_eq!(response["result"]["status"], "stopping", "{response}");
+    assert!(child.wait().unwrap().success());
+}

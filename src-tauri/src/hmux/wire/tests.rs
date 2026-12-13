@@ -108,6 +108,7 @@ fn runtime_state(attention: AgentRuntimeAttention) -> AgentRuntimeStateDescripto
         turn_completed_count: "3".into(),
         program_status: None,
         background_work: false,
+        scheduled_only: false,
         held_prompts: None,
         turn_failure: None,
         startup_gate: None,
@@ -336,6 +337,21 @@ fn agent_runtime_state_projection_carries_turn_completed_count() {
     let serialized = serde_json::to_value(projected).unwrap();
     assert!(serialized.get("heldPrompts").is_none());
     assert_eq!(serialized["attentionId"], serde_json::Value::Null);
+}
+
+#[test]
+fn agent_runtime_state_projection_says_when_only_scheduled_work_is_left() {
+    for scheduled_only in [true, false] {
+        let projected = project_agent_runtime_state(AgentRuntimeStateDescriptor {
+            activity: AgentRuntimeActivity::Working,
+            background_work: true,
+            scheduled_only,
+            ..runtime_state(AgentRuntimeAttention::None)
+        });
+        let serialized = serde_json::to_value(projected).unwrap();
+        assert_eq!(serialized["backgroundWork"], true);
+        assert_eq!(serialized.get("scheduledOnly").is_some(), scheduled_only);
+    }
 }
 
 #[test]

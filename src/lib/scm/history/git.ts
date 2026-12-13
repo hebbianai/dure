@@ -1,6 +1,7 @@
 import { gitExecLocal, sshExecOnce, hostToOpts, type ExecResult } from "@/lib/ipc";
 import { useStore } from "@/store";
 import { t } from "@/lib/i18n";
+import { errorMessage } from "@/lib/payloadGuards";
 import type { Project } from "@/types";
 import { shellQuote } from "@/lib/platform/shell";
 import {
@@ -12,13 +13,38 @@ import {
   type ProductGitBranches,
 } from "@/lib/scm/history/gitRefs";
 
-/** 프로젝트의 repo에서 git 서브커맨드 실행. 로컬은 git_exec, 원격은 ssh. */
+/** Git was never asked: the connection to the project's SSH Host failed
+ *  before git could run, because the computer is offline, the server is down
+ *  or the Host refused it. `reason` is the backend's own words. */
+export class GitHostUnreachable extends Error {
+  constructor(
+    readonly host: string,
+    readonly reason: string,
+  ) {
+    super(reason);
+    this.name = "GitHostUnreachable";
+  }
+}
+
+/** How the backend words an ssh_exec_once request that reached the Host, or
+ *  never needed it: refused here as too large, or its answer didn't come back
+ *  whole (ssh_exec_timeout, ssh_exec_output_limit). Git may have run, so these
+ *  stay the request's own failure. Any other rejection is the connection. */
+const EXEC_REFUSAL = /\bssh_exec_[a-z_]+/;
+
+/** Runs a git subcommand in the project's repository: locally through
+ *  git_exec, on an SSH Host through ssh. It resolves with git's result, git's
+ *  own failures included, and rejects with GitHostUnreachable when the
+ *  connection to the Host fails before git runs. */
 export async function gitExec(project: Project, args: string[]): Promise<ExecResult> {
   if (project.kind === "ssh") {
     const host = useStore.getState().sshHosts.find((h) => h.id === project.sshHostId);
     if (!host) return { stdout: "", stderr: t("common.sshHostNotFound"), code: -1 };
     const cmd = `git -C ${shellQuote(project.path)} ${args.map(shellQuote).join(" ")}`;
-    return sshExecOnce(hostToOpts(host), cmd);
+    return sshExecOnce(hostToOpts(host), cmd).catch((error: unknown) => {
+      const reason = errorMessage(error);
+      throw EXEC_REFUSAL.test(reason) ? error : new GitHostUnreachable(host.name, reason);
+    });
   }
   return gitExecLocal(project.path, args);
 }

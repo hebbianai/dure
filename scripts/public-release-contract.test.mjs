@@ -51,6 +51,33 @@ test("selects an exact public source and separates emergency beta from full veri
   });
 });
 
+test("follows the newest published release when main's versions are behind it (#1598)", () => {
+  // Main reconciled: its versions already name the newest published release.
+  expect(releaseAdmission({ ...admitted, published: "0.2.28" })).toMatchObject({
+    current: "0.2.28",
+    published: "0.2.28",
+    version: "0.2.29",
+    tag: "v0.2.29",
+  });
+  // Main one release behind: that release's bookkeeping has not landed yet.
+  expect(releaseAdmission({ ...admitted, published: "0.2.29" })).toMatchObject({
+    current: "0.2.28",
+    published: "0.2.29",
+    version: "0.2.30",
+    tag: "v0.2.30",
+  });
+  expect(
+    releaseAdmission({ ...admitted, published: "0.2.29", bumpKind: "minor" })
+      .version,
+  ).toBe("0.3.0");
+  // Main ahead of every published release, or nothing published yet.
+  expect(releaseAdmission({ ...admitted, published: "0.2.27" }).version).toBe("0.2.29");
+  expect(releaseAdmission(admitted)).toMatchObject({ published: null, version: "0.2.29" });
+  expect(() => releaseAdmission({ ...admitted, published: "v0.2.29" })).toThrow(
+    "release_tag_invalid",
+  );
+});
+
 test.each([
   { repository: "example/fork" },
   { event: "pull_request" },

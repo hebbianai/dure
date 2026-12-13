@@ -1379,6 +1379,7 @@ mod tests {
             turn_completed_count: "3".into(),
             program_status: None,
             background_work: false,
+            scheduled_only: false,
             approval_request: None,
             held_prompts: None,
             turn_failure: None,

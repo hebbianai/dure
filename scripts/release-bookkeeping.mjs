@@ -64,6 +64,38 @@ function reservedTagSha(root, remote, tag) {
 	return sha;
 }
 
+/** A release between counts only when the canonical repository has its tag
+ * and its release is published: one that failed or is a draft never was. */
+function publishedBetween(remoteTags, publishedTags) {
+	const published = new Set(publishedTags);
+	return remoteTags.filter((tag) => published.has(tag));
+}
+
+function readPublishedReleaseTags() {
+	return execFileSync(
+		"gh",
+		[
+			"api",
+			"--paginate",
+			`repos/${RELEASE_REPOSITORY}/releases?per_page=100`,
+			"--jq",
+			".[] | select(.draft == false) | .tag_name",
+		],
+		{ encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] },
+	)
+		.split("\n")
+		.filter(Boolean);
+}
+
+/** The canonical repository's version tags; a local or forked tag is none of them. */
+function remoteReleaseTags(root, remote) {
+	return git(root, "ls-remote", "--refs", remote, "refs/tags/v*")
+		.split("\n")
+		.map((line) => line.split("\t")[1] ?? "")
+		.filter((name) => name.startsWith("refs/tags/"))
+		.map((name) => name.slice("refs/tags/".length));
+}
+
 function changedLines(before, after) {
 	const left = before.split("\n");
 	const right = after.split("\n");
@@ -76,6 +108,8 @@ export function runReleaseBookkeeping(
 		cwd = process.cwd(),
 		remote = `https://github.com/${RELEASE_REPOSITORY}.git`,
 		regenerateLocks = regenerateCargoLocks,
+		// The tags of the canonical repository's published (non-draft) releases.
+		publishedReleaseTags = readPublishedReleaseTags,
 		log = console.log,
 	} = {},
 ) {
@@ -93,6 +127,7 @@ export function runReleaseBookkeeping(
 		root,
 		tag,
 		tagSha: reservedTagSha(root, remote, tag),
+		releaseTags: publishedBetween(remoteReleaseTags(root, remote), publishedReleaseTags()),
 	});
 	const description = describeReleaseBookkeeping(plan);
 	if (plan.files.length === 0) {
