@@ -924,23 +924,11 @@ mod tests {
         BackendProfile, ExpectedBackend, ProfileAuth, ProfileEndpoint, ProfileTransport,
         ProfileTrust, ProtocolRange, ProtocolVersion, RuntimeConfig,
     };
-    use std::fs::OpenOptions;
-    use std::io::Write as _;
-    use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+    use dure_backend_client::test_support::write_owner_file;
+    use std::os::unix::fs::PermissionsExt as _;
     use tauri::ipc::InvokeResponseBody;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     use tokio::time::Duration;
-
-    fn write_owner_file(path: &Path, source: &[u8], executable: bool) {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(if executable { 0o700 } else { 0o600 })
-            .open(path)
-            .unwrap();
-        file.write_all(source).unwrap();
-        file.sync_all().unwrap();
-    }
 
     fn selected() -> SelectedProfile {
         SelectedProfile {

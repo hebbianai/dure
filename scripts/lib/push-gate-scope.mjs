@@ -438,6 +438,10 @@ function scopesForKnownPath(path) {
     return ["frontend"];
   }
 
+  // The CLI's SSH reference tests read the backend client's vectors too.
+  if (path.startsWith("crates/dure-app/backend-client/testdata/")) {
+    return ["app-core", "desktop", "frontend", "script-tests"];
+  }
   if (path.startsWith("crates/dure-app/")) {
     const scopes = ["app-core", "desktop", "frontend"];
     if (HMUX_LINKED_DURE_APP_PREFIXES.some((prefix) => path.startsWith(prefix))) {
