@@ -13,8 +13,8 @@ use std::time::{Duration, Instant};
 use dure_team::host::{Answer, Command, Query, Refusal};
 use dure_team::id::{ClientId, KeystoreClass, OrgId, PrincipalId};
 use dure_team::identity::{
-    DeviceCertificate, LogEntry, LogHead, Logs, Lost, Member, MembershipLog, PersonRef, PublicKey,
-    Reader, Seen, WentBack,
+    DeviceCertificate, LogEntry, LogHead, Logs, Lost, Member, PersonRef, PublicKey, Reader, Seen,
+    WentBack,
 };
 use sha2::{Digest, Sha256};
 
@@ -303,6 +303,14 @@ pub enum SendBack {
 }
 
 impl DeviceClient {
+    /// What the person is told about a host that went back, as the newest
+    /// reading decided.
+    pub fn restored(&self, kept: &Kept) -> Result<Option<Restored>, Failed> {
+        let followed = self.followed(kept)?;
+        let restored = lock(&followed).restored().cloned();
+        Ok(restored)
+    }
+
     /// Gives the host back, in order, entries it lost that the last reading
     /// decided to send, at most [`MAX_SEND`] of them, never before the
     /// decision's time. Each entry goes only after the host shows it has the
@@ -313,7 +321,7 @@ impl DeviceClient {
         let followed = self.followed(kept)?;
         let (decision, batch) = {
             let followed = lock(&followed);
-            let Some(sending) = followed.sending() else {
+            let Some(sending) = followed.sending().filter(|s| !s.entries.is_empty()) else {
                 return Ok(SendBack::Done);
             };
             if now < sending.not_before {

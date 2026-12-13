@@ -11,15 +11,17 @@ mod chained;
 mod client;
 mod command;
 pub(crate) mod commands;
-mod held;
 #[cfg(all(test, unix))]
 mod e2e_tests;
+mod held;
 pub(crate) mod hosting;
 mod join;
 mod join_record;
 mod kept_log;
 mod keys;
 mod keystore;
+#[cfg(test)]
+mod log_host;
 mod management;
 mod membership;
 mod membership_changes;
@@ -30,8 +32,6 @@ mod presence;
 mod reading;
 mod record;
 mod seal;
-#[cfg(test)]
-mod log_host;
 #[cfg(test)]
 mod test_host;
 mod watch;

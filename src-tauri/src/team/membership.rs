@@ -72,12 +72,20 @@ pub(super) struct Followed {
     /// How many decisions were made in this process: one sending stops when
     /// a later decision replaced its own.
     decisions: u64,
+    /// The log this app kept did not reach the newest entry the record
+    /// followed when it was read at a start: what a host lost can't be told.
+    kept_short: bool,
 }
 
 impl Followed {
     /// What the newest decision still gives the host back.
     pub(super) fn sending(&self) -> Option<&Sending> {
         self.sending.as_ref()
+    }
+
+    /// What the person is told about a host that went back.
+    pub(super) fn restored(&self) -> Option<&Restored> {
+        self.restored.as_ref()
     }
 
     /// The decision that sends now, or none.
@@ -101,7 +109,7 @@ impl Followed {
                     sending.entries.pop_front();
                 }
             }
-            None => sending.entries.clear(),
+            None => self.sending = None,
         }
     }
 
@@ -156,6 +164,7 @@ impl Followed {
 
     /// The host is not behind: nothing went back, or all of it is back.
     fn caught_up(&mut self) {
+        self.kept_short = false;
         self.own = None;
         self.sending = None;
         self.restored = None;
@@ -431,9 +440,23 @@ impl DeviceClient {
                 ..Asking::default()
             };
             let again = self.read_on(kept, &keys, &mut theirs, Some(keeping), asking)?;
-            // What the host's log is to the one this app kept, before it is
-            // followed in memory (D0 4.1 rule 4).
-            let own = own.get_or_insert_with(|| chain.body.clone());
+            // The log this app kept, as it was before a host that went back
+            // is followed in memory.
+            own.get_or_insert_with(|| chain.body.clone());
+            chain.body.replace_with(their_entries);
+            *log = theirs;
+            read.key_use = heard(read.key_use, again.key_use);
+            read.broken = again.broken;
+            read.beside = again.beside;
+            // The log from its first entry decides, and the proof that came
+            // with it.
+            read.proof = again.proof;
+            read.revoked_broke = again.revoked_broke;
+        }
+        // While a host that went back is followed, every reading asks what its
+        // log is now to the one this app kept (D0 4.1 rule 4): more of it back,
+        // all of it, or another history taken meanwhile.
+        if let Some(own) = own.as_ref() {
             let current = self.current_record(kept)?;
             let progress = &current.joined().progress;
             let me = PersonRef {
@@ -448,18 +471,10 @@ impl DeviceClient {
                 seen: &progress.seen,
                 followed_to: progress.head,
                 own,
-                theirs: &their_entries.entries,
-                beside: &again.beside,
+                theirs: &chain.body.entries,
+                beside: &read.beside,
             };
             decided = Some(compared.decide());
-            chain.body.replace_with(their_entries);
-            *log = theirs;
-            read.key_use = heard(read.key_use, again.key_use);
-            read.broken = again.broken;
-            // The log from its first entry decides, and the proof that came
-            // with it.
-            read.proof = again.proof;
-            read.revoked_broke = again.revoked_broke;
         }
         if read.proof.is_none() && !read.revoked_broke {
             read.proof = proof;
@@ -624,12 +639,18 @@ impl DeviceClient {
         // A host that went back: what this reading decided goes on to be
         // sent and told; one that is no longer behind needs nothing more.
         match decided {
+            _ if !behind => followed.caught_up(),
             Some(decided) => {
                 let host_head = followed.log.head();
                 let delay = start_delay(&joined.device_key, &joined.organization, host_head);
                 followed.decided(decided, || Instant::now() + delay);
             }
-            None if !behind => followed.caught_up(),
+            // Behind, with a kept log that does not reach what the record
+            // followed: what the host lost can't be told, never that nothing
+            // went back.
+            None if followed.kept_short => {
+                followed.decided(Decided::CannotTell, Instant::now);
+            }
             None => {}
         }
         // A log read again may end sooner; it keeps only its own entries.
@@ -908,6 +929,7 @@ impl DeviceClient {
             log = MembershipLog::read_by(joined.person_key, progress.seen.clone());
             followed.kept.body.keep_through(0);
         }
+        followed.kept_short = read.is_err() || !reaches;
         // A stop after the kept log's link was written and before the rest
         // of the record: what the log shows, and its newest entry, are saved
         // at once.
@@ -1079,6 +1101,7 @@ impl DeviceClient {
             sending: None,
             restored: None,
             decisions: 0,
+            kept_short: false,
         }));
         logs.insert(kept.id().to_owned(), Arc::clone(&followed));
         Ok(followed)

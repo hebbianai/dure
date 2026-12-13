@@ -216,8 +216,8 @@ impl DeviceClient {
                     0 => next,
                     _ => items.last().map(|listed| listed.conversation.id.clone()),
                 };
-                let conflicting = self
-                    .keep_conversations(kept, items.iter().map(|listed| &listed.conversation))?;
+                let conflicting =
+                    self.keep_conversations(kept, items.iter().map(|listed| &listed.conversation))?;
                 let items = self.as_held(kept, items, &conflicting)?;
                 Ok(Answered {
                     document: ConversationsRead {
