@@ -3635,6 +3635,7 @@ with open(lock_path, "a+") as lock:
     const events = [
       { cursor: 8, target, actor: "participant-author", kind: { kind: "interaction_opened", interactionId: "message-1" }, recordedAtMs: 1_700 },
       { cursor: 9, target, actor: "participant-coordinator", kind: { kind: "decision_answered", decisionId: "decision-1" }, recordedAtMs: 1_800 },
+      { cursor: 10, target, actor: "participant-author", kind: { kind: "interaction_opened", interactionId: "message-gone" }, recordedAtMs: 1_900 },
     ];
     const delivery = (cursor, state, wake) => ({
       receiptId: `delivery-${cursor}`,
@@ -3650,7 +3651,13 @@ with open(lock_path, "a+") as lock:
     const request = vi.fn(async (_endpoint, operation) => {
       if (operation.method === "dispatch.context.get") return { receipt: context };
       if (operation.method === "interaction.get") {
-        return { apiVersion: "dure.orchestration/v1", method: "interaction.get", receipt: records[operation.body.interactionId] };
+        const record = records[operation.body.interactionId];
+        if (!record) {
+          throw new BackendTransportError("backend_transport_remote_error", {
+            details: { code: "orchestration_record_not_found", disposition: "terminal" },
+          });
+        }
+        return { apiVersion: "dure.orchestration/v1", method: "interaction.get", receipt: record };
       }
       return {
         apiVersion: "dure.orchestration/v1",
@@ -3658,7 +3665,8 @@ with open(lock_path, "a+") as lock:
         receipt: {
           events,
           deliveries,
-          nextCursor: 9,
+          nextCursor: 10,
+          ...(operation.body.selection ? { selection: operation.body.selection } : {}),
           ...(operation.body.acknowledgement
             ? { acknowledgement: { through: 7, delivery: delivery(7, "acknowledged"), idempotent: false } }
             : {}),
@@ -3680,8 +3688,9 @@ with open(lock_path, "a+") as lock:
         events: [
           { cursor: 8, kind: { kind: "interaction_opened", interactionId: "message-1" }, recordedAtMs: 1_700 },
           { cursor: 9, kind: { kind: "decision_answered", decisionId: "decision-1" }, recordedAtMs: 1_800 },
+          { cursor: 10, kind: { kind: "interaction_opened", interactionId: "message-gone" }, recordedAtMs: 1_900 },
         ],
-        nextCursor: 9,
+        nextCursor: 10,
       },
       interactions: [
         {
@@ -3711,6 +3720,10 @@ with open(lock_path, "a+") as lock:
             },
           },
         },
+        {
+          interactionId: "message-gone",
+          error: expect.objectContaining({ remoteCode: "orchestration_record_not_found", disposition: "terminal" }),
+        },
       ],
     };
     expect(compact.structuredContent).toEqual(kept);
@@ -3728,6 +3741,9 @@ with open(lock_path, "a+") as lock:
       receipt: { ...kept.receipt, acknowledgement: { through: 7, idempotent: false } },
     });
     expect(loadCursor(path.join(root, "orchestration/cursors/endpoint-worker.json"))).toBe(7);
+
+    const newest = await read({ compact: true, order: "newest_first" });
+    expect(newest.structuredContent.receipt.selection).toEqual({ order: "newest_first" });
   });
 
   it("publishes the interaction and compact options on the Event read tool", async () => {
