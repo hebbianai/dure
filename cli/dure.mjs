@@ -4799,6 +4799,7 @@ async function main() {
       resolveAgent: resolveReadTarget,
       send: sendText,
       sendExactSession,
+      targetBackend: sendTargetBackend,
       findSuccessor: findAgentSessionSuccessor,
       sendTracked: async (agent, text, opts) => {
         const { sendTrackedMessage } = await import("./lib/tracked-message.mjs");
@@ -4806,12 +4807,8 @@ async function main() {
         const backend = await sendTargetBackend(agent);
         return sendTrackedMessage({ sessionId: typeof agent === "string" ? agent : binding?.sessionId, workspaceId: opts.workspace ?? binding?.workspaceId }, text, { backend, hmuxCommand: hmuxCommand(), title: opts.messageTitle, sender: opts.messageSender });
       },
-      sendDelivery: async (agent) => {
-        const [{ sendTargetDelivery }, { performBackendProfileRequest }] = await Promise.all([
-          import("./lib/send-delivery.mjs"), import("./lib/backend-transport.mjs")]);
-        return sendTargetDelivery({ target: agent, backend: await sendTargetBackend(agent),
-          requestBackend: performBackendProfileRequest });
-      },
+      sendDelivery: async (agent) => (await import("./lib/send-delivery.mjs"))
+        .sendTargetDelivery({ target: agent, backend: await sendTargetBackend(agent) }),
       fail,
     });
   }
