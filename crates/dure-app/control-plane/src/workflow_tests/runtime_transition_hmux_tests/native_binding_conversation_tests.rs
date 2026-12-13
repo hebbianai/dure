@@ -56,6 +56,7 @@ async fn native_binding_follows_a_continued_conversation_uses_real_hmux() {
         conversation_identity,
         expected_observation: None,
         background_work: false,
+        scheduled_only: false,
         startup_gate: None,
     };
     let reporter =
@@ -214,6 +215,7 @@ async fn ensure_late_conversation(bound_conversation: Option<&str>) {
                 }),
                 expected_observation: None,
                 background_work: false,
+                scheduled_only: false,
                 startup_gate: None,
                 turn_failure: None,
                 resolved_startup_gate: None,
@@ -345,6 +347,7 @@ async fn ensure_late_conversation(bound_conversation: Option<&str>) {
                 conversation_identity: None,
                 expected_observation: None,
                 background_work: false,
+                scheduled_only: false,
                 startup_gate: None,
                 turn_failure: None,
                 resolved_startup_gate: None,

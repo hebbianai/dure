@@ -3692,6 +3692,11 @@ pub struct ManagedStopQuiescenceFence {
     /// it need not equal the older output sequence carried by an unchanged
     /// semantic runtime projection.
     observed_through_output_seq: u64,
+    /// The observed turn ended with only scheduled prompts pending, and the
+    /// caller accepts ending the provider that holds them
+    /// (`managed_provider_scheduled_work_stop_v1`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    ends_scheduled_work: bool,
 }
 
 impl ManagedStopQuiescenceFence {
@@ -3704,9 +3709,26 @@ impl ManagedStopQuiescenceFence {
             terminal_epoch: terminal_epoch.into(),
             runtime_revision,
             observed_through_output_seq,
+            ends_scheduled_work: false,
         };
         fence.validate()?;
         Ok(fence)
+    }
+
+    /// The same fence for a turn that ended with only scheduled prompts
+    /// pending, whose caller accepts ending the provider that holds them.
+    /// Hosts without `managed_provider_scheduled_work_stop_v1` refuse it.
+    #[must_use]
+    pub fn ending_scheduled_work(self) -> Self {
+        Self {
+            ends_scheduled_work: true,
+            ..self
+        }
+    }
+
+    #[must_use]
+    pub fn ends_scheduled_work(&self) -> bool {
+        self.ends_scheduled_work
     }
 
     #[must_use]
@@ -6163,6 +6185,7 @@ mod tests {
                 ),
                 expected_observation: None,
                 background_work: false,
+                scheduled_only: false,
                 startup_gate: None,
                 turn_failure: None,
                 resolved_startup_gate: None,
@@ -6283,6 +6306,7 @@ mod tests {
             ),
             expected_observation: None,
             background_work: false,
+            scheduled_only: false,
             startup_gate: None,
             turn_failure: None,
             resolved_startup_gate: None,
@@ -8576,6 +8600,33 @@ mod tests {
         assert_eq!(
             read_managed_stop_request(&mut Cursor::new(quiescent_bytes)).unwrap(),
             quiescent
+        );
+        // Only a fence that ends scheduled work says so; the shape of every
+        // other fence is unchanged.
+        assert!(
+            serde_json::to_value(&quiescent).unwrap()["expectedQuiescence"]
+                .get("endsScheduledWork")
+                .is_none()
+        );
+        let ending = complete
+            .clone()
+            .with_expected_quiescence(
+                ManagedStopQuiescenceFence::new("terminal_1", 5, 13)
+                    .unwrap()
+                    .ending_scheduled_work(),
+            )
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(&ending).unwrap()["expectedQuiescence"]["endsScheduledWork"],
+            true
+        );
+        let mut ending_bytes = Vec::new();
+        write_json_frame(&mut ending_bytes, &ending).unwrap();
+        assert!(
+            read_managed_stop_request(&mut Cursor::new(ending_bytes))
+                .unwrap()
+                .expected_quiescence()
+                .is_some_and(ManagedStopQuiescenceFence::ends_scheduled_work)
         );
 
         let fresh_conversation = ManagedStopConversationFence::new("codex", None).unwrap();
