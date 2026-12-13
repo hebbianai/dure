@@ -363,14 +363,15 @@ Missing, ambiguous, incomplete, or changed lifecycle evidence fails closed.
 
 ## Choose a Run account
 
-A current connected app supplies the selected account for the requested provider,
-including headless Runs. Use `dure run --account ACCOUNT_ID ...` to pin an exact
-app account, or `--account default` for the provider default. A CLI without a
-connected app supporting account selection uses the provider default when the
-option is omitted; an explicit unavailable account fails before launch.
-When the app cannot be reached, an account registered on the backend (`dure
-recovery get PROVIDER` lists them) still starts the Run; an omitted `--account`
-fails before launch, because the app's selected account is unknown.
+Without `--account` a Run, headless or not, uses the provider account selected in
+the app. While the app is closed it uses the account the app last selected, or the
+provider's default login when the app selected none or never ran on this computer.
+A last-selected account that is signed out or no longer on the backend is refused
+by name before anything starts; the Run never moves to another login.
+Use `dure run --account ACCOUNT_ID ...` to pin an exact app account or one
+registered on the backend (`dure recovery get PROVIDER` lists them), also while the
+app is closed, or `--account default` for the provider's default login. An explicit
+unavailable account fails before launch.
 The Run receipt's `plan.request.executionProfile` records the non-secret account
 reference and credential generation. Human output includes `account`; `dure ls`
 shows the account from a current client projection, or `unknown` when unavailable.
@@ -785,8 +786,14 @@ dure client host add --hostname example.com --user ec2-user --identity-file ~/.s
 To tidy a Space, `dure spaces show <space-id>` lists every saved pane with its
 session's `LIVE` state (`alive`, `exited`, `unknown`) and `IDLE` time, including
 panes no window has mounted; `client pane state` answers only mounted panes and
-returns `pane_not_found` for the rest. Close a pane whose session exited with
-`client pane close`, or every such pane in the Space at once:
+returns `pane_not_found` for the rest. Status `detached` is a mounted pane that
+shows no terminal now: it is too small and shows a status card, it is hidden
+behind another tab, Space or window, or its large window has the terminal. That
+says nothing about the session (`dure ls` does), and the actions the pane lists
+need no terminal; `terminal.input` comes back with it.
+`diagnostics.connection` (`--json`) has the connection's last `state`, `reason`
+and `updatedAtMs`, or null when nothing reported one. Close a pane whose session
+exited with `client pane close`, or every such pane in the Space at once:
 
 ```sh
 dure client pane close --space-id <space-id> --exited        # lists them, closes nothing
@@ -931,12 +938,33 @@ ID is not a backend profile ID. The app project ID is never a schedule project s
 `host add` imports an SSH config alias or registers explicit connection fields
 through the same durable Host transaction as the GUI. It creates no session and
 returns the canonical `registration.host.id` for `client pane create --host ID`.
-Repeated identical key/automatic registrations reuse the saved Host. Dure dials
-the Host directly, so an alias that routes through `ProxyJump` or `ProxyCommand`
-is refused with `ssh_config_route_unsupported`; register an address Dure can
-reach directly with `--hostname`/`--port` instead. The Host's key must already be
-in `known_hosts`: if `remote_hmux_host_untrusted` says none is enrolled, connect
-once with the `ssh` command it names and accept the key. The first
+Repeated identical key/automatic registrations reuse the saved Host. A Host
+imported from an alias goes where `ssh <alias>` goes. OpenSSH resolves its
+address, account and route (`ProxyJump` hops or `ProxyCommand`) each time Dure
+connects, `Match` and wildcard blocks included. The Host is saved with the
+address, port and user OpenSSH names. When the SSH config later leads to another
+address of the same server, a Host that logs in with an agent or key follows it:
+the user must be the same, and the server must present the host key it presented
+where the Host was saved (two cloned servers with one host key can't be told
+apart). Anything else, and every change for a Host with a saved password, is
+refused until the person opens the Host in Dure, checks the new address and
+saves it. That includes another `HostKeyAlias` at the same address. A change of
+only the jump host is not noticed when both servers' keys are trusted under the
+same known_hosts name; give each server its own `HostKeyAlias` there. The jump hosts Dure starts must already be in
+`known_hosts`, and nothing prompts. A `ProxyCommand` runs as
+written, so for that route the endpoint's own pinned key is the guarantee.
+Every connection checks the endpoint's key against `known_hosts`, under the
+alias's `HostKeyAlias` when it sets one. An alias OpenSSH cannot resolve, or
+one that goes through a proxy where the app cannot follow it (Windows for now),
+is refused with `ssh_config_route_unavailable` or `ssh_config_route_unsupported`;
+register an address Dure can reach directly with `--hostname`/`--port` instead.
+`remote_hmux_host_untrusted` says why no key is trusted and what to do: usually
+connect once with the `ssh` command it names, check the key and accept it. Dure
+reads the known_hosts files OpenSSH reads for that Host, and honors revoked
+keys. It cannot check host certificates, so a Host trusted only through
+`@cert-authority` also needs its own key enrolled. A Host whose alias is gone
+from the SSH config is refused when the alias's own name would lead to another
+address, port or user than the saved ones. The first
 terminal creation provisions a missing remote Hmux before requesting a session;
 installation errors are returned without creating a pane.
 `pane move` uses the same transaction as the pane menu’s **Move to Space** and

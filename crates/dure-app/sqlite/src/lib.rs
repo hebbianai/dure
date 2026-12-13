@@ -46,6 +46,7 @@ mod agent_runtime_removal;
 mod agent_runtime_transition;
 mod agent_spawn;
 mod agent_timeline;
+mod app_selected_accounts;
 mod browser_profiles;
 mod checkpoint_bindings;
 mod checkpoints;
@@ -86,7 +87,8 @@ pub use orchestration::{
     OrchestrationDispatchContextResolutionV1, OrchestrationDispatchGenerationV1,
     OrchestrationDispatchSessionInspectionReceiptV1, OrchestrationDispatchSessionRebindReceiptV1,
     OrchestrationDispatchSessionRebindRequestV1, OrchestrationManagedCreateKeyStateV1,
-    session_identity as orchestration_session_identity, wake_retries::QueuedOrchestrationWakeV1,
+    session_identity as orchestration_session_identity, wake_messages::WokenInteractionV1,
+    wake_retries::QueuedOrchestrationWakeV1,
 };
 
 /// A bounded SQLite pool implementing the durable domain-store port.
@@ -308,6 +310,15 @@ impl SqliteDomainStore {
             limit,
         )
         .await
+    }
+
+    /// The Messages of the wake whose prompt names `reference`, oldest first;
+    /// none when no one delivery has it.
+    pub async fn orchestration_wake_messages(
+        &self,
+        reference: &str,
+    ) -> Result<Vec<WokenInteractionV1>, DomainStoreErrorV1> {
+        orchestration::wake_messages::read(&self.pool, reference).await
     }
 
     /// Records that the Host held a delivery's wake at a provider limit,

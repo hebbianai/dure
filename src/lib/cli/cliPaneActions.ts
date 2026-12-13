@@ -1,5 +1,6 @@
 import { unmountedPaneActionRefusal } from "@/lib/workspace/pane/paneAction";
 import {
+	type PaneActionSnapshot,
 	paneActionSnapshot,
 	preparePaneAction,
 } from "@/lib/workspace/pane/paneActionRegistry";
@@ -23,7 +24,19 @@ export interface CliPaneActionDependencies {
 	delay(milliseconds: number): Promise<void>;
 }
 
+const DETACHED_GRACE_MS = 450;
 const NOT_MOUNTED_GRACE_MS = 900;
+
+/** How long this window leaves the request to a window that can say more. Two
+ * windows can hold one Space: the pane may be detached here and attached
+ * there. `undefined` leaves it to the other windows for good. */
+function answerGraceMs(
+	snapshot: PaneActionSnapshot | undefined,
+	fallbackWindow: boolean,
+): number | undefined {
+	if (!snapshot) return fallbackWindow ? NOT_MOUNTED_GRACE_MS : undefined;
+	return snapshot.status === "detached" ? DETACHED_GRACE_MS : 0;
+}
 
 function notMountedPayload(paneId: string, mutation = false) {
 	return {
@@ -41,8 +54,9 @@ function notMountedPayload(paneId: string, mutation = false) {
 }
 
 /** Every window receives the request; the one whose registry holds the pane
- * claims immediately, and the main window claims late only to turn silence
- * into a typed not-found instead of a transport timeout. */
+ * claims immediately, one that holds it with nothing attached claims later,
+ * and the main window claims last only to turn silence into a typed not-found
+ * instead of a transport timeout. */
 export async function dispatchCliPaneActionRequest(
 	request: CliPaneActionRequest,
 	dependencies: CliPaneActionDependencies,
@@ -67,20 +81,24 @@ export async function dispatchCliPaneActionRequest(
 		return true;
 	}
 
-	let snapshot = paneActionSnapshot(paneId);
-	if (!snapshot) {
-		if (!dependencies.isFallbackWindow()) return true;
-		await dependencies.delay(NOT_MOUNTED_GRACE_MS);
+	let snapshot: PaneActionSnapshot | undefined;
+	// The pane can mount, attach or close during a wait, so read it again after.
+	for (let waitedMs = 0; ; ) {
 		snapshot = paneActionSnapshot(paneId);
-		if (!snapshot) {
-			if (!(await dependencies.claim(reqId))) return true;
-			await dependencies.complete(
-				reqId,
-				notMountedPayload(paneId, action === "pane.act"),
-				action,
-			);
-			return true;
-		}
+		const graceMs = answerGraceMs(snapshot, dependencies.isFallbackWindow());
+		if (graceMs === undefined) return true;
+		if (waitedMs >= graceMs) break;
+		await dependencies.delay(graceMs - waitedMs);
+		waitedMs = graceMs;
+	}
+	if (!snapshot) {
+		if (!(await dependencies.claim(reqId))) return true;
+		await dependencies.complete(
+			reqId,
+			notMountedPayload(paneId, action === "pane.act"),
+			action,
+		);
+		return true;
 	}
 
 	if (action === "pane.state") {

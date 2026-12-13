@@ -2,6 +2,7 @@
 
 import { fireEvent } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
+import { clearHmuxPaneHealth, publishHmuxPaneHealthObservation } from "@/lib/terminal/hmuxPaneHealthStore";
 import { terminalInputLatency } from "@/lib/terminal/interaction/terminalInputLatency";
 import { installTerminalReplacementInput } from "@/lib/terminal/interaction/terminalReplacementInput";
 import { readCliPaneDiagnostics } from "./cliPaneDiagnostics";
@@ -80,6 +81,30 @@ it.each(["agent:agent-1", "slot", "launcher:previous", "term:previous"])("expose
 	expect(readCliPaneDiagnostics(paneId).activity).toBeNull();
 	state.panes.length = 0;
 	expect(readCliPaneDiagnostics(paneId).activity).toBeNull();
+});
+
+it("reports the connection health of the pane in its own Space", () => {
+	const pane = { id: "slot", params: {}, api: { component: "agent", getParameters: () => pane.params } };
+	state.panes.push(pane);
+	expect(readCliPaneDiagnostics("slot").connection).toBeNull();
+	try {
+		publishHmuxPaneHealthObservation("desk-2:slot", { kind: "connection", state: "error" });
+		publishHmuxPaneHealthObservation("desk-1:slot", {
+			kind: "connection", state: "recovering", reason: "automatic_reboot_recovery",
+		}, 1_700_000_000_000);
+		expect(readCliPaneDiagnostics("slot").connection).toEqual({
+			state: "recovering", reason: "automatic_reboot_recovery", updatedAtMs: 1_700_000_000_000,
+		});
+		publishHmuxPaneHealthObservation("desk-1:slot", {
+			kind: "frame_presented", terminalEpoch: "epoch-1", sequence: "1",
+		}, 1_700_000_001_000);
+		expect(readCliPaneDiagnostics("slot").connection).toEqual({
+			state: "live", reason: null, updatedAtMs: 1_700_000_001_000,
+		});
+	} finally {
+		clearHmuxPaneHealth("desk-1:slot");
+		clearHmuxPaneHealth("desk-2:slot");
+	}
 });
 
 it("bounds event history and releases observation with the textarea attachment", () => {

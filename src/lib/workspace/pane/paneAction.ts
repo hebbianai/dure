@@ -20,6 +20,26 @@ export function unmountedPaneActionRefusal(paneId: string): PaneActionRefusal {
 	};
 }
 
+/** A mounted pane that has no handler for this action now. */
+export function unavailablePaneActionRefusal(
+	paneId: string,
+	action: string,
+	pane: { readonly available: readonly string[]; readonly detached: boolean },
+): PaneActionRefusal {
+	const offered = pane.available.length
+		? `available actions: ${pane.available.join(", ")}`
+		: "the pane currently offers no actions";
+	return {
+		code: "pane_action_unavailable",
+		message: `pane ${paneId} does not offer action ${action}`,
+		retryable: false,
+		execution: "not_started",
+		nextAction: pane.detached
+			? `${offered}. The pane is detached: if the action needs its terminal, make the pane larger, show it or close its large window, then retry with a new idempotency key.`
+			: offered,
+	};
+}
+
 interface PaneActionParameter {
 	readonly type: "string" | "number" | "integer" | "boolean";
 	readonly minimum?: number;

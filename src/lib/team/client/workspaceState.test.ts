@@ -37,7 +37,11 @@ function workspace(): WorkspaceState {
 		{ read: "conversations", replace: true },
 	);
 	state = withAnswer(state, { answer: "messages", messages: [message(1, { replies: 1 }), message(2)], more: false }, { read: "timeline", conversation: "c", range: "latest" });
-	return withAnswer(state, { answer: "members", members: ["mina", "ray"] }, { read: "members", conversation: "c" });
+	return withAnswer(
+		state,
+		{ answer: "channel_members", members: ["mina", "ray"] },
+		{ read: "channel_members", conversation: "c" },
+	);
 }
 
 const watched = (events: TeamEvent[], gap = false) => ({ gap, events });
@@ -199,6 +203,41 @@ describe("applyWatched", () => {
 		);
 		expect(state.timelines.get("c")?.messages).toMatchObject([{ seq: 2, reactions: [{ emoji: "👍" }] }]);
 		expect(state.members.get("c")).toEqual(["mina", "zoe"]);
+	});
+
+	it("keeps whether the host has more members to list than its page held, as of the last read", () => {
+		const asked = { read: "channel_members", conversation: "c" } as const;
+		const paged = withAnswer(workspace(), { answer: "channel_members", members: ["mina"], next: "mina" }, asked);
+		expect(paged.members.get("c")).toEqual(["mina"]);
+		expect(paged.moreMembers.get("c")).toBe("mina");
+		const whole = withAnswer(paged, { answer: "channel_members", members: ["mina", "ray"] }, asked);
+		expect(whole.members.get("c")).toEqual(["mina", "ray"]);
+		expect(whole.moreMembers.has("c")).toBe(false);
+		// Another answer to the members read changes nothing.
+		expect(withAnswer(paged, { answer: "granted", actions: [] }, asked)).toBe(paged);
+	});
+
+	it("adds a further page of members to the list it goes on from, naming nobody twice", () => {
+		const first = { read: "channel_members", conversation: "c" } as const;
+		const paged = withAnswer(workspace(), { answer: "channel_members", members: ["mina"], next: "mina" }, first);
+		// Someone of a later page entered before that page was read.
+		const entered = applyWatched(paged, watched([{ event: "entered", conversation: "c", principal: "ray" }]));
+		const page = { answer: "channel_members", members: ["ray", "theo"], next: "theo" } as const;
+		const more = withAnswer(entered, page, { ...first, after: "mina" });
+		expect(more.members.get("c")).toEqual(["mina", "ray", "theo"]);
+		expect(more.moreMembers.get("c")).toBe("theo");
+		const whole = withAnswer(more, { answer: "channel_members", members: ["zoe"] }, { ...first, after: "theo" });
+		expect(whole.members.get("c")).toEqual(["mina", "ray", "theo", "zoe"]);
+		expect(whole.moreMembers.has("c")).toBe(false);
+	});
+
+	it("passes over a further page the list no longer goes on from", () => {
+		const first = { read: "channel_members", conversation: "c" } as const;
+		const paged = withAnswer(workspace(), { answer: "channel_members", members: ["mina"], next: "mina" }, first);
+		const page = { answer: "channel_members", members: ["zoe"] } as const;
+		expect(withAnswer(paged, page, { ...first, after: "ray" })).toBe(paged);
+		const whole = withAnswer(workspace(), { answer: "channel_members", members: ["mina", "ray"] }, first);
+		expect(withAnswer(whole, page, { ...first, after: "mina" })).toBe(whole);
 	});
 
 	it("asks for the list again when the person enters or leaves, passes over what it does not know, and marks a gap stale", () => {

@@ -32,7 +32,7 @@ const operations = {
     properties: {}, required: [], args: () => ["observe"], readOnly: true,
   },
   app_pane_state: {
-    description: "Read one mounted Dure pane: status, diagnostics, available actions, parameter choices, current settings and disabled reasons. Use exact pane IDs from app_observe.",
+    description: "Read one mounted Dure pane: status, diagnostics, available actions, parameter choices, current settings and disabled reasons. Status detached means the pane shows no terminal now (too small, hidden or open in its large window), not that its session ended. Use exact pane IDs from app_observe.",
     properties: { paneId: id }, required: ["paneId"],
     args: ({ paneId }) => ["pane", "state", paneId], readOnly: true,
   },

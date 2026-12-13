@@ -17,7 +17,7 @@ import {
 } from "./lib/release-candidate.mjs";
 import {
   ciEvidenceGaps,
-  exactSuccessfulCiRuns,
+  exactCiEvidenceRuns,
   normalizeFullCommitSha,
 } from "./lib/release-gate.mjs";
 import {
@@ -228,11 +228,10 @@ function exactCi(sha) {
       "headSha,status,conclusion,databaseId,event,headBranch",
     ),
   );
-  // Any successful exact push or dispatch run may carry the evidence; a
-  // documentation-only push run for the same commit concludes success with its
-  // code jobs skipped, and a pull request run checked a merge commit.
+  // Any of these runs may carry the evidence; one can conclude success with its
+  // code jobs skipped, as a documentation-only push run does.
   const observed = [];
-  for (const candidate of exactSuccessfulCiRuns(sha, runs)) {
+  for (const candidate of exactCiEvidenceRuns(sha, runs)) {
     assert(
       Number.isSafeInteger(candidate.databaseId) && candidate.databaseId > 0,
       "release_exact_ci_run_id_invalid",

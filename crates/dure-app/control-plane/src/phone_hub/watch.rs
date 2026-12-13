@@ -57,13 +57,14 @@ const SIGN_OUT_GRACE_MS: u64 = 45_000;
 /// The probe of the shell an agent was started from.
 const SHELL_PROBE_BUDGET_MS: &str = "2000";
 
-type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
+pub(super) type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
 
 /// The watch's reader of the Host pass.
 pub(crate) struct AlertWatch {
     /// Whether the watch may run: always in a backend, off in tests of what
     /// the hub does while it does not.
     on: bool,
+    now_ms: Clock,
     /// Whether it runs in this pass.
     runs: bool,
     /// The task has not ended the last pass it was told.
@@ -158,15 +159,19 @@ impl Shown {
 }
 
 impl Alerting {
-    /// Whether a paired phone takes alerts this computer can send. A
-    /// phone's subscription is kept even when no push service took it, and
-    /// with no service nothing the watch raised would go out.
-    fn reaches_a_phone(&self) -> bool {
-        self.push.configured()
-            && self
-                .registry
-                .load()
-                .is_ok_and(|devices| devices.iter().any(|device| device.push.is_some()))
+    /// Whether a paired phone takes alerts this computer can send: the push
+    /// service took it. A phone's subscription is kept without that, and the
+    /// service is asked again about it here, at the pass's pace.
+    fn reaches_a_phone(&self, clock: &Clock) -> bool {
+        if !self.push.configured() {
+            return false;
+        }
+        let Ok(phones) = self.registry.load() else {
+            return false;
+        };
+        self.registrations
+            .ask(&self.registry, &self.push, &phones, clock);
+        phones.iter().any(|phone| phone.alerted().is_some())
     }
 }
 
@@ -182,7 +187,7 @@ impl AlertWatch {
         let watch = Watch {
             store: Arc::clone(&state.store),
             hmux: state.hmux_identity.clone(),
-            now_ms,
+            now_ms: Arc::clone(&now_ms),
             alerting: None,
             pass: WatchPass::default(),
             signing_out: HashMap::new(),
@@ -192,6 +197,7 @@ impl AlertWatch {
         tokio::spawn(watch.run(heard));
         Self {
             on,
+            now_ms,
             runs: false,
             behind,
             told,
@@ -220,7 +226,7 @@ impl HostReader for AlertWatch {
             .on
             .then(|| state.phone_hub.alerting())
             .flatten()
-            .filter(Alerting::reaches_a_phone);
+            .filter(|alerting| alerting.reaches_a_phone(&self.now_ms));
         self.runs = alerting.is_some();
         self.behind.store(self.runs, Ordering::Release);
         let _ = self.told.send(Told::Begin(alerting));

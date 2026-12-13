@@ -9,6 +9,8 @@ mod app_channel;
 mod worktree_release;
 #[cfg(windows)]
 mod app_home;
+#[cfg(all(test, windows))]
+mod test_environment;
 #[cfg(windows)]
 mod codex_trust;
 #[cfg(windows)]
@@ -35,6 +37,11 @@ mod git_availability;
 mod git_repository;
 #[cfg(windows)]
 mod hardware_profile;
+/// The Hmux wire both crate roots share, at the path `lib.rs` gives it.
+#[cfg(windows)]
+mod hmux {
+    pub(crate) mod wire;
+}
 #[cfg(windows)]
 mod hmux_exact_termination;
 #[cfg(windows)]

@@ -284,13 +284,13 @@ fn a_fresh_brief_waits_for_a_dialog_the_program_reports_open() {
 }
 
 /// The person's keys that answer a dialog the program reports open (an arrow
-/// choosing an option, then a bare Enter) begin no conversation. Where the
-/// provider reports its turns, a fresh brief waiting out that dialog keeps
-/// its one attempt and is admitted once the program rests. Where only the
-/// agent's process is observed, the Enter becomes the runtime's working
-/// state, as before, and refuses the brief at once instead of leaving it to
-/// wait out its budget. Text the person types is a conversation the brief no
-/// longer starts.
+/// choosing an option, then a bare Enter, or the option's digit alone) begin
+/// no conversation. Where the provider reports its turns, a fresh brief
+/// waiting out that dialog keeps its one attempt and is admitted once the
+/// program rests. Where only the agent's process is observed, the answer
+/// becomes the runtime's working state, as before, and refuses the brief at
+/// once instead of leaving it to wait out its budget. Text the person types
+/// past one character is a conversation the brief no longer starts.
 #[test]
 fn keys_answering_a_reported_dialog_keep_a_fresh_brief_waiting_where_turns_are_reported() {
     let provider_ready = || {
@@ -358,10 +358,25 @@ fn keys_answering_a_reported_dialog_keep_a_fresh_brief_waiting_where_turns_are_r
             "{target:?}"
         );
 
+        let (mut digit, target) = start();
+        digit
+            .record_controller_draft_edit(
+                ControllerDraftEdit::inserted("2"),
+                ProgramStatusRead::Settled,
+            )
+            .unwrap();
+        assert_eq!(
+            digit.agent_prompt_admission(&target),
+            after_enter,
+            "{target:?}: the digit that answers the dialog"
+        );
+        program_reports(&mut digit, "idle");
+        assert_eq!(digit.agent_prompt_admission(&target), at_rest, "{target:?}");
+
         let (mut typed, target) = start();
         typed
             .record_controller_draft_edit(
-                ControllerDraftEdit::inserted("x"),
+                ControllerDraftEdit::inserted("xy"),
                 ProgramStatusRead::Settled,
             )
             .unwrap();
