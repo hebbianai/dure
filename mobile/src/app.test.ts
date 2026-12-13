@@ -1655,9 +1655,9 @@ describe("전체 세션 화면", () => {
     localStorage.setItem("dure.homeView.v1", JSON.stringify({ groupBy: "space", visibleFields: ["machine"] }));
     const root = await openAllSessions();
 
-    // 기계 이름은 줄 안의 mono 칸에 있다. 이 화면이 다른 두 목록 화면과 같은
+    // 기계 이름은 줄 안의 글자 칸에 있다. 이 화면이 다른 두 목록 화면과 같은
     // 줄 모양을 쓰게 되면서 자리가 바뀌었다 — 말하는 것은 그대로다.
-    const labels = [...root.querySelectorAll(".list__open .session-row__mono")].map(
+    const labels = [...root.querySelectorAll(".list__open .session-row__text")].map(
       (node) => node.textContent,
     );
     expect(labels.some((text) => text?.startsWith("가 서버"))).toBe(true);

@@ -606,7 +606,7 @@ describe("the chat view", () => {
     });
     controller?.observe(asking);
     const card = container.querySelector<HTMLElement>(".chat__approval");
-    expect(card?.hidden).toBe(false);
+    expect([card?.hidden, card?.dataset.request]).toEqual([false, expect.stringContaining("attention-3")]);
     expect(card?.querySelector(".chat__approval-summary")?.textContent).toBe("cargo test");
     expect(container.querySelector<HTMLElement>(".chat__attention")?.hidden).toBe(true);
     const labels = [...(card?.querySelectorAll(".chat__approval-action") ?? [])].map((button) => button.textContent);
@@ -617,10 +617,29 @@ describe("the chat view", () => {
     card?.querySelector<HTMLButtonElement>(".chat__approval-action--primary")?.click();
     card?.querySelector<HTMLButtonElement>(".chat__approval-action--primary")?.click();
     expect(answerApproval).toHaveBeenCalledTimes(1);
-    expect(answerApproval).toHaveBeenCalledWith("attention-3", "approve", "terminal-1");
+    expect(answerApproval).toHaveBeenCalledWith("attention-3", "approve", "terminal-1", { scope: "once", partial: true });
     answers.shift()?.({ state: "written_to_pty", record_id: "r-9" });
     await vi.advanceTimersByTimeAsync(0);
     expect(container.querySelector<HTMLElement>(".chat__approval")?.hidden).toBe(true);
+  });
+
+  it("reads another request from its first line, and keeps the place in one", () => {
+    const { container } = open({ answerApproval: vi.fn() });
+    const ask = (attentionId: string) =>
+      controller?.observe(
+        runtime({
+          attention: "approval_required",
+          attentionId,
+          approvalRequest: { toolName: "Bash", choices: ["approve", "deny"], dialogName: "approve Bash: ls" },
+        }),
+      );
+    const card = container.querySelector<HTMLElement>(".chat__approval")!;
+    ask("attention-3");
+    card.scrollTop = 80;
+    ask("attention-3");
+    expect(card.scrollTop).toBe(80);
+    ask("attention-4");
+    expect(card.scrollTop).toBe(0);
   });
 
   it("takes no press meant for the request that stood there before", async () => {
@@ -722,7 +741,7 @@ describe("the chat view", () => {
     const problem = container.querySelector<HTMLElement>(".chat__approval-problem");
     expect(problem?.hidden).toBe(false);
     expect(problem?.textContent).toBe(t("chat.approval.changed"));
-    container.querySelector<HTMLButtonElement>(".chat__approval-terminal")?.click();
+    container.querySelector<HTMLButtonElement>(".approval-unshown")?.click();
     expect(options.openTerminal).toHaveBeenCalled();
   });
 

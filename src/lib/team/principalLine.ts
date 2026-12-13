@@ -7,6 +7,9 @@ import {
 	type TeamPrincipal,
 } from "@/lib/team/teamModel";
 
+/** A name as a sentence says it: "Someone" until it is known. */
+export const nameInWords = (name: string | undefined): string => name ?? t("team.someone");
+
 /** "Your agent" or "Mina's agent" for an agent; nothing for a person. */
 export function teamPrincipalLine(
 	snapshot: Pick<TeamChannelsSnapshot, "directory" | "viewer">,
@@ -16,7 +19,7 @@ export function teamPrincipalLine(
 	return principal.owner === snapshot.viewer
 		? t("team.agent.yours")
 		: t("team.agent.of", {
-				owner: principalName(snapshot.directory, principal.owner),
+				owner: nameInWords(principalName(snapshot.directory, principal.owner)),
 			});
 }
 
@@ -26,7 +29,7 @@ export function principalNames(
 	ids: readonly PrincipalId[],
 ): string {
 	return ids
-		.map((id) => principalName(directory, id))
+		.map((id) => nameInWords(principalName(directory, id)))
 		.join(t("team.list.separator"));
 }
 

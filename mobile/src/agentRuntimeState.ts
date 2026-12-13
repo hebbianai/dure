@@ -199,6 +199,7 @@ function parseApprovalRequest(value: unknown): AgentApprovalRequest | undefined 
     summary: value.summary,
     choices: value.choices,
     dialogName: value.dialog_name,
+    whole: value.whole,
   });
 }
 

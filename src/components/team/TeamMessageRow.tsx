@@ -10,6 +10,7 @@ import {
 	Reactions,
 	ThreadLine,
 } from "@/components/team/TeamMessageParts";
+import { TeamName } from "@/components/team/TeamName";
 import { TeamInlineNotice } from "@/components/team/TeamNotice";
 import { TeamQuestion } from "@/components/team/TeamQuestion";
 import { TeamUnsentChangeLine } from "@/components/team/TeamUnsent";
@@ -175,7 +176,7 @@ export function TeamMessageRow({
 			{!grouped && (
 				<header className="col-start-2 flex h-6 min-w-0 items-baseline gap-1.5 pt-0.5">
 					<span className="truncate text-xs font-medium text-foreground">
-						{author?.name ?? message.author}
+						<TeamName name={author?.name} />
 					</span>
 					{line && <span className="shrink-0 truncate text-meta text-muted-foreground">{line}</span>}
 					{message.onBehalfOf && message.onBehalfOf.length > 0 && (

@@ -130,6 +130,7 @@ pub(crate) async fn invoke(
                         .observe_registered_logins(
                             &request.provider_id,
                             &observed,
+                            request.observe_logins.then_some(signed_out.as_slice()),
                             now_ms().map_err(|_| "provider_recovery_clock_unavailable")?,
                         )
                         .await,

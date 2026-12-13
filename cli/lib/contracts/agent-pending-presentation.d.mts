@@ -13,12 +13,18 @@ export interface PendingPermissionPresentation {
   description?: string;
   blockedPath?: string;
   decisionReason?: string;
+  /** These texts and the request's `input` say everything that Allow allows.
+   * A backend that predates this never says it. */
+  whole?: true;
+  /** Allow holds until the turn ends. Without it, Allow is for this once. */
+  allowScope?: "turn";
 }
 
 export type PendingQuestionSelections = Record<number, ReadonlySet<number>>;
 export type PendingQuestionOtherAnswers = Record<number, string>;
 
 export function parsePendingPermissionPresentation(payload: unknown): PendingPermissionPresentation;
+export function isPendingPlanApproval(payload: unknown): boolean;
 export function parsePendingQuestions(payload: unknown): PendingQuestionPresentation[] | undefined;
 export function buildPendingQuestionAnswers(
   questions: readonly PendingQuestionPresentation[],

@@ -170,3 +170,27 @@ fn every_provider_lists_a_conversation_alike_locally_and_over_ssh() {
         );
     }
 }
+
+#[test]
+fn a_long_message_titles_its_conversation_alike_locally_and_over_ssh() {
+    let temporary = tempfile::tempdir().unwrap();
+    let home = temporary.path();
+    let cwd = home.join("workspace");
+    fs::create_dir_all(&cwd).unwrap();
+    let message = format!("[dure send · from lead] Check the links.\n\n{}", "긴 설명 ".repeat(600));
+    let rollout = home.join(".codex/sessions/2026/12/13/rollout-long.jsonl");
+    fs::create_dir_all(rollout.parent().unwrap()).unwrap();
+    fs::write(
+        &rollout,
+        jsonl([
+            json!({"type": "session_meta", "payload": {"id": "codex-long", "cwd": cwd}}),
+            json!({"type": "event_msg", "payload": {"type": "user_message", "message": message}}),
+        ]),
+    )
+    .unwrap();
+    let listed = local(home, &cwd, "codex");
+    assert_eq!(listed, remote(home, &cwd, "codex"));
+    // Its lines stay apart for the app, and the header is whole.
+    assert_eq!(listed[0].title.chars().count(), MAX_TITLE_CHARS);
+    assert!(listed[0].title.starts_with("[dure send · from lead] Check the links.\n\n"));
+}

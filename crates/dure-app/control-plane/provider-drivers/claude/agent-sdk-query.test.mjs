@@ -8,6 +8,7 @@ import { PassThrough } from "node:stream";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { createClaudeQueryInteractionBroker } from "./agent-sdk-interactions.mjs";
 import {
 	createClaudeAgentSdkQueryFactory,
 	providerPermissionModeEvidence,
@@ -969,6 +970,35 @@ test("a plan larger than one tool input still reaches the approval request", asy
 	await turn;
 	assert.deepEqual(observed.interactionResults[0], { behavior: "allow" });
 	await controller.close();
+});
+
+test("a permission request says that it is whole, unless a plan is only named", async () => {
+	const requests = [];
+	const broker = createClaudeQueryInteractionBroker({
+		activeTurn: () => ({ clientMessageId: "message-1" }),
+		emit: (kind, payload) => {
+			if (kind === "interaction_requested") requests.push(payload);
+		},
+		identity: { queryEpoch: "1", runtimeGeneration: "1" },
+	});
+	const answers = [
+		["Bash", { command: "ls" }],
+		["ExitPlanMode", { plan: "# Plan" }],
+		["ExitPlanMode", { planFilePath: "/workspace/plan.md" }],
+	].map(([toolName, input], index) =>
+		broker.canUseTool(toolName, input, {
+			requestId: `request-${index}`,
+			signal: new AbortController().signal,
+			toolUseID: `tool-${index}`,
+		}),
+	);
+	await waitForCondition(() => requests.length === answers.length);
+	assert.deepEqual(
+		requests.map(({ presentation }) => presentation.whole),
+		[true, true, false],
+	);
+	broker.cancelAll("test_over");
+	await Promise.allSettled(answers);
 });
 
 test("an approved plan reports the permission mode Claude continues in", async () => {

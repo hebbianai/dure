@@ -15,6 +15,7 @@ mod line_steps;
 mod shown_prompt;
 mod startup_gate;
 mod turn_failure;
+mod turnless_submit;
 
 use super::*;
 use crate::local_protocol::{ScreenSnapshotProfile, WorkingDirectorySource};
@@ -2634,7 +2635,7 @@ fn combined_state_and_identity_report_rolls_back_on_late_failure() {
     );
     assert!(
         !replay
-            .accepted_turn_completion_ids
+            .accepted_turn_completions
             .contains("turn-before-failure")
     );
 }

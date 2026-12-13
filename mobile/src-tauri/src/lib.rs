@@ -15,6 +15,7 @@
 /// Run by the iOS notification service extension; tested everywhere.
 #[cfg(any(target_os = "ios", test))]
 mod alert_content;
+mod alert_line;
 pub mod attach;
 pub mod catalog;
 pub mod census;

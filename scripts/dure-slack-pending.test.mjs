@@ -134,9 +134,10 @@ test("another teammate may answer and the core decides a stale concurrent answer
 
 test("permissions use the provider's existing allow/deny path and actual failed attempts are not replayed", async (t) => {
   const f = await fixture(t, { ...pending, request: { ...pending.request, kind: "permission", payload: {
-    toolName: "Read", input: { file_path: "README.md" }, presentation: { title: "Read README.md", description: "Read the project instructions" },
+    toolName: "Read", input: { file_path: "README.md" }, presentation: { title: "Read README.md", description: "Read the project instructions", whole: true },
   } } });
   assert.match(f.calls.writes[0].text, /README.md/);
+  assert.deepEqual(f.calls.writes[0].blocks.at(-1).elements.map((element) => element.text.text), ["Deny", "Allow once"]);
   f.state.outcome = "uncertain";
   const original = f.action("allow");
   f.bridge.interact(original);
@@ -153,6 +154,133 @@ test("permissions use the provider's existing allow/deny path and actual failed 
   const answers = f.calls.backend.filter((call) => call.operation === "agent_conversation.answer_pending");
   assert.deepEqual(answers.map((call) => call.body.answer), [{ decision: "allow" }, { decision: "deny" }]);
   assert.deepEqual(Object.values(f.journal.data.inbox).map((entry) => entry.state), ["failed", "delivered"]);
+});
+
+test("a long request is posted whole and unfolded, above its answers", async (t) => {
+  const command = Array.from({ length: 400 }, (_, line) => `echo ${line + 1}`).join("\n");
+  const f = await fixture(t, { ...pending, request: { ...pending.request, kind: "permission", payload: { toolName: "Bash", input: { command }, presentation: { whole: true } } } });
+  const { blocks } = f.calls.writes[0];
+  const text = blocks.slice(0, -1);
+  assert.ok(text.length > 1);
+  assert.ok(text.every((block) => block.type === "section" && block.expand === true));
+  assert.ok(text.map((block) => block.text.text).join("").includes(JSON.stringify(command)));
+  assert.equal(blocks.at(-1).type, "actions");
+});
+
+const permission = (payload) => ({ ...pending, request: { ...pending.request, kind: "permission", payload } });
+const answersOffered = (f) => f.calls.writes.at(-1).blocks.flatMap((block) => block.elements?.map((element) => element.text.text) ?? []);
+
+test("only a request that the message shows whole can be allowed from it", async (t) => {
+  const command = { toolName: "Bash", input: { command: "ls" } };
+  const frame = `Permission requested\n\n${JSON.stringify({ command: "" }, null, 2)}`.length;
+  for (const [payload, offered] of [
+    [{ ...command, presentation: { whole: true } }, ["Deny", "Allow once"]],
+    [{ input: { permissions: { network: { enabled: true } } }, presentation: { whole: true, allowScope: "turn" } }, ["Deny", "Allow for this turn"]],
+    // A backend that doesn't say so, a provider that leaves something out, and a request longer than the message.
+    [command, ["Deny"]],
+    [{ toolName: "ExitPlanMode", input: { plan: "# Plan" }, presentation: { whole: true } }, ["Keep planning", "Approve plan"]],
+    [{ input: { command: "x".repeat(12_000 - frame) }, presentation: { whole: true } }, ["Deny", "Allow once"]],
+    [{ input: { command: "x".repeat(12_001 - frame) }, presentation: { whole: true } }, ["Deny"]],
+    [{ presentation: { title: "bash", description: "[\"ls\"]" } }, ["Deny"]],
+    [{ ...command, input: { command: "x".repeat(13_000) }, presentation: { whole: true } }, ["Deny"]],
+  ]) {
+    const f = await fixture(t, permission(payload));
+    assert.deepEqual(answersOffered(f), offered);
+    const canAllow = offered.length > 1;
+    assert.equal(/may not be the whole request/.test(f.calls.writes[0].text), !canAllow);
+    assert.equal(f.calls.writes[0].text.includes("…"), JSON.stringify(payload).length > 12_000 && !canAllow);
+    f.bridge.interact(f.action("allow"));
+    await f.bridge.tick((error) => { throw error; });
+    assert.equal(f.calls.backend.filter((call) => call.operation === "agent_conversation.answer_pending").length, canAllow ? 1 : 0);
+  }
+});
+
+test("a request names its tool and writes characters that are not drawn as their codes", async (t) => {
+  const f = await fixture(t, permission({ toolName: "mcp__files__remove", input: { path: "a\u200bb\u00a0c ⚠\ufe0f" },
+    presentation: { title: "Tidy up", whole: true } }));
+  const { text } = f.calls.writes[0];
+  assert.ok(text.startsWith("Tidy up\n\nmcp__files__remove\n\n"));
+  assert.ok(text.includes("a\\u{200b}b\\u{a0}c ⚠\ufe0f"));
+});
+
+test("a request says its reason, its place and its description, and a command once", async (t) => {
+  const presentation = { title: "Run it?", description: "Runs the tests", blockedPath: "/qa", decisionReason: "Not allowed yet", toolName: "run_tests", whole: true };
+  const one = await fixture(t, permission({ input: { command: "npm test" }, presentation }));
+  assert.equal(one.calls.writes[0].text,
+    ["Run it?", "run_tests", "Runs the tests", "/qa", "Not allowed yet", '{\n  "command": "npm test"\n}'].join("\n\n"));
+  const other = await fixture(t, permission({ input: { command: "npm test" }, presentation: { description: "npm test", whole: true } }));
+  assert.equal(other.calls.writes[0].text.split("npm test").length, 2);
+});
+
+test("characters that are not drawn are written as codes, and emoji stay", async (t) => {
+  const code = (point) => String.fromCodePoint(point);
+  const hidden = [0x7, 0x9, 0xad, 0xa0, 0x61c, 0x200b, 0x200d, 0x2028, 0x202e, 0x2066, 0x2800, 0x3000, 0x3164, 0xfe0f, 0xfeff, 0xfffc, 0xe0041];
+  // A sign that is no emoji hides no joiner.
+  const sign = await fixture(t, permission({ presentation: { title: `${code(0xa9)}${code(0x200d)}${code(0xae)}`, whole: true } }));
+  assert.ok(sign.calls.writes[0].text.startsWith(`${code(0xa9)}\\u{200d}${code(0xae)}`));
+  const emoji = `${code(0x26a0)}${code(0xfe0f)} ${code(0x1f469)}${code(0x200d)}${code(0x1f4bb)} ${code(0x1f44d)}${code(0x1f3fd)}`;
+  const f = await fixture(t, permission({ presentation: { title: `a${hidden.map(code).join("b")}c ${emoji}`, whole: true } }));
+  const { text } = f.calls.writes[0];
+  assert.ok(text.startsWith(`a${hidden.map((point) => `\\u{${point.toString(16)}}`).join("b")}c ${emoji}`), text);
+});
+
+test("an open request is drawn from what the backend says of it now, and a settled one is not folded out", async (t) => {
+  const f = await fixture(t, permission({ toolName: "Bash", input: { command: "ls" } }));
+  assert.deepEqual(answersOffered(f), ["Deny"]);
+  f.state.pending[0].request.payload.presentation = { whole: true };
+  await f.bridge.tick((error) => { throw error; });
+  assert.deepEqual(answersOffered(f), ["Deny", "Allow once"]);
+  f.state.pending = [];
+  await f.bridge.tick((error) => { throw error; });
+  assert.ok(f.calls.writes.at(-1).blocks.every((block) => block.type === "section" && !("expand" in block)));
+});
+
+test("an update that Slack did not take for now is sent again, and Allow waits for it", async (t) => {
+  const f = await fixture(t, permission({ toolName: "Bash", input: { command: "ls" }, presentation: { whole: true } }));
+  const write = f.slack.write;
+  const sent = () => f.calls.backend.filter((call) => call.operation === "agent_conversation.answer_pending").length;
+  f.state.pending[0].request.payload.input.command = "ls -a";
+  for (const error of [Object.assign(new Error("rate limit"), { code: "slack_rate_limited" }), new TypeError("fetch failed")]) {
+    f.slack.write = async () => { throw error; };
+    await f.bridge.tick(() => {});
+    f.bridge.interact(f.action("allow", "U2", "300.001"));
+    await f.bridge.tick(() => {});
+    assert.equal(sent(), 0, "the message in Slack still shows the earlier command");
+  }
+  f.slack.write = write;
+  await f.bridge.tick((error) => { throw error; });
+  assert.match(f.calls.writes.at(-1).text, /ls -a/);
+  f.bridge.interact(f.action("allow", "U2", "300.002"));
+  await f.bridge.tick((error) => { throw error; });
+  assert.equal(sent(), 1);
+});
+
+test("an update that Slack refuses is final, and Allow is not taken from what stands there", async (t) => {
+  const f = await fixture(t, permission({ toolName: "Bash", input: { command: "ls" }, presentation: { whole: true } }));
+  f.state.pending[0].request.payload.input.command = "ls -a";
+  let tries = 0;
+  f.slack.write = async () => { tries += 1; throw Object.assign(new Error("gone"), { code: "slack_message_not_found" }); };
+  await f.bridge.tick(() => {});
+  f.bridge.interact(f.action("allow"));
+  await f.bridge.tick(() => {});
+  assert.equal(tries, 1);
+  assert.equal(f.calls.backend.some((call) => call.operation === "agent_conversation.answer_pending"), false);
+});
+
+test("a plan says what approving it does, and a tool that is the title is named once", async (t) => {
+  const plan = await fixture(t, permission({ toolName: "ExitPlanMode", input: { plan: "# Plan" }, presentation: { whole: true } }));
+  assert.ok(plan.calls.writes[0].text.startsWith("Plan ready for review\n\nApprove the plan to let the agent start working.\n\n"));
+  assert.ok(!plan.calls.writes[0].text.includes("ExitPlanMode"));
+  const tool = await fixture(t, permission({ toolName: "Read", input: { file_path: "a" }, presentation: { whole: true } }));
+  assert.ok(tool.calls.writes[0].text.startsWith("Read\n\n{"));
+});
+
+test("a request of the chat has no answers once the agent works in its terminal", async (t) => {
+  const f = await fixture(t, permission({ toolName: "Bash", input: { command: "ls" }, presentation: { whole: true } }));
+  f.backend.read = async () => ({ native: { target: {}, cursor: {}, publishable: false }, rows: [], goal: null });
+  await f.bridge.tick((error) => { throw error; });
+  assert.deepEqual(answersOffered(f), []);
+  assert.match(f.calls.writes.at(-1).text, /no longer pending/);
 });
 
 test("Dure-side resolution updates the existing Slack prompt without inventing a Slack answer", async (t) => {

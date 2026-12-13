@@ -769,6 +769,7 @@ fn a_resolved_sign_in_leaves_any_other_attention_in_place() {
         choices: vec![AgentApprovalChoice::Approve, AgentApprovalChoice::Deny],
         dialog: None,
         dialog_name: None,
+        whole: true,
     });
     let mut failure = state_report(
         AgentRuntimeActivity::Waiting,
@@ -845,6 +846,7 @@ fn an_unsequenced_resolution_leaves_an_approval_in_place() {
         choices: vec![AgentApprovalChoice::Approve, AgentApprovalChoice::Deny],
         dialog: None,
         dialog_name: None,
+        whole: true,
     });
     let before = applied(replay.apply_agent_state_report_at(approval, now).unwrap());
     let after = replay

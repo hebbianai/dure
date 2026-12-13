@@ -19,7 +19,7 @@ import { IconButton } from "@/components/ui/icon-button";
 import { Textarea } from "@/components/ui/textarea";
 import { t } from "@/lib/i18n";
 import type { MessageControls } from "@/lib/team/grantedControls";
-import { principalNames } from "@/lib/team/principalLine";
+import { nameInWords, principalNames } from "@/lib/team/principalLine";
 import { type PrincipalId, principalName, type TeamMessage } from "@/lib/team/teamModel";
 import { notDeliveredKey } from "@/lib/team/teamNotices";
 import { momentLabel } from "@/lib/team/teamTime";
@@ -264,7 +264,7 @@ export function NotDeliveredLines({ message }: { message: TeamMessage }) {
 					<CircleSlash aria-hidden="true" className="size-3 shrink-0 translate-y-0.5" />
 					<span>
 						{t(notDeliveredKey(each.reason), {
-							agent: principalName(snapshot.directory, each.agent),
+							agent: nameInWords(principalName(snapshot.directory, each.agent)),
 						})}
 					</span>
 					{each.untilMs !== undefined && (

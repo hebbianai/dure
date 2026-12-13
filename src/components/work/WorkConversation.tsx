@@ -22,7 +22,7 @@ import { Button } from "@/components/ui/button";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import type { AgentStructuredInteractionProfileV1 } from "@/lib/agents/chat/agentInteractionProfile";
 import { nativeAgentChatOwnerKey } from "@/lib/agents/chat/nativeAgentChat";
-import { nativeAgentChatIdle } from "@/lib/agents/chat/nativeAgentComposer";
+import { nativeAgentChatRest } from "@/lib/agents/chat/nativeAgentComposer";
 import {
 	type NativeConversationRecordV1,
 	nativeConversationRecord,
@@ -126,7 +126,7 @@ function WorkNativeConversation({
 	// the runtime projection does not forget a sent prompt.
 	const chat = useNativeAgentChatState(
 		nativeAgentChatOwnerKey(agent),
-		nativeAgentChatIdle({ runtime, state }),
+		nativeAgentChatRest({ runtime, state }),
 	);
 	const record = nativeConversationRecord(agent, runtime, state);
 	// A signed-out provider takes no prompt: the composer's place says what

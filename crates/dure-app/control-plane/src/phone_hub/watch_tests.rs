@@ -1992,6 +1992,7 @@ async fn a_phones_approval_answer_makes_the_watch_read_that_agent() {
         expected_terminal_epoch: "e1".into(),
         attention_id: "attention-1".into(),
         choice: "approve".into(),
+        shown: None,
     };
     let refused = HubAgentPromptResult::refused(ConversationRefusal::AttentionChanged, "answered");
     phone(refused).approval_answer(answer());

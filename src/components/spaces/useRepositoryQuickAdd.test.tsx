@@ -25,9 +25,12 @@ vi.mock("@/lib/settings/providerLaunchDefaults", () => ({
 	ensureProviderLaunchDefaultsProjection: mocks.ensureDefaults,
 }));
 vi.mock("@/lib/toast", () => ({ showErrorToast: mocks.showErrorToast }));
-vi.mock("@/lib/ssh/sshHostRefusal", () => ({
-	sshFailureText: async (cause: Error) =>
-		cause.message === "refused" ? "No trusted key.\nssh -- db" : cause.message,
+vi.mock("@/lib/ssh/sshHostRefusal", async (original) => ({
+	...(await original<typeof import("@/lib/ssh/sshHostRefusal")>()),
+	sshRefusalOf: async (cause: Error) =>
+		cause.message === "refused"
+			? { message: "No trusted key.", steps: [{ text: "Run this.", command: "ssh -- db" }] }
+			: null,
 }));
 vi.mock("@/components/spaces/useSpacesPaneState", () => ({
 	ensureProjectForPath: mocks.ensureProjectForPath,
@@ -203,6 +206,7 @@ describe("repository quick Add Agent action", () => {
 		);
 		expect(mocks.showErrorToast).toHaveBeenCalledWith(
 			expect.stringContaining("remote unavailable"),
+			undefined,
 		);
 	});
 
@@ -331,7 +335,20 @@ describe("repository quick Add Agent action", () => {
 			result.current.onAddRepositoryAgent("space-1", target, "claude"),
 		);
 		expect(mocks.showErrorToast).toHaveBeenCalledWith(
-			expect.stringContaining("No trusted key.\nssh -- db"),
+			expect.stringContaining("No trusted key.\nRun this.\nssh -- db"),
+			undefined,
+		);
+	});
+
+	it("reports a failure on the pane it was started from", async () => {
+		mocks.prepare.mockRejectedValue(new Error("profile unavailable"));
+		const { result } = renderHook(() => useRepositoryQuickAdd(vi.fn(), undefined, "pane-9"));
+		await act(() =>
+			result.current.onAddRepositoryAgent("space-1", target, "claude"),
+		);
+		expect(mocks.showErrorToast).toHaveBeenCalledWith(
+			expect.stringContaining("profile unavailable"),
+			{ paneId: "pane-9" },
 		);
 	});
 
@@ -359,6 +376,7 @@ describe("repository quick Add Agent action", () => {
 			expect(mocks.message).not.toHaveBeenCalled();
 			expect(mocks.showErrorToast).toHaveBeenCalledWith(
 				expect.stringContaining("profile unavailable"),
+				undefined,
 			);
 			expect(mocks.runPrepared).not.toHaveBeenCalled();
 		} finally {

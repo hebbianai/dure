@@ -72,9 +72,11 @@ pub struct ConversationsRead {
     pub next: Option<ResourceId>,
     /// Items past what the page may hold, not kept.
     pub dropped: usize,
-    /// A conversation this app holds was listed as another place: its kind,
-    /// visibility or parties changed. The app keeps what it held.
-    pub conflict: bool,
+    /// The conversations the host lists as another place than this app holds:
+    /// their kind, visibility or parties changed. What the app holds wins. An
+    /// item says what the conversation is as the app holds it, and one the app
+    /// can't say that of is not among the items.
+    pub conflicting: Vec<ResourceId>,
 }
 
 /// A watch page's events, as the person may see them, in their order.
@@ -190,7 +192,8 @@ impl RootShown {
 impl DeviceClient {
     /// The conversations the person may read, after `after`, as the host
     /// lists them, at most `limit` and a page's worth. Each is kept, for the
-    /// messages read there, unless the app holds it as another place.
+    /// messages read there, unless the app holds it as another place: that one
+    /// is listed as the app holds it, since it is where a post there goes.
     pub fn conversations(
         &self,
         kept: &Kept,
@@ -213,21 +216,48 @@ impl DeviceClient {
                     0 => next,
                     _ => items.last().map(|listed| listed.conversation.id.clone()),
                 };
-                let conflict = !self
-                    .keep_conversations(kept, items.iter().map(|listed| &listed.conversation))?
-                    .is_empty();
+                let conflicting = self
+                    .keep_conversations(kept, items.iter().map(|listed| &listed.conversation))?;
+                let items = self.as_held(kept, items, &conflicting)?;
                 Ok(Answered {
                     document: ConversationsRead {
                         items,
                         next,
                         dropped,
-                        conflict,
+                        conflicting,
                     },
                     key_use: answered.key_use,
                 })
             }
             _ => Err(not_an_answer(answered.key_use)),
         }
+    }
+
+    /// `items` with each of `conflicting` as this app holds it. One it holds
+    /// only in the memory beside the record is left out: that tells another
+    /// place apart, and not which one it was.
+    fn as_held(
+        &self,
+        kept: &Kept,
+        items: Vec<Listed>,
+        conflicting: &[ResourceId],
+    ) -> Result<Vec<Listed>, Failed> {
+        let mut listed = Vec::with_capacity(items.len());
+        for mut item in items {
+            if conflicting.contains(&item.conversation.id) {
+                let Some(held) = self.kept_conversation(kept, &item.conversation.id) else {
+                    continue;
+                };
+                // What this process holds may be older than the memory, which
+                // another program of the person's can have written since.
+                if self.place_differs(kept, &held)? {
+                    continue;
+                }
+                item.conversation = held;
+            }
+            listed.push(item);
+        }
+        Ok(listed)
     }
 
     /// Who is in `conversation`, after `after`, as the host says: at most

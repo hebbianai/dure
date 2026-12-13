@@ -1,6 +1,7 @@
 /** Answering an approval from home's Needs you section. */
 
 import type { AgentApprovalChoice } from "@/lib/agents/approvalRequest";
+import { allowShown } from "./approvalUnshown";
 import { type ApprovalAnswer, approvalAnswerProblem } from "./chat";
 import { needsYouKey } from "./homeNeedsYou";
 import type { NeedsYouCard } from "./homeProjection";
@@ -31,7 +32,7 @@ export async function answerHomeApproval(
 ): Promise<boolean> {
 	const { source } = card.view.row;
 	if (source.kind !== "hub" || !card.approval) return false;
-	const { attentionId } = card.approval;
+	const { attentionId, request } = card.approval;
 	const key = needsYouKey(card);
 	if (port.answers()[key]?.state === "sending") return false;
 	const settle = (answer: ApprovalAnswer | undefined) => {
@@ -48,7 +49,14 @@ export async function answerHomeApproval(
 	let next: ApprovalAnswer | undefined;
 	try {
 		const result = await port.admit(key, () =>
-			port.send(source.hubId, target, session.terminal_epoch, attentionId, choice),
+			port.send(
+				source.hubId,
+				target,
+				session.terminal_epoch,
+				attentionId,
+				choice,
+				allowShown(request, choice),
+			),
 		);
 		const problem = result && approvalAnswerProblem(result);
 		if (problem) next = { attentionId, state: "failed", problem };

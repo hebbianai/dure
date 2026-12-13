@@ -83,6 +83,23 @@ const PROVIDER_RELEASE_GUARD_SCHEMA_VERSION: u16 = 1;
 const MANAGED_STOP_SCHEMA: &str = "hmux-managed-stop-v1";
 const ARCHIVED_UNTOUCHED_STOP_RECEIPT_VERSION: u64 = 3;
 const CURRENT_STOP_RECEIPT_VERSION: u64 = 2;
+#[cfg(debug_assertions)]
+const TEST_CHAIN_LIMIT_ENV: &str = "HMUX_TEST_MANAGED_CREATE_CHAIN_LIMIT";
+
+/// The most identities one successor chain may hold: as many as one chain stop
+/// can name on the wire. A debug build lets a test lower it, never raise it, so
+/// that a short chain reaches it.
+#[must_use]
+pub fn max_successor_chain_identities() -> usize {
+    #[cfg(debug_assertions)]
+    if let Some(limit) = std::env::var(TEST_CHAIN_LIMIT_ENV)
+        .ok()
+        .and_then(|limit| limit.parse::<usize>().ok())
+    {
+        return limit.min(MAX_MANAGED_CREATE_CHAIN_STOP_IDENTITIES);
+    }
+    MAX_MANAGED_CREATE_CHAIN_STOP_IDENTITIES
+}
 
 /// A fixed-inode, generation-preserving create ledger keyed by logical
 /// session. Different canonical requests never reuse one logical session ID;
@@ -1763,12 +1780,13 @@ fn resolve_successor_chain_with_mode(
     let mut prior_stop_receipts = Vec::new();
     let mut followed_successor = false;
     let mut expected_successor = None;
+    let limit = max_successor_chain_identities();
     loop {
         if matches!(mode, ManagedCreateSuccessorChainMode::ClaimCleanup)
-            && identities.len() >= MAX_MANAGED_CREATE_CHAIN_STOP_IDENTITIES
+            && identities.len() >= limit
         {
             return Err(format!(
-                "hmux_managed_create_successor_capacity: successor chain exceeds {MAX_MANAGED_CREATE_CHAIN_STOP_IDENTITIES} identities"
+                "hmux_managed_create_successor_capacity: successor chain exceeds {limit} identities"
             ));
         }
         if !traversal.visit(&current) {
@@ -3176,6 +3194,7 @@ fn oldest_successor_ancestor(
     }
     let predecessor_coverage = ensure_successor_predecessor_coverage(&directory)?;
 
+    let limit = max_successor_chain_identities();
     let mut current = requested.clone();
     let mut visited = BTreeSet::new();
     loop {
@@ -3190,9 +3209,9 @@ fn oldest_successor_ancestor(
                     .to_string(),
             ));
         }
-        if visited.len() > MAX_MANAGED_CREATE_CHAIN_STOP_IDENTITIES {
+        if visited.len() > limit {
             return Err(ManagedCreateAdmissionError::Ledger(format!(
-                "hmux_managed_create_successor_capacity: successor chain exceeds {MAX_MANAGED_CREATE_CHAIN_STOP_IDENTITIES} identities"
+                "hmux_managed_create_successor_capacity: successor chain exceeds {limit} identities"
             )));
         }
         match predecessor_projection_with_coverage(discovery_root, &predecessor_coverage, &current)?
@@ -3318,9 +3337,10 @@ fn prepare_successor_candidate<F>(
 where
     F: FnMut() -> Result<ManagedCreateSuccessorIdentity, ManagedCreateAdmissionError>,
 {
-    if source_ancestry_len >= MAX_MANAGED_CREATE_CHAIN_STOP_IDENTITIES {
+    let limit = max_successor_chain_identities();
+    if source_ancestry_len >= limit {
         return Err(ManagedCreateAdmissionError::Ledger(format!(
-            "hmux_managed_create_successor_capacity: successor would exceed {MAX_MANAGED_CREATE_CHAIN_STOP_IDENTITIES} identities"
+            "hmux_managed_create_successor_capacity: successor would exceed {limit} identities"
         )));
     }
     if reservation.source_shard.records.len() >= MAX_SHARD_RECORDS {

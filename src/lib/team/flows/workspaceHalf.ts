@@ -158,7 +158,7 @@ export function flowsWorkspaces(
 ): TeamWorkspace[] {
 	return [...workspaces.values()].map(({ workspace, people }) => {
 		const members: TeamMember[] = [...people.values()].flatMap((person) =>
-			person.kind === "person"
+			person.kind === "person" && !person.gone
 				? [
 						{
 							principal: person.id,

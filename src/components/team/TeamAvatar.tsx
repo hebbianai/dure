@@ -17,7 +17,8 @@ function tintStyle(id: string): CSSProperties {
 
 /** Who a row is about. 24 leads an author row; 16 sits in a list beside a
  * name. An agent is its provider glyph with its live state on the corner,
- * the mark every agent surface draws; a person is their initial. */
+ * the mark every agent surface draws; a person is their initial; someone
+ * not known yet is blank. */
 export function TeamAvatar({
 	principal,
 	size,
@@ -52,7 +53,7 @@ export function TeamAvatar({
 			</span>
 		);
 	}
-	const initial = Array.from(principal?.name.trim() ?? "")[0] ?? "?";
+	const initial = Array.from(principal?.name.trim() ?? "")[0];
 	return (
 		<span
 			aria-hidden="true"

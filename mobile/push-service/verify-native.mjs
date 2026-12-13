@@ -30,7 +30,7 @@ apns.on("stream", (stream, headers) => {
     // the agent, what happened, its approval and this computer as the phone's
     // paired entry names it. The phone reads who and what from that computer.
     assert.deepEqual(Object.keys(payload).sort(), ["aps", "dure"]);
-    assert.equal(payload.aps.category, "dure.approval");
+    assert.equal(payload.aps.category, "dure.request");
     assert.equal(payload.aps["mutable-content"], 1);
     assert.deepEqual(payload.dure, { session: event.sessionId, kind: "approval", hub: fingerprint.replace(/=+$/, ""), approval: event.approval });
     assert.equal(payload.dure.hub.length, "SHA256:".length + 43);
