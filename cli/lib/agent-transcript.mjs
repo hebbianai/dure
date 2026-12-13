@@ -476,9 +476,9 @@ function providerAttachments(value) {
 }
 
 /** What a transcript entry is when neither the person nor the agent said it,
- * by its origin's kind: how a printed transcript heads it (`heading`), and
- * the origin as this client keeps it, or undefined when it is malformed
- * (`read`). */
+ * by its origin's kind: how a printed transcript heads it (`heading`) and
+ * what it prints above the text (`lead`), and the origin as this client keeps
+ * it, or undefined when it is malformed (`read`). */
 const ENTRY_ORIGINS = new Map([
   [
     "inbox_wake",
@@ -493,10 +493,11 @@ const ENTRY_ORIGINS = new Map([
   [
     "conversation_summary",
     {
-      heading: ({ trigger, command = "/compact" }) =>
+      heading: ({ trigger, command }) =>
         `Conversation summary${
-          trigger === "manual" ? ` (${command})` : trigger === "auto" ? " (automatic)" : ""
+          command ? ` (${command.trim().split(/\s/u, 1)[0]})` : trigger === "auto" ? " (automatic)" : ""
         }`,
+      lead: ({ command }) => commandWithInstructions(command),
       read: ({ kind, recordedAt, trigger, command }) => ({
         kind,
         ...(typeof recordedAt === "string" && Date.parse(recordedAt) > 0
@@ -508,6 +509,12 @@ const ENTRY_ORIGINS = new Map([
     },
   ],
 ]);
+
+/** `command` when the person told it more than its name, which says it all
+ * otherwise. */
+export function commandWithInstructions(command) {
+  return /\S\s+\S/u.test(command ?? "") ? command.trim() : undefined;
+}
 
 /** The origin the reader names for an entry. The field is additive like the
  * attachments, so an origin this client does not know leaves the message as
@@ -697,9 +704,15 @@ function messageAuthor(entry) {
 function formatEntry(entry) {
   switch (entry.kind) {
     case "message":
-      return `## ${messageAuthor(entry)}${
-        entry.held ? " (queued: the agent has not taken it up yet)" : ""
-      }\n\n${entry.text}`;
+      return [
+        `## ${messageAuthor(entry)}${
+          entry.held ? " (queued: the agent has not taken it up yet)" : ""
+        }`,
+        ENTRY_ORIGINS.get(entry.origin?.kind)?.lead?.(entry.origin),
+        entry.text,
+      ]
+        .filter((part) => part !== undefined)
+        .join("\n\n");
     case "goal_continuation":
       return `## Goal continuation\n\n${entry.text}`;
     case "pending_answer":

@@ -161,10 +161,53 @@ fn a_compaction_says_what_set_it_off_and_takes_in_its_command() {
             None
         )
     );
+    // The rewind menu's summary names no command, so a later one that failed
+    // stays the person's.
+    let mut rewound = claude_compaction("manual", Some("Keep it"));
+    rewound[1]["summarizeMetadata"] = json!({"messagesSummarized": 4, "direction": "from"});
+    assert_eq!(
+        compacted(rewound, &[]),
+        (
+            json!({"kind": "conversation_summary", "recordedAt": AT}),
+            vec!["/compact Keep it".into()],
+            None
+        )
+    );
     let model = "<command-name>/model</command-name>\n<command-args>opus</command-args>";
     let (origin, after, _) = compacted(claude_compaction("manual", None), &[said(model)]);
     assert_eq!(origin.get("command"), None);
     assert_eq!(after, ["/model opus"]);
+}
+
+/// What the person told the command counts toward a read's bound.
+#[test]
+fn a_command_taken_into_a_summary_counts_toward_the_bound() {
+    let mut file = tempfile::NamedTempFile::new().unwrap();
+    let told = "keep ".repeat(200);
+    let records = claude_compaction("manual", Some(told.trim()));
+    for record in [json!({"type": "user", "message": {"content": "Fix the menu"}})]
+        .iter()
+        .chain(&records)
+    {
+        writeln!(file, "{record}").unwrap();
+    }
+    let read = |output: usize| {
+        crate::transcript_window(
+            file.path(),
+            "claude",
+            "test",
+            claude_turn,
+            1 << 20,
+            output,
+            10,
+        )
+        .unwrap()
+        .entries
+        .len()
+    };
+    let all = "Fix the menu".len() + SUMMARY.len() + "/compact ".len() + told.trim().len();
+    assert_eq!(read(all), 2);
+    assert_eq!(read(all - 1), 1);
 }
 
 #[test]

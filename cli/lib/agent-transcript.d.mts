@@ -97,7 +97,7 @@ export interface ConversationSummaryOriginV1 {
   /** When, as the provider recorded it; absent when it recorded no time. */
   recordedAt?: string;
   /** What had it do so: the person, with a command, or the provider itself.
-   * Absent when the provider doesn't say. */
+   * Absent when neither is known. */
   trigger?: "manual" | "auto";
   /** The command the person typed for it, with what they told it to keep;
    * it is no entry of its own. */
@@ -195,3 +195,8 @@ export function formatAgentTranscript(
   transcript: AgentTranscriptV1,
   options?: { json?: boolean },
 ): string;
+
+/** A command the person typed, when they told it more than its name. */
+export function commandWithInstructions(
+  command: string | undefined,
+): string | undefined;

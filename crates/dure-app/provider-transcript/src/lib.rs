@@ -961,16 +961,18 @@ fn read_window(
             final_response = Some(text);
         }
         let mut entry = None;
+        let mut taken = false;
         if let Some((role, text)) = parse(&value) {
             if role == ConversationTurnRole::User {
                 let before = records.back_mut().and_then(|record| record.entry.as_mut());
-                if before.is_some_and(|entry| take_command(entry, &text)) {
+                taken = before.is_some_and(|entry| take_command(entry, &text));
+                if taken {
                     output_bytes += text.len();
-                    continue;
+                } else {
+                    final_response = None;
                 }
-                final_response = None;
             }
-            if !text.trim().is_empty() {
+            if !taken && !text.trim().is_empty() {
                 let attachments = if role == ConversationTurnRole::User {
                     images::attachments(provider, &value, record_offset)
                 } else {
@@ -982,26 +984,27 @@ fn read_window(
             entry = compactions.entry(provider, &value);
         }
         let events = tool_events.map_or_else(Vec::new, |tool_events| tool_events(&value));
-        if entry.is_none() && events.is_empty() {
+        if entry.is_some() || !events.is_empty() {
+            let record = WindowRecord {
+                offset: record_offset,
+                tool_bytes: events.iter().map(tools::event_bytes).sum(),
+                tool_calls: events
+                    .iter()
+                    .filter(|event| matches!(event, ToolEvent::Call { .. }))
+                    .count(),
+                entry,
+                tool_events: events,
+            };
+            if let Some(entry) = &record.entry {
+                output_bytes += entry.output_bytes();
+                entry_count += 1;
+            }
+            tool_bytes += record.tool_bytes;
+            tool_calls += record.tool_calls;
+            records.push_back(record);
+        } else if !taken {
             continue;
         }
-        let record = WindowRecord {
-            offset: record_offset,
-            tool_bytes: events.iter().map(tools::event_bytes).sum(),
-            tool_calls: events
-                .iter()
-                .filter(|event| matches!(event, ToolEvent::Call { .. }))
-                .count(),
-            entry,
-            tool_events: events,
-        };
-        if let Some(entry) = &record.entry {
-            output_bytes += entry.output_bytes();
-            entry_count += 1;
-        }
-        tool_bytes += record.tool_bytes;
-        tool_calls += record.tool_calls;
-        records.push_back(record);
         while output_bytes > output_limit
             || entry_count > entry_limit
             || tool_bytes > tool_byte_limit

@@ -28,6 +28,10 @@ const CLAUDE_COMPACT_COMMAND: &str = "/compact";
 /// The flag Claude Code marks its summary with.
 pub(crate) const CLAUDE_SUMMARY_FLAG: &str = "isCompactSummary";
 
+/// What a summary carries that the person asked for from Claude Code's rewind
+/// menu. It names the trigger `manual` there too, but no command led to it.
+const CLAUDE_REWIND_FIELD: &str = "summarizeMetadata";
+
 /// Claude Code frames its summary with notes for the model, each marked by a
 /// tag. A summary can quote the same tags, so each is a note only in the one
 /// place Claude Code writes it.
@@ -66,10 +70,14 @@ impl CompactionReader {
             self.trigger = Some(trigger);
         }
         let (text, recorded_at) = summary(provider, value)?;
+        let trigger = self
+            .trigger
+            .take()
+            .filter(|_| value.get(CLAUDE_REWIND_FIELD).is_none());
         Some(ProviderTranscriptEntry::conversation_summary(
             text,
             recorded_at,
-            self.trigger.take(),
+            trigger,
         ))
     }
 }

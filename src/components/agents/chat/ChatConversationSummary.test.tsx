@@ -57,6 +57,11 @@ describe("a compacted conversation's summary", () => {
 		expect(row()?.textContent?.split("/compact")).toHaveLength(2);
 	});
 
+	it("names no command when none is known to have led to it", () => {
+		show({ markdown: "Summary", trigger: "manual" });
+		expect(row()?.textContent).toBe(`${label()}·${time()}`);
+	});
+
 	it("keeps what the person told the command behind the line", () => {
 		const command = "/compact Keep the menu work";
 		show({ markdown: "Summary", trigger: "manual", command });
