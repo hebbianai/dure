@@ -159,7 +159,7 @@ export interface TeamMessagePage {
 export type TeamAnswer =
 	| {
 			answer: "conversations";
-			items: readonly Omit<TeamListedConversation, "granted">[];
+			items: readonly Omit<TeamListedConversation, "granted" | "key">[];
 			next?: ConversationId;
 			checked?: TeamChecked;
 	  }
@@ -286,7 +286,7 @@ function readMessage(value: unknown): TeamMessage | undefined {
 	};
 }
 
-function readListed(value: unknown): Omit<TeamListedConversation, "granted"> | undefined {
+function readListed(value: unknown): Omit<TeamListedConversation, "granted" | "key"> | undefined {
 	const doc = record(value);
 	const conversation = readConversation(doc?.conversation);
 	if (!doc || !conversation) return undefined;

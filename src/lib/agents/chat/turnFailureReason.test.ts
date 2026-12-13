@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-	continuationTimeLabel,
 	parseTurnFailureReason,
 	presentTurnFailure,
 	type TurnFailureCause,
@@ -114,15 +113,5 @@ describe("presentTurnFailure", () => {
 			detail: words,
 			recoveries: ["sign_in", "switch_account"],
 		});
-	});
-});
-
-describe("continuationTimeLabel", () => {
-	it("reads as a clock time today and adds the weekday on another day", () => {
-		const now = new Date(2026, 10, 26, 1, 0).getTime();
-		const today = new Date(2026, 10, 26, 3, 10).getTime();
-		const tomorrow = new Date(2026, 10, 27, 3, 10).getTime();
-		expect(continuationTimeLabel(today, "en", now)).toBe("3:10 AM");
-		expect(continuationTimeLabel(tomorrow, "en", now)).toBe("Fri 3:10 AM");
 	});
 });

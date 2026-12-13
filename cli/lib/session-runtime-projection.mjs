@@ -125,6 +125,58 @@ function agentRuntimeState(value, generation, outputSequence) {
   };
 }
 
+/** The account an execution profile runs on, as listings name it: the
+ * provider's own sign-in is provider_default; otherwise the profile's account,
+ * or the first of `fallbacks` a record names. Null when none does. */
+export function accountReference(executionProfile, ...fallbacks) {
+  if (executionProfile?.kind === "provider_default") return "provider_default";
+  return [executionProfile?.reference_id, ...fallbacks].find((value) => boundedString(value)) ?? null;
+}
+
+const CHAT_LIFECYCLE = new Set(["starting", "running", "exited"]);
+const ATTENTION = new Set(["none", "input_required", "approval_required", "error"]);
+
+// The Chat runtime that runs in a live Session, as the backend that runs it
+// reads the runtime's committed conversation: its Agent, the account it was
+// started on and what it is doing. Anything malformed is absent rather than a
+// failed row.
+function chatRuntime(value) {
+  if (
+    !record(value) ||
+    !boundedString(value.agentId) ||
+    !boundedString(value.interactionSessionId) ||
+    !boundedString(value.timelineEpoch) ||
+    !CHAT_LIFECYCLE.has(value.lifecycle) ||
+    !["working", "waiting"].includes(value.activity) ||
+    !ATTENTION.has(value.attention) ||
+    !(value.attentionId === undefined || boundedString(value.attentionId)) ||
+    !decimal(value.turnCompletedSequence) ||
+    !record(value.executionProfile)
+  ) {
+    return null;
+  }
+  const account = accountReference(value.executionProfile);
+  if (account === null) return null;
+  return {
+    agentId: value.agentId,
+    interactionSessionId: value.interactionSessionId,
+    timelineEpoch: value.timelineEpoch,
+    lifecycle: value.lifecycle,
+    activity: value.activity,
+    attention: value.attention,
+    attentionId: value.attentionId ?? null,
+    turnCompletedSequence: value.turnCompletedSequence,
+    accountReference: account,
+  };
+}
+
+/** What a row's Agent is doing. A Chat runtime's provider runs in a Session
+ * whose Host is never told when a turn starts, so the runtime's conversation
+ * says it there (chatRuntime); every other row reads its Host. */
+export function sessionAgentState(session) {
+  return session.chatRuntime ?? session.runtime?.agentRuntimeState ?? null;
+}
+
 // The Host measures semantic idle only while the provider reports a quiet
 // prompt: waiting, nothing to answer, no background work. Any other state with
 // an age is inconsistent, so the age is dropped rather than shown as idle.
@@ -473,6 +525,8 @@ export function projectSession(value, observedAtMs) {
   const held = value.health === "healthy" ? runtimeState?.heldPrompts ?? null : null;
   // ...and only a live generation has a process tree to measure.
   const load = value.health === "healthy" ? processLoad(value.processLoad) : null;
+  // ...and only a live generation runs a Chat runtime.
+  const chat = value.health === "healthy" ? chatRuntime(value.chatRuntime) : null;
   return {
     schemaVersion: SESSION_QUERY_SCHEMA_VERSION,
     sessionId: value.session_id,
@@ -497,6 +551,7 @@ export function projectSession(value, observedAtMs) {
       process: providerProcess,
     },
     failure: failure ?? null,
+    chatRuntime: chat,
     liveness: {
       state: livenessState(value.health),
       health: value.health,

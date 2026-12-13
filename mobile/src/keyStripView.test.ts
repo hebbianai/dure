@@ -30,13 +30,14 @@ const cell = (screen: HTMLElement, label: string): HTMLButtonElement | undefined
 /**
  * One finger, pressed on a chip and moved along the row.
  *
- * jsdom has no `PointerEvent` constructor, and the handlers read one field —
- * `clientX` — so a `MouseEvent` dispatched under the pointer type goes down the
- * real listener path. `setPointerCapture` is absent there too, which the view
- * already calls optionally.
+ * The handlers read one field — `clientX` — so a `MouseEvent` dispatched under
+ * the pointer type goes down the real listener path. jsdom refuses pointer
+ * capture for it: the event names no pointer, and the chip is in no document.
+ * So the drag stands in for `setPointerCapture`.
  */
 function drag(chip: HTMLElement | null, [from, to]: readonly [number, number]): void {
   if (!chip) throw new Error("no chip to drag");
+  chip.setPointerCapture = () => {};
   const at = (type: string, clientX: number) =>
     chip.dispatchEvent(new MouseEvent(type, { clientX, bubbles: true }));
   at("pointerdown", from);

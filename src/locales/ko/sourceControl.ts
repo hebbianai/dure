@@ -47,6 +47,7 @@ export const sourceControl: Record<string, string> = {
 	"scm.graph.goToCurrentCommit": "현재 커밋으로",
 	"scm.graph.noBranches": "브랜치 없음",
 	"scm.graph.noCommits": "커밋이 없습니다",
+	"scm.hostUnreachable": "Dure가 ‘{host}’에 연결하지 못했습니다.",
 	"scm.pane.collapseAll": "모두 접기",
 	"scm.pane.collapseRepo": "저장소 접기",
 	"scm.pane.expandRepo": "저장소 펼치기",
