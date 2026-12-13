@@ -30,10 +30,11 @@ import type {
 } from "@/lib/team/flows/flowsModel";
 import { useTeamFlowsView } from "@/lib/team/flows/flowsViewStore";
 import { HOLD_LIMIT_MS } from "@/lib/team/flows/workspaceFlows";
-import type {
-	TeamChannelsActions,
-	TeamChannelsSnapshot,
-	TeamListedConversation,
+import {
+	conversationKey,
+	type TeamChannelsActions,
+	type TeamChannelsSnapshot,
+	type TeamListedConversation,
 } from "@/lib/team/teamModel";
 
 const writeText = vi.fn(async (_text: string) => {});
@@ -45,12 +46,7 @@ afterEach(() => {
 	cleanup();
 	vi.clearAllMocks();
 	useTeamFlowsView.setState({ dialog: null, held: null });
-	useChannelsView.setState({
-		organization: null,
-		conversations: new Map(),
-		panel: null,
-		creatingChannel: false,
-	});
+	useChannelsView.setState(useChannelsView.getInitialState(), true);
 });
 
 const TAKEN = { taken: true } as const;
@@ -61,6 +57,7 @@ function channel(
 	granted: readonly string[],
 ): TeamListedConversation {
 	return {
+		key: conversationKey("o", id),
 		conversation: { id, kind: "channel", visibility: "open", name, lastSeq: 0 },
 		lastReadSeq: 0,
 		unread: 0,
@@ -69,7 +66,9 @@ function channel(
 	};
 }
 
-function channels(withWorkspace = true): TeamChannelsSnapshot {
+/** With `elsewhere`, another workspace's host gave its channel the same id
+ * as Studio's, and it comes first. */
+function channels(withWorkspace = true, elsewhere = false): TeamChannelsSnapshot {
 	return {
 		viewer: "mina",
 		organizations: withWorkspace
@@ -80,6 +79,7 @@ function channels(withWorkspace = true): TeamChannelsSnapshot {
 						personal: false,
 						granted: ["organization.read", "member.invite"],
 					},
+					...(elsewhere ? [{ id: "p", name: "Cove", personal: false, granted: ["organization.read"] }] : []),
 				]
 			: [],
 		organizationMembers: new Map([["o", ["mina"]]]),
@@ -87,6 +87,7 @@ function channels(withWorkspace = true): TeamChannelsSnapshot {
 			["mina", { kind: "person", id: "mina", name: "Mina", handle: "mina" }],
 		]),
 		conversations: new Map([
+			...(elsewhere ? [["p", [channel("c-design", "cove-design", [])]] as const] : []),
 			[
 				"o",
 				[
@@ -115,15 +116,16 @@ function channelActions(): TeamChannelsActions {
 		openAttachment: vi.fn(),
 		createChannel: vi.fn(async () => ({
 			taken: true as const,
-			conversation: "c-new",
+			conversation: conversationKey("o", "c-new"),
 		})),
 		openDirectMessage: vi.fn(async () => ({
 			taken: true as const,
-			conversation: "d",
+			conversation: conversationKey("o", "d"),
 		})),
 		resetMemory: vi.fn(async () => ({ taken: true as const })),
 		tryAgain: vi.fn(async () => ({ taken: true as const })),
 		tryAllAgain: vi.fn(async () => ({ taken: true as const })),
+		closeRefused: vi.fn(),
 		showMoreMembers: vi.fn(async () => ({ taken: true as const })),
 		takeDown: vi.fn(async () => ({ taken: true as const })),
 	};
@@ -186,16 +188,18 @@ function Harness({
 	initial,
 	actions,
 	workspace,
+	elsewhere,
 }: {
 	initial: TeamFlowsSnapshot;
 	actions: TeamFlowsActions;
 	workspace: boolean;
+	elsewhere: boolean;
 }) {
 	const [snapshot, set] = useState(initial);
 	setFlows = set;
 	return (
 		<TeamChannelsProvider
-			source={{ snapshot: channels(workspace), actions: channelActions() }}
+			source={{ snapshot: channels(workspace, elsewhere), actions: channelActions() }}
 		>
 			<TeamFlowsProvider source={{ snapshot, actions }}>
 				<TeamChannelsPane
@@ -213,12 +217,14 @@ function show({
 	initial = flows(),
 	actions = flowActions(),
 	workspace = true,
+	elsewhere = false,
 }: {
 	initial?: TeamFlowsSnapshot;
 	actions?: TeamFlowsActions;
 	workspace?: boolean;
+	elsewhere?: boolean;
 } = {}) {
-	render(<Harness initial={initial} actions={actions} workspace={workspace} />);
+	render(<Harness initial={initial} actions={actions} workspace={workspace} elsewhere={elsewhere} />);
 	return actions;
 }
 
@@ -948,8 +954,9 @@ describe("admitting", () => {
 		).toBeTruthy();
 	});
 
-	it("admits only a join whose code exists, and names the channels the host left out", async () => {
+	it("admits only a join whose code exists, and names the channels the host left out as that workspace does", async () => {
 		const actions = show({
+			elsewhere: true,
 			initial: flows({
 				waiting: new Map([
 					[

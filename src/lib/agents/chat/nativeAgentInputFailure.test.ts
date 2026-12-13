@@ -1,0 +1,248 @@
+import { describe, expect, it } from "vitest";
+import { backendFailureCause } from "@/lib/agents/chat/backendFailure";
+import {
+	type NativeAgentInputFailure,
+	nativeAgentInputFailure,
+	nativeAgentInputFailureOver,
+	nativeAgentInputMayHaveBeenWritten,
+	presentNativeAgentInputFailure,
+} from "@/lib/agents/chat/nativeAgentInputFailure";
+import { t } from "@/lib/i18n";
+import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
+
+const AT = 1_797_144_120_000;
+const failed = (code: string, message?: string): NativeAgentInputFailure =>
+	message ? { code, message, atMs: AT } : { code, atMs: AT };
+const UNCONFIRMED = [
+	"agent_runtime_native_input_unconfirmed",
+	"backend_request_deadline_exceeded",
+	"backend_request_worker_failed",
+	"backend_transport_eof",
+	"backend_transport_timeout",
+];
+// What the app's backend coordinator answered while its CLI bootstrap kept
+// failing (#1736).
+const STARTUP_FAILED = failed(
+	"backend_reconcile_cli_bootstrap_failed",
+	"the local backend could not start; check the CLI installation and retry",
+);
+const OLDER = {
+	version: "0.2.99",
+	appVersion: "0.2.116",
+} as const;
+
+describe("an unconfirmed send", () => {
+	it.each(UNCONFIRMED)("treats %s as possibly written and says so", (code) => {
+		expect(nativeAgentInputMayHaveBeenWritten(failed(code))).toBe(true);
+		expect(presentNativeAgentInputFailure(failed(code))).toEqual({
+			message: t("agents.nativeChat.error.unconfirmed"),
+			detail: code,
+			atMs: AT,
+			retry: false,
+		});
+		// It may be in the terminal: never offered again, and never blamed on
+		// a backend that is down.
+		expect(backendFailureCause(code)).toBeUndefined();
+	});
+
+	it("treats a refusal as not written", () => {
+		expect(
+			nativeAgentInputMayHaveBeenWritten(failed("hmux_agent_prompt_refused")),
+		).toBe(false);
+	});
+});
+
+describe("a refused send", () => {
+	it("humanizes known refusals, shows a carried message, and keeps bare unknown tokens verbatim", () => {
+		expect(
+			presentNativeAgentInputFailure(failed("hmux_agent_prompt_refused")),
+		).toEqual({
+			message: t("agents.nativeChat.error.refused"),
+			detail: "hmux_agent_prompt_refused",
+			atMs: AT,
+			retry: false,
+		});
+		expect(
+			presentNativeAgentInputFailure(
+				failed("hmux_input_draft_pending", "Host text"),
+			),
+		).toMatchObject({
+			message: t("agents.nativeChat.error.terminalDraft"),
+			detail: "hmux_input_draft_pending",
+		});
+		expect(
+			presentNativeAgentInputFailure(
+				failed("agent_runtime_native_request_invalid"),
+			),
+		).toMatchObject({
+			message: t("agents.nativeChat.error.requestInvalid"),
+			detail: "agent_runtime_native_request_invalid",
+		});
+		for (const code of [
+			"agent_runtime_native_input_failed",
+			"hmux_capability_missing",
+		]) {
+			expect(
+				presentNativeAgentInputFailure(failed(code, "Carried sentence.")),
+			).toEqual({
+				message: "Carried sentence.",
+				detail: code,
+				atMs: AT,
+				retry: false,
+			});
+		}
+		expect(
+			presentNativeAgentInputFailure(failed("hmux_capability_missing")),
+		).toEqual({ message: "hmux_capability_missing", atMs: AT, retry: false });
+		expect(
+			presentNativeAgentInputFailure(
+				failed("hmux_capability_missing", "hmux_capability_missing"),
+			),
+		).toEqual({ message: "hmux_capability_missing", atMs: AT, retry: false });
+	});
+
+	it("stands until the next send, whatever the backend answers since", () => {
+		expect(
+			nativeAgentInputFailureOver(failed("hmux_agent_prompt_refused"), {
+				answeredSince: true,
+			}),
+		).toBe(false);
+		expect(
+			nativeAgentInputFailureOver(failed("backend_transport_timeout"), {
+				answeredSince: true,
+			}),
+		).toBe(false);
+	});
+});
+
+describe("a send the backend failed", () => {
+	it("says the backend did not answer, not that the CLI installation is at fault", () => {
+		const notice = presentNativeAgentInputFailure(STARTUP_FAILED);
+		expect(notice).toEqual({
+			message: t("agents.nativeChat.error.backendUnreachable"),
+			detail: "backend_reconcile_cli_bootstrap_failed",
+			atMs: AT,
+			retry: true,
+		});
+		expect(notice.message).not.toContain("CLI");
+		for (const code of [
+			"backend_reconcile_failed",
+			"backend_transport_startup_unavailable",
+			"backend_transport_queue_timeout",
+		]) {
+			expect(
+				presentNativeAgentInputFailure(failed(code, "Carried sentence.")),
+			).toMatchObject({
+				message: t("agents.nativeChat.error.backendUnreachable"),
+				detail: code,
+				retry: true,
+			});
+		}
+	});
+
+	it("never says a request that may have been written was not sent", () => {
+		for (const code of [
+			"backend_transport_unavailable",
+			"backend_transport_recovery_timeout",
+			"backend_transport_recovery_unavailable",
+		]) {
+			expect(
+				presentNativeAgentInputFailure(failed(code, "Carried sentence.")),
+			).toEqual({
+				message: "Carried sentence.",
+				detail: code,
+				atMs: AT,
+				retry: false,
+			});
+			expect(
+				nativeAgentInputFailureOver(failed(code), { answeredSince: true }),
+			).toBe(false);
+		}
+	});
+
+	it("names an older backend's release and the command that starts the current one", () => {
+		expect(presentNativeAgentInputFailure(STARTUP_FAILED, OLDER)).toEqual({
+			message: t("agents.nativeChat.error.backendOlder", {
+				version: "0.2.99",
+				app: "0.2.116",
+				command: "dure backend activate",
+			}),
+			detail: "backend_reconcile_cli_bootstrap_failed",
+			atMs: AT,
+			retry: true,
+		});
+		// A backend that predates the operation is older, whether or not its
+		// release is known here.
+		expect(
+			presentNativeAgentInputFailure(
+				failed("backend_transport_capability_missing", "Carried sentence."),
+			).message,
+		).toBe(
+			t("agents.nativeChat.error.backendOlderRelease", {
+				command: "dure backend activate",
+			}),
+		);
+		expect(
+			presentNativeAgentInputFailure(
+				failed("backend_transport_capability_missing"),
+				{ ...OLDER, version: null },
+			).message,
+		).toBe(
+			t("agents.nativeChat.error.backendOlderRelease", {
+				command: "dure backend activate",
+			}),
+		);
+	});
+
+	it("is over once the backend answers again, unless it is older than this app", () => {
+		expect(
+			nativeAgentInputFailureOver(STARTUP_FAILED, { answeredSince: false }),
+		).toBe(false);
+		expect(
+			nativeAgentInputFailureOver(STARTUP_FAILED, { answeredSince: true }),
+		).toBe(true);
+		// An older backend keeps answering what it can; that does not make the
+		// send possible.
+		expect(
+			nativeAgentInputFailureOver(
+				failed("backend_transport_capability_missing"),
+				{ answeredSince: true, older: OLDER },
+			),
+		).toBe(false);
+		// Not even where this window does not know its release.
+		expect(
+			nativeAgentInputFailureOver(
+				failed("backend_transport_capability_missing"),
+				{ answeredSince: true },
+			),
+		).toBe(false);
+	});
+});
+
+describe("nativeAgentInputFailure", () => {
+	it("keeps a failure's token, its carried message and when it failed", () => {
+		expect(
+			nativeAgentInputFailure(
+				new DureBackendRequestError("hmux_capability_missing", "Translated.", {
+					kind: "transport",
+				}),
+				AT,
+			),
+		).toEqual({
+			code: "hmux_capability_missing",
+			message: "Translated.",
+			atMs: AT,
+		});
+		expect(
+			nativeAgentInputFailure({ code: "hmux_agent_prompt_refused" }, AT),
+		).toEqual({ code: "hmux_agent_prompt_refused", atMs: AT });
+		expect(nativeAgentInputFailure(new Error(""), AT)).toEqual({
+			code: "agent_runtime_native_input_failed",
+			atMs: AT,
+		});
+		expect(nativeAgentInputFailure("boom", AT)).toEqual({
+			code: "agent_runtime_native_input_failed",
+			atMs: AT,
+		});
+	});
+});

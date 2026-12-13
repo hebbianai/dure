@@ -959,6 +959,7 @@ async fn dispatch_stop_cancels_an_admitted_replacement_before_stopping_the_sourc
             target_launch_selection: None,
             workspace_move: None,
             requested_at_ms: 120,
+            pending_scheduled_prompts: None,
         })
         .await
         .unwrap();
@@ -1048,6 +1049,7 @@ async fn dispatch_stop_terminalizes_a_source_stopped_transition_without_starting
             target_launch_selection: None,
             workspace_move: None,
             requested_at_ms: 120,
+            pending_scheduled_prompts: None,
         })
         .await
         .unwrap();
@@ -1202,6 +1204,7 @@ async fn dispatch_stop_closes_an_exact_repair_required_transition() {
             target_launch_selection: None,
             workspace_move: None,
             requested_at_ms: 120,
+            pending_scheduled_prompts: None,
         })
         .await
         .unwrap();

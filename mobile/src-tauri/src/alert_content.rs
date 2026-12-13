@@ -301,6 +301,7 @@ mod tests {
             approval_answer: true,
             conversation_watch: false,
             prompt_while_working: false,
+            prompt_images: false,
             failure: None,
             box_id: "this-laptop".into(),
             box_label: "Laptop".into(),

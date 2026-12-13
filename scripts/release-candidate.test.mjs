@@ -310,6 +310,38 @@ describe("bounded release candidate", () => {
     ).toContain('name = "hebbian-mobile"\nversion = "1.2.3"');
   });
 
+  test("steps from the newest published release while main's versions are behind it (#1598)", () => {
+    for (const [publishedVersion, version] of [
+      // Main reconciled: the same as without one.
+      ["1.2.3", "1.2.4"],
+      // Main one release behind.
+      ["1.2.4", "1.2.5"],
+    ]) {
+      const target = fixture();
+      const manifest = prepareReleaseCandidate({
+        baseSha: target.baseSha,
+        bumpKind: "patch",
+        outputDirectory: target.outputDirectory,
+        publishedVersion,
+        root: target.root,
+        updateLocks: updateFixtureLocks,
+      });
+      expect(manifest).toMatchObject({ currentVersion: "1.2.3", version, tag: `v${version}` });
+      expect(
+        git(target.root, "diff", "--name-only").split("\n").sort(),
+      ).toEqual([...RELEASE_CANDIDATE_FILES].sort());
+      expect(
+        RELEASE_CARGO_WORKSPACES.map(({ lockPath }) =>
+          versionCount(target.root, lockPath, version),
+        ),
+      ).toEqual([8, 11, 6, 7]);
+      expect(
+        JSON.parse(fs.readFileSync(path.join(target.root, "package.json"), "utf8"))
+          .version,
+      ).toBe(version);
+    }
+  });
+
   test("rejects an unexpected file produced while preparing the candidate", () => {
     const target = fixture();
     expect(() =>

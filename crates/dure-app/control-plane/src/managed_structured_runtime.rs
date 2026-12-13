@@ -25,7 +25,8 @@ use crate::structured_provider_runtime::{
     StructuredProviderOpenRequestV1, StructuredProviderRuntime,
     StructuredProviderRuntimeErrorKindV1 as ErrorKind, StructuredProviderRuntimeErrorV1 as Error,
     StructuredProviderRuntimeFuture, StructuredProviderWorkspaceOpenReceiptV1,
-    replacement_provider_conversation_ref, transition_owns_structured_source,
+    replacement_provider_conversation_ref, runs_session_generation,
+    transition_owns_structured_source,
 };
 
 use crate::managed_provider_connection::{AttachedProviderConnection, ManagedProviderConnection};
@@ -1196,33 +1197,20 @@ where
         }
     }
 
-    /// Whether a live runtime of this manager runs in this exact Hmux Session
-    /// generation. A slot that is busy launching or stopping cannot say, so
-    /// it does not count.
-    async fn hosts_session_generation(&self, session: &WorkflowSessionGenerationV1) -> bool {
+    /// The binding of this manager's live runtime that runs in this exact
+    /// Hmux Session generation. A slot that is busy launching or stopping
+    /// cannot say, so it does not count.
+    async fn hosted_binding(
+        &self,
+        session: &WorkflowSessionGenerationV1,
+    ) -> Option<AgentInteractionBindingV1> {
         let slots: Vec<RuntimeSlot> = self.slots.lock().await.values().cloned().collect();
-        slots.iter().any(|slot| {
-            slot.try_lock().is_ok_and(|active| {
-                active
-                    .as_ref()
-                    .is_some_and(|runtime| runs_session_generation(&runtime.descriptor, session))
-            })
+        slots.iter().find_map(|slot| {
+            let active = slot.try_lock().ok()?;
+            let runtime = active.as_ref()?;
+            runs_session_generation(&runtime.descriptor, session).then(|| runtime.binding.clone())
         })
     }
-}
-
-fn runs_session_generation(
-    descriptor: &SessionDescriptor,
-    session: &WorkflowSessionGenerationV1,
-) -> bool {
-    descriptor.session_id == session.session_id
-        && descriptor.workspace_id == session.workspace_id
-        && descriptor.provider_id == session.provider_id.as_str()
-        && descriptor.runner_principal == session.runner_principal
-        && descriptor.runner_instance == session.runner_instance
-        && descriptor.channel_epoch == session.channel_epoch
-        && descriptor.host_instance_id == session.host_instance_id
-        && descriptor.terminal_epoch == session.terminal_epoch
 }
 
 fn presentation_predecessor(

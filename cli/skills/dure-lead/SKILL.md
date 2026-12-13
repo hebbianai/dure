@@ -242,9 +242,13 @@ timeout never stops the worker.
 Workers you start from your own terminal pane are linked to you. To sleep until
 the first of them needs you, run `dure wait --children any --timeout 900 --json`;
 `observation.children` names each worker with its state, terminal and chat
-workers alike. A worker that has
-finished a turn stays settled, so once you have handled it, go back to the
-per-worker `dure wait` above for the ones still working. Each linked worker's
+workers alike. A worker that has finished a turn stays settled, so `any`
+returns at once while one is. Once you have handled what it names, run
+`dure wait --children next --after CURSOR --timeout 900 --json` with
+`observation.cursor` from that result: it returns when a worker settles anew
+(finishes another turn, needs input or approval, exits), and the cursor keeps
+one that settled in between from being missed. Each result carries the cursor
+for the next wait. Each linked worker's
 finished turn, request for input or approval, exit or stop also reaches your
 inbox as one short Message (`fix-12 finished a turn`). It lists the pull request
 links in the worker's answer and quotes the answer's first paragraph. When you
@@ -292,8 +296,6 @@ the tracking issue still shows that item as in progress.
 - **Real failure, or a conflict with the default branch.** If the worker is
   alive, send it one message naming the check and what to do:
   `dure send SESSION_ID --workspace WORKSPACE_ID "CI: <job> fails on <test>; fix it, run it locally, rebase on <BASE> if needed, push."`
-  A chat worker has no Session: send to its Run name or Agent ID instead
-  (`dure send work-123 "…"`), without `--track`, which only terminals take.
   Then `dure wait` again. `hmux_input_draft_pending` means a person is typing
   in that terminal or the worker shows them a question, approval or dialog: retry
   later without `--ignore-draft`. If the worker exited,

@@ -1,156 +1,114 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
-import { chatAuthority, stableRuntimeObservation, terminalAuthority, unmanagedRuntimeObservation }
-  from "./fixtures/agent-runtime-observations.mjs";
-import { installRemoteBackendFixture, runSessionCli, writeRegistry } from "./lib/dure-session-test-fixture.mjs";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
+import { ChatInputError, sendChatInput } from "../cli/lib/chat-input.mjs";
+import { STEER_REFUSED, binding, refusal, sendBackend } from "./fixtures/send-backend.mjs";
 
-const roots = [];
-afterEach(() => {
-  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+afterEach(() => vi.restoreAllMocks());
+
+const RUNNING = { "agent_conversation.read": { read: { type: "page", page: { activeTurn: { turnId: "turn-9" } } } } };
+const chatBackend = (answers) => sendBackend({ answers });
+
+const send = (f, overrides = {}) => sendChatInput({
+  agentId: "agent-chat", text: "hello", idempotencyKey: "key-1", now: () => 7,
+  backend: f.backend, requestBackend: f.requestBackend, ...overrides,
 });
 
-const runtime = { runtimeGeneration: "runtime-1", providerEpoch: "epoch-1" };
-const binding = { schemaVersion: 1, interactionSessionId: "interaction-1", agentId: "agent-chat-1",
-  providerId: "claude", executionProfile: { kind: "ambient" }, providerConversationRef: null, runtime,
-  timelineEpoch: "timeline-1", bindingRevision: 1, historyComplete: true, createdAtMs: 1, updatedAtMs: 2 };
-const page = (activeTurn) => ({ schemaVersion: 1, read: { type: "page", page: { binding, rows: [], liveText: [],
-  pendingRequests: [], activeTurn, latestFailure: null, recovery: null, goal: null,
-  queuedInputs: { inputs: [], nextAfter: null }, finalCursor: { epoch: "timeline-1", sequence: 4 }, hasMore: false } } });
-const chat = stableRuntimeObservation({ agentId: "agent-chat-1", authority: chatAuthority(binding) });
-const INSPECT = "agent_runtime.projection.inspect";
-const accepted = { schemaVersion: 1, receipt: { state: "accepted", providerReceipt: null,
-  timelineCursor: { epoch: "timeline-1", sequence: 5 }, newlyPrepared: true, updatedAtMs: 3 } };
-
-/** A chat Run `work-6` on the local backend and no running app: a computer
- * without the Dure app, where `dure run --runtime chat` started it. With
- * `registered`, the app's Agent list still holds it from when the app ran. */
-function headlessChatRun({ activeTurn = null, results = {}, errors = {}, registered = false } = {}) {
-  const root = mkdtempSync(join(tmpdir(), "dure-send-chat-"));
-  roots.push(root);
-  if (registered) {
-    writeRegistry(root, [{ id: "agent-chat-1", name: "work-6", project: "fixture", sessionId: "agent-session-1",
-      interactionProfile: { schemaVersion: 1, kind: "structured_protocol", backendProfileId: "local",
-        interactionSessionId: "interaction-1" } }]);
-  }
-  const backend = installRemoteBackendFixture(root, [], {
-    profileId: "local",
-    capabilities: ["agent_spawn.list", INSPECT, "agent_conversation.read.v7",
-      "agent_conversation.start_turn", "agent_conversation.steer_turn", "agent_conversation.enqueue_turn"],
-    results: {
-      "agent_spawn.list": { schemaVersion: 1, nextCursor: null, runs: [{ agentId: "agent-chat-1",
-        operationId: "operation-1", name: "work-6", providerId: "claude", workspaceId: "workspace-1",
-        projectId: "project-1", launchState: "succeeded", createdAtMs: 1, updatedAtMs: 2 }] },
-      [INSPECT]: chat,
-      "agent_conversation.read": page(activeTurn),
-      "agent_conversation.start_turn": accepted,
-      "agent_conversation.steer_turn": accepted,
-      ...results,
-    },
-    errors,
-  });
-  const hmux = join(root, "no-hmux");
-  const environment = {
-    PATH: `${backend.bin}:${process.env.PATH}`,
-    DURE_BACKEND_KNOWN_HOSTS_FILE: backend.knownHostsFile,
-    DURE_BACKEND_SSH_REFERENCE_PROFILE: "local",
-    DURE_SESSION_REQUEST_LOG: backend.requestLog,
-  };
-  return {
-    send: (args) => runSessionCli(root, hmux, ["send", ...args], environment),
-    enter: (args) => runSessionCli(root, hmux, ["enter", ...args], environment),
-    requests: () => existsSync(backend.requestLog)
-      ? readFileSync(backend.requestLog, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line))
-      : [],
-  };
-}
-
-const HEADER = "[dure send · unregistered] ";
-
-describe("dure send to a chat Run without the Dure app (#1797)", () => {
-  it.each(["work-6", "agent-chat-1", "operation-1"])("starts a turn in the conversation of %s", (selector) => {
-    const run = headlessChatRun();
-    const result = run.send([selector, "CI is red", "--json"]);
-    expect(result.stderr).toBe("");
-    expect(result.status).toBe(0);
-    expect(JSON.parse(result.stdout)).toMatchObject({ ok: true,
-      target: { agentId: "agent-chat-1", sessionId: "interaction-1" },
-      receipt: { kind: "structured_chat", delivery: "sent" } });
-    const requests = run.requests();
-    // The send reads the Agent's current conversation again, as for an Agent the app lists.
-    expect(requests.map((request) => request.operation)).toEqual(["agent_spawn.list", INSPECT, INSPECT,
-      "agent_conversation.read", "agent_conversation.start_turn"]);
-    expect(requests[0].body.selector).toBe(selector);
-    const start = requests.at(-1).body;
-    expect(start).toMatchObject({ schemaVersion: 1, interactionSessionId: "interaction-1", runtime,
-      input: `${HEADER}CI is red` });
-    expect(start.turnId).not.toBe(start.clientMessageId);
+describe("chat input through the backend's conversation", () => {
+  it("starts a turn when none runs, and only an accepted receipt counts as sent", async () => {
+    const f = chatBackend();
+    const input = await send(f);
+    expect(input).toEqual({ agentId: "agent-chat", sessionId: "claude-chat-conversation", enter: true,
+      byteLength: 6, receipt: { kind: "structured_chat", delivery: "sent" } });
+    const [start] = f.writes();
+    expect(start).toMatchObject({ operation: "agent_conversation.start_turn",
+      requiredCapabilities: ["agent_conversation.start_turn"],
+      body: { schemaVersion: 1, interactionSessionId: "claude-chat-conversation", runtime: binding.runtime,
+        input: "hello", requestedAtMs: 7 } });
+    expect(start.body.turnId).toMatch(/^dure-send-turn-[0-9a-f]{32}$/);
+    expect(start.body.clientMessageId).toMatch(/^dure-send-[0-9a-f]{32}$/);
+    expect(f.writes()).toHaveLength(1);
   });
 
-  it("steers the running turn and prints the chat receipt", () => {
-    const run = headlessChatRun({ activeTurn: { turnId: "turn-7", clientMessageId: "message-7" } });
-    const result = run.send(["work-6", "also fix the lint"]);
-    expect(result.stderr).toBe("");
-    expect(result.status).toBe(0);
-    expect(result.stdout).toContain("work-6 chat · steered");
-    const steer = run.requests().at(-1);
-    expect(steer).toMatchObject({ operation: "agent_conversation.steer_turn",
-      body: { turnId: "turn-7", input: `${HEADER}also fix the lint` } });
-    expect(steer.body.clientMessageId).not.toBe("message-7");
+  it("steers the running turn", async () => {
+    const f = chatBackend({ "agent_conversation.read": { read: { type: "page", page: { activeTurn: { turnId: "turn-9" } } } } });
+    expect((await send(f)).receipt.delivery).toBe("steered");
+    expect(f.writes()).toMatchObject([{ operation: "agent_conversation.steer_turn", body: { turnId: "turn-9" } }]);
   });
 
-  it("reaches an Agent the app's list holds while the app is closed", () => {
-    const run = headlessChatRun({ registered: true });
-    const result = run.send(["work-6", "CI is red"]);
-    expect(result.stderr).toBe("");
-    expect(result.status).toBe(0);
-    expect(result.stdout).toContain("fixture/work-6 chat · sent");
-    expect(run.requests().map((request) => request.operation)).toEqual([INSPECT,
-      "agent_conversation.read", "agent_conversation.start_turn"]);
+  it.each([
+    ["a provider that cannot steer", { ...RUNNING, "agent_conversation.steer_turn": STEER_REFUSED }],
+    ["a provider that exited", { "agent_conversation.start_turn": refusal("agent_conversation_runtime_unavailable") }],
+  ])("queues the message for %s, under IDs of its own", async (_case, answers) => {
+    const f = chatBackend(answers);
+    expect((await send(f)).receipt.delivery).toBe("queued");
+    const [first, queued] = f.writes();
+    expect(queued.operation).toBe("agent_conversation.enqueue_turn");
+    expect(queued.body.clientMessageId).toMatch(/^dure-send-queued-[0-9a-f]{32}$/);
+    expect(queued.body.turnId).toMatch(/^dure-send-queued-turn-[0-9a-f]{32}$/);
+    expect(queued.body.clientMessageId).not.toBe(first.body.clientMessageId);
+    expect(f.writes()).toHaveLength(2);
   });
 
-  it("refuses dure enter, which would start an empty turn", () => {
-    const run = headlessChatRun({ registered: true });
-    const result = run.enter(["work-6"]);
-    expect(result.status).toBe(1);
-    expect(result.stderr).toBe("Chat input must not be empty. Nothing was sent.\n");
-    expect(run.requests()).toEqual([]);
+  it("delivers a message once however often it is sent with the same key", async () => {
+    for (const answers of [{}, { ...RUNNING, "agent_conversation.steer_turn": STEER_REFUSED }]) {
+      const f = chatBackend(answers);
+      const first = await send(f);
+      const writes = f.writes().length;
+      expect(await send(f)).toEqual(first);
+      expect(f.writes()).toHaveLength(writes);
+    }
+    const f = chatBackend();
+    await send(f);
+    await send(f, { idempotencyKey: "key-2" });
+    const [one, two] = f.writes();
+    expect(two.body.clientMessageId).not.toBe(one.body.clientMessageId);
   });
 
-  it("refuses --track, which only a terminal Agent's inbox takes", () => {
-    const run = headlessChatRun();
-    const result = run.send(["work-6", "--track", "hello"]);
-    expect(result.status).toBe(1);
-    expect(result.stderr).toBe("work-6 is a chat Agent, which has no inbox for --track. Send without --track: " +
-      "its conversation shows the message (dure transcript agent-chat-1). Nothing was sent.\n");
-    expect(run.requests().map((request) => request.operation)).toEqual(["agent_spawn.list", INSPECT]);
+  it("queues a resent message whose earlier steer the provider refused before it was queued", async () => {
+    const f = chatBackend({ ...RUNNING, "agent_conversation.steer_turn": STEER_REFUSED,
+      "agent_conversation.enqueue_turn": new BackendTransportError("backend_transport_timeout") });
+    expect((await send(f).catch((error) => error)).code).toBe("chat_input_uncertain");
+    const resent = chatBackend({ "agent_conversation.inspect_input": (request) => request.body.clientMessageId
+      .startsWith("dure-send-queued-") ? { input: null } : { input: { kind: "turn", receipt: { intent: f.writes()[0].body,
+        state: "failed", providerReceipt: { errorCode: "steer_unsupported" } } } } });
+    expect((await send(resent)).receipt.delivery).toBe("queued");
+    expect(resent.writes().map((request) => request.operation)).toEqual(["agent_conversation.enqueue_turn"]);
   });
 
-  it("says a chat Agent has no Session for --workspace", () => {
-    const run = headlessChatRun();
-    const result = run.send(["agent-chat-1", "--workspace", "workspace-1", "hello"]);
-    expect(result.status).toBe(1);
-    expect(result.stderr).toBe("work-6 is a chat Agent, which has no Session for --workspace to select. " +
-      "Send without --workspace. Nothing was sent.\n");
+  it.each([
+    ["a turn the provider has not confirmed", { "agent_conversation.start_turn": (request) =>
+      ({ receipt: { intent: request.body, state: "uncertain" } }) }],
+    ["a transport that broke after the write", { "agent_conversation.start_turn":
+      new BackendTransportError("backend_transport_timeout") }],
+    ["a receipt for another message", { "agent_conversation.start_turn": (request) =>
+      ({ receipt: { intent: { ...request.body, clientMessageId: "other" }, state: "accepted" } }) }],
+  ])("never reports %s as sent", async (_case, answers) => {
+    const error = await send(chatBackend(answers)).catch((caught) => caught);
+    expect(error).toBeInstanceOf(ChatInputError);
+    expect(error.code).toBe("chat_input_uncertain");
+    expect(error.message).toContain("delivery is uncertain and was not retried");
+    expect(error.message).toContain("--idempotency-key key-1");
   });
 
-  it("leaves an Agent moved to its terminal to its Session, though it keeps its conversation", () => {
-    const run = headlessChatRun({ results: {
-      [INSPECT]: stableRuntimeObservation({ agentId: "agent-chat-1", authority: terminalAuthority }) } });
-    const result = run.send(["work-6", "--track", "hello"]);
-    expect(result.status).toBe(1);
-    expect(result.stderr).not.toContain("chat Agent");
-    expect(run.requests().map((request) => request.operation).slice(0, 2)).toEqual(["agent_spawn.list", INSPECT]);
-    expect(run.requests().map((request) => request.operation)).not.toContain("agent_conversation.read");
+  it("names the provider's reason when it did not take the message", async () => {
+    const error = await send(chatBackend({ "agent_conversation.start_turn": (request) => ({ receipt: {
+      intent: request.body, state: "failed", providerReceipt: { errorCode: "rate_limited", errorDetail: "try later" } } }) }))
+      .catch((caught) => caught);
+    expect(error.code).toBe("chat_input_failed");
+    expect(error.message).toBe("agent-chat did not take the message (rate_limited: try later).");
   });
 
-  it("keeps an unknown name an exact Session ID", () => {
-    const run = headlessChatRun({ results: { "agent_spawn.list": { schemaVersion: 1, nextCursor: null, runs: [] },
-      [INSPECT]: unmanagedRuntimeObservation("missing-recipient") } });
-    const result = run.send(["missing-recipient", "hello"]);
-    expect(result.status).toBe(1);
-    expect(result.stderr).toContain("missing-recipient");
-    expect(run.requests().map((request) => request.operation)).toEqual(["agent_spawn.list", INSPECT]);
+  it("says nothing was sent when the backend refused the write", async () => {
+    const error = await send(chatBackend({ "agent_conversation.start_turn": refusal("agent_conversation_not_found") }))
+      .catch((caught) => caught);
+    expect(error.code).toBe("chat_input_refused");
+    expect(error.message).toContain("Nothing was sent.");
+  });
+
+  it("writes nothing for an Agent without a chat conversation", async () => {
+    const f = chatBackend({ "agent_conversation.inspect": { schemaVersion: 1, binding: null } });
+    const error = await send(f).catch((caught) => caught);
+    expect(error.code).toBe("chat_conversation_unavailable");
+    expect(f.writes()).toEqual([]);
   });
 });

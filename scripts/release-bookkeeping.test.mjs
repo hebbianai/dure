@@ -90,7 +90,14 @@ function writeCargoInventory(root, workspaces, inventory) {
 }
 /** `renamed` maps main's crate names to the names the tag's source used, and
  * `inventory` picks how that source declares its Cargo inventory. */
-function fixture({ corrupt = false, renamed = {}, inventory = "json" } = {}) {
+function fixture({
+	corrupt = false,
+	renamed = {},
+	inventory = "json",
+	// The tag's version, and a published release between it and its source (#1598).
+	version = "0.2.5",
+	between = null,
+} = {}) {
 	const root = mkdtempSync(join(tmpdir(), "bookkeeping-"));
 	roots.push(root);
 	git(root, "init", "-b", "main");
@@ -111,24 +118,25 @@ function fixture({ corrupt = false, renamed = {}, inventory = "json" } = {}) {
 	git(root, "add", ".");
 	git(root, "commit", "-m", "source");
 	const parent = git(root, "rev-parse", "HEAD");
-	for (const file of VERSION_FILES) writeVersion(file, "0.2.5", root);
+	for (const file of VERSION_FILES) writeVersion(file, version, root);
 	for (const { lockPath } of RELEASE_CARGO_WORKSPACES)
 		writeFileSync(
 			join(root, lockPath),
 			readFileSync(join(root, lockPath), "utf8").replaceAll(
 				'"0.2.4"',
-				'"0.2.5"',
+				`"${version}"`,
 			),
 		);
 	if (corrupt)
 		writeFileSync(
 			join(root, "package.json"),
-			'{"version":"0.2.5","name":"foreign"}\n',
+			`{"version":"${version}","name":"foreign"}\n`,
 		);
 	git(root, "add", ".");
-	git(root, "commit", "-m", "release: v0.2.5");
+	git(root, "commit", "-m", `release: v${version}`);
 	const tagSha = git(root, "rev-parse", "HEAD");
-	git(root, "tag", "v0.2.5");
+	git(root, "tag", `v${version}`);
+	if (between) git(root, "tag", `v${between}`, parent);
 	// A new fixture branch models newer main, not a destructive reset.
 	git(root, "switch", "-c", "new-main", parent);
 	writeFileSync(
@@ -138,7 +146,7 @@ function fixture({ corrupt = false, renamed = {}, inventory = "json" } = {}) {
 	writeCargoInventory(root, RELEASE_CARGO_WORKSPACES, "json");
 	git(root, "add", ".");
 	git(root, "commit", "-m", "newer product changes");
-	return { root, tag: "v0.2.5", tagSha };
+	return { root, tag: `v${version}`, tagSha };
 }
 
 test("plans without writes, then applies only version fields while preserving newer main", () => {
@@ -155,6 +163,27 @@ test("plans without writes, then applies only version fields while preserving ne
 		.map((line) => line.split("\t").map(Number));
 	expect(diff.reduce((sum, row) => sum + row[0], 0)).toBe(37);
 	expect(diff.reduce((sum, row) => sum + row[1], 0)).toBe(37);
+});
+
+test("reconciles a release that stepped from a published release main had not reconciled (#1598)", () => {
+	// Source at 0.2.4, v0.2.5 published but not on main yet, so the release took 0.2.6.
+	const input = fixture({ version: "0.2.6", between: "0.2.5" });
+	const plan = planReleaseBookkeeping({ ...input, releaseTags: ["v0.2.5", "v0.2.6"] });
+	expect(plan).toMatchObject({ currentVersion: "0.2.4", version: "0.2.6" });
+	applyReleaseBookkeeping(plan);
+	expect(
+		JSON.parse(readFileSync(join(input.root, "package.json"), "utf8")),
+	).toEqual({ version: "0.2.6", name: "NEWER MAIN" });
+	// Without a release between them, the same step is no release transition.
+	expect(() =>
+		planReleaseBookkeeping({ ...fixture({ version: "0.2.6" }), releaseTags: ["v0.2.6"] }),
+	).toThrow("release_bookkeeping_transition_invalid");
+	// Only the canonical repository's tags count: a tag of this checkout alone,
+	// a prerelease tag or one outside the range is no release between.
+	for (const releaseTags of [[], ["v0.2.5-rc.1"], ["v0.2.3", "v0.2.7"], ["mobile-v0.2.5"]])
+		expect(() =>
+			planReleaseBookkeeping({ ...fixture({ version: "0.2.6", between: "0.2.5" }), releaseTags }),
+		).toThrow("release_bookkeeping_transition_invalid");
 });
 
 test("refuses a tag containing even one non-version byte and never adopts that file", () => {
@@ -218,6 +247,8 @@ const quiet = (input, remote, options = {}) => ({
 	regenerateLocks: () => {
 		throw new Error("Cargo must not run");
 	},
+	publishedReleaseTags: () => [],
+	reservedTagCheck: () => "no release run's record names it",
 	log: () => {},
 	...options,
 });
@@ -242,6 +273,77 @@ test("the CLI dry run reports the reserved transition without writing", () => {
 	expect(lines).toContain("  src-tauri/Cargo.lock: 8 version line(s)");
 	expect(lines.at(-1)).toContain("Dry run; no files changed");
 	expect(git(input.root, "status", "--porcelain")).toBe("");
+});
+
+test("the CLI's checks of the tags between share the records they read (#1598)", () => {
+	const input = fixture({ version: "0.2.7", between: "0.2.5" });
+	const remote = reserve(input);
+	git(input.root, "tag", "v0.2.6", `${input.tagSha}^`);
+	git(input.root, "push", remote, "refs/tags/v0.2.5", "refs/tags/v0.2.6");
+	const checked = [];
+	expect(() =>
+		runReleaseBookkeeping(
+			[input.tag],
+			quiet(input, remote, {
+				reservedTagCheck: (request) => {
+					checked.push(request);
+					return "no release run's record names it";
+				},
+			}),
+		),
+	).toThrow("release_bookkeeping_transition_invalid");
+	expect(checked.map(({ tag }) => tag).sort()).toEqual(["v0.2.5", "v0.2.6"]);
+	expect(checked[0].records).toBeInstanceOf(Map);
+	expect(checked[1].records).toBe(checked[0].records);
+});
+
+test("the CLI counts a release between only when its release is published and tagged in the canonical repository (#1598)", () => {
+	// v0.2.6 stepped from the published v0.2.5, whose bookkeeping main lacked.
+	const input = fixture({ version: "0.2.6", between: "0.2.5" });
+	const remote = reserve(input);
+	// Tagged only in this checkout: not a release between.
+	expect(() => runReleaseBookkeeping([input.tag], quiet(input, remote))).toThrow(
+		"release_bookkeeping_transition_invalid",
+	);
+	// Tagged in the canonical repository, but neither published nor reserved by
+	// a verified release run: no release between.
+	git(input.root, "push", remote, "refs/tags/v0.2.5");
+	git(input.root, "tag", "--delete", "v0.2.5");
+	const checked = [];
+	expect(() =>
+		runReleaseBookkeeping(
+			[input.tag],
+			quiet(input, remote, {
+				reservedTagCheck: (request) => {
+					checked.push(request);
+					return "its run did not finish its version step";
+				},
+			}),
+		),
+	).toThrow("release_bookkeeping_transition_invalid");
+	// Only the tag between is checked, against the source v0.2.6 stepped from.
+	expect(checked.map(({ tag, sourceSha }) => ({ tag, sourceSha }))).toEqual([
+		{ tag: "v0.2.5", sourceSha: git(input.root, "rev-parse", `${input.tagSha}^`) },
+	]);
+	// Reserved by a verified release run that failed before publishing it, as
+	// v0.2.120 was: a burned version, and a release between.
+	expect(
+		runReleaseBookkeeping([input.tag], quiet(input, remote, { reservedTagCheck: () => null })),
+	).toMatchObject({ currentVersion: "0.2.4", version: "0.2.6" });
+	// Published, and tagged in the canonical repository: one, though this checkout lacks the tag.
+	const published = quiet(input, remote, { publishedReleaseTags: () => ["v0.2.4", "v0.2.5"] });
+	expect(runReleaseBookkeeping([input.tag], published)).toMatchObject({
+		currentVersion: "0.2.4",
+		version: "0.2.6",
+	});
+	// Published, but with no tag in the canonical repository: none.
+	const untagged = fixture({ version: "0.2.6" });
+	expect(() =>
+		runReleaseBookkeeping(
+			[untagged.tag],
+			quiet(untagged, reserve(untagged), { publishedReleaseTags: () => ["v0.2.5"] }),
+		),
+	).toThrow("release_bookkeeping_transition_invalid");
 });
 
 test("the CLI applies the nine files after Cargo accepts them unchanged, then has nothing left", () => {

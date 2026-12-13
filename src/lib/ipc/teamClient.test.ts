@@ -211,6 +211,69 @@ describe("the TeamClient over the device client", () => {
 		await vi.advanceTimersByTimeAsync(60_000);
 		expect(watches()).toBe(4);
 		removed();
+
+		// Left by this device, as another window learns it: gone as when
+		// removed, and no watch after it.
+		const toldLeft: unknown[] = [];
+		const left = client.watch("org-3", (watched) => toldLeft.push(watched));
+		await vi.waitFor(() => expect(watches()).toBe(5));
+		mocks.channels[mocks.channels.length - 1].onmessage?.({ news: "ended", code: "team_left" });
+		expect(toldLeft).toEqual([{ gap: true, events: [], removed: true }]);
+		await vi.advanceTimersByTimeAsync(60_000);
+		expect(watches()).toBe(5);
+		left();
+	});
+
+	it("reads again once its news is back after it ended: what came meanwhile went to other windows alone", async () => {
+		vi.useFakeTimers();
+		let token = 40;
+		// As the device client does where another window watches already: the
+		// page joins that watch, and is told what comes from then on.
+		mocks.invoke.mockImplementation(async (command: string) => {
+			if (command === "transcript_follow_page") return 7;
+			if (command === "plugin:team|watch") {
+				token += 1;
+				return token;
+			}
+			return undefined;
+		});
+		const told: unknown[] = [];
+		const stop = createTauriTeamClient().watch("org-1", (watched) => told.push(watched));
+		await vi.waitFor(() => expect(token).toBe(41));
+		// The window reads everything as it opens: nothing is told for that.
+		expect(told).toEqual([]);
+		const gap = { gap: true, events: [] };
+		mocks.channels[0].onmessage?.({ news: "ended", code: "team_refused" });
+		expect(told).toEqual([gap]);
+		await vi.advanceTimersByTimeAsync(1_000);
+		await vi.waitFor(() => expect(token).toBe(42));
+		expect(told).toEqual([gap, gap]);
+		// And is told no more than that by itself.
+		await vi.advanceTimersByTimeAsync(60_000);
+		expect(told).toEqual([gap, gap]);
+		stop();
+	});
+
+	it("tells nothing of a watch that came back after it was stopped", async () => {
+		vi.useFakeTimers();
+		let back: (token: number) => void = () => {};
+		let watches = 0;
+		mocks.invoke.mockImplementation(async (command: string) => {
+			if (command === "transcript_follow_page") return 7;
+			if (command !== "plugin:team|watch") return undefined;
+			watches += 1;
+			return watches === 1 ? 41 : new Promise<number>((resolve) => (back = resolve));
+		});
+		const told: unknown[] = [];
+		const stop = createTauriTeamClient().watch("org-1", (watched) => told.push(watched));
+		await vi.waitFor(() => expect(watches).toBe(1));
+		mocks.channels[0].onmessage?.({ news: "ended", code: "team_refused" });
+		await vi.advanceTimersByTimeAsync(1_000);
+		await vi.waitFor(() => expect(watches).toBe(2));
+		stop();
+		back(42);
+		await vi.advanceTimersByTimeAsync(0);
+		expect(told).toHaveLength(1);
 	});
 
 	it("tries a start that both ended on its channel and was refused again once", async () => {

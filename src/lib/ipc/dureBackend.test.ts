@@ -8,6 +8,7 @@ import {
 	parseDureBackendEnvelope,
 	resolveSelectedDureBackendRouteAuthority,
 } from "@/lib/ipc/dureBackend";
+import { dureBackendAnswers } from "@/lib/ipc/dureBackendAnswers";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
 
 function route(
@@ -59,6 +60,67 @@ describe("parseDureBackendEnvelope", () => {
 				result: { schemaVersion: 1 },
 			}),
 		).toBeUndefined();
+	});
+});
+
+describe("a request's answer", () => {
+	it("is this window's proof that its profile's backend answers requests, and its failure is not", async () => {
+		const since = Date.now() - 1;
+		const request = createDureBackendRequester({
+			profileId: "answers-requested",
+			invokeCommand: vi
+				.fn()
+				.mockRejectedValueOnce({ code: "backend_reconcile_failed" })
+				.mockResolvedValueOnce({
+					schemaVersion: 1,
+					backendId: "backend-local",
+					backendGeneration: "generation-1",
+					routeAuthority: { ...route(), profileId: "answers-requested" },
+					result: {},
+				})
+				.mockResolvedValueOnce({
+					schemaVersion: 1,
+					backendId: "backend-local",
+					backendGeneration: "generation-1",
+					routeAuthority: { ...route(), profileId: "answers-requested" },
+					result: { schemaVersion: 1 },
+				}),
+			invalidResponseCode: "invalid",
+			invalidResponseMessage: "invalid",
+			backendChangedCode: "changed",
+			backendChangedMessage: "changed",
+			requestFailedCode: "failed",
+			requestFailedMessage: "failed",
+		});
+		const answered = () =>
+			dureBackendAnswers.answeredSince("answers-requested", since);
+		await expect(
+			request("projects.list", { schemaVersion: 1 }),
+		).rejects.toMatchObject({ code: "backend_reconcile_failed" });
+		expect(answered()).toBe(false);
+		// A malformed answer proves nothing.
+		await expect(
+			request("projects.list", { schemaVersion: 1 }),
+		).rejects.toMatchObject({ code: "invalid" });
+		expect(answered()).toBe(false);
+		await request("projects.list", { schemaVersion: 1 });
+		expect(answered()).toBe(true);
+	});
+
+	it("is not recorded by checking an envelope alone, as a subscription does", () => {
+		const since = Date.now() - 1;
+		expect(
+			parseDureBackendEnvelope({
+				schemaVersion: 1,
+				backendId: "backend-local",
+				backendGeneration: "generation-1",
+				routeAuthority: { ...route(), profileId: "answers-subscribed" },
+				result: { schemaVersion: 1 },
+			}),
+		).toBeDefined();
+		expect(dureBackendAnswers.answeredSince("answers-subscribed", since)).toBe(
+			false,
+		);
 	});
 });
 

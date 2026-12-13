@@ -429,6 +429,39 @@ mod tests {
     }
 
     #[test]
+    fn a_quiescence_fence_names_ending_scheduled_work_only_when_it_does() {
+        use crate::ManagedProviderStopQuiescenceFence;
+
+        let fence = ManagedProviderStopQuiescenceFence {
+            terminal_epoch: "terminal-1".into(),
+            runtime_revision: 3,
+            observed_through_output_seq: 9,
+            ends_scheduled_work: false,
+        };
+        // A fence that ends nothing scheduled keeps the shape older
+        // Hosts read, and an older sender's fence decodes as ending nothing.
+        let plain = serde_json::to_string(&fence).unwrap();
+        assert_eq!(
+            plain,
+            r#"{"terminal_epoch":"terminal-1","runtime_revision":"3","observed_through_output_seq":"9"}"#
+        );
+        assert_eq!(
+            serde_json::from_str::<ManagedProviderStopQuiescenceFence>(&plain).unwrap(),
+            fence
+        );
+        let ending = ManagedProviderStopQuiescenceFence {
+            ends_scheduled_work: true,
+            ..fence
+        };
+        let encoded = serde_json::to_value(&ending).unwrap();
+        assert_eq!(encoded["ends_scheduled_work"], true);
+        assert_eq!(
+            serde_json::from_value::<ManagedProviderStopQuiescenceFence>(encoded).unwrap(),
+            ending
+        );
+    }
+
+    #[test]
     fn managed_authorization_grant_has_a_stable_redacted_shape() {
         use crate::{ManagedAuthorizationGrantReceipt, ManagedAuthorizationGrantRequest};
 

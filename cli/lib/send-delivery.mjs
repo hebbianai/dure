@@ -8,12 +8,17 @@
  * options that exist only for terminal input and never falls back to it.
  */
 import { AGENT_SPAWN_SEND_DELIVERIES, AGENT_SPAWN_SEND_DELIVERY_CAPABILITY } from "./agent-spawn-query.mjs";
+import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { listRunRecords, sessionAgentIds } from "./run-agent-selection.mjs";
-import { requireSendBackend, sendBackendUnconfigured } from "./send-backend-refusal.mjs";
+import { requireSendBackend } from "./send-backend-refusal.mjs";
 
 /** A selector names few Runs; more pages than this are not one Agent's. */
 const MAX_RUN_PAGES = 4;
+
+/** Profile selections that find no such backend on this machine, so no Run
+ * there can have recorded a choice for the target. */
+const UNCONFIGURED_BACKEND = new Set(["backend_profiles_config_missing", "backend_profiles_selection_not_found"]);
 
 function unreadable(message, cause) {
   return Object.assign(new Error(message), { code: "dure_send_delivery_unreadable", cause });
@@ -43,18 +48,19 @@ export async function recordedSendDelivery({ agentIds, backend, requestBackend }
   return null;
 }
 
-/** The send delivery of a `dure send` target: a registered Agent, or an exact
- * Session mapped to the Agents bound to it. A backend that cannot record the
- * choice (it does not advertise the capability) has none; one that cannot be
- * used refuses the send (send-backend-refusal.mjs). */
-export async function sendTargetDelivery({ target, backend, requestBackend }) {
-  if (sendBackendUnconfigured(backend)) return null;
+/** The send delivery of a `dure send` target: an Agent the app's list or its
+ * backend names, or an exact Session, mapped to the Agents bound to it. A
+ * backend that cannot record the choice (it does not advertise the
+ * capability) has none; one that cannot be used refuses the send
+ * (send-backend-refusal.mjs). */
+export async function sendTargetDelivery({ target, backend, requestBackend = performBackendProfileRequest }) {
+  if (UNCONFIGURED_BACKEND.has(backend?.error?.code)) return null;
   requireSendBackend(backend);
   if (!backend.profile.expected?.capabilities?.includes(AGENT_SPAWN_SEND_DELIVERY_CAPABILITY)) return null;
   try {
-    const agentIds = typeof target === "string"
+    const agentIds = (typeof target === "string"
       ? await sessionAgentIds({ sessionId: target, backend, requestBackend }) ?? []
-      : [target.id].filter(isDureDomainIdV1);
+      : [target.id]).filter(isDureDomainIdV1);
     return await recordedSendDelivery({ agentIds, backend, requestBackend });
   } catch (error) {
     if (error?.code === "dure_send_delivery_unreadable") throw error;

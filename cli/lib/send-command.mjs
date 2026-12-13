@@ -7,6 +7,7 @@ import { extractDraftGuard, warnUnguardedDelivery } from "./draft-guard-options.
 import { isSendBackendUnavailable } from "./send-backend-refusal.mjs";
 import { isSessionExited, sendFailureMessage } from "./send-target-exited.mjs";
 import { callerSession } from "./contracts/caller-session.mjs";
+import { findUnlistedTarget, sendToUnlistedTarget } from "./send-unlisted-target.mjs";
 
 const SEND_HELP = `dure send — Send text to an agent
 
@@ -37,23 +38,27 @@ Options:
 The recipient may be an agent name, project/name, Agent ID (such as the sender an inbox
 message names), exact local managed Session ID, or the ID of a pane that shows the
 Agent (from dure client observe), mounted or not.
-A recipient the app's Agent list does not hold may name a chat Agent on the local
-backend: the Run name, Run ID or Agent ID of an Agent that runs as chat now selects it,
-so a chat Run is reachable where no app runs. A name several such Agents share refuses
-and lists each one's Agent ID.
 A name that Agents in several projects share selects the one in the sending Agent's
 own project when exactly one there has it; otherwise nothing is sent and the
 candidates are listed. The receipt names the Agent as project/name.
 Unregistered Sessions are inspected through Hmux and input is fenced to that generation.
+An Agent that the app's list does not name, such as one on a backend without the app, is
+found in its backend's own records by Run name, Agent ID or Run operation ID. Of the Runs
+that share a name, only Agents that exist now count, and the rule above for a name several
+projects share applies. A terminal Agent takes the text in the Session its backend runs it
+in now. A Chat agent, also named by the Session its chat runtime runs in, takes it in its
+conversation through its backend, never in that runtime's terminal, and the receipt reports
+sent, steered or queued only when the backend confirms it; --no-enter and --window-label
+need the app. A repeated send with the same --idempotency-key is not delivered twice.
 A lookup that Hmux cannot finish, or whose Host does not answer in time, is tried up to
 three times; if it still fails nothing is written and the same command can be retried.
 Use --workspace to disambiguate. Remote input requires a registered Agent.
 When a local Agent's registered Session has exited after a restart or account switch,
 send asks the backend for the Agent's current Session and delivers there once; a note on
 stderr names both Sessions and --json reports the Session used in target.
-Without a current Session, or when the app reports that a chat Agent's provider has
-exited, nothing is sent and the error names the registration and the exited Session the
-name matched; it does not show whether an Agent with that name runs elsewhere.
+Without a current Session, or when a chat Agent's provider has exited, nothing is sent
+and the error names the registration and the exited Session the name matched; it does
+not show whether an Agent with that name runs elsewhere.
 Messages after the recipient may include literal --help or -h text.
 Choose exactly one text source. Newlines and whitespace in file/stdin are preserved.
 Enter is sent by default; use --no-enter to insert without submitting.
@@ -84,7 +89,6 @@ The header marks input that an agent or script sent through dure send. It is not
 security control: a missing header does not prove that a person typed the text. Approvals
 for money, limits or credentials must come from the person in the app, not relayed text.
 Tracked messages require a managed Session and support 'dure wait --message <receiptPath>'.
-A chat Agent has no inbox: --track refuses it, and a plain send reaches its conversation.
 A current backend also records who sent a tracked message: the Agent the backend resolves
 from the Session the CLI runs in, and the --from label apart from it. Like the header,
 neither is an authenticated identity. When that
@@ -124,13 +128,8 @@ Nothing reports later whether the agent read terminal input: a provider stopped 
 usage limit or signed out leaves it unread. When you need to know, send with --track;
 'dure wait --message <receiptPath> --timeout 0' then reports the message queued, its
 wake held, or read, and without --timeout 0 it waits until the agent reads it.
-Chat input goes through the running app that lists the Agent and reports sent, steered,
-queued or drafted. Without that app it goes straight to the Agent's conversation on its
-backend: a new turn while the conversation is idle, steered into the running turn, or
-queued for the next turn when the provider cannot steer or is not running (the backend
-starts it again). An Agent that is stopped, changing runtime or moved to its terminal
-refuses. --no-enter, --window-label and --idempotency-key need the app. With --no-enter,
-review the structured chat draft and use Send when ready.
+Structured chat uses the running app and reports sent, steered, queued or drafted.
+With --no-enter, review the structured chat draft and use Send when ready.
 Errors go to stderr with non-zero exit status; uncertain delivery is not retried.
 A process watchdog timeout has deliveryState=outcome_unknown. Read and inspect the
 target before retrying; a missing receipt does not prove the message was not sent.
@@ -298,13 +297,8 @@ function printDelivery(agent, input, opts) {
  * That choice never falls back to terminal input: what has no inbox form is
  * refused, and so is a send whose target's choice cannot be read. */
 async function deliveryRoute({ track, agent, text, terminalOnly, sendDelivery }) {
-  const name = typeof agent === "string" ? agent : agentDisplayName(agent);
-  // A chat Agent reads its conversation, which takes every send directly.
-  if (track && agent.interactionProfile) {
-    return { refusal: `${name} is a chat Agent, which has no inbox for --track. Send without --track: its ` +
-      `conversation shows the message (dure transcript ${agent.id}). Nothing was sent.` };
-  }
   if (track) return { inbox: true };
+  const name = typeof agent === "string" ? agent : agentDisplayName(agent);
   let delivery;
   try {
     delivery = await sendDelivery(agent);
@@ -353,8 +347,9 @@ async function successorAfterExit(error, agent, opts, findSuccessor) {
 export async function runSendCommand(
   args,
   {
-    parseOptions, loadRegistry, resolveAgent, send, sendExactSession, sendTracked, sendDelivery, findChatAgent,
-    findSuccessor, fail, environment = process.env,
+    parseOptions, loadRegistry, resolveAgent, send, sendExactSession, targetBackend, requestBackend, sendTracked,
+    sendDelivery, findSuccessor, fail,
+    environment = process.env,
   },
 ) {
   if (args[0] === "--help" || args[0] === "-h") {
@@ -388,22 +383,7 @@ export async function runSendCommand(
   if (remaining.includes("--workspace") && !opts.workspace) return fail("--workspace requires an ID");
   if (opts.backendSpecified) return fail("send does not support --backend; use a registered remote Agent.");
   const registry = loadRegistry();
-  let agent = resolveAgent(registry, opts.rest[0]);
-  // A selector the app's Agent list does not hold may name a chat Agent on
-  // the backend, such as a Run started with `dure run --runtime chat` where
-  // no app runs. Anything else stays an exact Session ID.
-  if (typeof agent === "string" && findChatAgent) {
-    try {
-      agent = await findChatAgent(agent) ?? agent;
-    } catch (error) {
-      return fail(error.message);
-    }
-  }
-  if (typeof agent !== "string" && opts.workspace && opts.workspace !== agent.runtimeBinding?.workspaceId) {
-    return fail(agent.interactionProfile ? `${agentDisplayName(agent)} is a chat Agent, which has no Session for ` +
-      "--workspace to select. Send without --workspace. Nothing was sent."
-      : "--workspace does not match the selected Agent session");
-  }
+  const listed = resolveAgent(registry, opts.rest[0]);
   let text;
   try {
     if (source === 0 && process.stdin.isTTY) {
@@ -415,6 +395,16 @@ export async function runSendCommand(
     return fail(error.message);
   }
   if (!text) return fail("Input text must not be empty");
+  // A target the app's list does not name is looked up on its backend.
+  const found = typeof listed === "string"
+    ? await findUnlistedTarget(listed, opts, { backend: await targetBackend(listed), requestBackend, environment })
+    : null;
+  if (found?.refusal) return fail(found.refusal);
+  const agent = found ? found.agent : listed;
+  if (typeof agent !== "string" && !agent.chat && opts.workspace &&
+      opts.workspace !== agent.runtimeBinding?.workspaceId) {
+    return fail("--workspace does not match the selected Agent session");
+  }
   // The header names the registered Agent whose Session runs this CLI, or
   // none; it marks agent-originated input and is not an authenticated identity.
   // An inbox message carries it as its title and keeps its body exact.
@@ -463,9 +453,12 @@ export async function runSendCommand(
   if (Buffer.byteLength(text, "utf8") > MAX_TEXT_INPUT_BYTES) {
     return fail("Input text with its dure send header exceeds 64 KiB. Nothing was sent.");
   }
-  if (typeof agent === "string") {
-    const input = await sendExactSession(agent, text, opts);
-    printDelivery({ name: agent }, input, opts);
+  if (found) {
+    const sent = await sendToUnlistedTarget(agent, text, opts, {
+      backend: await targetBackend(agent), requestBackend, sendExactSession,
+    });
+    if (sent.refusal) return fail(sent.refusal);
+    printDelivery(sent.agent, sent.input, opts);
     return;
   }
   let input;

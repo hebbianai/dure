@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+// First, so that no module below copies the tag deploy key into its environment.
+import { releaseTagKey } from "./lib/release-tag-key.mjs";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -11,10 +13,12 @@ import {
   planBetaMetadataUpdate,
 } from "./lib/beta-release-metadata.mjs";
 import { withoutLocalGitOverrides } from "./lib/git-environment.mjs";
+import { releaseSelectionReader, releaseVersionFloor } from "./lib/release-version-floor.mjs";
 import {
   RELEASE_CANDIDATE_FILES,
   releaseCargoWorkspacesAt,
 } from "./lib/release-candidate.mjs";
+import { releasePushRemote } from "./lib/release-push.mjs";
 import {
   ciEvidenceGaps,
   exactCiEvidenceRuns,
@@ -25,11 +29,13 @@ import {
   LINUX_SIGNING_JOB,
   RELEASE_REPOSITORY,
   assembleReleaseFiles,
+  environmentReleaseAdmission,
   expectedVersionFiles,
   inspectReleaseFiles,
   isReleaseRunJob,
   missingReleaseAssets,
-  releaseAdmission,
+  releaseProvenance,
+  releaseSelectionRecord,
   releaseVersion,
 } from "./lib/public-release-contract.mjs";
 import {
@@ -159,16 +165,22 @@ const output = (values) => {
 };
 
 function admission(source, current) {
-  return releaseAdmission({
-    repository: process.env.GITHUB_REPOSITORY,
-    event: process.env.GITHUB_EVENT_NAME,
-    ref: process.env.GITHUB_REF,
-    head: process.env.GITHUB_SHA,
-    source,
-    current,
-    bumpKind: process.env.RELEASE_BUMP,
-    verification: process.env.RELEASE_VERIFICATION,
+  const log = (line) => console.error(`release version: ${line}; the next version comes from main's files`);
+  const readSelection = releaseSelectionReader((runId, directory) =>
+    gh("run", "download", runId, "--repo", RELEASE_REPOSITORY, "--name", "release-selection", "--dir", directory));
+  const published = releaseVersionFloor({
+    api: (route) => api(route, { absent: true }),
+    readSelection,
+    repository: RELEASE_REPOSITORY,
+    sourceSha: source,
+    workflowSha: process.env.GITHUB_SHA,
+    // Only a rerun of the version step can find the tag it pushed before.
+    currentRunId: command === "version" && Number(process.env.GITHUB_RUN_ATTEMPT || 1) > 1 ? process.env.GITHUB_RUN_ID : null,
+    // The version step runs after the long verification: wait out more of a GitHub outage.
+    attempts: command === "version" ? 6 : 3,
+    log,
   });
+  return environmentReleaseAdmission(process.env, source, current, published);
 }
 
 function sourceRef() {
@@ -197,18 +209,6 @@ function requireReleaseAdmin() {
       "release_admin_required",
     );
   }
-}
-
-function selectionRecord(selected, tag, runId) {
-  return {
-    schemaVersion: 1,
-    runId,
-    sourceRef: selected.sourceRef,
-    workflowSha: selected.workflowSha,
-    sourceSha: selected.sourceSha,
-    tag,
-    verification: selected.verification,
-  };
 }
 
 function exactCi(sha) {
@@ -339,7 +339,7 @@ function preflight() {
   if (args[0])
     fs.writeFileSync(
       path.resolve(args[0]),
-      JSON.stringify(selectionRecord(selected, selected.tag, process.env.GITHUB_RUN_ID)),
+      JSON.stringify(releaseSelectionRecord(selected, selected.tag, process.env.GITHUB_RUN_ID)),
       { flag: "wx" },
     );
   if (process.env.GITHUB_STEP_SUMMARY)
@@ -347,7 +347,7 @@ function preflight() {
       process.env.GITHUB_STEP_SUMMARY,
       `Source ref: ${ref}\n\nFrozen source: ${sourceSha}\n\nProtected workflow: ${workflowSha}\n\nVersion: ${selected.tag}; verification: ${selected.verification}\n`,
     );
-  output(selected);
+  output({ ...selected, published: selected.published ?? "" });
 }
 
 function version() {
@@ -366,6 +366,8 @@ function version() {
     fs.readFileSync(path.join(directory, "candidate.json")),
   );
   const patch = fs.readFileSync(path.join(directory, "version.patch"));
+  assert.equal(candidate.version, selected.version,
+    `release_candidate_version_mismatch: the candidate has ${candidate.version}, this step ${selected.version}`);
   assert.deepEqual(candidate, {
     schemaVersion: 1,
     baseSha: selected.sourceSha,
@@ -450,16 +452,6 @@ function version() {
   checkVersionCommit(sha, selected.sourceSha, selected.tag);
   git("tag", selected.tag, sha);
   if (!process.env.GH_TOKEN) throw new Error("release_write_token_required");
-  const auth = Buffer.from(`x-access-token:${process.env.GH_TOKEN}`).toString(
-    "base64",
-  );
-  const pushEnvironment = {
-    ...environment,
-    GIT_TERMINAL_PROMPT: "0",
-    GIT_CONFIG_COUNT: "1",
-    GIT_CONFIG_KEY_0: "http.https://github.com/.extraheader",
-    GIT_CONFIG_VALUE_0: `AUTHORIZATION: basic ${auth}`,
-  };
   const target = `https://github.com/${RELEASE_REPOSITORY}.git`;
   const branch = `refs/heads/release/${selected.tag}`;
   const tagRef = `refs/tags/${selected.tag}`;
@@ -468,23 +460,25 @@ function version() {
     "",
     "release_refs_already_reserved",
   );
-  const pushed = spawnSync(
-    "git",
-    [
-      "-c",
-      "core.hooksPath=/dev/null",
-      "push",
-      "--atomic",
-      target,
-      `HEAD:${branch}`,
-      `${tagRef}:${tagRef}`,
-    ],
-    {
-      env: pushEnvironment,
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "pipe"],
-    },
-  );
+  const remote = releasePushRemote({
+    repository: RELEASE_REPOSITORY,
+    token: process.env.GH_TOKEN,
+    key: releaseTagKey,
+    environment,
+  });
+  console.log(`Pushing the release branch and tag with ${remote.credential}.`);
+  let pushed;
+  try {
+    pushed = spawnSync(
+      "git",
+      ["-c", "core.hooksPath=/dev/null", "push", "--atomic", remote.target, `HEAD:${branch}`, `${tagRef}:${tagRef}`],
+      { env: remote.env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
+    );
+  } finally {
+    remote.cleanup();
+  }
+  if (pushed.status !== 0)
+    console.error(`git push ended with ${pushed.status ?? pushed.signal}:\n${pushed.stderr ?? ""}`);
   const observed = git("ls-remote", "--refs", target, branch, tagRef)
     .split("\n")
     .map((line) => line.split(/\s+/));
@@ -506,36 +500,10 @@ function version() {
   });
 }
 
-function provenance(released) {
-  const match = released.body?.match(/<!-- dure-release-v2 (\{[^\n]+\}) -->/);
-  if (!match) throw new Error("release_provenance_missing");
-  const value = JSON.parse(match[1]);
-  assert.deepEqual(Object.keys(value).sort(), [
-    "runId",
-    "sourceRef",
-    "sourceSha",
-    "tagSha",
-    "verification",
-    "workflowSha",
-  ]);
-  normalizeFullCommitSha(value.sourceSha);
-  normalizeFullCommitSha(value.tagSha);
-  normalizeFullCommitSha(value.workflowSha);
-  assert(
-    typeof value.sourceRef === "string" && value.sourceRef.length > 0 &&
-    !/[\r\n]/.test(value.sourceRef),
-  );
-  assert(/^[1-9]\d*$/.test(value.runId));
-  assert(["full", "emergency-0.2"].includes(value.verification));
-  if (value.verification === "emergency-0.2")
-    assert(/^v0\.2\.\d+$/.test(released.tag_name));
-  return value;
-}
-
 function checkDraftIdentity(released, tag, proof) {
   assert.equal(released.tag_name, tag);
   assert.equal(released.prerelease, true);
-  assert.deepEqual(provenance(released), proof, "release_provenance_mismatch");
+  assert.deepEqual(releaseProvenance(released), proof, "release_provenance_mismatch");
 }
 
 function completeDraft(tag, directory, assets, proof, current) {
@@ -570,7 +538,7 @@ function draftRecovery(released) {
   assert.deepEqual(Object.keys(value).sort(), ["assets", "operator", "releaseId", "runId", "schemaVersion", "toolingSha"]);
   assert.equal(value.schemaVersion, 1);
   assert.equal(value.releaseId, released.id);
-  assert.equal(value.runId, provenance(released).runId);
+  assert.equal(value.runId, releaseProvenance(released).runId);
   assert(typeof value.operator === "string" && /^[a-z\d-]+$/i.test(value.operator));
   normalizeFullCommitSha(value.toolingSha);
   return value;
@@ -634,7 +602,7 @@ function stage() {
     ? "The macOS app is Developer ID signed, notarized and stapled. The Linux AppImage and Debian packages carry the same updater signature as the macOS archive; they are not signed by a Linux distribution."
     : "Developer ID signed; the app is notarized and stapled.";
   const notes = `Dure ${tag} Public Beta for ${platforms}.\n\nBasic and Beta interfaces. ${signing} Installation and restart require your explicit action.\n\n${notice}\n\nCorresponding source: https://github.com/${RELEASE_REPOSITORY}/tree/${tagSha}\nBuild: https://github.com/${RELEASE_REPOSITORY}/actions/runs/${proof.runId}\nProtected workflow: https://github.com/${RELEASE_REPOSITORY}/tree/${proof.workflowSha}\n\n<!-- dure-release-v2 ${JSON.stringify(proof)} -->`;
-  provenance({ body: notes, tag_name: tag });
+  releaseProvenance({ body: notes, tag_name: tag });
   let current = release(tag);
   if (!current) {
     try {
@@ -743,7 +711,7 @@ function promote() {
   releaseVersion(tag);
   let current = release(tag);
   assert(current, "release_draft_missing");
-  const proof = provenance(current);
+  const proof = releaseProvenance(current);
   checkDraftIdentity(current, tag, proof);
   const recovering = command === "recover-draft";
   let recovery = draftRecovery(current);
@@ -851,7 +819,7 @@ function promote() {
   );
   assert.deepEqual(
     JSON.parse(fs.readFileSync(path.join(selection, "selection.json"))),
-    selectionRecord(proof, tag, proof.runId),
+    releaseSelectionRecord(proof, tag, proof.runId),
     "release_selection_mismatch",
   );
   const macosOriginal = path.join(work, "original"),
