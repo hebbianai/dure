@@ -1449,7 +1449,7 @@ test("a compaction is one summary event in the turn it ran in", async () => {
 		await summaries(41, "Fix the menu", compactionMessages("auto", RECORDED_SUMMARY)),
 		[{ clientMessageId: "compact-turn-41", summary: { markdown, trigger: "auto" } }],
 	);
-	// Only the message right after a boundary is its summary.
+	// A synthetic message is a summary only after a boundary.
 	const [, synthetic] = compactionMessages("auto", RECORDED_SUMMARY);
 	assert.deepEqual(await summaries(42, "Fix the menu", [synthetic]), []);
 	// One past the host's event bound keeps its beginning.
@@ -1460,6 +1460,15 @@ test("a compaction is one summary event in the turn it ran in", async () => {
 	);
 	assert.match(long.summary.markdown, /^Summary:\n요약 .*…$/su);
 	assert.ok(Buffer.byteLength(JSON.stringify(long)) <= 64 * 1024);
+	// What the person told /compact may be longer than one event too.
+	const [told] = await summaries(
+		44,
+		`/compact ${"keep ".repeat(16 * 1024)}`,
+		compactionMessages("manual", RECORDED_SUMMARY, { typed: true }),
+	);
+	assert.match(told.summary.command, /^\/compact keep keep .*…$/su);
+	assert.equal(told.summary.trigger, "manual");
+	assert.ok(Buffer.byteLength(JSON.stringify(told)) <= 64 * 1024);
 });
 
 test("a result-only final answer follows a tool preamble", async () => {
@@ -2443,6 +2452,51 @@ test("a steer Claude answers in a turn of its own keeps the host turn open for i
 	const next = await controller.startTurn({ clientMessageId: "late-steer-message-3", input: "hello" });
 	assert.equal(next.sdkUserMessageId, observed.inputs[2].uuid);
 	assert.deepEqual(observed.terminals, []);
+	await controller.close();
+});
+
+test("a /compact steered into a running turn is the command of the summary that answers it", async () => {
+	const prepared = binding();
+	const observed = observations(prepared);
+	const controller = await createController(
+		prepared,
+		observed,
+		steeredQuery(observed, (output, inputs) => {
+			if (inputs.length < 2) return;
+			// As the pinned CLI does: the turn ends, then Claude runs the
+			// queued /compact under its own uuid.
+			const [prompt, steer] = inputs.map(({ uuid }) => uuid);
+			output.push(commandLifecycle(steer, "queued"));
+			pushAssistantMessage(output, { delta: "first answer", providerMessageId: "message-1" });
+			output.push(successResult(prompt, "first answer"));
+			output.push(commandLifecycle(prompt, "completed"));
+			output.push(commandLifecycle(steer, "started"));
+			for (const message of compactionMessages("manual", RECORDED_SUMMARY, { typed: true })) {
+				output.push(message);
+			}
+			output.push({ ...successResult(steer, ""), duration_ms: 22 });
+			output.push(commandLifecycle(steer, "completed"));
+		}),
+	);
+	const turn = controller.startTurn({ clientMessageId: "steer-compact-1", input: "Fix the menu" });
+	await waitForCondition(() => observed.inputs.length === 1);
+	controller.steerTurn({ clientMessageId: "steer-compact-2", input: "/compact keep the tests" });
+	await turn;
+	assert.deepEqual(
+		observed.events
+			.filter(({ kind }) => kind === "conversation_summary")
+			.map(({ payload }) => payload),
+		[
+			{
+				clientMessageId: "steer-compact-2",
+				summary: {
+					command: "/compact keep the tests",
+					markdown: "This session is being continued.\n\nSummary:\n1. Fix the menu",
+					trigger: "manual",
+				},
+			},
+		],
+	);
 	await controller.close();
 });
 

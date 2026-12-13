@@ -14,12 +14,17 @@ export function readConversationSummary<Body extends { readonly type: string }>(
   body: Body,
 ): Body | ConversationSummaryBody;
 
-/** The fields of a timeline row the rule reads. */
-export interface SummarizedPromptRow {
-  readonly item: {
-    readonly clientMessageId: string | null;
-    readonly body: { readonly type: string; readonly command?: string };
+/** The fields of a timeline row's item the rule reads. */
+export interface SummarizedPromptItem {
+  readonly clientMessageId: string | null;
+  readonly body: {
+    readonly type: string;
+    readonly role?: string;
+    readonly markdown?: string;
+    readonly command?: string;
   };
 }
 
-export function summarizedPrompts(rows: readonly SummarizedPromptRow[]): ReadonlySet<string>;
+export function summarizedPrompt(
+  rows: readonly { readonly item: SummarizedPromptItem }[],
+): (item: SummarizedPromptItem) => boolean;

@@ -1,6 +1,6 @@
 import { presentPendingAnswer } from "./contracts/agent-pending-presentation.mjs";
 import { waitingPrompts } from "./contracts/agent-prompt-take-up.mjs";
-import { readConversationSummary, summarizedPrompts } from "./contracts/conversation-summary.mjs";
+import { readConversationSummary, summarizedPrompt } from "./contracts/conversation-summary.mjs";
 import { sessionExitReason } from "./contracts/agent-session-exit.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { record } from "./contracts/wire-validation.mjs";
@@ -104,18 +104,13 @@ function markHeldPrompts(entries, rows, turn, epoch) {
 }
 
 /** `entries` without the prompts compactions stand for, each shown as its
- * summary instead (`summarizedPrompts`). `rows` are every row read. */
+ * summary instead (`summarizedPrompt`). `rows` are every row read. */
 function withoutSummarizedPrompts(entries, rows, epoch) {
-  const summarized = summarizedPrompts(rows);
-  if (summarized.size === 0) return entries;
+  const summarized = summarizedPrompt(rows);
   const prompts = new Set(
-    rows.flatMap(({ cursor, item }) =>
-      item.body.type === "message" && item.body.role === "user" && summarized.has(item.clientMessageId)
-        ? [entryId(epoch, cursor.sequence)]
-        : [],
-    ),
+    rows.flatMap(({ cursor, item }) => (summarized(item) ? [entryId(epoch, cursor.sequence)] : [])),
   );
-  return entries.filter((entry) => !prompts.has(entry.id));
+  return prompts.size === 0 ? entries : entries.filter((entry) => !prompts.has(entry.id));
 }
 
 function transcriptEntry(row, epoch) {

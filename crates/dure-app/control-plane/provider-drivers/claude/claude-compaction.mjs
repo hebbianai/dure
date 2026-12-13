@@ -106,20 +106,32 @@ function beginning(text, bytes) {
 	return decoder.decode(encoded.subarray(0, end));
 }
 
-/** `summary`, or the largest form `fits` accepts: its Markdown's beginning,
- * marked as clipped, half as long each time, and at last none. */
-export function fittedSummary(summary, fits) {
-	if (fits(summary)) return summary;
+/** Ever shorter beginnings of `text`, marked as clipped: half as long each
+ * time, down to a kilobyte. */
+function* clipped(text) {
 	for (
-		let bytes = Math.floor(encoder.encode(summary.markdown).length / 2);
+		let bytes = Math.floor(encoder.encode(text).length / 2);
 		bytes >= 1024;
 		bytes = Math.floor(bytes / 2)
 	) {
-		const clipped = conversationSummary({
-			...summary,
-			markdown: `${beginning(summary.markdown, bytes)}…`,
-		});
-		if (fits(clipped)) return clipped;
+		yield `${beginning(text, bytes)}…`;
 	}
-	return conversationSummary({ ...summary, markdown: "" });
+}
+
+/** `summary`, or the largest form `fits` accepts: its Markdown's beginning,
+ * then none of it, then the beginning of what the person told the command,
+ * and at last the bare command. */
+export function fittedSummary(summary, fits) {
+	if (fits(summary)) return summary;
+	const forms = [
+		...[...clipped(summary.markdown), ""].map((markdown) => ({ ...summary, markdown })),
+		...(summary.command === undefined
+			? []
+			: [...clipped(summary.command), "/compact"].map((command) => ({
+					...summary,
+					command,
+					markdown: "",
+				}))),
+	].map(conversationSummary);
+	return forms.find(fits) ?? conversationSummary({ ...summary, command: undefined, markdown: "" });
 }

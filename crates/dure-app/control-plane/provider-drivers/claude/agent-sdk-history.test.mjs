@@ -588,7 +588,7 @@ test("a transcript past the store window reads its newest part and marks only a 
  * `typed` what the person told the `/compact` they typed for it, which Claude
  * Code records after the summary. A summary made from the rewind menu
  * (`rewound`) says so. */
-function compactedTranscript({ preserved, trigger = "auto", typed, rewound = false }) {
+function compactedTranscript({ preserved, trigger = "auto", typed, rewound = false, attached = false }) {
 	const uuid = historyUuid;
 	const message = (index, role, content, parentUuid, extra = {}) => ({
 		...sdkMessage({
@@ -638,7 +638,13 @@ function compactedTranscript({ preserved, trigger = "auto", typed, rewound = fal
 			type: "system",
 			uuid: uuid(4),
 		},
-		message(5, "user", SUMMARY_RECORDED, uuid(4), {
+		// Claude Code 2.1.346 can write records of its own between the
+		// boundary and the summary of an automatic compaction.
+		...(attached
+			? [{ attachment: { type: "date" }, parentUuid: uuid(4), sessionId: HISTORY_SESSION_ID,
+					timestamp: "2026-01-02T03:04:05.000Z", type: "attachment", uuid: uuid(11) }]
+			: []),
+		message(5, "user", SUMMARY_RECORDED, attached ? uuid(11) : uuid(4), {
 			isCompactSummary: true,
 			...(rewound ? { summarizeMetadata: { direction: "from", messagesSummarized: 4 } } : {}),
 		}),
@@ -728,7 +734,7 @@ test("the /compact the person typed is part of its summary's row", async () => {
 	const { getSessionMessages } = await loadPinnedClaudeSdkRuntime();
 	const root = await mkdtemp(path.join(os.tmpdir(), "dure-history-typed-compact-"));
 	const file = path.join(root, "projects", "-workspace-typed-compact", `${HISTORY_SESSION_ID}.jsonl`);
-	const read = async (transcript) => {
+	const read = async (transcript, { evidence = false } = {}) => {
 		await writeFile(file, transcript.source);
 		const history = await createClaudeAgentSdkHistoryReader({ getSessionMessages })({
 			cwd: "/workspace/typed-compact",
@@ -736,7 +742,10 @@ test("the /compact the person typed is part of its summary's row", async () => {
 			providerSessionId: HISTORY_SESSION_ID,
 		});
 		assert.equal(history.status, "complete", history.reason);
-		return history.items.slice(1).map(shown).filter((item) => item !== null);
+		const items = history.items.slice(1);
+		return evidence
+			? items.map((item) => [item.body.type, item.providerMessageId])
+			: items.map(shown).filter((item) => item !== null);
 	};
 	try {
 		await mkdir(path.dirname(file), { recursive: true });
@@ -759,6 +768,19 @@ test("the /compact the person typed is part of its summary's row", async () => {
 			"third prompt",
 			"third answer",
 		]);
+		// The command stays in the history as evidence under its own id: a
+		// later history meets the timeline at the prompt Chat sent it as.
+		const ids = await read(
+			compactedTranscript({ preserved: false, trigger: "manual", typed: "keep the tests" }),
+			{ evidence: true },
+		);
+		assert.ok(
+			ids.some(([type, id]) => type === "provider_evidence" && id === historyUuid(9)),
+			JSON.stringify(ids),
+		);
+		// What set it off is the boundary's, whatever stands between them.
+		const attached = await read(compactedTranscript({ preserved: false, attached: true }));
+		assert.deepEqual(attached[0], { summary: { markdown: SUMMARY_SHOWN, trigger: "auto" } });
 		// The rewind menu names no command, so one typed after its summary
 		// stays the person's own message.
 		const rewound = await read(

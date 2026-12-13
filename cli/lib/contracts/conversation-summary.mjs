@@ -31,21 +31,27 @@ export function readConversationSummary(body) {
   };
 }
 
-/** The prompts that compactions stand for, by client message id: a summary
- * that holds the command its person typed (`/compact`) is shown in place of
- * the prompt of the same client message id, never after it. `rows` are read
- * with `readConversationSummary`. The desktop chat and `dure transcript`
- * read the rule from here. */
-export function summarizedPrompts(rows) {
-  const prompts = new Set();
+/** Whether a row is a prompt a compaction stands for: a summary that holds
+ * the command its person typed (`/compact`) is shown in place of the message
+ * that is that command, under the same client message id, never after it.
+ * Any other message of that id stays. `rows` are read with
+ * `readConversationSummary`. The desktop chat and `dure transcript` read the
+ * rule from here. */
+export function summarizedPrompt(rows) {
+  const commands = new Map();
   for (const { item } of rows) {
     if (
       item.body.type === "conversation_summary" &&
       item.body.command !== undefined &&
       typeof item.clientMessageId === "string"
     ) {
-      prompts.add(item.clientMessageId);
+      commands.set(item.clientMessageId, item.body.command.trim());
     }
   }
-  return prompts;
+  return (item) =>
+    commands.size > 0 &&
+    item.body.type === "message" &&
+    item.body.role === "user" &&
+    typeof item.clientMessageId === "string" &&
+    commands.get(item.clientMessageId) === item.body.markdown.trim();
 }

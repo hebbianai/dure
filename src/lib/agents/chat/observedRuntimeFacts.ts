@@ -2,7 +2,7 @@ import type { AgentTimelinePageV1 } from "@/lib/agents/chat/agentConversationCon
 import type { ObservedProviderModelV1 } from "@/lib/agents/providerModels";
 import { parseProviderModels } from "@/lib/agents/providerModels";
 import { sessionExitReason } from "../../../../cli/lib/contracts/agent-session-exit.mjs";
-import { summarizedPrompts } from "../../../../cli/lib/contracts/conversation-summary.mjs";
+import { summarizedPrompt } from "../../../../cli/lib/contracts/conversation-summary.mjs";
 
 export interface ObservedSessionInit {
 	readonly model: string | null;
@@ -21,7 +21,7 @@ export function observedConversationActivity(page: AgentTimelinePageV1): {
 } {
 	let text = "";
 	let at: number | undefined;
-	const summarized = summarizedPrompts(page.rows);
+	const summarized = summarizedPrompt(page.rows);
 	for (const row of page.rows) {
 		const body = row.item.body;
 		if (
@@ -32,7 +32,7 @@ export function observedConversationActivity(page: AgentTimelinePageV1): {
 		if (
 			row.item.body.type === "message" &&
 			row.item.body.role === "user" &&
-			!summarized.has(row.item.clientMessageId ?? "")
+			!summarized(row.item)
 		) {
 			text = row.item.body.markdown;
 		}

@@ -308,6 +308,13 @@ function toolResultError(value) {
 	return value;
 }
 
+/** Keeps `text` on `turn` when it is a /compact, which the summary that
+ * answers it names as its command. */
+function noteCompactCommand(turn, clientMessageId, text) {
+	const command = compactCommand(text);
+	if (command) turn.compactCommands.push(Object.freeze({ clientMessageId, command }));
+}
+
 function deferred() {
 	let reject;
 	let resolve;
@@ -878,7 +885,6 @@ export function createClaudeAgentSdkQueryFactory({
 		const emitConversationSummary = (message) => {
 			const trigger = compaction ?? undefined;
 			compaction = undefined;
-			const turn = activeTurn;
 			const recorded = message.message?.content;
 			const text =
 				typeof recorded === "string"
@@ -886,9 +892,15 @@ export function createClaudeAgentSdkQueryFactory({
 					: Array.isArray(recorded)
 						? recorded.map((block) => (block?.type === "text" ? block.text : "")).join("")
 						: "";
-			// A compaction the person asked for is the turn's own prompt.
-			const command = trigger === "manual" ? compactCommand(turn?.input) : undefined;
-			const clientMessageId = turn?.clientMessageId ?? null;
+			// A compaction the person asked for answers the oldest /compact
+			// sent into the turn, its own prompt or a steer, that none has
+			// answered yet; any other is the turn's.
+			const asked =
+				trigger === "manual"
+					? activeTurn?.compactCommands.shift()
+					: undefined;
+			const command = asked?.command;
+			const clientMessageId = asked?.clientMessageId ?? activeTurn?.clientMessageId ?? null;
 			const summary = fittedSummary(
 				conversationSummary({ command, markdown: claudeSummaryText(text), trigger }),
 				(fitted) =>
@@ -1457,6 +1469,7 @@ export function createClaudeAgentSdkQueryFactory({
 					}),
 				);
 				activeTurn.prompts.add(sdkUserMessageId, clientMessageId);
+				noteCompactCommand(activeTurn, clientMessageId, steerInput);
 				emitUserMessage(clientMessageId, sdkUserMessageId);
 			},
 			startTurn({ clientMessageId, input: turnInput }) {
@@ -1470,9 +1483,9 @@ export function createClaudeAgentSdkQueryFactory({
 					...completion,
 					clientMessageId,
 					finalAssistantTextBlock: null,
-					// What the person sent, which a compaction they asked for
-					// with it names as its command.
-					input: turnInput,
+					// The /compact commands sent into the turn, its own prompt
+					// and each steer, that no summary has answered yet.
+					compactCommands: [],
 					// Every prompt sent into this turn, its own and each steer;
 					// Claude's results for the turn name one of them. The turn
 					// ends at a result only once Claude has taken up each of them.
@@ -1485,6 +1498,7 @@ export function createClaudeAgentSdkQueryFactory({
 					tools: new Map(),
 				};
 				turn.prompts.add(sdkUserMessageId, clientMessageId);
+				noteCompactCommand(turn, clientMessageId, turnInput);
 				activeTurn = turn;
 				try {
 					input.push(

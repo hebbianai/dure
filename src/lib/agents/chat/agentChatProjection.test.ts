@@ -996,6 +996,19 @@ describe("a compaction in a Chat agent's conversation", () => {
 		).toEqual(["conversation_summary"]);
 	});
 
+	it("keeps a prompt of the same turn that is not the command", () => {
+		expect(
+			shown(
+				turn("Fix the menu.", {
+					type: "conversation_summary",
+					markdown: "Summary",
+					trigger: "manual",
+					command: "/compact",
+				}),
+			),
+		).toEqual(["message", "conversation_summary"]);
+	});
+
 	it("keeps the prompt of a turn the provider compacted by itself", () => {
 		expect(
 			shown(

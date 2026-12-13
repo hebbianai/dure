@@ -969,6 +969,32 @@ describe("native conversation refresh and pending prompt", () => {
 		).toBe(1);
 	});
 
+	it("keeps the prompt of the turn a typed /compact followed", () => {
+		// Every row of a terminal agent's turn shares the turn's id; only the
+		// message that is the command goes into its summary, and the reader
+		// already took that one in.
+		const page = nativeAgentChatPage({
+			source,
+			transcript: transcript([
+				{ role: "user", text: "Fix the menu." },
+				{ role: "agent", text: "Fixed." },
+				{
+					role: "agent",
+					text: "Summary",
+					origin: { kind: "conversation_summary", trigger: "manual", command: "/compact" },
+				},
+				{ role: "user", text: "Now the tests." },
+				{ role: "agent", text: "Done." },
+			]),
+			terminalEpoch: "epoch-1",
+			working: false,
+		});
+		expect(blocks(page).map((block) => block.messages)).toEqual([
+			["user:Fix the menu.", "assistant:Fixed."],
+			["user:Now the tests.", "assistant:Done."],
+		]);
+	});
+
 	it("finds a sent /compact in the summary that holds it", () => {
 		const summary = (
 			command?: string,

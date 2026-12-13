@@ -376,7 +376,8 @@ function contentBlocks(message) {
  * Code wrote itself, which stay evidence. `summaries` names its summaries of
  * a compacted conversation, each with what set its compaction off and the
  * `/compact` the person typed for it, when known: a summary is a row of its
- * own, and that command's record (`typedCommands`) is part of the row. */
+ * own, and that command's record (`typedCommands`) is part of the row, kept
+ * as evidence under its own id, where a later history meets the timeline. */
 export function normalizeClaudeHistoryMessages(
 	messages,
 	{ cwd, providerSessionId },
@@ -425,7 +426,12 @@ export function normalizeClaudeHistoryMessages(
 				// Chat prompt with, so the timeline can tell the prompt it holds.
 				// What Claude Code wrote stays evidence under the same id.
 				// A summary's own command is part of the summary's row.
-				if (typedCommands.has(sourceId)) continue;
+				if (typedCommands.has(sourceId)) {
+					const content = jsonValue(source.message.content);
+					if (content === null) return incomplete("history_payload_invalid");
+					push(`${sourceId}:evidence:0`, sourceId, evidence("user", { content }));
+					continue;
+				}
 				const recordedSummary = summaries.has(sourceId)
 					? messageText(source.message.content)
 					: null;
@@ -684,10 +690,13 @@ function readOnlySessionStore(
 				const parents = new Map();
 				const offsets = new Map();
 				const compactions = new Set();
-				const triggers = new Map();
 				const summaries = new Map();
 				const typedCommands = new Set();
 				const written = new Set();
+				// What set off the compaction whose summary comes next: its
+				// boundary names it, and records of Claude Code's own may stand
+				// between them.
+				let trigger;
 				// The summary of a compaction the person asked for, until the
 				// record after it says whether it is their /compact.
 				let typedFor = null;
@@ -705,7 +714,6 @@ function readOnlySessionStore(
 						parents.delete(entry.uuid);
 						offsets.delete(entry.uuid);
 						compactions.delete(entry.uuid);
-						triggers.delete(entry.uuid);
 						summaries.delete(entry.uuid);
 						typedCommands.delete(entry.uuid);
 						written.delete(entry.uuid);
@@ -761,15 +769,13 @@ function readOnlySessionStore(
 					// follows it. One made from the rewind menu says how it was
 					// made instead, and no command led to it.
 					if (entry.type === "system" && entry.subtype === "compact_boundary") {
-						triggers.set(entry.uuid, compactionTrigger(entry.compactMetadata?.trigger));
+						trigger = compactionTrigger(entry.compactMetadata?.trigger);
 					}
 					if (entry.type === "user" && entry.isCompactSummary === true) {
-						const trigger =
-							entry.summarizeMetadata === undefined
-								? triggers.get(entry.parentUuid)
-								: undefined;
-						summaries.set(entry.uuid, trigger === undefined ? {} : { trigger });
-						typedFor = trigger === "manual" ? entry.uuid : null;
+						const set = entry.summarizeMetadata === undefined ? trigger : undefined;
+						trigger = undefined;
+						summaries.set(entry.uuid, set === undefined ? {} : { trigger: set });
+						typedFor = set === "manual" ? entry.uuid : null;
 					} else if (
 						typedFor !== null &&
 						(entry.type === "user" || entry.type === "assistant") &&
