@@ -9487,9 +9487,11 @@ fn signal_exact_test_group(process: &ProcessDescriptor, expected_group: libc::pi
     );
 }
 
-/// Whether a refused group kill found no member left to signal. Once the
-/// group is reaped the kernel answers ESRCH. Darwin answers EPERM instead
-/// while the group's only members have exited but are not reaped yet.
+/// Whether a refused group kill can mean it found no member left to signal.
+/// Once the group's last member is reaped the kernel answers ESRCH. Darwin
+/// answers EPERM while the group's only members have exited but are not
+/// reaped yet, and also when a live member refuses the signal, so a caller
+/// accepts it only once the exact generation it signaled has exited.
 fn group_kill_found_no_member(error: &std::io::Error) -> bool {
     match error.raw_os_error() {
         Some(libc::ESRCH) => true,
@@ -9508,10 +9510,11 @@ fn a_group_kill_with_only_an_unreaped_member_left_counts_as_stopped() {
         .unwrap();
     let group = libc::pid_t::try_from(child.id()).unwrap();
     child.kill().unwrap();
-    // SAFETY: siginfo_t is plain C data that waitid fills in. WNOWAIT waits
-    // for this child's exit and leaves it unreaped, the group's only member.
+    // SAFETY: siginfo_t is plain C data that waitid fills in.
     let mut exit = unsafe { std::mem::zeroed::<libc::siginfo_t>() };
     assert_eq!(
+        // SAFETY: waits for this test's own child only. WNOWAIT leaves it
+        // unreaped, the group's only member.
         unsafe {
             libc::waitid(
                 libc::P_PID,
