@@ -1,0 +1,29 @@
+[package]
+name = "dure-backend-client"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "Apache-2.0"
+publish = false
+description = "The client side of a Dure backend profile: the profile catalog, SSH reference pinning, the SSH gateway argv and one persistent connection"
+
+# A backend profile is read and reached the same way by every process that
+# uses one: the desktop app today, the control plane's link to a remote
+# backend next (#1799). It links no Tauri and no control plane. Unix only, like
+# the backends it reaches.
+[features]
+# Fixture writers that the desktop app's transport tests share.
+test-support = []
+
+[dependencies]
+dure-app-protocol = { path = "../protocol" }
+getrandom = "0.4"
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tempfile = "3"
+tokio = { version = "1", features = ["io-util", "net", "process", "time"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt"] }
