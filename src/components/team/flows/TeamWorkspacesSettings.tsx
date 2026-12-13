@@ -280,13 +280,15 @@ function TeamChatSwitch({
 		if (!on) setPressed(false);
 	}, [on]);
 	// Enter confirms, as in every question asked in place; the switch takes
-	// the focus back when it returns.
+	// the focus back when it returns and can be pressed, unless the person
+	// went on elsewhere meanwhile.
 	const asked = useRef(false);
 	useEffect(() => {
-		if (asking) confirm.current?.focus();
-		else if (asked.current) toggle.current?.focus();
+		if (asking === asked.current || (!asking && busy)) return;
 		asked.current = asking;
-	}, [asking]);
+		if (asking) confirm.current?.focus();
+		else if (document.activeElement?.contains(toggle.current)) toggle.current?.focus();
+	}, [asking, busy]);
 	const turn = (next: boolean) => void run(() => teamSpace.turn(next), () => setPressed(false));
 	const title = t("team.space.title");
 	const question =

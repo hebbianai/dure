@@ -157,7 +157,8 @@ export function createTeamSpaceSource(calls: TeamSpaceCalls): TeamSpaceSource {
 				waited = landing;
 				await waited;
 			}
-			const stands = space?.link === on && outcome.notice.reason !== "hosting.switch_off";
+			// Only a reading does: news alone may be of an earlier turn.
+			const stands = known && space?.link === on && outcome.notice.reason !== "hosting.switch_off";
 			return stands ? { taken: true } : outcome;
 		},
 	};

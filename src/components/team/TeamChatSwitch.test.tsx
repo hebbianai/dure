@@ -6,10 +6,10 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
-const mocks = vi.hoisted(() => ({ invoke: vi.fn(), heard: [] as (() => void)[] }));
+const mocks = vi.hoisted(() => ({ invoke: vi.fn(), heard: [] as ((event: unknown) => void)[] }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke, Channel: class {} }));
 vi.mock("@tauri-apps/api/event", () => ({
-	listen: vi.fn(async (_name: string, told: () => void) => {
+	listen: vi.fn(async (_name: string, told: (event: unknown) => void) => {
 		mocks.heard.push(told);
 		return () => {};
 	}),
@@ -49,6 +49,10 @@ const gate = () => {
 /** This computer's backend, and what this device keeps. */
 function computer(first: { on: boolean; joined?: boolean; hosts?: boolean }) {
 	const { joined = true, hosts = false } = first;
+	/** Every window hears how the switch stands (`hub/team_switch.rs`). */
+	const tell = () => {
+		for (const told of mocks.heard) told({ payload: { offered: true, on: state.on } });
+	};
 	const state = {
 		on: first.on,
 		joined,
@@ -65,7 +69,7 @@ function computer(first: { on: boolean; joined?: boolean; hosts?: boolean }) {
 		/** Another window, or the CLI once this app heard of it. */
 		turnedElsewhere(on: boolean) {
 			state.on = on;
-			for (const told of mocks.heard) told();
+			tell();
 		},
 	};
 	mocks.invoke.mockImplementation(async (command: string, args?: { on?: boolean }) => {
@@ -78,7 +82,7 @@ function computer(first: { on: boolean; joined?: boolean; hosts?: boolean }) {
 				state.turns.push(args?.on === true);
 				// Off is done also where it can't be saved; on is what was saved.
 				state.on = args?.on === true && state.saves;
-				for (const told of mocks.heard) told();
+				tell();
 				if (state.answerLost) throw { code: "team_hosting_failed", because: "switch" };
 				if (!state.saves) throw { code: "team_hosting_failed", because: args?.on ? "switch" : "switch_off" };
 				return undefined;
@@ -278,6 +282,28 @@ describe("the switch in Settings", () => {
 		expect(closed).not.toHaveBeenCalled();
 		expect(document.activeElement).toBe(toggle());
 		expect(here.turns).toEqual([]);
+	});
+
+	it("gives the switch the focus back once it is turned off, and takes it from nothing else", async () => {
+		for (const elsewhere of [false, true]) {
+			const here = computer({ on: true, hosts: true });
+			const answer = gate();
+			const { press, toggle, question, t } = await open({ settings: true });
+			await press(toggle());
+			here.hold.hub_team_link = answer.passed;
+			await press(within(question() as HTMLElement).getByRole("button", { name: t("team.space.turnOff") }));
+			const field = screen.getByRole("dialog").appendChild(document.createElement("input"));
+			answer.open();
+			// The person went on elsewhere before it was done.
+			if (elsewhere) field.focus();
+			await settled();
+			expect(question()).toBeNull();
+			expect(here.turns).toEqual([false]);
+			expect(document.activeElement).toBe(elsewhere ? field : toggle());
+			field.remove();
+			cleanup();
+			vi.resetModules();
+		}
 	});
 
 	it("forgets a question that another window settled", async () => {

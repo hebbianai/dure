@@ -187,6 +187,20 @@ describe("the team space's one answer", () => {
 		stop();
 	});
 
+	it("takes no refusal back by news alone, while the hub can't say how it stands", async () => {
+		const { source, turn, says, changed } = backend(ON);
+		const stop = source.start();
+		await settled();
+		turn.mockImplementationOnce(async () => {
+			// Late news of an earlier off, and a hub that gives no answer now.
+			says(undefined);
+			changed({ off: true });
+			return { taken: false, notice: { reason: "hosting.switch" } } as never;
+		});
+		expect(await source.turn(false)).toEqual({ taken: false, notice: { reason: "hosting.switch" } });
+		stop();
+	});
+
 	it("asks again where it is looked at, once at a time", async () => {
 		const { source, read, says, reads, hold } = backend(undefined);
 		says({ offered: false, link: false, hosted: 0 });
