@@ -1364,8 +1364,8 @@ describe("public CI change planning", () => {
           expect(lints(path, { eventName }), `${path}: ${eventName}`).toBe(true);
         }
       }
-      // The shared protocol is linted on Linux by its own job.
-      for (const path of ["crates/dure-team-qa/tests/against_fakes.rs", "src/app.ts", "README.md"]) expect(lints(path), path).toBe(false);
+      // Rust that neither Hmux nor the desktop builds is linted by its own job.
+      for (const path of ["mobile/src-tauri/src/lib.rs", "src/app.ts", "README.md"]) expect(lints(path), path).toBe(false);
     });
 
     it("all run when the change can't be compared", () => {
