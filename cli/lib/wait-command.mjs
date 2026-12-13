@@ -13,9 +13,11 @@ import { boundedString, decimal, sameGeneration } from "./session-runtime-projec
 import { readDelegatedWorkflow } from "./workflow-completion.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { CommandExit } from "./process-exit.mjs";
+import { dureCommandLine } from "./dure-command-line.mjs";
 import { listRunRecords, selectRunRecord } from "./run-agent-selection.mjs";
 import { callerParent, registryParent } from "./run-parent.mjs";
-import { ACTION_REQUIRED_CHILD_STATES, SETTLED_CHILD_STATES, childrenObserver } from "./run-children.mjs";
+import { childrenObserver } from "./run-children.mjs";
+import { CHILDREN_WAIT_MODES, childrenCondition, parseChildrenCursor } from "./children-wait.mjs";
 
 const WAIT_HELP = `dure wait — Observe one completion condition without controlling its target
 
@@ -23,7 +25,7 @@ const WAIT_HELP = `dure wait — Observe one completion condition without contro
   dure wait --message RECEIPT_PATH [--until observed|acknowledged|turn_started]
   dure wait --operation-id ID
   dure wait --task ID --dispatch ID --generation N
-  dure wait --children all|any [<parent-agent-or-session> [--workspace ID]]
+  dure wait --children all|any|next [--after CURSOR] [<parent-agent-or-session> [--workspace ID]]
 
 Options: --backend ID, --timeout SECONDS (default 600), --deadline-ms N (default 2500), --json
 --timeout 0 observes once and reports the current state without waiting: exit 0
@@ -55,10 +57,16 @@ Without a parent argument, the parent is the agent running this command: its ter
 or the Chat agent whose tool shell runs it.
 A child is settled when it finished a turn and is idle, exited, needs input or approval,
 or its launch failed or stopped short. all waits for every child, any for the first.
-Exit 1 when a settled child needs action. A backend with agent_spawn.children.v1 says
-where each child stands, by the rule its result Messages use. On an older backend each
-child is read here, a chat-runtime child through its conversation with
-agent_spawn.conversation_observation.v1 and otherwise as unobservable.
+A child stays settled, so any returns at once while one is. next returns when a child
+reaches an outcome the wait hasn't seen: a finished turn, question, approval, error or
+exit. Every children result carries observation.cursor; next --after CURSOR starts from
+that result instead of its own first observation, so a child that settled in between
+counts. A backend that names outcomes (outcomeId) tells a second question in one turn
+from the first; with an older one a child counts again once the wait saw it working.
+Exit 1 when a child the wait returns for needs action. A backend with
+agent_spawn.children.v1 says where each child stands, by the rule its result Messages use.
+On an older backend each child is read here, a chat-runtime child through its conversation
+with agent_spawn.conversation_observation.v1 and otherwise as unobservable.
 
 JSON is one dure.wait/v1 result with the target, observation and outcome.
 Unknown response results include exact inspect/resume argv in nextAction;
@@ -76,7 +84,7 @@ export function parseWaitArguments(args) {
   const { values, positionals } = parseArgs({
     args, allowPositionals: true,
     options: {
-      message: { type: "string" }, until: { type: "string" }, children: { type: "string" },
+      message: { type: "string" }, until: { type: "string" }, children: { type: "string" }, after: { type: "string" },
       "operation-id": { type: "string" }, task: { type: "string" }, dispatch: { type: "string" },
       generation: { type: "string" }, workspace: { type: "string" }, backend: { type: "string" },
       "after-turn": { type: "string" }, "terminal-epoch": { type: "string" },
@@ -88,14 +96,16 @@ export function parseWaitArguments(args) {
   const subject = values.children !== undefined ? "children" : values.message !== undefined ? "message" : values["operation-id"] !== undefined ? "run" : values.task !== undefined ? "task" : "response";
   const selectedFields = {
     message: ["message"], run: ["operation-id"], task: ["task", "dispatch", "generation"],
-    response: ["workspace", "after-turn", "terminal-epoch"], children: ["children", "workspace"],
+    response: ["workspace", "after-turn", "terminal-epoch"], children: ["children", "workspace", "after"],
   };
   const allowed = new Set([...selectedFields[subject], "backend", "timeout", "deadline-ms", "json", ...(subject === "message" ? ["until"] : [])]);
   if (Object.keys(values).some((key) => !allowed.has(key)) ||
       (subject === "children" ? positionals.length > 1 : positionals.length !== (subject === "response" ? 1 : 0))) invalid("Choose exactly one wait target. See dure wait --help.");
-  if (subject === "children" && (!["all", "any"].includes(values.children) ||
+  if (subject === "children" && (!CHILDREN_WAIT_MODES.includes(values.children) ||
       (positionals[0] !== undefined && !boundedString(positionals[0])) ||
-      (values.workspace !== undefined && (positionals[0] === undefined || !boundedString(values.workspace))))) invalid("Use --children all or --children any; --workspace needs a parent Session ID.");
+      (values.workspace !== undefined && (positionals[0] === undefined || !boundedString(values.workspace))))) invalid("Use --children all, any or next; --workspace needs a parent Session ID.");
+  const childrenAfter = values.after === undefined ? undefined : parseChildrenCursor(values.after);
+  if (childrenAfter === null || (childrenAfter && values.children !== "next")) invalid("--after takes observation.cursor from an earlier --children result, with --children next.");
   if (!["response", "message", "children"].includes(subject) && selectedFields[subject].some((key) => !boundedString(values[key]))) invalid("The exact wait target is incomplete.");
   if (subject === "response" && (!boundedString(positionals[0]) ||
       ((values["after-turn"] === undefined) !== (values["terminal-epoch"] === undefined)) ||
@@ -110,7 +120,7 @@ export function parseWaitArguments(args) {
       !Number.isSafeInteger(deadlineMs) || deadlineMs < 1 || deadlineMs > 10000) invalid("Use a timeout of 0–86400 seconds and a request deadline of 1–10000 ms.");
   if (subject === "task" && (!/^[1-9][0-9]*$/u.test(values.generation) || !Number.isSafeInteger(Number(values.generation)))) invalid("Task generation must be a positive integer.");
   return {
-    messagePath: values.message, until: values.until ?? "observed", childrenMode: values.children,
+    messagePath: values.message, until: values.until ?? "observed", childrenMode: values.children, childrenAfter,
     subject, query: positionals[0], workspaceId: values.workspace,
     operationId: values["operation-id"], taskId: values.task, dispatchId: values.dispatch,
     generation: values.generation === undefined ? undefined : Number(values.generation),
@@ -222,6 +232,7 @@ export async function collectWait(options, {
   // What this wait reads through: the backend holding Run records once it read them.
   const waitBackend = () => runs ?? backend;
   let observeChildren;
+  let judgeChildren;
   let target = subject === "children" ? { mode: options.childrenMode } : subject === "message" ? { interactionId: tracking.query.interactionId, until: options.until } : subject === "run" ? { operationId: options.operationId }
     : subject === "task" ? { taskId: options.taskId, dispatchId: options.dispatchId, generation: options.generation }
     : { sessionId: options.query, workspaceId: options.workspaceId };
@@ -267,6 +278,7 @@ export async function collectWait(options, {
     if (subject === "children") {
       observeChildren = childrenObserver({ parent: target.parent, backend: runs, sessionBackend: backend, hmuxCommand,
         read: readChildren, listRuns, observeRun, querySession });
+      judgeChildren = childrenCondition(target.mode, options.childrenAfter);
     }
     // The first observation always runs, with a whole request deadline when
     // no time remains: --timeout 0 reports the current state once.
@@ -290,14 +302,14 @@ export async function collectWait(options, {
         if (states.length === 0) {
           return result("unknown", 2, "wait_children_not_found", "No Run records name this agent as their parent. Runs started with --no-parent, by an older Dure, or on another backend are not linked.");
         }
-        observation = { children: states };
-        const settled = states.filter((child) => SETTLED_CHILD_STATES.has(child.state));
-        if (target.mode === "any" ? settled.length > 0 : settled.length === states.length) {
-          return settled.some((child) => ACTION_REQUIRED_CHILD_STATES.has(child.state))
+        const judged = judgeChildren(states);
+        observation = { children: states, cursor: judged.cursor };
+        if (judged.met) {
+          return judged.actionRequired
             ? result("failed", 1, "wait_children_action_required", "A child needs input or approval, or its launch failed or stopped short. See observation.children.")
             : result("completed", 0);
         }
-        if (states.every((child) => SETTLED_CHILD_STATES.has(child.state) || child.state === "unobservable")) {
+        if (judged.unobservable) {
           return result("unknown", 2, "wait_children_unobservable", "Every child still unsettled can't be observed by dure wait: a chat-runtime child on a backend that can't report its conversation, or a terminal without a response observation. Read it with dure transcript AGENT_ID or dure read.");
         }
         await pause(Math.min(1000, Math.max(1, options.timeoutMs - (now() - startedAt))));
@@ -406,6 +418,15 @@ export async function collectWait(options, {
   }
 }
 
+/** The wait for the next child to settle after a children result, for the
+ * same parent and backend. */
+function nextChildrenWait(options, cursor) {
+  return dureCommandLine(["wait", "--children", "next", "--after", cursor,
+    ...(options.query === undefined ? [] : [options.query]),
+    ...(options.workspaceId === undefined ? [] : ["--workspace", options.workspaceId]),
+    ...(options.backendSpecified ? ["--backend", options.backend] : [])]);
+}
+
 export async function runWaitCommand(args, { resolveContext, hmuxCommand, signal, output = (text) => process.stdout.write(text) }) {
   let options;
   let report;
@@ -426,7 +447,9 @@ export async function runWaitCommand(args, { resolveContext, hmuxCommand, signal
   const childLines = report.subject === "children" && Array.isArray(report.observation?.children)
     ? report.observation.children.map((child) => `  ${child.name}\t${child.agentId}\t${child.state}\n`).join("")
     : "";
+  const nextLine = report.subject === "children" && report.observation?.cursor
+    ? `next: ${nextChildrenWait(options, report.observation.cursor)}\n` : "";
   output(options?.json || args.includes("--json") ? `${JSON.stringify(report)}\n`
-    : `${report.subject ?? "wait"}: ${report.state}${report.error ? ` — ${report.error.code}: ${report.error.message}` : " (selected condition only; other completion states are not implied)"}\n${childLines}${report.diagnostic?.message ? `${report.diagnostic.message}\n` : ""}`);
+    : `${report.subject ?? "wait"}: ${report.state}${report.error ? ` — ${report.error.code}: ${report.error.message}` : " (selected condition only; other completion states are not implied)"}\n${childLines}${nextLine}${report.diagnostic?.message ? `${report.diagnostic.message}\n` : ""}`);
   return report.exitCode;
 }

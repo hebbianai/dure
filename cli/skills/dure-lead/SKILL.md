@@ -242,9 +242,13 @@ timeout never stops the worker.
 Workers you start from your own terminal pane are linked to you. To sleep until
 the first of them needs you, run `dure wait --children any --timeout 900 --json`;
 `observation.children` names each worker with its state, terminal and chat
-workers alike. A worker that has
-finished a turn stays settled, so once you have handled it, go back to the
-per-worker `dure wait` above for the ones still working. Each linked worker's
+workers alike. A worker that has finished a turn stays settled, so `any`
+returns at once while one is. Once you have handled what it names, run
+`dure wait --children next --after CURSOR --timeout 900 --json` with
+`observation.cursor` from that result: it returns when a worker settles anew
+(finishes another turn, needs input or approval, exits), and the cursor keeps
+one that settled in between from being missed. Each result carries the cursor
+for the next wait. Each linked worker's
 finished turn, request for input or approval, exit or stop also reaches your
 inbox as one short Message (`fix-12 finished a turn`). It lists the pull request
 links in the worker's answer and quotes the answer's first paragraph. When you
