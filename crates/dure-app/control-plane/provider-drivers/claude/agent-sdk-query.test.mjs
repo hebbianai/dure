@@ -815,6 +815,7 @@ test("managed memory settings reach the SDK without changing credential or permi
 	const observed = observations(prepared);
 	const controller = await createController(prepared, observed, scriptedQuery(observed));
 	assert.deepEqual(observed.queryOptions[0].settings, { autoMemoryDirectory: prepared.autoMemoryDirectory });
+	assert.equal(observed.queryOptions[0].settingsDelivery, "initialize");
 	assert.equal(observed.queryOptions[0].env.CLAUDE_CONFIG_DIR, prepared.env.CLAUDE_CONFIG_DIR);
 	assert.equal(observed.queryOptions[0].permissionMode, "default");
 	assert.deepEqual(observed.queryOptions[0].settingSources, ["user", "project", "local"]);
