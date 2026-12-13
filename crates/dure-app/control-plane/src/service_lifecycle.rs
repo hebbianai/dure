@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use dure_app::ProviderIdV1;
 use dure_app_sqlite::SqliteDomainStore;
+use hebbian_bounded_process::launch_umask;
 use tokio::net::UnixListener;
 use tokio::sync::{Mutex, Notify, Semaphore, oneshot};
 use tokio::task::JoinSet;
@@ -414,9 +415,7 @@ pub async fn prepare_with_agent_conversation_runtimes(
     options: ServeOptions,
     agent_conversation_runtimes: Arc<agent_conversation_api::AgentConversationRuntimeRegistry>,
 ) -> Result<PreparedControlPlane, ControlPlaneError> {
-    unsafe {
-        libc::umask(0o077);
-    }
+    launch_umask::keep_own_files_private();
     let projects_catalog_path = options.home.join("backend-projects.json");
     let backend_root = ensure_backend_root(&options.home)?;
     let root = backend_root.durable().to_path_buf();

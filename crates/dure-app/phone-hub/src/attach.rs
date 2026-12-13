@@ -11,6 +11,7 @@ use super::host::RemoteGateway;
 use super::listener::TlsConnection;
 use super::server::{GatewayProcess, ServedHub};
 use super::terminal_width::{self, ConnectionObserver, Direction};
+use hebbian_bounded_process::launch_umask;
 use hmux_client::transport::DEFAULT_MAX_FRAME_BYTES;
 use std::io::{Read, Write};
 use std::process::Stdio;
@@ -125,7 +126,8 @@ fn serve_gateway(
     };
     // The discovery root is the explicit flag. No inherited override names
     // another root or binary: the gateway serves the box the host chose.
-    let mut child = match std::process::Command::new(&gateway.binary)
+    let mut command = std::process::Command::new(&gateway.binary);
+    command
         .env_remove("DURE_HMUX_BIN")
         .env_remove("HMUX_DISCOVERY_ROOT")
         .env_remove("HMUX_CLI")
@@ -137,9 +139,10 @@ fn serve_gateway(
         .env("SSH_ORIGINAL_COMMAND", "dure-hub")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
-        .spawn()
-    {
+        .stderr(Stdio::inherit());
+    // The phone starts terminals and changes files through the gateway.
+    launch_umask::restore(&mut command);
+    let mut child = match command.spawn() {
         Ok(child) => child,
         Err(error) => {
             eprintln!("[hub] Could not start hmux mobile-gateway: {error}");
