@@ -30,7 +30,11 @@ use super::record::Kept;
 pub(super) const MAX_SEND: usize = 50;
 
 /// How far apart apps that decide at once begin sending.
-const START_SPREAD: Duration = Duration::from_secs(30);
+const START_SPREAD: Duration = if cfg!(test) {
+    Duration::from_secs(1)
+} else {
+    Duration::from_secs(30)
+};
 
 /// What the app tells the person about a host that went back: the native
 /// side of the notice.

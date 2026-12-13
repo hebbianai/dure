@@ -96,6 +96,12 @@ impl Followed {
         self.sending.as_ref()
     }
 
+    /// The app's own history kept beside the log.
+    #[cfg(test)]
+    pub(super) fn kept_beside(&self) -> &[LogEntry] {
+        &self.kept.body.beside
+    }
+
     /// What the person is told about a host that went back.
     pub(super) fn restored(&self) -> Option<&Restored> {
         self.restored.as_ref()

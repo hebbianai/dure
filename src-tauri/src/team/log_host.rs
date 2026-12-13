@@ -38,6 +38,13 @@ struct Hosted {
     asked: Mutex<Vec<u64>>,
     /// Run once a question was answered, before the answer goes back.
     after_query: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// Answers `done` and keeps nothing it is given.
+    keeps_nothing: std::sync::atomic::AtomicBool,
+    /// Serves all it keeps beside its log at every question, whatever it
+    /// was asked to leave out.
+    repeats_beside: std::sync::atomic::AtomicBool,
+    /// Refuses every `extend_log` so.
+    refuses_extend: Mutex<Option<Refusal>>,
     changes: Mutex<Vec<Asked>>,
 }
 
@@ -54,6 +61,9 @@ impl LogHost {
             uses: AtomicU64::new(0),
             asked: Mutex::default(),
             after_query: Mutex::default(),
+            keeps_nothing: std::sync::atomic::AtomicBool::new(false),
+            repeats_beside: std::sync::atomic::AtomicBool::new(false),
+            refuses_extend: Mutex::default(),
             changes: Mutex::default(),
         }))
     }
@@ -76,6 +86,21 @@ impl LogHost {
     /// goes back: what changes then, the asker does not see in it.
     pub(super) fn after_next_query(&self, hook: impl FnOnce() + Send + 'static) {
         *self.0.after_query.lock().unwrap() = Some(Box::new(hook));
+    }
+
+    /// From now on it answers `done` and keeps nothing it is given.
+    pub(super) fn keep_nothing(&self) {
+        self.0.keeps_nothing.store(true, Ordering::SeqCst);
+    }
+
+    /// From now on it serves all it keeps beside its log at every question.
+    pub(super) fn repeat_beside(&self) {
+        self.0.repeats_beside.store(true, Ordering::SeqCst);
+    }
+
+    /// From now on it refuses every `extend_log` with `refusal`.
+    pub(super) fn refuse_extend(&self, refusal: Refusal) {
+        *self.0.refuses_extend.lock().unwrap() = Some(refusal);
     }
 
     /// Keeps `entries` beside its log, as apps gave them.
@@ -127,7 +152,10 @@ impl LogHost {
             .collect();
         let entries: Vec<_> = rest.iter().take(limit).cloned().collect();
         let beside = self.0.beside.lock().unwrap();
-        let skip = usize::try_from(superseded_after).unwrap_or(usize::MAX);
+        let skip = match self.0.repeats_beside.load(Ordering::SeqCst) {
+            true => 0,
+            false => usize::try_from(superseded_after).unwrap_or(usize::MAX),
+        };
         let waiting: Vec<_> = beside.iter().skip(skip).cloned().collect();
         let room = limit - entries.len();
         let kept: Vec<_> = match rest.len() <= limit {
@@ -155,6 +183,12 @@ impl LogHost {
 
     /// As `extend_log`: the log's next entry is taken; one it holds is done.
     fn extend(&self, entry: LogEntry, device: Option<DeviceCertificate>) -> Result<(), Refusal> {
+        if let Some(refusal) = self.0.refuses_extend.lock().unwrap().clone() {
+            return Err(refusal);
+        }
+        if self.0.keeps_nothing.load(Ordering::SeqCst) {
+            return Ok(());
+        }
         let organization = &self.0.organization;
         let mut log = self.0.log.lock().unwrap();
         let seq = entry.statement.seq;
@@ -184,6 +218,9 @@ impl LogHost {
 
     /// As `keep_superseded`: kept beside the log once, unless the log has it.
     fn keep_beside(&self, entry: LogEntry) {
+        if self.0.keeps_nothing.load(Ordering::SeqCst) {
+            return;
+        }
         let organization = &self.0.organization;
         let hash = entry.hash(organization);
         let log = self.0.log.lock().unwrap();

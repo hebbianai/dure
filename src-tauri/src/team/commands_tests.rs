@@ -2208,3 +2208,45 @@ fn a_workspace_may_be_forgotten_here_only_once_it_can_t_be_managed() {
         ])
     );
 }
+
+/// K2's review of #1773, 2: the sender's own reading may be the one that
+/// finds this device removed. It ends there, and the record is gone.
+#[test]
+fn a_sender_whose_reading_finds_the_device_removed_ends() {
+    use super::super::log_host::LogHost;
+    let mut organization = Organization::new();
+    let mina = *organization.owner.1.device();
+    organization.certify("prn-mina", mina, "organization.member", "mina");
+    let kept = organization.member.kept.clone();
+    let host = LogHost::new(organization.id(), &organization.log, 50);
+    let device = Device {
+        client: DeviceClient::with_calls(
+            organization.member.organizations.clone(),
+            Box::new(host.clone()),
+        ),
+        organizations: organization.member.organizations.clone(),
+    };
+    device.client.follow(&kept).unwrap();
+    // The host went back to before Mina, then an owner removed Theo there.
+    host.put_back(&organization.log[..2]);
+    assert!(device.client.follow(&kept).is_ok());
+    assert!(device.client.gives_back(&kept));
+    let two = dure_team::identity::LogHead {
+        seq: 2,
+        hash: organization.log[1].hash(organization.id()).unwrap(),
+    };
+    let removal = organization.signed_by(
+        &organization.owner.1,
+        *organization.owner.1.person(),
+        two,
+        organization.removal_of(THEO, organization.theo()),
+    );
+    host.put_back(&[organization.log[..2].to_vec(), vec![removal]].concat());
+    give_back_turns(&device, &kept);
+    assert!(organization
+        .member
+        .organizations
+        .find(organization.id())
+        .unwrap()
+        .is_none());
+}

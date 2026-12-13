@@ -82,10 +82,18 @@ const CONFLICT: &str = "team_membership_conflict";
 /// How many times a sender giving a host back what it lost tries again after
 /// the host was not reached, and how long it waits each time.
 const GIVE_BACK_TRIES: u32 = 5;
-const GIVE_BACK_PAUSE: Duration = Duration::from_secs(30);
+const GIVE_BACK_PAUSE: Duration = if cfg!(test) {
+    Duration::from_millis(10)
+} else {
+    Duration::from_secs(30)
+};
 
 /// How long a sender waits between its turns, for the reading after one.
-const GIVE_BACK_TURN: Duration = Duration::from_secs(2);
+const GIVE_BACK_TURN: Duration = if cfg!(test) {
+    Duration::from_millis(10)
+} else {
+    Duration::from_secs(2)
+};
 
 /// Turns of giving a host that went back what it lost, until nothing is left
 /// to give. Turns that gave nothing in a row, and calls that failed in a row,

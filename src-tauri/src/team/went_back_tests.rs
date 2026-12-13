@@ -615,3 +615,199 @@ fn a_stop_while_moving_back_finds_the_history_left_last() {
     assert_eq!(progress(&organization).head, organization.head());
     assert!(!again.restored(kept).unwrap().unwrap().cannot_tell);
 }
+
+/// Turns of giving back as the app's sender takes them: until nothing is
+/// left to give, at most `turns`. Says whether it ended.
+fn give_back(app: &DeviceClient, kept: &super::super::record::Kept, turns: usize) -> bool {
+    for _ in 0..turns {
+        match app.send_back(kept, later()) {
+            Ok(SendBack::Done) => return true,
+            _ => {
+                let _ = app.follow(kept);
+            }
+        }
+    }
+    false
+}
+
+/// The lead's review of #1773, 1: a host that answers `done` and keeps
+/// nothing gets each entry once a decision, and the sender ends.
+#[test]
+fn a_host_that_keeps_nothing_it_is_given_ends_the_sending() {
+    let (organization, host, again) = put_back_to_three();
+    let kept = &organization.member.kept;
+    host.keep_nothing();
+    assert!(give_back(&again, kept, 6));
+    assert_eq!(host.changes(), [Asked::Extend(4), Asked::Extend(5)]);
+    assert_eq!(host.log(), organization.log[..3]);
+
+    // So too for what is set aside beside its log.
+    let (organization, host, _) = another_at_four();
+    let kept = &organization.member.kept;
+    host.keep_nothing();
+    let app = on(&organization.member, &host);
+    assert_eq!(app.follow(kept), Ok(Reading::Read { head: 4 }));
+    assert!(give_back(&app, kept, 6));
+    assert_eq!(host.changes(), [Asked::KeepBeside(4), Asked::KeepBeside(5)]);
+}
+
+/// The lead's review, 2: a host that goes from one history to another and
+/// back again leaves one history beside the kept log, not one more each time.
+#[test]
+fn one_history_is_kept_beside_the_log_however_often_the_host_moves() {
+    let (organization, host, theirs) = another_at_four();
+    let kept = &organization.member.kept;
+    let app = on(&organization.member, &host);
+    for _ in 0..4 {
+        assert_eq!(app.follow(kept), Ok(Reading::Read { head: 4 }));
+        host.put_back(&organization.log);
+        assert_eq!(app.follow(kept), Ok(Reading::Read { head: 5 }));
+        host.put_back(&theirs);
+    }
+    let followed = app.followed(kept).unwrap();
+    let beside = super::super::lock(&followed).kept_beside().to_vec();
+    assert_eq!(beside, [theirs[3].clone()]);
+}
+
+/// The lead's review, 3: a host that serves what it keeps beside its log at
+/// every question, whatever it was asked to leave out, ends each reading at
+/// once: nothing it brings is new.
+#[test]
+fn a_host_that_serves_its_beside_entries_again_ends_the_reading() {
+    let (organization, host, _) = another_at_four();
+    let kept = &organization.member.kept;
+    let app = on(&organization.member, &host);
+    app.follow(kept).unwrap();
+    assert!(give_back(&app, kept, 4));
+    host.repeat_beside();
+    host.asked_after();
+    for _ in 0..3 {
+        assert_eq!(app.follow(kept), Ok(Reading::Read { head: 4 }));
+        assert!(host.asked_after().len() <= 2);
+    }
+}
+
+/// The lead's review, 4: what is set aside and not yet given goes after a
+/// start too: it is worked out from the kept log, not held in memory.
+#[test]
+fn entries_set_aside_and_not_yet_given_go_after_a_start() {
+    let (organization, host, _) = another_at_four();
+    let kept = &organization.member.kept;
+    assert_eq!(
+        on(&organization.member, &host).follow(kept),
+        Ok(Reading::Read { head: 4 })
+    );
+    assert!(host.changes().is_empty());
+    quit(&organization.member.organizations);
+    let again = on(&organization.member, &host);
+    assert_eq!(again.follow(kept), Ok(Reading::Read { head: 4 }));
+    assert_eq!(again.send_back(kept, later()), Ok(SendBack::Sent(2)));
+    assert_eq!(host.beside(), organization.log[3..]);
+}
+
+/// The lead's review, 6: what another history lost stays told while that
+/// host is behind and gets its entries back, and after.
+#[test]
+fn what_was_lost_stays_told_while_the_host_is_behind_again() {
+    let (organization, host, theirs) = another_at_four();
+    let kept = &organization.member.kept;
+    let app = on(&organization.member, &host);
+    assert_eq!(app.follow(kept), Ok(Reading::Read { head: 4 }));
+    let lost = app.restored(kept).unwrap().unwrap().lost;
+    assert_eq!(lost.len(), 2);
+    host.put_back(&theirs[..3]);
+    assert!(matches!(
+        app.follow(kept),
+        Ok(Reading::Broken {
+            why: Why::Behind,
+            ..
+        })
+    ));
+    let restored = app.restored(kept).unwrap().unwrap();
+    assert!(restored.sending);
+    assert_eq!(restored.lost, lost);
+    assert!(give_back(&app, kept, 6));
+    assert_eq!(app.follow(kept), Ok(Reading::Read { head: 4 }));
+    assert_eq!(app.restored(kept).unwrap().unwrap().lost, lost);
+}
+
+/// The lead's review, 7: an entry goes back with the newest certificate the
+/// app kept for whom it let in.
+#[test]
+fn the_newest_certificate_goes_with_an_entry() {
+    let organization = Organization::new();
+    let joined = organization.member.kept.joined();
+    let certified = |device: &str| {
+        dure_team::identity::Signed::sign(
+            dure_team::identity::MemberDevice {
+                principal: joined.principal.clone(),
+                device: dure_team::id::DeviceId::new(device).unwrap(),
+                device_key: joined.device_key,
+                device_kind: dure_team::id::DeviceKind::new(dure_team::id::DeviceKind::DESKTOP)
+                    .unwrap(),
+                keystore_class: joined.keystore_class.clone(),
+            },
+            organization.id(),
+            &organization.member.keys,
+            organization.member.keys.person(),
+        )
+        .unwrap()
+    };
+    let (older, newer) = (certified("mdev-theo1"), certified("mdev-theo2"));
+    let kept = [older, newer.clone()];
+    let devices = super::Devices::of(organization.id(), &organization.member.keys, &kept);
+    assert_eq!(devices.of_entry(&organization.log[1]), Some(&newer));
+}
+
+/// The lead's review, 8: a refusal the host gives the same entry again ends
+/// the attempt; nothing is sent again by it.
+#[test]
+fn a_refusal_that_would_come_again_ends_the_attempt() {
+    let (organization, host, again) = put_back_to_three();
+    let kept = &organization.member.kept;
+    host.refuse_extend(dure_team::host::Refusal::KeyInUse);
+    assert_eq!(again.send_back(kept, later()), Ok(SendBack::Stopped));
+    assert_eq!(again.send_back(kept, later()), Ok(SendBack::Done));
+    assert_eq!(host.changes(), [Asked::Extend(4)]);
+}
+
+/// K2's review of #1773, 1: a change the host lost that is made again there
+/// is told as lost no more, by the next reading that brings it.
+#[test]
+fn a_lost_change_made_again_is_told_no_more() {
+    let mut organization = Organization::new();
+    let mina = *organization.owner.1.device();
+    organization.certify("prn-mina", mina, "organization.member", "mina");
+    let removal = organization.next(organization.removal_of("prn-mina", mina));
+    organization.log.push(removal);
+    let kept = organization.member.kept.clone();
+    let host = LogHost::new(organization.id(), &organization.log, 50);
+    on(&organization.member, &host).follow(&kept).unwrap();
+    // The host lost the removal, and went on with Zed let in.
+    let theirs = [
+        organization.log[..3].to_vec(),
+        vec![another_after(&organization, &organization.log[..3])],
+    ]
+    .concat();
+    host.put_back(&theirs);
+    quit(&organization.member.organizations);
+    let app = on(&organization.member, &host);
+    assert_eq!(app.follow(&kept), Ok(Reading::Read { head: 4 }));
+    let lost = app.restored(&kept).unwrap().unwrap().lost;
+    assert!(lost.iter().any(|lost| lost.person.handle == "mina"));
+    // An owner removes Mina again there.
+    let newest = theirs.last().unwrap();
+    let again = organization.signed_by(
+        &organization.owner.1,
+        *organization.owner.1.person(),
+        LogHead {
+            seq: newest.statement.seq,
+            hash: newest.hash(organization.id()).unwrap(),
+        },
+        organization.removal_of("prn-mina", mina),
+    );
+    host.put_back(&[theirs, vec![again]].concat());
+    assert_eq!(app.follow(&kept), Ok(Reading::Read { head: 5 }));
+    let told = app.restored(&kept).unwrap();
+    assert!(told.is_none_or(|told| told.lost.iter().all(|lost| lost.person.handle != "mina")));
+}
