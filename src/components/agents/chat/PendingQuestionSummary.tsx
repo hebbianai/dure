@@ -35,15 +35,25 @@ function OptionMark({ multiSelect }: { multiSelect: boolean }) {
 }
 
 /** Questions answered elsewhere, such as in the agent's terminal: what each
- * asks and every answer it offers, without a way to give one here. */
+ * asks and every answer it offers, without a way to give one here. As tall as
+ * a plan the card shows, so the conversation stays in view; the keyboard can
+ * reach and scroll the rest, though nothing in it takes an answer. */
 export function PendingQuestionSummary({
 	questions,
+	labelledBy,
 }: {
 	questions: readonly PendingQuestion[];
+	/** The element that names them, such as the card's heading. */
+	labelledBy: string;
 }) {
 	return (
-		// As tall as a plan the card shows: the conversation stays in view.
-		<div className="mt-3 max-h-96 space-y-4 overflow-y-auto">
+		<div
+			role="group"
+			aria-labelledby={labelledBy}
+			// biome-ignore lint/a11y/noNoninteractiveTabindex: a scrolling region the keyboard must reach
+			tabIndex={0}
+			className="mt-3 max-h-96 space-y-4 overflow-y-auto rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+		>
 			{questions.map((question) => (
 				<section key={question.id} className="space-y-2">
 					<h4 className="text-[13px] leading-5 font-medium text-foreground">

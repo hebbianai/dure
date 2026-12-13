@@ -858,6 +858,12 @@ describe("plan approval", () => {
 			"ChecksWhich checks should run?",
 		]);
 		expect(view.container.querySelector("input, textarea, button")).toBeNull();
+		// The keyboard reaches what scrolls past the card's height.
+		const region = screen.getByRole("group");
+		expect(region.tabIndex).toBe(0);
+		expect(region.getAttribute("aria-labelledby")).toBe(
+			screen.getByRole("heading", { level: 3 }).id,
+		);
 		// It says all the payload says, so there are no details to open.
 		expect(screen.queryByText(t("agents.chat.requestDetails"))).toBeNull();
 		expect(onAnswer).not.toHaveBeenCalled();

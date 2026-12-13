@@ -92,9 +92,10 @@ CASES = {
     'transcript': (bash('npm run build'), 100, {'before': [b'\x0f'], 'takes': False}),
     'amended': (bash('npm run build'), 100, {'after': [b'\t'], 'takes': False}),
     'taller-than-the-screen': (bash('\n'.join(f'echo {n}' for n in range(40))), 100, {'takes': False}),
-    # Its own questions, which a card shows while the program names their dialog.
+    # Its own questions, which a card shows while the program names their dialog,
+    # by the first question also once the person moved on to the next.
     'question': (ask(DATABASE), 100, {'takes': False}),
-    'questions': (ask(CHECKS, DATABASE), 60, {'takes': False}),
+    'questions': (ask(CHECKS, DATABASE), 60, {'takes': False, 'after': [b'\x1b[C']}),
 }
 
 

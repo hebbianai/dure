@@ -496,7 +496,7 @@ function RequestCard({
 			)}
 
 			{pending.request.kind === "question" && answersElsewhere && questions && (
-				<PendingQuestionSummary questions={questions} />
+				<PendingQuestionSummary questions={questions} labelledBy={headingId} />
 			)}
 			{pending.request.kind === "question" && !answersElsewhere && (
 				<PendingQuestionForm
