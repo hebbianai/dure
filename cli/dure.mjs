@@ -4774,12 +4774,12 @@ async function main() {
       process.exitCode = await runWaitCommand(cmd === "help" ? ["--help"] : rest, {
         hmuxCommand: hmuxCommand(), signal: interruption.signal,
         resolveContext: async (options) => {
-          if (options.subject === "response") return sessionQueryContext(options, loadSessionClientProjection);
-          if (options.subject !== "children") return { backend: await backendProfileQueryContext(options) };
-          // Children are listed from the backend's Run records; their Sessions
-          // are read the way a single response wait reads one.
+          if (options.subject !== "response" && options.subject !== "children") return { backend: await backendProfileQueryContext(options) };
+          // Sessions are read where --backend or the app's list places them; Run
+          // records (children, an agent with no Session there) come from the
+          // selected backend or else the default one, resolved only when read.
           const context = await sessionQueryContext(options, loadSessionClientProjection);
-          return { ...context, sessionBackend: context.backend, backend: context.backend ?? await backendProfileQueryContext(options) };
+          return { ...context, runBackend: async () => context.backend ?? await backendProfileQueryContext(options) };
         },
       });
     } finally {
