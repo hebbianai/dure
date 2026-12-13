@@ -431,7 +431,7 @@ test("a summary past one item's bound keeps its beginning and what led to it", (
 		[summary, sessionMessage(1, "assistant", [{ text: "after", type: "text" }])],
 		{ cwd: "/workspace/history", providerSessionId: HISTORY_SESSION_ID },
 		new Map(),
-		{ summaries: new Map([[summary.uuid, "auto"]]) },
+		{ summaries: new Map([[summary.uuid, { trigger: "auto" }]]) },
 	);
 	assert.equal(history.status, "complete", history.reason);
 	const [row, reply] = history.items;
@@ -745,6 +745,17 @@ test("the /compact the person typed is part of its summary's row", async () => {
 		);
 		assert.deepEqual(typed, [
 			{ summary: { command: "/compact keep the tests", markdown: SUMMARY_SHOWN, trigger: "manual" } },
+			"third prompt",
+			"third answer",
+		]);
+		// The SDK puts a reply the compaction kept between the summary and the
+		// command; the transcript records them one after the other.
+		const kept = await read(
+			compactedTranscript({ preserved: true, trigger: "manual", typed: "keep the tests" }),
+		);
+		assert.deepEqual(kept, [
+			{ summary: { command: "/compact keep the tests", markdown: SUMMARY_SHOWN, trigger: "manual" } },
+			"second answer",
 			"third prompt",
 			"third answer",
 		]);

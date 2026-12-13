@@ -374,9 +374,9 @@ function contentBlocks(message) {
  * compaction, or null. `sourceOffsets` (message uuid → byte offset) places the
  * boundary in the transcript. `writtenRecords` names the user messages Claude
  * Code wrote itself, which stay evidence. `summaries` names its summaries of
- * a compacted conversation, each with what set its compaction off (null when
- * unknown): a summary is a row of its own, and the `/compact` the person
- * typed for it, which Claude Code records after it, is part of that row. */
+ * a compacted conversation, each with what set its compaction off and the
+ * `/compact` the person typed for it, when known: a summary is a row of its
+ * own, and that command's record (`typedCommands`) is part of the row. */
 export function normalizeClaudeHistoryMessages(
 	messages,
 	{ cwd, providerSessionId },
@@ -385,6 +385,7 @@ export function normalizeClaudeHistoryMessages(
 		precededBy = null,
 		sourceOffsets = new Map(),
 		summaries = new Map(),
+		typedCommands = new Set(),
 		writtenRecords = new Set(),
 	} = {},
 ) {
@@ -398,19 +399,6 @@ export function normalizeClaudeHistoryMessages(
 	const seenMessages = new Set();
 	const tools = new Map();
 	const items = [];
-	// The summary the next message the person typed may be the command for.
-	let open = null;
-	const takeCommand = (typed) => {
-		const command =
-			open?.summary.trigger === "manual" && !open.summary.command
-				? compactCommand(typed)
-				: undefined;
-		if (!command) return false;
-		open.summary = conversationSummary({ ...open.summary, command });
-		items[open.index] = summaryItem(open.sourceId, open.summary, open.createdAtMs);
-		open = null;
-		return true;
-	};
 	try {
 		for (const source of messages.slice(omittedMessages)) {
 			if (!plainObject(source) || source.session_id !== providerSessionId) {
@@ -422,12 +410,8 @@ export function normalizeClaudeHistoryMessages(
 			}
 			seenMessages.add(sourceId);
 			const createdAtMs = timestamps.get(sourceId) ?? 0;
-			const push = (itemSourceId, providerMessageId, body) => {
+			const push = (itemSourceId, providerMessageId, body) =>
 				pushItem(items, itemSourceId, providerMessageId, body, createdAtMs);
-				// Only what Claude Code writes itself stands between a summary
-				// and its command.
-				if (body.type !== "provider_evidence") open = null;
-			};
 			if (source.parent_tool_use_id !== null) {
 				const value = jsonValue(source.message);
 				if (value === null) return incomplete("history_payload_invalid");
@@ -440,15 +424,16 @@ export function normalizeClaudeHistoryMessages(
 				// A user message's provider id is its uuid: the one Dure sent a
 				// Chat prompt with, so the timeline can tell the prompt it holds.
 				// What Claude Code wrote stays evidence under the same id.
+				// A summary's own command is part of the summary's row.
+				if (typedCommands.has(sourceId)) continue;
 				const recordedSummary = summaries.has(sourceId)
 					? messageText(source.message.content)
 					: null;
 				if (recordedSummary !== null) {
 					const summary = conversationSummary({
+						...summaries.get(sourceId),
 						markdown: claudeSummaryText(recordedSummary),
-						trigger: summaries.get(sourceId) ?? undefined,
 					});
-					open = { createdAtMs, index: items.length, sourceId, summary };
 					items.push(summaryItem(sourceId, summary, createdAtMs));
 					continue;
 				}
@@ -456,7 +441,6 @@ export function normalizeClaudeHistoryMessages(
 				if (typeof source.message.content === "string") {
 					const content = source.message.content;
 					const markdown = personText(content, written);
-					if (markdown !== null && takeCommand(markdown)) continue;
 					if (markdown !== null) {
 						push(`${sourceId}:message:0`, sourceId, {
 							markdown,
@@ -480,7 +464,6 @@ export function normalizeClaudeHistoryMessages(
 						block.type === "text" && typeof block.text === "string"
 							? personText(block.text, written)
 							: null;
-					if (markdown !== null && takeCommand(markdown)) continue;
 					if (markdown !== null) {
 						push(`${sourceId}:message:${index}`, sourceId, {
 							markdown,
@@ -703,11 +686,16 @@ function readOnlySessionStore(
 				const compactions = new Set();
 				const triggers = new Map();
 				const summaries = new Map();
+				const typedCommands = new Set();
 				const written = new Set();
+				// The summary of a compaction the person asked for, until the
+				// record after it says whether it is their /compact.
+				let typedFor = null;
 				sourceState.parents = parents;
 				sourceState.offsets = offsets;
 				sourceState.compactions = compactions;
 				sourceState.summaries = summaries;
+				sourceState.typedCommands = typedCommands;
 				sourceState.written = written;
 				let entries = [];
 				const keepNewestEntries = () => {
@@ -719,6 +707,7 @@ function readOnlySessionStore(
 						compactions.delete(entry.uuid);
 						triggers.delete(entry.uuid);
 						summaries.delete(entry.uuid);
+						typedCommands.delete(entry.uuid);
 						written.delete(entry.uuid);
 					}
 					entries = entries.slice(dropped);
@@ -775,12 +764,30 @@ function readOnlySessionStore(
 						triggers.set(entry.uuid, compactionTrigger(entry.compactMetadata?.trigger));
 					}
 					if (entry.type === "user" && entry.isCompactSummary === true) {
-						summaries.set(
-							entry.uuid,
+						const trigger =
 							entry.summarizeMetadata === undefined
-								? (triggers.get(entry.parentUuid) ?? null)
-								: null,
-						);
+								? triggers.get(entry.parentUuid)
+								: undefined;
+						summaries.set(entry.uuid, trigger === undefined ? {} : { trigger });
+						typedFor = trigger === "manual" ? entry.uuid : null;
+					} else if (
+						typedFor !== null &&
+						(entry.type === "user" || entry.type === "assistant") &&
+						!writtenRecord(entry)
+					) {
+						// Claude Code records the /compact the person typed right
+						// after its summary, with only its own note between. The
+						// SDK's chain may put messages the compaction kept between
+						// them, so the transcript's order decides.
+						const command =
+							entry.type === "user"
+								? compactCommand(localCommand(messageText(entry.message?.content) ?? "")?.input)
+								: undefined;
+						if (command) {
+							summaries.set(typedFor, { ...summaries.get(typedFor), command });
+							typedCommands.add(entry.uuid);
+						}
+						typedFor = null;
 					}
 					offsets.set(entry.uuid, offset);
 					// Trim in batches so a long transcript stays linear.
@@ -845,6 +852,7 @@ export function createClaudeAgentSdkHistoryReader({
 			parents: new Map(),
 			present: false,
 			summaries: new Map(),
+			typedCommands: new Set(),
 			windowed: false,
 			written: new Set(),
 		};
@@ -863,6 +871,7 @@ export function createClaudeAgentSdkHistoryReader({
 				precededBy: chainContinuation(messages, sourceState),
 				sourceOffsets: sourceState.offsets,
 				summaries: sourceState.summaries,
+				typedCommands: sourceState.typedCommands,
 				writtenRecords: sourceState.written,
 			});
 		} catch {
