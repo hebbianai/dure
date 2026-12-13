@@ -31,6 +31,7 @@ import {
   sessionQueryExitCode,
 } from "../cli/lib/session-query.mjs";
 import { collectAllBackendsSessionQuery } from "../cli/lib/session-query-all-backends.mjs";
+import { attachChatRuntimes } from "../cli/lib/session-chat-runtime.mjs";
 import { withBackendProjections, withChatRuntimes, withRecoveryWaits } from "../cli/lib/session-query-collector.mjs";
 import { NATIVE_SESSION_RESOLVE_CAPABILITY } from "../cli/lib/run-agent-selection.mjs";
 
@@ -1538,7 +1539,9 @@ describe("dure ls names the Agent of a live Session the app does not list (#1295
 
     expect(sessions.map((session) => session.backendProjection)).toEqual([null, null]);
     expect(rowOf(table, "session-2").slice(AGENTS, ACCOUNT + 1)).toEqual(["-", "unknown"]);
-    expect(operations).toEqual(["backend.release", "backend.release"]);
+    // Per run: its release, and the one listing that names a Chat runtime
+    // running in a row (#1791); no per-row lookup.
+    expect(operations.sort()).toEqual(["backend.release", "backend.release", "sessions.list", "sessions.list"]);
   });
 
   it("asks nothing more of a backend reached over SSH", () => {
@@ -1702,70 +1705,118 @@ describe("dure ls shows what a Chat runtime's Agent is doing (#1791)", () => {
     expect(JSON.parse(json.stdout).sessions.map((session) => session.chatRuntime)).toEqual([null, null]);
   });
 
-  it("asks this machine's backend for a live row no Agent is bound to on plain dure ls", async () => {
+  // Plain dure ls on this machine: Hmux lists the app's session-1 and
+  // unnamed live sessions 2..last; this machine's backend runs a Chat
+  // runtime in each of those.
+  async function listChatRuntimesLocally(last) {
     const root = temporaryRoot();
-    const hmux = installHmuxStub(root, [hmuxSession(1), hmuxSession(2, { provider_id: "claude" })]);
+    const unnamed = Array.from({ length: last - 1 }, (_, index) => index + 2);
+    const hmux = installHmuxStub(root, [
+      hmuxSession(1), ...unnamed.map((index) => hmuxSession(index, { provider_id: "claude" })),
+    ]);
     writeRegistry(root, [localAgent("agent-app")]);
     const { profile, socketPath } = managedLocalCatalog(root, [
-      "sessions.list", "sessions.show", NATIVE_SESSION_RESOLVE_CAPABILITY,
+      ...SESSION_CAPABILITIES, NATIVE_SESSION_RESOLVE_CAPABILITY,
     ]);
-    const backend = localBackendServer(profile, (request) => {
-      if (request.operation === NATIVE_SESSION_RESOLVE_CAPABILITY) {
-        return { schemaVersion: 1, sessionId: request.body.sessionId, complete: true, agents: [] };
-      }
-      if (request.operation === "sessions.show") {
-        return { schemaVersion: 1, session: chatSession() };
-      }
-      return { schemaVersion: 1 };
-    });
+    const backend = localBackendServer(profile, (request) => request.operation === "sessions.list"
+      ? { schemaVersion: 1, complete: true, sessions: unnamed.map((index) => hmuxSession(index, {
+        provider_id: "claude", chatRuntime: chatRuntime({ agentId: `agent-chat-${index}` }),
+      })) }
+      : { schemaVersion: 1 });
     await listen(backend.server, socketPath);
     try {
       const table = await runSessionCliAsync(root, hmux, ["ls"]);
-
       expect(table.status, `${table.stdout}\n${table.stderr}`).toBe(0);
-      const row = rowOf(table.stdout, "session-2");
-      expect([row[ACTIVITY], row[AGENTS], row[ACCOUNT]]).toEqual(["working", "agent-chat-2", "acc-chat"]);
-      // The row the app names is not asked about.
-      const shown = backend.requests.filter((request) => request.operation === "sessions.show");
-      expect(shown.map((request) => request.body)).toEqual([
-        { schemaVersion: 1, sessionId: "session-2", workspaceId: "workspace-2" },
-      ]);
+      return { table: table.stdout, requests: backend.requests, unnamed };
     } finally {
       await new Promise((resolve) => backend.server.close(resolve));
     }
+  }
+
+  it("asks this machine's backend once for the live rows the app names none for on plain dure ls", async () => {
+    const { table, requests } = await listChatRuntimesLocally(2);
+
+    const row = rowOf(table, "session-2");
+    expect([row[ACTIVITY], row[AGENTS], row[ACCOUNT]]).toEqual(["working", "agent-chat-2", "acc-chat"]);
+    const listed = requests.filter((request) => request.operation === "sessions.list");
+    expect(listed.map((request) => request.body.prioritized)).toEqual([
+      [{ sessionId: "session-2", workspaceId: "workspace-2" }],
+    ]);
+    // A row its Chat runtime names needs no terminal binding lookup.
+    expect(requests.map((request) => request.operation)).not.toContain(NATIVE_SESSION_RESOLVE_CAPABILITY);
   });
 
-  it("asks only for live rows nothing else names, on a backend on this machine", async () => {
-    const row = (sessionId, { state = "alive", agents = [], backendAgents = [], chat = null } = {}) => ({
-      sessionId,
-      liveness: { state },
-      clientProjection: { state: agents.length ? "current" : "absent", agents },
-      backendProjection: { state: backendAgents.length ? "current" : "absent", agents: backendAgents },
-      chatRuntime: chat,
+  it("reads many Chat runtimes in that one request, past the backend's 16 concurrent requests", async () => {
+    const { table, requests, unnamed } = await listChatRuntimesLocally(21);
+
+    expect(unnamed.map((index) => rowOf(table, `session-${index}`)[ACTIVITY])).toEqual(unnamed.map(() => "working"));
+    expect(requests.map((request) => request.operation).sort()).toEqual(["backend.release", "sessions.list"]);
+  });
+
+  it("asks only for a Hmux listing of this machine", async () => {
+    const report = (kind) => ({
+      kind: "dure.sessions.list", source: { kind }, sessions: [{ sessionId: "chat" }],
     });
-    const read = [];
-    const collect = withChatRuntimes(async () => ({
-      kind: "dure.sessions.list",
-      sessions: [
-        row("named", { agents: [{ id: "agent-app" }] }),
-        row("bound", { backendAgents: [{ id: "agent-run" }] }),
-        row("listed", { chat: { agentId: "agent-listed" } }),
-        row("exited", { state: "exited" }),
-        row("chat"),
-      ],
-    }), {
-      readChat: async (backend, session) => {
-        read.push([backend.profile.id, session.sessionId]);
-        return { agentId: "agent-chat" };
+    const attached = [];
+    const stage = (kind, localBackend = { profile: { id: "local" } }) => withChatRuntimes(async () => report(kind), {
+      localBackend,
+      attach: async (sessions, backend) => {
+        attached.push([backend.profile.id, sessions.map((session) => session.sessionId)]);
+        return sessions.map((session) => ({ ...session, chatRuntime: { agentId: "agent-chat" } }));
       },
     });
 
-    const local = await collect({ backend: { profile: { id: "local", transport: { kind: "local" } } } });
-    const remote = await collect({ backend: { profile: { id: "remote-build", transport: { kind: "ssh" } } } });
+    const local = await stage("local_hmux")({});
+    // A listing through a backend carries what that backend runs.
+    await stage("backend_profile")({ backend: { profile: { id: "local" } } });
+    await stage("local_hmux")({ backend: { profile: { id: "dev" } } });
+    await stage("local_hmux", null)({});
 
-    expect(read).toEqual([["local", "chat"]]);
-    expect(local.sessions.map((session) => session.chatRuntime?.agentId ?? null))
-      .toEqual([null, null, "agent-listed", null, "agent-chat"]);
-    expect(remote.sessions.at(-1).chatRuntime).toBeNull();
+    expect(attached).toEqual([["local", ["chat"]]]);
+    expect(local.sessions[0].chatRuntime).toEqual({ agentId: "agent-chat" });
+  });
+
+  it("takes a Chat runtime only for a live row the app names none for, on the generation listed", async () => {
+    const generation = { runnerPrincipal: "runner", runnerInstance: "runner-1", channelEpoch: "7",
+      hostInstanceId: "host-1", terminalEpoch: "terminal-1" };
+    const row = (sessionId, { state = "alive", agents = [], terminalEpoch = "terminal-1" } = {}) => ({
+      sessionId, workspaceId: `workspace-${sessionId}`, liveness: { state },
+      clientProjection: { state: agents.length ? "current" : "absent", agents },
+      runtime: { generation: { ...generation, terminalEpoch } },
+    });
+    const sessions = [
+      row("named", { agents: [{ id: "agent-app" }] }),
+      row("exited", { state: "exited" }),
+      row("chat"),
+      row("successor"),
+    ];
+    const queries = [];
+    const collect = async (query) => {
+      queries.push(query);
+      return {
+        kind: "dure.sessions.list",
+        sessions: ["named", "exited", "chat", "successor"].map((sessionId) => ({
+          ...row(sessionId, { terminalEpoch: sessionId === "successor" ? "terminal-2" : "terminal-1" }),
+          chatRuntime: { agentId: `agent-${sessionId}` },
+        })),
+      };
+    };
+
+    const attached = await attachChatRuntimes(sessions, { profile: { id: "local" } }, { collect, deadlineMs: 50 });
+
+    expect(attached.map((session) => session.chatRuntime?.agentId ?? null)).toEqual([null, null, "agent-chat", null]);
+    expect(queries).toHaveLength(1);
+    expect(queries[0]).toMatchObject({
+      action: "list", backend: { profile: { id: "local" } }, deadlineMs: 50,
+      prioritized: [
+        { sessionId: "chat", workspaceId: "workspace-chat" },
+        { sessionId: "successor", workspaceId: "workspace-successor" },
+      ],
+    });
+    // A backend that cannot say leaves the rows as they are.
+    const failed = await attachChatRuntimes(sessions, { profile: { id: "local" } }, {
+      collect: async () => ({ kind: "dure.sessions.error" }),
+    });
+    expect(failed).toEqual(sessions);
   });
 });

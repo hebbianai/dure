@@ -16,6 +16,10 @@ use crate::agent_conversation_activity::{AgentActivityV1, observe};
 
 /// The row field that carries it.
 const FIELD: &str = "chatRuntime";
+/// What the rows of one answer may add in all, so a page Hmux filled to the
+/// catalog bound still fits what clients read of a listing (that bound and
+/// 128 KiB more). A row adds a few hundred bytes; rows past it carry none.
+const MAX_ADDED_BYTES: usize = 96 * 1024;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -28,10 +32,16 @@ struct SessionChatRuntimeV1 {
 
 /// Adds the Chat runtime that runs in each row, where one does.
 pub(crate) async fn attach(state: &ServiceState, rows: &mut [Value]) {
+    let mut added = 0;
     for row in rows {
-        if let Some(chat) = chat_runtime(state, row).await {
-            row[FIELD] = chat;
+        let Some(chat) = chat_runtime(state, row).await else {
+            continue;
+        };
+        added += chat.to_string().len();
+        if added > MAX_ADDED_BYTES {
+            return;
         }
+        row[FIELD] = chat;
     }
 }
 

@@ -7,18 +7,18 @@
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { inspectAgentRuntime, listRunRecords, sessionAgentIds } from "./run-agent-selection.mjs";
 import { bindingProjection } from "./session-naming.mjs";
-import {
-  SESSION_QUERY_SCHEMA_VERSION, accountReference, projectSession, projectedGeneration, sameGeneration,
-} from "./session-runtime-projection.mjs";
+import { accountReference, projectedGeneration, sameGeneration } from "./session-runtime-projection.mjs";
 
 /** Whether `backend` is asked for this row's Agents: a live Session the app's
- * Agent list names none for, on a backend this machine reaches without a
- * network. The lookup costs requests per row, and over SSH each request
- * starts its own ssh process, so a remote listing keeps its single request
- * and `dure runs show <session-id>` names a row's Agent there. */
+ * Agent list names none for and no Chat runtime runs in, on a backend this
+ * machine reaches without a network. The lookup costs requests per row, and
+ * over SSH each request starts its own ssh process, so a remote listing keeps
+ * its single request and `dure runs show <session-id>` names a row's Agent
+ * there. */
 export function asksBackendForAgents(backend, session) {
   return backend?.profile?.transport?.kind === "local" && !backend.error &&
-    session.liveness.state === "alive" && session.clientProjection.agents.length === 0;
+    session.liveness.state === "alive" && session.clientProjection.agents.length === 0 &&
+    !session.chatRuntime;
 }
 
 async function runName(scope, agentId) {
@@ -82,37 +82,4 @@ export async function readBackendProjection(backend, session, {
     exact: (entry) => entry.generation !== null && sameGeneration(entry.generation, runtimeGeneration),
     project: (entry) => entry.agent,
   });
-}
-
-/** Whether `backend` is asked for the Chat runtime of a row it listed without
- * one: a live Session on this machine that neither the app nor a terminal
- * binding names an Agent for, where a Chat runtime's provider may run. A
- * listing through the backend already carries it. */
-export function asksBackendForChatRuntime(backend, session) {
-  return !session.chatRuntime && asksBackendForAgents(backend, session) &&
-    session.backendProjection?.agents.length === 0;
-}
-
-/** The Chat runtime that runs in `session`, as the backend's own `sessions.show`
- * of the same live generation reports it, or null when none runs there or the
- * backend cannot say. */
-export async function readChatRuntime(backend, session, {
-  requestBackend = performBackendProfileRequest,
-  deadlineMs,
-  signal,
-} = {}) {
-  try {
-    const response = await requestBackend(backend.profile, {
-      operation: "sessions.show",
-      requiredCapabilities: ["sessions.show"],
-      body: { schemaVersion: SESSION_QUERY_SCHEMA_VERSION, sessionId: session.sessionId, workspaceId: session.workspaceId },
-    }, { ...backend.transportOptions, deadlineMs, ...(signal ? { signal } : {}) });
-    const shown = projectSession(response?.result?.session, Date.now());
-    return shown?.sessionId === session.sessionId && shown.workspaceId === session.workspaceId &&
-      sameGeneration(shown.runtime.generation, session.runtime.generation)
-      ? shown.chatRuntime
-      : null;
-  } catch {
-    return null;
-  }
 }

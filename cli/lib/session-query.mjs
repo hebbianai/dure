@@ -518,6 +518,8 @@ export async function collectSessionQuery({
   workspaceId,
   cursor,
   registry = { state: "absent", clientId: null, updatedAtMs: null, agents: [] },
+  // The Sessions a first page lists first: by default those the app binds.
+  prioritized: prioritizedTargets,
   deadlineMs = DEFAULT_SESSION_QUERY_DEADLINE_MS,
   probeBudgetMs = DEFAULT_SESSION_PROBE_BUDGET_MS,
   backend = null,
@@ -593,11 +595,11 @@ export async function collectSessionQuery({
           BOUNDED_BACKEND_SESSION_CATALOG_CAPABILITY,
         ) === true;
       const prioritized = boundedCatalog && !page
-        ? currentClientBindingTargets(
+        ? (prioritizedTargets ?? currentClientBindingTargets(
             registry,
             profile.transport.kind === "ssh" ? "ssh" : "local",
             profile.transport.kind === "ssh" ? profile.id : "local",
-          ).slice(0, MAX_SESSION_QUERY_ITEMS)
+          )).slice(0, MAX_SESSION_QUERY_ITEMS)
         : [];
       response = await requestBackend(
         profile,
@@ -642,11 +644,11 @@ export async function collectSessionQuery({
   } else {
     const prioritized =
       action === "list" && !page
-        ? currentClientBindingTargets(
+        ? (prioritizedTargets ?? currentClientBindingTargets(
             registry,
             bindingSource,
             bindingHostId,
-          ).slice(0, MAX_SESSION_QUERY_ITEMS)
+          )).slice(0, MAX_SESSION_QUERY_ITEMS)
         : [];
     if (action === "list") {
       const capability = await execute(

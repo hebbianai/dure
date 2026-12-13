@@ -1,6 +1,7 @@
 // The list behind `dure tui`: pure state, key handling and rendering. The
 // terminal loop that drives it lives in session-tui.mjs.
 
+import { namingProjection } from "./session-naming.mjs";
 import { isSignedOut, sessionAgentState } from "./session-runtime-projection.mjs";
 
 const NEEDS_INPUT_ATTENTION = new Set(["input_required", "approval_required"]);
@@ -114,7 +115,7 @@ function accountLabel(reference) {
  * profile. A row from any other backend, or from a single-backend listing,
  * attaches the way the listing was read. */
 function agentRow(session, profileBackends = new Set()) {
-  const { agents, state } = session.clientProjection;
+  const { agents, state } = namingProjection(session);
   const current = state === "current" ? agents[0] : undefined;
   const backend = session.backendProfileId ?? null;
   return {
