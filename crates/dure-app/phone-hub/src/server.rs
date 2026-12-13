@@ -136,6 +136,9 @@ pub(super) struct ServedHub<'a> {
     pub terminal_widths: Option<&'a Arc<TerminalWidths>>,
     /// The home a phone browses and launches agents in. None opens no folder.
     pub home: Option<&'a std::path::Path>,
+    /// Where the pictures a phone attaches to a prompt are saved: the app's
+    /// chat attachments. None saves none, and such a prompt is refused.
+    pub attachments: Option<&'a std::path::Path>,
     /// Where a phone's push subscription is registered. None: this computer
     /// has no push service.
     pub push: Option<&'a super::push::PushService>,
@@ -181,6 +184,8 @@ pub struct HubServices {
     pub(crate) terminal_widths: Option<Arc<TerminalWidths>>,
     /// The home a phone browses and launches agents in.
     pub(crate) home: Option<PathBuf>,
+    /// Where the pictures a phone attaches to a prompt are saved.
+    pub(crate) attachments: Option<PathBuf>,
     /// Where a phone's push subscription is registered.
     pub(crate) push: Option<Arc<super::push::PushService>>,
     /// The one-time codes this hub drew.
@@ -213,6 +218,7 @@ impl HubServices {
             agent_chats: None,
             terminal_widths: None,
             home: None,
+            attachments: None,
             push: None,
             codes: None,
         }
@@ -241,6 +247,7 @@ impl HubServices {
             agent_chats: self.agent_chats.as_deref(),
             terminal_widths: self.terminal_widths.as_ref(),
             home: self.home.as_deref(),
+            attachments: self.attachments.as_deref(),
             push: self.push.as_deref(),
             codes: self.codes.as_deref(),
         }
@@ -264,6 +271,14 @@ impl HubServices {
     #[must_use]
     pub fn browsing_folders_in(mut self, home: PathBuf) -> Self {
         self.home = Some(home);
+        self
+    }
+
+    /// Save the pictures a phone attaches to a prompt in `root`, the app's
+    /// chat attachments (`prompt_images`).
+    #[must_use]
+    pub fn saving_attachments_in(mut self, root: PathBuf) -> Self {
+        self.attachments = Some(root);
         self
     }
 

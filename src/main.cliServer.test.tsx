@@ -36,6 +36,9 @@ vi.mock("./qa/designModeProbe", () => ({
 vi.mock("@/lib/cli/cliServer", () => ({
 	startCliServer: mocks.startCliServer,
 }));
+vi.mock("@/lib/team/chatAlertService", () => ({
+	installChatAlerts: vi.fn(() => () => {}),
+}));
 
 describe("WebView entry services", () => {
 	beforeEach(() => {

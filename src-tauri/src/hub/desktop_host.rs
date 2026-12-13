@@ -113,6 +113,7 @@ fn remote_entry_from(
         approval_answer: false,
         conversation_watch: false,
         prompt_while_working: false,
+        prompt_images: false,
         // The remote catalog carries no failure capsule yet.
         failure: None,
         box_id: box_id.to_string(),

@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
+	readAgain,
 	readNews,
 	readPeople,
 	readReplied,
 	readShown,
 	readTeamError,
+	readUnsent,
 } from "@/lib/team/client/contract";
 
 // Documents as the core writes them (`crates/dure-app/team/testdata/wire-v1.json`),
@@ -80,6 +82,20 @@ describe("readShown", () => {
 			placeConflicts: [{ id: "cnv-1", told: '["dm","private",["a","b"]]' }, { id: "cnv-2" }],
 		});
 		expect("refused" in answer || answer.answer !== "conversations" ? [] : answer.items).toHaveLength(2);
+	});
+
+	it("reads what the reader chose to be alerted by, and a level it has no word for as unknown", () => {
+		const items = (with_: unknown) => {
+			const answer = readShown(read({ answer: "conversations", with: with_ }));
+			return "refused" in answer || answer.answer !== "conversations" ? [] : answer.items;
+		};
+		const [chose, nothing] = items(GOLDEN.conversations.with);
+		expect(chose.notifications).toEqual({ level: "mentions", mutedUntilMs: 60000 });
+		expect(nothing).not.toHaveProperty("notifications");
+		const [newer] = items({
+			items: [{ ...GOLDEN.conversations.with.items[0], notifications: { level: "threads_only", mutedUntilMs: null } }],
+		});
+		expect(newer.notifications).toEqual({ level: "unknown" });
 	});
 
 	it("reads a checked page, each message marked by how it was checked", () => {
@@ -298,5 +314,26 @@ describe("readPeople", () => {
 		// Nothing to tell, and nothing out of date.
 		expect(readPeople({ people: [], restored: { lost: [] } }).restored).toBeUndefined();
 		expect(readPeople({ people: [] })).toEqual({ answer: "people", people: [] });
+	});
+});
+
+describe("the changes this device kept", () => {
+	// As `pending_tests.rs` and `commands_tests.rs` write them.
+	it("reads a kept post with its words and whom it mentions", () => {
+		const kept = { conversation: "general", change: "post", message: "c-a", body: "hello @ada", mentions: ["prn-ada"] };
+		expect(readUnsent([{ ...kept, revision: 0 }, { change: "post" }])).toEqual([kept]);
+	});
+
+	it("reads each refusal of those sent again by its message", () => {
+		const refused = [
+			{ message: "c-1", code: "team_refused", refusal: { refused: "invalid_body", why: "too_long" } },
+			{ code: "team_refused" },
+		];
+		expect(readAgain({ answered: 1, refused, unsent: 0 })).toEqual({
+			answered: 1,
+			refused: [{ message: "c-1", notice: { reason: "invalid_body.too_long" } }],
+			unsent: 0,
+		});
+		expect(readAgain({ answered: 1, refused: 1, unsent: 0 })).toEqual({ refused: expect.anything() });
 	});
 });

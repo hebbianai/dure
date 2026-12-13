@@ -22,10 +22,35 @@ import {
 } from "@/lib/team/teamModel";
 
 vi.mock("@/lib/platform/externalOpen", () => ({ openExternalUrl: vi.fn() }));
-// jsdom has no layout to window rows by, so the timeline lists every row.
-vi.mock("@/components/agents/chat/AgentChatVirtualTimeline", () => ({
-	AgentChatVirtualTimeline: ({ items }: { items: { key: string; content: ReactNode }[] }) =>
-		items.map((item) => <div key={item.key}>{item.content}</div>),
+// jsdom has no layout to window rows by, so the timeline lists every row,
+// and says the newest is on screen as `timeline.atEnd` says.
+const timeline = vi.hoisted(() => ({ atEnd: true }));
+vi.mock("@/components/agents/chat/AgentChatVirtualTimeline", async () => {
+	const { useEffect } = await import("react");
+	return {
+		AgentChatVirtualTimeline: ({
+			items,
+			onAtEndChange,
+		}: {
+			items: { key: string; content: ReactNode }[];
+			onAtEndChange?: (atEnd: boolean) => void;
+		}) => {
+			const atEnd = timeline.atEnd;
+			useEffect(() => onAtEndChange?.(atEnd), [atEnd, onAtEndChange]);
+			return items.map((item) => <div key={item.key}>{item.content}</div>);
+		},
+	};
+});
+const said = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/team/chatViews", () => ({ sayChatView: said }));
+// jsdom draws nothing: whether the conversation shows is as `layout` says.
+const layout = vi.hoisted(() => ({ conversationShown: true }));
+vi.mock("@/components/common/useElementShown", () => ({
+	useElementShown: () => layout.conversationShown,
+}));
+vi.mock("@/lib/workspace/window/currentWindowFocus", () => ({
+	currentWindowIsFocused: () => true,
+	subscribeCurrentWindowFocus: () => () => {},
 }));
 
 afterEach(() => {
@@ -114,6 +139,7 @@ function actions(): TeamChannelsActions {
 		resetMemory: vi.fn(async () => TAKEN),
 		tryAgain: vi.fn(async () => TAKEN),
 		tryAllAgain: vi.fn(async () => TAKEN),
+		closeRefused: vi.fn(),
 		showMoreMembers: vi.fn(async () => TAKEN),
 		writeAnyway: vi.fn(),
 		takeDown: vi.fn(async () => TAKEN),
@@ -143,6 +169,48 @@ function message(extra: Partial<TeamMessage> = {}): TeamMessage {
 	...extra,
 	};
 }
+
+describe("what the conversation tells every window it shows", () => {
+	afterEach(() => {
+		timeline.atEnd = true;
+		layout.conversationShown = true;
+		useChannelsView.setState(useChannelsView.getInitialState(), true);
+	});
+
+	it("does not say the newest message is on screen while a side panel takes the conversation's place", () => {
+		layout.conversationShown = false;
+		withSource(<TeamChannelsMain />);
+		act(() => useChannelsView.getState().openPanel({ kind: "thread", conversation: C, root: 1 }));
+		expect(said).toHaveBeenLastCalledWith({
+			organization: "o",
+			conversation: "c",
+			latest: false,
+			thread: { root: 1, latest: true },
+		});
+	});
+
+	it("names the conversation, whether its newest message is on screen, and the open thread's", () => {
+		withSource(<TeamChannelsMain />);
+		expect(said).toHaveBeenLastCalledWith({ organization: "o", conversation: "c", latest: true });
+		act(() => useChannelsView.getState().openPanel({ kind: "thread", conversation: C, root: 1 }));
+		expect(said).toHaveBeenLastCalledWith({
+			organization: "o",
+			conversation: "c",
+			latest: true,
+			thread: { root: 1, latest: true },
+		});
+		cleanup();
+		said.mockClear();
+		timeline.atEnd = false;
+		withSource(<TeamChannelsMain />);
+		expect(said).toHaveBeenLastCalledWith({
+			organization: "o",
+			conversation: "c",
+			latest: false,
+			thread: { root: 1, latest: false },
+		});
+	});
+});
 
 describe("TeamMessageContent", () => {
 	it("never interprets a teammate's markup as HTML", () => {
@@ -240,6 +308,28 @@ describe("TeamComposer", () => {
 			fireEvent.click(screen.getByRole("button", { name: t("team.unsent.tryAllAgain") }));
 		});
 		expect(given.tryAllAgain).toHaveBeenCalledWith("o");
+		expect(screen.queryByRole("status")).toBeNull();
+	});
+
+	it("after a try of them all says only what is true of this draft, which was never kept", async () => {
+		for (const [left, says] of [[256, true], [12, false]] as const) {
+			const given = actions();
+			given.post = vi.fn(async () => ({ taken: false as const, notice: { reason: "too_many_unsent", count: 256 } }));
+			given.tryAllAgain = vi.fn(async () => ({ taken: false as const, notice: { reason: "not_sent", count: left } }));
+			withSource(<TeamComposer conversation={C} granted={ALL} placeholder="Message #design" />, given);
+			const input = screen.getByRole("textbox", { name: "Message #design" }) as HTMLTextAreaElement;
+			fireEvent.change(input, { target: { value: "one more" } });
+			await act(async () => {
+				fireEvent.keyDown(input, { key: "Enter" });
+			});
+			await act(async () => {
+				fireEvent.click(screen.getByRole("button", { name: t("team.unsent.tryAllAgain") }));
+			});
+			expect(screen.queryByText(t("team.notice.notSent"))).toBeNull();
+			expect(!!screen.queryByText(t("team.notice.tooManyUnsent", { count: 256 })), String(left)).toBe(says);
+			expect(input.value).toBe("one more");
+			cleanup();
+		}
 	});
 
 	it("says the conversation is read-only when writing is not granted", () => {

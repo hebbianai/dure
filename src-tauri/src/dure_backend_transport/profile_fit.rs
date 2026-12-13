@@ -1,0 +1,143 @@
+//! What a profile's backend lacks of what this app can ask a backend for,
+//! read from what the profile pinned when it was added, without connecting
+//! (#1751). A backend is replaced by every update, and the profile has to be
+//! added again then, so the pinned list is the backend's own.
+
+use std::collections::BTreeSet;
+
+use serde::Serialize;
+
+use super::{
+    compare_version, operation_capability::requestable_capabilities,
+    subscription::subscription_capabilities, ExpectedBackend, ProtocolVersion,
+};
+
+/// The backend transport protocol this app speaks.
+const APP_PROTOCOL: ProtocolVersion = ProtocolVersion { major: 1, minor: 0 };
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct ProfileFit {
+    /// What this app can ask for that the backend did not declare, sorted.
+    missing_capabilities: Vec<&'static str>,
+    /// Whether the backend speaks this app's protocol.
+    protocol_supported: bool,
+}
+
+/// Every capability a request or a subscription from one of the app's
+/// windows can need.
+fn app_capabilities() -> BTreeSet<&'static str> {
+    requestable_capabilities()
+        .chain(subscription_capabilities())
+        .collect()
+}
+
+pub(super) fn profile_fit(expected: &ExpectedBackend) -> ProfileFit {
+    ProfileFit {
+        missing_capabilities: app_capabilities()
+            .into_iter()
+            .filter(|capability| {
+                !expected
+                    .capabilities
+                    .iter()
+                    .any(|declared| declared == capability)
+            })
+            .collect(),
+        protocol_supported: compare_version(&expected.protocol.minimum, &APP_PROTOCOL).is_le()
+            && compare_version(&expected.protocol.maximum, &APP_PROTOCOL).is_ge(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dure_backend_transport::ProtocolRange;
+
+    fn expected(
+        capabilities: Vec<String>,
+        minimum: (u16, u16),
+        maximum: (u16, u16),
+    ) -> ExpectedBackend {
+        ExpectedBackend {
+            backend_id: "remote-backend".into(),
+            generation: "remote-v1".into(),
+            protocol: ProtocolRange {
+                minimum: ProtocolVersion {
+                    major: minimum.0,
+                    minor: minimum.1,
+                },
+                maximum: ProtocolVersion {
+                    major: maximum.0,
+                    minor: maximum.1,
+                },
+            },
+            capabilities,
+        }
+    }
+
+    fn this_release() -> Vec<String> {
+        let manifest: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../cli/lib/control-plane-build-identity.json"
+        ))
+        .unwrap();
+        serde_json::from_value(manifest["identity"]["capabilities"].clone()).unwrap()
+    }
+
+    #[test]
+    fn a_backend_of_this_release_lacks_nothing_the_app_asks_for() {
+        assert_eq!(
+            profile_fit(&expected(this_release(), (1, 0), (1, 0))),
+            ProfileFit {
+                missing_capabilities: Vec::new(),
+                protocol_supported: true,
+            }
+        );
+    }
+
+    #[test]
+    fn the_app_asks_for_its_requests_variants_and_subscriptions_but_not_the_phone_hub() {
+        let capabilities = app_capabilities();
+        for capability in [
+            "backend.connection.persistent",
+            "backend.release.v1",
+            "schedule.runtime_observation_v1",
+            "agent_conversation.subscribe.v7",
+            "agent_conversation.activity.v1",
+        ] {
+            assert!(capabilities.contains(capability), "{capability}");
+        }
+        // Only the backend on this computer hosts the phone hub.
+        assert!(!capabilities.contains("phone_hub.v1"));
+    }
+
+    #[test]
+    fn names_what_an_older_backend_did_not_declare() {
+        let older: Vec<String> = this_release()
+            .into_iter()
+            .filter(|capability| {
+                capability != "account_recovery.boundary.v1" && capability != "agent_manager.v1"
+            })
+            .collect();
+        assert_eq!(
+            profile_fit(&expected(older, (1, 0), (1, 0))).missing_capabilities,
+            vec!["account_recovery.boundary.v1", "agent_manager.v1"]
+        );
+    }
+
+    #[test]
+    fn a_backend_whose_protocol_range_leaves_out_the_apps_does_not_fit() {
+        for (minimum, maximum, supported) in [
+            ((1, 0), (1, 0), true),
+            ((0, 9), (1, 2), true),
+            ((1, 1), (1, 3), false),
+            ((2, 0), (2, 0), false),
+            ((0, 1), (0, 9), false),
+        ] {
+            assert_eq!(
+                profile_fit(&expected(this_release(), minimum, maximum)).protocol_supported,
+                supported,
+                "{minimum:?}..{maximum:?}"
+            );
+        }
+    }
+}

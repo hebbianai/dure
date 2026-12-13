@@ -18,6 +18,7 @@ import type { TeamClient } from "@/lib/team/client/teamClient";
 import {
 	createTeamClientStore,
 	type TeamClientState,
+	type TeamClientStore,
 } from "@/lib/team/client/teamClientStore";
 import { choiceToShow, useChannelsView } from "@/lib/team/channelsViewStore";
 import { restoreIds } from "@/lib/team/restoreNotice";
@@ -37,10 +38,14 @@ const NOTHING_HELD: TeamClientState = { workspaces: new Map(), read: false };
 export function TeamClientSource({
 	client,
 	flows,
+	attach,
 	children,
 }: {
 	client?: TeamClient;
 	flows?: TeamFlowsCalls;
+	/** What else runs over the store while it is there, such as alerts;
+	 * returns how it stops. */
+	attach?: (store: TeamClientStore) => () => void;
 	children: ReactNode;
 }) {
 	const store = useMemo(
@@ -59,6 +64,7 @@ export function TeamClientSource({
 		void store.start();
 		return () => store.stop();
 	}, [store]);
+	useEffect(() => (store && attach ? attach(store) : undefined), [store, attach]);
 	const subscribe = useCallback(
 		(listener: () => void) => store?.subscribe(listener) ?? (() => {}),
 		[store],

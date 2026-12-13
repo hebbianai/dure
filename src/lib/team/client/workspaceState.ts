@@ -25,6 +25,7 @@ import type {
 	TeamListedConversation,
 	TeamMessage,
 	TeamPrincipal,
+	TeamNotice,
 	TeamRestored,
 } from "@/lib/team/teamModel";
 
@@ -82,6 +83,8 @@ export interface WorkspaceState {
 	placeConflicts: PlaceConflicts;
 	/** The person's changes the host has not answered, oldest first. */
 	unsent: readonly TeamUnsentChange[];
+	/** Those of them the host refused since, which the device keeps no longer. */
+	refused: readonly (TeamUnsentChange & { id: string; notice: TeamNotice })[];
 }
 
 export const threadKey = (conversation: ConversationId, root: number) => `${conversation}\u0000${root}`;
@@ -102,6 +105,7 @@ export function emptyWorkspace(workspace: JoinedWorkspace): WorkspaceState {
 		membershipConflict: false,
 		placeConflicts: new Map(),
 		unsent: [],
+		refused: [],
 	};
 }
 

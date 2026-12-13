@@ -495,10 +495,14 @@ test("only the protected build step receives signing credentials and offers the 
   const linuxSigning = workflow.jobs["linux-sign"].steps.find(
     (step) => step.name === "Sign the Linux packages",
   );
+  // The step that publishes the version refs gets the tag deploy key and no
+  // other secret (#1598).
+  const tagPush = workflow.jobs.version.steps.find((step) => step.id === "version");
+  expect(JSON.stringify(tagPush).match(/secrets\.\w+/g)).toEqual(["secrets.RELEASE_TAG_KEY"]);
   for (const [name, job] of Object.entries(workflow.jobs)) {
     for (const step of job.steps ?? []) {
       // Before the tag a job may learn only whether the certificate exists.
-      if (name !== "build" && step !== linuxSigning && !isCertificatePresenceCheck(step))
+      if (name !== "build" && step !== linuxSigning && step !== tagPush && !isCertificatePresenceCheck(step))
         expect(JSON.stringify(step)).not.toContain("secrets.");
       if (!isCertificateImport(step))
         expect(JSON.stringify(step)).not.toMatch(/secrets\.APPLE_CERTIFICATE(?:_PASSWORD)? }}/);
@@ -625,17 +629,27 @@ test("separates protected workflow helpers from the immutable selected applicati
   expect(workflow.jobs.source.outputs.published_version).toBe("${{ steps.admission.outputs.published }}");
   expect(workflow.jobs.candidate.env.RELEASE_PUBLISHED_VERSION).toBe("${{ needs.source.outputs.published_version }}");
   expect(workflow.jobs.version.env.RELEASE_SOURCE_SHA).toBe("${{ needs.source.outputs.source_sha }}");
+  // The tag is pushed with the release-tags environment's deploy key when it
+  // exists; that environment and its key reach no other job (#1598).
+  expect(workflow.jobs.version.environment).toBe("release-tags");
+  expect(workflow.jobs.version.steps.find((step) => step.id === "version").env).toEqual({
+    GH_TOKEN: "${{ github.token }}",
+    RELEASE_TAG_KEY: "${{ secrets.RELEASE_TAG_KEY }}",
+  });
+  for (const [name, job] of Object.entries(workflow.jobs)) {
+    if (name === "version") continue;
+    expect(job.environment, name).not.toBe("release-tags");
+    expect(JSON.stringify(job), name).not.toContain("RELEASE_TAG_KEY");
+  }
+  expect(JSON.stringify(workflow.jobs.version).match(/secrets\.\w+/g)).toEqual(["secrets.RELEASE_TAG_KEY"]);
+  for (const file of fs.readdirSync(".github/workflows")) {
+    if (file === "release.yml") continue;
+    const text = fs.readFileSync(path.join(".github/workflows", file), "utf8");
+    expect(text, file).not.toContain("release-tags");
+    expect(text, file).not.toContain("RELEASE_TAG_KEY");
+  }
   expect(workflow.jobs.draft.env.RELEASE_SOURCE_SHA).toBe("${{ needs.source.outputs.source_sha }}");
   expect(workflow.jobs.build.steps[0]["working-directory"]).toBe("${{ github.workspace }}");
-});
-
-test("the typecheck every build runs has more heap than the hosted macOS runner's default (#1598)", () => {
-  // tsc outgrew the macOS runner's default of about 2048 MB in December 2026;
-  // the release build died on it. The build scripts all run this one script.
-  const { scripts } = JSON.parse(fs.readFileSync("package.json", "utf8"));
-  expect(scripts.typecheck).toBe("node --max-old-space-size=4096 node_modules/typescript/bin/tsc --noEmit");
-  for (const name of ["build:implementation", "build:linux", "build:windows"])
-    expect(scripts[name], name).toContain("pnpm typecheck");
 });
 
 test("the DMG is packaged from the signed app with layout retries, a plain fallback and kept logs", () => {

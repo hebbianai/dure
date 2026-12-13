@@ -7,6 +7,7 @@ import {
 	Trash2,
 } from "lucide-react";
 import { type Ref, useState } from "react";
+import { broughtFiles } from "@/components/team/broughtFiles";
 import { TeamAvatar } from "@/components/team/TeamAvatar";
 import { useTeamChannels } from "@/components/team/TeamChannelsContext";
 import {
@@ -22,7 +23,7 @@ import type { MessageControls } from "@/lib/team/grantedControls";
 import { nameInWords, principalNames } from "@/lib/team/principalLine";
 import { type PrincipalId, principalName, type TeamMessage } from "@/lib/team/teamModel";
 import { notDeliveredKey } from "@/lib/team/teamNotices";
-import { momentLabel } from "@/lib/team/teamTime";
+import { momentLabel } from "@/lib/ui/moment";
 import type { ThreadSummary } from "@/lib/team/timelineRows";
 import { MENU_SURFACE_CLASS, OPAQUE_SURFACE_CLASS } from "@/lib/ui/menuSurface";
 import { cn } from "@/lib/utils";
@@ -138,6 +139,7 @@ export function EditBody({
 	body,
 	busy,
 	closed,
+	onFiles,
 	onSave,
 	onCancel,
 }: {
@@ -145,6 +147,7 @@ export function EditBody({
 	busy: boolean;
 	/** Nothing is written in the conversation now: the words stay here. */
 	closed: boolean;
+	onFiles(): void;
 	onSave(body: string): void;
 	onCancel(): void;
 }) {
@@ -162,6 +165,7 @@ export function EditBody({
 				aria-label={t("team.message.editLabel")}
 				aria-busy={busy || undefined}
 				className="min-h-16 resize-none text-[length:inherit]"
+				{...broughtFiles<HTMLTextAreaElement>(onFiles)}
 				onChange={(event) => setDraft(event.target.value)}
 				onKeyDown={(event) => {
 					if (event.key === "Escape") {

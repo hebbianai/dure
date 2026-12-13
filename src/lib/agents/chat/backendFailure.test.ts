@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
 	backendFailureCause,
 	backendFailureOver,
+	olderBackend,
 } from "@/lib/agents/chat/backendFailure";
 
 describe("backendFailureCause", () => {
@@ -43,7 +44,6 @@ describe("backendFailureCause", () => {
 
 describe("backendFailureOver", () => {
 	const older = {
-		profileId: "local",
 		version: "0.2.99",
 		appVersion: "0.2.116",
 	};
@@ -62,5 +62,40 @@ describe("backendFailureOver", () => {
 
 	it("never ends an older backend's failure on its answers", () => {
 		expect(backendFailureOver("older", { answeredSince: true })).toBe(false);
+	});
+});
+
+describe("olderBackend", () => {
+	const local = { profileId: "local", remote: null } as const;
+
+	it("reads this computer's backend as older when it is behind this app's release or outdated", () => {
+		expect(
+			olderBackend({ ...local, kind: "behind", version: "0.2.99" }, "0.2.116"),
+		).toEqual({ version: "0.2.99", appVersion: "0.2.116" });
+		expect(
+			olderBackend(
+				{ ...local, kind: "outdated", reason: "features", version: null },
+				"0.2.116",
+			),
+		).toEqual({ version: null, appVersion: "0.2.116" });
+	});
+
+	it("knows nothing older of a current, unread or unanswered backend, or without the app's release", () => {
+		expect(
+			olderBackend(
+				{ ...local, kind: "current", version: "0.2.116" },
+				"0.2.116",
+			),
+		).toBeUndefined();
+		expect(
+			olderBackend({ ...local, kind: "checking" }, "0.2.116"),
+		).toBeUndefined();
+		expect(
+			olderBackend({ ...local, kind: "unreachable" }, "0.2.116"),
+		).toBeUndefined();
+		expect(olderBackend(null, "0.2.116")).toBeUndefined();
+		expect(
+			olderBackend({ ...local, kind: "behind", version: "0.2.99" }, undefined),
+		).toBeUndefined();
 	});
 });
