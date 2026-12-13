@@ -791,7 +791,7 @@ impl RecordingCommands {
         self.inputs.lock().unwrap().clone()
     }
 
-    pub(super) fn steers(&self) -> Vec<String> {
+    pub(super) fn steered(&self) -> Vec<String> {
         self.steers.lock().unwrap().clone()
     }
 
@@ -1051,7 +1051,7 @@ async fn a_busy_chat_parent_hears_each_child_outcome_once_at_its_next_step() {
     child_result_delivery::tick(&state, &mut deliveries)
         .await
         .unwrap();
-    assert!(busy.provider.steers().is_empty());
+    assert!(busy.provider.steered().is_empty());
 
     // A finished turn reaches the running turn, which the provider takes up
     // at its next step: it does not wait in the queue for the turn to end.
@@ -1069,7 +1069,7 @@ async fn a_busy_chat_parent_hears_each_child_outcome_once_at_its_next_step() {
         .await
         .unwrap();
     let finished = busy.input_id(format!("turn_completed:{epoch}:1"));
-    let steers = busy.provider.steers();
+    let steers = busy.provider.steered();
     assert_eq!(steers.len(), 1);
     assert!(steers[0].starts_with(
         "[dure · fix-12 finished a turn]\n\nYour child Run **fix-12** finished a turn and is waiting for more work.\n"
@@ -1099,7 +1099,7 @@ async fn a_busy_chat_parent_hears_each_child_outcome_once_at_its_next_step() {
     crate::agent_conversation::continuation::advance(&state, &coordinator_id, None)
         .await
         .unwrap();
-    assert_eq!(busy.provider.steers().len(), 1);
+    assert_eq!(busy.provider.steered().len(), 1);
     assert!(busy.provider.inputs().is_empty());
 
     // A later outcome reaches the same turn.
@@ -1114,7 +1114,7 @@ async fn a_busy_chat_parent_hears_each_child_outcome_once_at_its_next_step() {
     child_result_delivery::tick(&state, &mut deliveries)
         .await
         .unwrap();
-    let steers = busy.provider.steers();
+    let steers = busy.provider.steered();
     assert_eq!(steers.len(), 2);
     assert!(steers[1].starts_with(
         "[dure · fix-12 needs approval]\n\nYour child Run **fix-12** is waiting for an approval."
@@ -1149,7 +1149,7 @@ async fn a_busy_chat_parent_hears_each_child_outcome_once_at_its_next_step() {
         held(&state, &conversation, &next).await,
         Some(Held::Queued(AgentQueuedTurnStateV1::Dispatched))
     );
-    assert_eq!(busy.provider.steers().len(), 2);
+    assert_eq!(busy.provider.steered().len(), 2);
     assert!(prompt_deliverer.requests().is_empty());
 
     // A stopped coordinator can't take input. The child's exit waits instead
@@ -1206,7 +1206,7 @@ async fn a_chat_parent_whose_provider_takes_no_input_mid_turn_gets_the_outcome_a
         .await
         .unwrap();
     let finished = busy.input_id(format!("turn_completed:{}:1", busy.epoch()));
-    assert!(busy.provider.steers().is_empty());
+    assert!(busy.provider.steered().is_empty());
     assert_eq!(
         held(&state, &conversation, &finished).await,
         Some(Held::Queued(AgentQueuedTurnStateV1::Queued))
