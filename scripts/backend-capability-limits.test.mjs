@@ -16,16 +16,18 @@ import { CONTROL_PLANE_CAPABILITIES } from "../cli/lib/control-plane-contract.mj
 // 2. A new subsystem takes one capability and negotiates its features inside
 //    its own contract, as phone_hub.v1 does and the planned team.v1 will.
 //
-// Readers released before #1289 accept at most 128 capabilities and a 64 KiB
-// profile catalog, so the advertised limit and the catalog write size stay
-// there. Raising them is a staged compatibility change: it waits at least 7
-// days after the first release whose readers accept the larger limits, needs
-// the lead's go-ahead, and its pull request names the oldest release that
-// still breaks.
-const OLDEST_READER_CAPABILITIES = 128;
-const OLDEST_READER_CATALOG_BYTES = 64 * 1024;
-// Free slots kept so a fix can still add a capability while a raise waits.
-const RESERVED_CAPABILITY_SLOTS = 2;
+// Readers since v0.2.94 (#1289, slice 1) accept 1024 capabilities and a 1 MiB
+// profile catalog. Builds advertise up to 256 and write up to 1 MiB since
+// slice 2, a week after v0.2.94 was released. Readers of v0.2.93 and older
+// accept 128 and 64 KiB: they refuse a backend that lists more, or a catalog
+// that holds such a profile. Raising a limit again is the same staged change:
+// readers learn the larger limit first, the raise waits at least 7 days after
+// the first release that has it, needs the lead's go-ahead, and its pull
+// request names the oldest release that still breaks.
+const OLDEST_READER_CAPABILITIES = 1024;
+const OLDEST_READER_CATALOG_BYTES = 1024 * 1024;
+// Free slots kept so features can still land while the next raise waits.
+const RESERVED_CAPABILITY_SLOTS = 16;
 
 describe("backend capability limits", () => {
   it("keeps free capability slots under the advertised limit", () => {
