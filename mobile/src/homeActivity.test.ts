@@ -66,6 +66,45 @@ function draw(
 
 const badge = (lead: Element) =>
 	lead.querySelector<HTMLElement>(".session-row__badge");
+const rowOf = (lead: Element) => lead.closest(".session-row");
+const meta = (lead: Element) => rowOf(lead)?.querySelector(".session-row__meta");
+
+type DisplayState = NonNullable<HubProbeSession["presentation"]>["displayState"];
+
+/** Home over agents of one computer, each by its id and reported state. */
+function home(
+	agents: readonly (readonly [id: string, state: DisplayState])[],
+	reachable = true,
+): HTMLElement {
+	const model: CensusModel = {
+		census: [],
+		hubs: [
+			{
+				hubId: "qa",
+				hubLabel: "QA Mac",
+				reachable,
+				sessions: agents.map(([id, displayState]) => ({
+					...session,
+					session_id: id,
+					presentation: { displayState },
+				})),
+			},
+		],
+		layout: {
+			desktop_order: ["Dure"],
+			placements: Object.fromEntries(
+				agents.map(([id], order) => [id, { desktop: "Dure", project: "Dure", order }]),
+			),
+		},
+		failures: [],
+		busy: false,
+		emptyMessage: "",
+	};
+	return renderHomeScreen(model, actions);
+}
+
+const notices = (screen: HTMLElement) =>
+	[...screen.querySelectorAll(".home__silent")].map((notice) => notice.textContent);
 
 describe("Home live activity", () => {
 	it("shows work as the green breathing badge from catalog updates without an attach action", () => {
@@ -86,7 +125,6 @@ describe("Home live activity", () => {
 		["error", "danger", "agents.status.error"],
 		["connecting", "neutral", "common.connecting"],
 		["exited", "neutral", "common.exited"],
-		["unknown", "neutral", "agents.status.unknown"],
 	] as const)(
 		"reads the desktop's %s state for the badge, not the lifecycle",
 		(state, tone, label) => {
@@ -96,27 +134,20 @@ describe("Home live activity", () => {
 			expect(mark?.getAttribute("aria-label")).toBe(t(label));
 		},
 	);
-	it("says an agent's state is unavailable when its computer reports none", () => {
-		const lead = draw(undefined);
+	it("says Status unavailable on the row when the desktop reports that, naming it once", () => {
+		const lead = draw("unknown");
 		const mark = badge(lead);
 		expect(mark?.dataset.agentTone).toBe("neutral");
-		expect(mark?.getAttribute("aria-label")).toBe(t("agents.status.unknown"));
-		const words = lead.closest(".session-row")?.querySelector(".session-row__meta");
-		expect(words?.firstElementChild?.textContent).toBe(t("agents.status.unknown"));
+		expect(mark?.getAttribute("aria-hidden")).toBe("true");
+		expect(meta(lead)?.firstElementChild?.textContent).toBe(t("agents.status.unknown"));
 	});
 	it("rests a ready shell, which has no state to report", () => {
 		const lead = draw(undefined, true, undefined, { provider_id: "local-shell" });
 		expect(badge(lead)).toBeNull();
-		expect(lead.closest(".session-row")?.textContent).not.toContain(t("agents.status.unknown"));
-	});
-	it("names no state for an agent whose computer is offline: the row is out of reach", () => {
-		const lead = draw(undefined, false);
-		expect(badge(lead)).toBeNull();
-		expect(lead.closest(".session-row")?.textContent).not.toContain(t("agents.status.unknown"));
+		expect(rowOf(lead)?.textContent).not.toContain(t("agents.status.unknown"));
 	});
 	it("says nothing more of a state its mark names by colour", () => {
-		const row = draw("working").closest(".session-row");
-		expect(row?.textContent).not.toContain(t("common.working"));
+		expect(rowOf(draw("working"))?.textContent).not.toContain(t("common.working"));
 	});
 	it("marks a session its computer lists as exited with the table's exited mark, whatever was said before", () => {
 		const mark = badge(draw("working", true, undefined, { ready: false, lifecycle: "exited" }));
@@ -144,4 +175,55 @@ describe("Home live activity", () => {
 			).toBe(t("연결 중…"));
 		},
 	);
+});
+
+describe("A computer that sends no agent's state (#1750)", () => {
+	it("is said once above its agents, which keep only the grey mark", () => {
+		const screen = home([["one", undefined], ["two", undefined]]);
+		expect(notices(screen)).toEqual([t("home.silentComputer", { computer: "QA Mac" })]);
+		const leads = [...screen.querySelectorAll(".session-row__lead")];
+		expect(leads).toHaveLength(2);
+		for (const lead of leads) {
+			const mark = badge(lead);
+			expect(mark?.dataset.agentTone).toBe("neutral");
+			expect(mark?.getAttribute("aria-label")).toBe(t("agents.status.unknown"));
+			expect(rowOf(lead)?.textContent).not.toContain(t("agents.status.unknown"));
+		}
+	});
+	it("is not said for one agent without a state among agents with one: that row says it", () => {
+		const screen = home([["one", "working"], ["two", undefined]]);
+		expect(notices(screen)).toEqual([]);
+		const lone = screen.querySelector('[data-session-id="two"]')!;
+		expect(lone.querySelector(".session-row__meta")?.firstElementChild?.textContent).toBe(
+			t("agents.status.unknown"),
+		);
+		expect(badge(lone)?.getAttribute("aria-hidden")).toBe("true");
+	});
+	it("is not said while the computer does not answer: its rows are out of reach", () => {
+		const screen = home([["one", undefined]], false);
+		expect(notices(screen)).toEqual([]);
+		const lead = screen.querySelector(".session-row__lead")!;
+		expect(badge(lead)).toBeNull();
+		expect(rowOf(lead)?.textContent).not.toContain(t("agents.status.unknown"));
+	});
+	it("is not said of an SSH server, whose sessions never carry a state", () => {
+		const { box_id: _box, box_label: _label, ...remote } = session;
+		const screen = renderHomeScreen(
+			{
+				census: [{ serverId: "srv-1", serverLabel: "Gate1", reachable: true, session: remote }],
+				hubs: [],
+				layout: {
+					desktop_order: ["Dure"],
+					placements: { [session.session_id]: { desktop: "Dure", project: "Dure", order: 0 } },
+				},
+				failures: [],
+				busy: false,
+				emptyMessage: "",
+			},
+			actions,
+		);
+		expect(screen.querySelectorAll(".session-row")).toHaveLength(1);
+		expect(notices(screen)).toEqual([]);
+		expect(screen.textContent).not.toContain(t("agents.status.unknown"));
+	});
 });

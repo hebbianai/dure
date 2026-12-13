@@ -87,11 +87,22 @@ export function renderHomeSessionRow(
 			? loader(12)
 			: providerGlyph(view.provider ?? row.source.session.provider_id),
 	);
+	// A session that cannot be attached yet — starting, restoring, degraded —
+	// leads with its lifecycle word, not a sentence (2026-09-15 승연, 안 3):
+	// it is why the row does not open, so a long line never cuts it off. An
+	// ended one needs no word: its hollow mark and the Ended fold say it.
+	const lifecycleWord = !current && isUnattachable(view) && state !== "exited";
+	// An agent whose state is not known leads with the words its mark is
+	// named by, since a phone shows no mark's name. When its whole computer
+	// reports no state, home says that once above the rows and the row keeps
+	// only its mark (#1750).
+	const stateWords = !lifecycleWord && state === "unknown" && !view.computerSilent;
 	// The state rides on the mark's corner, as on the desktop's glyph
 	// (AgentActivityGlyph): the same table says which states do. While the
-	// loader answers a tap it is the slot's one motion, so no badge.
+	// loader answers a tap it is the slot's one motion, so no badge. Where
+	// the row's words name the state, the mark is not named again.
 	if (!opening && AGENT_STATUS_MARK[state].onGlyph) {
-		const badge = agentDot(state);
+		const badge = agentDot(state, { decorative: stateWords });
 		badge.classList.add("session-row__badge");
 		lead.append(badge);
 	}
@@ -106,18 +117,11 @@ export function renderHomeSessionRow(
 	const metadata = element("span", "session-row__meta");
 	// The mute sign stands before every word, as on the desktop's info line.
 	if (view.notificationsMuted) metadata.append(mutedMarker());
-	// A session that cannot be attached yet — starting, restoring, degraded —
-	// leads with its lifecycle word, not a sentence (2026-09-15 승연, 안 3):
-	// it is why the row does not open, so a long line never cuts it off. An
-	// ended one needs no word: its hollow mark and the Ended fold say it.
-	if (!current && isUnattachable(view) && state !== "exited")
+	if (lifecycleWord)
 		metadata.append(
 			infoText(row.source.session.lifecycle, false, "session-row__field"),
 		);
-	// An agent whose computer does not report its state leads with the words
-	// its mark is named by: a phone shows no mark's name, and without them
-	// the row read as an agent at rest (#1750).
-	else if (state === "unknown")
+	if (stateWords)
 		metadata.append(
 			infoText(t(AGENT_STATUS_MARK.unknown.labelKey), false, "session-row__field"),
 		);

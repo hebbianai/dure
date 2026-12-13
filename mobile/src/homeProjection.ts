@@ -100,6 +100,18 @@ export interface HomeRow extends SpacesFacetSource {
 	 * filter, as who manages whom is. Absent while the tree stays open.
 	 */
 	readonly fold?: HomeRowFold;
+	/**
+	 * Its computer answers but reports no agent's state at all, which home
+	 * says once above its rows (`HomeGroup.silent`) rather than on each one.
+	 */
+	readonly computerSilent?: true;
+}
+
+/** A computer that answers but reports no agent's state, by the hub that
+ * reaches it and the name the person paired it under. */
+export interface SilentComputer {
+	readonly hubId: string;
+	readonly label: string;
 }
 
 /** One of a group's folds: rows home keeps closed until the person opens it. */
@@ -118,6 +130,9 @@ export interface HomeGroup {
 	/** Below them, Idle then Ended (`TREE_FOLDS`), each possibly empty. A
 	 * pinned row stays with the pins. */
 	readonly folds: readonly HomeFold[];
+	/** The computers among its rows, folds included, that report no agent's
+	 * state: home says so once, above the rows. */
+	readonly silent: readonly SilentComputer[];
 }
 
 /** One agent only a person can move forward, in home's Needs you section. */
@@ -319,25 +334,65 @@ function reportedDisplayState(
 }
 
 /**
+ * Whether the row is a running agent whose computer answers for it but
+ * reports no state for it. Its lifecycle cannot tell work from a wait or a
+ * finished turn, and a computer whose desktop is not its hub's screen
+ * reports none (#1750). A plain shell has no state to report, and a session
+ * only an SSH census lists never carries one: neither is a gap.
+ */
+function unreported(view: Pick<HomeRow, "row" | "displayState" | "provider">): boolean {
+	const source = view.row.source;
+	return (
+		source.kind === "hub" &&
+		source.reachable &&
+		view.provider !== undefined &&
+		lifecycleDisplayState(source.session.lifecycle) === "waiting" &&
+		reportedDisplayState(view) === undefined
+	);
+}
+
+/**
  * The state a row's mark shows: an ended session reads ended even from a
- * computer that went quiet, then what its computer reported, else what the
+ * computer that went quiet, then what its computer reported, then unknown
+ * for an agent it reports nothing for (`unreported`), else what the
  * lifecycle alone can say, so a session that is starting or restoring shows
- * that. A running agent that its computer answers for but reports no state
- * for reads unknown, not resting: its lifecycle cannot tell work from a wait
- * or a finished turn, and a computer whose desktop is not its hub's screen
- * reports none (#1750). A plain shell has no state to report, so it reads
- * its lifecycle.
+ * that.
  */
 export function homeRowDisplayState(
 	view: Pick<HomeRow, "row" | "displayState" | "provider">,
 ): AgentDisplayState {
 	const lifecycle = lifecycleDisplayState(view.row.source.session.lifecycle);
 	if (lifecycle === "exited") return "exited";
-	const reported = reportedDisplayState(view);
-	if (reported) return reported;
-	const unreported =
-		view.row.source.reachable && lifecycle === "waiting" && view.provider !== undefined;
-	return unreported ? "unknown" : lifecycle;
+	return reportedDisplayState(view) ?? (unreported(view) ? "unknown" : lifecycle);
+}
+
+/**
+ * The hubs whose computers report no agent's state at all: each lists a
+ * running agent, and reports a state for none of them. One agent without a
+ * state beside others that have one is that agent's gap, not its computer's.
+ */
+function silentHubs(views: readonly HomeRow[]): ReadonlySet<string> {
+	const silent = new Set<string>();
+	const reporting = new Set<string>();
+	for (const view of views) {
+		const source = view.row.source;
+		if (source.kind !== "hub" || !source.reachable || view.provider === undefined) continue;
+		if (unreported(view)) silent.add(source.hubId);
+		else if (reportedDisplayState(view) !== undefined) reporting.add(source.hubId);
+	}
+	for (const hub of reporting) silent.delete(hub);
+	return silent;
+}
+
+/** The silent computers among `rows`, each once, in the order they come. */
+function silentComputers(rows: readonly HomeRow[]): SilentComputer[] {
+	const computers = new Map<string, SilentComputer>();
+	for (const view of rows) {
+		const source = view.row.source;
+		if (view.computerSilent && source.kind === "hub" && !computers.has(source.hubId))
+			computers.set(source.hubId, { hubId: source.hubId, label: source.hubLabel });
+	}
+	return [...computers.values()];
 }
 
 /** A presentation as this phone reads it: the catalog's display state
@@ -491,12 +546,17 @@ export function homeRows(
 			};
 		}),
 	);
+	const silent = silentHubs(views);
 	return {
 		hidden,
 		rows: views.map((view) => {
 			const fold = relations.fold(view);
+			const source = view.row.source;
 			return {
 				...view,
+				...(source.kind === "hub" && silent.has(source.hubId) && unreported(view)
+					? { computerSilent: true as const }
+					: {}),
 				agent: agentRowModel({
 					agentId: view.agentId ?? view.row.sessionId,
 					title: view.row.title,
@@ -521,11 +581,12 @@ export function homeRows(
 /** A group as home draws it: the pins, then the open rows, then each fold.
  * Idle trees come most recently rested first, so the one longest at rest is
  * last; ended trees keep the listing's order. */
-function foldGroup(group: Omit<HomeGroup, "folds">): HomeGroup {
+function foldGroup(group: Omit<HomeGroup, "folds" | "silent">): HomeGroup {
 	const pins = group.rows.filter((row) => row.pinned === true);
 	const rest = group.rows.filter((row) => row.pinned !== true);
 	return {
 		...group,
+		silent: silentComputers(group.rows),
 		rows: [...pins, ...rest.filter((row) => row.fold === undefined)],
 		folds: TREE_FOLDS.map((kind) => ({
 			key: `${kind}:${group.key}`,
@@ -547,7 +608,7 @@ export function projectHome(
 ) {
 	const universe = homeRows(model, now);
 	const rows = projectSpacesRows(universe.rows, options);
-	const groups: Omit<HomeGroup, "folds">[] = [];
+	const groups: Omit<HomeGroup, "folds" | "silent">[] = [];
 	if (options.groupBy === "space" || options.groupBy === "repository") {
 		const axis = options.groupBy;
 		const grouped = new Map<

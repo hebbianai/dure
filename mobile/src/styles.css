@@ -1823,6 +1823,29 @@ html[data-scan="on"] .view {
   padding-bottom: calc(24px + env(safe-area-inset-bottom));
 }
 
+/* A computer that sends no agent's state (#1750, `silentComputerNotice`),
+   said once above the tab's rows: its grey mark stands on the rows' mark
+   column (the list's 12px gutter, then the row's 8px press margin) and its
+   words where their titles start, after the 16px mark slot and 8px gap. */
+.home__silent {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0 12px;
+  padding: 4px 12px 4px 8px;
+  color: var(--muted-foreground);
+  font: 400 13px/18px var(--font-ui);
+}
+
+.home__silent-mark {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 18px;
+}
+
 /* ── Nothing to list (3096:86335) ───────────────────────────────────────────
  *
  * The mark, the sentence, and what to do about it, centred in whatever is left

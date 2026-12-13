@@ -386,7 +386,7 @@ function keptPresentation({
 	managerAgentId,
 	managerSessionId,
 }: Presentation): Presentation {
-	return {
+	const kept = {
 		pinned,
 		projectId,
 		projectName,
@@ -400,6 +400,11 @@ function keptPresentation({
 		managerAgentId,
 		managerSessionId,
 	};
+	// As on the wire, where the hub leaves an absent field out: a key set to
+	// undefined would hide what the phone fills in for it.
+	return Object.fromEntries(
+		Object.entries(kept).filter(([, value]) => value !== undefined),
+	) as Presentation;
 }
 
 /**
