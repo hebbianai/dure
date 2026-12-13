@@ -1229,7 +1229,9 @@ fn a_revoked_first_answer_after_a_start_is_no_check() {
 
 /// This device's person was removed while the app was closed. The refusal
 /// first brings entries the app holds, up to its newest, with more to come:
-/// the reading goes on to the removal, and the app is removed (K2's case).
+/// the reading goes on to the removal, and the app is removed. It was before
+/// this check too, by reading the host's log from its first entry; this pins
+/// that a refusal's page served again goes on.
 #[test]
 fn a_removal_whose_refusal_first_brings_only_entries_held_is_found() {
     use super::super::test_host::THEO;
@@ -1355,4 +1357,85 @@ fn a_refusal_that_shows_nothing_is_asked_again_for_its_proof() {
         .unwrap()
         .is_some());
     assert_eq!(asked_after(&host), [0, 0, 0, 0]);
+}
+
+/// While the host was behind, the app went by its shorter log. Once the host
+/// has its entries again, they are read again with their certificates: the
+/// app keeps each once, also after a start (K2's trial).
+#[test]
+fn certificates_come_once_when_a_host_behind_has_its_entries_again() {
+    let organization = Organization::new();
+    let host = TestHost::new(
+        &organization.member.organizations,
+        [opens(1, certified(&organization, &organization.log))],
+    );
+    client(&organization.member, &host)
+        .follow(&organization.member.kept)
+        .unwrap();
+
+    for start in 0..2_u64 {
+        let uses = 2 + 3 * start;
+        quit(&organization.member.organizations);
+        host.then(opens(uses, page(&[])));
+        host.then(opens(
+            uses + 1,
+            certified(&organization, &organization.log[..1]),
+        ));
+        let again = client(&organization.member, &host);
+        assert_eq!(
+            again.follow(&organization.member.kept),
+            Ok(Reading::Broken {
+                head: 1,
+                why: Why::Behind
+            })
+        );
+        host.then(opens(uses + 2, certified(&organization, &organization.log)));
+        assert_eq!(
+            again.follow(&organization.member.kept),
+            Ok(Reading::Read { head: 2 })
+        );
+        let devices = again.devices(&organization.member.kept).unwrap();
+        assert_eq!(devices.len(), 2, "start {start}");
+    }
+    quit(&organization.member.organizations);
+    host.then(opens(8, certified(&organization, &organization.log[1..])));
+    let plain = client(&organization.member, &host);
+    plain.follow(&organization.member.kept).unwrap();
+    assert_eq!(plain.devices(&organization.member.kept).unwrap().len(), 2);
+}
+
+/// The host went another way and the app went by that; then the first copy
+/// is back while the app is open. The reading from the first entry reaches
+/// the newest entry the record followed: the host is not behind (K2's trial).
+#[test]
+fn a_host_that_went_another_way_and_came_back_is_read_through() {
+    let organization = Organization::new();
+    let host = TestHost::new(
+        &organization.member.organizations,
+        [opens(1, certified(&organization, &organization.log))],
+    );
+    client(&organization.member, &host)
+        .follow(&organization.member.kept)
+        .unwrap();
+
+    quit(&organization.member.organizations);
+    let other = [organization.log[0].clone(), another_second(&organization)];
+    host.then(opens(2, page(&other[1..])));
+    host.then(opens(3, certified(&organization, &other)));
+    let again = client(&organization.member, &host);
+    assert_eq!(
+        again.follow(&organization.member.kept),
+        Ok(Reading::Broken {
+            head: 2,
+            why: Why::Behind
+        })
+    );
+
+    host.then(opens(4, page(&organization.log[1..])));
+    host.then(opens(5, certified(&organization, &organization.log)));
+    assert_eq!(
+        again.follow(&organization.member.kept),
+        Ok(Reading::Read { head: 2 })
+    );
+    assert_eq!(asked_after(&host), [0, 1, 0, 1, 0]);
 }

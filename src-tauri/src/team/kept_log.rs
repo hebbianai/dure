@@ -135,8 +135,12 @@ impl KeptLog {
     }
 }
 
-/// Whose device a certificate is, which with what key, and who signed it.
-fn device_of(device: &DeviceCertificate) -> (PrincipalId, DeviceId, PublicKey, Signature) {
+/// Whose device a certificate is, which with what key, and who signed it:
+/// what tells two certificates apart.
+pub(super) type DeviceKey = (PrincipalId, DeviceId, PublicKey, Signature);
+
+/// The [`DeviceKey`] of `device`.
+pub(super) fn device_of(device: &DeviceCertificate) -> DeviceKey {
     let statement = &device.statement;
     (
         statement.principal.clone(),

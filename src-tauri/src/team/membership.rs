@@ -27,7 +27,7 @@ use serde_json::Value;
 
 use super::chained::Chained;
 use super::client::{Answered, ClientError, DeviceClient, Failed};
-use super::kept_log::KeptLog;
+use super::kept_log::{device_of, DeviceKey, KeptLog};
 use super::keys::OrganizationKeys;
 use super::lock;
 use super::management::SealedState;
@@ -385,9 +385,14 @@ impl DeviceClient {
         if unchanged && progress.seen == began_with {
             // Nothing new: nothing is written, and the newest entry the app
             // followed decides as ever.
+            // A log that reaches the newest entry the record followed is not
+            // behind, also after the host was; before there is one, a check
+            // that found the host short says it is.
             let known = progress.head;
-            behind |=
-                !(known == LogHead::START || followed.log.hash_at(known.seq) == Some(known.hash));
+            behind = match known == LogHead::START {
+                true => read.short,
+                false => followed.log.hash_at(known.seq) != Some(known.hash),
+            };
         } else {
             // Read again with what another program saved, if it saved
             // before this write: the closure finds out under the lock.
@@ -416,7 +421,7 @@ impl DeviceClient {
                 if reaches {
                     progress.head = read.head();
                 }
-                behind = read_short || !reaches;
+                behind = !reaches || (read_short && known == LogHead::START);
             };
             let saved = match saving {
                 true => chain.save_with(&self.organizations, kept, &mut write),
@@ -510,6 +515,12 @@ impl DeviceClient {
         let check = check.filter(|_| checked_to > 0);
         let mut after = check.map_or(checked_to, |from| from.clamp(1, checked_to) - 1);
         let mut check = check.is_some();
+        // The certificates kept already: one that comes again, as with
+        // entries read again after a host was behind, is not kept twice.
+        let mut have: HashSet<DeviceKey> = kept_with
+            .as_ref()
+            .map(|keeping| keeping.log.devices.iter().map(device_of).collect())
+            .unwrap_or_default();
         for _ in 0..MAX_PAGES {
             let newest = log.head().seq;
             let asked = Query::Members {
@@ -573,7 +584,9 @@ impl DeviceClient {
                         && certifies(organization, keys, &person, device)
                     {
                         keeping.lacking.remove(&person);
-                        keeping.log.devices.push(device.clone());
+                        if have.insert(device_of(device)) {
+                            keeping.log.devices.push(device.clone());
+                        }
                     }
                 }
             }
@@ -624,7 +637,9 @@ impl DeviceClient {
                             certifies(organization, keys, person, device)
                         });
                         if let Some((_, device)) = theirs {
-                            held.devices.push(device);
+                            if have.insert(device_of(&device)) {
+                                held.devices.push(device);
+                            }
                         }
                         held.entries.push(entry);
                         through = seq;
