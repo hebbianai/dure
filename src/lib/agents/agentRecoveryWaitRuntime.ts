@@ -135,7 +135,7 @@ export function mergeRecoveryWaits(
 		unknown: {} as Record<string, true>,
 	} satisfies AgentRecoveryFacts;
 	const held: Record<string, RecoveryHold> = {};
-	const pinned: Record<string, boolean> = {};
+	const kept: Record<string, boolean> = {};
 	for (const [agentId, profileId] of agentProfiles(state)) {
 		const report = reported.get(profileId);
 		// A backend that keeps failing reports nothing.
@@ -148,8 +148,9 @@ export function mergeRecoveryWaits(
 		if (wait) facts.waits[agentId] = wait.resumeAtMs;
 		const hold = report.lists.held?.find((entry) => entry.agentId === agentId);
 		if (wait && hold) held[agentId] = hold.held;
-		const pins = report.lists.pinned;
-		if (pins) pinned[agentId] = pins.includes(agentId);
+		// A backend that predates `kept` keeps only the Agents it pinned.
+		const keeps = report.lists.kept ?? report.lists.pinned;
+		if (keeps) kept[agentId] = keeps.includes(agentId);
 		const move = report.lists.signedOutSwitches.find(
 			(entry) => entry.agentId === agentId,
 		);
@@ -160,7 +161,7 @@ export function mergeRecoveryWaits(
 	return {
 		...facts,
 		...(Object.keys(held).length ? { held } : {}),
-		...(Object.keys(pinned).length ? { pinned } : {}),
+		...(Object.keys(kept).length ? { kept } : {}),
 	};
 }
 

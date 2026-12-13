@@ -11,11 +11,11 @@ import {
 	type StructuredAgentRuntimeTiers,
 	type StructuredAgentRuntimeUpdate,
 } from "@/lib/agents/structuredAgentRuntime";
+import { promptLine } from "@/lib/agents/promptLine";
 import { compareDecimalStrings } from "@/lib/decimalString";
 import { hostTurnMoved } from "@/lib/sessions/runtime/hostTurnActivity";
 import { mergeHmuxSessionMetadata } from "@/lib/hmux/identity/hmuxSessionMetadata";
 import type { HmuxAgentRuntimeState, HmuxSessionSummary } from "@/lib/ipc";
-import { promptSummary } from "@/lib/agents/chat/messageImages";
 import { sanitizeSessionTitle } from "@/lib/sessions/sessionTitle";
 import type { AgentActivity, Provider } from "@/types";
 
@@ -292,11 +292,10 @@ export function createSessionRuntimeStoreSlice(
 			}),
 		setSessionActivity: (sessionId, text, observedAt) =>
 			set((st) => {
-				// The person's words, without the images they attached.
-				const t = sanitizeSessionTitle(promptSummary(text)).slice(0, 200);
+				const line = promptLine(text);
 				const previous = st.sessionActivity[sessionId];
 				if (observedAt === undefined) {
-					if (!t || previous?.text === t) return st;
+					if (!line || previous?.text === line) return st;
 				} else if (
 					!Number.isFinite(observedAt) ||
 					observedAt < 0 ||
@@ -310,7 +309,7 @@ export function createSessionRuntimeStoreSlice(
 					sessionActivity: {
 						...st.sessionActivity,
 						[sessionId]: {
-							text: t || previous?.text || "",
+							text: line || previous?.text || "",
 							at: observedAt ?? previous?.at,
 						},
 					},

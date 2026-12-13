@@ -31,11 +31,16 @@ export interface ProviderConversationMetadataTarget {
 	observed?: string;
 }
 
+/** A message the provider recorded as the user's, as the transcript reader
+ * gives it: as it was sent, with an origin when the person didn't write it. */
+export type ProviderRecordedPrompt =
+	ProviderConversationTranscriptV1["entries"][number];
+
 export interface ProviderConversationMetadata {
 	title: string | null;
 	activityAt: string | null;
 	/** Bounded provider user messages, oldest first; absent on older adapters. */
-	recentPrompts?: string[];
+	recentPrompts?: readonly ProviderRecordedPrompt[];
 	/** Remote only: the transcript still matches the echoed token, so the
 	 * previous observation stands and the other fields are absent. */
 	unchanged?: boolean;

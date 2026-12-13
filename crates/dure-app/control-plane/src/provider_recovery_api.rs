@@ -2,7 +2,8 @@
 
 use dure_app::{
     AgentIdV1, AgentRecoveryStore, DomainStoreErrorV1, ProviderCredentialProfileStore,
-    ProviderIdV1, ProviderRecoveryPolicyPutV1, ProviderRecoveryStore, ProviderRecoveryUsageV1,
+    ProviderCredentialProfileV1, ProviderIdV1, ProviderRecoveryPolicyPutV1, ProviderRecoveryStore,
+    ProviderRecoveryUsageV1,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -18,6 +19,33 @@ struct Get {
     /// provider about every login, so only a caller that shows it asks.
     #[serde(default)]
     observe_logins: bool,
+    /// Observe only this account's login, for a caller about to launch on it.
+    #[serde(default)]
+    observe_login: Option<String>,
+}
+
+impl Get {
+    /// The registered accounts whose logins the caller asked to observe, or
+    /// `None` when it asked for none. Every account ID of one login counts.
+    fn observed(
+        &self,
+        registered: &[ProviderCredentialProfileV1],
+    ) -> Option<Vec<ProviderCredentialProfileV1>> {
+        let Some(reference_id) = &self.observe_login else {
+            return self.observe_logins.then(|| registered.to_vec());
+        };
+        let generation = registered
+            .iter()
+            .find(|profile| profile.reference_id == *reference_id)
+            .map(|profile| &profile.credential_generation);
+        Some(
+            registered
+                .iter()
+                .filter(|profile| Some(&profile.credential_generation) == generation)
+                .cloned()
+                .collect(),
+        )
+    }
 }
 
 #[derive(Deserialize)]
@@ -73,7 +101,9 @@ pub(crate) async fn invoke(
         "provider_recovery.get" => {
             let request: Get = serde_json::from_value(body.clone())
                 .map_err(|_| "provider_recovery_request_invalid")?;
-            if request.schema_version != 1 {
+            if request.schema_version != 1
+                || (request.observe_logins && request.observe_login.is_some())
+            {
                 return Err("provider_recovery_request_invalid".into());
             }
             let policy = state
@@ -88,16 +118,44 @@ pub(crate) async fn invoke(
                 .map_err(store_error)?;
             // Logins an Agent found signed out since their last usage
             // reading, so an account picker can skip them as recovery does.
-            let signed_out = state
+            let mut signed_out = state
                 .store
                 .provider_recovery_signed_out(&request.provider_id)
                 .await
                 .map_err(store_error)?;
+            let logins = match request.observed(&profiles) {
+                Some(observed) => Some(
+                    state
+                        .credential_profiles
+                        .observe_registered_logins(
+                            &request.provider_id,
+                            &observed,
+                            now_ms().map_err(|_| "provider_recovery_clock_unavailable")?,
+                        )
+                        .await,
+                ),
+                None => None,
+            };
+            // The store learns of a new sign-in only from recovery's own
+            // usage readings; an observed login shows it now.
+            signed_out.retain(|report| {
+                !logins
+                    .iter()
+                    .flatten()
+                    .any(|login| login.supersedes(report))
+            });
             // Logins Dure ran an Agent on. Clients say which one no Agent ran
             // on yet: it may open on its provider's one-time notices.
             let agent_ran = state
                 .store
                 .provider_recovery_agent_ran(&request.provider_id)
+                .await
+                .map_err(store_error)?;
+            // The account each app selected for new Runs, which a client uses
+            // while that app is closed.
+            let selected_accounts = state
+                .store
+                .app_selected_accounts(&request.provider_id)
                 .await
                 .map_err(store_error)?;
             let mut result = json!({
@@ -106,18 +164,10 @@ pub(crate) async fn invoke(
                 "profiles": profiles,
                 "signedOut": signed_out,
                 "agentRan": agent_ran,
+                "selectedAccounts": selected_accounts,
             });
-            if request.observe_logins {
-                result["logins"] = json!(
-                    state
-                        .credential_profiles
-                        .observe_registered_logins(
-                            &request.provider_id,
-                            &profiles,
-                            now_ms().map_err(|_| "provider_recovery_clock_unavailable")?,
-                        )
-                        .await
-                );
+            if let Some(logins) = logins {
+                result["logins"] = json!(logins);
             }
             Ok(result)
         }
@@ -179,10 +229,9 @@ pub(crate) async fn invoke(
             let held = match attempt_id {
                 Some(attempt_id) => state
                     .store
-                    .agent_recovery(attempt_id)
+                    .agent_recovery_held(attempt_id)
                     .await
-                    .map_err(store_error)?
-                    .and_then(|attempt| attempt.held()),
+                    .map_err(store_error)?,
                 None => None,
             };
             // Every move recovery made for the Agent, naming both accounts
@@ -207,28 +256,44 @@ pub(crate) async fn invoke(
             {
                 return Err("provider_recovery_request_invalid".into());
             }
-            let pinned_at_ms = match request.pinned {
-                Some(pinned) => state
-                    .store
-                    .put_agent_recovery_pin(
-                        &request.agent_id,
-                        pinned,
-                        now_ms().map_err(|_| "provider_recovery_clock_unavailable")?,
-                    )
-                    .await
-                    .map_err(store_error)?,
+            let pin = match request.pinned {
+                Some(pinned) => Some(
+                    state
+                        .store
+                        .put_agent_recovery_pin(
+                            &request.agent_id,
+                            pinned,
+                            now_ms().map_err(|_| "provider_recovery_clock_unavailable")?,
+                        )
+                        .await
+                        .map_err(store_error)?,
+                ),
                 None => state
                     .store
                     .agent_recovery_pin(&request.agent_id)
                     .await
                     .map_err(store_error)?,
             };
-            Ok(json!({
+            let pinned_at_ms = pin.filter(|pin| pin.pinned).map(|pin| pin.chosen_at_ms);
+            let mut result = json!({
                 "schemaVersion": 1,
                 "agentId": request.agent_id,
                 "pinned": pinned_at_ms.is_some(),
                 "pinnedAtMs": pinned_at_ms,
-            }))
+            });
+            // Why recovery would keep the Agent on its account at its next
+            // limit: its pin, or an account the recovery list leaves out.
+            // Omitted when recovery may move it, which an older backend,
+            // without the field, says the same way for an unpinned Agent.
+            if let Some(kept) = state
+                .store
+                .agent_recovery_kept(&request.agent_id)
+                .await
+                .map_err(store_error)?
+            {
+                result["kept"] = json!(kept);
+            }
+            Ok(result)
         }
         "agent_recovery.waits" => {
             let request: Waits = serde_json::from_value(body.clone())
@@ -262,10 +327,9 @@ pub(crate) async fn invoke(
             for wait in &waits {
                 if let Some(reason) = state
                     .store
-                    .agent_recovery(&wait.attempt_id)
+                    .agent_recovery_held(&wait.attempt_id)
                     .await
                     .map_err(store_error)?
-                    .and_then(|attempt| attempt.held())
                 {
                     held.push(json!({ "agentId": wait.agent_id, "held": reason }));
                 }
@@ -277,12 +341,21 @@ pub(crate) async fn invoke(
                 .agent_recovery_pinned()
                 .await
                 .map_err(store_error)?;
+            // Every Agent recovery would keep on its account at its next
+            // limit: the pinned ones, and those on an account the recovery
+            // list leaves out. The switch every screen offers shows this.
+            let kept = state
+                .store
+                .agent_recovery_kept_agents()
+                .await
+                .map_err(store_error)?;
             Ok(json!({
                 "schemaVersion": 1,
                 "waits": waits,
                 "signedOutSwitches": signed_out_switches,
                 "held": held,
                 "pinned": pinned,
+                "kept": kept,
             }))
         }
         _ => Err("provider_recovery_operation_unsupported".into()),

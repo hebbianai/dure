@@ -110,7 +110,7 @@ fn observe_blocking(
 async fn observe(endpoint: &SshEndpoint) -> Result<ObservedHostKey, SshTransportError> {
     let observed = Arc::new(Mutex::new(None));
     let result = russh::client::connect(
-        client_config(),
+        client_config(&[]),
         (endpoint.host.as_str(), endpoint.port),
         Observer {
             observed: Arc::clone(&observed),

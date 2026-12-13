@@ -88,14 +88,19 @@ const APP_CORE_TEST_SOURCES_IN_DESKTOP = new Set([
 ]);
 // The desktop ships this hook, and the Hmux runtime's tests run it.
 const MANAGED_CLAUDE_HOOK_PATH = "src-tauri/resources/managed-claude-hook.py";
-// The control plane's tests load this module to compare both sides' identity.
-const CONTROL_PLANE_CONTRACT_PATH = "cli/lib/control-plane-contract.mjs";
 const QA_TOOLING_PATHS = new Set([
   "src/lib/qa/qaHarnessGlobals.ts",
   "src/qa.ts",
 ]);
 const CLI_SCRIPT_PATHS = new Set(["cli/dure.mjs"]);
 const CLI_SCRIPT_PREFIXES = ["cli/lib/"];
+// The CLI command that Hmux's tests run against the real `hmux`: its module and
+// everything that imports. push-gate-scope.test.mjs holds the list to both.
+const HMUX_TESTED_CLI_PATHS = new Set([
+  "cli/lib/bounded-command.mjs",
+  "cli/lib/managed-rehost-identity.mjs",
+  "cli/lib/managed-rehost-status.mjs",
+]);
 const SCRIPT_TEST_PREFIX = "scripts/";
 const SCRIPT_NATIVE_PREFIX = "scripts/native/";
 const SCRIPT_TEST_SUFFIX = ".test.mjs";
@@ -393,7 +398,6 @@ function scopesForKnownPath(path) {
   if (DURE_APP_GENERATED_CONTRACT_PATHS.has(path)) {
     return ["app-core", "desktop", "frontend"];
   }
-  if (path === CONTROL_PLANE_CONTRACT_PATH) return ["app-core", "script-tests"];
   if (path === CONTROL_PLANE_BUILD_IDENTITY_PATH) {
     return ["app-core", "desktop", "frontend", "script-tests"];
   }
@@ -402,7 +406,11 @@ function scopesForKnownPath(path) {
       CLI_SCRIPT_PREFIXES.some((prefix) => path.startsWith(prefix))) &&
     SCRIPT_MODULE_SUFFIXES.some((suffix) => path.endsWith(suffix))
   ) {
-    return ["script-tests"];
+    if (path.endsWith(SCRIPT_TEST_SUFFIX)) return ["script-tests"];
+    // The control plane's tests start the CLI and load its contract modules.
+    return HMUX_TESTED_CLI_PATHS.has(path)
+      ? ["app-core", "hmux-core", "script-tests"]
+      : ["app-core", "script-tests"];
   }
   if (
     path.startsWith(SCRIPT_TEST_PREFIX) &&
@@ -468,14 +476,15 @@ function scopesForKnownPath(path) {
     ];
   }
   // The desktop joins a team space through the hub client. The team scenarios
-  // link it as well, and the phone hub takes it as a *dev*-dependency, to test
-  // its team gate with the client a member's app uses.
+  // link it as well, and the phone hub and the control plane take it as a
+  // *dev*-dependency, to test a team's host with the client a member's app uses.
   if (path.startsWith("crates/dure-hub-client/")) {
     return ["app-core", "desktop", "hub-client", "team-qa"];
   }
-  // QA only: no product and no other crate links the team scenarios.
+  // QA only: no product links the team scenarios. The control plane takes them
+  // as a *dev*-dependency and runs them against the real backend.
   if (path.startsWith("crates/dure-team-qa/")) {
-    return ["team-qa"];
+    return ["app-core", "team-qa"];
   }
   // The relay is a separately deployed service and no shipped product code
   // links it. The phone hub, the hub client, the team scenarios and the

@@ -1,6 +1,9 @@
-import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { runInNewContext } from "node:vm";
-import { describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { runDependabotWindowsBatch, windowsBuildPlan } from "./dependabot-windows-batch.mjs";
 
@@ -147,16 +150,78 @@ describe("the nightly Dependabot Windows installer batch", () => {
 describe("the Windows desktop installer on Dependabot pull requests", () => {
   const windows = workflow("windows-desktop.yml");
   // GitHub expressions read a missing property as null.
-  const runs = (github) =>
-    runInNewContext(windows.jobs["macos-turn"].if.replace(/([\w\]])\.(?=[A-Za-z_])/g, "$1?."), { github });
+  const evaluate = (job, context) =>
+    runInNewContext(
+      windows.jobs[job].if.replace(/^\$\{\{\s*|\s*\}\}$/g, "").replace(/([\w\]])\.(?=[A-Za-z_])/g, "$1?."),
+      { cancelled: () => false, needs: {}, ...context },
+    );
+  const pullRequest = (login) => ({ event_name: "pull_request", repository, event: { pull_request: { user: { login } } } });
+  const plans = (github) => evaluate("plan", { github });
 
-  it("skips the build when a Dependabot pull request opens or updates, and builds everything else", () => {
-    const pullRequest = (login) => ({ event_name: "pull_request", event: { pull_request: { user: { login } } } });
-    expect(runs(pullRequest("dependabot[bot]"))).toBe(false);
-    expect(runs(pullRequest("komojini"))).toBe(true);
+  it("skips the whole run when a Dependabot pull request opens or updates", () => {
+    expect(plans(pullRequest("dependabot[bot]"))).toBe(false);
     // The nightly batch, and anyone else, builds a Dependabot branch by dispatch.
-    expect(runs({ event_name: "workflow_dispatch", event: {} })).toBe(true);
-    // Every later job needs the skipped one, so nothing else runs either.
+    expect(plans({ event_name: "workflow_dispatch", repository, event: {} })).toBe(true);
+  });
+
+  it("plans every other run, and builds main every night", () => {
+    expect(plans(pullRequest("komojini"))).toBe(true);
+    expect(windows.on.schedule).toEqual([{ cron: "17 18 * * *" }]);
+    expect(plans({ event_name: "schedule", repository, event: {} })).toBe(true);
+    expect(plans({ event_name: "schedule", repository: "someone/dure", event: {} })).toBe(false);
+  });
+
+  describe("a failed night", () => {
+    const { report } = windows.jobs;
+    const folder = mkdtempSync(join(tmpdir(), "dure-windows-night-"));
+    afterAll(() => rmSync(folder, { recursive: true, force: true }));
+    const reports = (github, result) =>
+      evaluate("report", { always: () => true, github: { repository, ...github }, needs: { build: { result } } });
+
+    it("is reported, also when the build never started; other runs are not", () => {
+      for (const result of ["failure", "skipped", "cancelled"]) {
+        expect(reports({ event_name: "schedule" }, result), result).toBe(true);
+        for (const event_name of ["pull_request", "workflow_dispatch"]) expect(reports({ event_name }, result)).toBe(false);
+      }
+      expect(reports({ event_name: "schedule" }, "success")).toBe(false);
+      expect(reports({ event_name: "schedule", repository: "someone/dure" }, "failure")).toBe(false);
+      expect(report.needs).toEqual(["plan", "macos-turn", "supply", "build"]);
+      expect(report.permissions).toEqual({ issues: "write" });
+      for (const [name, job] of Object.entries(windows.jobs)) {
+        if (name !== "report") expect(JSON.stringify(job.permissions ?? {}), name).not.toContain("write");
+      }
+    });
+
+    it("opens one issue and then comments on it", () => {
+      const [step] = report.steps;
+      const calls = join(folder, "calls");
+      const run = (open) => {
+        writeFileSync(calls, "");
+        writeFileSync(join(folder, "gh"), `#!/bin/sh\necho "$@" >> "${calls}"\n[ "$1" != api ] || printf '%s' '${open}'\n`, { mode: 0o755 });
+        const result = spawnSync("bash", ["-euo", "pipefail", "-c", step.run], {
+          env: { ...process.env, PATH: `${folder}:${process.env.PATH}`, GH_REPO: repository, TITLE: step.env.TITLE, RUN_URL: "https://example.invalid/run/1", GITHUB_SHA: "abc" },
+          encoding: "utf8",
+        });
+        expect(result.status, result.stderr).toBe(0);
+        return readFileSync(calls, "utf8");
+      };
+      const first = run("");
+      expect(first).toContain(`issue create --title ${step.env.TITLE} --body`);
+      expect(first).toContain("https://example.invalid/run/1");
+      // A stranger's issue of the same title doesn't count.
+      expect(first).toContain(`api repos/${repository}/issues?state=open&creator=github-actions%5Bbot%5D&per_page=100 --jq`);
+      const next = run("12");
+      expect(next).toContain("issue comment 12 --body");
+      expect(next).not.toContain("issue create");
+    });
+  });
+
+  it("builds in one chain, where a skipped job skips everything below it", () => {
+    // GitHub skips a job without a status function in its condition when any job
+    // above it was skipped, also one that it doesn't name. So no job of a build
+    // may be skipped, and the decision is the plan's output alone.
+    expect(windows.jobs.plan.needs).toBeUndefined();
+    expect(windows.jobs["macos-turn"]).toMatchObject({ needs: "plan", if: "needs.plan.outputs.build == 'true'" });
     expect(windows.jobs.supply.needs).toBe("macos-turn");
     expect(windows.jobs.build.needs).toBe("supply");
     for (const name of ["supply", "build"]) expect(windows.jobs[name].if, name).toBeUndefined();

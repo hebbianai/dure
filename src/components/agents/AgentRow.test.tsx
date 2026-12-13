@@ -168,6 +168,13 @@ describe("AgentRow", () => {
 		).toBe(
 			t("agents.row.heldOtherOrganization", { account: "Work", time }),
 		);
+		expect(
+			agentRecoveryText({
+				continuesAtMs: atMs,
+				heldReason: "unlisted",
+				heldAccount: "Work",
+			}),
+		).toBe(t("agents.row.heldUnlisted", { account: "Work", time }));
 		// The provider's own login, kept there by a person.
 		expect(
 			agentRecoveryText({ continuesAtMs: atMs, heldReason: "pinned" }),

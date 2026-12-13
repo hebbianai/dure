@@ -1,11 +1,12 @@
 //! Exact provider-owned presentation, independent of the capped recent inventory.
 //! Filesystem stamps invalidate bounded reads; they are never activity evidence.
 
-use super::{
-    claude_project_key, codex_context_injection, codex_thread_index, codex_user_text,
-    safe_conversation_id, user_text,
-};
+use super::{codex_thread_index, user_text};
 use crate::usage_cache::FileStamp;
+use dure_provider_profile::transcript::{
+    claude_context_injection, claude_project_key, codex_user_text, provider_context_injection,
+    safe_id,
+};
 use serde::Serialize;
 use serde_json::Value;
 use sqlx::{sqlite::SqliteConnectOptions, Connection, QueryBuilder, Row, Sqlite, SqliteConnection};
@@ -22,18 +23,59 @@ const WINDOW_BYTES: u64 = 1024 * 1024;
 const PROMPT_WINDOW_BYTES: u64 = 8 * 1024 * 1024;
 const READ_CHUNK_BYTES: usize = 64 * 1024;
 const MAX_CACHED_FILES: usize = 512;
+const MAX_RECENT_PROMPTS: usize = 8;
+/// How much of what was read last has to stand unchanged before a file that
+/// grew counts as appended to.
+const READ_END_BYTES: u64 = 256;
 
 #[derive(Clone, Debug, Default, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Metadata {
     title: Option<String>,
     activity_at: Option<String>,
+    #[serde(serialize_with = "super::recent_prompts::serialize")]
     recent_prompts: Vec<String>,
 }
 
+#[derive(Clone)]
 struct CachedActivity {
     stamp: FileStamp,
     metadata: Metadata,
+    read_to: Option<ReadEnd>,
+}
+
+/// The last line end a read came to, and what the file said up to there.
+/// Providers only append to a transcript, so the next read takes what follows,
+/// if this still stands there.
+#[derive(Clone)]
+struct ReadEnd {
+    at: u64,
+    bytes: Vec<u8>,
+    metadata: Metadata,
+}
+
+impl ReadEnd {
+    /// `None` while the provider is still writing the last line.
+    fn of(file: &mut (impl Read + Seek), size: u64, metadata: &Metadata) -> Option<Self> {
+        let bytes = Self::bytes(file, size)?;
+        (bytes.last() == Some(&b'\n')).then(|| Self {
+            at: size,
+            bytes,
+            metadata: metadata.clone(),
+        })
+    }
+
+    fn stands_in(&self, file: &mut (impl Read + Seek)) -> bool {
+        Self::bytes(file, self.at).is_some_and(|bytes| bytes == self.bytes)
+    }
+
+    fn bytes(file: &mut (impl Read + Seek), end: u64) -> Option<Vec<u8>> {
+        let start = end.saturating_sub(READ_END_BYTES);
+        let mut bytes = vec![0; (end - start) as usize];
+        file.seek(SeekFrom::Start(start)).ok()?;
+        file.read_exact(&mut bytes).ok()?;
+        Some(bytes)
+    }
 }
 
 type CacheKey = (String, String, PathBuf);
@@ -46,10 +88,10 @@ fn cache() -> &'static Mutex<HashMap<CacheKey, CachedActivity>> {
 fn activity_timestamp(provider: &str, value: &Value) -> Option<String> {
     let kind = value.get("type")?.as_str()?;
     let injected_context = match provider {
-        "codex" => codex_user_text(value).is_some_and(|text| codex_context_injection(&text)),
-        "claude" if kind == "user" => user_text(value).is_some_and(|text| {
-            codex_context_injection(&text) || text.trim_start().starts_with("Caveat:")
-        }),
+        "codex" => codex_user_text(value).is_some_and(|text| provider_context_injection(&text)),
+        "claude" if kind == "user" => {
+            user_text(value).is_some_and(|text| claude_context_injection(&text))
+        }
         _ => false,
     };
     if injected_context {
@@ -107,7 +149,7 @@ fn observe_line(metadata: &mut Metadata, provider: &str, line: &[u8]) -> bool {
             .recent_prompts
             .push(prompt.chars().take(4096).collect());
     }
-    metadata.recent_prompts.len() == 8
+    metadata.recent_prompts.len() == MAX_RECENT_PROMPTS
 }
 
 fn read_activity(
@@ -131,6 +173,46 @@ fn read_activity(
     }
 
     let floor = size.saturating_sub(PROMPT_WINDOW_BYTES);
+    read_lines(file, floor, size, floor == 0, provider)
+}
+
+/// What the file said up to `read_to`, with the lines appended since. `None`
+/// when it did not simply grow, or grew past the window: it then has to be
+/// read anew.
+fn read_appended(
+    file: &mut (impl Read + Seek),
+    size: u64,
+    read_to: &ReadEnd,
+    provider: &str,
+) -> Option<Metadata> {
+    if size < read_to.at
+        || size - read_to.at > PROMPT_WINDOW_BYTES
+        || !read_to.stands_in(file)
+    {
+        return None;
+    }
+    let appended = read_lines(file, read_to.at, size, true, provider)?;
+    let mut recent_prompts = read_to.metadata.recent_prompts.clone();
+    recent_prompts.extend(appended.recent_prompts);
+    recent_prompts.drain(..recent_prompts.len().saturating_sub(MAX_RECENT_PROMPTS));
+    Some(Metadata {
+        title: None,
+        activity_at: appended
+            .activity_at
+            .or_else(|| read_to.metadata.activity_at.clone()),
+        recent_prompts,
+    })
+}
+
+/// Reads the lines between `floor` and `size`. Unless `floor` is where a line
+/// begins, the first line is cut and left out.
+fn read_lines(
+    file: &mut (impl Read + Seek),
+    floor: u64,
+    size: u64,
+    floor_begins_line: bool,
+    provider: &str,
+) -> Option<Metadata> {
     let mut end = size;
     let mut chunk = vec![0; READ_CHUNK_BYTES];
     let mut partial: Vec<Vec<u8>> = Vec::new();
@@ -154,7 +236,7 @@ fn read_activity(
             fragment_end = separator.unwrap_or(0);
             let has_separator = separator.is_some();
             saw_separator |= has_separator;
-            if !has_separator && start > 0 {
+            if !has_separator && !(start == floor && floor_begins_line) {
                 if !fragment.is_empty() {
                     partial.push(fragment.to_vec());
                 }
@@ -181,29 +263,38 @@ fn read_activity(
     }
     // As with the original bounded window, discard the cut first line even
     // when it happens to start with valid JSON. It has no proven line boundary.
-    if floor > 0 && !saw_separator {
+    if !floor_begins_line && !saw_separator {
         return None;
     }
     metadata.recent_prompts.reverse();
     Some(metadata)
 }
 
-fn file_activity(provider: &str, id: &str, path: &Path) -> Option<Metadata> {
+pub(super) fn file_activity(provider: &str, id: &str, path: &Path) -> Option<Metadata> {
     if !path.is_file() {
         return None;
     }
     let stamp = FileStamp::of(path)?;
     let key = (provider.to_owned(), id.to_owned(), path.to_path_buf());
-    if let Some(hit) = cache().lock().ok().and_then(|entries| {
-        entries
-            .get(&key)
-            .filter(|entry| entry.stamp == stamp)
-            .map(|entry| entry.metadata.clone())
-    }) {
-        return Some(hit);
+    let kept = cache()
+        .lock()
+        .ok()
+        .and_then(|entries| entries.get(&key).cloned());
+    if let Some(kept) = kept.as_ref().filter(|kept| kept.stamp == stamp) {
+        return Some(kept.metadata.clone());
     }
     let mut file = fs::File::open(path).ok()?;
-    let metadata = read_activity(&mut file, stamp.size, provider, id)?;
+    let appended = kept.and_then(|kept| kept.read_to).and_then(|read_to| {
+        let metadata = read_appended(&mut file, stamp.size, &read_to, provider)?;
+        Some((metadata, read_to))
+    });
+    let (metadata, before) = match appended {
+        Some((metadata, read_to)) => (metadata, Some(read_to)),
+        None => (read_activity(&mut file, stamp.size, provider, id)?, None),
+    };
+    // While the last line is being written, the next read goes on from the
+    // line end before it.
+    let read_to = ReadEnd::of(&mut file, stamp.size, &metadata).or(before);
     if let Ok(mut entries) = cache().lock() {
         if entries.len() >= MAX_CACHED_FILES {
             entries.clear();
@@ -213,6 +304,7 @@ fn file_activity(provider: &str, id: &str, path: &Path) -> Option<Metadata> {
             CachedActivity {
                 stamp,
                 metadata: metadata.clone(),
+                read_to,
             },
         );
     }
@@ -248,7 +340,7 @@ fn prepare_targets(
         .into_iter()
         .map(|target| {
             let target = target?;
-            if !safe_conversation_id(&target.conversation_id)
+            if !safe_id(&target.conversation_id)
                 || !matches!(target.provider.as_str(), "codex" | "claude")
             {
                 return None;
@@ -377,7 +469,7 @@ pub(crate) async fn read_batch(
 }
 
 #[cfg(test)]
-async fn read(
+pub(super) async fn read(
     provider: &str,
     id: &str,
     cwd: &str,

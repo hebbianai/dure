@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_environment::TestEnvironment;
 
 mod advance;
 mod exact_resume;
@@ -7,18 +8,8 @@ mod replacement_recovery;
 mod retirement_recovery;
 
 fn with_stop_fault<T>(checkpoint: &str, operation: impl FnOnce() -> T) -> T {
-    struct Restore(Option<std::ffi::OsString>);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            match self.0.take() {
-                Some(value) => std::env::set_var("HMUX_TEST_MANAGED_STOP_FAULT", value),
-                None => std::env::remove_var("HMUX_TEST_MANAGED_STOP_FAULT"),
-            }
-        }
-    }
     // Only the serial, disposable native fixture may set this broker fault.
-    let _restore = Restore(std::env::var_os("HMUX_TEST_MANAGED_STOP_FAULT"));
-    std::env::set_var("HMUX_TEST_MANAGED_STOP_FAULT", checkpoint);
+    let _environment = TestEnvironment::set([("HMUX_TEST_MANAGED_STOP_FAULT", checkpoint)]);
     operation()
 }
 
