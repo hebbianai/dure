@@ -41,7 +41,7 @@ struct Hosted {
     /// Answers `done` and keeps nothing it is given.
     keeps_nothing: std::sync::atomic::AtomicBool,
     /// Serves all it keeps beside its log at every question, whatever it
-    /// was asked to leave out.
+    /// was asked to leave out, and says there are more.
     repeats_beside: std::sync::atomic::AtomicBool,
     /// Refuses every `extend_log` so.
     refuses_extend: Mutex<Option<Refusal>>,
@@ -162,7 +162,10 @@ impl LogHost {
             true => waiting.iter().take(room).cloned().collect(),
             false => Vec::new(),
         };
-        let more = rest.len() > limit || kept.len() < waiting.len();
+        // One that serves its beside entries again says there are more too.
+        let more = rest.len() > limit
+            || kept.len() < waiting.len()
+            || self.0.repeats_beside.load(Ordering::SeqCst);
         let mut served = page_of(&entries, more);
         let devices = self.0.devices.lock().unwrap();
         for (index, entry) in entries.iter().enumerate() {
