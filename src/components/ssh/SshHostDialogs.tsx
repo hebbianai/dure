@@ -447,8 +447,8 @@ export function AddRemoteProjectDialog({
   const [error, setError] = useState<{
     operation: "browse" | "open";
     message: string;
-    /** Asks for the same folder again, not for the last one that loaded. */
-    retry?: () => void;
+    /** What was asked for, to ask for it again: not the last folder that loaded. */
+    asked?: { target: string | undefined; syncInput: boolean };
   } | null>(null);
   const [history, setHistory] = useState<string[]>([]); // 방문 이력 (뒤로가기)
 
@@ -473,7 +473,7 @@ export function AddRemoteProjectDialog({
       setFiles(entries.filter((entry) => !entry.isDir).map((entry) => entry.name));
     } catch (e) {
       if (generation !== request.current) return;
-      setError({ operation: "browse", message: String(e), retry: () => void browse(target, syncInput) });
+      setError({ operation: "browse", message: String(e), asked: { target, syncInput } });
       setDirs([]);
       setFiles([]);
     } finally {
@@ -530,6 +530,7 @@ export function AddRemoteProjectDialog({
     }
   };
 
+  const asked = error?.asked;
   const parent = remoteDirectoryParent(path);
   const fl = frag.toLowerCase();
   const shownDirs = dirs.filter((d) => d.toLowerCase().startsWith(fl));
@@ -655,7 +656,7 @@ export function AddRemoteProjectDialog({
           {error && (
             <SshFailure
               error={error.message}
-              onRetry={error.retry}
+              onRetry={asked && (() => void browse(asked.target, asked.syncInput))}
               className="max-w-none"
             >
               <ErrorText className="break-all">{error.message}</ErrorText>

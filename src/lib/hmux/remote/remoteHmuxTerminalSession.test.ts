@@ -16,6 +16,13 @@ const mocks = vi.hoisted(() => ({
 	waitForDesktopDockview: vi.fn(),
 	getDockview: vi.fn(),
 	track: vi.fn(),
+	showErrorToast: vi.fn(),
+}));
+
+vi.mock("@/lib/toast", () => ({ showErrorToast: mocks.showErrorToast }));
+vi.mock("@/lib/ssh/sshHostRefusal", () => ({
+	sshFailureText: async (cause: Error) =>
+		cause.message === "refused" ? "No trusted key.\nssh -- db" : cause.message,
 }));
 
 vi.mock("@/lib/ipc", () => ({
@@ -57,7 +64,10 @@ vi.mock("@tauri-apps/api/webviewWindow", () => ({
 import type { DockviewApi } from "dockview-react";
 import { hmuxPaneOwnerId } from "@/lib/hmux/hmuxPaneRetirement";
 import type { RemoteHmuxCatalogSessionV1 } from "@/lib/hmux/remote/remoteHmuxBroker";
-import { openRemoteHmuxTerminal } from "@/lib/hmux/remote/remoteHmuxTerminalSession";
+import {
+	openRemoteHmuxTerminal,
+	openRemoteHmuxTerminalDetached,
+} from "@/lib/hmux/remote/remoteHmuxTerminalSession";
 import { useStore } from "@/store";
 
 const session = {
@@ -466,6 +476,20 @@ describe("openRemoteHmuxTerminal command panes", () => {
 		expect(api.setActive).not.toHaveBeenCalled();
 		expect(api.addPanel).not.toHaveBeenCalled();
 		expect(mocks.departGracefully).toHaveBeenCalledOnce();
+	});
+
+	it("says why a Host was refused, with the command, where no screen can", async () => {
+		mocks.remoteHmuxKnownHostTrust.mockRejectedValue(new Error("refused"));
+		mocks.planRemoteHmuxCatalogTarget.mockRejectedValue(new Error("refused"));
+		await openRemoteHmuxTerminalDetached({
+			api: fakeApi(),
+			desktopId: "desktop-1",
+			hostId: "host-1",
+			hostName: "remote",
+		});
+		expect(mocks.showErrorToast).toHaveBeenCalledWith(
+			expect.stringContaining("No trusted key.\nssh -- db"),
+		);
 	});
 
 	it("departs when the target desktop disappears after remote creation", async () => {

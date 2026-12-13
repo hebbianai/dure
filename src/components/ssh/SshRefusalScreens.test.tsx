@@ -1,10 +1,14 @@
 // @vitest-environment jsdom
-// Each screen over a backend that refuses the Host, stubbed only where the app
-// calls it, so a screen that loses the notice fails here.
+// The screens a person meets a refused Host on first, over a backend stubbed only
+// where the app calls it: one of them that loses the notice fails here.
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-const mocks = vi.hoisted(() => ({ invoke: vi.fn(), ensure: vi.fn() }));
+const mocks = vi.hoisted(() => ({
+	invoke: vi.fn(),
+	ensure: vi.fn(),
+	host: undefined as SshHostConfig | undefined,
+}));
 vi.mock("@tauri-apps/api/core", () => ({
 	invoke: mocks.invoke,
 	Channel: class {},
@@ -12,7 +16,7 @@ vi.mock("@tauri-apps/api/core", () => ({
 	isTauri: () => true,
 }));
 vi.mock("@/components/ssh/useSshHostDialogsState", () => ({
-	useAddRemoteProjectDialogState: () => ({ host: HOST, ensureProjectForPath: mocks.ensure }),
+	useAddRemoteProjectDialogState: () => ({ host: mocks.host ?? HOST, ensureProjectForPath: mocks.ensure }),
 }));
 
 import { FileTree } from "@/components/files/FileTree";
@@ -30,11 +34,14 @@ const TEXT = `remote_hmux_host_untrusted: h.test has no enrolled known_hosts key
 const REASON = "This computer has no trusted key for “h.test”, so Dure didn't log in.";
 let trusted: boolean;
 let browsed: unknown[];
+let dialled: string[];
 
 beforeEach(() => {
 	setLang("en");
 	trusted = false;
 	browsed = [];
+	dialled = [];
+	mocks.host = undefined;
 	useStore.setState({ sshHosts: [HOST] });
 	mocks.ensure.mockReset().mockResolvedValue({ id: "p" });
 	mocks.invoke.mockReset().mockImplementation(async (command: string, args: Record<string, unknown>) => {
@@ -46,6 +53,7 @@ beforeEach(() => {
 		}
 		if (command === "ssh_browse_directory") {
 			browsed.push(args.path ?? null);
+			dialled.push((args.opts as { host: string }).host);
 			if (!trusted) throw TEXT;
 			const path = args.path ?? "/home/dev";
 			return { path, isRepo: false, entries: [{ name: `in ${path}`, path: `${path}/x`, isDir: true, isRepo: false }] };
@@ -101,4 +109,14 @@ it("the folder browser asks again for the folder that was refused", async () => 
 	expect(browsed[2]).toBe(browsed[1]);
 	fireEvent.click(screen.getByRole("button", { name: "Open this folder as project" }));
 	await waitFor(() => expect(mocks.ensure).toHaveBeenCalledWith(browsed[1], "h"));
+});
+
+it("the folder browser asks the Host as it is now", async () => {
+	const dialog = <AddRemoteProjectDialog hostId="h" onClose={vi.fn()} />;
+	const { rerender } = render(dialog);
+	await expectNotice();
+	mocks.host = { ...HOST, host: "moved.test" };
+	rerender(<AddRemoteProjectDialog hostId="h" onClose={vi.fn()} />);
+	fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+	await waitFor(() => expect(dialled).toEqual(["h.test", "moved.test"]));
 });
