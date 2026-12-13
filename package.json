@@ -338,7 +338,8 @@
   },
   "pnpm": {
     "patchedDependencies": {
-      "dockview-core@7.0.4": "patches/dockview-core@7.0.4.patch"
+      "dockview-core@7.0.4": "patches/dockview-core@7.0.4.patch",
+      "@radix-ui/react-scroll-area@1.4.3": "patches/@radix-ui__react-scroll-area@1.4.3.patch"
     }
   }
 }
