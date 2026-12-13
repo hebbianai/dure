@@ -95,7 +95,10 @@ describe("BackendsPage", () => {
 		);
 		expect(row("gpu-box")?.textContent).toContain("Dure 0.2.117 is out.");
 		expect(row("staging")?.textContent).toContain(
-			"The app got no answer from it.",
+			"If it was updated from another computer, add it again on this one.",
+		);
+		expect(row("staging")?.querySelector("button")?.textContent).toBe(
+			"How to add it again",
 		);
 		expect(row("ci")?.querySelector("button")).toBeNull();
 	});

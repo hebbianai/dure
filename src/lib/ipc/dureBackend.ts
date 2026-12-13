@@ -161,14 +161,25 @@ export function dureBackendCapabilityMissing(
 	);
 }
 
-/** The transport got no answer from the backend: its connection, its
- * profile's route or its trust material failed. A refusal for a capability
- * the profile lacks is not one: nothing was sent. */
+/** What the transport says when it got no answer from the backend: the
+ * connection could not be opened or ended before an answer, or the profile's
+ * trust material to open it is missing. */
+const UNREACHABLE_CODES: readonly string[] = [
+	"backend_transport_unavailable",
+	"backend_transport_eof",
+	"backend_transport_timeout",
+	"backend_transport_ssh_failed",
+	"backend_transport_ssh_unavailable",
+	"backend_transport_reference_unavailable",
+];
+
+/** The transport got no answer from the backend. An answer it could not
+ * read, a refusal on this computer and a capability the profile lacks are
+ * not: the backend may well be there. */
 export function dureBackendUnreachable(error: unknown): boolean {
 	return (
 		error instanceof DureBackendRequestError &&
-		error.failure.kind === "transport" &&
-		!CAPABILITY_MISSING_CODES.includes(error.code)
+		UNREACHABLE_CODES.includes(error.code)
 	);
 }
 

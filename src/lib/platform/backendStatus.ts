@@ -5,9 +5,13 @@
 // A backend is outdated when its profile lacks a capability this app can ask
 // a backend for, or a protocol this app speaks, or when it runs a release
 // below MINIMUM_BACKEND_RELEASE. A backend a few releases behind that lacks
-// none of that only has an update available. One the app got no answer from
-// can't be reached, whatever its profile lacks.
+// none of that only has an update available. One on a newer release than the
+// app is never outdated: what it lacks then is the app's to catch up with,
+// and the app updates itself. One the app got no answer from can't be
+// reached, whatever its profile lacks.
 
+import { isDureBackendProfileIdV1 } from "@/lib/ipc/dureProtocolIdentity";
+import { asRecord } from "@/lib/payloadGuards";
 import type { ObservedBackend } from "@/lib/platform/backendReleaseWatch";
 import { isNewerVersion } from "@/lib/updates/version";
 
@@ -40,15 +44,86 @@ export function backendStatus(
 	if (observation.state === "unreachable")
 		return { ...base, kind: "unreachable" };
 	const version = observation.state === "reported" ? observation.version : null;
+	if (version !== null && !isNewerVersion(appVersion, version))
+		return { ...base, kind: "current", version };
 	if (profile.missingCapabilities.length > 0 || !profile.protocolSupported)
 		return { ...base, kind: "outdated", reason: "features", version };
 	// It lacks nothing, yet its answer had no release in it: ask again.
 	if (version === null) return { ...base, kind: "checking" };
-	if (isNewerVersion(MINIMUM_BACKEND_RELEASE, version))
-		return { ...base, kind: "outdated", reason: "fix", version };
-	return {
-		...base,
-		kind: isNewerVersion(appVersion, version) ? "behind" : "current",
-		version,
-	};
+	return isNewerVersion(MINIMUM_BACKEND_RELEASE, version)
+		? { ...base, kind: "outdated", reason: "fix", version }
+		: { ...base, kind: "behind", version };
+}
+
+const MAX_BACKENDS = 32;
+const RELEASE_VERSION =
+	/^(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})$/;
+
+const release = (value: unknown): value is string =>
+	typeof value === "string" && RELEASE_VERSION.test(value);
+
+function parseRemote(value: unknown): BackendStatus["remote"] | undefined {
+	if (value === null) return null;
+	const remote = asRecord(value);
+	const text = (field: unknown) =>
+		typeof field === "string" && field.length > 0 && field.length <= 512;
+	return remote &&
+		text(remote.host) &&
+		text(remote.user) &&
+		Number.isInteger(remote.port) &&
+		Number(remote.port) >= 1 &&
+		Number(remote.port) <= 65_535
+		? {
+				host: remote.host as string,
+				port: remote.port as number,
+				user: remote.user as string,
+			}
+		: undefined;
+}
+
+function parseStatus(value: unknown): BackendStatus | undefined {
+	const entry = asRecord(value);
+	const remote = parseRemote(entry?.remote);
+	if (
+		!entry ||
+		!isDureBackendProfileIdV1(entry.profileId) ||
+		remote === undefined
+	)
+		return undefined;
+	const base = { profileId: entry.profileId, remote };
+	switch (entry.kind) {
+		case "checking":
+		case "unreachable":
+			return { ...base, kind: entry.kind };
+		case "outdated":
+			return (entry.reason === "features" || entry.reason === "fix") &&
+				(entry.version === null || release(entry.version))
+				? {
+						...base,
+						kind: "outdated",
+						reason: entry.reason,
+						version: entry.version,
+					}
+				: undefined;
+		case "behind":
+		case "current":
+			return release(entry.version)
+				? { ...base, kind: entry.kind, version: entry.version }
+				: undefined;
+		default:
+			return undefined;
+	}
+}
+
+/** Statuses another window published, or undefined unless all of them read
+ * whole. */
+export function parseBackendStatuses(
+	payload: unknown,
+): BackendStatus[] | undefined {
+	if (!Array.isArray(payload) || payload.length > MAX_BACKENDS)
+		return undefined;
+	const statuses = payload.map(parseStatus);
+	return statuses.every((status) => status !== undefined)
+		? (statuses as BackendStatus[])
+		: undefined;
 }

@@ -38,10 +38,21 @@ function capabilityList(value: unknown): readonly string[] | undefined {
 		: undefined;
 }
 
+/** The catalog, read once more when the CLI replaced it during the read. */
+async function readProfileCatalog(): Promise<unknown> {
+	try {
+		return await invoke("dure_backend_profiles");
+	} catch (error) {
+		if (asRecord(error)?.code !== "backend_transport_profile_changed")
+			throw error;
+		return invoke("dure_backend_profiles");
+	}
+}
+
 export async function listDureBackendProfiles(): Promise<
 	DureBackendProfileSummary[]
 > {
-	const result = asRecord(await invoke("dure_backend_profiles"));
+	const result = asRecord(await readProfileCatalog());
 	if (result?.schemaVersion !== 1 || !Array.isArray(result.profiles))
 		throw new Error("backend_profiles_response_invalid");
 	return result.profiles.map((value: unknown) => {

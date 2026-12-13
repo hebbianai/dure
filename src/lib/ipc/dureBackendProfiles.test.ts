@@ -138,6 +138,24 @@ describe("listDureBackendProfiles", () => {
 		await expect(listDureBackendProfiles()).resolves.toEqual([entry]);
 	});
 
+	it("reads the catalog again when the CLI replaced it during the read", async () => {
+		vi.mocked(invoke)
+			.mockRejectedValueOnce({
+				code: "backend_transport_profile_changed",
+				message: "the backend profile catalog changed while it was read",
+			})
+			.mockResolvedValueOnce({ schemaVersion: 1, profiles: [entry] });
+		await expect(listDureBackendProfiles()).resolves.toEqual([entry]);
+
+		vi.mocked(invoke).mockRejectedValueOnce({
+			code: "backend_transport_profile_unavailable",
+			message: "missing",
+		});
+		await expect(listDureBackendProfiles()).rejects.toMatchObject({
+			code: "backend_transport_profile_unavailable",
+		});
+	});
+
 	it("refuses a list that does not say it", async () => {
 		for (const broken of [
 			{ ...entry, missingCapabilities: undefined },

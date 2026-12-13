@@ -89,7 +89,7 @@ describe("observeDureBackendRelease", () => {
 		}
 	});
 
-	it("does not guess when the backend refused or answered oddly", async () => {
+	it("does not call a backend unreachable when it answered oddly or this computer refused", async () => {
 		const otherCapability = vi.fn(async () => {
 			throw {
 				code: "backend_transport_capability_missing",
@@ -97,13 +97,26 @@ describe("observeDureBackendRelease", () => {
 				details: { capability: "backend.persistent_connection.v1" },
 			};
 		});
-		const recovering = vi.fn(async () => {
-			throw { code: "recovering", message: "switching generations" };
+		const refusals = [
+			"recovering",
+			"backend_transport_handshake_mismatch",
+			"backend_transport_malformed_response",
+			"backend_transport_queue_timeout",
+			"backend_transport_profile_changed",
+		].map((code) =>
+			vi.fn(async () => {
+				throw { code, message: "refused" };
+			}),
+		);
+		// A route that could not be read, with no code of its own.
+		const noCode = vi.fn(async () => {
+			throw new Error("route");
 		});
 
 		for (const invoke of [
 			otherCapability,
-			recovering,
+			...refusals,
+			noCode,
 			answering({ schemaVersion: 1, version: "0.2" }),
 			answering({ schemaVersion: 1, version: "0.2.63", extra: true }),
 			answering({ schemaVersion: 1 }),

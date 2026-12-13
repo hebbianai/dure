@@ -4,6 +4,7 @@ import type { ObservedBackend } from "@/lib/platform/backendReleaseWatch";
 import {
 	backendStatus,
 	MINIMUM_BACKEND_RELEASE,
+	parseBackendStatuses,
 } from "@/lib/platform/backendStatus";
 import { testDureBackendProfile } from "@/test/dureBackendRouteFixtures";
 
@@ -36,6 +37,14 @@ describe("backendStatus", () => {
 		}
 	});
 
+	it("is never outdated on a newer release, whatever it lacks", () => {
+		for (const profile of [LACKS, { protocolSupported: false }]) {
+			expect(
+				backendStatus(observed(reported("0.2.120"), profile), APP),
+			).toMatchObject({ kind: "current", version: "0.2.120" });
+		}
+	});
+
 	it("only has an update available when it is behind yet lacks nothing", () => {
 		for (const version of ["0.2.116", "0.2.100", MINIMUM_BACKEND_RELEASE]) {
 			expect(backendStatus(observed(reported(version)), APP)).toMatchObject({
@@ -45,7 +54,7 @@ describe("backendStatus", () => {
 		}
 	});
 
-	it("is outdated when it lacks something the app asks for, at any release", () => {
+	it("is outdated when it lacks something the app asks for, at an older or unknown release", () => {
 		for (const observation of [
 			reported("0.2.116"),
 			reported("0.2.63"),
@@ -59,7 +68,10 @@ describe("backendStatus", () => {
 			});
 		}
 		expect(
-			backendStatus(observed(reported(APP), { protocolSupported: false }), APP),
+			backendStatus(
+				observed(reported("0.2.116"), { protocolSupported: false }),
+				APP,
+			),
 		).toMatchObject({ kind: "outdated", reason: "features" });
 	});
 
@@ -85,5 +97,43 @@ describe("backendStatus", () => {
 		expect(backendStatus(observed({ state: "unknown" }), APP)).toMatchObject({
 			kind: "checking",
 		});
+	});
+});
+
+describe("parseBackendStatuses", () => {
+	const statuses = [
+		{
+			profileId: "a",
+			remote: REMOTE,
+			kind: "outdated",
+			reason: "fix",
+			version: "0.2.94",
+		},
+		{ profileId: "b", remote: null, kind: "unreachable" },
+		{ profileId: "c", remote: REMOTE, kind: "behind", version: "0.2.110" },
+		{
+			profileId: "d",
+			remote: REMOTE,
+			kind: "outdated",
+			reason: "features",
+			version: null,
+		},
+	];
+
+	it("reads statuses another window published", () => {
+		expect(parseBackendStatuses(structuredClone(statuses))).toEqual(statuses);
+	});
+
+	it("refuses a list with one status it can't read whole", () => {
+		for (const broken of [
+			{ profileId: "a", remote: REMOTE, kind: "outdated", version: "0.2.94" },
+			{ profileId: "a", remote: REMOTE, kind: "behind", version: null },
+			{ profileId: "a", remote: { ...REMOTE, port: 0 }, kind: "checking" },
+			{ profileId: "", remote: REMOTE, kind: "checking" },
+			{ profileId: "a", remote: REMOTE, kind: "gone" },
+		]) {
+			expect(parseBackendStatuses([...statuses, broken])).toBeUndefined();
+		}
+		expect(parseBackendStatuses({})).toBeUndefined();
 	});
 });

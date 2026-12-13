@@ -46,11 +46,13 @@ export function BackendsPage() {
 	);
 }
 
-/** What to do about a backend, and whether its update steps apply. */
+/** What to do about a backend, and the label of its link to the update
+ * steps, which also say how to add a backend's profile again. */
 function nextStep(
 	backend: BackendStatus,
 	appVersion: string | undefined,
-): { readonly text: string; readonly update: boolean } | null {
+): { readonly text: string; readonly link?: string } | null {
+	const update = t("settings.backends.updateSteps");
 	switch (backend.kind) {
 		case "outdated":
 			return {
@@ -60,15 +62,18 @@ function nextStep(
 								minimum: MINIMUM_BACKEND_RELEASE,
 							})
 						: t("settings.backends.next.features"),
-				update: true,
+				link: update,
 			};
 		case "behind":
 			return {
 				text: t("settings.backends.next.behind", { app: appVersion ?? "" }),
-				update: true,
+				link: update,
 			};
 		case "unreachable":
-			return { text: t("settings.backends.next.unreachable"), update: false };
+			return {
+				text: t("settings.backends.next.unreachable"),
+				link: t("settings.backends.addAgainSteps"),
+			};
 		default:
 			return null;
 	}
@@ -106,7 +111,7 @@ function BackendRow({
 						{step && (
 							<span>
 								{step.text}
-								{step.update && (
+								{step.link && (
 									<>
 										{" "}
 										<button
@@ -121,7 +126,7 @@ function BackendRow({
 												)
 											}
 										>
-											{t("settings.backends.updateSteps")}
+											{step.link}
 										</button>
 									</>
 								)}
