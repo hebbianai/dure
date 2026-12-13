@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { memberTree, membersShown, subtreeStates } from "@/lib/team/memberTree";
+import { memberTree, membersLeftOut, membersShown, subtreeStates } from "@/lib/team/memberTree";
 import type { TeamAgent, TeamPrincipal } from "@/lib/team/teamModel";
 
 const person = (id: string, name: string): TeamPrincipal => ({
@@ -79,6 +79,37 @@ describe("membersShown", () => {
 		expect(membersShown(snapshot(["mina", "ray", "lead", "mina"]), "c")).toEqual({ count: 3, more: false });
 		expect(membersShown(snapshot(["mina", "ray"], true), "c")).toEqual({ count: 2, more: true });
 		expect(membersShown(snapshot(["mina", "zed"]), "c")).toEqual({ count: 1, more: true });
-		expect(membersShown(snapshot([]), "other")).toEqual({ count: 0, more: false });
+	});
+
+	it("says what the list leaves out once the people are read, named or not", () => {
+		const snapshot = (members: string[], more = false, people = ["mina"]) => ({
+			directory,
+			members: new Map([["c", members]]),
+			moreMembers: new Set(more ? ["c"] : []),
+			organizationMembers: new Map([["o", people]]),
+		});
+		expect(membersLeftOut(snapshot(["mina", "ray"]), "o", "c")).toBeUndefined();
+		expect(membersLeftOut(snapshot(["zed"]), "o", "c")).toBe("unnamed");
+		expect(membersLeftOut(snapshot(["mina", "zed"], true), "o", "c")).toBe("page");
+		expect(membersLeftOut(snapshot([], true), "o", "c")).toBe("page");
+		expect(membersLeftOut(snapshot(["zed"], true, []), "o", "c")).toBeUndefined();
+		expect(membersLeftOut(snapshot(["mina"]), "o", "other")).toBeUndefined();
+	});
+
+	it("gives no count until the members are read and someone among them can be named", () => {
+		const snapshot = (known: typeof directory, more = false) => ({
+			directory: known,
+			members: new Map([["c", ["mina", "ray"]]]),
+			moreMembers: new Set(more ? ["c"] : []),
+		});
+		expect(membersShown(snapshot(directory), "other")).toBeUndefined();
+		// The members came before the people who say their names.
+		expect(membersShown(snapshot(new Map()), "c")).toBeUndefined();
+		expect(membersShown(snapshot(new Map(), true), "c")).toBeUndefined();
+		expect(membersShown(snapshot(directory), "c")).toEqual({ count: 2, more: false });
+		// A host's page may list nobody and go on.
+		const empty = { directory, members: new Map([["c", []]]) };
+		expect(membersShown({ ...empty, moreMembers: new Set(["c"]) }, "c")).toBeUndefined();
+		expect(membersShown(empty, "c")).toEqual({ count: 0, more: false });
 	});
 });

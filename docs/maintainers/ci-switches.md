@@ -1,6 +1,6 @@
 # CI switches
 
-Two parts of the CI can be switched off at once, without a merge. Use them when
+Three parts of the CI can be switched off at once, without a merge. Use them when
 the part misbehaves: a revert would have to pass the same checks, and for the
 first one it would wait in the very line it is meant to repair. They need write
 access; the decision is the lead's or a maintainer's.
@@ -38,6 +38,29 @@ To see why runs wait, look for the job `Hosted macOS turn / Wait for its turn` t
 is running, not pending. There is one at the front of each line: the ordinary one,
 the one for urgent pull requests, and a second ordinary one while more than 80
 runs wait. Its log names the run it waits for at every look.
+
+## Leaving macOS checks to the merge queue
+
+Pull requests leave their macOS checks to the merge queue, and the Windows
+installer to the nightly build, unless they touch what needs them
+([rule](../../CONTRIBUTING.md#checks-and-review)). While the repository has the
+label `ci: macos on every pull request`, every pull request runs both itself
+again.
+
+```sh
+# off: every pull request runs its macOS checks itself
+gh label create "ci: macos on every pull request" --repo hebbianai/dure \
+  --description "While it exists, pull requests run their macOS checks themselves (docs/maintainers/ci-switches.md)"
+# on again
+gh label delete "ci: macos on every pull request" --repo hebbianai/dure --yes
+```
+
+Runs read it when they start, so it counts for the next push, or for a rerun of
+all jobs. The merge queue and `main` run every check either way. If GitHub can't
+be read, a pull request runs its macOS checks itself.
+
+Go back to the old rule when real macOS failures take more than one in twenty
+entries out of the queue within a week.
 
 ## Cancelling the runs of replaced merge queue entries
 

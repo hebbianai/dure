@@ -41,9 +41,10 @@ function ConversationHeader({
 	const { snapshot } = useTeamChannels();
 	const { conversation } = listed;
 	const partner = dmPartner(snapshot, conversation);
-	// The members the list shows, and "+" while there are more: "50+".
+	// The members the list shows, and "+" while there are more: "50+". No
+	// number until they and the people who say their names are read.
 	const shown = membersShown(snapshot, conversation.id);
-	const members = `${shown.count}${shown.more ? "+" : ""}`;
+	const members = shown && `${shown.count}${shown.more ? "+" : ""}`;
 	const Glyph = conversation.visibility === "private" ? Lock : Hash;
 	const detail =
 		partner?.kind === "agent"
@@ -64,9 +65,9 @@ function ConversationHeader({
 			{detail && <span className="min-w-0 truncate text-meta text-muted-foreground">{detail}</span>}
 			{conversation.kind === "channel" && (
 				<ToolbarControl
-					label={t("team.members.show", { count: members })}
+					label={members ? t("team.members.show", { count: members }) : t("team.members.title")}
 					icon={<Users aria-hidden="true" className="size-3.5" />}
-					status={<span className="tabular-nums">{members}</span>}
+					status={members && <span className="tabular-nums">{members}</span>}
 					aria-pressed={membersOpen}
 					className={cn("ml-auto text-meta", membersOpen && "bg-glass-tint-selected text-foreground")}
 					onClick={(event) => onToggleMembers(event.currentTarget)}

@@ -13,7 +13,6 @@ export const workEnglishTranslations: Record<string, string> = {
 	"work.detail.label": "Agent details",
 	"work.detail.empty": "Select an agent to see it here.",
 	"work.detail.showInSpace": "Show in Space",
-	"work.detail.openLargeWindow": "Open in a large window",
 	"work.detail.managers": "Managed by",
 	"work.detail.alsoManagedBy": "Also managed by",
 	"work.detail.relationSource.personChosen": "you put it there",

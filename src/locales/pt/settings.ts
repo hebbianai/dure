@@ -508,7 +508,6 @@ export const settings: Record<string, string> = {
 	"settings.general.defaultProvider.title": "Agente padrão",
 	"settings.general.defaultProvider.desc": "Com qual agente um novo painel começa. Auto escolhe o primeiro provedor instalado.",
 	"settings.general.defaultProvider.auto": "Automático",
-	"settings.language.korean": "한국어",
 	"settings.shortcuts.unassign": "Remover atribuição",
 	"settings.providers.wiring.notApplicable": "Não aplicável",
 	"settings.permissions.notAllowed": "Não permitido",

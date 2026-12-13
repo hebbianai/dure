@@ -21,7 +21,7 @@ const CONVERSATION_WRITER_CONFLICT = "hmux_managed_conversation_writer_conflict"
  * rooted at `worktreePath`: the folder the conversation started in. */
 export async function collectRunConversationResume({
   conversationId, providerId, projectId, projectPath, worktreePath, agentName, account, idempotencyKey,
-  confirmRestart, backend, descriptor, requestBackend = performBackendProfileRequest,
+  confirmRestart, backend, resolveAppBackend, descriptor, requestBackend = performBackendProfileRequest,
   resolveAccount = resolveAgentRunAccount,
 }) {
   const requestId = idempotencyKey ?? `resume-${randomUUID().replaceAll("-", "").slice(0, 12)}`;
@@ -34,7 +34,7 @@ export async function collectRunConversationResume({
   let executionProfile;
   try {
     executionProfile = await resolveAccount({ descriptor, providerId, backendProfileId: backend.profile.id,
-      account, backend, requestBackend });
+      account, backend, resolveAppBackend, requestBackend });
   } catch (error) {
     return failure({ code: error?.code ?? "agent_launch_account_unavailable", message: error?.message });
   }
