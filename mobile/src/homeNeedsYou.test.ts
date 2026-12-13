@@ -438,6 +438,40 @@ describe("the Needs you section on home", () => {
 		}
 	});
 
+	it("says what a card that takes Allow once leaves to the terminal, on a line that opens it", () => {
+		vi.useFakeTimers();
+		const asks = (toolName: string, summary: string) =>
+			session("asks", "blocked", {
+				presentation: {
+					approval: {
+						...approval,
+						request: { ...approval.request, toolName, summary, whole: undefined },
+					},
+				},
+			});
+		for (const [toolName, summary, key] of [
+			["Write", "/tmp/a.ts", "chat.approval.unshown.file_change"],
+			["WebFetch", "https://example.com", "chat.approval.unshown.other"],
+		]) {
+			const { open, openTerminal, answerApproval } = draw([asks(toolName, summary)]);
+			const card = document.querySelector(".needs-you__card")!;
+			// Read before the answers; Open still leads to the agent.
+			expect([...card.querySelectorAll("button")].map((button) => button.textContent)).toEqual([
+				t(key),
+				t("home.needsYou.open"),
+				t("home.needsYou.deny"),
+				t("home.needsYou.approve"),
+			]);
+			// The answers are held while the card is new; the line answers nothing.
+			expect(buttonIn(card, t("home.needsYou.approve")).disabled).toBe(true);
+			expect(buttonIn(card, t(key)).disabled).toBe(false);
+			buttonIn(card, t(key)).click();
+			expect(openTerminal.mock.calls.map(([source]) => source.session.session_id)).toEqual(["asks"]);
+			expect(open).not.toHaveBeenCalled();
+			expect(answerApproval).not.toHaveBeenCalled();
+		}
+	});
+
 	it("says a dialog is open in the agent's terminal and opens it instead of replying", () => {
 		draw([session("dialog", "input", { presentation: { terminalDialog: true } })]);
 		const card = document.querySelector(".needs-you__card")!;
