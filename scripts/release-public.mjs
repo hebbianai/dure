@@ -170,7 +170,14 @@ function admission(source, current) {
     return JSON.parse(fs.readFileSync(path.join(directory, "selection.json")));
   };
   const published = publishedReleaseFloor({
-    api, readSelection, repository: RELEASE_REPOSITORY, sourceSha: source, log,
+    api: (route) => api(route, { absent: true }),
+    readSelection,
+    repository: RELEASE_REPOSITORY,
+    sourceSha: source,
+    workflowSha: process.env.GITHUB_SHA,
+    // The version step runs after the long verification: wait out more of a GitHub outage.
+    attempts: command === "version" ? 6 : 3,
+    log,
   });
   return environmentReleaseAdmission(process.env, source, current, published);
 }

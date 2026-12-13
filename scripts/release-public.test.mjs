@@ -590,6 +590,13 @@ describe("the next version follows the newest published release (#1598)", () => 
       event: "workflow_dispatch",
       head_branch: "main",
       head_sha: proof(version).workflowSha,
+      actor: { login: "release-admin" },
+      triggering_actor: { login: "release-admin" },
+    },
+    // That run's workflow is in the history of the main this release runs from.
+    [`repos/hebbianai/dure/compare/${proof(version).workflowSha}...${value.env.GITHUB_SHA}`]: { status: "ahead" },
+    "repos/hebbianai/dure/actions/runs/4242/jobs?per_page=100": {
+      jobs: [{ name: "version", conclusion: "success" }],
     },
     [`repos/hebbianai/dure/git/ref/tags/v${version}`]: {
       object: { type: "commit", sha: proof(version).tagSha },

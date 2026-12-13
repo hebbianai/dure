@@ -16,7 +16,6 @@ import {
 import { normalizeFullCommitSha } from "./release-gate.mjs";
 
 const PAGE = 100;
-const ATTEMPTS = 3;
 
 const parts = (tag) => tag.slice(1).split(".").map(BigInt);
 function newer(left, right) {
@@ -35,14 +34,16 @@ export function newestPublishedRelease(releases) {
     if (!newest || newer(release.tag_name, newest.tag_name)) newest = release;
   }
   if (!newest) return null;
-  if (!parts(newest.tag_name).every((value) => value <= BigInt(Number.MAX_SAFE_INTEGER)))
+  // The next version adds one to a part, which must stay a safe integer too.
+  if (!parts(newest.tag_name).every((value) => value < BigInt(Number.MAX_SAFE_INTEGER)))
     return { release: newest, refused: "its tag is not a release version" };
   return { release: newest };
 }
 
-/** Why a published release may not be followed, or null when it may. Each
- * read throws when GitHub cannot answer. */
-function refusal(release, sourceSha, { read, readSelection, repository }) {
+/** Why a published release may not be followed, or null when it may. `read`
+ * answers null for a route GitHub says is absent, which fails that check, and
+ * throws when GitHub cannot answer. */
+function refusal(release, { read, readSelection, repository, sourceSha, workflowSha }) {
   const tag = release.tag_name;
   let proof;
   try {
@@ -59,6 +60,22 @@ function refusal(release, sourceSha, { read, readSelection, repository }) {
     run.head_sha !== proof.workflowSha
   )
     return "its run is not a release.yml dispatch on main";
+  // A run's branch name alone can be a tag's: its workflow commit must be in
+  // the history of the protected main this release runs from.
+  const workflow = read(`repos/${repository}/compare/${proof.workflowSha}...${workflowSha}`);
+  if (!["ahead", "identical"].includes(workflow?.status))
+    return "its run's workflow is not in protected main's history";
+  for (const actor of new Set([run.actor?.login, run.triggering_actor?.login])) {
+    const permission =
+      typeof actor === "string" && /^[a-z\d-]+$/i.test(actor)
+        ? read(`repos/${repository}/collaborators/${actor}/permission`)
+        : null;
+    if (permission?.permission !== "admin") return "its run was not started by an administrator";
+  }
+  const jobs = read(`repos/${repository}/actions/runs/${proof.runId}/jobs?per_page=100`)?.jobs;
+  const versionJobs = Array.isArray(jobs) ? jobs.filter((job) => job?.name === "version") : [];
+  if (versionJobs.length !== 1 || versionJobs[0].conclusion !== "success")
+    return "its run did not finish its version step";
   // Only that run's protected source job writes this record, after admitting
   // an administrator's dispatch, and it names the tag the run was made for.
   const selection = readSelection(proof.runId);
@@ -84,14 +101,14 @@ function refusal(release, sourceSha, { read, readSelection, repository }) {
   return null;
 }
 
-function retried(reader, wait) {
+function retried(reader, wait, attempts) {
   return (argument) => {
     for (let attempt = 1; ; attempt++) {
       try {
         return reader(argument);
       } catch (error) {
-        if (attempt === ATTEMPTS) throw error;
-        wait(2000 * attempt);
+        if (attempt >= attempts) throw error;
+        wait(5000 * attempt);
       }
     }
   };
@@ -103,21 +120,26 @@ function sleep(milliseconds) {
 
 /**
  * The version of the newest published release that the next version may follow,
- * or null. `api(route)` reads GitHub's REST API, `readSelection(runId)` a release
- * run's release-selection record; both throw when GitHub cannot answer, and are
- * tried three times. `log` receives why a published release was not followed.
+ * or null. `api(route)` reads GitHub's REST API and answers null for an absent
+ * route; `readSelection(runId)` reads a release run's release-selection record.
+ * Both throw when GitHub cannot answer, and each read is tried `attempts` times.
+ * `workflowSha` is the protected main commit this release runs from. `log`
+ * receives why a published release was not followed.
  */
 export function publishedReleaseFloor({
   api,
   readSelection,
   repository,
   sourceSha,
+  workflowSha,
+  attempts = 3,
   log = () => {},
   wait = sleep,
 }) {
-  const read = retried(api, wait);
+  const read = retried(api, wait, attempts);
   try {
     normalizeFullCommitSha(sourceSha);
+    normalizeFullCommitSha(workflowSha);
     const releases = [];
     for (let page = 1; ; page++) {
       const entries = read(`repos/${repository}/releases?per_page=${PAGE}&page=${page}`);
@@ -130,7 +152,13 @@ export function publishedReleaseFloor({
     if (!newest) return null;
     const why =
       newest.refused ??
-      refusal(newest.release, sourceSha, { read, readSelection: retried(readSelection, wait), repository });
+      refusal(newest.release, {
+        read,
+        readSelection: retried(readSelection, wait, attempts),
+        repository,
+        sourceSha,
+        workflowSha,
+      });
     if (why === null) return newest.release.tag_name.slice(1);
     log(`not following the newest published release ${newest.release.tag_name}: ${why}`);
   } catch (error) {

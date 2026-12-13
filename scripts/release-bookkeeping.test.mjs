@@ -247,6 +247,7 @@ const quiet = (input, remote, options = {}) => ({
 	regenerateLocks: () => {
 		throw new Error("Cargo must not run");
 	},
+	publishedReleaseTags: () => [],
 	log: () => {},
 	...options,
 });
@@ -273,7 +274,7 @@ test("the CLI dry run reports the reserved transition without writing", () => {
 	expect(git(input.root, "status", "--porcelain")).toBe("");
 });
 
-test("the CLI counts a release between only when the canonical repository has its tag (#1598)", () => {
+test("the CLI counts a release between only when its release is published and tagged in the canonical repository (#1598)", () => {
 	// v0.2.6 stepped from the published v0.2.5, whose bookkeeping main lacked.
 	const input = fixture({ version: "0.2.6", between: "0.2.5" });
 	const remote = reserve(input);
@@ -281,13 +282,27 @@ test("the CLI counts a release between only when the canonical repository has it
 	expect(() => runReleaseBookkeeping([input.tag], quiet(input, remote))).toThrow(
 		"release_bookkeeping_transition_invalid",
 	);
-	// Tagged only in the canonical repository: one, though this checkout lacks it.
+	// Tagged in the canonical repository, but its release is not published:
+	// a release that failed after tagging, or a draft, was never one.
 	git(input.root, "push", remote, "refs/tags/v0.2.5");
 	git(input.root, "tag", "--delete", "v0.2.5");
-	expect(runReleaseBookkeeping([input.tag], quiet(input, remote))).toMatchObject({
+	expect(() => runReleaseBookkeeping([input.tag], quiet(input, remote))).toThrow(
+		"release_bookkeeping_transition_invalid",
+	);
+	// Published, and tagged in the canonical repository: one, though this checkout lacks the tag.
+	const published = quiet(input, remote, { publishedReleaseTags: () => ["v0.2.4", "v0.2.5"] });
+	expect(runReleaseBookkeeping([input.tag], published)).toMatchObject({
 		currentVersion: "0.2.4",
 		version: "0.2.6",
 	});
+	// Published, but with no tag in the canonical repository: none.
+	const untagged = fixture({ version: "0.2.6" });
+	expect(() =>
+		runReleaseBookkeeping(
+			[untagged.tag],
+			quiet(untagged, reserve(untagged), { publishedReleaseTags: () => ["v0.2.5"] }),
+		),
+	).toThrow("release_bookkeeping_transition_invalid");
 });
 
 test("the CLI applies the nine files after Cargo accepts them unchanged, then has nothing left", () => {
