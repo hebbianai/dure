@@ -771,8 +771,20 @@ These commands need the Dure app running on this computer. Without it they
 fail with `client_unavailable`, or `client_request_failed` once the app has
 quit; `host add`, `backend install` and `profiles add` then say to open Dure or
 ask the person to, and an unknown host ID makes the last two name `host add`.
-No backend adds a host on its own. Adding a host connects to nothing and checks
-no host key; the first connection checks it, as described below.
+No backend adds a host on its own.
+
+`host add` also reads the key the server shows, with a handshake that logs in
+to nothing (a Host behind a jump host goes through it, which logs in to the
+jump host as any connection does), and `registration.trust` says what it found:
+`known` (ready), `unknown` (nothing on file for it), `changed` (another key is
+on file, or this one is revoked) or `unchecked` (the server or its route could
+not be reached; `advice` says why). `fingerprint` and `keyType` name the key.
+For `unknown` and `changed`, `command` is what the person runs once to check
+and accept it, and `advice` is the sentence to pass on to them. Never accept a
+host key yourself; a changed key is for whoever runs the server to explain.
+`profiles add` and `backend install` pin exactly the keys the app trusts for
+the Host, looked up as its connections look them up, and stop with the same
+advice when there are none.
 
 `host add` imports an SSH config alias or registers explicit connection fields
 through the same durable Host transaction as the GUI. It creates no session and
