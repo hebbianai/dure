@@ -682,7 +682,9 @@ impl TerminalReplay {
             activity,
             attention: AgentRuntimeAttention::None,
             background_work,
-            // What the answer let go on runs.
+            // Nothing proves that only scheduled prompts are left: what the
+            // answer let go on runs, and a turn cut short may have started
+            // work that no report named (`at_rest`).
             scheduled_only: false,
             ..AgentRuntimeObservation::of(current)
         };

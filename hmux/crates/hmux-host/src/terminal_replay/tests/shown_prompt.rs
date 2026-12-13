@@ -791,6 +791,46 @@ fn an_interrupted_turn_leaves_the_work_an_earlier_turn_left() {
     }
 }
 
+/// The last turn left only prompts scheduled to run later, so a stop may end
+/// the provider. A later turn ends with no turn to report (`INTERRUPTED`): the
+/// scheduled work stands, but that turn may have started work no report
+/// named. The provider is busy and no stop boundary until a turn's end proves
+/// again that only scheduled prompts are left.
+#[test]
+fn an_interrupted_turn_after_only_scheduled_work_is_no_stop_boundary() {
+    for (case, steps) in INTERRUPTED {
+        let mut replay = in_a_turn();
+        stop_with_only_scheduled_work(&mut replay, 3);
+        replay.ingest_output(DONE).unwrap();
+        assert!(replay.is_scheduled_work_stop_boundary(), "{case}");
+        replay
+            .apply_agent_state_report(event(4, working()))
+            .unwrap();
+        replay.ingest_output(WORKING).unwrap();
+        for step in steps {
+            step(&mut replay);
+        }
+        assert_asks_nothing(&replay, AgentRuntimeActivity::Working, case);
+        let state = replay.agent_runtime_state().unwrap();
+        assert!(
+            state.background_work && !state.scheduled_only,
+            "{case}: {state:?}"
+        );
+        assert!(!replay.is_scheduled_work_stop_boundary(), "{case}");
+        assert_eq!(admission(&replay), AgentPromptAdmission::Eligible, "{case}");
+
+        // The next turn's end proves it again.
+        let next = replay.report_causality.as_ref().unwrap().sequence + 1;
+        replay
+            .apply_agent_state_report(event(next, working()))
+            .unwrap();
+        replay.ingest_output(WORKING).unwrap();
+        stop_with_only_scheduled_work(&mut replay, next + 1);
+        replay.ingest_output(DONE).unwrap();
+        assert!(replay.is_scheduled_work_stop_boundary(), "{case}");
+    }
+}
+
 /// A turn the program finished is the provider's to report: until its Stop
 /// arrives the provider still works, so no sender's prompt lands before it.
 #[test]
