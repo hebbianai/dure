@@ -1,5 +1,5 @@
 import { splitDureSendHeader } from "@/lib/agents/dureSendHeader";
-import { promptLine } from "@/lib/agents/promptLine";
+import { promptLine, promptWords } from "@/lib/agents/promptLine";
 
 /** Whether a title is a message rather than a name. A name, from a person or
  * their provider, is one line without the `dure send` header. */
@@ -20,4 +20,33 @@ export function withReadableTitles<T extends { readonly title: string }>(
 			? { ...conversation, title: promptLine(title) || title }
 			: conversation;
 	});
+}
+
+/** A conversation with the last turns a list shows below its title. */
+export interface ShownConversation {
+	readonly title: string;
+	readonly recentTurns?: readonly {
+		readonly role: "user" | "agent";
+		readonly text: string;
+	}[];
+}
+
+/** Provider conversations with the turns shown below their titles in the
+ * words someone wrote: a message without its `dure send` header and the files
+ * attached to it, its lines kept for the turn that is opened. */
+export function withReadableTurns<T extends Pick<ShownConversation, "recentTurns">>(
+	conversations: readonly T[],
+): T[] {
+	return conversations.map((conversation) =>
+		conversation.recentTurns
+			? {
+					...conversation,
+					recentTurns: conversation.recentTurns.map((turn) =>
+						turn.role === "user"
+							? { ...turn, text: promptWords(turn.text) || turn.text }
+							: turn,
+					),
+				}
+			: conversation,
+	);
 }

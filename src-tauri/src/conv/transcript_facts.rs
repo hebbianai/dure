@@ -10,14 +10,17 @@
 use super::{
     claude_branch, claude_metadata, claude_session_settings, claude_turn, codex_branch,
     codex_interaction_kind, codex_is_subagent, codex_session_meta, codex_session_settings,
-    codex_subagent_reference, codex_turn, last_message_title_from_windows,
-    recent_turns_from_bounded_windows, record, remote_prefix_with_size, remote_record,
+    codex_subagent_reference, codex_turn, recent_turns_from_bounded_windows, record,
+    remote_prefix_with_size, remote_record,
     remote_suffix_with_size, Candidate, CodexSubagentReference, ConversationInteractionKind,
     ConversationTurnPreview, RemoteLocations, RemoteRecord, MAX_REMOTE_PREFIX_BYTES,
     MAX_REMOTE_SUFFIX_BYTES, MAX_SESSION_BYTES,
 };
 use crate::{
-    conv::{claude_session_title::named_title, stamped_cache::StampedCache},
+    conv::{
+        claude_session_title::named_title, message_title::last_message_title_from_windows,
+        stamped_cache::StampedCache,
+    },
     usage_cache::FileStamp,
 };
 use dure_provider_profile::transcript::{

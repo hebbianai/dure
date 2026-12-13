@@ -10,6 +10,9 @@ use serde_json::json;
 
 const TITLE: &str = "Fix the picker title";
 
+/// Dure's typed line that wakes an agent for its inbox.
+const WAKE: &str = "Dure inbox message: 02cd4ff143f1\nRead and acknowledge it with the installed dure-orchestration tools.";
+
 /// What Codex writes into user records itself, one record per prefix.
 fn codex_context() -> Vec<Value> {
     context_injection_prefixes("codex")
@@ -63,7 +66,7 @@ fn remote(home: &Path, cwd: &Path, provider: &str) -> Vec<Conversation> {
         .output()
         .unwrap();
     assert!(output.status.success());
-    serde_json::from_slice(&output.stdout).unwrap()
+    read_remote_list(provider, &String::from_utf8(output.stdout).unwrap()).unwrap()
 }
 
 #[test]
@@ -193,4 +196,78 @@ fn a_long_message_titles_its_conversation_alike_locally_and_over_ssh() {
     // Its lines stay apart for the app, and the header is whole.
     assert_eq!(listed[0].title.chars().count(), MAX_TITLE_CHARS);
     assert!(listed[0].title.starts_with("[dure send · from lead] Check the links.\n\n"));
+}
+
+/// What both readers title one conversation with these records.
+fn titles(provider: &str, records: &[Value]) -> [String; 2] {
+    let temporary = tempfile::tempdir().unwrap();
+    let home = temporary.path();
+    let cwd = home.join("workspace");
+    fs::create_dir_all(&cwd).unwrap();
+    let cwd_text = cwd.to_string_lossy().into_owned();
+    let meta = json!({"type": "session_meta", "payload": {"id": "one", "cwd": cwd_text}});
+    let (path, first) = match provider {
+        "claude" => (
+            home.join(".claude/projects")
+                .join(claude_project_key(&cwd_text))
+                .join("one.jsonl"),
+            None,
+        ),
+        _ => (
+            home.join(".codex/sessions/2026/12/02/rollout-one.jsonl"),
+            Some(meta),
+        ),
+    };
+    write(&path, &jsonl(first.into_iter().chain(records.iter().cloned())), "one");
+    [local, remote].map(|list| {
+        let [conversation] = list(home, &cwd, provider).try_into().unwrap();
+        conversation.title
+    })
+}
+
+#[test]
+fn both_readers_title_by_the_last_message_someone_wrote() {
+    let long = format!("Fix the picker title. {}", "Keep every word of it. ".repeat(100));
+    let pasted = format!("\n\n<pasted_content id=\"49de\">\n{TITLE}\n</pasted_content id=\"49de\">\n");
+    let claude = |text: &str| json!({"type": "user", "uuid": text, "message": {"content": text}});
+    let codex = |text: &str| {
+        json!({"type": "response_item", "payload": {"type": "message", "role": "user",
+            "content": [{"type": "input_text", "text": text}]}})
+    };
+    let steered = json!({"type": "attachment", "attachment": {"type": "queued_command",
+        "commandMode": "prompt", "prompt": TITLE, "origin": {"kind": "human"}}});
+    let skill = json!({"type": "user", "isMeta": true, "message": {"content": "A skill's words"}});
+    let finished = json!({"type": "user", "origin": {"kind": "task-notification"},
+        "message": {"content": "A background task finished"}});
+    let name = |kind: &str, field: &str, text: &str, id: &str| {
+        json!({"type": kind, field: text, "sessionId": id})
+    };
+    let names = vec![
+        name("custom-title", "customTitle", "Picker", "one"),
+        name("custom-title", "customTitle", "Another conversation", "two"),
+        name("custom-title", "customTitle", "  ", "one"),
+        name("ai-title", "aiTitle", "Generated", "one"),
+        claude(TITLE),
+    ];
+    let sent = "[dure send · from lead]\nFix the picker title\nand its tests";
+    for (provider, records, expected) in [
+        ("claude", vec![claude("First"), claude(TITLE), claude(WAKE)], TITLE),
+        ("claude", vec![claude("First"), claude(&pasted)], TITLE),
+        ("claude", vec![claude("First"), steered], TITLE),
+        ("claude", vec![claude(TITLE), skill, finished], TITLE),
+        ("claude", vec![claude("First"), claude(sent)], sent),
+        ("claude", names, "Picker"),
+        ("claude", vec![claude(WAKE)], "(Untitled)"),
+        ("codex", vec![codex("First"), codex(TITLE), codex(WAKE)], TITLE),
+        ("codex", vec![codex("First"), codex(sent)], sent),
+        ("codex", vec![codex(WAKE)], "Codex session"),
+    ] {
+        assert_eq!(titles(provider, &records), [expected, expected], "{provider}: {records:?}");
+    }
+    // A long message is cut to the same title on both sides.
+    for (provider, record) in [("claude", claude(&long)), ("codex", codex(&long))] {
+        let cut = clip(&long);
+        assert!(cut.len() < long.len());
+        assert_eq!(titles(provider, &[record]), [cut.clone(), cut], "{provider}");
+    }
 }

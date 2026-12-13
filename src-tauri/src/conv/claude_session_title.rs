@@ -1,6 +1,10 @@
-use super::{clip, user_text};
+use super::{clip, message_title::last_message_title_from_windows, user_text};
+use dure_provider_profile::transcript::claude_turn;
 use serde_json::Value;
 use std::{fs, path::Path};
+
+/// What a conversation with neither a name nor a message is called.
+pub(super) const UNTITLED: &str = "(Untitled)";
 
 /// Read provider-owned names from the existing bounded transcript windows.
 /// User names outrank generated names even when only the prefix has the rename.
@@ -38,37 +42,33 @@ pub(super) fn named_title(prefix: &str, suffix: Option<&str>, id: &str) -> Optio
     generated
 }
 
-/// Keep the first meaningful user UUID as the segment identity. An unnamed
-/// conversation retains the picker's latest-user-message title.
+/// A conversation's name, or without one the last message someone wrote.
+pub(super) fn title(content: &str, id: &str) -> Option<String> {
+    named_title(content, None, id)
+        .or_else(|| last_message_title_from_windows(Some(content), None, claude_turn))
+}
+
+/// The title of a conversation, and the first meaningful user UUID as the
+/// identity of the segments one conversation was copied into.
 pub(super) fn title_and_identity(path: &Path) -> (String, Option<String>) {
-    let mut identity = None;
-    let mut title = None;
-    if let Ok(content) = fs::read_to_string(path) {
-        for value in content
-            .lines()
-            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        {
-            if value.get("type").and_then(Value::as_str) != Some("user") {
-                continue;
-            }
-            if let Some(text) = user_text(&value) {
-                let text = text.trim();
-                if !text.is_empty() && !text.starts_with('<') && !text.starts_with("Caveat:") {
-                    if identity.is_none() {
-                        identity = value
-                            .get("uuid")
-                            .and_then(Value::as_str)
-                            .map(str::to_string);
-                    }
-                    title = Some(clip(text));
-                }
-            }
-        }
-        if let Some(id) = path.file_stem().and_then(|value| value.to_str()) {
-            title = named_title(&content, None, id).or(title);
-        }
-    }
-    (title.unwrap_or_else(|| "(Untitled)".into()), identity)
+    let content = fs::read_to_string(path).unwrap_or_default();
+    let identity = content
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|value| {
+            value.get("type").and_then(Value::as_str) == Some("user")
+                && user_text(value).is_some_and(|text| {
+                    let text = text.trim();
+                    !text.is_empty() && !text.starts_with('<') && !text.starts_with("Caveat:")
+                })
+        })
+        .find_map(|value| Some(value.get("uuid")?.as_str()?.to_owned()));
+    let id = path.file_stem().and_then(|value| value.to_str());
+    (
+        id.and_then(|id| title(&content, id))
+            .unwrap_or_else(|| UNTITLED.into()),
+        identity,
+    )
 }
 
 #[cfg(test)]

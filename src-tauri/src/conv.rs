@@ -9,9 +9,8 @@ use std::{
     time::{Duration, UNIX_EPOCH},
 };
 
-use dure_provider_profile::transcript::{
-    claude_project_key, codex_user_text, provider_context_injection, safe_id, text_content,
-};
+use dure_provider_profile::transcript::{claude_project_key, codex_turn, safe_id, text_content};
+use message_title::last_message_title_from_windows;
 use serde::{Deserialize, Serialize};
 
 use crate::login_shell::resolve_login_shell;
@@ -20,6 +19,7 @@ use crate::shell_words;
 mod claude_session_title;
 mod codex_rollout_files;
 mod codex_thread_index;
+mod message_title;
 #[cfg(all(test, unix))]
 mod picker_parity_tests;
 pub(crate) mod presentation_metadata;
@@ -90,6 +90,9 @@ fn path_mtime_secs(path: &Path) -> u64 {
         .map(|duration| duration.as_secs())
         .unwrap_or(0)
 }
+
+/// What a Codex conversation with neither a name nor a message is called.
+const UNNAMED_CODEX: &str = "Codex session";
 
 /// The most of a title the app gets. An unnamed conversation is titled by its
 /// last message as it was sent, lines and all: the app takes off the header
@@ -170,18 +173,6 @@ fn list_claude_from_root(cwd: &str, root: &Path) -> Vec<Conversation> {
     out
 }
 
-/// The person's latest message in a Codex rollout, as a title: Codex's own
-/// context in user records is left out.
-fn latest_codex_title(content: &str) -> Option<String> {
-    content
-        .lines()
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .filter_map(|value| codex_user_text(&value))
-        .filter(|text| !provider_context_injection(text))
-        .map(|text| clip(&text))
-        .rfind(|text| !text.is_empty())
-}
-
 /// 파일 끝쪽 max_bytes를 읽는다. 경계에서 잘린 앞부분의 불완전한 줄 하나는
 /// 버린다 — jsonl에서 완전한 레코드만 파싱되게.
 fn read_bounded_text_suffix(path: &Path, max_bytes: u64) -> Option<String> {
@@ -243,10 +234,12 @@ fn collect_codex(dir: &Path, cwd: &str, out: &mut Vec<(Conversation, Option<Stri
                 // 최근 발화는 파일 끝쪽에 있다 — 긴 rollout에서 접두 1MB만
                 // 보면 며칠 전 첫 질문이 제목이 된다. 꼬리에 사용자 발화가
                 // 없으면(짧은 파일은 꼬리=전체) 접두로 물러난다.
-                title: read_bounded_text_suffix(&p, MAX_SESSION_FILE_BYTES)
-                    .and_then(|tail| latest_codex_title(&tail))
-                    .or_else(|| latest_codex_title(&content))
-                    .unwrap_or_else(|| "Codex session".to_string()),
+                title: last_message_title_from_windows(
+                    Some(&content),
+                    read_bounded_text_suffix(&p, MAX_SESSION_FILE_BYTES).as_deref(),
+                    codex_turn,
+                )
+                .unwrap_or_else(|| UNNAMED_CODEX.to_string()),
                 mtime: mtime_secs(&e),
             },
             Some(id),
@@ -838,12 +831,12 @@ pub fn list(
     Ok(conversations)
 }
 
-const REMOTE_LIST_SCRIPT: &str = r##"import glob,hashlib,itertools,json,os,re,subprocess,sys,tempfile,urllib.parse,uuid
+const REMOTE_LIST_SCRIPT: &str = r##"import collections,glob,hashlib,itertools,json,os,re,subprocess,sys,tempfile,urllib.parse,uuid
 cwd=sys.argv[1]; prov=sys.argv[2]; home=os.path.expanduser("~"); profile=sys.argv[3] or None; claude_project=sys.argv[4]; out=[]
 profile_root=os.path.join(home,profile) if profile else None
 limit=1024*1024; safe_id=re.compile(r"^[A-Za-z0-9._:+-]{1,256}$")
-CODEX_TEXT_PARTS=__CODEX_TEXT_PARTS__; CODEX_CONTEXT_PREFIXES=__CODEX_CONTEXT_PREFIXES__
-def clip(value): return str(value).strip()[:__MAX_TITLE_CHARS__]
+TITLE=__MAX_TITLE_CHARS__; RECORD_TEXT=4096; TITLE_RECORDS=16
+def clip(value): return str(value).strip()[:TITLE]
 def same(left,right):
   return isinstance(left,str) and isinstance(right,str) and bool(left) and bool(right) and os.path.realpath(left)==os.path.realpath(right)
 def text(value):
@@ -853,24 +846,52 @@ def text(value):
     return joined if joined.strip() else None
   if isinstance(value,dict) and isinstance(value.get("text"),str): return value["text"]
   return None
-def codex_content_text(value):
-  if isinstance(value,str): return value if value.strip() else None
-  if isinstance(value,list):
-    joined="".join(part.get("text","") for part in value if isinstance(part,dict) and part.get("type") in CODEX_TEXT_PARTS and isinstance(part.get("text"),str))
-    return joined if joined.strip() else None
-  return None
-def codex_context_injection(value):
-  return value.lstrip().startswith(CODEX_CONTEXT_PREFIXES)
-def codex_user_text(value):
-  if not isinstance(value,dict): return None
-  payload=value.get("payload",value)
-  if not isinstance(payload,dict): return None
-  if payload.get("type")=="user_message" and isinstance(payload.get("message"),str): return payload["message"]
-  if payload.get("type")=="message" and payload.get("role")=="user": return codex_content_text(payload.get("content"))
-  return None
 def add(cid,title,mtime):
   if isinstance(cid,str) and safe_id.fullmatch(cid):
     out.append({"id":cid,"title":clip(title) or "(Untitled)","mtime":int(mtime)})
+# A conversation nobody named is titled by its last message. What tells a
+# message from what the provider or Dure wrote is decided where this answer is
+# read (`read_remote_list`), so the records go there as they are, only their
+# text cut: its names, and the first and the newest records that carry any.
+def short(value):
+  if isinstance(value,str): return value[:RECORD_TEXT]
+  if isinstance(value,list): return [dict(part,text=part["text"][:RECORD_TEXT]) for part in value if isinstance(part,dict) and isinstance(part.get("text"),str)]
+  return None
+def facts(value):
+  kept={key:entry[:TITLE] if isinstance(entry,str) else entry for key,entry in value.items() if entry is None or isinstance(entry,(bool,int,str))}
+  origin=value.get("origin")
+  return dict(kept,origin={"kind":origin.get("kind")}) if isinstance(origin,dict) else kept
+def add_records(cid,records,mtime):
+  if isinstance(cid,str) and safe_id.fullmatch(cid):
+    out.append({"id":cid,"records":records,"mtime":int(mtime)})
+def titling(file,wanted,reduce):
+  names={}; first=[]; newest=collections.deque(maxlen=TITLE_RECORDS)
+  with open(file,encoding="utf-8",errors="replace") as handle:
+    for line in handle:
+      if not any(mark in line for mark in wanted): continue
+      try: record=reduce(json.loads(line))
+      except Exception: record=None
+      if record is None: continue
+      if record.get("type") in CLAUDE_NAMES:
+        names[(record.get("sessionId"),)+tuple(key for key in ("customTitle","aiTitle") if str(record.get(key) or "").strip())]=record
+      elif first: newest.append(record)
+      else: first.append(record)
+  return list(names.values())+first+list(newest)
+CLAUDE_NAMES=("custom-title","ai-title","summary")
+def claude_record(value):
+  if value.get("type") in CLAUDE_NAMES: return facts(value)
+  if value.get("type")=="attachment" and isinstance(value.get("attachment"),dict):
+    held=value["attachment"]; prompt=short(held.get("prompt"))
+    return dict(facts(value),attachment=dict(facts(held),prompt=prompt)) if prompt else None
+  if value.get("type")!="user" or not isinstance(value.get("message"),dict): return None
+  content=short(value["message"].get("content"))
+  return dict(facts(value),message={"content":content}) if content else None
+def codex_record(value):
+  payload=value.get("payload")
+  if not isinstance(payload,dict): return None
+  if payload.get("type")=="user_message" and isinstance(payload.get("message"),str): return {"payload":{"type":"user_message","message":short(payload["message"])}}
+  content=short(payload.get("content")) if payload.get("type")=="message" and payload.get("role")=="user" else None
+  return {"payload":{"type":"message","role":"user","content":content}} if content else None
 def exact_uuid(value):
   try: return isinstance(value,str) and str(uuid.UUID(value)).lower()==value.lower()
   except Exception: return False
@@ -883,31 +904,14 @@ if prov=="codex":
       with open(file) as handle: first=handle.readline()
       metadata=json.loads(first)
       if not same(metadata.get("payload",{}).get("cwd",""),cwd): continue
-      title="Codex session"
-      with open(file) as handle:
-        for line in handle:
-          try:
-            found=codex_user_text(json.loads(line))
-            if found and not codex_context_injection(found): title=found; break
-          except Exception: pass
-      add(metadata.get("payload",{}).get("id"),title,os.path.getmtime(file))
+      add_records(metadata.get("payload",{}).get("id"),titling(file,('user_message','"user"'),codex_record),os.path.getmtime(file))
     except Exception: pass
 elif prov=="claude":
   root=profile_root or os.path.join(home,".claude")
   for file in itertools.islice(glob.iglob(os.path.join(root,"projects",claude_project,"*.jsonl")),200):
     try:
       if os.path.getsize(file)>limit: continue
-      title="(Untitled)"
-      with open(file) as handle:
-        for line in handle:
-          if '"type":"user"' not in line: continue
-          try:
-            value=json.loads(line)
-            if value.get("type")!="user": continue
-            found=text(value.get("message",{}).get("content"))
-            if found and not found.strip().startswith(("<","Caveat:")): title=found; break
-          except Exception: pass
-      add(os.path.basename(file)[:-6],title,os.path.getmtime(file))
+      add_records(os.path.basename(file)[:-6],titling(file,('"user"','queued_command','-title"','"summary"'),claude_record),os.path.getmtime(file))
     except Exception: pass
 elif prov=="gemini":
   base=os.environ.get("GEMINI_CLI_HOME") or home
@@ -1036,6 +1040,44 @@ for item in out:
 print(json.dumps(unique))
 "##;
 
+/// One conversation as the remote script answers it: titled, or with the
+/// records that title a Claude or Codex one.
+#[derive(Deserialize)]
+struct RemoteConversation {
+    id: String,
+    mtime: u64,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    records: Vec<Value>,
+}
+
+/// The conversations a host's script listed (`remote_list_command`), titled
+/// by the rules the local picker titles by.
+pub(crate) fn read_remote_list(provider: &str, output: &str) -> Result<Vec<Conversation>, String> {
+    let listed: Vec<RemoteConversation> = serde_json::from_str(output.trim())
+        .map_err(|error| format!("conversation list parse failed: {error}"))?;
+    let titled = |listed: RemoteConversation| {
+        let title = listed.title.unwrap_or_else(|| {
+            let records = listed.records.iter().map(Value::to_string);
+            let content = records.collect::<Vec<_>>().join("\n");
+            if provider == "codex" {
+                last_message_title_from_windows(Some(&content), None, codex_turn)
+                    .unwrap_or_else(|| UNNAMED_CODEX.to_string())
+            } else {
+                claude_session_title::title(&content, &listed.id)
+                    .unwrap_or_else(|| claude_session_title::UNTITLED.to_string())
+            }
+        });
+        Conversation {
+            id: listed.id,
+            title,
+            mtime: listed.mtime,
+        }
+    };
+    Ok(listed.into_iter().map(titled).collect())
+}
+
 pub fn remote_list_command(
     cwd: &str,
     provider: &str,
@@ -1048,8 +1090,7 @@ pub fn remote_list_command(
     Ok(format!(
         "python3 -c {} {} {} {} {} 2>/dev/null || echo '[]'",
         shell_words::quote(
-            &remote_provider_rules::with_provider_rules(REMOTE_LIST_SCRIPT)
-                .replace("__MAX_TITLE_CHARS__", &MAX_TITLE_CHARS.to_string())
+            &REMOTE_LIST_SCRIPT.replace("__MAX_TITLE_CHARS__", &MAX_TITLE_CHARS.to_string())
         ),
         shell_words::quote(cwd),
         shell_words::quote(provider),
@@ -1061,6 +1102,12 @@ pub fn remote_list_command(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What the app shows of a host's answer.
+    #[cfg(unix)]
+    fn remote_answer(provider: &str, output: &std::process::Output) -> Vec<Conversation> {
+        read_remote_list(provider, std::str::from_utf8(&output.stdout).unwrap()).unwrap()
+    }
 
     fn conversation(id: &str, mtime: u64) -> Conversation {
         Conversation {
@@ -1162,7 +1209,7 @@ mod tests {
             .env("HOME", temporary.path())
             .output()
             .unwrap();
-        let remote = serde_json::from_slice::<Vec<Conversation>>(&output.stdout).unwrap();
+        let remote = remote_answer("claude", &output);
         let ids = |conversations: &[Conversation]| {
             conversations
                 .iter()
@@ -1360,6 +1407,7 @@ fn codex_listing_skips_subagent_threads_and_merges_resumed_files() {
 
     #[test]
     fn codex_title_skips_injected_context_and_uses_the_first_user_request() {
+        let codex_title = |content: &str| last_message_title_from_windows(Some(content), None, codex_turn);
         let content = [
             serde_json::json!({
                 "type": "session_meta",
@@ -1409,12 +1457,12 @@ fn codex_listing_skips_subagent_threads_and_merges_resumed_files() {
         .join("\n");
 
         assert_eq!(
-            latest_codex_title(&content).as_deref(),
+            codex_title(&content).as_deref(),
             Some("Resume conversation without replacing the live pane")
         );
         // 주입 컨텍스트뿐이면 제목이 없다 — 호출부가 "codex 세션"으로 물러난다.
         assert_eq!(
-            latest_codex_title(
+            codex_title(
                 &serde_json::json!({
                     "type": "event_msg",
                     "payload": {
@@ -1433,7 +1481,7 @@ fn codex_listing_skips_subagent_threads_and_merges_resumed_files() {
         ]
         .map(|v| v.to_string())
         .join("\n");
-        assert_eq!(latest_codex_title(&two).as_deref(), Some("최근 질문"));
+        assert_eq!(codex_title(&two).as_deref(), Some("최근 질문"));
     }
 
     #[cfg(unix)]
@@ -1483,7 +1531,7 @@ fn codex_listing_skips_subagent_threads_and_merges_resumed_files() {
             .unwrap();
         assert!(output.status.success());
         assert_eq!(
-            serde_json::from_slice::<Vec<Conversation>>(&output.stdout).unwrap(),
+            remote_answer("codex", &output),
             vec![Conversation {
                 id: "selected".to_string(),
                 title: "selected".to_string(),
@@ -1536,8 +1584,7 @@ fn codex_listing_skips_subagent_threads_and_merges_resumed_files() {
             .output()
             .unwrap();
         assert!(output.status.success());
-        let conversations =
-            serde_json::from_slice::<Vec<Conversation>>(&output.stdout).unwrap();
+        let conversations = remote_answer("claude", &output);
         assert_eq!(conversations.len(), 1);
         assert_eq!(conversations[0].id, "selected");
         assert_eq!(conversations[0].title, "selected");
@@ -1882,7 +1929,7 @@ fn codex_listing_skips_subagent_threads_and_merges_resumed_files() {
             .unwrap();
         assert!(output.status.success());
         assert_eq!(
-            serde_json::from_slice::<Vec<Conversation>>(&output.stdout).unwrap(),
+            remote_answer("opencode", &output),
             vec![Conversation {
                 id: "ses_remote".to_string(),
                 title: "Remote OpenCode".to_string(),

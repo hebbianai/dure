@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { buildPromptWithAttachments } from "@/lib/agents/attachmentPrompt";
-import { withReadableTitles } from "@/lib/agents/conversationTitle";
+import {
+	withReadableTitles,
+	withReadableTurns,
+} from "@/lib/agents/conversationTitle";
 
 const titles = (...given: string[]) =>
 	withReadableTitles(given.map((title) => ({ title }))).map(({ title }) => title);
@@ -37,5 +40,32 @@ describe("withReadableTitles", () => {
 
 	it("keeps a title nothing would be left of", () => {
 		expect(titles("[dure send · from lead]")).toEqual(["[dure send · from lead]"]);
+	});
+});
+
+describe("withReadableTurns", () => {
+	it("shows a message's own words with its lines, and an answer as it is", () => {
+		const header = "[dure send · from lead] ";
+		const message = buildPromptWithAttachments(`${header}Check the links.\n\nThen the images.`, [
+			"/Users/me/.dure/chat-attachments/Screenshot.png",
+		]);
+		const answer = { role: "agent" as const, text: `${header}is what it said.` };
+		const [shown] = withReadableTurns([
+			{ id: "one", recentTurns: [{ role: "user" as const, text: message }, answer] },
+		]);
+		expect(shown).toEqual({
+			id: "one",
+			recentTurns: [
+				{ role: "user", text: "Check the links.\n\nThen the images." },
+				answer,
+			],
+		});
+	});
+
+	it("keeps a message nothing would be left of, and a conversation without turns", () => {
+		const bare = { recentTurns: [{ role: "user" as const, text: "[dure send · from lead]" }] };
+		const none: { id: string; recentTurns?: typeof bare.recentTurns } = { id: "two" };
+		expect(withReadableTurns([bare])).toEqual([bare]);
+		expect(withReadableTurns([none])).toEqual([none]);
 	});
 });
