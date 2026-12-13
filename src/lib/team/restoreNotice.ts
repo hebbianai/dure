@@ -25,7 +25,11 @@ const LOST_TEXT: Record<TeamLostChange["kind"], string> = {
 };
 
 export interface LostLine {
+	/** Unique in the list, for React. */
 	key: string;
+	/** The change itself, whatever its place in the list: what a question
+	 * about it stays on while the list changes. */
+	id: string;
 	/** Its sentence's key, with `values` for it. */
 	text: string;
 	values: { person: string; by: string };
@@ -41,6 +45,7 @@ export function lostLines(
 ): LostLine[] {
 	return restored.lost.map((lost, index) => ({
 		key: `${index}:${lost.kind}:${lost.person.principal}`,
+		id: `${lost.kind}:${lost.person.principal}`,
 		text: LOST_TEXT[lost.kind],
 		values: {
 			person: personLabel(lost.person),

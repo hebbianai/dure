@@ -105,6 +105,10 @@ interface Watching {
 /** How long to wait before reading again after a host that could not be
  * reached, doubling up to the longest. */
 const RETRY_MS = 1_000;
+/** How soon who is in is read again while this app gives a host that went
+ * back what it lost: its sender takes a turn every two seconds, and ends
+ * within a few minutes. */
+const SENDING_MS = 15_000;
 
 export interface TeamClientState {
 	/** Joined workspaces in the order the device lists them. */
@@ -115,7 +119,15 @@ export interface TeamClientState {
 
 export function createTeamClientStore(
 	client: TeamClient,
-	options: { retryMs?: number; busyMs?: number; readMarkMs?: number; visibility?: PageVisibility } = {},
+	options: {
+		retryMs?: number;
+		busyMs?: number;
+		readMarkMs?: number;
+		/** How soon who is in is read again while this app says it gives a
+		 * host that went back what it lost. */
+		sendingMs?: number;
+		visibility?: PageVisibility;
+	} = {},
 ) {
 	const retryMs = options.retryMs ?? RETRY_MS;
 	const busyMs = options.busyMs ?? BUSY_WAIT_MS;
@@ -135,6 +147,23 @@ export function createTeamClientStore(
 	const stopWatching = () => {
 		for (const watch of watching.values()) watch.stop();
 		watching.clear();
+		for (const timer of whileSending.values()) clearTimeout(timer);
+		whileSending.clear();
+	};
+	/** While this app gives a host that went back what it lost, who is in is
+	 * read again now and then: the giving can end with nothing the host's
+	 * log tells of, and the window would say it goes on. */
+	const whileSending = new Map<OrganizationId, ReturnType<typeof setTimeout>>();
+	const readAgainWhileSending = (organization: OrganizationId) => {
+		if (whileSending.has(organization) || !state.workspaces.get(organization)?.restored?.sending) return;
+		const mine = generation;
+		const timer = setTimeout(() => {
+			whileSending.delete(organization);
+			const watch = watching.get(organization);
+			if (mine !== generation || !watch || watch.stopped) return;
+			void people.changed(organization, () => mine === generation && !watch.stopped);
+		}, options.sendingMs ?? SENDING_MS);
+		whileSending.set(organization, timer);
 	};
 	const set = (next: TeamClientState) => {
 		state = next;
@@ -249,6 +278,7 @@ export function createTeamClientStore(
 					);
 			});
 			if (due) enqueue(organization, due);
+			if (asked.read === "people") readAgainWhileSending(organization);
 		}
 		return answer;
 	};

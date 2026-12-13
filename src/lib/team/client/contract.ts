@@ -533,6 +533,8 @@ function readLost(item: unknown): TeamLostChange | undefined {
 	const person = readNamed(doc?.person);
 	if (!doc || !person || !text(doc.kind) || !LOST_KINDS.has(doc.kind)) return undefined;
 	const by = readNamed(doc.by);
+	// Only a leave is its own person's: a removal or an admission says who.
+	if (!by && doc.kind !== "leave") return undefined;
 	return {
 		kind: doc.kind as TeamLostChange["kind"],
 		person,
@@ -543,10 +545,12 @@ function readLost(item: unknown): TeamLostChange | undefined {
 	};
 }
 
+const filled = (value: unknown): value is string => text(value) && value.length > 0;
+
 function readNamed(value: unknown): TeamNamed | undefined {
 	const doc = record(value);
-	if (!doc || !text(doc.principal) || !text(doc.handle)) return undefined;
-	return { principal: doc.principal, handle: doc.handle, ...(text(doc.name) ? { name: doc.name } : {}) };
+	if (!doc || !filled(doc.principal) || !filled(doc.handle)) return undefined;
+	return { principal: doc.principal, handle: doc.handle, ...(filled(doc.name) ? { name: doc.name } : {}) };
 }
 
 function readPerson(item: unknown): TeamPrincipal | undefined {

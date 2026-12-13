@@ -1439,6 +1439,37 @@ describe("a host that shows something else than this app held", () => {
 		expect(peopleReads).toBe(1);
 		store.stop();
 	});
+
+	it("reads who is in again now and then while it says it gives the host what it lost, and no more once it doesn't", async () => {
+		const host = createFakeTeamHost(seed());
+		let sending = true;
+		let peopleReads = 0;
+		const client: TeamClient = {
+			...host.client,
+			query: async (organization, query) => {
+				const answer = await host.client.query(organization, query);
+				if (!("answer" in answer) || answer.answer !== "people") return answer;
+				peopleReads += 1;
+				return { ...answer, restored: { lost: [], cannotTell: true, ...(sending ? { sending: true } : {}) } };
+			},
+		};
+		const store = createTeamClientStore(client, {
+			retryMs: 5,
+			busyMs: 1,
+			sendingMs: 10,
+			visibility: windowShown().visibility,
+		});
+		await store.start();
+		const organization = () => channelsSnapshot(store.getState(), "org-studio").organizations[0];
+		await vi.waitFor(() => expect(peopleReads).toBeGreaterThanOrEqual(3));
+		expect(organization().restored?.sending).toBe(true);
+		sending = false;
+		await vi.waitFor(() => expect(organization().restored?.sending).toBeUndefined());
+		const after = peopleReads;
+		await new Promise((done) => setTimeout(done, 60));
+		expect(peopleReads).toBe(after);
+		store.stop();
+	});
 });
 
 describe("reading the workspaces again", () => {

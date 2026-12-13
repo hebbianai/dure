@@ -69,9 +69,39 @@ describe("TeamRestoreNotice", () => {
 		expect(onInvite).toHaveBeenCalledTimes(1);
 		fireEvent.click(screen.getByRole("button", { name: t("team.restore.remove") }));
 		expect(onRemove).not.toHaveBeenCalled();
-		expect(text()).toContain(t("team.flows.settings.removeQuestion", { name: "Bo" }));
+		expect(text()).toContain(t("team.flows.settings.removeQuestion", { name: "Bo (@bo)" }));
 		fireEvent.click(screen.getByRole("button", { name: t("team.flows.settings.remove") }));
 		expect(onRemove).toHaveBeenCalledWith(bo, expect.any(Function));
+	});
+
+	it("keeps a question on its change while the list changes, and lets it go with the change", () => {
+		const props = {
+			outOfDate: false,
+			owner: true,
+			manages: true,
+			busy: false,
+			onRemove: vi.fn(),
+			onInvite: vi.fn(),
+		};
+		const { rerender } = render(<TeamRestoreNotice restored={restored} {...props} />);
+		fireEvent.click(screen.getByRole("button", { name: t("team.restore.remove") }));
+		const question = t("team.flows.settings.removeQuestion", { name: "Bo (@bo)" });
+		// A change before it is made again: the question stays on Bo's removal.
+		rerender(<TeamRestoreNotice restored={{ lost: restored.lost.slice(0) }} {...props} />);
+		rerender(<TeamRestoreNotice restored={{ lost: [restored.lost[2], restored.lost[0]] }} {...props} />);
+		expect(text()).toContain(question);
+		// Bo's removal is made again: the question goes, and nothing stays held.
+		rerender(<TeamRestoreNotice restored={{ lost: restored.lost.slice(1) }} {...props} />);
+		expect(text()).not.toContain(question);
+		expect(screen.getByRole("button", { name: t("team.restore.invite") }).hasAttribute("disabled")).toBe(false);
+	});
+
+	it("reads out only the heading when the notice comes, and ties each action to its row", () => {
+		shown({ owner: true, manages: true });
+		expect(screen.getAllByRole("status").map((each) => each.textContent)).toEqual([t("team.restore.heading")]);
+		const remove = screen.getByRole("button", { name: t("team.restore.remove") });
+		const row = document.getElementById(remove.getAttribute("aria-describedby") ?? "");
+		expect(row?.textContent).toBe(t("team.restore.removal", { by: "Ada", person: "Bo (@bo)" }));
 	});
 
 	it("offers nothing to an owner who doesn't manage the workspace from here, and doesn't send them to an owner", () => {

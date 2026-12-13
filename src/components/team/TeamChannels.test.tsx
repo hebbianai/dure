@@ -1017,10 +1017,10 @@ describe("the Channels view", () => {
 				restored: { lost: [{ kind: "leave", person: { principal: "prn-bo", handle: "bo" } }] },
 			},
 		});
-		const [notice] = said();
-		expect(notice).toContain(t("team.restore.heading"));
-		expect(notice).toContain(t("team.restore.leave", { person: "@bo" }));
-		expect(notice).not.toContain(t("team.host.members"));
+		// Only its heading is a live region; the rest is read where it is.
+		expect(said()).toEqual([t("team.restore.heading")]);
+		expect(screen.getByText(t("team.restore.leave", { person: "@bo" }))).toBeTruthy();
+		expect(screen.queryByText(t("team.host.members"))).toBeNull();
 	});
 
 	it("asks an owner to check, not to ask an owner", () => {

@@ -13,13 +13,25 @@ import type { TeamChannelsSnapshot } from "@/lib/team/teamModel";
 import { cn } from "@/lib/utils";
 
 /** One line that heads the Channels view, on the conversation header's size
- * and insets: the tone on the glyph, and at most one action. */
-export function TeamStrip({ slot, action, children }: { slot: string; action?: ReactNode; children: ReactNode }) {
+ * and insets: the tone on the glyph, and at most one action. `quiet` where
+ * only a part of it is a live region, so that a change elsewhere in it is
+ * not read out whole. */
+export function TeamStrip({
+	slot,
+	action,
+	quiet,
+	children,
+}: {
+	slot: string;
+	action?: ReactNode;
+	quiet?: true;
+	children: ReactNode;
+}) {
 	return (
 		<Alert
 			tone="warn"
 			surface="strip"
-			role="status"
+			role={quiet ? "group" : "status"}
 			data-slot={slot}
 			className="shrink-0 pt-1.5 pr-2 pl-4 text-xs"
 			action={action}
@@ -38,7 +50,7 @@ export function TeamHostNotice({ organization }: { organization: TeamChannelsSna
 	return (
 		<>
 			{organization.restored ? (
-				<RestoreNotice organization={organization} />
+				<RestoreNotice key={organization.id} organization={organization} />
 			) : (
 				organization.membershipConflict && (
 					<TeamStrip slot="team-host-members">{t(owner ? "team.host.membersOwner" : "team.host.members")}</TeamStrip>
@@ -62,7 +74,7 @@ function RestoreNotice({ organization }: { organization: TeamChannelsSnapshot["o
 		workspaceSettingsRows(flows.snapshot.workspaces, flows.snapshot.hosted).find((each) => each.id === organization.id);
 	if (!organization.restored) return null;
 	return (
-		<TeamStrip slot="team-host-restored">
+		<TeamStrip slot="team-host-restored" quiet>
 			<TeamRestoreNotice
 			restored={organization.restored}
 			outOfDate={organization.peopleOutOfDate === true}

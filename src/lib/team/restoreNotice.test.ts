@@ -33,18 +33,21 @@ describe("the restore notice", () => {
 		expect(lostLines(restored, true)).toEqual([
 			{
 				key: "0:removal:prn-bo",
+				id: "removal:prn-bo",
 				text: "team.restore.removal",
 				values: { person: "@bo", by: "Ada" },
 				action: { kind: "remove", person: bo },
 			},
 			{
 				key: "1:admission:prn-ada",
+				id: "admission:prn-ada",
 				text: "team.restore.admission",
 				values: { person: "Ada (@ada)", by: "@bo" },
 				action: { kind: "invite", person: ada },
 			},
 			{
 				key: "2:leave:prn-bo",
+				id: "leave:prn-bo",
 				text: "team.restore.leave",
 				values: { person: "@bo", by: "" },
 			},

@@ -1,9 +1,9 @@
-import { useState } from "react";
+import { useId, useState } from "react";
 import { TeamInlineNotice } from "@/components/team/TeamNotice";
 import { Button } from "@/components/ui/button";
 import { InlineConfirmRow } from "@/components/ui/inline-confirm";
 import { t } from "@/lib/i18n";
-import { byLabel, lostLines, tellsAnOwnerCan } from "@/lib/team/restoreNotice";
+import { lostLines, personLabel, tellsAnOwnerCan } from "@/lib/team/restoreNotice";
 import type { TeamNamed, TeamNotice, TeamRestored } from "@/lib/team/teamModel";
 
 /** What the Channels view says once the workspace's host was put back from
@@ -37,10 +37,16 @@ export function TeamRestoreNotice({
 	onInvite(): void;
 }) {
 	const [removing, setRemoving] = useState<string>();
+	const rowId = useId();
 	const lines = lostLines(restored, manages);
+	// A question about a change the list no longer has is asked no more.
+	const asking = lines.some((line) => line.action && line.id === removing) ? removing : undefined;
 	return (
 		<div className="flex min-w-0 flex-col gap-1 pb-1">
-			<p className="m-0">{t("team.restore.heading")}</p>
+			{/* Only the heading is read out when the notice comes. */}
+			<p role="status" className="m-0">
+				{t("team.restore.heading")}
+			</p>
 			{restored.cannotTell && (
 				<p className="m-0 text-muted-foreground">
 					{t("team.restore.cannotTell")}
@@ -55,12 +61,12 @@ export function TeamRestoreNotice({
 						aria-label={t("team.restore.missing")}
 						className="m-0 flex max-w-2xl list-none flex-col p-0"
 					>
-						{lines.map((line) =>
-							line.action && removing === line.key ? (
+						{lines.map((line, index) =>
+							line.action && asking === line.id ? (
 								<li key={line.key}>
 									<InlineConfirmRow
 										question={t("team.flows.settings.removeQuestion", {
-											name: byLabel(line.action.person),
+											name: personLabel(line.action.person),
 										})}
 										confirmLabel={t("team.flows.settings.remove")}
 										busy={busy}
@@ -76,7 +82,7 @@ export function TeamRestoreNotice({
 								</li>
 							) : (
 								<li key={line.key} className="flex min-h-6 items-center gap-2">
-									<span className="min-w-0 flex-1">
+									<span id={`${rowId}-${index}`} className="min-w-0 flex-1">
 										{t(line.text, line.values)}
 									</span>
 									{line.action && (
@@ -84,10 +90,11 @@ export function TeamRestoreNotice({
 											type="button"
 											size="xs"
 											variant="ghost"
-											disabled={busy || removing !== undefined}
+											disabled={busy || asking !== undefined}
+											aria-describedby={`${rowId}-${index}`}
 											onClick={() =>
 												line.action?.kind === "remove"
-													? setRemoving(line.key)
+													? setRemoving(line.id)
 													: onInvite()
 											}
 										>

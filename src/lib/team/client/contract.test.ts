@@ -268,6 +268,9 @@ describe("readPeople", () => {
 					// for, an action it can't take, a row without its person.
 					{ kind: "transfer", person: bo },
 					{ kind: "removal", by: ada },
+					// A removal must say who made it; an empty name is none.
+					{ kind: "removal", person: bo },
+					{ kind: "leave", person: { principal: "prn-cy", handle: "" } },
 				],
 				sending: true,
 				setAsideRefused: true,
