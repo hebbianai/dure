@@ -24,6 +24,8 @@ import {
   DEADLINE_SENSITIVE_PROCESS_TEST_PATHS,
   NODE_TEST_PATHS,
   PROCESS_FIXTURE_TEST_PATHS,
+  SCRIPT_TEST_GROUPS,
+  scriptTestProjectForPath,
 } from "./lib/script-test-projects.mjs";
 import {
   checkedMainCommits,
@@ -43,9 +45,7 @@ const workflow = parse(
 const codeResults = {
   FRONTEND_RESULT: "RUN_CODE_CHECKS",
   SCRIPTS_VITEST_RESULT: "RUN_CODE_CHECKS",
-  SCRIPTS_NODE_RESULT: "RUN_CODE_CHECKS",
-  SCRIPTS_DEADLINE_RESULT: "RUN_CODE_CHECKS",
-  SCRIPTS_PROCESS_RESULT: "RUN_CODE_CHECKS",
+  SCRIPTS_GROUPED_RESULT: "RUN_CODE_CHECKS",
   MOBILE_WEB_RESULT: "RUN_CODE_CHECKS",
   MACOS_TURN_RESULT: "RUN_MACOS_TURN",
   MACOS_IN_QUEUE_RESULT: "MACOS_IN_QUEUE",
@@ -1614,7 +1614,7 @@ describe("Rust job inputs", () => {
 });
 
 describe("script test CI coverage", () => {
-  it("covers every script test file in exactly one matrix job", () => {
+  it("covers every script test file in exactly one job", () => {
     // Find all script test files
     function findTestFiles(dir) {
       const results = [];
@@ -1647,92 +1647,22 @@ describe("script test CI coverage", () => {
       ]),
     ];
 
-    // Extract matrix file lists from workflow
-    const extractFiles = (jobName) => {
-      const job = workflow.jobs[jobName];
-      if (!job?.strategy?.matrix) return [];
-      // Handle both `file` (single file per matrix item) and `files` (space-separated list)
-      if (job.strategy.matrix.file) {
-        return job.strategy.matrix.file;
-      }
-      if (job.strategy.matrix.include) {
-        return job.strategy.matrix.include.flatMap(group =>
-          (group.files || "").split(/\s+/).filter(Boolean)
-        );
-      }
-      return [];
-    };
-
-    const vitestFiles = allScriptTests.filter(path =>
-      !NODE_TEST_PATHS.includes(path) &&
-      !DEADLINE_SENSITIVE_PROCESS_TEST_PATHS.includes(path) &&
-      !PROCESS_FIXTURE_TEST_PATHS.includes(path)
-    );
-    const nodeFiles = extractFiles("scripts-node");
-    const deadlineFiles = extractFiles("scripts-deadline");
-    const processFiles = extractFiles("scripts-process");
-
-    // Build coverage map
-    const coverage = new Map();
-    for (const file of vitestFiles) coverage.set(file, ["scripts-vitest"]);
-    for (const file of nodeFiles) {
-      const jobs = coverage.get(file) || [];
-      jobs.push("scripts-node");
-      coverage.set(file, jobs);
-    }
-    for (const file of deadlineFiles) {
-      const jobs = coverage.get(file) || [];
-      jobs.push("scripts-deadline");
-      coverage.set(file, jobs);
-    }
-    for (const file of processFiles) {
-      const jobs = coverage.get(file) || [];
-      jobs.push("scripts-process");
-      coverage.set(file, jobs);
-    }
-
-    // Check for gaps and duplicates
-    const uncovered = [];
-    const duplicates = [];
-
-    for (const test of allScriptTests) {
-      const jobs = coverage.get(test) || [];
-      if (jobs.length === 0) {
-        uncovered.push(test);
-      } else if (jobs.length > 1) {
-        duplicates.push({ file: test, jobs });
-      }
-    }
-
-    // Assert no gaps or duplicates
-    if (uncovered.length > 0) {
-      throw new Error(
-        `Script tests NOT covered by any CI job:\n${uncovered.map(f => `  - ${f}`).join("\n")}\n` +
-        `Update .github/workflows/public-repository.yml matrix or scripts/lib/script-test-projects.mjs`
-      );
-    }
-    if (duplicates.length > 0) {
-      throw new Error(
-        `Script tests covered by MULTIPLE CI jobs:\n${duplicates.map(({file, jobs}) => `  - ${file}: ${jobs.join(", ")}`).join("\n")}\n` +
-        `Update .github/workflows/public-repository.yml matrix or scripts/lib/script-test-projects.mjs`
-      );
-    }
-
-    // Success - report coverage for visibility
-    const allCovered = new Set([...vitestFiles, ...nodeFiles, ...deadlineFiles, ...processFiles]);
-    expect(allCovered.size).toBe(allScriptTests.length);
+    const own = new Set(Object.values(SCRIPT_TEST_GROUPS).flat());
+    const covered = [
+      // The vitest job runs every file that no project of its own lists.
+      ...allScriptTests.filter((path) => scriptTestProjectForPath(path) === "scripts"),
+      ...Object.values(SCRIPT_TEST_GROUPS).flat(),
+    ];
+    expect(covered.toSorted()).toEqual(allScriptTests.toSorted());
+    expect(own.size).toBeGreaterThan(30);
+    // A group without a job would never run, and a job without a group fails.
+    expect(workflow.jobs["scripts-grouped"].strategy).toEqual({
+      "fail-fast": false,
+      matrix: { group: Object.keys(SCRIPT_TEST_GROUPS) },
+    });
   });
 
-  it.each([
-    ["scripts-node", NODE_TEST_PATHS],
-    ["scripts-deadline", DEADLINE_SENSITIVE_PROCESS_TEST_PATHS],
-    ["scripts-process", PROCESS_FIXTURE_TEST_PATHS],
-  ])("gives each %s test its own invocation", (name, paths) => {
-    // These projects set separateInvocations, so each matrix item is one file.
-    expect([...workflow.jobs[name].strategy.matrix.file].sort()).toEqual([...paths].sort());
-  });
-
-  it.each(["scripts-vitest", "scripts-node", "scripts-deadline", "scripts-process"])(
+  it.each(["scripts-vitest", "scripts-grouped"])(
     "runs %s only as the isolated user that one helper prepares",
     (name) => {
       const runs = workflow.jobs[name].steps.map((step) => step.run ?? "");
@@ -1740,24 +1670,31 @@ describe("script test CI coverage", () => {
       expect(prepare, name).toBeGreaterThan(-1);
       expect(runs.slice(0, prepare).join("\n")).not.toMatch(/ci-script-test-user|sudo --user/);
       for (const run of runs.slice(prepare + 1)) {
-        expect(run).toMatch(/^sh scripts\/ci-script-test-user\.sh run \S/);
+        // The group runner starts every file through the same helper.
+        expect(run).toMatch(/^(?:sh scripts\/ci-script-test-user\.sh run \S|node scripts\/ci-script-test-group\.mjs "\$GROUP"$)/);
       }
     },
   );
 
-  it.each([
-    ["scripts-vitest", "--project scripts", 15],
-    ["scripts-deadline", "${{ matrix.file }}", 5],
-  ])("bounds the %s tests by themselves, never by their setup", (name, target, minutes) => {
-    const job = workflow.jobs[name];
+  it("gives the group's name to its runner, and enough time for its slowest files", () => {
+    const job = workflow.jobs["scripts-grouped"];
+    expect(job.name).toBe("Script checks (${{ matrix.group }})");
     const test = job.steps.at(-1);
-    expect(test.run).toBe(
-      `sh scripts/ci-script-test-user.sh run corepack pnpm exec vitest run ${target}`,
-    );
+    expect(test.env).toEqual({ GROUP: "${{ matrix.group }}" });
+    const prepare = job.steps.find((step) => step.run?.endsWith("ci-script-test-user.sh prepare"));
+    // Each file has its own limit; three that reach it still leave a result.
+    expect(prepare["timeout-minutes"]).toBe(10);
+    expect(job["timeout-minutes"]).toBeGreaterThanOrEqual(10 + 3 * 10);
+  });
+
+  it("bounds the vitest job's tests by themselves, never by their setup", () => {
+    const job = workflow.jobs["scripts-vitest"];
+    const test = job.steps.at(-1);
+    expect(test.run).toBe("sh scripts/ci-script-test-user.sh run corepack pnpm exec vitest run --project scripts");
     // The tests keep the job's former bound. Every setup step that downloads
     // has its own, and the job bound leaves room for all of them, so slow
     // provisioning cannot spend the tests' time.
-    expect(test["timeout-minutes"]).toBe(minutes);
+    expect(test["timeout-minutes"]).toBe(15);
     const downloads = job.steps.filter((step) =>
       /apt-get|ci-script-test-user\.sh prepare/.test(step.run ?? ""),
     );
@@ -1767,11 +1704,7 @@ describe("script test CI coverage", () => {
     expect(job["timeout-minutes"]).toBeGreaterThan(bounded);
   });
 
-  it("keeps the apt mirror out of every split script job", () => {
-    for (const name of ["scripts-node", "scripts-deadline", "scripts-process"]) {
-      expect(workflow.jobs[name].steps.map((step) => step.run ?? "").join("\n")).not.toMatch(
-        /apt-get/,
-      );
-    }
+  it("keeps the apt mirror out of the grouped script jobs", () => {
+    expect(workflow.jobs["scripts-grouped"].steps.map((step) => step.run ?? "").join("\n")).not.toMatch(/apt-get/);
   });
 });

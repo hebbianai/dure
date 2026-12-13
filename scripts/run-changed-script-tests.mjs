@@ -9,6 +9,7 @@ import {
   parseNullDelimitedGitPaths,
 } from "./lib/push-gate-scope.mjs";
 import {
+  projectInvocation,
   SCRIPT_TEST_PROJECTS,
   scriptTestProjectForPath,
 } from "./lib/script-test-projects.mjs";
@@ -342,18 +343,6 @@ export function selectChangedScriptTests({
   return { mode: "changed", paths: selection.paths, reason: null };
 }
 
-export function vitestArguments(project, paths = []) {
-  const arguments_ = ["pnpm", "exec", "vitest", "run", "--project", project];
-  arguments_.push(...paths);
-  return arguments_;
-}
-
-function projectInvocation(project, paths = []) {
-  return project.runner === "node"
-    ? { command: process.execPath, args: ["--test", ...paths] }
-    : { command: "corepack", args: vitestArguments(project.name, paths) };
-}
-
 export function scriptTestInvocations(selection) {
   if (selection.mode === "all") {
     return SCRIPT_TEST_PROJECTS.flatMap((project) =>
@@ -427,7 +416,7 @@ if (
   try {
     const args = process.argv.slice(2);
     if (args.includes("--syntax-only")) {
-      // Public CI runs each script test in its own job, so the full gate's
+      // Public CI runs the script tests in several jobs, so the full gate's
       // up-front parse of every script module needs its own entry point.
       const paths = listScriptTestGraphPaths();
       validateScriptSyntax(paths, (sourcePath) => fs.readFileSync(sourcePath, "utf8"));
