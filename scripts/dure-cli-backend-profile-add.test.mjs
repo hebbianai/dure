@@ -436,13 +436,14 @@ describe("dure profiles add", () => {
     expect(remote.calls).toHaveLength(0);
   });
 
-  it("explains its usage when --host is missing", () => {
+  it("explains its usage and where the host ID comes from when --host is missing", () => {
     const root = seededHome();
 
     const result = runCli(["profiles", "add", "vm-1"], { DURE_HOME: root });
 
     expect(result.status).not.toBe(0);
     expect(result.stderr).toContain("dure profiles add <ID> --host");
+    expect(result.stderr).toContain("host.id that dure client host add");
   });
 
   it("rejects an invalid profile ID before contacting anything", async () => {
@@ -643,6 +644,53 @@ process.stdout.write(JSON.stringify({
   );
 });
 
+describe("finding the commands that set up a server", () => {
+  it.each([
+    [["profiles", "add"], "dure profiles add <ID> --host <APP_SSH_HOST_ID>"],
+    [["backend", "install"], "dure backend install <ID> --host <APP_SSH_HOST_ID>"],
+  ])("%j --help says where the host ID comes from", (command, usage) => {
+    const result = runCli([...command, "--help"], { DURE_HOME: seededHome() });
+
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain(usage);
+    expect(result.stdout).toContain(
+      "<APP_SSH_HOST_ID> is the host.id that dure client host add <SSH_CONFIG_ALIAS>",
+    );
+  });
+
+  it("lists them under one heading in dure --help", () => {
+    const result = runCli(["--help"], { DURE_HOME: seededHome() });
+
+    const section = result.stdout
+      .split("\n\n")
+      .find((block) => block.startsWith("Set up a server over SSH"));
+    expect(section).toBeDefined();
+    for (const command of [
+      "dure client host add <SSH_CONFIG_ALIAS>",
+      "dure client host add --hostname HOST --user USER",
+      "dure backend install <ID> --host <APP_SSH_HOST_ID>",
+      "dure profiles add <ID> --host <APP_SSH_HOST_ID>",
+      "dure client project add",
+    ]) {
+      expect(section).toContain(command);
+      expect(result.stdout.split(command)).toHaveLength(2);
+    }
+  });
+
+  it("says the app keeps the host list when no app is running", () => {
+    const result = runCli(["profiles", "add", "vm-1", "--host", HOST.id, "--json"], {
+      DURE_HOME: seededHome(),
+    });
+
+    expect(result.status).toBe(2);
+    const { error } = JSON.parse(result.stdout);
+    expect(error.code).toBe("client_unavailable");
+    expect(error.message).toContain("Dure keeps SSH hosts in its desktop app");
+    expect(error.message).toContain("ask the person to");
+    expect(error.message).not.toContain("inspect the original delivery");
+  });
+});
+
 describe("app SSH host lookup", () => {
   const descriptor = (capabilities) => ({
     port: 4242,
@@ -657,6 +705,31 @@ describe("app SSH host lookup", () => {
 
     expect(error.code).toBe("client_capability_missing");
     expect(error.message).toContain("ssh_hosts.get_v1");
+  });
+
+  it("names the command that adds a host the app does not have", async () => {
+    const error = await refusal(
+      lookupAppSshHost("host-missing", {
+        descriptor: descriptor(["ssh_hosts.get_v1"]),
+        fetchImpl: async () =>
+          new Response(
+            JSON.stringify({
+              ok: false,
+              error: {
+                code: "ssh_host_not_found",
+                message: "SSH host host-missing is not registered in this app",
+              },
+            }),
+          ),
+      }),
+    );
+
+    expect(error.code).toBe("ssh_host_not_found");
+    expect(error.message).toBe(
+      "SSH host host-missing is not registered in this app. Add the server with " +
+        "dure client host add <SSH_CONFIG_ALIAS> (or --hostname HOST --user USER) " +
+        "and pass the host.id it prints.",
+    );
   });
 
   it("asks the app for exactly that host", async () => {

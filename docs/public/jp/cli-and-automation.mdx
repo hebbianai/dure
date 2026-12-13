@@ -147,7 +147,7 @@ dure schedule runs daily-review
 
 SSH で接続する別のコンピューターでエージェントを実行するには、そのコンピューターで Dure バックエンドを起動し、手元のコンピューターからプロファイルとして固定します。
 
-1. アプリでそのコンピューターを [SSH ホストとして追加](/jp/remote-and-ssh)します。キーファイルか SSH エージェントで認証するホストにしてください。パスワード認証のホストはバックエンドにできません。Hmux はアプリがそのホストにインストールします。
+1. アプリでそのコンピューターを [SSH ホストとして追加](/jp/remote-and-ssh)します。キーファイルか SSH エージェントで認証するホストにしてください。パスワード認証のホストはバックエンドにできません。Hmux はアプリがそのホストにインストールします。コマンドラインからは、アプリの実行中に `dure client host add <ssh-config-alias>`（または `--hostname <host> --user <user>`）で同じように追加でき、ホスト ID が表示されます。
 2. そのホストでバックエンドを起動します。Linux ホストでは、下で説明するとおり手元のコンピューターで `dure backend install <ID> --host <HOST>` を実行します。手順 3 もこれで済みます。Mac では、そこに Dure アプリをインストールして開きます。ほかのホストや、`dure backend install` が拒否した Linux ホストでは、手元の CLI と同じソースから、そのホストで Dure CLI をビルドします。手元のコンピューターで `dure version --json` を実行し、`sourceRevision` を確認します（ない場合はリリースタグ `v<packageVersion>` を使います）。ホストでそのコミットの[開発環境](https://github.com/hebbianai/dure/blob/main/CONTRIBUTING.md#development-installation)を用意してから、`pnpm dure:install` と `dure backend activate` を実行します。
 3. 手元のコンピューターで、アプリの SSH ホスト ID を指定して `dure profiles add <ID> --host <HOST>` を実行し、`dure profiles test <ID>` で確認します。
 4. そのバックエンドで使うプロジェクトごとに、`dure projects register <project-id> --path <ホスト上の絶対パス> --backend <ID>` で登録します。

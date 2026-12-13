@@ -748,6 +748,63 @@ the same receipt — read `.check.required`, `.check.failed` and `.check.passed`
 not the top level — then exits non-zero when a selected runtime requirement is
 not current. Without `--check`, degraded diagnostics still exit zero.
 
+## Add a server
+
+Dure keeps its SSH hosts in the desktop app. Every command that works on a
+server takes the host ID the app gave it (`--host APP_SSH_HOST_ID`), and
+`dure client host add` adds a host from the CLI, as the app's SSH hosts screen
+does:
+
+```sh
+dure client host add db-prod --json          # a Host alias from ~/.ssh/config
+dure client host add --hostname db.example.com --user deploy \
+  --port 2222 --identity-file ~/.ssh/deploy_ed25519 --json
+# Both print registration.host.id, the host ID. Then, as needed:
+dure backend install db --host HOST_ID       # Linux: install this release's backend there as profile db
+dure profiles add db --host HOST_ID          # pin a Dure backend already running there
+dure client project add /srv/app --host HOST_ID
+dure client pane create --host HOST_ID       # a terminal on that host
+```
+
+These commands need the Dure app running on this computer. Without it they
+fail with `client_unavailable`, or `client_request_failed` once the app has
+quit, and say to open Dure or ask the person to; no backend adds a host on its
+own. Adding a host connects to nothing and checks no host key; the first
+connection checks it, as described below.
+
+`host add` imports an SSH config alias or registers explicit connection fields
+through the same durable Host transaction as the GUI. It creates no session and
+returns the canonical `registration.host.id` that every `--host` above takes.
+Repeated identical key/automatic registrations reuse the saved Host. A Host
+imported from an alias goes where `ssh <alias>` goes. OpenSSH resolves its
+address, account and route (`ProxyJump` hops or `ProxyCommand`) each time Dure
+connects, `Match` and wildcard blocks included. The Host is saved with the
+address, port and user OpenSSH names. When the SSH config later leads to another
+address of the same server, a Host that logs in with an agent or key follows it:
+the user must be the same, and the server must present the host key it presented
+where the Host was saved (two cloned servers with one host key can't be told
+apart). Anything else, and every change for a Host with a saved password, is
+refused until the person opens the Host in Dure, checks the new address and
+saves it. That includes another `HostKeyAlias` at the same address. A change of
+only the jump host is not noticed when both servers' keys are trusted under the
+same known_hosts name; give each server its own `HostKeyAlias` there. The jump hosts Dure starts must already be in
+`known_hosts`, and nothing prompts. A `ProxyCommand` runs as
+written, so for that route the endpoint's own pinned key is the guarantee.
+Every connection checks the endpoint's key against `known_hosts`, under the
+alias's `HostKeyAlias` when it sets one. An alias OpenSSH cannot resolve, or
+one that goes through a proxy where the app cannot follow it (Windows for now),
+is refused with `ssh_config_route_unavailable` or `ssh_config_route_unsupported`;
+register an address Dure can reach directly with `--hostname`/`--port` instead.
+`remote_hmux_host_untrusted` says why no key is trusted and what to do: usually
+connect once with the `ssh` command it names, check the key and accept it. Dure
+reads the known_hosts files OpenSSH reads for that Host, and honors revoked
+keys. It cannot check host certificates, so a Host trusted only through
+`@cert-authority` also needs its own key enrolled. A Host whose alias is gone
+from the SSH config is refused when the alias's own name would lead to another
+address, port or user than the saved ones. The first
+terminal creation provisions a missing remote Hmux before requesting a session;
+installation errors are returned without creating a pane.
+
 ## Connected-client Space and pane control
 
 Create a Space in the background through the connected app:
@@ -780,8 +837,6 @@ dure client pane move <pane-id> --from-space-id <source-space-id> --space-id <ta
 dure client pane close <pane-id> --space-id <space-id> --yes
 dure client workspace open <pane-id> --space-id <space-id> --target cursor
 dure client project add /repo --space <space-id-or-name>
-dure client host add ec2-106 --json
-dure client host add --hostname example.com --user ec2-user --identity-file ~/.ssh/key.pem --json
 ```
 
 To tidy a Space, `dure spaces show <space-id>` lists every saved pane with its
@@ -936,38 +991,6 @@ starts the backend when the host boots, or says what to run there for that. An a
 ID is not a backend profile ID. The app project ID is never a schedule project selector.
 `split` creates the pane through the app's existing correlated transaction.
 
-`host add` imports an SSH config alias or registers explicit connection fields
-through the same durable Host transaction as the GUI. It creates no session and
-returns the canonical `registration.host.id` for `client pane create --host ID`.
-Repeated identical key/automatic registrations reuse the saved Host. A Host
-imported from an alias goes where `ssh <alias>` goes. OpenSSH resolves its
-address, account and route (`ProxyJump` hops or `ProxyCommand`) each time Dure
-connects, `Match` and wildcard blocks included. The Host is saved with the
-address, port and user OpenSSH names. When the SSH config later leads to another
-address of the same server, a Host that logs in with an agent or key follows it:
-the user must be the same, and the server must present the host key it presented
-where the Host was saved (two cloned servers with one host key can't be told
-apart). Anything else, and every change for a Host with a saved password, is
-refused until the person opens the Host in Dure, checks the new address and
-saves it. That includes another `HostKeyAlias` at the same address. A change of
-only the jump host is not noticed when both servers' keys are trusted under the
-same known_hosts name; give each server its own `HostKeyAlias` there. The jump hosts Dure starts must already be in
-`known_hosts`, and nothing prompts. A `ProxyCommand` runs as
-written, so for that route the endpoint's own pinned key is the guarantee.
-Every connection checks the endpoint's key against `known_hosts`, under the
-alias's `HostKeyAlias` when it sets one. An alias OpenSSH cannot resolve, or
-one that goes through a proxy where the app cannot follow it (Windows for now),
-is refused with `ssh_config_route_unavailable` or `ssh_config_route_unsupported`;
-register an address Dure can reach directly with `--hostname`/`--port` instead.
-`remote_hmux_host_untrusted` says why no key is trusted and what to do: usually
-connect once with the `ssh` command it names, check the key and accept it. Dure
-reads the known_hosts files OpenSSH reads for that Host, and honors revoked
-keys. It cannot check host certificates, so a Host trusted only through
-`@cert-authority` also needs its own key enrolled. A Host whose alias is gone
-from the SSH config is refused when the alias's own name would lead to another
-address, port or user than the saved ones. The first
-terminal creation provisions a missing remote Hmux before requesting a session;
-installation errors are returned without creating a pane.
 `pane move` uses the same transaction as the pane menu’s **Move to Space** and
 Space drag. It preserves the pane ID, running session and selected Space. The
 source pane is removed and one destination pane remains. Repeating the same
