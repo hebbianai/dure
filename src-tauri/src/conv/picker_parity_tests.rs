@@ -286,17 +286,17 @@ fn what_the_script_leaves_out_changes_no_title() {
     let claude = |text: &str| json!({"type": "user", "uuid": text, "message": {"content": text}});
     let codex = |text: &str| json!({"type": "event_msg", "payload": {"type": "user_message", "message": text}});
     let lines = "한 줄 a line\n".repeat(900);
-    let output = format!("<bash-stdout>{lines}</bash-stdout><bash-stderr></bash-stderr>");
-    let quoted = format!("why does this fail?\n\n<pasted_content id=\"49de\">\n{lines}\n</pasted_content id=\"49de\">\n");
+    let paste = |id: &str| format!("<pasted_content id=\"{id}\">\n{lines}\n</pasted_content id=\"{id}\">");
+    let quoted = format!("why does this fail?\n\n{}\n\n{}\n\n{lines}", paste("49de"), paste("ab12"));
     let context = "<environment_context>\n  <cwd>/w</cwd>\n</environment_context>";
     let skill = json!({"type": "user", "isMeta": true, "message": {"content": lines}});
     let after = |first: Vec<Value>, then: Value, times: usize| {
         first.into_iter().chain(std::iter::repeat_n(then, times)).collect::<Vec<_>>()
     };
     for (provider, records) in [
-        ("claude", vec![claude(TITLE), claude("<bash-input>git log</bash-input>"), claude(&output)]),
         ("claude", after(vec![claude("First"), claude(TITLE)], claude(WAKE), 40)),
-        ("claude", after(vec![skill, claude(TITLE)], claude(WAKE), 400)),
+        ("claude", after(vec![skill.clone(), claude(TITLE)], claude(WAKE), 400)),
+        ("claude", after(vec![claude(&lines), claude(&lines), claude(TITLE)], skill, 12)),
         ("codex", after(vec![codex(context), codex(TITLE), codex(TITLE)], codex(WAKE), 40)),
     ] {
         assert_eq!(titles(provider, &records), [TITLE, TITLE], "{provider}");

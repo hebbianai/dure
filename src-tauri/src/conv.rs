@@ -852,13 +852,23 @@ def add(cid,title,mtime):
 # message from what the provider or Dure wrote is decided where this answer is
 # read (`read_remote_list`), so this hands over records rather than a title:
 # the conversation's names, its first records and its newest, each with the
-# facts those readers look at. A long text keeps its start and its end, where
-# the tags that tell a paste or a command stand. The 50 conversations listed
-# hand over 38 KB each at most, well below what one SSH answer holds.
+# facts those readers look at. A long text keeps its start, its end and the
+# tags around its pastes. A record the provider marks as its own keeps only a
+# few words, so long reports don't push a message out. The 50 conversations
+# listed hand over 38 KB each at most, well below what one SSH answer holds.
 TEXT_START=2048; TEXT_END=1024; FIRST_BYTES=10000; NEWEST_BYTES=28000
+PASTE_TAG=re.compile(r'<pasted_content id="[0-9a-f]{4}">\n|\n</pasted_content id="[0-9a-f]{4}">')
 FACTS=("type","isMeta","isCompactSummary","commandMode","sessionId","customTitle","aiTitle")
+def cut(value):
+  start=TEXT_START; end=len(value)-TEXT_END
+  if end<=start: return value
+  tags=list(PASTE_TAG.finditer(value))
+  for tag in tags:
+    if tag.start()<start<tag.end(): start=tag.start()
+    if tag.start()<end<tag.end(): end=tag.end()
+  return value[:start]+"".join(tag.group() for tag in tags if start<=tag.start() and tag.end()<=end)+value[end:]
 def short(value):
-  if isinstance(value,str): return value if len(value)<=TEXT_START+TEXT_END else value[:TEXT_START]+value[-TEXT_END:]
+  if isinstance(value,str): return cut(value)
   if not isinstance(value,list): return None
   parts=[]; held=0
   for part in value:
@@ -881,7 +891,7 @@ def titling(file,cid,wanted,reduce):
       try:
         record=reduce(json.loads(line)); size=len(json.dumps(record,ensure_ascii=False).encode("utf-8"))
       except Exception: continue
-      if record is None: continue
+      if record is None or size>NEWEST_BYTES: continue
       if record.get("type") in CLAUDE_NAMES:
         named=tuple(key for key in ("customTitle","aiTitle") if str(record.get(key) or "").strip())
         if named and record.get("sessionId") in (None,cid): names.pop(named,None); names[named]=record
@@ -897,8 +907,10 @@ def claude_record(value):
     held=value["attachment"]; prompt=short(held.get("prompt"))
     return dict(facts(value),attachment=dict(facts(held),prompt=prompt)) if prompt else None
   if value.get("type")!="user" or not isinstance(value.get("message"),dict): return None
-  content=short(value["message"].get("content"))
-  return dict(facts(value),message={"content":content}) if content else None
+  kept=facts(value); content=short(value["message"].get("content"))
+  if content and (kept.get("isMeta") is True or kept.get("isCompactSummary") is True or kept.get("origin",{}).get("kind")=="task-notification"):
+    content=content[:64] if isinstance(content,str) else [dict(part,text=part["text"][:64]) for part in content[:1] if isinstance(part,dict)]
+  return dict(kept,message={"content":content}) if content else None
 def codex_record(value):
   payload=value.get("payload",value)
   if not isinstance(payload,dict): return None
