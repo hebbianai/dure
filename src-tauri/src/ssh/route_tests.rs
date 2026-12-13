@@ -1237,3 +1237,130 @@ fn an_alias_that_leads_elsewhere_is_dialled_once_the_host_is_saved_again() {
     assert_eq!(private["host"], "private.example");
     assert_eq!((&private["accepted"], &private["lost"]), (&false.into(), &serde_json::Value::Null));
 }
+
+/// What `dure client host add` reports: the key the Host's server shows, read
+/// without logging in, and what a person does about it.
+#[test]
+fn adding_a_host_reports_the_key_its_server_shows_and_what_to_do() {
+    let lab = Lab::start();
+    let name = format!("[127.0.0.1]:{}", lab.port);
+    let check = |opts: &SshOptions| serde_json::to_value(lab.local().check_key(opts)).unwrap();
+    let known = |key: &str, key_type: &str| {
+        json!({ "state": "known", "fingerprint": lab.pin(key), "keyType": key_type })
+    };
+
+    // Nothing on file: the person checks and accepts it with the command.
+    let unknown = check(&lab.direct());
+    assert_eq!(unknown["state"], "unknown", "{unknown}");
+    assert_eq!(unknown["fingerprint"], lab.pin("host_key"));
+    assert_eq!(unknown["keyType"], "ssh-ed25519");
+    assert_eq!(unknown["refusal"]["reason"], "unknown");
+    assert_eq!(unknown["command"], unknown["refusal"]["connect"]);
+    let advice = unknown["advice"].as_str().unwrap();
+    let command = unknown["command"].as_str().unwrap();
+    assert!(advice.contains(&format!("`{command}`")), "{advice}");
+    lab.follow(advice);
+    assert_eq!(check(&lab.direct()), known("host_key", "ssh-ed25519"));
+
+    // Another key of that type on file.
+    lab.trust(&[(&name, "other_key")]);
+    let changed = check(&lab.direct());
+    assert_eq!(changed["state"], "changed", "{changed}");
+    assert_eq!(changed["fingerprint"], lab.pin("host_key"));
+    assert_eq!(changed["refusal"]["reason"], "changed");
+
+    // The key it shows is revoked: there is nothing to accept.
+    lab.trust(&[(&name, "other_key"), ("@revoked *", "host_key")]);
+    let revoked = check(&lab.direct());
+    assert_eq!(revoked["state"], "changed", "{revoked}");
+    assert_eq!(revoked["command"], serde_json::Value::Null);
+    assert_eq!(revoked["refusal"]["reason"], "shownRevoked");
+
+    // Known by its RSA key only, it is asked for that type first.
+    lab.trust(&[(&name, "host_rsa")]);
+    assert_eq!(check(&lab.direct()), known("host_rsa", "ssh-rsa"));
+
+    // A server that does not answer can't be checked.
+    let closed = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let unchecked = check(&lab.options("127.0.0.1", closed, &current_username(), None));
+    assert_eq!(unchecked["state"], "unchecked", "{unchecked}");
+    assert!(
+        unchecked["advice"].as_str().unwrap().starts_with(&format!("connect 127.0.0.1:{closed}: ")),
+        "{unchecked}"
+    );
+
+    assert_eq!(lab.logins(), 0, "checking a key logged in");
+}
+
+/// A Host behind a jump host is checked through it, under its own
+/// `HostKeyAlias`. Only the jump host is logged in to, as for any connection.
+#[test]
+fn a_host_behind_a_jump_host_is_checked_through_it() {
+    let lab = Lab::start();
+    let alias = aliased(&lab, "db.lab");
+    let check = || {
+        let before = lab.logins();
+        let check = serde_json::to_value(lab.local().check_key(&alias)).unwrap();
+        (check, lab.logins() - before)
+    };
+
+    let (unknown, logins) = check();
+    assert_eq!(logins, 1, "only the jump host is logged in to");
+    assert_eq!(unknown["state"], "unknown", "{unknown}");
+    assert_eq!(unknown["fingerprint"], lab.pin("host_key"));
+    assert_eq!(unknown["refusal"]["name"], "db-trust");
+    assert_eq!(unknown["refusal"]["jumpHost"], false);
+
+    lab.trust(&[("db-trust", "host_key")]);
+    assert_eq!(check().0["state"], "known");
+
+    // A jump host that is not trusted is named, and nothing is dialled.
+    lab.trust_only(&[("db-trust", "host_key")]);
+    let (jump, logins) = check();
+    assert_eq!(logins, 0);
+    assert_eq!(jump["state"], "unknown", "{jump}");
+    assert_eq!(jump["fingerprint"], serde_json::Value::Null);
+    assert_eq!(jump["refusal"]["name"], "jump-trust");
+    assert_eq!(jump["refusal"]["jumpHost"], true);
+    assert_eq!(jump["command"], jump["refusal"]["connect"]);
+    assert!(jump["advice"].as_str().unwrap().starts_with("the jump host jump-trust "), "{jump}");
+}
+
+/// What `dure profiles add` pins: the keys a connection to the Host trusts,
+/// looked up where that connection looks them up.
+#[test]
+fn a_profile_pins_the_keys_a_connection_trusts_for_the_host() {
+    let lab = Lab::start();
+    let address = format!("[127.0.0.1]:{}", lab.port);
+    let alias = aliased(&lab, "db.lab");
+    let keys = |opts: &SshOptions| serde_json::to_value(lab.local().trusted_keys(opts)).unwrap();
+    let key = |name: &str, key_type: &str| {
+        let blob = lab.key_line(name).split_whitespace().nth(1).unwrap().to_string();
+        json!({ "keyType": key_type, "blob": blob, "fingerprint": lab.pin(name) })
+    };
+
+    // Under the alias's HostKeyAlias, not the address it dials; a Host saved
+    // without the alias has the address's own.
+    lab.trust(&[("db-trust", "host_key"), (&address, "other_key")]);
+    assert_eq!(keys(&alias), json!({ "state": "trusted", "keys": [key("host_key", "ssh-ed25519")] }));
+    assert_eq!(keys(&lab.direct()), json!({ "state": "trusted", "keys": [key("other_key", "ssh-ed25519")] }));
+
+    // Nothing on file, only a certificate authority, or only revoked keys:
+    // nothing to pin, and why.
+    for (entries, reason, command) in [
+        (vec![], "unknown", true),
+        (vec![("@cert-authority db-trust", "other_key")], "certificateAuthority", true),
+        (vec![("db-trust", "host_key"), ("@revoked db-trust", "host_key")], "revoked", false),
+    ] {
+        lab.trust(&entries);
+        let untrusted = keys(&alias);
+        assert_eq!(untrusted["state"], "untrusted", "{untrusted}");
+        assert_eq!(untrusted["refusal"]["reason"], reason);
+        let advice = untrusted["advice"].as_str().unwrap();
+        match untrusted["refusal"]["connect"].as_str() {
+            Some(connect) => assert!(command && advice.contains(&format!("`{connect}`")), "{advice}"),
+            None => assert!(!command && !advice.contains('`'), "{advice}"),
+        }
+    }
+    assert_eq!(lab.logins(), 0);
+}
