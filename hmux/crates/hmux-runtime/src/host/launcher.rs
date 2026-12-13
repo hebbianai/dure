@@ -144,7 +144,8 @@ pub(crate) fn inject_managed_create_fault(_point: &str) {}
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum HostSpawnProbe {
     Absent,
-    /// The target's manifest names this Host, and it is not Ready yet.
+    /// The target's manifest names this Host, and the target cannot be used:
+    /// it is still starting, has exited or does not answer.
     Pending(ProcessProof),
     Ready,
 }
