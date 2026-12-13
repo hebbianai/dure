@@ -71,51 +71,33 @@ fn ask_in(
     }
     drop(reply);
     let answer = match limit {
-        None => answered.recv(),
-        Some(limit) => answered.recv_timeout(limit).or_else(|_| {
+        None => answered.recv().ok(),
+        Some(limit) => answered.recv_timeout(limit).ok().or_else(|| {
             // Nobody answered in time: close the prompt, which answers as
-            // cancelled.
+            // cancelled. A system that doesn't answer even then leaves no
+            // question open here.
             // SAFETY: invalidating a context any thread holds is allowed.
             unsafe { context.invalidate() };
-            answered.recv()
+            answered.recv_timeout(CLOSE_WAIT).ok()
         }),
     };
     answer.unwrap_or(Err(PresenceError::Unavailable))
 }
 
-/// `<bsm/audit.h>`'s `auditinfo_addr`: who a process is to the audit system,
-/// with its session's flags.
-#[repr(C)]
-struct AuditInfo {
-    auid: u32,
-    mask: [u32; 2],
-    port: i32,
-    address_type: u32,
-    address: [u32; 4],
-    asid: i32,
-    flags: u64,
+/// How long a prompt closed for taking too long has to say so.
+const CLOSE_WAIT: Duration = Duration::from_secs(5);
+
+/// Whether this account owns the console, as the system sets it for
+/// whoever is logged in at the screen: the login window's own account
+/// before anyone is.
+pub(super) fn at_the_screen() -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+    // SAFETY: takes nothing and can't fail.
+    let me = unsafe { libc::geteuid() };
+    std::fs::metadata(CONSOLE).map_or(true, |console| console.uid() == me)
 }
 
-unsafe extern "C" {
-    fn getaudit_addr(info: *mut AuditInfo, length: libc::c_int) -> libc::c_int;
-}
-
-/// `<bsm/audit_session.h>`: the session can reach the window server.
-const AU_SESSION_FLAG_HAS_GRAPHIC_ACCESS: u64 = 0x0010;
-
-pub(super) fn graphical_session() -> bool {
-    let mut info = std::mem::MaybeUninit::<AuditInfo>::zeroed();
-    // SAFETY: `info` is a writable buffer of the length passed, which the
-    // kernel fills.
-    let status = unsafe {
-        getaudit_addr(
-            info.as_mut_ptr(),
-            std::mem::size_of::<AuditInfo>() as libc::c_int,
-        )
-    };
-    // SAFETY: zeroed, then filled by the kernel when it succeeded.
-    status == 0 && unsafe { info.assume_init() }.flags & AU_SESSION_FLAG_HAS_GRAPHIC_ACCESS != 0
-}
+const CONSOLE: &str = "/dev/console";
 
 /// Only a pass without an error is a person.
 fn outcome(passed: bool, code: Option<isize>) -> Result<(), PresenceError> {
@@ -190,19 +172,12 @@ mod tests {
         assert_eq!(answer.unwrap_err(), PresenceError::Unavailable);
     }
 
-    /// The kernel's answer for this test's own session, which is whatever
-    /// started it; what is checked here is that the call itself succeeds.
+    /// The console can be read, and the answer is whether this account
+    /// owns it, whichever session started the test.
     #[test]
-    fn the_audit_session_can_be_read() {
-        let mut info = std::mem::MaybeUninit::<AuditInfo>::zeroed();
-        let status = unsafe {
-            getaudit_addr(
-                info.as_mut_ptr(),
-                std::mem::size_of::<AuditInfo>() as libc::c_int,
-            )
-        };
-        assert_eq!(status, 0);
-        assert_eq!(std::mem::size_of::<AuditInfo>(), 48);
-        let _ = graphical_session();
+    fn the_screen_is_the_consoles_owner() {
+        use std::os::unix::fs::MetadataExt as _;
+        let owner = std::fs::metadata(CONSOLE).unwrap().uid();
+        assert_eq!(at_the_screen(), owner == unsafe { libc::geteuid() });
     }
 }

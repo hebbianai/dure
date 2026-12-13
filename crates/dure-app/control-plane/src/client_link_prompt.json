@@ -1,9 +1,30 @@
 {
-  "en": { "allow_messages": "allow messages from agents on the server {host} (port {port}, user {user}) to reach agents on this Mac" },
-  "ko": { "allow_messages": "서버 {host}(포트 {port}, 사용자 {user})의 에이전트가 이 Mac의 에이전트에게 메시지를 보내도록 허용하기" },
-  "ja": { "allow_messages": "サーバー {host}(ポート {port}、ユーザー {user})のエージェントからこの Mac のエージェントへのメッセージを許可" },
-  "zh": { "allow_messages": "允许服务器 {host}（端口 {port}，用户 {user}）上的智能体给这台 Mac 上的智能体发消息" },
-  "es": { "allow_messages": "permitir que los agentes del servidor {host} (puerto {port}, usuario {user}) envíen mensajes a los agentes de este Mac" },
-  "fr": { "allow_messages": "autoriser les agents du serveur {host} (port {port}, utilisateur {user}) à envoyer des messages aux agents de ce Mac" },
-  "pt": { "allow_messages": "permitir que os agentes do servidor {host} (porta {port}, usuário {user}) enviem mensagens aos agentes deste Mac" }
+  "en": {
+    "allow_introduced": "allow messages from agents on the server {host} (port {port}, user {user}) to reach the agents this Mac introduced to that server",
+    "allow_any": "allow messages from agents on the server {host} (port {port}, user {user}) to reach any agent on this Mac"
+  },
+  "ko": {
+    "allow_introduced": "서버 {host}(포트 {port}, 사용자 {user})의 에이전트가 이 Mac이 그 서버에 소개한 에이전트에게 메시지를 보내도록 허용하기",
+    "allow_any": "서버 {host}(포트 {port}, 사용자 {user})의 에이전트가 이 Mac의 모든 에이전트에게 메시지를 보내도록 허용하기"
+  },
+  "ja": {
+    "allow_introduced": "サーバー {host}(ポート {port}、ユーザー {user})のエージェントから、この Mac がそのサーバーに紹介したエージェントへのメッセージを許可",
+    "allow_any": "サーバー {host}(ポート {port}、ユーザー {user})のエージェントからこの Mac のすべてのエージェントへのメッセージを許可"
+  },
+  "zh": {
+    "allow_introduced": "允许服务器 {host}（端口 {port}，用户 {user}）上的智能体给这台 Mac 介绍给该服务器的智能体发消息",
+    "allow_any": "允许服务器 {host}（端口 {port}，用户 {user}）上的智能体给这台 Mac 上的任何智能体发消息"
+  },
+  "es": {
+    "allow_introduced": "permitir que los agentes del servidor {host} (puerto {port}, usuario {user}) envíen mensajes a los agentes que este Mac presentó a ese servidor",
+    "allow_any": "permitir que los agentes del servidor {host} (puerto {port}, usuario {user}) envíen mensajes a cualquier agente de este Mac"
+  },
+  "fr": {
+    "allow_introduced": "autoriser les agents du serveur {host} (port {port}, utilisateur {user}) à envoyer des messages aux agents que ce Mac a présentés à ce serveur",
+    "allow_any": "autoriser les agents du serveur {host} (port {port}, utilisateur {user}) à envoyer des messages à n'importe quel agent de ce Mac"
+  },
+  "pt": {
+    "allow_introduced": "permitir que os agentes do servidor {host} (porta {port}, usuário {user}) enviem mensagens aos agentes que este Mac apresentou a esse servidor",
+    "allow_any": "permitir que os agentes do servidor {host} (porta {port}, usuário {user}) enviem mensagens a qualquer agente deste Mac"
+  }
 }

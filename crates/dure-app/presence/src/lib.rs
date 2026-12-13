@@ -52,14 +52,18 @@ pub fn languages() -> Languages {
     Languages::default()
 }
 
-/// Whether this process runs in the person's graphical session, where the
-/// system can show its prompt: on macOS, whether the kernel gave the
-/// process's audit session access to the window server. A process started
-/// over SSH has none. Never true off macOS.
+/// Whether the system's prompt reaches this account's person: on macOS,
+/// whether this account has the computer's screen, that is, owns
+/// `/dev/console`, which the system gives whoever is logged in at the
+/// screen. How this process was started doesn't matter: the system shows
+/// the prompt at the screen for any process of that account, started
+/// detached, by launchd, or in another audit session. A console that can't
+/// be read counts as this account's, so that a failure never chooses a way
+/// of asking without the prompt. Never true off macOS.
 #[must_use]
-pub fn graphical_session() -> bool {
+pub fn at_the_screen() -> bool {
     #[cfg(target_os = "macos")]
-    return macos::graphical_session();
+    return macos::at_the_screen();
     #[cfg(not(target_os = "macos"))]
     false
 }
@@ -81,8 +85,9 @@ pub fn ask(reason: &str, limit: Option<Duration>) -> Result<(), PresenceError> {
     })
 }
 
-/// Lets one question guarded by `open` be open at a time, so one touch
-/// never meets two: another is refused with `busy`.
+/// Lets one question guarded by `open` be open at a time in this process,
+/// so one touch never meets two of its questions: another is refused with
+/// `busy`. Another program's prompt is not guarded by it.
 pub fn alone<E>(open: &Mutex<()>, busy: E, ask: impl FnOnce() -> Result<(), E>) -> Result<(), E> {
     let _open = match open.try_lock() {
         Ok(open) => open,
@@ -209,7 +214,7 @@ mod tests {
     #[cfg(not(target_os = "macos"))]
     #[test]
     fn off_macos_nobody_is_asked() {
-        assert!(!graphical_session());
+        assert!(!at_the_screen());
         assert_eq!(ask("run a test", None), Err(PresenceError::Unavailable));
     }
 }

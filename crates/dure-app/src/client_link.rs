@@ -6,11 +6,12 @@
 //! user it points at, and the host key it pins. A profile that now points
 //! elsewhere, or pins another key, has no consent. It also says how the
 //! person gave it: at the system's prompt, which the backend showed itself,
-//! or at a terminal where no prompt can be shown.
+//! or at a terminal, where nobody is at the screen.
 //!
-//! Consent stops an agent from turning this on through Dure's API. It
-//! doesn't stop code running as the same user that writes Dure's files,
-//! the backend's store among them.
+//! At the prompt, consent stops an agent from turning this on through
+//! Dure's API; at a terminal it only slows one down. Neither stops code
+//! running as the same user that writes Dure's files, the backend's store
+//! among them.
 
 use serde::{Deserialize, Serialize};
 
@@ -42,7 +43,7 @@ pub enum ClientLinkGrantedViaV1 {
     /// which this computer's backend showed itself.
     Presence,
     /// At an interactive terminal, outside any agent, by typing the host.
-    /// Only where no prompt can be shown.
+    /// Only where nobody is logged in at the screen.
     Terminal,
 }
 

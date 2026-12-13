@@ -9,30 +9,32 @@
 //!   whether it honours each now.
 //!
 //! This backend asks the person itself, so who sent the request doesn't
-//! matter. How it asks is decided once, at startup, from the session it runs
-//! in ([`ConsentAsking`]), so nothing a caller does when it asks can move it
-//! to a weaker way:
-//! - In the person's graphical session on macOS it shows the system's prompt
-//!   (Touch ID or the account password), with fixed words naming the server
-//!   from its own catalog: host, port and user. Nobody but the person can
-//!   answer it, whoever asked. Only consent given that way is honoured there.
-//! - Elsewhere (Linux, or a Mac reached over SSH with nobody at its screen),
-//!   a person at an interactive terminal outside any agent types the
-//!   profile's host. The CLI checks the terminal, and this backend that the
-//!   host is the profile's. That slows a hijacked local agent down; it
-//!   doesn't stop one.
+//! matter. How it asks is decided once, at startup, from whether this
+//! account has the computer's screen ([`ConsentAsking`]). How the backend
+//! was started doesn't change that, so an agent can't move it to a weaker
+//! way by starting it again:
+//! - On a Mac whose screen this account is logged in at, it shows the
+//!   system's prompt (Touch ID or the account password), with fixed words
+//!   naming the server from its own catalog (host, port and user) and which
+//!   agents it opens up. Nobody but the person can answer it, whoever asked,
+//!   and only consent given that way is honoured there. After a prompt
+//!   nobody passed it waits before showing another.
+//! - Elsewhere (Linux, or a Mac nobody is logged in to at the screen), the
+//!   request carries the profile's host, typed by a person. The CLI asks for
+//!   it only at an interactive terminal outside any agent, but an agent that
+//!   talks to this backend itself can type it too: that way slows a hijacked
+//!   local agent down, and doesn't stop one.
 //!
-//! Consent stops an agent from turning this on through Dure's API. It
-//! doesn't stop code running as the same user that writes Dure's files, the
+//! Neither stops code running as the same user that writes Dure's files, the
 //! backend's store among them; nothing inside Dure can.
 
 use std::fmt::Write as _;
-use std::sync::{Arc, LazyLock};
-use std::time::Duration;
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use dure_app::{
     CLIENT_LINK_SCHEMA_VERSION_V1, ClientLinkConsentPutV1, ClientLinkConsentV1,
-    ClientLinkDestinationV1, ClientLinkGrantedViaV1,
+    ClientLinkDestinationV1, ClientLinkGrantedViaV1, ClientLinkScopeV1,
 };
 use dure_backend_client::{ProfileTransport, RuntimeConfig, read_catalog, selected_profile};
 use dure_presence::{Languages, Phrases, PresenceError, fill};
@@ -50,6 +52,11 @@ pub(crate) const CONSENTS: &str = "client_link.consents";
 /// cancelled. `consent.put` has that much longer than an ordinary request.
 pub(crate) const PROMPT_WAIT: Duration = Duration::from_secs(120);
 
+/// After a prompt the person declined or left, how long until this backend
+/// shows another, so that asking again and again can't wear them into
+/// passing one they didn't start.
+pub(crate) const PAUSE_AFTER_REFUSAL: Duration = Duration::from_secs(30);
+
 const WIRE: CapabilityWire = CapabilityWire {
     schema_version: CLIENT_LINK_SCHEMA_VERSION_V1,
     request_invalid: "client_link_request_invalid",
@@ -61,9 +68,16 @@ const WIRE: CapabilityWire = CapabilityWire {
 #[derive(Clone)]
 pub(crate) enum ConsentAsking {
     /// The system's presence prompt, shown by this backend itself.
-    Presence(Arc<dyn AskPresence>),
+    Presence(Arc<Prompt>),
     /// A person at a terminal who types the profile's host.
     Terminal,
+}
+
+/// The system's prompt as this backend shows it.
+pub(crate) struct Prompt {
+    asker: Arc<dyn AskPresence>,
+    /// Until when no prompt is shown, after one nobody passed.
+    paused_until: Mutex<Option<Instant>>,
 }
 
 /// The system's presence prompt, behind a seam so that tests never show it.
@@ -88,14 +102,21 @@ impl AskPresence for SystemPresence {
 }
 
 impl ConsentAsking {
-    /// The system's prompt in the person's graphical session, where it can be
-    /// shown; a terminal anywhere else.
-    pub(crate) fn of_this_session() -> Self {
-        if dure_presence::graphical_session() {
-            Self::Presence(Arc::new(SystemPresence))
+    /// The system's prompt where this account has the screen; a terminal
+    /// anywhere else.
+    pub(crate) fn of_this_computer() -> Self {
+        if dure_presence::at_the_screen() {
+            Self::presence(Arc::new(SystemPresence))
         } else {
             Self::Terminal
         }
+    }
+
+    pub(crate) fn presence(asker: Arc<dyn AskPresence>) -> Self {
+        Self::Presence(Arc::new(Prompt {
+            asker,
+            paused_until: Mutex::new(None),
+        }))
     }
 
     fn name(&self) -> &'static str {
@@ -106,10 +127,47 @@ impl ConsentAsking {
     }
 }
 
+impl Prompt {
+    /// Asks the person, unless a prompt nobody passed was shown too
+    /// recently. Nothing here falls back to another way of asking.
+    async fn ask(self: &Arc<Self>, words: String) -> Result<(), BackendDispatchError> {
+        let paused = |until: &Option<Instant>| until.is_some_and(|until| Instant::now() < until);
+        if paused(
+            &self
+                .paused_until
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        ) {
+            return Err(BackendDispatchError::terminal("client_link_consent_paused")
+                .with_message("this Mac's prompt was just declined or left unanswered"));
+        }
+        let prompt = Arc::clone(self);
+        let answer = tokio::task::spawn_blocking(move || prompt.asker.ask(&words, PROMPT_WAIT))
+            .await
+            .unwrap_or(Err(PresenceError::Unavailable));
+        if matches!(
+            answer,
+            Err(PresenceError::Cancelled | PresenceError::Failed)
+        ) {
+            *self
+                .paused_until
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) =
+                Some(Instant::now() + PAUSE_AFTER_REFUSAL);
+        }
+        answer.map_err(refused)
+    }
+}
+
 /// The words of the system's prompt, after this program's name ("… is
-/// trying to …"): the server as this backend's catalog names it, in the
-/// computer's language and again in the account's if that is another.
-pub(crate) fn prompt_words(destination: &ClientLinkDestinationV1, languages: &Languages) -> String {
+/// trying to …"): the server as this backend's catalog names it, and which
+/// agents it opens up, in the computer's language and again in the
+/// account's if that is another.
+pub(crate) fn prompt_words(
+    destination: &ClientLinkDestinationV1,
+    scope: ClientLinkScopeV1,
+    languages: &Languages,
+) -> String {
     static PHRASES: LazyLock<Phrases> =
         LazyLock::new(|| Phrases::parse(include_str!("client_link_prompt.json")));
     // The catalog admits only letters, digits and `.:-` in a host, and
@@ -120,10 +178,12 @@ pub(crate) fn prompt_words(destination: &ClientLinkDestinationV1, languages: &La
         ("port", destination.port.to_string()),
         ("user", destination.user.clone()),
     ];
+    let phrase = match scope {
+        ClientLinkScopeV1::Introduced => "allow_introduced",
+        ClientLinkScopeV1::Any => "allow_any",
+    };
     PHRASES
-        .words(languages, |copy| {
-            Ok::<_, ()>(fill(&copy["allow_messages"], &values))
-        })
+        .words(languages, |copy| Ok::<_, ()>(fill(&copy[phrase], &values)))
         .unwrap_or_default()
 }
 
@@ -185,8 +245,8 @@ pub(crate) async fn invoke(
 /// backend takes, and the profile still points where it did and pins what
 /// it did. Remote outboxes are read only under consent this backend honours.
 /// A backend that shows the prompt honours only consent given at its
-/// prompt: a terminal's could have come from another copy of the backend,
-/// started where nobody is at the screen.
+/// prompt: a terminal's was given while nobody was at this computer's
+/// screen, where an agent can type the host itself.
 pub(crate) fn honours(state: &ServiceState, consent: &ClientLinkConsentV1) -> bool {
     let taken = match state.consent_asking {
         ConsentAsking::Presence(_) => consent.granted_via == ClientLinkGrantedViaV1::Presence,
@@ -206,16 +266,14 @@ async fn put(
         .map_err(|error| WIRE.store_error(error))?;
     let (destination, host_key_pin) = profile_now(state, &request.profile_id)?;
     let granted_via = match &state.consent_asking {
-        ConsentAsking::Presence(asker) => {
+        ConsentAsking::Presence(prompt) => {
             if request.typed_host.is_some() {
                 return Err(WIRE.request_invalid());
             }
-            let words = prompt_words(&destination, &asker.languages());
-            let asker = Arc::clone(asker);
-            let answer = tokio::task::spawn_blocking(move || asker.ask(&words, PROMPT_WAIT))
-                .await
-                .unwrap_or(Err(PresenceError::Unavailable));
-            answer.map_err(refused)?;
+            let languages = prompt.asker.languages();
+            prompt
+                .ask(prompt_words(&destination, request.scope, &languages))
+                .await?;
             ClientLinkGrantedViaV1::Presence
         }
         ConsentAsking::Terminal => {
@@ -247,8 +305,7 @@ async fn put(
     WIRE.encode(&consent)
 }
 
-/// Why the prompt gave no consent. Nothing here falls back to another way of
-/// asking.
+/// Why the prompt gave no consent.
 fn refused(error: PresenceError) -> BackendDispatchError {
     match error {
         PresenceError::Cancelled | PresenceError::Failed => {
@@ -256,7 +313,7 @@ fn refused(error: PresenceError) -> BackendDispatchError {
                 .with_message("the person didn't confirm on this Mac's prompt")
         }
         PresenceError::Busy => BackendDispatchError::terminal("client_link_consent_busy")
-            .with_message("this Mac's prompt is already asking about another server")
+            .with_message("this Mac's prompt is already open for another consent")
             .with_disposition(BackendFailureDispositionV1::RetrySame),
         PresenceError::Unavailable => {
             BackendDispatchError::terminal("client_link_consent_unavailable").with_message(
@@ -266,9 +323,11 @@ fn refused(error: PresenceError) -> BackendDispatchError {
     }
 }
 
-/// Forgets the consents of profiles the catalog no longer has, which can
-/// never hold again. Done whenever consent is given, it keeps the consents
-/// within the catalog's bound on profiles.
+/// Forgets the consents of profiles the catalog no longer has. Done whenever
+/// consent is given, it keeps the consents within the catalog's bound on
+/// profiles. Until then a profile added again under the same ID, pointing at
+/// the same host, port and user and pinning the same host key, as after a
+/// backend update, holds its consent again: it reaches the same server.
 async fn forget_removed_profiles(state: &ServiceState) -> Result<(), BackendDispatchError> {
     let Ok(catalog) = read_catalog(&state.home) else {
         return Ok(());
@@ -351,49 +410,67 @@ mod tests {
     #[test]
     fn the_prompt_names_the_server_in_fixed_words() {
         assert_eq!(
-            prompt_words(&destination(), &Languages::default()),
-            "allow messages from agents on the server build.example.test (port 2222, user runner) to reach agents on this Mac"
+            prompt_words(
+                &destination(),
+                ClientLinkScopeV1::Introduced,
+                &Languages::default()
+            ),
+            "allow messages from agents on the server build.example.test (port 2222, user runner) to reach the agents this Mac introduced to that server"
         );
         let both = Languages {
             computer: Some("en-US".into()),
             account: Some("ko-KR".into()),
         };
         assert_eq!(
-            prompt_words(&destination(), &both),
-            "allow messages from agents on the server build.example.test (port 2222, user runner) to reach agents on this Mac\n\n\
-             서버 build.example.test(포트 2222, 사용자 runner)의 에이전트가 이 Mac의 에이전트에게 메시지를 보내도록 허용하기"
+            prompt_words(&destination(), ClientLinkScopeV1::Any, &both),
+            "allow messages from agents on the server build.example.test (port 2222, user runner) to reach any agent on this Mac\n\n\
+             서버 build.example.test(포트 2222, 사용자 runner)의 에이전트가 이 Mac의 모든 에이전트에게 메시지를 보내도록 허용하기"
         );
     }
 
-    /// Every language names the host, the port and the user once, in the
-    /// seven languages the app's own prompt has.
+    /// Every language names the host, the port and the user once in each
+    /// scope's phrase, in the seven languages the app's own prompt has, and
+    /// the two scopes read differently: a wider consent never looks like a
+    /// narrower one.
     #[test]
-    fn every_language_names_the_host_port_and_user() {
+    fn every_language_names_the_server_and_the_scope() {
         let phrases: serde_json::Map<String, Value> =
             serde_json::from_str(include_str!("client_link_prompt.json")).unwrap();
         let mut languages: Vec<_> = phrases.keys().cloned().collect();
         languages.sort();
         assert_eq!(languages, ["en", "es", "fr", "ja", "ko", "pt", "zh"]);
         for (language, copy) in &phrases {
-            let phrase = copy["allow_messages"].as_str().unwrap();
-            for place in ["{host}", "{port}", "{user}"] {
-                assert_eq!(phrase.matches(place).count(), 1, "{language} {place}");
+            let mut keys: Vec<_> = copy.as_object().unwrap().keys().cloned().collect();
+            keys.sort();
+            assert_eq!(keys, ["allow_any", "allow_introduced"], "{language}");
+            let mut shown = Vec::new();
+            for (scope, key) in [
+                (ClientLinkScopeV1::Introduced, "allow_introduced"),
+                (ClientLinkScopeV1::Any, "allow_any"),
+            ] {
+                let phrase = copy[key].as_str().unwrap();
+                for place in ["{host}", "{port}", "{user}"] {
+                    assert_eq!(phrase.matches(place).count(), 1, "{language} {key} {place}");
+                }
+                let words = prompt_words(
+                    &destination(),
+                    scope,
+                    &Languages {
+                        computer: Some(language.clone()),
+                        account: None,
+                    },
+                );
+                assert!(words.starts_with(&fill(
+                    phrase,
+                    &[
+                        ("host", "build.example.test".into()),
+                        ("port", "2222".into()),
+                        ("user", "runner".into()),
+                    ]
+                )));
+                shown.push(words);
             }
-            let words = prompt_words(
-                &destination(),
-                &Languages {
-                    computer: Some(language.clone()),
-                    account: None,
-                },
-            );
-            assert!(words.starts_with(&fill(
-                phrase,
-                &[
-                    ("host", "build.example.test".into()),
-                    ("port", "2222".into()),
-                    ("user", "runner".into()),
-                ]
-            )));
+            assert_ne!(shown[0], shown[1], "{language}");
         }
     }
 }

@@ -4,15 +4,15 @@
  * this computer. This computer's backend keeps the consent
  * (`client_link.v1`) and reads that backend's messages only while it holds.
  *
- * The backend asks the person itself. On a Mac where someone is at the
- * screen it shows the system's prompt (Touch ID or the account password),
- * naming the server, whoever ran this command. Elsewhere a person turns it
- * on here, at an interactive terminal outside any agent, by typing the host;
- * that slows a hijacked local agent down, but doesn't stop one. Anyone may
- * turn it off.
+ * The backend asks the person itself. On a Mac whose screen this account is
+ * logged in at, it shows the system's prompt (Touch ID or the account
+ * password), naming the server and the agents it opens up, whoever ran this
+ * command; there an agent can't turn it on. Elsewhere a person turns it on
+ * here, at an interactive terminal outside any agent, by typing the host.
+ * An agent that talks to the backend itself can send the host too, so that
+ * only slows a hijacked local agent down. Anyone may turn it off.
  *
- * Consent stops an agent from turning this on through Dure's API. It doesn't
- * stop code running as the same user that writes Dure's files.
+ * Neither stops code running as the same user that writes Dure's files.
  */
 import { BackendTransportError, backendTransportErrorReport, performBackendProfileRequest } from "./backend-transport.mjs";
 import { callerClaim } from "./contracts/caller-agent-environment.mjs";
@@ -29,13 +29,14 @@ their inboxes, marked as untrusted. With the default scope only the agents this
 computer introduced to that backend can be reached; --scope any lets them reach
 any of yours. The consent holds only while the profile points at the same host,
 port and user and pins the same host key.
-On a Mac where you are at the screen, this computer's backend asks you itself,
-at the system's prompt (Touch ID or your password), naming the server's host,
-port and user. Elsewhere, turn messages on here in an interactive terminal
-outside any agent, by typing the host; that slows a hijacked local agent down
-but doesn't stop one. Anyone may turn them off.
-This stops an agent from turning messages on through Dure. It doesn't stop a
-program running as you that changes Dure's own files.`;
+On a Mac where you are logged in at the screen, this computer's backend asks
+you itself, at the system's prompt (Touch ID or your password), naming the
+server's host, port and user and which of your agents it opens up; there an
+agent can't turn messages on. Elsewhere, turn them on here in an interactive
+terminal outside any agent, by typing the host. An agent that talks to the
+backend itself can send the host too, so that only slows a hijacked local
+agent down. Anyone may turn messages off. Neither way stops a program running
+as you that changes Dure's own files.`;
 
 function refusal(message, code) {
   return Object.assign(new Error(message), { code });
@@ -85,7 +86,9 @@ function describe(profileId, entry) {
 const PUT_REFUSALS = {
   client_link_consent_declined: ["profile_messages_declined", "You didn't confirm on this Mac's prompt. Nothing was changed."],
   client_link_consent_busy: ["profile_messages_busy",
-    "This Mac's prompt is already asking about another server. Answer it, then try again."],
+    "This Mac's prompt is already open for another consent. Cancel it unless you started it, then try again. Nothing was changed."],
+  client_link_consent_paused: ["profile_messages_paused",
+    "This Mac's prompt was just declined or left unanswered. Try again in half a minute. Nothing was changed."],
   client_link_consent_unavailable: ["profile_messages_unavailable",
     "This Mac can't show its confirmation prompt now; it may have no password set. Nothing was changed."],
   client_link_consent_host_mismatch: ["profile_messages_host_mismatch",

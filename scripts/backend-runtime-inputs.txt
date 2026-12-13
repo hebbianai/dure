@@ -24,7 +24,9 @@ crates/dure-app/protocol/Cargo.toml
 crates/dure-app/protocol/src
 crates/dure-app/provider-profile/Cargo.toml
 crates/dure-app/provider-profile/src
+crates/dure-app/control-plane/build.rs
 crates/dure-app/control-plane/Cargo.toml
+crates/dure-app/control-plane/resources/Info.plist
 crates/dure-app/control-plane/src
 crates/dure-app/git-checkout/Cargo.toml
 crates/dure-app/git-checkout/src

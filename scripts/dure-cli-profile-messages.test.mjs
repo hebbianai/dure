@@ -88,6 +88,7 @@ describe("dure profiles messages", () => {
     for (const [remote, code] of [
       ["client_link_consent_declined", "profile_messages_declined"],
       ["client_link_consent_busy", "profile_messages_busy"],
+      ["client_link_consent_paused", "profile_messages_paused"],
       ["client_link_consent_unavailable", "profile_messages_unavailable"],
       ["client_link_consent_host_mismatch", "profile_messages_host_mismatch"],
     ]) {
@@ -101,7 +102,8 @@ describe("dure profiles messages", () => {
   });
 
   it("says plainly what consent doesn't stop", () => {
-    expect(PROFILE_MESSAGES_HELP).toMatch(/doesn't stop a\s+program running as you that changes Dure's own files/);
-    expect(PROFILE_MESSAGES_HELP).toMatch(/at the system's prompt \(Touch ID or your password\), naming the server's host,\s+port and user/);
+    expect(PROFILE_MESSAGES_HELP).toMatch(/at the system's prompt \(Touch ID or your password\), naming the\s+server's host, port and user and which of your agents it opens up; there an\s+agent can't turn messages on/);
+    expect(PROFILE_MESSAGES_HELP).toMatch(/An agent that talks to the\s+backend itself can send the host too, so that only slows a hijacked local\s+agent down/);
+    expect(PROFILE_MESSAGES_HELP).toMatch(/Neither way stops a program running\s+as you that changes Dure's own files/);
   });
 });
