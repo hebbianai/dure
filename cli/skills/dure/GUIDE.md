@@ -280,6 +280,24 @@ Session's inbox, and a stopped parent gets the child's newest outcome after it
 runs again. A backend without that capability reports nothing to a chat
 parent; use `dure wait --children` there.
 
+### Runs on another backend
+
+A Run started with `dure run --backend ID` runs on that backend and records no
+parent, so neither child result Messages nor `dure wait --children` follow it.
+From the computer that started it, follow it by its Agent ID:
+
+```sh
+dure wait AGENT_ID --backend ID --timeout 900   # its next finished turn
+dure runs response AGENT_ID --backend ID        # its whole last answer
+dure transcript AGENT_ID --backend ID           # a chat agent's conversation
+```
+
+`dure send` reaches it once the app lists it. The other direction doesn't work
+yet: `dure send` on a backend reaches only that backend's own agents, so an
+agent there can't start a conversation with an agent on the computer that
+started it. If you run there, put what the agent that started you needs in
+your answer; it reads it with `dure runs response`.
+
 `--project` and `--path` are mutually exclusive. Both select an existing backend
 registration. `--path` selects the deepest registered project containing that
 directory; it does not register a project or change the Run's working directory
