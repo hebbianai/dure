@@ -1,12 +1,16 @@
 import { useEffect, useId, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
 import { ArrowLeft, ChevronUp, FileText, Folder, FolderOpen } from "lucide-react";
 import type { Project, SshHostConfig } from "@/types";
 import { browseRemoteDirectory, sshConfigHosts } from "@/lib/ipc";
 import {
   normalizeSshConfigAlias,
+  sameSshHostAddress,
   type SshConfigHostDraft,
+  type SshHostAddress,
   sshConfigHostDraft,
+  sshConfigRoute,
 } from "@/lib/ssh/sshConfigRegistration";
 import {
   createSshHostDurably,
@@ -14,7 +18,9 @@ import {
 } from "@/lib/ssh/sshCredentialLifecycle";
 import { sshHostSecretId } from "@/lib/ssh/sshCredentialClaim";
 import { parseSshPort } from "@/lib/ssh/sshPort";
+import { resolveSshConfigAlias, type SshAliasDestination } from "@/lib/ssh/sshConfigAliasRoute";
 import { registerSshConfigHostDurably } from "@/lib/ssh/sshConfigRouteLifecycle";
+import { errorMessage } from "@/lib/payloadGuards";
 import { remoteDirectoryInput, remoteDirectoryParent, remoteDirectoryQuery } from "@/lib/ssh/remoteDirectoryBrowser";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -47,6 +53,8 @@ import {
 /** 불러오기 목록 한 줄 — 어느 설정 파일에서 왔는지까지 보여준다. */
 type SshConfigOption = { key: string; label: string; draft: SshConfigHostDraft };
 
+const shownAddress = ({ user, host, port }: SshHostAddress) => `${user}@${host}:${port}`;
+
 export function AddSshHostDialog({
   existing,
   prefill,
@@ -59,7 +67,13 @@ export function AddSshHostDialog({
 }) {
   const seed = existing ?? prefill;
   const [name, setName] = useState(seed?.name ?? "");
-  const [sshConfigAlias, setSshConfigAlias] = useState(seed?.sshConfigAlias);
+  // Where the Host came from, and whether it follows that alias.
+  const [source, setSource] = useState<
+    Pick<SshHostConfig, "sshConfigAlias" | "followsSshConfig">
+  >({
+    sshConfigAlias: normalizeSshConfigAlias(seed?.sshConfigAlias),
+    followsSshConfig: seed?.followsSshConfig,
+  });
   const [host, setHost] = useState(seed?.host ?? "");
   const [port, setPort] = useState(String(seed?.port ?? 22));
   const [user, setUser] = useState(seed?.user ?? "");
@@ -70,6 +84,43 @@ export function AddSshHostDialog({
   const [error, setError] = useState<string | null>(null);
   const [configOptions, setConfigOptions] = useState<SshConfigOption[]>([]);
   const [configPick, setConfigPick] = useState("");
+  const hostInput = useRef<HTMLInputElement>(null);
+  // OpenSSH takes these three from the alias on every connection, so a value
+  // typed here would be ignored.
+  const alias = sshConfigRoute(source).sshConfigAlias;
+  const following =
+    alias !== undefined && existing && sshConfigRoute(existing).sshConfigAlias === alias
+      ? existing
+      : undefined;
+  const [aliasNow, setAliasNow] = useState<SshAliasDestination>();
+  const [knownHostsName, setKnownHostsName] = useState(seed?.knownHostsName);
+  const [failedSaves, setFailedSaves] = useState(0);
+
+  // A new Host is saved with the address the alias leads to. A saved one keeps
+  // the address the person accepted while the alias reaches the same machine.
+  // Otherwise connections wait until the new one has been saved here. A save
+  // that failed may have found it changed again.
+  useEffect(() => {
+    setAliasNow(undefined);
+    if (alias === undefined) return;
+    let disposed = false;
+    void resolveSshConfigAlias(alias, following && { ...following, auth })
+      .then((now) => {
+        if (disposed || !now) return;
+        const shown = following && now.accepted ? following : now.address;
+        setAliasNow(now);
+        setKnownHostsName(shown.knownHostsName);
+        setHost(shown.host);
+        setPort(String(shown.port));
+        setUser(shown.user);
+      })
+      .catch((routeError) => {
+        if (!disposed) setError(errorMessage(routeError));
+      });
+    return () => {
+      disposed = true;
+    };
+  }, [alias, following, auth, configPick, failedSaves]);
   // Select triggers cannot receive FormField's auto-generated id (the Radix
   // root renders no DOM), so those rows wire htmlFor to explicit trigger ids.
   const fieldId = useId();
@@ -98,13 +149,17 @@ export function AddSshHostDialog({
     };
   }, [existing]);
 
-  /** 고른 호스트로 폼을 채운다 — 이후 사용자가 자유롭게 고칠 수 있다. */
+  /** 고른 호스트로 폼을 채운다. 주소·포트·계정은 별칭이 정하므로 잠긴다. */
   const applyConfigHost = (key: string) => {
     const picked = configOptions.find((o) => o.key === key);
     if (!picked) return;
     setConfigPick(key);
+    setError(null);
     setName(picked.draft.name);
-    setSshConfigAlias(picked.draft.sshConfigAlias);
+    setSource({
+      sshConfigAlias: picked.draft.sshConfigAlias,
+      followsSshConfig: picked.draft.followsSshConfig,
+    });
     setHost(picked.draft.host);
     setPort(String(picked.draft.port));
     setUser(picked.draft.user);
@@ -112,10 +167,41 @@ export function AddSshHostDialog({
     setKeyPath(picked.draft.keyPath ?? "");
   };
 
+  /** Leaves the alias: the Host is dialled at the address typed here. A saved
+   *  one starts from its saved address, which its credentials belong to. */
+  const enterByHand = () => {
+    flushSync(() => {
+      if (existing) {
+        setHost(existing.host);
+        setPort(String(existing.port));
+        setUser(existing.user);
+      }
+      setSource({});
+      setConfigPick("");
+      setError(null);
+    });
+    hostInput.current?.focus();
+  };
+
   // A malformed port is refused where it was typed rather than coerced on the
   // way out — the old `parseInt(port, 10) || 22` saved 22 for "abc" and for
   // "0", and stored 99999 and -5 as written (owner report 2026-09-08).
   const parsedPort = parseSshPort(port);
+
+  const aliasSays = () => {
+    if (!alias || !following || !aliasNow || aliasNow.accepted) {
+      return t("ssh.hostDialog.aliasDecides", { alias: alias ?? "" });
+    }
+    const previous = shownAddress(following);
+    if (!sameSshHostAddress(aliasNow.address, following)) {
+      return t("ssh.hostDialog.aliasMoved", { alias, previous });
+    }
+    return t("ssh.hostDialog.aliasRenamed", {
+      alias,
+      name: aliasNow.address.knownHostsName ?? previous,
+      previous: following.knownHostsName ?? previous,
+    });
+  };
 
   const submit = async () => {
     if (!host.trim() || !user.trim() || !parsedPort.ok) return;
@@ -123,7 +209,8 @@ export function AddSshHostDialog({
     setError(null);
     const data = {
       name: name.trim() || `${user.trim()}@${host.trim()}`,
-      sshConfigAlias: normalizeSshConfigAlias(sshConfigAlias),
+      ...source,
+      ...(alias !== undefined && { knownHostsName }),
       host: host.trim(),
       port: parsedPort.port,
       user: user.trim(),
@@ -140,17 +227,19 @@ export function AddSshHostDialog({
           next: data,
           password,
         });
-      } else if (data.sshConfigAlias) {
+      } else if (alias) {
         await registerSshConfigHostDurably({
           ...data,
-          sshConfigAlias: data.sshConfigAlias,
+          sshConfigAlias: alias,
+          followsSshConfig: true,
         }, password);
       } else {
         await createSshHostDurably(data, password);
       }
       onClose();
     } catch (submitError) {
-      setError(String(submitError));
+      setError(errorMessage(submitError));
+      setFailedSaves((count) => count + 1);
     } finally {
       setBusy(false);
     }
@@ -192,7 +281,13 @@ export function AddSshHostDialog({
           )}
           <div className="grid grid-cols-3 gap-2">
             <FormField className="col-span-2" label={t("common.host")}>
-              <Input value={host} onChange={(e) => setHost(e.target.value)} placeholder="example.com" />
+              <Input
+                ref={hostInput}
+                value={host}
+                onChange={(e) => setHost(e.target.value)}
+                placeholder="example.com"
+                disabled={alias !== undefined}
+              />
             </FormField>
             <FormField
               label={t("ssh.hostDialog.port")}
@@ -203,15 +298,54 @@ export function AddSshHostDialog({
                 onChange={(e) => setPort(e.target.value)}
                 placeholder="22"
                 inputMode="numeric"
+                disabled={alias !== undefined}
                 aria-invalid={parsedPort.ok ? undefined : true}
               />
             </FormField>
           </div>
-          <FormField label={t("common.user")}>
-            <Input value={user} onChange={(e) => setUser(e.target.value)} placeholder="ubuntu" />
+          <FormField
+            label={t("common.user")}
+            description={
+              alias && (
+                <>
+                  {aliasSays()}{" "}
+                  {following &&
+                    aliasNow?.accepted &&
+                    !sameSshHostAddress(aliasNow.address, following) && (
+                      <>
+                        {t("ssh.hostDialog.aliasReaches", {
+                          address: shownAddress(aliasNow.address),
+                        })}{" "}
+                      </>
+                    )}
+                  <Button
+                    type="button"
+                    variant="link"
+                    className="h-auto p-0 text-[11px] font-normal"
+                    onClick={enterByHand}
+                  >
+                    {t("ssh.hostDialog.enterByHand")}
+                  </Button>
+                </>
+              )
+            }
+          >
+            <Input
+              value={user}
+              onChange={(e) => setUser(e.target.value)}
+              placeholder="ubuntu"
+              disabled={alias !== undefined}
+            />
           </FormField>
           <FormField label={t("ssh.hostDialog.displayName")}>
-            <Input value={name} onChange={(e) => setName(e.target.value)} placeholder={t("ssh.hostDialog.displayNamePlaceholder")} />
+            <Input
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder={t("ssh.hostDialog.displayNamePlaceholder")}
+              // The first field a person can change while the alias holds the
+              // ones above; otherwise the dialog would open on leaving it.
+              autoFocus={alias !== undefined}
+            />
           </FormField>
           <FormField label={t("ssh.hostDialog.auth")} htmlFor={`${fieldId}-auth`}>
             <Select value={auth} onValueChange={(v) => setAuth(v as SshHostConfig["auth"])}>

@@ -128,7 +128,7 @@ class ClaudeHookRequestTest(BrokerFixture):
                 "content": "\uac00" * 30_000,
                 "blocks": [{"text": "\U0001F600" * 9_000}, 7, None],
             },
-            "permission_suggestions": [{"type": "addRules"}],
+            "cwd": "/fixture",
         }
         event = self.deliver(native)["claudeHook"]["event"]
         self.assertEqual(
@@ -140,7 +140,7 @@ class ClaudeHookRequestTest(BrokerFixture):
             },
         )
         self.assertEqual(event["tool_name"], "mcp__notion__create_page")
-        self.assertTrue(event["permission_suggestions"])
+        self.assertEqual(event["cwd"], "/fixture")
         # A Write keeps its path and the start of its content.
         write = self.deliver({
             "hook_event_name": "PreToolUse",
@@ -189,7 +189,7 @@ class ClaudeHookSlimmingTest(unittest.TestCase):
             "session_id": "fixture-conversation",
             "tool_name": "Write",
             "tool_input": {"file_path": "/fixture/notes.md", "content": "x" * 70000},
-            "permission_suggestions": [{"type": "setMode"}],
+            "cwd": "/fixture",
         }
         bounded, summarized = (json.loads(hook.fitting((form,))) for form in hook.slimmed_events(native))
         self.assertEqual(
@@ -198,7 +198,26 @@ class ClaudeHookSlimmingTest(unittest.TestCase):
         )
         self.assertEqual(summarized["tool_input"], {"file_path": "/fixture/notes.md"})
         for slim in (bounded, summarized):
-            self.assertTrue(slim["permission_suggestions"])
+            self.assertEqual(slim["cwd"], "/fixture")
+
+    def test_slimmed_permission_prompt_keeps_whose_it_is_and_the_sandbox(self):
+        native = {
+            "hook_event_name": "PermissionRequest",
+            "session_id": "fixture-conversation",
+            "agent_id": "agent-1",
+            "agent_type": "Explore",
+            "tool_name": "Bash",
+            "tool_input": {
+                "command": "ls",
+                "description": "x" * 70000,
+                "dangerouslyDisableSandbox": True,
+            },
+        }
+        for form in hook.slimmed_events(native):
+            slim = json.loads(hook.fitting((form,)))
+            self.assertEqual(slim["agent_type"], "Explore")
+            self.assertIs(slim["tool_input"]["dangerouslyDisableSandbox"], True)
+            self.assertEqual(slim["tool_input"]["command"], "ls")
 
     def test_slimmed_body_keeps_the_transcript_path(self):
         native = {

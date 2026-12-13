@@ -507,7 +507,6 @@ export const settings: Record<string, string> = {
 	"settings.general.defaultProvider.title": "デフォルトのエージェント",
 	"settings.general.defaultProvider.desc": "新しいペインをどのエージェントで開始するか。Auto はインストール済みの最初のプロバイダーを選びます。",
 	"settings.general.defaultProvider.auto": "自動",
-	"settings.language.korean": "한국어",
 	"settings.shortcuts.unassign": "割り当てを解除",
 	"settings.providers.wiring.notApplicable": "対象外",
 	"settings.permissions.notAllowed": "許可されていません",

@@ -324,6 +324,7 @@ fn observe_scan_plan(
 
 fn visit_claude_files(
     home: &str,
+    since_iso: &str,
     since: SystemTime,
     mut cache: Option<&mut UsageScanCache>,
     mut telemetry: Option<&mut UsageScanTelemetry>,
@@ -339,7 +340,7 @@ fn visit_claude_files(
             (Some(s), Some(c)) => {
                 // 지문을 한 번만 계산해 재사용한다. Reuse 판정이면 앞부분조차
                 // 읽지 않으므로 OnceCell 대신 필요할 때 채우는 방식으로 둔다.
-                let plan = c.claude_plan(f, s);
+                let plan = c.claude_plan(f, s, since_iso);
                 observe_scan_plan(&mut telemetry, plan, s);
                 match plan {
                     // 파일을 아예 열지 않는다.
@@ -453,7 +454,7 @@ fn claude_stats(
 ) -> ProviderStats {
     let since_epoch = epoch_seconds(since);
     let mut accumulator = ClaudeAccumulator::default();
-    visit_claude_files(home, since, cache, None, |mtime, records| {
+    visit_claude_files(home, since_iso, since, cache, None, |mtime, records| {
         accumulator.absorb_file(mtime, records, since_iso, since_epoch);
     });
     accumulator.finish(home, now_secs())
@@ -1109,16 +1110,16 @@ fn usage_recent_snapshot_at(
     let now_epoch = epoch_seconds(now);
     let (since_5_iso, _, since_5_epoch) = recent_window(now, 5);
     let (since_24_iso, since_24, since_24_epoch) = recent_window(now, 24);
-    // Exact 24h windows need raw timestamps only near the moving boundary. Keep
-    // 48h so a backwards wall-clock correction cannot expose a pruned boundary;
+    // Exact 24h windows need raw timestamps only near the moving boundary;
     // older events remain represented by the existing exact daily buckets.
-    let (compact_before, _, _) = recent_window(now, 48);
+    let compact_before = usage_cache::kept_recent_since(now);
     let mut snapshot = crate::usage_cache_runtime::with_cache(home, |cache| {
         let mut telemetry = UsageScanTelemetry::default();
         let mut five_claude = ClaudeAccumulator::default();
         let mut day_claude = ClaudeAccumulator::default();
         visit_claude_files(
             home,
+            &since_24_iso,
             since_24,
             Some(&mut *cache),
             Some(&mut telemetry),
@@ -1233,7 +1234,7 @@ pub fn usage_stats(days: u64) -> UsageStats {
 }
 
 /// epoch → "YYYY-MM-DDTHH:MM:SS" (UTC). 문자열 비교용.
-fn epoch_to_iso(secs: u64) -> String {
+pub(crate) fn epoch_to_iso(secs: u64) -> String {
     let days = secs / 86400;
     let rem = secs % 86400;
     let (h, m, s) = (rem / 3600, (rem % 3600) / 60, rem % 60);

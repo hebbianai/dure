@@ -20,6 +20,21 @@ describe("resource monitor preference", () => {
   });
 });
 
+describe("saved language", () => {
+  it.each([
+    {},
+    { language: null },
+    { language: "" },
+    { language: "de" },
+    { language: "constructor" },
+    { language: 3 },
+    { language: ["ko"] },
+    { language: { id: "pt" } },
+  ])("reads %j, which holds no language of the app, as nothing chosen", (saved) => {
+    expect(normalizePersistedState(saved).language).toBe("system");
+  });
+});
+
 describe("migratePersistedState — v6 Space 저장 모델", () => {
   it("legacy Desktop 저장분을 같은 identity의 canonical Space 저장분으로 옮긴다", () => {
     const persisted = migratePersistedState(

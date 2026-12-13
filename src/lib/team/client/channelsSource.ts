@@ -115,6 +115,8 @@ export function channelsActions(store: TeamClientStore): TeamChannelsActions {
 			const organization = organizationOf(conversation);
 			if (organization) void store.show(organization, conversation, threadRoot);
 		},
+		showMoreMembers: (conversation) =>
+			inConversation(conversation, (organization) => store.showMoreMembers(organization, conversation)),
 		post: (conversation, draft, threadRoot) =>
 			inConversation(conversation, async (organization) => {
 				// A reply answers the root the view shows.

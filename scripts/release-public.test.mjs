@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import { createHash } from "node:crypto";
 import path from "node:path";
-import { afterEach, expect, test } from "vitest";
+import { afterEach, describe, expect, test } from "vitest";
 import {
   createPublicReleaseFixture,
   PUBLIC_CI_JOB_NAMES,
@@ -624,6 +624,40 @@ test("preflight accepts a full exact run beside a documentation-only run", () =>
     "repos/hebbianai/dure/actions/runs/1000/jobs?filter=latest&per_page=100",
     "repos/hebbianai/dure/actions/runs/1001/jobs?filter=latest&per_page=100",
   ]);
+});
+
+describe("preflight for a commit that landed through the merge queue", () => {
+  const queue = (overrides = {}) => ({
+    event: "merge_group",
+    headBranch: `gh-readonly-queue/main/pr-1574-${"b".repeat(40)}`,
+    ...overrides,
+  });
+  // The push run that found every commit checked by the queue repeats no suite.
+  const landed = { jobs: skippedCodeJobs };
+  const preflight = (runs) => {
+    const value = fixture({ remoteVersion: false });
+    value.change({ ciRuns: { [value.sourceSha]: runs } });
+    return { value, result: value.run(script, "preflight") };
+  };
+
+  test("takes the suites from the queue's run of the same commit", () => {
+    for (const runs of [[landed, queue()], [queue(), landed]]) success(preflight(runs).result);
+  });
+
+  test.each([
+    // The queue run checked one change on top of the entry ahead; only main's own
+    // run knows that everything below it was checked too.
+    ["main's run is missing", [queue()]],
+    ["main's run failed", [{ conclusion: "failure" }, queue()]],
+    ["the queue run failed", [landed, queue({ conclusion: "failure" })]],
+    ["the queue run skipped the suites too", [landed, queue({ jobs: skippedCodeJobs })]],
+    ["the queue run is another branch's", [landed, queue({ headBranch: `gh-readonly-queue/next/pr-1-${"b".repeat(40)}` })]],
+  ])("refuses when %s", (_, runs) => {
+    const { value, result } = preflight(runs);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain(`release_exact_ci_required: ${value.sourceSha}`);
+    expect(writes(value)).toEqual([]);
+  });
 });
 
 test("freezes default main without a manually copied source SHA", () => {
