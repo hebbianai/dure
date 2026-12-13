@@ -200,7 +200,7 @@ describe("AgentStatusCard", () => {
 	});
 
 	it.each([
-		["its own line", undefined, t("terminal.largeView.openNotice")],
+		["its own line", undefined, t("terminal.largeView.open")],
 		[
 			"a session's message",
 			<SessionRecoveryMessage
