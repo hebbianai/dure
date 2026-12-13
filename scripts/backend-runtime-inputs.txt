@@ -30,6 +30,8 @@ crates/dure-app/hub-conversation/Cargo.toml
 crates/dure-app/hub-conversation/src
 crates/dure-app/phone-hub/Cargo.toml
 crates/dure-app/phone-hub/src
+crates/dure-app/private-files/Cargo.toml
+crates/dure-app/private-files/src
 crates/dure-app/session-runtime/Cargo.toml
 crates/dure-app/session-runtime/src
 crates/dure-app/provider-adapter/Cargo.toml

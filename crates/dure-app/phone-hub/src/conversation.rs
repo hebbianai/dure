@@ -56,6 +56,7 @@ use dure_hub_protocol::conversation::{
     ConversationCursor, ConversationRefusal, HubAgentPromptResult, HubConversationImageResult,
     HubConversationTranscriptResult, MAX_TRANSCRIPT_BYTES, normalize_agent_prompt,
 };
+use dure_hub_protocol::prompt_image::normalize_text_beside_images;
 // How an item ended, apart from the phone answer's own `BackgroundWorkOutcome`.
 use dure_provider_profile::background_work::{
     BackgroundWorkItem, BackgroundWorkKind, BackgroundWorkList,
@@ -125,6 +126,18 @@ pub fn offers_approval_answer(
         && offers_conversation(session_class, provider_id, lifecycle)
 }
 
+/// Whether the catalog offers pictures with a prompt (`AgentPromptV2`): a
+/// chat this desktop serves. Its agents read a picture by path, as they read
+/// a paste into the desktop's composer (`prompt_images`).
+#[must_use]
+pub fn offers_prompt_images(
+    session_class: &SessionClass,
+    provider_id: &str,
+    lifecycle: &SessionLifecycle,
+) -> bool {
+    offers_conversation(session_class, provider_id, lifecycle)
+}
+
 /// Whether the catalog offers a prompt during a turn: a chat this desktop
 /// serves whose provider takes typed input while it works, on a Host that
 /// negotiates `agent_prompt_while_working_v1`. A Host started before it
@@ -178,6 +191,10 @@ pub struct PromptRequest {
     pub text: String,
     pub expected_terminal_epoch: String,
     pub expected_conversation_id: Option<String>,
+    /// The pictures saved for this prompt, by absolute path, in order
+    /// (`prompt_images`). The prompt names each, as a paste into the
+    /// desktop's composer does; with any, the text may be empty.
+    pub attachments: Vec<String>,
 }
 
 /// A request that names one session and nothing else.
@@ -366,7 +383,12 @@ pub fn answer_prompt(
     };
     // The same normalization the phone applies before sending, so both sides
     // agree on the bytes and the limit; the refusal names the limit.
-    request.text = match normalize_agent_prompt(&request.text) {
+    let normalize = if request.attachments.is_empty() {
+        normalize_agent_prompt
+    } else {
+        normalize_text_beside_images
+    };
+    request.text = match normalize(&request.text) {
         Ok(text) => text,
         Err(error) => {
             return HubAgentPromptResult::refused(
@@ -509,6 +531,56 @@ pub fn prompt_target(
             "The agent reported a conversation that cannot be addressed",
         )
     })
+}
+
+/// The text a prompt is written as: its words, and with pictures a
+/// reference to each where the session's program reads it, in the format a
+/// paste into the desktop's composer writes (`dure_app::prompt_with_attachments`).
+/// Nothing has been written when this refuses.
+fn delivered_text(
+    catalog: &LocalSessionCatalog,
+    request: &PromptRequest,
+) -> Result<String, HubAgentPromptResult> {
+    if request.attachments.is_empty() {
+        return Ok(request.text.clone());
+    }
+    let routed = route_attachments(catalog, request).map_err(|code| match code.as_str() {
+        "session_file_session_changed"
+        | "session_file_process_changed"
+        | "session_file_ssh_changed" => identity_changed(),
+        _ => HubAgentPromptResult::refused(
+            ConversationRefusal::Unavailable,
+            format!("The pictures could not be given to the session ({code})"),
+        ),
+    })?;
+    Ok(dure_app::prompt_with_attachments(&request.text, &routed))
+}
+
+/// The pictures' paths as the session's program reads them, the route a
+/// paste into its terminal takes (`hmux_client::session_files`).
+#[cfg(unix)]
+fn route_attachments(
+    catalog: &LocalSessionCatalog,
+    request: &PromptRequest,
+) -> Result<Vec<String>, String> {
+    hmux_client::session_files::route_files(
+        catalog,
+        &SessionSelector::new(
+            request.session_id.clone(),
+            Some(request.workspace_id.clone()),
+        ),
+        &request.expected_terminal_epoch,
+        request.attachments.clone(),
+    )
+}
+
+/// Off Unix a terminal's program reads the paths as they are.
+#[cfg(not(unix))]
+fn route_attachments(
+    _catalog: &LocalSessionCatalog,
+    request: &PromptRequest,
+) -> Result<Vec<String>, String> {
+    Ok(request.attachments.clone())
 }
 
 fn identity_changed() -> HubAgentPromptResult {
@@ -962,6 +1034,12 @@ impl ConversationSink for LocalConversations {
             Ok(found) => found,
             Err(refusal) => return refusal,
         };
+        // Where the session's program reads the pictures, before the Host is
+        // asked: an SSH hop in its terminal gets its own copy.
+        let text = match delivered_text(&catalog, &request) {
+            Ok(text) => text,
+            Err(refusal) => return refusal,
+        };
         let mut surface =
             match TerminalSurfaceAttachment::connect_local_agent_prompt(&catalog, &fence) {
                 Ok(surface) => surface,
@@ -984,7 +1062,7 @@ impl ConversationSink for LocalConversations {
             }
         };
         let sent = surface.send_existing_agent_prompt_confirmed(
-            request.text,
+            text,
             &expected,
             takes_input_while_working(&descriptor.provider_id),
             PROMPT_TIMEOUT,
@@ -1329,6 +1407,7 @@ mod tests {
             text: "Run the tests".into(),
             expected_terminal_epoch: "terminal-1".into(),
             expected_conversation_id: None,
+            attachments: Vec::new(),
         }
     }
 

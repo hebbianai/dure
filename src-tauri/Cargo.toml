@@ -113,6 +113,8 @@ memchr = "2.8.2"
 # library is Unix-only, so Windows does not compile them.
 dure-agent-transcripts = { path = "../crates/dure-app/agent-transcripts" }
 dure-phone-hub = { path = "../crates/dure-app/phone-hub" }
+# The one writer of a message's files, shared with the backend's phone hub.
+dure-private-files = { path = "../crates/dure-app/private-files" }
 hebbian-process-sampler = { path = "../crates/hebbian-process-sampler" }
 hmux-client = { path = "../hmux/crates/hmux-client", default-features = false, features = ["local-runtime", "terminal-state-stream"] }
 # `getifaddrs`: the addresses phone pairing and the phone hub can offer
