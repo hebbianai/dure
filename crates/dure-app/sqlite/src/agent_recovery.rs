@@ -1062,7 +1062,9 @@ impl AgentRecoveryStore for SqliteDomainStore {
             let Some(attempt) = read_on(&mut connection, attempt_id).await? else {
                 return Ok(None);
             };
-            if attempt.held() != Some(AgentRecoveryHoldV1::Unlisted) {
+            // A stopped attempt keeps the reason it stopped for.
+            if attempt.stopped().is_some() || attempt.held() != Some(AgentRecoveryHoldV1::Unlisted)
+            {
                 return Ok(attempt.held());
             }
             let policy =

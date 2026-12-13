@@ -513,10 +513,10 @@ pub trait AgentRecoveryStore: Send + Sync {
         agent_id: &'a AgentIdV1,
     ) -> DomainStoreFuture<'a, Option<AgentRecoveryHoldV1>>;
 
-    /// Why an attempt keeps its Agent on its own account, as it stands now: a
-    /// wait that began on an account the list left out no longer names the
-    /// list once the account is on it, or a person turned recovery on for the
-    /// Agent.
+    /// Why an attempt keeps its Agent on its own account. A wait that began on
+    /// an account the list left out no longer names the list once the account
+    /// is on it, or a person turned recovery on for the Agent. A stopped
+    /// attempt keeps the reason it stopped for.
     fn agent_recovery_held<'a>(
         &'a self,
         attempt_id: &'a str,

@@ -2932,6 +2932,22 @@ async fn an_unlisted_source_is_not_moved() {
     assert_eq!(record.target, None);
     assert_eq!(record.stopped, Some(AgentRecoveryStopV1::Exhausted));
     assert_eq!(record.held(), Some(dure_app::AgentRecoveryHoldV1::Unlisted));
+    // It stopped for that reason, whatever the list says later.
+    store
+        .put_provider_recovery_policy(
+            &ProviderRecoveryPolicyPutV1 {
+                expected_revision: 1,
+                idempotency_key: "list-the-source".into(),
+                ..policy()
+            },
+            400,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        store.agent_recovery_held(&record.attempt_id).await.unwrap(),
+        Some(dure_app::AgentRecoveryHoldV1::Unlisted)
+    );
 }
 
 /// An Agent on a listed account still moves to another listed account.
