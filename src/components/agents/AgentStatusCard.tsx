@@ -69,7 +69,7 @@ export function AgentStatusCard({
 		: undefined;
 	const rehosting = usePaneActionPending(paneId, "rehost");
 	const usual = (
-		<div className="flex flex-col items-start gap-1 px-1">
+		<div className="flex flex-col items-start gap-1 px-1 @max-[120px]:px-0">
 			{openLargeWindow && (
 				<Button variant="ghost" size="xs" wrap onClick={openLargeWindow}>
 					<Expand />
@@ -88,7 +88,7 @@ export function AgentStatusCard({
 	return (
 		<div
 			data-slot="agent-status-card"
-			className="flex h-full min-h-0 flex-col gap-2 overflow-y-auto p-2"
+			className="@container flex h-full min-h-0 flex-col gap-2 overflow-y-auto p-2"
 		>
 			{facts && (
 				<AgentRow

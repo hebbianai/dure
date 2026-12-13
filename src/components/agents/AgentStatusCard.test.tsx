@@ -199,6 +199,17 @@ describe("AgentStatusCard", () => {
 		).toBeTruthy();
 	});
 
+	it("is the container whose width its message and buttons go by", () => {
+		card();
+		const button = screen.getByRole("button", {
+			name: t("terminal.largeView.open"),
+		});
+		expect(button.className).toContain("@max-[120px]:");
+		expect(button.closest(".\\@container")?.getAttribute("data-slot")).toBe(
+			"agent-status-card",
+		);
+	});
+
 	it.each([
 		["its own line", undefined, t("terminal.largeView.open")],
 		[

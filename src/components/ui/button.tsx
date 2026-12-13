@@ -61,9 +61,10 @@ const buttonVariants = cva(
       // For a place that can be narrower than the label, such as a status card:
       // the label goes on to the next line where its language breaks, or inside
       // a word that is too long alone, and the button grows with it. On one line
-      // it looks as it does without.
+      // it looks as it does without. Where the place is a container, its
+      // narrowest widths give the label the room of the icon before it.
       wrap: {
-        true: "h-auto max-w-full shrink text-left wrap-anywhere whitespace-normal",
+        true: "h-auto max-w-full shrink text-left wrap-anywhere whitespace-normal @max-[120px]:[&>svg]:hidden",
       },
     },
     compoundVariants: [

@@ -1,5 +1,6 @@
 import { Play, RefreshCw, SquareTerminal, X } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
+import { STATUS_CARD_INSET } from "@/components/common/StatusCardMessage";
 import { useManagedAgentRecoveryBarState } from "@/components/sessions/useManagedAgentRecoveryBarState";
 import { DockedSessionMessage } from "@/components/terminal/SessionRegion";
 import {
@@ -294,8 +295,7 @@ export function ManagedAgentRecoveryBar({
 
 	const choice = (
 		<div className="@container/managed-recovery">
-			{/* In the narrowest pane a label needs the room of the icon before it. */}
-			<div className="flex flex-col gap-2 @max-[120px]/managed-recovery:[&_[data-slot=button]>svg]:hidden">
+			<div className="flex flex-col gap-2">
 				{!recoveryNeeded && (
 					// First, so a short pane shows the way out without scrolling.
 					<div className="flex items-start gap-2">
@@ -422,7 +422,7 @@ export function ManagedAgentRecoveryBar({
 		</div>
 	);
 	return placement === "card" ? (
-		<div className="px-3">{choice}</div>
+		<div className={STATUS_CARD_INSET}>{choice}</div>
 	) : (
 		<DockedSessionMessage>{choice}</DockedSessionMessage>
 	);

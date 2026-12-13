@@ -53,4 +53,18 @@ describe("Button wrap", () => {
       expect(wrapping).toContain(`min-${height}`);
     },
   );
+
+  it("gives the label the room of its icon where the place is narrowest", () => {
+    render(
+      <div className="@container">
+        <Button wrap>
+          <svg aria-hidden="true" />
+          Wrapping
+        </Button>
+      </div>,
+    );
+    expect(screen.getByRole("button").className.split(" ")).toContain(
+      "@max-[120px]:[&>svg]:hidden",
+    );
+  });
 });
