@@ -1,6 +1,6 @@
 //! Canonical append/cursor handling for providers that expose durable snapshots.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -123,16 +123,20 @@ impl<S: AgentTimelineStore + 'static> ProviderTimelineJournal<S> {
             .any(|item| position.rows.contains(&item.item_id))
     }
 
-    /// The index of the last of `items` that names its provider record and
-    /// that the timeline holds. A row of no record, such as a turn's end, may
-    /// be projected at more than one place.
-    pub(crate) async fn newest_held_record(
+    /// The index of the last of `items` the timeline holds that `items`
+    /// place once. A row projected at more than one place, such as the end of
+    /// a turn that went on after it, does not say where it is held.
+    pub(crate) async fn newest_held_once(
         &self,
         items: &[AgentTimelineItemDraftV1],
     ) -> Option<usize> {
+        let mut places = BTreeMap::<_, usize>::new();
+        for item in items {
+            *places.entry(&item.item_id).or_default() += 1;
+        }
         let position = self.position.lock().await;
         items.iter().rposition(|item| {
-            item.provider_message_id.is_some() && position.rows.contains(&item.item_id)
+            places.get(&item.item_id) == Some(&1) && position.rows.contains(&item.item_id)
         })
     }
 

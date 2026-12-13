@@ -605,3 +605,38 @@ async fn a_compaction_pi_goes_on_after_is_in_the_turn() {
         );
     }
 }
+
+/// The same with only Dure's own turns after the compaction, which name no
+/// entry of Pi's when their answers hold nothing, as a failed one's does.
+#[tokio::test]
+async fn a_compaction_stored_before_dure_turns_without_answers_stays_out() {
+    let (_temporary, service, binding, pi, bridge) = attached().await;
+    send(&service, &binding, &bridge, 1).await.unwrap();
+    pi.session().record(
+        json!({"role": "assistant", "stopReason": "stop", "content": [{"type": "text", "text": "Done"}]}),
+    );
+    pi.session().running = false;
+    sync(&bridge).await;
+    let skipped = {
+        let mut session = pi.session();
+        let parent = session.entries.last().unwrap()["id"].clone();
+        let mut skipped = compaction("compaction-0", &parent);
+        skipped["type"] = json!("custom");
+        session.entries.push(skipped);
+        session.entries.len() - 1
+    };
+    send(&service, &binding, &bridge, 2).await.unwrap();
+    pi.session().answer("error");
+    pi.session().running = false;
+    sync(&bridge).await;
+    let stored = rows(&newest_page(&service, &binding).await);
+
+    pi.session().entries[skipped]["type"] = json!("compaction");
+    {
+        let mut projection = bridge.projection.lock().await;
+        projection.entries = None;
+        projection.holds_turns = true;
+    }
+    sync(&bridge).await;
+    assert_eq!(rows(&newest_page(&service, &binding).await), stored);
+}
