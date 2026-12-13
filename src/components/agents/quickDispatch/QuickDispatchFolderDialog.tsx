@@ -86,7 +86,7 @@ export function QuickDispatchFolderDialog({
 			}}
 		>
 			<DialogContent
-				className="max-h-[calc(100dvh-32px)] w-[min(480px,calc(100vw-32px))] overflow-y-auto bg-glass-pane backdrop-blur-none dark:bg-glass-pane"
+				className="max-h-[calc(100dvh-32px)] w-[min(480px,calc(100vw-32px))] overflow-y-auto bg-glass-pane backdrop-blur-none"
 				onOpenAutoFocus={(event) => {
 					event.preventDefault();
 					inputRef.current?.focus();

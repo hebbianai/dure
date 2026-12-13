@@ -17,7 +17,9 @@ Fullscreen has no CSS shell corners or rim. A static canvas must approximate
 native composition rather than copying its tint into a non-native surface.
 
 Code/output panes and dialogs are opaque. Menus, tooltips, and popovers may use
-subtle glass; scrims do not blur. Surface opacity does not prohibit translucent
+subtle glass; scrims do not blur. That glass needs its backdrop blur: where the
+WebView draws none, [one rule](../src/index.css) (`data-backdrop-blur`) makes all
+of them opaque. Surface opacity does not prohibit translucent
 hairlines. Keep glass-internal hairlines, menu hairlines, and structural borders
 separate even when two theme values coincide.
 
