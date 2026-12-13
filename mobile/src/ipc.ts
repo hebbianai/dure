@@ -699,6 +699,11 @@ export interface HubProbeSession extends RemoteSession {
    * Hosts that predate it and for agents that take input only when idle.
    */
   prompt_while_working?: boolean;
+  /**
+   * The computer takes pictures with a prompt for this session
+   * (`AgentPromptV2`). Missing from older computers.
+   */
+  prompt_images?: boolean;
   box_id: string;
   box_label: string;
 }
@@ -1087,12 +1092,15 @@ export const ipc = {
     invoke<BackgroundWorkAnswer>("hub_agent_background_work", { id: hubId, input: session }),
 
   /**
-   * Type one prompt into an agent that waits for input (`AgentPromptV1`).
+   * Type one prompt into an agent that waits for input (`AgentPromptV1`), or
+   * one with pictures (`AgentPromptV2`, only where the row has
+   * `prompt_images`).
    *
    * The computer writes it only when the agent is idle, without attention, on
    * the expected process and conversation; otherwise the answer is a typed
    * refusal. An error means nothing was written; once the prompt has gone
-   * out, a lost answer is the state `unknown`, never an error.
+   * out, a lost answer is the state `unknown`, never an error. With pictures
+   * the prompt has gone out once the last picture has.
    */
   hubAgentPrompt: (
     hubId: string,
@@ -1100,6 +1108,7 @@ export const ipc = {
     text: string,
     expectedTerminalEpoch: string,
     expectedConversationId?: string,
+    pictures: readonly { readonly mediaType: string; readonly dataB64: string }[] = [],
   ) =>
     invoke<AgentPromptAnswer>("hub_agent_prompt", {
       id: hubId,
@@ -1108,6 +1117,7 @@ export const ipc = {
         text,
         expectedTerminalEpoch,
         expectedConversationId: expectedConversationId ?? null,
+        ...(pictures.length > 0 ? { pictures } : {}),
       },
     }),
 

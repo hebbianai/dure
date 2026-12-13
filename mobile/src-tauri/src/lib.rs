@@ -2724,6 +2724,7 @@ fn describe(
                 chat_watch: entry.conversation_watch,
                 approval_answer: entry.approval_answer,
                 prompt_while_working: entry.prompt_while_working,
+                prompt_images: entry.prompt_images,
                 box_id: entry.box_id.clone(),
                 box_label: entry.box_label.clone(),
                 presentation: entry.presentation.clone(),
@@ -2800,6 +2801,7 @@ fn chat_session_row(entry: &dure_hub_protocol::agent_chat::HubChatSession) -> Hu
         chat_watch: entry.watch,
         approval_answer: false,
         prompt_while_working: false,
+        prompt_images: false,
         box_id: entry.box_id.clone(),
         box_label: entry.box_label.clone(),
         presentation: entry.presentation.clone(),
@@ -2921,6 +2923,10 @@ pub struct HubProbeSession {
     /// computer, from a Host that predates it and for providers whose prompt
     /// takes input only when idle.
     pub prompt_while_working: bool,
+    /// The computer takes pictures with a prompt for this session
+    /// (`HubCatalogEntry::prompt_images`, `AgentPromptV2`). False from an
+    /// older computer and for every row it does not offer them for.
+    pub prompt_images: bool,
     pub box_id: String,
     pub box_label: String,
     /// 세션의 hmux 이름. `session.session_name` 은 노트북 사이드바 제목이 있으면
@@ -3349,7 +3355,7 @@ mod tests {
                 approval_answer: false,
                 conversation_watch: false,
                 prompt_while_working: true,
-                prompt_images: false,
+                prompt_images: true,
                 failure: Some(failure.clone()),
                 box_id: "this-laptop".into(),
                 box_label: "Laptop".into(),
@@ -3381,6 +3387,8 @@ mod tests {
         assert_eq!(chat.failure, None);
         assert!(session.prompt_while_working);
         assert!(!chat.prompt_while_working);
+        assert!(session.prompt_images);
+        assert!(!chat.prompt_images);
         let value = serde_json::to_value(session).expect("serializes");
         assert_eq!(value["presentation"]["agentId"], "agent-worker");
         assert_eq!(value["presentation"]["managerAgentId"], "agent-lead");
