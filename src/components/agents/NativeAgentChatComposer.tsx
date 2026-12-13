@@ -12,6 +12,7 @@ import type { NativeAgentChatState } from "@/components/agents/useNativeAgentCha
 import { useNativeAgentInputWhileWorking } from "@/components/agents/useNativeAgentInputWhileWorking";
 import { usePromptAttachments } from "@/components/agents/usePromptAttachments";
 import { Button } from "@/components/ui/button";
+import { TextShimmer } from "@/components/ui/text-shimmer";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import {
 	approvalShown,
@@ -412,20 +413,19 @@ export function NativeAgentChatComposer({
 						</Button>
 					)}
 					{reason && !rehostOffer && !answersInTerminal && (
-						<span
+						<TextShimmer
 							id={reasonId}
 							role="status"
 							// The transcript shows a working agent's one live line;
 							// here only a send in flight moves.
-							className={`min-w-0 flex-1 truncate pl-1 text-[0.85em] text-muted-foreground ${
+							active={
 								composer.kind === "disabled" &&
 								composer.reason === "sending"
-									? "chat-shimmer"
-									: ""
-							}`}
+							}
+							className="min-w-0 flex-1 truncate pl-1 text-[0.85em] text-muted-foreground"
 						>
 							{reason.text}
-						</span>
+						</TextShimmer>
 					)}
 				</>
 			}

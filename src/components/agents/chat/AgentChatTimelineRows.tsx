@@ -28,6 +28,7 @@ import {
 } from "@/components/agents/chat/ChatTurnFailureActions";
 import { ErrorText } from "@/components/ui/error-text";
 import { IconButton } from "@/components/ui/icon-button";
+import { TextShimmer } from "@/components/ui/text-shimmer";
 import { useWorkspaceRuntimeActive } from "@/components/workspace/WorkspaceRuntimeContext";
 import {
 	type DureSendHeader,
@@ -826,7 +827,7 @@ export const TranscriptContents = memo(function TranscriptContents({
 					{shimmerTurn &&
 						activeTurnRunningTool === null &&
 						!heldPrompts.has(shimmerTurn.clientMessageId) && (
-							<span className="chat-shimmer">{t("agents.chat.streaming")}</span>
+							<TextShimmer>{t("agents.chat.streaming")}</TextShimmer>
 						)}
 					{lastUserAtMs !== null && <LiveElapsed startedAtMs={lastUserAtMs} />}
 				</div>
