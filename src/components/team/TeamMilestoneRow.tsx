@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import type { ComponentType } from "react";
 import { useTeamChannels } from "@/components/team/TeamChannelsContext";
+import { TeamName } from "@/components/team/TeamName";
 import { t } from "@/lib/i18n";
 import {
 	type MilestoneGlyph,
@@ -57,7 +58,7 @@ export function TeamMilestoneRow({ milestone }: { milestone: TeamMilestone }) {
 				{/* Room for the time stays, whatever the words. */}
 				<span className="max-w-[calc(100%-4.5rem)] shrink-0 wrap-anywhere">
 					<span className="font-medium text-foreground/80">
-						{principalName(snapshot.directory, milestone.agent)}
+						<TeamName name={principalName(snapshot.directory, milestone.agent)} />
 					</span>{" "}
 					<span className={shown.tone === "quiet" ? undefined : TONES[shown.tone]}>
 						{t(shown.labelKey)}

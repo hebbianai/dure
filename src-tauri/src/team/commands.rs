@@ -1120,8 +1120,8 @@ impl TeamPerson {
     }
 }
 
-/// Who is in `organization` and who has gone, as this app followed its log
-/// (`people_now`).
+/// Who is in `organization` and who has gone, by its log as the host has it
+/// now (`people_now`).
 #[tauri::command]
 async fn people<R: Runtime>(
     app: AppHandle<R>,
@@ -1131,6 +1131,7 @@ async fn people<R: Runtime>(
     caller(&webview)?;
     let organization = organization_id(&organization)?;
     blocking(app, move |state| {
+        let _flight = state.take_off(&organization)?;
         let device = state.device()?;
         let kept = device.kept(organization.as_str())?;
         people_now(&device, &kept)
@@ -1138,20 +1139,28 @@ async fn people<R: Runtime>(
     .await
 }
 
-/// Who is in `kept`'s organization, as this app followed its log, which is
-/// read to the host's end first when no reading in this process has been:
-/// the device client shows nobody before, and a window asks as soon as it
-/// opens. An organization always has its reader in it, so nobody means not
-/// read yet. A reading that stops short still shows nobody.
+/// Who is in `kept`'s organization, by its log read on to the host's end
+/// first: a window asks as soon as it opens, when this process may have read
+/// nothing, and again when the host tells only that the membership changed
+/// (D0 9.3). What the app followed before would leave out whoever came
+/// since. A reading that stops short shows who the app knew before.
+///
+/// Nobody is never an answer: its reader is always in an organization. The
+/// window keeps what it shows over an error, and asks again after one that
+/// says the host was not reached. So is another reading that saved its own
+/// between this one and its people; a log that does not hold is the host's
+/// fault, and asking again soon would not help.
 fn people_now(device: &Device, kept: &Kept) -> Result<Vec<TeamPerson>, TeamError> {
-    let mut people = device.client.people(kept).map_err(TeamError::from)?;
+    let reading = device.client.follow(kept).map_err(TeamError::from)?;
+    if reading == Reading::Removed {
+        return Err(TeamError::code(REMOVED));
+    }
+    let people = device.client.people(kept).map_err(TeamError::from)?;
     if people.is_empty() {
-        match device.client.follow(kept) {
-            Ok(Reading::Removed) => return Err(TeamError::code(REMOVED)),
-            Ok(_) => {}
-            Err(failed) => return Err(failed.into()),
-        }
-        people = device.client.people(kept).map_err(TeamError::from)?;
+        return Err(match reading {
+            Reading::Read { .. } => TeamError::unreachable(),
+            _ => TeamError::code(HOST_ERROR),
+        });
     }
     Ok(people.into_iter().map(TeamPerson::of).collect())
 }

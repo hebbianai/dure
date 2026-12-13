@@ -400,6 +400,9 @@ function applyEvent(state: WorkspaceState, event: TeamEvent): WorkspaceState {
 					: members.filter((each) => each !== event.principal);
 			return { ...state, members: withEntry(state.members, event.conversation, next) };
 		}
+		case "members":
+			// The people are read again (`followUps`).
+			return state;
 		case "unknown":
 			// A newer host's event: passed over, as the core does.
 			return state;
@@ -442,15 +445,21 @@ export function replayEvents(state: WorkspaceState, events: readonly TeamEvent[]
 	return events.reduce(applyEvent, state);
 }
 
+/** What a batch of events leaves to read again (`followUps`). */
+export interface FollowUps {
+	conversations: boolean;
+	people: boolean;
+	roots: readonly { conversation: ConversationId; seq: number }[];
+}
+
 /** What a batch of events leaves for the store to read again, because no
- * event says it exactly: a root's reply count, after a reply; and the
+ * event says it exactly: a root's reply count, after a reply; the
  * conversation list, after the person entered or left a conversation or
- * one it did not know appeared. `state` is what was held before them. */
-export function followUps(
-	state: WorkspaceState,
-	events: readonly TeamEvent[],
-): { conversations: boolean; roots: readonly { conversation: ConversationId; seq: number }[] } {
+ * one it did not know appeared; and the people, after who is in the
+ * organization changed. `state` is what was held before them. */
+export function followUps(state: WorkspaceState, events: readonly TeamEvent[]): FollowUps {
 	let conversations = false;
+	const people = events.some((event) => event.event === "members");
 	const roots = new Map<string, { conversation: ConversationId; seq: number }>();
 	for (const event of events) {
 		if ((event.event === "entered" || event.event === "left") && event.principal === state.workspace.principal) {
@@ -463,5 +472,5 @@ export function followUps(
 			if (held) roots.set(threadKey(conversation, threadRoot), { conversation, seq: threadRoot });
 		}
 	}
-	return { conversations, roots: [...roots.values()] };
+	return { conversations, people, roots: [...roots.values()] };
 }
