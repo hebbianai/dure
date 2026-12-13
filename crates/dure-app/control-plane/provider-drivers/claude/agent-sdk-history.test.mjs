@@ -425,6 +425,23 @@ test("an oversized block shrinks to fit instead of dropping the whole history", 
 	assert.equal(history.items[5].body.markdown, "after");
 });
 
+test("a summary past one item's bound keeps its beginning and what led to it", () => {
+	const summary = sessionMessage(0, "user", `Summary:\n${"요약 ".repeat(60 * 1024)}`);
+	const history = normalizeClaudeHistoryMessages(
+		[summary, sessionMessage(1, "assistant", [{ text: "after", type: "text" }])],
+		{ cwd: "/workspace/history", providerSessionId: HISTORY_SESSION_ID },
+		new Map(),
+		{ summaries: new Map([[summary.uuid, { trigger: "auto" }]]) },
+	);
+	assert.equal(history.status, "complete", history.reason);
+	const [row, reply] = history.items;
+	assert.ok(itemBytes(row) <= HISTORY_ITEM_BYTES);
+	assert.equal(row.body.kind, "conversation_summary");
+	assert.equal(row.body.value.trigger, "auto");
+	assert.match(row.body.value.markdown, /^Summary:\n요약 요약 .*…$/su);
+	assert.equal(reply.body.markdown, "after");
+});
+
 test("history past the byte bound keeps its newest window behind a history boundary", () => {
 	const messages = Array.from({ length: 40 }, (_, index) =>
 		sessionMessage(index, "user", `${index}:${"w".repeat(120 * 1024)}`),
@@ -567,8 +584,11 @@ test("a transcript past the store window reads its newest part and marks only a 
 
 /** A conversation the provider compacted: two turns, a compaction that keeps
  * the last reply verbatim (`preserved`), its summary and one turn after it,
- * laid out as the provider writes them. */
-function compactedTranscript({ preserved }) {
+ * laid out as the provider writes them. `trigger` is what set it off, and
+ * `typed` what the person told the `/compact` they typed for it, which Claude
+ * Code records after the summary. A summary made from the rewind menu
+ * (`rewound`) says so. */
+function compactedTranscript({ preserved, trigger = "auto", typed, rewound = false, attached = false }) {
 	const uuid = historyUuid;
 	const message = (index, role, content, parentUuid, extra = {}) => ({
 		...sdkMessage({
@@ -581,6 +601,21 @@ function compactedTranscript({ preserved }) {
 		}),
 		...extra,
 	});
+	const command =
+		typed === undefined
+			? []
+			: [
+					message(8, "user", "<local-command-caveat>Not a request.</local-command-caveat>", uuid(5), {
+						isMeta: true,
+					}),
+					message(
+						9,
+						"user",
+						`<command-name>/compact</command-name>\n            <command-message>compact</command-message>\n            <command-args>${typed}</command-args>`,
+						uuid(8),
+					),
+					message(10, "user", "<local-command-stdout>Compacted</local-command-stdout>", uuid(9)),
+				];
 	const records = [
 		message(0, "user", "first prompt", null),
 		message(1, "assistant", [{ text: "first answer", type: "text" }], uuid(0)),
@@ -589,7 +624,7 @@ function compactedTranscript({ preserved }) {
 		{ type: "last-prompt" },
 		{
 			compactMetadata: {
-				trigger: "auto",
+				trigger,
 				...(preserved
 					? { preservedMessages: { anchorUuid: uuid(5), uuids: [uuid(3)] } }
 					: {}),
@@ -603,15 +638,37 @@ function compactedTranscript({ preserved }) {
 			type: "system",
 			uuid: uuid(4),
 		},
-		message(5, "user", "This session is being continued from a previous conversation.", uuid(4), {
+		// Claude Code 2.1.346 can write records of its own between the
+		// boundary and the summary of an automatic compaction.
+		...(attached
+			? [{ attachment: { type: "date" }, parentUuid: uuid(4), sessionId: HISTORY_SESSION_ID,
+					timestamp: "2026-01-02T03:04:05.000Z", type: "attachment", uuid: uuid(11) }]
+			: []),
+		message(5, "user", SUMMARY_RECORDED, attached ? uuid(11) : uuid(4), {
 			isCompactSummary: true,
+			...(rewound ? { summarizeMetadata: { direction: "from", messagesSummarized: 4 } } : {}),
 		}),
-		message(6, "user", "third prompt", uuid(5)),
+		...command,
+		message(6, "user", "third prompt", typed === undefined ? uuid(5) : uuid(10)),
 		message(7, "assistant", [{ text: "third answer", type: "text" }], uuid(6)),
 	];
 	const lines = records.map((record) => `${JSON.stringify(record)}\n`);
 	const offset = (index) => Buffer.byteLength(lines.slice(0, index).join(""));
 	return { offset, source: lines.join("") };
+}
+
+/** A summary as Claude Code records it, with its note on the tools it used. */
+const SUMMARY_RECORDED =
+	"This session is being continued from a previous conversation.\n\n<system-reminder>\n<tools-used-before-summary>Bash</tools-used-before-summary>\n</system-reminder>\nSummary:\n1. Fix the menu";
+const SUMMARY_SHOWN = "This session is being continued from a previous conversation.\n\nSummary:\n1. Fix the menu";
+
+/** What a seeded item shows: a message's words or a summary row. */
+function shown({ body }) {
+	if (body.type === "message") return body.markdown;
+	if (body.type === "provider_evidence" && body.kind === "conversation_summary") {
+		return { summary: body.value };
+	}
+	return null;
 }
 
 test("a compacted conversation opens Chat at its compaction, with the history before it still in reach", async () => {
@@ -629,8 +686,9 @@ test("a compacted conversation opens Chat at its compaction, with the history be
 		await mkdir(path.dirname(file), { recursive: true });
 
 		// The provider resumes from its summary, so that is where the seeded
-		// history starts; the boundary places it, so a reader pages the turns
-		// before the compaction in, and the history it opens is complete.
+		// history starts, at the summary's own row; the boundary places it,
+		// so a reader pages the turns before the compaction in, and the
+		// history it opens is complete.
 		const plain = compactedTranscript({ preserved: false });
 		await writeFile(file, plain.source);
 		const summarized = await read();
@@ -641,14 +699,12 @@ test("a compacted conversation opens Chat at its compaction, with the history be
 			requested_after_provider_sequence: 0,
 			type: "history_boundary",
 		});
-		assert.deepEqual(
-			summarized.items.slice(1).map((item) => item.body.markdown),
-			[
-				"This session is being continued from a previous conversation.",
-				"third prompt",
-				"third answer",
-			],
-		);
+		assert.deepEqual(summarized.items.slice(1).map(shown), [
+			{ summary: { markdown: SUMMARY_SHOWN, trigger: "auto" } },
+			"third prompt",
+			"third answer",
+		]);
+		assert.equal(summarized.items[1].body.namespace, "provider.claude.history");
 
 		// A reply the compaction kept follows the summary in the conversation
 		// but precedes it in the transcript. The boundary sits before that
@@ -663,15 +719,79 @@ test("a compacted conversation opens Chat at its compaction, with the history be
 			requested_after_provider_sequence: 0,
 			type: "history_boundary",
 		});
-		assert.deepEqual(
-			preserved.items.slice(1).map((item) => item.body.markdown),
-			[
-				"This session is being continued from a previous conversation.",
-				"second answer",
-				"third prompt",
-				"third answer",
-			],
+		assert.deepEqual(preserved.items.slice(1).map(shown), [
+			{ summary: { markdown: SUMMARY_SHOWN, trigger: "auto" } },
+			"second answer",
+			"third prompt",
+			"third answer",
+		]);
+	} finally {
+		await rm(root, { recursive: true, force: true });
+	}
+});
+
+test("the /compact the person typed is part of its summary's row", async () => {
+	const { getSessionMessages } = await loadPinnedClaudeSdkRuntime();
+	const root = await mkdtemp(path.join(os.tmpdir(), "dure-history-typed-compact-"));
+	const file = path.join(root, "projects", "-workspace-typed-compact", `${HISTORY_SESSION_ID}.jsonl`);
+	const read = async (transcript, { evidence = false } = {}) => {
+		await writeFile(file, transcript.source);
+		const history = await createClaudeAgentSdkHistoryReader({ getSessionMessages })({
+			cwd: "/workspace/typed-compact",
+			env: { CLAUDE_CONFIG_DIR: root },
+			providerSessionId: HISTORY_SESSION_ID,
+		});
+		assert.equal(history.status, "complete", history.reason);
+		const items = history.items.slice(1);
+		return evidence
+			? items.map((item) => [item.body.type, item.providerMessageId])
+			: items.map(shown).filter((item) => item !== null);
+	};
+	try {
+		await mkdir(path.dirname(file), { recursive: true });
+		const typed = await read(
+			compactedTranscript({ preserved: false, trigger: "manual", typed: "keep the tests" }),
 		);
+		assert.deepEqual(typed, [
+			{ summary: { command: "/compact keep the tests", markdown: SUMMARY_SHOWN, trigger: "manual" } },
+			"third prompt",
+			"third answer",
+		]);
+		// The SDK puts a reply the compaction kept between the summary and the
+		// command; the transcript records them one after the other.
+		const kept = await read(
+			compactedTranscript({ preserved: true, trigger: "manual", typed: "keep the tests" }),
+		);
+		assert.deepEqual(kept, [
+			{ summary: { command: "/compact keep the tests", markdown: SUMMARY_SHOWN, trigger: "manual" } },
+			"second answer",
+			"third prompt",
+			"third answer",
+		]);
+		// The command stays in the history as evidence under its own id: a
+		// later history meets the timeline at the prompt Chat sent it as.
+		const ids = await read(
+			compactedTranscript({ preserved: false, trigger: "manual", typed: "keep the tests" }),
+			{ evidence: true },
+		);
+		assert.ok(
+			ids.some(([type, id]) => type === "provider_evidence" && id === historyUuid(9)),
+			JSON.stringify(ids),
+		);
+		// What set it off is the boundary's, whatever stands between them.
+		const attached = await read(compactedTranscript({ preserved: false, attached: true }));
+		assert.deepEqual(attached[0], { summary: { markdown: SUMMARY_SHOWN, trigger: "auto" } });
+		// The rewind menu names no command, so one typed after its summary
+		// stays the person's own message.
+		const rewound = await read(
+			compactedTranscript({ preserved: false, trigger: "manual", typed: "", rewound: true }),
+		);
+		assert.deepEqual(rewound, [
+			{ summary: { markdown: SUMMARY_SHOWN } },
+			"/compact",
+			"third prompt",
+			"third answer",
+		]);
 	} finally {
 		await rm(root, { recursive: true, force: true });
 	}

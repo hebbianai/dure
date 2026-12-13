@@ -943,6 +943,85 @@ describe("agent chat projection", () => {
 	});
 });
 
+describe("a compaction in a Chat agent's conversation", () => {
+	/** One turn of a Chat agent: its prompt, then what the agent's provider
+	 * recorded in it. */
+	const turn = (
+		prompt: string,
+		...recorded: AgentTimelinePageV1["rows"][number]["item"]["body"][]
+	): AgentTimelinePageV1["rows"] => {
+		const item = (
+			sequence: number,
+			body: AgentTimelinePageV1["rows"][number]["item"]["body"],
+			clientMessageId: string | null = "message-1",
+		) => ({
+			cursor: { epoch: "timeline-1", sequence },
+			item: {
+				itemId: `item-${sequence}`,
+				turnId: sequence === 1 ? "turn-1" : null,
+				clientMessageId,
+				providerMessageId: null,
+				body,
+				createdAtMs: sequence,
+			},
+		});
+		return [
+			item(1, { type: "lifecycle", state: "turn_started", detail: null }),
+			item(2, { type: "message", role: "user", markdown: prompt }),
+			...recorded.map((body, index) => item(3 + index, body)),
+			item(3 + recorded.length, {
+				type: "lifecycle",
+				state: "turn_completed",
+				detail: null,
+			}),
+		];
+	};
+	const shown = (rows: AgentTimelinePageV1["rows"]) =>
+		projectAgentChatTranscript(rows).flatMap((block) =>
+			(block.kind === "turn" ? block.rows : [block.row]).map(
+				({ timeline }) => timeline.item.body.type,
+			),
+		);
+
+	it("shows the summary in place of the /compact the person typed for it", () => {
+		expect(
+			shown(
+				turn("/compact keep the tests", {
+					type: "conversation_summary",
+					markdown: "Summary",
+					trigger: "manual",
+					command: "/compact keep the tests",
+				}),
+			),
+		).toEqual(["conversation_summary"]);
+	});
+
+	it("keeps a prompt of the same turn that is not the command", () => {
+		expect(
+			shown(
+				turn("Fix the menu.", {
+					type: "conversation_summary",
+					markdown: "Summary",
+					trigger: "manual",
+					command: "/compact",
+				}),
+			),
+		).toEqual(["message", "conversation_summary"]);
+	});
+
+	it("keeps the prompt of a turn the provider compacted by itself", () => {
+		expect(
+			shown(
+				turn(
+					"Open the pull request.",
+					{ type: "conversation_summary", markdown: "Summary", trigger: "auto" },
+					{ type: "message", role: "assistant", markdown: "Opened." },
+				),
+			),
+		).toEqual(["message", "conversation_summary", "message"]);
+	});
+});
+
 describe("waiting inputs", () => {
 	const queued = (
 		sequence: number,
