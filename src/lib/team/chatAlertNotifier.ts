@@ -10,6 +10,7 @@ import {
 	type ChatMessagePlace,
 	chatAlertCandidates,
 	chatAlertNotices,
+	waitingAlertAfter,
 } from "@/lib/team/chatAlerts";
 import type { AppliedWatch } from "@/lib/team/client/teamClientStore";
 import type { OrganizationId, PrincipalId } from "@/lib/team/teamModel";
@@ -121,6 +122,16 @@ export function createChatAlertNotifier(
 		observe(batch: AppliedWatch) {
 			if (stopped || !ports.wanted()) return;
 			const at = now();
+			// What still waits goes out as the batch leaves its message, or
+			// not at all: deleted, taken down or edited away meanwhile.
+			const later = <Alert extends ChatAlertCandidate>(alert: Alert) =>
+				waitingAlertAfter(alert, batch.watched, batch.after, at);
+			unnamed = unnamed.flatMap((entry) => {
+				const candidate = later(entry.candidate);
+				return candidate ? [{ ...entry, candidate }] : [];
+			});
+			named = named.flatMap((alert) => later(alert) ?? []);
+			gatheredCount = Math.min(gatheredCount, named.length);
 			for (const candidate of chatAlertCandidates(
 				batch.before,
 				batch.watched,

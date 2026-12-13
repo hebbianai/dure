@@ -245,6 +245,59 @@ describe("createChatAlertNotifier", () => {
 		]);
 	});
 
+	it("sends nothing for a message deleted or taken down while its alert waits", async () => {
+		const { notifier, sent, names } = harness();
+		const start = workspace();
+		const first = applied(start, posted(message(1), message(2)));
+		notifier.observe(first);
+		await vi.advanceTimersByTimeAsync(GATHER_MS / 2);
+		// While the burst gathers.
+		const second = applied(first.after, [
+			{ event: "deleted", message: message(1, { deletedAtMs: 9, body: "" }) },
+		]);
+		notifier.observe(second);
+		await vi.advanceTimersByTimeAsync(GATHER_MS);
+		expect(sent.map((notice) => notice.body)).toEqual(["message 2"]);
+		// While its author is not named yet.
+		names.clear();
+		const third = applied(second.after, posted(message(3)));
+		notifier.observe(third);
+		notifier.observe(
+			applied(third.after, [
+				{
+					event: "edited",
+					message: message(3, { shownAs: "removed", body: "" }),
+				},
+			]),
+		);
+		names.set("ray", "Ray Kim");
+		notifier.recheck();
+		await vi.advanceTimersByTimeAsync(MAX_GATHER_MS);
+		expect(sent.map((notice) => notice.body)).toEqual(["message 2"]);
+	});
+
+	it("sends what a message says after an edit made while its alert waits", async () => {
+		const { notifier, sent } = harness();
+		const first = applied(workspace(), posted(message(1)));
+		notifier.observe(first);
+		notifier.observe(
+			applied(first.after, [
+				{
+					event: "edited",
+					message: message(1, { body: "fixed", editedAtMs: 9 }),
+				},
+			]),
+		);
+		await vi.advanceTimersByTimeAsync(GATHER_MS);
+		expect(sent).toEqual([
+			{
+				title: "Ray Kim",
+				body: "fixed",
+				eventId: 'team:["studio","dm-ray",1]',
+			},
+		]);
+	});
+
 	it("lets an alert go when its author is not named in time: an id is never shown", async () => {
 		const { notifier, sent, names } = harness();
 		names.clear();

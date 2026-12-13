@@ -103,47 +103,86 @@ export function chatAlertCandidates(
 	nowMs: number,
 ): ChatAlertCandidate[] {
 	if (watched.gap) return [];
-	const viewer = after.workspace.principal;
 	return postedIn(watched).flatMap((message): ChatAlertCandidate[] => {
 		const knew =
 			before.listed.get(message.conversation)?.conversation.lastSeq ?? 0;
 		if (message.seq <= knew) return [];
-		// Only what a person signed: whom it is from is checked, and their
-		// name is the membership log's. Nothing taken down or deleted.
-		if (
-			message.author === viewer ||
-			message.shownAs !== "signed" ||
-			message.deletedAtMs !== undefined
-		)
-			return [];
-		const listed = after.listed.get(message.conversation);
-		const conversation = listed?.conversation;
-		const reason: ChatAlertReason | undefined = message.mentions.includes(
-			viewer,
-		)
-			? "mention"
-			: conversation?.kind === "dm" && conversation.parties?.includes(viewer)
-				? "direct"
-				: undefined;
-		if (!reason || !alertsByChoice(reason, listed?.notifications, nowMs))
-			return [];
-		return [
-			{
-				organization: after.workspace.id,
-				conversation: message.conversation,
-				seq: message.seq,
-				...(message.threadRoot === undefined
-					? {}
-					: { thread: message.threadRoot }),
-				reason,
-				author: message.author,
-				...(conversation?.kind === "channel" && conversation.name
-					? { channel: conversation.name }
-					: {}),
-				preview: messagePreview(message.body),
-			},
-		];
+		const alert = alertOf(message, after, nowMs);
+		return alert ? [alert] : [];
 	});
+}
+
+/** What `message` alerts this person for, as it reads in `after`: nothing
+ * when it is theirs, deleted or not signed by a person, or when it neither
+ * names them nor is in their direct conversation, or what they chose for
+ * the conversation does not let its reason through. */
+function alertOf(
+	message: TeamMessage,
+	after: WorkspaceState,
+	nowMs: number,
+): ChatAlertCandidate | undefined {
+	const viewer = after.workspace.principal;
+	// Only what a person signed: whom it is from is checked, and their
+	// name is the membership log's. Nothing taken down or deleted.
+	if (
+		message.author === viewer ||
+		message.shownAs !== "signed" ||
+		message.deletedAtMs !== undefined
+	)
+		return undefined;
+	const listed = after.listed.get(message.conversation);
+	const conversation = listed?.conversation;
+	const reason: ChatAlertReason | undefined = message.mentions.includes(viewer)
+		? "mention"
+		: conversation?.kind === "dm" && conversation.parties?.includes(viewer)
+			? "direct"
+			: undefined;
+	if (!reason || !alertsByChoice(reason, listed?.notifications, nowMs))
+		return undefined;
+	return {
+		organization: after.workspace.id,
+		conversation: message.conversation,
+		seq: message.seq,
+		...(message.threadRoot === undefined ? {} : { thread: message.threadRoot }),
+		reason,
+		author: message.author,
+		...(conversation?.kind === "channel" && conversation.name
+			? { channel: conversation.name }
+			: {}),
+		preview: messagePreview(message.body),
+	};
+}
+
+/** An alert still waiting to go out, as a later applied batch leaves it:
+ * as it was when the batch does not touch its message, as the message
+ * reads now after an edit that still alerts, and nothing once the message
+ * is deleted, taken down, purged, or edited so that it no longer alerts. */
+export function waitingAlertAfter<Alert extends ChatAlertCandidate>(
+	waiting: Alert,
+	watched: TeamWatched,
+	after: WorkspaceState,
+	nowMs: number,
+): Alert | undefined {
+	if (waiting.organization !== after.workspace.id) return waiting;
+	let alert = waiting;
+	for (const event of watched.events) {
+		if (event.event === "purged") {
+			if (
+				event.conversation === waiting.conversation &&
+				waiting.seq <= event.through
+			)
+				return undefined;
+		} else if (
+			(event.event === "edited" || event.event === "deleted") &&
+			event.message.conversation === waiting.conversation &&
+			event.message.seq === waiting.seq
+		) {
+			const now = alertOf(event.message, after, nowMs);
+			if (!now) return undefined;
+			alert = { ...waiting, ...now };
+		}
+	}
+	return alert;
 }
 
 /** The name an alert's author is shown by: a person's, from the membership
