@@ -204,6 +204,12 @@ pub struct AgentApprovalRequest {
     pub summary: String,
     /// The answers the provider offers, in its order.
     pub choices: Vec<AgentApprovalChoice>,
+    /// The tool name and the summary say all a person allows by this request,
+    /// as the provider gave it: the adapter altered nothing, cut nothing, and
+    /// left out at most what allows nothing more, such as a command's
+    /// description. An adapter or a Host that predates this never says it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub whole: bool,
     /// The dialog that asks this in the provider's terminal, from a reporter
     /// whose adapter knows it. The Host keeps it and never projects it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -382,6 +388,7 @@ impl fmt::Debug for AgentApprovalRequest {
             .field("tool_name", &self.tool_name)
             .field("summary_len", &self.summary.len())
             .field("choices", &self.choices)
+            .field("whole", &self.whole)
             .field("dialog", &self.dialog)
             .field(
                 "dialog_name_len",

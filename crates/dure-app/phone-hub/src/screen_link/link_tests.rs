@@ -857,6 +857,7 @@ fn the_watchs_approvals_are_served_only_while_no_screen_is_attached() {
         summary: None,
         choices: vec!["approve".into(), "deny".into()],
         dialog_name: None,
+        whole: true,
     };
     watched.read(
         &session.session_id,

@@ -157,8 +157,16 @@ pub struct PushApproval {
     pub terminal_epoch: PushId,
 }
 
-/// The alert category whose Allow once and Deny actions answer [`PushApproval`].
-pub const PUSH_APPROVAL_CATEGORY: &str = "dure.approval";
+/// The category the push service gives an alert about a [`PushApproval`]. The
+/// service never sees the request, so the alert may not show it: its only
+/// action is Deny, and a tap opens the agent. Not `dure.approval`, under which
+/// older phones registered other actions: they show a category they don't know
+/// without any.
+pub const PUSH_APPROVAL_CATEGORY: &str = "dure.request";
+
+/// The category the phone itself moves such an alert to once its text is the
+/// whole request: Allow once and Deny.
+pub const PUSH_WHOLE_APPROVAL_CATEGORY: &str = "dure.request.whole";
 
 /// The process a finished turn's alert was raised in: a reply from the
 /// alert is a prompt the Host admits only while that process is idle.
@@ -385,7 +393,7 @@ mod tests {
         let hub = crate::fingerprint::of_der(b"hub certificate");
         let payload = |hub: &str, approval: &str| {
             format!(
-                r#"{{"aps":{{"category":"dure.approval"}},"dure":{{"session":"managed_1","hub":"{hub}","approval":{approval}}}}}"#
+                r#"{{"aps":{{"category":"dure.request"}},"dure":{{"session":"managed_1","hub":"{hub}","approval":{approval}}}}}"#
             )
         };
         let context = PushAlertContext::from_payload(

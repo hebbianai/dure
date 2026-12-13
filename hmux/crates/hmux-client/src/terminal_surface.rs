@@ -2534,6 +2534,7 @@ mod tests {
                 choices: vec![AgentApprovalChoice::Approve, AgentApprovalChoice::Deny],
                 dialog: None,
                 dialog_name: Some("approve Bash: ls".into()),
+                whole: true,
             })),
             held_prompts: None,
             turn_failure: None,
