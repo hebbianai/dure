@@ -10,6 +10,7 @@ import {
 	AgentChatVirtualTimeline,
 	type ChatTimelineContent,
 } from "@/components/agents/chat/AgentChatVirtualTimeline";
+import { ChatConversationSummary } from "@/components/agents/chat/ChatConversationSummary";
 import { ChatDisclosure } from "@/components/agents/chat/ChatDisclosure";
 import { ChatInboxWake } from "@/components/agents/chat/ChatInboxWake";
 import { ChatMessageFiles } from "@/components/agents/chat/ChatAttachments";
@@ -401,6 +402,14 @@ function TimelineRow({
 				<ChatInboxWake
 					agentId={body.agentId}
 					wake={body}
+					rowKey={projected.key}
+				/>
+			);
+		case "conversation_summary":
+			return (
+				<ChatConversationSummary
+					summary={body}
+					recordedAtMs={projected.timeline.item.createdAtMs}
 					rowKey={projected.key}
 				/>
 			);

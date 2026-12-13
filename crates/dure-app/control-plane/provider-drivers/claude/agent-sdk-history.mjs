@@ -30,7 +30,8 @@ const INTERRUPT_MARKER = /^\[Request interrupted by user[^\]\n]*\]$/u;
  * skill's instructions or hook feedback) and a background task's
  * notification. The SDK passes on neither mark, so it is read from the
  * transcript record. The shared transcript reader (`dure-provider-transcript`,
- * `claude_turn`) follows the same rule. */
+ * `claude_written_record`) follows the same rule, and counts the summary of a
+ * compacted conversation too, which is still a message here. */
 function writtenRecord(entry) {
 	return (
 		entry.type === "user" &&

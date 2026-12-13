@@ -57,7 +57,8 @@ export function lastPrompt(
 	prompts: ProviderConversationTranscriptV1["entries"],
 ): LastPrompt | undefined {
 	for (const { text, origin } of [...prompts].reverse()) {
-		if (origin) return { kind: origin.kind, wake: origin };
+		if (origin?.kind === "inbox_wake") return { kind: origin.kind, wake: origin };
+		if (origin) continue;
 		const line = promptLine(text);
 		if (line) return { kind: "line", line };
 	}

@@ -21,7 +21,7 @@ import { messageControls } from "@/lib/team/grantedControls";
 import { principalNames, teamPrincipalLine } from "@/lib/team/principalLine";
 import type { ConversationKey, TeamMessage, TeamNotice, TeamOutcome } from "@/lib/team/teamModel";
 import { settle } from "@/lib/team/teamNotices";
-import { clockTime } from "@/lib/team/teamTime";
+import { clockTime } from "@/lib/ui/moment";
 import type { ThreadSummary } from "@/lib/team/timelineRows";
 import { ITALIC_CLASS } from "@/lib/ui/uprightItalic";
 import { cn } from "@/lib/utils";
