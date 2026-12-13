@@ -65,6 +65,8 @@ import {
 	terminalViewport,
 	visibleTerminalText,
 } from "./structuredTerminalTestHarness";
+import { hmuxPaneHealthId } from "@/lib/terminal/terminalHealth";
+import { waitForPaneQuickCommandTarget } from "@/lib/workspace/pane/paneQuickCommandTarget";
 
 vi.mock("@/components/workspace/WorkspaceRuntimeContext", async () =>
 	(await import("./structuredTerminalTestHarness")).workspaceRuntimeContextMockFactory(),
@@ -855,6 +857,41 @@ describe("StructuredTerminalView resize transaction", () => {
 			view.getByText(/terminal resize refused: invalid_terminal_dimensions/),
 		).toBeTruthy();
 		expect(view.queryByText(/terminal resize refused: 4/)).toBeNull();
+	});
+
+	it("sends the pane's size before text that waited for the pane", async () => {
+		const { onRecords, resolveAttach } = installDeferredAttachMock();
+		const command = { id: "typed", label: "", text: "ssh -- db", appendEnter: false };
+		const paneId = hmuxPaneHealthId("space-a", "pane-a");
+		const typed = waitForPaneQuickCommandTarget(paneId).then((type) => type?.(command));
+		typed.catch(() => undefined);
+		const view = renderTerminalView({ paneHealthId: paneId });
+		sizeStructuredHost(view, 800, 400);
+		await waitFor(() => expect(mocks.attach).toHaveBeenCalledOnce());
+		await act(async () => {
+			resolveAttach();
+		});
+		await deliverViewportFrame(onRecords[0]);
+
+		const sent = mocks.send.mock.calls.flatMap(([, encoded]) => {
+			const { record } = decodeTerminalStateRecord(encoded as Uint8Array);
+			return record.body.case === "inputIntent" ? [record.body.value.intent.case] : [];
+		});
+		expect(sent.filter((kind) => kind === "resize" || kind === "paste")).toEqual(["resize", "paste"]);
+	});
+
+	it("leaves a later size to its own transaction when text is typed", async () => {
+		const onRecords = installAttachMock();
+		let width = 800;
+		const view = renderTerminalView();
+		sizeStructuredHost(view, () => width, 400);
+		await waitFor(() => expect(mocks.attach).toHaveBeenCalledOnce());
+		await deliverViewportFrame(onRecords[0]);
+		expectSingleSemanticResize(80, 20);
+		width = 600;
+		const type = await waitForPaneQuickCommandTarget("pane-a");
+		void type?.({ id: "typed", label: "", text: "ls", appendEnter: false }).catch(() => undefined);
+		expectSingleSemanticResize(80, 20);
 	});
 
 	it("waits for attach before publishing the first observed geometry", async () => {

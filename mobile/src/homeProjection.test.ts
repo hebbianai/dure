@@ -535,3 +535,37 @@ it("selects a remaining Space when filters remove the current group's rows", () 
 	).toEqual(["Personal"]);
 	expect(titles()).toEqual(["two"]);
 });
+
+it("sets a message in the UI font and a path in mono, as the computer says which it is", () => {
+	const mono = (detailSource?: string) => {
+		const hub = fixture().hubs[0];
+		const [session] = hub.sessions;
+		model = {
+			...fixture(),
+			hubs: [
+				{
+					...hub,
+					sessions: [
+						{
+							...session,
+							presentation: {
+								...session.presentation,
+								detail: "the detail",
+								...(detailSource ? { detailSource } : {}),
+							},
+						},
+					],
+				},
+			],
+		} as typeof model;
+		draw();
+		return [...document.querySelectorAll(".session-row__text")]
+			.find((node) => node.textContent === "the detail")
+			?.classList.contains("session-row__text--mono");
+	};
+	expect(mono("activity")).toBe(false);
+	expect(mono("conversation")).toBe(false);
+	expect(mono("location")).toBe(true);
+	// A computer from before this says nothing of it.
+	expect(mono()).toBe(true);
+});

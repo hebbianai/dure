@@ -24,8 +24,8 @@ import {
 	registerDockview,
 	unregisterDockview,
 } from "@/lib/workspace/dock/dockRegistry";
+import { createLocalTerminal } from "@/lib/workspace/dock/localTerminal";
 import {
-	createLocalTerminal,
 	markDesktopStartsEmpty,
 	openDesktopInitialTerminal,
 	openTerminal,

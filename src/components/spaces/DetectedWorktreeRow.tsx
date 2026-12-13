@@ -2,6 +2,7 @@ import { memo, useState } from "react";
 import { message as messageDialog } from "@tauri-apps/plugin-dialog";
 import { EyeOff } from "lucide-react";
 import { AgentItemRow } from "@/components/sidebar/SidebarItems";
+import { SpacesRowInfoLine } from "@/components/spaces/SpacesRowInfoLine";
 import { ProviderGlyph } from "@/components/agents/ProviderLogo";
 import {
   DropdownMenu,
@@ -60,9 +61,15 @@ export const DetectedWorktreeRow = memo(function DetectedWorktreeRow({
     <AgentItemRow
       provider={candidate.provider}
       name={candidate.name}
-      branch={[candidate.projectName, candidate.worktree.branch]
-        .filter(Boolean)
-        .join(" · ")}
+      info={
+        <SpacesRowInfoLine
+          parts={[
+            { text: candidate.projectName },
+            { text: candidate.worktree.branch, mono: true },
+          ].filter(({ text }) => text)}
+          className="leading-none text-muted-foreground"
+        />
+      }
       activity="exited"
       menuOpen={menuOpen}
       className={cn(busy && "pointer-events-none opacity-60")}
