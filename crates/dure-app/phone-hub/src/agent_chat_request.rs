@@ -12,7 +12,10 @@ use dure_hub_protocol::allow::{ALLOW_ONCE, AllowShown};
 use dure_provider_hooks::native_approval::{
     ClaudePermissionPrompt, claude_permission_prompt, is_drawn_as_written,
 };
-use hmux_session_protocol::AGENT_APPROVAL_REQUEST_MAX_SUMMARY_BYTES as MAX_SUMMARY_BYTES;
+use hmux_session_protocol::{
+    AGENT_APPROVAL_REQUEST_MAX_SUMMARY_BYTES as MAX_SUMMARY_BYTES,
+    AGENT_APPROVAL_REQUEST_MAX_TOOL_NAME_BYTES as MAX_TOOL_NAME_BYTES,
+};
 use serde_json::{Map, Value, json};
 
 pub(super) fn permission_for_phone(provider_id: &str, payload: &Value) -> AgentChatPendingKind {
@@ -26,14 +29,19 @@ pub(super) fn permission_for_phone(provider_id: &str, payload: &Value) -> AgentC
         presented_text(payload)
     };
     let passed_on = payload.pointer("/presentation/whole") == Some(&Value::Bool(true));
-    let shown = summary.as_deref().map(printable);
+    // What a phone can show: a name on one line, a text with its lines.
+    let named = tool_name
+        .as_deref()
+        .map(|name| bounded(printable(name, false), MAX_TOOL_NAME_BYTES));
+    let shown = summary.as_deref().map(|text| printable(text, true));
     let whole = passed_on
         && says_all
         && shown.is_some()
         && shown == summary
+        && named == tool_name
         && tool_name.as_deref().is_none_or(is_drawn_as_written);
     AgentChatPendingKind::Permission {
-        tool_name,
+        tool_name: named,
         display_name: said(payload, "displayName"),
         summary: shown,
         whole,
@@ -116,24 +124,19 @@ fn presented_text(payload: &Value) -> (Option<String>, bool) {
         return (None, false);
     }
     let whole = shows_whole(&text);
-    (Some(bounded(text)), whole)
+    (Some(bounded(text, MAX_SUMMARY_BYTES)), whole)
 }
 
 fn shows_whole(text: &str) -> bool {
     text.len() <= MAX_SUMMARY_BYTES && is_drawn_as_written(text)
 }
 
-/// A control character other than a line break or a tab as a blank, as a
-/// terminal agent's summary has it: a phone shows no text with one.
-fn printable(text: &str) -> String {
+/// A control character as a blank, as a terminal agent's summary has it, but
+/// for a text's line breaks and tabs: a phone shows nothing with one.
+fn printable(text: &str, keeps_lines: bool) -> String {
+    let kept = |c: char| keeps_lines && (c == '\n' || c == '\t');
     text.chars()
-        .map(|c| {
-            if c.is_control() && c != '\n' && c != '\t' {
-                ' '
-            } else {
-                c
-            }
-        })
+        .map(|c| if c.is_control() && !kept(c) { ' ' } else { c })
         .collect()
 }
 
@@ -142,10 +145,10 @@ fn written_out(input: &Value) -> String {
     serde_json::to_string_pretty(input).unwrap_or_default()
 }
 
-fn bounded(mut text: String) -> String {
+fn bounded(mut text: String, max_bytes: usize) -> String {
     const ELLIPSIS: char = '…';
-    if text.len() > MAX_SUMMARY_BYTES {
-        let mut end = MAX_SUMMARY_BYTES - ELLIPSIS.len_utf8();
+    if text.len() > max_bytes {
+        let mut end = max_bytes - ELLIPSIS.len_utf8();
         while !text.is_char_boundary(end) {
             end -= 1;
         }
@@ -287,6 +290,38 @@ mod tests {
         );
         let confirm = json!({ "presentation": { "title": "Go on?\u{85}", "whole": true } });
         assert_eq!(asked("pi", confirm), (Some("Go on? ".into()), false));
+    }
+
+    /// A phone shows a tool's name on one line and up to its bound, so a name it
+    /// cannot show crosses as it can, and the request is not whole.
+    #[test]
+    fn a_tool_name_crosses_as_a_phone_can_show_it() {
+        let named = |name: &str| {
+            permission_for_phone(
+                "codex",
+                &json!({
+                    "presentation": { "toolName": name, "description": "Remove it?", "whole": true },
+                    "input": { "id": 7 },
+                }),
+            )
+        };
+        let AgentChatPendingKind::Permission {
+            tool_name, whole, ..
+        } = named("remove\nfile")
+        else {
+            panic!("a permission");
+        };
+        assert_eq!((tool_name.as_deref(), whole), (Some("remove file"), false));
+        let AgentChatPendingKind::Permission {
+            tool_name, whole, ..
+        } = named(&"x".repeat(200))
+        else {
+            panic!("a permission");
+        };
+        assert!(!whole);
+        assert!(
+            tool_name.is_some_and(|name| name.len() <= MAX_TOOL_NAME_BYTES && name.ends_with('…'))
+        );
     }
 
     #[test]

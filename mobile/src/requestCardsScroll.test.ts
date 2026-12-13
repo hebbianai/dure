@@ -82,13 +82,33 @@ describe("keepReadingCards", () => {
     expect(place("c")).toBe(-84);
   });
 
-  it("shows the end when the card read was the last", () => {
+  it("reads the last card from its first line when the column got too short to keep the place", () => {
     const { cards, draw, place } = column();
     draw([["a", 200], ["b", 400]]);
     cards.scrollTop = 308;
     draw([["a", 200]]);
-    expect(cards.scrollTop).toBe(0);
     expect(place("a")).toBe(0);
+    // A tall card above the one answered, out of view or with its end in view.
+    for (const scrolled of [600, 408]) {
+      draw([["a", 500], ["b", 400]]);
+      cards.scrollTop = scrolled;
+      draw([["a", 500]]);
+      expect(place("a")).toBe(0);
+    }
+    // The card read is above the one answered, and its end moves down.
+    draw([["a", 200], ["b", 600], ["c", 200]]);
+    cards.scrollTop = 716;
+    expect(place("b")).toBe(-508);
+    draw([["a", 200], ["b", 600]]);
+    expect(place("b")).toBe(0);
+  });
+
+  it("keeps the place when the column stays long enough", () => {
+    const { cards, draw, place } = column();
+    draw([["a", 200], ["b", 600], ["c", 200]]);
+    cards.scrollTop = 300;
+    draw([["a", 200], ["b", 600]]);
+    expect(place("b")).toBe(-92);
   });
 
   it("starts at the top when there was nothing to read", () => {
