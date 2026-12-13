@@ -2198,6 +2198,7 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::client_outbox::CREATE_ENTRIES,
     crate::client_outbox::CREATE_ENTRIES_CLIENT_INDEX,
     crate::client_outbox::CREATE_CLIENTS,
+    crate::client_outbox::CREATE_CLIENTS_SEEN_INDEX,
     crate::client_outbox::CREATE_META,
 ];
 
@@ -3421,6 +3422,7 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                         crate::client_outbox::CREATE_ENTRIES,
                         crate::client_outbox::CREATE_ENTRIES_CLIENT_INDEX,
                         crate::client_outbox::CREATE_CLIENTS,
+                        crate::client_outbox::CREATE_CLIENTS_SEEN_INDEX,
                         crate::client_outbox::CREATE_META,
                     ],
                     "migrate_v67_to_v68",

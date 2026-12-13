@@ -48,6 +48,12 @@ CREATE TABLE IF NOT EXISTS client_outbox_clients (
 )
 "#;
 
+/// Linked computers are found by when they last read.
+pub(crate) const CREATE_CLIENTS_SEEN_INDEX: &str = r#"
+CREATE INDEX IF NOT EXISTS client_outbox_clients_by_last_seen
+    ON client_outbox_clients (last_seen_at_ms)
+"#;
+
 /// The outbox's epoch, minted once, and the next sequence it gives out.
 pub(crate) const CREATE_META: &str = r#"
 CREATE TABLE IF NOT EXISTS client_outbox_meta (
@@ -152,7 +158,7 @@ async fn linked_clients(
     .collect())
 }
 
-/// How many entries wait for a computer, or from a sender.
+/// Whether this computer read within the link time.
 async fn is_linked(
     connection: &mut SqliteConnection,
     client_id: &str,
@@ -169,6 +175,7 @@ async fn is_linked(
     Ok(count > 0)
 }
 
+/// How many entries wait for a computer, or from a sender.
 async fn waiting(
     connection: &mut SqliteConnection,
     query: &'static str,
