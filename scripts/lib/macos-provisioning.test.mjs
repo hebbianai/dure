@@ -287,16 +287,38 @@ ${Object.entries(entries)
 	});
 
 	test("a part of another type is an error that names it", () => {
-		const wrong = {
-			Platform: "<string>OSX</string>",
-			TeamIdentifier: "<array><integer>1</integer></array>",
-			Entitlements: "<array><string>keychain-access-groups</string></array>",
-			ProvisionsAllDevices: "<string>yes</string>",
-			ExpirationDate: "<string>never</string>",
-		};
-		for (const [key, value] of Object.entries(wrong)) {
-			expect(() => readFrom({ ...fields, [key]: value }), key).toThrow(`its ${key} could not be read`);
+		const wrong = [
+			["Platform", "<string>OSX</string>"],
+			["TeamIdentifier", "<array><integer>1</integer></array>"],
+			["Entitlements", "<array><string>keychain-access-groups</string></array>"],
+			["ProvisionsAllDevices", "<string>yes</string>"],
+			// A raw read would print each of these and pass it.
+			["ProvisionsAllDevices", "<string>true</string>"],
+			["ExpirationDate", "<string>never</string>"],
+			["ExpirationDate", "<string>2099-01-01</string>"],
+			["ExpirationDate", "<integer>12345</integer>"],
+			["DeveloperCertificates", "<data>bm90IGEgbGlzdA==</data>"],
+			["DeveloperCertificates", "<dict><key>one</key><data>bm90IGEgbGlzdA==</data></dict>"],
+			["DeveloperCertificates", "<array><string>bm90IGRhdGE=</string></array>"],
+			["DeveloperCertificates", "<array/>"],
+		];
+		for (const [key, value] of wrong) {
+			expect(() => readFrom({ ...fields, [key]: value }), `${key} ${value}`).toThrow(`its ${key} could not be read: `);
 		}
+	});
+
+	test("every certificate the profile lists is read", () => {
+		const two = "<array><data>Zmlyc3Q=</data><data>c2Vjb25k</data></array>";
+		const sha1 = (text) => createHash("sha1").update(text).digest("hex").toUpperCase();
+		expect(readFrom({ ...fields, DeveloperCertificates: two }).certificates).toEqual([sha1("first"), sha1("second")]);
+	});
+
+	test("a part is never judged on another part's fragment, even when plutil fails without saying so", () => {
+		// TeamIdentifier's extract writes nothing and exits 0; Platform's
+		// fragment, read just before, holds ["OSX"].
+		expect(() => readFrom(fields, { plutilQuietlyWritesNothingFor: "TeamIdentifier" })).toThrow(
+			/^its TeamIdentifier could not be read: /,
+		);
 	});
 
 	test("an envelope security cms can't open says so, with what it said", () => {
@@ -312,10 +334,17 @@ ${Object.entries(entries)
  * that fails every `-extract <key> json` and says so on standard output, as
  * macOS 15's does for a profile, which always holds dates and data;
  * `plutilSaysOnStandardOutput` names a key whose extract fails with a message
- * on standard output only; `securityFails` makes `security cms` fail. */
+ * on standard output only; `plutilQuietlyWritesNothingFor` names a key whose
+ * extract writes nothing and still exits 0; `securityFails` makes
+ * `security cms` fail. */
 function readThroughStandInSecurity(
 	xml,
-	{ plutilRefusesJsonExtract = false, plutilSaysOnStandardOutput = "", securityFails = false } = {},
+	{
+		plutilRefusesJsonExtract = false,
+		plutilSaysOnStandardOutput = "",
+		plutilQuietlyWritesNothingFor = "",
+		securityFails = false,
+	} = {},
 ) {
 	const bin = fs.mkdtempSync(path.join(os.tmpdir(), "dure-stand-in-security-"));
 	const original = process.env.PATH;
@@ -325,6 +354,13 @@ function readThroughStandInSecurity(
 			? `#!/bin/sh\necho "security: not a CMS message" >&2\nexit 1\n`
 			: `#!/bin/sh\ncp "${xml}" "$6"\n`;
 		fs.writeFileSync(path.join(bin, "security"), security, { mode: 0o755 });
+		if (plutilQuietlyWritesNothingFor) {
+			fs.writeFileSync(
+				path.join(bin, "plutil"),
+				`#!/bin/sh\nif [ "$1" = -extract ] && [ "$2" = ${plutilQuietlyWritesNothingFor} ]; then\n  exit 0\nfi\nexec /usr/bin/plutil "$@"\n`,
+				{ mode: 0o755 },
+			);
+		}
 		if (plutilSaysOnStandardOutput) {
 			fs.writeFileSync(
 				path.join(bin, "plutil"),

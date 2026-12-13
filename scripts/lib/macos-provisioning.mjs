@@ -184,9 +184,11 @@ const isDictionary = (value) =>
  * on macOS 15 refuses `-extract <key> json` whenever the document holds a
  * date or data anywhere, and every profile holds both. So an array or a
  * dictionary is taken out as a property list of its own and then converted
- * to JSON, and a date or a boolean is read as raw text. A part
- * that is missing, can't be read or isn't the expected type throws an error
- * naming it: a profile is never judged on a value that wasn't read. */
+ * to JSON. A date, a boolean or the certificates' data, which JSON can't
+ * hold, are read from the part's own property list, whose root must be of
+ * that type. A part that is missing, can't be read or isn't the expected type
+ * throws an error naming it: a profile is never judged on a value that wasn't
+ * read. */
 export function readProvisioningProfile(profilePath, xmlPath) {
 	readOrRefuse(
 		"it is not a provisioning profile Apple signed: security cms could not read it",
@@ -194,8 +196,14 @@ export function readProvisioningProfile(profilePath, xmlPath) {
 		["cms", "-D", "-i", profilePath, "-o", xmlPath],
 	);
 	const unreadable = (key) => `its ${key} could not be read`;
-	const fragment = `${xmlPath}.part.plist`;
+	// A fragment of its own for each part, made fresh and removed after: a part
+	// is never judged on another part's fragment, even by a plutil that fails
+	// without saying so.
+	const fragments = [];
 	const collection = (key, expected, fits) => {
+		const fragment = `${xmlPath}.${fragments.length}.plist`;
+		fragments.push(fragment);
+		fs.rmSync(fragment, { force: true });
 		readOrRefuse(unreadable(key), "plutil", ["-extract", key, "xml1", "-o", fragment, xmlPath]);
 		const json = readOrRefuse(unreadable(key), "plutil", ["-convert", "json", "-o", "-", fragment]);
 		let value;
@@ -207,32 +215,30 @@ export function readProvisioningProfile(profilePath, xmlPath) {
 		if (!fits(value)) throw new Error(`${unreadable(key)}: it is not ${expected}`);
 		return value;
 	};
-	const raw = (key) =>
-		readOrRefuse(unreadable(key), "plutil", ["-extract", key, "raw", "-o", "-", xmlPath]).trim();
+	// The part's own property list, whose root must match `root`: its
+	// captures, or an error naming the part.
+	const element = (key, expected, root) => {
+		const xml = readOrRefuse(unreadable(key), "plutil", ["-extract", key, "xml1", "-o", "-", xmlPath]);
+		const match = new RegExp(`<plist version="1\\.0">\\s*(?:${root.source})\\s*</plist>`).exec(xml);
+		if (!match) throw new Error(`${unreadable(key)}: it is not ${expected}`);
+		return match;
+	};
 	try {
 		const platforms = collection("Platform", "a list of names", isStrings);
 		const teams = collection("TeamIdentifier", "a list of names", isStrings);
 		const entitlements = collection("Entitlements", "a dictionary", isDictionary);
-		const provisionsAllDevices = raw("ProvisionsAllDevices");
-		if (provisionsAllDevices !== "true" && provisionsAllDevices !== "false") {
-			throw new Error(`${unreadable("ProvisionsAllDevices")}: it is not true or false`);
-		}
-		const expiration = new Date(raw("ExpirationDate"));
+		const [, provisionsAllDevices] = element("ProvisionsAllDevices", "true or false", /<(true|false)\/>/);
+		const [, date] = element("ExpirationDate", "a date", /<date>([^<]+)<\/date>/);
+		const expiration = new Date(date);
 		if (Number.isNaN(expiration.getTime())) {
 			throw new Error(`${unreadable("ExpirationDate")}: it is not a date`);
 		}
-		// Certificates are data, which JSON can't hold: read from the list's
-		// own property list.
-		const certificates = [
-			...readOrRefuse(unreadable("DeveloperCertificates"), "plutil", [
-				"-extract",
-				"DeveloperCertificates",
-				"xml1",
-				"-o",
-				"-",
-				xmlPath,
-			]).matchAll(/<data>([^<]*)<\/data>/g),
-		].map((match) =>
+		const [, list] = element(
+			"DeveloperCertificates",
+			"a list of one or more certificates",
+			/<array>((?:\s*<data>[^<]*<\/data>)+)\s*<\/array>/,
+		);
+		const certificates = [...list.matchAll(/<data>([^<]*)<\/data>/g)].map((match) =>
 			createHash("sha1")
 				.update(Buffer.from(match[1].replace(/\s+/g, ""), "base64"))
 				.digest("hex")
@@ -247,7 +253,7 @@ export function readProvisioningProfile(profilePath, xmlPath) {
 			certificates,
 		});
 	} finally {
-		fs.rmSync(fragment, { force: true });
+		for (const fragment of fragments) fs.rmSync(fragment, { force: true });
 	}
 }
 

@@ -984,8 +984,9 @@ test("the provisioning check runs the release's check alone, by hand, on hosted 
   expect(job["runs-on"]).toBe("${{ matrix.os }}");
   expect(job.strategy.matrix.os).toEqual(["macos-15", "macos-26"]);
   expect(job.environment).toBe("macos-release");
+  expect(job.if).toBe("github.ref == 'refs/heads/main'");
   expect(job.permissions).toEqual({ contents: "read" });
-  const [checkout, node, prepare, run, remove, ...rest] = job.steps;
+  const [checkout, node, prepare, run, required, remove, ...rest] = job.steps;
   expect(rest).toEqual([]);
   expect(checkout.uses).toMatch(/^actions\/checkout@[0-9a-f]{40}$/);
   expect(checkout.with).toEqual({ ref: "${{ github.sha }}", "persist-credentials": false });
@@ -1003,9 +1004,20 @@ test("the provisioning check runs the release's check alone, by hand, on hosted 
   const releaseCheck = workflow.jobs.build.steps.find((step) => step.name === "Check the provisioning profile");
   expect(run).toEqual({
     name: releaseCheck.name,
+    id: "provisioning",
     env: { ...releaseCheck.env, DURE_RELEASE_ENTITLEMENTS: "on" },
     run: releaseCheck.run.replace("../scripts/", "scripts/"),
   });
+  // Without the secret the check passes and signs nothing: the run must not.
+  expect(required.env).toEqual({ ENTITLED: "${{ steps.provisioning.outputs.entitled }}" });
+  expect(required.if).toBeUndefined();
+  for (const [entitled, status] of [["true", 0], ["false", 1], ["", 1]]) {
+    const summary = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "dure-provisioning-summary-")), "summary");
+    const result = runStep(required.run, { ENTITLED: entitled, GITHUB_STEP_SUMMARY: summary });
+    expect(result.status, entitled).toBe(status);
+    if (status) expect(result.stdout).toContain("APPLE_PROVISIONING_PROFILE is not set");
+    fs.rmSync(path.dirname(summary), { recursive: true, force: true });
+  }
   expect(remove).toEqual({
     name: "Remove the job keychain",
     if: "always()",

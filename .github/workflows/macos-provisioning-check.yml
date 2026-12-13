@@ -37,6 +37,8 @@ jobs:
         # A hosted release builds on macos-15; the launch check also starts
         # the app on macos-26.
         os: [macos-15, macos-26]
+    # Only main's own workflow, which is also all the environment allows.
+    if: github.ref == 'refs/heads/main'
     runs-on: ${{ matrix.os }}
     environment: macos-release
     timeout-minutes: 20
@@ -57,11 +59,23 @@ jobs:
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
         run: sh scripts/manage-hosted-signing-keychain.sh prepare
       - name: Check the provisioning profile
+        id: provisioning
         env:
           APPLE_PROVISIONING_PROFILE: ${{ secrets.APPLE_PROVISIONING_PROFILE }}
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
           DURE_RELEASE_ENTITLEMENTS: "on"
         run: node scripts/check-macos-provisioning.mjs
+      # Without the secret the check signs nothing and passes, as a release
+      # without it does: here that would vouch for a profile never read.
+      - name: Require that a profile was checked
+        env:
+          ENTITLED: ${{ steps.provisioning.outputs.entitled }}
+        run: |
+          if [ "$ENTITLED" != true ]; then
+            echo "::error::APPLE_PROVISIONING_PROFILE is not set in the macos-release environment, so no profile was checked."
+            exit 1
+          fi
+          echo "The profile passed the release's check on this Mac." >> "$GITHUB_STEP_SUMMARY"
       - name: Remove the job keychain
         if: always()
         continue-on-error: true
