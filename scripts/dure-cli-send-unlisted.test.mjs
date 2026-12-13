@@ -240,7 +240,7 @@ describe("dure send to an Agent its backend found", () => {
     const failures = [];
     const c = {
       parseOptions: parseOpts, loadRegistry: () => ({ agents: [] }), resolveAgent: (_registry, query) => query,
-      sendDelivery: vi.fn(async () => delivery), fail: (message) => failures.push(message), environment: {},
+      sendDelivery: vi.fn(async () => { if (delivery instanceof Error) throw delivery; return delivery; }), fail: (message) => failures.push(message), environment: {},
       sendExactSession: vi.fn(async (sessionId, _text, opts) =>
         ({ sessionId, workspaceId: opts.workspace, receipt: { atomic: true } })),
       sendTracked: vi.fn(async (_agent, _text, opts) => ({ sessionId: "session-term", workspaceId: "workspace-term",
@@ -298,6 +298,36 @@ describe("dure send to an Agent its backend found", () => {
       runtimeBinding: { sessionId: "claude-chat-relay", workspaceId: undefined } }), "hello", expect.anything());
     expect(c.f.writes()).toEqual([]);
   });
+
+  const noInbox = (flag) => `chatty is a Chat agent: dure send reaches it through its conversation, which has no ` +
+    `inbox for ${flag}. Send without ${flag}; dure transcript agent-chat shows the conversation. Nothing was sent.`;
+
+  it.each([
+    ["--track", "its Run name", "chatty"], ["--track", "its Agent ID", "agent-chat"],
+    ["--track", "its Run operation ID", "op-agent-chat"], ["--replaces", "its Run name", "chatty"],
+  ])("refuses %s to a Chat agent named by %s, whose conversation has no inbox", async (flag, _case, target) => {
+    const c = await command([target, flag, ...(flag === "--replaces" ? ["status"] : []), "hello"]);
+    expect(c.failures).toEqual([noInbox(flag)]);
+    expect(c.sendTracked).not.toHaveBeenCalled();
+    expect(c.f.writes()).toEqual([]);
+  });
+
+  it("refuses a Chat agent whose Run chose inbox delivery, which it has no inbox for now", async () => {
+    const c = await command(["chatty", "hello"], { delivery: "inbox" });
+    expect(c.failures).toEqual(["chatty takes dure send only through its durable inbox, as chosen when its Run " +
+      "started, and it runs as a Chat agent now, which has no inbox. Nothing was sent."]);
+    expect(c.sendTracked).not.toHaveBeenCalled();
+    expect(c.f.writes()).toEqual([]);
+  });
+
+  it.each([["chatty", "Retry."], ["worker", "Retry, or send with --track."]])(
+    "offers --track after an unreadable delivery choice only where it can be sent: %s", async (target, advice) => {
+      const c = await command([target, "hello"], { delivery: new Error("backend_transport_timeout") });
+      expect(c.failures).toEqual([`Could not read how ${target} takes dure send input: backend_transport_timeout. ` +
+        `Nothing was sent. ${advice}`]);
+      expect(c.sendTracked).not.toHaveBeenCalled();
+      expect(c.f.writes()).toEqual([]);
+    });
 
   it("refuses --workspace that is not the one the Agent runs in", async () => {
     const c = await command(["worker", "--workspace", "workspace-other", "hello"]);
