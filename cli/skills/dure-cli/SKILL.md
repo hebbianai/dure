@@ -471,7 +471,9 @@ deadline, 130 interrupted; the last two stop only you.
 `--children all|any` waits for the Runs started from this agent's terminal
 (`dure run` records the caller as their parent) until every child, or the first,
 finished a turn and is idle, needs input or approval, exited, or failed to
-launch. Name another parent with `dure wait --children all <agent>` or
+launch. A settled child stays settled, so `--children next --after CURSOR`,
+with `observation.cursor` from the last result, waits for the next child to
+settle anew instead. Name another parent with `dure wait --children all <agent>` or
 `<session> --workspace ID`. The `dure` skill covers the states and exit codes.
 The parent does not have to wait: each finished turn, request for input or
 approval, error, exit or stop of a child also arrives in its inbox as one short
