@@ -799,7 +799,10 @@ register an address Dure can reach directly with `--hostname`/`--port` instead.
 connect once with the `ssh` command it names, check the key and accept it. Dure
 reads the known_hosts files OpenSSH reads for that Host, and honors revoked
 keys. It cannot check host certificates, so a Host trusted only through
-`@cert-authority` also needs its own key enrolled. A Host whose alias is gone
+`@cert-authority` also needs its own key enrolled. A server that `offered an SSH
+host key that is not trusted for it` showed another key than the trusted one, and
+the message says what to do. Whether its key was changed is for whoever runs the
+server to say: pass the message on, and don't remove or accept a key yourself. A Host whose alias is gone
 from the SSH config is refused when the alias's own name would lead to another
 address, port or user than the saved ones. The first
 terminal creation provisions a missing remote Hmux before requesting a session;

@@ -89,9 +89,9 @@ pub use managed_broker::{
     reconcile_managed_stop_over_ssh, rehost_managed_over_ssh, stop_managed_over_ssh,
 };
 pub use route::{
-    ConnectCommand, Destination, Filed, HostKey, JumpHost, KnownHost, OnFile, OpenSsh,
-    OtherHostKey, Place, PrintedConfig, ProxyStream, RouteProcess, SavedHost, SshRoute, Untrusted,
-    filed_at, keys_of_one_machine, trusted_fingerprints, trusted_keys, types_of,
+    ConnectCommand, Destination, HostKey, JumpHost, KnownHost, OnFile, OpenSsh, OtherHostKey,
+    Place, PrintedConfig, ProxyStream, RejectedKey, RouteProcess, SavedHost, ShownKey, SshRoute,
+    Untrusted, keys_of_one_machine, trusted_fingerprints, trusted_keys, types_of,
 };
 pub use session::{
     DEFAULT_GATEWAY_COMMAND, HostKeyPolicy, SshAuthentication, SshEndpoint, SshExecConfig,
