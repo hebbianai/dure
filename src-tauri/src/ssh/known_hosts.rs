@@ -3,6 +3,7 @@
 //! Every connection, libssh2 or russh, direct or through a route, is pinned to
 //! these keys.
 
+use super::refusal::{record, HostRefusal, Reason};
 #[cfg(not(windows))]
 use hmux_ssh_transport::SshEndpoint;
 use hmux_ssh_transport::{trusted_fingerprints, KnownHost, Untrusted};
@@ -29,8 +30,7 @@ pub(crate) fn host_fingerprints(
 /// The SHA-256 pins of the keys trusted for `known_host`, or why there are
 /// none and what the person can do about it.
 pub(super) fn fingerprints(known_host: &KnownHost) -> Result<Vec<String>, String> {
-    trusted_fingerprints(known_host)
-        .map_err(|untrusted| refusal(&known_host.entry, known_host, &untrusted))
+    trusted_fingerprints(known_host).map_err(|untrusted| refusal(known_host, false, &untrusted))
 }
 
 /// Refuses a jump host `ssh` would not pass. OpenSSH connects to it by itself,
@@ -38,17 +38,50 @@ pub(super) fn fingerprints(known_host: &KnownHost) -> Result<Vec<String>, String
 pub(super) fn require_known_jump_host(known_host: &KnownHost) -> Result<(), String> {
     match trusted_fingerprints(known_host) {
         Ok(_) | Err(Untrusted::ByAuthority | Untrusted::ByCommand) => Ok(()),
-        Err(untrusted) => {
-            let name = format!("the jump host {}", known_host.entry);
-            Err(refusal(&name, known_host, &untrusted))
-        }
+        Err(untrusted) => Err(refusal(known_host, true, &untrusted)),
     }
 }
 
-/// Why no key is trusted for `name`, with the way to trust one.
-fn refusal(name: &str, known_host: &KnownHost, untrusted: &Untrusted) -> String {
-    format!(
+/// Why no key is trusted for `known_host`, with the way to trust one, as
+/// [`Untrusted::reason`] words it. The parts are kept for the app, which words
+/// the refusal itself; each names the command that sentence gives.
+fn refusal(known_host: &KnownHost, jump_host: bool, untrusted: &Untrusted) -> String {
+    let entry = &known_host.entry;
+    let name = if jump_host {
+        format!("the jump host {entry}")
+    } else {
+        entry.clone()
+    };
+    let command = known_host.connect.clone();
+    let reason = match untrusted {
+        Untrusted::Unreadable(detail) => Reason::Unreadable {
+            detail: detail.clone(),
+        },
+        Untrusted::Revoked => Reason::Revoked,
+        _ if !known_host.remembers_accepted_keys() => Reason::NotKept {
+            connect: command.to_string(),
+        },
+        Untrusted::ByAuthority => Reason::CertificateAuthority {
+            connect: command.asking_for_a_plain_key().to_string(),
+        },
+        Untrusted::ByCommand => Reason::KnownHostsCommand {
+            connect: command.without_known_hosts_command().to_string(),
+        },
+        Untrusted::Unknown => Reason::Unknown {
+            connect: command.to_string(),
+        },
+    };
+    let text = format!(
         "remote_hmux_host_untrusted: {}",
-        untrusted.reason(name, known_host)
-    )
+        untrusted.reason(&name, known_host)
+    );
+    record(
+        &text,
+        HostRefusal {
+            name: entry.clone(),
+            jump_host,
+            reason,
+        },
+    );
+    text
 }
