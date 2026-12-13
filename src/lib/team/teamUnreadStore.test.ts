@@ -1,0 +1,93 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type {
+	TeamClientState,
+	TeamClientStore,
+} from "@/lib/team/client/teamClientStore";
+import { emptyWorkspace, withAnswer } from "@/lib/team/client/workspaceState";
+import { publishTeamUnread, useTeamUnread } from "@/lib/team/teamUnreadStore";
+
+/** A team client store that holds `state` and tells its listeners. */
+function storeHolding(state: TeamClientState) {
+	const listeners = new Set<() => void>();
+	const store = {
+		getState: () => state,
+		subscribe(listener: () => void) {
+			listeners.add(listener);
+			return () => listeners.delete(listener);
+		},
+	};
+	return {
+		store: store as unknown as TeamClientStore,
+		set(next: TeamClientState) {
+			state = next;
+			for (const listener of listeners) listener();
+		},
+		listeners,
+	};
+}
+
+const holding = (unread: number, mutedUntilMs?: number): TeamClientState => ({
+	workspaces: new Map([
+		[
+			"studio",
+			withAnswer(
+				emptyWorkspace({ id: "studio", principal: "mina" }),
+				{
+					answer: "conversations",
+					items: [
+						{
+							conversation: {
+								id: "dm",
+								kind: "dm",
+								visibility: "private",
+								parties: ["mina", "ray"],
+								lastSeq: 9,
+							},
+							lastReadSeq: 9 - unread,
+							unread,
+							mentions: 0,
+							...(mutedUntilMs === undefined
+								? {}
+								: { notifications: { level: "all" as const, mutedUntilMs } }),
+						},
+					],
+				},
+				{ read: "conversations", replace: true },
+			),
+		],
+	]),
+	read: true,
+});
+
+afterEach(() => {
+	useTeamUnread.setState({ count: 0 });
+	vi.useRealTimers();
+});
+
+describe("publishTeamUnread", () => {
+	it("keeps the count on what the store holds, and leaves nothing counted once stopped", () => {
+		const held = storeHolding(holding(2));
+		const stop = publishTeamUnread(held.store);
+		expect(useTeamUnread.getState().count).toBe(2);
+		held.set(holding(5));
+		expect(useTeamUnread.getState().count).toBe(5);
+		stop();
+		expect(useTeamUnread.getState().count).toBe(0);
+		expect(held.listeners.size).toBe(0);
+	});
+});
+
+describe("publishTeamUnread when a mute ends", () => {
+	it("counts again at the end of the mute, with nothing else changing", () => {
+		vi.useFakeTimers();
+		const end = Date.now() + 60_000;
+		const held = storeHolding(holding(3, end));
+		const stop = publishTeamUnread(held.store);
+		expect(useTeamUnread.getState().count).toBe(0);
+		vi.advanceTimersByTime(59_999);
+		expect(useTeamUnread.getState().count).toBe(0);
+		vi.advanceTimersByTime(1);
+		expect(useTeamUnread.getState().count).toBe(3);
+		stop();
+	});
+});

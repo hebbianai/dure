@@ -9,7 +9,8 @@ const bridge = vi.hoisted(() => ({
 		stopped: boolean;
 	}[],
 }));
-vi.mock("@/lib/platform/tauriBridge", () => ({
+vi.mock("@/lib/platform/tauriBridge", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@/lib/platform/tauriBridge")>()),
 	emitWhenReady: vi.fn(async () => {}),
 	listenWhenReady: vi.fn(
 		async (
@@ -126,11 +127,11 @@ describe("listenChatViews", () => {
 		const stop = listenChatViews(views);
 		await vi.waitFor(() => expect(bridge.listeners).toHaveLength(1));
 		const place = { organization: "studio", conversation: "design" };
-		fire("team:chat-view", { window: "win-1-0", view });
+		fire("team:chat-view", { window: "win-1-0", value: view });
 		expect(views.shows(place)).toBe(true);
 		fire("team:chat-view", {
 			window: "win-1-0",
-			view: { organization: "studio" },
+			value: { organization: "studio" },
 		});
 		expect(views.shows(place)).toBe(true);
 		await vi.waitFor(() => expect(bridge.listeners).toHaveLength(2));
@@ -138,7 +139,7 @@ describe("listenChatViews", () => {
 		fire("tauri://destroyed", null, "win-1-0");
 		expect(views.shows(place)).toBe(false);
 		stop();
-		fire("team:chat-view", { window: "win-1-0", view });
+		fire("team:chat-view", { window: "win-1-0", value: view });
 		expect(views.shows(place)).toBe(false);
 		expect(bridge.listeners.every((listener) => listener.stopped)).toBe(true);
 	});

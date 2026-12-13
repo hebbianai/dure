@@ -12,7 +12,6 @@ import type {
 	ConversationId,
 	OrganizationId,
 	PrincipalId,
-	TeamConversation,
 	TeamMessage,
 	TeamNotificationPref,
 } from "@/lib/team/teamModel";
@@ -33,8 +32,6 @@ export interface ChatAlertCandidate extends ChatMessagePlace {
 	seq: number;
 	reason: ChatAlertReason;
 	author: PrincipalId;
-	/** What the conversation is, when this app lists it. */
-	kind?: TeamConversation["kind"];
 	/** The channel's name, as the host gave it, for a message in a channel. */
 	channel?: string;
 	/** Its first line, as the view reads it. */
@@ -140,7 +137,6 @@ export function chatAlertCandidates(
 					: { thread: message.threadRoot }),
 				reason,
 				author: message.author,
-				...(conversation ? { kind: conversation.kind } : {}),
 				...(conversation?.kind === "channel" && conversation.name
 					? { channel: conversation.name }
 					: {}),
@@ -198,14 +194,6 @@ function noticeOf(alert: ChatAlert): ChatAlertNotice {
 	};
 }
 
-/** The conversation an alert is in, as the Channels list names it: the
- * other person of a direct conversation, or a channel's name. Nothing for a
- * channel whose name the host did not give. */
-function conversationName(alert: ChatAlert): string | undefined {
-	if (alert.kind === "dm") return alert.sender;
-	return alert.channel === undefined ? undefined : `#${alert.channel}`;
-}
-
 /** The notifications for alerts that came together: one each, or one
  * summary when there are more than a few. */
 export function chatAlertNotices(
@@ -215,19 +203,27 @@ export function chatAlertNotices(
 	const conversations = new Set(
 		alerts.map((alert) => `${alert.organization}\u0000${alert.conversation}`),
 	).size;
-	const newest = alerts[alerts.length - 1];
-	// One conversation is named, as its row in Channels names it.
-	const named = conversations === 1 ? conversationName(newest) : undefined;
-	return [
-		{
-			title: named ?? t("team.alert.summaryTitle"),
-			body:
-				conversations === 1
-					? t("team.alert.summaryCount", { count: alerts.length })
-					: t("team.alert.summary", { count: alerts.length, conversations }),
-			// Named by its newest message: the same burst told again is the
-			// same summary.
-			eventId: `team-summary:${chatAlertEventId(newest).slice("team:".length)}`,
-		},
-	];
+	// Named by its newest message: the same burst told again is the same
+	// summary.
+	const summaryId = (newest: ChatAlert) =>
+		`team-summary:${chatAlertEventId(newest).slice("team:".length)}`;
+	if (conversations > 1) {
+		return [
+			{
+				title: t("team.alert.summaryTitle"),
+				body: t("team.alert.summary", { count: alerts.length, conversations }),
+				eventId: summaryId(alerts[alerts.length - 1]),
+			},
+		];
+	}
+	// One conversation reads as its newest message, and how many more came
+	// before it. Alerts come in the order their authors were named, so the
+	// newest is the one its conversation numbered last.
+	const newest = alerts.reduce((last, alert) =>
+		alert.seq > last.seq ? alert : last,
+	);
+	const eventId = summaryId(newest);
+	const { title, body } = noticeOf(newest);
+	const more = t("team.alert.summaryMore", { count: alerts.length - 1 });
+	return [{ title, body: `${body}\n${more}`, eventId }];
 }

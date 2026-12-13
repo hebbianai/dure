@@ -32,10 +32,11 @@ export interface ChatAlertPorts {
 }
 
 /** Alerts are gathered until none came for this long, so a burst that
- * arrives over a moment goes out as one summary... */
-export const GATHER_MS = 1_000;
+ * arrives over a moment goes out as one summary: what came while the app
+ * was away can reach it in pieces a second or more apart... */
+export const GATHER_MS = 2_000;
 /** ...but no longer than this from the first: a steady stream still alerts. */
-export const MAX_GATHER_MS = 4_000;
+export const MAX_GATHER_MS = 6_000;
 /** How long an alert waits for its author's name before it is let go: an
  * id is never shown in its place. */
 export const NAME_WAIT_MS = 10_000;
