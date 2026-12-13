@@ -372,7 +372,7 @@ pub const AGENT_TURN_FAILURE_CAUSE_EVIDENCE_KIND_V1: &str = "turn_failure_cause"
 /// its own words.
 pub const AGENT_PROVIDER_ERROR_CODE_V1: &str = "provider_assistant_error";
 
-/// Why a turn ended in `TurnFailed`. Both provider bridges write it as the
+/// Why a turn ended in `TurnFailed`. Every provider bridge writes it as the
 /// lifecycle `detail` token, so every consumer parses one closed vocabulary
 /// instead of provider prose; the chat surface keys its recovery actions on
 /// this token and never on inference from a generic failure.
@@ -408,6 +408,18 @@ impl AgentTurnFailureReasonV1 {
             "provider_error" => Some(Self::ProviderError),
             "runtime_replaced" => Some(Self::RuntimeReplaced),
             _ => None,
+        }
+    }
+
+    /// What the HTTP status of a request the provider refused says about the
+    /// turn it ended, when the provider says nothing more exact. Only 401 says
+    /// the sign-in is gone: a 403 can be a policy, plan or region refusal that
+    /// signing in again cannot fix.
+    pub const fn from_http_status(status: Option<u64>) -> Self {
+        match status {
+            Some(401) => Self::AuthenticationFailed,
+            Some(429) => Self::RateLimit,
+            _ => Self::ProviderError,
         }
     }
 
