@@ -22,6 +22,7 @@ import type { TeamClient, TeamShownMessage } from "@/lib/team/client/teamClient"
 import {
 	noteChecked,
 	applyWatched,
+	conflictBegan,
 	emptyWorkspace,
 	type FollowUps,
 	followUps,
@@ -232,8 +233,12 @@ export function createTeamClientStore(
 					...owed,
 					conversations: owed.conversations && !(acrossGap && asked.read !== "conversations"),
 					// Asked for when the event came, and no older answer is
-					// taken over that one (`peopleReads`).
-					people: false,
+					// taken over that one (`peopleReads`); but a read that
+					// first found the host showing another membership asks
+					// who is in, and what it lost.
+					people:
+						asked.read !== "people" &&
+						conflictBegan(held, "checked" in answer ? answer.checked : undefined),
 				};
 				// A place read here that the answer has not caught up with stays.
 				return marks
@@ -498,7 +503,10 @@ export function createTeamClientStore(
 			update(organization, (held) => applyWatched(held, watched));
 			// What is due is judged against what was held before the batch:
 			// a conversation the list did not know yet, a root it holds.
-			if (before) enqueue(organization, followUps(before, watched.events));
+			if (before) {
+				const owed = followUps(before, watched.events);
+				enqueue(organization, { ...owed, people: owed.people || conflictBegan(before, watched.checked) });
+			}
 			if (watched.gap) void reread(organization, watch, mine);
 		});
 		watch.stop = () => {

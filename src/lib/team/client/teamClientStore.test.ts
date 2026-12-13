@@ -1194,8 +1194,17 @@ describe("a host that shows something else than this app held", () => {
 	it("keeps what the watch told over the answer to a read asked before it", async () => {
 		const host = createFakeTeamHost(seed());
 		let watched: ((watched: TeamWatched) => void) | undefined;
+		// Who is in, read again after the watch told it, says it too.
+		let told = false;
 		const client: TeamClient = {
 			...host.client,
+			query: async (organization, query) => {
+				const after = told;
+				const answer = await host.client.query(organization, query);
+				return after && query.read === "people" && "answer" in answer
+					? ({ ...answer, checked: { membershipConflict: true } } as TeamAnswer)
+					: answer;
+			},
 			watch: (_organization, onWatched) => {
 				watched = onWatched;
 				return () => {};
@@ -1206,6 +1215,7 @@ describe("a host that shows something else than this app held", () => {
 		// The list and the people are asked for, and the watch is first.
 		const starting = store.start();
 		await vi.waitFor(() => expect(watched).toBeDefined());
+		told = true;
 		watched?.({
 			gap: false,
 			events: [],
@@ -1355,9 +1365,13 @@ describe("a host that shows something else than this app held", () => {
 
 	it("says the member log is another one, until the log is read through again", async () => {
 		let other = true;
-		const { host, store, organization } = await checking((query) =>
-			other && query.read === "timeline" ? { membershipConflict: true } : undefined,
-		);
+		// Who is in, read again once a page found it, says it too.
+		let found = false;
+		const { host, store, organization } = await checking((query) => {
+			if (!other) return undefined;
+			if (query.read === "timeline") found = true;
+			return query.read === "timeline" || (found && query.read === "people") ? { membershipConflict: true } : undefined;
+		});
 		expect(organization().membershipConflict).toBeUndefined();
 		await store.show("org-studio", "cnv-design");
 		expect(organization().membershipConflict).toBe(true);
@@ -1375,6 +1389,54 @@ describe("a host that shows something else than this app held", () => {
 		expect(organization().membershipConflict).toBe(true);
 		host.admit("org-studio", { kind: "person", id: "prn-zoe", name: "Zoe", handle: "zoe" });
 		await vi.waitFor(() => expect(organization().membershipConflict).toBeUndefined());
+		store.stop();
+	});
+
+	it("reads who is in again when a read first finds another member log, and shows what the host lost", async () => {
+		const host = createFakeTeamHost(seed());
+		let restoredFromCopy = false;
+		let peopleReads = 0;
+		const lost = {
+			kind: "removal",
+			person: { principal: "prn-bo", handle: "bo" },
+			by: { principal: "prn-mina", handle: "mina", name: "Mina" },
+			action: "remove",
+		} as const;
+		const client: TeamClient = {
+			...host.client,
+			query: async (organization, query) => {
+				const answer = await host.client.query(organization, query);
+				if (!restoredFromCopy || !("answer" in answer)) return answer;
+				if (answer.answer === "people") {
+					peopleReads += 1;
+					return {
+						...answer,
+						checked: { membershipConflict: true },
+						restored: { lost: [lost], sending: true },
+						outOfDate: true,
+					};
+				}
+				return query.read === "timeline" ? { ...answer, checked: { membershipConflict: true } } : answer;
+			},
+		};
+		const store = createTeamClientStore(client, { retryMs: 5, busyMs: 1, visibility: windowShown().visibility });
+		await store.start();
+		const organization = () => channelsSnapshot(store.getState(), "org-studio").organizations[0];
+		expect(organization().restored).toBeUndefined();
+		restoredFromCopy = true;
+		await store.show("org-studio", "cnv-design");
+		await vi.waitFor(() => expect(peopleReads).toBe(1));
+		await vi.waitFor(() =>
+			expect(organization()).toMatchObject({
+				membershipConflict: true,
+				restored: { lost: [lost], sending: true },
+				peopleOutOfDate: true,
+			}),
+		);
+		// A later read that finds the same asks nothing more.
+		await store.show("org-studio", "cnv-design");
+		await new Promise((done) => setTimeout(done, 20));
+		expect(peopleReads).toBe(1);
 		store.stop();
 	});
 });

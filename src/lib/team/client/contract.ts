@@ -13,10 +13,13 @@ import type {
 	TeamAttachment,
 	TeamConversation,
 	TeamListedConversation,
+	TeamLostChange,
 	TeamMessage,
+	TeamNamed,
 	TeamNotDelivered,
 	TeamNotice,
 	TeamPrincipal,
+	TeamRestored,
 	TeamRole,
 	TeamReaction,
 } from "@/lib/team/teamModel";
@@ -165,7 +168,15 @@ export type TeamAnswer =
 	  }
 	| ({ answer: "messages" } & TeamMessagePage)
 	| { answer: "granted"; actions: readonly string[] }
-	| { answer: "people"; people: readonly TeamPrincipal[]; checked?: TeamChecked }
+	| {
+			answer: "people";
+			people: readonly TeamPrincipal[];
+			checked?: TeamChecked;
+			restored?: TeamRestored;
+			/** `people` come from the log this app kept while the host is
+			 * behind: for display only, and maybe out of date. */
+			outOfDate?: true;
+	  }
 	/** A page of who is in a conversation; `next` while more may follow. */
 	| { answer: "channel_members"; members: readonly PrincipalId[]; next?: PrincipalId }
 	| { answer: "unknown" };
@@ -487,13 +498,55 @@ const ROLES: ReadonlyMap<string, TeamRole> = new Map([
  * their roles there, and whoever is gone: what they wrote still names them. */
 export function readPeople(value: unknown): Extract<TeamAnswer, { answer: "people" }> {
 	const doc = record(value);
+	const restored = readRestored(doc?.restored);
 	return {
 		answer: "people",
 		people: each(doc?.people, readPerson),
 		...(typeof doc?.membershipConflict === "boolean"
 			? { checked: { membershipConflict: doc.membershipConflict } }
 			: {}),
+		...(restored ? { restored } : {}),
+		...(doc?.outOfDate === true ? { outOfDate: true as const } : {}),
 	};
+}
+
+const LOST_KINDS = new Set(["removal", "admission", "leave"]);
+const LOST_ACTIONS = new Set(["remove", "invite"]);
+
+/** What a people answer tells of a host that went back; nothing where it
+ * tells nothing this build reads. */
+function readRestored(value: unknown): TeamRestored | undefined {
+	const doc = record(value);
+	if (!doc) return undefined;
+	const restored: TeamRestored = {
+		lost: each(doc.lost, readLost),
+		...(doc.cannotTell === true ? { cannotTell: true as const } : {}),
+		...(doc.sending === true ? { sending: true as const } : {}),
+		...(doc.setAsideRefused === true ? { setAsideRefused: true as const } : {}),
+	};
+	const tells = restored.lost.length > 0 || restored.cannotTell || restored.sending || restored.setAsideRefused;
+	return tells ? restored : undefined;
+}
+
+function readLost(item: unknown): TeamLostChange | undefined {
+	const doc = record(item);
+	const person = readNamed(doc?.person);
+	if (!doc || !person || !text(doc.kind) || !LOST_KINDS.has(doc.kind)) return undefined;
+	const by = readNamed(doc.by);
+	return {
+		kind: doc.kind as TeamLostChange["kind"],
+		person,
+		...(by ? { by } : {}),
+		...(text(doc.action) && LOST_ACTIONS.has(doc.action)
+			? { action: doc.action as NonNullable<TeamLostChange["action"]> }
+			: {}),
+	};
+}
+
+function readNamed(value: unknown): TeamNamed | undefined {
+	const doc = record(value);
+	if (!doc || !text(doc.principal) || !text(doc.handle)) return undefined;
+	return { principal: doc.principal, handle: doc.handle, ...(text(doc.name) ? { name: doc.name } : {}) };
 }
 
 function readPerson(item: unknown): TeamPrincipal | undefined {
