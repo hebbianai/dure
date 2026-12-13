@@ -1,6 +1,5 @@
 import { Play, RefreshCw, SquareTerminal, X } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
-import { STATUS_CARD_INSET } from "@/components/common/StatusCardMessage";
 import { useManagedAgentRecoveryBarState } from "@/components/sessions/useManagedAgentRecoveryBarState";
 import { DockedSessionMessage } from "@/components/terminal/SessionRegion";
 import {
@@ -421,9 +420,7 @@ export function ManagedAgentRecoveryBar({
 			</div>
 		</div>
 	);
-	return placement === "card" ? (
-		<div className={STATUS_CARD_INSET}>{choice}</div>
-	) : (
-		<DockedSessionMessage>{choice}</DockedSessionMessage>
-	);
+	// A status card has its own inset.
+	if (placement === "card") return choice;
+	return <DockedSessionMessage>{choice}</DockedSessionMessage>;
 }

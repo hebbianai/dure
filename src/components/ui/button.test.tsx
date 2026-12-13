@@ -48,7 +48,14 @@ describe("Button wrap", () => {
 
       expect(plain).toContain("whitespace-nowrap");
       expect(wrapping).not.toContain("whitespace-nowrap");
-      expect(wrapping).toContain("whitespace-normal");
+      expect(wrapping).toEqual(
+        expect.arrayContaining([
+          "whitespace-normal",
+          "wrap-anywhere",
+          "max-w-full",
+          "shrink",
+        ]),
+      );
       expect(wrapping).not.toContain(height);
       expect(wrapping).toContain(`min-${height}`);
     },

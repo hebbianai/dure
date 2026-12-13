@@ -199,15 +199,36 @@ describe("AgentStatusCard", () => {
 		).toBeTruthy();
 	});
 
-	it("is the container whose width its message and buttons go by", () => {
-		card();
-		const button = screen.getByRole("button", {
-			name: t("terminal.largeView.open"),
-		});
-		expect(button.className).toContain("@max-[120px]:");
-		expect(button.closest(".\\@container")?.getAttribute("data-slot")).toBe(
-			"agent-status-card",
+	it("gives the room of its inset to what it says where it is narrowest", () => {
+		render(
+			<AgentStatusCard
+				agent={agent}
+				paneId="pane-1"
+				view="terminal"
+				message={(usual) => (
+					<>
+						<p>Message</p>
+						{usual}
+					</>
+				)}
+			>
+				<span>Control</span>
+			</AgentStatusCard>,
 		);
+		const container = (element: Element) =>
+			element.closest(".\\@container")?.getAttribute("data-slot");
+		const inset = screen.getByText("Message").closest(".px-3");
+		expect(inset?.className).toContain("@max-[150px]:px-0");
+		expect(inset && container(inset)).toBe("agent-status-card");
+		// Those that reach out of the inset stop doing so with it.
+		for (const label of [t("terminal.largeView.open"), "Control"]) {
+			const reach = screen.getByText(label).closest(".-mx-2");
+			expect(reach?.className).toContain("@max-[150px]:mx-0");
+			expect(inset?.contains(reach)).toBe(true);
+		}
+		expect(
+			container(screen.getByRole("button", { name: t("terminal.largeView.open") })),
+		).toBe("agent-status-card");
 	});
 
 	it.each([
