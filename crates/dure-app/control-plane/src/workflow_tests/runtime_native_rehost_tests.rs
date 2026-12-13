@@ -2569,11 +2569,10 @@ async fn native_rehost_atomically_converges_the_exact_hmux_successor() {
     .unwrap();
     let hmux_executable = state.hmux_identity.executable_path.clone();
     let final_hmux_script = fs::read_to_string(&hmux_executable).unwrap();
-    fs::write(
+    write_fixture_executable(
         &hmux_executable,
         final_hmux_script.replace("worker-session-rehosted ]", "worker-session-intermediate ]"),
-    )
-    .unwrap();
+    );
     state.hmux_identity = resolve_hmux_toolchain_identity(
         &hmux_executable,
         &runtime,
@@ -2756,7 +2755,7 @@ async fn native_rehost_atomically_converges_the_exact_hmux_successor() {
         serde_json::to_vec(&final_session).unwrap(),
     )
     .unwrap();
-    fs::write(&hmux_executable, final_hmux_script).unwrap();
+    write_fixture_executable(&hmux_executable, final_hmux_script);
     state.hmux_identity = resolve_hmux_toolchain_identity(
         &hmux_executable,
         &runtime,
@@ -3345,7 +3344,7 @@ async fn native_rehost_atomically_converges_the_exact_hmux_successor() {
         "worker-session-rehosted ]",
         "worker-session-rehosted-again ]",
     );
-    fs::write(&hmux_executable, hmux_script).unwrap();
+    write_fixture_executable(&hmux_executable, hmux_script);
     state.hmux_identity = resolve_hmux_toolchain_identity(
         &hmux_executable,
         &runtime,
