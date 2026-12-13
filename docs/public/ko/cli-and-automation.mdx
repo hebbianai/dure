@@ -160,7 +160,7 @@ SSH 실행에는 설정된 백엔드 ID를 `--backend`로 전달하세요. 해�
 
 ## 원격 백엔드의 에이전트 따라가기
 
-`dure run --backend <ID>`로 시작한 Run은 부모를 기록하지 않으므로 자식 결과 메시지와 `dure wait --children`이 따라가지 않습니다. 내 컴퓨터에서 에이전트 ID로 따라가세요.
+`dure run --backend <ID>`로 시작한 Run은 그것을 시작한 에이전트를 부모로 기록하지 않으므로 자식 결과 메시지와 `dure wait --children`이 따라가지 않습니다. 내 컴퓨터에서 에이전트 ID로 따라가세요.
 
 ```sh
 dure wait <agent-id> --backend <ID>             # 다음에 끝나는 턴

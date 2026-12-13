@@ -160,7 +160,7 @@ SSH 実行では `--backend` に設定済みのバックエンド ID を渡し�
 
 ## リモートバックエンドのエージェントを追う
 
-`dure run --backend <ID>` で始めた Run は親を記録しないため、子の結果メッセージも `dure wait --children` も追いません。手元のコンピューターからエージェント ID で追います。
+`dure run --backend <ID>` で始めた Run は、それを始めたエージェントを親として記録しないため、子の結果メッセージも `dure wait --children` も追いません。手元のコンピューターからエージェント ID で追います。
 
 ```sh
 dure wait <agent-id> --backend <ID>             # 次に終わるターン
