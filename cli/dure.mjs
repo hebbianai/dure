@@ -16,7 +16,7 @@ import {
 import { homedir } from "node:os";
 import { basename, join, dirname, isAbsolute, relative, sep, resolve as resolvePath } from "node:path";
 import { fileURLToPath } from "node:url";
-import { spawn, spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "./lib/program-launch.mjs";
 import { createInterface } from "node:readline/promises";
 import { randomUUID } from "node:crypto";
 import { parseOpts } from "./lib/cli-options.mjs";

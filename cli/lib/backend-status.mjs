@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { spawnSync } from "./program-launch.mjs";
 import { inspectSelectedControlPlane } from "./backend-status-control-plane.mjs";
 
 export const BACKEND_STATUS_SCHEMA_VERSION = 1;

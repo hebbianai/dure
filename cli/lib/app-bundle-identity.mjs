@@ -10,7 +10,7 @@
 // Info.plist files, shared hook scripts, the process table and the macOS
 // responsible-process lookup.
 
-import { spawnSync } from "node:child_process";
+import { spawnSync } from "./program-launch.mjs";
 import { lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, join, sep } from "node:path";
 

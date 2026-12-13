@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync } from "./program-launch.mjs";
 
 /** The name OpenSSH files the key of `host` under when it dials it at `port`
  * with no `HostKeyAlias`: the host in lowercase, with the port when it is not

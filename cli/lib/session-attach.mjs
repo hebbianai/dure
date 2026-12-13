@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawn } from "./program-launch.mjs";
 import { runBoundedCommand } from "./bounded-command.mjs";
 import { supportsHmuxCapability } from "./runtime-diagnostics.mjs";
 import { collectSessionQuery } from "./session-query.mjs";

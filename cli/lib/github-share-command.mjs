@@ -1,4 +1,4 @@
-import { execFile, spawn } from "node:child_process";
+import { execFile, spawn } from "./program-launch.mjs";
 import { readFileSync } from "node:fs";
 import { dirname } from "node:path";
 import {

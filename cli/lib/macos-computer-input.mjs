@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { spawnSync } from "./program-launch.mjs";
 import { performComputerInput } from "./computer-input.mjs";
 
 // This adapter runs in JXA, not Node. No target is launched or resolved again by

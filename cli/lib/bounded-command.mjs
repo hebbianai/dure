@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { execFile } from "./program-launch.mjs";
 
 const DEFAULT_MAX_CAPTURE_BYTES = 1024 * 1024;
 

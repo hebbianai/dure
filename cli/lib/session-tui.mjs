@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawn } from "./program-launch.mjs";
 import { attachManagedSession, formatSessionAttachError } from "./session-attach.mjs";
 import { collectFilteredSessionQuery } from "./session-census.mjs";
 import { collectAllBackendsSessionQuery } from "./session-query-all-backends.mjs";

@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { spawnSync } from "./program-launch.mjs";
 
 // Native terminal launches of Claude and Codex read the Dure-managed
 // integration document only a Dure app publishes. The control plane owns the

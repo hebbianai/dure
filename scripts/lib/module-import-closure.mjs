@@ -51,12 +51,11 @@ function specifierOf(node) {
 }
 
 /**
- * Root-relative files a module loads from its own location: static and
- * dynamic imports, re-exports and `new URL("<relative>", import.meta.url)`.
- * Bare package specifiers, computed paths, comments and string contents are
- * not references.
+ * Every literal specifier a module names in a static or dynamic import, a
+ * re-export or `new URL(<specifier>, import.meta.url)`, as written. Computed
+ * specifiers, comments and string contents are not specifiers.
  */
-export function localModuleReferences(relativePath, source) {
+export function moduleSpecifiers(relativePath, source) {
   const parsed = ts.createSourceFile(
     relativePath,
     source,
@@ -72,19 +71,30 @@ export function localModuleReferences(relativePath, source) {
       )}`,
     );
   }
-  const references = new Set();
+  const specifiers = new Set();
   const visit = (node) => {
     const specifier = specifierOf(node);
-    if (specifier !== null && isRelativeSpecifier(specifier)) {
-      references.add(
-        path.posix.normalize(
-          path.posix.join(path.posix.dirname(relativePath), specifier),
-        ),
-      );
-    }
+    if (specifier !== null) specifiers.add(specifier);
     ts.forEachChild(node, visit);
   };
   visit(parsed);
+  return [...specifiers];
+}
+
+/**
+ * Root-relative files a module loads from its own location: the relative
+ * `moduleSpecifiers`. Bare package specifiers are not references.
+ */
+export function localModuleReferences(relativePath, source) {
+  const references = new Set(
+    moduleSpecifiers(relativePath, source)
+      .filter(isRelativeSpecifier)
+      .map((specifier) =>
+        path.posix.normalize(
+          path.posix.join(path.posix.dirname(relativePath), specifier),
+        ),
+      ),
+  );
   return [...references].sort();
 }
 

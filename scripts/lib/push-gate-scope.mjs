@@ -101,6 +101,7 @@ const HMUX_TESTED_CLI_PATHS = new Set([
   "cli/lib/bounded-command.mjs",
   "cli/lib/managed-rehost-identity.mjs",
   "cli/lib/managed-rehost-status.mjs",
+  "cli/lib/program-launch.mjs",
 ]);
 const SCRIPT_TEST_PREFIX = "scripts/";
 const SCRIPT_NATIVE_PREFIX = "scripts/native/";
