@@ -1134,6 +1134,11 @@ at a usage limit or signed out leaves that text unread, and nothing reports it.
 When you need to know a message was read, send it with `--track` and wait on its
 receipt, rather than asking for a "received" reply or sending twice.
 
+A Chat agent has no terminal to write to. One the app does not list, such as
+an agent on a backend without the app, takes `dure send <agent-id>` (or the
+Session its chat runtime runs in) through its conversation: the receipt says
+sent, steered or queued only once its backend confirms it.
+
 Every `dure send` starts terminal and chat input with a header the CLI builds
 from the Session it runs in: `[dure send · from AGENT]` inside a registered
 Agent's managed Session, `[dure send · unregistered]` otherwise. There is no way
