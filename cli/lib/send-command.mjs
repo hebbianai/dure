@@ -383,7 +383,10 @@ export async function runSendCommand(
   const opts = parseOptions(remaining.filter((arg, index) => !(arg === "--track" && (terminator < 0 || index < terminator))));
   opts.draftGuard = guard.draftGuard;
   const terminalOnly = terminalOnlyOptions(opts, guard);
-  if (track && terminalOnly.length) return fail(inboxRefusal("--track delivers through the durable inbox", terminalOnly));
+  if (track && terminalOnly.length) {
+    return fail(`--track sends a message that is always submitted and followed by its tracking file; ` +
+      `${terminalOnly.join(", ")} ${terminalOnly.length === 1 ? "applies" : "apply"} only to untracked input. Nothing was sent.`);
+  }
   if (source !== undefined && opts.rest.length > 1) {
     return fail("Choose exactly one input source: argv text, --file, or --stdin");
   }
@@ -422,9 +425,9 @@ export async function runSendCommand(
   });
   const route = await deliveryRoute({ track, agent, text, terminalOnly, sendDelivery });
   if (route.refusal) return fail(route.refusal);
-  // A tracked message to a Chat agent its backend found is its conversation
-  // input, tracked there (chat-input-tracking.mjs); it has no inbox.
-  const chatTracked = route.inbox && found !== null && agent.chat === true;
+  // --track to a Chat agent its backend found sends its conversation input,
+  // tracked there (chat-input-tracking.mjs); it has no inbox.
+  const chatTracked = track && found !== null && agent.chat === true;
   const inbox = route.inbox && !chatTracked;
   if (replaceKey !== undefined && !inbox) {
     return fail(chatTracked

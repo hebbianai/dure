@@ -129,18 +129,32 @@ describe("dure wait --message on a tracked Chat input", () => {
     c.f.timeline.activeTurn = null;
     expect(await waiter(c, tracking)()).toMatchObject({ state: "unknown", exitCode: 2, error: {
       code: "wait_message_turn_ended", message: "The turn it joined ended failed before Dure saw it taken up. " +
-        "Read the conversation with dure transcript agent-chat; do not resend." } });
+        "Read the conversation with dure transcript agent-chat to see whether the agent answered it before sending it again." } });
   });
 
-  it("finds the provider's word on the message past a full page of rows", async () => {
+  it("stops calling a held message held once the turn that held it failed", async () => {
     const c = conversation({ running: { turnId: "turn-9", clientMessageId: "prompt-9" } });
     const { input, tracking } = await trackedSend(c);
     append(c.f, promptState(input.receipt.inputId, "turn-9", "waiting"));
-    for (let row = 0; row < 140; row += 1) append(c.f, promptState("prompt-9", "turn-9", "started"));
+    const wait = waiter(c, tracking);
+    expect(await wait()).toMatchObject({ observation: { state: "held" } });
+    // The provider says nothing more of a prompt once its turn has ended.
+    append(c.f, turnEnded("prompt-9", "turn_failed"));
+    c.f.timeline.activeTurn = null;
+    expect(await wait()).toMatchObject({ state: "unknown", error: { code: "wait_message_turn_ended" },
+      observation: { state: "turn_ended", turnEnd: "turn_failed" } });
+  });
+
+  it("reads the whole timeline since the send in one look, a page at a time", async () => {
+    const c = conversation({ running: { turnId: "turn-9", clientMessageId: "prompt-9" } });
+    const { input, tracking } = await trackedSend(c);
+    append(c.f, promptState(input.receipt.inputId, "turn-9", "waiting"));
+    for (let row = 0; row < 2_200; row += 1) append(c.f, promptState("prompt-9", "turn-9", "started"));
     append(c.f, promptState(input.receipt.inputId, "turn-9", "started"));
     expect(await waiter(c, tracking)()).toMatchObject({ state: "completed" });
     const reads = c.f.requests.filter((request) => request.body.direction === "after");
-    expect(reads.map((request) => request.body.cursor.sequence)).toEqual([0, 128]);
+    expect(reads.map((request) => request.body.cursor.sequence))
+      .toEqual(Array.from({ length: 18 }, (_, page) => page * 128));
   });
 
   it("reads only rows it has not read on the next look", async () => {

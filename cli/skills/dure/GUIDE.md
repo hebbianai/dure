@@ -1205,7 +1205,8 @@ the receipt says sent, steered or queued only once its backend confirms it.
 With `--track` that input keeps a tracking file: the receipt names the input
 (`inputId`) and `receiptPath`, and `dure wait --message <receiptPath>` waits
 until a turn takes it up, or fails with `wait_message_dropped` when the
-conversation's queue or the provider dropped it.
+conversation's queue or the provider dropped it. A turn that ended failed
+first leaves it unknown (`wait_message_turn_ended`).
 
 Every `dure send` starts terminal and chat input with a header the CLI builds
 from the Session it runs in: `[dure send · from AGENT]` inside a registered

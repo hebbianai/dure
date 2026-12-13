@@ -51,9 +51,11 @@ With --timeout 0 it reads the receipt once: stored (acceptedAtMs), wake queued o
 (diagnostic), or read (observed).
 A message the backend never stored fails with wait_message_not_stored; send it again.
 A Chat agent's tracked message is its conversation input: observed and turn_started
-both mean a turn took it up, once it left the conversation's queue and the provider no
-longer holds it (diagnostic says which). It fails with wait_message_dropped when the queue
-or the provider dropped it, and is never acknowledged.
+both mean a turn took it up: the provider said it started it, its turn completed, or the
+provider has had it for a few seconds without saying it holds it (diagnostic says when it
+is queued or held). It fails with wait_message_dropped when the queue or the provider
+dropped it; a turn that ended failed first leaves it unknown (wait_message_turn_ended).
+It is never acknowledged.
 Turn started proves the wake prompt began a provider turn, not inbox read or comprehension.
 Unsupported or unavailable provider evidence remains unknown; no messages are resent.
 Task: reads the exact delegated task/dispatch generation completed by 'dure workflow done'.

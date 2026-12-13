@@ -331,11 +331,10 @@ describe("dure send to an Agent its backend found", () => {
     expect(c.printed).toMatch(/chatty chat · sent\nTrack: dure wait --message ".*message-receipts.*\.json" --json\n$/);
   });
 
-  it("sends a Run's inbox delivery to a Chat agent through its conversation, tracked", async () => {
+  it("keeps a Run's inbox delivery, which only a terminal Agent has, on the inbox path", async () => {
     const c = await command(["chatty", "hello"], { delivery: "inbox", environment: scratchHome() });
-    expect(c.failures).toEqual([]);
-    expect(c.sendTracked).not.toHaveBeenCalled();
-    expect(c.printed).toContain("Track: dure wait --message");
+    expect(c.sendTracked).toHaveBeenCalledTimes(1);
+    expect(c.f.writes()).toEqual([]);
   });
 
   it("refuses --replaces for a Chat agent, whose conversation keeps every message", async () => {
