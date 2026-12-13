@@ -64,7 +64,7 @@ const REMOTE_METADATA_SCRIPT: &str = r##"import json,os,re,sys,urllib.parse
 home=os.path.expanduser("~")
 WINDOW=1024*1024; PROMPT_WINDOW=8*1024*1024; INDEX_WINDOW=8*1024*1024
 safe_id=re.compile(r"^[A-Za-z0-9._:+-]{1,256}$")
-CODEX_TEXT_PARTS=__CODEX_TEXT_PARTS__; CODEX_CONTEXT_PREFIXES=__CODEX_CONTEXT_PREFIXES__; CLAUDE_CONTEXT_PREFIXES=__CLAUDE_CONTEXT_PREFIXES__; CLAUDE_WRITTEN_FLAGS=__CLAUDE_WRITTEN_FLAGS__; CLAUDE_WRITTEN_ORIGINS=__CLAUDE_WRITTEN_ORIGINS__
+CODEX_TEXT_PARTS=__CODEX_TEXT_PARTS__; CODEX_CONTEXT_PREFIXES=__CODEX_CONTEXT_PREFIXES__; CLAUDE_CONTEXT_PREFIXES=__CLAUDE_CONTEXT_PREFIXES__; CLAUDE_WRITTEN_FLAGS=__CLAUDE_WRITTEN_FLAGS__; CLAUDE_WRITTEN_ORIGINS=__CLAUDE_WRITTEN_ORIGINS__; CLAUDE_COMMAND_OPENINGS=__CLAUDE_COMMAND_OPENINGS__
 def user_text(value):
   message=value.get("message")
   content=message.get("content") if isinstance(message,dict) else None
@@ -135,7 +135,7 @@ def file_activity(provider,cid,path):
       if not isinstance(payload,dict) or header.get("type")!="session_meta" or payload.get("id")!=cid: return None
     tail=window(handle,max(size-PROMPT_WINDOW,0),PROMPT_WINDOW) if size>WINDOW else prefix
   if tail is None: return None
-  activity=None; prompts=[]
+  activity=None; prompts=[]; asked=0
   for line in reversed(tail.split("\n")):
     try: value=json.loads(line)
     except Exception: continue
@@ -146,7 +146,8 @@ def file_activity(provider,cid,path):
     prompt=codex_user_text(value) if provider=="codex" else claude_prompt(value)
     if prompt is not None and prompt.strip():
       prompts.append(prompt[:4096])
-      if len(prompts)==8: break
+      asked+=provider!="claude" or not prompt.lstrip().startswith(CLAUDE_COMMAND_OPENINGS)
+      if asked==8 or len(prompts)==40: break
   prompts.reverse()
   return {"title":None,"activityAt":activity,"recentPrompts":prompts}
 titles={}
@@ -514,12 +515,13 @@ mod tests {
 
     /// The same transcripts read the same here and on the host: the context
     /// a provider wrote after the person's last message is neither activity
-    /// nor a prompt, and a record it marks as its own is no prompt, on either
-    /// side.
+    /// nor a prompt, and neither a record it marks as its own nor a command
+    /// it runs itself is one, however many follow, on either side.
     #[tokio::test]
     async fn local_and_remote_readers_agree_on_what_a_provider_wrote_itself() {
         use dure_provider_profile::transcript::{
-            context_injection_prefixes, CLAUDE_WRITTEN_FLAGS, CLAUDE_WRITTEN_ORIGINS,
+            context_injection_prefixes, CLAUDE_COMMAND_OPENINGS, CLAUDE_WRITTEN_FLAGS,
+            CLAUDE_WRITTEN_ORIGINS,
         };
         use serde_json::json;
         use sqlx::{sqlite::SqliteConnectOptions, Connection, SqliteConnection};
@@ -545,6 +547,9 @@ mod tests {
                 .iter()
                 .map(|origin| marked("origin", json!({"kind": origin}))),
         )
+        .chain(CLAUDE_COMMAND_OPENINGS.iter().cycle().take(12).map(|opening| {
+            user("2026-09-11T00:00:30Z", &format!("{opening}/compact{}", opening.replace('<', "</")))
+        }))
         .chain([
             json!({"type": "assistant", "timestamp": "2026-09-11T00:01:00Z", "message": {"content": "Done"}}),
         ])
@@ -610,9 +615,13 @@ mod tests {
                 Some("2026-09-11T00:01:00Z"),
                 "{provider}"
             );
-            assert_eq!(remote.recent_prompts, ["Fix the menu"], "{provider}");
             let mut remote = serde_json::to_value(remote).unwrap();
             remote.as_object_mut().unwrap().remove("observed");
+            assert_eq!(
+                remote["recentPrompts"],
+                json!([{"role": "user", "text": "Fix the menu"}]),
+                "{provider}"
+            );
             assert_eq!(serde_json::to_value(local).unwrap(), remote, "{provider}");
         }
     }

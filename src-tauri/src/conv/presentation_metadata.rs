@@ -5,7 +5,7 @@ use super::{codex_thread_index, user_text};
 use crate::usage_cache::FileStamp;
 use dure_provider_profile::transcript::{
     claude_context_injection, claude_project_key, claude_written_record, codex_user_text,
-    provider_context_injection, safe_id,
+    provider_context_injection, safe_id, ProviderTranscriptEntry,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -150,9 +150,11 @@ fn observe_line(metadata: &mut Metadata, provider: &str, line: &[u8]) -> bool {
         _ => None,
     };
     if let Some(prompt) = prompt.filter(|text| !text.trim().is_empty()) {
-        metadata
-            .recent_prompts
-            .push(prompt.chars().take(4096).collect());
+        let prompt: String = prompt.chars().take(4096).collect();
+        // Only what the app shows counts toward the newest prompts.
+        if ProviderTranscriptEntry::asked(prompt.clone()).is_some() {
+            metadata.recent_prompts.push(prompt);
+        }
     }
     metadata.recent_prompts.len() == MAX_RECENT_PROMPTS
 }

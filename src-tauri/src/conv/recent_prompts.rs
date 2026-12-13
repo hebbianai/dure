@@ -2,8 +2,8 @@
 //!
 //! The readers, here and on an SSH host, keep each prompt as the provider
 //! recorded it. The app gets it as the shared transcript reader gives a
-//! message: as it was sent, with a typed origin when Dure wrote it, and
-//! without what the provider wrote itself.
+//! message: as it was sent, with a typed origin when Dure wrote it. What
+//! asked the agent for nothing is left out (`ProviderTranscriptEntry::asked`).
 
 use dure_provider_profile::transcript::ProviderTranscriptEntry;
 use serde::Serializer;
@@ -16,7 +16,7 @@ pub(super) fn serialize<S: Serializer>(
         recorded
             .iter()
             .cloned()
-            .filter_map(ProviderTranscriptEntry::typed_prompt),
+            .filter_map(ProviderTranscriptEntry::asked),
     )
 }
 
@@ -55,12 +55,13 @@ mod tests {
         );
     }
 
-    /// What Claude Code records around `/compact`, and what it writes where
-    /// the person interrupted a turn: only the command is theirs. A reader
-    /// cuts a long output short, so its tag may not close.
+    /// A command that gives the agent work reads as typed. One that Claude
+    /// Code runs itself asks for nothing, so the message before it stays the
+    /// last; nor do its output and the marker of an interrupted turn.
     #[test]
-    fn a_command_reads_as_typed_and_what_it_printed_is_no_prompt() {
+    fn only_what_asks_the_agent_for_work_is_a_prompt() {
         let observed: RemoteMetadata = serde_json::from_value(json!({"recentPrompts": [
+            "<command-message>ship</command-message>\n<command-name>/ship</command-name>\n<command-args>2.4</command-args>",
             "Fix the flaky test",
             "[Request interrupted by user]",
             "<command-name>/compact</command-name>\n            <command-message>compact</command-message>\n            <command-args></command-args>",
@@ -70,7 +71,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             serde_json::to_value(observed).unwrap()["recentPrompts"],
-            json!([{"role": "user", "text": "Fix the flaky test"}, {"role": "user", "text": "/compact"}])
+            json!([{"role": "user", "text": "/ship 2.4"}, {"role": "user", "text": "Fix the flaky test"}])
         );
     }
 

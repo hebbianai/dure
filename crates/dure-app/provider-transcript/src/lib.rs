@@ -32,7 +32,8 @@ pub use accounts::{
     newest_conversation_file, read_newest,
 };
 pub use backend_page::{BackendActivityPage, ConversationRecord, Prepended};
-use claude_local_command::{ClaudeLocalCommand, claude_cut_output, claude_local_command};
+pub use claude_local_command::CLAUDE_COMMAND_OPENINGS;
+use claude_local_command::{ClaudeLocalCommand, Recorded, claude_local_command};
 use claude_pasted_content::{claude_cut_pasted_text, claude_pasted_text};
 pub use claude_project::claude_project_key;
 use conversation_summary::{CLAUDE_SUMMARY_FLAG, conversation_summary};
@@ -147,15 +148,22 @@ impl ProviderTranscriptEntry {
         )
     }
 
-    /// [`Self::recorded_prompt`] for a list of what an agent was told: a
-    /// command the person ran reads as they typed it, and what Claude Code
-    /// wrote without marking its record ([`claude_typed_text`]) is none.
+    /// [`Self::recorded_prompt`] for what an agent was asked to do: a
+    /// command that gives it work reads as the person typed it. `None` for
+    /// one that Claude Code ran itself, such as `/compact`, and for what
+    /// Claude Code wrote without marking its record: what that printed, and
+    /// its marker where the person interrupted a turn.
     #[must_use]
-    pub fn typed_prompt(recorded: String) -> Option<Self> {
-        if claude_cut_output(&recorded) {
+    pub fn asked(recorded: String) -> Option<Self> {
+        if claude_interrupt_marker(&recorded) {
             return None;
         }
-        claude_typed_text(recorded).map(Self::recorded_prompt)
+        let sent = match claude_local_command(&recorded, Recorded::Cut) {
+            Some(ClaudeLocalCommand::Asked(line)) => line,
+            Some(ClaudeLocalCommand::Ran(_) | ClaudeLocalCommand::Output) => return None,
+            None => recorded,
+        };
+        Some(Self::recorded_prompt(sent))
     }
 
     /// The entry for a summary the provider wrote. The agent's model wrote
@@ -387,25 +395,19 @@ pub fn claude_turn(value: &Value) -> Option<(ConversationTurnRole, String)> {
     if role == ConversationTurnRole::Agent {
         return Some((role, text));
     }
-    if claude_written_record(value) || claude_context_injection(&text) {
+    if claude_written_record(value)
+        || claude_context_injection(&text)
+        || claude_interrupt_marker(&text)
+    {
         return None;
     }
-    // What the person sent reads as they sent it, a paste included.
-    claude_typed_text(text).map(|text| (role, claude_pasted_text(text)))
-}
-
-/// What the person typed into Claude Code, from the text of a user record it
-/// does not mark as its own: their message as recorded, or a command as its
-/// command line. `None` for what Claude Code wrote there itself: what a
-/// command printed, and its marker where the person interrupted a turn.
-fn claude_typed_text(text: String) -> Option<String> {
-    if claude_interrupt_marker(&text) {
-        return None;
-    }
-    match claude_local_command(&text) {
-        Some(ClaudeLocalCommand::Input(line)) => Some(line),
+    match claude_local_command(&text, Recorded::Whole) {
+        // A command the person ran in Claude Code reads as they typed it.
+        Some(ClaudeLocalCommand::Asked(line) | ClaudeLocalCommand::Ran(line)) => Some((role, line)),
+        // What it printed, Claude Code wrote, like the records above.
         Some(ClaudeLocalCommand::Output) => None,
-        None => Some(text),
+        // What the person sent, as they sent it, a paste included.
+        None => Some((role, claude_pasted_text(text))),
     }
 }
 
