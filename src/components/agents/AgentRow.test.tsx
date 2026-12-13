@@ -54,13 +54,11 @@ describe("AgentRow", () => {
 		}
 	});
 
-	it("says what a pending question asks: its first question, and how many more", () => {
-		for (const [questions, said] of [
-			[["Which database?"], t("agents.row.asks", { question: "Which database?" })],
-			[
-				["Which database?", "Which checks?"],
-				t("agents.row.asksMore", { question: "Which database?", n: 1 }),
-			],
+	it("says what a pending question asks, and how many more, never cut with it", () => {
+		const asks = t("agents.row.asks", { question: "Which database?" });
+		for (const [questions, count] of [
+			[["Which database?"], undefined],
+			[["Which database?", "Which checks?"], t("agents.row.asksMore", { n: 1 })],
 		] as const) {
 			render(
 				<AgentRow
@@ -71,10 +69,14 @@ describe("AgentRow", () => {
 						needsPerson: { reason: "input" },
 						questions,
 					})}
-					variant="list"
+					variant="compact"
 				/>,
 			);
-			expect(agentRow().textContent).toContain(said);
+			const question = screen.getByText(asks);
+			expect(question.className).toContain("line-clamp-1");
+			// The count stands beside the clamped text, so a long question is
+			// cut before it.
+			expect(question.nextElementSibling?.textContent).toBe(count);
 			cleanup();
 		}
 	});

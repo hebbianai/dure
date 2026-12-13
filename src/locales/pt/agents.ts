@@ -49,7 +49,7 @@ export const agents: Record<string, string> = {
 	"agents.row.signInExit": "Faça login de novo",
 	"agents.row.asked": "Pedido: {prompt}",
 	"agents.row.asks": "Pergunta: {question}",
-	"agents.row.asksMore": "Pergunta: {question} +{n}",
+	"agents.row.asksMore": "+{n}",
 	"agents.row.approval": "Permitir {tool}?",
 	"agents.row.approvalWithSummary": "Permitir {tool}? {summary}",
 	"agents.row.programMessageFromApp": "{app} no terminal dele: {message}",
