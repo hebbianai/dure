@@ -443,8 +443,7 @@ export async function withPinnedProfileHost(
   const catalogPath = resolveBackendProfilesPath({ environment });
   const source = readOwnerFile(catalogPath, MAX_BACKEND_PROFILES_READ_BYTES);
   if (source === null) fail("backend_profiles_config_missing");
-  parseBackendProfiles(source);
-  const profile = JSON.parse(source).profiles.find((candidate) => candidate.id === profileId);
+  const profile = parseBackendProfiles(source).profiles.find((candidate) => candidate.id === profileId);
   if (!profile) fail("backend_profiles_selection_not_found");
   if (profile.transport.kind !== "ssh" || profile.trust.kind !== "known_hosts") {
     fail("backend_profiles_update_not_ssh");

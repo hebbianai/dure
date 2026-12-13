@@ -18,8 +18,9 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   HOST_FACTS_SCRIPT,
   HOST_INSTALL_SCRIPT,
-  HOST_READINESS_SCRIPT,
-  HOST_ROLLBACK_SCRIPT,
+  hostInstallCommand,
+  hostReadinessScript,
+  hostRollbackScript,
   assessHost,
   hostReadiness,
   hostSteps,
@@ -60,10 +61,19 @@ const linux = (facts = {}) => ({
  * does. Where it has none, the host scripts get a stand-in that takes no lock. */
 const HAS_FLOCK = spawnSync("/bin/sh", ["-c", "command -v flock"]).status === 0;
 const LOCK = "dure-backend-install.lock";
+/** This run's token, and another computer's. */
+const RUN = "0123456789abcdef0123456789abcdef";
+const OTHER_RUN = "fedcba9876543210fedcba9876543210";
+const HOST_ROLLBACK_SCRIPT = hostRollbackScript(RUN);
+const HOST_READINESS_SCRIPT = hostReadinessScript(RUN);
 
 describe("what the host says about itself", () => {
   it("passes through any login shell as one single-quoted argument", () => {
     expect(HOST_INSTALL_SCRIPT).not.toMatch(/['\\\n]/);
+    expect(hostInstallCommand(RUN)).toBe(`/bin/sh -c '${HOST_INSTALL_SCRIPT}' dure-backend-install ${RUN}`);
+    for (const made of [hostInstallCommand, hostRollbackScript, hostReadinessScript]) {
+      expect(() => made("$(reboot)")).toThrow("backend_install_run_invalid");
+    }
   });
 
   it("is read without writing anything on the host", () => {
@@ -262,8 +272,10 @@ function hostHome(root, { system = "running", allowLingering = true } = {}) {
   return home;
 }
 
-function hostShell(home, script, input) {
-  return spawnSync("/bin/sh", script === undefined ? ["-s"] : ["-c", script], {
+/** `script` as the install's `/bin/sh -c`, with this run's token, or the
+ * input as a script on stdin. */
+function hostShell(home, script, input, run = RUN) {
+  return spawnSync("/bin/sh", script === undefined ? ["-s"] : ["-c", script, "dure-backend-install", run], {
     input,
     env: { PATH: `${join(home, "bin")}:${process.env.PATH}`, HOME: home, SHELL: "/bin/sh" },
   });
@@ -319,6 +331,21 @@ describe("the host scripts under a real shell", () => {
     expect(readFileSync(join(installRoot, "launcher", "dure.mjs"), "utf8")).toBe("#!/bin/sh\necho old launcher\n");
     expect(existsSync(join(home, ".local", "bin", "hebbian-ade"))).toBe(false);
     expect(readdirSync(join(home, ".cache"))).toEqual([LOCK]);
+  });
+
+  it("leaves what another install backed up since alone, in its rollback and its check", () => {
+    const root = scratch("dure-backend-install-sh-");
+    const home = hostHome(root);
+    const installRoot = homeWithOldInstall(home);
+    writeFileSync(join(home, "activate-fails"), "");
+    expect(hostShell(home, HOST_INSTALL_SCRIPT, packageData(root), OTHER_RUN).status).not.toBe(0);
+
+    const rolledBack = hostShell(home, undefined, HOST_ROLLBACK_SCRIPT);
+    hostShell(home, undefined, HOST_READINESS_SCRIPT);
+
+    expect(rolledBack.stdout.toString()).toBe("superseded\n");
+    expect(readlinkSync(join(installRoot, "current"))).toBe("versions/new");
+    expect(readFileSync(join(home, ".cache", "dure-backend-install-rollback", "run"), "utf8")).toBe(`${OTHER_RUN}\n`);
   });
 
   it("asks activate again while the backend still answers recovering, and keeps its last answer", () => {

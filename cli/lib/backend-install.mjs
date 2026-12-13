@@ -1,14 +1,15 @@
+import { randomBytes } from "node:crypto";
 import { createReadStream, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BOOT_SERVICE_ID } from "./backend-boot-service.mjs";
 import {
   HOST_FACTS_SCRIPT,
-  HOST_INSTALL_COMMAND,
-  HOST_READINESS_SCRIPT,
-  HOST_ROLLBACK_SCRIPT,
   assessHost,
+  hostInstallCommand,
   hostReadiness,
+  hostReadinessScript,
+  hostRollbackScript,
   hostSteps,
   installedBuild,
   parseHostFacts,
@@ -122,21 +123,25 @@ function readPackage(file) {
   }
 }
 
-/** Put back the global commands the install replaced; says what happened. */
-async function rollBack(run) {
-  const exchange = await runScript(run, HOST_ROLLBACK_SCRIPT, ROLLBACK_DEADLINE_MS);
-  return exchange?.kind === "success" && exchange.stdout.toString("utf8").includes("restored")
-    ? "The host's previous Dure commands were restored."
-    : "Restoring the host's previous Dure commands failed; run dure backend activate there.";
+/** Put back the global commands install `token` replaced; says what
+ * happened. */
+async function rollBack(run, token) {
+  const exchange = await runScript(run, hostRollbackScript(token), ROLLBACK_DEADLINE_MS);
+  const said = exchange?.kind === "success" ? exchange.stdout.toString("utf8") : "";
+  if (said.includes("restored")) return "The host's previous Dure commands were restored.";
+  if (said.includes("superseded")) {
+    return "Another install there has replaced them since, so they were left as it put them.";
+  }
+  return "Restoring the host's previous Dure commands failed; run dure backend activate there.";
 }
 
-/** Stream the package's data to the host and install it, or put back what
- * was there and fail. */
-async function installOnHost(run, file, data) {
+/** Stream the package's data to the host and install it as run `token`, or
+ * put back what was there and fail. */
+async function installOnHost(run, file, data, token) {
   const archive = createReadStream(file, { start: data.offset, end: data.offset + data.size - 1 });
   let exchange;
   try {
-    exchange = await run(HOST_INSTALL_COMMAND, archive, {
+    exchange = await run(hostInstallCommand(token), archive, {
       deadlineMs: INSTALL_DEADLINE_MS,
       maxResponseBytes: MAX_OUTPUT_BYTES,
     });
@@ -152,18 +157,18 @@ async function installOnHost(run, file, data) {
     if (refused) fail(refused);
     const output = stepOutput(steps, last);
     const failure = output ? `${last} step: ${output}` : `${last} step exited with ${exchange.code}`;
-    const restored = stepRollsBack(last) ? ` ${await rollBack(run)}` : "";
+    const restored = stepRollsBack(last) ? ` ${await rollBack(run, token)}` : "";
     fail("backend_install_host_failed", { detail: `${failure}${restored}` });
   }
   const build = installedBuild(steps);
   if (build === null) {
     fail("backend_install_host_failed", {
-      detail: `the host did not report the installed build. ${await rollBack(run)}`,
+      detail: `the host did not report the installed build. ${await rollBack(run, token)}`,
     });
   }
   if (!build.current) {
     fail("backend_install_backend_mismatch", {
-      detail: `${build.runningExecutable ?? "no backend"} runs instead of ${build.buildId}. ${await rollBack(run)}`,
+      detail: `${build.runningExecutable ?? "no backend"} runs instead of ${build.buildId}. ${await rollBack(run, token)}`,
     });
   }
   return build;
@@ -171,8 +176,8 @@ async function installOnHost(run, file, data) {
 
 /** What the host still misses. A connection that ends here leaves the
  * install in place, so it is reported as an unfinished check. */
-async function readHostReadiness(run) {
-  const exchange = await runScript(run, HOST_READINESS_SCRIPT, READINESS_DEADLINE_MS);
+async function readHostReadiness(run, token) {
+  const exchange = await runScript(run, hostReadinessScript(token), READINESS_DEADLINE_MS);
   const missing =
     exchange?.kind === "success" ? hostReadiness(hostSteps(exchange.stdout).steps) : null;
   return missing === null
@@ -212,15 +217,18 @@ async function installRelease(
     const noRoom = spaceRefusal(assessed.freeKiB, contents.installedSizeKiB);
     if (noRoom) fail(noRoom.code, { detail: noRoom.detail });
     onProgress({ stage: "install", name: asset.name });
-    const build = await stream(() => installOnHost(host.run, asset.file, contents.data));
-    return { assessed, asset, build };
+    // Names this run on the host, so its rollback and checks act on its own
+    // backup only.
+    const token = randomBytes(16).toString("hex");
+    const build = await stream(() => installOnHost(host.run, asset.file, contents.data, token));
+    return { assessed, asset, build, token };
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
 }
 
 /** Pin the backend now running, then ask what the host still misses. */
-async function reportInstall(kind, host, { assessed, asset, build }, { packageVersion, onProgress }) {
+async function reportInstall(kind, host, { assessed, asset, build, token }, { packageVersion, onProgress }) {
   onProgress({ stage: "connect" });
   const added = await host.pin();
   onProgress({ stage: "check" });
@@ -232,7 +240,7 @@ async function reportInstall(kind, host, { assessed, asset, build }, { packageVe
     release: { version: packageVersion, package: asset.name, sha256: asset.sha256 },
     previousRelease: assessed.runningVersion ?? assessed.installedVersion,
     cli: { buildId: build.buildId },
-    readiness: await readHostReadiness(host.run),
+    readiness: await readHostReadiness(host.run, token),
     replaced: added.replaced,
     profile: added.profile,
   };

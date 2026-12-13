@@ -14,8 +14,20 @@ const STEP_MARKER = "dure-backend-install step ";
 const INSTALL_ROOT = "$HOME/.local/share/hebbian-ide-cli";
 const ROLLBACK = "$HOME/.cache/dure-backend-install-rollback";
 /** Held while one computer installs or updates the host, so another can't
- * interleave with it. */
+ * interleave with it. The install, its rollback and the readiness check that
+ * follows each hold it, and the rollback and the check act only on the run
+ * that wrote the backup, by the token the client gave it. */
 const HOST_LOCK = "$HOME/.cache/dure-backend-install.lock";
+const RUN_TOKEN = /^[0-9a-f]{32}$/;
+/** What each script that follows the install starts with: its run, then the
+ * lock, which it waits for while another computer installs. */
+function lockedFor(token, waitSeconds) {
+  if (!RUN_TOKEN.test(token ?? "")) throw new Error("backend_install_run_invalid");
+  return `run=${token}
+mkdir -p "$HOME/.cache"
+exec 9>"${HOST_LOCK}"
+flock -w ${waitSeconds} 9 || exit 1`;
+}
 /** How often the activate step asks again while the backend answers
  * `recovering`, and how long it rests in between: a staged backend that is
  * still migrating the store answers later than activate waits (#1751). */
@@ -216,6 +228,7 @@ const INSTALL_STEPS = Object.freeze([
     commands: [
       `rm -rf "${ROLLBACK}"`,
       `mkdir -p "${ROLLBACK}"`,
+      `echo "$1" > "${ROLLBACK}/run"`,
       "i=0",
       `for path in ${REPLACED_PATHS.map((path) => `"${path}"`).join(" ")}; do i=$((i + 1)); echo "$path" >> "${ROLLBACK}/paths"; if [ -e "$path" ] || [ -L "$path" ]; then cp -P "$path" "${ROLLBACK}/$i"; fi; done`,
     ],
@@ -225,7 +238,7 @@ const INSTALL_STEPS = Object.freeze([
     rollsBack: true,
     commands: [
       `payload="$staging/${LINUX_DEB_DURE_CLI_PAYLOAD}/current"`,
-      '"$payload/bin/node" "$payload/bin/dure.mjs" install --global --json </dev/null 2>&1',
+      '"$payload/bin/node" "$payload/bin/dure.mjs" install --global --json </dev/null 2>&1 9>&-',
     ],
   },
   {
@@ -234,7 +247,7 @@ const INSTALL_STEPS = Object.freeze([
     rollsBack: true,
     commands: [
       "tries=0",
-      `while :; do tries=$((tries + 1)); status=0; answer=$("\${SHELL:-/bin/sh}" -lc "${ACTIVATE_COMMAND} --json" </dev/null 2>&1) || status=$?; if [ "$status" -ne 0 ] && [ "$tries" -lt ${ACTIVATE_TRIES} ]; then case "$answer" in *recovering*) sleep ${ACTIVATE_REST_SECONDS}; continue;; esac; fi; break; done`,
+      `while :; do tries=$((tries + 1)); status=0; answer=$("\${SHELL:-/bin/sh}" -lc "${ACTIVATE_COMMAND} --json" </dev/null 2>&1 9>&-) || status=$?; if [ "$status" -ne 0 ] && [ "$tries" -lt ${ACTIVATE_TRIES} ]; then case "$answer" in *recovering*) sleep ${ACTIVATE_REST_SECONDS}; continue;; esac; fi; break; done`,
       'printf %s "$answer"',
       "echo",
       '[ "$status" -eq 0 ]',
@@ -250,7 +263,8 @@ const INSTALL_STEPS = Object.freeze([
 /**
  * One line for `/bin/sh -c '…'`, which the host's login shell passes on
  * unchanged: no single quote, backslash or newline. The staging directory
- * lives under the home, not a possibly noexec /tmp.
+ * lives under the home, not a possibly noexec /tmp. `$1` is the run's token.
+ * What the install starts keeps no copy of the lock's descriptor.
  */
 export const HOST_INSTALL_SCRIPT = [
   "set -eu",
@@ -263,16 +277,21 @@ export const HOST_INSTALL_SCRIPT = [
   ...INSTALL_STEPS.flatMap((step) => [`echo "${STEP_MARKER}${step.name}"`, ...step.commands]),
 ].join("; ");
 
-export const HOST_INSTALL_COMMAND = `/bin/sh -c '${HOST_INSTALL_SCRIPT}'`;
+/** The install for one run, by the token the client makes for it. */
+export function hostInstallCommand(token) {
+  if (!RUN_TOKEN.test(token ?? "")) throw new Error("backend_install_run_invalid");
+  return `/bin/sh -c '${HOST_INSTALL_SCRIPT}' dure-backend-install ${token}`;
+}
 
-/** Puts back every replaced path as `backup` kept it; prints `restored`. It
- * waits for another computer's install to end first. */
-export const HOST_ROLLBACK_SCRIPT = `# dure-backend-install rollback
-mkdir -p "$HOME/.cache"
-exec 9>"${HOST_LOCK}"
-flock -w 60 9 || exit 1
+/** Puts back every replaced path as the `backup` of run `token` kept it and
+ * prints `restored`; prints `superseded` and changes nothing when another run
+ * has backed up since. */
+export function hostRollbackScript(token) {
+  return `# dure-backend-install rollback
+${lockedFor(token, 60)}
 rollback="${ROLLBACK}"
 [ -f "$rollback/paths" ] || exit 0
+[ "$(cat "$rollback/run" 2>/dev/null)" = "$run" ] || { echo superseded; exit 0; }
 i=0
 while IFS= read -r path; do
   i=$((i + 1))
@@ -282,19 +301,23 @@ done < "$rollback/paths"
 rm -rf "$rollback"
 echo restored
 `;
+}
 
-/** After the profile is pinned: the start at boot, the Claude chat runtime,
- * then what is missing. */
-export const HOST_READINESS_SCRIPT = `# dure-backend-install readiness
-rm -rf "${ROLLBACK}"
+/** After run `token`'s profile is pinned: its backup goes, then the start at
+ * boot, the Claude chat runtime, then what is missing. */
+export function hostReadinessScript(token) {
+  return `# dure-backend-install readiness
+${lockedFor(token, 600)}
+[ "$(cat "${ROLLBACK}/run" 2>/dev/null)" = "$run" ] && rm -rf "${ROLLBACK}"
 echo "${STEP_MARKER}boot"
 ${BOOT_SERVICE_SCRIPT}
 echo "${STEP_MARKER}prepare"
-"$HOME/.local/bin/dure" backend prepare --json </dev/null 2>&1
+"$HOME/.local/bin/dure" backend prepare --json </dev/null 2>&1 9>&-
 echo "${STEP_MARKER}check"
-"$HOME/.local/bin/dure" doctor --json </dev/null 2>&1
+"$HOME/.local/bin/dure" doctor --json </dev/null 2>&1 9>&-
 exit 0
 `;
+}
 
 /** What the host printed, split by step, and the step it reached last. */
 export function hostSteps(stdout) {

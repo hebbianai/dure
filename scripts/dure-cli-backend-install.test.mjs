@@ -14,9 +14,9 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   HOST_FACTS_SCRIPT,
-  HOST_INSTALL_COMMAND,
-  HOST_READINESS_SCRIPT,
-  HOST_ROLLBACK_SCRIPT,
+  hostInstallCommand,
+  hostReadinessScript,
+  hostRollbackScript,
 } from "../cli/lib/backend-install-host.mjs";
 import {
   formatBackendInstallReport,
@@ -388,11 +388,16 @@ function linuxHost({
   const calls = [];
   const streamed = [];
   const knownHosts = [];
+  const tokens = [];
   const sshExchange = async (argv, input) => {
     const command = argv.at(-1);
     const file = argv.find((arg) => arg.startsWith("UserKnownHostsFile="))?.slice(19);
     knownHosts.push(file === undefined ? null : readFileSync(file, "utf8"));
-    if (command === HOST_INSTALL_COMMAND) {
+    // The install names its run last; the rollback and the check that follow
+    // must name the same one.
+    const token = /^\/bin\/sh -c '.*' dure-backend-install ([0-9a-f]{32})$/s.exec(command)?.[1];
+    if (token !== undefined && command === hostInstallCommand(token)) {
+      tokens.push(token);
       calls.push("install");
       const chunks = [];
       for await (const chunk of input) chunks.push(chunk);
@@ -403,8 +408,8 @@ function linuxHost({
       const script = input.toString("utf8");
       const named = [
         [HOST_FACTS_SCRIPT, "facts", () => success(facts)],
-        [HOST_ROLLBACK_SCRIPT, "rollback", () => success("restored\n")],
-        [HOST_READINESS_SCRIPT, "readiness", readiness],
+        [hostRollbackScript(tokens.at(-1) ?? "0".repeat(32)), "rollback", () => success("restored\n")],
+        [hostReadinessScript(tokens.at(-1) ?? "0".repeat(32)), "readiness", readiness],
       ].find(([known]) => known === script);
       if (named) {
         calls.push(named[1]);
@@ -785,6 +790,20 @@ describe("dure backend update", () => {
     expect(formatBackendInstallReport(report)).toContain(
       `Updated Dure ${VERSION} (${BUILD_ID}) on dure@vm.example.test:22, the backend of vm-1 (it had 0.2.80)`,
     );
+  });
+
+  it("reads a profile written by hand without the optional fields", async () => {
+    const host = linuxHost();
+    const { run, profile } = computer(host, {
+      profile: {
+        deadlineMs: undefined,
+        transport: { kind: "ssh", host: "vm.example.test", port: 22, user: "dure", endpoint: { kind: "tcp", host: "127.0.0.1", port: 6767 } },
+      },
+    });
+
+    await run();
+
+    expect(profile().expected.generation).toBe(GENERATION);
   });
 
   it("refuses a release older than the one running there, before downloading", async () => {
