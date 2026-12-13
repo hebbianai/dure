@@ -575,7 +575,8 @@ restart for continues that operation. Then use `open` to place the recovered
 Run. On an SSH backend, wake, restart and Chat recover run from the client; a
 native rehost runs on the backend's host.
 For headless input/output, use the Session/workspace pair from `show` with
-`read`, local `send`, and `send-keys`; an Agent name requires client registration. Direct Session
+`read`, local `send`, and `send-keys`; an Agent name requires client registration, except
+that `send` also finds it in the backend's Run records. Direct Session
 input verifies the current Host generation without requiring an app registry.
 It does not support `--backend`, `--window-label`, or broker idempotency keys.
 For a lookup failure, check the selected channel with `dure diagnostics --json`.
@@ -1134,10 +1135,14 @@ at a usage limit or signed out leaves that text unread, and nothing reports it.
 When you need to know a message was read, send it with `--track` and wait on its
 receipt, rather than asking for a "received" reply or sending twice.
 
-A Chat agent has no terminal to write to. One the app does not list, such as
-an agent on a backend without the app, takes `dure send <agent-id>` (or the
-Session its chat runtime runs in) through its conversation: the receipt says
-sent, steered or queued only once its backend confirms it.
+An agent the app does not list, such as one on a backend without the app, is
+found in its backend's records: `dure send <name>` or `dure send <agent-id>`.
+A name agents in several projects share selects the one in your own project;
+otherwise nothing is sent and each candidate is listed with its
+`dure send <agent-id>`. A terminal agent gets the text in the Session it runs
+in now. A Chat agent has no terminal to write to: it takes the text (also when
+you name the Session its chat runtime runs in) through its conversation, and
+the receipt says sent, steered or queued only once its backend confirms it.
 
 Every `dure send` starts terminal and chat input with a header the CLI builds
 from the Session it runs in: `[dure send · from AGENT]` inside a registered

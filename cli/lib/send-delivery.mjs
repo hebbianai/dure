@@ -48,18 +48,18 @@ export async function recordedSendDelivery({ agentIds, backend, requestBackend }
   return null;
 }
 
-/** The send delivery of a `dure send` target: a registered Agent, or a target
- * the app's list does not name, read as an exact Session mapped to the Agents
- * bound to it and as an Agent ID. A backend that cannot record the choice (it
- * does not advertise the capability) has none; one that cannot be used
- * refuses the send (send-backend-refusal.mjs). */
+/** The send delivery of a `dure send` target: an Agent the app's list or its
+ * backend names, or an exact Session, mapped to the Agents bound to it. A
+ * backend that cannot record the choice (it does not advertise the
+ * capability) has none; one that cannot be used refuses the send
+ * (send-backend-refusal.mjs). */
 export async function sendTargetDelivery({ target, backend, requestBackend = performBackendProfileRequest }) {
   if (UNCONFIGURED_BACKEND.has(backend?.error?.code)) return null;
   requireSendBackend(backend);
   if (!backend.profile.expected?.capabilities?.includes(AGENT_SPAWN_SEND_DELIVERY_CAPABILITY)) return null;
   try {
     const agentIds = (typeof target === "string"
-      ? [...await sessionAgentIds({ sessionId: target, backend, requestBackend }) ?? [], target]
+      ? await sessionAgentIds({ sessionId: target, backend, requestBackend }) ?? []
       : [target.id]).filter(isDureDomainIdV1);
     return await recordedSendDelivery({ agentIds, backend, requestBackend });
   } catch (error) {
