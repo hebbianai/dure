@@ -61,6 +61,7 @@ describe("ordinary terminal pane input", () => {
 				heldDraftObserverRef: { current: undefined },
 				readLatestCompleteFrame: () => null,
 				sendUserInput,
+				sendFirstSize: vi.fn(),
 				focus: vi.fn(),
 			};
 			const view = renderHook(
@@ -145,6 +146,7 @@ describe("ordinary terminal pane input", () => {
 				heldDraftObserverRef: { current: undefined },
 				readLatestCompleteFrame: () => null,
 				sendUserInput: vi.fn(() => ++recordId),
+				sendFirstSize: vi.fn(),
 				focus: vi.fn(() => terminal.focus()),
 			};
 			const view = renderHook(() =>
@@ -199,6 +201,14 @@ describe("ordinary terminal pane input", () => {
 				expect(document.activeElement).toBe(terminal);
 				deliver(recordId);
 				await menuInput;
+				editor.focus();
+				const lateInput = menuTarget?.(
+					{ id: "late", label: "", text: "", appendEnter: false },
+					{ keepFocus: true },
+				);
+				expect(document.activeElement).toBe(editor);
+				deliver(recordId);
+				await lateInput;
 				const interrupted = invokePaneAction(paneId, "terminal.input", {
 					text: "hostname",
 					appendEnter: true,
@@ -209,7 +219,7 @@ describe("ordinary terminal pane input", () => {
 					result: { outcome: "failed", error: { retryable: false } },
 				});
 				expect(options.sendUserInput).toHaveBeenCalledTimes(
-					appendEnter ? 4 : 3,
+					appendEnter ? 5 : 4,
 				);
 				expect(
 					await invokePaneAction(paneId, "terminal.input", {
@@ -264,6 +274,7 @@ describe("the unsent text that holds the agent's messages", () => {
 			},
 			readLatestCompleteFrame: () => null,
 			sendUserInput: vi.fn(() => ++recordId),
+			sendFirstSize: vi.fn(),
 			focus: vi.fn(),
 		};
 		const view = renderHook(() => useStructuredTerminalQuickCommands(options));
@@ -334,6 +345,7 @@ describe("the unsent text that holds the agent's messages", () => {
 			},
 			readLatestCompleteFrame: () => null,
 			sendUserInput: vi.fn(() => 1n),
+			sendFirstSize: vi.fn(),
 			focus: vi.fn(),
 		};
 		const view = renderHook(() => useStructuredTerminalQuickCommands(options));
