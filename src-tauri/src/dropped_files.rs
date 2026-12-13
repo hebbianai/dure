@@ -1,22 +1,19 @@
 use crate::shell_words;
 use base64::Engine;
+use dure_private_files::{
+    MAX_BYTES as MAX_DROPPED_BYTES, MAX_FILE_NAME_BYTES, MAX_FILES as MAX_DROPPED_FILES,
+    PrivateFiles, create_unique_directory,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 
-const MAX_DROPPED_FILES: usize = 5;
-const MAX_DROPPED_BYTES: usize = 50 * 1024 * 1024;
 const MAX_ENCODED_FILE_BYTES: usize = MAX_DROPPED_BYTES.div_ceil(3) * 4;
-const MAX_FILE_NAME_BYTES: usize = 255;
-const MAX_STORED_NAME_BYTES: usize = 160;
 const PUBLISH_DIRECTORY_PREFIX: &str = ".dure-file-drop-";
 const REMOTE_PUBLISH_DIRECTORY_PREFIX: &str = ".dure-file-drop.";
 const REMOTE_DROP_DIRECTORY_PREFIX: &str = "dure-drop.";
-static NEXT_DROP_DIRECTORY: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -79,100 +76,8 @@ fn decode_payloads_with_limits(
     Ok(decoded)
 }
 
-fn safe_file_name(file_name: &str) -> String {
-    let mut safe = String::new();
-    for character in file_name.chars() {
-        let replacement = if character.is_alphanumeric()
-            || character == '.'
-            || character == '-'
-            || character == '_'
-        {
-            character
-        } else {
-            '_'
-        };
-        if safe.len() + replacement.len_utf8() > MAX_STORED_NAME_BYTES {
-            break;
-        }
-        safe.push(replacement);
-    }
-    if safe.is_empty() {
-        "file".to_string()
-    } else {
-        safe
-    }
-}
-
-fn stored_file_name(index: usize, file_name: &str) -> String {
-    format!("{index}-{}", safe_file_name(file_name))
-}
-
-fn private_directory_create(path: &Path) -> std::io::Result<()> {
-    #[cfg(unix)]
-    let mut builder = fs::DirBuilder::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
-    #[cfg(not(unix))]
-    let builder = fs::DirBuilder::new();
-    builder.create(path)
-}
-
-fn create_owned_drop_directory(root: &Path) -> Result<PathBuf, String> {
-    for _ in 0..32 {
-        let sequence = NEXT_DROP_DIRECTORY.fetch_add(1, Ordering::Relaxed);
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|duration| duration.as_nanos())
-            .unwrap_or(0);
-        let path = root.join(format!(
-            "agent-ide-drop-{}-{nanos:x}-{sequence:x}",
-            std::process::id()
-        ));
-        match private_directory_create(&path) {
-            Ok(()) => return Ok(path),
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(error) => {
-                return Err(format!("dropped_files_directory_create_failed: {error}"));
-            }
-        }
-    }
-    Err("dropped_files_directory_collision: could not allocate a unique directory".to_string())
-}
-
 fn create_owned_publish_directory(root: &Path) -> Result<PathBuf, String> {
-    for _ in 0..32 {
-        let sequence = NEXT_DROP_DIRECTORY.fetch_add(1, Ordering::Relaxed);
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|duration| duration.as_nanos())
-            .unwrap_or(0);
-        let path = root.join(format!(
-            "{PUBLISH_DIRECTORY_PREFIX}{}-{nanos:x}-{sequence:x}",
-            std::process::id()
-        ));
-        match private_directory_create(&path) {
-            Ok(()) => return Ok(path),
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(error) => {
-                return Err(format!("dropped_files_directory_create_failed: {error}"));
-            }
-        }
-    }
-    Err("dropped_files_directory_collision: could not allocate a unique directory".to_string())
-}
-
-fn private_file_create(path: &Path) -> std::io::Result<std::fs::File> {
-    let mut options = OpenOptions::new();
-    options.create_new(true).write(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    options.open(path)
+    create_unique_directory(root, PUBLISH_DIRECTORY_PREFIX)
 }
 
 fn publish_staging_file_create(path: &Path) -> std::io::Result<std::fs::File> {
@@ -186,36 +91,16 @@ fn publish_staging_file_create(path: &Path) -> std::io::Result<std::fs::File> {
     options.open(path)
 }
 
-fn write_decoded_files_to_owned_directory(
-    directory: &Path,
-    files: Vec<DecodedDroppedFile>,
-) -> Result<Vec<String>, String> {
-    let result = files
-        .into_iter()
-        .enumerate()
-        .map(|(index, file)| {
-            let path = directory.join(stored_file_name(index, &file.file_name));
-            let mut destination = private_file_create(&path)
-                .map_err(|error| format!("dropped_file_create_failed: {error}"))?;
-            destination
-                .write_all(&file.data)
-                .map_err(|error| format!("dropped_file_write_failed: {error}"))?;
-            destination
-                .sync_all()
-                .map_err(|error| format!("dropped_file_sync_failed: {error}"))?;
-            Ok(path.to_string_lossy().into_owned())
-        })
-        .collect::<Result<Vec<_>, String>>();
-
-    if result.is_err() {
-        let _ = fs::remove_dir_all(directory);
-    }
-    result
-}
-
 fn save_local_files(files: Vec<DecodedDroppedFile>) -> Result<Vec<String>, String> {
-    let directory = create_owned_drop_directory(&std::env::temp_dir())?;
-    write_decoded_files_to_owned_directory(&directory, files)
+    let paths = PrivateFiles::create(&std::env::temp_dir(), "agent-ide-drop-")?.write_all(
+        files
+            .iter()
+            .map(|file| (file.file_name.as_str(), file.data.as_slice())),
+    )?;
+    Ok(paths
+        .into_iter()
+        .map(|path| path.to_string_lossy().into_owned())
+        .collect())
 }
 
 fn validate_publish_file_names(files: &[DecodedDroppedFile]) -> Result<(), String> {
@@ -838,69 +723,6 @@ mod tests {
             read_chat_attachment_under(&attachments, Path::new("relative.png")).unwrap_err(),
             "chat_attachment_path_invalid"
         );
-    }
-
-    #[test]
-    fn safe_names_preserve_unicode_and_remove_path_or_shell_syntax() {
-        assert_eq!(
-            stored_file_name(2, "../hello world-한글'$(x).txt"),
-            "2-.._hello_world-한글___x_.txt"
-        );
-    }
-
-    #[test]
-    fn local_batch_is_private_and_rolls_back_after_a_late_failure() {
-        let root = tempfile::tempdir().unwrap();
-        let directory = root.path().join("owned");
-        private_directory_create(&directory).unwrap();
-        fs::create_dir(directory.join(stored_file_name(1, "second.txt"))).unwrap();
-        let files = vec![
-            DecodedDroppedFile {
-                data: b"first".to_vec(),
-                file_name: "first.txt".to_string(),
-            },
-            DecodedDroppedFile {
-                data: b"second".to_vec(),
-                file_name: "second.txt".to_string(),
-            },
-        ];
-
-        assert!(write_decoded_files_to_owned_directory(&directory, files).is_err());
-        assert!(!directory.exists());
-    }
-
-    #[test]
-    fn local_batch_keeps_order_and_distinct_duplicate_names() {
-        let root = tempfile::tempdir().unwrap();
-        let directory = create_owned_drop_directory(root.path()).unwrap();
-        let files = vec![
-            DecodedDroppedFile {
-                data: b"first".to_vec(),
-                file_name: "same name.txt".to_string(),
-            },
-            DecodedDroppedFile {
-                data: b"second".to_vec(),
-                file_name: "same name.txt".to_string(),
-            },
-        ];
-
-        let paths = write_decoded_files_to_owned_directory(&directory, files).unwrap();
-        assert_eq!(fs::read(&paths[0]).unwrap(), b"first");
-        assert_eq!(fs::read(&paths[1]).unwrap(), b"second");
-        assert_ne!(paths[0], paths[1]);
-
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            assert_eq!(
-                fs::metadata(&directory).unwrap().permissions().mode() & 0o777,
-                0o700
-            );
-            assert_eq!(
-                fs::metadata(&paths[0]).unwrap().permissions().mode() & 0o777,
-                0o600
-            );
-        }
     }
 
     #[test]

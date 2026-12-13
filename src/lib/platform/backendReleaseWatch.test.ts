@@ -1,11 +1,15 @@
 import { describe, expect, it, vi } from "vitest";
+import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
+import type { DureBackendProfileSummary } from "@/lib/ipc/dureBackendProfiles";
 import type { DureBackendReleaseObservation } from "@/lib/ipc/dureBackendRelease";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
 import {
 	type BackendReleaseRuntime,
 	createBackendReleaseTracker,
-	olderBackendRelease,
 } from "@/lib/platform/backendReleaseWatch";
+import { testDureBackendProfile } from "@/test/dureBackendRouteFixtures";
+
+const REMOTE = { host: "build.example.test", port: 22, user: "dure" };
 
 function authority(
 	profileId: string,
@@ -16,7 +20,7 @@ function authority(
 		profileId,
 		revision: `sha256:${generation.padEnd(64, "0").slice(0, 64)}`,
 		backend: { id: `backend-${profileId}`, generation },
-		target: { source: "local", hostId: "local" },
+		target: { source: "ssh", hostId: profileId, remote: REMOTE },
 	};
 }
 
@@ -24,11 +28,14 @@ function runtime(
 	answers: Record<string, DureBackendReleaseObservation>,
 	authorityOf: BackendReleaseRuntime["authority"] = async (profileId) =>
 		authority(profileId),
+	profiles: DureBackendProfileSummary[] = Object.keys(answers).map((id) =>
+		testDureBackendProfile(id, "ssh"),
+	),
 ) {
 	let now = 0;
 	const fake = {
-		profileIds: vi.fn(
-			async (): Promise<readonly string[]> => Object.keys(answers),
+		profiles: vi.fn(
+			async (): Promise<readonly DureBackendProfileSummary[]> => profiles,
 		),
 		authority: vi.fn(authorityOf),
 		observe: vi.fn(
@@ -46,73 +53,78 @@ function runtime(
 	};
 }
 
-describe("olderBackendRelease", () => {
-	it("names a backend only when it runs an older release than the app", () => {
-		const reported = (version: string) =>
-			({ state: "reported", version }) as const;
-		expect(olderBackendRelease("vm", reported("0.2.63"), "0.2.86")).toEqual({
-			profileId: "vm",
-			version: "0.2.63",
-			appVersion: "0.2.86",
-		});
-		expect(olderBackendRelease("vm", reported("0.2.86"), "0.2.86")).toBeNull();
-		expect(olderBackendRelease("vm", reported("0.2.90"), "0.2.86")).toBeNull();
-		expect(olderBackendRelease("vm", reported("0.10.0"), "0.9.9")).toBeNull();
-		expect(
-			olderBackendRelease("vm", { state: "unknown" }, "0.2.86"),
-		).toBeNull();
-	});
-
-	it("counts a backend from before the release report as older", () => {
-		expect(
-			olderBackendRelease("vm", { state: "unreported" }, "0.2.86"),
-		).toEqual({ profileId: "vm", version: null, appVersion: "0.2.86" });
-	});
-});
+const states = (observed: readonly { observation: { state: string } }[]) =>
+	observed.map(({ observation }) => observation.state);
 
 describe("createBackendReleaseTracker", () => {
-	it("lists every older backend in catalog order and nothing once they match", async () => {
-		const { fake } = runtime({
-			local: { state: "reported", version: "0.2.86" },
-			vm: { state: "reported", version: "0.2.63" },
-			old: { state: "unreported" },
+	it("lists every backend in catalog order with where it runs and what it answered", async () => {
+		const local = testDureBackendProfile("local", "local");
+		const vm = testDureBackendProfile("vm", "ssh");
+		const old = testDureBackendProfile("old", "ssh", {
+			missingCapabilities: ["backend.release.v1"],
 		});
-		const check = createBackendReleaseTracker(fake);
+		const { fake } = runtime(
+			{
+				local: { state: "reported", version: "0.2.64" },
+				vm: { state: "reported", version: "0.2.63" },
+				old: { state: "unreported" },
+			},
+			async (profileId) =>
+				profileId === "local"
+					? {
+							...authority(profileId),
+							target: { source: "local", hostId: "local" },
+						}
+					: authority(profileId),
+			[local, vm, old],
+		);
 
-		await expect(check("0.2.86")).resolves.toEqual([
-			{ profileId: "vm", version: "0.2.63", appVersion: "0.2.86" },
-			{ profileId: "old", version: null, appVersion: "0.2.86" },
+		await expect(createBackendReleaseTracker(fake)()).resolves.toEqual([
+			{
+				profile: local,
+				remote: null,
+				observation: { state: "reported", version: "0.2.64" },
+			},
+			{
+				profile: vm,
+				remote: REMOTE,
+				observation: { state: "reported", version: "0.2.63" },
+			},
+			{ profile: old, remote: REMOTE, observation: { state: "unreported" } },
 		]);
 	});
 
-	it("asks each backend once per route revision", async () => {
+	it("asks a backend that answered again only after a few minutes, or when its route changes", async () => {
 		let generation = "generation-1";
-		const { fake } = runtime(
+		const { fake, advance } = runtime(
 			{ vm: { state: "reported", version: "0.2.63" } },
 			async (profileId) => authority(profileId, generation),
 		);
 		const check = createBackendReleaseTracker(fake);
 
-		await check("0.2.86");
-		await check("0.2.86");
+		await check();
+		advance(60_000);
+		await check();
 		expect(fake.observe).toHaveBeenCalledTimes(1);
 
 		// The backend was replaced and the profile added again.
 		generation = "generation-2";
-		fake.observe.mockResolvedValueOnce({
-			state: "reported",
-			version: "0.2.86",
-		});
-		await expect(check("0.2.86")).resolves.toEqual([]);
+		await check();
 		expect(fake.observe).toHaveBeenCalledTimes(2);
+
+		// Whether it still answers.
+		advance(5 * 60_000);
+		fake.observe.mockResolvedValueOnce({ state: "unreachable" });
+		await expect(check().then(states)).resolves.toEqual(["unreachable"]);
+		expect(fake.observe).toHaveBeenCalledTimes(3);
 	});
 
-	it("asks an unreachable backend again only after the backoff", async () => {
-		const { fake, advance } = runtime({ vm: { state: "unknown" } });
+	it("asks a backend that did not answer again only after the backoff", async () => {
+		const { fake, advance } = runtime({ vm: { state: "unreachable" } });
 		const check = createBackendReleaseTracker(fake);
 
-		await expect(check("0.2.86")).resolves.toEqual([]);
-		await check("0.2.86");
+		await expect(check().then(states)).resolves.toEqual(["unreachable"]);
+		await check();
 		expect(fake.observe).toHaveBeenCalledTimes(1);
 
 		advance(2_000);
@@ -120,29 +132,37 @@ describe("createBackendReleaseTracker", () => {
 			state: "reported",
 			version: "0.2.63",
 		});
-		await expect(check("0.2.86")).resolves.toHaveLength(1);
+		await expect(check().then(states)).resolves.toEqual(["reported"]);
 		expect(fake.observe).toHaveBeenCalledTimes(2);
 	});
 
-	it("forgets a removed profile and shows nothing without a catalog", async () => {
+	it("forgets a removed profile and lists nothing without a catalog", async () => {
 		const { fake } = runtime({ vm: { state: "unreported" } });
 		const check = createBackendReleaseTracker(fake);
-		await expect(check("0.2.86")).resolves.toHaveLength(1);
+		await expect(check()).resolves.toHaveLength(1);
 
-		fake.profileIds.mockRejectedValueOnce(new Error("catalog missing"));
-		await expect(check("0.2.86")).resolves.toEqual([]);
+		fake.profiles.mockRejectedValueOnce(new Error("catalog missing"));
+		await expect(check()).resolves.toEqual([]);
 
-		await check("0.2.86");
+		await check();
 		expect(fake.observe).toHaveBeenCalledTimes(2);
 	});
 
-	it("skips a profile whose route cannot be resolved", async () => {
+	it("reads a profile whose route cannot be resolved as unreachable without asking", async () => {
 		const { fake } = runtime({ vm: { state: "unreported" } }, async () => {
-			throw new Error("invalid");
+			throw new DureBackendRequestError(
+				"backend_transport_reference_unavailable",
+				"the known_hosts file is missing",
+				{ kind: "transport" },
+			);
 		});
-		await expect(createBackendReleaseTracker(fake)("0.2.86")).resolves.toEqual(
-			[],
-		);
+		await expect(createBackendReleaseTracker(fake)()).resolves.toEqual([
+			{
+				profile: testDureBackendProfile("vm", "ssh"),
+				remote: null,
+				observation: { state: "unreachable" },
+			},
+		]);
 		expect(fake.observe).not.toHaveBeenCalled();
 	});
 
@@ -150,11 +170,8 @@ describe("createBackendReleaseTracker", () => {
 		const { fake } = runtime({ vm: { state: "unreported" } });
 		const check = createBackendReleaseTracker(fake);
 
-		const [first, second] = await Promise.all([
-			check("0.2.86"),
-			check("0.2.86"),
-		]);
+		const [first, second] = await Promise.all([check(), check()]);
 		expect(first).toBe(second);
-		expect(fake.profileIds).toHaveBeenCalledTimes(1);
+		expect(fake.profiles).toHaveBeenCalledTimes(1);
 	});
 });

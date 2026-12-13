@@ -1421,17 +1421,6 @@ async function cmdRead(query, opts) {
   if (interruption.interrupted()) process.stdout.write("\n");
 }
 
-function matchingTranscriptAgents(reg, query, workspaceId = undefined) {
-  const matches = matchingAgents(reg, query);
-  if (workspaceId !== undefined) {
-    return matches.filter((agent) => {
-      const binding = agent.runtimeBinding;
-      return binding?.workspaceId === workspaceId;
-    });
-  }
-  return matches;
-}
-
 async function writeNativeTranscript(agent, opts) {
   if (opts.backendSpecified) {
     fail("--backend does not apply to a local native CLI transcript.");
@@ -1497,41 +1486,19 @@ async function cmdTranscript(query, opts) {
       "Usage: dure transcript <agent-or-id> [-n N | --all] [--workspace ID] [--backend ID] [--json]",
     );
   }
-  const registry = loadRegistryOptional() ?? { agents: [] };
-  const matches = matchingTranscriptAgents(registry, query, opts.workspace);
-  if (matches.length === 0 && opts.workspace) {
-    const allMatches = matchingTranscriptAgents(registry, query);
-    if (allMatches.length > 0) {
-      fail(
-        `No agent '${query}' found in workspace '${opts.workspace}'.\n` +
-          `Found ${allMatches.length} agent(s) with that name in other workspaces:\n` +
-          allMatches
-            .map(
-              (agent) => {
-                const workspace = agent.runtimeBinding?.workspaceId;
-                const workspaceInfo = workspace ? ` workspace=${workspace}` : "";
-                return `  ${agent.project}/${agentDisplayName(agent)} (${agent.id}${workspaceInfo})`;
-              },
-            )
-            .join("\n"),
-      );
-    }
-  }
-  if (matches.length > 1) {
-    fail(
-      `'${query}' matches multiple Agents; use project/name, an Agent ID, or --workspace ID:\n` +
-        matches
-          .map(
-            (agent) => {
-              const workspace = agent.runtimeBinding?.workspaceId;
-              const workspaceInfo = workspace ? ` workspace=${workspace}` : "";
-              return `  ${agent.project}/${agentDisplayName(agent)} (${agent.id}${workspaceInfo})`;
-            },
-          )
-          .join("\n"),
-    );
-  }
-  const agent = matches[0];
+  const {
+    collectBackendAgentTranscript,
+    formatBackendAgentTranscript,
+    listedTranscriptAgent,
+  } = await import("./lib/agent-transcript-command.mjs");
+  // --backend says where the Agent runs, so a same-named Agent the app places
+  // elsewhere is not the one it names.
+  const { agent, error } = listedTranscriptAgent(
+    loadRegistryOptional() ?? { agents: [] },
+    query,
+    { workspaceId: opts.workspace, backendId: opts.backendSpecified ? opts.backend : undefined },
+  );
+  if (error) fail(error);
   const profile =
     agent?.interactionProfile?.kind === "structured_protocol"
       ? agent.interactionProfile
@@ -1540,37 +1507,23 @@ async function cmdTranscript(query, opts) {
     await writeNativeTranscript(agent, opts);
     return;
   }
-  if (
-    profile &&
-    opts.backendSpecified &&
-    opts.backend !== profile.backendProfileId
-  ) {
-    fail(
-      `This Agent belongs to backend profile '${profile.backendProfileId}', not '${opts.backend}'.`,
-    );
-  }
   const backend = await backendProfileQueryContext(
-    profile
-      ? {
-          ...opts,
-          backendSpecified: true,
-          backend: profile.backendProfileId,
-        }
-      : opts,
+    profile ? { backendSpecified: true, backend: profile.backendProfileId } : opts,
   );
   const interruption = captureInterruption();
   try {
-    const {
-      collectBackendAgentTranscript,
-      formatBackendAgentTranscript,
-    } = await import("./lib/agent-transcript-command.mjs");
     const transcript = await collectBackendAgentTranscript({
-      agentId: agent?.id ?? query,
+      // An Agent the app's list does not hold is looked up on the backend.
+      ...(agent
+        ? {
+            agentId: agent.id,
+            expectedInteractionSessionId: profile.interactionSessionId,
+          }
+        : { selector: query, registry: loadClientProjection(), workspaceId: opts.workspace }),
       backend,
       deadlineMs:
         opts.deadlineMs === undefined ? undefined : Number(opts.deadlineMs),
       entryLimit: opts.all ? null : opts.lines || 20,
-      expectedInteractionSessionId: profile?.interactionSessionId,
       signal: interruption.signal,
     });
     process.stdout.write(

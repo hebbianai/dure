@@ -1,8 +1,13 @@
+import { invoke } from "@tauri-apps/api/core";
 import { describe, expect, it, vi } from "vitest";
-import type { DureBackendProfileSummary } from "@/lib/ipc/dureBackendProfiles";
-import { resolveSshHostDureBackendRouteAuthority } from "@/lib/ipc/dureBackendProfiles";
+import {
+	type DureBackendProfileSummary,
+	listDureBackendProfiles,
+	resolveSshHostDureBackendRouteAuthority,
+} from "@/lib/ipc/dureBackendProfiles";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
 import type { SshHostConfig } from "@/types";
+import { testDureBackendProfile } from "@/test/dureBackendRouteFixtures";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 
@@ -63,10 +68,10 @@ describe("SSH Host backend routes", () => {
 		});
 		const backends = runtime(
 			[
-				{ id: "local", default: true, kind: "local" },
-				{ id: "profile-a", default: false, kind: "ssh" },
-				{ id: "profile-b", default: false, kind: "ssh" },
-				{ id: "profile-broken", default: false, kind: "ssh" },
+				testDureBackendProfile("local", "local", { default: true }),
+				testDureBackendProfile("profile-a", "ssh"),
+				testDureBackendProfile("profile-b", "ssh"),
+				testDureBackendProfile("profile-broken", "ssh"),
 			],
 			{
 				local: route("local"),
@@ -90,8 +95,8 @@ describe("SSH Host backend routes", () => {
 	it("finds nothing for an unserved Host or a Host two profiles reach", async () => {
 		const twoForA = runtime(
 			[
-				{ id: "profile-a", default: true, kind: "ssh" },
-				{ id: "profile-a2", default: false, kind: "ssh" },
+				testDureBackendProfile("profile-a", "ssh", { default: true }),
+				testDureBackendProfile("profile-a2", "ssh"),
 			],
 			{
 				"profile-a": route("profile-a", {
@@ -113,5 +118,57 @@ describe("SSH Host backend routes", () => {
 		await expect(
 			resolveSshHostDureBackendRouteAuthority("host-a", hosts, twoForA),
 		).resolves.toBeUndefined();
+	});
+});
+
+describe("listDureBackendProfiles", () => {
+	const entry = {
+		id: "build-vm",
+		default: false,
+		kind: "ssh",
+		missingCapabilities: ["agent_manager.v1"],
+		protocolSupported: true,
+	};
+
+	it("reads what each profile's backend lacks of what the app asks for", async () => {
+		vi.mocked(invoke).mockResolvedValueOnce({
+			schemaVersion: 1,
+			profiles: [entry],
+		});
+		await expect(listDureBackendProfiles()).resolves.toEqual([entry]);
+	});
+
+	it("reads the catalog again when the CLI replaced it during the read", async () => {
+		vi.mocked(invoke)
+			.mockRejectedValueOnce({
+				code: "backend_transport_profile_changed",
+				message: "the backend profile catalog changed while it was read",
+			})
+			.mockResolvedValueOnce({ schemaVersion: 1, profiles: [entry] });
+		await expect(listDureBackendProfiles()).resolves.toEqual([entry]);
+
+		vi.mocked(invoke).mockRejectedValueOnce({
+			code: "backend_transport_profile_unavailable",
+			message: "missing",
+		});
+		await expect(listDureBackendProfiles()).rejects.toMatchObject({
+			code: "backend_transport_profile_unavailable",
+		});
+	});
+
+	it("refuses a list that does not say it", async () => {
+		for (const broken of [
+			{ ...entry, missingCapabilities: undefined },
+			{ ...entry, missingCapabilities: [""] },
+			{ ...entry, protocolSupported: "yes" },
+		]) {
+			vi.mocked(invoke).mockResolvedValueOnce({
+				schemaVersion: 1,
+				profiles: [broken],
+			});
+			await expect(listDureBackendProfiles()).rejects.toThrow(
+				"backend_profiles_response_invalid",
+			);
+		}
 	});
 });

@@ -163,14 +163,18 @@ function runRequiredCheck(environment) {
 describe("public CI main pushes", () => {
   it("gives the planner no actor identity, ref or credentials to exempt a push with", () => {
     const plan = workflow.jobs.plan.steps.find((step) => step.id === "plan");
-    expect(Object.keys(plan.env).sort()).toEqual(["CI_BASE_SHA", "CI_EVENT_NAME", "CI_HEAD_SHA", "CI_MACOS_REQUEST"]);
+    expect(Object.keys(plan.env).sort()).toEqual([
+      "CI_BASE_SHA", "CI_EVENT_NAME", "CI_GHOSTTY_CACHE_STALE", "CI_HEAD_SHA", "CI_MACOS_REQUEST",
+    ]);
     // Only a pull request run can have it, and it only adds checks.
     expect(plan.env.CI_MACOS_REQUEST).toBe("${{ steps.macos.outputs.reason }}");
+    // Only a push to main can have it, and it only adds the Hmux job (#1598).
+    expect(plan.env.CI_GHOSTTY_CACHE_STALE).toBe("${{ steps.ghostty-cache.outputs.stale }}");
     expect(JSON.stringify(plan)).not.toMatch(/github\.(?:actor|token)|secrets\./);
     expect(JSON.stringify(workflow.jobs.plan)).not.toMatch(/github\.actor|secrets\./);
   });
 
-  it("reads GitHub only in the push base step and, on pull requests, for the labels", () => {
+  it("reads GitHub only in the push base step, on pull requests for the labels, and on pushes to main for the proof cache", () => {
     const lookup = workflow.jobs.plan.steps.find((step) => step.id === "push-base");
     expect(lookup.run).toBe("node scripts/public-ci.mjs push-base");
     expect(lookup.env).toEqual({ GH_TOKEN: "${{ github.token }}", CI_HEAD_SHA: "${{ github.sha }}" });
@@ -178,10 +182,15 @@ describe("public CI main pushes", () => {
     expect(labels.run).toBe("node scripts/public-ci.mjs macos-request");
     expect(labels.if).toBe("github.event_name == 'pull_request'");
     expect(labels.env).toEqual({ GH_TOKEN: "${{ github.token }}", PULL_REQUEST: "${{ github.event.pull_request.number }}" });
+    // It reads only main's caches, and can only add the Hmux job (#1598).
+    const cache = workflow.jobs.plan.steps.find((step) => step.id === "ghostty-cache");
+    expect(cache.run).toBe("node scripts/public-ci.mjs ghostty-cache");
+    expect(cache.if).toBe("github.event_name == 'push' && github.ref == 'refs/heads/main'");
+    expect(cache.env).toEqual({ GH_TOKEN: "${{ github.token }}", CI_HEAD_SHA: "${{ github.sha }}" });
     expect(workflow.jobs.plan.permissions).toEqual({ contents: "read", actions: "read", "pull-requests": "read" });
     for (const [name, job] of Object.entries(workflow.jobs)) {
       for (const step of job.steps ?? []) {
-        if (step !== lookup && step !== labels) expect(JSON.stringify(step), name).not.toContain("github.token");
+        if (step !== lookup && step !== labels && step !== cache) expect(JSON.stringify(step), name).not.toContain("github.token");
       }
     }
     // Any lookup error fails the plan job: the step neither continues on error
@@ -228,6 +237,35 @@ describe("public CI main pushes", () => {
     const whitespace = workflow.jobs.documentation.steps.find((step) => step.env?.BASE_SHA);
     expect(whitespace.env.BASE_SHA).toBe("${{ env.EVENT_BASE_SHA || needs.plan.outputs.push_base }}");
     expect(JSON.stringify(workflow)).not.toContain("github.event.before");
+  });
+
+  it("runs the Hmux job on a push to main whose Ghostty proof cache is missing (#1598)", () => {
+    const fixture = repositoryFixture();
+    fixture.write("src/app.ts");
+    const head = fixture.commit();
+    // Checked by the merge queue: a push plans nothing, unless main's cache is stale.
+    const checked = { cwd: fixture.cwd, eventName: "push", base: head, head };
+    expect(planPublicCi(checked)).toMatchObject({ runHmuxChecks: false, runMacosTurn: false, reason: "checked-in-merge-queue" });
+    expect(planPublicCi({ ...checked, ghosttyProofCacheStale: true })).toMatchObject({
+      runHmuxChecks: true,
+      runMacosTurn: true,
+      runDesktopChecks: false,
+      macosInQueue: false,
+      reason: "ghostty-proof-cache-refill",
+    });
+    // Pull requests and merge queue entries never fill main's cache.
+    for (const eventName of ["pull_request", "merge_group"])
+      expect(planPublicCi({ ...checked, eventName, base: fixture.base, ghosttyProofCacheStale: true }).runHmuxChecks).toBe(false);
+  });
+
+  it("looks for main's Ghostty proof cache only on a push to main, and plans with what it found", () => {
+    const steps = workflow.jobs.plan.steps;
+    const look = steps.find((step) => step.id === "ghostty-cache");
+    expect(look.if).toBe("github.event_name == 'push' && github.ref == 'refs/heads/main'");
+    expect(look.run).toBe("node scripts/public-ci.mjs ghostty-cache");
+    expect(look.env.GH_TOKEN).toBe("${{ github.token }}");
+    expect(steps.find((step) => step.id === "plan").env.CI_GHOSTTY_CACHE_STALE).toBe("${{ steps.ghostty-cache.outputs.stale }}");
+    expect(workflow.jobs.plan.permissions.actions).toBe("read");
   });
 
   it("plans a push to main from its complete change", () => {
@@ -735,14 +773,15 @@ describe("public CI workflow wiring", () => {
     // The same workspaces as those two jobs' lints, and the lockfiles they use.
     const manifests = (text) =>
       [...new Set([...text.matchAll(/cargo clippy --locked --manifest-path (\S+)/g)].map((match) => match[1]))].sort();
-    const gates = ["hmux:clippy", "verify:push:desktop"].map((name) => packageScripts[name]).join("\n");
+    const gates = ["hmux:clippy", "verify:push:desktop", "desktop:windows"].map((name) => packageScripts[name]).join("\n");
     expect(manifests(commands)).toEqual(["hmux/Cargo.toml", "src-tauri/Cargo.toml"]);
+    expect(packageScripts["verify:push:desktop"]).toContain("pnpm desktop:windows");
     expect(manifests(commands)).toEqual(manifests(gates));
     expect(LINUX_LINTED_JOBS).toEqual(["runHmuxChecks", "runDesktopChecks"]);
     // The commands of the gates themselves, except the one that builds the Ghostty
     // core.
     const here = commands.split("\n").filter((line) => line.startsWith("cargo "));
-    const gate = ["hmux:fmt", "hmux:clippy", "hmux:windows"].flatMap((name) => packageScripts[name].split(" && "));
+    const gate = ["hmux:fmt", "hmux:clippy", "hmux:windows", "desktop:windows"].flatMap((name) => packageScripts[name].split(" && "));
     const ghostty = gate.filter((command) => command.includes("--features terminal-state-stream"));
     expect(ghostty).toHaveLength(1);
     const desktop = packageScripts["verify:push:desktop"].split(" && ").find((command) => command.startsWith("cargo clippy"));
@@ -1488,6 +1527,7 @@ describe("public CI change planning", () => {
     // accidental package imports fail as they would in the planning job.
     for (const path of [
       "scripts/public-ci.mjs",
+      "scripts/lib/ghostty-proof-cache.mjs",
       "scripts/lib/git-environment.mjs",
       "scripts/lib/github-api.mjs",
       "scripts/lib/github-labels.mjs",
