@@ -186,6 +186,7 @@ const APP_FEATURES: &[&str] = &[
     // connection goes where OpenSSH resolves it, through its ProxyJump or
     // ProxyCommand route.
     "ssh.config-alias-route-v1",
+    "ssh.host-refusal-v1",
     "git.remote-checkout-helper-v1",
     "git.existing-worktree-v1",
 ];
@@ -1788,6 +1789,7 @@ mod tests {
         assert!(caps.features.contains(&"hmux.managed-launch-prompt-v1"));
         assert!(caps.features.contains(&"hmux.managed-create-chain-stop-v2"));
         assert!(caps.features.contains(&"ssh.config-alias-route-v1"));
+        assert!(caps.features.contains(&"ssh.host-refusal-v1"));
     }
 
     #[test]
@@ -2310,6 +2312,7 @@ pub fn run() {
             ssh_prepare_account_overlay,
             sshconfig::ssh_config_hosts,
             ssh::route::ssh_config_alias_route,
+            ssh::refusal::ssh_host_refusal,
             git_status,
             git_availability::git_availability,
             git_repository::local_repository_status,

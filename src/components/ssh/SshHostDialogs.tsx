@@ -25,6 +25,7 @@ import { remoteDirectoryInput, remoteDirectoryParent, remoteDirectoryQuery } fro
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
+import { SshFailure } from "@/components/ssh/SshRefusalNotice";
 import { ErrorText } from "@/components/ui/error-text";
 import { cn } from "@/lib/utils";
 import { t } from "@/lib/i18n";
@@ -443,7 +444,12 @@ export function AddRemoteProjectDialog({
   const [isRepo, setIsRepo] = useState(false);
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<{ operation: "browse" | "open"; message: string } | null>(null);
+  const [error, setError] = useState<{
+    operation: "browse" | "open";
+    message: string;
+    /** What was asked for, to ask for it again: not the last folder that loaded. */
+    asked?: { target: string | undefined; syncInput: boolean };
+  } | null>(null);
   const [history, setHistory] = useState<string[]>([]); // 방문 이력 (뒤로가기)
 
   const request = useRef(0);
@@ -467,7 +473,7 @@ export function AddRemoteProjectDialog({
       setFiles(entries.filter((entry) => !entry.isDir).map((entry) => entry.name));
     } catch (e) {
       if (generation !== request.current) return;
-      setError({ operation: "browse", message: String(e) });
+      setError({ operation: "browse", message: String(e), asked: { target, syncInput } });
       setDirs([]);
       setFiles([]);
     } finally {
@@ -524,6 +530,7 @@ export function AddRemoteProjectDialog({
     }
   };
 
+  const asked = error?.asked;
   const parent = remoteDirectoryParent(path);
   const fl = frag.toLowerCase();
   const shownDirs = dirs.filter((d) => d.toLowerCase().startsWith(fl));
@@ -646,7 +653,15 @@ export function AddRemoteProjectDialog({
               </Badge>
             )}
           </div>
-          {error && <ErrorText className="break-all">{error.message}</ErrorText>}
+          {error && (
+            <SshFailure
+              error={error.message}
+              onRetry={asked && (() => void browse(asked.target, asked.syncInput))}
+              className="max-w-none"
+            >
+              <ErrorText className="break-all">{error.message}</ErrorText>
+            </SshFailure>
+          )}
         </div>
         <DialogActionFooter
           cancelLabel={t("common.cancel")}

@@ -10,6 +10,7 @@ const WINDOWS_FEATURES: &[&str] = &[
     // An alias resolves through OpenSSH; one routed through a proxy is
     // refused here, at registration and at dial (#1216).
     "ssh.config-alias-route-v1",
+    "ssh.host-refusal-v1",
     "hmux.terminal-state-binary-v1",
     "hmux.standalone-terminal-surface-v1",
     "hmux.standalone-command-v1",
@@ -378,6 +379,7 @@ pub fn run() {
             ssh_credential_claim_reconcile,
             crate::sshconfig::ssh_config_hosts,
             crate::ssh::route::ssh_config_alias_route,
+            crate::ssh::refusal::ssh_host_refusal,
             gh_exec,
             write_agent_registry,
             hebbian_read,
