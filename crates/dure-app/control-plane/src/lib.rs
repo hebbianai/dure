@@ -719,7 +719,8 @@ struct ServiceState {
     /// SSH references (`dure-backend-client`).
     home: PathBuf,
     /// How this backend asks the person for consent to a remote backend,
-    /// decided once at startup from the session it runs in.
+    /// fixed by the platform: the system's prompt on macOS, a typed host on
+    /// Linux and Windows.
     consent_asking: client_link::ConsentAsking,
     agent_providers: Arc<AgentProviderRegistry>,
     provider_runtime_integrations: Arc<dyn provider_extension::ProviderRuntimeIntegrationSource>,

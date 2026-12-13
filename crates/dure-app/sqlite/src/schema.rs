@@ -2203,6 +2203,7 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::client_outbox::CREATE_ALL[5],
     crate::client_outbox::CREATE_ALL[6],
     crate::client_link_consents::CREATE_CONSENTS,
+    crate::client_link_consents::CREATE_PROMPT_REFUSALS,
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -3435,7 +3436,10 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                     metadata.migration,
                     68,
                     69,
-                    &[crate::client_link_consents::CREATE_CONSENTS],
+                    &[
+                        crate::client_link_consents::CREATE_CONSENTS,
+                        crate::client_link_consents::CREATE_PROMPT_REFUSALS,
+                    ],
                     "migrate_v68_to_v69",
                 )
                 .await?;

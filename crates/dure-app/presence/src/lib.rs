@@ -52,22 +52,6 @@ pub fn languages() -> Languages {
     Languages::default()
 }
 
-/// Whether the system's prompt reaches this account's person: on macOS,
-/// whether this account has the computer's screen, that is, owns
-/// `/dev/console`, which the system gives whoever is logged in at the
-/// screen. How this process was started doesn't matter: the system shows
-/// the prompt at the screen for any process of that account, started
-/// detached, by launchd, or in another audit session. A console that can't
-/// be read counts as this account's, so that a failure never chooses a way
-/// of asking without the prompt. Never true off macOS.
-#[must_use]
-pub fn at_the_screen() -> bool {
-    #[cfg(target_os = "macos")]
-    return macos::at_the_screen();
-    #[cfg(not(target_os = "macos"))]
-    false
-}
-
 /// Shows `reason` after this program's name, and returns once the person
 /// passed, or `limit` has gone by, which closes the prompt as cancelled.
 /// Blocks, so never call it where blocking stalls others; one question is
@@ -214,7 +198,6 @@ mod tests {
     #[cfg(not(target_os = "macos"))]
     #[test]
     fn off_macos_nobody_is_asked() {
-        assert!(!at_the_screen());
         assert_eq!(ask("run a test", None), Err(PresenceError::Unavailable));
     }
 }

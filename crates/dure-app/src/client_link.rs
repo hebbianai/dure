@@ -7,12 +7,12 @@
 //! user it points at, and the host key it pins. A profile that now points
 //! elsewhere, or pins another key, has no consent. It also says how the
 //! person gave it: at the system's prompt, which the backend showed itself,
-//! or at a terminal, where nobody is at the screen.
+//! or at a terminal, on Linux and Windows.
 //!
 //! At the prompt, consent stops an agent from turning this on through
-//! Dure's API; at a terminal it only slows one down. Neither stops code
-//! running as the same user that writes Dure's files, the backend's store
-//! among them.
+//! Dure's API and CLI; at a terminal it only slows one down. Neither stops
+//! code running as the same user that rewrites Dure's own files, the
+//! backend's store among them.
 
 use serde::{Deserialize, Serialize};
 
@@ -24,6 +24,12 @@ pub const CLIENT_LINK_SCHEMA_VERSION_V1: u16 = 1;
 pub const CLIENT_LINK_CAPABILITY_V1: &str = "client_link.v1";
 
 const MAX_HOST_BYTES: usize = 253;
+/// The digits of the code a command shows beside its prompt.
+const CODE_DIGITS: usize = 4;
+/// How long the first pause after a refused prompt lasts; each refusal in a
+/// row doubles it, up to the longest.
+pub const CLIENT_LINK_FIRST_PAUSE_MS: i64 = 30_000;
+pub const CLIENT_LINK_LONGEST_PAUSE_MS: i64 = 600_000;
 
 /// Which agents of this computer a remote backend may reach.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -44,7 +50,7 @@ pub enum ClientLinkGrantedViaV1 {
     /// which this computer's backend showed itself.
     Presence,
     /// At an interactive terminal, outside any agent, by typing the host.
-    /// Only where nobody is logged in at the screen.
+    /// Only on Linux and Windows; a Mac never honours it.
     Terminal,
 }
 
@@ -111,13 +117,19 @@ impl ClientLinkDestinationV1 {
 /// `client_link.consent.put`: give consent for one SSH profile. The backend
 /// reads where the profile points and what it pins itself, and asks the
 /// person its own way; the request only names the profile and the scope,
-/// and, where the backend asks at a terminal, the host the person typed.
+/// and either the code the asking command showed, which the system's prompt
+/// shows too, or, where the backend asks at a terminal, the host the person
+/// typed.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ClientLinkConsentPutV1 {
     pub schema_version: u16,
     pub profile_id: String,
     pub scope: ClientLinkScopeV1,
+    /// Four digits the asking command chose and showed, so the person can
+    /// tell its prompt from another's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub typed_host: Option<String>,
 }
@@ -135,7 +147,32 @@ impl ClientLinkConsentPutV1 {
         {
             return Err(invalid("typedHost", "must be a host name"));
         }
+        if self.code.as_ref().is_some_and(|code| {
+            code.len() != CODE_DIGITS || !code.bytes().all(|byte| byte.is_ascii_digit())
+        }) {
+            return Err(invalid("code", "must be four digits"));
+        }
         Ok(())
+    }
+}
+
+/// Prompts the person declined or left in a row, and when the last one
+/// ended: the backend keeps it, so a restart doesn't lift the pause.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ClientLinkPromptRefusalsV1 {
+    pub in_a_row: u32,
+    pub last_at_ms: i64,
+}
+
+impl ClientLinkPromptRefusalsV1 {
+    /// Until when no prompt is shown: [`CLIENT_LINK_FIRST_PAUSE_MS`] after
+    /// one refusal, doubling with each refusal in a row, at most
+    /// [`CLIENT_LINK_LONGEST_PAUSE_MS`].
+    #[must_use]
+    pub fn paused_until_ms(&self) -> i64 {
+        let doublings = self.in_a_row.saturating_sub(1).min(16);
+        let pause = (CLIENT_LINK_FIRST_PAUSE_MS << doublings).min(CLIENT_LINK_LONGEST_PAUSE_MS);
+        self.last_at_ms.saturating_add(pause)
     }
 }
 
@@ -207,22 +244,53 @@ mod tests {
     }
 
     #[test]
-    fn a_request_names_the_profile_and_at_most_a_typed_host() {
+    fn a_request_names_the_profile_and_a_code_or_a_typed_host() {
         let put = |typed: Option<&str>| ClientLinkConsentPutV1 {
             schema_version: 1,
             profile_id: "build-box".into(),
             scope: ClientLinkScopeV1::Any,
+            code: None,
             typed_host: typed.map(String::from),
         };
         put(None).validate().unwrap();
         put(Some("build.example.test")).validate().unwrap();
         assert!(put(Some("")).validate().is_err());
         assert!(put(Some(&"h".repeat(254))).validate().is_err());
+        for (code, valid) in [
+            ("4821", true),
+            ("482", false),
+            ("48210", false),
+            ("48a1", false),
+        ] {
+            let mut coded = put(None);
+            coded.code = Some(code.into());
+            assert_eq!(coded.validate().is_ok(), valid, "{code}");
+        }
         let mut unnamed = put(None);
         unnamed.profile_id = "Build Box".into();
         assert!(unnamed.validate().is_err());
         let mut bad = consent();
         bad.destination.host = "host; rm -rf".into();
         assert!(bad.validate().is_err());
+    }
+
+    /// 30 s after one refusal, doubling with each in a row, at most 10
+    /// minutes.
+    #[test]
+    fn the_pause_grows_with_refusals_in_a_row() {
+        let until = |in_a_row| {
+            ClientLinkPromptRefusalsV1 {
+                in_a_row,
+                last_at_ms: 1_000,
+            }
+            .paused_until_ms()
+                - 1_000
+        };
+        assert_eq!(
+            [1, 2, 3, 4, 5, 6, 40, u32::MAX].map(until),
+            [
+                30_000, 60_000, 120_000, 240_000, 480_000, 600_000, 600_000, 600_000
+            ]
+        );
     }
 }

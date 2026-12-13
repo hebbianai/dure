@@ -87,18 +87,6 @@ fn ask_in(
 /// How long a prompt closed for taking too long has to say so.
 const CLOSE_WAIT: Duration = Duration::from_secs(5);
 
-/// Whether this account owns the console, as the system sets it for
-/// whoever is logged in at the screen: the login window's own account
-/// before anyone is.
-pub(super) fn at_the_screen() -> bool {
-    use std::os::unix::fs::MetadataExt as _;
-    // SAFETY: takes nothing and can't fail.
-    let me = unsafe { libc::geteuid() };
-    std::fs::metadata(CONSOLE).map_or(true, |console| console.uid() == me)
-}
-
-const CONSOLE: &str = "/dev/console";
-
 /// Only a pass without an error is a person.
 fn outcome(passed: bool, code: Option<isize>) -> Result<(), PresenceError> {
     match code.map(LAError) {
@@ -170,14 +158,5 @@ mod tests {
         unsafe { context.setInteractionNotAllowed(true) };
         let answer = ask_in(&context, "run a test", Some(Duration::from_secs(5)));
         assert_eq!(answer.unwrap_err(), PresenceError::Unavailable);
-    }
-
-    /// The console can be read, and the answer is whether this account
-    /// owns it, whichever session started the test.
-    #[test]
-    fn the_screen_is_the_consoles_owner() {
-        use std::os::unix::fs::MetadataExt as _;
-        let owner = std::fs::metadata(CONSOLE).unwrap().uid();
-        assert_eq!(at_the_screen(), owner == unsafe { libc::geteuid() });
     }
 }

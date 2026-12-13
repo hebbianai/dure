@@ -1,7 +1,8 @@
 //! The consents a person gave for remote backends to reach this computer's
-//! agents (#1799): one row per backend profile.
+//! agents (#1799): one row per backend profile, and the prompts refused in a
+//! row, which pause the next.
 
-use dure_app::{ClientLinkConsentV1, DomainStoreErrorV1};
+use dure_app::{ClientLinkConsentV1, ClientLinkPromptRefusalsV1, DomainStoreErrorV1};
 
 use crate::SqliteDomainStore;
 use crate::error::{map_sqlx, serialization};
@@ -10,6 +11,14 @@ pub(crate) const CREATE_CONSENTS: &str = r#"
 CREATE TABLE IF NOT EXISTS client_link_consents (
     profile_id TEXT PRIMARY KEY NOT NULL,
     record_json TEXT NOT NULL
+)
+"#;
+
+pub(crate) const CREATE_PROMPT_REFUSALS: &str = r#"
+CREATE TABLE IF NOT EXISTS client_link_prompt_refusals (
+    id INTEGER PRIMARY KEY NOT NULL CHECK (id = 1),
+    in_a_row INTEGER NOT NULL,
+    last_at_ms INTEGER NOT NULL
 )
 "#;
 
@@ -46,6 +55,50 @@ impl SqliteDomainStore {
             .map_err(|error| map_sqlx("remove_client_link_consent", error))?
             .rows_affected();
         Ok(removed > 0)
+    }
+
+    /// The prompts refused in a row, if the last one was refused.
+    pub async fn client_link_prompt_refusals(
+        &self,
+    ) -> Result<Option<ClientLinkPromptRefusalsV1>, DomainStoreErrorV1> {
+        let row = sqlx::query_as::<_, (i64, i64)>(
+            "SELECT in_a_row, last_at_ms FROM client_link_prompt_refusals WHERE id = 1",
+        )
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|error| map_sqlx("read_client_link_prompt_refusals", error))?;
+        Ok(
+            row.map(|(in_a_row, last_at_ms)| ClientLinkPromptRefusalsV1 {
+                in_a_row: u32::try_from(in_a_row).unwrap_or(u32::MAX),
+                last_at_ms,
+            }),
+        )
+    }
+
+    /// Counts one more prompt refused in a row, ended at `at_ms`.
+    pub async fn record_client_link_prompt_refusal(
+        &self,
+        at_ms: i64,
+    ) -> Result<(), DomainStoreErrorV1> {
+        sqlx::query(
+            "INSERT INTO client_link_prompt_refusals (id, in_a_row, last_at_ms) VALUES (1, 1, ?1) \
+            ON CONFLICT (id) DO UPDATE SET in_a_row = MIN(in_a_row + 1, 1000), \
+            last_at_ms = excluded.last_at_ms",
+        )
+        .bind(at_ms)
+        .execute(&self.pool)
+        .await
+        .map_err(|error| map_sqlx("record_client_link_prompt_refusal", error))?;
+        Ok(())
+    }
+
+    /// Ends the run of refused prompts: the person passed one.
+    pub async fn clear_client_link_prompt_refusals(&self) -> Result<(), DomainStoreErrorV1> {
+        sqlx::query("DELETE FROM client_link_prompt_refusals")
+            .execute(&self.pool)
+            .await
+            .map_err(|error| map_sqlx("clear_client_link_prompt_refusals", error))?;
+        Ok(())
     }
 
     /// Every consent, by profile.
@@ -121,12 +174,33 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn schema_sixty_eight_gains_consents() {
+    async fn refused_prompts_are_counted_in_a_row_until_one_passes() {
+        let root = TempDir::new().unwrap();
+        let store = SqliteDomainStore::open(root.path().join("store.sqlite"))
+            .await
+            .unwrap();
+        assert_eq!(store.client_link_prompt_refusals().await.unwrap(), None);
+        store.record_client_link_prompt_refusal(10).await.unwrap();
+        store.record_client_link_prompt_refusal(20).await.unwrap();
+        assert_eq!(
+            store.client_link_prompt_refusals().await.unwrap(),
+            Some(ClientLinkPromptRefusalsV1 {
+                in_a_row: 2,
+                last_at_ms: 20
+            })
+        );
+        store.clear_client_link_prompt_refusals().await.unwrap();
+        assert_eq!(store.client_link_prompt_refusals().await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn schema_sixty_eight_gains_consents_and_refusals() {
         let root = TempDir::new().unwrap();
         let path = root.path().join("store.sqlite");
         let store = SqliteDomainStore::open(&path).await.unwrap();
         for statement in [
             "DROP TABLE client_link_consents",
+            "DROP TABLE client_link_prompt_refusals",
             "UPDATE store_metadata SET schema_version = 68",
         ] {
             sqlx::query(statement).execute(&store.pool).await.unwrap();
@@ -141,5 +215,6 @@ mod tests {
             .put_client_link_consent(&consent("build-box", ClientLinkScopeV1::Any))
             .await
             .unwrap();
+        migrated.record_client_link_prompt_refusal(1).await.unwrap();
     }
 }
