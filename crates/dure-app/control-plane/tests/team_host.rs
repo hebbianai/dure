@@ -81,9 +81,15 @@ fn a_quiet_watch_outlives_a_relay_that_cuts_idle_connections() {
     held(&idle_watch::run_pinging(&harbor(clocks)));
 }
 
-/// The same on the relay's real cut, and then a watch whose client never pings.
+/// The same on the relay's real cut.
 #[test]
-#[ignore = "takes 25 minutes"]
+#[ignore = "takes 19 minutes"]
 fn a_quiet_watch_outlives_the_deployed_relays_cut() {
-    held(&idle_watch::run(&harbor(Clocks::CONTRACT)));
+    held(&idle_watch::run_pinging(&harbor(Clocks::CONTRACT)));
+}
+
+#[test]
+#[ignore = "takes 5 minutes"]
+fn a_watch_whose_client_never_pings_is_ended() {
+    held(&idle_watch::run_never_pinging(&harbor(Clocks::CONTRACT)));
 }

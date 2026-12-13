@@ -127,6 +127,7 @@ fn the_idle_watch_scenario_sees_a_host_that_lets_a_watch_go_silent() {
             (Fault::NeverQuiet, idle_watch::OUTLIVES_RELAY_CUT),
             (Fault::NeverQuiet, idle_watch::QUIET_IN_TIME),
             (Fault::KeepsSilentWatch, idle_watch::SILENT_CLIENT_ENDED),
+            (Fault::HurriesSilentWatch, idle_watch::SILENT_CLIENT_ENDED),
         ],
     );
 }
