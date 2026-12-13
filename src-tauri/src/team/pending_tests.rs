@@ -445,7 +445,7 @@ fn trying_all_again_sends_each_as_it_went_and_stops_at_the_first_with_no_answer(
         json!({ "frame": "refused", "document": { "refused": "not_allowed" } }),
     ));
     host.then(no_answer(8));
-    let again = client.send_all_again(kept).unwrap();
+    let again = client.send_all_again(kept, &[]).unwrap();
     assert_eq!(
         again,
         Again {
@@ -469,9 +469,37 @@ fn trying_all_again_sends_each_as_it_went_and_stops_at_the_first_with_no_answer(
     host.then(no_answer(10));
     let calls_before = host.seen().len();
     assert_eq!(calls_before, 0);
-    let again = client.send_all_again(kept).unwrap();
+    let again = client.send_all_again(kept, &[]).unwrap();
     assert_eq!(again.unsent, 1);
     assert_eq!(host.seen().len(), 1);
+}
+
+/// What is kept for a conversation the window holds closed is not sent with
+/// the rest, nor counted among what the host did not answer.
+#[test]
+fn trying_all_again_leaves_out_the_conversations_named() {
+    let organization = Organization::new();
+    let general = conversation(ConversationKind::Channel);
+    let (host, client) = listed(&organization, &general);
+    let kept = &organization.member.kept;
+    host.then(no_answer(3));
+    assert!(not_sent(client.send_change(
+        kept,
+        post("c-a", "hello"),
+        None,
+        None,
+        5
+    )));
+    host.seen();
+    let again = client
+        .send_all_again(kept, std::slice::from_ref(&general.id))
+        .unwrap();
+    assert_eq!(again, Again::default());
+    assert!(host.seen().is_empty());
+    assert_eq!(client.all_unsent(kept).unwrap().len(), 1);
+    host.then(posted(4, 1));
+    let other = dure_team::id::ResourceId::new("design").unwrap();
+    assert_eq!(client.send_all_again(kept, &[other]).unwrap().answered, 1);
 }
 
 #[test]
@@ -712,7 +740,7 @@ fn a_refusal_that_says_nothing_of_a_change_keeps_it() {
         8,
         json!({ "frame": "refused", "document": { "refused": "busy" } }),
     ));
-    assert_eq!(client.send_all_again(kept).unwrap().unsent, 1);
+    assert_eq!(client.send_all_again(kept, &[]).unwrap().unsent, 1);
 }
 
 #[test]
@@ -731,7 +759,7 @@ fn being_removed_stops_trying_all_again_with_that() {
     )));
     let removal = organization.next(organization.removal_of(THEO, organization.theo()));
     host.then(refused(4, revoked(removal, Vec::new())));
-    let failed = client.send_all_again(kept).unwrap_err();
+    let failed = client.send_all_again(kept, &[]).unwrap_err();
     assert!(
         matches!(&failed.error, ClientError::Refused(document) if document["refused"] == "revoked")
     );

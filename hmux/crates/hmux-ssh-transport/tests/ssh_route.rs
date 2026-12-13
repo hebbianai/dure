@@ -7,8 +7,8 @@
 #![cfg(unix)]
 
 use hmux_ssh_transport::{
-    HostKeyPolicy, OpenSsh, SavedHost, SshAuthentication, SshEndpoint, SshExecConfig, SshRoute,
-    execute_bounded_over_ssh,
+    HostKeyPolicy, OpenSsh, OtherHostKey, RejectedKey, SavedHost, SshAuthentication, SshEndpoint,
+    SshExecConfig, SshRoute, Untrusted, execute_bounded_over_ssh,
 };
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt;
@@ -74,6 +74,9 @@ impl Lab {
         std::fs::set_permissions(path, PermissionsExt::from_mode(0o700)).unwrap();
         keygen("ed25519", &path.join("host_key"));
         keygen("rsa", &path.join("host_rsa"));
+        // Keys the server never had.
+        keygen("ed25519", &path.join("other_key"));
+        keygen("ecdsa", &path.join("old_ecdsa"));
         keygen("ed25519", &path.join("client_key"));
         std::fs::copy(path.join("client_key.pub"), path.join("authorized_keys")).unwrap();
         std::fs::write(
@@ -475,7 +478,16 @@ fn an_alias_that_leads_elsewhere_is_followed_by_a_key_and_not_by_a_password() {
 fn a_rejected_key_comes_with_the_command_that_enrols_another() {
     let lab = Lab::start();
     let moved = lab.path("moved-config");
-    std::fs::write(&moved, "Host 127.0.0.1\n HostName elsewhere.invalid\n").unwrap();
+    let known_hosts = lab.path("moved-known-hosts");
+    std::fs::write(
+        &moved,
+        format!(
+            "Host 127.0.0.1\n HostName elsewhere.invalid\n UserKnownHostsFile {}\n \
+             GlobalKnownHostsFile /dev/null\n",
+            known_hosts.display()
+        ),
+    )
+    .unwrap();
     let user = current_username();
     let run = |host_key| {
         lab.run_saved_as(
@@ -487,12 +499,53 @@ fn a_rejected_key_comes_with_the_command_that_enrols_another() {
         .unwrap_err()
     };
     let stranger = HostKeyPolicy::pinned(["SHA256:another-key".to_string()]);
-    let advised = run(stranger.clone().enrolled_with(OpenSsh::new("ssh", moved)));
+    // The server has no ECDSA key. Only a client that asked for one first can
+    // tell that the key on file is gone.
+    let name = format!("[127.0.0.1]:{}", lab.port);
+    for (key, known_types, changed) in [
+        ("other_key", &[][..], true),
+        ("old_ecdsa", &["ecdsa-sha2-nistp256"], true),
+        ("old_ecdsa", &[], false),
+    ] {
+        let line = std::fs::read_to_string(lab.path(&format!("{key}.pub"))).unwrap();
+        std::fs::write(&known_hosts, format!("{name} {line}")).unwrap();
+        let advised = run(stranger
+            .clone()
+            .of_types(known_types.iter().map(ToString::to_string))
+            .enrolled_with(OpenSsh::new("ssh", &moved)));
+        let said = if changed {
+            "showed a different host key than the one on file"
+        } else {
+            "showed an ED25519 host key, but only its ECDSA key is on file"
+        };
+        assert!(
+            advised.contains(&format!("{name} {said}"))
+                && advised.contains(" -o HostName=127.0.0.1 "),
+            "{advised}"
+        );
+        let case = RejectedKey::in_text(&format!("git: {advised}"));
+        let Some(RejectedKey::Other(other)) = &case else {
+            panic!("{case:?}");
+        };
+        assert_eq!(
+            matches!(other, OtherHostKey::Changed { .. }),
+            changed,
+            "{case:?}"
+        );
+    }
+    std::fs::write(&known_hosts, "").unwrap();
+    let advised = run(stranger.clone().enrolled_with(OpenSsh::new("ssh", &moved)));
     assert!(
-        advised.contains("If its key changed on purpose, run `ssh ")
-            && advised.contains(" -o HostName=127.0.0.1 -- 127.0.0.1`"),
+        advised.contains("has no enrolled known_hosts key. Connect once with `ssh "),
         "{advised}"
     );
+    assert!(matches!(
+        RejectedKey::in_text(&advised),
+        Some(RejectedKey::Untrusted {
+            why: Untrusted::Unknown,
+            ..
+        })
+    ));
     // A client that cannot say keeps the refusal itself.
     for policy in [
         stranger

@@ -15,6 +15,32 @@ export type PrincipalId = string;
 export type OrganizationId = string;
 export type ConversationId = string;
 
+declare const conversationKeyBrand: unique symbol;
+
+/** A conversation as this window names it: by its workspace and its id
+ * there. A host gives its own conversations their ids, so an id alone names
+ * one only among that host's: every map, selection, draft and request of the
+ * window takes this key, and nothing looks a workspace up from an id. A
+ * string, so that a Map finds it, but typed as no string: neither passes for
+ * the other. */
+export interface ConversationKey {
+	readonly [conversationKeyBrand]: true;
+}
+
+/** Made where a host's answer enters the window, and nowhere by hand. */
+export function conversationKey(organization: OrganizationId, conversation: ConversationId): ConversationKey {
+	return JSON.stringify([organization, conversation]) as unknown as ConversationKey;
+}
+
+/** What a key names, for a request to that workspace's host. */
+export function conversationOf(key: ConversationKey): {
+	organization: OrganizationId;
+	conversation: ConversationId;
+} {
+	const [organization, conversation] = JSON.parse(String(key)) as [OrganizationId, ConversationId];
+	return { organization, conversation };
+}
+
 interface TeamOrganization {
 	id: OrganizationId;
 	/** Its name and whether it is the person's own come from the host's
@@ -30,6 +56,14 @@ interface TeamOrganization {
 	 * whether the system then asks them to confirm it's them, as it does on
 	 * a device whose keys only this app reaches. */
 	memoryBroken?: { prompt: boolean };
+	/** The reader is an owner, as far as this app knows: "ask an owner" is
+	 * no advice to one. */
+	owner?: true;
+	/** The host shows another membership than the log this app followed. */
+	membershipConflict?: true;
+	/** Some conversations are not listed, because the host tells of them as
+	 * another place than this app remembers. */
+	leftOut?: true;
 }
 
 /** What an agent's home publishes about it, never stored by the host
@@ -94,13 +128,22 @@ export interface TeamConversation {
  * actions the host grants the reader there (`Query::Granted`): a client
  * shows the controls this lists and no others. */
 export interface TeamListedConversation {
+	key: ConversationKey;
 	conversation: TeamConversation;
 	lastReadSeq: number;
 	unread: number;
 	/** Counted up to `MAX_MENTIONS_COUNTED`; that many means "or more". */
 	mentions: number;
 	granted: readonly string[];
+	/** The host tells of it as another place than this app holds it as: its
+	 * kind, who may read it or who it is between. It shows as held. */
+	placeNotice?: TeamPlaceNotice;
 }
+
+/** What a conversation says where its host tells of it as another place:
+ * `closed`, nothing is written there before the person says so (others may
+ * be able to read it); `told`, only a line. */
+export type TeamPlaceNotice = "closed" | "told";
 
 export interface TeamReaction {
 	emoji: string;
@@ -192,18 +235,31 @@ export interface TeamChannelsSnapshot {
 	/** Who belongs to each organization: whom a direct conversation can
 	 * be started with there. */
 	organizationMembers: ReadonlyMap<OrganizationId, readonly PrincipalId[]>;
+	/** The people and agents of the workspace shown, the viewer's: a person's
+	 * id, too, names them only there. */
 	directory: ReadonlyMap<PrincipalId, TeamPrincipal>;
 	conversations: ReadonlyMap<OrganizationId, readonly TeamListedConversation[]>;
-	members: ReadonlyMap<ConversationId, readonly PrincipalId[]>;
+	members: ReadonlyMap<ConversationKey, readonly PrincipalId[]>;
 	/** Conversations with more members than `members` lists: the host
 	 * lists them a page at a time. */
-	moreMembers?: ReadonlySet<ConversationId>;
+	moreMembers?: ReadonlySet<ConversationKey>;
 	/** Top-level messages and replies, in sequence order. */
-	messages: ReadonlyMap<ConversationId, readonly TeamMessage[]>;
-	milestones: ReadonlyMap<ConversationId, readonly TeamMilestone[]>;
+	messages: ReadonlyMap<ConversationKey, readonly TeamMessage[]>;
+	/** Where messages are missing that could not be checked: at a
+	 * conversation's top level, and in each of its threads. */
+	missing?: ReadonlyMap<ConversationKey, readonly TeamMissingMessages[]>;
+	milestones: ReadonlyMap<ConversationKey, readonly TeamMilestone[]>;
 	/** The person's changes the host has not answered, by conversation:
 	 * each is sent again exactly as it went, never discarded. */
-	unsent?: ReadonlyMap<ConversationId, readonly TeamUnsent[]>;
+	unsent?: ReadonlyMap<ConversationKey, readonly TeamUnsent[]>;
+}
+
+/** Messages that could not be checked, and so are not shown. */
+export interface TeamMissingMessages {
+	/** The thread's root; none at the conversation's top level. */
+	thread?: number;
+	/** The newest one's number: where the view says that some are missing. */
+	seq: number;
 }
 
 /** A change the person made that the host has not answered yet. */
@@ -266,51 +322,51 @@ interface TeamChannelDraft {
 export interface TeamChannelsActions {
 	/** The view shows this conversation, or one thread of it: a source that
 	 * reads from a host reads it now and keeps it current. */
-	show(conversation: ConversationId, threadRoot?: number): void;
+	show(conversation: ConversationKey, threadRoot?: number): void;
 	/** Lists more of the conversation's members, while `moreMembers` says
 	 * the host has more. */
-	showMoreMembers(conversation: ConversationId): Promise<TeamOutcome>;
+	showMoreMembers(conversation: ConversationKey): Promise<TeamOutcome>;
 	post(
-		conversation: ConversationId,
+		conversation: ConversationKey,
 		draft: TeamDraft,
 		threadRoot?: number,
 	): Promise<TeamOutcome>;
-	edit(conversation: ConversationId, seq: number, body: string): Promise<TeamOutcome>;
-	remove(conversation: ConversationId, seq: number): Promise<TeamOutcome>;
+	edit(conversation: ConversationKey, seq: number, body: string): Promise<TeamOutcome>;
+	remove(conversation: ConversationKey, seq: number): Promise<TeamOutcome>;
 	react(
-		conversation: ConversationId,
+		conversation: ConversationKey,
 		seq: number,
 		emoji: string,
 		on: boolean,
 	): Promise<TeamOutcome>;
 	answer(
-		conversation: ConversationId,
+		conversation: ConversationKey,
 		seq: number,
 		value: DecisionAnswerProjection,
 	): Promise<TeamOutcome>;
-	markRead(conversation: ConversationId, seq: number): Promise<TeamOutcome>;
+	markRead(conversation: ConversationKey, seq: number): Promise<TeamOutcome>;
 	/** Takes someone else's message down, as an owner, once the person
 	 * confirmed it at the system's prompt. */
-	takeDown(conversation: ConversationId, seq: number): Promise<TeamOutcome>;
+	takeDown(conversation: ConversationKey, seq: number): Promise<TeamOutcome>;
 	/** The bytes of one attachment, for an inline image. Rejects when they
 	 * cannot be read; the thumbnail says so. */
 	readAttachment(
-		conversation: ConversationId,
+		conversation: ConversationKey,
 		attachment: TeamAttachment,
 	): Promise<{ mime: string; dataB64: string }>;
-	openAttachment(conversation: ConversationId, attachment: TeamAttachment): void;
+	openAttachment(conversation: ConversationKey, attachment: TeamAttachment): void;
 	createChannel(
 		organization: OrganizationId,
 		channel: TeamChannelDraft,
-	): Promise<TeamOutcome<{ conversation: ConversationId }>>;
+	): Promise<TeamOutcome<{ conversation: ConversationKey }>>;
 	/** The direct conversation with `principal`, opened if there is none. */
 	openDirectMessage(
 		organization: OrganizationId,
 		principal: PrincipalId,
-	): Promise<TeamOutcome<{ conversation: ConversationId }>>;
+	): Promise<TeamOutcome<{ conversation: ConversationKey }>>;
 	/** Sends the person's change to `message` (its client id) in
 	 * `conversation` again, exactly as it went. */
-	tryAgain(conversation: ConversationId, message: string): Promise<TeamOutcome>;
+	tryAgain(conversation: ConversationKey, message: string): Promise<TeamOutcome>;
 	/** Sends every change the person made in `organization` that the host has
 	 * not answered again, in order. */
 	tryAllAgain(organization: OrganizationId): Promise<TeamOutcome>;
@@ -318,6 +374,10 @@ export interface TeamChannelsActions {
 	 * no longer holds: what it remembered goes, and it checks everything
 	 * again. Changes not sent yet stay. */
 	resetMemory(organization: OrganizationId): Promise<TeamOutcome>;
+	/** Opens the composer of a conversation whose host tells of it as
+	 * another place (`placeNotice`), in this window, until the host tells of
+	 * it as something else again. */
+	writeAnyway(conversation: ConversationKey): void;
 }
 
 export interface TeamChannelsSource {

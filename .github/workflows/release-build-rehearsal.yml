@@ -94,4 +94,12 @@ jobs:
           path: ${{ runner.temp }}/rehearsal
       - name: Compare the builds
         # The builds that wrote a result, in the order baseline, fill, warm.
-        run: node scripts/release-build-rehearsal.mjs report "$RUNNER_TEMP"/rehearsal/*.json
+        # Only their records: an sccache build's artifact also holds its
+        # cache statistics as <label>.sccache.json.
+        run: |
+          records=()
+          for label in baseline fill warm; do
+            record="$RUNNER_TEMP/rehearsal/$label.json"
+            if [ -f "$record" ]; then records+=("$record"); fi
+          done
+          node scripts/release-build-rehearsal.mjs report "${records[@]}"

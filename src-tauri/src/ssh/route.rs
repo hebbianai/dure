@@ -10,8 +10,8 @@
 use super::known_hosts;
 use super::SshOptions;
 use hmux_ssh_transport::{
-    ask_for_known_types_first, ConnectCommand, Destination, KnownHost, OpenSsh, Place,
-    RouteProcess, SavedHost, SshEndpoint, SshTransportError,
+    ask_for_known_types_first, Destination, HostKey, KnownHost, OpenSsh, Place, RejectedKey,
+    RouteProcess, SavedHost, ShownKey, SshEndpoint, SshTransportError,
 };
 use serde::{Deserialize, Serialize};
 use ssh2::Session;
@@ -158,7 +158,9 @@ pub(super) struct Attached {
     moved: Option<String>,
     /// Where the alias leads, to record the key that is presented there.
     place: Option<Place>,
-    connect: ConnectCommand,
+    known_host: KnownHost,
+    /// The host key algorithms the session asks for, in their order.
+    asked: Vec<&'static str>,
     user: String,
 }
 
@@ -188,10 +190,16 @@ impl Attached {
         if let Some(moved) = &self.moved {
             return Err(moved.clone());
         }
+        // The pins may come from a lookup that known_hosts has changed since.
+        let shown = HostKey::from_wire(key).map_or_else(ShownKey::default, ShownKey::from);
+        let case = RejectedKey::of(&self.known_host, &shown, &self.asked);
+        if let RejectedKey::Untrusted { known_host, why } = &case {
+            return Err(known_hosts::refusal(known_host, false, why));
+        }
         let rejected = SshTransportError::HostKeyRejected {
             target: self.target.clone(),
             fingerprint,
-            connect: Some(self.connect.clone()),
+            advice: Some(case.advice()),
         };
         Err(format!("ssh host key rejected: {rejected}"))
     }
@@ -244,6 +252,12 @@ pub(super) fn attach(
     session
         .method_pref(ssh2::MethodType::HostKey, &preference.join(","))
         .map_err(|error| format!("host key preference: {error}"))?;
+    // Not every build of the library asks for each of them.
+    let supported = session.supported_algs(ssh2::MethodType::HostKey);
+    let asked = preference
+        .into_iter()
+        .filter(|name| supported.as_ref().map_or(true, |names| names.contains(name)))
+        .collect();
     let proxy = match destination.open().map_err(|error| error.to_string())? {
         Some(proxy) => {
             let process = proxy.process();
@@ -264,7 +278,8 @@ pub(super) fn attach(
         pins,
         moved,
         place,
-        connect: known_host.connect,
+        known_host,
+        asked,
         user: destination.user,
     })
 }

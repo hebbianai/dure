@@ -747,7 +747,23 @@ export type SshHostRefusal = { name: string; jumpHost: boolean } & (
 			connect: string;
 	  }
 	| { reason: "revoked" }
+	/** The key the server showed is, whatever else is on file. */
+	| { reason: "shownRevoked" }
 	| { reason: "unreadable"; detail: string }
+	| {
+			reason: "anotherType";
+			/** Such as `ED25519`; null where the type shown is not known. */
+			shown: string | null;
+			known: string[];
+			connect: string;
+	  }
+	| {
+			reason: "changed";
+			/** `forget` removes the old key there, and is null for a file the
+			 *  computer's administrator keeps. */
+			onFile: { file: string; lines: number[]; forget: string | null }[];
+			connect: string;
+	  }
 );
 
 /** The refusal whose text is in `text`, or null for one this backend process

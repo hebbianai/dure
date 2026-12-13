@@ -5,6 +5,7 @@ import { useChatContentTypography } from "@/components/agents/chat/useChatConten
 import { PaneEmptyState } from "@/components/common/PaneEmptyState";
 import { useTeamChannels } from "@/components/team/TeamChannelsContext";
 import { TeamComposer } from "@/components/team/TeamComposer";
+import { TeamHostNotice } from "@/components/team/TeamHostNotice";
 import { TeamMemoryNotice } from "@/components/team/TeamMemoryNotice";
 import { TeamMemberList } from "@/components/team/TeamMemberList";
 import { TeamName } from "@/components/team/TeamName";
@@ -24,7 +25,7 @@ import {
 	dmPartner,
 	type TeamListedConversation,
 } from "@/lib/team/teamModel";
-import type { ChannelsPanel } from "@/lib/team/channelsViewStore";
+import { type ChannelsPanel, useChannelsView } from "@/lib/team/channelsViewStore";
 import { agentDisplayState } from "@/lib/team/teamNotices";
 import { timelineRows } from "@/lib/team/timelineRows";
 import { workspaceLabel } from "@/lib/team/workspaceLabel";
@@ -44,7 +45,7 @@ function ConversationHeader({
 	const partner = dmPartner(snapshot, conversation);
 	// The members the list shows, and "+" while there are more: "50+". No
 	// number until they and the people who say their names are read.
-	const shown = membersShown(snapshot, conversation.id);
+	const shown = membersShown(snapshot, listed.key);
 	const members = shown && `${shown.count}${shown.more ? "+" : ""}`;
 	const Glyph = conversation.visibility === "private" ? Lock : Hash;
 	const detail =
@@ -102,23 +103,25 @@ function Conversation({ listed }: { listed: TeamListedConversation }) {
 		if (opener.current?.isConnected) opener.current.focus();
 	}, [panel]);
 	const { fontSize, lineHeight } = useChatContentTypography();
-	const { conversation } = listed;
+	const { conversation, key } = listed;
 	const readMark = useReadingMark(listed);
-	useEffect(() => actions.show(conversation.id), [actions, conversation.id]);
-	const messages = snapshot.messages.get(conversation.id);
-	const milestones = snapshot.milestones.get(conversation.id);
+	useEffect(() => actions.show(key), [actions, key]);
+	const messages = snapshot.messages.get(key);
+	const milestones = snapshot.milestones.get(key);
+	const missing = snapshot.missing?.get(key)?.find((each) => each.thread === undefined)?.seq;
 	const rows = useMemo(
 		() =>
-			timelineRows(messages ?? [], milestones ?? [], {
-				kind: "conversation",
-				lastReadSeq: readMark,
-				viewer: snapshot.viewer,
-			}),
-		[messages, milestones, readMark, snapshot.viewer],
+			timelineRows(
+				messages ?? [],
+				milestones ?? [],
+				{ kind: "conversation", lastReadSeq: readMark, viewer: snapshot.viewer },
+				missing,
+			),
+		[messages, milestones, readMark, snapshot.viewer, missing],
 	);
 	const openThread = useCallback(
-		(root: number, from: HTMLElement) => open({ kind: "thread", root }, from),
-		[open],
+		(root: number, from: HTMLElement) => open({ kind: "thread", conversation: key, root }, from),
+		[open, key],
 	);
 	const known = conversationTitle(snapshot, conversation);
 	const title = nameInWords(known);
@@ -139,7 +142,7 @@ function Conversation({ listed }: { listed: TeamListedConversation }) {
 					listed={listed}
 					membersOpen={panel?.kind === "members"}
 					onToggleMembers={(from) =>
-						panel?.kind === "members" ? close() : open({ kind: "members" }, from)
+						panel?.kind === "members" ? close() : open({ kind: "members", conversation: key }, from)
 					}
 				/>
 				{rows.length === 0 ? (
@@ -149,6 +152,7 @@ function Conversation({ listed }: { listed: TeamListedConversation }) {
 					/>
 				) : (
 					<TeamTimeline
+						conversation={key}
 						rows={rows}
 						granted={listed.granted}
 						inThread={false}
@@ -156,8 +160,8 @@ function Conversation({ listed }: { listed: TeamListedConversation }) {
 					/>
 				)}
 				<TeamComposer
-					key={conversation.id}
-					conversation={conversation.id}
+					key={String(key)}
+					conversation={key}
 					granted={listed.granted}
 					placeholder={
 						known === undefined
@@ -177,7 +181,7 @@ function Conversation({ listed }: { listed: TeamListedConversation }) {
 			)}
 			{panel?.kind === "members" && (
 				<TeamMemberList
-					conversation={conversation.id}
+					conversation={key}
 					title={shownTitle}
 					onClose={close}
 				/>
@@ -190,20 +194,28 @@ function Conversation({ listed }: { listed: TeamListedConversation }) {
  * timeline and composer, and the thread or member list beside it; or, in
  * an organization with no conversations yet, the way to start one. */
 export function TeamChannelsMain() {
-	const { organization } = useChannelsSelection();
+	const { organization, selected } = useChannelsSelection();
+	const stay = useChannelsView((view) => view.stay);
+	// Also when something is chosen: what is shown already settles it.
+	const awaited = useChannelsView((view) => view.awaited);
+	useEffect(() => {
+		if (organization) stay(organization.id, selected?.key);
+	}, [stay, awaited, organization, selected?.key]);
 	const broken = organization?.memoryBroken;
-	// The one line about this app's own record heads whatever shows. The
-	// tree stays the same with or without it, so a reset keeps the draft,
-	// the scroll and the open thread.
+	// What this app found amiss heads whatever shows, a thread too. The tree
+	// stays the same with or without it, so the draft, the scroll and the
+	// open thread stay when a line comes or goes.
 	return (
 		<div className="flex h-full min-h-0 min-w-0 flex-1 flex-col">
 			{organization && broken && (
 				<TeamMemoryNotice
+					key={organization.id}
 					organization={organization.id}
 					name={workspaceLabel(organization)}
 					prompt={broken.prompt}
 				/>
 			)}
+			{organization && <TeamHostNotice organization={organization} />}
 			<div className="flex min-h-0 min-w-0 flex-1">
 				<ChannelsMainContent />
 			</div>
@@ -235,5 +247,5 @@ function ChannelsMainContent() {
 			/>
 		);
 	}
-	return <Conversation key={selected.conversation.id} listed={selected} />;
+	return <Conversation key={String(selected.key)} listed={selected} />;
 }

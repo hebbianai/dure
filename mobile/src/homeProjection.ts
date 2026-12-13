@@ -100,6 +100,21 @@ export interface HomeRow extends SpacesFacetSource {
 	 * filter, as who manages whom is. Absent while the tree stays open.
 	 */
 	readonly fold?: HomeRowFold;
+	/** The computer whose hub lists this session while it answers: the one
+	 * that would send its state, whichever way the row opens. */
+	readonly listedBy?: HubComputer;
+	/**
+	 * Its computer answers but reports no agent's state at all, which is
+	 * said once above its rows (`silentComputers`) rather than on each one.
+	 */
+	readonly computerSilent?: true;
+}
+
+/** A computer by the hub that reaches it and the name the person paired it
+ * under. */
+export interface HubComputer {
+	readonly hubId: string;
+	readonly label: string;
 }
 
 /** One of a group's folds: rows home keeps closed until the person opens it. */
@@ -225,7 +240,7 @@ export function needsYou(rows: readonly HomeRow[]): NeedsYouCard[] {
  * agent a person is needed for has none: it is in Needs you.
  */
 function hasResultSince(
-	view: Pick<HomeRow, "row" | "need" | "displayState" | "activityAt">,
+	view: Pick<HomeRow, "row" | "need" | "displayState" | "activityAt" | "provider" | "listedBy">,
 	sinceMs: number,
 ): boolean {
 	return (
@@ -319,17 +334,69 @@ function reportedDisplayState(
 }
 
 /**
+ * Whether the row is a running agent that an answering computer's hub lists
+ * but reports no state for. Its lifecycle cannot tell work from a wait or a
+ * finished turn, and a computer whose desktop is not its hub's screen
+ * reports none (#1750). A plain shell has no state to report, and a session
+ * only an SSH census lists never carries one: neither is a gap.
+ */
+function unreported(
+	view: Pick<HomeRow, "row" | "displayState" | "provider" | "listedBy">,
+): boolean {
+	const source = view.row.source;
+	return (
+		view.listedBy !== undefined &&
+		source.reachable &&
+		view.provider !== undefined &&
+		lifecycleDisplayState(source.session.lifecycle) === "waiting" &&
+		reportedDisplayState(view) === undefined
+	);
+}
+
+/**
  * The state a row's mark shows: an ended session reads ended even from a
- * computer that went quiet, then what its computer reported, else what the
+ * computer that went quiet, then what its computer reported, then unknown
+ * for an agent it reports nothing for (`unreported`), else what the
  * lifecycle alone can say, so a session that is starting or restoring shows
  * that.
  */
 export function homeRowDisplayState(
-	view: Pick<HomeRow, "row" | "displayState">,
+	view: Pick<HomeRow, "row" | "displayState" | "provider" | "listedBy">,
 ): AgentDisplayState {
 	const lifecycle = lifecycleDisplayState(view.row.source.session.lifecycle);
 	if (lifecycle === "exited") return "exited";
-	return reportedDisplayState(view) ?? lifecycle;
+	return reportedDisplayState(view) ?? (unreported(view) ? "unknown" : lifecycle);
+}
+
+/**
+ * The hubs whose computers report no agent's state at all: each lists a
+ * running agent, and sends a state for none of its agents. A state the
+ * computer sent counts, not one its lifecycle alone says: a hub with no
+ * screen still lists an ended session as ended. One agent without a state
+ * beside others that have one is that agent's gap, not its computer's.
+ */
+function silentHubs(views: readonly HomeRow[]): ReadonlySet<string> {
+	const silent = new Set<string>();
+	const reporting = new Set<string>();
+	for (const view of views) {
+		const hub = view.listedBy;
+		if (!hub || view.provider === undefined) continue;
+		if (unreported(view)) silent.add(hub.hubId);
+		else if (view.displayState !== undefined) reporting.add(hub.hubId);
+	}
+	for (const hub of reporting) silent.delete(hub);
+	return silent;
+}
+
+/** The computers that report no agent's state among `rows`, each once, in
+ * the order they come: what a list of these rows says once above them. */
+export function silentComputers(rows: readonly HomeRow[]): HubComputer[] {
+	const computers = new Map<string, HubComputer>();
+	for (const view of rows) {
+		const hub = view.listedBy;
+		if (view.computerSilent && hub && !computers.has(hub.hubId)) computers.set(hub.hubId, hub);
+	}
+	return [...computers.values()];
 }
 
 /** A presentation as this phone reads it: the catalog's display state
@@ -389,9 +456,12 @@ function homeViews(
 	// says it winning: a row that came by SSH still has the laptop's words.
 	const presentations = new Map<string, PresentedSession>();
 	const failures = new Map<string, NeedsPersonFailure>();
+	const listings = new Map<string, HubComputer>();
 	for (const hub of model.hubs) {
 		if (!hub.reachable) continue;
 		for (const session of hub.sessions) {
+			if (!listings.has(session.session_id))
+				listings.set(session.session_id, { hubId: hub.hubId, label: hub.hubLabel });
 			if (session.presentation && !presentations.has(session.session_id))
 				presentations.set(session.session_id, {
 					...session.presentation,
@@ -444,6 +514,7 @@ function homeViews(
 			desktopName: seat?.desktop,
 			branch: row.branch,
 			...(need ? { need, needsPerson: need.reason } : {}),
+			...(listings.has(row.sessionId) ? { listedBy: listings.get(row.sessionId) } : {}),
 			row,
 		};
 	});
@@ -483,12 +554,16 @@ export function homeRows(
 			};
 		}),
 	);
+	const silent = silentHubs(views);
 	return {
 		hidden,
 		rows: views.map((view) => {
 			const fold = relations.fold(view);
 			return {
 				...view,
+				...(view.listedBy && silent.has(view.listedBy.hubId) && unreported(view)
+					? { computerSilent: true as const }
+					: {}),
 				agent: agentRowModel({
 					agentId: view.agentId ?? view.row.sessionId,
 					title: view.row.title,

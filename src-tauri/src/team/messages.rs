@@ -14,14 +14,14 @@ use dure_team::conversation::{Conversation, ConversationKind, Message, Range};
 use dure_team::host::{Command, Query, SignedDelete, SignedEdit, SignedPost};
 use dure_team::id::{DeviceId, PrincipalId};
 use dure_team::identity::{
-    Content, LogHead, Membership, MessageName, NotSigned, PersonRef, Place, RootName, Trust, Use,
-    Version, Written,
+    Content, LogHead, Membership, MessageName, NotSigned, PersonRef, Place, RootName, Trust,
+    Unverified, Use, Version, Written,
 };
 
 use super::client::{Answered, ClientError, DeviceClient, Failed};
 use super::held::{Page, Remembered, Span};
 use super::lock;
-use super::membership::{Followed, Reading, Why};
+use super::membership::{Followed, Reading};
 use super::reading::{heard, told_too, RootShown};
 use super::record::{Joined, Kept};
 
@@ -30,6 +30,11 @@ use super::record::{Joined, Kept};
 pub struct Checked {
     pub shown: Vec<Shown>,
     pub dropped: usize,
+    /// The newest number among the messages the check let nothing of show:
+    /// the person is told that some are missing there. Not those past what a
+    /// page may hold, which are there to read, nor any while this app's own
+    /// memory does not hold, which is told on its own.
+    pub missing: Option<u64>,
     /// Reading the log for this page found that the host shows another
     /// membership: the person is told (D0 4.1).
     pub conflict: bool,
@@ -48,6 +53,8 @@ impl Checked {
     /// A page's verdicts as the memory let them show.
     fn of(
         verdicts: Vec<Option<Shown>>,
+        seqs: &[u64],
+        purged_through: u64,
         conflict: bool,
         key_use: Option<Use>,
         remembered: &Remembered,
@@ -59,14 +66,28 @@ impl Checked {
             key_use,
             ..Self::default()
         };
-        for verdict in verdicts {
+        for (verdict, seq) in verdicts.into_iter().zip(seqs) {
             match verdict {
                 Some(shown) => checked.shown.push(shown),
-                None => checked.dropped += 1,
+                None => {
+                    checked.dropped += 1;
+                    // Below it is only the mark retention left.
+                    if *seq > purged_through {
+                        checked.missing = checked.missing.max(Some(*seq));
+                    }
+                }
             }
+        }
+        if checked.memory_broken {
+            checked.missing = None;
         }
         checked
     }
+}
+
+/// The numbers of `messages`, in their order.
+pub(super) fn numbers(messages: &[Message]) -> Vec<u64> {
+    messages.iter().map(|message| message.seq).collect()
 }
 
 /// A change signed as the host shows the message now.
@@ -158,6 +179,7 @@ impl DeviceClient {
         root: Option<&Message>,
         span: Option<Span>,
     ) -> Result<Checked, Failed> {
+        let seqs = numbers(&messages);
         let (verdicts, conflict, key_use) = self.verdicts(kept, conversation, messages, root)?;
         // What the memory lets show, kept before anything of it is shown.
         let mut remembered = self.remembered(
@@ -170,7 +192,14 @@ impl DeviceClient {
             }],
         )?;
         let verdicts = remembered.pages.pop().unwrap_or_default();
-        Ok(Checked::of(verdicts, conflict, key_use, &remembered))
+        Ok(Checked::of(
+            verdicts,
+            &seqs,
+            conversation.purged_through,
+            conflict,
+            key_use,
+            &remembered,
+        ))
     }
 
     /// As [`Self::check_messages`] for a thread's replies, with `root` itself
@@ -187,6 +216,7 @@ impl DeviceClient {
     ) -> Result<(Checked, RootShown), Failed> {
         let (root_verdicts, root_conflict, root_use) =
             self.verdicts(kept, conversation, vec![root.clone()], None)?;
+        let seqs = numbers(&messages);
         let (verdicts, conflict, key_use) =
             self.verdicts(kept, conversation, messages, Some(root))?;
         let mut remembered = self.remembered(
@@ -215,6 +245,8 @@ impl DeviceClient {
             .next();
         let checked = Checked::of(
             verdicts,
+            &seqs,
+            conversation.purged_through,
             conflict || root_conflict,
             heard(key_use, root_use),
             &remembered,
@@ -275,13 +307,7 @@ impl DeviceClient {
                 error: ClientError::Removed,
                 key_use,
             }),
-            // A log that does not reach what this app followed: the host
-            // shows less membership than the app saw.
-            Reading::Conflict { .. }
-            | Reading::Broken {
-                why: Why::Behind, ..
-            } => Ok((true, key_use)),
-            Reading::Read { .. } | Reading::Broken { .. } => Ok((false, key_use)),
+            other => Ok((other.shows_another() == Some(true), key_use)),
         }
     }
 
@@ -328,7 +354,22 @@ impl DeviceClient {
                     message
                         .written(&name, place, root.as_ref())
                         .and_then(|(written, signature)| {
-                            trust.message(followed.devices(), &written, signature).ok()
+                            let devices = followed.devices();
+                            match trust.message(devices, &written, signature) {
+                                // Signed on a history the host keeps beside its
+                                // log (D0 4.1 rule 5): judged on that history.
+                                Err(Unverified::OtherHistory | Unverified::AheadOfLog) => {
+                                    let history = followed.log.history(written.head)?;
+                                    let trust = Trust {
+                                        organization: trust.organization,
+                                        root_key: trust.root_key,
+                                        log: &history,
+                                        keys: trust.keys,
+                                    };
+                                    trust.message(devices, &written, signature).ok()
+                                }
+                                judged => judged.ok(),
+                            }
                         })
                 });
             verdicts.push(match signed_by {

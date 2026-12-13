@@ -44,16 +44,26 @@ pub(super) fn require_known_jump_host(known_host: &KnownHost) -> Result<(), Stri
 
 /// Why no key is trusted for `known_host`, with the way to trust one, as
 /// [`Untrusted::reason`] words it. The parts are kept for the app, which words
-/// the refusal itself; each names the command that sentence gives.
-fn refusal(known_host: &KnownHost, jump_host: bool, untrusted: &Untrusted) -> String {
+/// the refusal itself.
+pub(super) fn refusal(known_host: &KnownHost, jump_host: bool, why: &Untrusted) -> String {
     let entry = &known_host.entry;
     let name = if jump_host {
         format!("the jump host {entry}")
     } else {
         entry.clone()
     };
+    let text = format!(
+        "remote_hmux_host_untrusted: {}",
+        why.reason(&name, known_host)
+    );
+    record(&text, untrusted(known_host, jump_host, why));
+    text
+}
+
+/// The parts of that refusal. Each names the command its sentence gives.
+pub(super) fn untrusted(known_host: &KnownHost, jump_host: bool, why: &Untrusted) -> HostRefusal {
     let command = known_host.connect.clone();
-    let reason = match untrusted {
+    let reason = match why {
         Untrusted::Unreadable(detail) => Reason::Unreadable {
             detail: detail.clone(),
         },
@@ -71,17 +81,9 @@ fn refusal(known_host: &KnownHost, jump_host: bool, untrusted: &Untrusted) -> St
             connect: command.to_string(),
         },
     };
-    let text = format!(
-        "remote_hmux_host_untrusted: {}",
-        untrusted.reason(&name, known_host)
-    );
-    record(
-        &text,
-        HostRefusal {
-            name: entry.clone(),
-            jump_host,
-            reason,
-        },
-    );
-    text
+    HostRefusal {
+        name: known_host.entry.clone(),
+        jump_host,
+        reason,
+    }
 }

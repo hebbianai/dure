@@ -649,6 +649,73 @@ fn an_approval_answered_in_the_terminal_ends_with_its_turn() {
     }
 }
 
+/// The same approval in a turn that leaves only scheduled work: the answer is
+/// part of that turn, so its Stop still proves that nothing else is left, also
+/// when the Host reads the dialog's end only later. A prompt typed over it does
+/// not become part of it.
+#[test]
+fn an_approved_turn_can_leave_only_scheduled_work() {
+    for prompt_typed in [false, true] {
+        let (mut replay, now) = approval_asked_in_a_turn();
+        approve_in_the_terminal(&mut replay);
+        if prompt_typed {
+            replay
+                .record_controller_submit(SubmitWrite::OrdinaryText, ProgramStatusRead::Settled)
+                .unwrap();
+        }
+        let mut stopped = report(3, "turn-1", false);
+        stopped.activity = AgentRuntimeActivity::Waiting;
+        stopped.background_work = true;
+        stopped.scheduled_only = true;
+        replay.apply_agent_state_report_at(stopped, now).unwrap();
+        replay
+            .expire_agent_runtime_state(now + Duration::from_secs(1))
+            .unwrap();
+        let state = replay.agent_runtime_state().unwrap();
+        assert_eq!(state.scheduled_only, !prompt_typed, "{state:?}");
+        assert!(!replay.is_scheduled_work_stop_boundary(), "{state:?}");
+        replay.ingest_output(DONE).unwrap();
+        assert_eq!(
+            replay.is_scheduled_work_stop_boundary(),
+            !prompt_typed,
+            "{:?}",
+            replay.agent_runtime_state()
+        );
+    }
+}
+
+/// So does a turn whose approval the person's own hook answered, however late
+/// the Host reads that the dialog closed.
+#[test]
+fn a_turn_a_hook_approved_can_leave_only_scheduled_work() {
+    for (before_the_stop, while_it_settles) in [
+        (&[WORKING, DONE][..], &[][..]),
+        (&[WORKING], &[DONE]),
+        (&[], &[WORKING, DONE]),
+    ] {
+        let (mut replay, now) = approval_asked_in_a_turn();
+        for status in before_the_stop {
+            replay.ingest_output(status).unwrap();
+        }
+        let mut stopped = report(3, "turn-1", false);
+        stopped.activity = AgentRuntimeActivity::Waiting;
+        stopped.background_work = true;
+        stopped.scheduled_only = true;
+        replay.apply_agent_state_report_at(stopped, now).unwrap();
+        for status in while_it_settles {
+            replay.ingest_output(status).unwrap();
+        }
+        replay
+            .expire_agent_runtime_state(now + Duration::from_secs(1))
+            .unwrap();
+        assert!(
+            replay.is_scheduled_work_stop_boundary(),
+            "{before_the_stop:?}, {while_it_settles:?}: {:?}",
+            replay.agent_runtime_state()
+        );
+    }
+}
+
 /// The person's own hook approves the request (#1595), so no key reaches
 /// the terminal: the program closes its dialog and works on. The turn's Stop
 /// ends the approval and counts, whether the program closes its dialog and
