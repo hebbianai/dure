@@ -1,10 +1,11 @@
 import path from "node:path/posix";
 import { declaredModules, moduleFiles } from "./rust-module-conditions.mjs";
 
-// Cargo finds these targets by itself: a file, or each file and each folder's
-// main.rs in a directory.
-const TARGET_FILES = ["src/lib.rs", "src/main.rs", "build.rs"];
-const TARGET_DIRECTORIES = ["src/bin", "tests", "examples", "benches"];
+// Cargo finds these targets by itself in each crate: a file, or each file and
+// each folder's main.rs in a directory.
+const SOURCE = "src";
+const TARGET_FILES = [path.join(SOURCE, "lib.rs"), path.join(SOURCE, "main.rs"), "build.rs"];
+const TARGET_DIRECTORIES = [path.join(SOURCE, "bin"), "tests", "examples", "benches"];
 const NAMED_TARGET = /^\s*(?:path|build)\s*=\s*"([^"]+\.rs)"/gm;
 const INCLUDED_SOURCE = /\binclude!\(\s*"([^"]+\.rs)"/g;
 
