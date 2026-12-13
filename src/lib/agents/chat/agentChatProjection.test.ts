@@ -776,6 +776,40 @@ describe("agent chat projection", () => {
 		expect(transcriptTailFacts(projected).activeTurnRunningTool).toBeNull();
 	});
 
+	it("times a turn Dure's notice started from the notice, not the person's earlier message", () => {
+		const at = (
+			sequence: number,
+			turnId: string,
+			body: AgentTimelinePageV1["rows"][number]["item"]["body"],
+		) => ({
+			cursor: { epoch: "timeline-1", sequence },
+			item: {
+				itemId: `row-${sequence}`,
+				turnId,
+				clientMessageId: `${turnId}-input`,
+				providerMessageId: null,
+				body,
+				createdAtMs: sequence * 1_000,
+			},
+		});
+		const started = { type: "lifecycle", state: "turn_started", detail: null } as const;
+		const projected = projectAgentChatTranscript([
+			at(1, "turn-1", started),
+			at(2, "turn-1", { type: "message", role: "user", markdown: "Fix #12" }),
+			at(3, "turn-1", { type: "lifecycle", state: "turn_completed", detail: null }),
+			at(7_200, "turn-2", started),
+			at(7_201, "turn-2", {
+				type: "dure_notice",
+				title: "work-6 finished a turn",
+				markdown: "Your child Run **work-6** finished a turn.",
+			}),
+		]);
+		const facts = transcriptTailFacts(projected);
+		expect(facts.lastUserAtMs).toBe(7_201_000);
+		// The person's own message stays the one undimmed prompt.
+		expect(facts.lastUserKey).toBe("timeline:timeline-1:2");
+	});
+
 	it("segments consecutive tool rows into one strip without reordering", () => {
 		const row = (key: string, type: "tool" | "message") => ({
 			key,

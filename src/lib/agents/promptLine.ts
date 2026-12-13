@@ -55,12 +55,14 @@ export type LastPrompt =
 	| { readonly kind: "line"; readonly line: string }
 	| { readonly kind: "inbox_wake"; readonly wake: InboxWakeOriginV1 };
 
-/** The newest of `prompts`, oldest first, that says something. */
+/** The newest of `prompts`, oldest first, that says something. Dure's
+ * notice is no prompt anybody gave. */
 export function lastPrompt(
 	prompts: ProviderConversationTranscriptV1["entries"],
 ): LastPrompt | undefined {
 	for (const { text, origin } of [...prompts].reverse()) {
 		if (origin) return { kind: origin.kind, wake: origin };
+		if (splitDureNotice(text)) continue;
 		const line = promptLine(text);
 		if (line) return { kind: "line", line };
 	}

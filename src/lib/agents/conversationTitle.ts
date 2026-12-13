@@ -1,3 +1,4 @@
+import { splitDureNotice } from "@/lib/agents/dureNotice";
 import { splitDureSendHeader } from "@/lib/agents/dureSendHeader";
 import { promptLine, promptWords } from "@/lib/agents/promptLine";
 
@@ -34,7 +35,8 @@ export interface ShownConversation {
 /** Provider conversations with the turns shown below their titles in the
  * words someone wrote: a message without its `dure send` header and the files
  * attached to it, its lines kept for the turn that is opened. One that says
- * nothing to a person, such as a task notification, is no turn. */
+ * nothing to a person, such as a task notification, is no turn, and neither
+ * is Dure's notice, which nobody typed. */
 export function withReadableTurns<T extends Pick<ShownConversation, "recentTurns">>(
 	conversations: readonly T[],
 ): T[] {
@@ -44,7 +46,7 @@ export function withReadableTurns<T extends Pick<ShownConversation, "recentTurns
 					...conversation,
 					recentTurns: conversation.recentTurns.flatMap((turn) => {
 						if (turn.role !== "user") return [turn];
-						return promptLine(turn.text)
+						return promptLine(turn.text) && !splitDureNotice(turn.text)
 							? [{ ...turn, text: promptWords(turn.text) }]
 							: [];
 					}),

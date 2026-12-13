@@ -100,6 +100,7 @@ describe("lastPrompt", () => {
 				prompt("Earlier prompt"),
 				prompt("[dure send · from lead] Analyze the image"),
 				prompt("<task-notification><task-id>one</task-id>"),
+				prompt("[dure · work-6 finished a turn]\n\nYour child Run **work-6**."),
 			]),
 		).toEqual({ kind: "line", line: "Analyze the image" });
 		expect(lastPrompt([])).toBeUndefined();

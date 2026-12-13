@@ -775,13 +775,15 @@ async fn a_chat_child_reports_each_outcome_once_after_moving_from_a_terminal() {
 
 /// A Chat coordinator's provider, as far as input goes: it records the input
 /// of each turn it is asked to start and each message steered into a running
-/// turn, as the Claude and Codex Chat runtimes take them, unless it is told
-/// to refuse steering.
+/// turn, as the Claude and Codex Chat runtimes take them. It can be made a
+/// provider without a mid-turn channel, as Pi and OpenCode are, or one that
+/// refuses a steer, as a turn that ends just as the steer arrives does.
 #[derive(Default)]
 pub(super) struct RecordingCommands {
     inputs: StdMutex<Vec<String>>,
     steers: StdMutex<Vec<String>>,
-    refuses_steering: AtomicBool,
+    lacks_steering: AtomicBool,
+    refuses_steers: AtomicBool,
 }
 
 impl RecordingCommands {
@@ -793,9 +795,12 @@ impl RecordingCommands {
         self.steers.lock().unwrap().clone()
     }
 
-    /// Makes it a provider without a mid-turn channel.
-    pub(super) fn refuse_steering(&self) {
-        self.refuses_steering.store(true, Ordering::SeqCst);
+    pub(super) fn lack_steering(&self) {
+        self.lacks_steering.store(true, Ordering::SeqCst);
+    }
+
+    pub(super) fn refuse_steers(&self) {
+        self.refuses_steers.store(true, Ordering::SeqCst);
     }
 }
 
@@ -809,16 +814,20 @@ impl AgentProviderCommands for RecordingCommands {
         Box::pin(async { Ok(json!({ "accepted": true })) })
     }
 
+    fn steers(&self) -> bool {
+        !self.lacks_steering.load(Ordering::SeqCst)
+    }
+
     fn steer_turn<'a>(
         &'a self,
         _: &'a AgentInteractionBindingV1,
         intent: &'a AgentStartTurnIntentV1,
     ) -> AgentProviderCommandFuture<'a> {
-        if self.refuses_steering.load(Ordering::SeqCst) {
+        if self.refuses_steers.load(Ordering::SeqCst) {
             return Box::pin(async {
                 Err(crate::agent_conversation::AgentProviderCommandErrorV1::new(
-                    "steer_unsupported",
-                    "this provider cannot accept mid-turn input",
+                    "turn_not_running",
+                    "the turn already ended",
                 ))
             });
         }
@@ -1031,7 +1040,14 @@ async fn a_busy_chat_parent_hears_each_child_outcome_once_at_its_next_step() {
     let mut deliveries = ChildResultDeliveries::new(&state);
 
     // A child that is still working has nothing to report.
-    report_child(&state, &busy.authority, "ready", "working", ("none", None), "0");
+    report_child(
+        &state,
+        &busy.authority,
+        "ready",
+        "working",
+        ("none", None),
+        "0",
+    );
     child_result_delivery::tick(&state, &mut deliveries)
         .await
         .unwrap();
@@ -1041,7 +1057,14 @@ async fn a_busy_chat_parent_hears_each_child_outcome_once_at_its_next_step() {
     // at its next step: it does not wait in the queue for the turn to end.
     // It is Dure's notice, not the person's message. No terminal inbox is
     // involved.
-    report_child(&state, &busy.authority, "ready", "waiting", ("none", None), "1");
+    report_child(
+        &state,
+        &busy.authority,
+        "ready",
+        "waiting",
+        ("none", None),
+        "1",
+    );
     child_result_delivery::tick(&state, &mut deliveries)
         .await
         .unwrap();
@@ -1100,7 +1123,14 @@ async fn a_busy_chat_parent_hears_each_child_outcome_once_at_its_next_step() {
     // With no turn running, the next outcome starts the coordinator's next
     // turn through its queue.
     busy.end_turn(&state).await;
-    report_child(&state, &busy.authority, "ready", "waiting", ("none", None), "2");
+    report_child(
+        &state,
+        &busy.authority,
+        "ready",
+        "waiting",
+        ("none", None),
+        "2",
+    );
     child_result_delivery::tick(&state, &mut deliveries)
         .await
         .unwrap();
@@ -1125,12 +1155,24 @@ async fn a_busy_chat_parent_hears_each_child_outcome_once_at_its_next_step() {
     // A stopped coordinator can't take input. The child's exit waits instead
     // of being queued or sent anywhere else.
     busy.coordinator.stop(&state).await;
-    report_child(&state, &busy.authority, "exited", "waiting", ("none", None), "2");
+    report_child(
+        &state,
+        &busy.authority,
+        "exited",
+        "waiting",
+        ("none", None),
+        "2",
+    );
     child_result_delivery::tick(&state, &mut deliveries)
         .await
         .unwrap();
     assert_eq!(
-        held(&state, &conversation, &busy.input_id(format!("exited:{epoch}"))).await,
+        held(
+            &state,
+            &conversation,
+            &busy.input_id(format!("exited:{epoch}"))
+        )
+        .await,
         None
     );
     assert!(prompt_deliverer.requests().is_empty());
@@ -1141,30 +1183,46 @@ async fn a_chat_parent_whose_provider_takes_no_input_mid_turn_gets_the_outcome_a
     let (_root, state, _launcher, prompt_deliverer) =
         fixture_with_delivery(vec![LaunchOutcome::Succeed], Vec::new()).await;
     let mut busy = BusyCoordinator::start(&state).await;
-    busy.provider.refuse_steering();
+    busy.provider.lack_steering();
     let coordinator_id = busy.coordinator.binding.agent_id.clone();
     let conversation = busy.coordinator.binding.clone();
     let mut deliveries = ChildResultDeliveries::new(&state);
 
-    report_child(&state, &busy.authority, "ready", "waiting", ("none", None), "1");
+    // The steer is refused before anything is recorded, so the running turn
+    // shows nothing it never received, and the outcome waits in the queue,
+    // once.
+    report_child(
+        &state,
+        &busy.authority,
+        "ready",
+        "waiting",
+        ("none", None),
+        "1",
+    );
     child_result_delivery::tick(&state, &mut deliveries)
         .await
         .unwrap();
-    // The refused steer stays in the timeline without reaching the provider,
-    // so the outcome waits in the queue under a second ID, once.
-    let finished = busy.input_id(format!("turn_completed:{}:1", busy.epoch()));
-    let requeued = format!("{finished}-queued");
-    assert!(busy.provider.steers().is_empty());
-    assert_eq!(
-        held(&state, &conversation, &requeued).await,
-        Some(Held::Queued(AgentQueuedTurnStateV1::Queued))
-    );
     child_result_delivery::tick(&state, &mut ChildResultDeliveries::new(&state))
         .await
         .unwrap();
+    let finished = busy.input_id(format!("turn_completed:{}:1", busy.epoch()));
+    assert!(busy.provider.steers().is_empty());
+    assert_eq!(
+        held(&state, &conversation, &finished).await,
+        Some(Held::Queued(AgentQueuedTurnStateV1::Queued))
+    );
+    assert!(
+        message_rows(&state, &conversation, &finished)
+            .await
+            .is_empty()
+    );
     let queue = busy.queue(&state).await;
     assert_eq!(queue.len(), 1);
-    assert!(queue[0].preview.starts_with("[dure · fix-12 finished a turn]"));
+    assert!(
+        queue[0]
+            .preview
+            .starts_with("[dure · fix-12 finished a turn]")
+    );
 
     // The running turn is not interrupted: the queue holds the result until
     // the turn ends, and then it starts the next one.
@@ -1179,6 +1237,51 @@ async fn a_chat_parent_whose_provider_takes_no_input_mid_turn_gets_the_outcome_a
     let inputs = busy.provider.inputs();
     assert_eq!(inputs.len(), 1);
     assert!(inputs[0].starts_with("[dure · fix-12 finished a turn]\n\nYour child Run **fix-12**"));
+    let rows = message_rows(&state, &conversation, &finished).await;
+    assert_eq!(rows.len(), 1);
+    assert_ne!(rows[0].0.as_deref(), Some("child-turn"));
+    assert!(prompt_deliverer.requests().is_empty());
+}
+
+#[tokio::test]
+async fn an_outcome_whose_steer_its_provider_refused_is_queued_once_under_a_second_id() {
+    let (_root, state, _launcher, prompt_deliverer) =
+        fixture_with_delivery(vec![LaunchOutcome::Succeed], Vec::new()).await;
+    let busy = BusyCoordinator::start(&state).await;
+    busy.provider.refuse_steers();
+    let conversation = busy.coordinator.binding.clone();
+    let mut deliveries = ChildResultDeliveries::new(&state);
+
+    report_child(
+        &state,
+        &busy.authority,
+        "ready",
+        "waiting",
+        ("none", None),
+        "1",
+    );
+    child_result_delivery::tick(&state, &mut deliveries)
+        .await
+        .unwrap();
+    child_result_delivery::tick(&state, &mut ChildResultDeliveries::new(&state))
+        .await
+        .unwrap();
+    // The refused steer stays in the running turn, as a person's refused
+    // steer does, so the agent still hears the outcome from the queue.
+    let finished = busy.input_id(format!("turn_completed:{}:1", busy.epoch()));
+    let requeued = format!("{finished}-queued");
+    assert_eq!(
+        message_rows(&state, &conversation, &finished).await.len(),
+        1
+    );
+    assert_eq!(
+        held(&state, &conversation, &requeued).await,
+        Some(Held::Queued(AgentQueuedTurnStateV1::Queued))
+    );
+    let queue = busy.queue(&state).await;
+    assert_eq!(queue.len(), 1);
+    assert_eq!(queue[0].client_message_id.as_str(), requeued);
+    assert!(busy.provider.inputs().is_empty());
     assert!(prompt_deliverer.requests().is_empty());
 }
 
