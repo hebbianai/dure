@@ -133,14 +133,12 @@ async function agentRun(selector, { backend, listRuns, deadlineMs }) {
   return selected.run;
 }
 
-/** What a response wait reads, and the backend it reads it through: the
- * agent's terminal Session, or the chat conversation of an agent a Run
- * started. An explicit Session or the app's Agent list names a Session on the
- * selected backend; otherwise the Run record on `runBackend()` names the agent
- * and the runtime it runs on now. */
-async function responseTarget(options, { registry, backend, runBackend, listRuns, observeRun, environment }) {
-  const session = (sessionId, workspaceId, through = backend) => ({ target: { sessionId, workspaceId }, backend: through });
-  if (options.workspaceId) return session(options.query, options.workspaceId);
+/** What a response wait reads: the agent's terminal Session, or the chat
+ * conversation of an agent a Run started. An explicit Session or the app's
+ * Agent list names a Session; otherwise the Run record from `readRuns()`
+ * names the agent and the runtime it runs on now. */
+async function responseTarget(options, { registry, backend, readRuns, listRuns, observeRun, environment }) {
+  if (options.workspaceId) return { sessionId: options.query, workspaceId: options.workspaceId };
   const registryAvailable = registry?.state === "available";
   const matches = registryAvailable
     ? matchingAgents(registry, options.query, { callerSessionId: environment.HMUX_SESSION_ID }) : [];
@@ -151,22 +149,22 @@ async function responseTarget(options, { registry, backend, runBackend, listRuns
     if (binding.source !== source || binding.hostId !== (source === "ssh" ? backend.profile.id : "local")) {
       invalid("Select the binding's exact backend with --backend, or use an explicit session ID and --workspace.");
     }
-    return session(binding.sessionId, binding.workspaceId);
+    return { sessionId: binding.sessionId, workspaceId: binding.workspaceId };
   }
-  const runs = await runBackend();
-  if (runs?.error) throw runs.error;
-  if (backendObservesRunConversations(runs)) {
-    const deadlineMs = options.deadlineMs;
-    const run = await agentRun(matches[0]?.id ?? options.query, { backend: runs, listRuns, deadlineMs });
-    if (run) {
-      const conversation = await observeRun({ backend: runs, operationId: run.operationId, deadlineMs });
-      if (conversation) return { target: { agentId: run.agentId, operationId: run.operationId }, backend: runs };
-      if (boundedString(run.sessionId)) return session(run.sessionId, run.workspaceId, runs);
-    }
-  }
-  if (!registryAvailable) invalid("The name projection is unavailable or incomplete; use an exact session ID with --workspace.");
-  if (matches.length !== 1) invalid("Select one Agent name, project/name, or exact session ID with --workspace.");
-  throw Object.assign(new Error("No native Session binding is available for this Agent."), { code: "wait_runtime_unavailable" });
+  const runs = await readRuns();
+  const searched = backendObservesRunConversations(runs);
+  const deadlineMs = options.deadlineMs;
+  const run = searched ? await agentRun(matches[0]?.id ?? options.query, { backend: runs, listRuns, deadlineMs }) : undefined;
+  if (run) {
+    const conversation = await observeRun({ backend: runs, operationId: run.operationId, deadlineMs });
+    if (conversation) return { agentId: run.agentId, operationId: run.operationId };
+    if (boundedString(run.sessionId)) return { sessionId: run.sessionId, workspaceId: run.workspaceId };
+  } else if (!registryAvailable) {
+    invalid(searched
+      ? `No Run record on backend ${runs.profile.id} matches ${options.query}, and the app's Agent list is unavailable. Select a Run name or an exact Agent ID, or an exact session ID with --workspace.`
+      : "The name projection is unavailable or incomplete; use an exact session ID with --workspace.");
+  } else if (matches.length !== 1) invalid("Select one Agent name, project/name, or exact session ID with --workspace.");
+  throw Object.assign(new Error("This Agent has no chat conversation or terminal Session to observe now."), { code: "wait_runtime_unavailable" });
 }
 
 async function listRunsWithin({ backend, cursor, selector, deadlineMs }) {
@@ -201,9 +199,11 @@ const TRANSIENT_OBSERVATION_ERRORS = ["hmux_session_query_timeout", "backend_tra
 
 /** Consume existing query contracts; no screen parsing, runtime writer or retry action.
  * `backend` is the one the command selected: it answers message, run and task
- * waits, and Sessions are read through it. `runBackend()` gives the backend
- * whose Run records name a parent's children or an agent with no Session in
- * the app's list; a wait calls it only when it reads them. */
+ * waits and reads the Session --workspace or the app's list names, and the
+ * children's Sessions. `runBackend()` gives the backend whose Run records name
+ * a parent's children or an agent with no Session in the app's list. A wait
+ * resolves it only when it reads them, then reads the agent a Run record names
+ * through it and reports it as backendId. */
 export async function collectWait(options, {
   registry, backend, hmuxCommand, runBackend = async () => backend,
   queryMessage = queryTrackedMessage, tracking,
@@ -213,7 +213,14 @@ export async function collectWait(options, {
 } = {}) {
   const startedAt = now();
   const { subject } = options;
-  const sessionBackend = backend;
+  let runs;
+  const readRuns = async () => {
+    runs ??= await runBackend();
+    if (runs?.error) throw runs.error;
+    return runs;
+  };
+  // What this wait reads through: the backend holding Run records once it read them.
+  const waitBackend = () => runs ?? backend;
   let observeChildren;
   let target = subject === "children" ? { mode: options.childrenMode } : subject === "message" ? { interactionId: tracking.query.interactionId, until: options.until } : subject === "run" ? { operationId: options.operationId }
     : subject === "task" ? { taskId: options.taskId, dispatchId: options.dispatchId, generation: options.generation }
@@ -224,18 +231,18 @@ export async function collectWait(options, {
   let diagnostic;
   const result = (state, exitCode, code, message) => ({
     apiVersion: "dure.wait/v1", subject, state, target, observation,
-    ...(backend?.profile ? { backendId: backend.profile.id } : {}),
+    ...(waitBackend()?.profile ? { backendId: waitBackend().profile.id } : {}),
     durationMs: Math.max(0, Math.round(now() - startedAt)), exitCode,
     ...(diagnostic && state !== "completed" ? { diagnostic } : {}),
     ...(subject === "response" && state !== "completed" && target.workspaceId ? {
       nextAction: {
         kind: "inspect_then_resume",
         inspect: ["dure", "inspect", target.sessionId, "--workspace", target.workspaceId,
-          ...(backend?.profile ? ["--backend", backend.profile.id] : []), "--json"],
+          ...(waitBackend()?.profile ? ["--backend", waitBackend().profile.id] : []), "--json"],
         ...(target.afterTurn !== undefined && target.terminalEpoch ? {
           resume: ["dure", "wait", target.sessionId, "--workspace", target.workspaceId,
             "--after-turn", target.afterTurn, "--terminal-epoch", target.terminalEpoch,
-            ...(backend?.profile ? ["--backend", backend.profile.id] : []), "--json"],
+            ...(waitBackend()?.profile ? ["--backend", waitBackend().profile.id] : []), "--json"],
         } : {}),
         message: "Inspect the exact Session generation before resuming; do not resend the prompt. A replacement cannot complete this wait.",
       },
@@ -246,19 +253,19 @@ export async function collectWait(options, {
     // The calling agent's own Session needs no backend to name; report a
     // missing parent before any backend failure.
     if (subject === "children" && options.query === undefined) target = { parent: waitParent(options, registry, backend, environment), ...target };
-    if (subject === "children") backend = await runBackend();
     if (backend?.error) throw backend.error;
+    if (subject === "children") await readRuns();
     if (subject === "response") {
-      ({ target, backend } = await responseTarget(options, { registry, backend, runBackend, listRuns, observeRun, environment }));
+      target = await responseTarget(options, { registry, backend, readRuns, listRuns, observeRun, environment });
       if (options.afterTurn !== undefined) {
         if (target.agentId !== undefined) invalid("--after-turn and --terminal-epoch resume a terminal Session's wait; this agent runs on the chat runtime.");
         target = { ...target, afterTurn: options.afterTurn, terminalEpoch: options.terminalEpoch };
       }
     }
     const watchesConversation = subject === "response" && target.agentId !== undefined;
-    if (subject === "children" && !target.parent) target = { parent: waitParent(options, registry, backend, environment), ...target };
+    if (subject === "children" && !target.parent) target = { parent: waitParent(options, registry, runs, environment), ...target };
     if (subject === "children") {
-      observeChildren = childrenObserver({ parent: target.parent, backend, sessionBackend, hmuxCommand,
+      observeChildren = childrenObserver({ parent: target.parent, backend: runs, sessionBackend: backend, hmuxCommand,
         read: readChildren, listRuns, observeRun, querySession });
     }
     // The first observation always runs, with a whole request deadline when
@@ -303,8 +310,8 @@ export async function collectWait(options, {
           : subject === "task"
             ? await queryTask({ ...target, backend, deadlineMs })
             : watchesConversation
-              ? { conversation: await observeRun({ backend, operationId: target.operationId, deadlineMs }) }
-              : await querySession({ action: "show", sessionId: target.sessionId, workspaceId: target.workspaceId, hmuxCommand, backend, deadlineMs });
+              ? { conversation: await observeRun({ backend: runs, operationId: target.operationId, deadlineMs }) }
+              : await querySession({ action: "show", sessionId: target.sessionId, workspaceId: target.workspaceId, hmuxCommand, backend: waitBackend(), deadlineMs });
       } catch (error) {
         report = { error: { code: error.code ?? "wait_observation_failed", message: error.message } };
       }

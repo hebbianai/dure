@@ -4775,9 +4775,9 @@ async function main() {
         hmuxCommand: hmuxCommand(), signal: interruption.signal,
         resolveContext: async (options) => {
           if (options.subject !== "response" && options.subject !== "children") return { backend: await backendProfileQueryContext(options) };
-          // Sessions are read where --backend or the app's list places them; Run
-          // records (children, an agent with no Session there) come from the
-          // selected backend or else the default one, resolved only when read.
+          // Run records (children, an agent with no Session in the app's list)
+          // come from the selected backend or else the default one, resolved
+          // only when a wait reads them.
           const context = await sessionQueryContext(options, loadSessionClientProjection);
           return { ...context, runBackend: async () => context.backend ?? await backendProfileQueryContext(options) };
         },

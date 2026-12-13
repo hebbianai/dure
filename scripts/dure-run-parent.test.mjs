@@ -624,6 +624,24 @@ describe("dure wait <chat agent>", () => {
     const missing = Object.assign(new Error("No backend profile is configured."), { code: "backend_profiles_config_missing" });
     const unreachable = waitOnAgent("a", [], { backend: null, runBackend: async () => ({ error: missing }) });
     expect(await unreachable.result).toMatchObject({ state: "unknown", exitCode: 2, error: { code: "backend_profiles_config_missing" } });
+
+    const unlisted = waitOnAgent("a", [], {
+      backend: null, runBackend, listRuns: async () => ({ error: { code: "backend_transport_failed", message: "Listing failed." } }),
+    });
+    expect(await unlisted.result).toMatchObject({ backendId: "local", error: { code: "backend_transport_failed" } });
+  });
+
+  it("names the backend it searched when no Run matches and the app's list is unavailable", async () => {
+    const { result, observeRun } = waitOnAgent("typo", []);
+    expect(await result).toMatchObject({ state: "unknown", exitCode: 2, backendId: "local", error: {
+      code: "wait_arguments_invalid", message: expect.stringContaining("No Run record on backend local matches typo"),
+    } });
+    expect(observeRun).not.toHaveBeenCalled();
+  });
+
+  it("reads a Run with nothing to observe yet as unavailable, not as a missing name", async () => {
+    const { result } = waitOnAgent("a", [null]);
+    expect(await result).toMatchObject({ state: "unknown", exitCode: 2, error: { code: "wait_runtime_unavailable" } });
   });
 
   it("reads a terminal Run without the app through the Session it started in", async () => {
