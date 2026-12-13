@@ -10,6 +10,9 @@ use serde_json::json;
 
 const TITLE: &str = "Fix the picker title";
 
+/// Dure's typed line that wakes an agent for its inbox.
+const WAKE: &str = "Dure inbox message: 02cd4ff143f1\nRead and acknowledge it with the installed dure-orchestration tools.";
+
 /// What Codex writes into user records itself, one record per prefix.
 fn codex_context() -> Vec<Value> {
     context_injection_prefixes("codex")
@@ -63,7 +66,7 @@ fn remote(home: &Path, cwd: &Path, provider: &str) -> Vec<Conversation> {
         .output()
         .unwrap();
     assert!(output.status.success());
-    serde_json::from_slice(&output.stdout).unwrap()
+    read_remote_list(provider, &String::from_utf8(output.stdout).unwrap()).unwrap()
 }
 
 #[test]
@@ -169,4 +172,144 @@ fn every_provider_lists_a_conversation_alike_locally_and_over_ssh() {
             "{provider} over SSH"
         );
     }
+}
+
+#[test]
+fn a_long_message_titles_its_conversation_alike_locally_and_over_ssh() {
+    let temporary = tempfile::tempdir().unwrap();
+    let home = temporary.path();
+    let cwd = home.join("workspace");
+    fs::create_dir_all(&cwd).unwrap();
+    let message = format!("[dure send · from lead] Check the links.\n\n{}", "긴 설명 ".repeat(600));
+    let rollout = home.join(".codex/sessions/2026/12/13/rollout-long.jsonl");
+    fs::create_dir_all(rollout.parent().unwrap()).unwrap();
+    fs::write(
+        &rollout,
+        jsonl([
+            json!({"type": "session_meta", "payload": {"id": "codex-long", "cwd": cwd}}),
+            json!({"type": "event_msg", "payload": {"type": "user_message", "message": message}}),
+        ]),
+    )
+    .unwrap();
+    let listed = local(home, &cwd, "codex");
+    assert_eq!(listed, remote(home, &cwd, "codex"));
+    // Its lines stay apart for the app, and the header is whole.
+    assert_eq!(listed[0].title.chars().count(), MAX_TITLE_CHARS);
+    assert!(listed[0].title.starts_with("[dure send · from lead] Check the links.\n\n"));
+}
+
+/// What both readers title one conversation with these records.
+fn titles(provider: &str, records: &[Value]) -> [String; 2] {
+    titles_of(provider, &jsonl(records.iter().cloned()))
+}
+
+fn titles_of(provider: &str, records: &str) -> [String; 2] {
+    let temporary = tempfile::tempdir().unwrap();
+    let home = temporary.path();
+    let cwd = home.join("workspace");
+    fs::create_dir_all(&cwd).unwrap();
+    let cwd_text = cwd.to_string_lossy().into_owned();
+    let meta = json!({"type": "session_meta", "payload": {"id": "one", "cwd": cwd_text}});
+    let (path, first) = match provider {
+        "claude" => (
+            home.join(".claude/projects")
+                .join(claude_project_key(&cwd_text))
+                .join("one.jsonl"),
+            None,
+        ),
+        _ => (
+            home.join(".codex/sessions/2026/12/02/rollout-one.jsonl"),
+            Some(meta),
+        ),
+    };
+    write(&path, &format!("{}{records}", jsonl(first)), "one");
+    [local, remote].map(|list| {
+        let [conversation] = list(home, &cwd, provider).try_into().unwrap();
+        conversation.title
+    })
+}
+
+#[test]
+fn both_readers_title_by_the_last_message_someone_wrote() {
+    let long = format!("Fix the picker title. {}", "Keep every word of it. ".repeat(100));
+    let pasted = format!("\n\n<pasted_content id=\"49de\">\n{TITLE}\n</pasted_content id=\"49de\">\n");
+    let claude = |text: &str| json!({"type": "user", "uuid": text, "message": {"content": text}});
+    let codex = |text: &str| {
+        json!({"type": "response_item", "payload": {"type": "message", "role": "user",
+            "content": [{"type": "input_text", "text": text}]}})
+    };
+    let steered = json!({"type": "attachment", "attachment": {"type": "queued_command",
+        "commandMode": "prompt", "prompt": TITLE, "origin": {"kind": "human"}}});
+    let skill = json!({"type": "user", "isMeta": true, "message": {"content": "A skill's words"}});
+    let finished = json!({"type": "user", "origin": {"kind": "task-notification"},
+        "message": {"content": "A background task finished"}});
+    let name = |kind: &str, field: &str, text: &str, id: &str| {
+        json!({"type": kind, field: text, "sessionId": id})
+    };
+    let summary = json!({"type": "user", "isCompactSummary": true,
+        "message": {"content": "This session is being continued from a previous conversation."}});
+    let names = vec![
+        name("custom-title", "customTitle", "Picker", "one"),
+        name("custom-title", "customTitle", "Another conversation", "two"),
+        name("custom-title", "customTitle", "  ", "one"),
+        name("ai-title", "aiTitle", "Generated", "one"),
+        claude(TITLE),
+    ];
+    let sent = "[dure send · from lead]\nFix the picker title\nand its tests";
+    for (provider, records, expected) in [
+        ("claude", vec![claude("First"), claude(TITLE), claude(WAKE)], TITLE),
+        ("claude", vec![claude("First"), claude(&pasted)], TITLE),
+        ("claude", vec![claude("First"), steered], TITLE),
+        ("claude", vec![claude(TITLE), skill.clone(), finished.clone()], TITLE),
+        ("claude", vec![claude(TITLE), claude("<command-name>/exit</command-name>"), summary], TITLE),
+        ("claude", vec![claude("First"), claude(sent)], sent),
+        ("claude", names, "Picker"),
+        ("claude", vec![claude(WAKE)], "(Untitled)"),
+        ("codex", vec![codex("First"), codex(TITLE), codex(WAKE)], TITLE),
+        ("codex", vec![codex("First"), codex(sent)], sent),
+        ("codex", vec![codex(WAKE)], "Codex session"),
+    ] {
+        assert_eq!(titles(provider, &records), [expected, expected], "{provider}: {records:?}");
+    }
+    // A long message is cut to the same title on both sides.
+    for (provider, record) in [("claude", claude(&long)), ("codex", codex(&long))] {
+        let cut = clip(&long);
+        assert!(cut.len() < long.len());
+        assert_eq!(titles(provider, &[record]), [cut.clone(), cut], "{provider}");
+    }
+}
+
+/// The script cuts what it hands over, and neither a long text nor a long row
+/// of wakes may change the title.
+#[test]
+fn what_the_script_leaves_out_changes_no_title() {
+    let claude = |text: &str| json!({"type": "user", "uuid": text, "message": {"content": text}});
+    let codex = |text: &str| json!({"type": "event_msg", "payload": {"type": "user_message", "message": text}});
+    let lines = "한 줄 a line\n".repeat(900);
+    let paste = |id: &str| format!("<pasted_content id=\"{id}\">\n{lines}\n</pasted_content id=\"{id}\">");
+    let quoted = format!("why does this fail?\n\n{}\n\n{}\n\n{lines}", paste("49de"), paste("ab12"));
+    let context = "<environment_context>\n  <cwd>/w</cwd>\n</environment_context>";
+    let skill = json!({"type": "user", "isMeta": true, "message": {"content": lines}});
+    let after = |first: Vec<Value>, then: Value, times: usize| {
+        first.into_iter().chain(std::iter::repeat_n(then, times)).collect::<Vec<_>>()
+    };
+    for (provider, records) in [
+        ("claude", after(vec![claude("First"), claude(TITLE)], claude(WAKE), 40)),
+        ("claude", after(vec![skill.clone(), claude(TITLE)], claude(WAKE), 400)),
+        ("claude", after(vec![claude(&lines), claude(&lines), claude(TITLE)], skill, 12)),
+        ("codex", after(vec![codex(context), codex(TITLE), codex(TITLE)], codex(WAKE), 40)),
+    ] {
+        assert_eq!(titles(provider, &records), [TITLE, TITLE], "{provider}");
+    }
+    let [local, remote] = titles("claude", &[claude("First"), claude(&quoted)]);
+    assert!(local.starts_with("why does this fail?\n\n한 줄 a line\n"), "{local}");
+    assert_eq!(remote, local);
+}
+
+/// One record no reader can decode costs its own line, not the whole list.
+#[test]
+fn a_record_with_half_a_character_costs_only_itself() {
+    let half = r#"{"type":"user","message":{"content":"cut \ud83d"}}"#;
+    let records = format!("{}{half}\n", jsonl([json!({"type": "user", "message": {"content": TITLE}})]));
+    assert_eq!(titles_of("claude", &records), [TITLE, TITLE]);
 }

@@ -13,6 +13,7 @@ mod app_home;
 #[cfg(test)]
 mod test_environment;
 mod app_state_snapshot;
+mod backdrop_blur;
 mod account_usage_collector;
 mod claude_collector;
 mod claude_usage_reader;
@@ -137,6 +138,7 @@ mod usage;
 mod usage_cache;
 mod usage_cache_runtime;
 mod usage_recent_runtime;
+mod volume_identity;
 mod working_directory;
 #[cfg(test)]
 mod windows_managed_provider_launch;
@@ -2181,7 +2183,7 @@ pub fn run() {
             }
             Ok(())
         })
-        .invoke_handler(full_window::for_full_windows(tauri::generate_handler![
+        .invoke_handler(full_window::for_listed_windows(tauri::generate_handler![
             mobile_simulator::live::mobile_simulator_live_start,
             mobile_simulator::live::mobile_simulator_live_frame,
             mobile_simulator::live::mobile_simulator_live_stop,
@@ -2380,6 +2382,7 @@ pub fn run() {
             native_title_bar::set_native_title_bar_colors,
             shell_corner::set_shell_glass,
             shell_corner::native_window_corner_radius,
+            backdrop_blur::webview_draws_backdrop_blur,
             traffic_lights::set_traffic_light_drop,
             window_resize::toggle_window_maximize_atomic,
             window_resize::observe_current_window_live_resize,

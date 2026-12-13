@@ -340,4 +340,23 @@ describe("provider conversation discovery", () => {
 		).rejects.toThrow("provider_conversation_host_unavailable");
 		expect(mocks.loadRemoteDetails).not.toHaveBeenCalled();
 	});
+
+	it("titles a subagent by its message's own words", async () => {
+		const subagent = {
+			id: "one",
+			title: "[dure send · from lead] Check the links.",
+			status: "completed",
+			mtime: 1,
+		};
+		mocks.loadLocalDetails.mockResolvedValue({
+			inputAuthority: { kind: "independent" },
+			subagents: [subagent],
+			totalCount: 1,
+		});
+		const details = await loadProviderConversationDetails(
+			{ provider: "codex", conversationId: "one", executionLocation: "local" },
+			[],
+		);
+		expect(details.subagents).toEqual([{ ...subagent, title: "Check the links." }]);
+	});
 });

@@ -4,11 +4,13 @@ import { Channel, invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { demoInvoke } from "./demo/demoInvoke";
 import type { AgentApprovalChoice } from "@/lib/agents/approvalRequest";
 import type { BackgroundWorkAnswer } from "./backgroundWork";
+import type { AllowShown } from "./approvalUnshown";
 import type { AlertActions, PushActivation } from "./pushActivation";
 import type { ServerReport } from "./census";
 import type { ServerEntry } from "./servers";
 import type { RemoteSession } from "./sessions";
 import type { SessionAccountOutcome } from "./sessionAccountWire";
+import type { AgentChatPending } from "./agentChatPendingWire";
 
 export type SessionResolution =
   | { state: "resolved"; session: RemoteSession }
@@ -292,23 +294,6 @@ export type AgentChatItem =
   /** A kind of row a later computer sends. */
   | { kind: "unknown" };
 
-export interface AgentChatQuestion {
-  /** The key of this question's answer. */
-  id: string;
-  question: string;
-  header?: string | null;
-  options: { label: string; description?: string | null }[];
-  multi_select: boolean;
-  allow_other: boolean;
-  is_secret: boolean;
-}
-
-/** A request waiting for the person. A permission carries only the tool's names. */
-export type AgentChatPending =
-  | { request_id: string; kind: "permission"; tool_name?: string | null; display_name?: string | null }
-  | { request_id: string; kind: "question"; questions: AgentChatQuestion[] }
-  | { request_id: string; kind: "unknown" };
-
 /** Rust `AgentChatTimeline`. */
 export interface AgentChatTimeline {
   provider_id: string;
@@ -341,11 +326,14 @@ export interface AgentChatActionAnswer {
   delivery?: "started" | "steered" | "queued" | "relaunching" | "unknown" | null;
   code?: AgentChatRefusal | null;
   detail?: string | null;
+  /** Rust `AgentChatRefusalReason`: what the phone says in its own words instead of `detail`. */
+  reason?: string | null;
 }
 
 /** The phone's answer to a pending request. */
 type AgentChatAnswer =
-  | { kind: "permission"; allow: boolean }
+  /** `shown`: with Allow, how long it holds as the card named it (`dure_hub_protocol::allow`). */
+  | { kind: "permission"; allow: boolean; shown?: { scope: string } }
   | { kind: "question"; answers: Record<string, string> };
 
 /** A chat-owned agent, as the computer's `chat_sessions` entry names it. */
@@ -1128,8 +1116,9 @@ export const ipc = {
    * (`AgentApprovalAnswerV1`). The computer's Host writes the provider's keys
    * only while that exact approval is pending and no one has typed into the
    * terminal since it was raised; otherwise the answer is refused
-   * `attention_changed` with nothing written. As for a prompt, an error means
-   * nothing was written and a lost answer is the state `unknown`.
+   * `attention_changed` with nothing written. An Allow goes with what its card
+   * showed. As for a prompt, an error means nothing was written and a lost
+   * answer is the state `unknown`.
    */
   hubAgentApprovalAnswer: (
     hubId: string,
@@ -1137,10 +1126,11 @@ export const ipc = {
     expectedTerminalEpoch: string,
     attentionId: string,
     choice: AgentApprovalChoice,
+    shown: AllowShown | undefined,
   ) =>
     invoke<AgentPromptAnswer>("hub_agent_approval_answer", {
       id: hubId,
-      input: { ...session, expectedTerminalEpoch, attentionId, choice },
+      input: { ...session, expectedTerminalEpoch, attentionId, choice, shown },
     }),
 
   /**

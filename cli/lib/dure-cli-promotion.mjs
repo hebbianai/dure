@@ -18,7 +18,7 @@ import {
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { validateControlPlaneBundleIdentity } from "./control-plane-contract.mjs";
-import { buildSequence, parseMetadata } from "./dure-cli-channel-launcher.mjs";
+import { buildSequence, executableBits, parseMetadata } from "./dure-cli-channel-launcher.mjs";
 import { comparePackageVersions } from "./package-version.mjs";
 import { validateOrchestrationPayloadIdentity } from "./orchestration-integration.mjs";
 import {
@@ -60,7 +60,7 @@ function restoreExecutableBits(sourcePath, targetPath) {
     throw new Error("Dure CLI payload contains an unsupported entry");
   }
   const target = lstatSync(targetPath);
-  const desiredMode = (target.mode & ~0o111) | (source.mode & 0o111);
+  const desiredMode = (target.mode & ~0o111) | executableBits(source.mode);
   if (desiredMode !== target.mode) chmodSync(targetPath, desiredMode);
 }
 
@@ -411,7 +411,7 @@ export function promoteDureCli({
         verbatimSymlinks: true,
       });
       // cpSync applies the caller's umask to new files. The artifact identity
-      // includes every executable bit, including dependency entrypoints.
+      // includes which files are executable, dependency entrypoints too.
       restoreExecutableBits(prepared.source, stagedVersion);
       renameSync(stagedVersion, versionDirectory);
       rmdirSync(temporaryRoot);

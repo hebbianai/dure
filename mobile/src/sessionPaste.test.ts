@@ -77,6 +77,13 @@ function pointer(node: HTMLElement, type: string, y = 200) {
 	);
 }
 
+it("names the session its keys and commands go to", () => {
+	const { session_id, terminal_epoch } = createHomeFixture().hubs[0].sessions[0];
+	expect(screen().node.dataset.opened).toBe(
+		JSON.stringify([session_id, terminal_epoch]),
+	);
+});
+
 describe("mobile terminal paste", () => {
 	it("offers Paste after a stationary hold and only reads on selection", () => {
 		vi.useFakeTimers();

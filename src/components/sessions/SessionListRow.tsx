@@ -50,7 +50,9 @@ export function SessionStatusBadge({
 			variant="secondary"
 			size="sm"
 			className={cn(
-				"h-auto shrink-0 border-0 bg-transparent p-0 text-meta leading-none font-normal",
+				// Bare words, without a chip around them: the chip's rounded clip
+				// would cut a first letter that hangs below the line (p, g).
+				"h-auto shrink-0 overflow-visible border-0 bg-transparent p-0 text-meta leading-none font-normal dark:bg-transparent",
 				STATUS_TONE[tone],
 			)}
 		>

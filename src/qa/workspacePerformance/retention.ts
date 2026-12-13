@@ -84,11 +84,11 @@ const RETENTION_PROFILE_NAMES = Object.keys(retentionProfiles) as Array<
 const pause = (ms: number) =>
 	new Promise<void>((resolve) => setTimeout(resolve, ms));
 
-async function waitFor(description: string, ready: () => boolean) {
+export async function waitFor(description: string, ready: () => boolean) {
 	const deadline = performance.now() + 30_000;
 	while (!ready()) {
 		if (performance.now() >= deadline)
-			throw new Error(`retention: ${description}`);
+			throw new Error(`workspace performance: ${description}`);
 		await pause(50);
 	}
 }

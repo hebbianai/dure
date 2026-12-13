@@ -707,6 +707,47 @@ describe("AgentPendingRequestCard", () => {
 		}).parentElement;
 		expect(actions?.className).toContain("flex-wrap");
 	});
+
+	it("says an aside on the way to the answers, which stay together, and is as before without one", () => {
+		const aside = "Only the file is shown. The change is in the terminal.";
+		const card = (props: { aside?: string; permissionDecisions?: [] }) => (
+			<AgentPendingRequestCard
+				pending={pending("permission", {
+					toolName: "Write",
+					presentation: { title: "Allow Write?", description: "/tmp/a.ts" },
+				})}
+				busy={false}
+				onAnswer={vi.fn()}
+				{...props}
+			/>
+		);
+		const answer = (name: "allow" | "deny") =>
+			screen.getByRole("button", { name: t(`agents.chat.${name}`) });
+		const view = render(card({}));
+		const plain = answer("allow").parentElement as HTMLElement;
+		expect(plain.className).toBe("mt-3 flex flex-wrap justify-end gap-2");
+		expect(plain.querySelector("p")).toBeNull();
+
+		view.rerender(card({ aside }));
+		const line = screen.getByText(aside);
+		expect(line.tagName).toBe("P");
+		// Read before either answer, and wrapped apart from them as one group.
+		for (const name of ["deny", "allow"] as const) {
+			expect(
+				line.compareDocumentPosition(answer(name)) &
+					Node.DOCUMENT_POSITION_FOLLOWING,
+			).toBeTruthy();
+		}
+		const answers = answer("allow").parentElement as HTMLElement;
+		expect(answer("deny").parentElement).toBe(answers);
+		expect(answers.className).toBe("flex flex-wrap justify-end gap-2");
+		expect(line.nextElementSibling).toBe(answers);
+		expect(line.parentElement?.className).toContain("flex-wrap");
+
+		// It stands beside answers: a card without any says where it is answered.
+		view.rerender(card({ aside, permissionDecisions: [] }));
+		expect(screen.queryByText(aside)).toBeNull();
+	});
 });
 
 describe("how long Allow holds", () => {
