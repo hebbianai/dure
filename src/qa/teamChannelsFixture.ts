@@ -37,6 +37,9 @@ export type TeamChannelsScenario =
 	| "host-restored"
 	| "host-restored-owner"
 	| "host-restored-unknown"
+	| "host-restored-shorter"
+	| "host-restored-many"
+	| "host-restored-ended"
 	| "owner"
 	| "unsent";
 
@@ -611,6 +614,9 @@ export function teamChannelsScenario(value: string | null): TeamChannelsScenario
 		value === "host-restored" ||
 		value === "host-restored-owner" ||
 		value === "host-restored-unknown" ||
+		value === "host-restored-shorter" ||
+		value === "host-restored-many" ||
+		value === "host-restored-ended" ||
 		value === "owner" ||
 		value === "unsent"
 		? value
@@ -658,27 +664,39 @@ function memoryFixture(prompt: boolean): Written {
 	};
 }
 
-/** "few", where the host was restored from an earlier copy (#1402): what it
- * lost, while this app gives it back and who is in may be out of date; or
- * that this app can't tell what it lost. */
-function restoredFixture(what: "lost" | "unknown", owner = false): Written {
+/** "few", where the host was restored from an earlier copy (#1402), as each
+ * case comes: it took another history, and these changes it lost are told
+ * (`lost`, `many`); it is a shorter copy, given back what it lost while who
+ * is in may be out of date (`shorter`); this app can't tell (`unknown`); or
+ * it has it all again (`ended`). */
+function restoredFixture(what: "lost" | "many" | "shorter" | "unknown" | "ended", owner = false): Written {
 	const fixture = fewFixture();
 	const open = fixture.start?.organization;
 	const named = (id: string) => {
 		const one = PEOPLE.find((each) => each.id === id);
 		return { principal: id, handle: one?.handle ?? id, ...(one ? { name: one.name } : {}) };
 	};
-	const restored: TeamRestored =
+	const lost: TeamRestored["lost"] = [
+		{ kind: "removal", person: named("p-theo"), by: named(VIEWER), action: "remove" },
+		{ kind: "admission", person: named("p-ana"), by: named("p-ray"), action: "invite" },
+		{ kind: "leave", person: named("p-ray") },
+	];
+	const more: TeamRestored["lost"] = ["Jo", "Kai", "Lee", "Max", "Noa", "Oli", "Pia", "Rae"].map((name) => ({
+		kind: "admission",
+		person: { principal: `p-${name.toLowerCase()}`, handle: name.toLowerCase(), name },
+		by: named(VIEWER),
+		action: "invite",
+	}));
+	const restored: TeamRestored | undefined =
 		what === "lost"
-			? {
-					lost: [
-						{ kind: "removal", person: named("p-theo"), by: named(VIEWER), action: "remove" },
-						{ kind: "admission", person: named("p-ana"), by: named("p-ray"), action: "invite" },
-						{ kind: "leave", person: named("p-ray") },
-					],
-					sending: true,
-				}
-			: { lost: [], cannotTell: true };
+			? { lost }
+			: what === "many"
+				? { lost: [...lost, ...more] }
+				: what === "shorter"
+					? { lost: [], sending: true }
+					: what === "unknown"
+						? { lost: [], cannotTell: true }
+						: undefined;
 	return {
 		...fixture,
 		snapshot: {
@@ -687,9 +705,8 @@ function restoredFixture(what: "lost" | "unknown", owner = false): Written {
 				organization.id === open
 					? {
 							...organization,
-							membershipConflict: true as const,
-							restored,
-							peopleOutOfDate: true as const,
+							...(restored ? { membershipConflict: true as const, restored } : { restoreEnded: true as const }),
+							...(what === "shorter" || what === "unknown" ? { peopleOutOfDate: true as const } : {}),
 							...(owner ? { owner: true as const } : {}),
 						}
 					: organization,
@@ -846,6 +863,12 @@ function written(scenario: TeamChannelsScenario): Written {
 			return restoredFixture("lost", true);
 		case "host-restored-unknown":
 			return restoredFixture("unknown");
+		case "host-restored-shorter":
+			return restoredFixture("shorter");
+		case "host-restored-many":
+			return restoredFixture("many", true);
+		case "host-restored-ended":
+			return restoredFixture("ended");
 		case "unsent":
 			return unsentFixture();
 		case "owner":

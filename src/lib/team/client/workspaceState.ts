@@ -74,6 +74,9 @@ export interface WorkspaceState {
 	/** `people` come from the log this app kept while the host is behind:
 	 * they may be out of date. */
 	peopleOutOfDate?: true;
+	/** A host that went back has what it lost again: what was told of it is
+	 * told no more. Until another notice comes. */
+	restoreEnded?: true;
 	/** The conversations the host tells of, or told of, as another place
 	 * than this app holds them as. */
 	placeConflicts: PlaceConflicts;
@@ -260,6 +263,11 @@ function answerOnto(
 						// Each answer says how it is now.
 						restored: answer.restored,
 						peopleOutOfDate: answer.outOfDate,
+						restoreEnded: answer.restored
+							? undefined
+							: state.restored
+								? true
+								: state.restoreEnded,
 					}
 				: state;
 		case "channel_members": {

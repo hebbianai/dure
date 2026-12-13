@@ -93,6 +93,7 @@ export function channelsSnapshot(
 				listed,
 				restored,
 				peopleOutOfDate,
+				restoreEnded,
 			}: WorkspaceState) => {
 				const reader = people.get(workspace.principal);
 				// Before the log says it, or where the host shows another one:
@@ -110,6 +111,7 @@ export function channelsSnapshot(
 					...(leftOut ? { leftOut: true as const } : {}),
 					...(restored ? { restored } : {}),
 					...(peopleOutOfDate ? { peopleOutOfDate } : {}),
+					...(restoreEnded ? { restoreEnded } : {}),
 				};
 			},
 		),

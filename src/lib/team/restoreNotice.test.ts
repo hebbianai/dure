@@ -3,6 +3,8 @@ import {
 	byLabel,
 	lostLines,
 	personLabel,
+	restoreStatus,
+	shownRestore,
 	tellsAnOwnerCan,
 } from "@/lib/team/restoreNotice";
 import type { TeamRestored } from "@/lib/team/teamModel";
@@ -64,5 +66,32 @@ describe("the restore notice", () => {
 			tellsAnOwnerCan({ lost: [{ kind: "leave", person: bo }] }, false),
 		).toBe(false);
 		expect(tellsAnOwnerCan({ lost: [], cannotTell: true }, false)).toBe(false);
+	});
+
+	it("shows what was not put away on this device, the changes with an action first, and what puts it all away", () => {
+		const all = shownRestore({ ...restored, sending: true }, true, []);
+		expect(all?.lines.map((line) => line.id)).toEqual(["removal:prn-bo", "admission:prn-ada", "leave:prn-bo"]);
+		expect(all?.ids).toEqual(["removal:prn-bo", "admission:prn-ada", "leave:prn-bo", "status:sending"]);
+		// Put away for these very changes: nothing shows, until a new one.
+		expect(shownRestore({ ...restored, sending: true }, true, all?.ids ?? [])).toBeUndefined();
+		const another = { kind: "leave" as const, person: { principal: "prn-cy", handle: "cy" } };
+		expect(
+			shownRestore({ lost: [...restored.lost, another] }, true, all?.ids ?? [])?.lines.map((line) => line.id),
+		).toEqual(["leave:prn-cy"]);
+		// One change an owner kept as it is leaves the list alone.
+		expect(shownRestore(restored, true, ["removal:prn-bo"])?.lines.map((line) => line.id)).toEqual([
+			"admission:prn-ada",
+			"leave:prn-bo",
+		]);
+	});
+
+	it("says where things stand in one sentence: what is given back, and that who is in may be out of date until then", () => {
+		const sending = shownRestore({ lost: [], sending: true }, false, []);
+		const unknown = shownRestore({ lost: [], cannotTell: true }, false, []);
+		if (!sending || !unknown) throw new Error("nothing shown");
+		expect(restoreStatus(sending, true)).toBe("team.restore.sendingOutOfDate");
+		expect(restoreStatus(sending, false)).toBe("team.restore.sending");
+		expect(restoreStatus(unknown, true)).toBe("team.restore.outOfDate");
+		expect(restoreStatus(unknown, false)).toBeUndefined();
 	});
 });

@@ -1019,7 +1019,7 @@ describe("the Channels view", () => {
 		});
 		// Only its heading is a live region; the rest is read where it is.
 		expect(said()).toEqual([t("team.restore.heading")]);
-		expect(screen.getByText(t("team.restore.leave", { person: "@bo" }))).toBeTruthy();
+		expect(screen.getByRole("button", { name: t("team.restore.changes.one") })).toBeTruthy();
 		expect(screen.queryByText(t("team.host.members"))).toBeNull();
 	});
 

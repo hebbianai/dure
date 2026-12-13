@@ -1443,6 +1443,7 @@ describe("a host that shows something else than this app held", () => {
 	it("reads who is in again now and then while it says it gives the host what it lost, and no more once it doesn't", async () => {
 		const host = createFakeTeamHost(seed());
 		let sending = true;
+		let restoredNow = true;
 		let peopleReads = 0;
 		const client: TeamClient = {
 			...host.client,
@@ -1450,7 +1451,9 @@ describe("a host that shows something else than this app held", () => {
 				const answer = await host.client.query(organization, query);
 				if (!("answer" in answer) || answer.answer !== "people") return answer;
 				peopleReads += 1;
-				return { ...answer, restored: { lost: [], cannotTell: true, ...(sending ? { sending: true } : {}) } };
+				return restoredNow
+					? { ...answer, restored: { lost: [], cannotTell: true, ...(sending ? { sending: true } : {}) } }
+					: answer;
 			},
 		};
 		const store = createTeamClientStore(client, {
@@ -1468,6 +1471,12 @@ describe("a host that shows something else than this app held", () => {
 		const after = peopleReads;
 		await new Promise((done) => setTimeout(done, 60));
 		expect(peopleReads).toBe(after);
+		expect(organization().restoreEnded).toBeUndefined();
+		// The host has it all again: the notice ends, said once.
+		restoredNow = false;
+		host.admit("org-studio", { kind: "person", id: "prn-zoe", name: "Zoe", handle: "zoe" });
+		await vi.waitFor(() => expect(organization().restoreEnded).toBe(true));
+		expect(organization().restored).toBeUndefined();
 		store.stop();
 	});
 });

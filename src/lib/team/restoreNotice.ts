@@ -57,6 +57,53 @@ export function lostLines(
 	}));
 }
 
+/** What a notice that is not a lost change is put away by. */
+const CANNOT_TELL = "status:cannot-tell";
+const SENDING = "status:sending";
+
+/** What a restore notice shows on this device: the lost changes and the
+ * states it tells of that were not put away here, the lines with an action
+ * first. Nothing where all of it was put away. */
+export interface ShownRestore {
+	lines: LostLine[];
+	cannotTell: boolean;
+	sending: boolean;
+	/** Everything it tells of now, by what puts each away. */
+	ids: string[];
+}
+
+export function shownRestore(
+	restored: TeamRestored,
+	manages: boolean,
+	putAway: readonly string[],
+): ShownRestore | undefined {
+	const away = new Set(putAway);
+	const all = lostLines(restored, manages);
+	const lines = all.filter((line) => !away.has(line.id));
+	const ordered = [
+		...lines.filter((line) => line.action),
+		...lines.filter((line) => !line.action),
+	];
+	const cannotTell = restored.cannotTell === true && !away.has(CANNOT_TELL);
+	const sending = restored.sending === true && !away.has(SENDING);
+	if (!ordered.length && !cannotTell && !sending) return undefined;
+	const ids = [
+		...all.map((line) => line.id),
+		...(restored.cannotTell ? [CANNOT_TELL] : []),
+		...(restored.sending ? [SENDING] : []),
+	];
+	return { lines: ordered, cannotTell, sending, ids };
+}
+
+/** The one sentence under the heading that says where things stand: what
+ * this app gives the host, and that who is in may be out of date until then;
+ * never after the lost changes, which are another history's and are never
+ * what is given. */
+export function restoreStatus(shown: ShownRestore, outOfDate: boolean): string | undefined {
+	if (shown.sending) return outOfDate ? "team.restore.sendingOutOfDate" : "team.restore.sending";
+	return outOfDate ? "team.restore.outOfDate" : undefined;
+}
+
 /** Whether someone who is no owner is told that an owner can make the
  * changes again: only where some could be. */
 export function tellsAnOwnerCan(

@@ -70,6 +70,8 @@ interface TeamOrganization {
 	/** Who is in comes from the log this app kept while the host is behind:
 	 * it may be out of date. */
 	peopleOutOfDate?: true;
+	/** The host has what it lost again: the notice says so, once. */
+	restoreEnded?: true;
 }
 
 /** Someone a lost change names, by the display name and handle of the entry
