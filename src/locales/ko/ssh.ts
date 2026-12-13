@@ -54,7 +54,7 @@ export const ssh: Record<string, string> = {
 	"ssh.refusal.host": "‘{name}’",
 	"ssh.refusal.jumpHost": "‘{name}’(점프 호스트)",
 	"ssh.refusal.keepKeys": "SSH 설정에 이 서버의 known_hosts 파일이 없어 수락한 키가 저장되지 않습니다. UserKnownHostsFile의 맨 앞에 실제 파일을 지정하세요.",
-	"ssh.refusal.knownHostsCommand": "{name} 서버는 SSH 설정의 KnownHostsCommand를 통해서만 신뢰되어 있는데, Dure는 이 명령을 실행하지 않습니다.",
+	"ssh.refusal.knownHostsCommand": "이 컴퓨터에 {name} 서버의 신뢰된 키가 없고, Dure는 SSH 설정의 KnownHostsCommand를 실행하지 않습니다.",
 	"ssh.refusal.notKept": "이 컴퓨터에 {name} 서버의 신뢰된 키가 없어 로그인하지 않았습니다.",
 	"ssh.refusal.revoked": "이 컴퓨터에 있는 {name} 서버의 키가 모두 폐기된 것으로 표시되어 로그인하지 않았습니다.",
 	"ssh.refusal.unknown": "이 컴퓨터에 {name} 서버의 신뢰된 키가 없어 로그인하지 않았습니다.",

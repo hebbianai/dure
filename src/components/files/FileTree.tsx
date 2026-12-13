@@ -56,7 +56,7 @@ import {
 } from "@/lib/files/externalFileDrop";
 import { describeFileTreeFileDropError } from "@/lib/files/fileTreeFileDrop";
 import { publishFileDeletion } from "@/lib/files/fileDeletionEvents";
-import { sshFailureText } from "@/lib/ssh/sshHostRefusal";
+import { isSshRefusal, sshFailureText } from "@/lib/ssh/sshHostRefusal";
 import { showErrorToast, showToast } from "@/lib/toast";
 
 interface Ctx {
@@ -461,7 +461,9 @@ export function FileTree({
       } catch (dropError) {
         showErrorToast(
           t("sidebar.fileTree.addFiles.failed", {
-            error: describeFileTreeFileDropError(dropError, t),
+            error: isSshRefusal(dropError)
+              ? await sshFailureText(dropError)
+              : describeFileTreeFileDropError(dropError, t),
           }),
         );
       } finally {

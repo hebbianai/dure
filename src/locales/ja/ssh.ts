@@ -54,7 +54,7 @@ export const ssh: Record<string, string> = {
 	"ssh.refusal.host": "「{name}」",
 	"ssh.refusal.jumpHost": "「{name}」(踏み台ホスト)",
 	"ssh.refusal.keepKeys": "SSH 設定にこのサーバーの known_hosts ファイルがないため、受け入れたキーが保存されません。UserKnownHostsFile の先頭に実際のファイルを指定してください。",
-	"ssh.refusal.knownHostsCommand": "{name} は SSH 設定の KnownHostsCommand を通じてのみ信頼されていますが、Dure はこのコマンドを実行しません。",
+	"ssh.refusal.knownHostsCommand": "このコンピュータには {name} の信頼済みキーがなく、Dure は SSH 設定の KnownHostsCommand を実行しません。",
 	"ssh.refusal.notKept": "このコンピュータには {name} の信頼済みキーがないため、ログインしませんでした。",
 	"ssh.refusal.revoked": "このコンピュータにある {name} のキーはすべて失効済みになっているため、ログインしませんでした。",
 	"ssh.refusal.unknown": "このコンピュータには {name} の信頼済みキーがないため、ログインしませんでした。",

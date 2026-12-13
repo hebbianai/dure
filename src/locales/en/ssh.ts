@@ -54,7 +54,7 @@ export const sshEnglishTranslations: Record<string, string> = {
 	"ssh.refusal.host": "“{name}”",
 	"ssh.refusal.jumpHost": "“{name}” (jump host)",
 	"ssh.refusal.keepKeys": "The SSH config keeps no known_hosts file for it, so an accepted key would be forgotten. Put a real file first in its UserKnownHostsFile.",
-	"ssh.refusal.knownHostsCommand": "{name} is trusted only through the SSH config's KnownHostsCommand, which Dure doesn't run.",
+	"ssh.refusal.knownHostsCommand": "This computer has no trusted key for {name}, and Dure doesn't run the KnownHostsCommand in the SSH config.",
 	"ssh.refusal.notKept": "This computer has no trusted key for {name}, so Dure didn't log in.",
 	"ssh.refusal.revoked": "Every key this computer has for {name} is marked as revoked, so Dure didn't log in.",
 	"ssh.refusal.unknown": "This computer has no trusted key for {name}, so Dure didn't log in.",

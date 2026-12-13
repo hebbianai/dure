@@ -96,10 +96,27 @@ mod tests {
                 "name": "gate", "jumpHost": true, "reason": "unknown", "connect": "ssh -- gate",
             })
         );
-        let revoked = HostRefusal { reason: Reason::Revoked, ..unknown("db") };
-        assert_eq!(
-            serde_json::to_value(revoked).unwrap(),
-            serde_json::json!({ "name": "db", "jumpHost": false, "reason": "revoked" })
-        );
+        let connect = || "ssh -- db".to_string();
+        for (reason, parts) in [
+            (
+                Reason::CertificateAuthority { connect: connect() },
+                serde_json::json!({ "reason": "certificateAuthority", "connect": "ssh -- db" }),
+            ),
+            (
+                Reason::KnownHostsCommand { connect: connect() },
+                serde_json::json!({ "reason": "knownHostsCommand", "connect": "ssh -- db" }),
+            ),
+            (
+                Reason::NotKept { connect: connect() },
+                serde_json::json!({ "reason": "notKept", "connect": "ssh -- db" }),
+            ),
+            (Reason::Revoked, serde_json::json!({ "reason": "revoked" })),
+            (
+                Reason::Unreadable { detail: "no file".into() },
+                serde_json::json!({ "reason": "unreadable", "detail": "no file" }),
+            ),
+        ] {
+            assert_eq!(serde_json::to_value(reason).unwrap(), parts);
+        }
     }
 }

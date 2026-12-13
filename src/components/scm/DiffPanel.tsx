@@ -35,7 +35,6 @@ import { SplitDiffView } from "@/components/scm/SplitDiffView";
 import { usePaneFirstReveal } from "@/components/workspace/usePaneFirstReveal";
 import { LoadingStatus, PanelStatus } from "@/components/common/PanelStatus";
 import { GitFailureScreen } from "@/components/scm/GitFailureNote";
-import { SshFailure } from "@/components/ssh/SshRefusalNotice";
 import { IconButton } from "@/components/ui/icon-button";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
@@ -337,11 +336,9 @@ export function DiffPanel(props: IDockviewPanelProps<DiffReviewPanelParams>) {
       </div>
 
       {error && (
-        <SshFailure error={error} className="max-w-none shrink-0 border-b px-3 py-2">
-          <pre className="shrink-0 overflow-auto border-b px-3 py-2 font-mono text-[11px] whitespace-pre-wrap text-destructive">
-            {error}
-          </pre>
-        </SshFailure>
+        <pre className="shrink-0 overflow-auto border-b px-3 py-2 font-mono text-[11px] whitespace-pre-wrap text-destructive">
+          {error}
+        </pre>
       )}
 
       {stat === undefined ? (

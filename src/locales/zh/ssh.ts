@@ -54,7 +54,7 @@ export const ssh: Record<string, string> = {
 	"ssh.refusal.host": "“{name}”",
 	"ssh.refusal.jumpHost": "“{name}”（跳板机）",
 	"ssh.refusal.keepKeys": "SSH 配置没有为它保留 known_hosts 文件，接受的密钥不会被保存。请在 UserKnownHostsFile 的最前面指定一个实际文件。",
-	"ssh.refusal.knownHostsCommand": "{name} 仅通过 SSH 配置中的 KnownHostsCommand 受信任，而 Dure 不会运行该命令。",
+	"ssh.refusal.knownHostsCommand": "这台电脑上没有 {name} 的受信任密钥，而 Dure 不会运行 SSH 配置中的 KnownHostsCommand。",
 	"ssh.refusal.notKept": "这台电脑上没有 {name} 的受信任密钥，因此 Dure 没有登录。",
 	"ssh.refusal.revoked": "这台电脑上 {name} 的所有密钥都被标记为已吊销，因此 Dure 没有登录。",
 	"ssh.refusal.unknown": "这台电脑上没有 {name} 的受信任密钥，因此 Dure 没有登录。",

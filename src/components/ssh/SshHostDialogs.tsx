@@ -444,7 +444,12 @@ export function AddRemoteProjectDialog({
   const [isRepo, setIsRepo] = useState(false);
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<{ operation: "browse" | "open"; message: string } | null>(null);
+  const [error, setError] = useState<{
+    operation: "browse" | "open";
+    message: string;
+    /** Asks for the same folder again, not for the last one that loaded. */
+    retry?: () => void;
+  } | null>(null);
   const [history, setHistory] = useState<string[]>([]); // 방문 이력 (뒤로가기)
 
   const request = useRef(0);
@@ -468,7 +473,7 @@ export function AddRemoteProjectDialog({
       setFiles(entries.filter((entry) => !entry.isDir).map((entry) => entry.name));
     } catch (e) {
       if (generation !== request.current) return;
-      setError({ operation: "browse", message: String(e) });
+      setError({ operation: "browse", message: String(e), retry: () => void browse(target, syncInput) });
       setDirs([]);
       setFiles([]);
     } finally {
@@ -650,7 +655,7 @@ export function AddRemoteProjectDialog({
           {error && (
             <SshFailure
               error={error.message}
-              onRetry={error.operation === "browse" ? () => void browse(path || undefined, false) : undefined}
+              onRetry={error.retry}
               className="max-w-none"
             >
               <ErrorText className="break-all">{error.message}</ErrorText>
