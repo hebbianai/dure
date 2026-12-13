@@ -64,7 +64,8 @@ const REMOTE_METADATA_SCRIPT: &str = r##"import json,os,re,sys,urllib.parse
 home=os.path.expanduser("~")
 WINDOW=1024*1024; PROMPT_WINDOW=8*1024*1024; INDEX_WINDOW=8*1024*1024
 safe_id=re.compile(r"^[A-Za-z0-9._:+-]{1,256}$")
-CODEX_TEXT_PARTS=__CODEX_TEXT_PARTS__; CODEX_CONTEXT_PREFIXES=__CODEX_CONTEXT_PREFIXES__; CLAUDE_CONTEXT_PREFIXES=__CLAUDE_CONTEXT_PREFIXES__; CLAUDE_WRITTEN_FLAGS=__CLAUDE_WRITTEN_FLAGS__; CLAUDE_WRITTEN_ORIGINS=__CLAUDE_WRITTEN_ORIGINS__; CLAUDE_COMMAND_OPENINGS=__CLAUDE_COMMAND_OPENINGS__
+CODEX_TEXT_PARTS=__CODEX_TEXT_PARTS__; CODEX_CONTEXT_PREFIXES=__CODEX_CONTEXT_PREFIXES__; CLAUDE_CONTEXT_PREFIXES=__CLAUDE_CONTEXT_PREFIXES__; CLAUDE_WRITTEN_FLAGS=__CLAUDE_WRITTEN_FLAGS__; CLAUDE_WRITTEN_ORIGINS=__CLAUDE_WRITTEN_ORIGINS__
+CLAUDE_COMMAND_CAVEATS=__CLAUDE_COMMAND_CAVEATS__; CLAUDE_OUTPUT_TAGS=__CLAUDE_OUTPUT_TAGS__
 def user_text(value):
   message=value.get("message")
   content=message.get("content") if isinstance(message,dict) else None
@@ -76,8 +77,21 @@ def user_text(value):
 def claude_written_record(value):
   origin=value.get("origin")
   return any(value.get(flag) is True for flag in CLAUDE_WRITTEN_FLAGS) or (isinstance(origin,dict) and origin.get("kind") in CLAUDE_WRITTEN_ORIGINS)
+def claude_output(text):
+  rest=text.strip(); tags=list(CLAUDE_OUTPUT_TAGS)
+  while rest:
+    tag=next((tag for tag in tags if rest.startswith("<"+tag+">")),None)
+    end=-1 if tag is None else rest.find("</"+tag+">")
+    if end<0: return False
+    tags.remove(tag); rest=rest[end+len(tag)+3:].lstrip()
+  return len(tags)<len(CLAUDE_OUTPUT_TAGS)
 def claude_prompt(value):
-  return user_text(value) if value.get("type")=="user" and not claude_written_record(value) else None
+  text=user_text(value) if value.get("type")=="user" and not claude_written_record(value) else None
+  return None if text is None or claude_output(text) else text
+def claude_command_caveat(value):
+  return value.get("isMeta") is True and (user_text(value) or "").lstrip().startswith(CLAUDE_COMMAND_CAVEATS)
+def claude_ran_command(prompt):
+  return prompt.lstrip().startswith(("<command-name>","<command-message>","<bash-input>"))
 def codex_content_text(value):
   if isinstance(value,str): return value if value.strip() else None
   if isinstance(value,list):
@@ -135,19 +149,21 @@ def file_activity(provider,cid,path):
       if not isinstance(payload,dict) or header.get("type")!="session_meta" or payload.get("id")!=cid: return None
     tail=window(handle,max(size-PROMPT_WINDOW,0),PROMPT_WINDOW) if size>WINDOW else prefix
   if tail is None: return None
-  activity=None; prompts=[]; asked=0
+  activity=None; prompts=[]
   for line in reversed(tail.split("\n")):
     try: value=json.loads(line)
     except Exception: continue
     if not isinstance(value,dict): continue
+    if provider=="claude" and claude_command_caveat(value):
+      if prompts and claude_ran_command(prompts[-1]): prompts.pop()
+      continue
     stamp=activity_timestamp(provider,value)
     if stamp is None: continue
     if activity is None: activity=stamp
     prompt=codex_user_text(value) if provider=="codex" else claude_prompt(value)
     if prompt is not None and prompt.strip():
       prompts.append(prompt[:4096])
-      asked+=provider!="claude" or not prompt.lstrip().startswith(CLAUDE_COMMAND_OPENINGS)
-      if asked==8 or len(prompts)==40: break
+      if len(prompts)==8: break
   prompts.reverse()
   return {"title":None,"activityAt":activity,"recentPrompts":prompts}
 titles={}
@@ -515,12 +531,12 @@ mod tests {
 
     /// The same transcripts read the same here and on the host: the context
     /// a provider wrote after the person's last message is neither activity
-    /// nor a prompt, and neither a record it marks as its own nor a command
-    /// it runs itself is one, however many follow, on either side.
+    /// nor a prompt. Neither is a record it marks as its own, nor a command
+    /// below its caveat with what that printed, however many follow.
     #[tokio::test]
     async fn local_and_remote_readers_agree_on_what_a_provider_wrote_itself() {
         use dure_provider_profile::transcript::{
-            context_injection_prefixes, CLAUDE_COMMAND_OPENINGS, CLAUDE_WRITTEN_FLAGS,
+            context_injection_prefixes, CLAUDE_OUTPUT_TAGS, CLAUDE_WRITTEN_FLAGS,
             CLAUDE_WRITTEN_ORIGINS,
         };
         use serde_json::json;
@@ -534,22 +550,27 @@ mod tests {
             .join(claude_project_key(cwd))
             .join("thread.jsonl");
         fs::create_dir_all(claude.parent().unwrap()).unwrap();
-        let marked = |mark: &str, value: serde_json::Value| {
-            let mut record = user("2026-09-11T00:00:30Z", "Claude Code wrote this");
+        let marked = |mark: &str, value: serde_json::Value, text: &str| {
+            let mut record = user("2026-09-11T00:00:30Z", text);
             record[mark] = value;
             record
         };
-        let records = [user("2026-09-11T00:00:00Z", "Fix the menu")]
+        let records = [
+            user("2026-09-11T00:00:00Z", "<command-message>ship</command-message>\n<command-name>/ship</command-name>\n<command-args>2.4</command-args>"),
+            user("2026-09-11T00:00:00Z", "Fix the menu"),
+        ]
         .into_iter()
-        .chain(CLAUDE_WRITTEN_FLAGS.iter().map(|flag| marked(flag, json!(true))))
+        .chain(CLAUDE_WRITTEN_FLAGS.iter().map(|flag| marked(flag, json!(true), "Claude Code wrote this")))
         .chain(
             CLAUDE_WRITTEN_ORIGINS
                 .iter()
-                .map(|origin| marked("origin", json!({"kind": origin}))),
+                .map(|origin| marked("origin", json!({"kind": origin}), "Claude Code wrote this")),
         )
-        .chain(CLAUDE_COMMAND_OPENINGS.iter().cycle().take(12).map(|opening| {
-            user("2026-09-11T00:00:30Z", &format!("{opening}/compact{}", opening.replace('<', "</")))
-        }))
+        .chain(CLAUDE_OUTPUT_TAGS.iter().cycle().take(12).flat_map(|tag| [
+            marked("isMeta", json!(true), "<local-command-caveat>Not a request.</local-command-caveat>"),
+            user("2026-09-11T00:00:30Z", "<command-name>/model</command-name>\n<command-args>opus</command-args>"),
+            user("2026-09-11T00:00:30Z", &format!("<{tag}>\u{1b}[2mDone</{tag}>")),
+        ]))
         .chain([
             json!({"type": "assistant", "timestamp": "2026-09-11T00:01:00Z", "message": {"content": "Done"}}),
         ])
@@ -617,11 +638,13 @@ mod tests {
             );
             let mut remote = serde_json::to_value(remote).unwrap();
             remote.as_object_mut().unwrap().remove("observed");
-            assert_eq!(
-                remote["recentPrompts"],
-                json!([{"role": "user", "text": "Fix the menu"}]),
-                "{provider}"
-            );
+            let prompts = remote["recentPrompts"].as_array().unwrap();
+            let asked: Vec<_> = prompts.iter().map(|prompt| prompt["text"].as_str().unwrap()).collect();
+            let expected: &[&str] = match provider {
+                "claude" => &["/ship 2.4", "Fix the menu"],
+                _ => &["Fix the menu"],
+            };
+            assert_eq!(asked, expected, "{provider}");
             assert_eq!(serde_json::to_value(local).unwrap(), remote, "{provider}");
         }
     }

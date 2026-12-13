@@ -32,8 +32,8 @@ pub use accounts::{
     newest_conversation_file, read_newest,
 };
 pub use backend_page::{BackendActivityPage, ConversationRecord, Prepended};
-pub use claude_local_command::CLAUDE_COMMAND_OPENINGS;
-use claude_local_command::{ClaudeLocalCommand, Recorded, claude_local_command};
+pub use claude_local_command::CLAUDE_OUTPUT_TAGS;
+use claude_local_command::{ClaudeLocalCommand, claude_cut_command, claude_local_command};
 use claude_pasted_content::{claude_cut_pasted_text, claude_pasted_text};
 pub use claude_project::claude_project_key;
 use conversation_summary::{CLAUDE_SUMMARY_FLAG, conversation_summary};
@@ -148,22 +148,18 @@ impl ProviderTranscriptEntry {
         )
     }
 
-    /// [`Self::recorded_prompt`] for what an agent was asked to do: a
-    /// command that gives it work reads as the person typed it. `None` for
-    /// one that Claude Code ran itself, such as `/compact`, and for what
-    /// Claude Code wrote without marking its record: what that printed, and
-    /// its marker where the person interrupted a turn.
+    /// [`Self::recorded_prompt`] for a list of what an agent was asked: a
+    /// command reads as the person typed it, and what Claude Code wrote
+    /// itself ([`claude_written_text`]) is none.
     #[must_use]
     pub fn asked(recorded: String) -> Option<Self> {
-        if claude_interrupt_marker(&recorded) {
+        if claude_written_text(&recorded) {
             return None;
         }
-        let sent = match claude_local_command(&recorded, Recorded::Cut) {
-            Some(ClaudeLocalCommand::Asked(line)) => line,
-            Some(ClaudeLocalCommand::Ran(_) | ClaudeLocalCommand::Output) => return None,
-            None => recorded,
-        };
-        Some(Self::recorded_prompt(sent))
+        Some(match claude_cut_command(&recorded) {
+            Some(ClaudeLocalCommand::Input(line)) => Self::recorded_prompt(line),
+            _ => Self::recorded_prompt(recorded),
+        })
     }
 
     /// The entry for a summary the provider wrote. The agent's model wrote
@@ -303,15 +299,19 @@ const CONTEXT_INJECTION_PREFIXES: &[&str] = &[
     "<skills_instructions>",
 ];
 
-/// The note Claude Code writes above a local command's output.
-const CLAUDE_COMMAND_CAVEAT: &str = "Caveat:";
+/// How the note starts that Claude Code writes above a command the person ran
+/// in it, in older versions and since (see [`claude_command_caveat`]).
+pub const CLAUDE_COMMAND_CAVEATS: &[&str] = &["Caveat:", "<local-command-caveat>"];
 
 /// How a user-role record that `provider` wrote itself starts. The readers
 /// that run where a transcript lives (the desktop's remote scripts) are
 /// given this same list, so they tell the person's messages apart alike.
 pub fn context_injection_prefixes(provider: &str) -> impl Iterator<Item = &'static str> {
-    let caveat = (provider == "claude").then_some(CLAUDE_COMMAND_CAVEAT);
-    CONTEXT_INJECTION_PREFIXES.iter().copied().chain(caveat)
+    let caveats: &[&str] = match provider {
+        "claude" => CLAUDE_COMMAND_CAVEATS,
+        _ => &[],
+    };
+    CONTEXT_INJECTION_PREFIXES.iter().chain(caveats).copied()
 }
 
 fn starts_with_any<'a>(text: &str, mut prefixes: impl Iterator<Item = &'a str>) -> bool {
@@ -353,9 +353,35 @@ pub fn claude_written_record(value: &Value) -> bool {
             .is_some_and(|origin| CLAUDE_WRITTEN_ORIGINS.contains(&origin))
 }
 
-/// The marker Claude Code writes where the person interrupted a turn, which
-/// its record does not mark: `[Request interrupted by user]`, or its `… for
-/// tool use]` form.
+/// Whether Claude Code wrote `text`, the whole text of a user record, though
+/// the record does not mark it: what a command printed, or the marker where
+/// the person interrupted a turn.
+#[must_use]
+pub fn claude_written_text(text: &str) -> bool {
+    claude_interrupt_marker(text) || claude_local_command(text) == Some(ClaudeLocalCommand::Output)
+}
+
+/// Whether `value` is the note Claude Code records right before a command
+/// the person ran in it that asks the agent for nothing, such as `/compact`
+/// or `/model`. A command that starts a turn has none before it: `/review`,
+/// the person's own, `/goal` and `/plan` with a task, or shell input.
+#[must_use]
+pub fn claude_command_caveat(value: &Value) -> bool {
+    value.get("isMeta") == Some(&Value::Bool(true))
+        && value
+            .pointer("/message/content")
+            .and_then(text_content)
+            .is_some_and(|text| starts_with_any(&text, CLAUDE_COMMAND_CAVEATS.iter().copied()))
+}
+
+/// Whether `text` is a command the person ran in Claude Code, perhaps cut
+/// short: what a [`claude_command_caveat`] speaks of.
+#[must_use]
+pub fn claude_ran_command(text: &str) -> bool {
+    matches!(claude_cut_command(text), Some(ClaudeLocalCommand::Input(_)))
+}
+
+/// `[Request interrupted by user]`, or its `… for tool use]` form.
 fn claude_interrupt_marker(text: &str) -> bool {
     text.trim()
         .strip_prefix("[Request interrupted by user")
@@ -401,9 +427,9 @@ pub fn claude_turn(value: &Value) -> Option<(ConversationTurnRole, String)> {
     {
         return None;
     }
-    match claude_local_command(&text, Recorded::Whole) {
+    match claude_local_command(&text) {
         // A command the person ran in Claude Code reads as they typed it.
-        Some(ClaudeLocalCommand::Asked(line) | ClaudeLocalCommand::Ran(line)) => Some((role, line)),
+        Some(ClaudeLocalCommand::Input(line)) => Some((role, line)),
         // What it printed, Claude Code wrote, like the records above.
         Some(ClaudeLocalCommand::Output) => None,
         // What the person sent, as they sent it, a paste included.

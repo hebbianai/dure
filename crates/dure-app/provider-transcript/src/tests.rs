@@ -1489,8 +1489,7 @@ fn a_tree_transcript_names_no_newer_cursor() {
 fn every_context_injection_prefix_is_context_for_each_provider_and_the_caveat_only_for_claude() {
     let codex = context_injection_prefixes("codex").collect::<Vec<_>>();
     let claude = context_injection_prefixes("claude").collect::<Vec<_>>();
-    assert_eq!(claude.len(), codex.len() + 1);
-    assert_eq!(claude.last(), Some(&"Caveat:"));
+    assert_eq!(claude, [&codex[..], CLAUDE_COMMAND_CAVEATS].concat());
     for prefix in &codex {
         let text = format!("\n  {prefix} written by the provider");
         assert!(provider_context_injection(&text), "{prefix}");
@@ -1620,4 +1619,53 @@ fn an_inbox_wake_names_its_origin_and_a_persons_message_none() {
     writeln!(file, "{codex}").unwrap();
     let read = activity_from_file(file.path(), "codex", "test").unwrap();
     assert_eq!(read.transcript.entries[0].origin, woken("02cd4ff143f1", 1));
+}
+
+/// What the agent was last asked, from the records Claude Code 2.1.346
+/// writes: it puts its caveat before `/compact`, and none before `/plan` with
+/// a task, which starts a turn.
+#[test]
+fn a_command_reads_as_typed_and_the_caveat_says_it_asks_for_nothing() {
+    let command = |name: &str, args: &str| {
+        format!(
+            "<command-name>{name}</command-name>\n            <command-message>{}</command-message>\n            <command-args>{args}</command-args>",
+            &name[1..]
+        )
+    };
+    let asked =
+        |text: &str| ProviderTranscriptEntry::asked(text.to_owned()).map(|entry| entry.text);
+    assert_eq!(
+        asked(&command("/plan", "Add touch support")).as_deref(),
+        Some("/plan Add touch support")
+    );
+    let long: String = command("/plan", &"step ".repeat(2_000))
+        .chars()
+        .take(4_096)
+        .collect();
+    assert!(asked(&long).unwrap().starts_with("/plan step step"));
+    assert!(claude_ran_command(&long));
+    assert_eq!(asked("[Request interrupted by user]"), None);
+    let printed = "<bash-stdout>1\n2</bash-stdout><bash-stderr></bash-stderr>";
+    assert_eq!(asked(printed), None);
+    assert!(!claude_ran_command(printed));
+    // The person's own text keeps the tags it mentions.
+    for text in [
+        "<bash-stdout> leaks into the list. Fix it",
+        "why is <command-name>/loop</command-name> here?",
+    ] {
+        assert_eq!(asked(text).as_deref(), Some(text));
+        assert!(!claude_ran_command(text));
+    }
+
+    let caveat = serde_json::json!({"type": "user", "isMeta": true, "message": {"content":
+        "<local-command-caveat>The command below was run directly in Claude Code, not sent to you as a request.</local-command-caveat>"}});
+    assert!(claude_command_caveat(&caveat));
+    for (mark, content) in [
+        (true, "Base directory for this skill: /skills/ship"),
+        (false, "Caveat: the menu also closes on a resize"),
+    ] {
+        let record =
+            serde_json::json!({"type": "user", "isMeta": mark, "message": {"content": content}});
+        assert!(!claude_command_caveat(&record), "{content}");
+    }
 }

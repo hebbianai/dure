@@ -2,8 +2,8 @@
 //!
 //! The readers, here and on an SSH host, keep each prompt as the provider
 //! recorded it. The app gets it as the shared transcript reader gives a
-//! message: as it was sent, with a typed origin when Dure wrote it. What
-//! asked the agent for nothing is left out (`ProviderTranscriptEntry::asked`).
+//! message: as it was sent, a command as it was typed, with a typed origin
+//! when Dure wrote it (`ProviderTranscriptEntry::asked`).
 
 use dure_provider_profile::transcript::ProviderTranscriptEntry;
 use serde::Serializer;
@@ -55,23 +55,42 @@ mod tests {
         );
     }
 
-    /// A command that gives the agent work reads as typed. One that Claude
-    /// Code runs itself asks for nothing, so the message before it stays the
-    /// last; nor do its output and the marker of an interrupted turn.
+    /// Claude Code appends a command after its caveat. A read of only what
+    /// was appended sees the command alone, and reads the caveat again.
     #[test]
-    fn only_what_asks_the_agent_for_work_is_a_prompt() {
-        let observed: RemoteMetadata = serde_json::from_value(json!({"recentPrompts": [
-            "<command-message>ship</command-message>\n<command-name>/ship</command-name>\n<command-args>2.4</command-args>",
-            "Fix the flaky test",
-            "[Request interrupted by user]",
-            "<command-name>/compact</command-name>\n            <command-message>compact</command-message>\n            <command-args></command-args>",
-            "<local-command-stdout>\u{1b}[2mCompacted\u{1b}[22m</local-command-stdout>",
-            "<bash-stdout>commit 1\ncommit 2",
-        ]}))
-        .unwrap();
+    fn a_command_below_its_caveat_is_no_prompt_however_the_file_grew() {
+        use std::io::Write;
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("grown.jsonl");
+        let mut file = std::fs::File::create(&path).unwrap();
+        let mut last_prompt_after = |record: serde_json::Value| {
+            let mut record = record;
+            record["type"] = json!("user");
+            record["timestamp"] = json!("2026-12-13T00:00:00Z");
+            writeln!(file, "{record}").unwrap();
+            let metadata = presentation_metadata::file_activity("claude", "grown", &path).unwrap();
+            let prompts = serde_json::to_value(metadata).unwrap()["recentPrompts"].clone();
+            prompts.as_array().unwrap().last().map(|prompt| prompt["text"].clone())
+        };
+        let command = |name: &str, args: &str| {
+            json!({"message": {"content": format!("<command-name>{name}</command-name>\n<command-args>{args}</command-args>")}})
+        };
+        let menu = Some(json!("Fix the menu"));
+        assert_eq!(last_prompt_after(json!({"message": {"content": "Fix the menu"}})), menu);
         assert_eq!(
-            serde_json::to_value(observed).unwrap()["recentPrompts"],
-            json!([{"role": "user", "text": "/ship 2.4"}, {"role": "user", "text": "Fix the flaky test"}])
+            last_prompt_after(json!({"isMeta": true, "message": {"content":
+                "<local-command-caveat>Not a request.</local-command-caveat>"}})),
+            menu
+        );
+        assert_eq!(last_prompt_after(command("/compact", "")), menu);
+        assert_eq!(
+            last_prompt_after(json!({"message": {"content":
+                "<local-command-stdout>\u{1b}[2mCompacted\u{1b}[22m</local-command-stdout>"}})),
+            menu
+        );
+        assert_eq!(
+            last_prompt_after(command("/plan", "Add touch support")),
+            Some(json!("/plan Add touch support"))
         );
     }
 
