@@ -114,6 +114,13 @@ export function renderHomeSessionRow(
 		metadata.append(
 			infoText(row.source.session.lifecycle, false, "session-row__field"),
 		);
+	// An agent whose computer does not report its state leads with the words
+	// its mark is named by: a phone shows no mark's name, and without them
+	// the row read as an agent at rest (#1750).
+	else if (state === "unknown")
+		metadata.append(
+			infoText(t(AGENT_STATUS_MARK.unknown.labelKey), false, "session-row__field"),
+		);
 	// What the agent's recovery does on its own leads the words whatever the
 	// visible fields, in the same quiet type as they, as on the desktop's row.
 	const recovery = view.agent && recoveryText(view.agent, now);

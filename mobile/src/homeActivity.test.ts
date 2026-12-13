@@ -96,8 +96,27 @@ describe("Home live activity", () => {
 			expect(mark?.getAttribute("aria-label")).toBe(t(label));
 		},
 	);
-	it("rests a ready session the desktop says nothing about", () => {
-		expect(badge(draw(undefined))).toBeNull();
+	it("says an agent's state is unavailable when its computer reports none", () => {
+		const lead = draw(undefined);
+		const mark = badge(lead);
+		expect(mark?.dataset.agentTone).toBe("neutral");
+		expect(mark?.getAttribute("aria-label")).toBe(t("agents.status.unknown"));
+		const words = lead.closest(".session-row")?.querySelector(".session-row__meta");
+		expect(words?.firstElementChild?.textContent).toBe(t("agents.status.unknown"));
+	});
+	it("rests a ready shell, which has no state to report", () => {
+		const lead = draw(undefined, true, undefined, { provider_id: "local-shell" });
+		expect(badge(lead)).toBeNull();
+		expect(lead.closest(".session-row")?.textContent).not.toContain(t("agents.status.unknown"));
+	});
+	it("names no state for an agent whose computer is offline: the row is out of reach", () => {
+		const lead = draw(undefined, false);
+		expect(badge(lead)).toBeNull();
+		expect(lead.closest(".session-row")?.textContent).not.toContain(t("agents.status.unknown"));
+	});
+	it("says nothing more of a state its mark names by colour", () => {
+		const row = draw("working").closest(".session-row");
+		expect(row?.textContent).not.toContain(t("common.working"));
 	});
 	it("marks a session its computer lists as exited with the table's exited mark, whatever was said before", () => {
 		const mark = badge(draw("working", true, undefined, { ready: false, lifecycle: "exited" }));

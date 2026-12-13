@@ -225,7 +225,7 @@ export function needsYou(rows: readonly HomeRow[]): NeedsYouCard[] {
  * agent a person is needed for has none: it is in Needs you.
  */
 function hasResultSince(
-	view: Pick<HomeRow, "row" | "need" | "displayState" | "activityAt">,
+	view: Pick<HomeRow, "row" | "need" | "displayState" | "activityAt" | "provider">,
 	sinceMs: number,
 ): boolean {
 	return (
@@ -322,14 +322,22 @@ function reportedDisplayState(
  * The state a row's mark shows: an ended session reads ended even from a
  * computer that went quiet, then what its computer reported, else what the
  * lifecycle alone can say, so a session that is starting or restoring shows
- * that.
+ * that. A running agent that its computer answers for but reports no state
+ * for reads unknown, not resting: its lifecycle cannot tell work from a wait
+ * or a finished turn, and a computer whose desktop is not its hub's screen
+ * reports none (#1750). A plain shell has no state to report, so it reads
+ * its lifecycle.
  */
 export function homeRowDisplayState(
-	view: Pick<HomeRow, "row" | "displayState">,
+	view: Pick<HomeRow, "row" | "displayState" | "provider">,
 ): AgentDisplayState {
 	const lifecycle = lifecycleDisplayState(view.row.source.session.lifecycle);
 	if (lifecycle === "exited") return "exited";
-	return reportedDisplayState(view) ?? lifecycle;
+	const reported = reportedDisplayState(view);
+	if (reported) return reported;
+	const unreported =
+		view.row.source.reachable && lifecycle === "waiting" && view.provider !== undefined;
+	return unreported ? "unknown" : lifecycle;
 }
 
 /** A presentation as this phone reads it: the catalog's display state
