@@ -13,14 +13,14 @@
 //!   and reads them back, and tells the host's silence (a TLS `close_notify`
 //!   before any frame) from a lost connection. It does what an honest client
 //!   never does, so it is not `dure-hub-client`, whose address and pin it
-//!   takes. A member's honest calls move to that client's team calls once
-//!   they exist (K1).
+//!   takes.
 //! - [`host`]: a scripted host. It registers a relay id under a certificate of
 //!   its own and hands each connection, inside TLS, to the script.
-//! - [`HostUnderTest`]: what a scenario needs from the host it checks. The
-//!   [`fake`] host implements it from the contract's text, so the scenarios
-//!   run before the real host (E1) exists; the backend that hosts a team
-//!   organization implements it next.
+//! - [`HostUnderTest`]: what a scenario needs from the host it checks. Two
+//!   implement it. The real backend does in the control plane's
+//!   `tests/team_host.rs`, with members who joined through the real flow. The
+//!   [`fake`] host does here, and breaks one rule at a time to show that the
+//!   scenario for it notices.
 //! - [`scenarios`]: each scenario, returning a [`Report`] of named checks.
 //!
 //! Nothing here reads a team document beyond the names the contract puts on

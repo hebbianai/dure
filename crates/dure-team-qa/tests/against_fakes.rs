@@ -83,7 +83,11 @@ fn the_hostile_member_scenario_sees_a_host_that_gives_a_member_too_much() {
         &[
             (
                 Fault::ServesExistingKinds,
-                hostile_member::EXISTING_KINDS_REFUSED,
+                hostile_member::EXISTING_KINDS_CUT,
+            ),
+            (
+                Fault::SilencesExistingKinds,
+                hostile_member::EXISTING_KINDS_CUT,
             ),
             (
                 Fault::CutsInsteadOfSilence,
