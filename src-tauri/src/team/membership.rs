@@ -34,7 +34,7 @@ use super::lock;
 use super::management::SealedState;
 use super::reading::heard;
 use super::record::{Chain, Joined, Kept, Note, Progress};
-use super::went_back::{start_delay, Compared, Decided, Restored, Sending};
+use super::went_back::{start_delay, Compared, Decided, Give, Restored, Sending};
 
 /// The most entries asked for at a time (D0 9.5 bounds the page).
 const PAGE: usize = 50;
@@ -93,23 +93,42 @@ impl Followed {
         self.sending.as_ref().map_or(0, |sending| sending.decision)
     }
 
-    /// The host has the entries of `decision` through `through` now; or,
-    /// without one, it took another way, and nothing more of it goes.
-    pub(super) fn sent_or_stopped(&mut self, decision: u64, through: Option<u64>) {
-        let Some(sending) = self.sending.as_mut().filter(|s| s.decision == decision) else {
+    fn sending_of(&mut self, decision: u64) -> Option<&mut Sending> {
+        self.sending.as_mut().filter(|s| s.decision == decision)
+    }
+
+    /// The host's log has the entries of `decision` through `seq` now.
+    pub(super) fn held_through(&mut self, decision: u64, seq: u64) {
+        let Some(sending) = self.sending_of(decision) else {
             return;
         };
-        match through {
-            Some(seq) => {
-                while sending
-                    .entries
-                    .front()
-                    .is_some_and(|(entry, _)| entry.statement.seq <= seq)
-                {
-                    sending.entries.pop_front();
-                }
+        while let Some(Give::Extend(entry, _)) = sending.entries.front() {
+            if entry.statement.seq > seq {
+                break;
             }
-            None => self.sending = None,
+            sending.entries.pop_front();
+        }
+    }
+
+    /// The host took the first entry `decision` gives it.
+    pub(super) fn gave_one(&mut self, decision: u64) {
+        if let Some(sending) = self.sending_of(decision) {
+            sending.entries.pop_front();
+        }
+    }
+
+    /// The host took another way: nothing more of `decision` goes.
+    pub(super) fn stop(&mut self, decision: u64) {
+        if self.sending_of(decision).is_some() {
+            self.sending = None;
+        }
+    }
+
+    /// The host keeps no more beside its log from this member.
+    pub(super) fn refused_aside(&mut self, decision: u64) {
+        self.stop(decision);
+        if let Some(restored) = self.restored.as_mut() {
+            restored.set_aside_refused = true;
         }
     }
 
@@ -128,16 +147,27 @@ impl Followed {
                     ..Restored::default()
                 });
             }
-            Decided::Parted(restored) => {
-                self.sending = None;
+            Decided::Parted {
+                restored,
+                set_aside,
+            } => {
+                self.decisions += 1;
+                self.sending = (!set_aside.is_empty()).then(|| Sending {
+                    decision: self.decisions,
+                    entries: set_aside.into_iter().map(Give::KeepBeside).collect(),
+                    not_before: start(),
+                });
                 self.restored = Some(restored);
             }
             Decided::Send(entries) => {
                 // The same ending as the decision that sends now: it goes on
                 // as it was, from where it is.
+                let last = |give: &Give| match give {
+                    Give::Extend(entry, _) => Some(entry.clone()),
+                    Give::KeepBeside(_) => None,
+                };
                 let same = self.sending.as_ref().is_some_and(|sending| {
-                    sending.entries.back().map(|(entry, _)| entry)
-                        == entries.last().map(|(entry, _)| entry)
+                    sending.entries.back().and_then(last) == entries.last().and_then(last)
                 });
                 match same {
                     true => {
@@ -163,11 +193,18 @@ impl Followed {
     }
 
     /// The host is not behind: nothing went back, or all of it is back.
+    /// What another history it took lost is still told.
     fn caught_up(&mut self) {
         self.kept_short = false;
         self.own = None;
-        self.sending = None;
-        self.restored = None;
+        let parted = self
+            .restored
+            .as_ref()
+            .is_some_and(|restored| !restored.lost.is_empty());
+        if !parted {
+            self.sending = None;
+            self.restored = None;
+        }
     }
 }
 
@@ -385,13 +422,13 @@ impl DeviceClient {
             self.start_from_kept(kept, &keys, &mut followed)?;
         }
         let began_head = followed.log.head();
-        // Until a reading in this process reached the host's end, it begins
-        // with the newest entry the app holds, to see whether the host still
-        // has it: after a start, the host may have gone back meanwhile.
+        // Every reading begins with the newest entry the app holds, to see
+        // whether the host still has it: it may have gone back meanwhile,
+        // after a start or while the app is open (D0 4.1 rule 4).
         // The first check in this process begins at the first entry that let
         // in someone whose device's certificate the app lacks, to ask for it
         // again; any later one at the newest entry.
-        let checking = !followed.read_through && !kept.is_joining();
+        let checking = !kept.is_joining();
         let (from, lacking) = match checking && !followed.asked_devices {
             true => lacking_people(
                 &followed.kept.body,
@@ -474,7 +511,14 @@ impl DeviceClient {
                 theirs: &chain.body.entries,
                 beside: &read.beside,
             };
-            decided = Some(compared.decide());
+            let mut decision = compared.decide();
+            if let Decided::Parted { set_aside, .. } = &mut decision {
+                // Kept beside the log this app follows now, and saved with the
+                // cut; the host gets those it does not keep yet.
+                chain.body.set_aside(set_aside.iter().cloned());
+                set_aside.retain(|entry| !read.beside.contains(entry));
+            }
+            decided = Some(decision);
         }
         if read.proof.is_none() && !read.revoked_broke {
             read.proof = proof;
@@ -542,11 +586,21 @@ impl DeviceClient {
         let known = progress.head;
         let reaches =
             known == LogHead::START || followed.log.hash_at(known.seq) == Some(known.hash);
-        let saving =
-            !joining && !followed.full && usable && reaches && followed.kept.body.has_changes();
+        // Or a host that took another history, which the app follows from now
+        // on (D0 4.1 rule 4): its log in place of the app's, the app's own
+        // entries beside it, and the newest entry the record follows, all in
+        // the one write of the log's chain. Without that write nothing is cut,
+        // and the next reading decides again.
+        let following = matches!(decided, Some(Decided::Parted { .. }));
+        let saving = !joining
+            && !followed.full
+            && usable
+            && (reaches || following)
+            && followed.kept.body.has_changes();
         let unchanged =
             !saving && followed.log.seen() == &began_with && followed.log.head() == began_head;
         let mut full = false;
+        let mut moved = false;
         if unchanged && progress.seen == began_with {
             // Nothing new: nothing is written, and the newest entry the app
             // followed decides as ever.
@@ -566,6 +620,9 @@ impl DeviceClient {
             let Followed {
                 log, kept: chain, ..
             } = &mut *followed;
+            // Whether this write is the chain's, which alone moves the record
+            // onto another history.
+            let moving = std::cell::Cell::new(false);
             let mut write = |progress: &mut Progress| {
                 if progress.seen != began_with {
                     let mut log = MembershipLog::read_by(joined.person_key, progress.seen.clone());
@@ -583,17 +640,20 @@ impl DeviceClient {
                 let known = progress.head;
                 let reaches =
                     known == LogHead::START || read.hash_at(known.seq) == Some(known.hash);
-                if reaches {
+                let moves = moving.get();
+                if reaches || moves {
                     progress.head = read.head();
                 }
-                behind = !reaches || (read_short && known == LogHead::START);
+                behind = !moves && (!reaches || (read_short && known == LogHead::START));
             };
+            moving.set(following);
             let saved = match saving {
                 true => chain.save_with(&self.organizations, kept, &mut write),
                 false => Ok(false),
             };
+            moving.set(false);
             match saved {
-                Ok(true) => {}
+                Ok(true) => moved = following,
                 // Past the bound: this process reads on in memory.
                 Err(super::record::RecordError::Invalid("size")) => {
                     full = true;
@@ -612,6 +672,11 @@ impl DeviceClient {
         }
         if full {
             followed.full = true;
+        }
+        // The app follows the other history now: its own log is beside it.
+        if moved {
+            followed.own = None;
+            followed.kept_short = false;
         }
         if let Some(log) = again {
             // What another program saw, read with this log, may show the
@@ -635,23 +700,25 @@ impl DeviceClient {
         followed.began_with = followed.log.seen().clone();
         let head = followed.log.head().seq;
         let read_through = read.broken.is_none() && !behind && !conflict;
-        followed.read_through |= read_through;
+        // Taken back when a reading found the host short of the newest entry
+        // this log holds: it went back meanwhile.
+        followed.read_through = read_through || (followed.read_through && !read.short);
         // A host that went back: what this reading decided goes on to be
-        // sent and told; one that is no longer behind needs nothing more.
-        match decided {
-            _ if !behind => followed.caught_up(),
-            Some(decided) => {
-                let host_head = followed.log.head();
-                let delay = start_delay(&joined.device_key, &joined.organization, host_head);
-                followed.decided(decided, || Instant::now() + delay);
-            }
-            // Behind, with a kept log that does not reach what the record
-            // followed: what the host lost can't be told, never that nothing
-            // went back.
-            None if followed.kept_short => {
-                followed.decided(Decided::CannotTell, Instant::now);
-            }
-            None => {}
+        // sent and told. Behind, with a kept log that does not reach what the
+        // record followed, what the host lost can't be told, never that
+        // nothing went back. One that is no longer behind needs nothing more,
+        // though what another history lost is still told.
+        let decided = match decided {
+            None if behind && followed.kept_short => Some(Decided::CannotTell),
+            decided => decided,
+        };
+        if let Some(decided) = decided {
+            let host_head = followed.log.head();
+            let delay = start_delay(&joined.device_key, &joined.organization, host_head);
+            followed.decided(decided, || Instant::now() + delay);
+        }
+        if !behind {
+            followed.caught_up();
         }
         // A log read again may end sooner; it keeps only its own entries.
         followed.kept.body.keep_through(head);

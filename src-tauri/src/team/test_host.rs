@@ -1,7 +1,7 @@
 //! A host of the tests' own, and a member device of one organization, for
 //! the tests of the device client and the watch.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -63,6 +63,10 @@ pub(super) struct TestHost {
     watches: Arc<Mutex<VecDeque<Step<Stream>>>>,
     seen: Arc<Mutex<Vec<Seen>>>,
     organizations: Organizations,
+    /// Every entry of the log it served, as served, by number: a reading that
+    /// asks again from before what a page begins with gets them too, as a
+    /// host that has them would serve them.
+    served: Arc<Mutex<BTreeMap<u64, Value>>>,
 }
 
 impl TestHost {
@@ -76,7 +80,73 @@ impl TestHost {
             watches: Arc::new(Mutex::new(VecDeque::new())),
             seen: Arc::new(Mutex::new(Vec::new())),
             organizations: organizations.clone(),
+            served: Arc::default(),
         }
+    }
+
+    /// `step`'s page of the log, as a host that has every entry this one
+    /// served would answer `query`: entries asked again from before the page
+    /// begins come first, those the page's first entry follows from, or all
+    /// of them up to the newest for a page with none. A page made with
+    /// [`exactly`] goes as it is.
+    fn overlapping(&self, mut step: Step, host: &TeamHost, query: &[u8]) -> Step {
+        let Ok(ended) = &step.ended else {
+            return step;
+        };
+        let Ok(mut answer) = serde_json::from_slice::<Value>(ended) else {
+            return step;
+        };
+        if answer
+            .as_object_mut()
+            .and_then(|answer| answer.remove("test_exact"))
+            .is_some()
+        {
+            step.ended = Ok(frame(answer));
+            return step;
+        }
+        let asked: Result<dure_team::frame::ToHost<dure_team::host::Query>, _> =
+            serde_json::from_slice(query);
+        let Ok(dure_team::frame::ToHost::Query {
+            document: dure_team::host::Query::Members { after, .. },
+            ..
+        }) = asked
+        else {
+            return step;
+        };
+        let Some(entries) = answer["document"]["with"]["entries"].as_array().cloned() else {
+            return step;
+        };
+        let organization = OrgId::new(host.organization_id.as_str()).unwrap();
+        let read =
+            |logged: &Value| serde_json::from_value::<LogEntry>(logged["entry"].clone()).ok();
+        let mut served = self.served.lock().unwrap();
+        for logged in &entries {
+            if let Some(entry) = read(logged) {
+                served.insert(entry.statement.seq, logged.clone());
+            }
+        }
+        let first = entries.first().and_then(read);
+        let before = first.as_ref().map_or(u64::MAX, |first| first.statement.seq);
+        let mut again: Vec<Value> = served
+            .range(after + 1..before)
+            .map(|(_, logged)| logged.clone())
+            .collect();
+        // Only what the page's first entry follows from.
+        if let (Some(first), Some(last)) = (&first, again.last().and_then(read)) {
+            let follows = last.statement.seq + 1 == first.statement.seq
+                && last.hash(&organization) == Some(first.statement.prev);
+            if !follows {
+                again.clear();
+            }
+        }
+        if again.is_empty() {
+            step.ended = Ok(frame(answer));
+            return step;
+        }
+        again.extend(entries);
+        answer["document"]["with"]["entries"] = Value::Array(again);
+        step.ended = Ok(frame(answer));
+        step
     }
 
     pub(super) fn then(&self, step: Step) {
@@ -153,7 +223,8 @@ impl TestHost {
 
 impl Calls for TestHost {
     fn query(&self, host: &TeamHost, sign: Signer<'_>, query: &[u8]) -> Called {
-        self.answer(self.next(), host, sign, None, &[query])
+        let step = self.next().map(|step| self.overlapping(step, host, query));
+        self.answer(step, host, sign, None, &[query])
     }
 
     fn command(
@@ -213,6 +284,12 @@ impl Watching for TestStream {
         let closed = Arc::clone(&self.closed);
         Some(Box::new(move || closed.store(true, Ordering::SeqCst)))
     }
+}
+
+/// `answer` exactly as it is written: the host serves nothing again with it.
+pub(super) fn exactly(mut answer: Value) -> Value {
+    answer["test_exact"] = json!(true);
+    answer
 }
 
 pub(super) fn frame(value: Value) -> Vec<u8> {

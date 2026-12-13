@@ -43,6 +43,9 @@ pub struct Restored {
     pub lost: Vec<LostRow>,
     /// This app gives the host back what it lost, entry by entry.
     pub sending: bool,
+    /// The host keeps no more of what this app set aside beside its log: it
+    /// limits how many each member gives it.
+    pub set_aside_refused: bool,
 }
 
 /// One change the host lost.
@@ -88,12 +91,22 @@ impl Named {
     }
 }
 
-/// Entries the host lost, still to give it back, as one decision has them.
+/// One entry to give the host.
+#[derive(Clone, Debug)]
+pub(super) enum Give {
+    /// The next of the log it lost, with the certificate of whom it let in.
+    Extend(LogEntry, Option<DeviceCertificate>),
+    /// One of this app's own that the host has another history in place of,
+    /// to keep beside its log (rule 5).
+    KeepBeside(LogEntry),
+}
+
+/// What one decision gives the host, still to go, in order.
 #[derive(Clone, Debug)]
 pub(super) struct Sending {
     /// The decision they come from: a later one stops them.
     pub(super) decision: u64,
-    pub(super) entries: VecDeque<(LogEntry, Option<DeviceCertificate>)>,
+    pub(super) entries: VecDeque<Give>,
     /// Not before then: apps that decided at once begin apart.
     pub(super) not_before: Instant,
 }
@@ -105,9 +118,14 @@ pub(super) enum Decided {
     /// The log this app kept does not reach the newest entry it followed.
     CannotTell,
     /// The host's log is this app's, shorter: these go back, in order.
-    Send(Vec<(LogEntry, Option<DeviceCertificate>)>),
-    /// The host took another history; told only, for now.
-    Parted(Restored),
+    Send(Vec<Give>),
+    /// The host took another history: the app follows it, keeps its own
+    /// entries beside it, gives the host those it does not keep yet, and tells
+    /// what was lost.
+    Parted {
+        restored: Restored,
+        set_aside: Vec<LogEntry>,
+    },
     /// One of the logs does not hold: a reading says so as ever.
     Broken,
 }
@@ -155,15 +173,21 @@ impl Compared<'_> {
                     .into_iter()
                     .map(|entry| {
                         let device = devices.of_entry(&entry).cloned();
-                        (entry, device)
+                        Give::Extend(entry, device)
                     })
                     .collect(),
             ),
-            WentBack::Parted(parted) => Decided::Parted(Restored {
-                cannot_tell: false,
-                lost: parted.lost.iter().map(row).collect(),
-                sending: false,
-            }),
+            WentBack::Parted(parted) => Decided::Parted {
+                restored: Restored {
+                    lost: parted.lost.iter().map(row).collect(),
+                    ..Restored::default()
+                },
+                set_aside: parted
+                    .set_aside
+                    .iter()
+                    .map(|aside| aside.entry.clone())
+                    .collect(),
+            },
             WentBack::DoesNotHold(_) | WentBack::OwnLogStops(_) => Decided::Broken,
         }
     }
@@ -332,44 +356,56 @@ impl DeviceClient {
         };
         let organization = &kept.joined().organization;
         let mut sent = 0;
-        for (entry, device) in batch {
+        for give in batch {
             if lock(&followed).decision() != decision {
                 return Ok(SendBack::Stopped);
             }
-            let seq = entry.statement.seq;
-            // The host's entry at this number, if it has one.
-            let asked = Query::Members {
-                after: seq - 1,
-                superseded_after: u64::MAX,
-                limit: 1,
-            };
-            let answer = self.query::<Answer>(kept, &["members.v1"], &asked)?;
-            let there = match answer.document {
-                Answer::Members(page) => page.entries.into_iter().next().map(|kept| kept.entry),
-                _ => {
-                    return Err(Failed {
-                        error: ClientError::Frame,
-                        key_use: Some(answer.key_use),
-                    })
+            let (command, id, seq) = match give {
+                Give::Extend(entry, device) => {
+                    let seq = entry.statement.seq;
+                    // The host's entry at this number, if it has one: one it
+                    // has already, as another app gave it, or another one
+                    // there, stops this turn.
+                    if let Some(there) = self.entry_at(kept, seq)? {
+                        let same = there.hash(organization) == entry.hash(organization);
+                        let mut followed = lock(&followed);
+                        match same {
+                            true => followed.held_through(decision, seq),
+                            false => followed.stop(decision),
+                        }
+                        return Ok(SendBack::Stopped);
+                    }
+                    let id = give_id("extend", &entry);
+                    let command = Command::ExtendLog {
+                        entry: Box::new(entry),
+                        device_certificate: device.map(Box::new),
+                    };
+                    (command, id, Some(seq))
+                }
+                Give::KeepBeside(entry) => {
+                    let id = give_id("beside", &entry);
+                    let command = Command::KeepSuperseded {
+                        entry: Box::new(entry),
+                    };
+                    (command, id, None)
                 }
             };
-            if let Some(there) = there.filter(|there| there.statement.seq == seq) {
-                let same = there.hash(organization) == entry.hash(organization);
-                lock(&followed).sent_or_stopped(decision, same.then_some(seq));
-                return Ok(SendBack::Stopped);
-            }
-            let command = Command::ExtendLog {
-                entry: Box::new(entry),
-                device_certificate: device.map(Box::new),
-            };
-            match self.command(kept, &["members.v1"], &command, &extend_id(seq)) {
+            match self.command(kept, &["members.v1"], &command, &id) {
                 Ok(_) => {
-                    lock(&followed).sent_or_stopped(decision, Some(seq));
+                    let mut followed = lock(&followed);
+                    match seq {
+                        Some(seq) => followed.held_through(decision, seq),
+                        None => followed.gave_one(decision),
+                    }
                     sent += 1;
                 }
                 Err(failed) => match refusal(&failed) {
                     Some(Refusal::LogOutOfOrder { .. } | Refusal::LogConflict(_)) => {
-                        lock(&followed).sent_or_stopped(decision, None);
+                        lock(&followed).stop(decision);
+                        return Ok(SendBack::Stopped);
+                    }
+                    Some(Refusal::Limited { .. }) => {
+                        lock(&followed).refused_aside(decision);
                         return Ok(SendBack::Stopped);
                     }
                     _ => return Err(failed),
@@ -380,10 +416,42 @@ impl DeviceClient {
     }
 }
 
-/// The client id of the command that gives entry `seq` back: the same for
+impl DeviceClient {
+    /// The host's entry at number `seq`, if it has one.
+    fn entry_at(&self, kept: &Kept, seq: u64) -> Result<Option<LogEntry>, Failed> {
+        let asked = Query::Members {
+            after: seq - 1,
+            superseded_after: u64::MAX,
+            limit: 1,
+        };
+        let answer = self.query::<Answer>(kept, &["members.v1"], &asked)?;
+        match answer.document {
+            Answer::Members(page) => Ok(page
+                .entries
+                .into_iter()
+                .map(|logged| logged.entry)
+                .find(|entry| entry.statement.seq == seq)),
+            _ => Err(Failed {
+                error: ClientError::Frame,
+                key_use: Some(answer.key_use),
+            }),
+        }
+    }
+}
+
+/// The client id of the command that gives `entry`, as `kind`: the same for
 /// every try, so a lost reply sends the same change again.
-fn extend_id(seq: u64) -> ClientId {
-    ClientId::new(format!("extend-{seq}")).expect("a client id")
+fn give_id(kind: &str, entry: &LogEntry) -> ClientId {
+    let hash = serde_json::to_vec(&entry.statement)
+        .map(|bytes| Sha256::digest(bytes))
+        .map(|digest| {
+            digest[..8]
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>()
+        })
+        .unwrap_or_default();
+    ClientId::new(format!("{kind}-{}-{hash}", entry.statement.seq)).expect("a client id")
 }
 
 /// The host's refusal in `failed`, read as one.

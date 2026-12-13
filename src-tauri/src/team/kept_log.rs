@@ -25,10 +25,16 @@ pub(super) struct KeptLog {
     pub(super) entries: Vec<LogEntry>,
     /// The certificates of members' devices that came with them.
     pub(super) devices: Vec<DeviceCertificate>,
-    /// How many entries and certificates the chain holds: what follows is
-    /// saved next.
+    /// The app's own entries that a host it followed has another history in
+    /// place of, in their order: kept beside the log, and saved with the cut
+    /// that leaves them (D0 4.1 rule 4), so that what the host lost can still
+    /// be told.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) beside: Vec<LogEntry>,
+    /// How many entries, certificates and entries beside the chain holds:
+    /// what follows is saved next.
     #[serde(skip)]
-    saved: (usize, usize),
+    saved: (usize, usize, usize),
     /// From this entry on, what the chain holds is no longer the log: it was
     /// read again and ended sooner.
     #[serde(skip)]
@@ -42,6 +48,8 @@ struct Lesson {
     after: usize,
     entries: Vec<LogEntry>,
     devices: Vec<DeviceCertificate>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    beside: Vec<LogEntry>,
 }
 
 impl Body for KeptLog {
@@ -60,35 +68,51 @@ impl Body for KeptLog {
             log.entries.truncate(lesson.after);
             log.entries.extend(lesson.entries);
             log.devices.extend(lesson.devices);
+            log.beside.extend(lesson.beside);
         }
-        log.saved = (log.entries.len(), log.devices.len());
+        log.saved = log.lengths();
         Ok(log)
     }
 
     fn changes(&self) -> Option<Result<String, serde_json::Error>> {
-        let (entries, devices) = self.saved;
-        let after = self.cut.map_or(entries, |cut| cut.min(entries));
-        if self.cut.is_none() && self.entries.len() == entries && self.devices.len() == devices {
+        if !self.has_changes() {
             return None;
         }
+        let (entries, devices, beside) = self.saved;
+        let after = self.cut.map_or(entries, |cut| cut.min(entries));
+        // The cut and what it leaves beside the log go in this one lesson.
         Some(serde_json::to_string(&Lesson {
             after,
             entries: self.entries.get(after..).unwrap_or_default().to_vec(),
             devices: self.devices.get(devices..).unwrap_or_default().to_vec(),
+            beside: self.beside.get(beside..).unwrap_or_default().to_vec(),
         }))
     }
 
     fn saved(&mut self) {
-        self.saved = (self.entries.len(), self.devices.len());
+        self.saved = self.lengths();
         self.cut = None;
     }
 }
 
 impl KeptLog {
+    fn lengths(&self) -> (usize, usize, usize) {
+        (self.entries.len(), self.devices.len(), self.beside.len())
+    }
+
     /// Whether anything is to be saved, without writing it out.
     pub(super) fn has_changes(&self) -> bool {
-        let (entries, devices) = self.saved;
-        self.cut.is_some() || self.entries.len() != entries || self.devices.len() != devices
+        self.cut.is_some() || self.lengths() != self.saved
+    }
+
+    /// Keeps `entries` beside the log, each once: the next lesson saves them
+    /// with whatever cut leaves them.
+    pub(super) fn set_aside(&mut self, entries: impl IntoIterator<Item = LogEntry>) {
+        for entry in entries {
+            if !self.beside.contains(&entry) {
+                self.beside.push(entry);
+            }
+        }
     }
 
     /// Takes on what this process held past what the chain holds: entries
