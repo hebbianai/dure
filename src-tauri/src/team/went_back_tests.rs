@@ -945,7 +945,13 @@ fn entries_given_to_a_host_that_goes_back_to_where_it_was_go_again() {
     assert_eq!(host.log(), organization.log);
     // The sender reads after each turn, as here: the host is where it was.
     host.put_back(&organization.log[..3]);
-    assert_eq!(again.follow(kept), Ok(Reading::Broken { head: 3, why: Why::Behind }));
+    assert_eq!(
+        again.follow(kept),
+        Ok(Reading::Broken {
+            head: 3,
+            why: Why::Behind
+        })
+    );
     assert!(give_back(&again, kept, 8));
     assert_eq!(host.log(), organization.log);
 }
