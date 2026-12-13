@@ -12,6 +12,7 @@ import { RowTermination } from "@/contracts/terminalStateProtocol";
 import { publishTranscriptLift } from "../src/transcriptLift";
 import { createChatView } from "../src/chatView";
 import type { SessionView } from "../src/chat";
+import { CHAT_QUEUE_STORAGE_KEY } from "../src/chatQueue";
 import { createChatFixture } from "./chatFixture";
 import { applyQaLanguage } from "./language";
 
@@ -65,7 +66,9 @@ let prompt = "";
 // agent's first message, or after the error when the turn fails.
 // `&attach=<n>` pastes n synthetic pictures into the field, made ready as the
 // app makes them (and sent by `&say`); `&pictures=unavailable` is a computer
-// that takes none.
+// that takes none; `&history-pictures` puts earlier messages with attached
+// files above; `&lost=<text>` is a message with two pictures queued before
+// the app closed, whose pictures were not kept.
 let view: SessionView | undefined = query.get("view") === "chat" ? "chat" : undefined;
 let panel: SessionPanel = query.has("paste") || view === "chat" ? "none" : "sessions";
 let session = model.hubs[0].sessions[0];
@@ -76,12 +79,21 @@ const chatFixture = createChatFixture({
 	held: Number(query.get("held") ?? 0),
 	work: query.get("work") === "many" ? "many" : query.get("work") === "few" ? "few" : "none",
 	whileWorking: query.get("takes") !== "never",
+	historyPictures: query.has("history-pictures"),
 });
+const lost = query.get("lost");
+if (lost !== null) {
+	const target = { terminalEpoch: "terminal-qa" };
+	const entry = { kind: "queued", text: lost, target, queuedAtMs: Date.now(), pictures: 2 };
+	localStorage.setItem(CHAT_QUEUE_STORAGE_KEY, JSON.stringify({ version: 1, prompts: { "session-qa": entry } }));
+}
 const chat = createChatView({
 	queueKey: "session-qa",
 	terminalEpoch: "terminal-qa",
 	...chatFixture.options,
 	pictures: query.get("pictures") === "unavailable" ? "unavailable" : "offered",
+	// Only the scene that seeds a stored message reads storage, so no scene leaves one for the next.
+	...(lost !== null ? { storage: localStorage } : {}),
 	copyText: async () => true,
 	openTerminal: () => {},
 	fallBack: () => {},

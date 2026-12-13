@@ -6,6 +6,7 @@ import { CHAT_QUEUE_STORAGE_KEY, loadChatEntry, queueKey, saveReturnedDraft } fr
 import { type ChatController, type ChatViewOptions, createChatView } from "./chatView";
 import { t } from "./i18n";
 import type { PromptPicture } from "./promptPictures";
+import { buildPromptWithAttachments } from "@/lib/agents/attachmentPrompt";
 import { NEW_CARD_HOLD_MS } from "./requestPress";
 import type {
   AgentPromptAnswer,
@@ -1511,6 +1512,47 @@ describe("pictures with a prompt", () => {
     );
     const { container } = open({ pictures: "offered" });
     expect(composer(container).value).toBe("look");
+    expect(container.querySelector(".chat__note")?.textContent).toBe(t("chat.returned.uncertainPicturesLost"));
+  });
+
+  it("shows a sent message's pictures in the conversation while this phone holds them, and names the rest", async () => {
+    saveReturnedDraft(localStorage, key, "look", "identity_changed", [shot]);
+    const phone = (folder: string, ...names: string[]) =>
+      names.map((name) => `/Users/qa/.dure/chat-attachments/${folder}/${name}`);
+    const before = { role: "user" as const, text: buildPromptWithAttachments("before", phone("phone-b", "0-image.png", "1-image.jpg")) };
+    const shown = { ...TRANSCRIPT, entries: [...TRANSCRIPT.entries, before] };
+    let delivered = false;
+    const { container } = open({
+      pictures: "offered",
+      fetch: vi.fn(async () =>
+        delivered
+          ? { ...shown, entries: [...shown.entries, { role: "user" as const, text: buildPromptWithAttachments("look", phone("phone-a", "0-image.png")) }] }
+          : shown,
+      ),
+      send: vi.fn(async (): Promise<AgentPromptAnswer> => {
+        delivered = true;
+        return { state: "written_to_pty", record_id: "r-1" };
+      }),
+    });
+    controller?.observe(runtime());
+    controller?.setVisible(true);
+    await flush();
+    container.querySelector<HTMLButtonElement>(".chat__send")?.click();
+    await vi.waitFor(() =>
+      expect(container.querySelectorAll(".chat__messages .chat__image--local")).toHaveLength(1),
+    );
+    expect(container.querySelector(".chat__row--sent")).toBeNull();
+    // Pictures it does not hold read by their place, never by the computer's numbered name.
+    const chips = [...container.querySelectorAll(".chat__messages .chat__file-name")].map((chip) => chip.textContent);
+    expect(chips).toEqual([t("chat.pictures.picture", { n: 1 }), t("chat.pictures.picture", { n: 2 })]);
+  });
+
+  it("says a message given back unsure may have been written, when its pictures are gone", () => {
+    localStorage.setItem(
+      CHAT_QUEUE_STORAGE_KEY,
+      JSON.stringify({ version: 1, prompts: { [key]: { kind: "returned", text: "look", reason: "uncertain", pictures: 1 } } }),
+    );
+    const { container } = open({ pictures: "offered" });
     expect(container.querySelector(".chat__note")?.textContent).toBe(t("chat.returned.uncertainPicturesLost"));
   });
 

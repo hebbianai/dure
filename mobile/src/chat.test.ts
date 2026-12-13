@@ -19,6 +19,7 @@ import {
   sendsNow,
   sendWaits,
   sentPrompt,
+  sentPicturePaths,
   sentPromptSettled,
   SILENT_CLOSES_BEFORE_UPDATE,
   transcriptFailure,
@@ -503,6 +504,24 @@ describe("a sent prompt", () => {
     expect(sentPromptSettled(sent, after)).toBe(true);
   });
 
+  it("finds where the computer saved a sent prompt's pictures, in the message that settled it", () => {
+    const picture = { id: "p", mediaType: "image/png" as const, dataB64: "iVBORw0K" };
+    const sent = sentPrompt("look", before, 2, "idle", [picture]);
+    const saved = "/home/a/.dure/chat-attachments/phone-1/0-image.png";
+    const after = shown(
+      transcriptAnswer({
+        entries: [
+          ...before.entries,
+          { role: "user", text: buildPromptWithAttachments("look", ["/elsewhere/0-image.png", "/elsewhere/1-image.png"]) },
+          { role: "user", text: buildPromptWithAttachments("look", [saved]) },
+        ],
+      }),
+    );
+    expect(sentPicturePaths(sent, after)).toEqual([saved]);
+    expect(sentPicturePaths(sentPrompt("look", before, 2), after)).toBeUndefined();
+    expect(sentPicturePaths(sentPrompt("other", before, 2, "idle", [picture]), after)).toBeUndefined();
+  });
+
   it("remembers that it was written during a turn", () => {
     expect(sentPrompt("Also lint", before, 2, "while_working").whileWorking).toBe(true);
     expect(sentPrompt("Also lint", before, 2, "idle").whileWorking).toBeUndefined();
@@ -586,12 +605,23 @@ describe("chatRows", () => {
       "Read the attached image 1 before starting: /tmp/drop/0-ci.png",
       "Read the attached image 2 before starting: /tmp/drop/1-build.log",
     ].join("\n");
+    // The number the computer puts in front of each file of a message is not its name.
+    const files = [
+      { path: "/tmp/drop/0-ci.png", name: "ci.png" },
+      { path: "/tmp/drop/1-build.log", name: "build.log" },
+    ];
     expect(chatRows([{ role: "user", text }, { role: "user", text: text.split("\n").slice(2).join("\n") }])).toEqual([
-      { role: "user", text: "This is what CI shows", truncated: false, images: [], files: ["0-ci.png", "1-build.log"] },
-      { role: "user", text: "", truncated: false, images: [], files: ["0-ci.png", "1-build.log"] },
+      { role: "user", text: "This is what CI shows", truncated: false, images: [], files },
+      { role: "user", text: "", truncated: false, images: [], files },
     ]);
     // An agent's words are never read as attachments.
     expect(chatRows([{ role: "agent", text }])[0]?.files).toEqual([]);
+    // Files not numbered in order keep their names whole.
+    const kept = buildPromptWithAttachments("see", ["/kept/2024-report.pdf", "/kept/0-notes.txt"]);
+    expect(chatRows([{ role: "user", text: kept }])[0]?.files.map((file) => file.name)).toEqual([
+      "2024-report.pdf",
+      "0-notes.txt",
+    ]);
   });
 });
 

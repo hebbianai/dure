@@ -149,7 +149,11 @@ export function pictureUrl(picture: PromptPicture): string {
 const redrawOnCanvas: Redraw = async (picture, edge, opaque) => {
   let bitmap: ImageBitmap;
   try {
-    bitmap = await createImageBitmap(picture, { imageOrientation: "from-image" });
+    bitmap = await createImageBitmap(picture, { imageOrientation: "from-image" }).catch(
+      // An older WebKit knows no "from-image" and refuses the option; its own
+      // default then decides (to check on a device).
+      () => createImageBitmap(picture),
+    );
   } catch {
     return undefined;
   }

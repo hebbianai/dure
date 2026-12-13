@@ -54,8 +54,12 @@ export interface ComposerPictures {
   readonly preparing: boolean;
   /** Add pictures from the picker or a paste. */
   add(pictures: readonly Blob[]): Promise<void>;
-  /** The field's paste: its pictures are added, and its text, if any, pastes as text. */
-  paste(event: ClipboardEvent): void;
+  /**
+   * Take pictures pasted or dropped into `field`. Text pasted with them still
+   * pastes as text. Where pictures are not offered, an attempt is answered
+   * `unavailable`.
+   */
+  listen(field: HTMLElement): void;
   /** Put pictures taken back in front of those in the row. */
   putBack(pictures: readonly PromptPicture[]): void;
   /** Empty the row: its pictures went with a message. */
@@ -76,6 +80,9 @@ export function createComposerPictures(options: ComposerPicturesOptions): Compos
 
   const tray = element("div", "chat__pictures");
   tray.hidden = true;
+  /** The button and its slot, where pictures are offered. */
+  let attach: HTMLElement | undefined;
+  let button: HTMLButtonElement | undefined;
 
   const tileOf = (picture: PromptPicture): HTMLElement => {
     const tile = element("div", "chat__picture");
@@ -85,7 +92,9 @@ export function createComposerPictures(options: ComposerPicturesOptions): Compos
     image.alt = "";
     const remove = element("button", "chat__picture-remove");
     remove.type = "button";
-    remove.append(glyph(iconX, 12));
+    const disc = element("span", "chat__picture-remove-disc");
+    disc.append(glyph(iconX, 12));
+    remove.append(disc);
     remove.addEventListener("click", () => {
       pictures = pictures.filter((kept) => kept !== picture);
       draw();
@@ -114,6 +123,8 @@ export function createComposerPictures(options: ComposerPicturesOptions): Compos
     }
     waiting.length = preparing;
     tray.replaceChildren(...shown, ...waiting);
+    // At the limit the button is dimmed as Send is when there is nothing to send.
+    if (button) button.disabled = pictures.length + preparing >= MAX_PROMPT_PICTURES;
   };
 
   const add = async (files: readonly Blob[]) => {
@@ -144,7 +155,6 @@ export function createComposerPictures(options: ComposerPicturesOptions): Compos
     }
   };
 
-  let attach: HTMLElement | undefined;
   if (options.offered) {
     const picker = element("input", "chat__picker");
     picker.type = "file";
@@ -157,7 +167,7 @@ export function createComposerPictures(options: ComposerPicturesOptions): Compos
       picker.value = "";
       void add(chosen);
     });
-    const button = element("button", "chat__attach");
+    button = element("button", "chat__attach");
     button.type = "button";
     button.setAttribute("aria-label", t("chat.pictures.attach"));
     button.append(glyph(iconImage, 18));
@@ -166,11 +176,10 @@ export function createComposerPictures(options: ComposerPicturesOptions): Compos
     attach.append(button, picker);
   }
 
-  const paste = (event: ClipboardEvent) => {
-    const data = event.clipboardData;
+  /** A paste's or a drop's pictures; any text with them still goes in as text. */
+  const take = (event: Event, data: DataTransfer | null) => {
     const files = [...(data?.files ?? [])].filter((file) => file.type.startsWith("image/"));
     if (files.length === 0) return;
-    // Text copied with the picture still pastes as text.
     if (!data?.types.includes("text/plain")) event.preventDefault();
     if (!options.offered) {
       options.refused("unavailable");
@@ -189,7 +198,10 @@ export function createComposerPictures(options: ComposerPicturesOptions): Compos
       return preparing > 0;
     },
     add,
-    paste,
+    listen(field) {
+      field.addEventListener("paste", (event) => take(event, event.clipboardData));
+      field.addEventListener("drop", (event) => take(event, event.dataTransfer));
+    },
     putBack(taken) {
       if (taken.length === 0) return;
       pictures = [...taken, ...pictures];

@@ -443,8 +443,42 @@ export interface ChatRow {
   readonly truncated: boolean;
   /** The images the person attached, which stand where their tokens were. */
   readonly images: readonly ConversationImage[];
-  /** The files the person attached on the computer, by name. */
-  readonly files: readonly string[];
+  /** The files the person attached: on the computer, or pictures from a phone. */
+  readonly files: readonly ChatFile[];
+}
+
+/** A file a person's message names: where the computer saved it, and its own name. */
+export interface ChatFile {
+  readonly path: string;
+  readonly name: string;
+}
+
+/**
+ * The computer numbers a message's files in order (`<index>-<name>`); the
+ * number is not part of their name, so it never reaches the screen.
+ */
+function attachedFiles(attachments: readonly { readonly path: string; readonly fileName: string }[]): ChatFile[] {
+  const numbered = attachments.every(({ fileName }, index) => fileName.startsWith(`${index}-`));
+  return attachments.map(({ path, fileName }, index) => ({
+    path,
+    name: numbered ? fileName.slice(`${index}-`.length) : fileName,
+  }));
+}
+
+/**
+ * Where the computer saved a sent prompt's pictures, read from the message
+ * that settled it: the newest of the person's messages with its words and
+ * as many attached files as it had pictures.
+ */
+export function sentPicturePaths(sent: SentPrompt, transcript: ChatTranscript): readonly string[] | undefined {
+  const count = sent.pictures?.length ?? 0;
+  if (count === 0) return undefined;
+  for (const entry of [...transcript.entries].reverse()) {
+    if (entry.role !== "user") continue;
+    const { body, attachments } = splitPromptAttachments(entry.text);
+    if (attachments.length === count && sameText(body, sent.text)) return attachments.map(({ path }) => path);
+  }
+  return undefined;
 }
 
 /**
@@ -462,7 +496,7 @@ export function chatRows(entries: readonly ConversationEntry[]): ChatRow[] {
       if (entry.role !== "user") return { role: "agent", text: entry.text, truncated, images: [], files: [] };
       const { body, attachments } = splitPromptAttachments(entry.text);
       const { text, images } = presentImages(body, entry.images);
-      return { role: "user", text, truncated, images, files: attachments.map(({ fileName }) => fileName) };
+      return { role: "user", text, truncated, images, files: attachedFiles(attachments) };
     })
     .filter((row) => row.text.trim() !== "" || row.images.length > 0 || row.files.length > 0);
 }

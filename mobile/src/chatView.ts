@@ -63,6 +63,7 @@ import {
   sendsNow,
   sendWaits,
   sentPrompt,
+  sentPicturePaths,
   sentPromptSettled,
   type TranscriptStep,
   transcriptFailure,
@@ -94,6 +95,7 @@ import { createHubWatch } from "./hubWatch";
 import { t } from "./i18n";
 import type { PromptPicture } from "./promptPictures";
 import { createRequestPresses } from "./requestPress";
+import { heldPictures, holdSentPictures } from "./sentPictures";
 import type {
   AgentPromptAnswer,
   ConversationCursor,
@@ -285,7 +287,7 @@ export function createChatView(options: ChatViewOptions): ChatController {
     refresh: () => void refresh(true),
   });
   const { list, outgoing, status, note: composerNote, input, send, followEnd, fitInput } = frame;
-  if (pictures) input.addEventListener("paste", pictures.paste);
+  pictures?.listen(input);
   /** What the composer holds besides its text. */
   const attached = (): readonly PromptPicture[] => pictures?.pictures ?? [];
   /** Something to send, and no picture still being made ready. */
@@ -345,26 +347,31 @@ export function createChatView(options: ChatViewOptions): ChatController {
       older.hidden = !transcript || transcript.historyComplete;
       const conversationId = transcript?.conversationId ?? transcript?.cursor?.conversation_id;
       frame.showRows(
-        chatRows(transcript?.entries ?? []).map((row) => ({
-          // Images are named by their place in one conversation's transcript.
-          key: JSON.stringify([
-            row.role,
-            row.text,
-            row.truncated,
-            row.images,
-            row.images.length > 0 ? conversationId : undefined,
-            row.files,
-          ]),
-          draw: () =>
-            messageRow(
+        chatRows(transcript?.entries ?? []).map((row) => {
+          // Pictures this phone sent show while it holds them; other files by name.
+          const files = heldPictures(row.files);
+          return {
+            // Images are named by their place in one conversation's transcript.
+            key: JSON.stringify([
               row.role,
               row.text,
               row.truncated,
-              options.copyText,
-              row.images.length > 0 ? images.render(conversationId, row.images) : undefined,
-              row.files,
-            ),
-        })),
+              row.images,
+              row.images.length > 0 ? conversationId : undefined,
+              files.pictures.map((picture) => picture.id),
+              files.names,
+            ]),
+            draw: () =>
+              messageRow(
+                row.role,
+                row.text,
+                row.truncated,
+                options.copyText,
+                row.images.length > 0 ? images.render(conversationId, row.images) : pictureStrip(files.pictures),
+                files.names,
+              ),
+          };
+        }),
       );
       images.prune();
     });
@@ -559,7 +566,8 @@ export function createChatView(options: ChatViewOptions): ChatController {
     send.disabled = !composerReady();
     const text = noteText(note);
     composerNote.hidden = text === "";
-    composerNote.textContent = text;
+    // Set only when it changes: the line is read out as it changes.
+    if (composerNote.textContent !== text) composerNote.textContent = text;
     const waits = text === "" && !queued && sendWaits(runtime, admission());
     frame.showHint(waits ? t("chat.composer.waits") : undefined);
   };
@@ -657,6 +665,7 @@ export function createChatView(options: ChatViewOptions): ChatController {
     wait = undefined;
     transcript = step.transcript;
     const settled = sent !== undefined && sentPromptSettled(sent, step.transcript);
+    if (sent && settled) holdSentPictures(sentPicturePaths(sent, step.transcript), sent.pictures);
     if (settled) sent = undefined;
     holdWatch();
     paint(step.changed);
@@ -786,7 +795,8 @@ export function createChatView(options: ChatViewOptions): ChatController {
   } else if (entry?.kind === "queued") {
     queued = entry.prompt;
   } else if (entry?.kind === "returned") {
-    const reason = entry.picturesLost ? "pictures_lost" : entry.reason;
+    const lost = entry.reason === "uncertain" ? "uncertain_pictures_lost" : "pictures_lost";
+    const reason = entry.picturesLost ? lost : entry.reason;
     input.value = entry.text;
     returned = reason;
     pictures?.putBack(entry.pictures ?? []);

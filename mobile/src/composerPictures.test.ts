@@ -20,16 +20,17 @@ function open(overrides: Partial<ComposerPicturesOptions> = {}) {
 const files = (...names: string[]) => names.map((name) => new Blob([name]));
 const ids = (pictures: readonly PromptPicture[]) => pictures.map((each) => each.id);
 
-/** A paste of `items`, with or without text beside them. */
-function pasteEvent(items: Blob[], text = false) {
-  const event = {
-    clipboardData: {
+/** Paste or drop `items` into `field`, with or without text beside them; whether the field's own handling was stopped. */
+function put(field: HTMLElement, items: Blob[], { text = false, kind = "paste" } = {}): boolean {
+  const event = new Event(kind, { cancelable: true });
+  Object.defineProperty(event, kind === "paste" ? "clipboardData" : "dataTransfer", {
+    value: {
       files: items.map((item) => new File([item], "picture.png", { type: "image/png" })),
       types: text ? ["Files", "text/plain"] : ["Files"],
     },
-    preventDefault: vi.fn(),
-  };
-  return event as unknown as ClipboardEvent & { preventDefault: ReturnType<typeof vi.fn> };
+  });
+  field.dispatchEvent(event);
+  return event.defaultPrevented;
 }
 
 describe("the composer's pictures", () => {
@@ -120,27 +121,39 @@ describe("the composer's pictures", () => {
     expect(pictures.tray.hidden).toBe(true);
   });
 
-  it("takes a pasted picture, and lets text pasted with it paste as text", async () => {
+  it("takes a pasted or dropped picture, and lets text with it go in as text", async () => {
     const { pictures } = open();
-    const alone = pasteEvent(files("a"));
-    pictures.paste(alone);
-    expect(alone.preventDefault).toHaveBeenCalled();
-    const withText = pasteEvent(files("b"), true);
-    pictures.paste(withText);
-    expect(withText.preventDefault).not.toHaveBeenCalled();
-    await vi.waitFor(() => expect(ids(pictures.pictures)).toEqual(["a", "b"]));
-    const text = pasteEvent([], true);
-    pictures.paste(text);
-    expect(text.preventDefault).not.toHaveBeenCalled();
+    const field = document.createElement("textarea");
+    pictures.listen(field);
+    expect(put(field, files("a"))).toBe(true);
+    expect(put(field, files("b"), { text: true })).toBe(false);
+    expect(put(field, files("c"), { kind: "drop" })).toBe(true);
+    await vi.waitFor(() => expect(ids(pictures.pictures)).toEqual(["a", "b", "c"]));
+    expect(put(field, [], { text: true })).toBe(false);
   });
 
-  it("offers no button where the computer takes no pictures, and says so for a paste", () => {
+  it("offers no button where the computer takes no pictures, and says so only on an attempt", () => {
     const { pictures, refused } = open({ offered: false });
+    const field = document.createElement("textarea");
+    pictures.listen(field);
     expect(pictures.attach).toBeUndefined();
-    const event = pasteEvent(files("a"));
-    pictures.paste(event);
+    expect(refused).not.toHaveBeenCalled();
+    put(field, files("a"));
     expect(refused).toHaveBeenCalledWith("unavailable");
+    put(field, files("b"), { kind: "drop" });
+    expect(refused).toHaveBeenCalledTimes(2);
     expect(pictures.pictures).toEqual([]);
+  });
+
+  it("dims the attach button at the limit, and lights it again below it", async () => {
+    const { pictures } = open();
+    const button = pictures.attach?.querySelector("button");
+    await pictures.add(files("a", "b", "c", "d"));
+    expect(button?.disabled).toBe(false);
+    await pictures.add(files("e"));
+    expect(button?.disabled).toBe(true);
+    pictures.tray.querySelector<HTMLButtonElement>('[aria-label="Remove picture 1"]')?.click();
+    expect(button?.disabled).toBe(false);
   });
 
   it("draws a message's pictures as the conversation draws its images, and none as nothing", () => {
