@@ -190,3 +190,124 @@ describe("home's place across a render", () => {
 		expect(body.scrollTop).toBe(0);
 	});
 });
+
+describe("the focus across a render", () => {
+	afterEach(() => {
+		document.body.innerHTML = "";
+	});
+
+	/** A chat with one request and its answer. It keeps its nodes. */
+	function chat(request: string) {
+		const root = document.createElement("section");
+		root.className = "chat";
+		const ask = (id: string) => {
+			root.innerHTML = `<div data-request="${id}"><button>Allow once</button></div>`;
+		};
+		ask(request);
+		return { root, ask, allow: () => root.querySelector("button")! };
+	}
+	/** Home's rows beside `beside`, as a wide window shows them. */
+	const draw = (beside: HTMLElement, rows: readonly string[] = ["one"]) => {
+		document.body.innerHTML = `<div class="home" data-group="all"><div class="home__body">${rows
+			.map((id) => `<button data-session-id="${id}">${Math.random()}</button>`)
+			.join("")}</div></div>`;
+		document.body.append(beside);
+	};
+	const render = (redraw: () => void) =>
+		preserveHomeScroll(document.body, redraw);
+
+	it("goes back to the chat's own button, which the render kept", () => {
+		const { root, allow } = chat("a");
+		// Two questions of one request can offer the same answer.
+		allow().after(allow().cloneNode(true));
+		draw(root);
+		const button = root.querySelectorAll("button")[1];
+		button.focus();
+		render(() => draw(root));
+		expect(document.activeElement).toBe(button);
+	});
+
+	it("goes to no other request's answer, in the same chat or in the next one", () => {
+		const first = chat("a");
+		draw(first.root);
+		first.allow().focus();
+		render(() => {
+			first.ask("b");
+			draw(first.root);
+		});
+		expect(document.activeElement).toBe(document.body);
+		// Two agents' requests can count to the same id.
+		first.allow().focus();
+		const next = chat("b");
+		render(() => draw(next.root));
+		expect(document.activeElement).toBe(document.body);
+		expect(next.allow().isConnected).toBe(true);
+	});
+
+	it("goes back to a row by its session, in the list it was in", () => {
+		const { root } = chat("a");
+		const rows = () =>
+			[...document.querySelectorAll<HTMLElement>("[data-session-id]")];
+		draw(root, ["one", "two"]);
+		rows()[1].focus();
+		render(() => draw(root, ["two", "one"]));
+		expect(document.activeElement).toBe(rows()[0]);
+		// The same agent in the list and, after it, in the open session's switcher.
+		const switcher = () => {
+			const open = document.createElement("section");
+			open.innerHTML = '<button data-session-id="two">two</button>';
+			return open;
+		};
+		draw(switcher(), ["one", "two"]);
+		rows()[2].focus();
+		render(() => draw(switcher(), ["one", "two"]));
+		expect(document.activeElement).toBe(rows()[2]);
+	});
+
+	it("goes to a key of the same session's terminal only", () => {
+		const keys = (session: string) => {
+			const open = document.createElement("section");
+			open.dataset.opened = session;
+			open.innerHTML = "<button>Esc</button>";
+			return open;
+		};
+		const key = () => document.querySelector("[data-opened] button");
+		draw(keys("one"));
+		(key() as HTMLElement).focus();
+		render(() => draw(keys("one")));
+		expect(document.activeElement).toBe(key());
+		render(() => draw(keys("two")));
+		expect(document.activeElement).toBe(document.body);
+	});
+
+	it("goes back to the finished card it was on, and to neither of two that look the same", () => {
+		const cards = (...finished: string[]) => {
+			const open = document.createElement("section");
+			open.innerHTML = finished
+				.map((id) => `<div data-finished="${id}"><button>Done.</button></div>`)
+				.join("");
+			return open;
+		};
+		const card = (index: number) =>
+			document.querySelectorAll<HTMLElement>("[data-finished] button")[index];
+		draw(cards("one", "two"));
+		card(1).focus();
+		render(() => draw(cards("one", "two")));
+		expect(document.activeElement).toBe(card(1));
+		render(() => draw(cards("two", "two")));
+		expect(document.activeElement).toBe(document.body);
+	});
+
+	it("stays on the option in home's menu, not on the row that says the same", () => {
+		const menu = () => {
+			document.body.innerHTML =
+				'<div class="home" data-group="all"><div class="home-menu"><button>Environment</button>' +
+				'<button role="menuitemcheckbox">Environment</button></div></div>';
+		};
+		const option = () => document.querySelector<HTMLElement>("[role]");
+		menu();
+		option()?.focus();
+		render(menu);
+		expect(document.activeElement).toBe(option());
+	});
+});

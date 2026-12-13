@@ -1,0 +1,38 @@
+import { describe, expect, it, vi } from "vitest";
+import type { AgentApprovalRequest } from "@/lib/agents/approvalRequest";
+import { approvalUnshownLine } from "./approvalUnshown";
+import { t } from "./i18n";
+
+const answers = { choices: ["approve", "deny"], dialogName: "approve" } as const;
+
+describe("the line of a card that does not show its whole request", () => {
+	it("says what is missing on a real button that opens the terminal", () => {
+		const requests: [AgentApprovalRequest, string][] = [
+			[{ toolName: "Write", summary: "/tmp/a.ts", ...answers }, "chat.approval.unshown.file_change"],
+			[{ toolName: "WebFetch", summary: "https://example.com", ...answers }, "chat.approval.unshown.other"],
+		];
+		for (const [request, key] of requests) {
+			const openTerminal = vi.fn();
+			const line = approvalUnshownLine(request, openTerminal);
+			expect(line?.tagName).toBe("BUTTON");
+			expect(line?.type).toBe("button");
+			// Its words are its name; the chevron beside them says nothing.
+			expect(line?.textContent).toBe(t(key));
+			expect(line?.querySelector(".glyph")?.getAttribute("aria-hidden")).toBe("true");
+			// It answers nothing, so no card holds it.
+			expect(line?.disabled).toBe(false);
+			line?.click();
+			expect(openTerminal).toHaveBeenCalledOnce();
+		}
+	});
+
+	it("is absent where the card shows the whole request or only leads to the terminal", () => {
+		const openTerminal = vi.fn();
+		for (const request of [
+			{ toolName: "Bash", summary: "npm test", ...answers, whole: true as const },
+			{ toolName: "Write", summary: "/tmp/a.ts", choices: [] },
+		]) {
+			expect(approvalUnshownLine(request, openTerminal)).toBeUndefined();
+		}
+	});
+});

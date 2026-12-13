@@ -28,7 +28,8 @@ never read aloud.
 - Code, terminal output, diffs, the pane path bar
 - Caps section eyebrows (`DURE · COLOR SPEC`)
 - One-line empty states (`No sessions yet`)
-- The sub line of a leaf row (the worktree and elapsed time under a session)
+- On the sub line of a leaf row: the worktree, branch or path, and the elapsed
+  time
 - Keyboard shortcuts
 - Model IDs (`claude-sonnet-4`)
 
@@ -43,6 +44,8 @@ Names, labels, sentences — anything read rather than compared.
 - Helper, error and explanatory text
 - Titles and header labels (600 on static screens, 500 in working chrome)
 - Agent names (Claude, Codex)
+- On the sub line of a leaf row: what an agent was last told, its conversation's
+  title, and project, Space and computer names
 
 ## Size is a slot, not a font
 
@@ -54,7 +57,7 @@ rule selects the typeface and weight rather than introducing a new size scale.
 
 | Situation | Decision |
 | --- | --- |
-| File name | Sans. If a path is attached, only the path part is mono. A session row is a sans name over a mono sub line. |
+| File name | Sans. If a path is attached, only the path part is mono. A session row is a sans name over a sub line where each part follows the rule: a branch or path is mono, a name or message sans. |
 | Numbers | Inside a sentence ("3 sessions running"), sans. Standing meta (a right-hand count, `2m ago`), mono. |
 | Dates and relative times | In a meta slot, mono 11. Inside a sentence, sans. |
 | 11px | A size, not a font. Section labels are sans 11/500; meta is mono 11/400 — weight separates them too. |

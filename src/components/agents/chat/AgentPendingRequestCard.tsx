@@ -249,6 +249,28 @@ function PendingQuestionForm({
 	);
 }
 
+/** A permission request's answers, at the card's end. An `aside` is read on
+ * the way to them: beside them where it fits on their line and above them
+ * where it does not, with the answers kept together. */
+function PermissionAnswers({
+	aside,
+	children,
+}: {
+	aside?: string;
+	children: ReactNode;
+}) {
+	const answers = "flex flex-wrap justify-end gap-2";
+	if (!aside) return <div className={cn("mt-3", answers)}>{children}</div>;
+	return (
+		<div className="mt-3 flex flex-wrap items-center justify-end gap-x-3 gap-y-2">
+			<p className="min-w-0 flex-auto text-balance text-[11px] leading-4 text-muted-foreground">
+				{aside}
+			</p>
+			<div className={answers}>{children}</div>
+		</div>
+	);
+}
+
 /** An answer's button while its card is held: off, but it keeps the focus. */
 function heldButton(held: boolean) {
 	return {
@@ -277,6 +299,9 @@ interface AgentPendingRequestCardProps {
 	answersElsewhere?: boolean;
 	/** Shown above the answers, such as why the last answer did not land. */
 	notice?: ReactNode;
+	/** One quiet line beside a permission request's answers, such as what the
+	 * card does not show. */
+	aside?: string;
 	/** The requests whose cards are drawn together with this one, itself
 	 * included: when they change, the cards may have moved. */
 	stack?: readonly string[];
@@ -327,6 +352,7 @@ function RequestCard({
 	permissionDecisions = DEFAULT_PERMISSION_DECISIONS,
 	answersElsewhere = false,
 	notice,
+	aside,
 	stack,
 }: AgentPendingRequestCardProps) {
 	const held = !useStoodAWhile(stack);
@@ -507,7 +533,7 @@ function RequestCard({
 			{pending.request.kind === "permission" &&
 				!answersElsewhere &&
 				permissionDecisions.length > 0 && (
-					<div className="mt-3 flex flex-wrap justify-end gap-2">
+					<PermissionAnswers aside={aside}>
 						{permissionDecisions.includes("deny") && (
 							<Button
 								size="sm"
@@ -548,7 +574,7 @@ function RequestCard({
 										: t("agents.chat.allow")}
 							</Button>
 						)}
-					</div>
+					</PermissionAnswers>
 				)}
 		</section>
 	);

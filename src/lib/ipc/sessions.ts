@@ -5,6 +5,7 @@
 // invoke 래퍼는 이 디렉토리에만 둔다(architecture fitness 게이트가 강제).
 
 import { invoke } from "@tauri-apps/api/core";
+import { withReadableTitles } from "@/lib/agents/conversationTitle";
 import {
 	isManagedCreateChainStopReceiptV2,
 	type ManagedCreateReconcileIdentityV1,
@@ -134,8 +135,8 @@ export async function prepareTrustedSshTarget(
 
 export type { TrustedSshTargetV1 } from "@/lib/ssh/trustedSshTarget";
 
-export const listProviderConversationRecords = <T>() =>
-	invoke<T[]>("list_provider_conversations");
+export const listProviderConversationRecords = <T extends { readonly title: string }>() =>
+	invoke<T[]>("list_provider_conversations").then(withReadableTitles<T>);
 
 export const getProviderConversationDetails = <T>(
 	provider: string,
@@ -159,10 +160,10 @@ export const getRemoteProviderConversationDetails = <T>(
 		conversationId,
 	});
 
-export const listRemoteProviderConversationRecords = <T>(
+export const listRemoteProviderConversationRecords = <T extends { readonly title: string }>(
 	hostId: string,
 	opts: SshConnectOpts,
-) => invoke<T[]>("list_remote_provider_conversations", { hostId, opts });
+) => invoke<T[]>("list_remote_provider_conversations", { hostId, opts }).then(withReadableTitles<T>);
 
 export const sshSecretSet = (id: string, value: string) =>
 	invoke<void>("ssh_secret_set", { id, value });

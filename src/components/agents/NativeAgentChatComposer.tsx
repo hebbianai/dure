@@ -13,7 +13,11 @@ import { useNativeAgentInputWhileWorking } from "@/components/agents/useNativeAg
 import { usePromptAttachments } from "@/components/agents/usePromptAttachments";
 import { Button } from "@/components/ui/button";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
-import { approvalShown, pendingApproval } from "@/lib/agents/approvalRequest";
+import {
+	approvalShown,
+	approvalUnshown,
+	pendingApproval,
+} from "@/lib/agents/approvalRequest";
 import type { AgentChatDraft } from "@/lib/agents/chat/agentChatDraftStoreSlice";
 import {
 	nativeAgentApprovalCardRequest,
@@ -151,6 +155,9 @@ export function NativeAgentChatComposer({
 	// The card then says so and leads there; the composer need not repeat it.
 	const answersInTerminal = (showsApproval && !answersHere) || !!question;
 	const cardPlace = { agentId: agent.id, terminalEpoch };
+	// What the card leaves to the terminal, said beside its answers in plain
+	// words: the way there is the control row's, right under the card.
+	const unshown = showsApproval ? approvalUnshown(approval.request) : undefined;
 	const approvalAnswerHere =
 		approval && approvalAnswer?.attentionId === approval.attentionId
 			? approvalAnswer
@@ -304,6 +311,10 @@ export function NativeAgentChatComposer({
 								)}
 								busy={approvalAnswerHere?.state === "sending"}
 								onAnswer={(value) => void answer(value)}
+								aside={
+									unshown &&
+									t(`agents.nativeChat.approval.unshown.${unshown}`)
+								}
 								notice={
 									answersInTerminal ? (
 										<AnswerInTerminal

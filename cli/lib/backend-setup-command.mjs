@@ -102,3 +102,9 @@ export async function runBackendPrepareCommand(opts, { cliScriptPath, fail }) {
   );
   if (!dependencies.every((dependency) => dependency.ok)) process.exitCode = 1;
 }
+
+/** `dure backend team-trial`: offer this computer team chat for an internal trial. */
+export async function runBackendTeamTrialCommand(opts, context) {
+  const { runBackendTeamTrialCommand: run } = await import("./backend-team-trial.mjs");
+  process.exitCode = await run(opts, context);
+}

@@ -437,6 +437,7 @@ export function StructuredTerminalView({
 		heldDraftObserverRef,
 		readLatestCompleteFrame,
 		sendUserInput: sendUserInput,
+		sendFirstSize: () => void (attachmentLifecycle.hasIssuedGeometryRef.current || commitGeometryRef.current()),
 		focus: structuredTextInput.focusPaneInput,
 	});
 	const { compositionText, inputAttachmentKey } = structuredTextInput;

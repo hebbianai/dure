@@ -106,6 +106,8 @@ export const agents: Record<string, string> = {
 	"agents.nativeChat.approval.inTerminal": "このリクエストにはターミナルで回答してください。",
 	"agents.nativeChat.approval.openTerminal": "ターミナルを開く",
 	"agents.nativeChat.question.inTerminal": "この質問にはターミナルで回答してください。",
+	"agents.nativeChat.approval.unshown.file_change": "ファイルのパスだけが表示されています。変更内容はターミナルにあります。",
+	"agents.nativeChat.approval.unshown.other": "リクエスト全体はターミナルにあります。",
 	"agents.nativeChat.approval.error.changed": "送信していません。このリクエストはすでに回答済みか、ターミナルに別の内容が表示されています。ターミナルを確認してください。",
 	"agents.nativeChat.approval.error.unavailable": "このリクエストにはここから回答できません。ターミナルで回答してください。",
 	"agents.nativeChat.approval.error.unconfirmed": "回答が届いたか確認できませんでした。もう一度回答する前にターミナルを確認してください。",

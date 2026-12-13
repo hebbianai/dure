@@ -229,14 +229,14 @@ function RecentSessionHistoryCard({
 	};
 	addInfo(
 		"time",
-		<span key="time" className="shrink-0">
+		<span key="time" className="shrink-0 font-mono">
 			{formatRelativeAge(item.mtime * 1000)}
 		</span>,
 	);
 	if (item.executionLocation !== "local") {
 		addInfo(
 			"host",
-			<OverflowRevealText key="host" text={sessionHost(item)} />,
+			<OverflowRevealText key="host" inline text={sessionHost(item)} />,
 		);
 	}
 	if (branchName) {
@@ -244,7 +244,7 @@ function RecentSessionHistoryCard({
 			"branch",
 			<span key="branch" className="flex min-w-0 items-center gap-1">
 				<GitBranch className="size-3 shrink-0" />
-				<OverflowRevealText text={branchName} />
+				<OverflowRevealText inline text={branchName} className="font-mono" />
 			</span>,
 		);
 	}
@@ -259,7 +259,7 @@ function RecentSessionHistoryCard({
 			"folder",
 			<span key="folder" className="flex min-w-0 items-center gap-1">
 				<Folder className="size-3 shrink-0" />
-				<OverflowRevealText text={cwdName(item.cwd) ?? ""} />
+				<OverflowRevealText inline text={cwdName(item.cwd) ?? ""} />
 			</span>,
 		);
 	}
@@ -374,8 +374,8 @@ function RecentSessionHistoryCard({
 					/>
 				</span>
 				{/* 6px between the lines (3419:88033). The title is 13px regular
-				    like every row title in the sidebar; the info line is mono at
-				    /70, the spaces row's second line. Between them the last turn,
+				    like every row title in the sidebar; the info line is at /70,
+				    with its time and branch in mono, as the spaces row's second line. Between them the last turn,
 				    which the owner kept when the row moved onto the spaces anatomy
 				    (2026-09-09): it is what tells two sessions of one title apart. */}
 				<span className="flex min-w-[80px] flex-1 flex-col gap-1.5">
@@ -397,7 +397,7 @@ function RecentSessionHistoryCard({
 							{latestTurn.text}
 						</span>
 					)}
-					<span className="flex h-[15px] w-full min-w-0 items-center gap-1 font-mono text-meta text-sidebar-foreground/70">
+					<span className="flex h-[15px] w-full min-w-0 items-center gap-1 text-meta text-sidebar-foreground/70">
 						{infoParts}
 					</span>
 				</span>

@@ -106,6 +106,8 @@ export const agents: Record<string, string> = {
 	"agents.nativeChat.approval.inTerminal": "이 요청은 터미널에서 답하세요.",
 	"agents.nativeChat.approval.openTerminal": "터미널 열기",
 	"agents.nativeChat.question.inTerminal": "이 질문은 터미널에서 답하세요.",
+	"agents.nativeChat.approval.unshown.file_change": "파일 경로만 표시됩니다. 변경 내용은 터미널에 있습니다.",
+	"agents.nativeChat.approval.unshown.other": "요청 전체는 터미널에 있습니다.",
 	"agents.nativeChat.approval.error.changed": "보내지 않았습니다. 이 요청은 이미 답했거나 터미널에 다른 화면이 떠 있습니다. 터미널을 확인하세요.",
 	"agents.nativeChat.approval.error.unavailable": "이 요청은 여기서 답할 수 없습니다. 터미널에서 답하세요.",
 	"agents.nativeChat.approval.error.unconfirmed": "답이 전달됐는지 확인하지 못했습니다. 다시 답하기 전에 터미널을 확인하세요.",

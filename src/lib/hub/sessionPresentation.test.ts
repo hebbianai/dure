@@ -38,6 +38,15 @@ it("carries desktop patch file counts independently of line counts", () => {
 	});
 });
 
+it("says where a detail came from, and nothing without one", () => {
+	expect(
+		sessionPresentation({ detail: "Reviewing the list", detailSource: "activity" }),
+	).toMatchObject({ detail: "Reviewing the list", detailSource: "activity" });
+	expect(sessionPresentation({ detailSource: "none" })).not.toHaveProperty(
+		"detailSource",
+	);
+});
+
 it("carries a muted agent's mute and nothing for an unmuted one", () => {
 	expect(sessionPresentation({ kind: "agent", notificationsMuted: true })).toMatchObject({
 		notificationsMuted: true,

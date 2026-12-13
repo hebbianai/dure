@@ -106,6 +106,8 @@ export const agents: Record<string, string> = {
 	"agents.nativeChat.approval.inTerminal": "请在终端中回答此请求。",
 	"agents.nativeChat.approval.openTerminal": "打开终端",
 	"agents.nativeChat.question.inTerminal": "请在终端中回答此问题。",
+	"agents.nativeChat.approval.unshown.file_change": "仅显示文件路径。更改内容在终端中。",
+	"agents.nativeChat.approval.unshown.other": "完整请求在终端中。",
 	"agents.nativeChat.approval.error.changed": "未发送：此请求已有回答，或终端当前显示其他内容。请查看终端。",
 	"agents.nativeChat.approval.error.unavailable": "无法在此回答此请求。请在终端中回答。",
 	"agents.nativeChat.approval.error.unconfirmed": "无法确认回答是否送达。再次回答前请先查看终端。",
