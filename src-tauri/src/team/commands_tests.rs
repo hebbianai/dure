@@ -10,6 +10,7 @@ use super::super::test_host::{
     client, exactly, opens, page, refused, revoked, unreachable, Organization, TestHost, OWNER,
     THEO,
 };
+use super::super::switch::Switched;
 use super::super::watch::Waited;
 use super::*;
 use std::sync::{Arc, Mutex};
@@ -1409,6 +1410,89 @@ fn the_plugin_keeps_its_records_and_tidies_only_where_it_is_told() {
     assert!(device.organizations.directory().starts_with(home.path()));
     // Where no record was ever kept, tidying at start made nothing.
     assert!(!device.organizations.directory().exists());
+}
+
+/// Turned off, every watch a window asked for ends, and one asked for later
+/// opens no connection. Said again, it changes nothing.
+#[test]
+fn turning_team_chat_off_ends_every_watch() {
+    use crate::full_window::test_support;
+    let home = tempfile::tempdir().unwrap();
+    let app = test_support::app(
+        tauri::test::mock_builder().plugin(plugin_in(Root::At(home.path().to_path_buf()))),
+    );
+    let handle = app.handle();
+    let state = app.state::<TeamState>();
+    assert!(!state.switch.is_on(), "nobody said it is on");
+    turned(handle, true);
+    assert!(state.switch.is_on());
+
+    let harbor = OrgId::new("org-harbor").unwrap();
+    let watched = || {
+        let channel = Channel::new(|_| Ok(()));
+        let (_, started) = state
+            .subscribe(&harbor, "main", channel, Instant::now())
+            .unwrap();
+        started.expect("a watch to start")
+    };
+    let watch = watched();
+    turned(handle, true);
+    assert!(!watch.stop.stopped(), "said again, it changes nothing");
+    turned(handle, false);
+    assert!(watch.stop.stopped());
+    assert!(lock(&state.watches).is_empty());
+    assert!(!state.switch.is_on());
+}
+
+/// What waited for a host stays here while team chat is off, and goes on by
+/// itself once it is on: a leave that had no answer.
+#[test]
+fn turned_on_again_a_leave_that_waited_goes_on() {
+    use super::super::test_host::lost;
+    use crate::full_window::test_support;
+    let home = tempfile::tempdir().unwrap();
+    let app = test_support::app(
+        tauri::test::mock_builder().plugin(plugin_in(Root::At(home.path().to_path_buf()))),
+    );
+    let handle = app.handle();
+    let state = app.state::<TeamState>();
+    let organization = Organization::new();
+    let organizations = organization.member.organizations.clone();
+    let host = TestHost::new(
+        &organizations,
+        [
+            opens(1, page(&organization.log)),
+            opens(2, page(&[])),
+            lost(),
+        ],
+    );
+    let client = DeviceClient::with_calls(
+        organizations.clone(),
+        Box::new(Switched::new(host.clone(), state.switch.clone())),
+    );
+    *lock(&state.device) = Some(Arc::new(Device {
+        organizations: organizations.clone(),
+        client,
+    }));
+    let device = state.device().unwrap();
+    let kept = &organization.member.kept;
+    state.switch.turn(true);
+    device.client.follow(kept).unwrap();
+    device.client.leave(kept, 7, &client_id()).unwrap_err();
+    assert_eq!(host.seen().len(), 3);
+
+    turned(handle, false);
+    device.client.settle_leaves();
+    assert!(host.seen().is_empty(), "a host was asked while it was off");
+    assert!(organizations.find(organization.id()).unwrap().is_some());
+
+    host.then(lost());
+    turned(handle, true);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while host.seen().is_empty() {
+        assert!(Instant::now() < deadline, "the leave did not go on");
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
 
 #[test]

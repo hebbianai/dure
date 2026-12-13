@@ -95,6 +95,11 @@ export function messageLang(text: string): string | undefined {
   return messageLanguage(text, current);
 }
 
+/** `items` as a sentence lists them in the language shown: "a and b". */
+export function listOf(items: readonly string[]): string {
+	return new Intl.ListFormat(currentLang(), { type: "conjunction" }).format(items);
+}
+
 export function t(key: string, vars?: Record<string, string | number>): string {
   let s: string;
   if (SEMANTIC_ID.test(key)) {

@@ -9,6 +9,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 
 use super::backend_hub::{BackendHosting, BackendHub, BackendHubError, PhoneHubRequests};
+use super::team_switch::TeamSwitch;
 use crate::team::commands::{
     caller, confirm_delete, forget_founded, forget_stranded, forgettable_here, found_here,
     founded_here, hosted_again_here, hosting_failed, may_delete_here, settle_here, sign_unfreeze,
@@ -48,9 +49,9 @@ pub struct HubHostedWorkspace {
 }
 
 /// The team organizations this computer's backend hosts: each sealed one,
-/// also one the hub cannot open, so that it can always be deleted. A hub
-/// that is not on hosts none. A record this device cannot read now only
-/// leaves its row's `founded` unsaid.
+/// also one the hub cannot open, so that it can always be deleted. A backend
+/// without a hub hosts none; one whose hub does not host yet did not say. A
+/// record this device cannot read now only leaves its row's `founded` unsaid.
 #[tauri::command]
 pub async fn hub_team_list(
     app: tauri::AppHandle,
@@ -60,7 +61,7 @@ pub async fn hub_team_list(
     let hub = BackendHub::local(&app).map_err(|_| TeamError::unreachable())?;
     let listed = match hub.team_list().await {
         Ok(listed) => listed,
-        Err(BackendHubError::NotHosted | BackendHubError::Unsupported) => return Ok(Vec::new()),
+        Err(BackendHubError::Unsupported) => return Ok(Vec::new()),
         Err(error) => return Err(hosting_failed(error.wire_code())),
     };
     let fingerprint = hub.fingerprint().await.ok().flatten();
@@ -97,7 +98,7 @@ pub(super) async fn hosts_again(app: tauri::AppHandle, features: Vec<String>) {
 /// The organizations `hub`, which lists `features`, hosts for their members:
 /// none where the team link may not start, and then it is not asked.
 async fn hosted_by<R: PhoneHubRequests>(hub: &BackendHub<R>, features: &[String]) -> Vec<String> {
-    if !features.iter().any(|feature| feature == "team_link.v1") {
+    if !TeamSwitch::of(features).on {
         return Vec::new();
     }
     // Not told now, the watches come back by themselves a little later.

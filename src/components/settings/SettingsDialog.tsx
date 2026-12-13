@@ -35,6 +35,8 @@ import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilit
 import { useBasicFoldedSettingsPages } from "@/components/workspace/useInterfaceMode";
 import { ProvidersPage } from "@/components/settings/ProvidersPage";
 import { useOptionalTeamFlows } from "@/components/team/flows/TeamFlowsContext";
+import { useTeamSpace } from "@/components/team/TeamSpaceRoot";
+import { teamSpace } from "@/lib/team/teamSpace";
 import { TeamWorkspacesSettings } from "@/components/team/flows/TeamWorkspacesSettings";
 // ================= 새 설정 창 (Figma 420-18557) =================
 // 좌측 카테고리 사이드바 + 우측 페이지. 기존 기능(계정·MCP·플러그인·언어 등)을
@@ -55,9 +57,13 @@ export function SettingsDialog({
   initialPage?: PageId;
 }) {
   const macPlatform = isMacPlatform();
-  // Workspaces is the team's page: there only where its source is mounted.
+  // Workspaces is the team's page: there where its source is mounted, or
+  // where team chat is offered on this computer and can be turned on.
   // Backends is there only while an SSH backend is configured.
-  const teamMounted = Boolean(useOptionalTeamFlows());
+  const teamFlows = useOptionalTeamFlows();
+  const offered = useTeamSpace()?.offered === true;
+  useEffect(() => teamSpace.look(), []);
+  const teamMounted = Boolean(teamFlows) || offered;
   const sshBackends = useBackendCompatibilityStore((state) => state.backends.length > 0);
   const absent = useMemo(
     () => absentSettingsPages({ teamMounted, sshBackends }),

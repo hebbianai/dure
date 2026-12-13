@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { t } from "@/lib/i18n";
 import {
 	emptyWorkspace,
 	type WorkspaceState,
@@ -53,8 +54,8 @@ describe("readHosted", () => {
 			]),
 		).toEqual([
 			{ id: "org-a", name: "Harbor", state: "active", created: true },
-			// A name the hub does not give shows as the id.
-			{ id: "org-b", name: "org-b", state: "frozen", created: false },
+			// One the hub gives no name is said to have none.
+			{ id: "org-b", name: t("team.workspace.unnamed"), state: "frozen", created: false },
 			{ id: "org-c", name: "Pier", state: "unavailable", created: false },
 		]);
 		expect(readHosted(null)).toEqual([]);
@@ -144,6 +145,20 @@ describe("flowsWorkspaces", () => {
 			members: [],
 		});
 	});
+
+	it("names a workspace by its record, else as this computer's hub does, and never by its id", () => {
+		const named = (name: string | undefined, hosted?: string) => {
+			const held = workspace([], false);
+			const [shown] = flowsWorkspaces(
+				new Map([["org-1", { ...held, workspace: { ...held.workspace, name } }]]),
+				hosted ? [{ id: "org-1", name: hosted, state: "active", created: true }] : [],
+			);
+			return shown.name;
+		};
+		expect(named("Harbor", "Renamed")).toBe("Harbor");
+		expect(named(undefined, "Harbor")).toBe("Harbor");
+		expect(named(undefined)).toBe(t("team.workspace.unnamed"));
+	});
 });
 
 describe("createWorkspaceHalf", () => {
@@ -173,6 +188,7 @@ describe("createWorkspaceHalf", () => {
 				hosted: [
 					{ id: "org-new", name: "Harbor", state: "active", created: true },
 				],
+				hostedRead: true,
 				forgettable: new Map(),
 			}),
 		);

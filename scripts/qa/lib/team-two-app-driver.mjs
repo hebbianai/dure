@@ -102,6 +102,9 @@ const containing = (text) => `//*[contains(normalize-space(.), ${quoted(text)}) 
 const field = (label) =>
   `(//label[normalize-space(.)=${quoted(label)}]/following::*[self::input or self::textarea][1])`;
 
+/** The composer of the channel both write in. */
+const inPlans = `//textarea[@placeholder='Message #plans' or @placeholder='Message plans']`;
+
 /** One app's window, over its own tauri-driver. */
 class Window {
   constructor(who) {
@@ -174,11 +177,10 @@ class Window {
       // Something drawn over it, such as a notice in a corner: click it as
       // a script does, and say so.
       if (error.code !== "element click intercepted" && error.code !== "element not interactable") throw error;
-      await this.call("POST", "/execute/sync", {
-        script: "arguments[0].click()",
-        args: [{ "element-6066-11e4-a52f-4f735a6ec74f": element }],
-      });
-      log(`${this.who.name}: ${what ?? xpath} was covered, clicked it by script`);
+      // Looked up again: it may have been drawn anew meanwhile.
+      log(`${this.who.name}: ${what ?? xpath} is covered, clicking it by script`);
+      await this.clickUnhovered(xpath, what ?? xpath);
+      return;
     }
     log(`${this.who.name}: clicked ${what ?? xpath}`);
   }
@@ -190,15 +192,20 @@ class Window {
     log(`${this.who.name}: typed into ${what ?? xpath}`);
   }
 
-  /** Clicks what shows only on hover, as a person's pointer would reach it:
-   * the first match, shown or not, clicked by script. */
+  /** Clicks what shows only on hover, or under a notice: the first match,
+   * shown or not, clicked by script. One drawn anew in between is looked up
+   * again. */
   async clickUnhovered(xpath, what) {
     const deadline = Date.now() + STEP_MS;
     for (;;) {
       const found = await this.call("POST", "/elements", { using: "xpath", value: xpath }).catch(() => []);
       if (found.length > 0) {
-        await this.call("POST", "/execute/sync", { script: "arguments[0].click()", args: [found[0]] });
-        log(`${this.who.name}: clicked ${what} (shown on hover)`);
+        const clicked = await this.call("POST", "/execute/sync", {
+          script: "if (!arguments[0] || !arguments[0].isConnected) return false; arguments[0].click(); return true;",
+          args: [found[0]],
+        });
+        if (!clicked) continue;
+        log(`${this.who.name}: clicked ${what} by script`);
         return;
       }
       if (Date.now() > deadline) throw new Error(`${this.who.name}: timed out waiting for ${what}`);
@@ -290,7 +297,7 @@ function filesUnder(directory) {
 
 /** A person's own backend: the process its descriptor names, only while
  * that process is a `serve` with this person's DURE_HOME (a path no other
- * run has), and the QA switches it was started with. */
+ * run has), and the QA variables it was started with. */
 function backendOf(who) {
   let pid;
   try {
@@ -449,10 +456,9 @@ function percentile(sorted, fraction) {
 /** Sends `count` marked messages from `sender`, one at a time, each once
  * the last has shown in `receiver`, and returns the send-to-shown gaps. */
 async function timeMessages(sender, receiver, count, first) {
-  const composer = `//textarea[@placeholder='Message #plans' or @placeholder='Message plans']`;
   const gaps = [];
   for (let index = first; index < first + count; index += 1) {
-    const element = await sender.waitFor(composer, "the composer");
+    const element = await sender.waitFor(inPlans, "the composer");
     await sender.call("POST", `/element/${element}/value`, { text: `lat-${index}-x\uE007` });
     const deadline = Date.now() + 30_000;
     let seen;
@@ -497,27 +503,43 @@ async function openSettings(window) {
   await window.waitFor(dialog, "the Settings dialog");
 }
 
-/** Opens a flow from where a fresh app offers it: the Channels tab once it
- * shows, else Settings → Workspaces. */
+const closeSettings = (window) =>
+  window.call("POST", "/actions", {
+    actions: [{ type: "key", id: "keyboard", actions: [{ type: "keyDown", value: "\uE00C" }, { type: "keyUp", value: "\uE00C" }] }],
+  });
+
+const teamChat = (on) => `//button[@role='switch' and @aria-label='Team chat' and @aria-checked='${on}']`;
+
+/** Settings → Workspaces, with team chat's switch. The app offers it once
+ * its backend answers, which it asks again by itself; until then Settings
+ * has no such page. */
+async function openWorkspaces(window) {
+  const deadline = Date.now() + STEP_MS;
+  for (;;) {
+    await openSettings(window);
+    if (await window.waitFor(button("Workspaces"), "Workspaces", 3_000).catch(() => undefined)) break;
+    if (Date.now() > deadline) throw new Error(`${window.who.name}: Settings never offered Workspaces`);
+    await closeSettings(window);
+    log(`${window.who.name}: no team chat offered yet; closed Settings to look again`);
+    await new Promise((resolve) => setTimeout(resolve, 2_000));
+  }
+  await window.click(button("Workspaces"), "Settings → Workspaces");
+}
+
+/** Turns team chat on in a fresh app, as its person does, and starts with
+ * what that offers. */
 async function start(window, words) {
   if (await window.find(button("Channels")).catch(() => undefined)) {
-    await window.click(button("Channels"), "the Channels tab");
-  } else {
-    // The team space comes once the app's backend answers, which the app
-    // asks again by itself; until then Settings has no Workspaces page.
-    const deadline = Date.now() + STEP_MS;
-    for (;;) {
-      await openSettings(window);
-      if (await window.waitFor(button("Workspaces"), "Workspaces", 3_000).catch(() => undefined)) break;
-      if (Date.now() > deadline) throw new Error(`${window.who.name}: Settings never offered Workspaces`);
-      await window.call("POST", "/actions", {
-        actions: [{ type: "key", id: "keyboard", actions: [{ type: "keyDown", value: "\uE00C" }, { type: "keyUp", value: "\uE00C" }] }],
-      });
-      log(`${window.who.name}: no team space yet; closed Settings to look again`);
-      await new Promise((resolve) => setTimeout(resolve, 2_000));
-    }
-    await window.click(button("Workspaces"), "Settings → Workspaces");
+    throw new Error(`${window.who.name}: the Channels tab shows before team chat was turned on`);
   }
+  await openWorkspaces(window);
+  await window.waitFor(teamChat(false), "team chat, off");
+  if (await window.find(buttonContaining(words)).catch(() => undefined)) {
+    throw new Error(`${window.who.name}: "${words}" is offered while team chat is off`);
+  }
+  await window.shot(`team-chat-off-${step}`);
+  await window.click(teamChat(false), "Team chat");
+  await window.waitFor(teamChat(true), "team chat, on");
   await window.click(buttonContaining(words), words);
 }
 
@@ -526,6 +548,85 @@ async function both(name, windows) {
   step += 1;
   const label = `${String(step).padStart(2, "0")}-${name}`;
   for (const window of windows) await window.shot(label).catch((error) => log(`shot failed: ${error.message}`));
+}
+
+/** What the Channels tab shows while team chat is off: that it is, with the
+ * workspace by its name and never by an id, and nothing of its channels. The
+ * window is on that tab, and turning it off leaves it there. */
+async function showsOff(window) {
+  await window.waitFor(containing("Team chat is off"), "Team chat is off");
+  // Read from the window's text: WebDriver does not count the workspace's
+  // header, which may be cut short, as displayed.
+  const deadline = Date.now() + STEP_MS;
+  let shown = String(await window.shown());
+  while (!shown.includes("Harbor")) {
+    if (Date.now() > deadline) throw new Error(`${window.who.name}: Harbor isn't named while team chat is off`);
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    shown = String(await window.shown());
+  }
+  if (/org[_-]/.test(shown)) throw new Error(`${window.who.name}: an id shows while team chat is off`);
+  if (shown.includes("plans") || shown.includes("hello from")) {
+    throw new Error(`${window.who.name}: a channel still shows while team chat is off`);
+  }
+}
+
+/** Team chat turned off and on again, by the host's person and then by a
+ * member: off, nobody gets through and nothing is lost; on, all of it is
+ * back by itself. The host's stays off when its app and backend restart. */
+async function offAndOnAgain(host, member) {
+  await openWorkspaces(host);
+  await host.click(teamChat(true), "Team chat");
+  await host.waitFor(`//*[@role='alertdialog'][contains(@aria-label, "Members can't reach Harbor until you turn it on again")]`, "the question, with Harbor's name");
+  await both("turn-off-question", [host, member]);
+  await host.click(button("Turn off"), "Turn off");
+  await host.waitFor(teamChat(false), "team chat, off");
+  await host.waitFor(containing("Paused"), "Harbor, paused");
+  await both("turned-off", [host, member]);
+  await closeSettings(host);
+  await showsOff(host);
+  await both("host-off", [host, member]);
+
+  // What a member writes meanwhile is kept in the member's app.
+  await member.type(inPlans, "written while Ada was off\uE007", "the composer");
+  await member.waitFor(containing("Not sent yet"), "Zoe's message, not sent yet");
+  // It is kept above the composer, and no longer in it.
+  if ((await member.value(inPlans, "the composer")) !== "") throw new Error("the message kept is still in the composer");
+  await both("member-writes", [host, member]);
+
+  // The choice outlives the app and its backend.
+  const before = backendOf(host.who);
+  await host.close();
+  await stopBackend(host.who);
+  await host.start();
+  // It opens where it was left, on Channels, without a click: one on the tab
+  // that is open would fold the sidebar.
+  await showsOff(host);
+  const after = backendOf(host.who);
+  if (!after || after.pid === before?.pid) throw new Error("the host's backend did not start again");
+  log(`${host.who.name}: still off with a new app and backend (${before?.pid} → ${after.pid})`);
+  await both("host-off-after-restart", [host, member]);
+
+  await host.click(button("Turn on"), "Turn on");
+  await host.waitFor(containing("hello from Zoe"), "what was written before");
+  // It stayed on Channels by itself, where it was turned on.
+  await host.waitFor(inPlans, "the plans channel");
+  await member.click(button("Try again"), "Try again on the message kept");
+  await host.waitFor(containing("written while Ada was off"), "what Zoe wrote meanwhile");
+  await member.gone(containing("Not sent yet"), "that Zoe's message isn't sent");
+  await both("host-on-again", [host, member]);
+
+  // A member hosts nothing, so there is nobody to ask for.
+  await openWorkspaces(member);
+  await member.click(teamChat(true), "Team chat");
+  await member.waitFor(teamChat(false), "team chat, off");
+  await closeSettings(member);
+  await showsOff(member);
+  await host.type(inPlans, "written while Zoe was off\uE007", "the composer");
+  await host.waitFor(containing("written while Zoe was off"), "Ada's message");
+  await both("member-off", [host, member]);
+  await member.click(button("Turn on"), "Turn on");
+  await member.waitFor(containing("written while Zoe was off"), "what Ada wrote meanwhile");
+  await both("member-on-again", [host, member]);
 }
 
 const relay = await startLocalRelay({ relayBinary });
@@ -544,7 +645,7 @@ try {
   await owner.start();
   await joiner.start();
   await both("open", windows);
-  // Each app's backend, started by the app, with both switches.
+  // Each app's backend, started by the app, with both QA variables.
   const started = Date.now() + STEP_MS;
   let backends = [ada, zoe].map(backendOf);
   while (backends.some((backend) => !backend) && Date.now() < started) {
@@ -555,7 +656,7 @@ try {
   for (const [who, backend] of [[ada, backends[0]], [zoe, backends[1]]]) {
     if (!backend) throw new Error(`${who.name}'s app started no backend of its own`);
     if (backend.switches.length !== 2) {
-      throw new Error(`${who.name}'s backend was started with ${JSON.stringify(backend.switches)}, not both switches`);
+      throw new Error(`${who.name}'s backend was started with ${JSON.stringify(backend.switches)}, not both QA variables`);
     }
   }
 
@@ -625,11 +726,10 @@ try {
 
   // Chat: both post in plans and each app shows both.
   for (const [window, words] of [[owner, "hello from Ada"], [joiner, "hello from Zoe"]]) {
-    const composer = `//textarea[@placeholder='Message #plans' or @placeholder='Message plans']`;
-    if (!(await window.find(composer).catch(() => undefined))) {
+    if (!(await window.find(inPlans).catch(() => undefined))) {
       await window.click(`//*[(self::button or self::a or @role='button' or @role='option' or @role='treeitem')][contains(normalize-space(.), 'plans')]`, "plans");
     }
-    await window.type(composer, `${words}\uE007`, "the composer");
+    await window.type(inPlans, `${words}\uE007`, "the composer");
   }
   for (const window of windows) {
     await window.waitFor(containing("hello from Ada"), "Ada's message");
@@ -637,6 +737,7 @@ try {
   }
   await both("chat", windows);
 
+  await offAndOnAgain(owner, joiner);
 
   const rounds = Number(process.env.DURE_QA_LATENCY || 0);
   if (rounds > 0) for (const window of windows) await installTimers(window);
@@ -694,7 +795,7 @@ try {
   // team plugin's command.
   try {
     const own = "delete me";
-    await owner.type(`//textarea[@placeholder='Message #plans' or @placeholder='Message plans']`, `${own}\uE007`, "the composer");
+    await owner.type(inPlans, `${own}\uE007`, "the composer");
     await owner.waitFor(containing(own), "Ada's message to delete");
     const remove = "@title='Delete' or @aria-label='Delete'";
     await owner.clickUnhovered(

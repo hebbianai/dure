@@ -94,6 +94,9 @@ const NOTICE: ReadonlyMap<string, string> = new Map([
 	["hosting.route", "team.notice.hostingRoute"],
 	["hosting.full", "team.notice.hostingFull"],
 	["hosting.storage", "team.notice.hostingStorage"],
+	["hosting.switch", "team.notice.hostingSwitch"],
+	["hosting.switch_off", "team.notice.hostingSwitchOff"],
+	["hosting.off", "team.notice.hostingOff"],
 	["not_founded", "team.notice.notFounded"],
 	["founding_unsettled", "team.notice.foundingUnsettled"],
 ]);

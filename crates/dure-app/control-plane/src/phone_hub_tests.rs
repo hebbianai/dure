@@ -1461,12 +1461,10 @@ async fn the_home_owner_founds_lists_freezes_and_deletes_a_team_organization() {
 const OFFERED: Offers = Offers {
     build: true,
     trial: false,
-    chosen_at_first: false,
 };
 const TRIAL_ONLY: Offers = Offers {
     build: false,
     trial: true,
-    chosen_at_first: false,
 };
 
 async fn hosting_offering(dure_home: &Path, offers: Offers) -> PhoneHubService {
@@ -1567,16 +1565,11 @@ async fn a_choice_that_is_no_plain_yes_is_off_and_can_be_made_again() {
     let dure_home = tempfile::tempdir().unwrap();
     let home = dure_home.path();
     const CHOICE: &str = "phone-hub-team.json";
-    // Also where a debug run would start with it on.
-    let offers = Offers {
-        chosen_at_first: true,
-        ..OFFERED
-    };
     let off = with_features(&["team_link_choice.v1"]);
     let on = with_features(&["team_link_choice.v1", "team_link.v1", "team_host.v1"]);
 
     say(home, CHOICE, &yes_for(home, 1, ""));
-    let service = hosting_offering(home, offers).await;
+    let service = hosting_offering(home, OFFERED).await;
     assert_eq!(listed(&service).await, on, "the plain yes itself");
     service.shutdown().await;
 
@@ -1590,7 +1583,7 @@ async fn a_choice_that_is_no_plain_yes_is_off_and_can_be_made_again() {
         yes_for(elsewhere.path(), 1, ""),
     ] {
         say(home, CHOICE, &said);
-        let service = hosting_offering(home, offers).await;
+        let service = hosting_offering(home, OFFERED).await;
         assert_eq!(listed(&service).await, off, "{said}");
         assert_eq!(switch(&service, true).await["features"], on);
         service.shutdown().await;
@@ -1600,7 +1593,7 @@ async fn a_choice_that_is_no_plain_yes_is_off_and_can_be_made_again() {
     say(home, CHOICE, &yes_for(home, 1, ""));
     let open = std::fs::Permissions::from_mode(0o644);
     std::fs::set_permissions(home.join(CHOICE), open).unwrap();
-    let service = hosting_offering(home, offers).await;
+    let service = hosting_offering(home, OFFERED).await;
     assert_eq!(listed(&service).await, off);
     service.shutdown().await;
 }

@@ -117,11 +117,52 @@ describe("the team space root", () => {
 			await vi.advanceTimersByTimeAsync(HUB_TEAM_SPACE_ANSWER_MS + 2_999);
 			expect(reads).toBe(1);
 			await vi.advanceTimersByTimeAsync(1);
-			expect(reads).toBe(2);
+			// Asked again; and, the space there, Settings' half asks for itself.
+			expect(reads).toBeGreaterThan(1);
 			// The space shows on that answer, without a restart.
 			await vi.waitFor(() => expect(screen.getByText("channels shown")).toBeTruthy());
 		} finally {
 			vi.useRealTimers();
 		}
+	});
+
+	it("lists this device's workspaces while the switch is off, and asks no host", async () => {
+		vi.resetModules();
+		const { TeamSpaceRoot: Fresh, useChannelsTabShown: shown } = await import("@/components/team/TeamSpaceRoot");
+		const { useOptionalTeamFlows } = await import("@/components/team/flows/TeamFlowsContext");
+		mocks.invoke.mockReset();
+		mocks.invoke.mockImplementation(async (command: string) => {
+			switch (command) {
+				case "hub_team_space":
+					return { offered: true, link: false, hosted: 0 };
+				case "plugin:team|workspaces":
+					return [{ id: "org-harbor", name: "Harbor", principal: "prn-mina" }];
+				case "hub_team_list":
+					return [{ organization: "org-cove", name: "Cove", state: "active", founded: true }];
+				default:
+					return undefined;
+			}
+		});
+		function Probe() {
+			const flows = useOptionalTeamFlows();
+			return (
+				<p>
+					{shown() ? "channels shown" : "no channels"}:{flows?.snapshot.workspaces.map((each) => each.name).join()}:
+					{flows?.snapshot.hosted.map((each) => each.name).join()}
+				</p>
+			);
+		}
+		render(
+			<Fresh>
+				<Probe />
+			</Fresh>,
+		);
+		await vi.waitFor(() => expect(screen.getByText("channels shown:Harbor:Cove")).toBeTruthy());
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		const asked = new Set(
+			mocks.invoke.mock.calls.map(([command]) => String(command)).filter((command) => command.startsWith("plugin:team|")),
+		);
+		// What this device keeps itself, and nothing that goes to a host.
+		expect([...asked].sort()).toEqual(["plugin:team|joins", "plugin:team|workspaces"]);
 	});
 });

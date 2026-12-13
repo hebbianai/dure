@@ -19,7 +19,7 @@ import { createPeopleReads } from "@/lib/team/client/peopleReads";
 import { type AskHost, UNREACHABLE, unread } from "@/lib/team/client/reads";
 import type { FoundPlaceConflict } from "@/lib/team/client/placeConflicts";
 import { createReadMarks, documentVisibility, type PageVisibility } from "@/lib/team/client/readMarks";
-import type { TeamClient, TeamShownMessage } from "@/lib/team/client/teamClient";
+import type { JoinedWorkspace, TeamClient, TeamShownMessage } from "@/lib/team/client/teamClient";
 import { createUnsentChanges } from "@/lib/team/client/unsentChanges";
 import {
 	noteChecked,
@@ -122,13 +122,33 @@ export interface TeamClientState {
 	read: boolean;
 }
 
+/** A workspace of which everything is read anew, but for what nothing else
+ * keeps: a name only its host gave, and the words of what was refused. */
+const anew = (workspace: JoinedWorkspace, held: WorkspaceState | undefined): WorkspaceState => ({
+	...emptyWorkspace({ ...workspace, name: workspace.name ?? held?.workspace.name }),
+	refused: held?.refused ?? [],
+});
+
 export function createTeamClientStore(
 	client: TeamClient,
-	options: { retryMs?: number; busyMs?: number; readMarkMs?: number; visibility?: PageVisibility } = {},
+	options: {
+		retryMs?: number;
+		busyMs?: number;
+		readMarkMs?: number;
+		visibility?: PageVisibility;
+		/** What the store before this one held: its workspaces stay named and in
+		 * their place until this one listed them, with nothing of what is in
+		 * them. */
+		before?: TeamClientState;
+	} = {},
 ) {
 	const retryMs = options.retryMs ?? RETRY_MS;
 	const busyMs = options.busyMs ?? BUSY_WAIT_MS;
-	let state: TeamClientState = { workspaces: new Map(), read: false };
+	const { before } = options;
+	let state: TeamClientState = {
+		workspaces: new Map([...(before?.workspaces ?? [])].map(([id, held]) => [id, anew(held.workspace, held)])),
+		read: before?.read ?? false,
+	};
 	const listeners = new Set<() => void>();
 	/** Who hears each watch batch once it is applied. */
 	const watchedListeners = new Set<(batch: AppliedWatch) => void>();
@@ -610,22 +630,20 @@ export function createTeamClientStore(
 			marks.stop();
 			marks.start();
 			const mine = ++generation;
-			let joined: Awaited<ReturnType<TeamClient["workspaces"]>>;
-			try {
-				joined = await client.workspaces();
-			} catch {
-				return;
+			let joined: Awaited<ReturnType<TeamClient["workspaces"]>> | undefined;
+			// This device's own records, which may not be readable for a moment.
+			// Until they are, nothing says there is no workspace.
+			for (let wait = retryMs; !joined; wait = Math.min(wait * 2, MAX_RETRY_MS)) {
+				try {
+					joined = await client.workspaces();
+				} catch {
+					await new Promise((resume) => setTimeout(resume, wait));
+				}
+				// Stopped, or started again, while the list was on its way.
+				if (mine !== generation) return;
 			}
-			// Stopped, or started again, while the list was on its way.
-			if (mine !== generation) return;
 			set({
-				workspaces: new Map(
-					joined.map((workspace) => {
-						// Everything is read anew but what nothing else keeps.
-						const refused = state.workspaces.get(workspace.id)?.refused ?? [];
-						return [workspace.id, { ...emptyWorkspace(workspace), refused }];
-					}),
-				),
+				workspaces: new Map(joined.map((workspace) => [workspace.id, anew(workspace, state.workspaces.get(workspace.id))])),
 				read: true,
 			});
 			for (const workspace of joined) watch(workspace.id, mine);

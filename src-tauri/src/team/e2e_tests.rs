@@ -9,8 +9,8 @@
 //! - `DURE_QA_TEAM_E2E_ROOT`: the disposable root; `HOME` is inside it,
 //!   `DURE_HOME` inside `HOME`, and `HMUX_DISCOVERY_ROOT` is
 //!   `$HOME/hmux-discovery`;
-//! - `DURE_QA_CONTROL_PLANE`: a debug `dure-control-plane`, which offers the
-//!   team link only with `DURE_QA_TEAM_LINK=1`;
+//! - `DURE_QA_CONTROL_PLANE`: a debug `dure-control-plane`, which offers team
+//!   chat only with `DURE_QA_TEAM_LINK=1`; this turns it on as Settings does;
 //! - `DURE_QA_HMUX`, `DURE_QA_HMUX_RUNTIME`: the Hmux the backend is served
 //!   with.
 //!
@@ -108,8 +108,12 @@ struct Backend {
 }
 
 impl Backend {
+    /// Serves a fresh home and turns team chat on, as a person does in
+    /// Settings. One served again keeps it on by itself.
     fn start(roots: &Roots) -> Self {
-        Self::serve(roots, None)
+        let backend = Self::serve(roots, None);
+        tauri::async_runtime::block_on(hub().team_link(true)).unwrap();
+        backend
     }
 
     /// Starts the backend on `roots`; for a home a backend served before, as

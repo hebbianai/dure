@@ -94,6 +94,7 @@
 		"phone_hub.team_create": "phone_hub.v1",
 		"phone_hub.team_delete": "phone_hub.v1",
 		"phone_hub.team_freeze": "phone_hub.v1",
+		"phone_hub.team_link": "phone_hub.v1",
 		"phone_hub.team_list": "phone_hub.v1",
 		"phone_hub.team_seal": "phone_hub.v1",
 		"phone_hub.team_unfreeze": "phone_hub.v1",

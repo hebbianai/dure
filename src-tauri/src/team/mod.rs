@@ -32,6 +32,7 @@ mod presence;
 mod reading;
 mod record;
 mod seal;
+mod switch;
 #[cfg(test)]
 mod test_host;
 mod watch;
