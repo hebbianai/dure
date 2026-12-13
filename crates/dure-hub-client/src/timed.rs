@@ -58,6 +58,27 @@ impl TimedSocket {
         set_timeouts(&self.stream, time_left(self.deadline)?.min(IO_TIMEOUT));
         Ok(())
     }
+
+    /// A caller hears only that the connection was lost. What ended it is
+    /// written here, with how close it was to the deadline. Nothing is written
+    /// when the other side just closed it.
+    fn log(&self, doing: &str, error: &io::Error) {
+        if !is_a_wait(error) {
+            let left = self.deadline.saturating_duration_since(Instant::now());
+            eprintln!(
+                "[hub] The connection failed while {doing}, {left:?} before its deadline: {error} ({:?})",
+                error.kind()
+            );
+        }
+    }
+}
+
+/// The socket had nothing yet, or a signal came: the connection is still there.
+fn is_a_wait(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+    )
 }
 
 /// What is left until `deadline`.
@@ -84,7 +105,9 @@ fn set_timeouts(stream: &TcpStream, wait: Duration) {
 impl Read for TimedSocket {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         self.arm()?;
-        self.stream.read(buffer)
+        self.stream
+            .read(buffer)
+            .inspect_err(|error| self.log("reading", error))
     }
 }
 
@@ -97,7 +120,7 @@ impl Write for TimedSocket {
             // over them. Everything written is followed by a read, which finds
             // either that answer or the end of the connection.
             Err(error) if has_gone(&error) => Ok(buffer.len()),
-            outcome => outcome,
+            outcome => outcome.inspect_err(|error| self.log("writing", error)),
         }
     }
 
