@@ -1,0 +1,122 @@
+// @vitest-environment jsdom
+
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { setLang } from "@/lib/i18n";
+import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
+import type { BackendStatus } from "@/lib/platform/backendStatus";
+import { openExternalUrl } from "@/lib/platform/externalOpen";
+import { BackendsPage } from "./BackendsPage";
+
+vi.mock("@/lib/platform/externalOpen", () => ({
+	openExternalUrl: vi.fn(async () => {}),
+}));
+
+const remote = { host: "build.example.test", port: 2222, user: "dure" };
+
+function show(backends: BackendStatus[]) {
+	useBackendCompatibilityStore.setState({
+		compatibility: {
+			mode: "current",
+			comparisonBasis: "runtime-fingerprint",
+			frontendBuildId: "0.2.117+front",
+			frontendSourceRevision: null,
+			frontendWorktreeOverlay: "unknown",
+			frontendRuntimeFingerprint: null,
+			backend: {
+				name: "dure-backend",
+				packageVersion: "0.2.117",
+				protocolVersion: 1,
+				buildId: "0.2.117+back",
+				runtimeFingerprint: null,
+				features: [],
+			},
+			missingFeatures: [],
+		},
+		backends,
+	});
+	return render(<BackendsPage />);
+}
+
+const row = (profileId: string) =>
+	document.querySelector<HTMLElement>(`[data-backend-row="${profileId}"]`);
+
+beforeEach(() => setLang("en"));
+afterEach(() => {
+	cleanup();
+	useBackendCompatibilityStore.setState({ compatibility: null, backends: [] });
+});
+
+describe("BackendsPage", () => {
+	it("says how each backend stands, with its release and where it runs", () => {
+		show([
+			{
+				profileId: "build-vm",
+				remote,
+				kind: "outdated",
+				reason: "features",
+				version: "0.2.90",
+			},
+			{
+				profileId: "old-box",
+				remote,
+				kind: "outdated",
+				reason: "fix",
+				version: "0.2.94",
+			},
+			{ profileId: "gpu-box", remote, kind: "behind", version: "0.2.110" },
+			{ profileId: "staging", remote: null, kind: "unreachable" },
+			{ profileId: "ci", remote, kind: "current", version: "0.2.117" },
+			{ profileId: "new", remote, kind: "checking" },
+		]);
+
+		expect(
+			Array.from(document.querySelectorAll("[data-backend-row]"), (element) => [
+				element.getAttribute("data-backend-row"),
+				element.querySelector('[role="status"]')?.textContent,
+			]),
+		).toEqual([
+			["build-vm", "Outdated"],
+			["old-box", "Outdated"],
+			["staging", "Can't be reached"],
+			["gpu-box", "Update available"],
+			["ci", "Up to date"],
+			["new", "Checking…"],
+		]);
+		expect(row("build-vm")?.textContent).toContain("Dure 0.2.90");
+		expect(row("build-vm")?.textContent).toContain(
+			"dure@build.example.test:2222",
+		);
+		expect(row("build-vm")?.textContent).toContain(
+			"It lacks features this app uses.",
+		);
+		expect(row("old-box")?.textContent).toContain(
+			"Dure 0.2.95 has a fix it lacks.",
+		);
+		expect(row("gpu-box")?.textContent).toContain("Dure 0.2.117 is out.");
+		expect(row("staging")?.textContent).toContain(
+			"If it was updated from another computer, add it again on this one.",
+		);
+		expect(row("staging")?.querySelector("button")?.textContent).toBe(
+			"How to add it again",
+		);
+		expect(row("ci")?.querySelector("button")).toBeNull();
+	});
+
+	it("opens the update steps from a backend that needs an update", () => {
+		show([
+			{ profileId: "gpu-box", remote, kind: "behind", version: "0.2.110" },
+		]);
+
+		fireEvent.click(screen.getByRole("button", { name: "How to update it" }));
+
+		expect(openExternalUrl).toHaveBeenCalledWith(
+			"https://docs.dureai.dev/en/cli-and-automation#update-a-backend",
+		);
+	});
+
+	it("says so when no SSH backend is configured", () => {
+		show([]);
+		expect(screen.getByText("No SSH backends")).toBeTruthy();
+	});
+});
