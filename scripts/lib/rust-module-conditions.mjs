@@ -1,5 +1,6 @@
-// Reads which Rust modules exist only on one platform, from the attributes of
-// their declarations. For tests that hold path lists to the source.
+// Reads which modules a Rust source declares, in which files, and on which
+// platforms. For tests that hold path lists to the source.
+import { join } from "node:path/posix";
 
 // The attributes in front of an item, read backwards from it: comments, doc
 // comments and attributes that span lines may stand between them.
@@ -42,4 +43,13 @@ export function declaredModules(source) {
       conditions: attributes.filter((text) => text.startsWith("cfg(")).join(" "),
     };
   });
+}
+
+/**
+ * The files a declared module may be in: its #[path] from the folder `beside`
+ * which it is declared, or its name in the `folder` of the declaring file's
+ * modules.
+ */
+export function moduleFiles({ name, path }, beside, folder) {
+  return path ? [join(beside, path)] : [join(folder, `${name}.rs`), join(folder, name, "mod.rs")];
 }
