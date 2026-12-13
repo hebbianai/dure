@@ -102,6 +102,6 @@ describe("saidTheWhole", () => {
 		// Two lines, of which the alert said one; a path, of a Write.
 		expect(saidTheWhole(said("Bash: npm test"), { ...whole, summary: "npm test\nnpm publish" })).toBe(false);
 		expect(saidTheWhole(said("Write: /tmp/a"), { toolName: "Write", summary: "/tmp/a", choices })).toBe(false);
-		expect(saidTheWhole(said("Bash: undefined"), { toolName: "Bash", choices })).toBe(false);
+		expect(saidTheWhole(said("Bash: undefined"), { toolName: "Bash", choices, whole: true })).toBe(false);
 	});
 });

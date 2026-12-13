@@ -125,9 +125,10 @@ impl WatchedApprovals {
 
 /// What the desktop publishes of the valid `request` the Host holds as
 /// `attention_id` (`pendingApproval` in `src/lib/agents/approvalRequest.ts`):
-/// the tool, the summary and the choices, without the characters that only
-/// format text (Unicode Cf), and with no summary when none is left. It is the
-/// whole request when the Host says so and there were none of those.
+/// the tool, the summary, the choices that can be given now and the dialog
+/// they answer, without the characters that only format text (Unicode Cf), and
+/// with no summary when none is left. It is the whole request when the Host
+/// says so and there were none of those.
 /// `AgentApprovalRequest::is_valid` holds the desktop's bounds.
 #[must_use]
 pub fn approval(attention_id: &str, request: &AgentApprovalRequest) -> SessionApproval {
@@ -145,11 +146,12 @@ pub fn approval(attention_id: &str, request: &AgentApprovalRequest) -> SessionAp
             tool_name,
             summary: (!summary.is_empty()).then_some(summary),
             choices: request
-                .choices
+                .offered_choices()
                 .iter()
                 .map(|choice| choice.as_str().to_owned())
                 .collect(),
             whole,
+            dialog_name: request.dialog_name.as_deref().map(shown),
         },
     }
 }

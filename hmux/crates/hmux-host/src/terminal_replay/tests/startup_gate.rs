@@ -767,6 +767,8 @@ fn a_resolved_sign_in_leaves_any_other_attention_in_place() {
         tool_name: "Bash".into(),
         summary: "rm -rf build".into(),
         choices: vec![AgentApprovalChoice::Approve, AgentApprovalChoice::Deny],
+        dialog: None,
+        dialog_name: None,
         whole: true,
     });
     let mut failure = state_report(
@@ -842,6 +844,8 @@ fn an_unsequenced_resolution_leaves_an_approval_in_place() {
         tool_name: "Bash".into(),
         summary: "rm -rf build".into(),
         choices: vec![AgentApprovalChoice::Approve, AgentApprovalChoice::Deny],
+        dialog: None,
+        dialog_name: None,
         whole: true,
     });
     let before = applied(replay.apply_agent_state_report_at(approval, now).unwrap());

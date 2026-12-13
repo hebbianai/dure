@@ -72,7 +72,8 @@ extern void dure_alert_text_free(char *text);
     content.title = title;
     content.body = body;
     if ([subtitle isKindOfClass:[NSString class]]) content.subtitle = subtitle;
-    // Which actions the new text allows: Allow once only beside a whole request.
+    // Which actions the new text allows: Allow once only beside a whole request,
+    // and none (an empty name) when the computer takes no answer to it.
     if ([category isKindOfClass:[NSString class]]) content.categoryIdentifier = category;
     return content;
 }

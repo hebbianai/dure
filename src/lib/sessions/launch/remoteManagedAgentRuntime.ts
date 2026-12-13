@@ -218,7 +218,7 @@ export async function advanceRemoteManagedAgentRuntime(
 			agent,
 			launchState.skipPermissions,
 		);
-		const trust = await remoteHmuxKnownHostTrust(host.id, host.host, host.port);
+		const trust = await remoteHmuxKnownHostTrust(host);
 		const readyState = useStore.getState();
 		const readyAgent = readyState.agents.find(
 			(candidate) => candidate.id === agent.id,

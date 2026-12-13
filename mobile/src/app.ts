@@ -121,8 +121,6 @@ import {
 } from "./sessionScreen";
 import type { AgentRuntimeState } from "./agentRuntimeState";
 import {
-  type ApprovalAnswer,
-  approvalAnswerProblem,
   CHAT_TRANSCRIPT_LIMIT,
   defaultSessionView,
   offersServerChat,
@@ -145,6 +143,7 @@ import * as commandHistory from "./commandHistory";
 import { type KeyPress, pressKey } from "./terminalKeys";
 import * as keyTray from "./keyTray";
 import { renderKeyStripScreen } from "./keyStripView";
+import { answerHomeApproval, type HomeApprovalAnswers } from "./homeApprovalAnswer";
 import { type NeedsYouCard, nextHomeRests, projectHome } from "./homeProjection";
 import { createFinalResponseReader } from "./finalResponses";
 import type { AgentApprovalChoice } from "@/lib/agents/approvalRequest";
@@ -624,7 +623,7 @@ interface State {
    * each answers. In memory only: an answer belongs to the approval it names,
    * and a new approval comes with a new id.
    */
-  homeApprovals: Record<string, ApprovalAnswer>;
+  homeApprovals: HomeApprovalAnswers;
   /** A failure, shown as a destructive toast until it is closed. */
   banner?: string | Notice;
   /** A plain report, shown as a neutral toast for the desktop's 2.5 seconds. */
@@ -2656,6 +2655,7 @@ export function startApp(root: HTMLElement): () => void {
       },
       {
         open: actionsOpenSession,
+        openTerminal: (source) => actionsOpenSession(source, "terminal"),
         selectDesktop: (label) => setState({ desktop: label }),
         viewMenu: (homeMenu) => setState({ homeMenu }),
         changeView: (homeOptions) => {
@@ -2668,7 +2668,7 @@ export function startApp(root: HTMLElement): () => void {
         refresh: () => void census(),
         hold: (row, anchor) => setState({ rowMenu: { sessionId: row.sessionId, anchor } }),
         info: (row) => setState({ rowInfo: { sessionId: row.sessionId } }),
-        answerApproval: (card, choice) => void answerHomeApproval(card, choice),
+        answerApproval: (card, choice) => void answerHomeCard(card, choice),
         readFinished: (cards) => finalResponses.observe(cards),
         setFoldOpen: (fold, open) =>
           setState({ homeFoldsOpen: (open ? withKey : withoutKey)(state.homeFoldsOpen ?? [], fold) }),
@@ -2717,7 +2717,7 @@ export function startApp(root: HTMLElement): () => void {
     if (!card?.approval) setState({ banner: t("notifications.push.answer.gone") });
     else if (answer.choice === "approve" && !saidTheWhole(answer, card.approval.request))
       await openActivatedAgent({ hub: activation.hub, sessionId: activation.sessionId });
-    else await answerHomeApproval(card, answer.choice);
+    else await answerHomeCard(card, answer.choice);
   }
 
   /**
@@ -2744,7 +2744,7 @@ export function startApp(root: HTMLElement): () => void {
   }
 
   /** Attaching from the list, wherever the press came from. */
-  function actionsOpenSession(source: UnifiedSource, intent: "open" | "reconnect" = "open"): void {
+  function actionsOpenSession(source: UnifiedSource, intent: "open" | "terminal" | "reconnect" = "open"): void {
     const origin: SessionSource =
       source.kind === "ssh"
         ? { kind: "ssh", id: source.serverId, label: source.serverLabel }
@@ -2835,7 +2835,7 @@ export function startApp(root: HTMLElement): () => void {
     source: SessionSource,
     session: RemoteSession,
     returnTo: Screen,
-    intent: "open" | "reconnect" = "open",
+    intent: "open" | "terminal" | "reconnect" = "open",
   ): Promise<void> {
     // A chat-owned agent has no terminal: it opens on its chat, and a terminal
     // open beside it is let go first.
@@ -2845,9 +2845,10 @@ export function startApp(root: HTMLElement): () => void {
       return;
     }
     const selected = selectedTerminal(state.screen);
-    if (intent === "open" && selected?.session.session_id === session.session_id &&
+    if (intent !== "reconnect" && selected?.session.session_id === session.session_id &&
       selected.source.kind === source.kind && selected.source.id === source.id) {
       setState({ screen: selected });
+      if (intent === "terminal") switchSessionView("terminal");
       return;
     }
     const generation = ++sessionOpenGeneration;
@@ -2909,6 +2910,7 @@ export function startApp(root: HTMLElement): () => void {
       // A late attempt must not clear a newer selection's loading state.
       if (generation === sessionOpenGeneration) {
         setState({ opening: undefined });
+        if (intent === "terminal") switchSessionView("terminal");
       }
     }
   }
@@ -4265,45 +4267,21 @@ export function startApp(root: HTMLElement): () => void {
     });
   }
 
-  /**
-   * Answers a Needs you card's approval on its computer, past the same
-   * approval sheet as the chat's card or a key in the terminal. The card
-   * leaves once the answer landed; the next catalog read takes the agent out
-   * of the section when it moves on.
-   */
-  async function answerHomeApproval(card: NeedsYouCard, choice: AgentApprovalChoice): Promise<void> {
-    const source = card.view.row.source;
-    const approval = card.approval;
-    if (source.kind !== "hub" || !approval) return;
-    const { attentionId } = approval;
-    if (state.homeApprovals[attentionId]?.state === "sending") return;
-    const settle = (answer: ApprovalAnswer | undefined) => {
-      const { [attentionId]: _settled, ...others } = state.homeApprovals;
-      setState({ homeApprovals: answer ? { ...others, [attentionId]: answer } : others });
-    };
-    settle({ attentionId, state: "sending" });
-    const session = source.session;
-    const target = { boxId: session.box_id, workspaceId: session.workspace_id, sessionId: session.session_id };
-    let next: ApprovalAnswer | undefined;
-    try {
-      homeApprovalGate ??= newApprovalGate();
-      const gate = homeApprovalGate;
-      const result = await throughGate(
-        (run, dropped) => gate.answer(attentionId, run, dropped),
-        () => ipc.hubAgentApprovalAnswer(source.hubId, target, session.terminal_epoch, attentionId, choice),
-      );
-      const problem = result && approvalAnswerProblem(result);
-      next = result === undefined
-        ? undefined
-        : problem
-          ? { attentionId, state: "failed", problem }
-          : { attentionId, state: "sent" };
-    } catch {
-      next = { attentionId, state: "failed", problem: "chat.approval.failed" };
-    }
-    if (disposed) return;
-    settle(next);
-    if (next?.state === "sent") void census();
+  /** Answers a Needs you card, past its own approval sheet. */
+  async function answerHomeCard(card: NeedsYouCard, choice: AgentApprovalChoice): Promise<void> {
+    const landed = await answerHomeApproval(card, choice, {
+      answers: () => state.homeApprovals,
+      update: (homeApprovals) => {
+        if (!disposed) setState({ homeApprovals });
+      },
+      admit: (key, send) => {
+        homeApprovalGate ??= newApprovalGate();
+        const gate = homeApprovalGate;
+        return throughGate((run, dropped) => gate.answer(key, run, dropped), send);
+      },
+      send: ipc.hubAgentApprovalAnswer,
+    });
+    if (landed && !disposed) void census();
   }
 
   /** Whose chat a session screen shows, or none for a terminal-only session. */

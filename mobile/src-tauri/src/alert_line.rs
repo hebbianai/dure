@@ -3,38 +3,28 @@
 //! with it (`alert_content.rs`), and an Allow once pressed on one is checked
 //! against it (`push.rs`).
 
-use crate::HubProbeSession;
+use crate::{push::alerted_request, HubProbeSession};
 use dure_hub_protocol::{catalog::SessionApprovalRequest, push::PushApproval};
 
 /// Longer details are cut here. It is the home card's bound for an answer's
 /// first line (`finalResponses.ts`); an alert shows a few lines anyway.
 const MAX_DETAIL_CHARS: usize = 280;
 
-/// The whole request `approval` names, as the one line an alert says it in.
-/// None when one line cannot hold all of it, or Allow once on the alert would
-/// not answer it.
-pub(crate) fn whole_request(row: &HubProbeSession, approval: &PushApproval) -> Option<String> {
-    let pending = row.presentation.as_ref()?.approval.as_ref()?;
-    let offered = row.approval_answer
-        && approval.attention_id.as_str() == pending.attention_id
-        && approval.terminal_epoch.as_str() == row.session.terminal_epoch
-        && pending
-            .request
-            .choices
-            .iter()
-            .any(|choice| choice == "approve");
-    let (line, whole) = request_line(&pending.request)?;
-    (offered && whole).then_some(line)
+/// The whole request of the approval `alerted`, as the one line an alert says
+/// it in. None when one line cannot hold all of it, or it is not pending.
+pub(crate) fn whole_request(row: &HubProbeSession, alerted: &PushApproval) -> Option<String> {
+    let (line, whole) = request_line(alerted_request(row, alerted)?)?;
+    whole.then_some(line)
 }
 
 /// The line an alert says `request` in, and whether that is all of it: the
-/// computer says its text is the whole request, and the tool and its input are
-/// each one line that is shown as it is and fits.
+/// computer says its text is the whole request, with no character that is not
+/// drawn as written, and the tool and its input are each one line that fits.
 ///
-/// Two kinds of character are shown and still keep a line from being whole: a
-/// variation selector, which nobody sees, and `%`. Apple documents that a
-/// notification's text loses printf escapes before it is shown, so `date +%s`
-/// may not read as it was written.
+/// Two kinds of character keep a line from being whole, since an alert may not
+/// show it as it was written: a letter of a right-to-left script, around which
+/// the system orders the line anew, and `%`. Apple documents that a
+/// notification's text loses printf escapes, as in `date +%s`.
 pub(crate) fn request_line(request: &SessionApprovalRequest) -> Option<(String, bool)> {
     let tool = first_line(&request.tool_name)?;
     let Some(input) = request.summary.as_deref().and_then(first_line) else {
@@ -44,23 +34,27 @@ pub(crate) fn request_line(request: &SessionApprovalRequest) -> Option<(String, 
     let asked = request.summary.as_deref().unwrap_or_default();
     let whole = request.whole
         && line == format!("{}: {asked}", request.tool_name)
-        && !line.contains(|character| character == '%' || selects_a_look(character));
+        && !line.contains(|character| character == '%' || is_right_to_left(character));
     Some((line, whole))
 }
 
-/// A variation selector: invisible, and kept in an alert's text because the
-/// look of an emoji or a kanji depends on it.
-fn selects_a_look(character: char) -> bool {
+/// The blocks Unicode sets apart for right-to-left scripts, such as Arabic and
+/// Hebrew.
+fn is_right_to_left(character: char) -> bool {
     matches!(
         character,
-        '\u{FE00}'..='\u{FE0F}' | '\u{E0100}'..='\u{E01EF}'
+        '\u{0590}'..='\u{08FF}'
+            | '\u{FB1D}'..='\u{FDFF}'
+            | '\u{FE70}'..='\u{FEFE}'
+            | '\u{10800}'..='\u{10FFF}'
+            | '\u{1E800}'..='\u{1EFFF}'
     )
 }
 
 /// A character an alert can show. Controls, the invisible characters that
-/// reorder or hide text (Unicode's default ignorable ones, but for the
-/// variation selectors) and the letters drawn as blanks are dropped, so an
-/// alert cannot show a request other than the one its Allow once answers.
+/// reorder or hide text (Unicode's default ignorable ones) and the letters
+/// drawn as blanks are dropped. The variation selectors stay: the look of an
+/// emoji or a kanji depends on them.
 fn shown(character: char) -> bool {
     !character.is_control()
         && !matches!(
@@ -123,8 +117,8 @@ mod tests {
         assert!(long.ends_with('…'));
     }
 
-    /// Unicode's default ignorable code points, which draw as nothing, and the
-    /// empty Braille cell.
+    /// Unicode's default ignorable code points, which draw as nothing, but for
+    /// the variation selectors, and the empty Braille cell.
     const UNSEEN: [(u32, u32); 18] = [
         (0x00AD, 0x00AD),
         (0x034F, 0x034F),
@@ -137,28 +131,25 @@ mod tests {
         (0x2060, 0x206F),
         (0x2800, 0x2800),
         (0x3164, 0x3164),
-        (0xFE00, 0xFE0F),
         (0xFEFF, 0xFEFF),
         (0xFFA0, 0xFFA0),
         (0xFFF0, 0xFFF8),
         (0x1BCA0, 0x1BCA3),
         (0x1D173, 0x1D17A),
-        (0xE0000, 0xE0FFF),
+        (0xE0000, 0xE00FF),
+        (0xE01F0, 0xE0FFF),
     ];
 
     #[test]
-    fn no_request_with_a_character_nobody_sees_is_whole() {
+    fn a_line_leaves_out_the_characters_nobody_sees_and_is_then_not_whole() {
         let unseen = UNSEEN
             .into_iter()
             .flat_map(|(first, last)| first..=last)
             .filter_map(char::from_u32);
         for character in unseen {
-            let (line, whole) =
-                request_line(&request("Bash", Some(&format!("ls{character} -la")))).unwrap();
-            assert!(!whole, "{character:?}");
             assert_eq!(
-                line == "Bash: ls -la",
-                !selects_a_look(character),
+                request_line(&request("Bash", Some(&format!("ls{character} -la")))),
+                Some(("Bash: ls -la".into(), false)),
                 "{character:?}"
             );
         }
@@ -177,6 +168,7 @@ mod tests {
             summary: summary.map(str::to_string),
             choices: vec!["approve".into(), "deny".into()],
             whole: true,
+            dialog_name: Some("approve Bash: x".into()),
         }
     }
 
@@ -203,6 +195,8 @@ mod tests {
             "npm test\u{202E}",
             "npm\u{3164}test",
             "date +%s",
+            "mv \u{05D0} \u{05D1}",
+            "cat \u{0645}\u{0644}\u{0641}.txt",
             &over,
         ] {
             let (_, whole) = request_line(&request("Bash", Some(summary))).unwrap();

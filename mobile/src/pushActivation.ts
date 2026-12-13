@@ -110,6 +110,7 @@ export function saidTheWhole(
 ): boolean {
 	return (
 		request.whole === true &&
+		request.summary !== undefined &&
 		answer.shown === `${request.toolName}: ${request.summary}`
 	);
 }

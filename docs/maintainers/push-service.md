@@ -79,9 +79,12 @@ An alert offers Allow once only when it shows the whole request. The service
 never sees the request, so on the phone `dure.request` has one action, Deny.
 The phone's notification service reads the request from the computer and, when
 the alert's text is all of it, moves the alert to the category
-`dure.request.whole`, which also has Allow once. The app checks the text
-against the request again when Allow once is pressed. The service never sends
-that second category. Nor does it send `dure.approval`, under which older
+`dure.request.whole`, which also has Allow once. When it read that the computer
+takes no answer to the request now, it takes the category away, and Deny with
+it. Without an answer from the computer, or with **Agent details in
+notifications** off, the alert keeps Deny. The app checks the text against the
+request again when Allow once is pressed. The service never sends
+`dure.request.whole`. Nor does it send `dure.approval`, under which older
 phones registered other actions. They show an alert with a category they don't
 know without actions, and a tap still opens the agent. Deploy the service with
 `dure.request` before any computer sends alerts.

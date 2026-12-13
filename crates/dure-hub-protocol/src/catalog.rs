@@ -263,7 +263,9 @@ pub struct SessionApproval {
     pub request: SessionApprovalRequest,
 }
 
-/// The tool, its bounded input summary and the answers the provider offers.
+/// The tool, its bounded input summary and the answers that can be given now:
+/// none while the request's dialog is not on the terminal, where it is then
+/// answered.
 ///
 /// Choices stay strings: the phone reads them with the same validator as the
 /// Host's runtime record, so a newer choice leaves the approval to the
@@ -275,12 +277,25 @@ pub struct SessionApprovalRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
     pub choices: Vec<String>,
-    /// `tool_name` and `summary` say the whole request, as the provider gave
-    /// it: its reporter left nothing out, and the computer took no character
-    /// out to show it. Neither can be seen in the text itself. A computer
-    /// that predates this never says it.
+    /// `tool_name` and `summary` say all a person allows by this request, as
+    /// the provider gave it (`AgentApprovalRequest::whole`), and the computer
+    /// took no character out to show it. Neither can be seen in the text
+    /// itself. A computer that predates this never says it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub whole: bool,
+    /// The request's dialog, while the Host reads it on the terminal
+    /// (`AgentApprovalRequest::dialog_name`). A phone offers the choices only
+    /// beside it, so those of a computer that predates it are not offered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dialog_name: Option<String>,
+}
+
+impl SessionApprovalRequest {
+    /// Whether `choice` can be given now.
+    #[must_use]
+    pub fn offers(&self, choice: &str) -> bool {
+        self.dialog_name.is_some() && self.choices.iter().any(|offered| offered == choice)
+    }
 }
 
 /// The account line the desktop draws for one session.
@@ -527,6 +542,7 @@ mod tests {
                     summary: Some("cargo test".into()),
                     choices: vec!["approve".into(), "deny".into()],
                     whole: true,
+                    dialog_name: Some("approve Bash: cargo test".into()),
                 },
             }),
             ..Default::default()
@@ -543,6 +559,7 @@ mod tests {
                     "summary": "cargo test",
                     "choices": ["approve", "deny"],
                     "whole": true,
+                    "dialogName": "approve Bash: cargo test",
                 },
             })
         );
@@ -555,6 +572,12 @@ mod tests {
             serde_json::to_value(request).unwrap(),
             serde_json::json!({ "toolName": "Bash", "choices": ["approve", "deny"] })
         );
+        let mut asked = current.sessions[0].presentation.take().unwrap();
+        let request = &mut asked.approval.as_mut().unwrap().request;
+        assert!(request.offers("approve") && !request.offers("approve_always"));
+        // A computer that does not say the dialog is on the terminal.
+        request.dialog_name = None;
+        assert!(!request.offers("approve") && !request.offers("deny"));
 
         let older: SessionPresentation =
             serde_json::from_str(r#"{"displayState":"blocked"}"#).unwrap();

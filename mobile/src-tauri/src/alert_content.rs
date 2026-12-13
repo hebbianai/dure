@@ -10,15 +10,16 @@
 //! Anything missing, refused or late keeps the alert as the relay sent it.
 //!
 //! An alert offers Allow once only when it shows the whole request. The relay
-//! sends every approval alert with Deny alone, and this module moves one to
-//! the category with Allow once when its text is the whole request
-//! ([`whole_request`]). `push::answer_from_alert` asks the same again when
-//! Allow once is pressed.
+//! sends every approval alert with Deny alone. This module moves one to the
+//! category with Allow once when its text is the whole request
+//! ([`whole_request`]), and takes Deny away too when the computer takes no
+//! answer ([`category`]). `push::answer_from_alert` asks the same again when
+//! an action is pressed.
 
 use crate::{
     alert_line::{first_line, request_line, whole_request},
     hub_store,
-    push::AlertActions,
+    push::{alerted_request, AlertActions},
     HubProbe, HubProbeSession,
 };
 use dure_hub_protocol::{
@@ -47,6 +48,9 @@ pub struct AlertText {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub category: Option<&'static str>,
 }
+
+/// The category of an alert with no actions: the system knows none by it.
+const NO_ACTIONS: &str = "";
 
 /// Past this, most of the extension's time is spent: a finished turn's
 /// answer is not asked for, so the name still lands before the system gives
@@ -97,8 +101,8 @@ fn generic_body(payload: &[u8]) -> Option<String> {
 
 /// The agent's name and project over the relay's text, and what it asks or
 /// said when there is a `detail`. An alert about the approval `alerted` gets
-/// the category with Allow once when it then says the whole request. An agent
-/// with neither a name nor a project keeps the alert as it is.
+/// the actions that text allows ([`category`]). An agent with neither a name
+/// nor a project keeps the alert as it is.
 fn compose(
     probe: &HubProbe,
     row: &HubProbeSession,
@@ -130,19 +134,30 @@ fn compose(
         Some(detail) => (Some(generic), detail),
         None => (None, generic),
     };
-    let category = alerted.map(|approval| {
-        if whole_request(row, approval).as_deref() == Some(body.as_str()) {
-            PUSH_WHOLE_APPROVAL_CATEGORY
-        } else {
-            PUSH_APPROVAL_CATEGORY
-        }
-    });
+    let category = alerted.map(|approval| category(row, approval, &body));
     Some(AlertText {
         title,
         subtitle,
         body,
         category,
     })
+}
+
+/// The category whose actions an alert about the approval `alerted` gets when
+/// it says `body`: Allow once only beside the whole request, and no actions
+/// when the computer takes no answer now, because another approval is pending
+/// or this one is answered in the terminal.
+fn category(row: &HubProbeSession, alerted: &PushApproval, body: &str) -> &'static str {
+    let takes_an_answer = row.approval_answer
+        && alerted_request(row, alerted)
+            .is_some_and(|asked| asked.offers("approve") && asked.offers("deny"));
+    if !takes_an_answer {
+        NO_ACTIONS
+    } else if whole_request(row, alerted).as_deref() == Some(body) {
+        PUSH_WHOLE_APPROVAL_CATEGORY
+    } else {
+        PUSH_APPROVAL_CATEGORY
+    }
 }
 
 /// The tool and the first line of its input, for the approval the alert's
@@ -154,11 +169,11 @@ fn approval_detail(
     alerted: Option<&PushApproval>,
     more: &str,
 ) -> Option<String> {
-    let pending = row.presentation.as_ref()?.approval.as_ref()?;
-    if alerted.is_some_and(|alerted| alerted.attention_id.as_str() != pending.attention_id) {
-        return None;
-    }
-    let (line, whole) = request_line(&pending.request)?;
+    let request = match alerted {
+        Some(alerted) => alerted_request(row, alerted)?,
+        None => &row.presentation.as_ref()?.approval.as_ref()?.request,
+    };
+    let (line, whole) = request_line(request)?;
     Some(if whole || more.is_empty() {
         line
     } else {
@@ -318,6 +333,7 @@ mod tests {
                     tool_name: tool.into(),
                     summary: summary.map(str::to_string),
                     choices: vec!["approve".into(), "deny".into()],
+                    dialog_name: Some("approve Bash: npm test".into()),
                     whole: true,
                 },
             }),
@@ -362,6 +378,18 @@ mod tests {
             approval_detail(row, Some(&alerted("attention-4")), MORE),
             None
         );
+        // Nor is one of the agent's next terminal, whose ids begin anew.
+        let mut next = self::probe(vec![entry(
+            "managed_1",
+            None,
+            pending("attention-3", "Bash", Some("npm run deploy")),
+        )]);
+        next.sessions[0].session.terminal_epoch = "8".into();
+        let next = &next.sessions[0];
+        assert_eq!(
+            approval_detail(next, Some(&alerted("attention-3")), MORE),
+            None
+        );
         // An alert that offers no answer shows what the agent waits on.
         assert_eq!(
             approval_detail(row, None, "").as_deref(),
@@ -390,9 +418,12 @@ mod tests {
     #[test]
     fn an_approval_alert_offers_allow_once_only_with_the_whole_request() {
         let about = alerted("attention-3");
-        let whole = || pending("attention-3", "Bash", Some("npm test"));
         assert_eq!(
-            said(whole(), &about, true),
+            said(
+                pending("attention-3", "Bash", Some("npm test")),
+                &about,
+                true
+            ),
             ("Bash: npm test".into(), PUSH_WHOLE_APPROVAL_CATEGORY)
         );
         // More than one line: the first, that there is more, and Deny alone.
@@ -416,23 +447,6 @@ mod tests {
             said(path, &about, true),
             (format!("Write: /tmp/a\n{MORE}"), PUSH_APPROVAL_CATEGORY)
         );
-        // Another approval than the alerted one: the service's own words.
-        assert_eq!(
-            said(whole(), &alerted("attention-4"), true),
-            ("x".into(), PUSH_APPROVAL_CATEGORY)
-        );
-        // Whole, and Allow once would not answer it: the computer answers no
-        // approvals of this agent, the request offers no such answer, or
-        // another process of the agent asked.
-        assert_eq!(said(whole(), &about, false).1, PUSH_APPROVAL_CATEGORY);
-        let mut unoffered = whole();
-        unoffered.approval.as_mut().unwrap().request.choices.clear();
-        assert_eq!(said(unoffered, &about, true).1, PUSH_APPROVAL_CATEGORY);
-        let earlier = PushApproval {
-            terminal_epoch: "6".to_string().try_into().unwrap(),
-            ..about
-        };
-        assert_eq!(said(whole(), &earlier, true).1, PUSH_APPROVAL_CATEGORY);
     }
 
     /// The extension reads these names (`NotificationService.m`).
@@ -451,10 +465,51 @@ mod tests {
                 "category": "dure.request.whole",
             })
         );
+        let none = serde_json::to_value(text(Some(NO_ACTIONS))).unwrap();
+        assert_eq!(none["category"], "");
         assert_eq!(
             serde_json::to_value(text(None)).unwrap(),
             serde_json::json!({ "title": "Fix the login", "body": "Bash: npm test" })
         );
+    }
+
+    /// An alert has actions only for a request the computer takes an answer to
+    /// now. One older than the request's dialog says nothing of it.
+    #[test]
+    fn an_alert_offers_only_an_answer_the_computer_takes() {
+        let about = alerted("attention-3");
+        let asks = |change: fn(&mut SessionApprovalRequest)| {
+            let mut presentation = pending("attention-3", "Bash", Some("npm test"));
+            change(&mut presentation.approval.as_mut().unwrap().request);
+            presentation
+        };
+        // The request in the terminal alone, or offered with no way to refuse:
+        // still said, with no action beside it.
+        for change in [
+            (|asked| asked.dialog_name = None) as fn(&mut SessionApprovalRequest),
+            |asked| asked.choices.truncate(1),
+            |asked| asked.choices.clear(),
+        ] {
+            assert_eq!(
+                said(asks(change), &about, true),
+                ("Bash: npm test".into(), NO_ACTIONS)
+            );
+        }
+        // A computer that answers no approvals of this agent.
+        assert_eq!(said(asks(|_| ()), &about, false).1, NO_ACTIONS);
+        // Another approval than the alerted one, one of an earlier process of
+        // the agent, or none: the service's own words.
+        let earlier = PushApproval {
+            terminal_epoch: "6".to_string().try_into().unwrap(),
+            ..alerted("attention-3")
+        };
+        for (presentation, alerted) in [
+            (asks(|_| ()), &alerted("attention-4")),
+            (asks(|_| ()), &earlier),
+            (SessionPresentation::default(), &about),
+        ] {
+            assert_eq!(said(presentation, alerted, true), ("x".into(), NO_ACTIONS));
+        }
     }
 
     #[test]

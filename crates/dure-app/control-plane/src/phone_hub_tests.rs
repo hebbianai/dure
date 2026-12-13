@@ -43,10 +43,9 @@ fn toolchain(root: &Path) -> HmuxToolchainIdentity {
 /// Transcript roots no test writes to.
 fn nowhere() -> TranscriptLocations {
     TranscriptLocations {
-        roots: dure_provider_profile::transcript::ProviderStateRoots::resolve(
+        roots: dure_provider_profile::transcript::TranscriptRoots::resolve(
             Path::new("/nonexistent-home"),
-            None,
-            None,
+            |_| None,
         ),
         home: None,
     }
@@ -222,6 +221,27 @@ async fn a_restarted_backend_still_sends_the_kept_sidebar() {
         next.kept_layout().await.unwrap().layout().get(),
         published.kept()
     );
+    next.shutdown().await;
+}
+
+/// The backend that starts after a reboot registers its phones' hub again,
+/// also where macOS gave the volume another device number meanwhile.
+#[tokio::test]
+async fn phones_reach_the_hub_again_after_a_reboot_renumbers_the_volume() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let service = hosting(dure_home.path()).await;
+    let before = turn_on(&service, &relay()).await;
+    service.shutdown().await;
+    let file = dure_home.path().join("phone-hub/hub-autostart.json");
+    let mut record: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    let device = record["home"]["device"].as_u64().unwrap();
+    record["home"]["device"] = json!(device.wrapping_add(1));
+    crate::private_record::write(&file, &record).unwrap();
+
+    let next = hosting(dure_home.path()).await;
+    let after = wait_registered(&next).await;
+    assert_eq!(after["home"], "hosted");
+    assert_eq!(after["serverId"], before["serverId"]);
     next.shutdown().await;
 }
 
