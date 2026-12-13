@@ -532,6 +532,7 @@ export function createChatView(options: ChatViewOptions): ChatController {
     // Another request is read from its first line.
     if (key !== approvalDrawn) approval.scrollTop = 0;
     approvalDrawn = key;
+    approval.dataset.request = key ?? "";
     if (!pending) return;
     const answer = answerTo(pending.attentionId);
     approvalTitle.textContent = t("chat.approval.title", { tool: pending.request.toolName });
