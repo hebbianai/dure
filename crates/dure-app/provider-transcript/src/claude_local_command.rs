@@ -14,7 +14,8 @@ pub(crate) enum ClaudeLocalCommand {
 
 const ARGS_TAG: &str = "command-args";
 const SLASH_COMMAND_TAGS: &[&str] = &["command-name", "command-message", ARGS_TAG];
-const SHELL_INPUT_TAGS: &[&str] = &["bash-input"];
+const SHELL_INPUT_TAG: &str = "bash-input";
+const SHELL_INPUT_TAGS: &[&str] = &[SHELL_INPUT_TAG];
 /// The tags around what a command printed, alone in its record.
 pub const CLAUDE_OUTPUT_TAGS: &[&str] = &[
     "local-command-stdout",
@@ -48,9 +49,13 @@ pub(crate) fn claude_local_command(text: &str) -> Option<ClaudeLocalCommand> {
 }
 
 /// [`claude_local_command`] for a text a reader may have cut short, which
-/// can leave a long command's arguments open.
+/// can leave a long command open: its arguments, or its shell input.
 pub(crate) fn claude_cut_command(text: &str) -> Option<ClaudeLocalCommand> {
-    claude_local_command(text).or_else(|| claude_local_command(&format!("{text}</{ARGS_TAG}>")))
+    claude_local_command(text).or_else(|| {
+        [ARGS_TAG, SHELL_INPUT_TAG]
+            .iter()
+            .find_map(|tag| claude_local_command(&format!("{text}</{tag}>")))
+    })
 }
 
 /// `text` as `<tag>…</tag>` elements with nothing but whitespace around

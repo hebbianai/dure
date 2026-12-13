@@ -1489,7 +1489,8 @@ fn a_tree_transcript_names_no_newer_cursor() {
 fn every_context_injection_prefix_is_context_for_each_provider_and_the_caveat_only_for_claude() {
     let codex = context_injection_prefixes("codex").collect::<Vec<_>>();
     let claude = context_injection_prefixes("claude").collect::<Vec<_>>();
-    assert_eq!(claude, [&codex[..], CLAUDE_COMMAND_CAVEATS].concat());
+    assert_eq!(claude.len(), codex.len() + 1);
+    assert_eq!(claude.last(), Some(&"Caveat:"));
     for prefix in &codex {
         let text = format!("\n  {prefix} written by the provider");
         assert!(provider_context_injection(&text), "{prefix}");
@@ -1638,18 +1639,24 @@ fn a_command_reads_as_typed_and_the_caveat_says_it_asks_for_nothing() {
         asked(&command("/plan", "Add touch support")).as_deref(),
         Some("/plan Add touch support")
     );
-    let long: String = command("/plan", &"step ".repeat(2_000))
-        .chars()
-        .take(4_096)
-        .collect();
-    assert!(asked(&long).unwrap().starts_with("/plan step step"));
-    assert!(claude_ran_command(&long));
+    for (whole, read) in [
+        (command("/plan", &"step ".repeat(2_000)), "/plan step step"),
+        (
+            format!("<bash-input>cat {}</bash-input>", "a.txt ".repeat(1_000)),
+            "! cat a.txt a.txt",
+        ),
+    ] {
+        let cut: String = whole.chars().take(4_096).collect();
+        assert!(asked(&cut).unwrap().starts_with(read), "{read}");
+        assert!(claude_ran_command(&cut), "{read}");
+    }
     assert_eq!(asked("[Request interrupted by user]"), None);
     let printed = "<bash-stdout>1\n2</bash-stdout><bash-stderr></bash-stderr>";
     assert_eq!(asked(printed), None);
     assert!(!claude_ran_command(printed));
     // The person's own text keeps the tags it mentions.
     for text in [
+        "<local-command-caveat> shows up in the history menu, hide it",
         "<bash-stdout> leaks into the list. Fix it",
         "why is <command-name>/loop</command-name> here?",
     ] {

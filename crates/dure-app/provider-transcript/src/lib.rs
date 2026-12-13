@@ -299,19 +299,18 @@ const CONTEXT_INJECTION_PREFIXES: &[&str] = &[
     "<skills_instructions>",
 ];
 
-/// How the note starts that Claude Code writes above a command the person ran
-/// in it, in older versions and since (see [`claude_command_caveat`]).
-pub const CLAUDE_COMMAND_CAVEATS: &[&str] = &["Caveat:", "<local-command-caveat>"];
+/// The note Claude Code writes above a local command's output.
+const CLAUDE_COMMAND_CAVEAT: &str = "Caveat:";
+
+/// How a [`claude_command_caveat`] starts, in older versions and since.
+pub const CLAUDE_COMMAND_CAVEATS: &[&str] = &[CLAUDE_COMMAND_CAVEAT, "<local-command-caveat>"];
 
 /// How a user-role record that `provider` wrote itself starts. The readers
 /// that run where a transcript lives (the desktop's remote scripts) are
 /// given this same list, so they tell the person's messages apart alike.
 pub fn context_injection_prefixes(provider: &str) -> impl Iterator<Item = &'static str> {
-    let caveats: &[&str] = match provider {
-        "claude" => CLAUDE_COMMAND_CAVEATS,
-        _ => &[],
-    };
-    CONTEXT_INJECTION_PREFIXES.iter().chain(caveats).copied()
+    let caveat = (provider == "claude").then_some(CLAUDE_COMMAND_CAVEAT);
+    CONTEXT_INJECTION_PREFIXES.iter().copied().chain(caveat)
 }
 
 fn starts_with_any<'a>(text: &str, mut prefixes: impl Iterator<Item = &'a str>) -> bool {
