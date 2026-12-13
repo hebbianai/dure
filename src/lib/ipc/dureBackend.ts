@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import type windowOperations from "../../../src-tauri/src/dure_backend_transport/window_operations.json";
+import type operations from "../../../src-tauri/src/dure_backend_transport/operations.json";
 import { t } from "@/lib/i18n";
 import {
 	type DureBackendRouteAuthorityV1,
@@ -18,12 +18,12 @@ export type DureBackendInvoke = (
 /** The operations a screen may send. The desktop reads the same file and
  * refuses any other name, so a new operation needs a line in it, with the
  * capability the backend declares for it. */
-export type DureBackendOperation = keyof (typeof windowOperations)["screens"];
+export type DureBackendOperation = keyof (typeof operations)["screens"];
 
 /** What a QA page may send as well. A release refuses these. */
 export type DureBackendQaOperation =
 	| DureBackendOperation
-	| keyof (typeof windowOperations)["qa"];
+	| keyof (typeof operations)["qa"];
 
 /** The app refused the operation itself and sent nothing. */
 const OPERATION_NOT_LISTED = "backend_transport_operation_not_listed";

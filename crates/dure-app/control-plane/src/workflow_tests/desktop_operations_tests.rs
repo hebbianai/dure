@@ -1,0 +1,44 @@
+use super::*;
+
+/// The desktop's list of what it sends here (`operation_capability.rs`).
+const LIST: &str =
+    include_str!("../../../../../src-tauri/src/dure_backend_transport/operations.json");
+
+/// Each is sent once, as the desktop sends it: under its name, asking for the
+/// capability the list gives it. The body is empty, so an operation answers
+/// that it can't read it. None may be one this backend does not have.
+#[tokio::test]
+async fn this_backend_has_every_operation_the_desktop_sends() {
+    let (_root, mut state, _, _) = fixture(Vec::new()).await;
+    make_fixture_mutation_authority(&mut state);
+    let list: BTreeMap<String, BTreeMap<String, String>> = serde_json::from_str(LIST).unwrap();
+    let mut sent = 0;
+    for (sender, operations) in list {
+        for (operation, capability) in operations {
+            let name = format!("{sender}: {operation}");
+            let mut request = orchestration_backend_request(&state, &name, "", Value::Null);
+            request.operation = operation;
+            request.expected.required_capabilities = vec![capability];
+            request.body = json!({});
+            let answer = tokio::time::timeout(
+                std::time::Duration::from_secs(20),
+                dispatch(&state, &request),
+            )
+            .await
+            .unwrap_or_else(|_| panic!("{name} did not answer"));
+            if let Err(error) = answer {
+                let unknown = [
+                    "backend_operation_unsupported",
+                    "backend_expectation_mismatch",
+                ];
+                assert!(
+                    !unknown.contains(&error.code.as_str()),
+                    "{name}: {}",
+                    error.code
+                );
+            }
+            sent += 1;
+        }
+    }
+    assert!(sent > 80, "{sent}");
+}

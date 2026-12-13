@@ -10,7 +10,7 @@ mod ssh_references;
 pub(crate) mod subscription;
 
 #[cfg(test)]
-use operation_capability::operation_capability;
+pub(crate) use operation_capability::operation_capability;
 use operation_capability::{operation_body_capability, window_operation_capability};
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -1753,7 +1753,7 @@ pub fn dure_backend_profiles() -> Result<Value, DureBackendTransportError> {
     }).collect::<Vec<_>>() }))
 }
 
-/// A window may send only what the list of window operations names
+/// A window may send only what `operations.json` lists for windows
 /// (`operation_capability.rs`). The phone hub's operations, team hosting among
 /// them, are the app's own (`hub/backend_hub.rs`): a window that needs one of
 /// these gets a typed command of its own, which checks who calls.
@@ -1764,8 +1764,8 @@ fn sent_by_windows(operation: &str) -> Result<(), DureBackendTransportError> {
     // The name is the page's: kept short, and on one line.
     let named: String = operation.chars().take(80).collect();
     eprintln!(
-        "[backend] Refused {named:?} from a window: window_operations.json \
-         does not list it for this build"
+        "[backend] Refused {named:?} from a window: operations.json does not \
+         list it for windows of this build"
     );
     Err(DureBackendTransportError::new(
         "backend_transport_operation_not_listed",

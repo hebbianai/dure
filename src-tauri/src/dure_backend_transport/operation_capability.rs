@@ -47,24 +47,30 @@ pub(super) fn operation_body_capability(
     }
 }
 
-/// The operations the app's windows send, with the capability the backend has
-/// to declare for each (`window_operations.json`). The frontend takes the type
-/// of an operation's name from the same file (`src/lib/ipc/dureBackend.ts`),
-/// so a screen that sends one missing here does not compile.
+/// The backend operations this app sends (`operations.json`), each with the
+/// capability the backend has to declare for it. The backend's own tests send
+/// it every one of them, and the frontend takes the type of an operation's
+/// name from the same file (`src/lib/ipc/dureBackend.ts`).
 ///
-/// `provider_credential_profile.select` asks for the register capability: a
-/// backend that predates the selection record refuses the operation, which
-/// costs only Runs started while the app is closed.
+/// Two ask for a capability that is not theirs. A backend that predates
+/// `agent_runtime.conversation_account.inspect` refuses it, and a launch then
+/// starts without the answer. One that predates
+/// `provider_credential_profile.select` refuses it too, which costs only Runs
+/// started while the app is closed.
 #[derive(serde::Deserialize)]
-struct WindowOperations {
+struct Operations {
+    /// Sent by a window. A screen that sends one missing here doesn't compile.
     screens: BTreeMap<String, String>,
-    /// Sent by QA pages, in a development build alone.
+    /// Sent by QA pages as well, in a development build alone.
     qa: BTreeMap<String, String>,
+    /// Sent by the app itself, for the phone hub and the phone's chat. No
+    /// window may send one that is only here.
+    app: BTreeMap<String, String>,
 }
 
-static WINDOW_OPERATIONS: LazyLock<WindowOperations> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("window_operations.json"))
-        .expect("the list of window operations is an object of names")
+static OPERATIONS: LazyLock<Operations> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("operations.json"))
+        .expect("operations.json is three objects of names")
 });
 
 /// The capability of an operation a window may send.
@@ -72,7 +78,7 @@ pub(super) fn window_operation_capability(
     operation: &str,
     development: bool,
 ) -> Option<&'static str> {
-    let listed = &*WINDOW_OPERATIONS;
+    let listed = &*OPERATIONS;
     listed
         .screens
         .get(operation)
@@ -82,46 +88,9 @@ pub(super) fn window_operation_capability(
 
 /// The capability of an operation the transport carries, for a window or for
 /// the app itself.
-pub(super) fn operation_capability(operation: &str) -> Option<&'static str> {
+pub(crate) fn operation_capability(operation: &str) -> Option<&'static str> {
     window_operation_capability(operation, cfg!(debug_assertions))
-        .or_else(|| native_operation_capability(operation))
-}
-
-/// The capability of an operation the app sends itself, whether or not a
-/// window sends it too.
-fn native_operation_capability(operation: &str) -> Option<&'static str> {
-    match operation {
-        // A backend that predates the question refuses it, and a launch then
-        // starts without the answer.
-        "agent_runtime.conversation_account.inspect" => Some("agent_runtime.projection.inspect"),
-        // The phone's chat (`phone-hub/src/agent_chat.rs`).
-        "agent_conversation.read" => Some("agent_conversation.read.v7"),
-        "agent_conversation.inspect" => Some("agent_conversation.inspect"),
-        "agent_conversation.inspect_input" => Some("agent_conversation.inspect_input"),
-        "agent_conversation.enqueue_turn" => Some("agent_conversation.enqueue_turn"),
-        "agent_conversation.start_turn" => Some("agent_conversation.start_turn"),
-        "agent_conversation.steer_turn" => Some("agent_conversation.steer_turn"),
-        "agent_conversation.interrupt_turn" => Some("agent_conversation.interrupt_turn"),
-        "agent_conversation.answer_pending" => Some("agent_conversation.answer_pending"),
-        // The phone hub's operations share one slot; `phone_hub.status`
-        // lists what it speaks inside it (`phone_hub.rs`).
-        "phone_hub.status"
-        | "phone_hub.enable"
-        | "phone_hub.pair"
-        | "phone_hub.draw_code"
-        | "phone_hub.withdraw_code"
-        | "phone_hub.devices"
-        | "phone_hub.revoke"
-        | "phone_hub.alert"
-        | "phone_hub.start_over"
-        | "phone_hub.team_create"
-        | "phone_hub.team_seal"
-        | "phone_hub.team_list"
-        | "phone_hub.team_freeze"
-        | "phone_hub.team_unfreeze"
-        | "phone_hub.team_delete" => Some("phone_hub.v1"),
-        _ => None,
-    }
+        .or_else(|| OPERATIONS.app.get(operation).map(String::as_str))
 }
 
 #[cfg(test)]
@@ -129,7 +98,7 @@ mod tests {
     /// A QA page's operation is refused in a release, as any other name is.
     #[test]
     fn a_release_passes_what_screens_send_and_nothing_of_the_qa_pages() {
-        let listed = &*super::WINDOW_OPERATIONS;
+        let listed = &*super::OPERATIONS;
         for (operation, capability) in &listed.screens {
             let passed = super::window_operation_capability(operation, false);
             assert_eq!(passed, Some(capability.as_str()), "{operation}");
@@ -154,9 +123,9 @@ mod tests {
             .collect();
         assert!(names.len() >= 8, "{names:?}");
         for operation in names {
-            let known = super::native_operation_capability(operation);
-            assert!(known.is_some(), "{operation}");
-            assert_eq!(known, super::operation_capability(operation), "{operation}");
+            let own = super::OPERATIONS.app.get(operation).map(String::as_str);
+            assert!(own.is_some(), "{operation}");
+            assert_eq!(own, super::operation_capability(operation), "{operation}");
         }
     }
 

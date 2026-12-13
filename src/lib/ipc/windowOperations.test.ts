@@ -4,7 +4,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join, sep } from "node:path";
 import { describe, expect, it } from "vitest";
 import backendIdentity from "../../../cli/lib/control-plane-build-identity.json";
-import operations from "../../../src-tauri/src/dure_backend_transport/window_operations.json";
+import operations from "../../../src-tauri/src/dure_backend_transport/operations.json";
 
 const TRANSPORT = "src-tauri/src/dure_backend_transport";
 const sources = readdirSync("src", { withFileTypes: true, recursive: true })
@@ -38,10 +38,9 @@ describe("the backend operations windows send", () => {
 
 	it("each need a capability the backend has", () => {
 		const declared = new Set<string>(backendIdentity.identity.capabilities);
-		const asked = [
-			...Object.values(operations.screens),
-			...Object.values(operations.qa),
-		];
+		const asked = Object.values(operations).flatMap((listed) =>
+			Object.values(listed),
+		);
 		expect(asked.filter((capability) => !declared.has(capability))).toEqual([]);
 	});
 
