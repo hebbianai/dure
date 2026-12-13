@@ -23,7 +23,7 @@ import {
 	matchMentionCandidates,
 	mentionQueryAt,
 } from "@/lib/team/mentionQuery";
-import { teamPrincipalLine } from "@/lib/team/principalLine";
+import { nameInWords, teamPrincipalLine } from "@/lib/team/principalLine";
 import {
 	type ConversationId,
 	principalName,
@@ -168,7 +168,7 @@ export function TeamComposer({
 						>
 							{warnings.map((warning) => (
 								<li key={warning.agent} data-slot="team-draft-warning">
-									{t(warning.key, { agent: principalName(snapshot.directory, warning.agent) })}
+									{t(warning.key, { agent: nameInWords(principalName(snapshot.directory, warning.agent)) })}
 								</li>
 							))}
 						</ul>

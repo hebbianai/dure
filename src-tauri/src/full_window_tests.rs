@@ -5,8 +5,9 @@ use tauri::{Manager, TitleBarStyle, WebviewUrl, WebviewWindow, WindowEvent};
 
 use super::test_support::{self, create_window, invoke, window, MockApp};
 use super::{
-    desktop_url, forget_destroyed, full_window_config, main_rebuilt_by, minted_label,
-    open_desktop_window, FullWindows, MAIN_WINDOW_LABEL,
+    caller, desktop_url, for_full_windows, forget_destroyed, full_window_config, main_rebuilt_by,
+    minted_label, open_desktop_window, own_page, FullWindows, FULL_WINDOW_COMMANDS,
+    MAIN_WINDOW_LABEL,
 };
 
 fn builder() -> tauri::Builder<MockRuntime> {
@@ -270,4 +271,105 @@ fn a_full_window_is_the_main_window_under_its_own_label_page_and_title() {
 
     config.app.windows.remove(1);
     assert!(full_window_config(&config, "win-5-0", WebviewUrl::default(), "Dure".into()).is_err());
+}
+
+#[test]
+fn only_the_apps_own_page_is_a_caller() {
+    let server = "http://127.0.0.1:23456".parse().unwrap();
+    for url in [
+        "tauri://localhost/",
+        "http://tauri.localhost/",
+        "https://tauri.localhost/x",
+    ] {
+        assert!(own_page(&url.parse().unwrap(), None), "{url}");
+    }
+    for url in [
+        "https://example.com/",
+        "http://localhost:8080/",
+        "http://127.0.0.1:1420/",
+        "tauri://elsewhere/",
+        "file:///etc/passwd",
+        "http://tauri.localhost.example.com/",
+    ] {
+        assert!(!own_page(&url.parse().unwrap(), Some(&server)), "{url}");
+    }
+    // The development server, in a development build only.
+    let page = "http://127.0.0.1:23456/index.html".parse().unwrap();
+    assert!(own_page(&page, Some(&server)));
+    assert!(!own_page(&page, None));
+}
+
+#[test]
+fn a_full_window_led_to_another_site_is_not_a_caller() {
+    let app = test_support::app(tauri::test::mock_builder().invoke_handler(for_full_windows(
+        tauri::generate_handler![hub_host_act],
+    )));
+    let main = app.get_webview_window(MAIN_WINDOW_LABEL).unwrap();
+    assert_eq!(caller(main.as_ref()).as_deref(), Some(MAIN_WINDOW_LABEL));
+
+    main.navigate("https://example.com/".parse().unwrap()).unwrap();
+    assert_eq!(caller(main.as_ref()), None);
+    assert!(invoke(&main, "hub_host_act", json!({})).is_err());
+}
+
+/// Stands for every name in the list: the check reads the name alone.
+#[tauri::command]
+fn hub_host_act() {}
+
+/// One that is not in the list.
+#[tauri::command]
+fn hub_devices() {}
+
+/// Popouts, session windows and the rest show the app's own page too, and a
+/// page that opens a window may give it any label.
+#[test]
+fn the_listed_commands_answer_full_windows_alone() {
+    let app = test_support::app(tauri::test::mock_builder().invoke_handler(for_full_windows(
+        tauri::generate_handler![hub_host_act, hub_devices, open_desktop_window],
+    )));
+    let main = app.get_webview_window(MAIN_WINDOW_LABEL).unwrap();
+    let before: Vec<String> = app.webview_windows().into_keys().collect();
+    open_desktop(&main, "desk-a").unwrap();
+    let torn_out = app
+        .get_webview_window(&opened_since(&app, &before)[0])
+        .unwrap();
+    for page in [&main, &torn_out] {
+        assert_eq!(invoke(page, "hub_host_act", json!({})), Ok(()), "{}", page.label());
+    }
+
+    create_window(&main, "win-9-9").unwrap();
+    let mut others = vec![app.get_webview_window("win-9-9").unwrap()];
+    for label in ["win-popout-desk-a", "win-session-agent-a", "win-presentation"] {
+        others.push(window(&app, label));
+    }
+    for page in &others {
+        let refused = invoke(page, "hub_host_act", json!({})).expect_err(page.label());
+        assert!(refused.contains("full_window_required"), "{refused}");
+        assert_eq!(invoke(page, "hub_devices", json!({})), Ok(()), "{}", page.label());
+    }
+}
+
+/// A name nobody registers guards nothing: a renamed command must take its
+/// place in the list with it. The handler lists functions, so no command may
+/// answer to a name other than its function's.
+#[test]
+fn the_app_registers_each_listed_command_behind_the_check() {
+    let (_, after) = include_str!("lib.rs")
+        .split_once("full_window::for_full_windows(tauri::generate_handler![")
+        .expect("the app's commands are behind the check");
+    let (commands, _) = after.split_once("]))").unwrap();
+    let registered: Vec<&str> = commands
+        .lines()
+        .filter_map(|line| line.trim().strip_suffix(','))
+        .filter_map(|path| path.rsplit("::").next())
+        .collect();
+    for command in FULL_WINDOW_COMMANDS {
+        let count = registered.iter().filter(|name| *name == command).count();
+        assert_eq!(count, 1, "{command}");
+    }
+    for (path, source) in test_support::sources() {
+        for line in source.lines().filter(|line| line.contains("tauri::command(")) {
+            assert!(!line.contains("rename ="), "{}: {line}", path.display());
+        }
+    }
 }

@@ -305,6 +305,8 @@ export function createChatView(options: ChatViewOptions): ChatController {
   approvalTerminal.type = "button";
   approvalTerminal.addEventListener("click", () => options.openTerminal());
   const approvalPresses = createRequestPresses();
+  /** The approval the card shows (`approvalKey`). */
+  let approvalDrawn: string | undefined;
   approval.append(approvalTitle, approvalSummary, approvalProblem, approvalElsewhere, approvalActions);
   approval.hidden = true;
 
@@ -524,7 +526,11 @@ export function createChatView(options: ChatViewOptions): ChatController {
   const paintApproval = () => {
     const pending = shownApproval();
     approval.hidden = pending === undefined;
-    approvalPresses.place(pending ? [approvalKey(pending.attentionId)] : []);
+    const key = pending && approvalKey(pending.attentionId);
+    approvalPresses.place(key ? [key] : []);
+    // Another request is read from its first line.
+    if (key !== approvalDrawn) approval.scrollTop = 0;
+    approvalDrawn = key;
     if (!pending) return;
     const answer = answerTo(pending.attentionId);
     approvalTitle.textContent = t("chat.approval.title", { tool: pending.request.toolName });

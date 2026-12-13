@@ -510,6 +510,109 @@ describe("the Channels view", () => {
 		expect(screen.getByText(t("team.members.more"))).toBeTruthy();
 	});
 
+	it("leaves focus where the person took it while the last members were on their way", async () => {
+		const live = snapshot();
+		const asked = actions();
+		const view = (value: TeamChannelsSnapshot) => (
+			<TeamChannelsProvider source={{ snapshot: value, actions: asked }}>
+				<TeamChannelsMain />
+			</TeamChannelsProvider>
+		);
+		const { rerender } = render(view({ ...live, moreMembers: new Set(["c"]) }));
+		fireEvent.click(screen.getByRole("button", { name: t("team.members.show", { count: "3+" }) }));
+		await act(async () => screen.getByRole("button", { name: t("team.members.showMore") }).click());
+		const composer = screen.getByRole("textbox");
+		composer.focus();
+		rerender(view(live));
+		expect(screen.queryByRole("button", { name: t("team.members.showMore") })).toBeNull();
+		expect(document.activeElement).toBe(composer);
+	});
+
+	it("shows no id anywhere until the people load: a bar for each name, then the names", () => {
+		const base = snapshot();
+		const [design] = base.conversations.get("o") ?? [];
+		const said = [
+			message({
+				author: "prn-ray",
+				onBehalfOf: ["prn-mina"],
+				replies: 1,
+				reactions: [{ emoji: "👍", by: ["prn-ray", "prn-mina"] }],
+				notDelivered: [{ agent: "prn-theo", reason: "paused" }],
+			}),
+			message({ id: "c:2", seq: 2, threadRoot: 1, author: "prn-theo", body: "a reply" }),
+		];
+		const before: TeamChannelsSnapshot = {
+			...base,
+			viewer: "prn-mina",
+			organizationMembers: new Map([["o", []]]),
+			directory: new Map(),
+			conversations: new Map([
+				[
+					"o",
+					[
+						design,
+						{
+							...design,
+							conversation: { id: "d", kind: "dm", visibility: "private", parties: ["prn-mina", "prn-ray"], lastSeq: 0 },
+						},
+					],
+				],
+			]),
+			members: new Map([["c", ["prn-mina", "prn-ray", "prn-theo"]]]),
+			messages: new Map([["c", said]]),
+			milestones: new Map([
+				[
+					"c",
+					[
+						{
+							id: "m",
+							agent: "prn-theo",
+							kind: "turn.started",
+							atMs: 1,
+							evidence: "observed",
+							conversation: "c",
+							fields: {},
+						},
+					],
+				],
+			]),
+		};
+		const view = (value: TeamChannelsSnapshot) => (
+			<TeamChannelsProvider source={{ snapshot: value, actions: actions() }}>
+				<TeamChannelsPane />
+				<TeamChannelsMain />
+			</TeamChannelsProvider>
+		);
+		const { container, rerender } = render(view(before));
+		const bars = () => container.querySelectorAll("[data-slot='team-name-unknown']").length;
+		const everywhere = () => document.body.innerHTML;
+		expect(everywhere()).not.toContain("prn-");
+		expect(bars()).toBeGreaterThan(1);
+		// No mark stands for a person nobody knows yet.
+		expect(container.textContent).not.toContain("?");
+		fireEvent.click(screen.getByRole("button", { name: t("team.members.title") }));
+		expect(everywhere()).not.toContain("prn-");
+		// A direct conversation, its title the other's name.
+		act(() => useChannelsView.getState().selectConversation("o", "d"));
+		expect(everywhere()).not.toContain("prn-");
+		const placeholder = () => screen.getByRole("textbox").getAttribute("placeholder");
+		expect(placeholder()).toBe(t("team.composer.placeholderUnnamed"));
+		const named = { ...MINA, id: "prn-mina" };
+		const people = [named, { ...RAY, id: "prn-ray" }, { ...THEO, id: "prn-theo", owner: "prn-ray" }] as TeamPrincipal[];
+		rerender(
+			view({
+				...before,
+				organizationMembers: new Map([["o", people.map((each) => each.id)]]),
+				directory: new Map(people.map((each) => [each.id, each])),
+			}),
+		);
+		expect(bars()).toBe(0);
+		expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Ray");
+		expect(placeholder()).toBe(t("team.composer.placeholder", { name: "Ray" }));
+		expect(everywhere()).not.toContain(t("team.someone"));
+		act(() => useChannelsView.getState().selectConversation("o", "c"));
+	});
+
 	it("gives no member count, and nothing to show more of, until the people load", () => {
 		const live = snapshot();
 		const view = (value: TeamChannelsSnapshot) => (

@@ -140,8 +140,9 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.catalog.loadFailed": "Could not load models. Reopen this menu to retry.",
 	"agents.catalog.modelNeedsNewerRuntime": "Needs {program} {needed}",
 	"agents.catalog.chatRuntimeVersion": "This Chat runs {program} {running}",
-	"agents.chat.allow": "Allow",
+	"agents.chat.allow": "Allow once",
 	"agents.chat.allowAlways": "Always allow",
+	"agents.chat.allowForTurn": "Allow for this turn",
 	"agents.chat.answerPlaceholder": "Type an answer",
 	"agents.chat.attachmentRemove": "Remove attachment",
 	"agents.chat.attachmentRemoteUnavailable":
