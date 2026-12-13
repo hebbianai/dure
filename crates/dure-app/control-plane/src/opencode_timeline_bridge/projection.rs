@@ -73,6 +73,30 @@ impl Turns {
         Ok(context)
     }
 
+    /// Keeps what set off the compaction `message` asks for a summary of,
+    /// when it is OpenCode's message that asks for one, for the summary that
+    /// answers it.
+    pub(super) fn note_compaction(&mut self, message: &Value) {
+        let Some(id) = message.pointer("/info/id").and_then(Value::as_str) else {
+            return;
+        };
+        let Some(compaction) = message
+            .get("parts")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .find(|part| part.get("type").and_then(Value::as_str) == Some("compaction"))
+        else {
+            return;
+        };
+        let trigger = match compaction.get("auto").and_then(Value::as_bool) {
+            Some(true) => Some(AgentCompactionTriggerV1::Auto),
+            Some(false) => Some(AgentCompactionTriggerV1::Manual),
+            None => None,
+        };
+        self.compactions.insert(id.to_owned(), trigger);
+    }
+
     fn end(&mut self, context: &TurnContext) {
         self.running.take_if(|running| running.context == *context);
     }
@@ -215,17 +239,7 @@ pub(super) fn message_items(
         .ok_or_else(|| protocol_error("message parts missing"))?;
     // OpenCode asks for a compaction's summary with a message of its own,
     // which says whether the person asked for it.
-    if let Some(compaction) = parts
-        .iter()
-        .find(|part| part.get("type").and_then(Value::as_str) == Some("compaction"))
-    {
-        let trigger = match compaction.get("auto").and_then(Value::as_bool) {
-            Some(true) => Some(AgentCompactionTriggerV1::Auto),
-            Some(false) => Some(AgentCompactionTriggerV1::Manual),
-            None => None,
-        };
-        turns.compactions.insert(id.to_owned(), trigger);
-    }
+    turns.note_compaction(message);
     let summary = role == "assistant" && info.get("summary") == Some(&Value::Bool(true));
     let mut items = Vec::new();
     if role == "user" {
@@ -251,10 +265,13 @@ pub(super) fn message_items(
         let complete =
             info.pointer("/time/completed").is_some() || part.pointer("/time/end").is_some();
         // Text OpenCode adds in the person's place, such as its prompt to go
-        // on after a compaction, is not theirs.
-        let written = ["ignored", "synthetic"]
-            .iter()
-            .all(|mark| part.get(mark) != Some(&Value::Bool(true)));
+        // on after a compaction, is not theirs. A comment the person left on
+        // a file in OpenCode's app is sent as such text too, and says so.
+        let marked = |mark: &str| part.get(mark) == Some(&Value::Bool(true));
+        let comment = part
+            .pointer("/metadata/opencodeComment")
+            .is_some_and(Value::is_object);
+        let written = !marked("ignored") && (!marked("synthetic") || comment);
         let body = match field(part, "type")? {
             // The summary a compaction goes on from.
             "text" if summary && complete => AgentConversationSummaryV1 {
