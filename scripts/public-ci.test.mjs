@@ -30,6 +30,7 @@ import {
   checkedQueueEntries,
   findPushBase,
   HOSTED_MACOS_JOBS,
+  LINUX_LINTED_JOBS,
   PARTLY_MACOS_JOBS,
   planPublicCi,
   RUST_JOB_SCOPES,
@@ -49,6 +50,7 @@ const codeResults = {
   MOBILE_WEB_RESULT: "RUN_CODE_CHECKS",
   MACOS_TURN_RESULT: "RUN_MACOS_TURN",
   MACOS_IN_QUEUE_RESULT: "MACOS_IN_QUEUE",
+  LINUX_LINTS_RESULT: "RUN_LINUX_LINTS",
   SHARED_PROTOCOL_RESULT: "RUN_SHARED_PROTOCOL_CHECKS",
   DEPENDENCY_ADVISORIES_RESULT: "RUN_CODE_CHECKS",
   HMUX_RESULT: "RUN_HMUX_CHECKS",
@@ -122,12 +124,14 @@ function results(
     relay = runCodeChecks,
     sharedProtocol = runCodeChecks,
     macosInQueue = false,
+    linuxLints = runCodeChecks,
   } = {},
 ) {
   const plans = {
     RUN_CODE_CHECKS: runCodeChecks,
     RUN_MACOS_TURN: !macosInQueue && (hmux || desktop || sharedProtocol),
     MACOS_IN_QUEUE: macosInQueue,
+    RUN_LINUX_LINTS: linuxLints,
     RUN_SHARED_PROTOCOL_CHECKS: sharedProtocol,
     RUN_HMUX_CHECKS: hmux,
     RUN_APP_CHECKS: app,
@@ -722,6 +726,45 @@ describe("public CI workflow wiring", () => {
     }
   });
 
+  it("lints on Linux what the Hmux and desktop checks build, without a step that needs a Mac", () => {
+    const job = workflow.jobs["linux-lints"];
+    expect(job["runs-on"]).toBe("ubuntu-24.04");
+    expect([job.needs].flat()).toEqual(["plan"]);
+    const commands = job.steps.map((step) => step.run ?? "").join("\n");
+    expect(commands).not.toMatch(/ghostty|pnpm/);
+    // The same workspaces as those two jobs' lints, and the lockfiles they use.
+    const manifests = (text) =>
+      [...new Set([...text.matchAll(/cargo clippy --locked --manifest-path (\S+)/g)].map((match) => match[1]))].sort();
+    const gates = ["hmux:clippy", "verify:push:desktop"].map((name) => packageScripts[name]).join("\n");
+    expect(manifests(commands)).toEqual(["hmux/Cargo.toml", "src-tauri/Cargo.toml"]);
+    expect(manifests(commands)).toEqual(manifests(gates));
+    expect(LINUX_LINTED_JOBS).toEqual(["runHmuxChecks", "runDesktopChecks"]);
+    // The commands of the gates themselves, except the one that builds the Ghostty
+    // core.
+    const here = commands.split("\n").filter((line) => line.startsWith("cargo "));
+    const gate = ["hmux:fmt", "hmux:clippy", "hmux:windows"].flatMap((name) => packageScripts[name].split(" && "));
+    const ghostty = gate.filter((command) => command.includes("--features terminal-state-stream"));
+    expect(ghostty).toHaveLength(1);
+    const desktop = packageScripts["verify:push:desktop"].split(" && ").find((command) => command.startsWith("cargo clippy"));
+    expect(here).toEqual([...gate.filter((command) => !ghostty.includes(command)), desktop]);
+    const cache = job.steps.find((step) => step.uses?.startsWith("Swatinem/rust-cache@"));
+    expect(cache.with.workspaces.trim().split("\n")).toEqual(["hmux -> target", "src-tauri -> target"]);
+    expect(cache.with["save-if"]).toBe("${{ github.ref == 'refs/heads/main' }}");
+  });
+
+  it("stands in for the programs and the page that tauri-build looks for on Linux", () => {
+    const step = workflow.jobs["linux-lints"].steps.find(({ name }) => name === "Stand in for the staged resources");
+    const { bundle } = JSON.parse(readFileSync(resolve(repositoryRoot, "src-tauri/tauri.conf.json"), "utf8"));
+    const cwd = repositoryFixture().cwd;
+    mkdirSync(join(cwd, "src-tauri/binaries"), { recursive: true });
+    const run = spawnSync("bash", ["-euo", "pipefail", "-c", step.run], { cwd, encoding: "utf8" });
+    expect(run.status, run.stderr).toBe(0);
+    for (const binary of bundle.externalBin) {
+      expect(existsSync(join(cwd, `src-tauri/${binary}-x86_64-unknown-linux-gnu`)), binary).toBe(true);
+    }
+    expect(existsSync(join(cwd, "dist/index.html"))).toBe(true);
+  });
+
   it("says on the pull request's page where its macOS checks run", () => {
     const job = workflow.jobs["macos-in-queue"];
     expect(job.name).toBe("macOS checks run in the merge queue");
@@ -933,6 +976,7 @@ describe("public CI required result", () => {
         "RELAY_RESULT",
         "SHARED_PROTOCOL_RESULT",
         "MACOS_TURN_RESULT",
+        "LINUX_LINTS_RESULT",
       ]) {
         const swapped = environment[key] === "success" ? "skipped" : "success";
         expect(runRequiredCheck({ ...environment, [key]: swapped }).status, key).toBe(1);
@@ -1140,6 +1184,19 @@ describe("public CI change planning", () => {
       expect(plan(["README.md"])).toMatchObject({ runMacosTurn: false, macosInQueue: false });
     });
 
+    it("have the lints of the same code run on Linux, in every run that selects them", () => {
+      const lints = (path, options) => plan([path], options).runLinuxLints;
+      for (const path of ["src-tauri/src/lib.rs", "hmux/crates/hmux-host/src/lib.rs", "src-tauri/src/clipboard_image.rs"]) {
+        // A release runs every check on its tag. Nothing may fail there that no
+        // earlier run has seen.
+        for (const eventName of ["pull_request", "merge_group", "push", "workflow_dispatch"]) {
+          expect(lints(path, { eventName }), `${path}: ${eventName}`).toBe(true);
+        }
+      }
+      // The shared protocol is linted on Linux by its own job.
+      for (const path of ["crates/dure-team-qa/tests/against_fakes.rs", "src/app.ts", "README.md"]) expect(lints(path), path).toBe(false);
+    });
+
     it("all run when the change can't be compared", () => {
       for (const override of [{ base: undefined }, { base: "a".repeat(40) }]) {
         expect(plan(["src-tauri/src/lib.rs"], override)).toMatchObject({ runHmuxChecks: true, runDesktopChecks: true, runMacosTurn: true, macosInQueue: false });
@@ -1329,7 +1386,7 @@ describe("public CI change planning", () => {
     expect(JSON.parse(stdout).runCodeChecks).toBe(false);
     expect(readFileSync(output, "utf8")).toBe(
       "run_code_checks=false\nrun_hmux_checks=false\nrun_app_checks=false\nrun_desktop_checks=false\nrun_relay_checks=false\n" +
-        "run_shared_protocol_checks=false\nrun_macos_turn=false\nmacos_in_queue=false\n" +
+        "run_shared_protocol_checks=false\nrun_macos_turn=false\nmacos_in_queue=false\nrun_linux_lints=false\n" +
         `comparison_base=${fixture.base}\n`,
     );
     execFileSync(process.execPath, [join(fixture.cwd, "scripts/public-ci.mjs"), "check"], {

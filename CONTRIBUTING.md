@@ -442,13 +442,18 @@ crate of this repository, give that crate's path the job's scope there.
 A pull request leaves its macOS checks to the merge queue: the Hmux and desktop
 jobs and the macOS part of the shared-protocol job run on its queue entry, on
 the commit the queue then puts on `main`. Its page then shows the check
-`macOS checks run in the merge queue`. A pull request runs them itself when it
-changes [what only a Mac can check](scripts/lib/pull-request-macos-checks.mjs):
-Rust files with a module that exists only in a macOS build, native sources,
-entitlements, signing and release files, and the pinned Ghostty core. This
-decides only where the selected macOS checks run; a change that selects none
-still runs none. To ask for the macOS checks otherwise, set the label
-`ci: macos` before the next push, or run
+`macOS checks run in the merge queue`. The job `Rust lints on Linux` runs their
+formatting check and lints without a Mac, except for code that only macOS builds
+and what links the Ghostty core. It also reports what only Linux sees: mark code
+that only macOS uses with
+`#[cfg_attr(not(target_os = "macos"), allow(dead_code))]`, and an import for it
+with `#[cfg(target_os = "macos")]`. A pull request runs its macOS checks itself
+when it changes [what only a Mac can
+check](scripts/lib/pull-request-macos-checks.mjs): Rust files with a module that
+exists only in a macOS build, native sources, entitlements, signing and release
+files, and the pinned Ghostty core. This decides only where the selected macOS
+checks run; a change that selects none still runs none. To ask for the macOS
+checks otherwise, set the label `ci: macos` before the next push, or run
 `gh workflow run public-repository.yml --ref <branch>`, which runs every check
 on the branch. Every other event runs all the checks it selects, and only those
 runs count as evidence for a commit of `main`. Maintainers can [switch this

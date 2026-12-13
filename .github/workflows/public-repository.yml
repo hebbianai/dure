@@ -56,6 +56,7 @@ jobs:
       run_shared_protocol_checks: ${{ steps.plan.outputs.run_shared_protocol_checks }}
       run_macos_turn: ${{ steps.plan.outputs.run_macos_turn }}
       macos_in_queue: ${{ steps.plan.outputs.macos_in_queue }}
+      run_linux_lints: ${{ steps.plan.outputs.run_linux_lints }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -405,6 +406,64 @@ jobs:
             echo "To run them on the pull request, start this workflow on its branch, or set the label \`ci: macos\` before the next push."
           } >> "$GITHUB_STEP_SUMMARY"
 
+  # The part of the Hmux and desktop checks that needs no Mac: formatting and lints.
+  # A pull request leaves those checks to the merge queue, where a failure takes it
+  # out and starts everything behind it again. Other runs repeat this job: the
+  # release runs every check on its tag, and a lint that only Linux reports must not
+  # show up there first.
+  linux-lints:
+    name: Rust lints on Linux
+    needs: plan
+    if: ${{ needs.plan.outputs.run_linux_lints == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare repository-pinned Rust
+        run: rustup show active-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: |
+            hmux -> target
+            src-tauri -> target
+          # Pull requests restore main's cache without evicting it.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Install the libraries the desktop app is built against
+        run: |
+          packages="libayatana-appindicator3-dev libdbus-1-dev libgtk-3-dev librsvg2-dev libssl-dev libwebkit2gtk-4.1-dev libxdo-dev"
+          for attempt in 1 2 3; do
+            if sudo apt-get -o Acquire::Retries=3 update &&
+              sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends $packages; then
+              exit 0
+            fi
+            sleep $((attempt * 20))
+          done
+          exit 1
+      - name: Stand in for the staged resources
+        # tauri-build only copies them; nothing here runs the app.
+        run: |
+          mkdir -p dist
+          touch dist/index.html
+          for name in hmux hmux-runtime; do
+            install -m 755 /dev/null "src-tauri/binaries/$name-x86_64-unknown-linux-gnu"
+          done
+      - name: Check Hmux formatting
+        run: cargo fmt --manifest-path hmux/Cargo.toml --all --check
+      - name: Lint Hmux
+        # The same as `pnpm hmux:clippy`, without its last command: that one links
+        # the pinned Ghostty core, which only a Mac can build.
+        run: |
+          cargo clippy --locked --manifest-path hmux/Cargo.toml -p hmux-host -- -D warnings
+          cargo clippy --locked --manifest-path hmux/Cargo.toml --workspace --all-targets -- -D warnings
+      - name: Lint the Windows Hmux runtime
+        run: cargo clippy --locked --manifest-path hmux/Cargo.toml -p hmux-runtime --target x86_64-pc-windows-msvc -- -D warnings
+      - name: Lint the desktop app
+        # Code that only macOS uses says so where it stands, with
+        # #[cfg_attr(not(target_os = "macos"), allow(dead_code))].
+        run: cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets --package dure --package tauri-runtime -- -D warnings
+
   shared-protocol:
     name: Shared protocol (${{ matrix.os }})
     needs: [plan, macos-turn]
@@ -670,6 +729,7 @@ jobs:
       - mobile-web
       - macos-turn
       - macos-in-queue
+      - linux-lints
       - shared-protocol
       - hmux
       - app
@@ -701,6 +761,7 @@ jobs:
           RUN_SHARED_PROTOCOL_CHECKS: ${{ needs.plan.outputs.run_shared_protocol_checks }}
           RUN_MACOS_TURN: ${{ needs.plan.outputs.run_macos_turn }}
           MACOS_IN_QUEUE: ${{ needs.plan.outputs.macos_in_queue }}
+          RUN_LINUX_LINTS: ${{ needs.plan.outputs.run_linux_lints }}
           DOCUMENTATION_RESULT: ${{ needs.documentation.result }}
           FRONTEND_RESULT: ${{ needs.frontend.result }}
           SCRIPTS_VITEST_RESULT: ${{ needs.scripts-vitest.result }}
@@ -710,6 +771,7 @@ jobs:
           MOBILE_WEB_RESULT: ${{ needs.mobile-web.result }}
           MACOS_TURN_RESULT: ${{ needs.macos-turn.result }}
           MACOS_IN_QUEUE_RESULT: ${{ needs.macos-in-queue.result }}
+          LINUX_LINTS_RESULT: ${{ needs.linux-lints.result }}
           SHARED_PROTOCOL_RESULT: ${{ needs.shared-protocol.result }}
           HMUX_RESULT: ${{ needs.hmux.result }}
           APP_RESULT: ${{ needs.app.result }}
