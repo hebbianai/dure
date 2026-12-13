@@ -951,6 +951,15 @@ fn ssh_arguments(
         "StrictHostKeyChecking=yes".into(),
         "-o".into(),
         "GlobalKnownHostsFile=/dev/null".into(),
+        // Only the profile's own file vouches for the host key, and nothing
+        // is written to it: no DNS record, no address check, no keys the
+        // server offers later.
+        "-o".into(),
+        "VerifyHostKeyDNS=no".into(),
+        "-o".into(),
+        "CheckHostIP=no".into(),
+        "-o".into(),
+        "UpdateHostKeys=no".into(),
         "-o".into(),
         "PasswordAuthentication=no".into(),
         "-o".into(),
@@ -3938,6 +3947,9 @@ done
         assert!(arguments.contains(&"StrictHostKeyChecking=yes".into()));
         assert!(arguments.contains(&"PasswordAuthentication=no".into()));
         assert!(arguments.contains(&"GlobalKnownHostsFile=/dev/null".into()));
+        for pinned_only in ["VerifyHostKeyDNS=no", "CheckHostIP=no", "UpdateHostKeys=no"] {
+            assert!(arguments.contains(&pinned_only.into()), "{pinned_only}");
+        }
         assert!(arguments.contains(&"PreferredAuthentications=publickey".into()));
         assert!(arguments.contains(&"GSSAPIAuthentication=no".into()));
         assert!(arguments.contains(&"HostbasedAuthentication=no".into()));

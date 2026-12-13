@@ -507,13 +507,16 @@ function buildSshTransportArgv(
     "StrictHostKeyChecking=yes",
     "-o",
     "GlobalKnownHostsFile=/dev/null",
-    // Only the profile's own file vouches for the host key: no DNS record,
-    // and no address check that could add to it. With `-F /dev/null` no
-    // KnownHostsCommand or GSSAPI key exchange can be configured either.
+    // Only the profile's own file vouches for the host key, and nothing is
+    // written to it: no DNS record, no address check, no keys the server
+    // offers later. With `-F /dev/null` no KnownHostsCommand or GSSAPI key
+    // exchange can be configured either.
     "-o",
     "VerifyHostKeyDNS=no",
     "-o",
     "CheckHostIP=no",
+    "-o",
+    "UpdateHostKeys=no",
     "-o",
     "PasswordAuthentication=no",
     "-o",
