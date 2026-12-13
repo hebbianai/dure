@@ -165,4 +165,17 @@ Use `--backend` with a configured backend ID for SSH execution. The selected bac
 1. Update Dure on the backend's host. On a Mac, [update the app](/en/install#update-an-existing-installation) and open it; the app switches the host's backend to its own release when it starts. On a Linux host without the app, run `dure backend install <ID> --host <HOST>` again from a computer with the newer Dure; it installs that computer's release, activates it and refreshes that computer's profile, so step 2 is only needed on other computers. On another host without the app, install the newer Dure CLI there, then run `dure backend activate` on that host. Installing the CLI alone leaves the running backend on its older release.
 2. On each other computer that reaches the backend through an SSH profile, run `dure profiles add <ID> --host <HOST>` again with the same profile ID and SSH host. The updated backend is a new instance, so a profile added before the update is refused until you add it again.
 
+## Let agents on a remote backend message yours
+
+Agents on a remote backend can leave messages for agents on your computer only if you allow it for the profile that reaches that backend. Your computer's backend keeps that consent, and it holds only while the profile points at the same host, port and user and pins the same host key.
+
+```sh
+dure profiles messages <ID>                  # whether it is allowed
+dure profiles messages <ID> on               # allow it for the agents your computer introduced to that backend
+dure profiles messages <ID> on --scope any   # allow it for any of your agents
+dure profiles messages <ID> off              # stop it, from anywhere
+```
+
+On a signed Dure release only the Dure app may allow it, and the backend ignores consent given anywhere else. On other builds and on Linux, run `on` yourself in an interactive terminal outside any agent and type the host when asked. That slows down a hijacked agent on your computer, but doesn't stop it. Consent stops an agent from allowing this through Dure. It doesn't stop a program running as you that changes Dure's own files.
+
 For structured messages and decisions, continue with [agent coordination](/en/orchestration).

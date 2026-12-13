@@ -1443,6 +1443,7 @@ async fn fixture_with_source_launch_authority(
         canonical_descriptor_path,
         projects_catalog_path: root.path().join("backend-projects.json"),
         home: root.path().to_path_buf(),
+        signing: dure_caller_signature::OwnSigning::NotRelease,
         agent_providers: Arc::new(provider_extension::test_agent_provider_registry(
             provider.to_str().unwrap(),
         )),
@@ -1736,6 +1737,7 @@ async fn reopen_fixture_service_state_with_prompt_observation(
         canonical_descriptor_path: state.canonical_descriptor_path.clone(),
         projects_catalog_path: state.projects_catalog_path.clone(),
         home: state.home.clone(),
+        signing: state.signing,
         agent_providers: Arc::clone(&state.agent_providers),
         provider_runtime_integrations: Arc::clone(&state.provider_runtime_integrations),
         runtime_adapters: Arc::new(runtime_extension::local_hmux_runtime_registry(

@@ -16,6 +16,7 @@ export const MACOS_EVERYWHERE_LABEL = "ci: macos on every pull request";
 // build, among what selects the macOS checks. A test reads the module
 // declarations and holds this list to them.
 export const MACOS_MODULE_FILES = Object.freeze([
+  "crates/dure-app/caller-signature/src/lib.rs",
   "crates/dure-app/control-plane/tests/support/native_process_sample.rs",
   "crates/dure-app/control-plane/tests/support/process_cpu_contract.rs",
   "hmux/crates/hmux-client/src/legacy_terminate/platform.rs",

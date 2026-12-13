@@ -1,0 +1,19 @@
+[package]
+name = "dure-caller-signature"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "Apache-2.0"
+publish = false
+description = "Whether the peer of a local socket, or this process, is a signed release of Dure"
+
+[dependencies]
+getrandom = "0.4"
+libc = "0.2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+core-foundation = "0.10"
+security-framework = "3"
+
+[dev-dependencies]
+tempfile = "3"

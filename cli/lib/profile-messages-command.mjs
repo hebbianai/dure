@@ -4,11 +4,14 @@
  * this computer. This computer's backend keeps the consent
  * (`client_link.v1`) and reads that backend's messages only while it holds.
  *
- * On a signed Dure release only the Dure app may turn it on. Elsewhere a
- * person turns it on here, at an interactive terminal outside any agent, by
- * typing the host. That slows a hijacked local agent down; it doesn't stop
- * one, which is why the signed app asks instead wherever it can. Anyone may
- * turn it off.
+ * On a signed Dure release only the Dure app may turn it on, and that
+ * backend never honours consent given anywhere else. Elsewhere a person
+ * turns it on here, at an interactive terminal outside any agent, by typing
+ * the host; that slows a hijacked local agent down, but doesn't stop one.
+ * Anyone may turn it off.
+ *
+ * Consent stops an agent from turning this on through Dure's API. It doesn't
+ * stop code running as the same user that writes Dure's files.
  */
 import { BackendTransportError, backendTransportErrorReport, performBackendProfileRequest } from "./backend-transport.mjs";
 import { callerClaim } from "./contracts/caller-agent-environment.mjs";
@@ -28,7 +31,9 @@ port and user and pins the same host key.
 On a signed Dure release only the Dure app may turn messages on. Elsewhere, turn
 them on here in an interactive terminal outside any agent, by typing the host.
 That slows a hijacked local agent down but doesn't stop one. Anyone may turn
-them off.`;
+them off.
+This stops an agent from turning messages on through Dure. It doesn't stop a
+program running as you that changes Dure's own files.`;
 
 function refusal(message, code) {
   return Object.assign(new Error(message), { code });
@@ -69,14 +74,15 @@ function describe(profileId, entry) {
   const given = `${consent.grantedVia === "app" ? "the Dure app" : "a terminal"} on ${new Date(consent.grantedAtMs).toISOString()}`;
   return holds
     ? `Agents on ${profileId} may message ${scope}. Turned on from ${given}.\n`
-    : `Agents on ${profileId} were allowed to message ${scope} (turned on from ${given}), but the profile now ` +
-      "points elsewhere or pins another host key, so they can't. Turn messages on again to allow it.\n";
+    : `Agents on ${profileId} were allowed to message ${scope} (turned on from ${given}), but that no longer ` +
+      "holds: the profile now points elsewhere or pins another host key, or this Dure takes consent only from " +
+      "the Dure app. Turn messages on again to allow it.\n";
 }
 
 /** Runs one `dure profiles messages` command; resolves to the exit code. */
 export async function runProfileMessages(rest, {
   backend, profiles, environment = process.env, isTty = Boolean(process.stdin.isTTY && process.stdout.isTTY),
-  readLine, notify = async () => {}, stdout = (text) => process.stdout.write(text),
+  readLine, stdout = (text) => process.stdout.write(text),
   request = performBackendProfileRequest,
 }) {
   const { profileId, action, scope } = parseProfileMessagesArgs(rest);
@@ -116,9 +122,12 @@ export async function runProfileMessages(rest, {
       throw refusal("On this computer only the Dure app may turn messages on, and it can't ask for this yet. Nothing was changed.",
         "profile_messages_needs_the_app");
     }
+    if (remoteCode(error) === "client_link_consent_unavailable") {
+      throw refusal("This computer's Dure backend can't tell how its own code is signed, so it takes no consent. Nothing was changed.",
+        "profile_messages_unavailable");
+    }
     throw error;
   }
-  await notify(`Agents on ${host} may now message ${reach}. Turn this off with dure profiles messages ${profileId} off.`);
   stdout(`Agents on ${profileId} may now message ${reach}.\n`);
   return 0;
 }

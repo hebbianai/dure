@@ -696,6 +696,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "dure-caller-signature"
+version = "0.1.0"
+dependencies = [
+ "core-foundation",
+ "getrandom 0.4.3",
+ "libc",
+ "security-framework",
+ "tempfile",
+]
+
+[[package]]
 name = "dure-control-plane"
 version = "0.1.0"
 dependencies = [

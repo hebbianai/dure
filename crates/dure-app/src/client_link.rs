@@ -7,17 +7,21 @@
 //! elsewhere, or pins another key, has no consent. It also says who gave it:
 //! the signed app on this computer, or a person at a terminal where no app
 //! can ask.
+//!
+//! Consent stops an agent from turning this on through Dure's API. It
+//! doesn't stop code running as the same user that writes Dure's files,
+//! the backend's store among them.
 
 use serde::{Deserialize, Serialize};
 
 use crate::DomainStoreErrorV1;
+use dure_app_protocol::{valid_backend_profile_id, valid_ssh_host, valid_ssh_user};
 
 pub const CLIENT_LINK_SCHEMA_VERSION_V1: u16 = 1;
 /// The capability that admits every `client_link.*` operation.
 pub const CLIENT_LINK_CAPABILITY_V1: &str = "client_link.v1";
 
 const MAX_HOST_BYTES: usize = 253;
-const MAX_USER_BYTES: usize = 64;
 
 /// Which agents of this computer a remote backend may reach.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -91,19 +95,7 @@ impl ClientLinkConsentV1 {
 
 impl ClientLinkDestinationV1 {
     pub fn validate(&self) -> Result<(), DomainStoreErrorV1> {
-        let host_valid = !self.host.is_empty()
-            && self.host.len() <= MAX_HOST_BYTES
-            && self
-                .host
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b':' | b'-'));
-        let user_valid = !self.user.is_empty()
-            && self.user.len() <= MAX_USER_BYTES
-            && self
-                .user
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'));
-        if !host_valid || !user_valid || self.port == 0 {
+        if !valid_ssh_host(&self.host) || !valid_ssh_user(&self.user) || self.port == 0 {
             return Err(invalid(
                 "destination",
                 "must name an SSH host, port and user",
@@ -115,8 +107,9 @@ impl ClientLinkDestinationV1 {
 
 /// `client_link.consent.put`: give consent for one SSH profile. The backend
 /// reads where the profile points and what it pins itself; the request only
-/// names the profile, the scope, who gives it and, from a terminal, the host
-/// the person typed.
+/// names the profile, the scope and who gives it. The app's consent answers
+/// the challenge the app took on the same connection; a terminal's carries
+/// the host the person typed.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ClientLinkConsentPutV1 {
@@ -124,6 +117,8 @@ pub struct ClientLinkConsentPutV1 {
     pub profile_id: String,
     pub scope: ClientLinkScopeV1,
     pub granted_via: ClientLinkGrantedViaV1,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub challenge: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub typed_host: Option<String>,
 }
@@ -134,14 +129,16 @@ impl ClientLinkConsentPutV1 {
             return Err(invalid("schemaVersion", "unsupported"));
         }
         profile_id(&self.profile_id)?;
-        match (self.granted_via, &self.typed_host) {
-            (ClientLinkGrantedViaV1::Terminal, Some(host)) if host.len() <= MAX_HOST_BYTES => {
+        match (self.granted_via, &self.challenge, &self.typed_host) {
+            (ClientLinkGrantedViaV1::App, Some(challenge), None) => hex("challenge", challenge, 32),
+            (ClientLinkGrantedViaV1::Terminal, None, Some(host))
+                if host.len() <= MAX_HOST_BYTES =>
+            {
                 Ok(())
             }
-            (ClientLinkGrantedViaV1::App, None) => Ok(()),
             _ => Err(invalid(
-                "typedHost",
-                "comes with a terminal's consent, and only with it",
+                "grantedVia",
+                "the app's consent answers a challenge; a terminal's names the typed host",
             )),
         }
     }
@@ -149,14 +146,7 @@ impl ClientLinkConsentPutV1 {
 
 /// A profile ID, as the profile catalog spells it.
 fn profile_id(value: &str) -> Result<(), DomainStoreErrorV1> {
-    let bytes = value.as_bytes();
-    let valid = (1..=64).contains(&bytes.len())
-        && (bytes[0].is_ascii_lowercase() || bytes[0].is_ascii_digit())
-        && (bytes[bytes.len() - 1].is_ascii_lowercase() || bytes[bytes.len() - 1].is_ascii_digit())
-        && bytes.iter().all(|byte| {
-            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'.' | b'_' | b'-')
-        });
-    if valid {
+    if valid_backend_profile_id(value) {
         Ok(())
     } else {
         Err(invalid("profileId", "must be a backend profile ID"))
@@ -222,28 +212,31 @@ mod tests {
     }
 
     #[test]
-    fn a_terminal_names_the_host_it_typed_and_the_app_does_not() {
-        let put = |via, typed: Option<&str>| ClientLinkConsentPutV1 {
+    fn the_app_answers_a_challenge_and_a_terminal_names_the_host_it_typed() {
+        let put = |via, challenge: Option<&str>, typed: Option<&str>| ClientLinkConsentPutV1 {
             schema_version: 1,
             profile_id: "build-box".into(),
             scope: ClientLinkScopeV1::Any,
             granted_via: via,
+            challenge: challenge.map(String::from),
             typed_host: typed.map(String::from),
         };
-        put(ClientLinkGrantedViaV1::Terminal, Some("build.example.test"))
+        let challenge = "c".repeat(32);
+        let app = ClientLinkGrantedViaV1::App;
+        let terminal = ClientLinkGrantedViaV1::Terminal;
+        put(terminal, None, Some("build.example.test"))
             .validate()
             .unwrap();
-        put(ClientLinkGrantedViaV1::App, None).validate().unwrap();
-        assert!(
-            put(ClientLinkGrantedViaV1::Terminal, None)
-                .validate()
-                .is_err()
-        );
-        assert!(
-            put(ClientLinkGrantedViaV1::App, Some("x"))
-                .validate()
-                .is_err()
-        );
+        put(app, Some(&challenge), None).validate().unwrap();
+        for refused in [
+            put(terminal, None, None),
+            put(terminal, Some(&challenge), Some("build.example.test")),
+            put(app, None, None),
+            put(app, Some("not-hex"), None),
+            put(app, Some(&challenge), Some("build.example.test")),
+        ] {
+            assert!(refused.validate().is_err(), "{refused:?}");
+        }
         let mut bad = consent();
         bad.destination.host = "host; rm -rf".into();
         assert!(bad.validate().is_err());

@@ -4435,8 +4435,7 @@ async function cmdBackendSetup(command, opts) {
 /** `dure profiles messages`: whether agents on a remote backend may message
  * this computer's agents (#1799). */
 async function cmdProfileMessages(rest, loadBackendProfiles) {
-  const [{ runProfileMessages }, { runNotifyCommand }] = await Promise.all([
-    import("./lib/profile-messages-command.mjs"), import("./lib/notify-command.mjs")]);
+  const { runProfileMessages } = await import("./lib/profile-messages-command.mjs");
   const readLine = async (question) => {
     const { createInterface } = await import("node:readline/promises");
     const terminal = createInterface({ input: process.stdin, output: process.stdout });
@@ -4451,9 +4450,6 @@ async function cmdProfileMessages(rest, loadBackendProfiles) {
       backend: await appBackendContext(),
       profiles: loadBackendProfiles().profiles,
       readLine,
-      // The person learns it was turned on, through the Dure app on this
-      // computer when one runs.
-      notify: (message) => runNotifyCommand([message], { loadDescriptor: loadServer, stdout: () => {}, stderr: () => {} }),
     });
   } catch (error) {
     fail(error instanceof Error ? error.message : String(error));

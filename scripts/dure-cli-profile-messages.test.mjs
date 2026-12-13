@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
-import { CLIENT_LINK_CAPABILITY, parseProfileMessagesArgs, runProfileMessages } from "../cli/lib/profile-messages-command.mjs";
+import { CLIENT_LINK_CAPABILITY, PROFILE_MESSAGES_HELP, parseProfileMessagesArgs, runProfileMessages } from "../cli/lib/profile-messages-command.mjs";
 
 const backend = (capabilities = [CLIENT_LINK_CAPABILITY]) => ({ profile: { id: "local", expected: { capabilities } }, transportOptions: {} });
 const profiles = [{ id: "build-box", transport: { kind: "ssh", host: "build.example.test", user: "runner" } }];
@@ -11,12 +11,11 @@ function run(rest, overrides = {}) {
   const output = [];
   const request = overrides.request ?? vi.fn(async (_profile, { operation }) =>
     ({ result: operation === "client_link.consents" ? { consents: overrides.consents ?? [] } : { removed: true } }));
-  const notify = vi.fn(async () => {});
   const result = runProfileMessages(rest, {
     backend: backend(), profiles, environment: {}, isTty: true, readLine: async () => "build.example.test",
-    stdout: (text) => output.push(text), request, notify, ...overrides,
+    stdout: (text) => output.push(text), request, ...overrides,
   });
-  return { result, output, request, notify };
+  return { result, output, request };
 }
 
 describe("dure profiles messages", () => {
@@ -34,7 +33,7 @@ describe("dure profiles messages", () => {
     expect(shown.output.join("")).toMatch(/may message the agents this computer introduced to it\. Turned on from a terminal/);
     const stale = run(["build-box"], { consents: [{ consent, holds: false }] });
     await stale.result;
-    expect(stale.output.join("")).toMatch(/points elsewhere or pins another host key/);
+    expect(stale.output.join("")).toMatch(/no longer holds: the profile now points elsewhere or pins another host key, or this Dure takes consent only from the Dure app/);
     const none = run(["build-box"]);
     await none.result;
     expect(none.output.join("")).toBe("Agents on build-box can't message your agents.\n");
@@ -43,7 +42,7 @@ describe("dure profiles messages", () => {
     expect(off.request.mock.calls[0][1]).toMatchObject({ operation: "client_link.consent.remove", body: { profileId: "build-box" } });
   });
 
-  it("turns it on only for a person at a terminal who typed the host, and tells the app", async () => {
+  it("turns it on only for a person at a terminal who typed the host", async () => {
     const on = run(["build-box", "on", "--scope", "any"]);
     await expect(on.result).resolves.toBe(0);
     expect(on.request.mock.calls[0][1]).toEqual({
@@ -51,7 +50,7 @@ describe("dure profiles messages", () => {
       body: { schemaVersion: 1, profileId: "build-box", scope: "any", grantedVia: "terminal", typedHost: "build.example.test" },
       requiredCapabilities: [CLIENT_LINK_CAPABILITY],
     });
-    expect(on.notify).toHaveBeenCalledWith(expect.stringMatching(/^Agents on build.example.test may now message any of your agents/));
+    expect(on.output.join("")).toBe("Agents on build-box may now message any of your agents.\n");
     for (const [overrides, code] of [
       [{ environment: { DURE_AGENT_ID: "agent-1" } }, "profile_messages_inside_agent"],
       [{ environment: { HMUX_SESSION_ID: "session-1", HMUX_WORKSPACE_ID: "workspace-1" } }, "profile_messages_inside_agent"],
@@ -66,11 +65,20 @@ describe("dure profiles messages", () => {
     }
   });
 
-  it("says when only the app may turn it on", async () => {
-    const request = vi.fn(async () => {
-      throw new BackendTransportError("backend_transport_remote_error", { details: { code: "client_link_consent_needs_the_app" } });
-    });
-    const { result } = run(["build-box", "on"], { request });
-    await expect(result).rejects.toMatchObject({ code: "profile_messages_needs_the_app" });
+  it("says when only the app may turn it on, or when the backend takes no consent", async () => {
+    for (const [remote, code] of [
+      ["client_link_consent_needs_the_app", "profile_messages_needs_the_app"],
+      ["client_link_consent_unavailable", "profile_messages_unavailable"],
+    ]) {
+      const request = vi.fn(async () => {
+        throw new BackendTransportError("backend_transport_remote_error", { details: { code: remote } });
+      });
+      const { result } = run(["build-box", "on"], { request });
+      await expect(result).rejects.toMatchObject({ code });
+    }
+  });
+
+  it("says plainly what consent doesn't stop", () => {
+    expect(PROFILE_MESSAGES_HELP).toMatch(/doesn't stop a\s+program running as you that changes Dure's own files/);
   });
 });

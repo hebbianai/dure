@@ -120,7 +120,7 @@ mod schedule_runtime;
 mod workflow_graph;
 use orchestration_invoke::invoke_orchestration;
 mod caller_agent_claim;
-mod caller_signature;
+mod capability_wire;
 mod client_link;
 mod client_outbox;
 mod service_lifecycle;
@@ -389,10 +389,10 @@ struct BackendRequest {
     body: Value,
     #[serde(default)]
     connection: Option<BackendConnection>,
-    /// What this backend could tell about the process that sent the request,
-    /// from the connection, never from the request.
+    /// What the connection found out about the process that sent the
+    /// request; never read from the request's bytes.
     #[serde(skip)]
-    caller: caller_signature::CallerSignature,
+    caller: client_link::CallerCheck,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -722,6 +722,8 @@ struct ServiceState {
     /// The Dure home this backend serves: its backend profile catalog and
     /// SSH references (`dure-backend-client`).
     home: PathBuf,
+    /// How this backend's own running code is signed, read once at startup.
+    signing: dure_caller_signature::OwnSigning,
     agent_providers: Arc<AgentProviderRegistry>,
     provider_runtime_integrations: Arc<dyn provider_extension::ProviderRuntimeIntegrationSource>,
     runtime_adapters: Arc<RuntimeAdapterRegistry>,
@@ -3950,9 +3952,12 @@ async fn dispatch_authorized(
                 .await
                 .map_err(agent_conversation_api_error)
         }
-        client_link::CONSENT_PUT | client_link::CONSENT_REMOVE | client_link::CONSENTS => {
+        client_link::CONSENT_CHALLENGE
+        | client_link::CONSENT_PUT
+        | client_link::CONSENT_REMOVE
+        | client_link::CONSENTS => {
             boxed_operation(|| {
-                client_link::invoke(state, &request.operation, &request.body, request.caller)
+                client_link::invoke(state, &request.operation, &request.body, &request.caller)
             })
             .await
         }
@@ -4518,6 +4523,7 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UnixStream) -> io::
     }
     let mut reader = BufReader::new(stream);
     let mut persistent = false;
+    let mut handshake = dure_caller_signature::PeerHandshake::default();
     loop {
         let mut source = Vec::new();
         let read_timeout = if persistent {
@@ -4541,9 +4547,8 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UnixStream) -> io::
             Ok(request) => request,
             Err(_) => return Ok(()),
         };
-        if client_link::checks_caller(&request.operation) {
-            request.caller = caller_signature::of_peer(reader.get_ref().as_raw_fd());
-        }
+        request.caller =
+            client_link::check_caller(&mut handshake, &request, reader.get_ref().as_raw_fd());
         if request.operation == agent_conversation_api::SUBSCRIBE_OPERATION {
             return agent_conversation_api::handle_subscription(state, reader, request).await;
         }
