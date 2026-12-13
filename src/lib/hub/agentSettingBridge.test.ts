@@ -105,6 +105,7 @@ describe("answerHubAgentSetting", () => {
 				agentId: terminal.id,
 				pinned: true,
 				pinnedAtMs: 10,
+				kept: true,
 			});
 			const report = vi.fn(async () => true);
 

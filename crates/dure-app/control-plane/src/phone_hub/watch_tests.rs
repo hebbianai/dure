@@ -11,8 +11,8 @@ use dure_app::{
     AgentManagerChoiceRecordV1, AgentManagerChoiceV1, AgentNativeTurnFailureV1,
     AgentRecoveryStopV1, AgentTurnFailureReasonV1, ContributionIdV2,
     DELEGATE_ONCE_SCHEMA_VERSION_V1, DelegateOnceRequestV1, DelegateOnceSessionBindingRequestV1,
-    DelegateOnceTaskSpecV1, ProviderIdV1, RuntimeKindIdV1, WorkflowCoordinatorBindingV1,
-    WorkflowSessionGenerationV1, WorkflowStore as _,
+    DelegateOnceTaskSpecV1, ProviderIdV1, ProviderRecoveryPolicyPutV1, ProviderRecoveryStore as _,
+    RuntimeKindIdV1, WorkflowCoordinatorBindingV1, WorkflowSessionGenerationV1, WorkflowStore as _,
 };
 use dure_hub_protocol::background_work::HubAgentBackgroundWorkResult;
 use dure_hub_protocol::catalog::SessionPresentation;
@@ -1449,6 +1449,44 @@ async fn a_sign_in_recovery_takes_is_no_wait_until_it_gives_up() {
     assert_eq!(
         watched.pass().await,
         [alert("input", "r", "r-terminal:attention:attention-2")]
+    );
+}
+
+/// Recovery never takes a sign-in on an account its list leaves out, so the
+/// person hears of it without the 45 s.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sign_in_on_an_unlisted_account_is_a_wait_at_once() {
+    let mut watched = Watched::new().await;
+    let store = &watched.hosts.state.store;
+    let mut policy = store
+        .provider_recovery_policy(&ProviderIdV1::new(RECOVERING).unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    policy
+        .accounts
+        .retain(|account| account.profile.reference_id != "account-a");
+    store
+        .put_provider_recovery_policy(
+            &ProviderRecoveryPolicyPutV1 {
+                schema_version: policy.schema_version,
+                provider_id: policy.provider_id,
+                expected_revision: policy.revision,
+                idempotency_key: "leave-account-a-out".into(),
+                enabled: policy.enabled,
+                accounts: policy.accounts,
+                continue_after_reset: policy.continue_after_reset,
+                groups: policy.groups,
+            },
+            150,
+        )
+        .await
+        .unwrap();
+    watched.hosts.add("r", RECOVERING).await;
+    watched.hosts.show("r", signed_out("attention-1"));
+    assert_eq!(
+        watched.pass().await,
+        [alert("input", "r", "r-terminal:attention:attention-1")]
     );
 }
 
