@@ -1,4 +1,5 @@
-//! What each chat-runtime Agent on this backend is doing, for the app. A
+//! What each chat-runtime Agent on this backend is doing, for the app and for
+//! the Session listing row its runtime runs in (`session_chat_runtime`). A
 //! terminal Agent's state comes from its Host; a chat Agent has no Host, so
 //! its committed conversation plays that part. One subscription per backend
 //! sends a snapshot of every chat Agent's state, then one update for each
@@ -305,7 +306,7 @@ fn absorb(
 /// is doing. Observation takes no Agent lock, so it never waits behind a
 /// long operation: every runtime commit announces itself, and the next read
 /// sees it.
-async fn observe(
+pub(crate) async fn observe(
     store: &SqliteDomainStore,
     agent_id: &AgentIdV1,
 ) -> Result<Option<AgentActivityV1>, String> {

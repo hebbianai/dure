@@ -285,6 +285,7 @@ impl CatalogSource for OneSession {
                 approval_answer: false,
                 conversation_watch: false,
                 prompt_while_working: false,
+                prompt_images: false,
                 failure: None,
                 box_id: "this-laptop".into(),
                 box_label: "내 노트북".into(),

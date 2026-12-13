@@ -1,7 +1,10 @@
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { claimCliRequest } from "@/lib/cli/cliRequestBroker";
 import { sshConfigHosts } from "@/lib/ipc";
-import { sshConfigHostDraft } from "@/lib/ssh/sshConfigRegistration";
+import {
+	sshConfigHostDraft,
+	sshConfigRoute,
+} from "@/lib/ssh/sshConfigRegistration";
 import { registerSshConfigHostDurably } from "@/lib/ssh/sshConfigRouteLifecycle";
 import {
 	createSshHostDurably,
@@ -47,6 +50,9 @@ function text(value: unknown, field: string, maximum = 512): string {
 	return value.trim();
 }
 
+/** For a Host that follows its SSH config alias, `knownHostsName` is the
+ *  known_hosts name its connections check its key under: the alias's
+ *  `HostKeyAlias` when it sets one. */
 function publicHost(host: SshHostConfig) {
 	return {
 		id: host.id,
@@ -56,6 +62,7 @@ function publicHost(host: SshHostConfig) {
 		user: host.user,
 		auth: host.auth,
 		sshConfigAlias: host.sshConfigAlias,
+		knownHostsName: sshConfigRoute(host).knownHostsName,
 		keyPath: host.keyPath,
 	};
 }

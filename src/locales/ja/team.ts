@@ -130,6 +130,7 @@ export const team: Record<string, string> = {
 	"team.unsent.tryAllAgain": "すべて再送信",
 	"team.notice.notSent": "まだ送信されていません。ホストから応答がありませんでした。保持して、そのまま再送信します。",
 	"team.notice.earlierNotSent": "このメッセージへの以前の変更がまだ送信されていません。先にそちらを再送信してください。",
+	"team.notice.keptEditClosed": "このメッセージの編集はまだ送信されていません。削除すると、その編集が先に送信されます。続けるには、下の「それでも書く」を選んでください。",
 	"team.notice.tooManyUnsent": "まだ送信されていない変更が{count}件あります。送信されるまで新しいものは送信されません。",
 	"team.notice.notAnOwner": "メッセージを削除できるのはオーナーだけです。",
 	"team.notice.alreadyTakenDown": "このメッセージはすでに削除されています。",
@@ -289,4 +290,10 @@ export const team: Record<string, string> = {
 	"team.flows.hosting.startOver": "{names} のチームメイトはこのコンピュータに接続できなくなり、招待し直されるまで戻れません。",
 	"team.notice.lastOwner": "ワークスペースにはオーナーが必要です。このオーナーが抜ける前に、別のオーナーを招待してください。",
 	"team.flows.settings.soleOwner": "あなたが唯一のオーナーです。退出するには、先に別のオーナーを招待してください。",
+	"team.alert.inChannel": "{name}（#{channel}）",
+	"team.alert.mentioned": "あなたをメンションしました",
+	"team.alert.messaged": "メッセージを送信しました",
+	"team.alert.summaryTitle": "新着メッセージ",
+	"team.alert.summary": "{conversations} 件の会話に {count} 件の新着メッセージ",
+	"team.alert.summaryCount": "{count} 件の新着メッセージ",
 };

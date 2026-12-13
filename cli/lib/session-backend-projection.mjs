@@ -6,22 +6,19 @@
 // (#1295). Reading never starts, stops or resends anything.
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { inspectAgentRuntime, listRunRecords, sessionAgentIds } from "./run-agent-selection.mjs";
-import { bindingProjection } from "./session-query.mjs";
-import { boundedString, projectedGeneration, sameGeneration } from "./session-runtime-projection.mjs";
+import { bindingProjection } from "./session-naming.mjs";
+import { accountReference, projectedGeneration, sameGeneration } from "./session-runtime-projection.mjs";
 
 /** Whether `backend` is asked for this row's Agents: a live Session the app's
- * Agent list names none for, on a backend this machine reaches without a
- * network. The lookup costs requests per row, and over SSH each request
- * starts its own ssh process, so a remote listing keeps its single request
- * and `dure runs show <session-id>` names a row's Agent there. */
+ * Agent list names none for and no Chat runtime runs in, on a backend this
+ * machine reaches without a network. The lookup costs requests per row, and
+ * over SSH each request starts its own ssh process, so a remote listing keeps
+ * its single request and `dure runs show <session-id>` names a row's Agent
+ * there. */
 export function asksBackendForAgents(backend, session) {
   return backend?.profile?.transport?.kind === "local" && !backend.error &&
-    session.liveness.state === "alive" && session.clientProjection.agents.length === 0;
-}
-
-function accountReference(executionProfile, binding) {
-  if (executionProfile?.kind === "provider_default") return "provider_default";
-  return [executionProfile?.reference_id, binding.credentialReferenceId].find((value) => boundedString(value)) ?? null;
+    session.liveness.state === "alive" && session.clientProjection.agents.length === 0 &&
+    !session.chatRuntime;
 }
 
 async function runName(scope, agentId) {
@@ -46,7 +43,11 @@ async function boundAgent(scope, session, agentId) {
   if (runtime?.binding?.sessionId !== session.sessionId ||
       runtime.runtimeWorkspaceId !== session.workspaceId) return null;
   return {
-    agent: { id: agentId, name, accountReference: accountReference(observation.receipt.executionProfile, runtime.binding) },
+    agent: {
+      id: agentId,
+      name,
+      accountReference: accountReference(observation.receipt.executionProfile, runtime.binding.credentialReferenceId),
+    },
     generation: projectedGeneration(runtime),
   };
 }

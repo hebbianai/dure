@@ -8,6 +8,7 @@
 //! daemonless CLI keeps its independent one-shot transport.
 
 mod operation_capability;
+mod profile_fit;
 pub(crate) mod subscription;
 
 #[cfg(test)]
@@ -25,6 +26,7 @@ pub(crate) use dure_backend_client::*;
 pub use dure_backend_client::{
     DureBackendRouteAuthorityV1, DureBackendRouteV1, DureBackendTransportResult,
 };
+use serde::Serialize;
 use serde_json::{json, Value};
 use tauri::State;
 use tokio::sync::{Mutex, Semaphore};
@@ -438,16 +440,40 @@ pub(super) fn app_root() -> Result<PathBuf, DureBackendTransportError> {
         })
 }
 
-/// Saved connection names only; credentials and socket paths stay native.
+/// Saved connection names, and what each profile's backend lacks of what this
+/// app asks for; credentials and socket paths stay native.
 #[tauri::command]
 pub fn dure_backend_profiles() -> Result<Value, DureBackendTransportError> {
     let root = app_root()?;
     let catalog = read_catalog(&root)?;
-    Ok(json!({ "schemaVersion": 1, "profiles": catalog.profiles.iter().map(|profile| {
-        json!({ "id": profile.id, "default": profile.default, "kind": match &profile.transport {
-            ProfileTransport::Local { .. } => "local", ProfileTransport::Ssh { .. } => "ssh"
-        } })
-    }).collect::<Vec<_>>() }))
+    Ok(json!({
+        "schemaVersion": 1,
+        "profiles": catalog.profiles.iter().map(ProfileSummary::of).collect::<Vec<_>>(),
+    }))
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ProfileSummary<'a> {
+    id: &'a str,
+    default: bool,
+    kind: &'static str,
+    #[serde(flatten)]
+    fit: profile_fit::ProfileFit,
+}
+
+impl<'a> ProfileSummary<'a> {
+    fn of(profile: &'a BackendProfile) -> Self {
+        Self {
+            id: &profile.id,
+            default: profile.default,
+            kind: match &profile.transport {
+                ProfileTransport::Local { .. } => "local",
+                ProfileTransport::Ssh { .. } => "ssh",
+            },
+            fit: profile_fit::profile_fit(&profile.expected),
+        }
+    }
 }
 
 /// A window may send only what `operations.json` lists for windows
@@ -538,6 +564,42 @@ mod tests {
             let refused = sent_by_windows(operation).unwrap_err();
             assert_eq!(refused.code(), "backend_transport_operation_not_listed", "{operation}");
         }
+    }
+
+    /// The profile list names each profile's kind and what its backend lacks
+    /// of what the app asks for, from the profile alone (#1751).
+    #[test]
+    fn a_profile_summary_says_what_its_backend_lacks() {
+        let selected = ssh_selected(ProfileEndpoint::Tcp {
+            host: "127.0.0.1".into(),
+            port: 4681,
+        });
+        let summary = serde_json::to_value(ProfileSummary::of(&selected.profile)).unwrap();
+        assert_eq!(summary["id"], "remote-build");
+        assert_eq!(summary["default"], true);
+        assert_eq!(summary["kind"], "ssh");
+        assert_eq!(summary["protocolSupported"], true);
+        let missing = summary["missingCapabilities"].as_array().unwrap();
+        assert!(missing.contains(&json!("backend.release.v1")));
+        assert!(!missing.contains(&json!(PERSISTENT_CAPABILITY)));
+        assert_eq!(summary.as_object().unwrap().len(), 5);
+    }
+
+    /// `backend.ping` needs nothing beyond the connection itself, so a profile
+    /// from before the release report can still be asked whether its backend
+    /// answers, and the request names that capability once.
+    #[test]
+    fn a_ping_needs_only_the_persistent_connection() {
+        let selected = ssh_selected(ProfileEndpoint::Tcp {
+            host: "127.0.0.1".into(),
+            port: 4681,
+        });
+        let capability = operation_capability("backend.ping").unwrap();
+        assert_eq!(capability, PERSISTENT_CAPABILITY);
+        assert_eq!(
+            required_capabilities(&selected, capability).unwrap(),
+            vec![PERSISTENT_CAPABILITY]
+        );
     }
 
     #[test]

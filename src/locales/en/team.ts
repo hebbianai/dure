@@ -131,6 +131,7 @@ export const teamEnglishTranslations: Record<string, string> = {
 	"team.unsent.tryAllAgain": "Try all again",
 	"team.notice.notSent": "Not sent yet: the host didn't answer. It's kept, and sent again just as it was.",
 	"team.notice.earlierNotSent": "An earlier change to this message isn't sent yet. Try that one again first.",
+	"team.notice.keptEditClosed": "Your edit of this message isn't sent yet, and deleting the message would send it first. To go on, choose “Write anyway” below.",
 	"team.notice.tooManyUnsent": "{count} changes aren't sent yet. Nothing new is sent until they are.",
 	"team.notice.notAnOwner": "Only an owner can take a message down.",
 	"team.notice.alreadyTakenDown": "This message is already taken down.",
@@ -290,4 +291,10 @@ export const teamEnglishTranslations: Record<string, string> = {
 	"team.flows.hosting.startOver": "Teammates in {names} lose their way to this computer, and can't come back until they're invited again.",
 	"team.notice.lastOwner": "A workspace needs an owner. Invite another owner before this one goes.",
 	"team.flows.settings.soleOwner": "You're the only owner. To leave, invite another owner first.",
+	"team.alert.inChannel": "{name} in #{channel}",
+	"team.alert.mentioned": "Mentioned you",
+	"team.alert.messaged": "Sent you a message",
+	"team.alert.summaryTitle": "New messages",
+	"team.alert.summary": "{count} new messages in {conversations} conversations",
+	"team.alert.summaryCount": "{count} new messages",
 };

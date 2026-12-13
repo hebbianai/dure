@@ -130,6 +130,7 @@ export const team: Record<string, string> = {
 	"team.unsent.tryAllAgain": "Tentar tudo de novo",
 	"team.notice.notSent": "Ainda não enviado: o host não respondeu. Fica guardado e é enviado de novo exatamente como era.",
 	"team.notice.earlierNotSent": "Uma alteração anterior desta mensagem ainda não foi enviada. Tente essa primeiro.",
+	"team.notice.keptEditClosed": "Sua edição desta mensagem ainda não foi enviada, e excluí-la enviaria a edição antes. Para continuar, escolha “Escrever mesmo assim” abaixo.",
 	"team.notice.tooManyUnsent": "{count} alterações ainda não foram enviadas. Nada novo é enviado até que sejam.",
 	"team.notice.notAnOwner": "Só um proprietário pode remover uma mensagem.",
 	"team.notice.alreadyTakenDown": "Esta mensagem já foi removida.",
@@ -289,4 +290,10 @@ export const team: Record<string, string> = {
 	"team.flows.hosting.startOver": "Os colegas de {names} perdem o acesso a este computador e só voltam quando forem convidados de novo.",
 	"team.notice.lastOwner": "Um espaço de trabalho precisa de um proprietário. Convide outro proprietário antes que este saia.",
 	"team.flows.settings.soleOwner": "Você é o único proprietário. Para sair, convide outro proprietário antes.",
+	"team.alert.inChannel": "{name} em #{channel}",
+	"team.alert.mentioned": "Mencionou você",
+	"team.alert.messaged": "Enviou uma mensagem para você",
+	"team.alert.summaryTitle": "Novas mensagens",
+	"team.alert.summary": "{count} novas mensagens em {conversations} conversas",
+	"team.alert.summaryCount": "{count} novas mensagens",
 };
