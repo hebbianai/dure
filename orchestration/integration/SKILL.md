@@ -16,6 +16,11 @@ client and canonical service as Dure desktop, CLI, SDK, and remote workers.
   `interactions` entries are read with this Session's own context, so no
   capability is copied; an entry with `error` could not be read. A later
   Message can correct an earlier one, so handle the backlog as a whole.
+- If you read your inbox often, add `compact: true`. It keeps each Event's
+  cursor and kind, `nextCursor`, any acknowledgement, and each record's title,
+  text, sender, time, revision, response and answer at the same paths, and
+  leaves out targets, audiences, capabilities and deliveries. Call
+  `orchestration_interaction_get` when you need a whole record.
 - A wake line can arrive during your turn. A provider that takes typed input
   while it works, such as Claude Code, gets it at its next step, as it would a
   person's message; any other provider gets it once it is idle at its prompt.
