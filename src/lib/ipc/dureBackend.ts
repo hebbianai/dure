@@ -15,7 +15,12 @@ export type DureBackendInvoke = (
 	arguments_: Record<string, unknown>,
 ) => Promise<unknown>;
 
-export type DureBackendOperation = keyof typeof windowBackendOperations;
+/** The operations a window may send. The desktop reads the same list and
+ * refuses any other name (`operation_capability.rs`): a new operation needs a
+ * line there, with the capability the backend declares for it. */
+export type DureBackendOperation =
+	| keyof (typeof windowBackendOperations)["screens"]
+	| keyof (typeof windowBackendOperations)["qa"];
 
 export interface DureBackendIdentity {
 	id: string;
@@ -196,9 +201,12 @@ export function dureBackendInvokeFailure(
 	const backendCode = token(candidateCode) ? candidateCode : undefined;
 	const code = backendCode ?? fallbackCode;
 	const message =
-		typeof candidate?.message === "string" && candidate.message
-			? candidate.message
-			: t(fallbackMessage);
+		// The app refused it itself: nothing a person did, and nothing to retry.
+		code === "backend_transport_operation_not_listed"
+			? t("ipc.dureBackend.operationNotListed")
+			: typeof candidate?.message === "string" && candidate.message
+				? candidate.message
+				: t(fallbackMessage);
 	const failure: DureRequestFailureV1 = disposition
 		? { kind: "operation", disposition }
 		: backendCode === "backend_transport_authority_changed"

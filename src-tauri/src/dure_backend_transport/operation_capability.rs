@@ -1,3 +1,6 @@
+use std::collections::BTreeMap;
+use std::sync::LazyLock;
+
 pub(super) fn operation_body_capability(
     operation: &str,
     body: &serde_json::Value,
@@ -44,91 +47,40 @@ pub(super) fn operation_body_capability(
     }
 }
 
+/// The operations the app's windows send, with the capability the backend has
+/// to declare for each. The frontend takes the type of an operation's name
+/// from the same file (`src/lib/ipc/dureBackend.ts`), so a screen can't send
+/// one that is missing here.
+#[derive(serde::Deserialize)]
+struct WindowOperations {
+    screens: BTreeMap<String, String>,
+    /// Sent by the QA pages of a development build alone.
+    qa: BTreeMap<String, String>,
+}
+
+static WINDOW_OPERATIONS: LazyLock<WindowOperations> = LazyLock::new(|| {
+    serde_json::from_str(include_str!(
+        "../../../src/contracts/windowBackendOperations.json"
+    ))
+    .expect("the list of window operations is an object of names")
+});
+
+/// The capability of an operation a window may send.
+pub(super) fn window_operation_capability(operation: &str) -> Option<&'static str> {
+    let qa = WINDOW_OPERATIONS.qa.get(operation).filter(|_| cfg!(debug_assertions));
+    WINDOW_OPERATIONS.screens.get(operation).or(qa).map(String::as_str)
+}
+
+/// The capability of an operation a window may send, or of one the app sends
+/// itself.
 pub(super) fn operation_capability(operation: &str) -> Option<&'static str> {
+    if let Some(capability) = window_operation_capability(operation) {
+        return Some(capability);
+    }
     match operation {
-        "agent_runtime.native.read" => Some("agent_runtime.native.read"),
-        "agent_runtime.native.input" => Some("agent_runtime.native.input"),
-        "agent_runtime.native.answer" => Some("agent_runtime.native.answer"),
-        "backend.scope" => Some("backend.scope.v1"),
-        "backend.release" => Some("backend.release.v1"),
-        "workspace_environment.invoke" => Some("workspace_environment.v1"),
-        "agent_goal.get" | "agent_goal.put" => Some("agent_goal.v1"),
-        "agent_manager.links" | "agent_manager.choose" => Some("agent_manager.v1"),
-        "provider_recovery.get"
-        | "provider_recovery.put"
-        | "provider_recovery.observe_usage"
-        | "agent_recovery.read" => Some("account_recovery.v1"),
-        "agent_recovery.waits" => Some("account_recovery.waits.v1"),
-        "agent_recovery.pin.get" | "agent_recovery.pin.put" => {
-            Some("account_recovery.boundary.v1")
-        }
-        "browser.resource" => Some("browser.resource.v1"),
-        "slack.connector" => Some("slack.connector.v1"),
-        "agent_conversation.answer_pending" => Some("agent_conversation.answer_pending"),
-        "agent_conversation.inspect" => Some("agent_conversation.inspect"),
-        "agent_conversation.interrupt_turn" => Some("agent_conversation.interrupt_turn"),
-        "agent_conversation.read" => Some("agent_conversation.read.v7"),
-        "agent_conversation.read_provider_history" => {
-            Some("agent_conversation.read_provider_history")
-        }
-        "agent_conversation.read_queue" => Some("agent_conversation.read_queue"),
-        "agent_conversation.inspect_input" => Some("agent_conversation.inspect_input"),
-        "agent_conversation.recover" => Some("agent_conversation.recover"),
-        "agent_conversation.start_turn" => Some("agent_conversation.start_turn"),
-        "agent_conversation.continue_turn" => Some("agent_conversation.continue_turn"),
-        "agent_conversation.enqueue_turn" => Some("agent_conversation.enqueue_turn"),
-        "agent_conversation.cancel_queued_turn" => Some("agent_conversation.cancel_queued_turn"),
-        "agent_conversation.steer_turn" => Some("agent_conversation.steer_turn"),
-        "agent_spawn.apply" => Some("agent_spawn.apply"),
-        "agent_spawn.preview" => Some("agent_spawn.preview.v2"),
-        "agent_spawn.list" => Some("agent_spawn.list"),
-        "agent_spawn.parents" => Some("agent_spawn.parents.v1"),
-        "agent_spawn.status" => Some("agent_spawn.status"),
-        "agent_runtime.inspect" => Some("agent_runtime.inspect"),
-        "agent_runtime.native_rehost.reconcile" => Some("agent_runtime.native_rehost.reconcile"),
-        "agent_runtime.native_resume.publish" => Some("agent_runtime.native_resume.publish"),
         // A backend that predates the question refuses it, and a launch then
         // starts without the answer.
-        "agent_runtime.projection.inspect" | "agent_runtime.conversation_account.inspect" => {
-            Some("agent_runtime.projection.inspect")
-        }
-        "agent_runtime.repair" => Some("agent_runtime.repair"),
-        "agent_runtime.repair_intent.inspect.v1" => Some("agent_runtime.repair_intent.inspect.v1"),
-        "agent_runtime.stop" => Some("agent_runtime.stop"),
-        "agent_runtime.remove" => Some("agent_runtime.remove"),
-        "agent_runtime.project_move.preview.v1" => Some("agent_runtime.project_move.preview.v1"),
-        "agent_runtime.project_move.apply.v1" => Some("agent_runtime.project_move.apply.v1"),
-        "agent_runtime.transition" => Some("agent_runtime.transition"),
-        "agent_checkpoint.binding.ensure" => Some("agent_checkpoint.binding.ensure"),
-        "client_view.authority.read" => Some("client_view.authority.read"),
-        "client_view.generation.advance" => Some("client_view.generation.advance"),
-        "client_view.read" => Some("client_view.read"),
-        "client_view.write" => Some("client_view.write"),
-        "dispatch.stop.apply" => Some("dispatch.stop.apply"),
-        "dispatch.stop.preview" => Some("dispatch.stop.preview"),
-        "dispatch.stop.status" => Some("dispatch.stop.status"),
-        "orchestration.invoke" => Some("orchestration.invoke"),
-        "projects.list" => Some("projects.list"),
-        "projects.register" => Some("projects.register"),
-        "projects.show" => Some("projects.show"),
-        "provider_catalog.read" => Some("provider_catalog.read"),
-        "provider_launch_defaults.get" => Some("provider_launch_defaults.get"),
-        "provider_launch_defaults.put" => Some("provider_launch_defaults.put"),
-        // A backend that predates the selection record refuses the operation,
-        // which costs only Runs started while the app is closed.
-        "provider_credential_profile.register" | "provider_credential_profile.select" => {
-            Some("provider_credential_profile.register")
-        }
-        "schedule.list" => Some("schedule.list"),
-        "schedule.show" => Some("schedule.show"),
-        "schedule.put" => Some("schedule.put"),
-        "schedule.delete" => Some("schedule.delete"),
-        "schedule.run_once" => Some("schedule.run_once"),
-        "schedule.occurrences" => Some("schedule.occurrences"),
-        "schedule.inspect" => Some("schedule.inspect"),
-        "workflow.delegate_once" => Some("workflow.delegate_once"),
-        "workflow.delegate_once.complete" => Some("workflow.delegate_once.complete"),
-        "workflow.delegate_once.show" => Some("workflow.delegate_once.show"),
+        "agent_runtime.conversation_account.inspect" => Some("agent_runtime.projection.inspect"),
         // The phone hub's operations share one slot; `phone_hub.status`
         // lists what it speaks inside it (`phone_hub.rs`).
         "phone_hub.status"
@@ -328,9 +280,7 @@ mod tests {
     fn schedule_operations_negotiate_exact_capabilities() {
         for operation in [
             "schedule.list",
-            "schedule.show",
             "schedule.put",
-            "schedule.delete",
             "schedule.run_once",
             "schedule.occurrences",
             "schedule.inspect",
