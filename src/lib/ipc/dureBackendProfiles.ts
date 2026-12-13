@@ -8,10 +8,34 @@ import { isDureBackendProfileIdV1 } from "@/lib/ipc/dureProtocolIdentity";
 import { asRecord } from "@/lib/payloadGuards";
 import type { SshHostConfig } from "@/types";
 
-export interface DureBackendProfileSummary {
+/** A backend profile as a picker names it. */
+export interface DureBackendProfileChoice {
 	id: string;
 	default: boolean;
 	kind: "local" | "ssh";
+}
+
+export interface DureBackendProfileSummary extends DureBackendProfileChoice {
+	/** What this app can ask a backend for that the profile's backend did not
+	 * declare when the profile was added (#1751). */
+	missingCapabilities: readonly string[];
+	/** Whether the profile's backend speaks this app's protocol. */
+	protocolSupported: boolean;
+}
+
+const MAX_MISSING_CAPABILITIES = 1024;
+
+function capabilityList(value: unknown): readonly string[] | undefined {
+	return Array.isArray(value) &&
+		value.length <= MAX_MISSING_CAPABILITIES &&
+		value.every(
+			(capability) =>
+				typeof capability === "string" &&
+				capability.length > 0 &&
+				capability.length <= 128,
+		)
+		? value
+		: undefined;
 }
 
 export async function listDureBackendProfiles(): Promise<
@@ -22,17 +46,22 @@ export async function listDureBackendProfiles(): Promise<
 		throw new Error("backend_profiles_response_invalid");
 	return result.profiles.map((value: unknown) => {
 		const entry = asRecord(value);
+		const missingCapabilities = capabilityList(entry?.missingCapabilities);
 		if (
 			!entry ||
 			!isDureBackendProfileIdV1(entry.id) ||
 			typeof entry.default !== "boolean" ||
-			!["local", "ssh"].includes(String(entry.kind))
+			!["local", "ssh"].includes(String(entry.kind)) ||
+			!missingCapabilities ||
+			typeof entry.protocolSupported !== "boolean"
 		)
 			throw new Error("backend_profiles_response_invalid");
 		return {
 			id: entry.id,
 			default: entry.default,
 			kind: entry.kind as "local" | "ssh",
+			missingCapabilities,
+			protocolSupported: entry.protocolSupported,
 		};
 	});
 }

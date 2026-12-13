@@ -1,156 +1,202 @@
-pub(super) fn operation_body_capability(
-    operation: &str,
-    body: &serde_json::Value,
-) -> Option<&'static str> {
-    if operation == "browser.resource"
-        && matches!(
-            body.get("kind").and_then(serde_json::Value::as_str),
-            Some("profile_recover" | "profile_recovery_status")
-        )
-    {
-        Some("browser.profile_recovery.v1")
-    } else if operation == "provider_recovery.put" && body.get("groups").is_some() {
-        // A backend with recovery groups also has account recovery and
-        // continuing after a reset.
-        Some("account_recovery.boundary.v1")
-    } else if operation == "provider_recovery.put" && body.get("continueAfterReset").is_some() {
-        // A backend with this switch also has account recovery.
-        Some("account_recovery.continue_after_reset.v1")
-    } else if operation == "agent_conversation.read_provider_history" && body.get("after").is_some()
-    {
-        // A backend that reads a gap's history also reads older history.
-        Some("agent_conversation.read_provider_history.after.v1")
-    } else if operation == "schedule.put"
-        && body.pointer("/runTemplate/interactionPreference").is_some()
-    {
-        // A backend with a recorded interface also has project-root runs.
-        Some("schedule.interaction_preference_v1")
-    } else if operation == "schedule.put"
-        && body
-            .pointer("/runTemplate/worktree/kind")
-            .and_then(serde_json::Value::as_str)
-            == Some("project_root")
-    {
-        Some("schedule.worktree_project_root_v1")
-    } else if matches!(operation, "schedule.occurrences" | "schedule.inspect")
-        && body
-            .get("includeRuntime")
-            .and_then(serde_json::Value::as_bool)
-            == Some(true)
-    {
-        Some("schedule.runtime_observation_v1")
-    } else {
-        operation_capability(operation)
-    }
+//! Which capability a backend declares for each operation a request can
+//! carry. The transport refuses an operation whose capability the selected
+//! profile lacks before sending anything, so these tables are also the whole
+//! of what this app can ask a backend for.
+
+use serde_json::Value;
+
+/// A request whose body asks for more than its operation's capability.
+struct BodyCapability {
+    operations: &'static [&'static str],
+    applies: fn(&Value) -> bool,
+    capability: &'static str,
+}
+
+/// In order: the first that applies wins.
+const BODY_CAPABILITIES: &[BodyCapability] = &[
+    BodyCapability {
+        operations: &["browser.resource"],
+        applies: |body| {
+            matches!(
+                body.get("kind").and_then(Value::as_str),
+                Some("profile_recover" | "profile_recovery_status")
+            )
+        },
+        capability: "browser.profile_recovery.v1",
+    },
+    // A backend with recovery groups also has account recovery and
+    // continuing after a reset.
+    BodyCapability {
+        operations: &["provider_recovery.put"],
+        applies: |body| body.get("groups").is_some(),
+        capability: "account_recovery.boundary.v1",
+    },
+    // A backend with this switch also has account recovery.
+    BodyCapability {
+        operations: &["provider_recovery.put"],
+        applies: |body| body.get("continueAfterReset").is_some(),
+        capability: "account_recovery.continue_after_reset.v1",
+    },
+    // A backend that reads a gap's history also reads older history.
+    BodyCapability {
+        operations: &["agent_conversation.read_provider_history"],
+        applies: |body| body.get("after").is_some(),
+        capability: "agent_conversation.read_provider_history.after.v1",
+    },
+    // A backend with a recorded interface also has project-root runs.
+    BodyCapability {
+        operations: &["schedule.put"],
+        applies: |body| body.pointer("/runTemplate/interactionPreference").is_some(),
+        capability: "schedule.interaction_preference_v1",
+    },
+    BodyCapability {
+        operations: &["schedule.put"],
+        applies: |body| {
+            body.pointer("/runTemplate/worktree/kind")
+                .and_then(Value::as_str)
+                == Some("project_root")
+        },
+        capability: "schedule.worktree_project_root_v1",
+    },
+    BodyCapability {
+        operations: &["schedule.occurrences", "schedule.inspect"],
+        applies: |body| body.get("includeRuntime").and_then(Value::as_bool) == Some(true),
+        capability: "schedule.runtime_observation_v1",
+    },
+];
+
+/// Each operation and the capability a backend declares for it, one row each.
+#[rustfmt::skip]
+const OPERATION_CAPABILITIES: &[(&str, &str)] = &[
+    ("agent_runtime.native.read", "agent_runtime.native.read"),
+    ("agent_runtime.native.input", "agent_runtime.native.input"),
+    ("agent_runtime.native.answer", "agent_runtime.native.answer"),
+    ("backend.scope", "backend.scope.v1"),
+    ("backend.release", "backend.release.v1"),
+    // Every backend answers it; a profile that predates `backend.release`
+    // is asked this to learn whether its backend can be reached.
+    ("backend.ping", super::PERSISTENT_CAPABILITY),
+    ("workspace_environment.invoke", "workspace_environment.v1"),
+    ("agent_goal.get", "agent_goal.v1"),
+    ("agent_goal.put", "agent_goal.v1"),
+    ("agent_manager.links", "agent_manager.v1"),
+    ("agent_manager.choose", "agent_manager.v1"),
+    ("provider_recovery.get", "account_recovery.v1"),
+    ("provider_recovery.put", "account_recovery.v1"),
+    ("provider_recovery.observe_usage", "account_recovery.v1"),
+    ("agent_recovery.read", "account_recovery.v1"),
+    ("agent_recovery.waits", "account_recovery.waits.v1"),
+    ("agent_recovery.pin.get", "account_recovery.boundary.v1"),
+    ("agent_recovery.pin.put", "account_recovery.boundary.v1"),
+    ("browser.resource", "browser.resource.v1"),
+    ("slack.connector", "slack.connector.v1"),
+    ("agent_conversation.answer_pending", "agent_conversation.answer_pending"),
+    ("agent_conversation.inspect", "agent_conversation.inspect"),
+    ("agent_conversation.interrupt_turn", "agent_conversation.interrupt_turn"),
+    ("agent_conversation.read", "agent_conversation.read.v7"),
+    ("agent_conversation.read_provider_history", "agent_conversation.read_provider_history"),
+    ("agent_conversation.read_queue", "agent_conversation.read_queue"),
+    ("agent_conversation.inspect_input", "agent_conversation.inspect_input"),
+    ("agent_conversation.recover", "agent_conversation.recover"),
+    ("agent_conversation.start_turn", "agent_conversation.start_turn"),
+    ("agent_conversation.continue_turn", "agent_conversation.continue_turn"),
+    ("agent_conversation.enqueue_turn", "agent_conversation.enqueue_turn"),
+    ("agent_conversation.cancel_queued_turn", "agent_conversation.cancel_queued_turn"),
+    ("agent_conversation.steer_turn", "agent_conversation.steer_turn"),
+    ("agent_spawn.apply", "agent_spawn.apply"),
+    ("agent_spawn.preview", "agent_spawn.preview.v2"),
+    ("agent_spawn.list", "agent_spawn.list"),
+    ("agent_spawn.parents", "agent_spawn.parents.v1"),
+    ("agent_spawn.status", "agent_spawn.status"),
+    ("agent_runtime.inspect", "agent_runtime.inspect"),
+    ("agent_runtime.native_rehost.reconcile", "agent_runtime.native_rehost.reconcile"),
+    ("agent_runtime.native_resume.publish", "agent_runtime.native_resume.publish"),
+    // A backend that predates the question refuses it, and a launch then
+    // starts without the answer.
+    ("agent_runtime.projection.inspect", "agent_runtime.projection.inspect"),
+    ("agent_runtime.conversation_account.inspect", "agent_runtime.projection.inspect"),
+    ("agent_runtime.repair", "agent_runtime.repair"),
+    ("agent_runtime.repair_intent.inspect.v1", "agent_runtime.repair_intent.inspect.v1"),
+    ("agent_runtime.stop", "agent_runtime.stop"),
+    ("agent_runtime.remove", "agent_runtime.remove"),
+    ("agent_runtime.project_move.preview.v1", "agent_runtime.project_move.preview.v1"),
+    ("agent_runtime.project_move.apply.v1", "agent_runtime.project_move.apply.v1"),
+    ("agent_runtime.transition", "agent_runtime.transition"),
+    ("agent_runtime.hibernate", "agent_runtime.hibernate"),
+    ("agent_runtime.wake", "agent_runtime.wake"),
+    ("agent_runtime.idle.inspect", "agent_runtime.idle.inspect"),
+    ("agent_checkpoint.binding.ensure", "agent_checkpoint.binding.ensure"),
+    ("client_view.authority.read", "client_view.authority.read"),
+    ("client_view.generation.advance", "client_view.generation.advance"),
+    ("client_view.read", "client_view.read"),
+    ("client_view.write", "client_view.write"),
+    ("dispatch.stop.apply", "dispatch.stop.apply"),
+    ("dispatch.stop.preview", "dispatch.stop.preview"),
+    ("dispatch.stop.status", "dispatch.stop.status"),
+    ("orchestration.invoke", "orchestration.invoke"),
+    ("projects.list", "projects.list"),
+    ("projects.register", "projects.register"),
+    ("projects.show", "projects.show"),
+    ("provider_catalog.read", "provider_catalog.read"),
+    ("provider_launch_defaults.get", "provider_launch_defaults.get"),
+    ("provider_launch_defaults.put", "provider_launch_defaults.put"),
+    // A backend that predates the selection record refuses the operation,
+    // which costs only Runs started while the app is closed.
+    ("provider_credential_profile.register", "provider_credential_profile.register"),
+    ("provider_credential_profile.select", "provider_credential_profile.register"),
+    ("schedule.list", "schedule.list"),
+    ("schedule.show", "schedule.show"),
+    ("schedule.put", "schedule.put"),
+    ("schedule.delete", "schedule.delete"),
+    ("schedule.run_once", "schedule.run_once"),
+    ("schedule.occurrences", "schedule.occurrences"),
+    ("schedule.inspect", "schedule.inspect"),
+    ("workflow.delegate_once", "workflow.delegate_once"),
+    ("workflow.delegate_once.complete", "workflow.delegate_once.complete"),
+    ("workflow.delegate_once.show", "workflow.delegate_once.show"),
+    // The phone hub's operations share one slot; `phone_hub.status`
+    // lists what it speaks inside it (`phone_hub.rs`).
+    ("phone_hub.status", "phone_hub.v1"),
+    ("phone_hub.enable", "phone_hub.v1"),
+    ("phone_hub.pair", "phone_hub.v1"),
+    ("phone_hub.draw_code", "phone_hub.v1"),
+    ("phone_hub.withdraw_code", "phone_hub.v1"),
+    ("phone_hub.devices", "phone_hub.v1"),
+    ("phone_hub.revoke", "phone_hub.v1"),
+    ("phone_hub.alert", "phone_hub.v1"),
+    ("phone_hub.start_over", "phone_hub.v1"),
+    ("phone_hub.team_create", "phone_hub.v1"),
+    ("phone_hub.team_seal", "phone_hub.v1"),
+    ("phone_hub.team_list", "phone_hub.v1"),
+    ("phone_hub.team_freeze", "phone_hub.v1"),
+    ("phone_hub.team_unfreeze", "phone_hub.v1"),
+    ("phone_hub.team_delete", "phone_hub.v1"),
+];
+
+pub(super) fn operation_body_capability(operation: &str, body: &Value) -> Option<&'static str> {
+    BODY_CAPABILITIES
+        .iter()
+        .find(|variant| variant.operations.contains(&operation) && (variant.applies)(body))
+        .map(|variant| variant.capability)
+        .or_else(|| operation_capability(operation))
 }
 
 pub(super) fn operation_capability(operation: &str) -> Option<&'static str> {
-    match operation {
-        "agent_runtime.native.read" => Some("agent_runtime.native.read"),
-        "agent_runtime.native.input" => Some("agent_runtime.native.input"),
-        "agent_runtime.native.answer" => Some("agent_runtime.native.answer"),
-        "backend.scope" => Some("backend.scope.v1"),
-        "backend.release" => Some("backend.release.v1"),
-        "workspace_environment.invoke" => Some("workspace_environment.v1"),
-        "agent_goal.get" | "agent_goal.put" => Some("agent_goal.v1"),
-        "agent_manager.links" | "agent_manager.choose" => Some("agent_manager.v1"),
-        "provider_recovery.get"
-        | "provider_recovery.put"
-        | "provider_recovery.observe_usage"
-        | "agent_recovery.read" => Some("account_recovery.v1"),
-        "agent_recovery.waits" => Some("account_recovery.waits.v1"),
-        "agent_recovery.pin.get" | "agent_recovery.pin.put" => {
-            Some("account_recovery.boundary.v1")
-        }
-        "browser.resource" => Some("browser.resource.v1"),
-        "slack.connector" => Some("slack.connector.v1"),
-        "agent_conversation.answer_pending" => Some("agent_conversation.answer_pending"),
-        "agent_conversation.inspect" => Some("agent_conversation.inspect"),
-        "agent_conversation.interrupt_turn" => Some("agent_conversation.interrupt_turn"),
-        "agent_conversation.read" => Some("agent_conversation.read.v7"),
-        "agent_conversation.read_provider_history" => {
-            Some("agent_conversation.read_provider_history")
-        }
-        "agent_conversation.read_queue" => Some("agent_conversation.read_queue"),
-        "agent_conversation.inspect_input" => Some("agent_conversation.inspect_input"),
-        "agent_conversation.recover" => Some("agent_conversation.recover"),
-        "agent_conversation.start_turn" => Some("agent_conversation.start_turn"),
-        "agent_conversation.continue_turn" => Some("agent_conversation.continue_turn"),
-        "agent_conversation.enqueue_turn" => Some("agent_conversation.enqueue_turn"),
-        "agent_conversation.cancel_queued_turn" => Some("agent_conversation.cancel_queued_turn"),
-        "agent_conversation.steer_turn" => Some("agent_conversation.steer_turn"),
-        "agent_spawn.apply" => Some("agent_spawn.apply"),
-        "agent_spawn.preview" => Some("agent_spawn.preview.v2"),
-        "agent_spawn.list" => Some("agent_spawn.list"),
-        "agent_spawn.parents" => Some("agent_spawn.parents.v1"),
-        "agent_spawn.status" => Some("agent_spawn.status"),
-        "agent_runtime.inspect" => Some("agent_runtime.inspect"),
-        "agent_runtime.native_rehost.reconcile" => Some("agent_runtime.native_rehost.reconcile"),
-        "agent_runtime.native_resume.publish" => Some("agent_runtime.native_resume.publish"),
-        // A backend that predates the question refuses it, and a launch then
-        // starts without the answer.
-        "agent_runtime.projection.inspect" | "agent_runtime.conversation_account.inspect" => {
-            Some("agent_runtime.projection.inspect")
-        }
-        "agent_runtime.repair" => Some("agent_runtime.repair"),
-        "agent_runtime.repair_intent.inspect.v1" => Some("agent_runtime.repair_intent.inspect.v1"),
-        "agent_runtime.stop" => Some("agent_runtime.stop"),
-        "agent_runtime.remove" => Some("agent_runtime.remove"),
-        "agent_runtime.project_move.preview.v1" => Some("agent_runtime.project_move.preview.v1"),
-        "agent_runtime.project_move.apply.v1" => Some("agent_runtime.project_move.apply.v1"),
-        "agent_runtime.transition" => Some("agent_runtime.transition"),
-        "agent_runtime.hibernate" => Some("agent_runtime.hibernate"),
-        "agent_runtime.wake" => Some("agent_runtime.wake"),
-        "agent_runtime.idle.inspect" => Some("agent_runtime.idle.inspect"),
-        "agent_checkpoint.binding.ensure" => Some("agent_checkpoint.binding.ensure"),
-        "client_view.authority.read" => Some("client_view.authority.read"),
-        "client_view.generation.advance" => Some("client_view.generation.advance"),
-        "client_view.read" => Some("client_view.read"),
-        "client_view.write" => Some("client_view.write"),
-        "dispatch.stop.apply" => Some("dispatch.stop.apply"),
-        "dispatch.stop.preview" => Some("dispatch.stop.preview"),
-        "dispatch.stop.status" => Some("dispatch.stop.status"),
-        "orchestration.invoke" => Some("orchestration.invoke"),
-        "projects.list" => Some("projects.list"),
-        "projects.register" => Some("projects.register"),
-        "projects.show" => Some("projects.show"),
-        "provider_catalog.read" => Some("provider_catalog.read"),
-        "provider_launch_defaults.get" => Some("provider_launch_defaults.get"),
-        "provider_launch_defaults.put" => Some("provider_launch_defaults.put"),
-        // A backend that predates the selection record refuses the operation,
-        // which costs only Runs started while the app is closed.
-        "provider_credential_profile.register" | "provider_credential_profile.select" => {
-            Some("provider_credential_profile.register")
-        }
-        "schedule.list" => Some("schedule.list"),
-        "schedule.show" => Some("schedule.show"),
-        "schedule.put" => Some("schedule.put"),
-        "schedule.delete" => Some("schedule.delete"),
-        "schedule.run_once" => Some("schedule.run_once"),
-        "schedule.occurrences" => Some("schedule.occurrences"),
-        "schedule.inspect" => Some("schedule.inspect"),
-        "workflow.delegate_once" => Some("workflow.delegate_once"),
-        "workflow.delegate_once.complete" => Some("workflow.delegate_once.complete"),
-        "workflow.delegate_once.show" => Some("workflow.delegate_once.show"),
-        // The phone hub's operations share one slot; `phone_hub.status`
-        // lists what it speaks inside it (`phone_hub.rs`).
-        "phone_hub.status"
-        | "phone_hub.enable"
-        | "phone_hub.pair"
-        | "phone_hub.draw_code"
-        | "phone_hub.withdraw_code"
-        | "phone_hub.devices"
-        | "phone_hub.revoke"
-        | "phone_hub.alert"
-        | "phone_hub.start_over"
-        | "phone_hub.team_create"
-        | "phone_hub.team_seal"
-        | "phone_hub.team_list"
-        | "phone_hub.team_freeze"
-        | "phone_hub.team_unfreeze"
-        | "phone_hub.team_delete" => Some("phone_hub.v1"),
-        _ => None,
-    }
+    OPERATION_CAPABILITIES
+        .iter()
+        .find(|(name, _)| *name == operation)
+        .map(|(_, capability)| *capability)
+}
+
+/// Every capability a request from one of the app's windows can need. The
+/// operations only the app itself sends (the phone hub's) go to the backend
+/// on this computer, so they are left out.
+pub(super) fn requestable_capabilities() -> impl Iterator<Item = &'static str> {
+    OPERATION_CAPABILITIES
+        .iter()
+        .filter(|(operation, _)| !super::native_only(operation))
+        .map(|(_, capability)| *capability)
+        .chain(BODY_CAPABILITIES.iter().map(|variant| variant.capability))
 }
 
 #[cfg(test)]

@@ -143,6 +143,11 @@ export function dureBackendAuthorityChanged(error: unknown): boolean {
 	);
 }
 
+const CAPABILITY_MISSING_CODES: readonly string[] = [
+	"backend_transport_capability_missing",
+	"backend_transport_profile_capability_missing",
+];
+
 /** The transport refused a request, before sending anything, because the
  * backend does not declare `capability`: it predates what was asked. */
 export function dureBackendCapabilityMissing(
@@ -151,11 +156,19 @@ export function dureBackendCapabilityMissing(
 ): boolean {
 	return (
 		error instanceof DureBackendRequestError &&
-		[
-			"backend_transport_capability_missing",
-			"backend_transport_profile_capability_missing",
-		].includes(error.code) &&
+		CAPABILITY_MISSING_CODES.includes(error.code) &&
 		error.details?.capability === capability
+	);
+}
+
+/** The transport got no answer from the backend: its connection, its
+ * profile's route or its trust material failed. A refusal for a capability
+ * the profile lacks is not one: nothing was sent. */
+export function dureBackendUnreachable(error: unknown): boolean {
+	return (
+		error instanceof DureBackendRequestError &&
+		error.failure.kind === "transport" &&
+		!CAPABILITY_MISSING_CODES.includes(error.code)
 	);
 }
 
