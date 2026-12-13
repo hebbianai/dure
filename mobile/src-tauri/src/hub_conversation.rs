@@ -31,6 +31,7 @@ use crate::CommandError;
 use dure_hub_protocol::agent_chat::{
     self, AgentChatAnswer, AgentChatRefusal, HubAgentChatActionResult, HubAgentChatTimelineResult,
 };
+use dure_hub_protocol::allow::AllowShown;
 use dure_hub_protocol::background_work::{self, HubAgentBackgroundWorkResult};
 use dure_hub_protocol::conversation::{
     self, ConversationCursor, ConversationError, ConversationRefusal, HubAgentPromptResult,
@@ -610,6 +611,9 @@ pub struct ApprovalAnswerInput {
     pub(crate) expected_terminal_epoch: String,
     pub(crate) attention_id: String,
     pub(crate) choice: String,
+    /// What the card said beside its Allow. An alert says nothing of its own.
+    #[serde(default)]
+    pub(crate) shown: Option<AllowShown>,
 }
 
 fn approval_answer_request(input: ApprovalAnswerInput) -> HubRequest {
@@ -620,6 +624,7 @@ fn approval_answer_request(input: ApprovalAnswerInput) -> HubRequest {
         expected_terminal_epoch: input.expected_terminal_epoch,
         attention_id: input.attention_id,
         choice: input.choice,
+        shown: input.shown,
     }
 }
 
@@ -1063,6 +1068,27 @@ mod tests {
             let refused = agent_chat_action_request(input).expect_err("refused");
             assert_eq!(refused.code, Some(AgentChatRefusal::InvalidRequest));
         }
+    }
+
+    /// The shape the phone's screen sends (`ipc.hubAgentApprovalAnswer`), and
+    /// what crosses of it.
+    #[test]
+    fn an_approval_answer_carries_what_the_card_showed() {
+        let input = |shown: serde_json::Value| {
+            let mut input = serde_json::json!({
+                "boxId": "box-1", "workspaceId": "workspace-1", "sessionId": "session-1",
+                "expectedTerminalEpoch": "terminal-1", "attentionId": "attention-1",
+                "choice": "approve",
+            });
+            if !shown.is_null() {
+                input["shown"] = shown;
+            }
+            let request = approval_answer_request(serde_json::from_value(input).expect("reads"));
+            serde_json::to_value(request).expect("to value")["shown"].clone()
+        };
+        let partial = serde_json::json!({"scope": "once", "partial": true});
+        assert_eq!(input(partial.clone()), partial);
+        assert!(input(serde_json::Value::Null).is_null());
     }
 
     /// The shape the phone's screen sends.

@@ -58,7 +58,21 @@ const buttonVariants = cva(
           "size-7 rounded-[min(var(--radius-md),12px)] in-data-[slot=button-group]:rounded-lg",
         "icon-lg": "size-9",
       },
+      // For a place that can be narrower than the label, such as a status card:
+      // the label goes on to the next line where its language breaks, or inside
+      // a word that is too long alone, and the button grows with it. On one line
+      // it looks as it does without. Where the place is a container, its
+      // narrowest widths give the label the room of the icon before it.
+      wrap: {
+        true: "h-auto max-w-full shrink text-left wrap-anywhere whitespace-normal @max-[120px]:[&>svg]:hidden",
+      },
     },
+    compoundVariants: [
+      { wrap: true, size: "xs", className: "min-h-6 py-0.5" },
+      { wrap: true, size: "sm", className: "min-h-7 py-1" },
+      { wrap: true, size: "default", className: "min-h-8 py-1" },
+      { wrap: true, size: "lg", className: "min-h-9 py-1.5" },
+    ],
     defaultVariants: {
       variant: "default",
       size: "default",
@@ -70,6 +84,7 @@ function Button({
   className,
   variant = "default",
   size = "default",
+  wrap,
   asChild = false,
   title,
   disabled,
@@ -86,7 +101,7 @@ function Button({
       data-slot="button"
       data-variant={variant}
       data-size={size}
-      className={cn(buttonVariants({ variant, size, className }))}
+      className={cn(buttonVariants({ variant, size, wrap, className }))}
       // A `title` becomes the shared tooltip, as on IconButton: the native
       // one is the OS's grey box, the one popover not in the app's glass
       // (owner call 2026-09-15). Empty, not absent, so an ancestor's native

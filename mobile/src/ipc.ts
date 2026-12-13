@@ -4,6 +4,7 @@ import { Channel, invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { demoInvoke } from "./demo/demoInvoke";
 import type { AgentApprovalChoice } from "@/lib/agents/approvalRequest";
 import type { BackgroundWorkAnswer } from "./backgroundWork";
+import type { AllowShown } from "./approvalUnshown";
 import type { AlertActions, PushActivation } from "./pushActivation";
 import type { ServerReport } from "./census";
 import type { ServerEntry } from "./servers";
@@ -1115,8 +1116,9 @@ export const ipc = {
    * (`AgentApprovalAnswerV1`). The computer's Host writes the provider's keys
    * only while that exact approval is pending and no one has typed into the
    * terminal since it was raised; otherwise the answer is refused
-   * `attention_changed` with nothing written. As for a prompt, an error means
-   * nothing was written and a lost answer is the state `unknown`.
+   * `attention_changed` with nothing written. An Allow goes with what its card
+   * showed. As for a prompt, an error means nothing was written and a lost
+   * answer is the state `unknown`.
    */
   hubAgentApprovalAnswer: (
     hubId: string,
@@ -1124,10 +1126,11 @@ export const ipc = {
     expectedTerminalEpoch: string,
     attentionId: string,
     choice: AgentApprovalChoice,
+    shown: AllowShown | undefined,
   ) =>
     invoke<AgentPromptAnswer>("hub_agent_approval_answer", {
       id: hubId,
-      input: { ...session, expectedTerminalEpoch, attentionId, choice },
+      input: { ...session, expectedTerminalEpoch, attentionId, choice, shown },
     }),
 
   /**

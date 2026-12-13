@@ -11,6 +11,8 @@ import { errorMessage } from "@/lib/payloadGuards";
 interface SshRefusalStep {
 	readonly text: string;
 	readonly command?: string;
+	/** Instead of `text`, where a button opens the command and it isn't shown. */
+	readonly textToOpen?: string;
 }
 
 /** Why Dure did not log in to a Host, as a screen shows it. */
@@ -53,14 +55,27 @@ export async function sshRefusalOf(
  *  translated refusal with each command on its own line, or the error's words. */
 export async function sshFailureText(error: unknown): Promise<string> {
 	const view = await sshRefusalOf(error);
-	if (!view) return errorMessage(error);
-	return [
-		view.message,
-		...view.steps.flatMap(({ text, command }) =>
-			command ? [text, command] : [text],
+	return view ? sshRefusalText(view) : errorMessage(error);
+}
+
+/** The refusal as plain text. With `opened`, a button beside it opens the
+ *  command in a terminal, so the text says that and leaves the command out. */
+export const sshRefusalText = (
+	{ message, steps }: SshRefusalView,
+	{ opened = false }: { opened?: boolean } = {},
+) =>
+	[
+		message,
+		...steps.flatMap(({ text, command, textToOpen }) =>
+			opened ? [textToOpen ?? text] : command ? [text, command] : [text],
 		),
 	].join("\n");
-}
+
+const accept = (command: string): SshRefusalStep => ({
+	text: t("ssh.refusal.accept"),
+	textToOpen: t("ssh.refusal.acceptInTerminal"),
+	command,
+});
 
 export function sshRefusalView(refusal: SshHostRefusal): SshRefusalView {
 	const name = refusal.jumpHost
@@ -72,14 +87,14 @@ export function sshRefusalView(refusal: SshHostRefusal): SshRefusalView {
 		case "knownHostsCommand":
 			return {
 				message: t(`ssh.refusal.${refusal.reason}`, { name }),
-				steps: [{ text: t("ssh.refusal.accept"), command: refusal.connect }],
+				steps: [accept(refusal.connect)],
 			};
 		case "notKept":
 			return {
 				message: t("ssh.refusal.notKept", { name }),
 				steps: [
 					{ text: t("ssh.refusal.keepKeys") },
-					{ text: t("ssh.refusal.accept"), command: refusal.connect },
+					accept(refusal.connect),
 				],
 			};
 		case "revoked":

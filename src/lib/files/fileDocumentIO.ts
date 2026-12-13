@@ -3,8 +3,8 @@ import { readFile, readPresentedFile, sshReadFile, writeFile, sshWriteFile, find
 import type { FileDocumentIO } from "@/lib/files/fileDocument";
 import { useStore } from "@/store";
 import { t } from "@/lib/i18n";
-import { sshFailureText } from "@/lib/ssh/sshHostRefusal";
-import { showErrorToast, showToast } from "@/lib/toast";
+import { showSshFailureToast } from "@/lib/ssh/sshFailureToast";
+import { showToast } from "@/lib/toast";
 
 function connection(target: FileTarget) {
   const host = useStore.getState().sshHosts.find((host) => host.id === target.hostId);
@@ -22,7 +22,7 @@ export const fileDocumentIO: FileDocumentIO = {
     if (event === "restored") showToast(t("panels.fileViewer.restoredUnsavedEdits"), 4000);
     if (event === "saved") showToast(t("common.saved"), 1500);
     if (event === "saveFailed") {
-      void sshFailureText(error).then((text) => showErrorToast(t("common.saveFailed", { error: text })));
+      void showSshFailureToast(error, (detail) => t("common.saveFailed", { error: detail }));
     }
   },
 };

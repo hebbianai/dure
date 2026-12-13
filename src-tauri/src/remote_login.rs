@@ -18,8 +18,7 @@
 //! `sshd_config` 를 쓰고 sshd 를 재시작하지는 않는다. 잘못 쓰면 사용자가 자기
 //! 기계에 SSH 로 들어갈 수 없게 되고, 그건 앱이 만들 수 있는 가장 되돌리기
 //! 어려운 상태다. 이 앱에는 관리자 권한 승격 전례도 없다 — `osascript` 는 알림에만
-//! 쓰인다. 시스템 설정 창을 열어 주고 명령을 보여주는 것이 플랫폼 방식이고,
-//! 사용자가 무엇을 바꾸는지 알고 바꾸게 된다.
+//! 쓰인다. 바꾸는 것은 사용자가 시스템 설정에서 한다.
 
 use serde::Serialize;
 
@@ -179,42 +178,6 @@ pub fn remote_login_posture() -> RemoteLoginPosture {
             password_authentication: None,
             firewall_enabled: None,
         }
-    }
-}
-
-/// 시스템 설정의 공유 창을 연다. 원격 로그인 스위치가 거기 있다.
-///
-/// 앱이 켜 주지 않는 이유는 모듈 주석에 있다. 여는 것까지가 이 앱의 몫이다.
-#[tauri::command]
-pub fn open_sharing_settings() -> Result<(), String> {
-    #[cfg(target_os = "macos")]
-    {
-        // 두 개를 순서대로 시도한다: 새 이름(Ventura+)과 옛 pane. 하나만 쓰면
-        // macOS 버전에 따라 아무 창도 열리지 않고, 사용자에게는 버튼이 고장난
-        // 것으로 보인다.
-        const TARGETS: &[&str] = &[
-            "x-apple.systempreferences:com.apple.Sharing-Settings.extension",
-            "x-apple.systempreferences:com.apple.preferences.sharing",
-        ];
-        let mut last = String::new();
-        for target in TARGETS {
-            match std::process::Command::new("open").arg(target).output() {
-                Ok(output) if output.status.success() => return Ok(()),
-                Ok(output) => {
-                    last = String::from_utf8_lossy(&output.stderr).trim().to_string();
-                }
-                Err(error) => last = error.to_string(),
-            }
-        }
-        Err(if last.is_empty() {
-            "Could not open Sharing settings".to_string()
-        } else {
-            last
-        })
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        Err("Sharing settings can only be opened on macOS".to_string())
     }
 }
 

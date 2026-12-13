@@ -137,9 +137,13 @@ mod usage;
 mod usage_cache;
 mod usage_cache_runtime;
 mod usage_recent_runtime;
+mod volume_identity;
 mod working_directory;
 #[cfg(test)]
 mod windows_managed_provider_launch;
+
+#[cfg(test)]
+mod capabilities_tests;
 
 use conversation_commands::{
     follow_provider_conversation_transcript, list_conversations, list_provider_conversations,
@@ -2178,7 +2182,7 @@ pub fn run() {
             }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler(full_window::for_full_windows(tauri::generate_handler![
             mobile_simulator::live::mobile_simulator_live_start,
             mobile_simulator::live::mobile_simulator_live_frame,
             mobile_simulator::live::mobile_simulator_live_stop,
@@ -2214,7 +2218,6 @@ pub fn run() {
             hub::commands::hub_session_file_result,
             hub::commands::hub_remote_file_diff,
             remote_login::remote_login_posture,
-            remote_login::open_sharing_settings,
             server::cli_request_claim,
             server::cli_request_begin_decision,
             server::cli_request_complete,
@@ -2465,7 +2468,7 @@ pub fn run() {
             plugin_issue_tracker::dure_issue_tracker_query,
             plugin_issue_tracker::dure_issue_tracker_watch_subscribe,
             plugin_issue_tracker::dure_issue_tracker_watch_unsubscribe,
-        ])
+        ]))
         .build(context)
         .expect("error while building tauri application");
     let mut durable_exit = durable_window_exit::DurableWindowExitCoordinator::default();

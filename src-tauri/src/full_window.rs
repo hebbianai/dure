@@ -6,16 +6,18 @@
 //! shape `isFullDesktopWindowLabel` reads in the frontend). Capabilities grant
 //! commands by label pattern, and a page that may create windows can give one
 //! any label, `main` included once main is closed, so a command meant only for
-//! full windows checks [`FullWindows::admits`] as well.
+//! full windows is in [`FULL_WINDOW_COMMANDS`], or asks [`caller`] itself.
 
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use tauri::ipc::Invoke;
 use tauri::utils::config::{Config, WindowConfig};
 use tauri::{
-    AppHandle, Manager, Runtime, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent,
+    AppHandle, Manager, Runtime, Url, Webview, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
+    WindowEvent,
 };
 
 /// Tauri's label for the window `tauri.conf.json` declares without one.
@@ -84,6 +86,80 @@ pub(crate) fn main_rebuilt_by<R: Runtime>(app: &AppHandle<R>, reopen: impl FnOnc
     reopen();
     if absent {
         main_opened(app);
+    }
+}
+
+/// The window whose page calls, when it is a full window Rust opened and shows
+/// the app's own page.
+pub(crate) fn caller<R: Runtime>(webview: &Webview<R>) -> Option<String> {
+    let label = webview.label();
+    let url = webview.url().ok()?;
+    let full_window = webview
+        .try_state::<FullWindows>()
+        .is_some_and(|windows| windows.admits(label));
+    // Where this build's development server is (`pnpm app:dev` gives each
+    // checkout its own port). A release build has no pages there.
+    let config = webview.app_handle().config();
+    let development = config.build.dev_url.as_ref().filter(|_| cfg!(debug_assertions));
+    (full_window && own_page(&url, development)).then(|| label.to_owned())
+}
+
+/// The app's own page: never a site a window was led to.
+fn own_page(url: &Url, development: Option<&Url>) -> bool {
+    match (url.scheme(), url.host_str()) {
+        ("tauri", Some("localhost")) => true,
+        ("http" | "https", Some("tauri.localhost")) => true,
+        _ => development.is_some_and(|server| server.origin() == url.origin()),
+    }
+}
+
+/// The app's commands that answer full windows alone ([`for_full_windows`]).
+/// Only their screens send these. A command that a popout or a session window
+/// sends too does not belong here.
+pub(crate) const FULL_WINDOW_COMMANDS: &[&str] = &[
+    // The phone connection: pairing, removing, and where it lives.
+    "hub_pairing_offer",
+    "hub_code_withdraw",
+    "hub_device_revoke",
+    "hub_host_act",
+    "hub_resume",
+    // What the app shows its phones, and its answers to them.
+    "hub_set_sidebar_layout",
+    "hub_publish_launch_offer",
+    "hub_publish_alert_rules",
+    "hub_start_agent_result",
+    "hub_session_account_result",
+    "hub_agent_setting_result",
+    "hub_git_status_result",
+    "hub_file_diff_result",
+    "hub_session_file_result",
+    "hub_push_agent_notification",
+    // Plugins: their settings, permissions and the issue tracker.
+    "dure_plugin_settings_update",
+    "dure_plugin_permission_decide",
+    "dure_plugin_permission_enable",
+    "dure_plugin_permission_disable",
+    "dure_issue_tracker_activate",
+    // Settings: what they install, and what macOS allows the app.
+    "claude_collector_install",
+    "notification_request_authorization",
+    "notification_open_settings",
+    "open_privacy_pane",
+    "request_privacy_prompt",
+];
+
+/// `handler`, with [`FULL_WINDOW_COMMANDS`] answered to full windows alone.
+pub(crate) fn for_full_windows<R: Runtime>(
+    handler: impl Fn(Invoke<R>) -> bool + Send + Sync + 'static,
+) -> impl Fn(Invoke<R>) -> bool + Send + Sync + 'static {
+    move |invoke| {
+        if FULL_WINDOW_COMMANDS.contains(&invoke.message.command())
+            && caller(invoke.message.webview_ref()).is_none()
+        {
+            invoke.resolver.reject("full_window_required");
+            return true;
+        }
+        handler(invoke)
     }
 }
 

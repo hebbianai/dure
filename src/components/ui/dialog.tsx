@@ -14,7 +14,18 @@ import { XIcon } from "lucide-react"
 function Dialog({
   ...props
 }: React.ComponentProps<typeof DialogPrimitive.Root>) {
-  return <DialogPrimitive.Root data-slot="dialog" {...props} />
+  return (
+    <InDialogContext value>
+      <DialogPrimitive.Root data-slot="dialog" {...props} />
+    </InDialogContext>
+  )
+}
+
+const InDialogContext = React.createContext(false)
+
+/** Whether this renders in a dialog, which would cover a pane opened from it. */
+function useInDialog() {
+  return React.use(InDialogContext)
 }
 
 function DialogTrigger({
@@ -270,4 +281,4 @@ function DialogDescription({
   )
 }
 
-export { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger };
+export { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger, useInDialog };

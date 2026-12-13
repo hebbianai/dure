@@ -5,6 +5,7 @@
 // invoke 래퍼는 이 디렉토리에만 둔다(architecture fitness 게이트가 강제).
 
 import { Channel, invoke } from "@tauri-apps/api/core";
+import { withReadableTitles } from "@/lib/agents/conversationTitle";
 import type { ProviderConversationTranscriptV1 } from "../../../cli/lib/agent-transcript.mjs";
 import type { SshConnectOpts } from "./sessions";
 import type { InlineImage } from "./system";
@@ -31,16 +32,13 @@ export interface ProviderConversationMetadataTarget {
 	observed?: string;
 }
 
-/** A message the provider recorded as the user's, as the transcript reader
- * gives it: as it was sent, with an origin when the person didn't write it. */
-export type ProviderRecordedPrompt =
-	ProviderConversationTranscriptV1["entries"][number];
-
 export interface ProviderConversationMetadata {
 	title: string | null;
 	activityAt: string | null;
-	/** Bounded provider user messages, oldest first; absent on older adapters. */
-	recentPrompts?: readonly ProviderRecordedPrompt[];
+	/** Bounded provider user messages, oldest first, as the transcript reader
+	 * gives them: as they were sent, with an origin when the person wrote
+	 * none. Absent on older adapters. */
+	recentPrompts?: ProviderConversationTranscriptV1["entries"];
 	/** Remote only: the transcript still matches the echoed token, so the
 	 * previous observation stands and the other fields are absent. */
 	unchanged?: boolean;
@@ -101,7 +99,7 @@ export const listConversations = (
 		cwd,
 		provider,
 		credentialProfile: credentialProfile ?? null,
-	});
+	}).then(withReadableTitles);
 
 /** Resolve exact provider-owned titles and activity in one bounded local request.
  * Results are positional so this filesystem adapter never needs Agent ids. */
@@ -321,4 +319,4 @@ export const sshListConversations = (opts: {
 		cwd: opts.cwd,
 		provider: opts.provider,
 		credentialProfile: opts.credentialProfile ?? null,
-	});
+	}).then(withReadableTitles);

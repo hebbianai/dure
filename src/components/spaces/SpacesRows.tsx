@@ -25,6 +25,10 @@ import { OverflowRevealText } from "@/components/ui/overflow-reveal-text";
 import { UnopenedAgentDetails } from "@/components/spaces/UnopenedAgentDetails";
 import { spacesEnvironmentLabel } from "@/components/spaces/spacesFacetLabels";
 import {
+  type RowInfoPart,
+  SpacesRowInfoLine,
+} from "@/components/spaces/SpacesRowInfoLine";
+import {
   OpenSpaceRowMenu,
   UnopenedAgentRowMenu,
 } from "@/components/spaces/SpacesRowMenus";
@@ -73,6 +77,7 @@ import type {
   SpacesGrouping,
   SpacesVisibleField,
 } from "@/lib/spaces/spacesViewOptions";
+import { isMonoRowDetail, isMonoRowField } from "@/lib/spaces/rowInfoLine";
 import { visibleSpacesRowMetadata } from "@/lib/spaces/spacesViewProjection";
 
 export type {
@@ -250,24 +255,26 @@ export const OpenSpaceRow = memo(function OpenSpaceRow({
     groupBy,
     spaceHeading,
     showSpaces,
-  }).map(({ field, value }) =>
-    field === "environment"
-      ? spacesEnvironmentLabel(value)
-      : value,
-  );
-  const detail = [
+  }).map(({ field, value }) => ({
+    text: field === "environment" ? spacesEnvironmentLabel(value) : value,
+    mono: isMonoRowField(field),
+  }));
+  const infoParts = [
     // What the agent's recovery does on its own leads the line, whatever the
     // visible fields: the row's dot still shows the error it continues from.
-    agentRecoveryText(space) ?? "",
+    { text: agentRecoveryText(space) ?? "" },
     ...rowMetadata,
-    !visibleFields.includes("details") ||
-    (groupBy === "location" && space.detailSource === "location")
-      ? ""
-      : space.detail,
-  ]
-    .filter(Boolean)
-    .join(" · ");
-  const hasInfoLine = Boolean(detail || space.hidden || space.notificationsMuted);
+    {
+      text:
+        !visibleFields.includes("details") ||
+        (groupBy === "location" && space.detailSource === "location")
+          ? ""
+          : space.detail,
+      mono: isMonoRowDetail(space.detailSource),
+    },
+  ].filter(({ text }) => text);
+  const hasInfoLine =
+    infoParts.length > 0 || Boolean(space.hidden || space.notificationsMuted);
   const activityLabel = lastActivity && (
     <span className="shrink-0 font-mono text-meta text-muted-foreground">
       {lastActivity}
@@ -434,10 +441,7 @@ export const OpenSpaceRow = memo(function OpenSpaceRow({
                   {/* 559:31535 — 브랜치·경로는 muted-foreground가 아니라
                       foreground 70%다. 옆의 12px 프로바이더 글리프가 더 옅어서
                       글자가 아이콘보다 앞으로 나온다(시안의 대비 순서). */}
-                  <OverflowRevealText
-                    text={detail}
-                    className="flex-1 font-mono text-meta text-sidebar-foreground/70"
-                  />
+                  <SpacesRowInfoLine parts={infoParts} />
                 </span>
               )}
             </span>
@@ -594,12 +598,15 @@ export const UnopenedAgentRow = memo(function UnopenedAgentRow({
         listed,
       ),
     ) ?? "";
-  const visibleDetail = !visibleFields.includes("details")
-    ? ""
-    : recentActivity
-      ? [projectName, recentActivity.text].join(" · ")
-      : detail;
-  const infoText = [recoveryText, visibleDetail].filter(Boolean).join(" · ");
+  const showsDetail = visibleFields.includes("details");
+  const infoParts: RowInfoPart[] = [
+    { text: recoveryText },
+    ...(!showsDetail
+      ? []
+      : recentActivity
+        ? [{ text: projectName }, { text: recentActivity.text }]
+        : [{ text: detail, mono: true }]),
+  ].filter(({ text }) => text);
   const activityLabel = visibleActivity && (
     <span className="shrink-0 font-mono text-meta text-muted-foreground">
       {visibleActivity}
@@ -607,7 +614,7 @@ export const UnopenedAgentRow = memo(function UnopenedAgentRow({
   );
   const toggleDetails = () => setDetailsOpen((open) => !open);
   const notificationsMuted = agentNotificationsMuted(agent);
-  const hasInfoLine = Boolean(infoText) || notificationsMuted;
+  const hasInfoLine = infoParts.length > 0 || notificationsMuted;
   return (
     <>
       <ContextMenu>
@@ -671,15 +678,15 @@ export const UnopenedAgentRow = memo(function UnopenedAgentRow({
                 />
               </span>
               {hasInfoLine && (
-                <span className="flex h-[15px] min-w-0 items-center gap-[2px] font-mono text-meta text-sidebar-foreground/70">
+                <span className="flex h-[15px] min-w-0 items-center gap-[2px] text-sidebar-foreground/70">
                   {notificationsMuted && <AgentNotificationsMutedMarker />}
                   {/* The branch glyph labels a branch name; with nothing to name
                       (an agent at its repository root writes no path) it would
                       stand alone — owner report 2026-09-03. */}
-                  {visibleDetail && !recentActivity && !recoveryText && (
+                  {showsDetail && detail && !recentActivity && !recoveryText && (
                     <GitBranch className="size-[10px] shrink-0" />
                   )}
-                  <OverflowRevealText text={infoText} className="flex-1" />
+                  <SpacesRowInfoLine parts={infoParts} />
                 </span>
               )}
             </span>

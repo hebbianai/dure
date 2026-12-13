@@ -217,7 +217,8 @@ describe("the chat of a chat-owned agent", () => {
       act: vi.fn(async (): Promise<AgentChatActionAnswer> => ({ state: "done" })),
     });
     await flush();
-    const card = container.querySelector(".agent-chat__card");
+    const card = container.querySelector<HTMLElement>(".agent-chat__card");
+    expect(card?.dataset.request).toBe("request-1");
     expect(card?.textContent).toContain(t("agentChat.permission.named", { tool: "Bash" }));
     expect(card?.textContent).toContain(t("agentChat.permission.hint"));
     const buttons = [...(card?.querySelectorAll("button") ?? [])];
@@ -368,6 +369,7 @@ describe("the chat of a chat-owned agent", () => {
       act: vi.fn(async (): Promise<AgentChatActionAnswer> => ({ state: "done" })),
     });
     await flush();
+    expect(container.querySelector(".agent-chat__card[data-request]")).not.toBeNull();
     const submit = [...container.querySelectorAll<HTMLButtonElement>(".agent-chat__card button")].find(
       (button) => button.textContent === t("agentChat.question.submit"),
     );

@@ -1,4 +1,5 @@
 import { AGENT_STATUS_MARK } from "@/lib/agents/agentStatusMark";
+import { isMonoRowDetail, isMonoRowField } from "@/lib/spaces/rowInfoLine";
 import { visibleSpacesRowMetadata } from "@/lib/spaces/spacesViewProjection";
 import type { SpacesViewOptions } from "@/lib/spaces/spacesViewOptions";
 import { agentPathText, managedText, recoveryText } from "./agentRowText";
@@ -37,15 +38,26 @@ function mutedMarker(): HTMLElement {
 	return settingSign(iconBellOff, t("agentSetting.notifications.mutedMarker"), "session-row__muted");
 }
 
+/** One of the info line's texts: mono for a value a person could paste. */
+function infoText(text: string, mono = false, className = ""): HTMLElement {
+	return element(
+		"span",
+		["session-row__text", mono && "session-row__text--mono", className]
+			.filter(Boolean)
+			.join(" "),
+		text,
+	);
+}
+
 /** What the agent's recovery does on its own, in the same quiet type as the
  * other fields. An agent kept on its account wears the menu's lock before
  * the words: "(kept on this account)" would always be cut on a phone. */
 function recoveryField(text: string, pinned: boolean): HTMLElement {
-	if (!pinned) return element("span", "session-row__field session-row__mono", text);
+	if (!pinned) return infoText(text, false, "session-row__field");
 	const field = element("span", "session-row__field");
 	field.append(
 		settingSign(iconLock, t("agentSetting.recoveryPin.marker"), "session-row__pinned"),
-		element("span", "session-row__mono", text),
+		infoText(text),
 	);
 	return field;
 }
@@ -100,7 +112,7 @@ export function renderHomeSessionRow(
 	// ended one needs no word: its hollow mark and the Ended fold say it.
 	if (!current && isUnattachable(view) && state !== "exited")
 		metadata.append(
-			element("span", "session-row__field session-row__mono", row.source.session.lifecycle),
+			infoText(row.source.session.lifecycle, false, "session-row__field"),
 		);
 	// What the agent's recovery does on its own leads the words whatever the
 	// visible fields, in the same quiet type as they, as on the desktop's row.
@@ -117,19 +129,18 @@ export function renderHomeSessionRow(
 		// (2026-09-15 승연: "웹에서는 이런 구조라 모바일에서도 비슷하게").
 		const part = element("span", "session-row__field");
 		part.append(
-			element(
-				"span",
-				"session-row__mono",
+			infoText(
 				field.field === "environment"
 					? environmentLabel(field.value)
 					: field.value,
+				isMonoRowField(field.field),
 			),
 		);
 		metadata.append(part);
 	}
 	if (options.visibleFields.includes("details") && view.detail)
 		metadata.append(
-			element("span", "session-row__field session-row__mono", view.detail),
+			infoText(view.detail, isMonoRowDetail(view.detailSource), "session-row__field"),
 		);
 	if (metadata.childElementCount) body.append(metadata);
 	const managed = view.agent?.managed;

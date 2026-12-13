@@ -491,6 +491,12 @@ pub enum HubRequest {
         attention_id: String,
         /// `approve`, `approve_always` or `deny`, as the approval offers it.
         choice: String,
+        /// What the card said beside its Allow; none with a deny. An Allow
+        /// without it, from an alert or from a phone that predates it, is
+        /// taken only for a whole request. A computer that predates it ignores
+        /// it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        shown: Option<crate::allow::AllowShown>,
     },
     /// Change one setting of the desktop's Agent, such as muting its
     /// notifications (`agent_setting.rs`).
@@ -952,6 +958,10 @@ mod tests {
             expected_terminal_epoch: "terminal-1".to_string(),
             attention_id: "attention-7".to_string(),
             choice: "approve".to_string(),
+            shown: Some(crate::allow::AllowShown {
+                scope: crate::allow::ALLOW_ONCE.to_string(),
+                partial: true,
+            }),
         };
         let watch = HubRequest::ConversationWatchV1 {
             box_id: "this-laptop".to_string(),

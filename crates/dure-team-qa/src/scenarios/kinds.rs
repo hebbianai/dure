@@ -152,6 +152,7 @@ pub fn existing_kinds() -> Vec<HubRequest> {
             expected_terminal_epoch: id(),
             attention_id: id(),
             choice: id(),
+            shown: None,
         },
         HubRequest::SetAgentSettingV1 {
             agent_id: id(),
