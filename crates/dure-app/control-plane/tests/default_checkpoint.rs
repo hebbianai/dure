@@ -15,6 +15,8 @@ mod replacement_failure;
 mod schedule_tests;
 #[path = "default_checkpoint/selected_account.rs"]
 mod selected_account;
+#[path = "default_checkpoint/unanswered_owner.rs"]
+mod unanswered_owner;
 
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
