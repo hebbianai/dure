@@ -264,6 +264,9 @@ export interface TeamChannelsActions {
 	/** The view shows this conversation, or one thread of it: a source that
 	 * reads from a host reads it now and keeps it current. */
 	show(conversation: ConversationId, threadRoot?: number): void;
+	/** Lists more of the conversation's members, while `moreMembers` says
+	 * the host has more. */
+	showMoreMembers(conversation: ConversationId): Promise<TeamOutcome>;
 	post(
 		conversation: ConversationId,
 		draft: TeamDraft,

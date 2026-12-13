@@ -758,6 +758,7 @@ fn read_chat_attachment_under(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_environment::TestEnvironment;
 
     fn payload(name: &str, data: &[u8]) -> DroppedFilePayload {
         DroppedFilePayload {
@@ -1029,43 +1030,10 @@ mod tests {
         assert!(valid_intent_id("qd_abcdef0123456789abcdef0123456789"));
     }
 
-    // `app_root_resolution` reads `DURE_HOME` from the process environment, which
-    // is process-global state. Serialize mutation with a lock (mirroring the
-    // `ScopedEnvironment` RAII pattern in hmux/controller.rs) so a parallel test
-    // run can never observe or clobber another test's override, and restore the
-    // previous value on drop regardless of test outcome.
-    struct ScopedDureHome {
-        previous: Option<std::ffi::OsString>,
-        _guard: std::sync::MutexGuard<'static, ()>,
-    }
-
-    impl ScopedDureHome {
-        fn set(value: &Path) -> Self {
-            let guard = crate::app_home::ENVIRONMENT_TEST_LOCK
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let previous = std::env::var_os("DURE_HOME");
-            std::env::set_var("DURE_HOME", value);
-            Self {
-                previous,
-                _guard: guard,
-            }
-        }
-    }
-
-    impl Drop for ScopedDureHome {
-        fn drop(&mut self) {
-            match self.previous.take() {
-                Some(previous) => std::env::set_var("DURE_HOME", previous),
-                None => std::env::remove_var("DURE_HOME"),
-            }
-        }
-    }
-
     #[test]
     fn save_quick_dispatch_attachments_honors_dure_home_override_and_round_trips() {
         let temporary = tempfile::tempdir().unwrap();
-        let _scoped = ScopedDureHome::set(temporary.path());
+        let _environment = TestEnvironment::set([("DURE_HOME", temporary.path())]);
 
         let paths = save_quick_dispatch_attachments(
             "qd_test-intent".to_string(),
@@ -1091,7 +1059,7 @@ mod tests {
     #[test]
     fn save_quick_dispatch_attachments_rejects_invalid_intent_id_before_touching_disk() {
         let temporary = tempfile::tempdir().unwrap();
-        let _scoped = ScopedDureHome::set(temporary.path());
+        let _environment = TestEnvironment::set([("DURE_HOME", temporary.path())]);
 
         let error = save_quick_dispatch_attachments(
             "../escape".to_string(),

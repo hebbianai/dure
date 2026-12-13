@@ -4,7 +4,7 @@ import {
 	parseRecoveryHeld,
 	parseRecoveryMoves,
 	parseRecoveryPin,
-	parseRecoveryPinned,
+	parseRecoveryAgentList,
 	parseRecoveryPolicy,
 	parseRecoveryProfile,
 	parseRecoveryWaits,
@@ -157,10 +157,23 @@ export function createAccountRecoveryClient(
 				response.result.signedOutSwitches,
 			);
 			const held = parseRecoveryHeld(response.result.held);
-			const pinned = parseRecoveryPinned(response.result.pinned);
-			if (!waits || !signedOutSwitches || !held || pinned === undefined)
+			const pinned = parseRecoveryAgentList(response.result.pinned);
+			const kept = parseRecoveryAgentList(response.result.kept);
+			if (
+				!waits ||
+				!signedOutSwitches ||
+				!held ||
+				pinned === undefined ||
+				kept === undefined
+			)
 				invalid();
-			return { waits, signedOutSwitches, held, ...(pinned ? { pinned } : {}) };
+			return {
+				waits,
+				signedOutSwitches,
+				held,
+				...(pinned ? { pinned } : {}),
+				...(kept ? { kept } : {}),
+			};
 		},
 		/** Why recovery keeps one Agent on its account, and every account
 		 * move it made for the Agent, oldest first. */
@@ -172,8 +185,10 @@ export function createAccountRecoveryClient(
 			);
 			const { held } = response.result;
 			const moves = parseRecoveryMoves(response.result.moves);
-			if (!moves || (held !== undefined && !isRecoveryHold(held))) invalid();
-			return { held: held ?? null, moves };
+			if (!moves) invalid();
+			// A reason a newer backend adds reads as a plain wait, as in the
+			// waits list, so it never costs the moves beside it.
+			return { held: isRecoveryHold(held) ? held : null, moves };
 		},
 		/** Whether a person kept the Agent on its account. A backend without
 		 * pins fails with `RECOVERY_BOUNDARY_CAPABILITY`. */

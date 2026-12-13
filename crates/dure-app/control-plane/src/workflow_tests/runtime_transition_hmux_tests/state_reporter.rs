@@ -68,25 +68,46 @@ pub(super) fn report_sign_in_gate(hmux: &RealHmux, source: &WorkflowSessionGener
     );
 }
 
-/// Report what the managed Claude hook reports at a permission prompt in
-/// `conversation`: waiting for a person to answer `request`.
+/// Report what the managed Claude hook reports of a turn in `conversation`
+/// that comes to a permission prompt: at work, and then, once
+/// `the_dialog_opened`, waiting for a person to answer `request`.
 pub(super) fn report_approval(
     hmux: &RealHmux,
     source: &WorkflowSessionGenerationV1,
     conversation: &str,
     request: hmux_client::AgentApprovalRequest,
+    the_dialog_opened: impl FnOnce(),
 ) {
-    report_state(
-        hmux,
-        source,
+    let report = |sequence, activity, attention, approval_request| {
+        report_state(
+            hmux,
+            source,
+            activity,
+            attention,
+            false,
+            Some(conversation),
+            Detail {
+                approval_request,
+                causality: Some(hmux_client::AgentStateReportCausality {
+                    sequence,
+                    work_id: Some("turn-1".into()),
+                }),
+                ..Detail::default()
+            },
+        );
+    };
+    report(
+        1,
+        hmux_client::AgentRuntimeActivity::Working,
+        hmux_client::AgentRuntimeAttention::None,
+        None,
+    );
+    the_dialog_opened();
+    report(
+        2,
         hmux_client::AgentRuntimeActivity::Waiting,
         hmux_client::AgentRuntimeAttention::ApprovalRequired,
-        false,
-        Some(conversation),
-        Detail {
-            approval_request: Some(request),
-            ..Detail::default()
-        },
+        Some(request),
     );
 }
 
@@ -119,6 +140,7 @@ struct Detail {
     startup_gate: Option<hmux_client::AgentStartupGate>,
     approval_request: Option<hmux_client::AgentApprovalRequest>,
     background_work: bool,
+    causality: Option<hmux_client::AgentStateReportCausality>,
 }
 
 fn report_state(
@@ -133,6 +155,7 @@ fn report_state(
         startup_gate,
         approval_request,
         background_work,
+        causality,
     }: Detail,
 ) {
     let fence = hmux_client::SessionFence {
@@ -159,7 +182,7 @@ fn report_state(
             attention,
             turn_completed: completed,
             turn_completion_id: None,
-            causality: None,
+            causality,
             working_ttl_ms: Some(60_000),
             conversation_identity: conversation.map(|id| {
                 hmux_client::ProviderConversationIdentity {

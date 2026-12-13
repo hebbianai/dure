@@ -313,9 +313,10 @@ the tracking issue still shows that item as in progress.
 - **Worker is signed out** (`signed_out`, `startupGate: "login"`). Its
   account's sign-in expired. With account recovery on, Dure moves it to the
   next signed-in account and it continues by itself; do not send it work
-  meanwhile. Otherwise resume it on another account, and do not pick a login
-  `dure recovery get` shows as `signed out` for new workers until it is
-  signed in again.
+  meanwhile. `dure runs recovery NAME` says when recovery keeps it on its
+  account instead. Then, or with recovery off, resume it on another account.
+  Do not pick a login `dure recovery get` shows as `signed out` for new workers
+  until it is signed in again.
 - **Worker asks a question** (`attention: input_required` after it had been
   working, or a question in its final comment). Read the screen. Answer in one
   message only when the goal already answers it. Otherwise label the issue

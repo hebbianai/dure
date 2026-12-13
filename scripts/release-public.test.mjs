@@ -583,7 +583,7 @@ test("preflight requires an unused next version and exact public source CI", () 
 test.each([
   { ciJobs: skippedCodeJobs },
   { ciJobs: { "Frontend checks (shard 2)": "skipped" } },
-  { ciJobs: { "Script checks (process scripts/run-dev-app.test.mjs)": "skipped" } },
+  { ciJobs: { "Script checks (deadlines)": "skipped" } },
   { ciJobs: { "Public repository checks": "skipped" } },
 ])("preflight refuses successful exact CI that did not run every code suite job: %j", (gap) => {
   const value = fixture({ remoteVersion: false });

@@ -45,6 +45,15 @@ use std::io::Read;
 #[serde(transparent)]
 pub struct RedemptionId(String);
 
+impl RedemptionId {
+    /// For the hub to compare in constant time: with the code's secret the
+    /// name is worth the phone's token.
+    #[must_use]
+    pub fn as_bytes(&self) -> &[u8] {
+        self.0.as_bytes()
+    }
+}
+
 impl From<String> for RedemptionId {
     fn from(name: String) -> Self {
         Self(name)

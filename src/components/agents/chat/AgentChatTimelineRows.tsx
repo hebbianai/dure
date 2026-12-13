@@ -844,7 +844,8 @@ export const TranscriptContents = memo(function TranscriptContents({
 		});
 	}
 	// Pending cards and the active indicator have stable keys after incoming
-	// messages. Advance the end marker so append following sees that growth.
+	// messages. Advance the end marker so the timeline, which follows its last
+	// row, sees that change.
 	items.push({
 		key: `end:${page.finalCursor.sequence}:${items.length}`,
 		content: null,

@@ -2,6 +2,7 @@ import {
 	type AgentRunParentRefV1,
 	agentRunParentKey,
 } from "@/lib/agents/agentRunParent";
+import { settleWithin } from "@/lib/scheduling/settleWithin";
 
 /** What orders one Run's presentation among its lead's other workers: the
  * lead's Session or Agent and when the Run's spawn operation started. */
@@ -47,21 +48,6 @@ function startsBefore(
 		: left.operationId < right.operationId;
 }
 
-/** Resolves when `settled` does or after `ms`, clearing its timer. */
-async function within(settled: Promise<unknown>, ms: number): Promise<void> {
-	let timer: ReturnType<typeof setTimeout> | undefined;
-	try {
-		await Promise.race([
-			settled,
-			new Promise<void>((resolve) => {
-				timer = setTimeout(resolve, ms);
-			}),
-		]);
-	} finally {
-		clearTimeout(timer);
-	}
-}
-
 /** Commits one lead's concurrent Run presentations in start order rather than
  * in whatever order their asynchronous preparation finishes. A Run without a
  * parent or start time is not ordered. Presentations that do not overlap keep
@@ -96,9 +82,10 @@ export function createRunPresentationOrder(
 					);
 					const remaining = deadline - Date.now();
 					if (earlier.length === 0 || remaining <= 0) return;
-					await within(
+					await settleWithin(
 						Promise.all(earlier.map((other) => other.left)),
 						remaining,
+						undefined,
 					);
 				}
 			},

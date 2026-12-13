@@ -46,6 +46,7 @@ mod agent_runtime_removal;
 mod agent_runtime_transition;
 mod agent_spawn;
 mod agent_timeline;
+mod app_selected_accounts;
 mod browser_profiles;
 mod checkpoint_bindings;
 mod checkpoints;
