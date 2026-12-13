@@ -396,4 +396,34 @@ describe("the switch in Settings", () => {
 		expect(screen.queryByText(t("team.notice.hostingSwitchOff"))).toBeNull();
 		expect(document.activeElement).toBe(toggle());
 	});
+
+	it("lets go of a refusal once the switch stands otherwise", async () => {
+		const here = computer({ on: true });
+		const { press, toggle, button, t } = await open({ settings: true });
+		const elsewhere = async (on: boolean) => {
+			await act(async () => here.turnedElsewhere(on));
+			await settled();
+		};
+		// Refused, and still on: another window turns it off, and that is done.
+		here.unreachable = true;
+		await press(toggle());
+		await settled();
+		expect(screen.getByRole("status")).toBeTruthy();
+		for (const on of [false, true, false]) {
+			await elsewhere(on);
+			expect(screen.queryByRole("status"), `on: ${on}`).toBeNull();
+			expect(button(t("common.retry")), `on: ${on}`).toBeNull();
+		}
+		// Off and not saved here, and later turned on and off, which was.
+		await elsewhere(true);
+		here.unreachable = false;
+		here.saves = false;
+		await press(toggle());
+		await settled();
+		expect(button(t("common.retry"))).toBeTruthy();
+		await elsewhere(true);
+		await elsewhere(false);
+		expect(button(t("common.retry"))).toBeNull();
+		expect(screen.queryByText(t("team.notice.hostingSwitchOff"))).toBeNull();
+	});
 });

@@ -267,7 +267,13 @@ function TeamChatSwitch({
 	/** This computer hosts some, and which ones wasn't read. */
 	unlisted: boolean;
 }) {
-	const { busy, notice, run } = useFlowRequest();
+	const { busy, notice: refusal, run } = useFlowRequest();
+	// A refusal tells of the switch as it stood when it came: turned since, by
+	// another window, it is settled.
+	const [told, setTold] = useState({ refusal, on, settled: false });
+	if (told.refusal !== refusal || told.on !== on)
+		setTold({ refusal, on, settled: told.refusal === refusal });
+	const notice = told.settled ? undefined : refusal;
 	const [pressed, setPressed] = useState(false);
 	/** What was asked for last. */
 	const [wanted, setWanted] = useState(on);
