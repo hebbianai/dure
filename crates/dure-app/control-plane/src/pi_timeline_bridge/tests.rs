@@ -546,3 +546,62 @@ async fn a_compaction_after_a_turn_a_tool_ended_is_in_no_turn() {
         "{rows:#?}"
     );
 }
+
+fn push_compaction(pi: &FakePi, id: &str) {
+    let mut session = pi.session();
+    let parent = session.entries.last().unwrap()["id"].clone();
+    session.entries.push(compaction(id, &parent));
+}
+
+/// Pi also compacts after it gave up on an error, and does not go on with
+/// the turn: the compaction follows the failed turn's end. While Pi still
+/// runs, which it is is not known, and no row is written yet.
+#[tokio::test]
+async fn a_compaction_after_a_failed_turn_is_in_no_turn() {
+    let (_temporary, service, binding, pi, bridge) = attached().await;
+    send(&service, &binding, &bridge, 1).await.unwrap();
+    pi.session().answer("error");
+    push_compaction(&pi, "compaction-0");
+    sync(&bridge).await;
+    let running = rows(&newest_page(&service, &binding).await);
+    assert!(
+        !running
+            .iter()
+            .any(|row| row.ends_with("conversation_summary")),
+        "{running:#?}"
+    );
+    pi.session().running = false;
+    sync(&bridge).await;
+    let rows = rows(&newest_page(&service, &binding).await);
+    assert_eq!(
+        rows[rows.len() - 2..],
+        ["turn-1 | TurnFailed", "- | conversation_summary"]
+    );
+}
+
+/// Pi compacts after an answer the model's context cut off and goes on with
+/// the turn. The compaction is in it, whether a sync read the cut-off answer
+/// before.
+#[tokio::test]
+async fn a_compaction_pi_goes_on_after_is_in_the_turn() {
+    for synced_between in [true, false] {
+        let (_temporary, service, binding, pi, bridge) = attached().await;
+        send(&service, &binding, &bridge, 1).await.unwrap();
+        pi.session().answer("length");
+        if synced_between {
+            sync(&bridge).await;
+        }
+        push_compaction(&pi, "compaction-0");
+        pi.session().answer("stop");
+        pi.session().running = false;
+        sync(&bridge).await;
+        let rows = rows(&newest_page(&service, &binding).await);
+        assert_eq!(
+            rows.iter()
+                .filter(|row| row.ends_with("conversation_summary"))
+                .collect::<Vec<_>>(),
+            ["turn-1 | conversation_summary"],
+            "{synced_between}: {rows:#?}"
+        );
+    }
+}

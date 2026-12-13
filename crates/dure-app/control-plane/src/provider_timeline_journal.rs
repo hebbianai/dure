@@ -123,12 +123,17 @@ impl<S: AgentTimelineStore + 'static> ProviderTimelineJournal<S> {
             .any(|item| position.rows.contains(&item.item_id))
     }
 
-    /// The index of the last of `items` the timeline holds.
-    pub(crate) async fn newest_held(&self, items: &[AgentTimelineItemDraftV1]) -> Option<usize> {
+    /// The index of the last of `items` that names its provider record and
+    /// that the timeline holds. A row of no record, such as a turn's end, may
+    /// be projected at more than one place.
+    pub(crate) async fn newest_held_record(
+        &self,
+        items: &[AgentTimelineItemDraftV1],
+    ) -> Option<usize> {
         let position = self.position.lock().await;
-        items
-            .iter()
-            .rposition(|item| position.rows.contains(&item.item_id))
+        items.iter().rposition(|item| {
+            item.provider_message_id.is_some() && position.rows.contains(&item.item_id)
+        })
     }
 
     pub(crate) async fn append_once(

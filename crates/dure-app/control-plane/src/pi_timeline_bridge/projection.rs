@@ -222,18 +222,22 @@ pub(super) fn project(
     for (index, entry) in selected.iter().enumerate() {
         let id = field(entry, "id")?;
         if entry.get("type").and_then(Value::as_str) == Some("compaction") {
-            // Pi goes on with the turn after a compaction for an answer the
-            // model's context cut off; any other follows the turn's end.
-            let cut_off = index.checked_sub(1).is_some_and(|before| {
-                matches!(
-                    selected[before]
-                        .pointer("/message/stopReason")
-                        .and_then(Value::as_str),
-                    Some("error" | "length")
-                )
-            });
-            let running = context.as_ref().filter(|_| cut_off);
-            items.push(conversation_summary(id, entry, running, last_at)?);
+            // A compaction is in the turn Pi goes on with after it, as after
+            // an answer the model's context cut off, and in none when a prompt
+            // or nothing follows. While Pi runs with nothing after it, which
+            // it is is not known yet.
+            let turn = match selected[index + 1..]
+                .iter()
+                .find_map(|later| turn_role(later))
+            {
+                Some("user") => Some(None),
+                Some(_) => Some(context.as_ref()),
+                None if newest == NewestTurn::Running => None,
+                None => Some(None),
+            };
+            if let Some(turn) = turn {
+                items.push(conversation_summary(id, entry, turn, last_at)?);
+            }
         }
         if entry.get("type").and_then(Value::as_str) == Some("message") {
             let message = entry

@@ -242,7 +242,7 @@ impl<S: AgentTimelineStore + 'static> PiTimelineBridge<S> {
         let mut items = history.take_items(meets_timeline, projection.holds_turns)?;
         // A compaction before rows the timeline holds was stored by a version
         // that left compactions out. Appended now, it would follow them.
-        if let Some(held) = self.journal.newest_held(&items).await {
+        if let Some(held) = self.journal.newest_held_record(&items).await {
             let mut index = 0;
             items.retain(|item| {
                 index += 1;
