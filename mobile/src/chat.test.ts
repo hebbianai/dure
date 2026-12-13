@@ -16,6 +16,7 @@ import {
   promptAdmission,
   refreshMark,
   sendsNow,
+  sendWaits,
   sentPrompt,
   sentPromptSettled,
   SILENT_CLOSES_BEFORE_UPDATE,
@@ -218,6 +219,36 @@ describe("promptAdmission", () => {
     // The chat still says the agent works, and a dialog still holds the text.
     expect(agentReadiness(background)).toBe("working");
     expect(promptAdmission(runtime({ ...background, programStatus: "blocked" }), offered)).toBe("later");
+  });
+});
+
+describe("sendWaits", () => {
+  const working = runtime({ activity: "working", programStatus: "working" });
+  const holds = { whileWorking: false };
+  const takes = { whileWorking: true };
+
+  it("says nothing while a message sent now goes at once", () => {
+    expect(sendWaits(runtime(), holds)).toBe(false);
+    expect(sendWaits(working, takes)).toBe(false);
+    // Background work an ended turn left running is no turn.
+    expect(sendWaits(runtime({ activity: "working", backgroundWork: true }), holds)).toBe(false);
+  });
+
+  it("waits while the agent works and takes no prompt during its turn", () => {
+    expect(sendWaits(working, holds)).toBe(true);
+    // The Host takes one during a turn only on the program's own word.
+    expect(sendWaits(runtime({ activity: "working", programStatus: "blocked" }), takes)).toBe(true);
+  });
+
+  it("waits while the agent asks in its terminal or is still starting", () => {
+    expect(sendWaits(runtime({ attention: "approval_required" }), takes)).toBe(true);
+    expect(sendWaits(runtime({ lifecycle: "starting" }), takes)).toBe(true);
+  });
+
+  /** Neither is a wait: one cannot take a prompt, the other is not known yet. */
+  it("says nothing for an agent that exited or one the phone has heard nothing from", () => {
+    expect(sendWaits(runtime({ lifecycle: "exited" }), holds)).toBe(false);
+    expect(sendWaits(undefined, holds)).toBe(false);
   });
 });
 

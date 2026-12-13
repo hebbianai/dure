@@ -204,6 +204,12 @@ describe("the chat of a chat-owned agent", () => {
     const stop = container.querySelector<HTMLButtonElement>(".agent-chat__stop");
     expect(stop?.hidden).toBe(false);
     expect(container.querySelector(".agent-chat__live")?.textContent).toContain("Looking");
+    // In the field beside Send, and a press on it keeps the keyboard up.
+    const field = [...(container.querySelector(".chat__field")?.children ?? [])];
+    expect(field.map((node) => node.className)).toEqual(["chat__input", "agent-chat__stop", "chat__send"]);
+    const press = new Event("pointerdown", { bubbles: true, cancelable: true });
+    stop?.dispatchEvent(press);
+    expect(press.defaultPrevented).toBe(true);
     stop?.click();
     await flush();
     expect(options.act).toHaveBeenCalledWith({ kind: "interrupt", actionId: "press-1", turnId: "turn-7" });

@@ -457,6 +457,45 @@ describe("the chat view", () => {
       expect(composer(container).placeholder).toBe(t("chat.composer.placeholder"));
     });
 
+    /** #1749: the wait belongs to the state, not to the placeholder. */
+    it("says over the field that a message would wait, only while it would", async () => {
+      const hint = (container: HTMLElement) => {
+        const line = container.querySelector<HTMLElement>(".chat__hint");
+        return line && !line.hidden ? line.textContent : undefined;
+      };
+      const { container } = open();
+      controller?.observe(runtime());
+      expect(hint(container)).toBeUndefined();
+
+      controller?.observe(working());
+      expect(hint(container)).toBe(t("chat.composer.waits"));
+      // The field names it for a screen reader.
+      const described = composer(container).getAttribute("aria-describedby");
+      expect(described && document.getElementById(described)?.textContent).toBe(t("chat.composer.waits"));
+
+      // A queued message says it in its own caption.
+      type(container, "Now lint");
+      await flush();
+      expect(hint(container)).toBeUndefined();
+      container.querySelector<HTMLButtonElement>(".chat__row--queued .chat__meta-link:last-child")?.click();
+      expect(container.querySelector(".chat__row--queued")).toBeNull();
+      expect(hint(container)).toBe(t("chat.composer.waits"));
+
+      // Feedback on a send takes the place over the field while it shows.
+      type(container, "\u0007");
+      expect(container.querySelector(".chat__note")?.textContent).toBe(t("chat.problem.control"));
+      expect(hint(container)).toBeUndefined();
+    });
+
+    it("says nothing over the field where the computer takes a message during the turn", () => {
+      const { container } = open({ promptWhileWorking: true });
+      controller?.observe(working());
+      expect(container.querySelector<HTMLElement>(".chat__hint")?.hidden).toBe(true);
+      expect(composer(container).getAttribute("aria-describedby")).not.toBeNull();
+      const described = composer(container).getAttribute("aria-describedby") ?? "";
+      expect(document.getElementById(described)?.textContent).toBe("");
+    });
+
     /** The Host admits during a turn only on the program's own word that it works. */
     it("holds a prompt until the program reports it works", async () => {
       const { options, container } = open({ promptWhileWorking: true });

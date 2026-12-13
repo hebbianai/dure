@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { logChange } from "./chatFrame";
+import { afterEach, describe, expect, it } from "vitest";
+import { createChatFrame, logChange } from "./chatFrame";
 
 describe("logChange", () => {
 	it("keeps every row when nothing changed", () => {
@@ -40,5 +40,55 @@ describe("logChange", () => {
 		expect(logChange(["a", "b"], ["x", "y"])).toBeUndefined();
 		expect(logChange([], ["a"])).toBeUndefined();
 		expect(logChange(["a"], [])).toBeUndefined();
+	});
+});
+
+describe("the composer", () => {
+	afterEach(() => document.body.replaceChildren());
+
+	const mounted = () => {
+		const frame = createChatFrame({ top: document.createElement("p"), refresh: () => {} });
+		document.body.append(frame.root);
+		const field = frame.root.querySelector<HTMLElement>(".chat__field");
+		if (!field) throw new Error("no field");
+		return { frame, field };
+	};
+	const press = (target: Element) => {
+		const event = new Event("pointerdown", { bubbles: true, cancelable: true });
+		target.dispatchEvent(event);
+		return event.defaultPrevented;
+	};
+
+	it("holds the text and Send in one field, Send at its end", () => {
+		const { frame, field } = mounted();
+		expect(field.firstElementChild).toBe(frame.input);
+		expect(field.lastElementChild).toBe(frame.send);
+	});
+
+	it("keeps the keyboard up when Send is pressed, and puts the caret in the text for a press on its edge", () => {
+		const { frame, field } = mounted();
+		expect(press(frame.send)).toBe(true);
+		expect(press(field)).toBe(true);
+		expect(press(frame.input)).toBe(false);
+		field.click();
+		expect(document.activeElement).toBe(frame.input);
+	});
+
+	it("shows a hint over the field that the field names, and leaves nothing to read once hidden", () => {
+		const { frame } = mounted();
+		const hint = () => document.getElementById(frame.input.getAttribute("aria-describedby") ?? "");
+		expect(hint()?.hidden).toBe(true);
+		frame.showHint("Sends when the agent is free");
+		expect(hint()?.hidden).toBe(false);
+		expect(hint()?.textContent).toBe("Sends when the agent is free");
+		frame.showHint(undefined);
+		expect(hint()?.hidden).toBe(true);
+		expect(hint()?.textContent).toBe("");
+	});
+
+	it("gives each frame its own hint", () => {
+		const first = mounted().frame.input.getAttribute("aria-describedby");
+		const second = mounted().frame.input.getAttribute("aria-describedby");
+		expect(first).not.toBe(second);
 	});
 });
