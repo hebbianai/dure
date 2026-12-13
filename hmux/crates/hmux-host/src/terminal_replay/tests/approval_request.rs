@@ -12,6 +12,7 @@ fn request(summary: &str) -> AgentApprovalRequest {
         ],
         dialog: None,
         dialog_name: None,
+        whole: true,
     }
 }
 

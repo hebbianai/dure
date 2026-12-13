@@ -96,6 +96,7 @@ mod tests {
                 tool_name: "Bash".into(),
                 summary: "cargo test".into(),
                 choices: vec![AgentApprovalChoice::Approve, AgentApprovalChoice::Deny],
+                whole: true,
                 dialog: name.map(|name| AgentApprovalDialog {
                     name: name.into(),
                     drawing: None,

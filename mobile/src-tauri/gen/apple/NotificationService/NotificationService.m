@@ -7,9 +7,8 @@
 #import <Foundation/Foundation.h>
 #import <UserNotifications/UserNotifications.h>
 
-// The alert's whole JSON payload in; a JSON object with `title`, `body`, an
-// optional `subtitle` and `answered_elsewhere` out, or NULL to keep the alert
-// as it is.
+// The alert's whole JSON payload in; a JSON object with `title`, `body` and
+// optional `subtitle` and `category` out, or NULL to keep the alert as it is.
 extern char *dure_alert_text(const uint8_t *payload, size_t length);
 extern void dure_alert_text_free(char *text);
 
@@ -67,13 +66,15 @@ extern void dure_alert_text_free(char *text);
     NSString *title = text[@"title"];
     NSString *subtitle = text[@"subtitle"];
     NSString *body = text[@"body"];
+    NSString *category = text[@"category"];
     if (![title isKindOfClass:[NSString class]] || ![body isKindOfClass:[NSString class]]) return nil;
     UNMutableNotificationContent *content = [delivered mutableCopy];
     content.title = title;
     content.body = body;
     if ([subtitle isKindOfClass:[NSString class]]) content.subtitle = subtitle;
-    // The category carries the alert's Allow once and Deny.
-    if ([text[@"answered_elsewhere"] isEqual:@YES]) content.categoryIdentifier = @"";
+    // Which actions the new text allows: Allow once only beside a whole request,
+    // and none (an empty name) when the computer takes no answer to it.
+    if ([category isKindOfClass:[NSString class]]) content.categoryIdentifier = category;
     return content;
 }
 

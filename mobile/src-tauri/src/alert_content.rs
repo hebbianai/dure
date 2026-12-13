@@ -8,15 +8,26 @@
 //! channel the screen uses. Its catalog names the agent, its project and its
 //! pending approval, and its transcript carries a finished turn's answer.
 //! Anything missing, refused or late keeps the alert as the relay sent it.
+//!
+//! An alert offers Allow once only when it shows the whole request. The relay
+//! sends every approval alert with Deny alone. This module moves one to the
+//! category with Allow once when its text is the whole request
+//! ([`whole_request`]), and takes Deny away too when the computer takes no
+//! answer ([`category`]). `push::answer_from_alert` asks the same again when
+//! an action is pressed.
 
 use crate::{
+    alert_line::{first_line, request_line, whole_request},
     hub_store,
     push::{alerted_request, AlertActions},
     HubProbe, HubProbeSession,
 };
 use dure_hub_protocol::{
     hello::HubRequest,
-    push::{PushAlertContext, PushApproval, PushKind},
+    push::{
+        PushAlertContext, PushApproval, PushKind, PUSH_APPROVAL_CATEGORY,
+        PUSH_WHOLE_APPROVAL_CATEGORY,
+    },
 };
 use serde::Serialize;
 use std::path::Path;
@@ -32,14 +43,14 @@ pub struct AlertText {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub subtitle: Option<String>,
     pub body: String,
-    /// The approval it names takes no answer from here: the alert loses its
-    /// Allow once and Deny.
-    pub answered_elsewhere: bool,
+    /// The category whose actions this text allows, for an alert about an
+    /// approval. Any other alert keeps its own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub category: Option<&'static str>,
 }
 
-/// Longer details are cut here. It is the home card's bound for an answer's
-/// first line (`finalResponses.ts`); an alert shows a few lines anyway.
-const MAX_DETAIL_CHARS: usize = 280;
+/// The category of an alert with no actions: the system knows none by it.
+const NO_ACTIONS: &str = "";
 
 /// Past this, most of the extension's time is spent: a finished turn's
 /// answer is not asked for, so the name still lands before the system gives
@@ -57,7 +68,8 @@ pub fn read(payload: &[u8], root: &Path) -> Option<AlertText> {
     let generic = generic_body(payload)?;
     // A mirror never written by this version counts as generic, so a phone
     // that has not opened the app since the update shows nothing new.
-    if !AlertActions::load(&AlertActions::path_in(root))?.details() {
+    let actions = AlertActions::load(&AlertActions::path_in(root))?;
+    if !actions.details() {
         return None;
     }
     let entry = hub_store::load(&root.join(hub_store::HUB_STORE_FILE))
@@ -71,16 +83,13 @@ pub fn read(payload: &[u8], root: &Path) -> Option<AlertText> {
         .iter()
         .find(|row| row.session.session_id == session.as_str())?;
     let detail = match kind {
-        PushKind::Approval => approval_detail(row, context.approval.as_ref()),
+        PushKind::Approval => approval_detail(row, context.approval.as_ref(), actions.more()),
         PushKind::Done if row.conversation && started.elapsed() < ANSWER_BUDGET => {
             final_response(&entry, row).as_deref().and_then(answer_line)
         }
         PushKind::Done | PushKind::Input => None,
     };
-    Some(AlertText {
-        answered_elsewhere: answered_elsewhere(row, context.approval.as_ref()),
-        ..compose(&probe, row, generic, detail)?
-    })
+    compose(&probe, row, context.approval.as_ref(), generic, detail)
 }
 
 /// The relay's text, which says what happened in the phone's language.
@@ -91,11 +100,13 @@ fn generic_body(payload: &[u8]) -> Option<String> {
 }
 
 /// The agent's name and project over the relay's text, and what it asks or
-/// said when there is a `detail`. An agent with neither a name nor a
-/// project keeps the alert as it is.
+/// said when there is a `detail`. An alert about the approval `alerted` gets
+/// the actions that text allows ([`category`]). An agent with neither a name
+/// nor a project keeps the alert as it is.
 fn compose(
     probe: &HubProbe,
     row: &HubProbeSession,
+    alerted: Option<&PushApproval>,
     generic: String,
     detail: Option<String>,
 ) -> Option<AlertText> {
@@ -119,43 +130,54 @@ fn compose(
         (None, Some(project)) => project,
         (None, None) => return None,
     };
-    Some(match detail {
-        Some(body) => AlertText {
-            title,
-            subtitle: Some(generic),
-            body,
-            answered_elsewhere: false,
-        },
-        None => AlertText {
-            title,
-            subtitle: None,
-            body: generic,
-            answered_elsewhere: false,
-        },
+    let (subtitle, body) = match detail {
+        Some(detail) => (Some(generic), detail),
+        None => (None, generic),
+    };
+    let category = alerted.map(|approval| category(row, approval, &body));
+    Some(AlertText {
+        title,
+        subtitle,
+        body,
+        category,
     })
 }
 
-/// Whether the alert offers an answer the computer does not take now: its
-/// approval is another one's already, or is answered in the terminal.
-fn answered_elsewhere(row: &HubProbeSession, alerted: Option<&PushApproval>) -> bool {
-    alerted.is_some_and(|alerted| {
-        !alerted_request(row, alerted)
-            .is_some_and(|asked| asked.offers("approve") && asked.offers("deny"))
-    })
+/// The category whose actions an alert about the approval `alerted` gets when
+/// it says `body`: Allow once only beside the whole request, and no actions
+/// when the computer takes no answer now, because another approval is pending
+/// or this one is answered in the terminal.
+fn category(row: &HubProbeSession, alerted: &PushApproval, body: &str) -> &'static str {
+    let takes_an_answer = row.approval_answer
+        && alerted_request(row, alerted)
+            .is_some_and(|asked| asked.offers("approve") && asked.offers("deny"));
+    if !takes_an_answer {
+        NO_ACTIONS
+    } else if whole_request(row, alerted).as_deref() == Some(body) {
+        PUSH_WHOLE_APPROVAL_CATEGORY
+    } else {
+        PUSH_APPROVAL_CATEGORY
+    }
 }
 
 /// The tool and the first line of its input, for the approval the alert's
-/// Allow once and Deny answer. A newer approval than the alerted one is not
-/// shown: the alert's actions would not answer it.
-fn approval_detail(row: &HubProbeSession, alerted: Option<&PushApproval>) -> Option<String> {
+/// actions answer, and `more` under it when that is not the whole request. A
+/// newer approval than the alerted one is not shown: the alert's actions
+/// would not answer it.
+fn approval_detail(
+    row: &HubProbeSession,
+    alerted: Option<&PushApproval>,
+    more: &str,
+) -> Option<String> {
     let request = match alerted {
         Some(alerted) => alerted_request(row, alerted)?,
         None => &row.presentation.as_ref()?.approval.as_ref()?.request,
     };
-    let tool = first_line(&request.tool_name)?;
-    Some(match request.summary.as_deref().and_then(first_line) {
-        Some(input) => clip(&format!("{tool}: {input}")),
-        None => tool,
+    let (line, whole) = request_line(request)?;
+    Some(if whole || more.is_empty() {
+        line
+    } else {
+        format!("{line}\n{more}")
     })
 }
 
@@ -181,34 +203,6 @@ fn final_response(entry: &hub_store::HubEntry, row: &HubProbeSession) -> Option<
         .final_response
 }
 
-/// A character an alert can show. Controls and the invisible characters
-/// that reorder or hide text are dropped, so an alert cannot show a request
-/// other than the one its Allow once answers.
-fn shown(character: char) -> bool {
-    !character.is_control()
-        && !matches!(
-            character,
-            '\u{200B}'..='\u{200F}'
-                | '\u{202A}'..='\u{202E}'
-                | '\u{2060}'..='\u{2064}'
-                | '\u{2066}'..='\u{2069}'
-                | '\u{FEFF}'
-        )
-}
-
-/// The first line with text in it, its whitespace collapsed, cut to
-/// [`MAX_DETAIL_CHARS`].
-fn first_line(text: &str) -> Option<String> {
-    text.lines().find_map(|line| {
-        let words: Vec<String> = line
-            .split_whitespace()
-            .map(|word| word.chars().filter(|&character| shown(character)).collect())
-            .filter(|word: &String| !word.is_empty())
-            .collect();
-        (!words.is_empty()).then(|| clip(&words.join(" ")))
-    })
-}
-
 /// An answer's first line without the Markdown that only formats it: a
 /// heading, quote or list marker, emphasis and code ticks. A code fence is
 /// not a line of the answer.
@@ -229,14 +223,6 @@ fn answer_line(text: &str) -> Option<String> {
             }
             first_line(&line.replace("**", "").replace("__", "").replace('`', ""))
         })
-}
-
-fn clip(text: &str) -> String {
-    if text.chars().count() <= MAX_DETAIL_CHARS {
-        return text.to_string();
-    }
-    let kept: String = text.chars().take(MAX_DETAIL_CHARS - 1).collect();
-    format!("{}…", kept.trim_end())
 }
 
 /// The notification service extension's one call (`NotificationService.m`),
@@ -348,6 +334,7 @@ mod tests {
                     summary: summary.map(str::to_string),
                     choices: vec!["approve".into(), "deny".into()],
                     dialog_name: Some("approve Bash: npm test".into()),
+                    whole: true,
                 },
             }),
             ..SessionPresentation::default()
@@ -369,12 +356,13 @@ mod tests {
             pending("attention-3", "Bash", Some("npm test\n  -- --watch=false")),
         )]);
         let row = &probe.sessions[0];
-        let detail = approval_detail(row, Some(&alerted("attention-3")));
+        let detail = approval_detail(row, Some(&alerted("attention-3")), "");
         assert_eq!(detail.as_deref(), Some("Bash: npm test"));
         assert_eq!(
             compose(
                 &probe,
                 row,
+                None,
                 "An agent is waiting for your approval.".into(),
                 detail
             ),
@@ -382,11 +370,14 @@ mod tests {
                 title: "Fix the login · dure".into(),
                 subtitle: Some("An agent is waiting for your approval.".into()),
                 body: "Bash: npm test".into(),
-                answered_elsewhere: false,
+                category: None,
             })
         );
-        // A newer approval than the alerted one is not what its Allow once answers.
-        assert_eq!(approval_detail(row, Some(&alerted("attention-4"))), None);
+        // A newer approval than the alerted one is not what its actions answer.
+        assert_eq!(
+            approval_detail(row, Some(&alerted("attention-4")), MORE),
+            None
+        );
         // Nor is one of the agent's next terminal, whose ids begin anew.
         let mut next = self::probe(vec![entry(
             "managed_1",
@@ -395,48 +386,130 @@ mod tests {
         )]);
         next.sessions[0].session.terminal_epoch = "8".into();
         let next = &next.sessions[0];
-        assert_eq!(approval_detail(next, Some(&alerted("attention-3"))), None);
-        assert!(answered_elsewhere(next, Some(&alerted("attention-3"))));
+        assert_eq!(
+            approval_detail(next, Some(&alerted("attention-3")), MORE),
+            None
+        );
         // An alert that offers no answer shows what the agent waits on.
         assert_eq!(
-            approval_detail(row, None).as_deref(),
+            approval_detail(row, None, "").as_deref(),
             Some("Bash: npm test")
         );
     }
 
-    /// The alert keeps Allow once and Deny only for a request the computer
-    /// takes an answer to now. One older than the request's dialog says
-    /// nothing of it.
+    const MORE: &str = "There is more.";
+
+    /// What an alert about `alerted` says of `presentation`'s approval, and
+    /// the category that gives it its actions.
+    fn said(
+        presentation: SessionPresentation,
+        alerted: &PushApproval,
+        answers: bool,
+    ) -> (String, &'static str) {
+        let mut entry = entry("managed_1", Some("Fix the login"), presentation);
+        entry.approval_answer = answers;
+        let probe = probe(vec![entry]);
+        let row = &probe.sessions[0];
+        let detail = approval_detail(row, Some(alerted), MORE);
+        let text = compose(&probe, row, Some(alerted), "x".into(), detail).unwrap();
+        (text.body, text.category.unwrap())
+    }
+
+    #[test]
+    fn an_approval_alert_offers_allow_once_only_with_the_whole_request() {
+        let about = alerted("attention-3");
+        assert_eq!(
+            said(
+                pending("attention-3", "Bash", Some("npm test")),
+                &about,
+                true
+            ),
+            ("Bash: npm test".into(), PUSH_WHOLE_APPROVAL_CATEGORY)
+        );
+        // More than one line: the first, that there is more, and Deny alone.
+        assert_eq!(
+            said(
+                pending("attention-3", "Bash", Some("npm test\ncurl example.test")),
+                &about,
+                true
+            ),
+            (format!("Bash: npm test\n{MORE}"), PUSH_APPROVAL_CATEGORY)
+        );
+        // A tool whose input the computer did not say.
+        assert_eq!(
+            said(pending("attention-3", "Bash", None), &about, true),
+            (format!("Bash\n{MORE}"), PUSH_APPROVAL_CATEGORY)
+        );
+        // An input the computer says is not all of it, such as a file's path.
+        let mut path = pending("attention-3", "Write", Some("/tmp/a"));
+        path.approval.as_mut().unwrap().request.whole = false;
+        assert_eq!(
+            said(path, &about, true),
+            (format!("Write: /tmp/a\n{MORE}"), PUSH_APPROVAL_CATEGORY)
+        );
+    }
+
+    /// The extension reads these names (`NotificationService.m`).
+    #[test]
+    fn the_extension_gets_the_category_only_when_the_text_decides_it() {
+        let text = |category| AlertText {
+            title: "Fix the login".into(),
+            subtitle: None,
+            body: "Bash: npm test".into(),
+            category,
+        };
+        assert_eq!(
+            serde_json::to_value(text(Some(PUSH_WHOLE_APPROVAL_CATEGORY))).unwrap(),
+            serde_json::json!({
+                "title": "Fix the login", "body": "Bash: npm test",
+                "category": "dure.request.whole",
+            })
+        );
+        let none = serde_json::to_value(text(Some(NO_ACTIONS))).unwrap();
+        assert_eq!(none["category"], "");
+        assert_eq!(
+            serde_json::to_value(text(None)).unwrap(),
+            serde_json::json!({ "title": "Fix the login", "body": "Bash: npm test" })
+        );
+    }
+
+    /// An alert has actions only for a request the computer takes an answer to
+    /// now. One older than the request's dialog says nothing of it.
     #[test]
     fn an_alert_offers_only_an_answer_the_computer_takes() {
+        let about = alerted("attention-3");
         let asks = |change: fn(&mut SessionApprovalRequest)| {
             let mut presentation = pending("attention-3", "Bash", Some("npm test"));
             change(&mut presentation.approval.as_mut().unwrap().request);
-            probe(vec![entry("managed_1", None, presentation)])
+            presentation
         };
-        let here = asks(|_| ());
-        let elsewhere = asks(|asked| asked.dialog_name = None);
-        let without_deny = asks(|asked| asked.choices.truncate(1));
-        let gone = probe(vec![entry(
-            "managed_1",
-            None,
-            SessionPresentation::default(),
-        )]);
-        for (probe, alerted, taken) in [
-            (&here, "attention-3", true),
-            (&here, "attention-4", false),
-            (&elsewhere, "attention-3", false),
-            (&without_deny, "attention-3", false),
-            (&gone, "attention-3", false),
+        // The request in the terminal alone, or offered with no way to refuse:
+        // still said, with no action beside it.
+        for change in [
+            (|asked| asked.dialog_name = None) as fn(&mut SessionApprovalRequest),
+            |asked| asked.choices.truncate(1),
+            |asked| asked.choices.clear(),
         ] {
-            let alerted = self::alerted(alerted);
             assert_eq!(
-                answered_elsewhere(&probe.sessions[0], Some(&alerted)),
-                !taken,
-                "{alerted:?}"
+                said(asks(change), &about, true),
+                ("Bash: npm test".into(), NO_ACTIONS)
             );
         }
-        assert!(!answered_elsewhere(&elsewhere.sessions[0], None));
+        // A computer that answers no approvals of this agent.
+        assert_eq!(said(asks(|_| ()), &about, false).1, NO_ACTIONS);
+        // Another approval than the alerted one, one of an earlier process of
+        // the agent, or none: the service's own words.
+        let earlier = PushApproval {
+            terminal_epoch: "6".to_string().try_into().unwrap(),
+            ..alerted("attention-3")
+        };
+        for (presentation, alerted) in [
+            (asks(|_| ()), &alerted("attention-4")),
+            (asks(|_| ()), &earlier),
+            (SessionPresentation::default(), &about),
+        ] {
+            assert_eq!(said(presentation, alerted, true), ("x".into(), NO_ACTIONS));
+        }
     }
 
     #[test]
@@ -449,6 +522,7 @@ mod tests {
         let text = compose(
             &probe,
             &probe.sessions[0],
+            None,
             "An agent finished its turn.".into(),
             None,
         );
@@ -458,27 +532,15 @@ mod tests {
                 title: "Fix the login".into(),
                 subtitle: None,
                 body: "An agent finished its turn.".into(),
-                answered_elsewhere: false,
+                category: None,
             })
         );
-        assert_eq!(approval_detail(&probe.sessions[0], None), None);
+        assert_eq!(approval_detail(&probe.sessions[0], None, MORE), None);
         // No desktop title: the agent's Hmux name, as home lists it.
         assert_eq!(
-            compose(&probe, &probe.sessions[1], "x".into(), None).map(|text| text.title),
+            compose(&probe, &probe.sessions[1], None, "x".into(), None).map(|text| text.title),
             Some("hmux-name".into())
         );
-    }
-
-    #[test]
-    fn shown_text_is_one_bounded_line_without_controls_or_reordering_characters() {
-        assert_eq!(
-            first_line("\n  \n\trm -rf\u{202E}gpj.exe\u{200B} build  \nnext").as_deref(),
-            Some("rm -rfgpj.exe build")
-        );
-        assert_eq!(first_line(" \n\u{200B}\n"), None);
-        let long = first_line(&"word ".repeat(100)).unwrap();
-        assert_eq!(long.chars().count(), MAX_DETAIL_CHARS);
-        assert!(long.ends_with('…'));
     }
 
     #[test]
