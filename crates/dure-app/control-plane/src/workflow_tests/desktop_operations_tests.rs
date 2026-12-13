@@ -16,7 +16,8 @@ async fn this_backend_has_every_operation_the_desktop_sends() {
     for (sender, operations) in list {
         for (operation, capability) in operations {
             let name = format!("{sender}: {operation}");
-            let mut request = orchestration_backend_request(&state, &name, "", Value::Null);
+            let mut request =
+                orchestration_backend_request(&state, &format!("desktop-{sent}"), "", Value::Null);
             request.operation = operation;
             request.expected.required_capabilities = vec![capability];
             request.body = json!({});
@@ -27,12 +28,15 @@ async fn this_backend_has_every_operation_the_desktop_sends() {
             .await
             .unwrap_or_else(|_| panic!("{name} did not answer"));
             if let Err(error) = answer {
-                let unknown = [
+                // The last one would mean that nothing was asked of the
+                // operation: each has a refusal of its own for such a body.
+                let not_asked = [
                     "backend_operation_unsupported",
                     "backend_expectation_mismatch",
+                    "backend_request_invalid",
                 ];
                 assert!(
-                    !unknown.contains(&error.code.as_str()),
+                    !not_asked.contains(&error.code.as_str()),
                     "{name}: {}",
                     error.code
                 );
