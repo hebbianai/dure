@@ -20,6 +20,7 @@ import { useChatInputLatency } from "@/components/agents/chat/useChatInputLatenc
 import { useAgentLaunchControlsPresentation } from "@/components/agents/useAgentToolbarControls";
 import { Button } from "@/components/ui/button";
 import { IconButton } from "@/components/ui/icon-button";
+import { TextShimmer } from "@/components/ui/text-shimmer";
 import { ToolbarControl } from "@/components/ui/toolbar-control";
 import { usePaneInputFocus } from "@/components/workspace/usePaneInputFocus";
 import type { AgentRuntimeLaunchSelectionView } from "@/lib/agents/agentRuntimeLaunchSelection";
@@ -676,11 +677,12 @@ export function ChatComposer({
 						/>
 					)}
 					{replacementInFlight && launch && (
-						<span
-							className={`${shimmer ? "chat-shimmer " : ""}min-w-0 truncate pl-1 text-[0.85em]`}
+						<TextShimmer
+							active={shimmer}
+							className="min-w-0 truncate pl-1 text-[0.85em]"
 						>
 							{t("agents.chat.switching")}
-						</span>
+						</TextShimmer>
 					)}
 					<AgentSlackShare
 						key={`${session.draftIdentity.backendProfileId}:${session.draftIdentity.agentId}:${session.draftIdentity.interactionSessionId}`}
