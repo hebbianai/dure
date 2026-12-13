@@ -613,6 +613,9 @@ async function offAndOnAgain(host, member) {
   await member.click(button("Try again"), "Try again on the message kept");
   await host.waitFor(containing("written while Ada was off"), "what Zoe wrote meanwhile");
   await member.gone(containing("Not sent yet"), "that Zoe's message isn't sent");
+  // Zoe sees it in the conversation right away: her app has waited longer and
+  // longer for Ada's computer by now, and doesn't wait that out.
+  await member.waitFor(containing("written while Ada was off"), "Zoe's message in the conversation", 3_000);
   await both("host-on-again", [host, member]);
 
   // A member hosts nothing, so there is nobody to ask for.
