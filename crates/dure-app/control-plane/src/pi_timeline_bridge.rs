@@ -239,7 +239,16 @@ impl<S: AgentTimelineStore + 'static> PiTimelineBridge<S> {
         };
         let mut history = project(&entries, &projection.anchors, newest)?;
         let meets_timeline = self.journal.holds_any(&history.items).await;
-        let items = history.take_items(meets_timeline, projection.holds_turns)?;
+        let mut items = history.take_items(meets_timeline, projection.holds_turns)?;
+        // A compaction before rows the timeline holds was stored by a version
+        // that left compactions out. Appended now, it would follow them.
+        if let Some(held) = self.journal.newest_held(&items).await {
+            let mut index = 0;
+            items.retain(|item| {
+                index += 1;
+                index > held + 1 || !is_conversation_summary(item)
+            });
+        }
         projection.holds_turns |= items.iter().any(|item| item.turn_id.is_some());
         self.journal.append_once(items).await?;
         if newest != NewestTurn::Running {

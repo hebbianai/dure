@@ -459,3 +459,90 @@ async fn a_stopped_turn_an_earlier_version_recorded_does_not_end_twice() {
         ["TurnStarted", "TurnFailed"]
     );
 }
+
+/// Each row in timeline order, as its turn and what it is.
+fn rows(page: &AgentTimelinePageV1) -> Vec<String> {
+    page.rows
+        .iter()
+        .map(|row| {
+            let turn = row.item.turn_id.as_ref().map_or("-", |turn| turn.as_str());
+            let what = match &row.item.body {
+                AgentTimelineItemBodyV1::Lifecycle { state, .. } => format!("{state:?}"),
+                AgentTimelineItemBodyV1::ProviderEvidence { kind, .. } => kind.clone(),
+                AgentTimelineItemBodyV1::Message { role, .. } => format!("{role:?}"),
+                other => format!("{other:?}"),
+            };
+            format!("{turn} | {what}")
+        })
+        .collect()
+}
+
+fn compaction(id: &str, parent: &Value) -> Value {
+    json!({"type":"compaction","id":id,"parentId":parent,"timestamp":"1970-01-01T00:00:01.500Z",
+        "summary":"## Goal","firstKeptEntryId":"entry-0","tokensBefore":1})
+}
+
+/// A timeline an earlier version stored left Pi's compactions out. When the
+/// runtime attaches again and reads them, one before rows the timeline holds
+/// is not appended after them; a later one is.
+#[tokio::test]
+async fn a_compaction_stored_before_is_not_appended_after_newer_turns() {
+    let (_temporary, service, binding, pi, bridge) = attached().await;
+    pi.session().prompt();
+    pi.session().answer("stop");
+    {
+        let mut session = pi.session();
+        let parent = session.entries.last().unwrap()["id"].clone();
+        // An entry the earlier version skipped as it skipped compactions.
+        let mut skipped = compaction("compaction-0", &parent);
+        skipped["type"] = json!("custom");
+        session.entries.push(skipped);
+    }
+    pi.session().prompt();
+    pi.session().answer("stop");
+    pi.session().running = false;
+    sync(&bridge).await;
+    let stored = rows(&newest_page(&service, &binding).await);
+
+    pi.session().entries[2]["type"] = json!("compaction");
+    {
+        let mut projection = bridge.projection.lock().await;
+        projection.entries = None;
+        projection.holds_turns = true;
+    }
+    sync(&bridge).await;
+    assert_eq!(rows(&newest_page(&service, &binding).await), stored);
+
+    {
+        let mut session = pi.session();
+        let parent = session.entries.last().unwrap()["id"].clone();
+        session.entries.push(compaction("compaction-1", &parent));
+    }
+    sync(&bridge).await;
+    let after = rows(&newest_page(&service, &binding).await);
+    assert_eq!(after.len(), stored.len() + 1);
+    assert_eq!(after.last().unwrap(), "- | conversation_summary");
+}
+
+/// A turn a tool ended has no answer that stopped it. A compaction after it
+/// follows the turn's end too.
+#[tokio::test]
+async fn a_compaction_after_a_turn_a_tool_ended_is_in_no_turn() {
+    let (_temporary, service, binding, pi, bridge) = attached().await;
+    send(&service, &binding, &bridge, 1).await.unwrap();
+    pi.session().use_tool();
+    pi.session().running = false;
+    sync(&bridge).await;
+    {
+        let mut session = pi.session();
+        let parent = session.entries.last().unwrap()["id"].clone();
+        session.entries.push(compaction("compaction-0", &parent));
+    }
+    sync(&bridge).await;
+    let rows = rows(&newest_page(&service, &binding).await);
+    assert_eq!(
+        rows.last().unwrap(),
+        "- | conversation_summary",
+        "{rows:#?}"
+    );
+}

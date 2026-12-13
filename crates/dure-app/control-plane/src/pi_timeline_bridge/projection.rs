@@ -222,9 +222,17 @@ pub(super) fn project(
     for (index, entry) in selected.iter().enumerate() {
         let id = field(entry, "id")?;
         if entry.get("type").and_then(Value::as_str) == Some("compaction") {
-            let running = context
-                .as_ref()
-                .filter(|turn| !completed.contains(&turn.client_message_id));
+            // Pi goes on with the turn after a compaction for an answer the
+            // model's context cut off; any other follows the turn's end.
+            let cut_off = index.checked_sub(1).is_some_and(|before| {
+                matches!(
+                    selected[before]
+                        .pointer("/message/stopReason")
+                        .and_then(Value::as_str),
+                    Some("error" | "length")
+                )
+            });
+            let running = context.as_ref().filter(|_| cut_off);
             items.push(conversation_summary(id, entry, running, last_at)?);
         }
         if entry.get("type").and_then(Value::as_str) == Some("message") {
@@ -352,6 +360,12 @@ pub(super) fn project(
         omits_older: before.is_some(),
         window_start,
     })
+}
+
+/// Whether `item` is the row of a compaction.
+pub(super) fn is_conversation_summary(item: &AgentTimelineItemDraftV1) -> bool {
+    matches!(&item.body, AgentTimelineItemBodyV1::ProviderEvidence { kind, .. }
+        if kind == AGENT_CONVERSATION_SUMMARY_EVIDENCE_KIND_V1)
 }
 
 /// A compaction of the conversation, which Pi records with the summary it

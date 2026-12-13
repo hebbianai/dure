@@ -123,6 +123,14 @@ impl<S: AgentTimelineStore + 'static> ProviderTimelineJournal<S> {
             .any(|item| position.rows.contains(&item.item_id))
     }
 
+    /// The index of the last of `items` the timeline holds.
+    pub(crate) async fn newest_held(&self, items: &[AgentTimelineItemDraftV1]) -> Option<usize> {
+        let position = self.position.lock().await;
+        items
+            .iter()
+            .rposition(|item| position.rows.contains(&item.item_id))
+    }
+
     pub(crate) async fn append_once(
         &self,
         items: Vec<AgentTimelineItemDraftV1>,
