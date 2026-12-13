@@ -21,33 +21,31 @@ const MAX_TEXT_BYTES = 16 * 1024;
 const AGENT = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,63}$/;
 const CLIENT_ID = /^[a-z0-9-]{16,64}$/;
 
-/** The flags that make a send `--to-client`, read before the shared option
- * parser: `--to-client AGENT` and `--client ID`. `toClient` is undefined when
- * the send is an ordinary one. */
+/** A send `--to-client` starts with it: `dure send --to-client AGENT
+ * [--client ID] <text...>`. Any other send is left exactly as it was, so a
+ * message's own words may still say `--client` or `--to-client`. `toClient`
+ * is undefined for an ordinary send. */
 export function extractToClient(args) {
+  if (args[0] !== "--to-client") return { toClient: undefined, clientId: undefined, remaining: args };
+  const toClient = args[1];
+  if (!toClient || toClient.startsWith("-")) throw new Error("--to-client requires an agent name or Agent ID");
   const remaining = [];
-  const values = {};
-  for (let index = 0; index < args.length; index += 1) {
+  let clientId;
+  for (let index = 2; index < args.length; index += 1) {
     const argument = args[index];
     if (argument === "--") {
       remaining.push(...args.slice(index));
       break;
     }
-    if (argument !== "--to-client" && argument !== "--client") {
+    if (argument !== "--client") {
       remaining.push(argument);
       continue;
     }
-    if (values[argument] !== undefined) throw new Error(`Choose ${argument} once`);
-    const value = args[++index];
-    if (!value || value.startsWith("-")) {
-      throw new Error(argument === "--to-client" ? "--to-client requires an agent name or Agent ID" : "--client requires a computer ID");
-    }
-    values[argument] = value;
+    if (clientId !== undefined) throw new Error("Choose --client once");
+    clientId = args[++index];
+    if (!clientId || clientId.startsWith("-")) throw new Error("--client requires a computer ID");
   }
-  if (values["--client"] !== undefined && values["--to-client"] === undefined) {
-    throw new Error("--client applies only with --to-client");
-  }
-  return { toClient: values["--to-client"], clientId: values["--client"], remaining };
+  return { toClient, clientId, remaining };
 }
 
 function refusal(message, code) {

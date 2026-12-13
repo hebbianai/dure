@@ -21,9 +21,12 @@ describe("dure send --to-client flags", () => {
   it("reads the agent and computer before the shared parser and leaves the rest", () => {
     expect(extractToClient(["--to-client", "claude-1", "--client", "computer-0123456789", "hi", "--", "--to-client"]))
       .toEqual({ toClient: "claude-1", clientId: "computer-0123456789", remaining: ["hi", "--", "--to-client"] });
-    expect(extractToClient(["lead", "hi"])).toEqual({ toClient: undefined, clientId: undefined, remaining: ["lead", "hi"] });
+    // An ordinary send keeps every word, flags its text names included.
+    for (const args of [["lead", "hi"], ["lead", "pass", "--client", "x"], ["lead", "use", "--to-client", "claude-1"]]) {
+      expect(extractToClient(args)).toEqual({ toClient: undefined, clientId: undefined, remaining: args });
+    }
     expect(() => extractToClient(["--to-client"])).toThrow(/requires an agent/);
-    expect(() => extractToClient(["--client", "computer-0123456789", "lead", "hi"])).toThrow(/only with --to-client/);
+    expect(() => extractToClient(["--to-client", "claude-1", "--client"])).toThrow(/requires a computer ID/);
   });
 });
 

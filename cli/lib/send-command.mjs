@@ -111,8 +111,8 @@ code and keeps no tracking file, and can be sent again. Any other outcome stays 
 since a backend that did not answer may still store the message; read its state with
 'dure wait --message <receiptPath> --timeout 0' and do not resend.
 Terminal receipts prove bytes were written to the PTY, not provider acceptance.
---to-client leaves a plain-text message (up to 16 KiB) for an agent on a computer that
-uses this backend, named as on that computer (an Agent ID or a name). It waits in this
+--to-client, as the first option, leaves a plain-text message (up to 16 KiB) for an agent
+on a computer that uses this backend, named as on that computer (an Agent ID or a name). It waits in this
 backend until that computer reads it over the backend profile it holds and puts it in its
 agent's inbox. That computer takes messages only after the person turned them on for this
 host there; until then nothing is kept. The backend names the sending agent itself, from
