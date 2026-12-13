@@ -16,6 +16,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use dure_team::host::{Answer, Hello, Query, Refusal};
 use dure_team::id::{OrgId, PrincipalId};
@@ -33,6 +34,7 @@ use super::lock;
 use super::management::SealedState;
 use super::reading::heard;
 use super::record::{Chain, Joined, Kept, Note, Progress};
+use super::went_back::{start_delay, Compared, Decided, Restored, Sending};
 
 /// The most entries asked for at a time (D0 9.5 bounds the page).
 const PAGE: usize = 50;
@@ -60,6 +62,104 @@ pub(super) struct Followed {
     /// The certificates of devices that a page lacked were asked for again
     /// in this process.
     asked_devices: bool,
+    /// The log this app kept, as it was before a host that went back was
+    /// followed in memory: what that host's log is compared with.
+    own: Option<KeptLog>,
+    /// What the newest decision about a host that went back gives it back.
+    sending: Option<Sending>,
+    /// What the person is told about it.
+    restored: Option<Restored>,
+    /// How many decisions were made in this process: one sending stops when
+    /// a later decision replaced its own.
+    decisions: u64,
+}
+
+impl Followed {
+    /// What the newest decision still gives the host back.
+    pub(super) fn sending(&self) -> Option<&Sending> {
+        self.sending.as_ref()
+    }
+
+    /// The decision that sends now, or none.
+    pub(super) fn decision(&self) -> u64 {
+        self.sending.as_ref().map_or(0, |sending| sending.decision)
+    }
+
+    /// The host has the entries of `decision` through `through` now; or,
+    /// without one, it took another way, and nothing more of it goes.
+    pub(super) fn sent_or_stopped(&mut self, decision: u64, through: Option<u64>) {
+        let Some(sending) = self.sending.as_mut().filter(|s| s.decision == decision) else {
+            return;
+        };
+        match through {
+            Some(seq) => {
+                while sending
+                    .entries
+                    .front()
+                    .is_some_and(|(entry, _)| entry.statement.seq <= seq)
+                {
+                    sending.entries.pop_front();
+                }
+            }
+            None => sending.entries.clear(),
+        }
+    }
+
+    /// Takes what a reading decided about a host that went back.
+    fn decided(&mut self, decided: Decided, start: impl FnOnce() -> Instant) {
+        match decided {
+            Decided::Nothing => {
+                self.sending = None;
+                self.restored = None;
+            }
+            Decided::Broken => {}
+            Decided::CannotTell => {
+                self.sending = None;
+                self.restored = Some(Restored {
+                    cannot_tell: true,
+                    ..Restored::default()
+                });
+            }
+            Decided::Parted(restored) => {
+                self.sending = None;
+                self.restored = Some(restored);
+            }
+            Decided::Send(entries) => {
+                // The same ending as the decision that sends now: it goes on
+                // as it was, from where it is.
+                let same = self.sending.as_ref().is_some_and(|sending| {
+                    sending.entries.back().map(|(entry, _)| entry)
+                        == entries.last().map(|(entry, _)| entry)
+                });
+                match same {
+                    true => {
+                        if let Some(sending) = self.sending.as_mut() {
+                            sending.entries = entries.into();
+                        }
+                    }
+                    false => {
+                        self.decisions += 1;
+                        self.sending = Some(Sending {
+                            decision: self.decisions,
+                            entries: entries.into(),
+                            not_before: start(),
+                        });
+                    }
+                }
+                self.restored = Some(Restored {
+                    sending: true,
+                    ..Restored::default()
+                });
+            }
+        }
+    }
+
+    /// The host is not behind: nothing went back, or all of it is back.
+    fn caught_up(&mut self) {
+        self.own = None;
+        self.sending = None;
+        self.restored = None;
+    }
 }
 
 /// Someone the followed log let in, as the app shows them.
@@ -192,7 +292,7 @@ struct Pages {
 }
 
 /// Someone the log let in, by their id and key.
-type LetIn = (PrincipalId, PublicKey);
+pub(super) type LetIn = (PrincipalId, PublicKey);
 
 /// Where a reading keeps the entries it took, and whose devices'
 /// certificates it takes when they come again with entries the log holds.
@@ -297,6 +397,7 @@ impl DeviceClient {
             log,
             kept: chain,
             asked_devices,
+            own,
             ..
         } = &mut *followed;
         let keeping = Keeping {
@@ -307,6 +408,7 @@ impl DeviceClient {
             check,
             ..Asking::default()
         };
+        let mut decided = None;
         let mut read = self.read_on(kept, &keys, log, Some(keeping), asking)?;
         // Asked for once a check came back, not by one that failed.
         *asked_devices |= checking;
@@ -329,6 +431,27 @@ impl DeviceClient {
                 ..Asking::default()
             };
             let again = self.read_on(kept, &keys, &mut theirs, Some(keeping), asking)?;
+            // What the host's log is to the one this app kept, before it is
+            // followed in memory (D0 4.1 rule 4).
+            let own = own.get_or_insert_with(|| chain.body.clone());
+            let current = self.current_record(kept)?;
+            let progress = &current.joined().progress;
+            let me = PersonRef {
+                principal: joined.principal.clone(),
+                person_key: joined.person_key,
+            };
+            let compared = Compared {
+                organization: &joined.organization,
+                root_key: &joined.root_key,
+                keys: &keys,
+                me: &me,
+                seen: &progress.seen,
+                followed_to: progress.head,
+                own,
+                theirs: &their_entries.entries,
+                beside: &again.beside,
+            };
+            decided = Some(compared.decide());
             chain.body.replace_with(their_entries);
             *log = theirs;
             read.key_use = heard(read.key_use, again.key_use);
@@ -498,6 +621,17 @@ impl DeviceClient {
         let head = followed.log.head().seq;
         let read_through = read.broken.is_none() && !behind && !conflict;
         followed.read_through |= read_through;
+        // A host that went back: what this reading decided goes on to be
+        // sent and told; one that is no longer behind needs nothing more.
+        match decided {
+            Some(decided) => {
+                let host_head = followed.log.head();
+                let delay = start_delay(&joined.device_key, &joined.organization, host_head);
+                followed.decided(decided, || Instant::now() + delay);
+            }
+            None if !behind => followed.caught_up(),
+            None => {}
+        }
         // A log read again may end sooner; it keeps only its own entries.
         followed.kept.body.keep_through(head);
         let key_use = read.key_use;
@@ -941,6 +1075,10 @@ impl DeviceClient {
             began_with: joined.progress.seen.clone(),
             read_through: false,
             asked_devices: false,
+            own: None,
+            sending: None,
+            restored: None,
+            decisions: 0,
         }));
         logs.insert(kept.id().to_owned(), Arc::clone(&followed));
         Ok(followed)
@@ -1015,7 +1153,7 @@ impl DeviceClient {
 }
 
 /// Who `entry` let in, when it let anyone in.
-fn let_in(entry: &LogEntry) -> Option<LetIn> {
+pub(super) fn let_in(entry: &LogEntry) -> Option<LetIn> {
     match &entry.statement.change {
         Change::Member { member, .. } => Some((member.principal.clone(), member.person_key)),
         _ => None,
@@ -1024,7 +1162,7 @@ fn let_in(entry: &LogEntry) -> Option<LetIn> {
 
 /// Whether `device` is the certificate of a device of `person`'s: in their
 /// name, and signed with their key.
-fn certifies(
+pub(super) fn certifies(
     organization: &OrgId,
     keys: &OrganizationKeys,
     person: &LetIn,

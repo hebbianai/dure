@@ -19,7 +19,7 @@ use super::chained::Body;
 use super::record::Chain;
 
 /// The log as its chain keeps it.
-#[derive(Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub(super) struct KeptLog {
     /// Its entries, in order from entry 1.
     pub(super) entries: Vec<LogEntry>,

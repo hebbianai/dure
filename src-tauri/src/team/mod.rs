@@ -31,8 +31,11 @@ mod reading;
 mod record;
 mod seal;
 #[cfg(test)]
+mod log_host;
+#[cfg(test)]
 mod test_host;
 mod watch;
+mod went_back;
 
 pub use client::{Answered, ClientError, DeviceClient};
 pub use command::Attested;
