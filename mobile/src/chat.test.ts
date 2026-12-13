@@ -517,9 +517,16 @@ describe("a sent prompt", () => {
         ],
       }),
     );
-    expect(sentPicturePaths(sent, after)).toEqual([saved]);
-    expect(sentPicturePaths(sentPrompt("look", before, 2), after)).toBeUndefined();
-    expect(sentPicturePaths(sentPrompt("other", before, 2, "idle", [picture]), after)).toBeUndefined();
+    // Two more messages with its words than when it was sent: which one is its own cannot be told.
+    expect(sentPicturePaths(sent, after)).toBeUndefined();
+    const one = shown(
+      transcriptAnswer({ entries: [...before.entries, { role: "user", text: buildPromptWithAttachments("look", [saved]) }] }),
+    );
+    expect(sentPicturePaths(sent, one)).toEqual([saved]);
+    expect(sentPicturePaths(sentPrompt("look", before, 2), one)).toBeUndefined();
+    expect(sentPicturePaths(sentPrompt("other", before, 2, "idle", [picture]), one)).toBeUndefined();
+    // Settled by its turn, from a read that was behind when it was sent: no message is named.
+    expect(sentPicturePaths(sentPrompt("look", before, 5, "idle", [picture]), one)).toBeUndefined();
   });
 
   it("remembers that it was written during a turn", () => {

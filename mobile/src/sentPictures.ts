@@ -8,26 +8,31 @@
 import type { ChatFile } from "./chat";
 import type { PromptPicture } from "./promptPictures";
 
-/** The most pictures held: the last few messages' worth. */
-const MAX_HELD = 30;
+/** The most held, in base64 characters: the last few messages' worth, however large each is. */
+const MAX_HELD_CHARACTERS = 64 * 1024 * 1024;
 
 /** By path, oldest first. */
 const held = new Map<string, PromptPicture>();
+let heldCharacters = 0;
 
-/** Hold a sent message's pictures by the paths the computer saved them at, in order. */
+/**
+ * Hold a sent message's pictures by the paths the computer saved them at, in
+ * order. A path already held keeps its picture: a path names one file.
+ */
 export function holdSentPictures(
   paths: readonly string[] | undefined,
   pictures: readonly PromptPicture[] | undefined,
 ): void {
   paths?.forEach((path, index) => {
     const picture = pictures?.[index];
-    if (!picture) return;
-    held.delete(path);
+    if (!picture || held.has(path)) return;
     held.set(path, picture);
+    heldCharacters += picture.dataB64.length;
   });
-  for (const oldest of held.keys()) {
-    if (held.size <= MAX_HELD) break;
-    held.delete(oldest);
+  for (const [path, picture] of held) {
+    if (heldCharacters <= MAX_HELD_CHARACTERS) break;
+    held.delete(path);
+    heldCharacters -= picture.dataB64.length;
   }
 }
 

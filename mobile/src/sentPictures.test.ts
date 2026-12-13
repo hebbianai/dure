@@ -16,9 +16,16 @@ describe("the pictures this phone sent", () => {
     expect(heldPictures([file("/b/0-image.png")]).pictures).toEqual([]);
   });
 
-  it("lets the oldest go past thirty", () => {
-    for (let index = 0; index < 31; index += 1) holdSentPictures([`/many/${index}`], [picture(`m${index}`)]);
-    expect(heldPictures([file("/many/0")]).pictures).toEqual([]);
-    expect(heldPictures([file("/many/30")]).pictures.map((each) => each.id)).toEqual(["m30"]);
+  it("never gives a held path another picture", () => {
+    holdSentPictures(["/same/0-image.png"], [picture("first")]);
+    holdSentPictures(["/same/0-image.png"], [picture("second")]);
+    expect(heldPictures([file("/same/0-image.png")]).pictures.map((each) => each.id)).toEqual(["first"]);
+  });
+
+  it("lets the oldest go once they hold more than 64 MB", () => {
+    const large = (id: string): PromptPicture => ({ id, mediaType: "image/gif", dataB64: "R".repeat(13 * 1024 * 1024) });
+    for (let index = 0; index < 6; index += 1) holdSentPictures([`/large/${index}`], [large(`g${index}`)]);
+    expect(heldPictures([file("/large/0")]).pictures).toEqual([]);
+    expect(heldPictures([file("/large/5")]).pictures.map((each) => each.id)).toEqual(["g5"]);
   });
 });

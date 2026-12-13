@@ -467,18 +467,23 @@ function attachedFiles(attachments: readonly { readonly path: string; readonly f
 
 /**
  * Where the computer saved a sent prompt's pictures, read from the message
- * that settled it: the newest of the person's messages with its words and
- * as many attached files as it had pictures.
+ * that settled it. Only when that message can be told for sure: the
+ * conversation shows exactly one more of the person's messages with these
+ * words than when it was sent (`matchesAtSend`), the newest of them, with as
+ * many attached files as it had pictures. A prompt settled by its turn or by
+ * another conversation names no message.
  */
 export function sentPicturePaths(sent: SentPrompt, transcript: ChatTranscript): readonly string[] | undefined {
   const count = sent.pictures?.length ?? 0;
-  if (count === 0) return undefined;
-  for (const entry of [...transcript.entries].reverse()) {
-    if (entry.role !== "user") continue;
+  if (count === 0 || sent.matchesAtSend === undefined) return undefined;
+  const matches = transcript.entries.flatMap((entry) => {
+    if (entry.role !== "user") return [];
     const { body, attachments } = splitPromptAttachments(entry.text);
-    if (attachments.length === count && sameText(body, sent.text)) return attachments.map(({ path }) => path);
-  }
-  return undefined;
+    return sameText(body, sent.text) ? [attachments] : [];
+  });
+  const newest = matches[matches.length - 1];
+  if (matches.length !== sent.matchesAtSend + 1 || newest?.length !== count) return undefined;
+  return newest.map(({ path }) => path);
 }
 
 /**
