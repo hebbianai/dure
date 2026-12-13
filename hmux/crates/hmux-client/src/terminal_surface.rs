@@ -627,6 +627,10 @@ impl TerminalSurfaceAttachment {
     /// terminal; the Host then rechecks all of it under its PTY writer. A Host
     /// that cannot say which dialog the terminal shows takes no answer from
     /// here. There is no retry.
+    ///
+    /// `admits` is the caller's own rule for the pending request, read on the
+    /// attach that answers it. What it turns down is not written either
+    /// (`hmux_attention_response_not_admitted`).
     #[cfg(feature = "local-runtime")]
     pub fn answer_local_approval(
         catalog: &LocalSessionCatalog,
@@ -635,14 +639,20 @@ impl TerminalSurfaceAttachment {
         choice: hmux_session_protocol::AgentApprovalChoice,
         keys: &[(&str, &str)],
         timeout: Duration,
+        admits: impl FnOnce(&hmux_session_protocol::AgentApprovalRequest) -> bool,
     ) -> Result<InputReceipt, ClientError> {
         let mut surface = Self::connect_local_attention_response(catalog, expected)?;
-        let answered =
-            if approval_offered(surface.initial_agent_runtime_state(), attention_id, choice) {
-                surface.send_attention_response_confirmed(attention_id, keys, timeout)
-            } else {
-                Err(attention_response_changed())
-            };
+        let admitted =
+            offered_approval(surface.initial_agent_runtime_state(), attention_id, choice)
+                .map(admits);
+        let answered = match admitted {
+            Some(true) => surface.send_attention_response_confirmed(attention_id, keys, timeout),
+            Some(false) => Err(ClientError::transport(
+                "hmux_attention_response_not_admitted",
+                "the pending approval takes no such answer from here; nothing was written",
+            )),
+            None => Err(attention_response_changed()),
+        };
         let _ = surface.detach();
         answered
     }
@@ -2286,21 +2296,19 @@ fn open_exact_local_managed(
     Ok(session)
 }
 
-/// Whether the runtime state names `attention_id` as a pending approval that
-/// offers `choice`, with its dialog on the terminal
+/// The approval the runtime state names as `attention_id`, when it offers
+/// `choice` with its dialog on the terminal
 /// (`AgentApprovalRequest::offered_choices`).
-fn approval_offered(
-    runtime: Option<&crate::AgentRuntimeStateDescriptor>,
+fn offered_approval<'a>(
+    runtime: Option<&'a crate::AgentRuntimeStateDescriptor>,
     attention_id: &str,
     choice: hmux_session_protocol::AgentApprovalChoice,
-) -> bool {
-    runtime.is_some_and(|runtime| {
-        runtime.attention_id.as_deref() == Some(attention_id)
-            && runtime
-                .approval_request
-                .as_ref()
-                .is_some_and(|request| request.offered_choices().contains(&choice))
-    })
+) -> Option<&'a hmux_session_protocol::AgentApprovalRequest> {
+    runtime
+        .filter(|runtime| runtime.attention_id.as_deref() == Some(attention_id))?
+        .approval_request
+        .as_deref()
+        .filter(|request| request.offered_choices().contains(&choice))
 }
 
 fn attention_response_changed() -> ClientError {
@@ -2526,7 +2534,10 @@ fn project_text(viewport: &ViewportFrame) -> Result<String, ClientError> {
 mod tests {
     #[test]
     fn an_answer_names_the_pending_approval_and_an_offered_choice() {
-        use super::approval_offered;
+        use super::offered_approval;
+        let approval_offered = |runtime: Option<&_>, attention_id: &str, choice| {
+            offered_approval(runtime, attention_id, choice).is_some()
+        };
         use hmux_session_protocol::{AgentApprovalChoice, AgentApprovalRequest};
         let mut pending = crate::AgentRuntimeStateDescriptor {
             progress: None,

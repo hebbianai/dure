@@ -15,13 +15,8 @@
 import { buildPendingQuestionAnswers } from "@/lib/agents/chat/agentPendingPresentation";
 import { SILENT_CLOSES_BEFORE_UPDATE } from "./chat";
 import { isCommandError } from "./commandError";
-import type {
-  AgentChatActionAnswer,
-  AgentChatItem,
-  AgentChatQuestion,
-  AgentChatTimeline,
-  AgentChatTimelineAnswer,
-} from "./ipc";
+import type { AgentChatQuestion } from "./agentChatPendingWire";
+import type { AgentChatActionAnswer, AgentChatItem, AgentChatTimeline, AgentChatTimelineAnswer } from "./ipc";
 
 /** How often an open chat asks again while the agent works or waits for an answer. */
 export const AGENT_CHAT_ACTIVE_POLL_MS = 4_000;
@@ -194,6 +189,10 @@ const REFUSAL_TEXT: Record<string, string> = {
   runtime_unavailable: "agentChat.refused.runtimeUnavailable",
 };
 
+/** A refusal's reason, said in the phone's own words. One it does not know
+ * yet is said by the computer's `detail`. */
+const REASON_TEXT: ReadonlyMap<string, string> = new Map([["answer_on_computer", "agentChat.refused.answerOnComputer"]]);
+
 /** What the screen says about one action's answer. `undefined`: nothing to say. */
 export function actionNotice(
   kind: "send" | "interrupt" | "answer",
@@ -207,6 +206,8 @@ export function actionNotice(
     return undefined;
   }
   if (answer.state === "refused") {
+    const reason = REASON_TEXT.get(answer.reason ?? "");
+    if (reason) return { key: reason, giveBack: kind === "send" };
     const code = answer.code ?? "unknown";
     if (code === "rejected") {
       const detail = answer.detail?.trim();

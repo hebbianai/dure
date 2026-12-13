@@ -21,6 +21,7 @@
 //!   page again with `AgentChatTimelineV1`. No text rides the watch, so the
 //!   projection above stays the only thing that crosses.
 
+use super::agent_chat_request::takes_phone_allow;
 use super::conversation::BoxRoute;
 use super::host::ChatAgents;
 use super::watch::{self, Change, Changes, WatchPace};
@@ -33,9 +34,9 @@ use dure_app::{
 };
 use dure_hub_protocol::agent_chat::{
     AgentChatAnswer, AgentChatDelivery, AgentChatItem, AgentChatOption, AgentChatPending,
-    AgentChatPendingKind, AgentChatQuestion, AgentChatQueued, AgentChatRefusal, AgentChatRole,
-    AgentChatStatus, AgentChatTimeline, AgentChatToolState, AgentChatTurn,
-    HubAgentChatActionResult, HubAgentChatTimelineResult, HubAgentChatWatchEvent,
+    AgentChatPendingKind, AgentChatQuestion, AgentChatQueued, AgentChatRefusal,
+    AgentChatRefusalReason, AgentChatRole, AgentChatStatus, AgentChatTimeline, AgentChatToolState,
+    AgentChatTurn, HubAgentChatActionResult, HubAgentChatTimelineResult, HubAgentChatWatchEvent,
     MAX_AGENT_CHAT_ITEMS, encode_action, encode_timeline, encode_watch_event, valid_action_id,
 };
 use dure_hub_protocol::conversation::normalize_agent_prompt;
@@ -612,11 +613,9 @@ impl Asked<'_> {
                 "The request is no longer waiting for an answer",
             );
         };
-        let answer = match provider_answer(pending, answer) {
+        let answer = match provider_answer(bound.binding.provider_id.as_str(), pending, answer) {
             Ok(answer) => answer,
-            Err(detail) => {
-                return HubAgentChatActionResult::refused(AgentChatRefusal::InvalidRequest, detail);
-            }
+            Err(refused) => return refused,
         };
         let body = json!({
             "schemaVersion": 1,
@@ -725,18 +724,38 @@ impl AgentChatSink for BackendAgentChats {
     }
 }
 
+/// What a phone that predates `AgentChatRefusalReason` reads when the computer
+/// does not take its Allow, after "The agent did not take it:". A newer phone
+/// says it in its own words.
+const ANSWER_ON_COMPUTER: &str = "Answer this on the computer.";
+
 /// The answer in the shape the desktop's pending card sends.
 fn provider_answer(
+    provider_id: &str,
     pending: &AgentPendingRequestV1,
     answer: &AgentChatAnswer,
-) -> Result<Value, String> {
+) -> Result<Value, HubAgentChatActionResult> {
+    let invalid = |detail: &str| {
+        Err(HubAgentChatActionResult::refused(
+            AgentChatRefusal::InvalidRequest,
+            detail,
+        ))
+    };
     match (&pending.request.kind, answer) {
-        (AgentPendingRequestKindV1::Permission, AgentChatAnswer::Permission { allow }) => {
+        (AgentPendingRequestKindV1::Permission, AgentChatAnswer::Permission { allow, shown }) => {
+            let payload = &pending.request.payload;
+            if *allow && !takes_phone_allow(provider_id, payload, shown.as_ref()) {
+                return Err(HubAgentChatActionResult::refused(
+                    AgentChatRefusal::Rejected,
+                    ANSWER_ON_COMPUTER,
+                )
+                .because(AgentChatRefusalReason::AnswerOnComputer));
+            }
             Ok(json!({ "decision": if *allow { "allow" } else { "deny" } }))
         }
         (AgentPendingRequestKindV1::Question, AgentChatAnswer::Question { answers }) => {
             let Some(questions) = questions(&pending.request.payload) else {
-                return Err("This question can be answered on the desktop only".to_string());
+                return invalid("This question can be answered on the desktop only");
             };
             if questions.iter().any(|question| {
                 answers
@@ -746,11 +765,11 @@ fn provider_answer(
                 .keys()
                 .any(|id| !questions.iter().any(|question| &question.id == id))
             {
-                return Err("Answer every question, and only those asked".to_string());
+                return invalid("Answer every question, and only those asked");
             }
             Ok(json!({ "answers": answers }))
         }
-        _ => Err("The answer does not fit the request".to_string()),
+        _ => invalid("The answer does not fit the request"),
     }
 }
 
@@ -863,7 +882,7 @@ fn project(
         pending: page
             .pending_requests
             .iter()
-            .map(pending_for_phone)
+            .map(|pending| pending_for_phone(binding.provider_id.as_str(), pending))
             .collect(),
         queued: page
             .queued_inputs
@@ -885,22 +904,21 @@ fn tool_state(state: &AgentTimelineToolStateV1) -> AgentChatToolState {
     }
 }
 
-fn text_field(value: Option<&Value>) -> Option<String> {
+pub(super) fn text_field(value: Option<&Value>) -> Option<String> {
     value
         .and_then(Value::as_str)
         .filter(|text| !text.trim().is_empty())
         .map(str::to_string)
 }
 
-/// A pending request with only what may cross: a permission's names, or a
-/// question and its choices.
-fn pending_for_phone(pending: &AgentPendingRequestV1) -> AgentChatPending {
+/// A pending request with what the person is asked: a permission and what it
+/// asks to run, or a question and its choices.
+fn pending_for_phone(provider_id: &str, pending: &AgentPendingRequestV1) -> AgentChatPending {
     let payload = &pending.request.payload;
     let kind = match pending.request.kind {
-        AgentPendingRequestKindV1::Permission => AgentChatPendingKind::Permission {
-            tool_name: text_field(payload.get("toolName")),
-            display_name: text_field(payload.pointer("/presentation/displayName")),
-        },
+        AgentPendingRequestKindV1::Permission => {
+            super::agent_chat_request::permission_for_phone(provider_id, payload)
+        }
         AgentPendingRequestKindV1::Question => match questions(payload) {
             Some(questions) => AgentChatPendingKind::Question { questions },
             None => AgentChatPendingKind::Unknown,
