@@ -820,7 +820,8 @@ def slimmed_events(native):
     """Smaller forms of an oversized event, largest first, each keeping what
     the Claude hook rules read. The first keeps the whole tool input with each
     text bounded, so a permission prompt for any tool keeps its summary; the
-    last keeps only the input fields that summarize the known tools."""
+    last keeps only the input fields that summarize the known tools. Both say
+    that the input is not the event's own."""
     tool_input = native.get("tool_input")
     try:
         bounded = bounded_text(tool_input)
@@ -873,6 +874,7 @@ def slim_event(native, tool_input):
     # A permission prompt keeps what it asks.
     if tool_input is not None:
         minimal["tool_input"] = tool_input
+        minimal["tool_input_slimmed"] = True
     # Preserve explicit empty registries. Everything else may become unknown,
     # but reducing a large body must never manufacture quiescence.
     for field in ("background_tasks", "session_crons"):

@@ -135,6 +135,12 @@ pub struct SessionPresentation {
     pub provider: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+    /// Where `detail` came from (`spaceRowDetail.ts`), so the phone sets a
+    /// path in mono and a message in its UI font. A word, so a newer
+    /// desktop's source never fails the catalog. Absent without a detail and
+    /// from older desktops; an older phone ignores it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail_source: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub git: Option<SessionGitSummary>,
     /// The provider account this session runs on.
@@ -192,8 +198,9 @@ pub struct SessionPresentation {
     pub continues_at_ms: Option<u64>,
     /// Why recovery keeps the waiting Agent on its own account instead of
     /// moving it, beside `continues_at_ms`: `pinned` (a person kept it
-    /// there) or `other_organization` (every other allowed account belongs
-    /// to another organization). A word rather than an enum, so a phone
+    /// there), `unlisted` (its account is not on the recovery list) or
+    /// `other_organization` (every other allowed account belongs to another
+    /// organization). A word rather than an enum, so a phone
     /// reads a reason a newer desktop adds as a plain wait instead of
     /// failing the catalog. Absent from older desktops; an older phone
     /// ignores it.
@@ -204,11 +211,13 @@ pub struct SessionPresentation {
     /// phone names in its own language.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub held_account: Option<String>,
-    /// A person kept the Agent on its account, from either screen or the
-    /// CLI: at a usage limit its recovery waits instead of moving it. The
-    /// phone shows it on the switch that `agent_settings` offers as
-    /// `recovery_pinned`, which a desktop lists only when it knows the pin.
-    /// Absent means not pinned, and from older desktops.
+    /// Recovery keeps the Agent on its account: a person pinned it, from
+    /// either screen or the CLI, or its account is not on the recovery list.
+    /// At a usage limit its recovery waits instead of moving it. The phone
+    /// shows it on the switch that `agent_settings` offers as
+    /// `recovery_pinned`, which a desktop lists only when it knows it;
+    /// turning that switch off lets recovery move the Agent. Absent means
+    /// recovery may move it, and from older desktops.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recovery_pinned: Option<bool>,
     /// The agent's account is signed out: it waits for someone to sign it
@@ -277,6 +286,12 @@ pub struct SessionApprovalRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
     pub choices: Vec<String>,
+    /// `tool_name` and `summary` say all a person allows by this request, as
+    /// the provider gave it (`AgentApprovalRequest::whole`), and the computer
+    /// took no character out to show it. Neither can be seen in the text
+    /// itself. A computer that predates this never says it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub whole: bool,
     /// The request's dialog, while the Host reads it on the terminal
     /// (`AgentApprovalRequest::dialog_name`). A phone offers the choices only
     /// beside it, so those of a computer that predates it are not offered.
@@ -472,6 +487,7 @@ mod tests {
             pinned: Some(true),
             activity_at: Some(1_700_000_000_000),
             detail: Some("Working on the session list".into()),
+            detail_source: Some("activity".into()),
             git: Some(SessionGitSummary {
                 committed: 2,
                 worktree: 51,
@@ -482,6 +498,11 @@ mod tests {
         });
         let encoded = encode(&current).unwrap();
         assert_eq!(read(&mut encoded.as_slice()).unwrap(), current);
+        // The desktop and the phone name it in TypeScript too.
+        assert_eq!(
+            serde_json::to_value(&current.sessions[0].presentation).unwrap()["detailSource"],
+            "activity"
+        );
         let old = encode(&catalog()).unwrap();
         assert!(
             read(&mut old.as_slice()).unwrap().sessions[0]
@@ -535,6 +556,7 @@ mod tests {
                     tool_name: "Bash".into(),
                     summary: Some("cargo test".into()),
                     choices: vec!["approve".into(), "deny".into()],
+                    whole: true,
                     dialog_name: Some("approve Bash: cargo test".into()),
                 },
             }),
@@ -551,9 +573,19 @@ mod tests {
                     "toolName": "Bash",
                     "summary": "cargo test",
                     "choices": ["approve", "deny"],
+                    "whole": true,
                     "dialogName": "approve Bash: cargo test",
                 },
             })
+        );
+        // A desktop that predates `whole`, or whose text is not the whole
+        // request, does not say it.
+        let request: SessionApprovalRequest =
+            serde_json::from_str(r#"{"toolName":"Bash","choices":["approve","deny"]}"#).unwrap();
+        assert!(!request.whole);
+        assert_eq!(
+            serde_json::to_value(request).unwrap(),
+            serde_json::json!({ "toolName": "Bash", "choices": ["approve", "deny"] })
         );
         let mut asked = current.sessions[0].presentation.take().unwrap();
         let request = &mut asked.approval.as_mut().unwrap().request;

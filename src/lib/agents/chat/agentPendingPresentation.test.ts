@@ -36,6 +36,17 @@ describe("agent pending-request presentation", () => {
 		});
 	});
 
+	it("says that a request is whole, and how long Allow holds, only when the backend does", () => {
+		const parse = (presentation: unknown) =>
+			parsePendingPermissionPresentation({ presentation });
+		expect(parse({ whole: true, allowScope: "turn" })).toEqual({
+			whole: true,
+			allowScope: "turn",
+		});
+		expect(parse({ whole: "yes", allowScope: "session" })).toEqual({});
+		expect(parse({})).toEqual({});
+	});
+
 	it("preserves AskUserQuestion controls without leaking them into the common contract", () => {
 		expect(
 			parsePendingQuestions({

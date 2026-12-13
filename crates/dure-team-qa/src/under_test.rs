@@ -21,9 +21,9 @@ impl Member {
 /// A host of one team organization, as a scenario drives it.
 ///
 /// The fake host ([`crate::fake::FakeHost`]) implements it from the
-/// contract's text. A backend that hosts an organization implements it with
-/// a member's real keys, joined through the real flow, and its owner's
-/// operations.
+/// contract's text. The control plane's `tests/team_host.rs` implements it for
+/// the real backend, with a member's real keys, joined through the real flow,
+/// and its owner's operations.
 pub trait HostUnderTest: Send + Sync {
     /// Where devices reach the host's team traffic: its relay id for teams
     /// and the certificate a member pins (contract 9.1).

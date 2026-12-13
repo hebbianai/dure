@@ -38,6 +38,7 @@ mod terminal_dialog;
 mod terminal_history_transfer;
 #[cfg(not(feature = "ghostty-core"))]
 mod terminal_model;
+mod turnless_submit;
 #[cfg(feature = "ghostty-core")]
 mod view_projection;
 #[cfg(feature = "ghostty-core")]
@@ -591,6 +592,10 @@ pub struct TerminalReplay {
     // program reported open, also the program's rest); an unsubmitted draft
     // must survive it.
     pending_controller_input: PendingControllerInput,
+    // How the program stood when the submit above arrived, if it rested: an
+    // Enter after which it still rests and shows its empty prompt started no
+    // turn. See `turnless_submit`.
+    resting_submit: Option<turnless_submit::RestingSubmit>,
     // The Host's estimate of the draft-capable controller input accepted
     // after the last accepted submit. Unlike `pending_controller_input`, this
     // fact does not wait for provider acknowledgement and is cleared by any
@@ -641,6 +646,12 @@ pub struct TerminalReplay {
     // could only end once its prompt was answered or dismissed.
     // See `provider_prompt`.
     provider_prompt: ProviderPrompt,
+    // The provider's last reported turn end left background work, running
+    // or scheduled (`work_left_by_turn`). Host-owned and not on the wire.
+    // Unlike the projected `background_work` it outlives the turns after
+    // that end until one of them reports its own: a turn the person
+    // interrupts reports none, and the work stands (`at_rest`).
+    turn_left_work: bool,
     // The confirmation the provider shows once it signed in, which its
     // program status does not report as a dialog. Host-owned and not on the
     // wire: while it holds the keys (`terminal_dialog_open`), the published
@@ -964,6 +975,7 @@ impl TerminalReplay {
             recovered_presentation: None,
             recovered_history_boundary: None,
             pending_controller_input: PendingControllerInput::None,
+            resting_submit: None,
             unsubmitted_controller_draft: ControllerDraft::Empty,
             draft_revision: 0,
             draft_unfollowed_key: false,
@@ -973,6 +985,7 @@ impl TerminalReplay {
             interrupt_requested: false,
             attention_input_since_raised: false,
             provider_prompt: ProviderPrompt::default(),
+            turn_left_work: false,
             sign_in_confirmation: SignInConfirmation::Closed,
             limits,
         })
@@ -1022,6 +1035,7 @@ impl TerminalReplay {
             process_load: None,
             recovered_presentation: None,
             pending_controller_input: PendingControllerInput::None,
+            resting_submit: None,
             unsubmitted_controller_draft: ControllerDraft::Empty,
             draft_revision: 0,
             draft_unfollowed_key: false,
@@ -1031,6 +1045,7 @@ impl TerminalReplay {
             interrupt_requested: false,
             attention_input_since_raised: false,
             provider_prompt: ProviderPrompt::default(),
+            turn_left_work: false,
             sign_in_confirmation: SignInConfirmation::Closed,
             limits,
         })
@@ -1604,9 +1619,10 @@ impl TerminalReplay {
     /// question or approval stands as the program shows it where it can
     /// (`read_beside_the_program`), a `none` attention preserves the current
     /// attention episode unless the turn ended and it may be answered,
-    /// background work alone never ends a limit or a sign-in, and
-    /// `turn_completed` bypasses no-op suppression so completion counts
-    /// always reach subscribers.
+    /// background work alone never ends a limit or a sign-in, a provider
+    /// that comes to rest without a turn's end runs on what the last turn's
+    /// end left (`at_rest`), and `turn_completed` bypasses no-op suppression so
+    /// completion counts always reach subscribers.
     pub fn apply_agent_state_report(
         &mut self,
         report: AgentStateReportObservation,
@@ -1698,6 +1714,7 @@ impl TerminalReplay {
                 // this newer boundary has been observed.
                 self.retire_pending_turn_completion();
                 self.remember_report_causality(&report);
+                self.remember_turn_end(&report);
                 // The provider itself reports how the turn ended.
                 self.interrupt_requested = false;
                 let mut report = report;
@@ -1807,6 +1824,17 @@ impl TerminalReplay {
         let startup_gate = report.startup_gate.or(self
             .agent_startup_gate()
             .filter(|_| keeps_attention_episode));
+        // A provider that comes to rest without a turn's end, signed in or
+        // back at its prompt after an interrupt, runs on what the last turn's
+        // end left.
+        let (activity, background_work) = if activity == AgentRuntimeActivity::Waiting
+            && attention == AgentRuntimeAttention::None
+            && !report.turn_completed
+        {
+            self.at_rest()
+        } else {
+            (activity, background_work)
+        };
         let observation = AgentRuntimeObservation {
             background_work,
             turn_failure: report.turn_failure,
@@ -1871,6 +1899,7 @@ impl TerminalReplay {
         if delivered {
             self.remember_report_causality(&report);
         }
+        self.remember_turn_end(&report);
         // Where the program shows the provider's prompts, it decides. Else a
         // question or approval opens one, the episode's idle reports keep it,
         // and every other report, a completion included, means the provider
@@ -1972,10 +2001,13 @@ impl TerminalReplay {
         }
         // The person's line read once the program drew the last key, which
         // may end a draft whose keys put nothing there, or whose text the
-        // program took off the line. A dialog the program reports open, or
-        // prompts unsent text holds, is raised once its grace is up.
+        // program took off the line; the program back at its empty prompt
+        // may end the wait of an Enter that started no turn. A dialog the
+        // program reports open, or prompts unsent text holds, is raised once
+        // its grace is up.
         self.read_person_line(now);
         self.end_counted_draft_gone_from_line(now);
+        self.settle_turnless_submit(now);
         if let Some(projection) = self.republish_presentation(now)? {
             return Ok(Some(projection));
         }

@@ -375,7 +375,8 @@ export function formatRegisteredAccounts({ backend, listings, nowMs = Date.now()
     signInLines({ providerId, accounts, environment, homeDirectory })));
   if (listings.some(({ boundary }) => boundary)) {
     lines.push("Automatic recovery moves an agent only to an account of its own organization, between two " +
-      "personal plans, or within a recovery group; an unknown organization or plan counts as another one.");
+      "personal plans, or within a recovery group; an unknown organization or plan counts as another one. " +
+      "An agent on a registered account that is not on the recovery list stays on it.");
   }
   const provider = listings.length === 1 ? listings[0].providerId : "PROVIDER";
   lines.push("Switch with: dure runs switch-account RUN --account NAME, or an account ID. Any ID of one login selects the same credential.");

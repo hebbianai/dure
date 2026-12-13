@@ -15,6 +15,7 @@ mod line_steps;
 mod shown_prompt;
 mod startup_gate;
 mod turn_failure;
+mod turnless_submit;
 
 use super::*;
 use crate::local_protocol::{ScreenSnapshotProfile, WorkingDirectorySource};

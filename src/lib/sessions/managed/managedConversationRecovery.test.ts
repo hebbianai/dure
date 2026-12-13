@@ -46,6 +46,29 @@ describe("shared Resume and Refresh recovery", () => {
 		expect(mocks.wake).toHaveBeenCalledExactlyOnceWith(
 			"agent-1",
 			"conversation-1",
+			"session-1",
+		);
+	});
+
+	it("names the Session whose Resume failed, not one that took its place meanwhile", async () => {
+		mocks.resume.mockImplementationOnce(async () => {
+			useStore.setState({
+				agents: [
+					agentFixture({
+						runtimeBinding: managedBindingFixture({ sessionId: "session-2" }),
+					}),
+				],
+			});
+			throw new Error(
+				"session_checkout_closing: checkout claim admission is closed",
+			);
+		});
+		mocks.wake.mockResolvedValueOnce({ state: "stable" });
+		await recoverManagedConversationPane("agent-1", "pane-1", "conversation-1");
+		expect(mocks.wake).toHaveBeenCalledExactlyOnceWith(
+			"agent-1",
+			"conversation-1",
+			"session-1",
 		);
 	});
 

@@ -8,9 +8,13 @@
  * from the computer the alert came from.
  */
 
-import type { AgentApprovalChoice } from "@/lib/agents/approvalRequest";
+import type {
+	AgentApprovalChoice,
+	AgentApprovalRequest,
+} from "@/lib/agents/approvalRequest";
 import { type UnifiedRow, sourceOpenable } from "./allSessions";
 import type { NeedsYouCard } from "./homeProjection";
+import { t } from "./i18n";
 
 /** Rust `PushActivation`: the agent a tapped alert names. */
 export interface PushActivation {
@@ -28,6 +32,8 @@ export interface PushActivation {
 		readonly choice: Extract<AgentApprovalChoice, "approve" | "deny">;
 		readonly attentionId: string;
 		readonly terminalEpoch: string;
+		/** What the alert said (`saidTheWhole`). */
+		readonly shown: string;
 	};
 }
 
@@ -39,6 +45,8 @@ export interface AlertActions {
 	readonly details: boolean;
 	readonly approve: string;
 	readonly deny: string;
+	/** What an approval alert says under a request it does not show all of. */
+	readonly more: string;
 	/** What the phone says when an answer from an alert did not land. */
 	readonly failed: string;
 	/** A finished turn's reply action, its send button and placeholder. */
@@ -47,6 +55,25 @@ export interface AlertActions {
 	readonly placeholder: string;
 	/** What the phone says when a reply from an alert did not land. */
 	readonly replyFailed: string;
+}
+
+/** The alert actions under these settings, in the app's language. */
+export function alertActions(settings: {
+	readonly approvalBiometric: boolean;
+	readonly alertDetails: boolean;
+}): AlertActions {
+	return {
+		ownerCheck: settings.approvalBiometric,
+		details: settings.alertDetails,
+		approve: t("home.needsYou.approve"),
+		deny: t("home.needsYou.deny"),
+		more: t("notifications.push.approvalMore"),
+		failed: t("notifications.push.answer.failed"),
+		reply: t("home.needsYou.reply"),
+		send: t("chat.composer.send"),
+		placeholder: t("chat.composer.placeholder"),
+		replyFailed: t("notifications.push.reply.failed"),
+	};
 }
 
 /**
@@ -88,5 +115,22 @@ export function activatedApproval(
 			card.approval?.attentionId === answer.attentionId &&
 			card.view.row.source.session.terminal_epoch === answer.terminalEpoch &&
 			card.approval.request.choices.includes(answer.choice),
+	);
+}
+
+/**
+ * The alert said the whole of this request, so its Allow once may answer it.
+ * The computer vouches that the tool and the summary are the whole request
+ * (`SessionApprovalRequest` in dure-hub-protocol), and the alert said exactly
+ * those (`alert_line.rs`).
+ */
+export function saidTheWhole(
+	answer: NonNullable<PushActivation["answer"]>,
+	request: AgentApprovalRequest,
+): boolean {
+	return (
+		request.whole === true &&
+		request.summary !== undefined &&
+		answer.shown === `${request.toolName}: ${request.summary}`
 	);
 }

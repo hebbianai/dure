@@ -11,6 +11,7 @@
 //! neither SSH client here can check. A Host trusted only through its
 //! certificate authority is refused with a way to add its own key.
 
+use super::refusal::{record, HostRefusal, Reason};
 use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD};
 use base64::Engine;
 use hebbian_bounded_process::{self as bounded_process, CommandOutput, CommandSpec};
@@ -180,7 +181,7 @@ pub(super) fn keys_of_one_machine(name: &str, now: &KnownHost) -> Vec<String> {
 pub(super) fn fingerprints(known_host: &KnownHost) -> Result<Vec<String>, String> {
     match trusted_keys(known_host) {
         Ok(keys) => Ok(keys.into_iter().map(|key| key.fingerprint).collect()),
-        Err(untrusted) => Err(refusal(&known_host.entry, known_host, &untrusted)),
+        Err(untrusted) => Err(refusal(known_host, false, &untrusted)),
     }
 }
 
@@ -189,10 +190,7 @@ pub(super) fn fingerprints(known_host: &KnownHost) -> Result<Vec<String>, String
 pub(super) fn require_known_jump_host(known_host: &KnownHost) -> Result<(), String> {
     match trusted_keys(known_host) {
         Ok(_) | Err(Untrusted::ByAuthority | Untrusted::ByCommand) => Ok(()),
-        Err(untrusted) => {
-            let name = format!("the jump host {}", known_host.entry);
-            Err(refusal(&name, known_host, &untrusted))
-        }
+        Err(untrusted) => Err(refusal(known_host, true, &untrusted)),
     }
 }
 
@@ -270,38 +268,72 @@ fn in_revocation_list(key: &HostKey, list: &Path) -> Result<bool, String> {
     }
 }
 
-/// Why no key is trusted for `name`, with the way to trust one. That is
+/// Why no key is trusted for `known_host`, with the way to trust one. That is
 /// OpenSSH's own prompt, where a person compares the key before accepting it.
-fn refusal(name: &str, known_host: &KnownHost, untrusted: &Untrusted) -> String {
-    let connect = known_host.connect.clone();
-    let reason = match untrusted {
-        Untrusted::Unreadable(reason) => format!("no key could be trusted for {name}: {reason}"),
-        Untrusted::Revoked => format!(
-            "every key known for {name} is marked as revoked on this computer. Ask whoever runs \
-             the server for its new key"
+/// The parts are kept for the app, which words the refusal itself.
+fn refusal(known_host: &KnownHost, jump_host: bool, untrusted: &Untrusted) -> String {
+    let entry = &known_host.entry;
+    let name = if jump_host { format!("the jump host {entry}") } else { entry.clone() };
+    let command = known_host.connect.clone();
+    let (sentence, reason) = match untrusted {
+        Untrusted::Unreadable(detail) => (
+            format!("no key could be trusted for {name}: {detail}"),
+            Reason::Unreadable { detail: detail.clone() },
         ),
-        _ if !known_host.remembers_accepted_keys() => format!(
-            "the SSH config keeps no known_hosts file for {name}, so a key you accept would be \
-             forgotten. Put a real file first in its UserKnownHostsFile, then connect once with \
-             `{connect}`, check and accept its host key, and try again"
+        Untrusted::Revoked => (
+            format!(
+                "every key known for {name} is marked as revoked on this computer. Ask whoever \
+                 runs the server for its new key"
+            ),
+            Reason::Revoked,
         ),
-        Untrusted::ByAuthority => format!(
-            "{name} is trusted only through a certificate authority, which Dure cannot check yet. \
-             Connect once with `{}`, check and accept the server's own key, then try again",
-            connect.asking_for_a_plain_key()
-        ),
-        Untrusted::ByCommand => format!(
-            "{name} has no enrolled known_hosts key, and Dure does not run the SSH config's \
-             KnownHostsCommand. Connect once with `{}`, check and accept its host key, then try \
-             again",
-            connect.without_known_hosts_command()
-        ),
-        Untrusted::Unknown => format!(
-            "{name} has no enrolled known_hosts key. Connect once with `{connect}`, check and \
-             accept its host key, then try again"
-        ),
+        _ if !known_host.remembers_accepted_keys() => {
+            let connect = command.to_string();
+            (
+                format!(
+                    "the SSH config keeps no known_hosts file for {name}, so a key you accept \
+                     would be forgotten. Put a real file first in its UserKnownHostsFile, then \
+                     connect once with `{connect}`, check and accept its host key, and try again"
+                ),
+                Reason::NotKept { connect },
+            )
+        }
+        Untrusted::ByAuthority => {
+            let connect = command.asking_for_a_plain_key().to_string();
+            (
+                format!(
+                    "{name} is trusted only through a certificate authority, which Dure cannot \
+                     check yet. Connect once with `{connect}`, check and accept the server's own \
+                     key, then try again"
+                ),
+                Reason::CertificateAuthority { connect },
+            )
+        }
+        Untrusted::ByCommand => {
+            let connect = command.without_known_hosts_command().to_string();
+            (
+                format!(
+                    "{name} has no enrolled known_hosts key, and Dure does not run the SSH \
+                     config's KnownHostsCommand. Connect once with `{connect}`, check and accept \
+                     its host key, then try again"
+                ),
+                Reason::KnownHostsCommand { connect },
+            )
+        }
+        Untrusted::Unknown => {
+            let connect = command.to_string();
+            (
+                format!(
+                    "{name} has no enrolled known_hosts key. Connect once with `{connect}`, check \
+                     and accept its host key, then try again"
+                ),
+                Reason::Unknown { connect },
+            )
+        }
     };
-    format!("remote_hmux_host_untrusted: {reason}")
+    let text = format!("remote_hmux_host_untrusted: {sentence}");
+    record(&text, HostRefusal { name: entry.clone(), jump_host, reason });
+    text
 }
 
 /// The type of each key a lookup has read, by fingerprint, and `None` for a

@@ -18,17 +18,22 @@ const project: Project = {
 
 const routeAuthority = { profileId: "local" } as never;
 
+/** The Session whose Resume failed, as the backend still selects it. */
+const FAILED = "session-1";
+const STABLE = {
+	state: "stable",
+	interactionProfile: "native_cli",
+	sessionId: FAILED,
+	providerConversationRef: "conversation-1",
+	selectionRevision: 3,
+	routeAuthority,
+};
+
 function dependencies(
 	responses: { inspect?: unknown; hibernate?: unknown; wake?: unknown } = {},
 ) {
 	const client = {
-		inspect: vi.fn().mockResolvedValue(
-			responses.inspect ?? {
-				state: "stable",
-				selectionRevision: 3,
-				routeAuthority,
-			},
-		),
+		inspect: vi.fn().mockResolvedValue(responses.inspect ?? STABLE),
 		hibernate: vi.fn().mockResolvedValue(
 			responses.hibernate ?? {
 				state: "dormant",
@@ -84,6 +89,7 @@ describe("closed managed source lineage", () => {
 		const woken = await wakeClosedManagedLineage(
 			"agent-1",
 			"conversation-1",
+			FAILED,
 			deps,
 		);
 
@@ -113,10 +119,60 @@ describe("closed managed source lineage", () => {
 		});
 
 		await expect(
-			wakeClosedManagedLineage("agent-1", "conversation-1", deps),
+			wakeClosedManagedLineage("agent-1", "conversation-1", FAILED, deps),
 		).rejects.toThrow("managed_runtime_recovery_source_closed");
 		expect(client.hibernate).not.toHaveBeenCalled();
 		expect(projectRuntime).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		["a Session another window started", { sessionId: "session-2" }],
+		[
+			"a Chat runtime",
+			{ interactionProfile: "structured_protocol", sessionId: undefined },
+		],
+	])("shows %s instead of putting it to sleep", async (_name, running) => {
+		const inspect = { ...STABLE, ...running };
+		const { deps, client, project: projectRuntime } = dependencies({ inspect });
+
+		await expect(
+			wakeClosedManagedLineage("agent-1", "conversation-1", FAILED, deps),
+		).resolves.toBe(inspect);
+		expect(client.hibernate).not.toHaveBeenCalled();
+		expect(client.wake).not.toHaveBeenCalled();
+		expect(projectRuntime).toHaveBeenCalledExactlyOnceWith("agent-1", inspect);
+	});
+
+	it.each([FAILED, "session-2"])(
+		"stops nothing when %s is in another conversation",
+		async (sessionId) => {
+			const {
+				deps,
+				client,
+				project: projectRuntime,
+			} = dependencies({
+				inspect: {
+					...STABLE,
+					sessionId,
+					providerConversationRef: "conversation-2",
+				},
+			});
+
+			await expect(
+				wakeClosedManagedLineage("agent-1", "conversation-1", FAILED, deps),
+			).rejects.toThrow("client_agent_runtime_transition_conflict");
+			expect(client.hibernate).not.toHaveBeenCalled();
+			expect(client.wake).not.toHaveBeenCalled();
+			expect(projectRuntime).not.toHaveBeenCalled();
+		},
+	);
+
+	it("wakes a Session whose conversation the backend has not recorded", async () => {
+		const { deps, client } = dependencies({
+			inspect: { ...STABLE, providerConversationRef: null },
+		});
+		await wakeClosedManagedLineage("agent-1", "conversation-1", FAILED, deps);
+		expect(client.hibernate).toHaveBeenCalledOnce();
 	});
 
 	it("uses the retained dormant operation without hibernating again", async () => {
@@ -136,6 +192,7 @@ describe("closed managed source lineage", () => {
 		const result = await wakeClosedManagedLineage(
 			"agent-1",
 			"conversation-1",
+			FAILED,
 			deps,
 		);
 		expect(client.hibernate).not.toHaveBeenCalled();
@@ -155,7 +212,7 @@ describe("closed managed source lineage", () => {
 				project: projectRuntime,
 			} = dependencies({ wake: { state } });
 			await expect(
-				wakeClosedManagedLineage("agent-1", "conversation-1", deps),
+				wakeClosedManagedLineage("agent-1", "conversation-1", FAILED, deps),
 			).rejects.toThrow(`managed_runtime_recovery_wake_${state}`);
 			expect(client.wake).toHaveBeenCalledOnce();
 			expect(projectRuntime).not.toHaveBeenCalled();
@@ -167,7 +224,7 @@ describe("closed managed source lineage", () => {
 		const lost = new Error("response lost");
 		client.wake.mockRejectedValueOnce(lost);
 		await expect(
-			wakeClosedManagedLineage("agent-1", "conversation-1", deps),
+			wakeClosedManagedLineage("agent-1", "conversation-1", FAILED, deps),
 		).rejects.toBe(lost);
 		expect(client.hibernate).toHaveBeenCalledOnce();
 		expect(client.wake).toHaveBeenCalledOnce();
@@ -179,7 +236,7 @@ describe("closed managed source lineage", () => {
 		deps.snapshot = () => ({ agents: [], projects: [project] });
 
 		await expect(
-			wakeClosedManagedLineage("agent-1", "conversation-1", deps),
+			wakeClosedManagedLineage("agent-1", "conversation-1", FAILED, deps),
 		).resolves.toBeUndefined();
 		expect(client.inspect).not.toHaveBeenCalled();
 	});

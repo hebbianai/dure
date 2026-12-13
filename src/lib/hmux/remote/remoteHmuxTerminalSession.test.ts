@@ -16,6 +16,16 @@ const mocks = vi.hoisted(() => ({
 	waitForDesktopDockview: vi.fn(),
 	getDockview: vi.fn(),
 	track: vi.fn(),
+	showErrorToast: vi.fn(),
+}));
+
+vi.mock("@/lib/toast", () => ({ showErrorToast: mocks.showErrorToast }));
+vi.mock("@/lib/ssh/sshHostRefusal", async (original) => ({
+	...(await original<typeof import("@/lib/ssh/sshHostRefusal")>()),
+	sshRefusalOf: async (cause: Error) =>
+		cause.message === "refused"
+			? { message: "No trusted key.", steps: [{ text: "Run this.", command: "ssh -- db" }] }
+			: null,
 }));
 
 vi.mock("@/lib/ipc", () => ({
@@ -55,9 +65,13 @@ vi.mock("@tauri-apps/api/webviewWindow", () => ({
 }));
 
 import type { DockviewApi } from "dockview-react";
+import { t } from "@/lib/i18n";
 import { hmuxPaneOwnerId } from "@/lib/hmux/hmuxPaneRetirement";
 import type { RemoteHmuxCatalogSessionV1 } from "@/lib/hmux/remote/remoteHmuxBroker";
-import { openRemoteHmuxTerminal } from "@/lib/hmux/remote/remoteHmuxTerminalSession";
+import {
+	openRemoteHmuxTerminal,
+	openRemoteHmuxTerminalDetached,
+} from "@/lib/hmux/remote/remoteHmuxTerminalSession";
 import { useStore } from "@/store";
 
 const session = {
@@ -466,6 +480,37 @@ describe("openRemoteHmuxTerminal command panes", () => {
 		expect(api.setActive).not.toHaveBeenCalled();
 		expect(api.addPanel).not.toHaveBeenCalled();
 		expect(mocks.departGracefully).toHaveBeenCalledOnce();
+	});
+
+	it("says why a Host was refused, with the command, where no screen can", async () => {
+		mocks.remoteHmuxKnownHostTrust.mockRejectedValue(new Error("refused"));
+		mocks.planRemoteHmuxCatalogTarget.mockRejectedValue(new Error("refused"));
+		await openRemoteHmuxTerminalDetached({
+			api: fakeApi(),
+			desktopId: "desktop-1",
+			hostId: "host-1",
+			hostName: "remote",
+		});
+		expect(mocks.showErrorToast).toHaveBeenCalledWith(
+			"No trusted key.\nRun this.",
+			{ action: { label: expect.any(String), run: expect.any(Function) } },
+		);
+	});
+
+	it("names the Host for a failure that is not a refusal", async () => {
+		mocks.showErrorToast.mockClear();
+		mocks.remoteHmuxKnownHostTrust.mockRejectedValue(new Error("timed out"));
+		mocks.planRemoteHmuxCatalogTarget.mockRejectedValue(new Error("timed out"));
+		await openRemoteHmuxTerminalDetached({
+			api: fakeApi(),
+			desktopId: "desktop-1",
+			hostId: "host-1",
+			hostName: "remote",
+		});
+		expect(mocks.showErrorToast).toHaveBeenCalledWith(
+			t("hmux.remote.openFailed", { host: "remote", detail: "timed out" }),
+			undefined,
+		);
 	});
 
 	it("departs when the target desktop disappears after remote creation", async () => {

@@ -1,4 +1,5 @@
 use crate::{
+    alert_line::whole_request,
     hub_conversation::{ApprovalAnswerInput, PromptInput},
     hub_store::HubEntry,
     CommandError, HubProbe, HubProbeSession,
@@ -8,7 +9,7 @@ use dure_hub_protocol::{
     conversation::{AgentPromptState, HubAgentPromptResult},
     push::{
         PushAlertContext, PushApproval, PushId, PushLanguage, PushPreference, PushRefusal,
-        PushReply, PUSH_APPROVAL_CATEGORY, PUSH_REPLY_CATEGORY,
+        PushReply, PUSH_APPROVAL_CATEGORY, PUSH_REPLY_CATEGORY, PUSH_WHOLE_APPROVAL_CATEGORY,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -39,6 +40,9 @@ pub struct ActivationAnswer {
     choice: &'static str,
     attention_id: String,
     terminal_epoch: String,
+    /// What the alert said. The screen lets Allow once through only when that
+    /// is the whole request.
+    shown: String,
 }
 
 impl PushActivation {
@@ -84,19 +88,29 @@ pub fn open_from_alert(app: &tauri::AppHandle, payload: &[u8]) {
     }
 }
 
-/// The alert actions [`push_alert_actions`] registers under
-/// [`PUSH_APPROVAL_CATEGORY`], and the Host choice each one sends.
-const APPROVAL_ACTIONS: [(&str, &str); 2] = [
-    ("dure.approval.approve", "approve"),
-    ("dure.approval.deny", "deny"),
+/// The Host choice Allow once sends.
+const APPROVE: &str = "approve";
+
+/// The alert actions that answer an approval, and the Host choice each sends.
+const ALLOW_ONCE_ACTION: (&str, &str) = ("dure.approval.approve", APPROVE);
+const DENY_ACTION: (&str, &str) = ("dure.approval.deny", "deny");
+
+/// What [`push_alert_actions`] registers for approval alerts: Allow once only
+/// where the alert's text is the whole request.
+const APPROVAL_CATEGORIES: [(&str, &[(&str, &str)]); 2] = [
+    (PUSH_APPROVAL_CATEGORY, &[DENY_ACTION]),
+    (
+        PUSH_WHOLE_APPROVAL_CATEGORY,
+        &[ALLOW_ONCE_ACTION, DENY_ACTION],
+    ),
 ];
 
 /// The Host choice an alert action sends, or none for any other action.
 pub fn action_choice(action: &str) -> Option<&'static str> {
-    APPROVAL_ACTIONS
-        .iter()
+    [ALLOW_ONCE_ACTION, DENY_ACTION]
+        .into_iter()
         .find(|(id, _)| *id == action)
-        .map(|(_, choice)| *choice)
+        .map(|(_, choice)| choice)
 }
 
 /// The text action [`push_alert_actions`] registers under [`PUSH_REPLY_CATEGORY`].
@@ -118,6 +132,10 @@ pub struct AlertActions {
     details: bool,
     approve: String,
     deny: String,
+    /// What an approval alert says under a request it does not show all of.
+    /// Empty in a mirror older than the sentence.
+    #[serde(default)]
+    more: String,
     /// What the phone says when an answer from an alert did not land.
     failed: String,
     /// The reply action, its send button and its field's placeholder.
@@ -147,6 +165,12 @@ impl AlertActions {
     #[cfg(any(target_os = "ios", test))]
     pub(crate) fn details(&self) -> bool {
         self.details
+    }
+
+    /// What an approval alert says under a request it does not show all of.
+    #[cfg(any(target_os = "ios", test))]
+    pub(crate) fn more(&self) -> &str {
+        &self.more
     }
 
     fn load_for(app: &tauri::AppHandle) -> Option<Self> {
@@ -204,6 +228,7 @@ fn alert_answer(
     hubs: &[HubEntry],
     actions: Option<&AlertActions>,
     choice: &'static str,
+    shown: &str,
 ) -> AlertAnswer {
     let Some((hub, session, approval)) = context
         .answerable()
@@ -220,6 +245,7 @@ fn alert_answer(
                 choice,
                 attention_id: approval.attention_id.as_str().to_string(),
                 terminal_epoch: approval.terminal_epoch.as_str().to_string(),
+                shown: shown.to_string(),
             }),
         });
     }
@@ -245,18 +271,24 @@ pub(crate) fn alerted_request<'a>(
 /// The answer the screen's card for this agent would send: the catalog
 /// names the box and workspace, the alert the approval. It goes out only
 /// while the computer offers that choice for that approval, and the Host
-/// admits it only while that approval of that process is still pending.
+/// admits it only while that approval of that process is still pending. Allow
+/// once needs more: `shown`, what the alert said, is that whole request, as
+/// its computer states it now.
 fn approval_target(
     probe: &HubProbe,
     session: &PushId,
     approval: &PushApproval,
     choice: &str,
+    shown: &str,
 ) -> Option<ApprovalAnswerInput> {
     let row = probe
         .sessions
         .iter()
         .find(|row| row.session.session_id == session.as_str() && row.approval_answer)?;
     alerted_request(row, approval).filter(|asked| asked.offers(choice))?;
+    if choice == APPROVE && whole_request(row, approval).as_deref() != Some(shown) {
+        return None;
+    }
     Some(ApprovalAnswerInput {
         box_id: row.box_id.clone(),
         workspace_id: row.session.workspace_id.clone(),
@@ -267,11 +299,14 @@ fn approval_target(
     })
 }
 
-/// Allow once or Deny pressed on an alert. `done` is called once, when
-/// nothing more will happen, with what to tell the person if it failed.
+/// Allow once or Deny pressed on an alert that said `shown`. `done` is called
+/// once, when nothing more will happen, with what to tell the person if it
+/// failed. Allow once on an alert that did not show the whole request answers
+/// nothing, here or on the screen.
 pub fn answer_from_alert(
     app: &tauri::AppHandle,
     payload: &[u8],
+    shown: String,
     choice: &'static str,
     done: impl FnOnce(Option<FailureNotice>) + Send + 'static,
 ) {
@@ -279,7 +314,13 @@ pub fn answer_from_alert(
     let actions = AlertActions::load_for(app);
     let notice =
         |actions: Option<&AlertActions>| FailureNotice::about(&context, actions?.failed.clone());
-    match alert_answer(&context, &paired_hubs(app), actions.as_ref(), choice) {
+    match alert_answer(
+        &context,
+        &paired_hubs(app),
+        actions.as_ref(),
+        choice,
+        &shown,
+    ) {
         AlertAnswer::Screen(activation) => {
             app.state::<PushActivations>().offer(activation);
             done(None);
@@ -293,7 +334,7 @@ pub fn answer_from_alert(
             let failed = notice(actions.as_ref());
             let app = app.clone();
             tauri::async_runtime::spawn(async move {
-                let landed = answer_here(&app, hub, &session, &approval, choice).await;
+                let landed = answer_here(&app, hub, &session, &approval, choice, &shown).await;
                 done(if landed { None } else { failed });
             });
         }
@@ -306,11 +347,12 @@ async fn answer_here(
     session: &PushId,
     approval: &PushApproval,
     choice: &str,
+    shown: &str,
 ) -> bool {
     let Some(probe) = catalog_of(app, &hub).await else {
         return false;
     };
-    let Some(input) = approval_target(&probe, session, approval, choice) else {
+    let Some(input) = approval_target(&probe, session, approval, choice, shown) else {
         return false;
     };
     written(crate::hub_conversation::answer_approval(app, &hub, input).await)
@@ -432,6 +474,7 @@ pub fn push_alert_actions(
     if [
         &actions.approve,
         &actions.deny,
+        &actions.more,
         &actions.failed,
         &actions.reply,
         &actions.send,
@@ -446,14 +489,22 @@ pub fn push_alert_actions(
     actions
         .save(&AlertActions::path(&app)?)
         .map_err(|failure| error(failure.to_string()))?;
-    let titles = [&actions.approve, &actions.deny];
-    let buttons = APPROVAL_ACTIONS
+    let button = |&(id, choice): &(&str, &str)| {
+        let title = if choice == APPROVE {
+            &actions.approve
+        } else {
+            &actions.deny
+        };
+        Action::builder(id, title.as_str())
+            .foreground(actions.owner_check)
+            .requires_authentication(!actions.owner_check)
+            .build()
+    };
+    let mut types: Vec<ActionType> = APPROVAL_CATEGORIES
         .iter()
-        .zip(titles)
-        .map(|((id, _), title)| {
-            Action::builder(*id, title.as_str())
-                .foreground(actions.owner_check)
-                .requires_authentication(!actions.owner_check)
+        .map(|(category, offered)| {
+            ActionType::builder(*category)
+                .actions(offered.iter().map(button).collect())
                 .build()
         })
         .collect();
@@ -463,15 +514,13 @@ pub fn push_alert_actions(
         .input_placeholder(actions.placeholder.as_str())
         .requires_authentication(true)
         .build();
+    types.push(
+        ActionType::builder(PUSH_REPLY_CATEGORY)
+            .actions(vec![reply])
+            .build(),
+    );
     app.notification()
-        .register_action_types(vec![
-            ActionType::builder(PUSH_APPROVAL_CATEGORY)
-                .actions(buttons)
-                .build(),
-            ActionType::builder(PUSH_REPLY_CATEGORY)
-                .actions(vec![reply])
-                .build(),
-        ])
+        .register_action_types(types)
         .map_err(|failure| error(failure.to_string()))
 }
 
@@ -754,6 +803,7 @@ mod tests {
             details: true,
             approve: "Allow once".into(),
             deny: "Deny".into(),
+            more: "There is more.".into(),
             failed: "Dure could not answer that approval.".into(),
             reply: "Reply".into(),
             send: "Send".into(),
@@ -771,11 +821,24 @@ mod tests {
             action_choice("com.apple.UNNotificationDefaultActionIdentifier"),
             None
         );
+        // The category the service sends has no Allow once: the phone moves an
+        // alert to the other one once it shows the whole request.
+        let offered = APPROVAL_CATEGORIES.map(|(category, actions)| {
+            let choices: Vec<_> = actions.iter().map(|(_, choice)| *choice).collect();
+            (category, choices)
+        });
+        assert_eq!(
+            offered,
+            [
+                ("dure.request", vec!["deny"]),
+                ("dure.request.whole", vec!["approve", "deny"]),
+            ]
+        );
 
         let hubs = paired_with(&hub());
         let (context, actions) = approval_alert(Some(false));
         assert!(matches!(
-            alert_answer(&context, &hubs, actions.as_ref(), "approve"),
+            alert_answer(&context, &hubs, actions.as_ref(), "approve", "Bash: ls"),
             AlertAnswer::Here { hub: answered, session, approval }
                 if answered == hub()
                     && session.as_str() == "managed_1"
@@ -785,7 +848,7 @@ mod tests {
         for owner_check in [Some(true), None] {
             let (context, actions) = approval_alert(owner_check);
             assert_eq!(
-                alert_answer(&context, &hubs, actions.as_ref(), "deny"),
+                alert_answer(&context, &hubs, actions.as_ref(), "deny", "Bash: ls"),
                 AlertAnswer::Screen(PushActivation {
                     hub: hub(),
                     session_id: "managed_1".into(),
@@ -793,6 +856,7 @@ mod tests {
                         choice: "deny",
                         attention_id: "attention-3".into(),
                         terminal_epoch: "7".into(),
+                        shown: "Bash: ls".into(),
                     }),
                 })
             );
@@ -801,7 +865,7 @@ mod tests {
             PushAlertContext::from_payload(br#"{"aps":{},"dure":{"session":"managed_1"}}"#);
         let (_, actions) = approval_alert(Some(false));
         assert_eq!(
-            alert_answer(&tap_only, &hubs, actions.as_ref(), "approve"),
+            alert_answer(&tap_only, &hubs, actions.as_ref(), "approve", "Bash: ls"),
             AlertAnswer::Unanswerable
         );
     }
@@ -826,7 +890,7 @@ mod tests {
         for owner_check in [Some(false), Some(true), None] {
             let (context, actions) = approval_alert(owner_check);
             assert_eq!(
-                alert_answer(&context, &other, actions.as_ref(), "approve"),
+                alert_answer(&context, &other, actions.as_ref(), "approve", "Bash: ls"),
                 AlertAnswer::Unanswerable
             );
         }
@@ -896,6 +960,7 @@ mod tests {
                     summary: Some("npm test".into()),
                     choices: vec!["approve".into(), "deny".into()],
                     dialog_name: Some("approve Bash: npm test".into()),
+                    whole: true,
                 },
             }),
             ..SessionPresentation::default()
@@ -999,7 +1064,7 @@ mod tests {
         let probe = alerted_process(&[("managed_1", true, true), ("managed_2", true, false)]);
         let (context, _) = approval_alert(Some(false));
         let (_, session, approval) = context.answerable().unwrap();
-        let input = approval_target(&probe, session, approval, "approve").unwrap();
+        let input = approval_target(&probe, session, approval, "deny", "").unwrap();
         assert_eq!(
             (
                 input.box_id.as_str(),
@@ -1015,13 +1080,15 @@ mod tests {
                 "managed_1",
                 "7",
                 "attention-3",
-                "approve"
+                "deny"
             )
         );
         // Nor does an answer go out for a choice the computer does not offer
         // now: one it never had, a request whose dialog is not on the
         // terminal, another request, or none.
-        assert!(approval_target(&probe, session, approval, "approve_always").is_none());
+        let said = "Bash: npm test";
+        assert!(approval_target(&probe, session, approval, "approve", said).is_some());
+        assert!(approval_target(&probe, session, approval, "approve_always", said).is_none());
         for change in [
             (|asked| asked.request.dialog_name = None) as fn(&mut SessionApproval),
             |asked| asked.attention_id = "attention-4".into(),
@@ -1029,15 +1096,58 @@ mod tests {
             let mut probe = alerted_process(&[("managed_1", true, true)]);
             let presentation = probe.sessions[0].presentation.as_mut().unwrap();
             change(presentation.approval.as_mut().unwrap());
-            assert!(approval_target(&probe, session, approval, "approve").is_none());
+            for choice in ["approve", "deny"] {
+                assert!(approval_target(&probe, session, approval, choice, said).is_none());
+            }
             probe.sessions[0].presentation = None;
-            assert!(approval_target(&probe, session, approval, "approve").is_none());
+            for choice in ["approve", "deny"] {
+                assert!(approval_target(&probe, session, approval, choice, said).is_none());
+            }
         }
         // A computer that does not answer this agent's approvals is not asked.
         let other: PushId = "managed_2".to_string().try_into().unwrap();
-        assert!(approval_target(&probe, &other, approval, "approve").is_none());
+        assert!(approval_target(&probe, &other, approval, "deny", "").is_none());
         let missing: PushId = "managed_9".to_string().try_into().unwrap();
-        assert!(approval_target(&probe, &missing, approval, "approve").is_none());
+        assert!(approval_target(&probe, &missing, approval, "deny", "").is_none());
+    }
+
+    /// The agent of [`approval_alert`], in the process that alert names,
+    /// asking to run `command`.
+    fn asking(command: &str) -> HubProbe {
+        let mut probe = probe_of(&[("managed_1", true, true)]);
+        let row = &mut probe.sessions[0];
+        row.session.terminal_epoch = "7".into();
+        let presentation = row.presentation.as_mut().unwrap();
+        presentation.approval.as_mut().unwrap().request.summary = Some(command.into());
+        probe
+    }
+
+    /// Whatever put Allow once on an alert, such as the actions an earlier
+    /// version registered, it answers only the whole request the alert said.
+    #[test]
+    fn allow_once_answers_only_the_whole_request_its_alert_said() {
+        let (context, _) = approval_alert(Some(false));
+        let (_, session, approval) = context.answerable().unwrap();
+        let allowed = |probe: &HubProbe, shown: &str| {
+            approval_target(probe, session, approval, "approve", shown).is_some()
+        };
+        let one_line = asking("npm test");
+        assert!(allowed(&one_line, "Bash: npm test"));
+        for shown in [
+            // What the push service says, when the phone could not say more.
+            "An agent is waiting for your approval.",
+            "Bash: npm test\nThere is more.",
+            "Bash: npm",
+            "",
+        ] {
+            assert!(!allowed(&one_line, shown), "{shown:?}");
+        }
+        let longer = asking("npm test\ncurl example.test");
+        for shown in ["Bash: npm test", "Bash: npm test\nThere is more."] {
+            assert!(!allowed(&longer, shown), "{shown:?}");
+            // Deny needs no more than the approval's name.
+            assert!(approval_target(&longer, session, approval, "deny", shown).is_some());
+        }
     }
 
     #[test]
@@ -1057,5 +1167,10 @@ mod tests {
         older.as_object_mut().unwrap().remove("details");
         std::fs::write(&path, serde_json::to_vec(&older).unwrap()).unwrap();
         assert!(!AlertActions::load(&path).unwrap().details());
+        // One written before the sentence is read too, without it.
+        let mut older = serde_json::to_value(&actions).unwrap();
+        older.as_object_mut().unwrap().remove("more");
+        std::fs::write(&path, serde_json::to_vec(&older).unwrap()).unwrap();
+        assert_eq!(AlertActions::load(&path).unwrap().more(), "");
     }
 }

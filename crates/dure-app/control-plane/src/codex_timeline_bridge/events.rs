@@ -104,14 +104,16 @@ where
                     return Ok(());
                 }
             };
-        let mut payload = normalized_pending_payload(&event.method, &id, &event.params);
-        if let Some(input) = self.timeline_projection.lock().await.file_approval_input(
-            &self.thread_id,
+        let payload = pending_payload(
             &event.method,
+            &id,
             &event.params,
-        ) {
-            payload["input"] = input.clone();
-        }
+            self.timeline_projection.lock().await.file_approval_input(
+                &self.thread_id,
+                &event.method,
+                &event.params,
+            ),
+        );
         let created_at_ms = event
             .params
             .get("startedAtMs")

@@ -29,9 +29,7 @@ use serde::Serialize;
 use tauri::ipc::Channel;
 use tauri::plugin::{Builder, TauriPlugin};
 use tauri::webview::PageLoadEvent;
-use tauri::{AppHandle, Manager, RunEvent, Runtime, Url, Webview, WindowEvent};
-
-use crate::full_window::FullWindows;
+use tauri::{AppHandle, Manager, RunEvent, Runtime, Webview, WindowEvent};
 
 use super::client::{ClientError, DeviceClient, Failed, Silence};
 use super::keystore::{Class, Keystore};
@@ -244,6 +242,11 @@ pub enum ShownAnswer {
         /// A conversation this app holds was listed as another place.
         #[serde(skip_serializing_if = "std::ops::Not::not")]
         conflict: bool,
+        /// Which ones. An item among them says what the conversation is as
+        /// this app holds it, and not as the host lists it; one that is no
+        /// item is one the app can't say that of.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        conflicting: Vec<ResourceId>,
     },
     Messages(ShownPage),
     Granted(Vec<Action>),
@@ -997,29 +1000,7 @@ impl Device {
 /// by label pattern; a page that may create windows can choose such a label,
 /// so the window must also be one Rust opened as a full window.
 pub(crate) fn caller<R: Runtime>(webview: &Webview<R>) -> Result<String, TeamError> {
-    let label = webview.label();
-    let url = webview.url().map_err(|_| TeamError::code(NOT_ALLOWED))?;
-    let full_window = webview
-        .try_state::<FullWindows>()
-        .is_some_and(|windows| windows.admits(label));
-    // Where this build's development server is (`pnpm app:dev` gives each
-    // checkout its own port). A release build has no pages there.
-    let config = webview.app_handle().config();
-    let development = config.build.dev_url.as_ref().filter(|_| cfg!(debug_assertions));
-    if full_window && local_page(&url, development) {
-        Ok(label.to_owned())
-    } else {
-        Err(TeamError::code(NOT_ALLOWED))
-    }
-}
-
-/// The app's own page: never a site a window was led to.
-fn local_page(url: &Url, development: Option<&Url>) -> bool {
-    match (url.scheme(), url.host_str()) {
-        ("tauri", Some("localhost")) => true,
-        ("http" | "https", Some("tauri.localhost")) => true,
-        _ => development.is_some_and(|server| server.origin() == url.origin()),
-    }
+    crate::full_window::caller(webview).ok_or_else(|| TeamError::code(NOT_ALLOWED))
 }
 
 /// A window's command, read as the core reads one and written out again:
@@ -1144,8 +1125,8 @@ impl TeamPerson {
     }
 }
 
-/// Who is in `organization` and who has gone, as this app followed its log
-/// (`people_now`).
+/// Who is in `organization` and who has gone, by its log as the host has it
+/// now (`people_now`).
 #[tauri::command]
 async fn people<R: Runtime>(
     app: AppHandle<R>,
@@ -1155,6 +1136,7 @@ async fn people<R: Runtime>(
     caller(&webview)?;
     let organization = organization_id(&organization)?;
     blocking(app, move |state| {
+        let _flight = state.take_off(&organization)?;
         let device = state.device()?;
         let kept = device.kept(organization.as_str())?;
         people_now(&device, &kept)
@@ -1162,20 +1144,28 @@ async fn people<R: Runtime>(
     .await
 }
 
-/// Who is in `kept`'s organization, as this app followed its log, which is
-/// read to the host's end first when no reading in this process has been:
-/// the device client shows nobody before, and a window asks as soon as it
-/// opens. An organization always has its reader in it, so nobody means not
-/// read yet. A reading that stops short still shows nobody.
+/// Who is in `kept`'s organization, by its log read on to the host's end
+/// first: a window asks as soon as it opens, when this process may have read
+/// nothing, and again when the host tells only that the membership changed
+/// (D0 9.3). What the app followed before would leave out whoever came
+/// since. A reading that stops short shows who the app knew before.
+///
+/// Nobody is never an answer: its reader is always in an organization. The
+/// window keeps what it shows over an error, and asks again after one that
+/// says the host was not reached. So is another reading that saved its own
+/// between this one and its people; a log that does not hold is the host's
+/// fault, and asking again soon would not help.
 fn people_now(device: &Device, kept: &Kept) -> Result<Vec<TeamPerson>, TeamError> {
-    let mut people = device.client.people(kept).map_err(TeamError::from)?;
+    let reading = device.client.follow(kept).map_err(TeamError::from)?;
+    if reading == Reading::Removed {
+        return Err(TeamError::code(REMOVED));
+    }
+    let people = device.client.people(kept).map_err(TeamError::from)?;
     if people.is_empty() {
-        match device.client.follow(kept) {
-            Ok(Reading::Removed) => return Err(TeamError::code(REMOVED)),
-            Ok(_) => {}
-            Err(failed) => return Err(failed.into()),
-        }
-        people = device.client.people(kept).map_err(TeamError::from)?;
+        return Err(match reading {
+            Reading::Read { .. } => TeamError::unreachable(),
+            _ => TeamError::code(HOST_ERROR),
+        });
     }
     Ok(people.into_iter().map(TeamPerson::of).collect())
 }
@@ -2054,14 +2044,15 @@ async fn query<R: Runtime>(
                     items,
                     next,
                     dropped,
-                    conflict,
+                    conflicting,
                 } = read.document;
                 let items = items.into_iter().map(named).collect();
                 let shown = ShownAnswer::Conversations {
                     items,
                     next,
                     dropped,
-                    conflict,
+                    conflict: !conflicting.is_empty(),
+                    conflicting,
                 };
                 (shown, read.key_use)
             }

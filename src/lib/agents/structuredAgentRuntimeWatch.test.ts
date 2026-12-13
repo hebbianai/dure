@@ -146,7 +146,7 @@ describe("installStructuredAgentRuntimeWatch", () => {
 		expect(display("worker")).toBe("blocked");
 		expect(episodeKind("worker")).toBe("approval");
 		expect(useAgentAttention.getState().episodeIds.worker).toBe(
-			"hmux:session-worker:interaction-worker:timeline-1:attention:permission-1",
+			"hmux:worker:interaction-worker:timeline-1:attention:permission-1",
 		);
 
 		// Answered, the turn works on, then asks a question.

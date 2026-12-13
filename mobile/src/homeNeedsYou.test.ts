@@ -27,6 +27,7 @@ import { recoveryText } from "./agentRowText";
 import { homeRows, needsYou, type NeedsYouCard } from "./homeProjection";
 import { t } from "./i18n";
 import { needsYouKey } from "./homeNeedsYou";
+import { preserveHomeScroll } from "./homeScroll";
 import type { PushActivation } from "./pushActivation";
 import { NEW_CARD_HOLD_MS } from "./requestPress";
 import {
@@ -42,6 +43,7 @@ const approval: PendingApproval = {
 		summary: "cargo test -p dure",
 		choices: ["approve", "approve_always", "deny"],
 		dialogName: "approve Bash: cargo test -p dure",
+		whole: true,
 	},
 };
 /** The same approval while its dialog is not on the terminal, or from a
@@ -354,6 +356,11 @@ describe("the Needs you section on home", () => {
 		const [one] = cardsOf([asks("one")]);
 		const failed = { attentionId: "attention-7", state: "failed", problem: "chat.approval.failed" } as const;
 		draw([asks("one"), asks("two")], { [needsYouKey(one)]: failed });
+		// What home's place across a render goes by (`homeScroll.ts`).
+		expect(
+			document.querySelector<HTMLElement>(".home__body .needs-you [data-request]")
+				?.dataset.request,
+		).toBe(needsYouKey(one));
 		expect(cards()).toEqual([
 			["one", t("chat.approval.failed")],
 			["two", undefined],
@@ -375,6 +382,18 @@ describe("the Needs you section on home", () => {
 		vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
 		allow().dispatchEvent(new MouseEvent("click", { detail: 1 }));
 		expect(answerApproval).not.toHaveBeenCalled();
+	});
+
+	it("gives the focus back to the same request's button", () => {
+		vi.useFakeTimers();
+		const asks = (id: string) => session(id, "blocked", { presentation: { approval } });
+		const allow = (index: number) =>
+			buttonIn(document.querySelectorAll(".needs-you__card")[index], t("home.needsYou.approve"));
+		draw([asks("one"), asks("two")]);
+		vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
+		allow(1).focus();
+		preserveHomeScroll(document.body, () => draw([asks("one"), asks("two")]));
+		expect(document.activeElement).toBe(allow(1));
 	});
 
 	it("shows the agent, its project and the approval it asks, with Allow once and Deny", () => {
@@ -429,6 +448,40 @@ describe("the Needs you section on home", () => {
 			buttonIn(card, t("chat.openTerminal")).click();
 			expect(openTerminal.mock.calls.map(([source]) => source.session.session_id)).toEqual(["asks"]);
 			expect(open).not.toHaveBeenCalled();
+		}
+	});
+
+	it("says what a card that takes Allow once leaves to the terminal, on a line that opens it", () => {
+		vi.useFakeTimers();
+		const asks = (toolName: string, summary: string) =>
+			session("asks", "blocked", {
+				presentation: {
+					approval: {
+						...approval,
+						request: { ...approval.request, toolName, summary, whole: undefined },
+					},
+				},
+			});
+		for (const [toolName, summary, key] of [
+			["Write", "/tmp/a.ts", "chat.approval.unshown.file_change"],
+			["WebFetch", "https://example.com", "chat.approval.unshown.other"],
+		]) {
+			const { open, openTerminal, answerApproval } = draw([asks(toolName, summary)]);
+			const card = document.querySelector(".needs-you__card")!;
+			// Read before the answers; Open still leads to the agent.
+			expect([...card.querySelectorAll("button")].map((button) => button.textContent)).toEqual([
+				t(key),
+				t("home.needsYou.open"),
+				t("home.needsYou.deny"),
+				t("home.needsYou.approve"),
+			]);
+			// The answers are held while the card is new; the line answers nothing.
+			expect(buttonIn(card, t("home.needsYou.approve")).disabled).toBe(true);
+			expect(buttonIn(card, t(key)).disabled).toBe(false);
+			buttonIn(card, t(key)).click();
+			expect(openTerminal.mock.calls.map(([source]) => source.session.session_id)).toEqual(["asks"]);
+			expect(open).not.toHaveBeenCalled();
+			expect(answerApproval).not.toHaveBeenCalled();
 		}
 	});
 
@@ -658,6 +711,7 @@ describe("answering from home", () => {
 			details: true,
 			approve: t("home.needsYou.approve"),
 			deny: t("home.needsYou.deny"),
+			more: t("notifications.push.approvalMore"),
 			failed: t("notifications.push.answer.failed"),
 			reply: t("home.needsYou.reply"),
 			send: t("chat.composer.send"),
@@ -673,7 +727,7 @@ describe("answering from home", () => {
 		activate?.({
 			hub: "qa-hub",
 			sessionId: "approve-me",
-			answer: { choice: "approve", attentionId: "attention-7", terminalEpoch: "epoch-approve-me" },
+			answer: { choice: "approve", attentionId: "attention-7", terminalEpoch: "epoch-approve-me", shown: "Bash: cargo test -p dure" },
 		});
 		await settle();
 		expect(biometric.authenticate).toHaveBeenCalledTimes(1);
@@ -687,21 +741,44 @@ describe("answering from home", () => {
 		expect(card()).toBeNull();
 	});
 
+	it("opens the agent instead when the alert's Allow once did not say the whole request", async () => {
+		// The agent is being opened; how that ends is not this test's.
+		native.attachHubSession.mockReturnValueOnce(new Promise(() => {}));
+		dispose = startApp(root);
+		await settle();
+		activate?.({
+			hub: "qa-hub",
+			sessionId: "approve-me",
+			answer: {
+				choice: "approve",
+				attentionId: "attention-7",
+				terminalEpoch: "epoch-approve-me",
+				shown: "An agent is waiting for your approval.",
+			},
+		});
+		await settle();
+		expect(biometric.authenticate).not.toHaveBeenCalled();
+		expect(native.hubAgentApprovalAnswer).not.toHaveBeenCalled();
+		expect(root.textContent).not.toContain(t("notifications.push.answer.gone"));
+		expect(native.attachHubSession).toHaveBeenCalledTimes(1);
+	});
+
 	it("answers nothing for an alert whose approval was replaced, or that another computer raised, and says so", async () => {
 		dispose = startApp(root);
 		await settle();
 		const reads = native.hubOpen.mock.calls.length;
 		for (const [hub, answer] of [
-			["qa-hub", { choice: "deny", attentionId: "attention-6", terminalEpoch: "epoch-approve-me" }],
-			["qa-hub", { choice: "deny", attentionId: "attention-7", terminalEpoch: "epoch-earlier" }],
+			["qa-hub", { choice: "approve", attentionId: "attention-6", terminalEpoch: "epoch-approve-me", shown: "Bash: cargo test -p dure" }],
+			["qa-hub", { choice: "deny", attentionId: "attention-6", terminalEpoch: "epoch-approve-me", shown: "Bash: cargo test -p dure" }],
+			["qa-hub", { choice: "deny", attentionId: "attention-7", terminalEpoch: "epoch-earlier", shown: "Bash: cargo test -p dure" }],
 			// The very approval, but the alert came from another computer.
-			["other-hub", { choice: "deny", attentionId: "attention-7", terminalEpoch: "epoch-approve-me" }],
+			["other-hub", { choice: "deny", attentionId: "attention-7", terminalEpoch: "epoch-approve-me", shown: "Bash: cargo test -p dure" }],
 		] as const) {
 			activate?.({ hub, sessionId: "approve-me", answer });
 			await settle();
 		}
 		// Each press read the list once more before giving up.
-		expect(native.hubOpen.mock.calls.length).toBe(reads + 3);
+		expect(native.hubOpen.mock.calls.length).toBe(reads + 4);
 		expect(biometric.authenticate).not.toHaveBeenCalled();
 		expect(native.hubAgentApprovalAnswer).not.toHaveBeenCalled();
 		expect(root.textContent).toContain(t("notifications.push.answer.gone"));

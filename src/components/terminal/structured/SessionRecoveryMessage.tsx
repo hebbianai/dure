@@ -95,7 +95,7 @@ export function SessionRecoveryMessage({
 							key={name}
 							size="xs"
 							variant={index === 0 ? "default" : "outline"}
-							className="max-w-full"
+							wrap
 							onClick={() => void run().catch(() => {})}
 						>
 							{label}

@@ -38,6 +38,7 @@ const sessions: HubProbeSession[] = Array.from({ length: 40 }, (_, index) => ({
 			index % 2
 				? "worktree/fix-uiux"
 				: "현재 저장소의 아키텍처를 확인하고 있어요",
+		detailSource: index % 2 ? "location" : "activity",
 		activityAt: Date.now() - (index + 1) * 180_000,
 		displayState:
 			index < 3 ? "waiting" : index % 5 === 0 ? "blocked" : "working",
@@ -137,9 +138,10 @@ export type HeldScenario = "none" | "few" | "many";
 
 /**
  * How many agents wait for their usage limit to reset on their own account
- * (#1329): none, a few that recovery keeps there (pinned, or no other account
- * in their organization), or many, with a plain wait, the provider's default
- * account, a long account name and a reset on another day beside them.
+ * (#1329): none, a few that recovery keeps there (pinned, an account not
+ * allowed for recovery (#1490), or no other account in their organization),
+ * or many, with a plain wait, the provider's default account, a long account
+ * name and a reset on another day beside them.
  */
 export type RecoveryScenario = "none" | "few" | "many";
 
@@ -201,6 +203,7 @@ function withRecovery(sessions: HubProbeSession[], scenario: RecoveryScenario): 
 	const at = (hours: number) => Date.now() + hours * HOUR;
 	const waits: [number, HubProbeSession["presentation"]][] = [
 		[16, { continuesAtMs: at(2), heldReason: "other_organization", heldAccount: "Work" }],
+		[17, { continuesAtMs: at(2), heldReason: "unlisted", heldAccount: "Personal", recoveryPinned: true }],
 		[18, { continuesAtMs: at(3), heldReason: "pinned", heldAccount: "Work backup", recoveryPinned: true }],
 	];
 	if (scenario === "many")

@@ -17,6 +17,7 @@ describe("workspace energy evidence", () => {
   test("has a plan for each energy phase only", () => {
     expect(energyPlan("hidden_spaces").modes).toContain("held");
     expect(energyPlan("observers").modes).toContain("semantic");
+    expect(energyPlan("background_panes").modes).toContain("paced");
     expect(() => energyPlan("retention")).toThrow("no energy plan for phase retention");
   });
 

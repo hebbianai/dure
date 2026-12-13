@@ -43,7 +43,7 @@ import type {
   WorkerColumnAdmission,
   WorkerPaneUnplaced,
 } from "@/lib/workspace/dock/workerColumnPlacement";
-import { createLocalTerminal } from "@/lib/workspace/dock/terminalOpen";
+import { createLocalTerminal } from "@/lib/workspace/dock/localTerminal";
 import type { PanelPosition } from "@/lib/workspace/pane/panePlacement";
 
 export type PaneSplitDirection = "right" | "below";
