@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { appRootDirectory, ensureAppRoot } from "./app-control-location.mjs";
 import { BackendTransportError } from "./backend-transport.mjs";
 import { runEntryPoint } from "./process-exit.mjs";
 import {
@@ -92,8 +93,18 @@ function exactSession(environment, providerId) {
   return session;
 }
 
+/**
+ * The checkpoint in the Dure app root, which is kept private to this account
+ * first (`ensureAppRoot`). Best effort: a root that cannot be kept so never
+ * stops a hook; writing the checkpoint then fails on its own.
+ */
 function defaultCheckpointPath(environment, endpointRef) {
-  const root = environment.DURE_HOME || path.join(os.homedir(), ".dure");
+  const root = appRootDirectory(environment, os.homedir());
+  try {
+    ensureAppRoot(root);
+  } catch {
+    // See above.
+  }
   return path.join(root, "orchestration", "cursors", `${endpointRef}.json`);
 }
 

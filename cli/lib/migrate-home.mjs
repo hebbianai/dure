@@ -25,6 +25,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { ensureAppRoot } from "./app-control-location.mjs";
 
 const LEGACY_DIR = ".hebbian";
 const RENAMED_DIR = ".dure";
@@ -329,6 +330,9 @@ export function migrateHome(home, { apply = false } = {}) {
       writeJournal(paths, { step: "rolled_back", reason: String(error) });
       throw error;
     }
+    // The renamed folder keeps the legacy one's mode: make it the Dure
+    // root's, private to this account.
+    ensureAppRoot(paths.renamed);
     writeJournal(paths, { step: "done", inventory, finishedAt: new Date().toISOString() });
     log.push(`Completed: ${paths.renamed} + compatibility symlink ${paths.legacy}.`);
     log.push("Legacy absolute paths and unchanged scripts continue to work through the symlink.");

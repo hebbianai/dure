@@ -6,7 +6,6 @@
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
-	mkdirSync,
 	mkdtempSync,
 	readFileSync,
 	rmSync,
@@ -16,6 +15,7 @@ import { homedir, release as osRelease, tmpdir, type as osType } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { fileURLToPath } from "node:url";
+import { ensureAppRoot } from "./app-control-location.mjs";
 import {
 	buildFeedbackEnvelope,
 	FEEDBACK_BODY_LIMIT,
@@ -291,7 +291,7 @@ export function loadOrCreateFeedbackDeviceId({
 	}
 	const id = randomUUIDImpl();
 	try {
-		mkdirSync(dureHome, { recursive: true, mode: 0o700 });
+		ensureAppRoot(dureHome);
 		writeFileSync(filePath, `${id}\n`, { mode: 0o600 });
 	} catch {
 		// Best-effort persistence — see the doc comment above.

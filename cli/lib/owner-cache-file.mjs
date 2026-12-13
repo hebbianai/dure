@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
+import { ensureAppRoot } from "./app-control-location.mjs";
 
 // Small JSON caches under <DURE_HOME>/cache/<namespace>. They only save work:
 // an entry that is missing, not the user's own, oversized or unreadable is a
@@ -24,6 +25,7 @@ export function dureCacheFile(environment, namespace, name) {
 
 function ensureOwnerDirectories(directory) {
   const cacheRoot = path.dirname(directory);
+  ensureAppRoot(path.dirname(cacheRoot));
   for (const candidate of [path.dirname(cacheRoot), cacheRoot, directory]) {
     try {
       fs.mkdirSync(candidate, { mode: 0o700 });

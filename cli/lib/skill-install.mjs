@@ -18,7 +18,7 @@ import {
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { appRootDirectory } from "./app-control-location.mjs";
+import { appRootDirectory, ensureAppRoot } from "./app-control-location.mjs";
 import { isSkillReceipt, SKILL_RECEIPT_SCHEMA, skillInstallState } from "./contracts/skill-install.mjs";
 import { readCliVersion } from "./feedback-command.mjs";
 
@@ -108,8 +108,9 @@ function readReceiptOrNull(path) {
 	return isSkillReceipt(parsed) ? parsed : null;
 }
 
-function writeReceipt(path, receipt) {
-	mkdirSync(dirname(path), { recursive: true });
+function writeReceipt(environment, path, receipt) {
+	ensureAppRoot(appRootDirectory(environment));
+	mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
 	writeFileSync(path, `${JSON.stringify(receipt, null, 2)}\n`);
 }
 
@@ -188,6 +189,7 @@ export function installSkill({
 	mkdirSync(targetDir, { recursive: true });
 	writeFileSync(target, bytes);
 	writeReceipt(
+		environment,
 		receiptFilePath({ environment, provider, name }),
 		buildReceipt({ name, provider, target, digest }),
 	);
@@ -276,6 +278,7 @@ export function inspectSkills({ home = homedir(), environment = process.env, bun
 			if (state === "current" && !receipt) {
 				try {
 					writeReceipt(
+						environment,
 						receiptFile,
 						buildReceipt({ name, provider: target.provider, target: targetPath, digest: diskDigest }),
 					);
