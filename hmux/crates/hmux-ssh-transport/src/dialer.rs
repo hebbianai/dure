@@ -4,9 +4,9 @@
 //! catalog listing and lifecycle request used to open its own TCP connection
 //! and run its own key exchange and authentication; a workspace with a few
 //! remote panes paid that a dozen times over on startup, and paid it again for
-//! every poller tick. A connection is now kept per (endpoint, user, pinned
-//! keys) for as long as something is using it, plus a short idle grace, and
-//! each request opens a channel on it — which is what the SSH protocol
+//! every poller tick. A connection is now kept per (endpoint, route, user,
+//! pinned keys) for as long as something is using it, plus a short idle grace,
+//! and each request opens a channel on it — which is what the SSH protocol
 //! multiplexes for.
 
 use crate::error::SshTransportError;
@@ -171,6 +171,8 @@ impl OpenDeadline {
 #[derive(Clone, Eq, Hash, PartialEq)]
 struct ConnectionKey {
     endpoint: crate::session::SshEndpoint,
+    /// Two private networks can each have a box at the same address.
+    route: crate::route::SshRoute,
     user: String,
     host_key: crate::session::HostKeyPolicy,
 }
@@ -179,6 +181,7 @@ impl ConnectionKey {
     fn of(config: &SshExecConfig) -> Self {
         Self {
             endpoint: config.endpoint.clone(),
+            route: config.route.clone(),
             user: config.user.clone(),
             host_key: config.host_key.clone(),
         }
@@ -405,19 +408,22 @@ fn run_connection(
     };
     let local = tokio::task::LocalSet::new();
     local.block_on(&runtime, async move {
-        let session =
-            match tokio::time::timeout_at(deadline.at.into(), connect_authenticated(&config)).await
-            {
-                Err(_) => {
-                    let _ = report.send(Err(deadline.expired("the SSH handshake")));
-                    return;
-                }
-                Ok(Err(error)) => {
-                    let _ = report.send(Err(error));
-                    return;
-                }
-                Ok(Ok(session)) => session,
-            };
+        let session = match tokio::time::timeout_at(
+            deadline.at.into(),
+            connect_authenticated(&config, deadline.at),
+        )
+        .await
+        {
+            Err(_) => {
+                let _ = report.send(Err(deadline.expired("the SSH handshake")));
+                return;
+            }
+            Ok(Err(error)) => {
+                let _ = report.send(Err(error));
+                return;
+            }
+            Ok(Ok(session)) => session,
+        };
         if report.send(Ok(())).is_err() {
             return;
         }

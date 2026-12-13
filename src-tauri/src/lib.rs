@@ -182,6 +182,10 @@ const APP_FEATURES: &[&str] = &[
     "hmux.remote-managed-stop-v1",
     "provider-history.remote-v1",
     "ssh.credential-overlay-v1",
+    // SSH targets name the config alias they were registered from, and the
+    // connection goes where OpenSSH resolves it, through its ProxyJump or
+    // ProxyCommand route.
+    "ssh.config-alias-route-v1",
     "git.remote-checkout-helper-v1",
     "git.existing-worktree-v1",
 ];
@@ -1783,6 +1787,7 @@ mod tests {
         assert!(caps.features.contains(&"hmux.managed-create-advance-v1"));
         assert!(caps.features.contains(&"hmux.managed-launch-prompt-v1"));
         assert!(caps.features.contains(&"hmux.managed-create-chain-stop-v2"));
+        assert!(caps.features.contains(&"ssh.config-alias-route-v1"));
     }
 
     #[test]
@@ -2182,8 +2187,6 @@ pub fn run() {
             mobile_simulator::mobile_simulator_act,
             #[cfg(target_os = "macos")]
             durable_window_exit::set_app_quit_confirmation_copy,
-            mobile_pairing::mobile_pairing_start,
-            mobile_pairing::mobile_pairing_stop,
             mobile_pairing::mobile_pairing_networks,
             mobile_pairing::mobile_pairing_qr,
             hub::commands::hub_resume,
@@ -2198,6 +2201,7 @@ pub fn run() {
             hub::team_commands::hub_team_forgettable,
             hub::team_commands::hub_team_forget,
             hub::commands::hub_device_revoke,
+            hub::commands::hub_code_withdraw,
             hub::commands::hub_push_agent_notification,
             hub::commands::hub_pairing_offer,
             hub::host_state::hub_host_state,
@@ -2304,6 +2308,7 @@ pub fn run() {
             ssh_directory_commands::ssh_project_directory,
             ssh_prepare_account_overlay,
             sshconfig::ssh_config_hosts,
+            ssh::route::ssh_config_alias_route,
             git_status,
             git_availability::git_availability,
             git_repository::local_repository_status,
@@ -2465,6 +2470,7 @@ pub fn run() {
         // blocks no UI and the worker cannot keep the process alive.
         if matches!(event, tauri::RunEvent::Exit) {
             app_run.end(durable_exit.exit_cause());
+            hub::commands::stop_open_invites(app);
             app.state::<telemetry::TelemetryRuntime>().shutdown();
         }
         #[cfg(target_os = "macos")]

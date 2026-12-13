@@ -2703,6 +2703,7 @@ dependencies = [
  "russh",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
 ]
 

@@ -284,9 +284,10 @@ async function recoverRebootStaleShells(
 						);
 					},
 				);
-				if (!result) return;
+				if (!result) return false;
 				failedAt.delete(candidate.identity);
 				changed = true;
+				return true;
 			} catch (error) {
 				fail("automatic_managed_shell_recovery_failed");
 				failedAt.set(candidate.identity, Date.now());
@@ -295,6 +296,7 @@ async function recoverRebootStaleShells(
 					identity: candidate.identity,
 					panelId: candidate.panelId,
 				});
+				return false;
 			}
 		},
 	);
@@ -303,10 +305,12 @@ async function recoverRebootStaleShells(
 		"automatic_reboot_recovery",
 		async (candidate, fail) => {
 			try {
-				if ((await restoreStaleStandaloneShell(candidate)) === "restored") {
-					failedAt.delete(candidate.identity);
-					changed = true;
+				if ((await restoreStaleStandaloneShell(candidate)) !== "restored") {
+					return false;
 				}
+				failedAt.delete(candidate.identity);
+				changed = true;
+				return true;
 			} catch (error) {
 				fail("automatic_standalone_recovery_failed");
 				failedAt.set(candidate.identity, Date.now());
@@ -315,6 +319,7 @@ async function recoverRebootStaleShells(
 					identity: candidate.identity,
 					panelId: candidate.panelId,
 				});
+				return false;
 			}
 		},
 	);

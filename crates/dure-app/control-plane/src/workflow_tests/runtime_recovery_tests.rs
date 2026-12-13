@@ -6,7 +6,7 @@ mod panic_tests;
 // Keep virtual time still while the real SQLite executor completes a query.
 // A wall-clock deadline bounds a broken fixture without auto-advancing retry timers.
 async fn wait_for_attempt(predicate: impl Fn() -> bool) -> Result<(), &'static str> {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let deadline = std::time::Instant::now() + HANG_DEADLINE;
     while !predicate() {
         if std::time::Instant::now() >= deadline {
             return Err("recovery did not reach the expected observation");
@@ -327,12 +327,9 @@ async fn completed_worker_rescans_durable_work_skipped_while_agent_was_active() 
     let state = Arc::new(state);
     let recovery = tokio::spawn(agent_runtime_recovery::run(Arc::clone(&state)));
 
-    tokio::time::timeout(
-        std::time::Duration::from_secs(1),
-        startup_attach_entered.wait(),
-    )
-    .await
-    .expect("startup recovery worker must be active");
+    tokio::time::timeout(HANG_DEADLINE, startup_attach_entered.wait())
+        .await
+        .expect("startup recovery worker must be active");
 
     let (wake_selection, wake_binding) =
         initialize_recovery_runtime(&state, wake_scan_agent_id, provider_id).await;
@@ -342,45 +339,33 @@ async fn completed_worker_rescans_durable_work_skipped_while_agent_was_active() 
 
     // The second Agent blocks inside its close effect, proving that the wake
     // scan ran while the startup Agent was still active and skipped it.
-    tokio::time::timeout(
-        std::time::Duration::from_secs(1),
-        wake_scan_stop_entered.wait(),
-    )
-    .await
-    .expect("the wake scan must run while the startup Agent remains active");
+    tokio::time::timeout(HANG_DEADLINE, wake_scan_stop_entered.wait())
+        .await
+        .expect("the wake scan must run while the startup Agent remains active");
     startup_attach_release.wait().await;
 
     // No notification follows the startup worker's completion. Its durable
     // close can converge only if completion itself performs the rescan.
-    tokio::time::timeout(
-        std::time::Duration::from_secs(1),
-        skipped_agent_stop_entered.wait(),
-    )
-    .await
-    .expect("worker completion must rescan and recover the previously skipped Agent");
+    tokio::time::timeout(HANG_DEADLINE, skipped_agent_stop_entered.wait())
+        .await
+        .expect("worker completion must rescan and recover the previously skipped Agent");
     wake_scan_stop_release.wait().await;
 
-    tokio::time::timeout(std::time::Duration::from_secs(1), async {
-        loop {
-            let startup = state
-                .store
-                .agent_runtime_close(&startup_close_id)
-                .await
-                .unwrap()
-                .unwrap();
-            let wake = state
-                .store
-                .agent_runtime_close(&wake_close_id)
-                .await
-                .unwrap()
-                .unwrap();
-            if startup.state == AgentRuntimeCloseStateV1::Stopped
-                && wake.state == AgentRuntimeCloseStateV1::Stopped
-            {
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
+    eventually(async || {
+        let startup = state
+            .store
+            .agent_runtime_close(&startup_close_id)
+            .await
+            .unwrap()
+            .unwrap();
+        let wake = state
+            .store
+            .agent_runtime_close(&wake_close_id)
+            .await
+            .unwrap()
+            .unwrap();
+        startup.state == AgentRuntimeCloseStateV1::Stopped
+            && wake.state == AgentRuntimeCloseStateV1::Stopped
     })
     .await
     .expect("both durable closes must converge");
@@ -456,13 +441,9 @@ async fn durable_provider_failure_quiesces_recovery_after_one_attempt() {
     let state = Arc::new(state);
     let recovery = tokio::spawn(agent_runtime_recovery::run(Arc::clone(&state)));
 
-    tokio::time::timeout(std::time::Duration::from_secs(1), async {
-        while attach_count.load(Ordering::SeqCst) == 0 {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("startup recovery must observe the durable provider failure");
+    eventually(async || attach_count.load(Ordering::SeqCst) > 0)
+        .await
+        .expect("startup recovery must observe the durable provider failure");
     tokio::time::sleep(std::time::Duration::from_millis(180)).await;
     assert_eq!(
         attach_count.load(Ordering::SeqCst),
@@ -485,13 +466,9 @@ async fn durable_provider_failure_quiesces_recovery_after_one_attempt() {
     let _ = recovery.await;
 
     let recovery = tokio::spawn(agent_runtime_recovery::run(Arc::clone(&state)));
-    tokio::time::timeout(std::time::Duration::from_secs(1), async {
-        while attach_count.load(Ordering::SeqCst) < 2 {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("a restarted coordinator must reread the durable provider failure once");
+    eventually(async || attach_count.load(Ordering::SeqCst) >= 2)
+        .await
+        .expect("a restarted coordinator must reread the durable provider failure once");
     tokio::time::sleep(std::time::Duration::from_millis(180)).await;
     state.agent_runtime_recovery_wake.notify_one();
     tokio::time::sleep(std::time::Duration::from_millis(80)).await;
@@ -538,13 +515,9 @@ async fn assert_credential_authority_failure_parks(
     let state = Arc::new(state);
     let recovery = tokio::spawn(agent_runtime_recovery::run(Arc::clone(&state)));
 
-    tokio::time::timeout(std::time::Duration::from_secs(1), async {
-        while attach_count.load(Ordering::SeqCst) == 0 {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("startup recovery must observe the credential authority failure");
+    eventually(async || attach_count.load(Ordering::SeqCst) > 0)
+        .await
+        .expect("startup recovery must observe the credential authority failure");
 
     tokio::time::sleep(std::time::Duration::from_millis(220)).await;
     assert_eq!(
@@ -610,13 +583,9 @@ async fn transient_runtime_unavailability_still_retries_and_converges() {
     state.structured_runtimes = Arc::new(runtimes);
     let recovery = tokio::spawn(agent_runtime_recovery::run(Arc::new(state)));
 
-    tokio::time::timeout(std::time::Duration::from_secs(1), async {
-        while attach_count.load(Ordering::SeqCst) < 2 {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("transient runtime unavailability must retain automatic recovery");
+    eventually(async || attach_count.load(Ordering::SeqCst) >= 2)
+        .await
+        .expect("transient runtime unavailability must retain automatic recovery");
     tokio::time::sleep(std::time::Duration::from_millis(120)).await;
     assert_eq!(
         attach_count.load(Ordering::SeqCst),
@@ -664,19 +633,13 @@ async fn interval_rescan_converges_an_admitted_transition_without_a_wake() {
         admit_structured_credential_transition(&state).await;
 
     // Deliberately no agent_runtime_recovery_wake notification.
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        loop {
-            if state
-                .store
-                .agent_runtime_transition(&operation_id)
-                .await
-                .unwrap()
-                .is_some_and(|record| record.state == AgentRuntimeTransitionStateV1::Committed)
-            {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        }
+    eventually(async || {
+        state
+            .store
+            .agent_runtime_transition(&operation_id)
+            .await
+            .unwrap()
+            .is_some_and(|record| record.state == AgentRuntimeTransitionStateV1::Committed)
     })
     .await
     .expect("the interval rescan must drive an admitted transition to commit without a wake");
