@@ -85,7 +85,7 @@ export function ChatSystemText({
 			{command && (
 				<p
 					lang={messageLang(command)}
-					className="font-mono whitespace-pre-wrap break-words not-last:mb-2"
+					className="whitespace-pre-wrap break-words not-last:mb-2"
 				>
 					{command}
 				</p>
