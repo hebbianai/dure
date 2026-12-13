@@ -450,7 +450,10 @@ fn trying_all_again_sends_each_as_it_went_and_stops_at_the_first_with_no_answer(
         again,
         Again {
             answered: 1,
-            refused: 1,
+            refused: vec![(
+                ClientId::new("c-b").unwrap(),
+                json!({ "refused": "not_allowed" }),
+            )],
             unsent: 1,
         }
     );
@@ -1097,4 +1100,55 @@ fn a_memory_that_holds_is_not_reset() {
     let kept = &organization.member.kept;
     let failed = client.reset_memory(kept).unwrap_err();
     assert_eq!(failed.error, ClientError::MemoryHolds);
+}
+
+/// What a window is told of a post kept unsent, so that its words, and whom
+/// it mentions, can go back to the person if the host refuses it later.
+#[test]
+fn a_kept_post_tells_its_words_and_whom_it_mentions() {
+    let organization = Organization::new();
+    let general = conversation(ConversationKind::Channel);
+    let (host, client) = listed(&organization, &general);
+    let kept = &organization.member.kept;
+    host.then(no_answer(3));
+    let Command::Post {
+        conversation,
+        thread,
+        body,
+        attachments,
+        client_id,
+        signed,
+        ..
+    } = post("c-a", "hello @ada")
+    else {
+        unreachable!()
+    };
+    let command = Command::Post {
+        conversation,
+        thread,
+        body,
+        mentions: vec![PrincipalId::new(OWNER).unwrap()],
+        attachments,
+        client_id,
+        signed,
+    };
+    assert!(not_sent(client.send_change(kept, command, None, None, 5)));
+    let told: Vec<Value> = client
+        .all_unsent(kept)
+        .unwrap()
+        .into_iter()
+        .filter_map(super::super::commands::shown_unsent)
+        .map(|shown| serde_json::to_value(shown).unwrap())
+        .collect();
+    assert_eq!(
+        told,
+        [json!({
+            "conversation": "general",
+            "change": "post",
+            "message": "c-a",
+            "body": "hello @ada",
+            "mentions": [OWNER],
+            "revision": 0,
+        })]
+    );
 }
