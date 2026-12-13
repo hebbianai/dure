@@ -4,14 +4,13 @@
 //
 //   node scripts/audit-shipped-npm-packages.mjs <directory> [--ignore <GHSA id>]...
 //
-// `pnpm audit` takes exceptions only from a tree's own settings, and then leaves
-// them out of its report. Here they are arguments, so the CI job records each
-// one per lockfile, next to its reason, as it does for cargo-audit, and a tree
-// with such settings is refused. Advisories below high are listed and never
-// fail the check.
+// `pnpm audit` takes exceptions only from settings, and then leaves them out of
+// its report. Here they are arguments, so the CI job records each one per
+// lockfile, next to its reason, as it does for cargo-audit, and a report that
+// leaves one out is refused. Advisories below high are listed and never fail
+// the check.
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 
@@ -20,11 +19,13 @@ const BLOCKING_SEVERITIES = new Set(["high", "critical"]);
 // the audit runs this newer pnpm; drop it once the repository is on pnpm 11.
 const AUDIT_PNPM = "pnpm@11.29.1";
 // The report comes from the npm registry. One that does not answer says nothing
-// about the packages, so it is asked again before the check fails. pnpm's own
-// retries are off and each request is bounded: three trees that all fail still
-// end well inside the CI job's limit, with this script's message.
-const ATTEMPTS = 3;
+// about the packages, so it is asked again before the check fails, for about as
+// long as an install in another job waits. pnpm's own retries are off and each
+// attempt is bounded: three trees that all fail still end inside the CI job's
+// limit, with this script's message.
+const RETRY_DELAYS_MS = [15_000, 45_000];
 const REQUEST_TIMEOUT_MS = 20_000;
+const ATTEMPT_TIMEOUT_MS = 30_000;
 
 export function parseArguments(input) {
   const [directory, ...rest] = input;
@@ -46,7 +47,11 @@ export function parseArguments(input) {
 export function parseReport(output) {
   try {
     const report = JSON.parse(output);
-    return report?.advisories && report.metadata?.totalDependencies > 0 ? report : null;
+    return report?.advisories &&
+      report.metadata?.vulnerabilities &&
+      report.metadata.totalDependencies > 0
+      ? report
+      : null;
   } catch {
     return null;
   }
@@ -62,25 +67,23 @@ export function judgeAdvisories(report, ignored) {
       `(fixed in ${advisory.patched_versions}): ${advisory.title}\n` +
       `    through ${advisory.findings[0]?.paths[0] ?? "an unknown path"}`,
   }));
+  const severe = advisories.filter(({ severity }) => BLOCKING_SEVERITIES.has(severity));
+  // pnpm counts what it found before its settings leave anything out.
+  const { critical, high } = report.metadata.vulnerabilities;
+  const hidden = critical + high - severe.length;
+  if (hidden > 0) {
+    throw new Error(
+      `pnpm's settings leave ${hidden} high or critical advisories out of the report; ` +
+        "record exceptions in the CI job instead",
+    );
+  }
   const reported = new Set(advisories.map(({ id }) => id));
-  const blocking = advisories.filter(
-    ({ id, severity }) => BLOCKING_SEVERITIES.has(severity) && !ignored.has(id),
-  );
+  const blocking = severe.filter(({ id }) => !ignored.has(id));
   return {
     blocking,
     others: advisories.filter((advisory) => !blocking.includes(advisory)),
     unneeded: [...ignored].filter((id) => !reported.has(id)),
   };
-}
-
-/** The settings file of `directory` that hides advisories, if one does. */
-export function hidingSettings(directory) {
-  return ["pnpm-workspace.yaml", "package.json", ".npmrc"]
-    .map((name) => join(directory, name))
-    .find(
-      (file) =>
-        existsSync(file) && /\baudit-?config\b/iu.test(readFileSync(file, "utf8")),
-    );
 }
 
 async function readReport(directory) {
@@ -98,26 +101,23 @@ async function readReport(directory) {
           pnpm_config_fetch_timeout: String(REQUEST_TIMEOUT_MS),
         },
         maxBuffer: 64 * 1024 * 1024,
-        timeout: 3 * REQUEST_TIMEOUT_MS,
+        timeout: ATTEMPT_TIMEOUT_MS,
       },
     );
     const report = parseReport(result.stdout);
     if (report) return report;
     const answer = (result.error?.message ?? (result.stderr || result.stdout)).trim().slice(0, 500);
-    if (attempt === ATTEMPTS) {
-      throw new Error(`no audit report for ${directory} after ${ATTEMPTS} attempts: ${answer}`);
+    const wait = RETRY_DELAYS_MS[attempt - 1];
+    if (wait === undefined) {
+      throw new Error(`no audit report for ${directory} after ${attempt} attempts: ${answer}`);
     }
-    console.log(`No audit report (attempt ${attempt} of ${ATTEMPTS}): ${answer}`);
-    await delay(attempt * 5_000);
+    console.log(`No audit report, asking again in ${wait / 1_000} s: ${answer}`);
+    await delay(wait);
   }
 }
 
 async function main() {
   const { directory, ignored } = parseArguments(process.argv.slice(2));
-  const hiding = hidingSettings(directory);
-  if (hiding) {
-    throw new Error(`${hiding} hides advisories; record exceptions in the CI job instead`);
-  }
   const report = await readReport(directory);
   const { blocking, others, unneeded } = judgeAdvisories(report, ignored);
   console.log(
