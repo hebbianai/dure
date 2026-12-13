@@ -3,6 +3,7 @@ use crate::layout::{ChatAgent, LayoutState, SessionPlacement, SidebarLayout};
 use dure_hub_protocol::agent_chat::{
     AgentChatActionState, AgentChatTimelineOutcome, read_action, read_timeline, read_watch_event,
 };
+use dure_hub_protocol::allow::AllowShown;
 use dure_hub_protocol::watch::WatchSignal;
 use std::collections::BTreeMap;
 use std::sync::Mutex;
@@ -142,6 +143,7 @@ fn permission() -> Value {
                     "displayName": "Run command",
                     "description": SECRET,
                     "blockedPath": "/home/someone/secret",
+                    "whole": true,
                 },
             },
             "createdAtMs": 1,
@@ -455,20 +457,24 @@ fn the_timeline_crosses_as_messages_and_tool_names() {
     assert_eq!(read["interactionSessionId"], "interaction-1");
 }
 
-/// The privacy ruling of #359: tool inputs and outputs, a permission's title
-/// and description (which quote the input) and reasoning stay on the desktop.
+/// The privacy ruling of #359: tool inputs and outputs and reasoning stay on
+/// the desktop. What a permission asks to run crosses only while it waits, and
+/// only with the request.
 #[test]
 fn tool_inputs_and_reasoning_never_cross() {
     let backend = backend(true, |_, _| unreachable!());
     let result = read(&chats(&backend), "agent-1", None, None);
-    let encoded = String::from_utf8(serde_json::to_vec(&result).unwrap()).unwrap();
-    for private in [
-        SECRET,
-        "secret output",
-        "private thoughts",
-        "Claude wants to run",
-        "/home/someone",
-    ] {
+    assert!(!format!("{result:?}").contains(SECRET));
+    let encoded = serde_json::to_value(&result).unwrap();
+    assert!(
+        !encoded["timeline"]["items"].to_string().contains(SECRET),
+        "{encoded}"
+    );
+    let encoded = encoded.to_string();
+    assert_eq!(encoded.matches(SECRET).count(), 1, "{encoded}");
+    // The command's path, but not the blocked path beside it.
+    assert_eq!(encoded.matches("/home/someone").count(), 1, "{encoded}");
+    for private in ["secret output", "private thoughts", "Claude wants to run"] {
         assert!(!encoded.contains(private), "{private} crossed: {encoded}");
     }
     let timeline = shown(result);
@@ -480,6 +486,9 @@ fn tool_inputs_and_reasoning_never_cross() {
                 kind: AgentChatPendingKind::Permission {
                     tool_name: Some("Bash".to_string()),
                     display_name: Some("Run command".to_string()),
+                    summary: Some(SECRET.to_string()),
+                    whole: true,
+                    allow_scope: None,
                 },
             },
             AgentChatPending {
@@ -925,7 +934,10 @@ fn a_permission_is_answered_the_way_the_desktop_card_answers_it() {
     let result = answer(
         &chats(&backend),
         "request-1",
-        AgentChatAnswer::Permission { allow: false },
+        AgentChatAnswer::Permission {
+            allow: false,
+            shown: None,
+        },
     );
     assert_eq!(result.state, AgentChatActionState::Done, "{result:?}");
     let body = backend.body_of("agent_conversation.answer_pending");
@@ -933,6 +945,61 @@ fn a_permission_is_answered_the_way_the_desktop_card_answers_it() {
     assert_eq!(body["requestId"], "request-1");
     assert_eq!(body["clientMessageId"], "message-a");
     assert_eq!(body["idempotencyKey"], "phone-answer-answer-1");
+}
+
+/// The computer takes Allow only from a phone that showed the whole request:
+/// one that predates it showed only the tool's name, and reads why.
+#[test]
+fn a_permission_is_allowed_only_as_the_phone_showed_it() {
+    let backend = backend(true, |operation, body| match operation {
+        "agent_conversation.answer_pending" => answered(body),
+        other => panic!("unexpected {other}"),
+    });
+    let chats = chats(&backend);
+    let allow = |shown: Option<AllowShown>| {
+        answer(
+            &chats,
+            "request-1",
+            AgentChatAnswer::Permission { allow: true, shown },
+        )
+    };
+    for shown in [
+        None,
+        Some(AllowShown {
+            scope: "turn".to_string(),
+            partial: false,
+        }),
+    ] {
+        let refused = allow(shown);
+        assert_eq!(
+            refused.code,
+            Some(AgentChatRefusal::Rejected),
+            "{refused:?}"
+        );
+        assert_eq!(
+            refused.detail.as_deref(),
+            Some("Answer this on the computer.")
+        );
+        assert_eq!(
+            refused.reason,
+            Some(AgentChatRefusalReason::AnswerOnComputer)
+        );
+    }
+    assert!(
+        !backend
+            .operations()
+            .iter()
+            .any(|operation| operation == "agent_conversation.answer_pending")
+    );
+    let allowed = allow(Some(AllowShown {
+        scope: "once".to_string(),
+        partial: false,
+    }));
+    assert_eq!(allowed.state, AgentChatActionState::Done, "{allowed:?}");
+    assert_eq!(
+        backend.body_of("agent_conversation.answer_pending")["answer"],
+        json!({"decision": "allow"})
+    );
 }
 
 #[test]
@@ -953,7 +1020,10 @@ fn a_question_is_answered_by_question_id() {
     let wrong_kind = answer(
         &chats,
         "request-2",
-        AgentChatAnswer::Permission { allow: true },
+        AgentChatAnswer::Permission {
+            allow: true,
+            shown: None,
+        },
     );
     assert_eq!(wrong_kind.code, Some(AgentChatRefusal::InvalidRequest));
     let answers = BTreeMap::from([("Which database?".to_string(), "SQLite".to_string())]);
@@ -971,7 +1041,10 @@ fn a_request_no_longer_pending_is_not_found() {
     let result = answer(
         &chats(&backend),
         "request-gone",
-        AgentChatAnswer::Permission { allow: true },
+        AgentChatAnswer::Permission {
+            allow: true,
+            shown: None,
+        },
     );
     assert_eq!(result.code, Some(AgentChatRefusal::RequestNotFound));
 }

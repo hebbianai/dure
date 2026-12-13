@@ -1,7 +1,7 @@
 [package]
 name = "dure"
 license = "Apache-2.0"
-version = "0.2.117"
+version = "0.2.118"
 description = "Multi-agent AI workspace IDE"
 authors = ["kattpish"]
 edition = "2021"
@@ -130,6 +130,9 @@ rfd = { version = "0.17", default-features = false, features = ["common-controls
 # The native confirm on Linux: a GTK dialog on the app's own main loop,
 # with Cancel its default response (`src/team/commands.rs` `native_answer`).
 gtk = "0.18"
+# Whether the WebView draws a backdrop blur (`src/backdrop_blur.rs`); the
+# version wry links.
+webkit2gtk = "=2.0.2"
 
 [target.'cfg(windows)'.dependencies]
 hmux-client = { path = "../hmux/crates/hmux-client", default-features = false, features = ["local-runtime", "terminal-state-stream"] }

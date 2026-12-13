@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  The official macOS release's main executable, and nothing else in the
+  bundle, is signed with these (#1441). Each one is restricted: only the
+  Developer ID provisioning profile embedded beside them authorizes them, so
+  the release checks that profile before it signs (scripts/check-macos-provisioning.mjs).
+  The access group is the App ID itself.
+-->
+<plist version="1.0">
+<dict>
+	<key>com.apple.application-identifier</key>
+	<string>8L5WFHS4F9.io.hebbian.ade</string>
+	<key>com.apple.developer.team-identifier</key>
+	<string>8L5WFHS4F9</string>
+	<key>keychain-access-groups</key>
+	<array>
+		<string>8L5WFHS4F9.io.hebbian.ade</string>
+	</array>
+</dict>
+</plist>

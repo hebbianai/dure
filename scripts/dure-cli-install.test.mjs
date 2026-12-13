@@ -1301,8 +1301,12 @@ describe("Dure CLI installation", () => {
       expect(fs.existsSync(path.join(installRoot, ".mutation-lock"))).toBe(true);
     };
 
+    // An app unpacked under a private umask. Its copy gets the release's modes.
+    fs.chmodSync(path.join(options.sourceVersionDirectory, "bin", "dure.mjs"), 0o700);
     interruptMutation("promoteDureCli", "cpSync");
     const promoted = promoteDureCli(options);
+    const promotedCli = path.join(installRoot, "versions", promoted.buildId, "bin", "dure.mjs");
+    expect(fs.statSync(promotedCli).mode & 0o111).toBe(0o111);
     expect(fs.existsSync(path.join(installRoot, ".mutation-lock"))).toBe(false);
     expect(fs.realpathSync(path.join(installRoot, "current"))).toBe(
       path.join(fs.realpathSync(installRoot), "versions", promoted.buildId),

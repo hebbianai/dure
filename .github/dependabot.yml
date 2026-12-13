@@ -44,6 +44,14 @@ updates:
         update-types:
           - version-update:semver-minor
           - version-update:semver-major
+      # The app keeps the icons it has. Newer sets redraw some of them: 1.89
+      # changes 29 of the 200 in use, and its split-pane icons stand taller
+      # than everything beside them in a pane's header. For an icon this set
+      # lacks, update by hand and compare the drawings.
+      - dependency-name: lucide-react
+        update-types:
+          - version-update:semver-minor
+          - version-update:semver-major
   # Every Cargo workspace with its own Cargo.lock. The workspaces path-depend
   # on one another (the desktop and mobile adapters link Hmux and app-core
   # crates, and Hmux's [workspace.dependencies] reach every lockfile holding an
@@ -53,7 +61,7 @@ updates:
   # a path-dependent workspace's Cargo.lock stale, so the "Dependabot Cargo
   # lockfiles" workflow re-resolves every Cargo.lock on its pull requests. The
   # public CI "Dependency advisories" job audits the shipped lockfiles among
-  # them.
+  # them, and the shipped npm trees above.
   - package-ecosystem: cargo
     directories:
       - /src-tauri

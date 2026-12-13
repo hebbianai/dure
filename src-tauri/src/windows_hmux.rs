@@ -741,7 +741,7 @@ impl WindowsHmuxState {
             .map_err(StructuredTerminalAttachFailure::from)?;
         let frame = surface.current_frame().clone();
         let selected_capabilities = surface.selected_capabilities().to_vec();
-        let delivery = access.delivery();
+        let delivery = access.delivery(&webview_instance_id);
         // Windows binds no provider credentials to a conversation yet, so it
         // observes nothing before the identity record is encoded.
         let initial_records = encode_initial_records(&surface, &delivery, |_| {}).map_err(|error| {

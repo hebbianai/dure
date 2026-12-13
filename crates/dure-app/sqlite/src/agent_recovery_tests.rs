@@ -1421,6 +1421,65 @@ mod native {
         );
     }
 
+    /// The list promises only a move recovery would make. An Agent on an account
+    /// the policy leaves out stays there, until a person turns recovery on for
+    /// it, and again once they keep it on its account.
+    #[tokio::test]
+    async fn the_sign_out_list_follows_the_choice_made_for_an_agent() {
+        let root = TempDir::new().unwrap();
+        let store = native_store(
+            &root.path().join("choice.sqlite"),
+            AgentInteractionProfileV1::NativeCli,
+            policy_without_the_source(),
+        )
+        .await;
+        assert_eq!(
+            store.agent_signed_out_switches(300).await.unwrap(),
+            Vec::new()
+        );
+        store
+            .put_agent_recovery_pin(&agent(), false, 210)
+            .await
+            .unwrap();
+        assert_eq!(
+            store.agent_signed_out_switches(300).await.unwrap(),
+            signed_out_switch("terminal-epoch-1", None)
+        );
+        store
+            .put_agent_recovery_pin(&agent(), true, 220)
+            .await
+            .unwrap();
+        assert_eq!(
+            store.agent_signed_out_switches(300).await.unwrap(),
+            Vec::new()
+        );
+    }
+
+    /// Recovery that was switched off again leaves its policy behind. Nothing
+    /// reads that provider's Agents, here one with an unreadable selection, so
+    /// none can keep the others' list from being answered.
+    #[tokio::test]
+    async fn the_sign_out_list_reads_no_agent_of_a_provider_recovery_is_off_for() {
+        let root = TempDir::new().unwrap();
+        let store = native_store(
+            &root.path().join("switched-off.sqlite"),
+            AgentInteractionProfileV1::NativeCli,
+            ProviderRecoveryPolicyPutV1 {
+                enabled: false,
+                ..policy()
+            },
+        )
+        .await;
+        sqlx::query("UPDATE agent_runtime_selections SET selection_json = '{'")
+            .execute(&store.pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            store.agent_signed_out_switches(300).await.unwrap(),
+            Vec::new()
+        );
+    }
+
     /// A close of the terminal Agent's runtime `source` that has not yet
     /// stopped it.
     async fn admit_close(

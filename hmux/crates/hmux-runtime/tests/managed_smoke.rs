@@ -5234,6 +5234,7 @@ fn answer_approval(
         choice,
         &[key],
         Duration::from_secs(3),
+        |pending| pending.tool_name == "Bash",
     )
     .map(drop)
     .map_err(|error| error.code().to_owned())
@@ -5256,6 +5257,22 @@ fn a_pending_approval_is_answered_once_from_outside_the_terminal() {
         )
     };
 
+    let turned_down = TerminalSurfaceAttachment::answer_local_approval(
+        &LocalSessionCatalog::new(&fixture.discovery_root),
+        &fixture.expected_fence,
+        &attention_id,
+        hmux_client::AgentApprovalChoice::Approve,
+        &[("1", "Digit1")],
+        Duration::from_secs(3),
+        |_| false,
+    );
+    assert_eq!(
+        turned_down
+            .map(drop)
+            .map_err(|error| error.code().to_owned()),
+        Err("hmux_attention_response_not_admitted".into())
+    );
+    // Nothing of it reached the prompt: the same approval still takes an answer.
     approve().expect("the card's answer must reach the pending approval");
     wait_for_screen_text(fixture.created.session(), &["APPROVAL_ANSWER:1"]);
     assert_eq!(fs::read_to_string(&fixture.received_prompt).unwrap(), "1");

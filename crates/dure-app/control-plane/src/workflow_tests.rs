@@ -68,6 +68,7 @@ mod child_result_policy_tests;
 mod claude_goal_smoke;
 mod convergence;
 mod conversation_resume_tests;
+mod desktop_operations_tests;
 mod dispatch_stop_tests;
 mod event_canary_tests;
 mod gateway_relay_tests;

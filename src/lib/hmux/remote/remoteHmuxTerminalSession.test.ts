@@ -20,9 +20,12 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("@/lib/toast", () => ({ showErrorToast: mocks.showErrorToast }));
-vi.mock("@/lib/ssh/sshHostRefusal", () => ({
-	sshFailureText: async (cause: Error) =>
-		cause.message === "refused" ? "No trusted key.\nssh -- db" : cause.message,
+vi.mock("@/lib/ssh/sshHostRefusal", async (original) => ({
+	...(await original<typeof import("@/lib/ssh/sshHostRefusal")>()),
+	sshRefusalOf: async (cause: Error) =>
+		cause.message === "refused"
+			? { message: "No trusted key.", steps: [{ text: "Run this.", command: "ssh -- db" }] }
+			: null,
 }));
 
 vi.mock("@/lib/ipc", () => ({
@@ -62,6 +65,7 @@ vi.mock("@tauri-apps/api/webviewWindow", () => ({
 }));
 
 import type { DockviewApi } from "dockview-react";
+import { t } from "@/lib/i18n";
 import { hmuxPaneOwnerId } from "@/lib/hmux/hmuxPaneRetirement";
 import type { RemoteHmuxCatalogSessionV1 } from "@/lib/hmux/remote/remoteHmuxBroker";
 import {
@@ -488,7 +492,24 @@ describe("openRemoteHmuxTerminal command panes", () => {
 			hostName: "remote",
 		});
 		expect(mocks.showErrorToast).toHaveBeenCalledWith(
-			expect.stringContaining("No trusted key.\nssh -- db"),
+			"No trusted key.\nRun this.",
+			{ action: { label: expect.any(String), run: expect.any(Function) } },
+		);
+	});
+
+	it("names the Host for a failure that is not a refusal", async () => {
+		mocks.showErrorToast.mockClear();
+		mocks.remoteHmuxKnownHostTrust.mockRejectedValue(new Error("timed out"));
+		mocks.planRemoteHmuxCatalogTarget.mockRejectedValue(new Error("timed out"));
+		await openRemoteHmuxTerminalDetached({
+			api: fakeApi(),
+			desktopId: "desktop-1",
+			hostId: "host-1",
+			hostName: "remote",
+		});
+		expect(mocks.showErrorToast).toHaveBeenCalledWith(
+			t("hmux.remote.openFailed", { host: "remote", detail: "timed out" }),
+			undefined,
 		);
 	});
 
