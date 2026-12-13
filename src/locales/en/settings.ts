@@ -11,7 +11,7 @@ export const settingsEnglishTranslations = {
 	"settings.recovery.continueAfterResetDescription": "When no allowed account is available and the provider reported when its limit resets, the server continues the same request once, a few minutes after the reset, even with Dure closed. If the limit still applies, the conversation waits for you.",
 	"settings.recovery.server": "Server",
 	"settings.recovery.provider": "Provider",
-	"settings.recovery.accounts": "Allow these accounts for automatic recovery on this server.",
+	"settings.recovery.accounts": "Allow these accounts for automatic recovery on this server. An agent on an account you leave out stays on that account.",
 	"settings.recovery.empty": "Add an account on this server to make it available here.",
 	"agents.recovery.exhausted": "No allowed account is available. Choose an account to continue.",
 	"agents.recovery.heldOtherOrganization": "Other allowed accounts belong to a different organization, so this conversation stays on {account}. Choose an account to continue.",
