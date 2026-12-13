@@ -3,8 +3,10 @@ import {
   formatAgentTranscript,
 } from "./agent-transcript.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
+import { agentDisplayName, agentMayRunOn, matchingAgents } from "./client-registry.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { record } from "./contracts/wire-validation.mjs";
+import { formatRunCandidates, resolveRunAgent } from "./run-agent-selection.mjs";
 
 export const TRANSCRIPT_HELP = `dure transcript — copy-ready canonical conversation transcript
 
@@ -23,7 +25,10 @@ session that did not end cleanly shows as "Session ended" with its exit status o
 reason Dure ended it. A message the agent has received but not taken up yet, because
 it is still busy with work of its own, shows as queued ("held": true with --json).
 --workspace helps disambiguate when multiple alive sessions use the same agent name.
-Backend transcripts use the agent's backend profile unless --backend is specified.`;
+Backend transcripts use the agent's backend profile unless --backend is specified.
+An Agent the app's list does not hold is found on the backend by its Run name, Agent ID,
+Run operation ID or Session ID, as dure runs finds it. With --backend, an Agent the app
+places on another backend does not count.`;
 
 const AGENT_CONVERSATION_INSPECT = "agent_conversation.inspect";
 const AGENT_CONVERSATION_READ = "agent_conversation.read";
@@ -55,8 +60,71 @@ function inspectBinding(result, agentId, expectedInteractionSessionId) {
   return binding;
 }
 
+function listedAgentLine(agent) {
+  const workspace = agent.runtimeBinding?.workspaceId;
+  return `  ${agent.project}/${agentDisplayName(agent)} (${agent.id}${workspace ? ` workspace=${workspace}` : ""})`;
+}
+
+/** The Agent a transcript query names in the app's Agent list, if any, or why
+ * the list cannot tell. With `backend`, an Agent the list places on another
+ * backend is not a candidate. */
+export function listedTranscriptAgent(registry, query, { workspaceId, backend } = {}) {
+  const named = matchingAgents(registry, query).filter(
+    (agent) => backend === undefined || agentMayRunOn(agent, backend),
+  );
+  const matches = workspaceId === undefined
+    ? named
+    : named.filter((agent) => agent.runtimeBinding?.workspaceId === workspaceId);
+  if (matches.length === 0 && named.length > 0) {
+    return {
+      error: `No agent '${query}' found in workspace '${workspaceId}'.\n` +
+        `Found ${named.length} agent(s) with that name in other workspaces:\n` +
+        named.map(listedAgentLine).join("\n"),
+    };
+  }
+  if (matches.length > 1) {
+    return {
+      error: `'${query}' matches multiple Agents; use project/name, an Agent ID, or --workspace ID:\n` +
+        matches.map(listedAgentLine).join("\n"),
+    };
+  }
+  return { agent: matches[0] };
+}
+
+/** The Agent a selector names on the backend, by the same rules as dure runs.
+ * `workspaceId`, when given, must be the selected Agent's workspace. */
+async function selectedAgentId({ selector, registry, workspaceId, backend, requestBackend }) {
+  const resolved = await resolveRunAgent({
+    selector,
+    registry,
+    backend,
+    requestBackend,
+    retry: (agentId) => ["transcript", agentId, "--backend", backend.profile.id],
+  });
+  if (resolved.error) {
+    const { code, message, candidates } = resolved.error;
+    throw Object.assign(
+      new Error([message ?? code, ...formatRunCandidates(candidates)].join("\n")),
+      { code },
+    );
+  }
+  const selected = resolved.run ?? resolved.agent;
+  if (workspaceId !== undefined && selected.workspaceId !== workspaceId) {
+    throw Object.assign(
+      new Error(`No agent '${selector}' found in workspace '${workspaceId}'.`),
+      { code: "run_not_found" },
+    );
+  }
+  return selected.agentId;
+}
+
+/** The transcript of the Agent `agentId` names exactly, or else of the one
+ * `selector` names on the backend. `registry` is the app's Agent list. */
 export async function collectBackendAgentTranscript({
   agentId,
+  selector,
+  registry,
+  workspaceId,
   backend,
   deadlineMs,
   entryLimit,
@@ -65,7 +133,9 @@ export async function collectBackendAgentTranscript({
   signal,
 } = {}) {
   if (
-    !isDureDomainIdV1(agentId) ||
+    (agentId === undefined
+      ? typeof selector !== "string" || selector === ""
+      : !isDureDomainIdV1(agentId)) ||
     (expectedInteractionSessionId !== undefined &&
       !isDureDomainIdV1(expectedInteractionSessionId))
   ) {
@@ -81,18 +151,27 @@ export async function collectBackendAgentTranscript({
     maxResponseBytes: MAX_RESPONSE_BYTES,
     signal,
   };
+  const exactAgentId =
+    agentId ??
+    (await selectedAgentId({
+      selector,
+      registry,
+      workspaceId,
+      backend: { ...backend, transportOptions },
+      requestBackend,
+    }));
   const inspected = await requestBackend(
     profile,
     {
       operation: AGENT_CONVERSATION_INSPECT,
       requiredCapabilities: [AGENT_CONVERSATION_INSPECT],
-      body: { schemaVersion: 1, agentId },
+      body: { schemaVersion: 1, agentId: exactAgentId },
     },
     transportOptions,
   );
   const binding = inspectBinding(
     inspected.result,
-    agentId,
+    exactAgentId,
     expectedInteractionSessionId,
   );
 
