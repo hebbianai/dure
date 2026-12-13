@@ -789,14 +789,11 @@ impl StoreState {
             ),
             // A queued wake proved that nothing was written, so an
             // unacknowledged delivery may claim it again once its target can
-            // take a prompt. A superseded one leaves the wake to the newer Message.
+            // take a prompt, as long as it is still held (`wake_held`): a
+            // superseded one leaves the wake to the newer Message.
             DeliveryWakeTransition::Claim
-                if current.is_some_and(|wake| {
-                    wake.state == DeliveryWakeState::Pending
-                        || (unacknowledged
-                            && wake.state == DeliveryWakeState::QueuedUntilNextTurn
-                            && !wake.superseded())
-                }) =>
+                if current.is_some_and(|wake| wake.state == DeliveryWakeState::Pending)
+                    || (unacknowledged && self.wake_held(delivery_index)) =>
             {
                 Some(DeliveryWakeReceipt {
                     state: DeliveryWakeState::Uncertain,
