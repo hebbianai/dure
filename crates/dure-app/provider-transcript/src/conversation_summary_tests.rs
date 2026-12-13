@@ -47,7 +47,31 @@ fn read(provider: &str, records: &[Value]) -> ProviderConversationActivity {
 fn summarized_at(at: Option<&str>) -> Option<TranscriptEntryOrigin> {
     Some(TranscriptEntryOrigin::ConversationSummary {
         recorded_at: at.map(str::to_owned),
+        trigger: None,
+        command: None,
     })
+}
+
+/// A compaction as Claude Code records it: the boundary that says what set it
+/// off, its summary, and its note above the command, the command and what it
+/// printed, when the person typed one.
+fn claude_compaction(trigger: &str, command_args: Option<&str>) -> Vec<Value> {
+    let mut records = vec![
+        json!({"type": "system", "subtype": "compact_boundary", "content": "Conversation compacted",
+            "compactMetadata": {"trigger": trigger, "preTokens": 50_000}}),
+        claude_summary(),
+    ];
+    if let Some(args) = command_args {
+        records.extend([
+            json!({"type": "user", "isMeta": true, "message": {"content":
+                "<local-command-caveat>Not a request.</local-command-caveat>"}}),
+            json!({"type": "user", "message": {"content": format!(
+                "<command-name>/compact</command-name>\n            <command-message>compact</command-message>\n            <command-args>{args}</command-args>")}}),
+            json!({"type": "user", "message": {"content":
+                "<local-command-stdout>Compacted</local-command-stdout>"}}),
+        ]);
+    }
+    records
 }
 
 /// A compaction in the middle of a turn: the summary stands in its place as
@@ -93,6 +117,54 @@ fn the_mark_says_what_is_a_summary_and_not_the_words() {
     let read = read("claude", &[quoted]);
     assert_eq!(read.transcript.entries[0].role, ConversationTurnRole::User);
     assert_eq!(read.transcript.entries[0].origin, None);
+}
+
+/// A compaction is one entry: it says what set it off, and takes in the
+/// command the person typed for it, which leaves the turn before it as it
+/// ended. Any other command is an entry of its own.
+#[test]
+fn a_compaction_says_what_set_it_off_and_takes_in_its_command() {
+    let turn = [
+        json!({"type": "user", "message": {"content": "Fix the menu"}}),
+        json!({"type": "assistant", "message": {"stop_reason": "end_turn",
+            "content": [{"type": "text", "text": "Fixed"}]}}),
+    ];
+    let said = |text: &str| json!({"type": "user", "message": {"content": text}});
+    let compacted = |records: Vec<Value>, after: &[Value]| {
+        let read = read("claude", &[&turn[..], &records, after].concat());
+        let origin = serde_json::to_value(&read.transcript.entries[2]).unwrap()["origin"].clone();
+        let after: Vec<String> = read.transcript.entries[3..]
+            .iter()
+            .map(|entry| entry.text.clone())
+            .collect();
+        (origin, after, read.transcript.final_response)
+    };
+    for (args, command) in [
+        ("", "/compact"),
+        ("Keep the menu work", "/compact Keep the menu work"),
+    ] {
+        assert_eq!(
+            compacted(claude_compaction("manual", Some(args)), &[]),
+            (
+                json!({"kind": "conversation_summary", "recordedAt": AT,
+                    "trigger": "manual", "command": command}),
+                vec![],
+                Some("Fixed".into())
+            )
+        );
+    }
+    assert_eq!(
+        compacted(claude_compaction("auto", None), &[said("And the tests")]),
+        (
+            json!({"kind": "conversation_summary", "recordedAt": AT, "trigger": "auto"}),
+            vec!["And the tests".into()],
+            None
+        )
+    );
+    let model = "<command-name>/model</command-name>\n<command-args>opus</command-args>";
+    let (origin, after, _) = compacted(claude_compaction("manual", None), &[said(model)]);
+    assert_eq!(origin.get("command"), None);
+    assert_eq!(after, ["/model opus"]);
 }
 
 #[test]

@@ -249,8 +249,11 @@ fn a_working_agents_transcript_is_read_on_from_the_phones_position() {
 #[test]
 fn a_conversation_summary_is_no_message_of_the_phones() {
     let mut compacted = page(&[(ConversationTurnRole::Agent, "Summary")], Some(180));
-    compacted.transcript.entries[0].origin =
-        Some(TranscriptEntryOrigin::ConversationSummary { recorded_at: None });
+    compacted.transcript.entries[0].origin = Some(TranscriptEntryOrigin::ConversationSummary {
+        recorded_at: None,
+        trigger: None,
+        command: None,
+    });
     let result = read_on(|_, _, _| Ok(compacted.clone()));
     assert_eq!(result.outcome, TranscriptOutcome::Unchanged);
     assert_eq!(

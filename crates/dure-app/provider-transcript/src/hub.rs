@@ -22,13 +22,17 @@ use std::path::Path;
 
 /// One message as the phone reads it: the words as the provider wrote them,
 /// `[Image #N]` tokens included, and the images the person attached, by
-/// reference. `None` for the provider's summary of a compacted conversation:
-/// the phone's shape has no place for it, and nobody said it.
+/// reference. The phone's shape has no place for the provider's summary of a
+/// compacted conversation, which nobody said: it keeps the command the person
+/// typed for it, and is `None` without one.
 #[must_use]
 pub fn conversation_entry(entry: ProviderTranscriptEntry) -> Option<ConversationEntry> {
-    if let Some(TranscriptEntryOrigin::ConversationSummary { .. }) = entry.origin {
-        return None;
-    }
+    let entry = match entry.origin {
+        Some(TranscriptEntryOrigin::ConversationSummary { command, .. }) => {
+            ProviderTranscriptEntry::new(ConversationTurnRole::User, command?, Vec::new())
+        }
+        _ => entry,
+    };
     Some(ConversationEntry {
         role: match entry.role {
             ConversationTurnRole::User => ConversationRole::User,

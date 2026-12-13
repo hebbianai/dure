@@ -96,6 +96,12 @@ export interface ConversationSummaryOriginV1 {
   kind: "conversation_summary";
   /** When, as the provider recorded it; absent when it recorded no time. */
   recordedAt?: string;
+  /** What had it do so: the person, with a command, or the provider itself.
+   * Absent when the provider doesn't say. */
+  trigger?: "manual" | "auto";
+  /** The command the person typed for it, with what they told it to keep;
+   * it is no entry of its own. */
+  command?: string;
 }
 
 export type TranscriptEntryOriginV1 =

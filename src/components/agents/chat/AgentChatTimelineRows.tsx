@@ -397,7 +397,7 @@ function TimelineRow({
 		case "conversation_summary":
 			return (
 				<ChatConversationSummary
-					markdown={body.markdown}
+					summary={body}
 					recordedAtMs={projected.timeline.item.createdAtMs}
 					rowKey={projected.key}
 				/>

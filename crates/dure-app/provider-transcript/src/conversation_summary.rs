@@ -7,8 +7,23 @@
 //! ([`crate::TurnParser`]): a reader shows it as an entry of its own
 //! ([`crate::TranscriptEntryOrigin::ConversationSummary`]).
 
-use crate::{ProviderTranscriptEntry, text_content};
+use crate::{ProviderTranscriptEntry, TranscriptEntryOrigin, text_content};
+use serde::Serialize;
 use serde_json::Value;
+
+/// What had a provider compact a conversation.
+#[derive(Serialize, Clone, Copy, Debug, Eq, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum CompactionTrigger {
+    /// The person, with a command.
+    Manual,
+    /// The provider, as the conversation outgrew what its model reads.
+    Auto,
+}
+
+/// The command the person has Claude Code compact a conversation with, and
+/// may tell what to keep.
+const CLAUDE_COMPACT_COMMAND: &str = "/compact";
 
 /// The flag Claude Code marks its summary with.
 pub(crate) const CLAUDE_SUMMARY_FLAG: &str = "isCompactSummary";
@@ -31,13 +46,66 @@ const CLAUDE_TOOLS_NOTES: &[(&str, &str)] = &[
 /// This one is a paragraph after the summary, with its sentence below it.
 const CLAUDE_CLOSING_NOTE: &str = "<remote-control-device-report/>";
 
-/// The entry for the summary `value` records, if it records one. Its text is
+/// Reads a compaction as the one entry it is, from the records of a
+/// conversation in their order. Claude Code writes several: a boundary that
+/// names the trigger, the summary, and then the command, if the person typed
+/// one ([`take_command`]).
+#[derive(Default)]
+pub(crate) struct CompactionReader {
+    trigger: Option<CompactionTrigger>,
+}
+
+impl CompactionReader {
+    /// The entry for the summary `value` records, if it records one.
+    pub(crate) fn entry(
+        &mut self,
+        provider: &str,
+        value: &Value,
+    ) -> Option<ProviderTranscriptEntry> {
+        if let Some(trigger) = claude_boundary_trigger(provider, value) {
+            self.trigger = Some(trigger);
+        }
+        let (text, recorded_at) = summary(provider, value)?;
+        Some(ProviderTranscriptEntry::conversation_summary(
+            text,
+            recorded_at,
+            self.trigger.take(),
+        ))
+    }
+}
+
+/// Takes `typed`, the message right after the entry `summary`, into it when it
+/// is the command that had the provider write the summary.
+pub(crate) fn take_command(summary: &mut ProviderTranscriptEntry, typed: &str) -> bool {
+    match &mut summary.origin {
+        Some(TranscriptEntryOrigin::ConversationSummary {
+            trigger: Some(CompactionTrigger::Manual),
+            command: command @ None,
+            ..
+        }) if typed.split_whitespace().next() == Some(CLAUDE_COMPACT_COMMAND) => {
+            *command = Some(typed.to_owned());
+            true
+        }
+        _ => false,
+    }
+}
+
+fn claude_boundary_trigger(provider: &str, value: &Value) -> Option<CompactionTrigger> {
+    let subtype = value.get("subtype").and_then(Value::as_str);
+    if provider != "claude" || subtype != Some("compact_boundary") {
+        return None;
+    }
+    match value.pointer("/compactMetadata/trigger")?.as_str()? {
+        "manual" => Some(CompactionTrigger::Manual),
+        "auto" => Some(CompactionTrigger::Auto),
+        _ => None,
+    }
+}
+
+/// The summary `value` records, if it records one, and when. Its text is
 /// empty when the provider kept the summary to itself, as Codex does when its
 /// service compacts the conversation.
-pub(crate) fn conversation_summary(
-    provider: &str,
-    value: &Value,
-) -> Option<ProviderTranscriptEntry> {
+fn summary(provider: &str, value: &Value) -> Option<(String, Option<String>)> {
     let kind = value.get("type").and_then(Value::as_str)?;
     let text = match (provider, kind) {
         ("claude", "user") if value.get(CLAUDE_SUMMARY_FLAG) == Some(&Value::Bool(true)) => value
@@ -58,10 +126,7 @@ pub(crate) fn conversation_summary(
         .get("timestamp")
         .and_then(Value::as_str)
         .map(str::to_owned);
-    Some(ProviderTranscriptEntry::conversation_summary(
-        text.unwrap_or_default(),
-        recorded_at,
-    ))
+    Some((text.unwrap_or_default(), recorded_at))
 }
 
 /// `text` without Claude Code's notes to the model.

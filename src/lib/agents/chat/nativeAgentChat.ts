@@ -128,17 +128,23 @@ export function nativeAgentPromptBackendProfileId(agent: Agent): string {
 	);
 }
 
-/** A message the person wrote, not one Dure or the provider did (`origin`). */
-function personsEntry(
-	entry: ProviderConversationTranscriptV1["entries"][number],
-): boolean {
-	return entry.role === "user" && entry.origin === undefined;
+/** What the person wrote in an entry: their message, or the command that had
+ * the provider summarize the conversation, which its summary holds. Undefined
+ * for what Dure, the provider or the agent did (`origin`). */
+function personsText({
+	role,
+	text,
+	origin,
+}: ProviderConversationTranscriptV1["entries"][number]): string | undefined {
+	if (origin?.kind === "conversation_summary") return origin.command;
+	return role === "user" && origin === undefined ? text : undefined;
 }
 
 export function nativeTranscriptUserEntries(
 	transcript: ProviderConversationTranscriptV1,
 ): number {
-	return transcript.entries.filter(personsEntry).length;
+	return transcript.entries.filter((entry) => personsText(entry) !== undefined)
+		.length;
 }
 
 /** The composer's draft lives in the shared chat draft store, keyed to the
@@ -199,8 +205,8 @@ function trailingUserText(
 	transcript: ProviderConversationTranscriptV1,
 ): string | undefined {
 	for (let index = transcript.entries.length - 1; index >= 0; index -= 1) {
-		const entry = transcript.entries[index];
-		if (personsEntry(entry)) return comparableText(entry.text);
+		const text = personsText(transcript.entries[index]);
+		if (text !== undefined) return comparableText(text);
 	}
 	return undefined;
 }
@@ -527,8 +533,15 @@ function messageBody(
 				reference: entry.origin.reference,
 				messages: entry.origin.messages,
 			};
-		case "conversation_summary":
-			return { type: "conversation_summary", markdown: entry.text };
+		case "conversation_summary": {
+			const { trigger, command } = entry.origin;
+			return {
+				type: "conversation_summary",
+				markdown: entry.text,
+				...(trigger ? { trigger } : {}),
+				...(command ? { command } : {}),
+			};
+		}
 	}
 	const images = readHere
 		? transcriptMessageImages(source, entry.attachments)

@@ -67,15 +67,30 @@ export function ChatSystemSeparator() {
 	return <span aria-hidden="true">·</span>;
 }
 
-/** The Markdown a system line opens onto. */
-export function ChatSystemText({ markdown }: { markdown: string }) {
+/** What a system line opens onto: Markdown, below the command that had it
+ * written, when there is one to show. */
+export function ChatSystemText({
+	markdown,
+	command,
+}: {
+	markdown: string;
+	command?: string;
+}) {
 	return (
 		<div
 			data-selectable
 			lang={messageLang(markdown)}
 			className="mt-1 border-l border-glass-hairline pl-3 text-muted-foreground"
 		>
-			<ChatMarkdown markdown={markdown} />
+			{command && (
+				<p
+					lang={messageLang(command)}
+					className="font-mono whitespace-pre-wrap break-words not-last:mb-2"
+				>
+					{command}
+				</p>
+			)}
+			{markdown.trim() && <ChatMarkdown markdown={markdown} />}
 		</div>
 	);
 }

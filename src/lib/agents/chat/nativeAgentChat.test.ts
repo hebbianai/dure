@@ -529,6 +529,41 @@ describe("native conversation timeline", () => {
 		expect(nativeTranscriptUserEntries(compacted)).toBe(1);
 	});
 
+	it("settles a sent /compact by the summary that holds it", () => {
+		const sent = pending({
+			text: "/compact",
+			userEntriesAtSend: 1,
+			turnCompletedCountAtSend: "1",
+		});
+		const compacted = (command?: string) =>
+			transcript([
+				{ role: "user", text: "Start" },
+				{ role: "agent", text: "Done." },
+				{
+					role: "agent",
+					text: "Summary",
+					origin: {
+						kind: "conversation_summary",
+						trigger: command ? "manual" : "auto",
+						...(command ? { command } : {}),
+					},
+				},
+			]);
+		const settled = (command?: string) =>
+			nativeAgentChatPendingSettled(sent, {
+				transcript: compacted(command),
+				turnCompletedCount: "1",
+			});
+		expect(settled("/compact")).toBe(true);
+		expect(settled()).toBe(false);
+		expect(
+			nativeAgentChatPendingEchoed(
+				{ text: "/compact", userEntriesAtSend: null },
+				compacted("/compact"),
+			),
+		).toBe(true);
+	});
+
 	it("keeps the running turn live when the read starts inside it", () => {
 		const inside = {
 			...transcript([{ role: "agent", text: "Still reading." }]),

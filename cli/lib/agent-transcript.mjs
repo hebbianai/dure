@@ -476,13 +476,14 @@ function providerAttachments(value) {
 }
 
 /** What a transcript entry is when neither the person nor the agent said it,
- * by its origin's kind: how a printed transcript heads it, and the origin as
- * this client keeps it, or undefined when it is malformed. */
+ * by its origin's kind: how a printed transcript heads it (`heading`), and
+ * the origin as this client keeps it, or undefined when it is malformed
+ * (`read`). */
 const ENTRY_ORIGINS = new Map([
   [
     "inbox_wake",
     {
-      heading: "Inbox wake",
+      heading: () => "Inbox wake",
       read: ({ kind, reference, messages }) =>
         token(reference) && Number.isSafeInteger(messages) && messages > 0
           ? { kind, reference, messages }
@@ -492,12 +493,17 @@ const ENTRY_ORIGINS = new Map([
   [
     "conversation_summary",
     {
-      heading: "Conversation summary",
-      read: ({ kind, recordedAt }) => ({
+      heading: ({ trigger, command = "/compact" }) =>
+        `Conversation summary${
+          trigger === "manual" ? ` (${command})` : trigger === "auto" ? " (automatic)" : ""
+        }`,
+      read: ({ kind, recordedAt, trigger, command }) => ({
         kind,
         ...(typeof recordedAt === "string" && Date.parse(recordedAt) > 0
           ? { recordedAt }
           : {}),
+        ...(trigger === "manual" || trigger === "auto" ? { trigger } : {}),
+        ...(typeof command === "string" && command ? { command } : {}),
       }),
     },
   ],
@@ -683,7 +689,7 @@ function indentedJson(value) {
  * neither of them said is. */
 function messageAuthor(entry) {
   return (
-    ENTRY_ORIGINS.get(entry.origin?.kind)?.heading ??
+    ENTRY_ORIGINS.get(entry.origin?.kind)?.heading(entry.origin) ??
     (entry.role === "user" ? "User" : "Assistant")
   );
 }

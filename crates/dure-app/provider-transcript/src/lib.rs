@@ -36,7 +36,8 @@ pub use claude_local_command::CLAUDE_OUTPUT_TAGS;
 use claude_local_command::{ClaudeLocalCommand, claude_cut_command, claude_local_command};
 use claude_pasted_content::{claude_cut_pasted_text, claude_pasted_text};
 pub use claude_project::claude_project_key;
-use conversation_summary::{CLAUDE_SUMMARY_FLAG, conversation_summary};
+pub use conversation_summary::CompactionTrigger;
+use conversation_summary::{CLAUDE_SUMMARY_FLAG, CompactionReader, take_command};
 pub use images::{
     MAX_MESSAGE_IMAGES, MAX_RECORD_IMAGE_BYTES, MAX_TRANSCRIPT_IMAGE_BYTES,
     ProviderTranscriptAttachment, TranscriptImage, TranscriptImageReference,
@@ -106,6 +107,12 @@ pub enum TranscriptEntryOrigin {
         /// When, as the provider recorded it.
         #[serde(rename = "recordedAt", skip_serializing_if = "Option::is_none")]
         recorded_at: Option<String>,
+        /// What had it do so, when the provider says.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        trigger: Option<CompactionTrigger>,
+        /// The command the person typed for it, which is no entry of its own.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        command: Option<String>,
     },
 }
 
@@ -165,18 +172,33 @@ impl ProviderTranscriptEntry {
     /// The entry for a summary the provider wrote. The agent's model wrote
     /// it, so a client that does not know its origin shows the agent's text
     /// and never a message from the person.
-    pub(crate) fn conversation_summary(text: String, recorded_at: Option<String>) -> Self {
+    pub(crate) fn conversation_summary(
+        text: String,
+        recorded_at: Option<String>,
+        trigger: Option<CompactionTrigger>,
+    ) -> Self {
         Self {
             role: ConversationTurnRole::Agent,
             text,
             attachments: Vec::new(),
-            origin: Some(TranscriptEntryOrigin::ConversationSummary { recorded_at }),
+            origin: Some(TranscriptEntryOrigin::ConversationSummary {
+                recorded_at,
+                trigger,
+                command: None,
+            }),
         }
     }
 
     /// What the entry costs a read's output bound.
     pub(crate) fn output_bytes(&self) -> usize {
-        self.text.len() + self.attachments.len() * images::ATTACHMENT_REFERENCE_BYTES
+        let command = match &self.origin {
+            Some(TranscriptEntryOrigin::ConversationSummary {
+                command: Some(command),
+                ..
+            }) => command.len(),
+            _ => 0,
+        };
+        self.text.len() + command + self.attachments.len() * images::ATTACHMENT_REFERENCE_BYTES
     }
 }
 
@@ -890,6 +912,7 @@ fn read_window(
     let mut lossless = !branch.as_ref().is_some_and(|branch| branch.broken);
     let mut final_response = None;
     let mut records = VecDeque::<WindowRecord>::new();
+    let mut compactions = CompactionReader::default();
     let (mut output_bytes, mut entry_count) = (0usize, 0usize);
     let (mut tool_bytes, mut tool_calls) = (0usize, 0usize);
     // Records left out at the front stay for an older page, which starts
@@ -940,6 +963,11 @@ fn read_window(
         let mut entry = None;
         if let Some((role, text)) = parse(&value) {
             if role == ConversationTurnRole::User {
+                let before = records.back_mut().and_then(|record| record.entry.as_mut());
+                if before.is_some_and(|entry| take_command(entry, &text)) {
+                    output_bytes += text.len();
+                    continue;
+                }
                 final_response = None;
             }
             if !text.trim().is_empty() {
@@ -951,7 +979,7 @@ fn read_window(
                 entry = Some(ProviderTranscriptEntry::new(role, text, attachments));
             }
         } else {
-            entry = conversation_summary(provider, &value);
+            entry = compactions.entry(provider, &value);
         }
         let events = tool_events.map_or_else(Vec::new, |tool_events| tool_events(&value));
         if entry.is_none() && events.is_empty() {

@@ -301,7 +301,9 @@ describe("agent transcript policy", () => {
         historyComplete: true,
         entries: [
           { role: "agent", text: "Summary:\n1. Start", origin: { kind: "conversation_summary", recordedAt } },
-          { role: "agent", text: "", origin: { kind: "conversation_summary", recordedAt: "not a time" } },
+          { role: "agent", text: "", origin: { kind: "conversation_summary", recordedAt: "not a time", trigger: "unheard of", command: 3 } },
+          { role: "agent", text: "Summary", origin: { kind: "conversation_summary", trigger: "auto" } },
+          { role: "agent", text: "Summary", origin: { kind: "conversation_summary", trigger: "manual", command: "/compact Keep the menu" } },
         ],
       },
     });
@@ -309,9 +311,13 @@ describe("agent transcript policy", () => {
     expect(transcript.entries.map((entry) => entry.origin)).toEqual([
       { kind: "conversation_summary", recordedAt },
       { kind: "conversation_summary" },
+      { kind: "conversation_summary", trigger: "auto" },
+      { kind: "conversation_summary", trigger: "manual", command: "/compact Keep the menu" },
     ]);
     const printed = formatAgentTranscript(transcript);
     expect(printed).toContain("## Conversation summary\n\nSummary:\n1. Start");
+    expect(printed).toContain("## Conversation summary (automatic)\n\nSummary");
+    expect(printed).toContain("## Conversation summary (/compact Keep the menu)\n\nSummary");
     expect(printed).not.toContain("## Assistant");
   });
 
