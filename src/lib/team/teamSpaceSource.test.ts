@@ -10,7 +10,7 @@ afterEach(() => vi.useRealTimers());
 
 function backend(first: TeamSpaceStatus | undefined) {
 	let said = first;
-	let changed = () => {};
+	let changed: (news: { off: boolean }) => void = () => {};
 	const reads: ((answer?: TeamSpaceStatus) => void)[] = [];
 	let held = false;
 	const unlisten = vi.fn();
@@ -43,7 +43,7 @@ function backend(first: TeamSpaceStatus | undefined) {
 		says(next: TeamSpaceStatus | undefined) {
 			said = next;
 		},
-		changed: () => changed(),
+		changed: (news = { off: false }) => changed(news),
 	};
 }
 const settled = () => vi.advanceTimersByTimeAsync(0);
@@ -95,6 +95,38 @@ describe("the team space's one answer", () => {
 		reads[0](ON);
 		await settled();
 		expect(source.getSnapshot()).toEqual(OFF);
+		stop();
+	});
+
+	it("is off as soon as it hears so, however long the rest takes to read", async () => {
+		const { source, reads, hold, changed } = backend({ ...ON, hosted: 1 });
+		const stop = source.start();
+		await settled();
+		hold(true);
+		changed({ off: true });
+		expect(source.getSnapshot()).toEqual({ ...OFF, hosted: 1 });
+		// A hub that can't say leaves it so.
+		reads[0]();
+		await settled();
+		expect(source.getSnapshot()).toEqual({ ...OFF, hosted: 1 });
+		// And what is read after it stands, as when it was turned on again.
+		await vi.advanceTimersByTimeAsync(3_000);
+		reads[1](ON);
+		await settled();
+		expect(source.getSnapshot()).toEqual(ON);
+		stop();
+	});
+
+	it("is on only once the rest was read", async () => {
+		const { source, reads, hold, changed } = backend(OFF);
+		const stop = source.start();
+		await settled();
+		hold(true);
+		changed({ off: false });
+		expect(source.getSnapshot()).toEqual(OFF);
+		reads[0](ON);
+		await settled();
+		expect(source.getSnapshot()).toEqual(ON);
 		stop();
 	});
 

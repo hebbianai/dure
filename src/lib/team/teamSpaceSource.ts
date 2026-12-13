@@ -28,8 +28,9 @@ export interface TeamSpaceCalls {
 	 * answer in time. */
 	read(): Promise<TeamSpaceStatus | undefined>;
 	turn(on: boolean): Promise<TeamOutcome>;
-	/** Each time the switch was turned, or its offer changed. */
-	onChange(changed: () => void): Promise<() => void>;
+	/** Each time the switch was turned, or its offer changed; `off` where the
+	 * news says it is off now. */
+	onChange(changed: (news: { off: boolean }) => void): Promise<() => void>;
 }
 
 export interface TeamSpaceSource {
@@ -110,7 +111,12 @@ export function createTeamSpaceSource(calls: TeamSpaceCalls): TeamSpaceSource {
 			if (running === 1) {
 				let ended = false;
 				let unlisten = () => {};
-				const listening = calls.onChange(() => void changed()).then(
+				const listening = calls.onChange(({ off }) => {
+					// Off counts at once: nothing that runs over the link, such as
+					// an alert about to go out, waits for the rest to be read.
+					if (off && space?.link) says({ ...space, link: false });
+					void changed();
+				}).then(
 					(end) => {
 						if (ended) end();
 						else unlisten = end;

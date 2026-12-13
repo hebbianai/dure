@@ -216,5 +216,5 @@ export async function turnTeamChat(on: boolean): Promise<TeamOutcome> {
 
 /** Each time team chat's switch was turned, or its offer changed: in this
  * window, another one or from the CLI. */
-export const onTeamChatTurned = (changed: () => void): Promise<() => void> =>
-	listen("hub://team-switch", changed);
+export const onTeamChatTurned = (changed: (news: { off: boolean }) => void): Promise<() => void> =>
+	listen<unknown>("hub://team-switch", ({ payload }) => changed({ off: record(payload)?.on === false }));

@@ -21,8 +21,9 @@ use super::backend_hub::{BackendHub, BackendHubError, BackendHubStatus};
 use super::commands::HubState;
 use crate::team::commands::{caller, hosting_failed, turned, TeamError};
 
-/// Told to every window when the switch changed. What it says now is read
-/// with `hub_team_space`.
+/// Told to every window when the switch changed, with how it stands. A window
+/// takes an `on: false` from it at once, and reads the rest with
+/// `hub_team_space`.
 const EVENT: &str = "hub://team-switch";
 
 /// How often the backend is asked whether it is still on, while it is.
@@ -223,6 +224,13 @@ mod tests {
         let mut status = script::status(json!({ "running": false, "registered": false }));
         status["features"] = json!(features);
         Ok(serde_json::from_value(status).unwrap())
+    }
+
+    /// The form the windows read of the event (`onTeamChatTurned`).
+    #[test]
+    fn the_news_says_by_name_whether_it_is_on() {
+        let told = serde_json::to_value(OFF).unwrap();
+        assert_eq!(told, json!({ "offered": true, "on": false }));
     }
 
     #[test]
