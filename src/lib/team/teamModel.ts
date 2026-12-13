@@ -30,6 +30,14 @@ interface TeamOrganization {
 	 * whether the system then asks them to confirm it's them, as it does on
 	 * a device whose keys only this app reaches. */
 	memoryBroken?: { prompt: boolean };
+	/** The reader is an owner, as far as this app knows: "ask an owner" is
+	 * no advice to one. */
+	owner?: true;
+	/** The host shows another membership than the log this app followed. */
+	membershipConflict?: true;
+	/** Some conversations are not listed, because the host tells of them as
+	 * another place than this app remembers. */
+	leftOut?: true;
 }
 
 /** What an agent's home publishes about it, never stored by the host
@@ -100,7 +108,15 @@ export interface TeamListedConversation {
 	/** Counted up to `MAX_MENTIONS_COUNTED`; that many means "or more". */
 	mentions: number;
 	granted: readonly string[];
+	/** The host tells of it as another place than this app holds it as: its
+	 * kind, who may read it or who it is between. It shows as held. */
+	placeNotice?: TeamPlaceNotice;
 }
+
+/** What a conversation says where its host tells of it as another place:
+ * `closed`, nothing is written there before the person says so (others may
+ * be able to read it); `told`, only a line. */
+export type TeamPlaceNotice = "closed" | "told";
 
 export interface TeamReaction {
 	emoji: string;
@@ -200,10 +216,21 @@ export interface TeamChannelsSnapshot {
 	moreMembers?: ReadonlySet<ConversationId>;
 	/** Top-level messages and replies, in sequence order. */
 	messages: ReadonlyMap<ConversationId, readonly TeamMessage[]>;
+	/** Where messages are missing that could not be checked: at a
+	 * conversation's top level, and in each of its threads. */
+	missing?: ReadonlyMap<ConversationId, readonly TeamMissingMessages[]>;
 	milestones: ReadonlyMap<ConversationId, readonly TeamMilestone[]>;
 	/** The person's changes the host has not answered, by conversation:
 	 * each is sent again exactly as it went, never discarded. */
 	unsent?: ReadonlyMap<ConversationId, readonly TeamUnsent[]>;
+}
+
+/** Messages that could not be checked, and so are not shown. */
+export interface TeamMissingMessages {
+	/** The thread's root; none at the conversation's top level. */
+	thread?: number;
+	/** The newest one's number: where the view says that some are missing. */
+	seq: number;
 }
 
 /** A change the person made that the host has not answered yet. */
@@ -318,6 +345,10 @@ export interface TeamChannelsActions {
 	 * no longer holds: what it remembered goes, and it checks everything
 	 * again. Changes not sent yet stay. */
 	resetMemory(organization: OrganizationId): Promise<TeamOutcome>;
+	/** Opens the composer of a conversation whose host tells of it as
+	 * another place (`placeNotice`), in this window, until the host tells of
+	 * it as something else again. */
+	writeAnyway(conversation: ConversationId): void;
 }
 
 export interface TeamChannelsSource {

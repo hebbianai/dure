@@ -181,19 +181,39 @@ impl HubHome {
         self.dure_home.join(DIRECTORY)
     }
 
-    /// Wait until no other process hosts this identity, then hold it.
-    pub(crate) fn lock_host(&self) -> Result<HostLock, ControlPlaneError> {
+    /// Hold this identity, unless another process hosts it: then None.
+    ///
+    /// It never waits for the other process. A wait would sit in a thread no
+    /// task can cancel, and a backend whose hub waits there could not exit
+    /// (#1750): the caller tries again at its own pace instead.
+    pub(crate) fn try_lock_host(&self) -> Result<Option<HostLock>, ControlPlaneError> {
         let file = owner_file(&self.dure_home.join(LOCK_FILE))?;
         loop {
             // SAFETY: flock takes the descriptor this function owns.
-            if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } == 0 {
-                return Ok(HostLock { _file: file });
+            if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+                return Ok(Some(HostLock { _file: file }));
             }
             let error = io::Error::last_os_error();
-            if error.kind() != io::ErrorKind::Interrupted {
-                return Err(error.into());
+            match error.kind() {
+                io::ErrorKind::Interrupted => {}
+                io::ErrorKind::WouldBlock => return Ok(None),
+                _ => return Err(error.into()),
             }
         }
+    }
+
+    /// Hold this identity, in a test in which no other backend hosts it. A
+    /// process another test forks holds the lock's descriptor until it
+    /// executes, so the lock may be taken for a moment: this tries for a while.
+    #[cfg(test)]
+    pub(crate) fn lock_host_in_test(&self) -> HostLock {
+        for _ in 0..400 {
+            if let Some(lock) = self.try_lock_host().expect("the host lock opens") {
+                return lock;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        panic!("another process hosts the phone hub");
     }
 
     /// What the home holds now.

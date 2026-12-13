@@ -6,6 +6,8 @@
 //! own, so it asks here for what a text was made of instead of reading the
 //! sentence.
 
+use super::known_hosts::untrusted;
+use hmux_ssh_transport::{OnFile, OtherHostKey, RejectedKey};
 use serde::Serialize;
 use std::collections::VecDeque;
 use std::sync::{Mutex, PoisonError};
@@ -31,8 +33,44 @@ pub(super) enum Reason {
     KnownHostsCommand { connect: String },
     /// The SSH config keeps no known_hosts file to remember a key in.
     NotKept { connect: String },
+    /// Every key on file is.
     Revoked,
+    /// The key the server showed is, whatever else is on file.
+    ShownRevoked,
     Unreadable { detail: String },
+    /// The server may still have the key on file, of a type this client did not
+    /// ask for first. `shown` is such as `ED25519`, where it is known.
+    AnotherType { shown: Option<String>, known: Vec<String>, connect: String },
+    /// The server no longer has the key on file.
+    #[serde(rename_all = "camelCase")]
+    Changed { on_file: Vec<OldKey>, connect: String },
+}
+
+/// Where the old key is on file, and the command that removes it there, or none
+/// for a file the computer's administrator keeps.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub(super) struct OldKey {
+    file: String,
+    lines: Vec<usize>,
+    forget: Option<String>,
+}
+
+impl From<OtherHostKey> for HostRefusal {
+    fn from(case: OtherHostKey) -> Self {
+        let (name, reason) = match case {
+            OtherHostKey::AnotherType { name, shown, known, connect } => {
+                (name, Reason::AnotherType { shown, known, connect })
+            }
+            OtherHostKey::Changed { name, on_file, connect } => {
+                let on_file = on_file
+                    .into_iter()
+                    .map(|OnFile { file, lines, forget }| OldKey { file, lines, forget })
+                    .collect();
+                (name, Reason::Changed { on_file, connect })
+            }
+        };
+        Self { name, jump_host: false, reason }
+    }
 }
 
 /// How many texts are kept. A screen asks right after its request failed.
@@ -61,9 +99,23 @@ fn find(message: &str) -> Option<HostRefusal> {
         .map(|(_, refusal)| refusal.clone())
 }
 
+/// `None` where there is nothing to do about it.
+fn rejected(case: RejectedKey) -> Option<HostRefusal> {
+    Some(match case {
+        RejectedKey::Other(other) => other.into(),
+        RejectedKey::Untrusted { known_host, why } => untrusted(&known_host, false, &why),
+        RejectedKey::Revoked { name } => HostRefusal {
+            name,
+            jump_host: false,
+            reason: Reason::ShownRevoked,
+        },
+        RejectedKey::OnFile { .. } => return None,
+    })
+}
+
 #[tauri::command]
 pub(crate) fn ssh_host_refusal(text: String) -> Option<HostRefusal> {
-    find(&text)
+    find(&text).or_else(|| RejectedKey::in_text(&text).and_then(rejected))
 }
 
 #[cfg(test)]
@@ -111,6 +163,7 @@ mod tests {
                 serde_json::json!({ "reason": "notKept", "connect": "ssh -- db" }),
             ),
             (Reason::Revoked, serde_json::json!({ "reason": "revoked" })),
+            (Reason::ShownRevoked, serde_json::json!({ "reason": "shownRevoked" })),
             (
                 Reason::Unreadable { detail: "no file".into() },
                 serde_json::json!({ "reason": "unreadable", "detail": "no file" }),

@@ -7,6 +7,8 @@ use recovery_output::{is_recovering_output, output_with_recovery};
 
 #[path = "default_checkpoint/build_upgrade.rs"]
 mod build_upgrade;
+#[path = "default_checkpoint/launch_umask.rs"]
+mod launch_umask;
 #[path = "default_checkpoint/remounted_installation.rs"]
 mod remounted_installation;
 #[path = "default_checkpoint/replacement_failure.rs"]

@@ -52,6 +52,7 @@ function readWorkspace(value: unknown): JoinedWorkspace | undefined {
 		...(typeof doc.name === "string" && doc.name ? { name: doc.name } : {}),
 		prompts: doc.prompts === true,
 		manages: doc.manages === true,
+		founded: doc.founded === true,
 	};
 }
 
@@ -85,10 +86,7 @@ export function createTauriTeamClient(): TeamClient {
 			// Who is in the organization comes from the log the device client
 			// followed, never from the host's list.
 			if (query.read === "people")
-				return settled(call<unknown>("people", { organization }), (value) => ({
-					answer: "people" as const,
-					people: readPeople(value),
-				}));
+				return settled(call<unknown>("people", { organization }), readPeople);
 			return settled(call<unknown>("query", { organization, query }), readShown);
 		},
 		command: (organization, command) =>
@@ -155,7 +153,8 @@ export function createTauriTeamClient(): TeamClient {
 			settled(call<unknown>("try_again", { organization, message }), (value) =>
 				value === null ? null : readReplied(value),
 			),
-		tryAllAgain: (organization) => settled(call<unknown>("try_all_again", { organization }), readAgain),
+		tryAllAgain: (organization, except) =>
+			settled(call<unknown>("try_all_again", { organization, except }), readAgain),
 		resetMemory: (organization) =>
 			settled(call<unknown>("reset_memory", { organization }), () => ({ reply: "done" as const })),
 		takeDown: (organization, { conversation, seq, thread, target }) =>

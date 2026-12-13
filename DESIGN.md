@@ -34,6 +34,12 @@ verification inputs. Design decisions and measurement receipts belong in Issues.
 | Sheet edge cast | `--glass-shadow-sheet-edge` | `-4px 0 22px 0 #09090b24` | `-4px 0 22px 0 oklch(0 0 0 / 26%)` |
 | Raised tray surface | `--glass-tray` | `#ffffff` | `#ffffff26` |
 | Raised tray utility | `--color-glass-tray` | `var(--glass-tray)` | same alias |
+| Menu and notice alpha | `--glass-menu-alpha` | `67%` | `75%` |
+| Dialog alpha | `--glass-dialog-alpha` | `92%` | `88%` |
+| Tooltip alpha | `--glass-tooltip-alpha` | `92%` | inherited |
+| Image toolbar alpha | `--glass-toolbar-alpha` | `90%` | inherited |
+| Floating round button | `--glass-float` | `var(--glass-tray)` | inherited |
+| Floating round button, hovered | `--glass-float-hover` | `var(--glass-tint-hover)` | inherited |
 | Terminal canvas paint | `--terminal-background` | `#ffffff` | `#242424` |
 | Terminal canvas utility | `--color-terminal-background` | `var(--terminal-background)` | same alias |
 | Pane header band | `--glass-header` | `#f1f1f1` | `#1a1a1a` |

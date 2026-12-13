@@ -1,6 +1,7 @@
 // The client state as the Channels view reads it (`TeamChannelsSnapshot`),
 // and the view's requests as contract commands. The view's components do
 // not change between the fixture and the wire: this is where they meet.
+import { placeNotice } from "@/lib/team/client/placeConflicts";
 import type { TeamClientState, TeamClientStore } from "@/lib/team/client/teamClientStore";
 import type { WorkspaceState } from "@/lib/team/client/workspaceState";
 import type {
@@ -11,6 +12,7 @@ import type {
 	TeamChannelsSnapshot,
 	TeamListedConversation,
 	TeamMessage,
+	TeamMissingMessages,
 	TeamPrincipal,
 	TeamUnsent,
 } from "@/lib/team/teamModel";
@@ -30,6 +32,7 @@ export function channelsSnapshot(
 	const members = new Map<ConversationId, readonly PrincipalId[]>();
 	const moreMembers = new Set<ConversationId>();
 	const messages = new Map<ConversationId, readonly TeamMessage[]>();
+	const missing = new Map<ConversationId, readonly TeamMissingMessages[]>();
 	const organizationMembers = new Map<OrganizationId, readonly PrincipalId[]>();
 	const unsent = new Map<ConversationId, TeamUnsent[]>();
 	for (const held of workspaces) {
@@ -45,36 +48,58 @@ export function channelsSnapshot(
 		organizationMembers.set(held.workspace.id, [...held.people.keys()].filter(isIn));
 		conversations.set(
 			held.workspace.id,
-			[...held.listed.values()].map((listed) => ({
-				...listed,
-				granted: held.conversationGrants.get(listed.conversation.id) ?? [],
-			})),
+			[...held.listed.values()].map((listed) => {
+				const notice = placeNotice(listed.conversation, held.placeConflicts.get(listed.conversation.id));
+				return {
+					...listed,
+					granted: held.conversationGrants.get(listed.conversation.id) ?? [],
+					...(notice ? { placeNotice: notice } : {}),
+				};
+			}),
 		);
 		for (const [conversation, list] of held.members) members.set(conversation, list.filter(isIn));
 		for (const conversation of held.moreMembers.keys()) moreMembers.add(conversation);
-		for (const [conversation, window] of held.timelines) messages.set(conversation, window.messages);
+		for (const [conversation, window] of held.timelines) {
+			messages.set(conversation, window.messages);
+			if (window.missing !== undefined) missing.set(conversation, [{ seq: window.missing }]);
+		}
 		for (const [key, window] of held.threads) {
-			const [conversation] = key.split("\u0000");
+			const [conversation, root] = key.split("\u0000");
 			const byseq = new Map((messages.get(conversation) ?? []).map((message) => [message.seq, message]));
 			for (const message of window.messages) byseq.set(message.seq, message);
 			messages.set(conversation, [...byseq.values()].sort((a, b) => a.seq - b.seq));
+			if (window.missing !== undefined)
+				missing.set(conversation, [...(missing.get(conversation) ?? []), { thread: Number(root), seq: window.missing }]);
 		}
 	}
 	return {
 		viewer: shown?.workspace.principal ?? "",
-		organizations: workspaces.map(({ workspace, granted, memoryBroken }: WorkspaceState) => ({
-			id: workspace.id,
-			name: workspace.name,
-			personal: workspace.personal,
-			granted,
-			...(memoryBroken ? { memoryBroken: { prompt: workspace.prompts === true } } : {}),
-		})),
+		organizations: workspaces.map(
+			({ workspace, people, granted, memoryBroken, membershipConflict, placeConflicts, listed }: WorkspaceState) => {
+				const reader = people.get(workspace.principal);
+				// Before the log says it, or where the host shows another one:
+				// whoever created the workspace.
+				const owner = reader ? reader.kind === "person" && reader.role === "owner" : workspace.founded === true;
+				const leftOut = [...placeConflicts].some(([id, conflict]) => conflict.now && !listed.has(id));
+				return {
+					id: workspace.id,
+					name: workspace.name,
+					personal: workspace.personal,
+					granted,
+					...(memoryBroken ? { memoryBroken: { prompt: workspace.prompts === true } } : {}),
+					...(owner ? { owner: true as const } : {}),
+					...(membershipConflict ? { membershipConflict: true as const } : {}),
+					...(leftOut ? { leftOut: true as const } : {}),
+				};
+			},
+		),
 		organizationMembers,
 		directory,
 		conversations,
 		members,
 		moreMembers,
 		messages,
+		missing,
 		// Milestones are not in the contract at the people-only milestone.
 		milestones: new Map(),
 		unsent,
@@ -170,6 +195,8 @@ export function channelsActions(store: TeamClientStore): TeamChannelsActions {
 			inConversation(conversation, async (organization) => {
 				const shown = shownMessage(organization, conversation, seq);
 				if (!shown) return unknownMessage;
+				if (await store.sendsKeptEdit(organization, conversation, shown.clientId))
+					return { taken: false, notice: { reason: "earlier_not_sent" } };
 				return store.send(organization, {
 					do: "delete",
 					conversation,
@@ -198,6 +225,10 @@ export function channelsActions(store: TeamClientStore): TeamChannelsActions {
 				: { taken: false, notice: outcome.taken ? { reason: "unreadable" } : outcome.notice };
 		},
 		resetMemory: (organization) => store.resetMemory(organization),
+		writeAnyway(conversation) {
+			const organization = organizationOf(conversation);
+			if (organization) store.writeAnyway(organization, conversation);
+		},
 		tryAgain: (conversation, message) =>
 			inConversation(conversation, (organization) => store.tryAgain(organization, message)),
 		tryAllAgain: (organization) => store.tryAllAgain(organization),

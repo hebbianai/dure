@@ -137,17 +137,20 @@ export function MessageActions({
 export function EditBody({
 	body,
 	busy,
+	closed,
 	onSave,
 	onCancel,
 }: {
 	body: string;
 	busy: boolean;
+	/** Nothing is written in the conversation now: the words stay here. */
+	closed: boolean;
 	onSave(body: string): void;
 	onCancel(): void;
 }) {
 	const [draft, setDraft] = useState(body);
 	const save = () => {
-		if (busy) return;
+		if (busy || closed) return;
 		if (draft.trim() && draft !== body) onSave(draft);
 		else onCancel();
 	};
