@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import type operations from "../../../src-tauri/src/dure_backend_transport/operations.json";
 import { t } from "@/lib/i18n";
+import { dureBackendAnswers } from "@/lib/ipc/dureBackendAnswers";
 import {
 	type DureBackendRouteAuthorityV1,
 	exactDureBackendRoute,
@@ -322,6 +323,10 @@ export function createDureBackendRequester<
 			);
 		}
 		const { backend, routeAuthority, result } = response;
+		// A request waits for the app's backend start, as a send does (a
+		// subscription does not), so its answer proves sends can reach the
+		// backend again.
+		dureBackendAnswers.note(routeAuthority.profileId);
 		if (
 			request?.kind === "exact" &&
 			!sameDureBackendRouteAuthority(request.authority, routeAuthority)

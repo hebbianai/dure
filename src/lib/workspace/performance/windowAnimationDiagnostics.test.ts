@@ -51,7 +51,7 @@ describe("window animation diagnostics", () => {
 		const geometryRead = vi.spyOn(Element.prototype, "getBoundingClientRect");
 		const computedStyleRead = vi.spyOn(window, "getComputedStyle");
 		const active = document.createElement("span");
-		active.className = "chat-shimmer user-secret-class";
+		active.className = "agent-status-dot user-secret-class";
 		active.textContent = "user secret draft";
 		const activePanel = document.createElement("section");
 		activePanel.setAttribute("role", "tabpanel");
@@ -77,19 +77,19 @@ describe("window animation diagnostics", () => {
 				duration: 500,
 			}),
 			animation({
-				name: "chat-shimmer-sweep",
+				name: "agent-status-breathe",
 				playState: "paused",
 				target: hidden,
 				duration: 2_400,
 			}),
 			animation({
-				name: "chat-shimmer-sweep",
+				name: "agent-status-breathe",
 				playState: "running",
 				target: active,
 				duration: 2_400,
 			}),
 			animation({
-				name: "chat-shimmer-sweep",
+				name: "agent-status-breathe",
 				playState: "running",
 				target: active,
 				duration: 3_000,
@@ -119,7 +119,7 @@ describe("window animation diagnostics", () => {
 			focusedEditable: true,
 			groups: [
 				{
-					category: "chat-shimmer",
+					category: "agent-breath",
 					count: 2,
 					maxDurationMs: 3_000,
 					minDurationMs: 2_400,
@@ -127,7 +127,7 @@ describe("window animation diagnostics", () => {
 					scope: "active-tabpanel",
 				},
 				{
-					category: "chat-shimmer",
+					category: "agent-breath",
 					count: 1,
 					maxDurationMs: 2_400,
 					minDurationMs: 2_400,
@@ -244,7 +244,7 @@ describe("window animation diagnostics", () => {
 			focusedEditable: false,
 			groups: [
 				{
-					category: "chat-shimmer",
+					category: "agent-breath",
 					className: "remote-secret-class",
 					count: 3,
 					maxDurationMs: 2_400,
@@ -264,7 +264,7 @@ describe("window animation diagnostics", () => {
 			focusedEditable: false,
 			groups: [
 				{
-					category: "chat-shimmer",
+					category: "agent-breath",
 					count: 3,
 					maxDurationMs: 2_400,
 					minDurationMs: 2_400,

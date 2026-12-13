@@ -182,11 +182,13 @@ async fn active_reopen_attempts_recovery_without_reusing_an_unproved_host_receip
         host,
         store,
     );
+    let relay = super::managed_create_tests::managed_create_descriptor();
     manager.slots.lock().await.insert(
         stale.interaction_session_id.clone(),
         Arc::new(Mutex::new(Some(ActiveClaudeRuntime {
             binding: stale.clone(),
             cwd: workspace.clone(),
+            relay: relay.clone(),
             launch_options: ClaudeStructuredLaunchOptionsV1::default(),
             host_identity: ClaudeDch1HostIdentity {
                 host_generation: "host-history-projection".into(),
@@ -205,6 +207,26 @@ async fn active_reopen_attempts_recovery_without_reusing_an_unproved_host_receip
             },
         }))),
     );
+
+    // A Session listing names the live runtime on its relay's exact
+    // generation only.
+    let relay_generation = WorkflowSessionGenerationV1 {
+        session_id: relay.session_id.clone(),
+        workspace_id: relay.workspace_id.clone(),
+        provider_id: ProviderIdV1::new(CLAUDE_PROVIDER_ID).unwrap(),
+        runner_principal: relay.runner_principal.clone(),
+        runner_instance: relay.runner_instance.clone(),
+        channel_epoch: relay.channel_epoch.clone(),
+        host_instance_id: relay.host_instance_id.clone(),
+        terminal_epoch: relay.terminal_epoch.clone(),
+    };
+    assert_eq!(
+        manager.hosted_binding(&relay_generation).await,
+        Some(stale.clone())
+    );
+    let mut successor = relay_generation.clone();
+    successor.terminal_epoch = "terminal-successor".into();
+    assert_eq!(manager.hosted_binding(&successor).await, None);
 
     // The empty launch environment deliberately has no HOME or PATH. Reaching
     // RuntimeUnavailable proves the stale receipt was discarded and recovery

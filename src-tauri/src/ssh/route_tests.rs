@@ -10,7 +10,9 @@ use super::route::{saved_host, Local, SshConfigAliasHost};
 use super::target::SshTargetRequest;
 use super::{connect_from, exec_on, known_hosts, SshOptions};
 use crate::remote_hmux::build_config_from;
-use hmux_ssh_transport::{execute_bounded_over_ssh, OpenSsh, SshEndpoint};
+use hmux_ssh_transport::{
+    execute_bounded_over_ssh, OpenSsh, OtherHostKey, RejectedKey, ShownKey, SshEndpoint,
+};
 use serde_json::json;
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt;
@@ -73,6 +75,8 @@ impl Lab {
         keygen("rsa", &path.join("host_rsa"));
         keygen("ed25519", &path.join("client_key"));
         keygen("ed25519", &path.join("other_key"));
+        // A type the server has no key of.
+        keygen("ecdsa", &path.join("old_ecdsa"));
         std::fs::copy(path.join("client_key.pub"), path.join("authorized_keys")).unwrap();
         std::fs::write(
             path.join("sshd_config"),
@@ -203,34 +207,59 @@ impl Lab {
             let parts = serde_json::to_value(ssh_host_refusal(refusal.into())).unwrap();
             assert_eq!(parts["connect"], command, "{parts}");
         }
-        let answer = self.path("answer-yes");
-        std::fs::write(&answer, "#!/bin/sh\necho yes\n").unwrap();
-        std::fs::set_permissions(&answer, PermissionsExt::from_mode(0o700)).unwrap();
-        // Only `ssh` is told where the lab's configuration is.
-        let script = format!("ssh() {{ command ssh -F \"$LAB_CONFIG\" \"$@\"; }}\n{command}");
         let before = std::fs::read_to_string(self.known_hosts()).unwrap();
         let deadline = Instant::now() + Duration::from_secs(20);
         loop {
-            // It ends at the login: the lab names a key that does not exist, so
-            // none of the person's own is offered.
-            let output = Command::new("/bin/sh")
-                .args(["-c", &script])
-                .env("LAB_CONFIG", self.home().join(".ssh").join("config"))
-                .env("SSH_ASKPASS", &answer)
-                .env("SSH_ASKPASS_REQUIRE", "force")
-                .stdin(std::process::Stdio::null())
-                .output()
-                .unwrap();
+            let said = self.run_as_told(command);
             if std::fs::read_to_string(self.known_hosts()).unwrap() != before {
                 return;
             }
             // A script just written can be briefly busy on Linux.
             assert!(
                 Instant::now() < deadline,
-                "`{command}` enrolled nothing: {}",
-                String::from_utf8_lossy(&output.stderr)
+                "`{command}` enrolled nothing: {said}"
             );
         }
+    }
+
+    /// What `command` says to a person who answers yes to all it asks. `ssh`
+    /// ends at the login: the lab names a key that does not exist, so none of
+    /// the person's own is offered.
+    fn run_as_told(&self, command: &str) -> String {
+        let answer = self.path("answer-yes");
+        std::fs::write(&answer, "#!/bin/sh\necho yes\n").unwrap();
+        std::fs::set_permissions(&answer, PermissionsExt::from_mode(0o700)).unwrap();
+        // Only `ssh` is told where the lab's configuration is.
+        let script = format!("ssh() {{ command ssh -F \"$LAB_CONFIG\" \"$@\"; }}\n{command}");
+        let output = Command::new("/bin/sh")
+            .args(["-c", &script])
+            .env("LAB_CONFIG", self.home().join(".ssh").join("config"))
+            .env("SSH_ASKPASS", &answer)
+            .env("SSH_ASKPASS_REQUIRE", "force")
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&output.stderr).into_owned()
+    }
+
+    /// The refusals of both clients, where the keys `pinned` were trusted when
+    /// the request was made, with the parts the app words them from.
+    fn refusals(&self, pinned: &str) -> [(String, serde_json::Value); 2] {
+        let pins = vec![self.pin(pinned)];
+        let opts = SshOptions { host_key_fingerprints: pins.clone(), ..self.direct() };
+        let refusals = [self.run(&opts), self.run_russh(&self.direct(), pins)].map(|refused| {
+            let text = refused.unwrap_err();
+            // What the app knows a refusal by (src/lib/ssh/sshHostRefusal.ts).
+            assert!(
+                text.contains("remote_hmux_host_untrusted: ")
+                    || text.contains("offered an SSH host key that is not trusted for it (SHA256:"),
+                "{text}"
+            );
+            let parts = serde_json::to_value(ssh_host_refusal(text.clone())).unwrap();
+            (text, parts)
+        });
+        assert_eq!(self.logins(), 0, "credentials were offered to a refused host");
+        refusals
     }
 
     fn local(&self) -> Local {
@@ -351,7 +380,7 @@ fn a_request_without_fingerprints_is_pinned_to_known_hosts() {
             "ssh host key rejected: 127.0.0.1:{} offered",
             lab.port
         )) && impostor.contains(&format!(
-            "-p {} -l {} -- 127.0.0.1`: OpenSSH names",
+            "-p {} -l {} -- 127.0.0.1`, and check and accept the new key",
             lab.port,
             current_username()
         )),
@@ -450,25 +479,177 @@ fn a_host_known_only_by_its_rsa_key_is_asked_for_that_key() {
     assert_eq!(lab.run_russh(&lab.direct(), pins).unwrap(), "routed");
 }
 
-/// Both clients name the command the lookup names, not one for the machine
-/// the configuration sends that address to.
+/// Both clients advise from the lookup of the machine that was dialled, not of
+/// the one the configuration sends that address to. `ssh` refuses the server
+/// until the old key is gone, also where that is of a type the server has no key
+/// of, and following the advice works.
 #[test]
-fn a_changed_key_is_refused_with_the_command_for_the_machine_that_was_dialled() {
-    let lab = Lab::start();
-    lab.configure("Host 127.0.0.1\n HostName elsewhere.invalid");
-    lab.trust(&[(&format!("[127.0.0.1]:{}", lab.port), "other_key")]);
-    for changed in [
-        lab.run(&lab.direct()).unwrap_err(),
-        lab.run_russh(&lab.direct(), vec![lab.pin("other_key")])
-            .unwrap_err(),
-    ] {
-        assert!(
-            changed.contains("If its key changed on purpose, run `ssh ")
-                && changed.contains(" -o HostName=127.0.0.1 "),
-            "{changed}"
-        );
+fn a_changed_key_is_refused_with_the_line_to_remove_and_the_key_to_accept() {
+    for old_key in ["other_key", "old_ecdsa"] {
+        let lab = Lab::start();
+        lab.configure("Host 127.0.0.1\n HostName elsewhere.invalid");
+        let name = format!("[127.0.0.1]:{}", lab.port);
+        lab.trust(&[(&name, old_key)]);
+        let [_, (_, parts)] = lab.refusals(old_key).map(|(text, parts)| {
+            assert!(
+                text.contains("showed a different host key than the one on file"),
+                "{text}"
+            );
+            assert_eq!((&parts["reason"], &parts["name"]), (&json!("changed"), &json!(name)));
+            let old = &parts["onFile"][0];
+            // The jump host's line comes first.
+            assert_eq!(
+                (&old["file"], &old["lines"]),
+                (&json!(lab.known_hosts().display().to_string()), &json!([2]))
+            );
+            (text, parts)
+        });
+        let connect = parts["connect"].as_str().unwrap();
+        assert!(connect.contains(" -o HostName=127.0.0.1 "), "{connect}");
+        let before = std::fs::read_to_string(lab.known_hosts()).unwrap();
+        let said = lab.run_as_told(connect);
+        assert!(said.contains("HOST IDENTIFICATION HAS CHANGED"), "{old_key}: {said}");
+        assert_eq!(std::fs::read_to_string(lab.known_hosts()).unwrap(), before);
+
+        let forget = parts["onFile"][0]["forget"].as_str().unwrap();
+        let removed = Command::new("/bin/sh").args(["-c", forget]).output().unwrap();
+        assert!(removed.status.success(), "{forget}: {removed:?}");
+        lab.follow(&format!("`{connect}`"));
+        assert_eq!(lab.run(&lab.direct()).unwrap(), "routed");
     }
-    assert_eq!(lab.logins(), 0);
+}
+
+/// A key on file for the machine's port 22 is another server's. `ssh` takes the
+/// server on this port for a new one, so it is accepted beside that key.
+#[test]
+fn a_key_on_file_without_the_port_is_never_offered_for_removal() {
+    for other_server in ["other_key", "old_ecdsa"] {
+        let lab = Lab::start();
+        lab.trust(&[("127.0.0.1", other_server)]);
+        let [(_, parts), _] = lab.refusals(other_server).map(|(text, parts)| {
+            assert!(
+                text.contains("has no enrolled known_hosts key") && !text.contains("ssh-keygen"),
+                "{text}"
+            );
+            assert_eq!(
+                (&parts["reason"], &parts["name"]),
+                (&json!("unknown"), &json!(format!("[127.0.0.1]:{}", lab.port)))
+            );
+            (text, parts)
+        });
+        lab.follow(&format!("`{}`", parts["connect"].as_str().unwrap()));
+        assert_eq!(lab.run(&lab.direct()).unwrap(), "routed");
+        let kept = format!("127.0.0.1 {}", lab.key_line(other_server));
+        let known_hosts = std::fs::read_to_string(lab.known_hosts()).unwrap();
+        assert!(known_hosts.lines().any(|line| line == kept), "{known_hosts}");
+    }
+}
+
+/// `ssh` refuses a revoked key whatever is on file, so the key that is on file
+/// is not the one to remove.
+#[test]
+fn a_server_that_shows_a_revoked_key_comes_with_no_command() {
+    let lab = Lab::start();
+    let name = format!("[127.0.0.1]:{}", lab.port);
+    let list = lab.path("revoked_list");
+    std::fs::write(&list, format!("{}\n", lab.key_line("host_key"))).unwrap();
+    let binary = lab.path("revoked_krl");
+    let made = Command::new("ssh-keygen")
+        .args(["-q", "-k", "-f"])
+        .args([&binary, &lab.path("host_key.pub")])
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let marked = format!("@revoked {name}");
+    for (marker, file) in [
+        (Some(marked.as_str()), None),
+        (Some("@revoked 127.0.0.1"), None),
+        (None, Some(&list)),
+        (None, Some(&binary)),
+    ] {
+        lab.configure(&file.map_or_else(String::new, |file| {
+            format!("Host *\n RevokedHostKeys {}", file.display())
+        }));
+        let on_file = (name.as_str(), "other_key");
+        lab.trust(&[&[on_file][..], &marker.map(|name| (name, "host_key")).into_iter().collect::<Vec<_>>()].concat());
+        for (text, parts) in lab.refusals("other_key") {
+            assert!(
+                text.contains("marked as revoked") && !text.contains('`'),
+                "{marker:?} {file:?}: {text}"
+            );
+            assert_eq!(
+                parts,
+                json!({ "name": name, "jumpHost": false, "reason": "shownRevoked" })
+            );
+        }
+    }
+    // With the good key removed, `ssh` still does not take the revoked one.
+    lab.trust(&[]);
+    let before = std::fs::read_to_string(lab.known_hosts()).unwrap();
+    let said = lab.run_as_told(&format!(
+        "ssh -o StrictHostKeyChecking=ask -o BatchMode=no -p {} -- 127.0.0.1",
+        lab.port
+    ));
+    assert!(said.to_lowercase().contains("revoked"), "{said}");
+    assert_eq!(std::fs::read_to_string(lab.known_hosts()).unwrap(), before);
+}
+
+/// A saved request can be older than known_hosts.
+#[test]
+fn a_key_accepted_since_the_request_is_not_offered_for_removal() {
+    let lab = Lab::start();
+    lab.trust(&[(&format!("[127.0.0.1]:{}", lab.port), "host_key")]);
+    for (text, parts) in lab.refusals("other_key") {
+        assert!(
+            text.contains("this request was made with other keys") && !text.contains('`'),
+            "{text}"
+        );
+        assert_eq!(parts, serde_json::Value::Null);
+    }
+}
+
+/// A server has no key of a type it was asked for before the one it showed. It
+/// may have one of a type that came later, or that this client cannot ask for.
+#[test]
+fn another_key_type_is_a_changed_key_only_where_it_was_asked_for_first() {
+    let lab = Lab::start();
+    let opts = lab.direct();
+    let endpoint = SshEndpoint { host: opts.host.clone(), port: lab.port };
+    lab.trust(&[(&format!("[127.0.0.1]:{}", lab.port), "host_rsa")]);
+    let saved = saved_host(&endpoint, &opts.user, None, opts.auth.as_deref());
+    let openssh = lab.local().openssh;
+    let (_, known_host) = openssh.locate(saved, None, Duration::from_secs(10)).unwrap();
+    let shown = ShownKey {
+        key_type: Some("ssh-ed25519".into()),
+        fingerprint: Some(lab.pin("host_key")),
+        ..ShownKey::default()
+    };
+    for (asked, changed) in [
+        (&["rsa-sha2-512", "ssh-ed25519"][..], true),
+        (&["ssh-ed25519", "rsa-sha2-512"], false),
+        (&["ssh-ed25519"], false),
+    ] {
+        let case = RejectedKey::of(&known_host, &shown, asked);
+        let RejectedKey::Other(other) = &case else {
+            panic!("{case:?}");
+        };
+        assert_eq!(matches!(other, OtherHostKey::Changed { .. }), changed, "{asked:?}");
+        let connect = case.sentence();
+        assert_eq!(connect.contains(" -o UpdateHostKeys=yes "), !changed, "{connect}");
+    }
+}
+
+/// The app keeps the pins of a Host it knew, and known_hosts may change since.
+#[test]
+fn a_rejected_key_with_nothing_on_file_is_an_unknown_host() {
+    let lab = Lab::start();
+    let opts = SshOptions {
+        host_key_fingerprints: vec![lab.pin("other_key")],
+        ..lab.direct()
+    };
+    let refused = lab.run(&opts).unwrap_err();
+    assert!(refused.starts_with("remote_hmux_host_untrusted: "), "{refused}");
+    lab.follow(&refused);
 }
 
 #[test]

@@ -416,6 +416,107 @@ describe("dure profiles add", () => {
     },
   );
 
+  it.skipIf(!sshKeygenAvailable)(
+    "finds the key under the HostKeyAlias the Host was saved with and files it under the address it dials",
+    async () => {
+      const root = seededHome();
+      mkdirSync(join(root, ".ssh"), { mode: 0o700 });
+      // What `ssh vm` stores when its config block sets `HostKeyAlias vm-trust`.
+      writeFileSync(
+        join(root, ".ssh", "known_hosts"),
+        [
+          `vm-trust ssh-ed25519 ${ed25519PublicKey(1)} accepted by ssh`,
+          `[vm.example.test]:2222 ssh-ed25519 ${ed25519PublicKey(2)}`,
+          "",
+        ].join("\n"),
+        { mode: 0o600 },
+      );
+      const remote = remoteHost();
+      const { readKnownHostKeys: _injected, ...deps } = dependencies(root, remote, {
+        homeDirectory: root,
+        lookupHost: async () => ({
+          ...HOST,
+          port: 2222,
+          sshConfigAlias: "vm",
+          knownHostsName: "vm-trust",
+        }),
+      });
+
+      await addSshBackendProfile({ profileId: "vm-1", hostId: HOST.id }, deps);
+
+      expect(readFileSync(join(root, "backend-ssh", "vm-1.known_hosts"), "utf8")).toBe(
+        `[vm.example.test]:2222 ssh-ed25519 ${ed25519PublicKey(1)} accepted by ssh\n`,
+      );
+    },
+  );
+
+  it.skipIf(!sshKeygenAvailable)(
+    "names the known_hosts name it looked for when nothing is filed there",
+    async () => {
+      const root = seededHome();
+      mkdirSync(join(root, ".ssh"), { mode: 0o700 });
+      writeFileSync(
+        join(root, ".ssh", "known_hosts"),
+        `[vm.example.test]:2222 ssh-ed25519 ${ed25519PublicKey(2)}\n`,
+        { mode: 0o600 },
+      );
+      const remote = remoteHost();
+      const { readKnownHostKeys: _injected, ...deps } = dependencies(root, remote, {
+        homeDirectory: root,
+        lookupHost: async () => ({ ...HOST, port: 2222, knownHostsName: "vm-trust" }),
+      });
+
+      const error = await refusal(
+        addSshBackendProfile({ profileId: "vm-1", hostId: HOST.id }, deps),
+      );
+
+      expect(error.code).toBe("backend_profiles_add_host_key_unknown");
+      expect(error.message).toBe(
+        "that SSH host's key is not in known_hosts: no key is trusted under vm-trust. " +
+          "Connect to it once with ssh, then retry",
+      );
+      expect(remote.calls).toHaveLength(0);
+    },
+  );
+
+  it.skipIf(!sshKeygenAvailable)(
+    "refuses a host trusted under its HostKeyAlias only through a certificate authority",
+    async () => {
+      const root = seededHome();
+      mkdirSync(join(root, ".ssh"), { mode: 0o700 });
+      // Its certificates name the alias, which the profile's ssh never checks.
+      writeFileSync(
+        join(root, ".ssh", "known_hosts"),
+        `@cert-authority *.example.test ssh-ed25519 ${ed25519PublicKey(4)}\n`,
+        { mode: 0o600 },
+      );
+      const remote = remoteHost();
+      const { readKnownHostKeys: _injected, ...deps } = dependencies(root, remote, {
+        homeDirectory: root,
+        lookupHost: async () => ({
+          ...HOST,
+          host: "10.0.0.5",
+          port: 2222,
+          knownHostsName: "vm.example.test",
+        }),
+      });
+
+      const error = await refusal(
+        addSshBackendProfile({ profileId: "vm-1", hostId: HOST.id }, deps),
+      );
+
+      // `ssh vm` stores nothing for a host its certificate authority vouches
+      // for, and a direct `ssh` files the key under the address.
+      expect(error.code).toBe("backend_profiles_add_host_key_certified_only");
+      expect(error.message).toBe(
+        "only a certificate authority vouches for that SSH host, and a backend profile " +
+          "needs the host's own key: nothing else is trusted under vm.example.test. " +
+          "Add the host's own key to ~/.ssh/known_hosts under that name, then retry",
+      );
+      expect(remote.calls).toHaveLength(0);
+    },
+  );
+
   it("refuses a key file that SSH could not safely use", async () => {
     const root = seededHome();
     const keyPath = join(root, "id_shared");

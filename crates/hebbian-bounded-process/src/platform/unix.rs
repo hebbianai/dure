@@ -143,6 +143,7 @@ fn spawn_unix_bound_command(
     if let Some(directory) = specification.current_directory() {
         command.current_dir(directory);
     }
+    crate::launch_umask::restore(&mut command);
     let directory_anchors = directory_anchors
         .iter()
         .map(PreparedUnixDirectoryAnchor::from)

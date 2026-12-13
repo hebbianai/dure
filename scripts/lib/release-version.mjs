@@ -17,6 +17,24 @@ export function parseVersion(text) {
   return text.split(".").map(Number);
 }
 
+/** Negative, zero or positive as plain semver `left` is older than, equal to
+ * or newer than `right`. */
+export function compareVersions(left, right) {
+  const a = parseVersion(left);
+  const b = parseVersion(right);
+  const index = a.findIndex((value, position) => value !== b[position]);
+  return index < 0 ? 0 : a[index] - b[index];
+}
+
+/** The newer of two plain semver versions. A missing `other` leaves `version`. */
+export function laterVersion(version, other) {
+  if (other === null || other === undefined || other === "") {
+    parseVersion(version);
+    return version;
+  }
+  return compareVersions(other, version) > 0 ? other : version;
+}
+
 export function bump(version, kind) {
   const [major, minor, patch] = parseVersion(version);
   if (kind === "patch") return `${major}.${minor}.${patch + 1}`;

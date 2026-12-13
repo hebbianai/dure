@@ -56,6 +56,8 @@ const ciRuns=commit=>(state.ciRuns?.[commit]??[{}]).map((run,index)=>{
 });
 if(argv[0]==='api'){
   const route=argv[1];
+  // Exact answers a test sets for a route; a number is an HTTP refusal.
+  if(state.routes&&Object.hasOwn(state.routes,route)){const value=state.routes[route];if(typeof value==='number')fail(value);answer(value);process.exit(0);}
   if(route==='user'){
     answer({login:state.operator??'release-admin'});
   }else if(route.includes('/compare/')){
@@ -249,25 +251,26 @@ export function createPublicReleaseFixture({ remoteVersion = true, linux = false
   git("clone", "--bare", repo, bare);
   git("remote", "add", "origin", bare);
   const candidate = path.join(root, "candidate");
+  const updateLocks = (directory, current, next) => {
+    for (const workspace of RELEASE_CARGO_WORKSPACES) {
+      const file = path.join(directory, workspace.lockPath);
+      fs.writeFileSync(
+        file,
+        replaceReleaseCargoLock(
+          fs.readFileSync(file, "utf8"),
+          workspace,
+          current,
+          next,
+        ),
+      );
+    }
+  };
   prepareReleaseCandidate({
     root: repo,
     baseSha: sourceSha,
     bumpKind: "patch",
     outputDirectory: candidate,
-    updateLocks(directory, current, next) {
-      for (const workspace of RELEASE_CARGO_WORKSPACES) {
-        const file = path.join(directory, workspace.lockPath);
-        fs.writeFileSync(
-          file,
-          replaceReleaseCargoLock(
-            fs.readFileSync(file, "utf8"),
-            workspace,
-            current,
-            next,
-          ),
-        );
-      }
-    },
+    updateLocks,
   });
   git("add", ".");
   git("-c", "commit.gpgsign=false", "commit", "-m", "release: v0.2.29");
@@ -415,6 +418,21 @@ export function createPublicReleaseFixture({ remoteVersion = true, linux = false
     env: childEnv,
     state,
     change,
+    // Another candidate of the same source, as the release's candidate job makes it
+    // when a published release is newer than the source's versions (#1598).
+    prepareCandidate(outputDirectory, publishedVersion) {
+      git("switch", "--detach", sourceSha);
+      const manifest = prepareReleaseCandidate({
+        root: repo,
+        baseSha: sourceSha,
+        bumpKind: "patch",
+        outputDirectory,
+        publishedVersion,
+        updateLocks,
+      });
+      git("reset", "--quiet", "--hard", sourceSha);
+      return manifest;
+    },
     calls: () =>
       fs
         .readFileSync(calls, "utf8")
