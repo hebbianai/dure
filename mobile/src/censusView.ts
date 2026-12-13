@@ -6,7 +6,7 @@ import type { HubSessions, UnifiedRow, UnifiedSource } from "./allSessions";
 import iconChevronRight from "./assets/icon-chevron-right.svg";
 import iconDureMark from "./assets/icon-dure-mark.svg";
 import iconSettings from "./assets/icon-settings.svg";
-import { agentDot, element, fadeWhileScrollable, glyph, loader, groupHeading } from "./dom";
+import { element, fadeWhileScrollable, glyph, loader, groupHeading } from "./dom";
 import { t } from "./i18n";
 import { dureWordmark } from "./logo";
 import type { RestSighting } from "@/lib/agents/agentIdle";
@@ -16,12 +16,12 @@ import iconList from "./assets/icon-list.svg";
 import { loadHomeViewOptions } from "./homeViewPreferences";
 import {
   projectHome,
+  silentComputers,
   type FinishedCard,
   type HomeRow,
   type NeedsYouCard,
-  type SilentComputer,
 } from "./homeProjection";
-import { renderHomeSessionRow } from "./homeSessionRow";
+import { renderHomeSessionRow, renderSilentComputerNotice } from "./homeSessionRow";
 import { renderHomeViewMenu, type HomeMenuSection } from "./homeViewMenu";
 import { renderNeedsYou } from "./homeNeedsYou";
 import { renderRecentlyFinished } from "./homeFinished";
@@ -252,9 +252,10 @@ export function renderHomeScreen(model: CensusModel, actions: CensusActions): HT
   // cut, and the foot fades while there is more (`fadeWhileScrollable`).
   fadeWhileScrollable(body, { start: "scroll-fade--start", end: "scroll-fade--end" }, "y");
   body.append(pullStrip(model, actions));
-  // Under the tabs, above the tab's agents: a computer that sends no agent's
-  // state is said once here, and its rows keep only their grey mark.
-  for (const computer of selected?.silent ?? []) body.append(silentComputerNotice(computer));
+  // Under the tabs, above the tab's agents, folds included: a computer that
+  // sends no agent's state is said once here, and its rows keep their mark.
+  const tabRows = selected ? [...selected.rows, ...selected.folds.flatMap((fold) => fold.rows)] : [];
+  for (const computer of silentComputers(tabRows)) body.append(renderSilentComputerNotice(computer, "p"));
   // Above the groups and outside them: a wait in another Space, or behind a
   // filter, still waits, so the section reads every row (`needsYou`).
   const waiting = renderNeedsYou(projected.needsYou, model.approvalAnswers ?? {}, actions);
@@ -323,16 +324,6 @@ const FOLD_LABEL: Readonly<Record<TreeFold, string>> = {
  * removed. The chevron stands on the rows' mark column and the words on
  * their title column, so the fold reads as the head of the rows it opens.
  */
-/** A computer that reports no agent's state, said once above its rows with
- * the grey mark they wear and what brings their state back (#1750). */
-function silentComputerNotice(computer: SilentComputer): HTMLElement {
-  const notice = element("p", "home__silent");
-  const mark = element("span", "home__silent-mark");
-  mark.append(agentDot("unknown", { decorative: true }));
-  notice.append(mark, element("span", undefined, t("home.silentComputer", { computer: computer.label })));
-  return notice;
-}
-
 function foldToggle(kind: TreeFold, count: number, open: boolean, toggle: () => void): HTMLElement {
   const item = element("li", "list__heading home__fold");
   const button = element("button", "home__fold-toggle");

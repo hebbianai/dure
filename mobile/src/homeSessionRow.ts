@@ -7,7 +7,7 @@ import iconBellOff from "./assets/icon-bell-off.svg";
 import iconLock from "./assets/icon-lock.svg";
 import { agentDot, element, glyph, loader } from "./dom";
 import type { CensusActions } from "./censusView";
-import { type HomeRow, homeRowDisplayState } from "./homeProjection";
+import { type HomeRow, type HubComputer, homeRowDisplayState } from "./homeProjection";
 import { environmentLabel } from "./homeViewLabels";
 import { t } from "./i18n";
 import { relativeTime } from "./relativeTime";
@@ -60,6 +60,22 @@ function recoveryField(text: string, pinned: boolean): HTMLElement {
 		infoText(text),
 	);
 	return field;
+}
+
+/**
+ * A computer that sends no agent's state, said once above its rows with the
+ * grey mark they wear and what brings their state back (#1750). `tag` fits
+ * where it stands: a list item inside a list.
+ */
+export function renderSilentComputerNotice(computer: HubComputer, tag: "p" | "li"): HTMLElement {
+	const notice = element(tag, "silent-computer");
+	const mark = element("span", "silent-computer__mark");
+	mark.append(agentDot("unknown", { decorative: true }));
+	notice.append(
+		mark,
+		element("span", undefined, t("home.silentComputer", { computer: computer.label })),
+	);
+	return notice;
 }
 
 export function renderHomeSessionRow(

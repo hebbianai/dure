@@ -6,6 +6,9 @@ import {
 } from "./censusView";
 import type { HubProbeSession } from "./ipc";
 import { t } from "./i18n";
+import { projectHome } from "./homeProjection";
+import { loadHomeViewOptions } from "./homeViewPreferences";
+import { renderSessionSwitcher } from "./sessionSwitcher";
 
 const actions: CensusActions = {
 	open: () => {},
@@ -71,21 +74,21 @@ const meta = (lead: Element) => rowOf(lead)?.querySelector(".session-row__meta")
 
 type DisplayState = NonNullable<HubProbeSession["presentation"]>["displayState"];
 
-/** Home over agents of one computer, each by its id and reported state. */
-function home(
-	agents: readonly (readonly [id: string, state: DisplayState])[],
-	reachable = true,
-): HTMLElement {
-	const model: CensusModel = {
+/** Agents of one computer, each by its id, reported state and session. */
+type Agents = readonly (readonly [id: string, state: DisplayState, overrides?: Partial<HubProbeSession>])[];
+
+function listing(agents: Agents, reachable = true): CensusModel {
+	return {
 		census: [],
 		hubs: [
 			{
 				hubId: "qa",
 				hubLabel: "QA Mac",
 				reachable,
-				sessions: agents.map(([id, displayState]) => ({
+				sessions: agents.map(([id, displayState, overrides]) => ({
 					...session,
 					session_id: id,
+					...overrides,
 					presentation: { displayState },
 				})),
 			},
@@ -99,12 +102,18 @@ function home(
 		failures: [],
 		busy: false,
 		emptyMessage: "",
+		foldsOpen: ["ended:Dure"],
 	};
-	return renderHomeScreen(model, actions);
+}
+
+/** Home over agents of one computer. */
+function home(agents: Agents, reachable = true): HTMLElement {
+	return renderHomeScreen(listing(agents, reachable), actions);
 }
 
 const notices = (screen: HTMLElement) =>
-	[...screen.querySelectorAll(".home__silent")].map((notice) => notice.textContent);
+	[...screen.querySelectorAll(".silent-computer")].map((notice) => notice.textContent);
+const silentNotice = t("home.silentComputer", { computer: "QA Mac" });
 
 describe("Home live activity", () => {
 	it("shows work as the green breathing badge from catalog updates without an attach action", () => {
@@ -180,7 +189,7 @@ describe("Home live activity", () => {
 describe("A computer that sends no agent's state (#1750)", () => {
 	it("is said once above its agents, which keep only the grey mark", () => {
 		const screen = home([["one", undefined], ["two", undefined]]);
-		expect(notices(screen)).toEqual([t("home.silentComputer", { computer: "QA Mac" })]);
+		expect(notices(screen)).toEqual([silentNotice]);
 		const leads = [...screen.querySelectorAll(".session-row__lead")];
 		expect(leads).toHaveLength(2);
 		for (const lead of leads) {
@@ -225,5 +234,32 @@ describe("A computer that sends no agent's state (#1750)", () => {
 		expect(screen.querySelectorAll(".session-row")).toHaveLength(1);
 		expect(notices(screen)).toEqual([]);
 		expect(screen.textContent).not.toContain(t("agents.status.unknown"));
+	});
+	it("is said beside an ended agent, which says nothing of what the computer sends", () => {
+		const screen = home([
+			["one", undefined],
+			["two", undefined],
+			["gone", undefined, { ready: false, lifecycle: "exited" }],
+		]);
+		expect(notices(screen)).toEqual([silentNotice]);
+		expect(screen.textContent).not.toContain(t("agents.status.unknown"));
+	});
+	it("covers a session the computer's hub lists that opens by SSH", () => {
+		const model = listing([["one", undefined], ["two", undefined]]);
+		const { box_id: _box, box_label: _label, ...remote } = { ...session, session_id: "two" };
+		const screen = renderHomeScreen(
+			{ ...model, census: [{ serverId: "srv-1", serverLabel: "Gate1", reachable: true, session: remote }] },
+			actions,
+		);
+		expect(notices(screen)).toEqual([silentNotice]);
+		const bySsh = screen.querySelector('[data-session-id="two"]')!;
+		expect(badge(bySsh)?.getAttribute("aria-label")).toBe(t("agents.status.unknown"));
+	});
+	it("is said above the same rows in the session switcher", () => {
+		const projected = projectHome(listing([["one", undefined], ["two", undefined]]), loadHomeViewOptions(), Date.now());
+		const panel = renderSessionSwitcher(projected.groups, loadHomeViewOptions(), "one", undefined, Date.now(), () => {});
+		const list = panel.querySelector(".session-switcher__list")!;
+		expect(list.firstElementChild?.matches("li.silent-computer")).toBe(true);
+		expect(notices(panel)).toEqual([silentNotice]);
 	});
 });

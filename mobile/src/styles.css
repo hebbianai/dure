@@ -1823,21 +1823,26 @@ html[data-scan="on"] .view {
   padding-bottom: calc(24px + env(safe-area-inset-bottom));
 }
 
-/* A computer that sends no agent's state (#1750, `silentComputerNotice`),
-   said once above the tab's rows: its grey mark stands on the rows' mark
-   column (the list's 12px gutter, then the row's 8px press margin) and its
-   words where their titles start, after the 16px mark slot and 8px gap. */
-.home__silent {
+/* A computer that sends no agent's state (#1750, `renderSilentComputerNotice`),
+   said once above its rows: its grey mark stands on the rows' mark column
+   (the row's 8px press margin) and its words where their titles start,
+   after the 16px mark slot and 8px gap. On home it stands outside the list,
+   so it takes the list's 12px gutter too. */
+.silent-computer {
   display: flex;
   align-items: flex-start;
   gap: 8px;
-  margin: 0 12px;
   padding: 4px 12px 4px 8px;
   color: var(--muted-foreground);
   font: 400 13px/18px var(--font-ui);
+  list-style: none;
 }
 
-.home__silent-mark {
+.home__body > .silent-computer {
+  margin: 0 12px;
+}
+
+.silent-computer__mark {
   flex: none;
   display: flex;
   align-items: center;
