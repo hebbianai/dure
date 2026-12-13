@@ -100,6 +100,10 @@ export function ipcMockFactory() {
 				adaptPulledAttach(request),
 			nextStructuredTerminalRecord: (observerId: string) =>
 				nextPulledRecord(observerId),
+			setStructuredTerminalBackground: async (
+				observerId: string,
+				background: boolean,
+			) => mocks.setBackground(observerId, background),
 			detachStructuredTerminal: async (observerId: string) => {
 				retirePulledRecords(observerId);
 				return mocks.detach(observerId);
@@ -577,13 +581,17 @@ export async function deliverViewportFrame(
 }
 
 /** The pane element for the standard surface and binding of a session. */
-export function terminalElement(sessionId: string) {
+export function terminalElement(
+	sessionId: string,
+	props: Partial<ComponentProps<typeof StructuredTerminalView>> = {},
+) {
 	const View = structuredTerminalViewComponent();
 	return (
 		<View
 			sessionId={sessionId}
 			surfaceId="pane-a"
 			binding={binding(sessionId)}
+			{...props}
 		/>
 	);
 }
@@ -731,6 +739,7 @@ export function resetStructuredTerminalHarness(): void {
 	nextUuid = 1;
 	window.getSelection()?.removeAllRanges();
 	mocks.attach.mockReset();
+	mocks.setBackground.mockClear();
 	mocks.pullRecords.clear();
 	mocks.pullWaiters.clear();
 	mocks.remoteKnownHostTrust.mockReset().mockResolvedValue({
