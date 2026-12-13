@@ -2338,39 +2338,90 @@ mod native {
         );
     }
 
-    /// The limit and the expired sign-in of an Agent that carries its account
-    /// ID alone are recorded for its login, so no other Agent moves there.
+    /// What an Agent finds out about its login counts under every ID of it: no
+    /// other Agent moves there, until a reading under any of them shows it can
+    /// be used again.
     #[tokio::test]
     async fn a_native_source_without_a_generation_reports_its_registered_login() {
-        for (reason, column) in [
-            (AgentTurnFailureReasonV1::UsageLimit, "reported_at_ms"),
-            (
-                AgentTurnFailureReasonV1::AuthenticationFailed,
-                "signed_out_at_ms",
-            ),
+        for reason in [
+            AgentTurnFailureReasonV1::UsageLimit,
+            AgentTurnFailureReasonV1::AuthenticationFailed,
         ] {
             let root = TempDir::new().unwrap();
+            let policy = claude_policy(&["work", "credential.account-b"]);
             let store = native_store_without_a_generation(
                 &root.path().join("report.sqlite"),
-                claude_policy(&["credential.account-a", "credential.account-b"]),
+                policy.clone(),
             )
             .await;
+            let offered_from_b = async || {
+                let mut connection = store.pool.acquire().await.unwrap();
+                crate::provider_recovery_usage::select_on(
+                    &mut connection,
+                    &policy.accounts,
+                    &login(&policy.accounts[1].execution_profile()),
+                    &[],
+                    300,
+                )
+                .await
+                .unwrap()
+                .map(|account| account.profile.reference_id)
+            };
+            let signed_out = async || {
+                store
+                    .provider_recovery_signed_out(&policy.provider_id)
+                    .await
+                    .unwrap()
+                    .into_iter()
+                    .map(|report| (report.profile, report.signed_out_at_ms))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(offered_from_b().await.as_deref(), Some("work"));
+
             prepare_native(&store, &failure(reason, "attention-3"))
                 .await
                 .unwrap();
-            let reported = sqlx::query_as::<_, (String, String, Option<i64>)>(sqlx::AssertSqlSafe(
-                format!("SELECT reference_id, credential_generation, {column} FROM provider_recovery_usage"),
-            ))
-            .fetch_all(&store.pool)
-            .await
-            .unwrap();
-            let login = claude_login("credential.account-a");
+            assert_eq!(offered_from_b().await, None, "{reason:?}");
+            let found_signed_out = match reason {
+                AgentTurnFailureReasonV1::AuthenticationFailed => {
+                    vec![(claude_login("credential.account-a"), 200)]
+                }
+                _ => Vec::new(),
+            };
+            assert_eq!(signed_out().await, found_signed_out, "{reason:?}");
+
+            store
+                .observe_provider_recovery_usage(&ProviderRecoveryUsageV1 {
+                    profile: claude_login("work"),
+                    used_percent: Some(10.0),
+                    observed_at_ms: 250,
+                })
+                .await
+                .unwrap();
             assert_eq!(
-                reported,
-                vec![(login.reference_id, login.credential_generation, Some(200))],
-                "{column}"
+                offered_from_b().await.as_deref(),
+                Some("work"),
+                "{reason:?}"
             );
+            assert_eq!(signed_out().await, Vec::new(), "{reason:?}");
         }
+    }
+
+    /// An Agent ran on its login whichever ID is asked about.
+    #[tokio::test]
+    async fn a_native_source_without_a_generation_ran_on_its_registered_login() {
+        let root = TempDir::new().unwrap();
+        let policy = claude_policy(&["work"]);
+        let store =
+            native_store_without_a_generation(&root.path().join("ran.sqlite"), policy.clone())
+                .await;
+        assert_eq!(
+            store
+                .provider_recovery_agent_ran(&policy.provider_id)
+                .await
+                .unwrap(),
+            [claude_login("credential.account-a"), claude_login("work")]
+        );
     }
 
     /// A wait keeps the time it was given, but names the list as its reason
