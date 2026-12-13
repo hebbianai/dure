@@ -45,6 +45,14 @@ pub(crate) fn claude_local_command(text: &str) -> Option<ClaudeLocalCommand> {
     envelope(text, OUTPUT_TAGS).map(|_| ClaudeLocalCommand::Output)
 }
 
+/// Whether `text` is what a command printed, cut short before its closing
+/// tag.
+pub(crate) fn claude_cut_output(text: &str) -> bool {
+    OUTPUT_TAGS.iter().any(|tag| {
+        text.trim_start().starts_with(&format!("<{tag}>")) && !text.contains(&format!("</{tag}>"))
+    })
+}
+
 /// `text` as `<tag>…</tag>` elements with nothing but whitespace around
 /// them, each tag from `tags` and at most once.
 fn envelope<'a>(text: &'a str, tags: &[&'static str]) -> Option<Vec<(&'static str, &'a str)>> {

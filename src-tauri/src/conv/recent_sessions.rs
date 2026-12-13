@@ -924,15 +924,14 @@ fn claude_session_settings(
 
 /// A Claude turn a title can come from. A command the person ran (`/exit`)
 /// says nothing of what a conversation is about, and neither does other text
-/// Claude Code keeps in tags or its summary of a compacted conversation. A
-/// pasted message stands in a tag too, and is one.
+/// Claude Code keeps in tags. A pasted message stands in a tag too, and is
+/// one.
 fn claude_message(value: &Value) -> Option<(ConversationTurnRole, String)> {
     let tagged = claude_user_text(value).is_some_and(|text| {
         let sent = ProviderTranscriptEntry::recorded_prompt(text).text;
         sent.trim_start().starts_with('<')
     });
-    let summary = value.get("isCompactSummary").and_then(Value::as_bool) == Some(true);
-    if tagged || summary {
+    if tagged {
         return None;
     }
     claude_turn(value)
