@@ -45,7 +45,7 @@ export function lostLines(
 ): LostLine[] {
 	return restored.lost.map((lost, index) => ({
 		key: `${index}:${lost.kind}:${lost.person.principal}`,
-		id: `${lost.kind}:${lost.person.principal}`,
+		id: restoreIds({ lost: [lost] })[0] ?? "",
 		text: LOST_TEXT[lost.kind],
 		values: {
 			person: personLabel(lost.person),
@@ -87,12 +87,20 @@ export function shownRestore(
 	const cannotTell = restored.cannotTell === true && !away.has(CANNOT_TELL);
 	const sending = restored.sending === true && !away.has(SENDING);
 	if (!ordered.length && !cannotTell && !sending) return undefined;
-	const ids = [
-		...all.map((line) => line.id),
+	return { lines: ordered, cannotTell, sending, ids: restoreIds(restored) };
+}
+
+/** Everything a people answer tells of a host that went back, by what puts
+ * each away; nothing where it tells nothing. What was put away and is no
+ * longer told is forgotten (`restoreNoticeStore`'s `told`), so a change lost
+ * once more, or a state that comes again, is new (K2's review). */
+export function restoreIds(restored: TeamRestored | undefined): string[] {
+	if (!restored) return [];
+	return [
+		...restored.lost.map((lost) => `${lost.kind}:${lost.person.principal}`),
 		...(restored.cannotTell ? [CANNOT_TELL] : []),
 		...(restored.sending ? [SENDING] : []),
 	];
-	return { lines: ordered, cannotTell, sending, ids };
 }
 
 /** The one sentence under the heading that says where things stand: what

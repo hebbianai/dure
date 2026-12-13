@@ -40,6 +40,7 @@ import type {
 	PrincipalId,
 	TeamNotDelivered,
 	TeamOutcome,
+	TeamRestored,
 } from "@/lib/team/teamModel";
 
 /** How many messages one read asks for. */
@@ -126,6 +127,9 @@ export function createTeamClientStore(
 		/** How soon who is in is read again while this app says it gives a
 		 * host that went back what it lost. */
 		sendingMs?: number;
+		/** Told of every people answer taken, with what it tells of a host
+		 * that went back (none where it tells nothing). */
+		onPeople?(organization: OrganizationId, restored: TeamRestored | undefined): void;
 		visibility?: PageVisibility;
 	} = {},
 ) {
@@ -278,7 +282,10 @@ export function createTeamClientStore(
 					);
 			});
 			if (due) enqueue(organization, due);
-			if (asked.read === "people") readAgainWhileSending(organization);
+			if (asked.read === "people" && answer.answer === "people") {
+				options.onPeople?.(organization, answer.restored);
+				readAgainWhileSending(organization);
+			}
 		}
 		return answer;
 	};

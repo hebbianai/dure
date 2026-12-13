@@ -2,7 +2,9 @@
 // changes it told of, by id, so that it stays away for those very changes and
 // a new one brings it back; and the line that says the host caught up, once
 // seen. It survives a restart, since the device client tells what was lost
-// again after one. Its own storage key, like the other folds.
+// again after one; and it forgets what a people answer no longer tells, so
+// the same change lost once more is told again. Its own storage key, like the
+// other folds.
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import { createReferenceAwareLocalStorage } from "@/lib/persistence/persistStorage";
@@ -18,8 +20,10 @@ interface RestoreNoticeMemory {
 	/** An owner keeps one change as it is in that copy. */
 	keepAsIs(organization: OrganizationId, id: string): void;
 	seeEnd(organization: OrganizationId): void;
-	/** A notice came again: its end is told again too. */
-	restoredAgain(organization: OrganizationId): void;
+	/** A people answer told `ids` (`restoreIds`): of what was put away, only
+	 * what it still tells stays; and once it tells something, its end is told
+	 * again too. */
+	told(organization: OrganizationId, ids: readonly string[]): void;
 }
 
 const without = <Value>(record: Readonly<Record<string, Value>>, key: string) => {
@@ -43,10 +47,20 @@ export const useRestoreNoticeMemory = create<RestoreNoticeMemory>()(
 				})),
 			seeEnd: (organization) =>
 				set((state) => ({ endSeen: { ...state.endSeen, [organization]: true } })),
-			restoredAgain: (organization) =>
-				set((state) =>
-					state.endSeen[organization] ? { endSeen: without(state.endSeen, organization) } : state,
-				),
+			told: (organization, ids) =>
+				set((state) => {
+					const held = state.putAway[organization];
+					const still = held?.filter((id) => ids.includes(id)) ?? [];
+					const putAway =
+						held === undefined || still.length === held.length
+							? state.putAway
+							: still.length
+								? { ...state.putAway, [organization]: still }
+								: without(state.putAway, organization);
+					const endSeen =
+						ids.length && state.endSeen[organization] ? without(state.endSeen, organization) : state.endSeen;
+					return putAway === state.putAway && endSeen === state.endSeen ? state : { putAway, endSeen };
+				}),
 		}),
 		{
 			name: "dure-team-restore-notice",

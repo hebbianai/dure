@@ -56,13 +56,25 @@ describe("TeamHostNotice of a host restored from an earlier copy", () => {
 		]);
 	});
 
+	it("tells the same change again once an answer no longer told it, as when the host is restored once more", () => {
+		const { rerender } = shows({ restored: leftBo });
+		fireEvent.click(gotIt());
+		expect(text()).toBe("");
+		// An answer with nothing to tell; then the same change is lost again.
+		useRestoreNoticeMemory.getState().told("o", []);
+		rerender(<TeamHostNotice organization={organization({ restored: { lost: [...leftBo.lost] } })} />);
+		expect(text()).toContain(t("team.restore.heading"));
+	});
+
 	it("says once, quietly, that the host has the changes again, until it is put away", () => {
 		const { rerender } = shows({ restoreEnded: true, membershipConflict: undefined });
 		expect(text()).toContain(t("team.restore.caughtUp"));
 		fireEvent.click(gotIt());
 		expect(text()).toBe("");
 		// Another restore, and its end, are told again.
+		useRestoreNoticeMemory.getState().told("o", ["leave:prn-bo"]);
 		rerender(<TeamHostNotice organization={organization({ restored: leftBo })} />);
+		useRestoreNoticeMemory.getState().told("o", []);
 		rerender(<TeamHostNotice organization={organization({ restoreEnded: true, membershipConflict: undefined })} />);
 		expect(text()).toContain(t("team.restore.caughtUp"));
 	});

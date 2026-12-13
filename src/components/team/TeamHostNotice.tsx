@@ -1,5 +1,5 @@
 import { TriangleAlert } from "lucide-react";
-import { type ReactNode, useEffect } from "react";
+import type { ReactNode } from "react";
 import { CHAT_COMPOSER_BOX } from "@/components/agents/chat/ChatComposerShell";
 import { useFlowRequest, useOptionalTeamFlows } from "@/components/team/flows/TeamFlowsContext";
 import { TeamRestoreNotice } from "@/components/team/TeamRestoreNotice";
@@ -77,10 +77,6 @@ function RestoreNotice({ organization }: { organization: TeamChannelsSnapshot["o
 	const putAway = useRestoreNoticeMemory((memory) => memory.putAway[id]) ?? NOTHING;
 	const endSeen = useRestoreNoticeMemory((memory) => memory.endSeen[id] === true);
 	const memory = useRestoreNoticeMemory.getState;
-	// A notice that comes again has its end told again too.
-	useEffect(() => {
-		if (restored) memory().restoredAgain(id);
-	}, [restored, id, memory]);
 	const row =
 		flows && workspaceSettingsRows(flows.snapshot.workspaces, flows.snapshot.hosted).find((each) => each.id === id);
 	const manages = row ? workspaceControls(row).removeMembers : false;

@@ -1419,10 +1419,18 @@ describe("a host that shows something else than this app held", () => {
 				return query.read === "timeline" ? { ...answer, checked: { membershipConflict: true } } : answer;
 			},
 		};
-		const store = createTeamClientStore(client, { retryMs: 5, busyMs: 1, visibility: windowShown().visibility });
+		const onPeople = vi.fn();
+		const store = createTeamClientStore(client, {
+			retryMs: 5,
+			busyMs: 1,
+			visibility: windowShown().visibility,
+			onPeople,
+		});
 		await store.start();
 		const organization = () => channelsSnapshot(store.getState(), "org-studio").organizations[0];
 		expect(organization().restored).toBeUndefined();
+		// Every people answer is told, with what it tells of a restore.
+		expect(onPeople).toHaveBeenCalledWith("org-studio", undefined);
 		restoredFromCopy = true;
 		await store.show("org-studio", "cnv-design");
 		await vi.waitFor(() => expect(peopleReads).toBe(1));
@@ -1433,6 +1441,7 @@ describe("a host that shows something else than this app held", () => {
 				peopleOutOfDate: true,
 			}),
 		);
+		expect(onPeople).toHaveBeenLastCalledWith("org-studio", { lost: [lost], sending: true });
 		// A later read that finds the same asks nothing more.
 		await store.show("org-studio", "cnv-design");
 		await new Promise((done) => setTimeout(done, 20));
