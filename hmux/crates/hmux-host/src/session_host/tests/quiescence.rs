@@ -477,6 +477,7 @@ fn only_scheduled_work_admits_a_stop_that_accepts_ending_it() {
                 scheduled_only,
                 startup_gate: None,
                 approval_request: None,
+                question_request: None,
                 turn_failure: None,
                 resolved_startup_gate: None,
             },

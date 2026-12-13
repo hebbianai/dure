@@ -264,6 +264,7 @@ fn a_stop_that_accepts_ending_scheduled_work_never_ends_running_work() {
                 ManagedAttachRequest::new(session, workspace).unwrap(),
                 AgentStateReport {
                     approval_request: None,
+                    question_request: None,
                     progress: None,
                     identity_only: false,
                     activity,

@@ -505,6 +505,7 @@ mod tests {
             conversation_identity: None,
             expected_observation: None,
             background_work: false,
+            scheduled_only: false,
             startup_gate: None,
             approval_request: None,
             question_request: Some(request.clone()),
