@@ -656,6 +656,7 @@ describe("answering from home", () => {
 			"epoch-approve-me",
 			"attention-7",
 			"approve",
+			{ scope: "once" },
 		);
 		// Landed: gone at once, and the agent's next catalog read keeps it gone.
 		expect(card()).toBeNull();
@@ -737,6 +738,7 @@ describe("answering from home", () => {
 			"epoch-approve-me",
 			"attention-7",
 			"approve",
+			{ scope: "once" },
 		);
 		expect(card()).toBeNull();
 	});
@@ -798,6 +800,7 @@ describe("answering from home", () => {
 			"epoch-approve-me",
 			"attention-7",
 			"deny",
+			undefined,
 		);
 		expect(card()?.querySelector(".needs-you__problem")?.textContent).toBe(
 			t("chat.approval.changed"),

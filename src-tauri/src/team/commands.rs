@@ -41,7 +41,8 @@ use super::now_ms;
 use super::pending::{command_of, fresh_client_id, Unsent};
 use super::presence::{self, PresenceError, Request};
 use super::reading::{
-    most_telling, Change, ConversationsRead, MessagesRead, RootShown, ShownEvent,
+    most_telling, Change, Conflicting, ConversationsRead, MessagesRead, Missing, RootShown,
+    ShownEvent,
 };
 use super::record::{Kept, Organizations};
 use super::watch::{WatchEnd, WatchNews, WatchStop, WatchedPage};
@@ -142,6 +143,9 @@ pub struct TeamWorkspace {
     /// this app, or a disposable test root's. Elsewhere it reads, posts and
     /// leaves only, owner or not (D0 section 7).
     pub manages: bool,
+    /// Whether this device's person created it, and so is an owner: known
+    /// before its log is read, or where that says nothing.
+    pub founded: bool,
 }
 
 impl TeamWorkspace {
@@ -155,6 +159,7 @@ impl TeamWorkspace {
             prompts: Class::named(&joined.keystore_class).is_some_and(Class::asks),
             manages: Class::named(&joined.keystore_class)
                 .is_some_and(|class| class != Class::OsUnbound),
+            founded: joined.founded_here(),
         }
     }
 }
@@ -239,14 +244,12 @@ pub enum ShownAnswer {
         /// Items past what a page holds, not shown.
         #[serde(skip_serializing_if = "is_zero")]
         dropped: usize,
-        /// A conversation this app holds was listed as another place.
-        #[serde(skip_serializing_if = "std::ops::Not::not")]
-        conflict: bool,
-        /// Which ones. An item among them says what the conversation is as
-        /// this app holds it, and not as the host lists it; one that is no
-        /// item is one the app can't say that of.
+        /// The conversations this app holds that the host lists as another
+        /// place, as it lists them. An item among them says what the
+        /// conversation is as this app holds it; one that is no item is one
+        /// the app can't say that of.
         #[serde(skip_serializing_if = "Vec::is_empty")]
-        conflicting: Vec<ResourceId>,
+        conflicting: Vec<ShownConflict>,
     },
     Messages(ShownPage),
     Granted(Vec<Action>),
@@ -280,9 +283,12 @@ pub struct ShownPage {
     pub following: Option<bool>,
     /// How many messages of the page were not shown.
     pub dropped: usize,
+    /// The newest number among those the check let nothing of show.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub missing: Option<u64>,
     /// The host shows another membership than the log this app follows.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub conflict: bool,
+    pub membership_conflict: bool,
     /// The conversation is another place than this app holds it as: nothing
     /// there shows as signed.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -294,7 +300,7 @@ pub struct ShownPage {
 }
 
 /// What makes a conversation's place.
-#[derive(Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ShownPlace {
     pub id: ResourceId,
@@ -302,6 +308,48 @@ pub struct ShownPlace {
     pub visibility: Visibility,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub parties: Option<[dure_team::id::PrincipalId; 2]>,
+}
+
+/// A conversation that is another place to the host than to this app: its
+/// kind, who may read it or who it is between, as the host tells them now.
+/// Only its id where the host told nothing of it, and this app's own memory
+/// holds it as another place than this process does.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShownConflict {
+    pub id: ResourceId,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub told: Option<ShownPlace>,
+}
+
+impl From<Conflicting> for ShownConflict {
+    fn from(conflicting: Conflicting) -> Self {
+        Self {
+            id: conflicting.id,
+            told: conflicting.told.map(shown_place),
+        }
+    }
+}
+
+/// Where messages of a watch page were not shown.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShownMissing {
+    pub conversation: ResourceId,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thread: Option<u64>,
+    /// The newest one's number.
+    pub seq: u64,
+}
+
+impl From<Missing> for ShownMissing {
+    fn from(missing: Missing) -> Self {
+        Self {
+            conversation: missing.conversation,
+            thread: missing.thread,
+            seq: missing.seq,
+        }
+    }
 }
 
 impl From<MessagesRead> for ShownPage {
@@ -313,7 +361,8 @@ impl From<MessagesRead> for ShownPage {
             more: read.more,
             following: read.following,
             dropped: read.checked.dropped,
-            conflict: read.checked.conflict,
+            missing: read.checked.missing,
+            membership_conflict: read.checked.conflict,
             place_conflict: read.checked.place_conflict,
             memory_broken: read.checked.memory_broken,
         }
@@ -363,7 +412,8 @@ fn show_page(
                 more,
                 dropped: shown.dropped + unread,
                 membership_conflict: shown.membership_conflict,
-                place_conflict: shown.place_conflict,
+                conflicting: shown.conflicting.into_iter().map(Into::into).collect(),
+                missing: shown.missing.into_iter().map(Into::into).collect(),
                 memory_broken: shown.memory_broken,
             }
         }
@@ -380,7 +430,8 @@ fn show_page(
                 more,
                 dropped: unread,
                 membership_conflict: false,
-                place_conflict: false,
+                conflicting: Vec::new(),
+                missing: Vec::new(),
                 memory_broken: false,
             }
         }
@@ -617,10 +668,14 @@ pub enum TeamWatchNews {
         /// The host shows another membership than the log this app follows.
         #[serde(skip_serializing_if = "std::ops::Not::not")]
         membership_conflict: bool,
-        /// The host told of a conversation as another place than the app
-        /// holds: that event was dropped.
-        #[serde(skip_serializing_if = "std::ops::Not::not")]
-        place_conflict: bool,
+        /// The conversations that are another place to the host than to this
+        /// app: an event that told so was dropped.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        conflicting: Vec<ShownConflict>,
+        /// Where messages were not shown since the check let nothing of them
+        /// show.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        missing: Vec<ShownMissing>,
         /// This app's own memory of what it verified does not hold.
         #[serde(skip_serializing_if = "std::ops::Not::not")]
         memory_broken: bool,
@@ -939,6 +994,28 @@ impl TeamState {
         }
     }
 
+    /// Tells every page that watches `organization` of conversations one
+    /// page's own read found in conflict: what is closed in one window is
+    /// closed in all.
+    fn tell_conflicts(&self, organization: &OrgId, conflicting: &[ShownConflict]) {
+        if conflicting.is_empty() {
+            return;
+        }
+        let shared = lock(&self.watches).get(organization.as_str()).cloned();
+        if let Some(shared) = shared {
+            shared.tell(&TeamWatchNews::Watched {
+                gap: false,
+                events: Vec::new(),
+                more: false,
+                dropped: 0,
+                membership_conflict: false,
+                conflicting: conflicting.to_vec(),
+                missing: Vec::new(),
+                memory_broken: false,
+            });
+        }
+    }
+
     /// `page`'s subscription `token` to `organization` ends; an older token
     /// than the page's newest ends nothing. A watch no page wants ends.
     fn unsubscribe(&self, page: &str, organization: &str, token: u64) {
@@ -1125,6 +1202,20 @@ impl TeamPerson {
     }
 }
 
+/// Who is in an organization, as a window is told it.
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TeamPeople {
+    /// Empty only where the host shows another membership, and this process
+    /// followed no log before: the window keeps who it shows.
+    pub people: Vec<TeamPerson>,
+    /// Whether the host shows another membership than the log this app
+    /// followed. Not said by a reading that stopped short: that shows
+    /// neither, and the window keeps what it knew.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub membership_conflict: Option<bool>,
+}
+
 /// Who is in `organization` and who has gone, by its log as the host has it
 /// now (`people_now`).
 #[tauri::command]
@@ -1132,7 +1223,7 @@ async fn people<R: Runtime>(
     app: AppHandle<R>,
     webview: Webview<R>,
     organization: String,
-) -> Result<Vec<TeamPerson>, TeamError> {
+) -> Result<TeamPeople, TeamError> {
     caller(&webview)?;
     let organization = organization_id(&organization)?;
     blocking(app, move |state| {
@@ -1150,24 +1241,35 @@ async fn people<R: Runtime>(
 /// (D0 9.3). What the app followed before would leave out whoever came
 /// since. A reading that stops short shows who the app knew before.
 ///
-/// Nobody is never an answer: its reader is always in an organization. The
-/// window keeps what it shows over an error, and asks again after one that
+/// Nobody is never an answer: its reader is always in an organization. Only
+/// where the host shows another membership, and this process followed none
+/// before, is the window told that and nobody. Otherwise the window keeps what it shows over an error, and asks again after one that
 /// says the host was not reached. So is another reading that saved its own
 /// between this one and its people; a log that does not hold is the host's
 /// fault, and asking again soon would not help.
-fn people_now(device: &Device, kept: &Kept) -> Result<Vec<TeamPerson>, TeamError> {
+fn people_now(device: &Device, kept: &Kept) -> Result<TeamPeople, TeamError> {
     let reading = device.client.follow(kept).map_err(TeamError::from)?;
     if reading == Reading::Removed {
         return Err(TeamError::code(REMOVED));
     }
+    let membership_conflict = match reading.shows_another() {
+        // Nothing new may be a host that went back. One that can't say now,
+        // as when every app comes back to it at once, is asked again: the
+        // window keeps what it shows meanwhile.
+        Some(false) => Some(!device.client.host_has_our_newest(kept)?),
+        other => other,
+    };
     let people = device.client.people(kept).map_err(TeamError::from)?;
-    if people.is_empty() {
+    if people.is_empty() && membership_conflict != Some(true) {
         return Err(match reading {
             Reading::Read { .. } => TeamError::unreachable(),
             _ => TeamError::code(HOST_ERROR),
         });
     }
-    Ok(people.into_iter().map(TeamPerson::of).collect())
+    Ok(TeamPeople {
+        people: people.into_iter().map(TeamPerson::of).collect(),
+        membership_conflict,
+    })
 }
 
 /// The organizations this device belongs to. A record that fails its check
@@ -1923,12 +2025,15 @@ fn reset(
     }
 }
 
-/// Sends every change not sent yet again, as it went: "Try all again".
+/// Sends every change not sent yet again, as it went: "Try all again". Not
+/// those in the conversations `except`, where the window lets the person
+/// write nothing before they said so.
 #[tauri::command]
 async fn try_all_again<R: Runtime>(
     app: AppHandle<R>,
     webview: Webview<R>,
     organization: String,
+    except: Vec<ResourceId>,
 ) -> Result<TeamAgain, TeamError> {
     caller(&webview)?;
     let organization = organization_id(&organization)?;
@@ -1938,7 +2043,7 @@ async fn try_all_again<R: Runtime>(
         let kept = device.kept(organization.as_str())?;
         let again = device
             .client
-            .send_all_again(&kept)
+            .send_all_again(&kept, &except)
             .map_err(|failed| standing(&device, &kept, failed))?;
         Ok(TeamAgain {
             answered: again.answered,
@@ -2047,11 +2152,13 @@ async fn query<R: Runtime>(
                     conflicting,
                 } = read.document;
                 let items = items.into_iter().map(named).collect();
+                let conflicting: Vec<ShownConflict> =
+                    conflicting.into_iter().map(Into::into).collect();
+                state.tell_conflicts(&organization, &conflicting);
                 let shown = ShownAnswer::Conversations {
                     items,
                     next,
                     dropped,
-                    conflict: !conflicting.is_empty(),
                     conflicting,
                 };
                 (shown, read.key_use)

@@ -23,6 +23,7 @@ export const ipc: Record<string, string> = {
 	"ipc.agentRuntime.requestFailed": "エージェントランタイムのリクエストに失敗しました。",
 	"ipc.agentConversation.deliveryUnconfirmed": "メッセージの送信を確認できませんでした。再送信する前に会話を確認してください。",
 	"ipc.dureBackend.generationChanged": "Dureバックエンドの世代が変更されました。同じリクエストで再試行してください。",
+	"ipc.dureBackend.operationNotListed": "このバージョンのDureではこの操作を実行できません。Dureをアップデートしてから、もう一度お試しください。",
 	"ipc.dureCoordinator.bindingMismatch": "コーディネーターバインディングの応答が現在のペインと一致しません。",
 	"ipc.dureDelegation.invalidResponse": "Dureバックエンドが無効な委任応答を返しました。",
 	"ipc.dureDelegation.receiptMismatch": "Dureバックエンドがリクエストと一致しない委任レシートを返しました。",

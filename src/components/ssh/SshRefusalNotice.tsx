@@ -6,19 +6,22 @@ import { Button } from "@/components/ui/button";
 import { useInDialog } from "@/components/ui/dialog";
 import { Titled } from "@/components/ui/tooltip";
 import { t } from "@/lib/i18n";
-import type { SshRefusalView } from "@/lib/ssh/sshHostRefusal";
+import { noteSshRetry, type SshRefusalView } from "@/lib/ssh/sshHostRefusal";
 import { cn } from "@/lib/utils";
 import { typedCommandTerminal } from "@/lib/workspace/dock/typedCommandTerminal";
 
 /** Why Dure did not log in to a Host and what to do about it: the sentence,
  *  then each step with its command on a line of its own. */
-function SshRefusalNotice({
+export function SshRefusalNotice({
 	refusal,
+	titled = false,
 	onRetry,
 	leaveDialog,
 	className,
 }: {
 	refusal: SshRefusalView;
+	/** Whether the sentence stands above it already, as a dialog's title. */
+	titled?: boolean;
 	onRetry?: () => void;
 	leaveDialog?: () => void;
 	className?: string;
@@ -27,10 +30,12 @@ function SshRefusalNotice({
 	const reachable = !useInDialog() || leaveDialog;
 	return (
 		<div
-			role="alert"
+			role={titled ? undefined : "alert"}
 			className={cn("w-full max-w-md space-y-2 text-left text-xs", className)}
 		>
-			<p className="break-words text-foreground">{refusal.message}</p>
+			{!titled && (
+				<p className="break-words text-foreground">{refusal.message}</p>
+			)}
 			{refusal.steps.map(({ text, command }, index) => {
 				const open =
 					command && reachable ? typedCommandTerminal(command) : undefined;
@@ -71,6 +76,11 @@ function SshRefusalNotice({
 					</div>
 				);
 			})}
+			{refusal.notes?.map((note) => (
+				<p key={note} className="break-words text-muted-foreground" data-selectable>
+					{note}
+				</p>
+			))}
 		</div>
 	);
 }
@@ -98,7 +108,13 @@ export function SshFailure({
 	return (
 		<SshRefusalNotice
 			refusal={refusal}
-			onRetry={onRetry}
+			onRetry={
+				onRetry &&
+				(() => {
+					noteSshRetry(error);
+					onRetry();
+				})
+			}
 			leaveDialog={leaveDialog}
 			className={className}
 		/>

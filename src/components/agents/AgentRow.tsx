@@ -3,7 +3,6 @@ import { AgentDiffBadge } from "@/components/agents/AgentDiffBadge";
 import { ActivityDot, activityLabel } from "@/components/agents/StatusBits";
 import { useNowTick } from "@/components/spaces/useNowTick";
 import type { RecoveryHold } from "@/lib/agents/accountRecoveryContract";
-import { continuationTimeLabel } from "@/lib/agents/chat/turnFailureReason";
 import type {
 	AgentRecoveryNote,
 	AgentRowActivity,
@@ -13,6 +12,7 @@ import type {
 	TerminalWaitReason,
 } from "@/lib/agents/agentRowModel";
 import { currentLang, t } from "@/lib/i18n";
+import { clockTimeLabel } from "@/lib/ui/clockTime";
 import { formatRelativeAge } from "@/lib/ui/relativeAge";
 import { type PickedRun, pickedRowSurface } from "@/lib/ui/rowPicks";
 import { cn } from "@/lib/utils";
@@ -49,7 +49,7 @@ export function agentRecoveryText(
 ): string | undefined {
 	if (note.switchingAccount) return t("agents.row.switchingAccount");
 	if (note.continuesAtMs === undefined) return undefined;
-	const time = continuationTimeLabel(note.continuesAtMs, currentLang(), nowMs);
+	const time = clockTimeLabel(note.continuesAtMs, currentLang(), nowMs);
 	// The time leads and the reason comes last, so a narrow row cuts the
 	// reason, never the time, whatever the account's name.
 	return note.heldReason

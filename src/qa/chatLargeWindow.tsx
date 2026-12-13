@@ -27,7 +27,7 @@ import {
 } from "@/lib/workspace/dock/dockRegistry";
 import { waitForSecondaryWindowCreation } from "@/lib/workspace/window/secondaryWindowOperation";
 import { keepOnTopWindowOptions } from "@/lib/workspace/window/windowKeepOnTop";
-import { SECONDARY_WINDOW_LABEL_PREFIX } from "@/lib/workspace/window/windowLabel";
+import { agentSessionWindowLabel } from "@/lib/workspace/window/windowLabel";
 import {
 	currentWindowRole,
 	windowRoleUrl,
@@ -491,7 +491,7 @@ export async function runChatLargeWindowProbe(): Promise<void> {
 			Boolean(element.querySelector("textarea")),
 		);
 
-		const largeLabel = `${SECONDARY_WINDOW_LABEL_PREFIX}session-${AGENT_ID}`;
+		const largeLabel = agentSessionWindowLabel(AGENT_ID);
 		const storage = await webviewStorageOptions();
 		/** Opens the large window as the product opener does, with the level
 		 * saved for its label, but hidden and unfocusable. */

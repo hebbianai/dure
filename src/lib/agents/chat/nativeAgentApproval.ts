@@ -4,8 +4,9 @@ import type {
 	ApprovalAnswerState,
 	PendingApproval,
 } from "@/lib/agents/approvalRequest";
+import type { ActionErrorPresentation } from "@/lib/agents/chat/actionErrorPresentation";
 import type { AgentPendingRequestV1 } from "@/lib/agents/chat/agentConversationContract";
-import type { NativeAgentInputFailure } from "@/lib/agents/chat/nativeAgentChat";
+import type { NativeAgentInputFailure } from "@/lib/agents/chat/nativeAgentInputFailure";
 import {
 	type NativeAgentRequestPlace,
 	nativeAgentPendingRequest,
@@ -90,17 +91,16 @@ const ANSWER_ERROR_COPY: Record<string, string> = {
 };
 
 /** Why an answer did not land, as one sentence; the card then offers the
- * terminal. The token stays as the diagnostic detail. */
+ * terminal. The token and when it failed stay as the diagnostic detail. */
 export function presentNativeAgentApprovalError({
 	code,
-}: NativeAgentInputFailure): {
-	readonly message: string;
-	readonly detail: string;
-} {
+	atMs,
+}: NativeAgentInputFailure): ActionErrorPresentation {
 	return {
 		message: t(
 			ANSWER_ERROR_COPY[code] ?? "agents.nativeChat.approval.error.failed",
 		),
 		detail: code,
+		atMs,
 	};
 }

@@ -72,7 +72,7 @@ describe("what the chat's approval card does not show", () => {
 			expect(answerApproval).not.toHaveBeenCalled();
 			vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
 			buttons()[2].click();
-			expect(answerApproval).toHaveBeenCalledWith("attention-3", "approve", "terminal-1");
+			expect(answerApproval).toHaveBeenCalledWith("attention-3", "approve", "terminal-1", { scope: "once", partial: true });
 		}
 	});
 

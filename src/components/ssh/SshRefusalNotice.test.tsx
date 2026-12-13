@@ -3,11 +3,12 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { setLang } from "@/lib/i18n";
 
-const mocks = vi.hoisted(() => ({ refusal: vi.fn(), write: vi.fn(), typed: vi.fn(), open: vi.fn() }));
+const mocks = vi.hoisted(() => ({ refusal: vi.fn(), write: vi.fn(), typed: vi.fn(), open: vi.fn(), noteRetry: vi.fn() }));
 vi.mock("@/lib/workspace/dock/typedCommandTerminal", () => ({ typedCommandTerminal: mocks.typed }));
 vi.mock("@/lib/ssh/sshHostRefusal", async (original) => ({
 	...(await original<typeof import("@/lib/ssh/sshHostRefusal")>()),
 	sshRefusalOf: mocks.refusal,
+	noteSshRetry: mocks.noteRetry,
 }));
 vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({ writeText: mocks.write }));
 
@@ -40,6 +41,20 @@ it("shows the refusal with its command to copy, and never the raw text", async (
 
 	fireEvent.click(screen.getByRole("button", { name: "Try again" }));
 	expect(retry).toHaveBeenCalledOnce();
+});
+
+it("shows its notes, and notes a retry before it asks again", async () => {
+	mocks.refusal.mockResolvedValue({
+		message: "Another type.",
+		steps: [{ text: "Run this.", command: COMMAND }],
+		notes: ["If ssh says the key has changed, ask first."],
+	});
+	const order: string[] = [];
+	mocks.noteRetry.mockImplementation((error) => order.push(`note ${error === TEXT}`));
+	render(<SshFailure error={TEXT} onRetry={() => order.push("retry")}>{TEXT}</SshFailure>);
+	expect(await screen.findByText("If ssh says the key has changed, ask first.")).toBeTruthy();
+	fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+	expect(order).toEqual(["note true", "retry"]);
 });
 
 it("leaves any other failure to the screen at once", () => {

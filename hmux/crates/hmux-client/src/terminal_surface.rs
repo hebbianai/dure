@@ -365,6 +365,15 @@ impl TerminalSurfaceFrame {
         &self.viewport
     }
 
+    /// Taken in the middle of a synchronized update (DEC mode 2026). Clients
+    /// keep the picture before it until the update ends.
+    fn is_unfinished(&self) -> bool {
+        self.viewport
+            .input_modes
+            .as_ref()
+            .is_some_and(|modes| modes.synchronized_output)
+    }
+
     #[must_use]
     pub fn text(&self) -> &str {
         &self.text
@@ -439,14 +448,24 @@ impl fmt::Debug for TerminalSurfaceEvent {
     }
 }
 
+/// How long a held frame waits before its hold is asked again whether it is
+/// over.
+const FRAME_HOLD_RECHECK: Duration = Duration::from_millis(200);
+
+/// How long after its due time a frame taken in the middle of a synchronized
+/// update still waits for the finished one, which the Host sends 33 ms later.
+const UNFINISHED_FRAME_GRACE: Duration = Duration::from_millis(100);
+
 /// How long [`TerminalSurfaceAttachment::read_held_delivery_record`] keeps a
 /// frame for a newer one.
 pub trait FrameHold {
-    /// Asked once, when a frame's wait begins: when it goes at the latest.
+    /// Asked once, when a frame's wait begins: when it goes at the latest. One
+    /// taken in the middle of a synchronized update may go 100 ms later.
     fn due(&self) -> Instant;
 
-    /// Asked again whenever a newer frame took its place: whether somebody
-    /// looks at the screen by now, so that the newest one goes at once.
+    /// Asked again whenever a newer frame took its place, and a few times a
+    /// second: whether somebody looks at the screen by now, so that the newest
+    /// one goes at once.
     fn is_over(&self) -> bool {
         false
     }
@@ -627,6 +646,10 @@ impl TerminalSurfaceAttachment {
     /// terminal; the Host then rechecks all of it under its PTY writer. A Host
     /// that cannot say which dialog the terminal shows takes no answer from
     /// here. There is no retry.
+    ///
+    /// `admits` is the caller's own rule for the pending request, read on the
+    /// attach that answers it. What it turns down is not written either
+    /// (`hmux_attention_response_not_admitted`).
     #[cfg(feature = "local-runtime")]
     pub fn answer_local_approval(
         catalog: &LocalSessionCatalog,
@@ -635,14 +658,20 @@ impl TerminalSurfaceAttachment {
         choice: hmux_session_protocol::AgentApprovalChoice,
         keys: &[(&str, &str)],
         timeout: Duration,
+        admits: impl FnOnce(&hmux_session_protocol::AgentApprovalRequest) -> bool,
     ) -> Result<InputReceipt, ClientError> {
         let mut surface = Self::connect_local_attention_response(catalog, expected)?;
-        let answered =
-            if approval_offered(surface.initial_agent_runtime_state(), attention_id, choice) {
-                surface.send_attention_response_confirmed(attention_id, keys, timeout)
-            } else {
-                Err(attention_response_changed())
-            };
+        let admitted =
+            offered_approval(surface.initial_agent_runtime_state(), attention_id, choice)
+                .map(admits);
+        let answered = match admitted {
+            Some(true) => surface.send_attention_response_confirmed(attention_id, keys, timeout),
+            Some(false) => Err(ClientError::transport(
+                "hmux_attention_response_not_admitted",
+                "the pending approval takes no such answer from here; nothing was written",
+            )),
+            None => Err(attention_response_changed()),
+        };
         let _ = surface.detach();
         answered
     }
@@ -895,16 +924,24 @@ impl TerminalSurfaceAttachment {
             return Ok(());
         };
         let due = hold.due();
-        while self.holds_only_a_replaceable_viewport() && !hold.is_over() {
-            let step = self.connection.read_record_step(Some(due));
-            if self.absorb_step(step)?.is_none() {
-                break;
+        loop {
+            // A thread that wakes after `due` has not read what arrived before
+            // it. A record behind the frame still ends this, or a frame behind
+            // that record would replace the due one and wait all over again.
+            self.collapse_complete_buffered_viewports(Self::holds_only_a_replaceable_viewport)?;
+            let goes_at = if self.current.is_unfinished() {
+                due + UNFINISHED_FRAME_GRACE
+            } else {
+                due
+            };
+            let now = Instant::now();
+            if now >= goes_at || !self.holds_only_a_replaceable_viewport() || hold.is_over() {
+                return Ok(());
             }
+            let asked_again = goes_at.min(now + FRAME_HOLD_RECHECK);
+            let step = self.connection.read_record_step(Some(asked_again));
+            self.absorb_step(step)?;
         }
-        // A thread that wakes after `due` has not read what arrived before it.
-        // A record behind the frame still ends this, or a frame behind that
-        // record would replace the due one and wait all over again.
-        self.collapse_complete_buffered_viewports(Self::holds_only_a_replaceable_viewport)
     }
 
     /// Only a frame with nothing behind it waits for a newer one.
@@ -2286,21 +2323,19 @@ fn open_exact_local_managed(
     Ok(session)
 }
 
-/// Whether the runtime state names `attention_id` as a pending approval that
-/// offers `choice`, with its dialog on the terminal
+/// The approval the runtime state names as `attention_id`, when it offers
+/// `choice` with its dialog on the terminal
 /// (`AgentApprovalRequest::offered_choices`).
-fn approval_offered(
-    runtime: Option<&crate::AgentRuntimeStateDescriptor>,
+fn offered_approval<'a>(
+    runtime: Option<&'a crate::AgentRuntimeStateDescriptor>,
     attention_id: &str,
     choice: hmux_session_protocol::AgentApprovalChoice,
-) -> bool {
-    runtime.is_some_and(|runtime| {
-        runtime.attention_id.as_deref() == Some(attention_id)
-            && runtime
-                .approval_request
-                .as_ref()
-                .is_some_and(|request| request.offered_choices().contains(&choice))
-    })
+) -> Option<&'a hmux_session_protocol::AgentApprovalRequest> {
+    runtime
+        .filter(|runtime| runtime.attention_id.as_deref() == Some(attention_id))?
+        .approval_request
+        .as_deref()
+        .filter(|request| request.offered_choices().contains(&choice))
 }
 
 fn attention_response_changed() -> ClientError {
@@ -2526,7 +2561,10 @@ fn project_text(viewport: &ViewportFrame) -> Result<String, ClientError> {
 mod tests {
     #[test]
     fn an_answer_names_the_pending_approval_and_an_offered_choice() {
-        use super::approval_offered;
+        use super::offered_approval;
+        let approval_offered = |runtime: Option<&_>, attention_id: &str, choice| {
+            offered_approval(runtime, attention_id, choice).is_some()
+        };
         use hmux_session_protocol::{AgentApprovalChoice, AgentApprovalRequest};
         let mut pending = crate::AgentRuntimeStateDescriptor {
             progress: None,

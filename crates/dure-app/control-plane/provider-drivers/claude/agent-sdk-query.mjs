@@ -1230,8 +1230,14 @@ export function createClaudeAgentSdkQueryFactory({
 				? {}
 				: { resume: binding.providerSessionId }),
 			settingSources: ["user", "project", "local"],
+			// Settings go to Claude over stdin, not on its command line, where
+			// anyone on the machine can read them. The runtime is always the
+			// SDK's own Claude Code, which reads them there.
 			...(binding.autoMemoryDirectory
-				? { settings: { autoMemoryDirectory: binding.autoMemoryDirectory } }
+				? {
+						settings: { autoMemoryDirectory: binding.autoMemoryDirectory },
+						settingsDelivery: "initialize",
+					}
 				: {}),
 			spawnClaudeCodeProcess,
 			systemPrompt: {

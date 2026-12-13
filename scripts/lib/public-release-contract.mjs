@@ -16,6 +16,7 @@ import { normalizeFullCommitSha } from "./release-gate.mjs";
 import {
   VERSION_FILES,
   bump,
+  laterVersion,
   parseVersion,
   readVersionText,
   replaceVersion,
@@ -26,10 +27,11 @@ export const COMPATIBILITY_REPOSITORY = "hebbianai/hebbian-releases";
 
 /** Jobs of the release run whose signed Linux packages belong to its draft. */
 export const LINUX_SIGNING_JOB = "linux-sign";
-const LINUX_PACKAGE_JOB_PREFIX = "linux-packages / ";
-// Every job of the release workflow, by the name its run lists. The reusable
-// Linux package workflow's jobs are listed under LINUX_PACKAGE_JOB_PREFIX.
-// Draft recovery accepts no run with any other job.
+// The jobs of the workflows the release calls, as its run lists them: the
+// Linux packages, and the launch check of the final macOS app (#1441).
+const CALLED_JOB_PREFIXES = Object.freeze(["linux-packages / ", "launch / "]);
+// Every job of the release workflow, by the name its run lists, besides those
+// under CALLED_JOB_PREFIXES. Draft recovery accepts no run with any other job.
 export const RELEASE_RUN_JOBS = Object.freeze([
   "source",
   "candidate",
@@ -38,13 +40,14 @@ export const RELEASE_RUN_JOBS = Object.freeze([
   "version",
   "build",
   LINUX_SIGNING_JOB,
+  "launch-report",
   "release-host",
   "draft",
   "queue-wait",
 ]);
 
 export function isReleaseRunJob(name) {
-  return RELEASE_RUN_JOBS.includes(name) || name.startsWith(LINUX_PACKAGE_JOB_PREFIX);
+  return RELEASE_RUN_JOBS.includes(name) || CALLED_JOB_PREFIXES.some((prefix) => name.startsWith(prefix));
 }
 
 /** Whether a ref name has the shape of a release tag, such as v0.2.84. */
@@ -74,6 +77,10 @@ export function releaseAdmission({
   source,
   head,
   current,
+  // The newest published release, or null. Its version lines reach main only
+  // when its bookkeeping lands through the merge queue, so the next version
+  // follows it even while main is still behind it (#1598).
+  published = null,
   bumpKind,
   verification,
 }) {
@@ -86,7 +93,9 @@ export function releaseAdmission({
   }
   const sourceSha = normalizeFullCommitSha(source);
   const workflowSha = normalizeFullCommitSha(head);
-  const version = bump(current, bumpKind);
+  if (published !== null && !isReleaseTag(`v${published}`))
+    throw new Error("release_tag_invalid");
+  const version = bump(laterVersion(current, published), bumpKind);
   const tag = `v${version}`;
   releaseVersion(tag);
   if (
@@ -96,8 +105,64 @@ export function releaseAdmission({
     throw new Error("release_verification_scope_invalid");
   }
   return {
-    sourceSha, workflowSha, current, version, tag, verification, channel: "beta",
+    sourceSha, workflowSha, current, published, version, tag, verification, channel: "beta",
   };
+}
+
+/** The provenance the release tooling writes into a release's notes. */
+export function releaseProvenance(released) {
+  const match = released.body?.match(/<!-- dure-release-v2 (\{[^\n]+\}) -->/);
+  if (!match) throw new Error("release_provenance_missing");
+  const value = JSON.parse(match[1]);
+  assert.deepEqual(Object.keys(value).sort(), [
+    "runId",
+    "sourceRef",
+    "sourceSha",
+    "tagSha",
+    "verification",
+    "workflowSha",
+  ]);
+  normalizeFullCommitSha(value.sourceSha);
+  normalizeFullCommitSha(value.tagSha);
+  normalizeFullCommitSha(value.workflowSha);
+  assert(
+    typeof value.sourceRef === "string" && value.sourceRef.length > 0 &&
+    !/[\r\n]/.test(value.sourceRef),
+  );
+  assert(/^[1-9]\d*$/.test(value.runId));
+  assert(["full", "emergency-0.2"].includes(value.verification));
+  if (value.verification === "emergency-0.2")
+    assert(/^v0\.2\.\d+$/.test(released.tag_name));
+  return value;
+}
+
+/** What a release run's source job records about its admission (release-selection). */
+export function releaseSelectionRecord(selected, tag, runId) {
+  return {
+    schemaVersion: 1,
+    runId,
+    sourceRef: selected.sourceRef,
+    workflowSha: selected.workflowSha,
+    sourceSha: selected.sourceSha,
+    tag,
+    verification: selected.verification,
+  };
+}
+
+/** The admission of this release run, read from its workflow environment.
+ * `published` is the newest published release it may follow, or null. */
+export function environmentReleaseAdmission(environment, source, current, published) {
+  return releaseAdmission({
+    repository: environment.GITHUB_REPOSITORY,
+    event: environment.GITHUB_EVENT_NAME,
+    ref: environment.GITHUB_REF,
+    head: environment.GITHUB_SHA,
+    source,
+    current,
+    published,
+    bumpKind: environment.RELEASE_BUMP,
+    verification: environment.RELEASE_VERIFICATION,
+  });
 }
 
 /** The privileged version writer reconstructs every allowed byte from its own

@@ -3,6 +3,7 @@ import {
 	createDureBackendRequester,
 	DureBackendAuthorityFence,
 	type DureBackendInvoke,
+	type DureBackendOperation,
 	type DureBackendRequestRouteV1,
 	resolveSelectedDureBackendRouteAuthority,
 } from "@/lib/ipc/dureBackend";
@@ -363,6 +364,7 @@ function mapBackendError(error: unknown): ClientViewTransportError {
 	if (
 		code === "backend_transport_capability_missing" ||
 		code === "backend_transport_operation_unsupported" ||
+		code === "backend_transport_operation_not_listed" ||
 		code === "backend_operation_unsupported"
 	) {
 		return { kind: "unsupported", message };
@@ -406,7 +408,7 @@ export function createDureClientViewStateTransport(
 		authority: backendAuthority,
 	});
 	const request = async <T>(
-		operation: string,
+		operation: DureBackendOperation,
 		body: Record<string, unknown>,
 		resultKey: string,
 		parse: (value: unknown) => Parsed<T>,

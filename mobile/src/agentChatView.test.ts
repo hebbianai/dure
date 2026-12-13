@@ -204,6 +204,12 @@ describe("the chat of a chat-owned agent", () => {
     const stop = container.querySelector<HTMLButtonElement>(".agent-chat__stop");
     expect(stop?.hidden).toBe(false);
     expect(container.querySelector(".agent-chat__live")?.textContent).toContain("Looking");
+    // In the field beside Send, and a press on it keeps the keyboard up.
+    const field = [...(container.querySelector(".chat__field")?.children ?? [])];
+    expect(field.map((node) => node.className)).toEqual(["chat__input", "agent-chat__stop", "chat__send"]);
+    const press = new Event("pointerdown", { bubbles: true, cancelable: true });
+    stop?.dispatchEvent(press);
+    expect(press.defaultPrevented).toBe(true);
     stop?.click();
     await flush();
     expect(options.act).toHaveBeenCalledWith({ kind: "interrupt", actionId: "press-1", turnId: "turn-7" });
@@ -235,6 +241,76 @@ describe("the chat of a chat-owned agent", () => {
       requestId: "request-1",
       answer: { kind: "permission", allow: false },
     });
+  });
+
+  it("offers Allow only for a request its computer sent whole, under the name of how long it holds", async () => {
+    const deny = t("agentChat.permission.deny");
+    const once = t("agentChat.permission.allow");
+    const hidden = String.fromCodePoint(0x200b);
+    for (const [request, buttons] of [
+      [{ summary: "npm test\nnpm run lint", whole: true }, [deny, once]],
+      [{ summary: "npm test", whole: true, allow_scope: "turn" }, [deny, t("agentChat.permission.allowForTurn")]],
+      [{ summary: "npm test", whole: true, allow_scope: "week" }, [deny]],
+      [{ summary: "npm test", whole: false }, [deny]],
+      [{ summary: "npm test" }, [deny]],
+      [{ whole: true }, [deny]],
+      // What the phone has to take out, or cannot read, is not whole here.
+      [{ summary: `npm${hidden} test`, whole: true }, [deny]],
+      [{ summary: "x".repeat(3000), whole: true }, [deny]],
+    ] as const) {
+      const pending = [{ request_id: "r", kind: "permission", tool_name: "Bash", display_name: "Run", ...request } as const];
+      const { container } = open({ fetch: vi.fn(async () => answer(timeline({ pending }))) });
+      await flush();
+      const card = container.querySelector(".agent-chat__card");
+      const shown = [...(card?.querySelectorAll("button") ?? [])].map((button) => button.textContent);
+      expect(shown, JSON.stringify(request).slice(0, 80)).toEqual(buttons);
+      expect(card?.textContent).toContain(t("agentChat.permission.named", { tool: "Bash" }));
+      expect(card?.textContent?.includes(t("agentChat.permission.hint"))).toBe(buttons.length === 1);
+      if (buttons.length > 1) expect(card?.querySelector("pre")?.textContent).toBe(request.summary);
+      controller?.dispose();
+      document.body.replaceChildren();
+    }
+  });
+
+  it("allows the request it shows, under the scope its card names", async () => {
+    vi.useFakeTimers();
+    try {
+      const request = (id: string, allow_scope?: string) =>
+        ({ request_id: id, kind: "permission", tool_name: "Bash", display_name: null, summary: id, whole: true, allow_scope }) as const;
+      let pending = [request("request-1"), request("request-2", "turn")];
+      const { container, options } = open({
+        fetch: vi.fn(async () => answer(timeline({ pending }))),
+        act: vi.fn(async (): Promise<AgentChatActionAnswer> => {
+          pending = pending.slice(1);
+          return { state: "done" };
+        }),
+      });
+      const press = async (label: string) => {
+        await vi.advanceTimersByTimeAsync(NEW_CARD_HOLD_MS);
+        const button = [...container.querySelectorAll("button")].find((each) => each.textContent === label);
+        button?.dispatchEvent(new Event("pointerdown"));
+        button?.dispatchEvent(new MouseEvent("click", { detail: 1 }));
+        await vi.advanceTimersByTimeAsync(100);
+      };
+      const cards = () => [...container.querySelectorAll<HTMLElement>(".agent-chat__card")];
+      await vi.advanceTimersByTimeAsync(0);
+      // The cards' place is kept by request (`requestCardsScroll.ts`).
+      expect(cards().map((card) => card.dataset.request)).toEqual(["request-1", "request-2"]);
+      await press(t("agentChat.permission.allow"));
+      expect(options.act).toHaveBeenCalledWith({
+        kind: "answer",
+        actionId: "press-1",
+        requestId: "request-1",
+        answer: { kind: "permission", allow: true, shown: { scope: "once" } },
+      });
+      expect(cards().map((card) => card.dataset.request)).toEqual(["request-2"]);
+      await press(t("agentChat.permission.allowForTurn"));
+      expect(options.act).toHaveBeenLastCalledWith(
+        expect.objectContaining({ requestId: "request-2", answer: { kind: "permission", allow: true, shown: { scope: "turn" } } }),
+      );
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("takes no press meant for the request that stood above", async () => {

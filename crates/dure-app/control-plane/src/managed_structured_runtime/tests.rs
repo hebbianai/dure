@@ -624,8 +624,9 @@ async fn a_live_chat_runtime_hosts_only_its_exact_session_generation() {
         host_instance_id: "host-test".into(),
         terminal_epoch: "terminal-test".into(),
     };
-    assert!(
-        !manager.hosts_session(&session).await.unwrap(),
+    assert_eq!(
+        manager.hosted_binding(&session).await,
+        None,
         "no runtime is live yet"
     );
 
@@ -663,16 +664,17 @@ async fn a_live_chat_runtime_hosts_only_its_exact_session_generation() {
         .await
         .insert(binding.interaction_session_id.clone(), Arc::clone(&slot));
 
-    assert!(manager.hosts_session(&session).await.unwrap());
+    assert_eq!(manager.hosted_binding(&session).await, Some(binding));
     let mut successor = session.clone();
     successor.terminal_epoch = "terminal-successor".into();
-    assert!(!manager.hosts_session(&successor).await.unwrap());
+    assert_eq!(manager.hosted_binding(&successor).await, None);
     let mut elsewhere = session.clone();
     elsewhere.workspace_id = "workspace-elsewhere".into();
-    assert!(!manager.hosts_session(&elsewhere).await.unwrap());
+    assert_eq!(manager.hosted_binding(&elsewhere).await, None);
     let busy = slot.lock().await;
-    assert!(
-        !manager.hosts_session(&session).await.unwrap(),
+    assert_eq!(
+        manager.hosted_binding(&session).await,
+        None,
         "a slot busy launching or stopping cannot say"
     );
     drop(busy);

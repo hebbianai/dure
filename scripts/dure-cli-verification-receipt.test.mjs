@@ -44,7 +44,8 @@ function installedVersion() {
   const library = path.join(versionRoot, "bin", "lib");
   fs.mkdirSync(library, { recursive: true });
   const script = path.join(versionRoot, "bin", "dure.mjs");
-  fs.writeFileSync(script, "#!/usr/bin/env node\n", { mode: 0o755 });
+  fs.writeFileSync(script, "#!/usr/bin/env node\n");
+  fs.chmodSync(script, 0o755);
   fs.writeFileSync(path.join(library, "session-query.mjs"), "export {};\n");
   const hmux = path.join(root, "hmux");
   fs.writeFileSync(hmux, "#!/bin/sh\n", { mode: 0o755 });
@@ -144,6 +145,18 @@ describe("installed CLI verification receipts", () => {
     fs.appendFileSync(version.hmux, "# changed\n");
     expect(parse).toThrow("Hmux bundle digest does not match");
   });
+
+  it.runIf(process.platform !== "win32")(
+    "accepts a payload unpacked under a private umask, but not one that lost an executable bit",
+    () => {
+      const version = installedVersion();
+      const parse = () => parseMetadata(version.versionRoot);
+      fs.chmodSync(version.script, 0o700);
+      expect(parse()).toEqual(version.metadata);
+      fs.chmodSync(version.script, 0o644);
+      expect(parse).toThrow(/changed after installation \(changed: bin\/dure\.mjs\)/);
+    },
+  );
 
   it("does not let a receipt vouch for different install metadata", () => {
     const version = installedVersion();

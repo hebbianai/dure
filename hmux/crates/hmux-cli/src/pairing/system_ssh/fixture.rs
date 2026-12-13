@@ -41,3 +41,35 @@ pub(super) fn host(invocation: SshInvocation) -> InventoryHost {
         target: HostTarget::Remote(invocation),
     }
 }
+
+/// A key known_hosts holds for a server, as `ssh-ed25519` with `fingerprint`.
+pub(super) fn trusted_key(blob: &str, fingerprint: &str) -> HostKey {
+    HostKey {
+        key_type: "ssh-ed25519".into(),
+        blob: blob.into(),
+        fingerprint: fingerprint.into(),
+    }
+}
+
+/// A route with nothing to check again, and the one key known_hosts holds
+/// for it.
+pub(super) fn route() -> (KeyRoute, Vec<HostKey>) {
+    let known_host = KnownHost {
+        entry: "[db.example]:2222".into(),
+        entry_without_port: None,
+        user_files: Vec::new(),
+        global_files: Vec::new(),
+        revoked_keys: None,
+        known_hosts_command: false,
+        connect: ConnectCommand::to_alias("db-via-bastion"),
+    };
+    let route = KeyRoute {
+        known_host,
+        checks: Vec::new(),
+    };
+    let key = trusted_key(
+        "AAAAkey",
+        "SHA256:NFcLH9/wH3EK7sALDPE/VAZ2QF7R6V+zAL2UWC6DAqQ",
+    );
+    (route, vec![key])
+}

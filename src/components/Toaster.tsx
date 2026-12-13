@@ -11,6 +11,7 @@ import {
   useLowDiskOffer,
 } from "@/components/scm/LowDiskSpaceNotice";
 import { useOnboardingPending } from "@/components/panels/useOnboardingPanelState";
+import { SshRefusalStepsDialog } from "@/components/ssh/SshRefusalStepsDialog";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { t } from "@/lib/i18n";
@@ -149,6 +150,7 @@ export function Toaster({ brief = true }: { brief?: boolean } = {}) {
   return (
     <>
       <RestartPreparationNotice />
+      <SshRefusalStepsDialog />
       {visibleNotice ? (
         <div
           aria-live="polite"

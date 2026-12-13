@@ -1,10 +1,9 @@
-//! The provider rules the remote readers run with.
+//! The provider rules the presentation metadata's remote reader runs with.
 //!
-//! The conversation picker and the presentation metadata read a registered
-//! SSH host's transcripts with Python scripts (`remote_list_command`,
-//! `remote_presentation_metadata`). What tells the person's message apart
+//! It reads a registered SSH host's transcripts with a Python script
+//! (`remote_presentation_metadata`). What tells the person's message apart
 //! from the context a provider writes itself is defined once, in
-//! `dure-provider-transcript`, and written into each script when its command
+//! `dure-provider-transcript`, and written into the script when its command
 //! is built, so the readers here and on the host follow the same list.
 
 use dure_provider_profile::transcript::{context_injection_prefixes, CODEX_TEXT_PART_TYPES};
@@ -56,14 +55,9 @@ mod tests {
     }
 
     #[test]
-    fn every_remote_command_carries_the_rules_filled_in() {
-        let commands = [
-            super::super::remote_list_command("/workspace", "codex", None).unwrap(),
-            super::super::remote_presentation_metadata::remote_read_command(),
-        ];
-        for command in commands {
-            assert!(!command.contains("__"), "an unfilled rule in {command}");
-            assert!(command.contains(r#""<system-reminder>","#));
-        }
+    fn the_remote_command_carries_the_rules_filled_in() {
+        let command = super::super::remote_presentation_metadata::remote_read_command();
+        assert!(!command.contains("__"), "an unfilled rule in {command}");
+        assert!(command.contains(r#""<system-reminder>","#));
     }
 }

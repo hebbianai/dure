@@ -148,7 +148,7 @@ jobs:
           node-version-file: .node-version
           package-manager-cache: false
       - name: Enable the pinned package manager
-        run: corepack enable
+        run: node scripts/ci-prepare-pnpm.mjs
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
       - name: Run dependency checks
@@ -291,7 +291,7 @@ jobs:
           node-version-file: .node-version
           package-manager-cache: false
       - name: Enable the pinned package manager
-        run: corepack enable
+        run: node scripts/ci-prepare-pnpm.mjs
       - name: Install root dependencies
         run: pnpm install --frozen-lockfile
       - name: Verify mobile web source
@@ -465,10 +465,22 @@ jobs:
           node-version-file: .node-version
           package-manager-cache: false
       - name: Enable the pinned package manager
-        run: corepack enable
+        run: node scripts/ci-prepare-pnpm.mjs
+      - name: Restore the finished Ghostty VT proof
+        # Building it takes two minutes. The key covers the pin, the recipe and
+        # the builder. The script compares every restored file with the proof's
+        # receipt, and Cargo does so again, headers included, before linking it.
+        id: ghostty-proof
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/dure-ghostty-vt/artifacts
+            ${{ runner.temp }}/dure-ghostty-vt/targets
+          key: hmux-ghostty-vt-proof-aarch64-apple-darwin-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/ensure-ghostty-vt-proof.mjs', 'hmux/crates/terminal-core-ghostty/**') }}
       - name: Restore the pinned Ghostty VT build inputs
         # The proof script hash-checks these inputs on every run; the cache only
         # saves the anonymous release download, which times out under load.
+        if: steps.ghostty-proof.outputs.cache-hit != 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/dure-ghostty-vt/inputs/v2
@@ -482,6 +494,17 @@ jobs:
           proof="$(node scripts/ensure-ghostty-vt-proof.mjs --target aarch64-apple-darwin)"
           test -d "$proof"
           printf 'HMUX_GHOSTTY_VT_PROOF_PREFIX=%s\n' "$proof" >> "$GITHUB_ENV"
+      - name: Keep the finished Ghostty VT proof
+        # Only main's caches are visible to every other run; a copy for each
+        # merge queue entry would push the Rust caches out. On main this job runs
+        # for a direct push, such as the one after a release, and for a dispatch.
+        if: github.ref == 'refs/heads/main' && steps.ghostty-proof.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/dure-ghostty-vt/artifacts
+            ${{ runner.temp }}/dure-ghostty-vt/targets
+          key: ${{ steps.ghostty-proof.outputs.cache-primary-key }}
       - name: Verify Hmux
         run: pnpm verify:push:hmux-core
 
@@ -507,7 +530,7 @@ jobs:
           node-version-file: .node-version
           package-manager-cache: false
       - name: Enable the pinned package manager
-        run: corepack enable
+        run: node scripts/ci-prepare-pnpm.mjs
       - name: Verify app core
         run: pnpm app:verify
 
@@ -536,12 +559,24 @@ jobs:
           node-version-file: .node-version
           package-manager-cache: false
       - name: Enable the pinned package manager
-        run: corepack enable
+        run: node scripts/ci-prepare-pnpm.mjs
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
+      - name: Restore the finished Ghostty VT proof
+        # Building it takes two minutes. The key covers the pin, the recipe and
+        # the builder. The script compares every restored file with the proof's
+        # receipt, and Cargo does so again, headers included, before linking it.
+        id: ghostty-proof
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/dure-ghostty-vt/artifacts
+            ${{ runner.temp }}/dure-ghostty-vt/targets
+          key: hmux-ghostty-vt-proof-aarch64-apple-darwin-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/ensure-ghostty-vt-proof.mjs', 'hmux/crates/terminal-core-ghostty/**') }}
       - name: Restore the pinned Ghostty VT build inputs
         # The proof script hash-checks these inputs on every run; the cache only
         # saves the anonymous release download, which times out under load.
+        if: steps.ghostty-proof.outputs.cache-hit != 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/dure-ghostty-vt/inputs/v2
@@ -555,6 +590,17 @@ jobs:
           proof="$(node scripts/ensure-ghostty-vt-proof.mjs --target aarch64-apple-darwin)"
           test -d "$proof"
           printf 'HMUX_GHOSTTY_VT_PROOF_PREFIX=%s\n' "$proof" >> "$GITHUB_ENV"
+      - name: Keep the finished Ghostty VT proof
+        # Only main's caches are visible to every other run; a copy for each
+        # merge queue entry would push the Rust caches out. On main this job runs
+        # for a direct push, such as the one after a release, and for a dispatch.
+        if: github.ref == 'refs/heads/main' && steps.ghostty-proof.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/dure-ghostty-vt/artifacts
+            ${{ runner.temp }}/dure-ghostty-vt/targets
+          key: ${{ steps.ghostty-proof.outputs.cache-primary-key }}
       - name: Verify the desktop app
         run: pnpm verify:push:desktop
 
@@ -583,7 +629,7 @@ jobs:
           node-version-file: .node-version
           package-manager-cache: false
       - name: Enable the pinned package manager
-        run: corepack enable
+        run: node scripts/ci-prepare-pnpm.mjs
       - name: Verify the relay
         run: pnpm relay:verify
 
@@ -597,6 +643,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
       - name: Install the pinned cargo-audit
         uses: taiki-e/install-action@b4a0145386adfac90a0e85917a881f5755a52721 # v2.90.15
         with:
@@ -635,6 +685,27 @@ jobs:
           audit crates/dure-app/Cargo.lock --ignore RUSTSEC-2026-0459
           audit hmux/Cargo.lock --ignore RUSTSEC-2023-0071
           audit mobile/src-tauri/Cargo.lock --ignore RUSTSEC-2023-0071
+          exit "$status"
+      - name: Audit the shipped npm packages
+        # Also reports when a Cargo lockfile failed above.
+        if: ${{ !cancelled() }}
+        # The npm trees of the product: the desktop app, the phone app and the
+        # Claude driver staged with the CLI, without their devDependencies. The
+        # CLI and the push service ship no npm packages
+        # (scripts/public-ci.test.mjs). Reads the lockfiles, so nothing is
+        # installed. An advisory is ignored only per lockfile, by id, with the
+        # reason it does not reach the shipped product or cannot be fixed yet,
+        # as above. None is today.
+        run: |
+          status=0
+          audit() {
+            echo "::group::pnpm audit $1"
+            node scripts/audit-shipped-npm-packages.mjs "$@" || status=1
+            echo "::endgroup::"
+          }
+          audit .
+          audit mobile
+          audit crates/dure-app/control-plane/provider-drivers/claude
           exit "$status"
 
   public-repository:

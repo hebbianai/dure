@@ -1,5 +1,7 @@
 #[cfg(test)]
-use dure_provider_profile::transcript::{provider_final_response, transcript_from_file};
+use dure_provider_profile::transcript::{
+    provider_final_response, transcript_from_file, ProviderTranscriptEntry,
+};
 use dure_agent_transcripts::TranscriptLocations;
 pub use dure_provider_profile::transcript::{
     ActivityPage, ConversationTurnRole, NewerCursor, ProviderConversationActivity,
@@ -7,8 +9,8 @@ pub use dure_provider_profile::transcript::{
 };
 use dure_provider_profile::transcript::{
     bounded_prefix, bounded_suffix, claude_turn, codex_turn, find_claude_conversation, mtime,
-    read_roots, safe_id, text_content, transcript_name, ProviderTranscriptEntry, TranscriptRoots,
-    TranscriptWindows, MAX_TRANSCRIPT_DISCOVERY_ENTRIES,
+    read_roots, safe_id, text_content, transcript_name, TranscriptRoots, TranscriptWindows,
+    MAX_TRANSCRIPT_DISCOVERY_ENTRIES,
 };
 use serde::Serialize;
 #[path = "pi_sessions.rs"]
@@ -19,7 +21,10 @@ mod session_title_tests;
 #[path = "transcript_facts.rs"]
 mod transcript_facts;
 use super::codex_thread_index::state_database_path as codex_state_database_path;
-use super::{clip, gemini_user_title};
+use super::{
+    clip, gemini_user_title,
+    message_title::{claude_message, last_message_title_from_windows, spoken_turns},
+};
 use serde_json::Value;
 use sqlx::{
     sqlite::{SqliteConnectOptions, SqlitePoolOptions},
@@ -780,12 +785,15 @@ fn bounded_full(path: &Path, max_bytes: u64) -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
-fn turn_preview_text(text: String) -> Option<String> {
-    let normalized = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if normalized.is_empty() {
-        return None;
-    }
-    Some(normalized.chars().take(MAX_TURN_PREVIEW_CHARS).collect())
+/// A turn as it was written, its lines kept. A message gets a title's room:
+/// the app takes off what stands around its own words (`promptWords`), such
+/// as the files below them, and needs that whole.
+fn turn_preview_text(role: ConversationTurnRole, text: &str) -> Option<String> {
+    let text = match role {
+        ConversationTurnRole::User => clip(text),
+        ConversationTurnRole::Agent => text.trim().chars().take(MAX_TURN_PREVIEW_CHARS).collect(),
+    };
+    (!text.is_empty()).then_some(text)
 }
 
 fn bounded_label(value: &str, max_chars: usize) -> Option<String> {
@@ -801,14 +809,8 @@ fn latest_recent_turns(
     parse: fn(&Value) -> Option<(ConversationTurnRole, String)>,
 ) -> Vec<ConversationTurnPreview> {
     let mut turns = Vec::with_capacity(MAX_RECENT_TURNS);
-    for value in content
-        .lines()
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-    {
-        let Some((role, text)) = parse(&value) else {
-            continue;
-        };
-        let Some(text) = turn_preview_text(text) else {
+    for (role, text) in spoken_turns(content, parse) {
+        let Some(text) = turn_preview_text(role, &text) else {
             continue;
         };
         let preview = ConversationTurnPreview { role, text };
@@ -920,55 +922,6 @@ fn claude_session_settings(
     let prefix = latest_claude_settings(prefix);
     let suffix = suffix.map(latest_claude_settings).unwrap_or_default();
     (suffix.0.or(prefix.0), suffix.1.or(prefix.1))
-}
-
-/// A Claude turn a title can come from. A command the person ran (`/exit`)
-/// says nothing of what a conversation is about, and neither does other text
-/// Claude Code keeps in tags or its summary of a compacted conversation. A
-/// pasted message stands in a tag too, and is one.
-fn claude_message(value: &Value) -> Option<(ConversationTurnRole, String)> {
-    let tagged = claude_user_text(value).is_some_and(|text| {
-        let sent = ProviderTranscriptEntry::recorded_prompt(text).text;
-        sent.trim_start().starts_with('<')
-    });
-    let summary = value.get("isCompactSummary").and_then(Value::as_bool) == Some(true);
-    if tagged || summary {
-        return None;
-    }
-    claude_turn(value)
-}
-
-/// The last message someone wrote in `content`, as its conversation's title,
-/// read as the turns shown below it are: what the provider wrote into the
-/// person's records itself is none. Dure's inbox wake is nobody's message
-/// either, so the one before it stays the title. Only `content` is searched:
-/// a long conversation whose newest window holds no message is titled by the
-/// last one in its first window.
-fn last_message_title(
-    content: &str,
-    parse: fn(&Value) -> Option<(ConversationTurnRole, String)>,
-) -> Option<String> {
-    content
-        .lines()
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .filter_map(|value| parse(&value))
-        .filter(|(role, _)| *role == ConversationTurnRole::User)
-        .map(|(role, text)| ProviderTranscriptEntry::new(role, text, Vec::new()))
-        .filter(|message| message.origin.is_none())
-        .map(|message| clip(&message.text))
-        .rfind(|title| !title.is_empty())
-}
-
-/// The title of a transcript read as a prefix and a suffix: its newest.
-fn last_message_title_from_windows(
-    prefix: Option<&str>,
-    suffix: Option<&str>,
-    parse: fn(&Value) -> Option<(ConversationTurnRole, String)>,
-) -> Option<String> {
-    [suffix, prefix]
-        .into_iter()
-        .flatten()
-        .find_map(|content| last_message_title(content, parse))
 }
 
 fn claude_subagent_id(path: &Path) -> Option<&str> {

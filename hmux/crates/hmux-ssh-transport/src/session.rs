@@ -14,7 +14,9 @@
 
 use crate::channel::{ChannelEvent, ExecChannelReader, ExecChannelWriter};
 use crate::error::SshTransportError;
-use crate::route::{ConnectCommand, Destination, OpenSsh, ProxyStream, SavedHost, SshRoute};
+use crate::route::{
+    Destination, HostKey, OpenSsh, ProxyStream, RejectedKey, SavedHost, ShownKey, SshRoute,
+};
 use russh::client::{Handle, Msg};
 use russh::keys::{
     Algorithm, HashAlg, PrivateKeyWithHashAlg, PublicKeyOrCertificate, decode_secret_key,
@@ -70,25 +72,56 @@ pub fn openssh_host_key_algorithms() -> String {
 /// the same way.
 pub fn ask_for_known_types_first<T: AsRef<str>>(algorithms: &mut [T], known: &[String]) {
     algorithms.sort_by_key(|algorithm| {
-        let key_type = match algorithm.as_ref() {
-            "rsa-sha2-512" | "rsa-sha2-256" => "ssh-rsa",
-            other => other,
-        };
+        let key_type = key_type_of(algorithm.as_ref());
         !known.iter().any(|known| known == key_type)
     });
 }
 
-/// A client that asks for host keys of `known_types` first.
-pub(crate) fn client_config(known_types: &[String]) -> Arc<russh::client::Config> {
+/// The type of the keys a host key algorithm proves.
+pub(crate) fn key_type_of(algorithm: &str) -> &str {
+    match algorithm {
+        "rsa-sha2-512" | "rsa-sha2-256" => "ssh-rsa",
+        other => other,
+    }
+}
+
+/// The algorithms of the client's list that prove a key of `key_type`, in
+/// their order; none for a type it does not ask for.
+#[must_use]
+pub fn host_key_algorithms_for(key_type: &str) -> Vec<&'static str> {
+    HOST_KEY_ALGORITHMS
+        .iter()
+        .map(AsRef::as_ref)
+        .filter(|algorithm| key_type_of(algorithm) == key_type)
+        .collect()
+}
+
+/// Where keys of `key_type` come in the order the client asks for host keys,
+/// with no type known first, as a phone asks; `None` for a type it does not
+/// ask for.
+#[must_use]
+pub fn host_key_type_rank(key_type: &str) -> Option<usize> {
+    HOST_KEY_ALGORITHMS
+        .iter()
+        .position(|algorithm| key_type_of(algorithm.as_ref()) == key_type)
+}
+
+/// The host key algorithms to ask for, those of `known_types` first.
+fn algorithms_for(known_types: &[String]) -> Vec<Algorithm> {
     let mut algorithms = HOST_KEY_ALGORITHMS.to_vec();
     ask_for_known_types_first(&mut algorithms, known_types);
+    algorithms
+}
+
+/// A client that asks for host keys of `known_types` first.
+pub(crate) fn client_config(known_types: &[String]) -> Arc<russh::client::Config> {
     Arc::new(russh::client::Config {
         // A phone's connection dies quietly. Without keepalives a session that
         // has already gone away stays open until a write eventually fails.
         keepalive_interval: Some(Duration::from_secs(30)),
         keepalive_max: 3,
         preferred: russh::Preferred {
-            key: Cow::Owned(algorithms),
+            key: Cow::Owned(algorithms_for(known_types)),
             ..russh::Preferred::default()
         },
         ..russh::client::Config::default()
@@ -330,9 +363,16 @@ impl SshExecConfig {
     }
 }
 
+/// A host key the endpoint showed.
+#[derive(Clone)]
+struct OfferedKey {
+    fingerprint: String,
+    shown: ShownKey,
+}
+
 pub(crate) struct ClientHandler {
     host_key: HostKeyPolicy,
-    offered_fingerprint: Arc<std::sync::Mutex<Option<String>>>,
+    offered_key: Arc<std::sync::Mutex<Option<OfferedKey>>>,
 }
 
 impl russh::client::Handler for ClientHandler {
@@ -357,10 +397,14 @@ impl russh::client::Handler for ClientHandler {
         // Recorded even when accepted, so a rejection can name what the host
         // actually offered. russh reports a refusal as a generic connection
         // error, and "could not connect" sends the user to the wrong fix.
-        *self
-            .offered_fingerprint
-            .lock()
-            .expect("offered fingerprint lock") = Some(fingerprint);
+        *self.offered_key.lock().expect("offered key lock") = Some(OfferedKey {
+            shown: server_public_key
+                .to_bytes()
+                .ok()
+                .and_then(|key| HostKey::from_wire(&key))
+                .map_or_else(ShownKey::default, ShownKey::from),
+            fingerprint,
+        });
         Ok(accepted)
     }
 }
@@ -416,10 +460,10 @@ pub(crate) async fn connect_authenticated(
         "{}:{}",
         destination.endpoint.host, destination.endpoint.port
     );
-    let offered_fingerprint = Arc::new(std::sync::Mutex::new(None));
+    let offered_key = Arc::new(std::sync::Mutex::new(None));
     let handler = ClientHandler {
         host_key: config.host_key.clone(),
-        offered_fingerprint: Arc::clone(&offered_fingerprint),
+        offered_key: Arc::clone(&offered_key),
     };
 
     let process = proxy.as_ref().map(ProxyStream::process);
@@ -447,21 +491,18 @@ pub(crate) async fn connect_authenticated(
             Err(error) => Err(russh::Error::IO(error)),
         },
     };
-    let offered = offered_fingerprint
-        .lock()
-        .expect("offered fingerprint lock")
-        .clone();
-    if let Some(fingerprint) = &offered {
-        require_saved_machine(config, &destination, fingerprint)?;
+    let offered = offered_key.lock().expect("offered key lock").clone();
+    if let Some(offered) = &offered {
+        require_saved_machine(config, &destination, &offered.fingerprint)?;
     }
     let mut session = match connected {
         Ok(session) => session,
         Err(error) => {
             return Err(match offered {
-                Some(fingerprint) => SshTransportError::HostKeyRejected {
+                Some(offered) => SshTransportError::HostKeyRejected {
                     target,
-                    fingerprint,
-                    connect: enrolling_command(config, deadline).await,
+                    fingerprint: offered.fingerprint,
+                    advice: advice_for_rejected_key(config, offered.shown, deadline).await,
                 },
                 None => SshTransportError::Connect {
                     target,
@@ -535,19 +576,25 @@ impl Saved {
     }
 }
 
-/// The command that enrols another key for this host, from the same lookup its
-/// pins come from. It is asked for only now, and within half of the time left,
-/// so that the refusal itself is never late.
-async fn enrolling_command(config: &SshExecConfig, deadline: Instant) -> Option<ConnectCommand> {
+/// What the person does about the rejected key `shown`, from what OpenSSH has on
+/// file for the endpoint. `None` where no OpenSSH enrolled the pins, and
+/// when it does not say in time.
+async fn advice_for_rejected_key(
+    config: &SshExecConfig,
+    shown: ShownKey,
+    deadline: Instant,
+) -> Option<String> {
     let openssh = config.host_key.openssh.clone()?;
     let alias = config.route.alias().map(str::to_string);
     let saved = Saved::of(config);
+    let asked = algorithms_for(&config.host_key.known_types);
     let limit = deadline.saturating_duration_since(Instant::now()) / 2;
-    tokio::task::spawn_blocking(move || openssh.locate(saved.host(), alias.as_deref(), limit))
-        .await
-        .ok()?
-        .ok()
-        .map(|(_, known_host)| known_host.connect)
+    let advice = tokio::task::spawn_blocking(move || {
+        let (_, known_host) = openssh.locate(saved.host(), alias.as_deref(), limit).ok()?;
+        Some(RejectedKey::of(&known_host, &shown, &asked).advice())
+    });
+    // The refusal itself must not wait for files that are slow to read.
+    tokio::time::timeout(limit, advice).await.ok()?.ok()?
 }
 
 /// Where the connection goes and the stream to it. A config alias is resolved
