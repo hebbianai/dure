@@ -805,6 +805,19 @@ impl TeamState {
         }
     }
 
+    /// The app home the records are in.
+    fn root_path(&self) -> Result<std::path::PathBuf, TeamError> {
+        Ok(match &self.root {
+            Root::App => {
+                crate::app_home::app_root_resolution()
+                    .map_err(|_| TeamError::code(UNAVAILABLE))?
+                    .0
+            }
+            #[cfg(test)]
+            Root::At(root) => root.clone(),
+        })
+    }
+
     /// This device's records. One that could not be made is tried again at
     /// the next call: a keystore can be locked for a while.
     fn device(&self) -> Result<Arc<Device>, TeamError> {
@@ -812,16 +825,7 @@ impl TeamState {
         if let Some(device) = device.as_ref() {
             return Ok(Arc::clone(device));
         }
-        let unavailable = |_| TeamError::code(UNAVAILABLE);
-        let root = match &self.root {
-            Root::App => {
-                crate::app_home::app_root_resolution()
-                    .map_err(unavailable)?
-                    .0
-            }
-            #[cfg(test)]
-            Root::At(root) => root.clone(),
-        };
+        let root = self.root_path()?;
         let keystore = Keystore::for_app_root(&root).map_err(|_| TeamError::code(UNAVAILABLE))?;
         let organizations = Organizations::new(&root, keystore);
         let made = Arc::new(Device {
@@ -2521,6 +2525,12 @@ fn plugin_in<R: Runtime>(root: Root) -> TauriPlugin<R> {
             let _ = std::thread::Builder::new()
                 .name("team-tidy".into())
                 .spawn(move || {
+                    // What the internal trial left in the login keychain
+                    // goes first, by name and unread, once a release keeps
+                    // keys in the protected keychain (#1441).
+                    if let Ok(root) = app.state::<TeamState>().root_path() {
+                        super::trial_leftovers::sweep(&root);
+                    }
                     if let Ok(device) = app.state::<TeamState>().device() {
                         let _ = device.organizations.tidy_at_start();
                         // Joins that waited when the app last ran go on.

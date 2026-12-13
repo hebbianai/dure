@@ -32,6 +32,7 @@ mod record;
 mod seal;
 #[cfg(test)]
 mod test_host;
+mod trial_leftovers;
 mod watch;
 
 pub use client::{Answered, ClientError, DeviceClient};

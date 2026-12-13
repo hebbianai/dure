@@ -579,10 +579,26 @@ pub struct Organizations {
     keystore: Keystore,
 }
 
+/// Where the records are, in the app home's `team` folder.
+pub(super) const RECORDS: &str = "organizations";
+
+/// Where a release that keeps keys in the data-protection keychain keeps its
+/// records.
+const PROTECTED_RECORDS: &str = "organizations-protected";
+
 impl Organizations {
     pub fn new(app_root: &Path, keystore: Keystore) -> Self {
+        // A release that keeps keys in the data-protection keychain keeps its
+        // records apart (#1441). Both keychains have the class `os_bound`,
+        // and neither holds the other's seals, so a record of one is never
+        // read by the other, or held against an organization it joins.
+        let folder = if keystore.protected() {
+            PROTECTED_RECORDS
+        } else {
+            RECORDS
+        };
         Self {
-            directory: app_root.join("team").join("organizations"),
+            directory: app_root.join("team").join(folder),
             keystore,
         }
     }
@@ -2105,6 +2121,7 @@ pub(super) mod tests {
             Build {
                 debug: true,
                 system: Class::OsUnbound,
+                entitled: false,
                 bound_keychain: None,
             },
         )
@@ -3029,9 +3046,11 @@ pub(super) mod tests {
 
     /// Another program of the same user makes a keychain, puts a seal of
     /// its own in it under the record's seal name, points the default
-    /// keychain at it and rewrites the record. A build the system binds keys
-    /// to reads its seals from the login keychain by path, so the rewrite
-    /// fails its check. Run with `--ignored` under a disposable `HOME`: the
+    /// keychain at it and rewrites the record. A release without the app's
+    /// access group reads its seals from the login keychain by path, so the
+    /// rewrite fails its check; one with the group keeps them only in the
+    /// protected keychain (#1441), which refuses a test build, since it
+    /// holds no group. Run with `--ignored` under a disposable `HOME`: the
     /// test makes both keychains there, and stands one in for the login one.
     #[cfg(target_os = "macos")]
     #[test]
@@ -3045,6 +3064,9 @@ pub(super) mod tests {
             matches!(same_file::is_same_file(&home, &account), Ok(false)),
             "run under a disposable HOME, never the person's own"
         );
+        // A default keychain set under a `HOME` without preferences doesn't
+        // hold.
+        std::fs::create_dir_all(home.join("Library").join("Preferences")).unwrap();
         let scratch = tempfile::tempdir_in(&home).unwrap();
         let keychain = |name: &str| {
             let path = scratch.path().join(name);
@@ -3068,6 +3090,7 @@ pub(super) mod tests {
         let build = |system, bound_keychain| Build {
             debug: true,
             system,
+            entitled: false,
             bound_keychain,
         };
         let bound =
@@ -3123,7 +3146,59 @@ pub(super) mod tests {
         organizations.forget(&next).unwrap();
         keys.forget().unwrap();
         assert!(no_seals(&organizations, kept.id()));
+
+        // An entitled build keeps seals only in the protected keychain, so
+        // it reads neither keychain file. A test build doesn't hold the
+        // group, and is refused there.
+        let entitled = Keystore::choose(
+            &root,
+            None,
+            None,
+            Build {
+                entitled: true,
+                ..build(
+                    Class::OsBound,
+                    Some(scratch.path().join("bound.keychain-db")),
+                )
+            },
+        )
+        .unwrap();
+        assert!(matches!(
+            Seal::read(&entitled, kept.id(), kept.generation),
+            Err(Unsealed::Keystore(KeystoreError::Unavailable))
+        ));
+        assert_eq!(
+            Seal::add(&entitled, kept.id(), kept.generation).err(),
+            Some(KeystoreError::Unavailable)
+        );
         Seal::remove(&other, kept.id(), kept.generation).unwrap();
+    }
+
+    /// A release that keeps keys in the data-protection keychain keeps its
+    /// records in a folder of their own, and one that keeps them in the
+    /// login keychain keeps them where they always were. Neither reads the
+    /// other's: both are `os_bound`, and neither keychain holds the other's
+    /// seals.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn each_keychain_keeps_its_records_apart() {
+        let temporary = tempfile::tempdir().unwrap();
+        let records = |entitled| {
+            let build = Build {
+                debug: false,
+                system: Class::OsBound,
+                entitled,
+                bound_keychain: None,
+            };
+            let keystore = Keystore::choose(temporary.path(), None, None, build).unwrap();
+            assert_eq!(keystore.protected(), entitled);
+            Organizations::new(temporary.path(), keystore)
+                .directory()
+                .to_path_buf()
+        };
+        let team = temporary.path().join("team");
+        assert_eq!(records(true), team.join("organizations-protected"));
+        assert_eq!(records(false), team.join("organizations"));
     }
 
     #[cfg(unix)]

@@ -6,10 +6,19 @@
 //! device certificate, so the host and every member can see it (contract D0,
 //! section 2).
 //!
-//! On macOS a build the system binds keys to keeps them in the account's
+//! On macOS a build the system binds keys to keeps them in the
+//! data-protection keychain, in the app's own access group, when the running
+//! app holds that group: a release signed with this team's provisioning
+//! profile (#1441). Another program of the same user can't read, plant or
+//! delete an item there, and replacing a keychain file changes nothing. Items
+//! never sync and never leave this Mac, by backup or migration.
+//!
+//! A release that doesn't hold the group, signed before the profile existed
+//! or with the release switch off, keeps them as before: in the account's
 //! login keychain, opened by its path. The default keychain is the person's
 //! to choose, and so any program of theirs can point it at a keychain it
-//! made.
+//! made. The two keychains share no items, so a workspace made under one
+//! doesn't open under the other.
 //!
 //! A key is kept under a name made of this app home and the key's own public
 //! half. Two app homes on one account never look up each other's keys, and a
@@ -28,6 +37,12 @@ use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 const SERVICE: &str = "io.hebbian.ade.team";
+
+/// The app's keychain access group: its App ID, which the release's
+/// entitlements grant (`src-tauri/macos-release.entitlements`). A test holds
+/// the two equal.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+const ACCESS_GROUP: &str = "8L5WFHS4F9.io.hebbian.ade";
 
 /// The variable that lets a development build keep keys in a file, and only
 /// in a root that is not the person's own (contract D0, 2.3).
@@ -125,9 +140,15 @@ pub(super) struct Build {
     pub(super) debug: bool,
     /// The class of the system's store for this build.
     pub(super) system: Class,
-    /// Where a build the system binds keys to keeps them on macOS: the
-    /// account's login keychain. `None` when it can't be found, and then
-    /// nothing is kept.
+    /// Whether the running app holds the app's keychain access group, read
+    /// from the entitlements the system checked when it started the app.
+    /// Only a release signed with this team's provisioning profile does
+    /// (#1441).
+    pub(super) entitled: bool,
+    /// The account's login keychain on macOS: where a build the system binds
+    /// keys to keeps them while it isn't entitled, and where an entitled one
+    /// looks for what the internal trial left. `None` when it can't be found,
+    /// and then nothing is kept or looked for there.
     pub(super) bound_keychain: Option<PathBuf>,
 }
 
@@ -136,6 +157,7 @@ impl Build {
         Self {
             debug: cfg!(debug_assertions),
             system: platform::class(),
+            entitled: platform::holds_access_group(),
             bound_keychain: crate::app_home::account_home().map(|home| {
                 home.join("Library")
                     .join("Keychains")
@@ -198,7 +220,11 @@ impl Keystore {
         }
         Ok(Self {
             class: build.system,
-            place: Place::System(platform::Store::new(build.system, build.bound_keychain)),
+            place: Place::System(platform::Store::new(
+                build.system,
+                build.entitled,
+                build.bound_keychain,
+            )),
             home,
         })
     }
@@ -206,6 +232,16 @@ impl Keystore {
     /// What this keystore declares in a device certificate.
     pub fn class(&self) -> Class {
         self.class
+    }
+
+    /// Whether it keeps items in the data-protection keychain. Both keychains
+    /// have the class `os_bound`, and neither holds the other's seals, so
+    /// their records are kept apart (`record.rs`).
+    pub(super) fn protected(&self) -> bool {
+        match &self.place {
+            Place::System(store) => store.protected(),
+            Place::File(_) => false,
+        }
     }
 
     /// Keeps a new item. It always makes one: an item that is already there
@@ -274,6 +310,60 @@ impl Keystore {
     }
 }
 
+/// What became of the items an earlier build left in the login keychain.
+#[derive(Debug, Default, Eq, PartialEq)]
+pub(super) struct Leftovers {
+    /// The account's login keychain, where they were looked for.
+    pub(super) keychain: PathBuf,
+    /// How many were deleted.
+    pub(super) deleted: usize,
+    /// The names of those the keychain kept: items whose access list doesn't
+    /// trust this build, which it may not delete without asking the person,
+    /// such as ones a development build made.
+    pub(super) kept: Vec<String>,
+}
+
+/// Deletes the items a build before the data-protection keychain kept for
+/// the app home at `app_root` in the account's login keychain, by name and
+/// never read (#1441). Nothing moves from there to the protected keychain
+/// (ruled on #1682). Only a release that keeps keys in the protected
+/// keychain looks: one that isn't entitled still keeps them in the login
+/// keychain, and a test or development build never opens the person's login
+/// keychain for this, whatever its `HOME`. `None` from a build that doesn't
+/// look.
+pub(super) fn delete_login_keychain_leftovers(
+    app_root: &Path,
+) -> Result<Option<Leftovers>, KeystoreError> {
+    #[cfg(target_os = "macos")]
+    {
+        leftovers_in(app_root, &Build::this(), platform::delete_leftovers)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = app_root;
+        Ok(None)
+    }
+}
+
+/// [`delete_login_keychain_leftovers`] for `build`, with the deleter given,
+/// so a test can show that only a bound, entitled build looks.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn leftovers_in(
+    app_root: &Path,
+    build: &Build,
+    delete: impl FnOnce(&Path, &str) -> Result<Leftovers, KeystoreError>,
+) -> Result<Option<Leftovers>, KeystoreError> {
+    if build.system != Class::OsBound || !build.entitled {
+        return Ok(None);
+    }
+    let root = std::fs::canonicalize(app_root).map_err(|_| KeystoreError::Unavailable)?;
+    let login = build
+        .bound_keychain
+        .as_deref()
+        .ok_or(KeystoreError::Unavailable)?;
+    delete(login, &format!("{}.", home_tag(&root))).map(Some)
+}
+
 /// A disposable QA root and its file store, for the tests of every module
 /// that keeps something in a keystore.
 #[cfg(test)]
@@ -285,6 +375,7 @@ pub(super) fn test_file_store() -> (tempfile::TempDir, Keystore) {
     let build = Build {
         debug: true,
         system: Class::OsUnbound,
+        entitled: false,
         bound_keychain: None,
     };
     let keystore = Keystore::choose(&root, Some(OsStr::new("1")), Some(&account), build).unwrap();
@@ -407,20 +498,23 @@ mod file {
 
 #[cfg(target_os = "macos")]
 mod platform {
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     use security_framework::item::{ItemClass, ItemSearchOptions, Limit};
     use security_framework::os::macos::code_signing::{Flags, SecCode, SecRequirement};
     use security_framework::os::macos::keychain::SecKeychain;
 
-    use super::{Class, KeystoreError, SERVICE};
+    use super::{Class, KeystoreError, ACCESS_GROUP, SERVICE};
 
     const DUPLICATE_ITEM: i32 = -25299;
     const ITEM_NOT_FOUND: i32 = -25300;
 
-    /// A release: Developer ID, this team, this app. An item's access list
-    /// names the signature of the build that made it, so a build anybody can
-    /// make again protects nothing.
+    /// A release: Developer ID, this team, this app. In the login keychain an
+    /// item's access list names the signature of the build that made it, so
+    /// a build anybody can make again protects nothing. In the
+    /// data-protection keychain only a build holding the app's access group
+    /// reaches the items, and the profile that grants the group names this
+    /// team's certificates.
     const RELEASE: &str = concat!(
         "identifier \"io.hebbian.ade\" and anchor apple generic",
         " and certificate 1[field.1.2.840.113635.100.6.2.6]",
@@ -428,96 +522,171 @@ mod platform {
         " and certificate leaf[subject.OU] = \"8L5WFHS4F9\"",
     );
 
-    /// The keychain this build keeps its items in. Every call names it, so
-    /// none follows a default another program set.
+    /// The keychain this build keeps its items in.
     #[derive(Clone, Debug)]
     pub(in super::super) enum Store {
         /// The default keychain, for a build nothing binds keys to: a
         /// disposable `HOME` brings its own.
         Default,
-        /// The account's login keychain, by path. `None`: it was not found,
-        /// and nothing is kept.
+        /// The account's login keychain, by path, for a release that doesn't
+        /// hold the app's access group. Every call names it, so none follows
+        /// a default another program set. `None`: it was not found, and
+        /// nothing is kept.
         Login(Option<PathBuf>),
+        /// The data-protection keychain, in the app's access group, for a
+        /// release that holds the group. A build without it is refused every
+        /// call there.
+        Protected,
     }
 
     impl Store {
-        pub(in super::super) fn new(class: Class, bound_keychain: Option<PathBuf>) -> Self {
+        pub(in super::super) fn new(
+            class: Class,
+            entitled: bool,
+            bound_keychain: Option<PathBuf>,
+        ) -> Self {
             match class {
+                Class::OsBound if entitled => Self::Protected,
                 Class::OsBound => Self::Login(bound_keychain),
                 Class::OsUnbound | Class::File => Self::Default,
             }
         }
 
+        pub(in super::super) fn protected(&self) -> bool {
+            matches!(self, Self::Protected)
+        }
+
+        /// The keychain file a `Default` or `Login` store keeps its items in.
         fn keychain(&self) -> Result<SecKeychain, KeystoreError> {
             match self {
                 Self::Default => SecKeychain::default(),
                 // Opening a path that holds no keychain succeeds, and every
                 // search in it then finds nothing.
                 Self::Login(Some(path)) if path.is_file() => SecKeychain::open(path),
-                Self::Login(_) => return Err(KeystoreError::Unavailable),
+                Self::Login(_) | Self::Protected => return Err(KeystoreError::Unavailable),
             }
             .map_err(|_| KeystoreError::Unavailable)
         }
 
         /// `keyring` updates an item it finds. This only ever adds one.
         pub(in super::super) fn add(&self, name: &str, secret: &[u8]) -> Result<(), KeystoreError> {
-            self.keychain()?
-                .add_generic_password(SERVICE, name, secret)
-                .map_err(|error| match error.code() {
-                    DUPLICATE_ITEM => KeystoreError::Exists,
-                    _ => KeystoreError::Unavailable,
-                })
+            match self {
+                Self::Protected => protected::add(name, secret),
+                Self::Default | Self::Login(_) => self
+                    .keychain()?
+                    .add_generic_password(SERVICE, name, secret)
+                    .map_err(|error| match error.code() {
+                        DUPLICATE_ITEM => KeystoreError::Exists,
+                        _ => KeystoreError::Unavailable,
+                    }),
+            }
         }
 
         pub(in super::super) fn read(&self, name: &str) -> Result<Vec<u8>, KeystoreError> {
-            match self.keychain()?.find_generic_password(SERVICE, name) {
-                Ok((secret, _item)) => Ok(secret.to_vec()),
-                Err(error) if error.code() == ITEM_NOT_FOUND => Err(KeystoreError::Missing),
-                Err(_) => Err(KeystoreError::Unavailable),
+            match self {
+                Self::Protected => protected::read(name),
+                Self::Default | Self::Login(_) => {
+                    match self.keychain()?.find_generic_password(SERVICE, name) {
+                        Ok((secret, _item)) => Ok(secret.to_vec()),
+                        Err(error) if error.code() == ITEM_NOT_FOUND => Err(KeystoreError::Missing),
+                        Err(_) => Err(KeystoreError::Unavailable),
+                    }
+                }
             }
         }
 
         /// The system's answer: `keyring` drops the status of the delete it
         /// makes.
         pub(in super::super) fn delete(&self, name: &str) -> Result<(), KeystoreError> {
-            ItemSearchOptions::new()
-                .class(ItemClass::generic_password())
-                .keychains(&[self.keychain()?])
-                .service(SERVICE)
-                .account(name)
-                .delete()
-                .map_err(|error| match error.code() {
-                    ITEM_NOT_FOUND => KeystoreError::Missing,
-                    _ => KeystoreError::Unavailable,
-                })
+            match self {
+                Self::Protected => protected::delete(name),
+                Self::Default | Self::Login(_) => delete_in(&self.keychain()?, name),
+            }
         }
 
         /// The names of this service's items that begin with `prefix`. Only
-        /// their attributes are read, which no access list guards.
+        /// their attributes are read.
         pub(in super::super) fn names(
             &self,
             prefix: &str,
         ) -> Result<Option<Vec<String>>, KeystoreError> {
-            let found = ItemSearchOptions::new()
-                .class(ItemClass::generic_password())
-                .keychains(&[self.keychain()?])
-                .service(SERVICE)
-                .load_attributes(true)
-                .limit(Limit::All)
-                .search();
-            let items = match found {
-                Ok(items) => items,
-                Err(error) if error.code() == ITEM_NOT_FOUND => Vec::new(),
-                Err(_) => return Err(KeystoreError::Unavailable),
-            };
-            Ok(Some(
-                items
-                    .iter()
-                    .filter_map(|item| item.simplify_dict()?.remove("acct"))
-                    .filter(|name| name.starts_with(prefix))
-                    .collect(),
-            ))
+            match self {
+                Self::Protected => protected::names(prefix).map(Some),
+                Self::Default | Self::Login(_) => names_in(&self.keychain()?, prefix).map(Some),
+            }
         }
+    }
+
+    /// Deletes this service's item `name` from a file-based keychain.
+    fn delete_in(keychain: &SecKeychain, name: &str) -> Result<(), KeystoreError> {
+        ItemSearchOptions::new()
+            .class(ItemClass::generic_password())
+            .keychains(std::slice::from_ref(keychain))
+            .service(SERVICE)
+            .account(name)
+            .delete()
+            .map_err(|error| match error.code() {
+                ITEM_NOT_FOUND => KeystoreError::Missing,
+                _ => KeystoreError::Unavailable,
+            })
+    }
+
+    /// The names of this service's items in a file-based keychain that begin
+    /// with `prefix`, from their attributes, which no access list guards.
+    fn names_in(keychain: &SecKeychain, prefix: &str) -> Result<Vec<String>, KeystoreError> {
+        let found = ItemSearchOptions::new()
+            .class(ItemClass::generic_password())
+            .keychains(std::slice::from_ref(keychain))
+            .service(SERVICE)
+            .load_attributes(true)
+            .limit(Limit::All)
+            .search();
+        let items = match found {
+            Ok(items) => items,
+            Err(error) if error.code() == ITEM_NOT_FOUND => Vec::new(),
+            Err(_) => return Err(KeystoreError::Unavailable),
+        };
+        Ok(items
+            .iter()
+            .filter_map(|item| item.simplify_dict()?.remove("acct"))
+            .filter(|name| name.starts_with(prefix))
+            .collect())
+    }
+
+    /// Deletes this service's items whose names begin with `prefix` from the
+    /// keychain file at `login`, without reading one (#1441): what a build
+    /// before the data-protection keychain kept there. It never asks the
+    /// person: an item whose access list doesn't trust this build is kept and
+    /// named, and the rest go on. A file that isn't there holds none.
+    pub(super) fn delete_leftovers(
+        login: &Path,
+        prefix: &str,
+    ) -> Result<super::Leftovers, KeystoreError> {
+        let mut leftovers = super::Leftovers {
+            keychain: login.to_path_buf(),
+            ..Default::default()
+        };
+        if !login.is_file() {
+            return Ok(leftovers);
+        }
+        let keychain = SecKeychain::open(login).map_err(|_| KeystoreError::Unavailable)?;
+        // Listing reads attributes only, which never asks.
+        let names = names_in(&keychain, prefix)?;
+        if names.is_empty() {
+            return Ok(leftovers);
+        }
+        // Process-wide while it lasts: only on a Mac that had the trial, once,
+        // and only while there is something to delete.
+        let _quiet =
+            SecKeychain::disable_user_interaction().map_err(|_| KeystoreError::Unavailable)?;
+        for name in names {
+            match delete_in(&keychain, &name) {
+                Ok(()) => leftovers.deleted += 1,
+                Err(KeystoreError::Missing) => {}
+                Err(_) => leftovers.kept.push(name),
+            }
+        }
+        Ok(leftovers)
     }
 
     pub(super) fn class() -> Class {
@@ -537,16 +706,290 @@ mod platform {
             .is_ok()
     }
 
+    /// Whether the running app holds the app's keychain access group. The
+    /// system stops a release at launch that claims the group without a
+    /// profile granting it, so a running app that claims it holds it. A
+    /// release signed without the profile, or with the switch off, doesn't
+    /// claim it, and keeps today's login keychain.
+    pub(super) fn holds_access_group() -> bool {
+        entitlement::access_groups()
+            .iter()
+            .any(|group| group == ACCESS_GROUP)
+    }
+
+    /// The running process's own entitlements, as the system checked them.
+    mod entitlement {
+        use std::ffi::c_void;
+        use std::ptr;
+
+        use core_foundation::array::{CFArray, CFArrayRef};
+        use core_foundation::base::{CFType, CFTypeRef, TCFType};
+        use core_foundation::string::{CFString, CFStringRef};
+
+        #[link(name = "Security", kind = "framework")]
+        extern "C" {
+            // Neither Security crate declares these.
+            fn SecTaskCreateFromSelf(allocator: *const c_void) -> CFTypeRef;
+            fn SecTaskCopyValueForEntitlement(
+                task: CFTypeRef,
+                entitlement: CFStringRef,
+                error: *mut *const c_void,
+            ) -> CFTypeRef;
+        }
+
+        /// The groups the `keychain-access-groups` entitlement names: none
+        /// when the process has none, or it isn't a list.
+        pub(super) fn access_groups() -> Vec<String> {
+            // Both calls hand over what they return.
+            let task = unsafe { SecTaskCreateFromSelf(ptr::null()) };
+            if task.is_null() {
+                return Vec::new();
+            }
+            let task = unsafe { CFType::wrap_under_create_rule(task) };
+            let entitlement = CFString::new("keychain-access-groups");
+            let value = unsafe {
+                SecTaskCopyValueForEntitlement(
+                    task.as_CFTypeRef(),
+                    entitlement.as_concrete_TypeRef(),
+                    ptr::null_mut(),
+                )
+            };
+            if value.is_null() {
+                return Vec::new();
+            }
+            let value = unsafe { CFType::wrap_under_create_rule(value) };
+            if !value.instance_of::<CFArray>() {
+                return Vec::new();
+            }
+            // An array, checked above.
+            let groups: CFArray<CFType> =
+                unsafe { CFArray::wrap_under_get_rule(value.as_CFTypeRef() as CFArrayRef) };
+            groups
+                .iter()
+                .filter_map(|group| group.downcast::<CFString>())
+                .map(|group| group.to_string())
+                .collect()
+        }
+    }
+
+    /// The data-protection keychain, through the raw item calls: each one
+    /// names every attribute here, so none depends on a default or a
+    /// feature of the safe wrapper.
+    mod protected {
+        use std::ptr;
+
+        use core_foundation::array::{CFArray, CFArrayRef};
+        use core_foundation::base::{CFType, CFTypeRef, TCFType};
+        use core_foundation::boolean::CFBoolean;
+        use core_foundation::data::CFData;
+        use core_foundation::dictionary::{CFDictionary, CFDictionaryRef};
+        use core_foundation::string::{CFString, CFStringRef};
+        use security_framework_sys::access_control::kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly;
+        use security_framework_sys::item::{
+            kSecAttrAccessGroup, kSecAttrAccount, kSecAttrService, kSecAttrSynchronizable,
+            kSecClass, kSecClassGenericPassword, kSecMatchLimit, kSecMatchLimitAll,
+            kSecReturnAttributes, kSecReturnData, kSecUseDataProtectionKeychain, kSecValueData,
+        };
+        use security_framework_sys::keychain_item::{
+            SecItemAdd, SecItemCopyMatching, SecItemDelete,
+        };
+
+        use super::super::{KeystoreError, ACCESS_GROUP, SERVICE};
+        use super::{DUPLICATE_ITEM, ITEM_NOT_FOUND};
+
+        type Query = Vec<(CFString, CFType)>;
+
+        #[link(name = "Security", kind = "framework")]
+        extern "C" {
+            /// The accessibility attribute, which the -sys crate doesn't
+            /// declare.
+            static kSecAttrAccessible: CFStringRef;
+        }
+
+        fn key(constant: CFStringRef) -> CFString {
+            // The system's constant strings live as long as the process.
+            unsafe { CFString::wrap_under_get_rule(constant) }
+        }
+
+        /// What every call names: this service's items in the app's access
+        /// group of the data-protection keychain, and never one that syncs.
+        pub(super) fn query(account: Option<&str>) -> Query {
+            let mut query = unsafe {
+                vec![
+                    (key(kSecClass), key(kSecClassGenericPassword).into_CFType()),
+                    (key(kSecAttrService), CFString::new(SERVICE).into_CFType()),
+                    (
+                        key(kSecUseDataProtectionKeychain),
+                        CFBoolean::true_value().into_CFType(),
+                    ),
+                    (
+                        key(kSecAttrAccessGroup),
+                        CFString::new(ACCESS_GROUP).into_CFType(),
+                    ),
+                    (
+                        key(kSecAttrSynchronizable),
+                        CFBoolean::false_value().into_CFType(),
+                    ),
+                ]
+            };
+            if let Some(account) = account {
+                let name = unsafe { key(kSecAttrAccount) };
+                query.push((name, CFString::new(account).into_CFType()));
+            }
+            query
+        }
+
+        /// A new item: readable from the first unlock after a start, also
+        /// while the screen is locked, since agents work then, and only on
+        /// this Mac, so never in a backup another Mac restores.
+        pub(super) fn add_attributes(name: &str, secret: &[u8]) -> Query {
+            let mut attributes = query(Some(name));
+            unsafe {
+                attributes.push((
+                    key(kSecValueData),
+                    CFData::from_buffer(secret).into_CFType(),
+                ));
+                attributes.push((
+                    key(kSecAttrAccessible),
+                    key(kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly).into_CFType(),
+                ));
+            }
+            attributes
+        }
+
+        pub(super) fn add(name: &str, secret: &[u8]) -> Result<(), KeystoreError> {
+            let attributes = CFDictionary::from_CFType_pairs(&add_attributes(name, secret));
+            match unsafe { SecItemAdd(attributes.as_concrete_TypeRef(), ptr::null_mut()) } {
+                0 => Ok(()),
+                DUPLICATE_ITEM => Err(KeystoreError::Exists),
+                _ => Err(KeystoreError::Unavailable),
+            }
+        }
+
+        /// What `SecItemCopyMatching` gives, owned. `Missing` when nothing
+        /// matches.
+        fn copy_matching(query: Query) -> Result<CFType, KeystoreError> {
+            let query = CFDictionary::from_CFType_pairs(&query);
+            let mut found: CFTypeRef = ptr::null();
+            match unsafe { SecItemCopyMatching(query.as_concrete_TypeRef(), &mut found) } {
+                // The call hands over its result.
+                0 if !found.is_null() => Ok(unsafe { CFType::wrap_under_create_rule(found) }),
+                ITEM_NOT_FOUND => Err(KeystoreError::Missing),
+                _ => Err(KeystoreError::Unavailable),
+            }
+        }
+
+        pub(super) fn read(name: &str) -> Result<Vec<u8>, KeystoreError> {
+            let mut query = query(Some(name));
+            query.push((
+                unsafe { key(kSecReturnData) },
+                CFBoolean::true_value().into_CFType(),
+            ));
+            let secret = copy_matching(query)?
+                .downcast::<CFData>()
+                .ok_or(KeystoreError::Unavailable)?;
+            Ok(secret.bytes().to_vec())
+        }
+
+        pub(super) fn delete(name: &str) -> Result<(), KeystoreError> {
+            let query = CFDictionary::from_CFType_pairs(&query(Some(name)));
+            match unsafe { SecItemDelete(query.as_concrete_TypeRef()) } {
+                0 => Ok(()),
+                ITEM_NOT_FOUND => Err(KeystoreError::Missing),
+                _ => Err(KeystoreError::Unavailable),
+            }
+        }
+
+        pub(super) fn names(prefix: &str) -> Result<Vec<String>, KeystoreError> {
+            let mut query = query(None);
+            unsafe {
+                query.push((
+                    key(kSecReturnAttributes),
+                    CFBoolean::true_value().into_CFType(),
+                ));
+                query.push((key(kSecMatchLimit), key(kSecMatchLimitAll).into_CFType()));
+            }
+            let found = match copy_matching(query) {
+                Ok(found) => found,
+                Err(KeystoreError::Missing) => return Ok(Vec::new()),
+                Err(error) => return Err(error),
+            };
+            if !found.instance_of::<CFArray>() {
+                return Err(KeystoreError::Unavailable);
+            }
+            // An array, checked above, of dictionaries, checked below.
+            let items: CFArray<CFType> =
+                unsafe { CFArray::wrap_under_get_rule(found.as_CFTypeRef() as CFArrayRef) };
+            let account = unsafe { key(kSecAttrAccount) };
+            let mut names = Vec::new();
+            for item in items.iter() {
+                if !item.instance_of::<CFDictionary>() {
+                    return Err(KeystoreError::Unavailable);
+                }
+                let attributes: CFDictionary<CFString, CFType> = unsafe {
+                    CFDictionary::wrap_under_get_rule(item.as_CFTypeRef() as CFDictionaryRef)
+                };
+                if let Some(name) = attributes
+                    .find(&account)
+                    .and_then(|name| name.downcast::<CFString>())
+                    .map(|name| name.to_string())
+                    .filter(|name| name.starts_with(prefix))
+                {
+                    names.push(name);
+                }
+            }
+            Ok(names)
+        }
+    }
+
     #[cfg(test)]
     mod tests {
         use std::path::{Path, PathBuf};
 
+        use core_foundation::base::TCFType;
+        use core_foundation::boolean::CFBoolean;
+        use core_foundation::dictionary::CFDictionary;
+        use core_foundation::string::CFString;
+
+        use super::super::ACCESS_GROUP;
         use super::*;
 
         #[test]
         fn a_test_build_is_not_bound() {
             assert!(RELEASE.parse::<SecRequirement>().is_ok());
             assert_eq!(class(), Class::OsUnbound);
+            // Nor does it hold the access group: it claims no entitlement.
+            assert!(entitlement::access_groups().is_empty());
+            assert!(!holds_access_group());
+        }
+
+        /// A release keeps its keys in the protected keychain only while it
+        /// holds the app's access group, and in the login keychain, by path,
+        /// otherwise. A build nothing binds keys to uses the default one,
+        /// entitled or not.
+        #[test]
+        fn a_release_keeps_keys_where_its_signature_lets_it() {
+            let login = PathBuf::from("/Users/someone/Library/Keychains/login.keychain-db");
+            assert!(matches!(
+                Store::new(Class::OsBound, true, Some(login.clone())),
+                Store::Protected
+            ));
+            assert!(matches!(
+                Store::new(Class::OsBound, false, Some(login.clone())),
+                Store::Login(Some(path)) if path == login
+            ));
+            assert!(matches!(
+                Store::new(Class::OsBound, false, None),
+                Store::Login(None)
+            ));
+            for class in [Class::OsUnbound, Class::File] {
+                for entitled in [false, true] {
+                    assert!(matches!(
+                        Store::new(class, entitled, Some(login.clone())),
+                        Store::Default
+                    ));
+                }
+            }
         }
 
         #[test]
@@ -563,6 +1006,124 @@ mod platform {
                     Some(KeystoreError::Unavailable)
                 );
             }
+        }
+
+        /// A test build holds no access group, as a release signed without
+        /// the profile doesn't. Were it given the protected store anyway,
+        /// the system would refuse it every call, so it keeps nothing and
+        /// finds nothing there. Nothing is written: the add is refused too.
+        #[test]
+        fn a_build_without_the_access_group_keeps_nothing() {
+            let store = Store::Protected;
+            let name = format!("test.{}.{}", std::process::id(), line!());
+            // This calls the system under the person's own `HOME`. First make
+            // sure the add names the data-protection keychain and the app's
+            // group, so it can't land in the login keychain instead.
+            let sent = CFDictionary::from_CFType_pairs(&protected::add_attributes(&name, b"x"));
+            let named = |key: &str| sent.find(CFString::new(key)).is_some();
+            assert!(named("nleg") && named("agrp"), "the add must name both");
+            assert_eq!(store.add(&name, b"x"), Err(KeystoreError::Unavailable));
+            assert_eq!(store.read(&name), Err(KeystoreError::Unavailable));
+            assert_eq!(store.delete(&name), Err(KeystoreError::Unavailable));
+            assert_eq!(store.names("test."), Err(KeystoreError::Unavailable));
+        }
+
+        /// What an add names, read back from the dictionary it sends: the
+        /// app's group of the data-protection keychain, no sync, and
+        /// readable from the first unlock on this Mac only.
+        #[test]
+        fn a_protected_item_is_the_app_s_and_this_mac_s_alone() {
+            let attributes = protected::add_attributes("name", b"seed");
+            let sent = CFDictionary::from_CFType_pairs(&attributes);
+            let text = |key: &str| {
+                sent.find(CFString::new(key))
+                    .and_then(|value| value.downcast::<CFString>())
+                    .map(|value| value.to_string())
+            };
+            let flag = |key: &str| {
+                sent.find(CFString::new(key))
+                    .and_then(|value| value.downcast::<CFBoolean>())
+                    .map(bool::from)
+            };
+            assert_eq!(text("agrp").as_deref(), Some(ACCESS_GROUP));
+            assert_eq!(text("svce").as_deref(), Some(SERVICE));
+            assert_eq!(text("acct").as_deref(), Some("name"));
+            assert_eq!(flag("nleg"), Some(true), "kSecUseDataProtectionKeychain");
+            assert_eq!(flag("sync"), Some(false), "kSecAttrSynchronizable");
+            // kSecAttrAccessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly.
+            assert_eq!(text("pdmn").as_deref(), Some("cku"));
+            // Every other call names the same item the same way.
+            assert_eq!(protected::query(Some("name")).len() + 2, attributes.len());
+            let _ = sent.as_concrete_TypeRef();
+        }
+
+        /// What a trial build left goes by name: only this home's items of
+        /// this service, made the way that build made them. One another
+        /// program made is kept and named, without a prompt, and the rest go
+        /// on. Making a keychain can add it to the search list, so run this
+        /// with `--ignored` under a disposable `HOME`, which has its own.
+        #[test]
+        #[ignore = "makes a keychain, which can join the search list, so it needs a disposable HOME"]
+        fn leftovers_are_deleted_by_name_and_only_this_home_s() {
+            let home = PathBuf::from(std::env::var_os("HOME").expect("HOME"));
+            let account = crate::app_home::account_home().expect("the account's home");
+            assert!(
+                matches!(same_file::is_same_file(&home, &account), Ok(false)),
+                "run under a disposable HOME, never the person's own"
+            );
+            let scratch = tempfile::tempdir_in(&home).unwrap();
+            let login = scratch.path().join("leftovers.keychain-db");
+            let path = login.to_str().unwrap();
+            for args in [
+                ["create-keychain", "-p", "scratch", path],
+                ["unlock-keychain", "-p", "scratch", path],
+            ] {
+                let made = std::process::Command::new("security").args(args).status();
+                assert!(made.unwrap().success(), "{args:?}");
+            }
+            let _quiet = SecKeychain::disable_user_interaction().unwrap();
+            let keychain = SecKeychain::open(&login).unwrap();
+            for name in ["home1.key", "home1.seal.0f.1", "home2.key"] {
+                keychain
+                    .add_generic_password(SERVICE, name, b"seed")
+                    .unwrap();
+            }
+            keychain
+                .add_generic_password("another.service", "home1.key", b"x")
+                .unwrap();
+            // Another program's item, which trusts only that program.
+            let planted = std::process::Command::new("security")
+                .args(["add-generic-password", "-s", SERVICE, "-a", "home1.planted"])
+                .args(["-w", "planted", path])
+                .status();
+            assert!(planted.unwrap().success());
+
+            let swept = |login: &Path| delete_leftovers(login, "home1.").unwrap();
+            let first = swept(&login);
+            assert_eq!(first.keychain, login);
+            assert_eq!(first.deleted, 2);
+            assert_eq!(first.kept, vec!["home1.planted".to_string()]);
+            let again = swept(&login);
+            assert_eq!(
+                (again.deleted, again.kept),
+                (0, vec!["home1.planted".to_string()])
+            );
+            let mut left = names_in(&keychain, "").unwrap();
+            left.sort();
+            assert_eq!(
+                left,
+                vec!["home1.planted".to_string(), "home2.key".to_string()]
+            );
+            assert!(keychain
+                .find_generic_password("another.service", "home1.key")
+                .is_ok());
+            // No file, no leftovers.
+            let none = swept(&scratch.path().join("none.keychain-db"));
+            assert_eq!((none.deleted, none.kept.len()), (0, 0));
+            let deleted = std::process::Command::new("security")
+                .args(["delete-keychain", path])
+                .status();
+            assert!(deleted.unwrap().success());
         }
 
         /// The system's store, on a keychain that is not the person's. With
@@ -642,8 +1203,6 @@ mod platform {
 
 #[cfg(not(target_os = "macos"))]
 mod platform {
-    use std::path::PathBuf;
-
     use zeroize::Zeroizing;
 
     use super::{Class, KeystoreError, SERVICE};
@@ -654,8 +1213,16 @@ mod platform {
     pub(in super::super) struct Store;
 
     impl Store {
-        pub(in super::super) fn new(_class: Class, _bound_keychain: Option<PathBuf>) -> Self {
+        pub(in super::super) fn new(
+            _class: Class,
+            _entitled: bool,
+            _bound_keychain: Option<std::path::PathBuf>,
+        ) -> Self {
             Self
+        }
+
+        pub(in super::super) fn protected(&self) -> bool {
+            false
         }
 
         /// These stores have no call that only adds, so looking first is as
@@ -690,6 +1257,11 @@ mod platform {
         Class::OsUnbound
     }
 
+    /// Only macOS has a keychain access group.
+    pub(super) fn holds_access_group() -> bool {
+        false
+    }
+
     fn entry(name: &str) -> Result<keyring::Entry, KeystoreError> {
         keyring::Entry::new(SERVICE, name).map_err(refusal)
     }
@@ -712,8 +1284,19 @@ mod tests {
     const DEV: Build = Build {
         debug: true,
         system: Class::OsUnbound,
+        entitled: false,
         bound_keychain: None,
     };
+
+    /// A release, entitled or not, with the account's login keychain.
+    fn release(system: Class, entitled: bool, login: &Path) -> Build {
+        Build {
+            debug: false,
+            system,
+            entitled,
+            bound_keychain: Some(login.to_path_buf()),
+        }
+    }
 
     /// An app root and an account root beside it, as a QA runner makes them.
     fn roots() -> (tempfile::TempDir, PathBuf, PathBuf) {
@@ -727,6 +1310,71 @@ mod tests {
 
     fn qa(root: &Path, account: &Path) -> Keystore {
         Keystore::choose(root, Some(OsStr::new("1")), Some(account), DEV).unwrap()
+    }
+
+    /// The group every protected call names is the one the release's
+    /// entitlements claim, beside the App ID it equals.
+    #[test]
+    fn the_access_group_is_the_one_the_release_is_entitled_to() {
+        let entitlements = include_str!("../../macos-release.entitlements");
+        let value_of = |key: &str| {
+            let after = &entitlements[entitlements.find(&format!("<key>{key}</key>")).unwrap()..];
+            let start = after.find("<string>").unwrap() + "<string>".len();
+            after[start..start + after[start..].find("</string>").unwrap()].to_string()
+        };
+        assert_eq!(value_of("keychain-access-groups"), ACCESS_GROUP);
+        assert_eq!(value_of("com.apple.application-identifier"), ACCESS_GROUP);
+        assert_eq!(
+            entitlements.matches("<string>").count(),
+            3,
+            "one group only"
+        );
+    }
+
+    /// Only a build that keeps keys in the protected keychain looks for
+    /// leftovers, in the account's login keychain, for this home's names. A
+    /// release without the access group still keeps its keys there, so it
+    /// never looks.
+    #[test]
+    fn only_a_bound_entitled_build_looks_for_leftovers_and_only_this_home_s() {
+        let (temporary, root, _account) = roots();
+        let login = temporary
+            .path()
+            .join("person/Library/Keychains/login.keychain-db");
+        for build in [
+            DEV,
+            release(Class::OsUnbound, false, &login),
+            release(Class::OsUnbound, true, &login),
+            release(Class::OsBound, false, &login),
+        ] {
+            let never = |_: &Path, _: &str| -> Result<Leftovers, KeystoreError> {
+                panic!("a build that keeps keys in the login keychain looked")
+            };
+            let looked = leftovers_in(&root, &build, never);
+            assert_eq!(looked, Ok(None), "{build:?}");
+        }
+
+        let entitled = release(Class::OsBound, true, &login);
+        let home = home_tag(&std::fs::canonicalize(&root).unwrap());
+        let looked = leftovers_in(&root, &entitled, |looked_in, prefix| {
+            assert_eq!(looked_in, login);
+            assert_eq!(prefix, format!("{home}."));
+            Ok(Leftovers {
+                deleted: 1,
+                ..Default::default()
+            })
+        });
+        assert_eq!(looked.unwrap().map(|found| found.deleted), Some(1));
+        // An account whose home can't be found has no login keychain to use.
+        let never = |_: &Path, _: &str| -> Result<Leftovers, KeystoreError> { unreachable!() };
+        let homeless = Build {
+            bound_keychain: None,
+            ..entitled
+        };
+        assert_eq!(
+            leftovers_in(&root, &homeless, never),
+            Err(KeystoreError::Unavailable)
+        );
     }
 
     #[test]
@@ -777,18 +1425,22 @@ mod tests {
         for build in [
             Build {
                 debug: false,
-                system: Class::OsUnbound,
-                bound_keychain: None,
+                ..DEV
             },
             Build {
-                debug: true,
                 system: Class::OsBound,
-                bound_keychain: None,
+                ..DEV
             },
             Build {
                 debug: false,
                 system: Class::OsBound,
-                bound_keychain: None,
+                ..DEV
+            },
+            Build {
+                debug: false,
+                system: Class::OsBound,
+                entitled: true,
+                ..DEV
             },
         ] {
             let chosen = Keystore::choose(

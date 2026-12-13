@@ -24,7 +24,10 @@ const SWITCH = new Map([
 /** Whether this release signs its main executable with the entitlement. The
  * profile secret turns it on. The repository variable
  * `DURE_RELEASE_ENTITLEMENTS=off` turns it back off without touching the
- * secret, and any other value is a typo that must not pass for either. */
+ * secret, and any other value is a typo that must not pass for either. A
+ * release never waits for the profile: the app looks at run time whether it
+ * holds the keychain access group, and keeps team keys in the login keychain
+ * when it doesn't (#1441). The summary says which keychain shipped. */
 export function releaseEntitlementMode({ profileConfigured, switchValue = "" }) {
 	if (!SWITCH.has(switchValue)) {
 		throw new Error(
@@ -35,20 +38,20 @@ export function releaseEntitlementMode({ profileConfigured, switchValue = "" }) 
 		return {
 			entitled: false,
 			summary:
-				"Signed without the keychain entitlement: the repository variable DURE_RELEASE_ENTITLEMENTS is off.",
+				"Signed without the keychain entitlement: the repository variable DURE_RELEASE_ENTITLEMENTS is off. Team keys go to the login keychain; a team workspace made under an entitled release doesn't open in this build.",
 		};
 	}
 	if (!profileConfigured) {
 		return {
 			entitled: false,
 			summary:
-				"Signed without the keychain entitlement, as before #1441: APPLE_PROVISIONING_PROFILE is not set in the macos-release environment.",
+				"Signed without the keychain entitlement, as before #1441: APPLE_PROVISIONING_PROFILE is not set in the macos-release environment. Team keys go to the login keychain.",
 		};
 	}
 	return {
 		entitled: true,
 		summary:
-			"The main executable is signed with the keychain entitlement under the Developer ID provisioning profile (#1441).",
+			"The main executable is signed with the keychain entitlement under the Developer ID provisioning profile (#1441). Team keys go to the data-protection keychain.",
 	};
 }
 

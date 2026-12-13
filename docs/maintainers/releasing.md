@@ -126,7 +126,39 @@ the App ID `8L5WFHS4F9.io.hebbian.ade` and that App ID as its keychain access
 group (#1441). Every one of them is restricted. The system starts the app only
 when the Developer ID provisioning profile embedded beside them authorizes them.
 An app it refuses is stopped at launch and can't update itself. Without the
-secret, a release is signed as before and its build summary says so.
+secret, a release is signed as before. Either way the build summary says
+which keychain that build keeps team keys in.
+
+The app looks at run time whether it holds that access group. While it does,
+it keeps team keys in the data-protection keychain, in that group. No other
+program of the person's can read, plant or delete them there. They are
+readable from the first unlock after a start, never sync, and never leave the
+Mac by backup or Migration Assistant. A Mac set up from another one has no
+team keys and joins its workspaces again, so a workspace with a single owner
+is lost with that owner's Mac. A release that doesn't hold the group, because
+the secret isn't set or the switch below is off, keeps team keys in the login
+keychain, as before. A release never waits for the profile.
+
+The two keychains share no items, and each keeps its own records: an entitled
+release keeps them in `team/organizations-protected` in the app home, an
+unentitled one in `team/organizations`, as before. A team workspace made under
+an entitled release doesn't show in an unentitled one, nor the reverse, and
+neither stops the other from joining that workspace again. Its keys stay where
+they were made.
+
+Workspaces made in the internal trial, whose keys are in the login keychain,
+don't move to the protected one (ruled on #1682). On a Mac that had the trial
+(one with `phone-hub-team-trial.json` in its app home), the first release that
+holds the group deletes that home's old login-keychain items, by name and
+without reading them. It moves the trial's records from `team/organizations` to
+`team/organizations-trial`, then writes `team-trial-keys-swept` beside the trial
+file, so it does all this once. It never asks the person. An unentitled release
+neither deletes them nor writes the marker. An item the release may not delete
+without asking, for example one a development build made, is left and named in
+`team-trial-keys-left.txt` in the app home, one
+`security delete-generic-password … -a '<name>'` command per item. Don't delete
+by the service name alone: development builds keep their own keys under it in
+the login keychain.
 
 Make the profile once, in the Apple developer account, as the Account Holder or
 an Admin:
@@ -183,7 +215,10 @@ launch problem shows up once published, set the repository variable
 Actions → Variables) and dispatch a release. Delete the variable, or set it to
 `on`, to use the profile again. Any other value stops the build. An installed
 app that still starts updates to the unentitled build as usual. An app that
-can't start has to be replaced from the DMG by hand.
+can't start has to be replaced from the DMG by hand. In that build, team
+workspaces made under an entitled release can't open, because their keys are
+in the protected keychain. The keys stay there, and the next entitled release
+opens them again.
 
 ## Reconcile versions after each release
 
