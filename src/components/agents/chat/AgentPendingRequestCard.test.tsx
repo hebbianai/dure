@@ -709,6 +709,29 @@ describe("AgentPendingRequestCard", () => {
 	});
 });
 
+describe("how long Allow holds", () => {
+	afterEach(() => cleanup());
+
+	it.each([
+		[undefined, "agents.chat.allow"],
+		["turn", "agents.chat.allowForTurn"],
+	] as const)("with the scope %s the answer is called %s", (allowScope, key) => {
+		const onAnswer = vi.fn();
+		render(
+			<AgentPendingRequestCard
+				pending={pending("permission", {
+					presentation: { description: "Needs the network", allowScope },
+				})}
+				busy={false}
+				onAnswer={onAnswer}
+			/>,
+		);
+		letItStand();
+		fireEvent.click(screen.getByRole("button", { name: t(key) }));
+		expect(onAnswer).toHaveBeenLastCalledWith({ decision: "allow" });
+	});
+});
+
 describe("plan approval", () => {
 	afterEach(() => cleanup());
 

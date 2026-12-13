@@ -295,21 +295,17 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
       element("p", "agent-chat__card-hint", t("agentChat.permission.hint")),
     );
     const actions = element("div", "agent-chat__card-actions");
-    const decide = (allow: boolean) => {
+    const deny = element("button", "pair-button pair-button--outline", t("agentChat.permission.deny"));
+    deny.type = "button";
+    presses.wire(deny, pending.request_id, () => answering !== undefined, () => {
       void answer(pending, {
         kind: "answer",
         actionId: actionId(),
         requestId: pending.request_id,
-        answer: { kind: "permission", allow },
+        answer: { kind: "permission", allow: false },
       });
-    };
-    const deny = element("button", "pair-button pair-button--outline", t("agentChat.permission.deny"));
-    deny.type = "button";
-    presses.wire(deny, pending.request_id, () => answering !== undefined, () => decide(false));
-    const allow = element("button", "pair-button pair-button--solid", t("agentChat.permission.allow"));
-    allow.type = "button";
-    presses.wire(allow, pending.request_id, () => answering !== undefined, () => decide(true));
-    actions.append(deny, allow);
+    });
+    actions.append(deny);
     card.append(actions);
     return card;
   };

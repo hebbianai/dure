@@ -466,9 +466,13 @@ html[data-keyboard="on"] .chat__composer {
 }
 
 /* The approval the agent waits on: what it asks, then the answers that can be
- * given here, or where it is answered. */
+ * given here, or where it is answered. A long request scrolls together with
+ * its answers, so they come after its last line. */
 .chat__approval {
   flex: none;
+  max-height: 60%;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   margin: 0 12px 8px;
   padding: 10px 12px;
   border-radius: 12px;
@@ -490,8 +494,6 @@ html[data-keyboard="on"] .chat__composer {
 }
 
 .chat__approval-summary {
-  max-height: 120px;
-  overflow: auto;
   margin: 6px 0 0;
   padding: 6px 8px;
   border-radius: 8px;

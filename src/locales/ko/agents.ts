@@ -140,8 +140,9 @@ export const agents: Record<string, string> = {
 	"agents.catalog.loadFailed": "모델 목록을 불러오지 못했습니다. 메뉴를 다시 열어 재시도하세요.",
 	"agents.catalog.modelNeedsNewerRuntime": "{program} {needed} 이상 필요",
 	"agents.catalog.chatRuntimeVersion": "이 Chat은 {program} {running} 버전을 실행합니다",
-	"agents.chat.allow": "허용",
+	"agents.chat.allow": "이번만 허용",
 	"agents.chat.allowAlways": "항상 허용",
+	"agents.chat.allowForTurn": "이번 턴 동안 허용",
 	"agents.chat.answerPlaceholder": "답변을 입력하세요",
 	"agents.chat.attachmentRemove": "첨부 삭제",
 	"agents.chat.attachmentRemoteUnavailable":

@@ -155,6 +155,7 @@ function renderCard(
 	// Not `data-session-id`: that names the list row's button, which focus and
 	// tests find by it.
 	item.dataset.needsYou = row.sessionId;
+	item.dataset.request = needsYouKey(card);
 
 	item.append(homeCardHead(view));
 
