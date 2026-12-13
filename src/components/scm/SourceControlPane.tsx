@@ -52,7 +52,7 @@ import type { FocusCtxSnapshot } from "@/lib/scm/focusCtxBroadcast";
 import { PaneEmptyState } from "@/components/common/PaneEmptyState";
 import { PanelStatus } from "@/components/common/PanelStatus";
 import { GitAvailabilityNotice } from "./GitAvailabilityNotice";
-import { GitFailureNote } from "./GitFailureNote";
+import { GitFailureNote, GitFailureScreen } from "./GitFailureNote";
 import { useGitAvailability } from "./useGitAvailability";
 
 /** 프로젝트별 소스 제어 카드 — 브랜치·메시지·커밋/동기화 */
@@ -98,7 +98,7 @@ function RepoCard({
   // 값으로 되돌려놓아서 focusProject(useMemo)도, 그래서 refresh의 정체성도
   // 그대로다 — 신호가 없으면 아무 일도 일어나지 않는다.
   useEffect(() => {
-    void refresh();
+    void refresh().catch((error: unknown) => setErr(actionError("status", error)));
   }, [refresh, refreshSignal]);
 
   /** Runs one git action; what it reports as failed shows under the card. */
@@ -411,6 +411,8 @@ export function SourceControlPane({
   }, [refreshSignal]);
   // 포커스 cwd가 속한 실제 repo 루트: null=조회 전, ""=repo 아님
   const [repoRoot, setRepoRoot] = useState<string | null>(null);
+  /** Why the root couldn't be read, such as a Host that can't be reached. */
+  const [rootErr, setRootErr] = useState<GitActionFailure | null>(null);
 
   // gitExec에 넘길 합성 프로젝트 (루트를 읽기 전에는 cwd — git이 상위 repo 루트를 자동으로 찾음)
   const focusProject = useMemo(
@@ -453,9 +455,15 @@ export function SourceControlPane({
   useEffect(() => {
     let cancelled = false;
     if (!focus || git.state.status !== "available") return;
-    void readRepositoryRoot(projectForFocus(focus)).then((root) => {
-      if (!cancelled) setRepoRoot(root ?? "");
-    });
+    setRootErr(null);
+    void readRepositoryRoot(projectForFocus(focus)).then(
+      (root) => {
+        if (!cancelled) setRepoRoot(root ?? "");
+      },
+      (error: unknown) => {
+        if (!cancelled) setRootErr(actionError("status", error));
+      },
+    );
     return () => {
       cancelled = true;
     };
@@ -591,9 +599,15 @@ export function SourceControlPane({
           title={t("scm.pane.selectPanelHint")}
         />
       ) : git.state.status !== "available" && !isRepo ? null : repoRoot === null ? (
-        <PanelStatus size="xs" className="min-h-0 flex-1 px-4 pt-8 pb-24 text-center">
-          {t("common.loading")}
-        </PanelStatus>
+        // Once the card shows, a refresh that can't reach the Host says so
+        // under it instead, so the commit draft stays.
+        rootErr ? (
+          <GitFailureScreen failure={rootErr} onRefresh={() => setReloadKey((k) => k + 1)} />
+        ) : (
+          <PanelStatus size="xs" className="min-h-0 flex-1 px-4 pt-8 pb-24 text-center">
+            {t("common.loading")}
+          </PanelStatus>
+        )
       ) : !isRepo ? (
         <PaneEmptyState
           compact
