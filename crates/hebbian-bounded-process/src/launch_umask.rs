@@ -7,8 +7,10 @@
 //! back in the child alone, and a folder the service makes for the person gets
 //! the mode that umask allows.
 
-use std::fs::{self, OpenOptions, Permissions};
+use std::fs::{self, File, OpenOptions, Permissions};
 use std::io;
+#[cfg(target_os = "linux")]
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
@@ -52,12 +54,33 @@ pub fn create_dir(path: &Path) -> io::Result<()> {
         .read(true)
         .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
         .open(path)?;
+    if has_default_acl(&folder) {
+        return Ok(());
+    }
     // The bits above the permissions include a setgid inherited from a folder
     // that is shared with a group.
     let inherited = folder.metadata()?.permissions().mode() & 0o7000;
     #[allow(clippy::useless_conversion, reason = "macOS has a 16-bit mode_t")]
     let allowed = 0o777 & !u32::from(umask);
     folder.set_permissions(Permissions::from_mode(inherited | allowed))
+}
+
+/// Whether `folder` was made in a folder with a default ACL, which it then has
+/// too. Linux takes the mode from such an ACL and leaves the umask out, so the
+/// folder has the right mode already.
+#[cfg(target_os = "linux")]
+fn has_default_acl(folder: &File) -> bool {
+    let name = c"system.posix_acl_default";
+    // SAFETY: the handle is open, the name ends in NUL, and a size of 0 asks
+    // only for the length of the value.
+    let length =
+        unsafe { libc::fgetxattr(folder.as_raw_fd(), name.as_ptr(), std::ptr::null_mut(), 0) };
+    length >= 0
+}
+
+#[cfg(not(target_os = "linux"))]
+fn has_default_acl(_folder: &File) -> bool {
+    false
 }
 
 /// Like [`fs::create_dir_all`], for folders that are the person's and not this

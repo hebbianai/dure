@@ -2,6 +2,8 @@
 //! A umask belongs to the whole process, so this binary holds one test.
 
 use hebbian_bounded_process::{CommandSpec, launch_umask, run};
+#[cfg(target_os = "linux")]
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
@@ -49,6 +51,53 @@ fn assert_shared_group_is_kept(directory: &Path) {
     assert_eq!(modes_of_new_folders(&shared, "folders"), [0o2750, 0o2750]);
 }
 
+/// On Linux a default ACL decides the modes of new folders, whatever the umask.
+#[cfg(target_os = "linux")]
+fn assert_default_acl_is_kept(directory: &Path) {
+    const OWNER: u16 = 0x01;
+    const OWNING_GROUP: u16 = 0x04;
+    const GROUP: u16 = 0x08;
+    const MASK: u16 = 0x10;
+    const OTHERS: u16 = 0x20;
+    const NO_ID: u32 = u32::MAX;
+    let shared: &[(u16, u16, u32)] = &[
+        (OWNER, 7, NO_ID),
+        (OWNING_GROUP, 5, NO_ID),
+        (GROUP, 7, 12345),
+        (MASK, 7, NO_ID),
+        (OTHERS, 5, NO_ID),
+    ];
+    let closed = &[
+        (OWNER, 7, NO_ID),
+        (OWNING_GROUP, 0, NO_ID),
+        (OTHERS, 0, NO_ID),
+    ];
+    for (name, acl, expected) in [("shared acl", shared, 0o775), ("closed acl", closed, 0o700)] {
+        let parent = directory.join(name);
+        std::fs::create_dir(&parent).unwrap();
+        // Version 2 of the kernel's ACL format: tag, permissions and id.
+        let mut value = 2_u32.to_le_bytes().to_vec();
+        for (tag, permissions, id) in acl {
+            value.extend(tag.to_le_bytes());
+            value.extend(permissions.to_le_bytes());
+            value.extend(id.to_le_bytes());
+        }
+        let handle = std::fs::File::open(&parent).unwrap();
+        // SAFETY: the handle is open and the value outlives the call.
+        let set = unsafe {
+            libc::fsetxattr(
+                handle.as_raw_fd(),
+                c"system.posix_acl_default".as_ptr(),
+                value.as_ptr().cast(),
+                value.len(),
+                0,
+            )
+        };
+        assert_eq!(set, 0, "{}", std::io::Error::last_os_error());
+        assert_eq!(modes_of_new_folders(&parent, "folders"), [expected; 2]);
+    }
+}
+
 #[test]
 fn launched_programs_keep_the_first_umask_while_own_files_stay_private() {
     let directory = tempfile::tempdir().unwrap();
@@ -77,7 +126,10 @@ fn launched_programs_keep_the_first_umask_while_own_files_stay_private() {
         [0o750, 0o750]
     );
     #[cfg(target_os = "linux")]
-    assert_shared_group_is_kept(directory.path());
+    {
+        assert_shared_group_is_kept(directory.path());
+        assert_default_acl_is_kept(directory.path());
+    }
 
     let existing = directory.path().join("existing");
     std::fs::create_dir(&existing).unwrap();
