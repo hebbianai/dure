@@ -17,7 +17,10 @@ import { isOrchestrationIntegrationReceipt } from "./orchestration-integration.m
 
 const MAX_DELIVERY_BYTES = 256 * 1024;
 const MAX_DELIVERY_RESPONSE_BYTES = 256 * 1024;
-const MAX_DELIVERY_ARCHIVE_BYTES = 512 * 1024;
+// The decoded archive is JSON holding each payload file in base64, about 4/3
+// of the payload, and a release adds its build ID to every path. The gzip
+// wire and script bounds above and below still cap what is sent.
+const MAX_DELIVERY_ARCHIVE_BYTES = 1024 * 1024;
 const MAX_REMOTE_SCRIPT_BYTES = 512 * 1024;
 const DELIVERY_KIND = "dure.orchestration.integration_delivery";
 const DELIVERY_ERROR_KIND = "dure.orchestration.integration_delivery_error";
