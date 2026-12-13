@@ -473,7 +473,7 @@ describe("dure profiles add", () => {
       expect(error.code).toBe("backend_profiles_add_host_key_unknown");
       expect(error.message).toBe(
         "that SSH host's key is not in known_hosts: no key is trusted under vm-trust. " +
-          "Add its key to known_hosts, usually by connecting to it once with ssh, then retry",
+          "Connect to it once with ssh, then retry",
       );
       expect(remote.calls).toHaveLength(0);
     },
@@ -505,10 +505,13 @@ describe("dure profiles add", () => {
         addSshBackendProfile({ profileId: "vm-1", hostId: HOST.id }, deps),
       );
 
-      expect(error.code).toBe("backend_profiles_add_host_key_unknown");
-      expect(error.message).toContain(
-        "only a certificate authority is trusted under vm.example.test, and a profile " +
-          "dialling [10.0.0.5]:2222 needs the host's own key there",
+      // `ssh vm` stores nothing for a host its certificate authority vouches
+      // for, and a direct `ssh` files the key under the address.
+      expect(error.code).toBe("backend_profiles_add_host_key_certified_only");
+      expect(error.message).toBe(
+        "only a certificate authority vouches for that SSH host, and a backend profile " +
+          "needs the host's own key: nothing else is trusted under vm.example.test. " +
+          "Add the host's own key to ~/.ssh/known_hosts under that name, then retry",
       );
       expect(remote.calls).toHaveLength(0);
     },

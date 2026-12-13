@@ -116,12 +116,12 @@ function trustedKnownHosts(host, readKnownHostKeys) {
   const trustsAKey = (candidates) =>
     candidates.some((line) => !line.trimStart().startsWith("@revoked"));
   if (!trustsAKey(lines)) {
-    fail("backend_profiles_add_host_key_unknown", {
-      detail: trustsAKey(found)
-        ? `only a certificate authority is trusted under ${name}, and a profile ` +
-          `dialling ${dialled} needs the host's own key there`
-        : `no key is trusted under ${name}`,
-    });
+    // What was found and left out is a certificate authority, which is kept
+    // only under the name it was found under.
+    const [code, detail] = trustsAKey(found)
+      ? ["backend_profiles_add_host_key_certified_only", "nothing else is trusted"]
+      : ["backend_profiles_add_host_key_unknown", "no key is trusted"];
+    fail(code, { detail: `${detail} under ${name}` });
   }
   return `${lines.join("\n")}\n`;
 }
