@@ -59,9 +59,10 @@ impl TimedSocket {
         Ok(())
     }
 
-    /// A caller hears only that the connection was lost. What ended it is
-    /// written here, with how close it was to the deadline. Nothing is written
-    /// when the other side just closed it.
+    /// Once the hello is out, a caller hears only that the connection was lost.
+    /// What the system said is written here, with how close it was to the
+    /// deadline. A read that finds the end of the connection is no error, and
+    /// writes nothing.
     fn log(&self, doing: &str, error: &io::Error) {
         if !is_a_wait(error) {
             let left = self.deadline.saturating_duration_since(Instant::now());
@@ -73,7 +74,8 @@ impl TimedSocket {
     }
 }
 
-/// The socket had nothing yet, or a signal came: the connection is still there.
+/// The wait was over or a signal came. A caller is told of the first as a hub
+/// that did not answer, not as a lost connection.
 fn is_a_wait(error: &io::Error) -> bool {
     matches!(
         error.kind(),
@@ -114,13 +116,18 @@ impl Read for TimedSocket {
 impl Write for TimedSocket {
     fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
         self.arm()?;
-        match self.stream.write(buffer) {
+        // Linux tells of a reset once, so this may be the only word of it.
+        let written = self
+            .stream
+            .write(buffer)
+            .inspect_err(|error| self.log("writing", error));
+        match written {
             // The other side has gone. What it wrote before may still be here to
             // read, and rustls would hold on to these bytes and fail every read
             // over them. Everything written is followed by a read, which finds
             // either that answer or the end of the connection.
             Err(error) if has_gone(&error) => Ok(buffer.len()),
-            outcome => outcome.inspect_err(|error| self.log("writing", error)),
+            outcome => outcome,
         }
     }
 
