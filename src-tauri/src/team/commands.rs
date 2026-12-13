@@ -956,6 +956,12 @@ impl TeamState {
         lock(&self.left).insert(organization.to_owned());
     }
 
+    /// This device is in `organization` again, as a watch that found its
+    /// record shows: a later end is no longer its own leave (K2's review).
+    fn in_again(&self, organization: &str) {
+        lock(&self.left).remove(organization);
+    }
+
     /// What the watch says of `organization` once its record is gone:
     /// `team_left` after this process left it, `team_removed` otherwise.
     fn gone_word(&self, organization: &str) -> &'static str {
@@ -2481,6 +2487,7 @@ async fn watch<R: Runtime>(
         move |state| {
             let device = state.device()?;
             let kept = device.kept(&organization)?;
+            state.in_again(&organization);
             Ok((device, kept))
         }
     })

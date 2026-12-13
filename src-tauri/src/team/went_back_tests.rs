@@ -1020,3 +1020,73 @@ fn another_program_s_save_sends_nothing_the_host_refused_again() {
         assert!(host.changes().is_empty());
     }
 }
+
+/// The lead's recheck 2 of #1773: the cap of `GIVE_TIMES` holds across every
+/// decision. A host put back again and again makes the app decide anew each
+/// time, and gets what it lost no more often than that in one process.
+#[test]
+fn a_host_that_makes_the_app_decide_anew_each_time_gets_an_entry_three_times() {
+    let (organization, host, again) = put_back_to_three();
+    let kept = &organization.member.kept;
+    let times = super::GIVE_TIMES as usize;
+    for _ in 0..times {
+        assert!(give_back(&again, kept, 8));
+        assert_eq!(host.log(), organization.log);
+        assert_eq!(again.follow(kept), Ok(Reading::Read { head: 5 }));
+        host.put_back(&organization.log[..3]);
+        assert!(matches!(
+            again.follow(kept),
+            Ok(Reading::Broken { head: 3, .. })
+        ));
+    }
+    assert!(give_back(&again, kept, 8));
+    assert_eq!(host.log(), organization.log[..3]);
+    assert_eq!(
+        host.changes(),
+        [Asked::Extend(4), Asked::Extend(5)].repeat(times)
+    );
+    assert!(!again.gives_back(kept));
+
+    // So too for what is set aside: a host put back from an older copy,
+    // which keeps nothing beside its log, again and again.
+    let (organization, host, theirs) = another_at_four();
+    let kept = &organization.member.kept;
+    let app = on(&organization.member, &host);
+    assert_eq!(app.follow(kept), Ok(Reading::Read { head: 4 }));
+    // Each round the host gets back the entry of its log it lost, then the
+    // app's own entries to keep beside it; each goes three times in all.
+    for round in 0..=times + 1 {
+        if round > 0 {
+            host.put_back(&theirs[..3]);
+            assert!(matches!(
+                app.follow(kept),
+                Ok(Reading::Broken { head: 3, .. })
+            ));
+        }
+        assert!(give_back(&app, kept, 12));
+        let log = if round <= times {
+            &theirs[..]
+        } else {
+            &theirs[..3]
+        };
+        assert_eq!(host.log(), log, "round {round}");
+        let beside = if round < times {
+            &organization.log[3..]
+        } else {
+            &[][..]
+        };
+        assert_eq!(host.beside(), beside, "round {round}");
+    }
+    let first = [Asked::KeepBeside(4), Asked::KeepBeside(5)];
+    let again = [Asked::Extend(4), Asked::KeepBeside(4), Asked::KeepBeside(5)];
+    assert_eq!(
+        host.changes(),
+        [
+            first.to_vec(),
+            again.repeat(times - 1),
+            vec![Asked::Extend(4)]
+        ]
+        .concat()
+    );
+    assert!(!app.gives_back(kept));
+}

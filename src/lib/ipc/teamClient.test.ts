@@ -212,12 +212,13 @@ describe("the TeamClient over the device client", () => {
 		expect(watches()).toBe(4);
 		removed();
 
-		// Left by this device: nothing told, and no watch after it.
+		// Left by this device, as another window learns it: gone as when
+		// removed, and no watch after it.
 		const toldLeft: unknown[] = [];
 		const left = client.watch("org-3", (watched) => toldLeft.push(watched));
 		await vi.waitFor(() => expect(watches()).toBe(5));
 		mocks.channels[mocks.channels.length - 1].onmessage?.({ news: "ended", code: "team_left" });
-		expect(toldLeft).toEqual([]);
+		expect(toldLeft).toEqual([{ gap: true, events: [], removed: true }]);
 		await vi.advanceTimersByTimeAsync(60_000);
 		expect(watches()).toBe(5);
 		left();

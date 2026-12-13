@@ -128,10 +128,11 @@ pub(super) struct Sending {
     pub(super) given: HashSet<EntryHash>,
 }
 
-/// How often one process gives a host the same entry. A host that went back
-/// again before a reading saw what it was given gets it again; one that
-/// answers `done` and keeps nothing gets it no more often than this, and the
-/// sending ends (K2's review of #1773).
+/// How often one process gives a host the same entry, whatever the decision.
+/// A host that went back again before a reading saw what it was given gets it
+/// again; one that answers `done` and keeps nothing, or that makes the app
+/// decide anew at every reading, gets it no more often than this, and the
+/// sending ends (K2's review of #1773, the lead's recheck 2).
 pub(super) const GIVE_TIMES: u32 = 3;
 
 impl Sending {
@@ -145,21 +146,23 @@ impl Sending {
         }
     }
 
-    /// Given entries go again, except those given `GIVE_TIMES` already.
-    pub(super) fn give_again(&mut self, gives: &HashMap<EntryHash, u32>) {
-        self.given
-            .retain(|hash| gives.get(hash).is_some_and(|times| *times >= GIVE_TIMES));
+    /// What it gave goes again, short of `GIVE_TIMES`.
+    pub(super) fn give_again(&mut self) {
+        self.given.clear();
     }
 
-    /// What it still has to give.
+    /// What it still has to give: not what it gave, nor what this process
+    /// gave `GIVE_TIMES` already, by this decision or any before (`gives`).
     pub(super) fn to_give<'a>(
         &'a self,
         organization: &'a OrgId,
+        gives: &'a HashMap<EntryHash, u32>,
     ) -> impl Iterator<Item = &'a Give> + 'a {
         self.entries.iter().filter(move |give| {
-            give.entry()
-                .hash(organization)
-                .is_some_and(|hash| !self.given.contains(&hash))
+            give.entry().hash(organization).is_some_and(|hash| {
+                !self.given.contains(&hash)
+                    && gives.get(&hash).is_none_or(|times| *times < GIVE_TIMES)
+            })
         })
     }
 }
@@ -397,9 +400,13 @@ impl DeviceClient {
     pub fn gives_back(&self, kept: &Kept) -> bool {
         let organization = &kept.joined().organization;
         self.followed(kept).is_ok_and(|followed| {
-            lock(&followed)
-                .sending()
-                .is_some_and(|sending| sending.to_give(organization).next().is_some())
+            let followed = lock(&followed);
+            followed.sending().is_some_and(|sending| {
+                sending
+                    .to_give(organization, followed.gives())
+                    .next()
+                    .is_some()
+            })
         })
     }
 
@@ -427,7 +434,7 @@ impl DeviceClient {
             };
             let (decision, not_before) = (sending.decision, sending.not_before);
             let batch: Vec<_> = sending
-                .to_give(organization)
+                .to_give(organization, followed.gives())
                 .take(MAX_SEND)
                 .cloned()
                 .collect();

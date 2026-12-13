@@ -108,6 +108,11 @@ pub(super) struct Followed {
 
 impl Followed {
     /// What the newest decision still gives the host back.
+    /// How often this process gave the host each entry, by hash.
+    pub(super) fn gives(&self) -> &HashMap<EntryHash, u32> {
+        &self.gives
+    }
+
     pub(super) fn sending(&self) -> Option<&Sending> {
         self.sending.as_ref()
     }
@@ -291,7 +296,7 @@ impl Followed {
                     true => {
                         if let Some(sending) = self.sending.as_mut() {
                             sending.entries = entries.into();
-                            sending.give_again(&self.gives);
+                            sending.give_again();
                         }
                     }
                     false => {
@@ -1010,9 +1015,8 @@ impl DeviceClient {
                 if kept_now < followed.host_kept {
                     followed.refused_beside.clear();
                     followed.aside_refused = false;
-                    let Followed { sending, gives, .. } = &mut *followed;
-                    if let Some(sending) = sending.as_mut() {
-                        sending.give_again(gives);
+                    if let Some(sending) = followed.sending.as_mut() {
+                        sending.give_again();
                     }
                 }
                 followed.host_kept = kept_now;

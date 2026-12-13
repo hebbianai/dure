@@ -2289,4 +2289,8 @@ fn a_record_gone_by_this_device_s_own_leave_is_said_as_left() {
     state.left_here("org-one");
     assert_eq!(state.gone_word("org-one"), LEFT);
     assert_eq!(state.gone_word("org-two"), REMOVED);
+    // In it again, as a watch that found its record shows: removed later is
+    // said as removed (K2's review).
+    state.in_again("org-one");
+    assert_eq!(state.gone_word("org-one"), REMOVED);
 }
