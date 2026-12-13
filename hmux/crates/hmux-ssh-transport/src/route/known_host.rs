@@ -9,6 +9,7 @@
 use super::resolve::Resolution;
 use super::trusted::Filed;
 use crate::session::{SshEndpoint, openssh_host_key_algorithms};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 /// Where OpenSSH looks up the key of one Host.
@@ -217,10 +218,10 @@ impl ConnectCommand {
 /// ones on file for it.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum OtherHostKey {
-    /// No key of the type it showed is on file: the server has more key types
-    /// than known_hosts holds. `ssh` adds them only after checking the server
-    /// by the key it knows, so this is also the safe guess where the type
-    /// shown is not known.
+    /// The server may still have the key on file, of a type this client did not
+    /// ask for first. `ssh` adds the others only after checking the server by
+    /// the key it knows, so this is also the safe guess where the type shown is
+    /// not known.
     AnotherType {
         name: String,
         /// The type shown, as `ED25519`, `ECDSA` or `RSA`, where it is known.
@@ -230,8 +231,8 @@ pub enum OtherHostKey {
         /// The command that logs in and adds the others.
         connect: String,
     },
-    /// A key of that type is on file, and another: it was changed, or this
-    /// is another machine.
+    /// The server no longer has the key on file: it was changed, or this is
+    /// another machine.
     Changed {
         name: String,
         /// Where the old key is on file.
@@ -252,32 +253,29 @@ pub struct OnFile {
 }
 
 impl OtherHostKey {
-    /// The case of a server known as `known_host` that showed a key of
-    /// `shown_type` (as `ssh-ed25519`), with keys of `known_types` on file
-    /// where `filed` says ([`super::filed_at`]).
-    #[must_use]
-    pub fn of(
-        known_host: &KnownHost,
-        shown_type: Option<&str>,
-        known_types: &[String],
-        filed: &[Filed],
-    ) -> Self {
-        let name = known_host.entry.clone();
-        if shown_type.is_some_and(|shown| known_types.iter().any(|known| known == shown)) {
-            let on_file = filed
+    /// A server whose old key is on file where `filed` says ([`super::filed_at`]).
+    pub(super) fn changed(known_host: &KnownHost, filed: &[Filed]) -> Self {
+        Self::Changed {
+            name: known_host.entry.clone(),
+            on_file: filed
                 .iter()
                 .map(|filed| OnFile {
                     file: filed.file.display().to_string(),
                     lines: filed.lines.clone(),
                     forget: (!filed.global).then(|| forget_command(&filed.name, &filed.file)),
                 })
-                .collect();
-            return Self::Changed {
-                name,
-                on_file,
-                connect: known_host.connect.to_string(),
-            };
+                .collect(),
+            connect: known_host.connect.to_string(),
         }
+    }
+
+    /// A server that showed a key of `shown_type` (as `ssh-ed25519`), with keys
+    /// of `known_types` on file that it was not asked for first.
+    pub(super) fn another_type(
+        known_host: &KnownHost,
+        shown_type: Option<&str>,
+        known_types: &BTreeSet<String>,
+    ) -> Self {
         // Two ECDSA keys of different curves are named by their curves.
         let short = |key_type: &str| key_type_name(key_type, false);
         let collides = shown_type
@@ -289,7 +287,7 @@ impl OtherHostKey {
             .collect::<Vec<_>>();
         known.dedup();
         Self::AnotherType {
-            name,
+            name: known_host.entry.clone(),
             shown: shown_type.map(named),
             known,
             connect: known_host.connect.clone().adding_host_keys().to_string(),
@@ -318,8 +316,8 @@ impl OtherHostKey {
                      with `{connect}` and log in fully. ssh checks the server by the key it knows \
                      and adds the others. Then try again. If ssh says the key has changed, ask \
                      whoever runs the server first. If this message comes back after a full \
-                     login, that key is already on file under another name, and ssh does not add \
-                     it twice: copy its line in known_hosts and put {name} in place of the name \
+                     login, that key may be on file under another name, and ssh does not add it \
+                     twice: copy its line in known_hosts and put {name} in place of the name \
                      it starts with."
                 )
             }
@@ -510,8 +508,14 @@ mod tests {
             known_hosts_command: false,
             connect: ConnectCommand::to_alias("db"),
         };
-        let rsa = ["ssh-rsa".to_string()];
-        let another = OtherHostKey::of(&known_host, Some("ssh-ed25519"), &rsa, &[]);
+        let types = |names: &[&str]| {
+            names
+                .iter()
+                .map(ToString::to_string)
+                .collect::<BTreeSet<_>>()
+        };
+        let rsa = types(&["ssh-rsa"]);
+        let another = OtherHostKey::another_type(&known_host, Some("ssh-ed25519"), &rsa);
         assert!(
             matches!(&another, OtherHostKey::AnotherType { shown: Some(shown), known, connect, .. }
                 if shown == "ED25519" && known == &["RSA"] && connect.contains("-o UpdateHostKeys=yes -- db")),
@@ -524,17 +528,16 @@ mod tests {
             "{}",
             another.sentence()
         );
-        let unread = OtherHostKey::of(&known_host, None, &rsa, &[]);
+        let unread = OtherHostKey::another_type(&known_host, None, &rsa);
         assert!(
             unread
                 .sentence()
                 .starts_with("db.corp showed another host key")
         );
-        let curves = OtherHostKey::of(
+        let curves = OtherHostKey::another_type(
             &known_host,
             Some("ecdsa-sha2-nistp384"),
-            &["ecdsa-sha2-nistp256".to_string()],
-            &[],
+            &types(&["ecdsa-sha2-nistp256"]),
         );
         assert!(
             curves.sentence().starts_with(
@@ -558,7 +561,7 @@ mod tests {
                 global: true,
             },
         ];
-        let changed = OtherHostKey::of(&known_host, Some("ssh-rsa"), &rsa, &filed);
+        let changed = OtherHostKey::changed(&known_host, &filed);
         let OtherHostKey::Changed { on_file, .. } = &changed else {
             panic!("{changed:?}");
         };

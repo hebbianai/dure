@@ -85,9 +85,18 @@ mod tests {
         (root, command)
     }
 
+    /// Another process writes the file: a child that another test starts would
+    /// inherit it open from this one, and Linux does not run a file that is open
+    /// for writing (`ETXTBSY`).
     fn install(root: &std::path::Path, body: &str) {
         let git = root.join("git");
-        std::fs::write(&git, format!("#!/bin/sh\n{body}\n")).unwrap();
+        let written = std::process::Command::new("/bin/sh")
+            .args(["-c", r#"printf '%s\n' '#!/bin/sh' "$2" > "$1""#, "sh"])
+            .arg(&git)
+            .arg(body)
+            .status()
+            .unwrap();
+        assert!(written.success());
         std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o700)).unwrap();
     }
 

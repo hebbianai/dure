@@ -1,4 +1,6 @@
+import { SquareTerminal } from "lucide-react";
 import { type ReactNode, useEffect, useId, useState } from "react";
+import { ActionErrorText } from "@/components/agents/chat/ActionErrorText";
 import { AgentPendingRequestCard } from "@/components/agents/chat/AgentPendingRequestCard";
 import { ChatAlert } from "@/components/agents/chat/ChatAlert";
 import { ChatComposerAttachments } from "@/components/agents/chat/ChatAttachments";
@@ -12,6 +14,8 @@ import type { NativeAgentChatState } from "@/components/agents/useNativeAgentCha
 import { useNativeAgentInputWhileWorking } from "@/components/agents/useNativeAgentInputWhileWorking";
 import { usePromptAttachments } from "@/components/agents/usePromptAttachments";
 import { Button } from "@/components/ui/button";
+import { TextShimmer } from "@/components/ui/text-shimmer";
+import { ToolbarControl } from "@/components/ui/toolbar-control";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import {
 	approvalShown,
@@ -19,6 +23,7 @@ import {
 	pendingApproval,
 } from "@/lib/agents/approvalRequest";
 import type { AgentChatDraft } from "@/lib/agents/chat/agentChatDraftStoreSlice";
+import { useBackendFailureContext } from "@/lib/agents/chat/backendFailure";
 import {
 	nativeAgentApprovalCardRequest,
 	nativeAgentApprovalChoice,
@@ -29,10 +34,7 @@ import {
 	nativeAgentChatDraftIdentity,
 	nativeAgentChatPendingAfterSend,
 	nativeAgentChatSeenUnconfirmed,
-	nativeAgentInputFailure,
-	nativeAgentInputMayHaveBeenWritten,
 	nativeAgentPromptBackendProfileId,
-	presentNativeAgentInputError,
 } from "@/lib/agents/chat/nativeAgentChat";
 import {
 	nativeAgentChatComposerReason,
@@ -42,6 +44,12 @@ import {
 	nativeAgentDraftAfterSend,
 	nativeAgentPromptText,
 } from "@/lib/agents/chat/nativeAgentDraft";
+import {
+	nativeAgentInputFailure,
+	nativeAgentInputFailureOver,
+	nativeAgentInputMayHaveBeenWritten,
+	presentNativeAgentInputFailure,
+} from "@/lib/agents/chat/nativeAgentInputFailure";
 import {
 	describeExternalFileDropError,
 	preparedFilePaths,
@@ -180,7 +188,22 @@ export function NativeAgentChatComposer({
 		reason?.remedy === "rehost" && rehostSource && paneId
 			? { source: rehostSource, paneId }
 			: undefined;
-	const error = sendError ? presentNativeAgentInputError(sendError) : undefined;
+	const backendProfileId = nativeAgentPromptBackendProfileId(agent);
+	const backend = useBackendFailureContext(backendProfileId, sendError?.atMs);
+	// A send the backend failed is over once the backend answers again.
+	const sendErrorOver =
+		sendError !== undefined && nativeAgentInputFailureOver(sendError, backend);
+	useEffect(() => {
+		if (sendErrorOver) setSendError(undefined);
+	}, [sendErrorOver, setSendError]);
+	const error =
+		sendError && !sendErrorOver
+			? presentNativeAgentInputFailure(sendError, backend.older)
+			: undefined;
+	const sendable =
+		composer.kind === "ready" &&
+		!chatDraft.moving &&
+		(draft.trim() !== "" || attachments.attachments.length > 0);
 
 	// The prompt a send writes for the draft it takes: its files saved first
 	// where the session's program reads them and the conversation can show
@@ -235,7 +258,7 @@ export function NativeAgentChatComposer({
 			const receipt = await sendNativeAgentPrompt(
 				{
 					agentId: agent.id,
-					backendProfileId: nativeAgentPromptBackendProfileId(agent),
+					backendProfileId,
 					expectedTerminalEpoch: terminalEpoch,
 				},
 				text,
@@ -283,7 +306,7 @@ export function NativeAgentChatComposer({
 			await answerNativeAgentApproval(
 				{
 					agentId: agent.id,
-					backendProfileId: nativeAgentPromptBackendProfileId(agent),
+					backendProfileId,
 					expectedTerminalEpoch: terminalEpoch,
 				},
 				attentionId,
@@ -339,12 +362,7 @@ export function NativeAgentChatComposer({
 									) : (
 										approvalError && (
 											<ChatAlert className="items-center" role="alert">
-												<span data-selectable className="min-w-0 flex-1">
-													{approvalError.message}
-													<span className="ml-1 font-mono text-[0.85em] opacity-70">
-														{approvalError.detail}
-													</span>
-												</span>
+												<ActionErrorText presentation={approvalError} />
 												{onContinueInTerminal && (
 													<Button
 														type="button"
@@ -364,15 +382,24 @@ export function NativeAgentChatComposer({
 					)}
 					{notices}
 					{error && (
-						<ChatAlert className="mb-2 items-center" role="alert">
-							<span data-selectable className="min-w-0 flex-1">
-								{error.message}
-								{error.detail && (
-									<span className="ml-1 font-mono text-[0.85em] opacity-70">
-										{error.detail}
-									</span>
-								)}
-							</span>
+						<ChatAlert
+							className="mb-2 items-center"
+							role="alert"
+							action={
+								error.retry && (
+									<Button
+										type="button"
+										size="xs"
+										variant="outline"
+										disabled={!sendable}
+										onClick={() => void submit()}
+									>
+										{t("common.retry")}
+									</Button>
+								)
+							}
+						>
+							<ActionErrorText presentation={error} />
 						</ChatAlert>
 					)}
 				</>
@@ -410,42 +437,30 @@ export function NativeAgentChatComposer({
 			controls={
 				<>
 					{onContinueInTerminal && !answersInTerminal && (
-						<Button
-							type="button"
-							variant="ghost"
-							size="xs"
+						<ToolbarControl
+							label={t("agents.finalResponse.continueInTerminal")}
+							icon={<SquareTerminal aria-hidden="true" className="size-3.5" />}
 							onClick={onContinueInTerminal}
-						>
-							{t("agents.finalResponse.continueInTerminal")}
-						</Button>
+						/>
 					)}
 					{reason && !rehostOffer && !answersInTerminal && (
-						<span
+						<TextShimmer
 							id={reasonId}
 							role="status"
 							// The transcript shows a working agent's one live line;
 							// here only a send in flight moves.
-							className={`min-w-0 flex-1 truncate pl-1 text-[0.85em] text-muted-foreground ${
+							active={
 								composer.kind === "disabled" &&
 								composer.reason === "sending"
-									? "chat-shimmer"
-									: ""
-							}`}
+							}
+							className="min-w-0 flex-1 truncate pl-1 text-[0.85em] text-muted-foreground"
 						>
 							{reason.text}
-						</span>
+						</TextShimmer>
 					)}
 				</>
 			}
-			action={
-				<ChatComposerSendButton
-					disabled={
-						composer.kind !== "ready" ||
-						chatDraft.moving ||
-						(!draft.trim() && attachments.attachments.length === 0)
-					}
-				/>
-			}
+			action={<ChatComposerSendButton disabled={!sendable} />}
 		/>
 	);
 }

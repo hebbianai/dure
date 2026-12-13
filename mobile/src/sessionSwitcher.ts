@@ -1,8 +1,8 @@
 import type { SpacesViewOptions } from "@/lib/spaces/spacesViewOptions";
 import type { UnifiedRow } from "./allSessions";
 import { element, fadeWhileScrollable, groupHeading } from "./dom";
-import type { HomeGroup } from "./homeProjection";
-import { renderHomeSessionRow } from "./homeSessionRow";
+import { type HomeGroup, silentComputers } from "./homeProjection";
+import { renderHomeSessionRow, renderSilentComputerNotice } from "./homeSessionRow";
 import { t } from "./i18n";
 
 /** A group of sessions the switcher can open; Home's Ended fold is not drawn here. */
@@ -37,7 +37,9 @@ export function renderSessionSwitcher(
 			tab.classList.toggle("tab--on", active);
 			tab.setAttribute("aria-selected", String(active));
 		}
-		list.replaceChildren();
+		list.replaceChildren(
+			...silentComputers(selected.rows).map((computer) => renderSilentComputerNotice(computer, "li")),
+		);
 		const pins = selected.rows.filter(view => view.pinned === true);
 		const rows = selected.rows.filter(view => view.pinned !== true);
 		if (pins.length) {

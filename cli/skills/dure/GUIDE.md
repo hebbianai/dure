@@ -932,7 +932,8 @@ An unavailable/older backend is reported as unchecked, not unregistered. For an
 SSH app project that no single profile reaches, run the printed command on its owning
 host, or run the printed `dure profiles add ID --host APP_SSH_HOST_ID` to use a
 Dure backend already running there as `--backend ID`; it installs nothing and
-stops if none answers. On a Linux
+stops if none answers. It looks the host key up in `~/.ssh/known_hosts` under the
+name the app Host checks: the alias's `HostKeyAlias` when it sets one. On a Linux
 host, `dure backend install ID --host APP_SSH_HOST_ID` installs this CLI's release
 there first, then pins the same profile and lists what the host still misses. It also
 starts the backend when the host boots, or says what to run there for that. An app host
@@ -966,7 +967,10 @@ register an address Dure can reach directly with `--hostname`/`--port` instead.
 connect once with the `ssh` command it names, check the key and accept it. Dure
 reads the known_hosts files OpenSSH reads for that Host, and honors revoked
 keys. It cannot check host certificates, so a Host trusted only through
-`@cert-authority` also needs its own key enrolled. A Host whose alias is gone
+`@cert-authority` also needs its own key enrolled. A server that `offered an SSH
+host key that is not trusted for it` showed another key than the trusted one, and
+the message says what to do. Whether its key was changed is for whoever runs the
+server to say: pass the message on, and don't remove or accept a key yourself. A Host whose alias is gone
 from the SSH config is refused when the alias's own name would lead to another
 address, port or user than the saved ones. The first
 terminal creation provisions a missing remote Hmux before requesting a session;
@@ -1133,6 +1137,11 @@ A plain send's receipt proves only the write to the terminal. An agent stopped
 at a usage limit or signed out leaves that text unread, and nothing reports it.
 When you need to know a message was read, send it with `--track` and wait on its
 receipt, rather than asking for a "received" reply or sending twice.
+
+A Chat agent has no terminal to write to. One the app does not list, such as
+an agent on a backend without the app, takes `dure send <agent-id>` (or the
+Session its chat runtime runs in) through its conversation: the receipt says
+sent, steered or queued only once its backend confirms it.
 
 Every `dure send` starts terminal and chat input with a header the CLI builds
 from the Session it runs in: `[dure send · from AGENT]` inside a registered

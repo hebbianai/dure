@@ -1017,6 +1017,67 @@ describe("dure tui attach path", () => {
   });
 });
 
+describe("dure tui Chat runtimes (#1791)", () => {
+  const wireChatRuntime = {
+    agentId: "agent-chat",
+    interactionSessionId: "interaction-chat",
+    lifecycle: "running",
+    activity: "working",
+    attention: "none",
+    timelineEpoch: "timeline-chat",
+    turnCompletedSequence: "1",
+    executionProfile: { kind: "credential_reference", reference_id: "acc-chat", credential_generation: "generation-1" },
+  };
+
+  it("shows what a Chat runtime's Agent is doing, and names it and its account", () => {
+    const state = stateWith([agentSession(1, {
+      chatRuntime: { ...wireChatRuntime, attentionId: null, accountReference: "acc-chat" },
+    })]);
+
+    expect(state.rows[0]).toMatchObject({ state: "working", agent: "agent-chat", account: "acc-chat" });
+  });
+
+  it("reads a Hmux listing's Chat runtimes from this machine's backend", async () => {
+    const execute = vi.fn(async (argv) => {
+      if (argv.includes("capabilities")) {
+        return { kind: "success", stdout: JSON.stringify({ schemaVersion: 2, capabilities: ["bounded_session_catalog_query_v1"] }) };
+      }
+      if (argv.includes("probe-batch")) return { kind: "failure" };
+      return { kind: "success", stdout: JSON.stringify({
+        schemaVersion: 1, complete: true, sessions: [hmuxSession(1, { provider_id: "claude" })],
+        prioritizedItems: 0, truncation: { items: false, omittedCount: 0 },
+      }) };
+    });
+    const requestBackend = vi.fn(async () => ({
+      backend: { id: "dure-local" },
+      result: { schemaVersion: 1, complete: true,
+        sessions: [hmuxSession(1, { provider_id: "claude", chatRuntime: wireChatRuntime })] },
+    }));
+    const localBackend = {
+      profile: { id: "local", transport: { kind: "local" },
+        expected: { capabilities: ["sessions.list", "sessions.list.bounded_catalog_v1"] } },
+      transportOptions: {},
+    };
+    const collect = collectManagedAgents({
+      backend: null,
+      execute,
+      hmuxCommand: "hmux",
+      loadRegistry: () => ({ state: "absent", clientId: null, updatedAtMs: null, agents: [] }),
+      localBackend,
+      requestBackend,
+    });
+
+    const state = applySessionReport(initialTuiState(), await collect(new AbortController().signal));
+
+    expect(state.rows[0]).toMatchObject({ sessionId: "session-1", state: "working", agent: "agent-chat", account: "acc-chat" });
+    expect(requestBackend).toHaveBeenCalledTimes(1);
+    expect(requestBackend.mock.calls[0][1]).toMatchObject({
+      operation: "sessions.list",
+      body: { prioritized: [{ sessionId: "session-1", workspaceId: "workspace-1" }] },
+    });
+  });
+});
+
 describe("dure tui backend resolution", () => {
   it("resolves each backend once while the list is open", async () => {
     const resolve = vi.fn(async (id) => ({ profile: { id }, transportOptions: {} }));
