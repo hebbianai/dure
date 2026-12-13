@@ -28,15 +28,28 @@ function runtimeOf(agentId, interactionProfile) {
       workspace, project: { projectId: "qa", rootPath: "/repo" } } };
 }
 
+/** A provider without a mid-turn channel: the backend records the steer
+ * as failed, then refuses it. */
+const STEER_REFUSED = Symbol("steer refused");
+const RUNNING = { "agent_conversation.read": { read: { type: "page", page: { activeTurn: { turnId: "turn-9" } } } } };
+
 function refusal(code) {
   return new BackendTransportError("backend_transport_remote_error", { details: { code, disposition: "terminal" } });
 }
 
 /** A backend whose chat agent is `agent-chat`; `answers` overrides what an
- * operation returns (a value, or an Error to throw). */
+ * operation returns (a value, or an Error to throw). Like the store, it keeps
+ * every input it recorded by message ID: a started or steered message keeps
+ * its turn effect even when the provider refused it, so that ID cannot be
+ * queued again, and inspect_input reads what became of an ID. */
 function chatBackend(answers = {}) {
   const requests = [];
-  const accepted = (request) => ({ receipt: { intent: request.body, state: "accepted" } });
+  const inputs = new Map();
+  const record = (kind, receipt) => {
+    inputs.set(receipt.intent.clientMessageId, { kind, receipt });
+    return { receipt };
+  };
+  const accepted = (request) => record("turn", { intent: request.body, state: "accepted" });
   const defaults = {
     "agent_runtime.projection.inspect": (request) =>
       runtimeOf(request.body.agentId, request.body.agentId === "agent-chat" ? "structured_protocol" : undefined),
@@ -44,11 +57,14 @@ function chatBackend(answers = {}) {
       chatRuntime: request.body.sessionId === "claude-chat-relay"
         ? { state: "agent", agentId: "agent-chat" } : { state: "none" } }),
     "agent_conversation.inspect": () => ({ schemaVersion: 1, binding }),
-    "agent_conversation.inspect_input": () => ({ schemaVersion: 1, input: null }),
+    "agent_conversation.inspect_input": (request) =>
+      ({ schemaVersion: 1, input: inputs.get(request.body.clientMessageId) ?? null }),
     "agent_conversation.read": () => ({ schemaVersion: 1, read: { type: "page", page: { activeTurn: null } } }),
     "agent_conversation.start_turn": accepted,
     "agent_conversation.steer_turn": accepted,
-    "agent_conversation.enqueue_turn": (request) => ({ receipt: { intent: request.body, state: "queued" } }),
+    "agent_conversation.enqueue_turn": (request) => inputs.get(request.body.clientMessageId)?.kind === "turn"
+      ? refusal("agent_conversation_conflict")
+      : record("queued", { intent: request.body, state: "queued" }),
   };
   return {
     requests,
@@ -57,6 +73,11 @@ function chatBackend(answers = {}) {
     requestBackend: vi.fn(async (_profile, request) => {
       requests.push(request);
       const answer = answers[request.operation] ?? defaults[request.operation];
+      if (answer === STEER_REFUSED) {
+        record("turn", { intent: request.body, state: "failed",
+          providerReceipt: { errorCode: "steer_unsupported", errorDetail: "no mid-turn input" } });
+        throw refusal("agent_conversation_steer_unsupported");
+      }
       const result = typeof answer === "function" ? answer(request) : answer;
       if (result instanceof Error) throw result;
       return { result };
@@ -92,31 +113,43 @@ describe("chat input through the backend's conversation", () => {
   });
 
   it.each([
-    ["a provider that cannot steer", { "agent_conversation.read": { read: { type: "page", page: { activeTurn: { turnId: "turn-9" } } } },
-      "agent_conversation.steer_turn": refusal("agent_conversation_steer_unsupported") }],
+    ["a provider that cannot steer", { ...RUNNING, "agent_conversation.steer_turn": STEER_REFUSED }],
     ["a provider that exited", { "agent_conversation.start_turn": refusal("agent_conversation_runtime_unavailable") }],
-  ])("queues the message for %s", async (_case, answers) => {
+  ])("queues the message for %s, under IDs of its own", async (_case, answers) => {
     const f = chatBackend(answers);
     expect((await send(f)).receipt.delivery).toBe("queued");
-    const writes = f.writes();
-    expect(writes.at(-1).operation).toBe("agent_conversation.enqueue_turn");
-    expect(writes.at(-1).body.turnId).toMatch(/^dure-send-turn-/);
-    expect(writes.at(-1).body.clientMessageId).toBe(writes[0].body.clientMessageId);
+    const [first, queued] = f.writes();
+    expect(queued.operation).toBe("agent_conversation.enqueue_turn");
+    expect(queued.body.clientMessageId).toMatch(/^dure-send-queued-[0-9a-f]{32}$/);
+    expect(queued.body.turnId).toMatch(/^dure-send-queued-turn-[0-9a-f]{32}$/);
+    expect(queued.body.clientMessageId).not.toBe(first.body.clientMessageId);
+    expect(f.writes()).toHaveLength(2);
   });
 
-  it("reports a message an earlier send with the same key delivered, without sending it again", async () => {
-    const first = chatBackend();
-    await send(first);
-    const [{ body: intent }] = first.writes();
-    const again = chatBackend({ "agent_conversation.inspect_input": (request) => {
-      expect(request.body.clientMessageId).toBe(intent.clientMessageId);
-      return { input: { kind: "turn", receipt: { intent, state: "accepted" } } };
-    } });
-    expect((await send(again)).receipt.delivery).toBe("sent");
-    expect(again.writes()).toEqual([]);
-    const other = chatBackend();
-    await send(other, { idempotencyKey: "key-2" });
-    expect(other.writes()[0].body.clientMessageId).not.toBe(intent.clientMessageId);
+  it("delivers a message once however often it is sent with the same key", async () => {
+    for (const answers of [{}, { ...RUNNING, "agent_conversation.steer_turn": STEER_REFUSED }]) {
+      const f = chatBackend(answers);
+      const first = await send(f);
+      const writes = f.writes().length;
+      expect(await send(f)).toEqual(first);
+      expect(f.writes()).toHaveLength(writes);
+    }
+    const f = chatBackend();
+    await send(f);
+    await send(f, { idempotencyKey: "key-2" });
+    const [one, two] = f.writes();
+    expect(two.body.clientMessageId).not.toBe(one.body.clientMessageId);
+  });
+
+  it("queues a resent message whose earlier steer the provider refused before it was queued", async () => {
+    const f = chatBackend({ ...RUNNING, "agent_conversation.steer_turn": STEER_REFUSED,
+      "agent_conversation.enqueue_turn": new BackendTransportError("backend_transport_timeout") });
+    expect((await send(f).catch((error) => error)).code).toBe("chat_input_uncertain");
+    const resent = chatBackend({ "agent_conversation.inspect_input": (request) => request.body.clientMessageId
+      .startsWith("dure-send-queued-") ? { input: null } : { input: { kind: "turn", receipt: { intent: f.writes()[0].body,
+        state: "failed", providerReceipt: { errorCode: "steer_unsupported" } } } } });
+    expect((await send(resent)).receipt.delivery).toBe("queued");
+    expect(resent.writes().map((request) => request.operation)).toEqual(["agent_conversation.enqueue_turn"]);
   });
 
   it.each([
@@ -163,7 +196,7 @@ async function unlisted(target, args = [], f = chatBackend()) {
   const opts = parseOpts([...args, "hello"]);
   const result = await sendToUnlistedTarget(target, "hello", opts, {
     backend: f.backend, requestBackend: f.requestBackend, sendExactSession,
-  }).catch((error) => ({ error }));
+  });
   return { ...result, sendExactSession, f };
 }
 
@@ -200,6 +233,22 @@ describe("dure send to a target the app's Agent list does not name", () => {
     expect(f.writes()).toEqual([]);
   });
 
+  it("leaves an exact Session's own failure to the exact-Session writer, which reported it", async () => {
+    const exit = new Error("command exited with status 1");
+    const sendExactSession = vi.fn(async () => { throw exit; });
+    const f = chatBackend();
+    await expect(sendToUnlistedTarget("session-plain", "hello", parseOpts(["hello"]), {
+      backend: f.backend, requestBackend: f.requestBackend, sendExactSession,
+    })).rejects.toBe(exit);
+  });
+
+  it("writes to an exact Session on a backend that cannot read Agent runtimes", async () => {
+    const { sendExactSession, f } = await unlisted("session-plain", [], chatBackend({
+      "agent_runtime.projection.inspect": new BackendTransportError("backend_transport_capability_missing") }));
+    expect(sendExactSession).toHaveBeenCalledTimes(1);
+    expect(f.requests.map((request) => request.operation)).toEqual(["agent_runtime.projection.inspect"]);
+  });
+
   it("writes to an exact Session without asking a backend it cannot use", async () => {
     const f = chatBackend();
     const sendExactSession = vi.fn(async () => ({ receipt: {} }));
@@ -211,25 +260,26 @@ describe("dure send to a target the app's Agent list does not name", () => {
   });
 
   it("sends nothing while a Chat runtime that may run in the Session is starting or stopping", async () => {
-    const { error, sendExactSession, f } = await unlisted("claude-chat-relay", [], chatBackend({ [RESOLVE]: (request) => ({
-      schemaVersion: 1, sessionId: request.body.sessionId, complete: true, agents: [], chatRuntime: { state: "unknown" } }) }));
-    expect(error.message).toContain("cannot tell yet whether claude-chat-relay is its Session");
-    expect(error.message).toContain("Nothing was sent");
+    const { refusal: refused, sendExactSession, f } = await unlisted("claude-chat-relay", [], chatBackend({
+      [RESOLVE]: (request) => ({ schemaVersion: 1, sessionId: request.body.sessionId, complete: true, agents: [],
+        chatRuntime: { state: "unknown" } }) }));
+    expect(refused).toContain("cannot tell yet whether claude-chat-relay is its Session");
+    expect(refused).toContain("Nothing was sent");
     expect(sendExactSession).not.toHaveBeenCalled();
     expect(f.writes()).toEqual([]);
   });
 
   it("sends nothing when the backend cannot say what the target is", async () => {
-    const { error, sendExactSession } = await unlisted("agent-chat", [], chatBackend({
+    const { refusal: refused, sendExactSession } = await unlisted("agent-chat", [], chatBackend({
       "agent_runtime.projection.inspect": new BackendTransportError("backend_transport_unavailable") }));
-    expect(error.message).toBe("Could not ask the backend what agent-chat is (backend_transport_unavailable). Nothing was sent.");
+    expect(refused).toBe("Could not ask the backend what agent-chat is (backend_transport_unavailable). Nothing was sent.");
     expect(sendExactSession).not.toHaveBeenCalled();
   });
 
   it.each([["--no-enter"], ["--window-label", "main"]])("refuses %s, which only the app has, for a Chat agent", async (...flag) => {
-    const { error, f } = await unlisted("agent-chat", flag);
-    expect(error.message).toContain(`${flag[0]} `);
-    expect(error.message).toContain("Nothing was sent.");
+    const { refusal: refused, f } = await unlisted("agent-chat", flag);
+    expect(refused).toContain(`${flag[0]} `);
+    expect(refused).toContain("Nothing was sent.");
     expect(f.writes()).toEqual([]);
   });
 });

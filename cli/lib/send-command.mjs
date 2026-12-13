@@ -445,14 +445,10 @@ export async function runSendCommand(
     return fail("Input text with its dure send header exceeds 64 KiB. Nothing was sent.");
   }
   if (typeof agent === "string") {
-    let sent;
-    try {
-      sent = await sendToUnlistedTarget(agent, text, opts, {
-        backend: await targetBackend(agent), requestBackend, sendExactSession,
-      });
-    } catch (error) {
-      return fail(error instanceof Error ? error.message : String(error));
-    }
+    const sent = await sendToUnlistedTarget(agent, text, opts, {
+      backend: await targetBackend(agent), requestBackend, sendExactSession,
+    });
+    if (sent.refusal) return fail(sent.refusal);
     printDelivery(sent.agent, sent.input, opts);
     return;
   }

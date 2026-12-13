@@ -213,6 +213,13 @@ describe("reading a target's send delivery from its Run records", () => {
       .toEqual(["agent_runtime.native_session.resolve.v1", "agent_spawn.list"]);
   });
 
+  it("reads the Runs of an Agent ID the app's list does not name", async () => {
+    const f = backend({ runs: [run({ agentId: "agent-7", name: "chat", sendDelivery: "inbox" })], owners: [] });
+    expect(await sendTargetDelivery({ target: "agent-7", ...f })).toBe("inbox");
+    expect(f.requests.map((request) => [request.operation, request.body.selector ?? request.body.sessionId]))
+      .toEqual([["agent_runtime.native_session.resolve.v1", "agent-7"], ["agent_spawn.list", "agent-7"]]);
+  });
+
   it("finds no delivery for an Agent without a Run choice", async () => {
     expect(await sendTargetDelivery({ target: agent, ...backend() })).toBeNull();
     expect(await sendTargetDelivery({ target: agent, ...backend({ runs: [] }) })).toBeNull();

@@ -45,10 +45,23 @@ function remoteCode(error) {
 }
 
 /** The input's IDs, the same for every send with the same idempotency key, so
- * a repeated send finds the first one instead of sending it again. */
+ * a repeated send finds the first one instead of sending it again. A message
+ * the conversation queues because its provider would not take it now has IDs
+ * of its own: the refused attempt keeps the first ones. */
 function inputIds(idempotencyKey) {
   const key = createHash("sha256").update(idempotencyKey).digest("hex").slice(0, 32);
-  return { messageId: `dure-send-${key}`, turnId: `dure-send-turn-${key}` };
+  return {
+    direct: { messageId: `dure-send-${key}`, turnId: `dure-send-turn-${key}` },
+    queued: { messageId: `dure-send-queued-${key}`, turnId: `dure-send-queued-turn-${key}` },
+  };
+}
+
+/** Whether the conversation queues the message instead: the provider has no
+ * mid-turn channel, now or when an earlier send with the same key tried, or
+ * it has exited. */
+function queuesInstead(outcome) {
+  return QUEUE_AFTER.has(outcome.refused) ||
+    (outcome.failed === true && outcome.providerReceipt?.errorCode === "steer_unsupported");
 }
 
 function validBinding(binding, agentId) {
@@ -80,9 +93,9 @@ function providerFailure(providerReceipt) {
  * Sends `text` as one submitted message to `agentId`'s conversation on
  * `backend`. Returns the input as `dure send` reports it, with a
  * `structured_chat` receipt whose delivery is sent, steered or queued.
- * Throws ChatInputError when nothing was sent or the outcome is unknown; the
- * message says which, and a send with the same idempotency key is never
- * delivered twice.
+ * Throws only ChatInputError, when nothing was sent or the outcome is
+ * unknown; the message says which, and a send with the same idempotency key
+ * is never delivered twice.
  */
 export async function sendChatInput({
   agentId, text, idempotencyKey, backend, requestBackend = performBackendProfileRequest, now = Date.now,
@@ -90,7 +103,17 @@ export async function sendChatInput({
   const call = async (operation, body, capability = operation) => (await requestBackend(backend.profile, {
     requestId: randomUUID(), operation, requiredCapabilities: [capability], body,
   }, { ...backend.transportOptions, maxResponseBytes: MAX_RESPONSE_BYTES })).result;
-  const binding = (await call(INSPECT, { schemaVersion: 1, agentId }))?.binding;
+  // Reads come before any write, so a failed one sent nothing.
+  const read = async (operation, body, capability) => {
+    try {
+      return await call(operation, body, capability);
+    } catch (error) {
+      throw new ChatInputError("chat_conversation_unreadable",
+        `Could not read the conversation of ${agentId} (${remoteCode(error) ?? error?.code ?? "request_failed"}). ` +
+        "Nothing was sent.");
+    }
+  };
+  const binding = (await read(INSPECT, { schemaVersion: 1, agentId }))?.binding;
   if (!validBinding(binding, agentId)) {
     throw new ChatInputError("chat_conversation_unavailable",
       `${agentId} has no chat conversation on this backend. Nothing was sent.`);
@@ -117,26 +140,23 @@ export async function sendChatInput({
     };
   };
 
-  const earlier = (await call(INSPECT_INPUT, {
-    schemaVersion: 1, interactionSessionId, clientMessageId: ids.messageId,
-  }))?.input;
-  if (earlier) return input(delivery(earlier, ids));
+  /** What became of an earlier send with the same key, or null. */
+  const earlier = async (messageIds) => {
+    const found = (await read(INSPECT_INPUT, {
+      schemaVersion: 1, interactionSessionId, clientMessageId: messageIds.messageId,
+    }))?.input;
+    return found ? delivery(found, messageIds) : null;
+  };
+  const queuedEarlier = await earlier(ids.queued);
+  if (queuedEarlier) return input(queuedEarlier);
 
-  const read = (await call(READ, {
-    schemaVersion: 1, interactionSessionId, direction: "tail", limit: 1,
-  }, READ_CAPABILITY))?.read;
-  if (read?.type !== "page" || !record(read.page)) {
-    throw new ChatInputError("chat_conversation_unavailable",
-      `The conversation of ${agentId} changed while it was read. Nothing was sent; send again.`);
-  }
-  const activeTurnId = read.page.activeTurn?.turnId;
-  const intent = (turnId) => ({
-    schemaVersion: 1, interactionSessionId, runtime: binding.runtime, turnId,
-    clientMessageId: ids.messageId, input: text, requestedAtMs: now(),
-  });
-  const write = async (operation, turnId, kind) => {
+  const write = async (operation, turnId, messageIds, kind) => {
+    const intent = {
+      schemaVersion: 1, interactionSessionId, runtime: binding.runtime, turnId,
+      clientMessageId: messageIds.messageId, input: text, requestedAtMs: now(),
+    };
     try {
-      return delivery({ kind, receipt: (await call(operation, intent(turnId)))?.receipt }, ids);
+      return delivery({ kind, receipt: (await call(operation, intent))?.receipt }, messageIds);
     } catch (error) {
       const code = remoteCode(error);
       if (REFUSALS.has(code)) return { refused: code };
@@ -146,9 +166,20 @@ export async function sendChatInput({
         `again with --idempotency-key ${idempotencyKey}.`);
     }
   };
-  let outcome = isDureDomainIdV1(activeTurnId)
-    ? await write(STEER_TURN, activeTurnId, "turn")
-    : await write(START_TURN, ids.turnId, "turn");
-  if (QUEUE_AFTER.has(outcome.refused)) outcome = await write(ENQUEUE_TURN, ids.turnId, "queued");
+  let outcome = await earlier(ids.direct);
+  if (!outcome) {
+    const tail = (await read(READ, {
+      schemaVersion: 1, interactionSessionId, direction: "tail", limit: 1,
+    }, READ_CAPABILITY))?.read;
+    if (tail?.type !== "page" || !record(tail.page)) {
+      throw new ChatInputError("chat_conversation_unavailable",
+        `The conversation of ${agentId} changed while it was read. Nothing was sent; send again.`);
+    }
+    const activeTurnId = tail.page.activeTurn?.turnId;
+    outcome = isDureDomainIdV1(activeTurnId)
+      ? await write(STEER_TURN, activeTurnId, ids.direct, "turn")
+      : await write(START_TURN, ids.direct.turnId, ids.direct, "turn");
+  }
+  if (queuesInstead(outcome)) outcome = await write(ENQUEUE_TURN, ids.queued.turnId, ids.queued, "queued");
   return input(outcome);
 }
