@@ -28,7 +28,8 @@ use crate::provider_sign_in::ProviderSignIns;
 use dure_provider_profile::claude_login::{self, StoredCredential};
 use marker::{
     new_credential_generation, observe_profile_directory, publish_profile_generation,
-    read_profile_generation, read_published_profile_generation, reobserve_same_profile_directory,
+    read_profile_generation, read_published_profile_generation, renew_profile_generation,
+    reobserve_same_profile_directory,
 };
 
 #[derive(Clone, Deserialize)]
@@ -861,6 +862,16 @@ where
                 None => new_credential_generation(&provider_id, &body.reference_id)?,
             },
         };
+        // An ID given another generation than it had, such as an old folder
+        // put back, may now name another login than an Agent started on it:
+        // the marker says the generation is the ID's only from now.
+        if marker_generation.is_some()
+            && existing.as_ref().is_some_and(|registration| {
+                registration.profile.credential_generation != credential_generation
+            })
+        {
+            renew_profile_generation(&observation, ProviderCredentialProfileErrorV1::Conflict)?;
+        }
         let mut registration = ProviderCredentialProfileRegistrationV1 {
             profile: ProviderCredentialProfileV1 {
                 schema_version: PROVIDER_CREDENTIAL_PROFILE_SCHEMA_VERSION_V1,
@@ -1185,10 +1196,15 @@ where
             .provider_credential_profiles(provider_id)
             .await
             .unwrap_or_default();
-        let source_login = self
-            .observe_login(provider_id, &registered, source, observed_at_ms)
-            .await
-            .unwrap_or_default();
+        // A source that names its account ID alone may run another login than
+        // the one registered for it now: nothing known of that one decides.
+        let source_login = match source.unclaimed_reference_id() {
+            Some(_) => ProviderLoginObservationV1::default(),
+            None => self
+                .observe_login(provider_id, &registered, source, observed_at_ms)
+                .await
+                .unwrap_or_default(),
+        };
         let mut pool = RecoveryPoolObservationV1::default();
         for account in &policy.accounts {
             let target = account.execution_profile();
@@ -1198,10 +1214,7 @@ where
             if !policy.may_move(
                 ProviderRecoveryLoginV1 {
                     login: source,
-                    organization: source_login
-                        .organization
-                        .as_ref()
-                        .filter(|_| source.unclaimed_reference_id().is_none()),
+                    organization: source_login.organization.as_ref(),
                 },
                 ProviderRecoveryLoginV1 {
                     login: &target,
@@ -2423,14 +2436,33 @@ mod tests {
         let second = register().await;
         assert_ne!(second, first);
         assert_eq!(
-            at_start(&id_alone, Some(changed_at_ms())).await,
+            at_start(&id_alone, Some(started)).await,
             id_alone,
             "the folder was replaced while the Agent ran"
         );
+        let restarted = changed_at_ms() + 1;
         assert_eq!(
-            at_start(&id_alone, Some(changed_at_ms() + 1)).await,
+            at_start(&id_alone, Some(restarted)).await,
             login("acc-profile-a", Some(&second)),
             "an Agent started since runs on the new login"
+        );
+
+        // The old folder, put back while that Agent runs, keeps its marker's
+        // times; registering it again gives the ID the old generation anew.
+        fs::rename(&profile_path, home.join("accounts/claude-second")).unwrap();
+        fs::rename(home.join("accounts/claude-retired"), &profile_path).unwrap();
+        assert_eq!(register().await, first);
+        assert_eq!(
+            at_start(&id_alone, Some(restarted)).await,
+            id_alone,
+            "the old login came back after the Agent started"
+        );
+        // Registering an ID again that keeps its generation changes nothing.
+        let again = changed_at_ms() + 1;
+        assert_eq!(register().await, first);
+        assert_eq!(
+            at_start(&id_alone, Some(again)).await,
+            login("acc-profile-a", Some(&first))
         );
     }
 
