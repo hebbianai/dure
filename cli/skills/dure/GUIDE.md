@@ -431,8 +431,12 @@ workflows its records show still running (kind, id and description; at most
 16, with complete counts), and `error.backgroundWork.scheduled` the session
 cron jobs still pending (id, schedule and `recurring`). Wait for that work,
 then run the same retry command; never force-stop a source to change accounts.
-A recurring cron job never finishes: delete it inside the session (CronDelete
-with its id) instead of waiting.
+Cron jobs and wakeups alone do not hold a Terminal session's switch, so do not
+delete them first. Claude Code usually brings cron jobs back when it resumes; a
+pending ScheduleWakeup does not come back. The resumed conversation is told the
+jobs' ids and schedules: check CronList and create only what is missing. Where a
+refusal lists only cron jobs (a Chat session, or an older session Host), delete
+them inside the session (CronDelete with the id) and create them again after.
 In a Terminal session, exiting Claude Code stops background tasks, and "Move to
 background and exit" keeps the conversation running without a pane on the old
 account.
@@ -929,8 +933,9 @@ flag is opt-in because it writes a durable backend project.
 An unavailable/older backend is reported as unchecked, not unregistered. For an
 SSH app project, run the printed command on its owning host, or run the printed
 `dure profiles add ID --host APP_SSH_HOST_ID` to use a Dure backend already running
-there as `--backend ID`; it installs nothing and stops if none answers. On a Linux
-host, `dure backend install ID --host APP_SSH_HOST_ID` installs this CLI's release
+there as `--backend ID`; it installs nothing and stops if none answers. It looks the
+host key up in `~/.ssh/known_hosts` under the name the app Host checks: the alias's
+`HostKeyAlias` when it sets one. On a Linux host, `dure backend install ID --host APP_SSH_HOST_ID` installs this CLI's release
 there first, then pins the same profile and lists what the host still misses. It also
 starts the backend when the host boots, or says what to run there for that. An app host
 ID is not a backend profile ID. The app project ID is never a schedule project selector.
@@ -963,7 +968,10 @@ register an address Dure can reach directly with `--hostname`/`--port` instead.
 connect once with the `ssh` command it names, check the key and accept it. Dure
 reads the known_hosts files OpenSSH reads for that Host, and honors revoked
 keys. It cannot check host certificates, so a Host trusted only through
-`@cert-authority` also needs its own key enrolled. A Host whose alias is gone
+`@cert-authority` also needs its own key enrolled. A server that `offered an SSH
+host key that is not trusted for it` showed another key than the trusted one, and
+the message says what to do. Whether its key was changed is for whoever runs the
+server to say: pass the message on, and don't remove or accept a key yourself. A Host whose alias is gone
 from the SSH config is refused when the alias's own name would lead to another
 address, port or user than the saved ones. The first
 terminal creation provisions a missing remote Hmux before requesting a session;
@@ -1131,6 +1139,11 @@ at a usage limit or signed out leaves that text unread, and nothing reports it.
 When you need to know a message was read, send it with `--track` and wait on its
 receipt, rather than asking for a "received" reply or sending twice.
 
+A Chat agent has no terminal to write to. One the app does not list, such as
+an agent on a backend without the app, takes `dure send <agent-id>` (or the
+Session its chat runtime runs in) through its conversation: the receipt says
+sent, steered or queued only once its backend confirms it.
+
 Every `dure send` starts terminal and chat input with a header the CLI builds
 from the Session it runs in: `[dure send · from AGENT]` inside a registered
 Agent's managed Session, `[dure send · unregistered]` otherwise. There is no way
@@ -1156,6 +1169,10 @@ five or more unread messages waiting, it gets one digest of them (how many,
 since when, from whom) instead of one wake per message; the messages stay in
 its inbox, and their held wakes count as written by that digest. `dure wait
 --message --until turn_started` on any of them follows the digest's turn.
+A message sent while the target's last wake is still unread gets no wake of
+its own, since the read that wake starts returns it too; `dure wait --message`
+reports its wake as `earlier_wake_unread`. It gets one only if that read leaves
+it unread, or once the earlier wake has gone unread for two minutes.
 A wake reaches a target whose provider takes typed input during a turn, such
 as Claude Code, at its next step, as a plain `dure send` does; any other target
 gets it once it is idle at its prompt. An open question, approval or dialog,

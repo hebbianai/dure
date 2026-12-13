@@ -8,6 +8,7 @@ import { formatDuration } from "./hub-run-records.mjs";
 import { findAgentPane, parseClientPresentation } from "./client-presentation-state.mjs";
 import { supportsHmuxCapability } from "./runtime-diagnostics.mjs";
 import { sessionFailureDetail } from "./session-failure-detail.mjs";
+import { bindingProjection, namingProjection } from "./session-naming.mjs";
 import {
   HMUX_SESSION_PAGINATION_CAPABILITY, SESSION_PAGINATION_CAPABILITY,
   compareSessionIdentities, parseSessionCursor, sessionCursor,
@@ -15,12 +16,14 @@ import {
 import {
   GENERATION_FIELDS,
   SESSION_QUERY_SCHEMA_VERSION,
+  accountReference,
   boundedString,
   decimal,
   isSignedOut,
   projectSession,
   projectedGeneration,
   sameGeneration,
+  sessionAgentState,
 } from "./session-runtime-projection.mjs";
 
 export { SESSION_QUERY_SCHEMA_VERSION } from "./session-runtime-projection.mjs";
@@ -28,7 +31,6 @@ export const DEFAULT_SESSION_QUERY_DEADLINE_MS = 2_500;
 const MAX_SESSION_QUERY_DEADLINE_MS = 10_000;
 const DEFAULT_SESSION_PROBE_BUDGET_MS = 1_000;
 const MAX_SESSION_QUERY_ITEMS = 128;
-const MAX_PROJECTED_AGENTS = 8;
 export const MAX_SESSION_QUERY_OUTPUT_BYTES = 1024 * 1024;
 const MAX_HMUX_SESSION_CATALOG_BYTES = 960 * 1024;
 const BOUNDED_BACKEND_SESSION_CATALOG_CAPABILITY =
@@ -178,9 +180,8 @@ function clientAgentProjection(agent, presentation) {
     id,
     name: boundedString(agent.name) ? agent.name : null,
     displayName: boundedString(agent.displayName) ? agent.displayName : null,
-    accountReference: agent.executionProfile?.kind === "provider_default" ? "provider_default" :
-      [agent.executionProfile?.reference_id, agent.credentialId, agent.accountId, agent.runtimeBinding?.credentialId]
-        .find((value) => boundedString(value)) ?? null,
+    accountReference: accountReference(agent.executionProfile, agent.credentialId, agent.accountId,
+      agent.runtimeBinding?.credentialId),
     project: boundedString(agent.project) ? agent.project : null,
     pane: pane
       ? { id: pane.id, state: "observed" }
@@ -225,29 +226,6 @@ function clientProjection(
     project: (agent) => clientAgentProjection(agent, presentation),
   });
   return { state, ...source, agents };
-}
-
-/** How the Agents bound to one Session project onto its row, whichever list
- * binds them: none is absent; a runtime whose generation is not exact cannot
- * tell which binding is current; bindings to an earlier generation of the
- * Session are stale; exactly one binding to this generation is current. */
-export function bindingProjection(candidates, { exactRuntimeGeneration, exact, project }) {
-  if (candidates.length === 0) return { state: "absent", agents: [] };
-  const matched = exactRuntimeGeneration ? candidates.filter(exact) : [];
-  const state = !exactRuntimeGeneration ? "runtime_unknown"
-    : matched.length === 0 ? "stale"
-      : matched.length === 1 ? "current" : "ambiguous";
-  const shown = matched.length > 0 ? matched : candidates;
-  return { state, agents: shown.slice(0, MAX_PROJECTED_AGENTS).map(project) };
-}
-
-/** The projection that names a row's Agents: the app's, or the backend's for
- * a live Session the app names none for, such as a Run started without a
- * window that no app registered (#1295). */
-export function namingProjection(session) {
-  return session.clientProjection.agents.length === 0 && session.backendProjection?.agents.length
-    ? session.backendProjection
-    : session.clientProjection;
 }
 
 function boundedMilliseconds(value, fallback, minimum = 1) {
@@ -540,6 +518,8 @@ export async function collectSessionQuery({
   workspaceId,
   cursor,
   registry = { state: "absent", clientId: null, updatedAtMs: null, agents: [] },
+  // The Sessions a first page lists first: by default those the app binds.
+  prioritized: prioritizedTargets,
   deadlineMs = DEFAULT_SESSION_QUERY_DEADLINE_MS,
   probeBudgetMs = DEFAULT_SESSION_PROBE_BUDGET_MS,
   backend = null,
@@ -615,11 +595,11 @@ export async function collectSessionQuery({
           BOUNDED_BACKEND_SESSION_CATALOG_CAPABILITY,
         ) === true;
       const prioritized = boundedCatalog && !page
-        ? currentClientBindingTargets(
+        ? (prioritizedTargets ?? currentClientBindingTargets(
             registry,
             profile.transport.kind === "ssh" ? "ssh" : "local",
             profile.transport.kind === "ssh" ? profile.id : "local",
-          ).slice(0, MAX_SESSION_QUERY_ITEMS)
+          )).slice(0, MAX_SESSION_QUERY_ITEMS)
         : [];
       response = await requestBackend(
         profile,
@@ -664,11 +644,11 @@ export async function collectSessionQuery({
   } else {
     const prioritized =
       action === "list" && !page
-        ? currentClientBindingTargets(
+        ? (prioritizedTargets ?? currentClientBindingTargets(
             registry,
             bindingSource,
             bindingHostId,
-          ).slice(0, MAX_SESSION_QUERY_ITEMS)
+          )).slice(0, MAX_SESSION_QUERY_ITEMS)
         : [];
     if (action === "list") {
       const capability = await execute(
@@ -1016,7 +996,7 @@ export function sessionTableRow(session) {
     session.processLoad ? `${session.processLoad.cpuPercent}%` : "-",
     session.processLoad?.processCount ?? "-",
     session.cwd ?? "-",
-    activityColumn(session.runtime?.agentRuntimeState),
+    activityColumn(sessionAgentState(session)),
     // The age the Host measured, so the column does not grow while it is read.
     session.runtime?.semanticIdleMs ? formatDuration(Number(session.runtime.semanticIdleMs)) : "-",
     heldColumn(session),

@@ -10,12 +10,12 @@ import { useRuntimeOwnedValue } from "@/components/agents/useRuntimeOwnedValue";
 import type { NativeAgentApprovalAnswer } from "@/lib/agents/chat/nativeAgentApproval";
 import {
 	type NativeAgentChatPendingPrompt,
-	type NativeAgentInputFailure,
 	nativeAgentChatLivePending,
 	nativeAgentChatPendingAfterRead,
 	nativeAgentChatPendingIdleDeadline,
 	nativeAgentChatPendingReleased,
 } from "@/lib/agents/chat/nativeAgentChat";
+import type { NativeAgentInputFailure } from "@/lib/agents/chat/nativeAgentInputFailure";
 import type { NativeAgentChatRest } from "@/lib/agents/chat/nativeAgentComposer";
 import { nativeTranscriptReads } from "@/lib/agents/chat/nativeTranscriptReads";
 

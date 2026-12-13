@@ -68,6 +68,7 @@ mod child_result_policy_tests;
 mod claude_goal_smoke;
 mod convergence;
 mod conversation_resume_tests;
+mod desktop_operations_tests;
 mod dispatch_stop_tests;
 mod event_canary_tests;
 mod gateway_relay_tests;
@@ -82,6 +83,7 @@ mod orchestration_completion_tests;
 mod orchestration_interaction_answer_tests;
 mod orchestration_interaction_open_tests;
 mod orchestration_observation_tests;
+mod phone_hub_authority_tests;
 mod phone_hub_chat_tests;
 mod phone_hub_seat_tests;
 mod prompt_recovery_tests;
@@ -291,6 +293,100 @@ struct ReplacementLineageRuntime {
     retire_count: Arc<AtomicUsize>,
     observed_replacement_authorities:
         Arc<StdMutex<Vec<dure_app::AgentRuntimeReplacementAuthorityV1>>>,
+}
+
+/// A Chat runtime that runs one binding in exactly one Hmux Session
+/// generation.
+struct HostingChatRuntime {
+    session: WorkflowSessionGenerationV1,
+    binding: AgentInteractionBindingV1,
+}
+
+impl HostingChatRuntime {
+    /// Runs an Agent no test reads in `session`.
+    fn new(session: WorkflowSessionGenerationV1) -> Self {
+        let binding = AgentInteractionBindingV1 {
+            schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+            interaction_session_id: AgentInteractionSessionIdV1::new("interaction-hosted").unwrap(),
+            agent_id: AgentIdV1::new("agent-hosted").unwrap(),
+            provider_id: session.provider_id.clone(),
+            execution_profile: AgentExecutionProfileV1::ProviderDefault,
+            provider_conversation_ref: None,
+            runtime: AgentProviderRuntimeFenceV1 {
+                runtime_generation: "runtime-hosted".into(),
+                provider_epoch: "provider-hosted".into(),
+            },
+            timeline_epoch: AgentTimelineEpochV1::new("timeline-hosted").unwrap(),
+            binding_revision: 1,
+            history_complete: true,
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        };
+        Self { session, binding }
+    }
+}
+
+impl structured_provider_runtime::StructuredProviderRuntime for HostingChatRuntime {
+    fn open(
+        &self,
+        _request: structured_provider_runtime::StructuredProviderOpenRequestV1,
+    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<'_, AgentInteractionBindingV1>
+    {
+        Box::pin(async { Err(CountingStructuredRuntime::unavailable()) })
+    }
+
+    fn attach_existing<'a>(
+        &'a self,
+        _selection: &'a AgentRuntimeSelectionV1,
+        _binding: &'a AgentInteractionBindingV1,
+    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<'a, AgentInteractionBindingV1>
+    {
+        Box::pin(async { Err(CountingStructuredRuntime::unavailable()) })
+    }
+
+    fn open_replacement<'a>(
+        &'a self,
+        _request: structured_provider_runtime::StructuredProviderOpenRequestV1,
+        _transition: &'a dure_app::AgentRuntimeTransitionRecordV1,
+        _provider_state_environment: hmux_client::ProviderStateEnvironment,
+    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<'a, AgentInteractionBindingV1>
+    {
+        Box::pin(async { Err(CountingStructuredRuntime::unavailable()) })
+    }
+
+    fn stop_replacement_source<'a>(
+        &'a self,
+        _transition: &'a dure_app::AgentRuntimeTransitionRecordV1,
+    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<'a, ()> {
+        Box::pin(async { Err(CountingStructuredRuntime::unavailable()) })
+    }
+
+    fn retire_replacement_source<'a>(
+        &'a self,
+        _transition: &'a dure_app::AgentRuntimeTransitionRecordV1,
+    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<
+        'a,
+        dure_app::AgentRuntimeReplacementAuthorityV1,
+    > {
+        Box::pin(async { Err(CountingStructuredRuntime::unavailable()) })
+    }
+
+    fn stop_current<'a>(
+        &'a self,
+        _binding: &'a AgentInteractionBindingV1,
+    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<'a, ()> {
+        Box::pin(async { Err(CountingStructuredRuntime::unavailable()) })
+    }
+
+    fn hosted_binding<'a>(
+        &'a self,
+        session: &'a WorkflowSessionGenerationV1,
+    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<
+        'a,
+        Option<AgentInteractionBindingV1>,
+    > {
+        Box::pin(async move { Ok((*session == self.session).then(|| self.binding.clone())) })
+    }
 }
 
 impl CountingStructuredRuntime {
@@ -3475,6 +3571,7 @@ async fn admit_structured_to_native_transition(state: &ServiceState) -> (AgentId
             target_launch_selection: None,
             workspace_move: None,
             requested_at_ms: 20,
+            pending_scheduled_prompts: None,
         })
         .await
         .unwrap();
@@ -3547,6 +3644,7 @@ async fn admit_structured_credential_transition(
             target_launch_selection: None,
             workspace_move: None,
             requested_at_ms: 20,
+            pending_scheduled_prompts: None,
         })
         .await
         .unwrap();
@@ -3982,6 +4080,7 @@ async fn native_transition_refreshes_quiescence_after_an_idle_redraw_refuses_sto
             target_launch_selection: None,
             workspace_move: None,
             requested_at_ms: 20,
+            pending_scheduled_prompts: None,
         })
         .await
         .unwrap();
@@ -4194,6 +4293,7 @@ async fn native_transition_same_quiescence_refusal_is_not_replayed() {
             target_launch_selection: None,
             workspace_move: None,
             requested_at_ms: 20,
+            pending_scheduled_prompts: None,
         })
         .await
         .unwrap();
@@ -4291,6 +4391,7 @@ async fn native_transition_same_quiescence_refusal_is_not_replayed() {
             target_launch_selection: None,
             workspace_move: None,
             requested_at_ms: 21,
+            pending_scheduled_prompts: None,
         })
         .await
         .unwrap();
@@ -4521,6 +4622,7 @@ async fn runtime_recovery_authority_waits_for_operations_admitted_after_startup(
         target_launch_selection: None,
         workspace_move: None,
         requested_at_ms: 20,
+        pending_scheduled_prompts: None,
     };
     // As in production, the Agent's lock keeps recovery, which rescans on its
     // own interval, off the journal until the target is recorded.

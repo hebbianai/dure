@@ -156,7 +156,11 @@ impl SeenBudget {
 impl Followed {
     /// The number of the newest entry of the log.
     pub(super) fn log_head(&self) -> u64 {
-        self.log.head().seq
+        self.newest().seq
+    }
+
+    fn newest(&self) -> LogHead {
+        self.log.head()
     }
 
     /// Whether a reading in this process reached the host's end: until one
@@ -220,6 +224,26 @@ pub enum Reading {
     /// not hold, or it is another one. The keys stay; the person is told
     /// that the host shows another membership.
     Conflict { head: u64 },
+}
+
+impl Reading {
+    /// Whether the host's log is another one than this app followed: it went
+    /// back, or shows another history. Nothing where the reading stopped for
+    /// another reason, or before its first entry held: that shows neither.
+    pub(super) fn shows_another(self) -> Option<bool> {
+        match self {
+            Self::Read { .. } => Some(false),
+            Self::Conflict { .. }
+            | Self::Broken {
+                why: Why::Behind, ..
+            }
+            | Self::Broken {
+                head: 1..,
+                why: Why::Entry(Broken::OutOfOrder { .. } | Broken::OtherHistory { .. }),
+            } => Some(true),
+            Self::Broken { .. } | Self::Removed => None,
+        }
+    }
 }
 
 impl DeviceClient {
@@ -677,6 +701,32 @@ impl DeviceClient {
             pages.short = true;
         }
         Ok(pages)
+    }
+
+    /// Whether the host's log still has the newest entry this app followed, in
+    /// its place. A reading asks only for what comes after it, so a host that
+    /// went back and has fewer entries now seems to have nothing new.
+    pub(super) fn host_has_our_newest(&self, kept: &Kept) -> Result<bool, Failed> {
+        let followed = self.followed(kept)?;
+        let head = lock(&followed).newest();
+        if head == LogHead::START {
+            return Ok(true);
+        }
+        let asked = Query::Members {
+            after: head.seq - 1,
+            superseded_after: 0,
+            limit: 1,
+        };
+        match self
+            .query::<Answer>(kept, &["members.v1"], &asked)?
+            .document
+        {
+            Answer::Members(page) => Ok(page.entries.first().is_some_and(|logged| {
+                logged.entry.statement.seq == head.seq
+                    && logged.entry.hash(&kept.joined().organization) == Some(head.hash)
+            })),
+            _ => Err(ClientError::Frame.into()),
+        }
     }
 
     /// Starts the reading from the log kept beside the record, read again by

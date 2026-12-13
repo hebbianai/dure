@@ -309,6 +309,83 @@ describe("applyWatched", () => {
 	});
 });
 
+describe("who is in, where the host shows another member log", () => {
+	const people = (state: WorkspaceState, ids: string[], membershipConflict?: boolean) =>
+		withAnswer(
+			state,
+			{
+				answer: "people",
+				people: ids.map((id) => ({ kind: "person", id, name: id, handle: id })),
+				...(membershipConflict === undefined ? {} : { checked: { membershipConflict } }),
+			},
+			{ read: "people" },
+		);
+
+	it("keeps who it names, and says it until the log is read through without that", () => {
+		let state = people(workspace(), ["mina", "ray"], false);
+		state = people(state, [], true);
+		expect([...state.people.keys()]).toEqual(["mina", "ray"]);
+		expect(state.membershipConflict).toBe(true);
+		// A reading that stopped short shows neither.
+		state = people(state, ["mina"]);
+		expect(state.membershipConflict).toBe(true);
+		expect(people(state, ["mina"], false).membershipConflict).toBe(false);
+	});
+});
+
+describe("messages that could not be checked", () => {
+	const missing = (state: WorkspaceState) => state.timelines.get("c")?.missing;
+	const read = (state: WorkspaceState, range: "latest" | { before: number }, at?: number) =>
+		withAnswer(
+			state,
+			{ answer: "messages", messages: [message(5)], more: false, ...(at === undefined ? {} : { missing: at }) },
+			{ read: "timeline", conversation: "c", range },
+		);
+
+	it("are told by the newest one, until the newest page is read without any", () => {
+		const held = read(workspace(), "latest", 4);
+		expect(missing(held)).toBe(4);
+		expect(missing(read(held, { before: 5 }, 2))).toBe(4);
+		expect(missing(read(held, { before: 5 }))).toBe(4);
+		expect(missing(read(held, "latest"))).toBeUndefined();
+	});
+
+	it("are told by the watch only in the window they would have joined", () => {
+		const told = (state: WorkspaceState, thread?: number) =>
+			applyWatched(state, { gap: false, events: [], missing: [{ conversation: "c", seq: 9, ...(thread ? { thread } : {}) }] });
+		expect(missing(told(workspace()))).toBe(9);
+		const thread = withAnswer(
+			workspace(),
+			{ answer: "messages", messages: [], more: false },
+			{ read: "thread", conversation: "c", root: 1, range: "latest" },
+		);
+		// One that does not reach the newest message: a later read brings what
+		// is missing there, at its place.
+		const older = withAnswer(
+			workspace(),
+			{ answer: "messages", messages: [message(3)], more: true },
+			{ read: "timeline", conversation: "c", range: { after: 2 } },
+		);
+		expect(missing(told(older))).toBeUndefined();
+		// One before those held: what is above them is still to be read.
+		const before = read(workspace(), "latest");
+		expect(
+			missing(applyWatched(before, { gap: false, events: [], missing: [{ conversation: "c", seq: 4 }] })),
+		).toBeUndefined();
+		const inThread = told(thread, 1);
+		expect(inThread.threads.get(threadKey("c", 1))?.missing).toBe(9);
+		expect(missing(inThread)).toBeUndefined();
+	});
+
+	it("are gone once the host removed everything up to there", () => {
+		const held = read(workspace(), "latest", 4);
+		const purged = (through: number) =>
+			missing(applyWatched(held, watched([{ event: "purged", conversation: "c", through }])));
+		expect(purged(3)).toBe(4);
+		expect(purged(4)).toBeUndefined();
+	});
+});
+
 describe("withReadMark", () => {
 	it("clears what was read, and never moves a mark back", () => {
 		const behind = applyWatched(workspace(), watched([{ event: "posted", message: message(3, { mentions: ["mina"] }) }, { event: "posted", message: message(4) }]));

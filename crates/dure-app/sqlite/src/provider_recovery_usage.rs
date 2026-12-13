@@ -6,11 +6,13 @@ use dure_app::{
 use sqlx::{AssertSqlSafe, Row, SqliteConnection};
 
 use crate::error::map_sqlx;
+use crate::provider_credential_profiles::{RegisteredAccounts, RegisteredLogin};
 
-/// One row per login. `observed_at_ms` is the latest usage reading;
-/// `reported_at_ms` when an Agent last hit the login's limit, and
+/// One row per account ID and generation. `observed_at_ms` is the latest usage
+/// reading; `reported_at_ms` when an Agent last hit the login's limit, and
 /// `signed_out_at_ms` when an Agent last found it signed out. A reading newer
-/// than either report supersedes it.
+/// than either report supersedes it. All of it is about the login, so it is
+/// read through `LOGINS`.
 pub(crate) const CREATE_USAGE: &str = r#"
 CREATE TABLE IF NOT EXISTS provider_recovery_usage (
     provider_id TEXT NOT NULL,
@@ -60,14 +62,14 @@ pub(crate) async fn observe_on(
 pub(crate) async fn report_on(
     connection: &mut SqliteConnection,
     provider_id: &ProviderIdV1,
-    source: &AgentExecutionProfileV1,
+    source: &RegisteredLogin,
     cause: AccountRecoveryCauseV1,
     observed_at_ms: i64,
 ) -> Result<(), DomainStoreErrorV1> {
     let AgentExecutionProfileV1::CredentialReference {
         reference_id,
         credential_generation: Some(generation),
-    } = source
+    } = source.profile()
     else {
         return Ok(());
     };
@@ -92,6 +94,19 @@ pub(crate) async fn report_on(
     Ok(())
 }
 
+/// Each recorded account ID with what is known of its login. The IDs of one
+/// login share its generation, and an Agent's report can name another of them
+/// than the reading that supersedes it.
+const LOGINS: &str = "SELECT provider_id, reference_id, credential_generation, \
+    FIRST_VALUE(used_percent) OVER login AS used_percent, \
+    MAX(observed_at_ms) OVER login AS observed_at_ms, \
+    MAX(reported_at_ms) OVER login AS reported_at_ms, \
+    MAX(signed_out_at_ms) OVER login AS signed_out_at_ms \
+    FROM provider_recovery_usage \
+    WINDOW login AS (PARTITION BY provider_id, credential_generation \
+    ORDER BY observed_at_ms DESC \
+    ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)";
+
 /// A sign-out report stands until a usage reading at or after it, which only
 /// a signed-in login produces.
 const SIGNED_OUT: &str = "signed_out_at_ms IS NOT NULL AND (observed_at_ms IS NULL OR signed_out_at_ms >= observed_at_ms)";
@@ -103,7 +118,7 @@ pub(crate) async fn signed_out_on(
     provider_id: &ProviderIdV1,
 ) -> Result<Vec<ProviderRecoverySignedOutV1>, DomainStoreErrorV1> {
     let rows = sqlx::query(AssertSqlSafe(format!(
-        "SELECT reference_id, credential_generation, signed_out_at_ms FROM provider_recovery_usage \
+        "SELECT reference_id, credential_generation, signed_out_at_ms FROM ({LOGINS}) \
         WHERE provider_id = ?1 AND {SIGNED_OUT} ORDER BY reference_id, credential_generation"
     )))
     .bind(provider_id.as_str())
@@ -155,17 +170,13 @@ WHERE agents.provider_id = ?1
       = 'credential_reference'
 "#;
 
-/// The logins a provider's Agents ran on, as `RAN_LOGINS` reads them. Older
-/// records name an account without its credential generation.
-pub(crate) struct RanLogins(Vec<(String, Option<String>)>);
+/// The logins a provider's Agents ran on, as `RAN_LOGINS` reads them.
+pub(crate) struct RanLogins(Vec<RegisteredLogin>);
 
 impl RanLogins {
     /// Whether an Agent ran on `profile`'s login, by any ID registered for it.
     pub(crate) fn contains(&self, profile: &ProviderCredentialProfileV1) -> bool {
-        self.0.iter().any(|(reference_id, generation)| {
-            *reference_id == profile.reference_id
-                || generation.as_ref() == Some(&profile.credential_generation)
-        })
+        self.0.iter().any(|login| profile.is_login(login.profile()))
     }
 }
 
@@ -173,6 +184,7 @@ pub(crate) async fn ran_logins_on(
     connection: &mut SqliteConnection,
     provider_id: &ProviderIdV1,
 ) -> Result<RanLogins, DomainStoreErrorV1> {
+    let accounts = RegisteredAccounts::read_on(connection, provider_id).await?;
     let rows = sqlx::query(RAN_LOGINS)
         .bind(provider_id.as_str())
         .fetch_all(&mut *connection)
@@ -180,7 +192,12 @@ pub(crate) async fn ran_logins_on(
         .map_err(|error| map_sqlx("read_provider_recovery_agent_ran", error))?;
     Ok(RanLogins(
         rows.into_iter()
-            .map(|row| (row.get("reference_id"), row.get("credential_generation")))
+            .map(|row| {
+                accounts.login(&AgentExecutionProfileV1::CredentialReference {
+                    reference_id: row.get("reference_id"),
+                    credential_generation: row.get("credential_generation"),
+                })
+            })
             .collect(),
     ))
 }
@@ -243,14 +260,14 @@ impl OpenAccounts {
     /// source's own login, or one in `unusable`.
     pub(crate) fn usable_from(
         &self,
-        source: &AgentExecutionProfileV1,
+        source: &RegisteredLogin,
         unusable: &[ProviderCredentialProfileV1],
     ) -> UsableAccounts<'_> {
         UsableAccounts(
             self.0
                 .iter()
                 .filter(|(account, _)| {
-                    !account.is_login(source)
+                    !account.profile.is_login(source.profile())
                         && !unusable
                             .iter()
                             .any(|profile| same_login(profile, &account.profile))
@@ -270,11 +287,9 @@ pub(crate) async fn open_accounts_on(
     for account in accounts {
         let row = sqlx::query(AssertSqlSafe(format!(
             "SELECT used_percent, observed_at_ms, reported_at_ms, {SIGNED_OUT} AS signed_out \
-            FROM provider_recovery_usage \
-            WHERE provider_id = ?1 AND reference_id = ?2 AND credential_generation = ?3"
+            FROM ({LOGINS}) WHERE provider_id = ?1 AND credential_generation = ?2 LIMIT 1"
         )))
         .bind(account.profile.provider_id.as_str())
-        .bind(&account.profile.reference_id)
         .bind(&account.profile.credential_generation)
         .fetch_optional(&mut *connection)
         .await
@@ -312,7 +327,7 @@ pub(crate) async fn open_accounts_on(
 pub(crate) async fn select_on(
     connection: &mut SqliteConnection,
     accounts: &[ProviderRecoveryAccountV1],
-    source: &AgentExecutionProfileV1,
+    source: &RegisteredLogin,
     unusable: &[ProviderCredentialProfileV1],
     observed_at_ms: i64,
 ) -> Result<Option<ProviderRecoveryAccountV1>, DomainStoreErrorV1> {
@@ -375,10 +390,10 @@ mod tests {
         report_on(
             &mut connection,
             &provider_id,
-            &AgentExecutionProfileV1::CredentialReference {
+            &RegisteredAccounts::default().login(&AgentExecutionProfileV1::CredentialReference {
                 reference_id: "credential.account-a".into(),
                 credential_generation: Some("generation-a".into()),
-            },
+            }),
             AccountRecoveryCauseV1::SignedOut,
             200,
         )
@@ -412,9 +427,12 @@ mod tests {
             .unwrap();
         let mut connection = store.pool.acquire().await.unwrap();
         let provider_id = ProviderIdV1::new("claude").unwrap();
-        let login = |name: &str| AgentExecutionProfileV1::CredentialReference {
-            reference_id: format!("credential.{name}"),
-            credential_generation: Some(format!("generation-{name}")),
+        let registered = |profile| RegisteredAccounts::default().login(&profile);
+        let login = |name: &str| {
+            registered(AgentExecutionProfileV1::CredentialReference {
+                reference_id: format!("credential.{name}"),
+                credential_generation: Some(format!("generation-{name}")),
+            })
         };
         for (name, cause) in [
             ("out", AccountRecoveryCauseV1::SignedOut),
@@ -436,7 +454,7 @@ mod tests {
 
         let open = open_accounts_on(&mut connection, &pool, 300).await.unwrap();
 
-        let offered = |source: &AgentExecutionProfileV1, unusable: &[_]| {
+        let offered = |source: &RegisteredLogin, unusable: &[_]| {
             let UsableAccounts(accounts) = open.usable_from(source, unusable);
             accounts
                 .into_iter()
@@ -447,13 +465,13 @@ mod tests {
         assert_eq!(offered(&login("b"), &[]), ["a", "c"]);
         assert_eq!(offered(&login("elsewhere"), &[]), ["a", "b", "c"]);
         assert_eq!(
-            offered(&AgentExecutionProfileV1::ProviderDefault, &[]),
+            offered(&registered(AgentExecutionProfileV1::ProviderDefault), &[]),
             ["a", "b", "c"]
         );
-        let renamed = AgentExecutionProfileV1::CredentialReference {
+        let renamed = registered(AgentExecutionProfileV1::CredentialReference {
             reference_id: "credential.another-id".into(),
             credential_generation: Some("generation-c".into()),
-        };
+        });
         assert_eq!(offered(&renamed, &[]), ["a", "b"]);
         assert_eq!(offered(&login("a"), &[pool[2].profile.clone()]), ["c"]);
     }

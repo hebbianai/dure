@@ -23,6 +23,7 @@ use crate::agent_timeline::{
 };
 use crate::checkpoint_bindings::{AUTHORITY_COLUMNS, AUTHORITY_TABLES, authority_from_row};
 use crate::error::{corrupt_identifier, map_sqlx, serialization};
+use crate::provider_credential_profiles::{RegisteredAccounts, RegisteredLogin};
 use crate::provider_recovery_usage::{OpenAccounts, UsableAccounts};
 
 pub(crate) const CREATE_RECOVERIES: &str = r#"
@@ -317,13 +318,14 @@ async fn prepare_on(
     }
 }
 
-/// Each provider's active policy and the accounts its pool has open, read
-/// once for every Agent asked about. It speaks for the moment and the
-/// transaction it was first read in: a caller that changes what it says, such
-/// as by reporting a login's limit, starts another.
+/// Each provider's active policy, its registered accounts and those its pool
+/// has open, read once for every Agent asked about. It speaks for the moment
+/// and the transaction it was first read in: a caller that changes what it
+/// says, such as by reporting a login's limit, starts another.
 struct RecoveryPools {
     at_ms: i64,
     policies: HashMap<ProviderIdV1, Option<Arc<ProviderRecoveryPolicyV1>>>,
+    registered: HashMap<ProviderIdV1, RegisteredAccounts>,
     open: HashMap<ProviderIdV1, OpenAccounts>,
 }
 
@@ -332,6 +334,7 @@ impl RecoveryPools {
         Self {
             at_ms,
             policies: HashMap::new(),
+            registered: HashMap::new(),
             open: HashMap::new(),
         }
     }
@@ -350,6 +353,19 @@ impl RecoveryPools {
             .map(Arc::new);
         self.policies.insert(provider_id.clone(), policy.clone());
         Ok(policy)
+    }
+
+    async fn login_on(
+        &mut self,
+        connection: &mut SqliteConnection,
+        selection: &AgentRuntimeSelectionV1,
+    ) -> Result<RegisteredLogin, DomainStoreErrorV1> {
+        let accounts = match self.registered.entry(selection.provider_id.clone()) {
+            Entry::Occupied(read) => read.into_mut(),
+            Entry::Vacant(unread) => unread
+                .insert(RegisteredAccounts::read_on(connection, &selection.provider_id).await?),
+        };
+        Ok(accounts.login(&selection.execution_profile))
     }
 
     async fn open_accounts_on(
@@ -371,37 +387,23 @@ impl RecoveryPools {
     }
 }
 
-/// Why recovery keeps the Agent on `source` whatever accounts are free; see
+/// Why recovery keeps the Agent, whose stored execution profile is `stored`,
+/// on its account now, whatever accounts are free; see
 /// `AgentRecoveryHoldV1::kept`.
 async fn kept_on(
     connection: &mut SqliteConnection,
     agent_id: &AgentIdV1,
-    policy: Option<&ProviderRecoveryPolicyV1>,
-    source: &dure_app::AgentExecutionProfileV1,
+    provider_id: &ProviderIdV1,
+    stored: &dure_app::AgentExecutionProfileV1,
 ) -> Result<Option<AgentRecoveryHoldV1>, DomainStoreErrorV1> {
     let pin = crate::agent_recovery_pin::read_on(connection, agent_id).await?;
-    kept_with_on(connection, pin.as_ref(), policy, source).await
-}
-
-/// `kept_on` for an Agent whose choice was read already.
-async fn kept_with_on(
-    connection: &mut SqliteConnection,
-    pin: Option<&AgentRecoveryPinV1>,
-    policy: Option<&ProviderRecoveryPolicyV1>,
-    source: &dure_app::AgentExecutionProfileV1,
-) -> Result<Option<AgentRecoveryHoldV1>, DomainStoreErrorV1> {
-    let kept = AgentRecoveryHoldV1::kept(pin, policy, source);
-    let (Some(AgentRecoveryHoldV1::Unlisted), Some(policy)) = (kept, policy) else {
-        return Ok(kept);
-    };
-    // The list may name the login by another ID registered for it.
-    let login = crate::provider_credential_profiles::registered_login_on(
-        connection,
-        &policy.provider_id,
-        source,
-    )
-    .await?;
-    Ok(AgentRecoveryHoldV1::kept(pin, Some(policy), &login))
+    let policy = crate::provider_recovery::read_on(connection, provider_id).await?;
+    let login = RegisteredLogin::read_on(connection, provider_id, stored).await?;
+    Ok(AgentRecoveryHoldV1::kept(
+        pin.as_ref(),
+        policy.as_ref(),
+        login.profile(),
+    ))
 }
 
 /// The accounts an attempt may first move an Agent on `source` to, by usage
@@ -411,10 +413,10 @@ async fn first_targets_on<'a>(
     connection: &mut SqliteConnection,
     pools: &'a mut RecoveryPools,
     policy: &ProviderRecoveryPolicyV1,
-    source: &dure_app::AgentExecutionProfileV1,
+    source: &RegisteredLogin,
     pin: Option<&AgentRecoveryPinV1>,
 ) -> Result<(UsableAccounts<'a>, Option<AgentRecoveryHoldV1>), DomainStoreErrorV1> {
-    let kept = kept_with_on(connection, pin, Some(policy), source).await?;
+    let kept = AgentRecoveryHoldV1::kept(pin, Some(policy), source.profile());
     let targets = if policy.enabled && kept.is_none() {
         pools
             .open_accounts_on(connection, policy)
@@ -438,6 +440,8 @@ const RECOVERS: &str = "(json_extract(policies.record_json, '$.enabled') = 1 \
 /// only within it.
 struct NativeRecoveryScope {
     selection: AgentRuntimeSelectionV1,
+    /// The login the selection names.
+    login: RegisteredLogin,
     policy: Arc<ProviderRecoveryPolicyV1>,
     /// The person's choice for the Agent.
     pin: Option<AgentRecoveryPinV1>,
@@ -481,6 +485,7 @@ async fn native_scopes_on(
         let selection = selection_from_row(row)?;
         if let Some(policy) = pools.policy_on(connection, &selection.provider_id).await? {
             scopes.push(NativeRecoveryScope {
+                login: pools.login_on(connection, &selection).await?,
                 selection,
                 policy,
                 pin,
@@ -516,6 +521,7 @@ async fn prepare_native_on(
     let mut scope_pools = RecoveryPools::at(native.observed_at_ms);
     let Some(NativeRecoveryScope {
         selection,
+        login,
         policy,
         pin,
         terminal_epoch,
@@ -531,20 +537,14 @@ async fn prepare_native_on(
     crate::provider_recovery_usage::report_on(
         connection,
         &selection.provider_id,
-        &selection.execution_profile,
+        &login,
         cause,
         native.observed_at_ms,
     )
     .await?;
     let mut pools = RecoveryPools::at(observed_at_ms);
-    let (targets, kept) = first_targets_on(
-        connection,
-        &mut pools,
-        &policy,
-        &selection.execution_profile,
-        pin.as_ref(),
-    )
-    .await?;
+    let (targets, kept) =
+        first_targets_on(connection, &mut pools, &policy, &login, pin.as_ref()).await?;
     let target = targets.best_on(connection).await?;
     let mut record = AgentRecoveryAttemptV1::Native(Box::new(AgentNativeRecoveryRecordV1 {
         schema_version: 1,
@@ -648,24 +648,21 @@ async fn prepare_conversation_on(
         AND json_extract(original.body_json, '$.type') = 'goal_continuation')")
         .bind(source.interaction_session_id.as_str()).bind(failure.item_id.as_str())
         .fetch_one(&mut *connection).await.map_err(|error| map_sqlx("read_recovery_input_origin", error))?;
+    let login =
+        RegisteredLogin::read_on(connection, &source.provider_id, &source.execution_profile)
+            .await?;
     crate::provider_recovery_usage::report_on(
         connection,
         &source.provider_id,
-        &source.execution_profile,
+        &login,
         cause,
         failure.created_at_ms,
     )
     .await?;
     let pin = crate::agent_recovery_pin::read_on(connection, agent_id).await?;
     let mut pools = RecoveryPools::at(observed_at_ms);
-    let (targets, kept) = first_targets_on(
-        connection,
-        &mut pools,
-        &policy,
-        &source.execution_profile,
-        pin.as_ref(),
-    )
-    .await?;
+    let (targets, kept) =
+        first_targets_on(connection, &mut pools, &policy, &login, pin.as_ref()).await?;
     let target = targets.best_on(connection).await?;
     let goal = crate::agent_goals::read_on(connection, agent_id).await?;
     if is_goal_continuation
@@ -826,10 +823,13 @@ async fn reselect_on(
     let mut attempt = read_on(connection, attempt_id)
         .await?
         .ok_or_else(|| not_found(attempt_id))?;
-    let source = attempt.source_execution_profile().clone();
     let provider_id = attempt.provider_id().clone();
+    let login =
+        RegisteredLogin::read_on(connection, &provider_id, attempt.source_execution_profile())
+            .await?;
     let policy = crate::provider_recovery::read_on(connection, &provider_id).await?;
-    let kept_now = kept_on(connection, attempt.agent_id(), policy.as_ref(), &source).await?;
+    let pin = crate::agent_recovery_pin::read_on(connection, attempt.agent_id()).await?;
+    let kept_now = AgentRecoveryHoldV1::kept(pin.as_ref(), policy.as_ref(), login.profile());
     let (target, unusable_targets, other_organization_targets, pinned, unlisted, stopped, started) =
         match &mut attempt {
             AgentRecoveryAttemptV1::Conversation(record) => (
@@ -884,7 +884,7 @@ async fn reselect_on(
             crate::provider_recovery_usage::select_on(
                 connection,
                 &policy.accounts,
-                &source,
+                &login,
                 &skipped,
                 observed_at_ms,
             )
@@ -1010,7 +1010,7 @@ async fn signed_out_switches_on(
             connection,
             &mut pools,
             &scope.policy,
-            &scope.selection.execution_profile,
+            &scope.login,
             scope.pin.as_ref(),
         )
         .await?;
@@ -1127,21 +1127,24 @@ impl AgentRecoveryStore for SqliteDomainStore {
                 .acquire()
                 .await
                 .map_err(|error| map_sqlx("read_agent_recovery_kept", error))?;
-            // A planned Agent has no account yet, so only a pin keeps it.
-            let selection =
-                crate::agent_runtime_transition::selection_on(&mut connection, agent_id).await?;
-            let policy = match &selection {
-                Some(selection) => {
-                    crate::provider_recovery::read_on(&mut connection, &selection.provider_id)
-                        .await?
-                }
-                None => None,
+            let Some(selection) =
+                crate::agent_runtime_transition::selection_on(&mut connection, agent_id).await?
+            else {
+                // A planned Agent has no account yet, so only a pin keeps it.
+                let pin = crate::agent_recovery_pin::read_on(&mut connection, agent_id).await?;
+                return Ok(AgentRecoveryHoldV1::kept(
+                    pin.as_ref(),
+                    None,
+                    &dure_app::AgentExecutionProfileV1::ProviderDefault,
+                ));
             };
-            let source = selection.map_or(
-                dure_app::AgentExecutionProfileV1::ProviderDefault,
-                |selection| selection.execution_profile,
-            );
-            kept_on(&mut connection, agent_id, policy.as_ref(), &source).await
+            kept_on(
+                &mut connection,
+                agent_id,
+                &selection.provider_id,
+                &selection.execution_profile,
+            )
+            .await
         })
     }
 
@@ -1163,12 +1166,10 @@ impl AgentRecoveryStore for SqliteDomainStore {
             {
                 return Ok(attempt.held());
             }
-            let policy =
-                crate::provider_recovery::read_on(&mut connection, attempt.provider_id()).await?;
             kept_on(
                 &mut connection,
                 attempt.agent_id(),
-                policy.as_ref(),
+                attempt.provider_id(),
                 attempt.source_execution_profile(),
             )
             .await
@@ -1528,19 +1529,18 @@ async fn kept_agents_on(
     .fetch_all(&mut *connection)
     .await
     .map_err(|error| map_sqlx("list_agent_recovery_kept", error))?;
-    let mut policies = BTreeMap::new();
+    let mut providers = BTreeMap::new();
     for row in rows {
         let selection = selection_from_row(row)?;
-        if !policies.contains_key(&selection.provider_id) {
-            let policy =
-                crate::provider_recovery::read_on(connection, &selection.provider_id).await?;
-            policies.insert(selection.provider_id.clone(), policy);
+        let provider_id = &selection.provider_id;
+        if !providers.contains_key(provider_id) {
+            let policy = crate::provider_recovery::read_on(connection, provider_id).await?;
+            let accounts = RegisteredAccounts::read_on(connection, provider_id).await?;
+            providers.insert(provider_id.clone(), (policy, accounts));
         }
-        let policy = policies[&selection.provider_id].as_ref();
-        if kept_with_on(connection, None, policy, &selection.execution_profile)
-            .await?
-            .is_some()
-        {
+        let (policy, accounts) = &providers[provider_id];
+        let login = accounts.login(&selection.execution_profile);
+        if AgentRecoveryHoldV1::kept(None, policy.as_ref(), login.profile()).is_some() {
             kept.push(selection.agent_id);
         }
     }

@@ -7,6 +7,7 @@ import {
 	render,
 	screen,
 	waitFor,
+	within,
 } from "@testing-library/react";
 import { useEffect } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -17,10 +18,12 @@ import { NATIVE_AGENT_PENDING_IDLE_GRACE_MS } from "@/lib/agents/chat/nativeAgen
 import { setNativeAgentView } from "@/lib/agents/chatHandoverRuntime";
 import type { AgentInputWhileWorking } from "@/lib/agents/providerInputWhileWorking";
 import { t } from "@/lib/i18n";
+import { dureBackendAnswers } from "@/lib/ipc/dureBackendAnswers";
 import {
 	normalizePersistedState,
 	persistedSlice,
 } from "@/lib/persistence/persistedAppState";
+import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import { useStore } from "@/store";
 import {
 	managedAgentFixture,
@@ -391,11 +394,14 @@ describe("Pro conversation view", () => {
 		expect(screen.queryByRole("textbox", { name: "Native prompt" })).toBeNull();
 		fireEvent.change(composer(), { target: { value: "draft prompt" } });
 
-		fireEvent.click(
-			screen.getByRole("button", {
-				name: t("agents.finalResponse.continueInTerminal"),
-			}),
-		);
+		// The composer's way to the terminal is an icon control, named for
+		// assistive technology and its tooltip.
+		const toTerminal = screen.getByRole("button", {
+			name: t("agents.finalResponse.continueInTerminal"),
+		});
+		expect(toTerminal.textContent).toBe("");
+		expect(toTerminal.getAttribute("type")).toBe("button");
+		fireEvent.click(toTerminal);
 		expect(
 			screen.getByRole("textbox", { name: "Native prompt" }),
 		).toHaveProperty("value", "unsent draft");
@@ -542,6 +548,119 @@ describe("Pro conversation view", () => {
 		expect(alert.textContent).toContain(t("agents.nativeChat.error.refused"));
 		expect(alert.textContent).toContain("hmux_agent_prompt_refused");
 		expect(composer().value).toBe("Try now");
+	});
+
+	describe("a send the backend failed", () => {
+		// What the app's backend coordinator answered while its CLI bootstrap
+		// kept failing (#1736).
+		const startupFailed = {
+			code: "backend_reconcile_cli_bootstrap_failed",
+			message:
+				"the local backend could not start; check the CLI installation and retry",
+		};
+		// Another request in this window gets the backend's answer, after
+		// the failure on screen.
+		const backendAnswers = async () => {
+			await act(() => new Promise((resolve) => setTimeout(resolve, 2)));
+			act(() => dureBackendAnswers.note("local"));
+		};
+		const failSend = async (text: string) => {
+			fireEvent.change(composer(), { target: { value: text } });
+			fireEvent.click(send());
+			return screen.findByRole("alert");
+		};
+		afterEach(() => {
+			useBackendCompatibilityStore.setState({ olderBackends: [] });
+		});
+
+		it("says when and why, offers Try again, and goes once the backend answers", async () => {
+			mocks.send
+				.mockRejectedValueOnce(startupFailed)
+				.mockRejectedValueOnce(startupFailed);
+			render(view());
+			showConversation();
+			await screen.findByText("First answer");
+			const alert = await failSend("Are you there?");
+			expect(alert.textContent).toContain(
+				t("agents.nativeChat.error.backendUnreachable"),
+			);
+			expect(alert.textContent).not.toContain("CLI installation");
+			// When it failed and its code, on a details line under the sentence.
+			const details = alert.querySelector("time")?.parentElement;
+			expect(details?.textContent).toContain(
+				"backend_reconcile_cli_bootstrap_failed",
+			);
+			expect(details?.textContent).not.toContain(
+				t("agents.nativeChat.error.backendUnreachable"),
+			);
+			expect(composer().value).toBe("Are you there?");
+
+			// Try again sends the kept draft again; the backend is still down.
+			fireEvent.click(
+				within(alert).getByRole("button", { name: t("common.retry") }),
+			);
+			await waitFor(() => expect(mocks.send).toHaveBeenCalledTimes(2));
+			expect(mocks.send).toHaveBeenLastCalledWith(
+				expect.objectContaining({ agentId: "agent-one" }),
+				"Are you there?",
+			);
+			await screen.findByRole("alert");
+
+			await backendAnswers();
+			await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+			expect(composer().value).toBe("Are you there?");
+		});
+
+		it("names an older backend and its fix, and stays until a send gets through", async () => {
+			act(() =>
+				useBackendCompatibilityStore.setState({
+					olderBackends: [
+						{ profileId: "local", version: "0.2.99", appVersion: "0.2.116" },
+					],
+				}),
+			);
+			mocks.send.mockRejectedValueOnce({
+				code: "backend_transport_capability_missing",
+				message: "the selected backend does not declare a required capability",
+			});
+			render(view());
+			showConversation();
+			await screen.findByText("First answer");
+			const alert = await failSend("Are you there?");
+			expect(alert.textContent).toContain(
+				t("agents.nativeChat.error.backendOlder", {
+					version: "0.2.99",
+					app: "0.2.116",
+					command: "dure backend activate",
+				}),
+			);
+			// It keeps answering what it can; that does not end it, nor does
+			// this window no longer knowing its release.
+			await backendAnswers();
+			act(() => useBackendCompatibilityStore.setState({ olderBackends: [] }));
+			await backendAnswers();
+			expect(screen.getByRole("alert")).toBe(alert);
+
+			// The current backend runs again: Try again sends it.
+			fireEvent.click(
+				within(alert).getByRole("button", { name: t("common.retry") }),
+			);
+			await screen.findByText(t("agents.nativeChat.reason.pending"));
+			expect(screen.queryByRole("alert")).toBeNull();
+		});
+
+		it("keeps a refusal until the next send, whatever the backend answers", async () => {
+			mocks.send.mockRejectedValueOnce({ code: "hmux_agent_prompt_refused" });
+			render(view());
+			showConversation();
+			await screen.findByText("First answer");
+			const alert = await failSend("Are you there?");
+			expect(
+				within(alert).queryByRole("button", { name: t("common.retry") }),
+			).toBeNull();
+			await backendAnswers();
+			expect(screen.getByRole("alert")).toBe(alert);
+		});
 	});
 
 	it("names a Host started before the update and offers the pane's rehost", async () => {
@@ -1168,11 +1287,15 @@ describe("Pro conversation view", () => {
 		// Said once: the composer neither repeats it nor offers the way again.
 		for (const repeated of [
 			"agents.nativeChat.reason.attention",
-			"agents.finalResponse.continueInTerminal",
 			"agents.chat.requestDetails",
 		]) {
 			expect(screen.queryByText(t(repeated))).toBeNull();
 		}
+		expect(
+			screen.queryByRole("button", {
+				name: t("agents.finalResponse.continueInTerminal"),
+			}),
+		).toBeNull();
 		expect(screen.queryByRole("alert")).toBeNull();
 		expect(screen.getByText("cargo test -p dure")).toBeTruthy();
 		for (const name of ["deny", "allow", "allowAlways"]) {

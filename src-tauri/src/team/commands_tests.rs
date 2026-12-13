@@ -2,6 +2,7 @@ use super::super::pending::{fresh_client_id, own_client_id};
 use dure_team::id::{PrincipalId, ResourceId};
 use serde_json::{json, Value};
 
+use super::super::client::quit;
 use super::super::keys::KeysError;
 use super::super::keystore::KeystoreError;
 use super::super::record::RecordError;
@@ -547,13 +548,18 @@ fn who_is_in_is_read_to_the_hosts_end_each_time_a_window_asks() {
     let mut organization = Organization::new();
     let host = TestHost::new(
         &organization.member.organizations,
-        [opens(1, page(&organization.log))],
+        [
+            opens(1, page(&organization.log)),
+            opens(2, page(&organization.log[1..])),
+        ],
     );
     let device = device(&organization, &host);
     let kept = organization.member.kept.clone();
     let asked = || {
-        people_now(&device, &kept).map(|people| {
-            let mut people: Vec<_> = people
+        people_now(&device, &kept).map(|told| {
+            assert_eq!(told.membership_conflict, Some(false));
+            let mut people: Vec<_> = told
+                .people
                 .into_iter()
                 .map(|person| (person.principal.as_str().to_owned(), person.name))
                 .collect();
@@ -569,7 +575,8 @@ fn who_is_in_is_read_to_the_hosts_end_each_time_a_window_asks() {
     let read = organization.log.len();
     let mina = *organization.owner.1.device();
     organization.certify("prn-mina", mina, "organization.member", "mina");
-    host.then(opens(2, page(&organization.log[read..])));
+    host.then(opens(3, page(&organization.log[read..])));
+    host.then(opens(4, page(&organization.log[read..])));
     let after = asked().unwrap();
     assert_eq!(after.len(), 3);
     let named = after.iter().find(|(id, _)| id == "prn-mina").unwrap();
@@ -578,8 +585,110 @@ fn who_is_in_is_read_to_the_hosts_end_each_time_a_window_asks() {
     // asks again.
     host.then(unreachable());
     assert_eq!(asked(), Err(TeamError::unreachable()));
-    host.then(opens(3, page(&[])));
+    host.then(opens(5, page(&[])));
+    host.then(opens(6, page(&organization.log[read..])));
     assert_eq!(asked().unwrap(), after);
+}
+
+/// A window is told when the host shows another membership than this app
+/// followed, and when it does no longer. A log that stops at an entry that
+/// does not hold shows neither, and is said to be neither.
+#[test]
+fn a_window_is_told_whether_the_host_shows_another_membership() {
+    let mut organization = Organization::new();
+    let mina = *organization.owner.1.device();
+    organization.certify("prn-mina", mina, "organization.member", "mina");
+    let whole = organization.log.clone();
+    organization.certify("prn-bob", mina, "organization.member", "bob");
+    let mut past = organization.log.clone();
+    past.push(organization.next(organization.removal_of("prn-bob", mina)));
+    let host = TestHost::new(&organization.member.organizations, []);
+    let mut hellos = 0;
+    // What the host serves to each question: what comes after the newest
+    // entry this app has, and, where that held, that entry itself; nothing
+    // more while it is `gone`.
+    let gone = std::cell::Cell::new(false);
+    let mut asked = |served: &[Value]| {
+        for page in served {
+            hellos += 1;
+            host.then(opens(hellos, page.clone()));
+        }
+        if gone.get() {
+            host.then(unreachable());
+        }
+        let asked = people_now(&device(&organization, &host), &organization.member.kept);
+        asked.map(|told| (told.people.len(), told.membership_conflict))
+    };
+    let (none, third) = (page(&[]), page(&whole[2..]));
+    assert_eq!(
+        asked(&[page(&whole), third.clone()]),
+        Ok((3, Some(false))),
+        "as it followed it"
+    );
+    assert_eq!(asked(&[none.clone(), third.clone()]), Ok((3, Some(false))));
+    // The app stays open and the host goes back to before Mina: it has
+    // nothing after her entry, nor her entry.
+    assert_eq!(asked(&[none.clone(), none.clone()]), Ok((3, Some(true))));
+    // It went on from there with another entry in that place.
+    assert_eq!(
+        asked(&[none.clone(), page(&whole[1..2])]),
+        Ok((3, Some(true)))
+    );
+    // It can't say now: nothing is told, and the window asks again.
+    gone.set(true);
+    assert_eq!(asked(std::slice::from_ref(&none)), Err(TeamError::unreachable()));
+    gone.set(false);
+    // It has the entry again.
+    assert_eq!(asked(&[none, third.clone()]), Ok((3, Some(false))));
+    // The app starts again while the host is back before Mina. Nobody is
+    // named by a log this process did not follow to its end, and the window
+    // is told why all the same.
+    quit(&organization.member.organizations);
+    assert_eq!(asked(&[page(&whole[..2])]), Ok((0, Some(true))));
+    quit(&organization.member.organizations);
+    assert_eq!(asked(&[page(&whole), third]), Ok((3, Some(false))));
+    // One past a gap is another history too.
+    assert_eq!(asked(&[page(&past[4..])]), Ok((3, Some(true))));
+}
+
+/// What a page's own read finds in conflict reaches every window that
+/// watches: the composer closes in all of them.
+#[test]
+fn a_conflict_one_page_reads_is_told_to_every_page_that_watches() {
+    let (_home, state) = state();
+    let organization = OrgId::new("org-harbor").unwrap();
+    let told: Arc<Mutex<Vec<(&str, String)>>> = Arc::default();
+    for window in ["main", "win-1-2"] {
+        let told = Arc::clone(&told);
+        let channel = Channel::new(move |body| {
+            let tauri::ipc::InvokeResponseBody::Json(news) = body else {
+                panic!("not json");
+            };
+            told.lock().unwrap().push((window, news));
+            Ok(())
+        });
+        state
+            .subscribe(&organization, window, channel, Instant::now())
+            .unwrap();
+    }
+    state.tell_conflicts(&organization, &[]);
+    assert!(told.lock().unwrap().is_empty());
+    let general = ShownConflict {
+        id: ResourceId::new("general").unwrap(),
+        told: None,
+    };
+    state.tell_conflicts(&organization, std::slice::from_ref(&general));
+    let told = told.lock().unwrap();
+    assert_eq!(told.len(), 2);
+    for (window, news) in told.iter() {
+        let news: Value = serde_json::from_str(news).unwrap();
+        assert_eq!(
+            news["conflicting"],
+            json!([{ "id": "general" }]),
+            "{window}"
+        );
+        assert_eq!(news["gap"], false);
+    }
 }
 
 /// Nobody is never an answer: a log that does not hold from its start names
@@ -952,6 +1061,7 @@ fn a_window_gets_no_signature_or_device_and_whose_word_each_message_is() {
             key_use: None,
             place_conflict: true,
             memory_broken: true,
+            missing: Some(7),
         },
         more: false,
         following: Some(true),
@@ -989,8 +1099,9 @@ fn a_window_gets_no_signature_or_device_and_whose_word_each_message_is() {
         }
     }
     assert_eq!(with["dropped"], 2);
-    assert_eq!(with["conflict"], true);
+    assert_eq!(with["membershipConflict"], true);
     assert_eq!(with["placeConflict"], true);
+    assert_eq!(with["missing"], 7);
     assert_eq!(with["memoryBroken"], true);
     // The place it was checked in, and the root its replies were checked
     // under.
@@ -1196,7 +1307,8 @@ fn a_watch_page_that_could_not_be_checked_is_an_empty_gap_and_the_watch_goes_on(
             more: true,
             dropped: 2,
             membership_conflict: false,
-            place_conflict: false,
+            conflicting: Vec::new(),
+            missing: Vec::new(),
             memory_broken: false,
         }]
     );
@@ -1269,20 +1381,32 @@ fn a_conversation_s_name_reaches_a_window_only_when_it_may_show() {
 /// so in the one it concerns.
 #[test]
 fn a_window_is_told_which_conversations_the_host_lists_otherwise() {
-    let listing = |conflicting: Vec<ResourceId>| {
+    use super::super::test_host::conversation;
+    let listing = |conflicting: Vec<Conflicting>| {
         serde_json::to_value(ShownAnswer::Conversations {
             items: Vec::new(),
             next: None,
             dropped: 0,
-            conflict: !conflicting.is_empty(),
-            conflicting,
+            conflicting: conflicting.into_iter().map(Into::into).collect(),
         })
         .unwrap()
     };
-    let general = ResourceId::new("general").unwrap();
+    // As the host lists it now, so that a window sees it change again; only
+    // its id where the host said nothing of it.
+    let general = conversation(dure_team::conversation::ConversationKind::Channel);
+    let id = general.id.clone();
+    let told = Conflicting {
+        id: id.clone(),
+        told: Some(general),
+    };
+    let untold = Conflicting { id, told: None };
     assert_eq!(
-        listing(vec![general])["with"],
-        json!({ "items": [], "conflict": true, "conflicting": ["general"] })
+        listing(vec![told, untold])["with"],
+        json!({ "items": [], "conflicting": [
+            { "id": "general",
+              "told": { "id": "general", "kind": "channel", "visibility": "open" } },
+            { "id": "general" },
+        ] })
     );
     assert_eq!(listing(Vec::new())["with"], json!({ "items": [] }));
 }
@@ -1332,9 +1456,15 @@ fn a_watch_page_s_conversation_reaches_a_window_with_only_a_name_it_may_show() {
     // The same id as another place: the app keeps what it held.
     let mut now_a_dm = conversation(dure_team::conversation::ConversationKind::Dm);
     now_a_dm.id = general.id.clone();
+    let shown_as_place = |conversation: &dure_team::conversation::Conversation| {
+        serde_json::to_value(shown_place(conversation.clone())).unwrap()
+    };
     let page = WatchedPage {
         gap: false,
-        events: vec![Event::Conversation(renamed), Event::Conversation(now_a_dm)],
+        events: vec![
+            Event::Conversation(renamed),
+            Event::Conversation(now_a_dm.clone()),
+        ],
         more: false,
         unread: 0,
     };
@@ -1355,7 +1485,11 @@ fn a_watch_page_s_conversation_reaches_a_window_with_only_a_name_it_may_show() {
         1,
         "{written}"
     );
-    assert_eq!(written[0]["placeConflict"], true);
+    assert_eq!(
+        written[0]["conflicting"],
+        json!([{ "id": "general",
+                 "told": shown_as_place(&now_a_dm) }])
+    );
     assert!(written[0].get("membershipConflict").is_none());
 }
 

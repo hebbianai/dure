@@ -177,6 +177,24 @@ describe("conversation credential profile IPC", () => {
 		).toEqual(titled);
 	});
 
+	it("shows the turns of both discovery reads in the sender's own words", async () => {
+		const read = (text: string) => [
+			{ id: "one", title: "Links", recentTurns: [{ role: "user", text }] },
+		];
+		invokeMock.mockResolvedValue(
+			read("[dure send · from lead] Check the links.\n\nThen the images."),
+		);
+		const shown = read("Check the links.\n\nThen the images.");
+		expect(await listProviderConversationRecords()).toEqual(shown);
+		expect(
+			await listRemoteProviderConversationRecords("host-1", {
+				host: "remote.test",
+				user: "agent",
+				port: 22,
+			}),
+		).toEqual(shown);
+	});
+
 	it("passes the selected local profile as one typed value", async () => {
 		await listConversations("/workspace", "codex", credentialProfile);
 

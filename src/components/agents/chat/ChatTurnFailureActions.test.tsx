@@ -12,8 +12,8 @@ import { AgentChatSurface } from "@/components/agents/chat/AgentChatSurface";
 import type { ChatTurnFailureRecovery } from "@/components/agents/chat/ChatTurnFailureActions";
 import type { AgentTimelineRowV1 } from "@/lib/agents/chat/agentConversationContract";
 import type { TurnFailureReason } from "@/lib/agents/chat/turnFailureReason";
-import { continuationTimeLabel } from "@/lib/agents/chat/turnFailureReason";
 import { currentLang, t } from "@/lib/i18n";
+import { clockTimeLabel } from "@/lib/ui/clockTime";
 import { useStore } from "@/store";
 import { chatComposerSessionFixture as session } from "@/test/chatComposerSessionFixture";
 
@@ -225,7 +225,7 @@ describe("a failed turn's actions", () => {
 		expect(
 			screen.getByText(
 				t("agents.chat.recovery.continuesAt", {
-					time: continuationTimeLabel(continuesAtMs, currentLang()),
+					time: clockTimeLabel(continuesAtMs, currentLang()),
 				}),
 			),
 		).toBeTruthy();
@@ -247,7 +247,7 @@ describe("a failed turn's actions", () => {
 		expect(actions?.textContent).toContain(
 			t("agents.chat.recovery.heldOtherOrganization", { account: "personal" }) +
 				t("agents.chat.recovery.continuesAt", {
-					time: continuationTimeLabel(continuesAtMs, currentLang()),
+					time: clockTimeLabel(continuesAtMs, currentLang()),
 				}),
 		);
 	});

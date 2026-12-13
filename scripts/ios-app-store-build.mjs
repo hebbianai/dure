@@ -7,6 +7,25 @@ import { scrubTauriEnvironment } from "./ios-device-dev.mjs";
 
 const repositoryRoot = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 
+/** What `run-with-build-storage.mjs` runs: the build in a storage class of its
+ * own, sized from a measured one (`lib/disk-space.mjs`). */
+export function iosAppStoreBuildArguments(extraArguments = []) {
+  return [
+    "ios-release",
+    "--",
+    "corepack",
+    "pnpm",
+    "--dir",
+    "mobile",
+    "tauri",
+    "ios",
+    "build",
+    "--export-method",
+    "app-store-connect",
+    ...extraArguments,
+  ];
+}
+
 /**
  * Archive a release build and export the App Store Connect IPA. A shell
  * inside the Dure desktop app inherits its Tauri variables, which would
@@ -17,18 +36,7 @@ export function runIosAppStoreBuild(extraArguments = process.argv.slice(2)) {
     process.execPath,
     [
       path.join(repositoryRoot, "scripts/run-with-build-storage.mjs"),
-      "mobile",
-      "--",
-      "corepack",
-      "pnpm",
-      "--dir",
-      "mobile",
-      "tauri",
-      "ios",
-      "build",
-      "--export-method",
-      "app-store-connect",
-      ...extraArguments,
+      ...iosAppStoreBuildArguments(extraArguments),
     ],
     { cwd: repositoryRoot, env: scrubTauriEnvironment(process.env), stdio: "inherit" },
   );

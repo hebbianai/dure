@@ -77,19 +77,22 @@ export class AppUpdateSession {
 			sourceRef: this.sourceRef,
 			revision: this.revision,
 			importance: "application",
-			title: t(
-				ready || restartOnly
-					? "platform.updater.readyToRestart"
-					: "platform.updater.updateAvailable",
-			),
-			description: t("platform.updater.versionReady", {
-				version: this.update.version,
-			}),
-			impact: t(
-				ready || restartOnly
-					? "platform.updater.restartImpact"
-					: "platform.updater.downloadImpact",
-			),
+			title: {
+				key:
+					ready || restartOnly
+						? "platform.updater.readyToRestart"
+						: "platform.updater.updateAvailable",
+			},
+			description: {
+				key: "platform.updater.versionReady",
+				vars: { version: this.update.version },
+			},
+			impact: {
+				key:
+					ready || restartOnly
+						? "platform.updater.restartImpact"
+						: "platform.updater.downloadImpact",
+			},
 			details: [
 				`${this.update.currentVersion} → ${this.update.version}`,
 				this.update.body?.trim(),
@@ -98,8 +101,8 @@ export class AppUpdateSession {
 				.join("\n\n"),
 			...(this.progress ? { progress: this.progress } : {}),
 			primaryAction: {
-				label: t(actionLabel),
-				progressLabel: t(this.progressLabel),
+				label: { key: actionLabel },
+				progressLabel: { key: this.progressLabel },
 				disabled: this.stage === "restart-requested",
 				completion: "retain",
 				run: this.action,
@@ -109,7 +112,7 @@ export class AppUpdateSession {
 
 	private report(key: string): void {
 		this.progressLabel = key;
-		this.progress = { label: t(key) };
+		this.progress = { label: { key } };
 		this.publish();
 	}
 
@@ -155,15 +158,15 @@ export class AppUpdateSession {
 					if (event.event === "Progress") firstChunk = false;
 					lastBucket = bucket;
 					this.progress = {
-						label: t(
-							knownTotal
+						label: {
+							key: knownTotal
 								? "platform.updater.downloadBytesTotal"
 								: "platform.updater.downloadBytes",
-							{
+							vars: {
 								downloaded: formatBytes(downloaded),
 								total: formatBytes(total ?? 0),
 							},
-						),
+						},
 						...(knownTotal && total !== undefined
 							? { percent: Math.floor((downloaded / total) * 100) }
 							: {}),
