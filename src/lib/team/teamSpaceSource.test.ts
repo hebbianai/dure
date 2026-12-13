@@ -201,6 +201,17 @@ describe("the team space's one answer", () => {
 		stop();
 	});
 
+	it("takes no refusal back for how it stood already", async () => {
+		// Off, and not saved: what is asked for again is to save it.
+		const { source, turn } = backend(OFF);
+		const stop = source.start();
+		await settled();
+		const refused = { taken: false, notice: { reason: "unreachable" } } as never;
+		turn.mockResolvedValueOnce(refused);
+		expect(await source.turn(false)).toEqual(refused);
+		stop();
+	});
+
 	it("asks again where it is looked at, once at a time", async () => {
 		const { source, read, says, reads, hold } = backend(undefined);
 		says({ offered: false, link: false, hosted: 0 });

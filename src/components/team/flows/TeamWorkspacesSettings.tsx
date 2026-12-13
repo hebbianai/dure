@@ -269,6 +269,8 @@ function TeamChatSwitch({
 }) {
 	const { busy, notice, run } = useFlowRequest();
 	const [pressed, setPressed] = useState(false);
+	/** What was asked for last. */
+	const [wanted, setWanted] = useState(on);
 	const toggle = useRef<HTMLButtonElement>(null);
 	const confirm = useRef<HTMLButtonElement>(null);
 	const again = useRef<HTMLButtonElement>(null);
@@ -292,7 +294,10 @@ function TeamChatSwitch({
 		const next = asking ? confirm.current : (again.current ?? toggle.current);
 		if (asking || document.activeElement?.contains(next)) next?.focus();
 	}, [asking, busy]);
-	const turn = (next: boolean) => void run(() => teamSpace.turn(next), () => setPressed(false));
+	const turn = (next: boolean) => {
+		setWanted(next);
+		void run(() => teamSpace.turn(next), () => setPressed(false));
+	};
 	const title = t("team.space.title");
 	const question =
 		reached.length > 0
@@ -340,8 +345,9 @@ function TeamChatSwitch({
 				)}
 			</FlatRow>
 			{notice && <TeamInlineNotice notice={notice} />}
-			{/* The switch shows off already: pressing it would turn it on. */}
-			{!on && notice?.reason === "hosting.switch_off" && (
+			{/* Refused, and the switch shows off already: pressing it would turn
+			    it on. */}
+			{!on && !wanted && notice && (
 				<Button
 					ref={again}
 					type="button"

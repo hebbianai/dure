@@ -144,6 +144,7 @@ export function createTeamSpaceSource(calls: TeamSpaceCalls): TeamSpaceSource {
 		},
 		look,
 		async turn(on) {
+			const stood = space?.link;
 			const outcome = await calls.turn(on);
 			// Taken, it stands so from now on, and the rest is read after it.
 			if (outcome.taken && space) says({ ...space, link: on });
@@ -157,8 +158,11 @@ export function createTeamSpaceSource(calls: TeamSpaceCalls): TeamSpaceSource {
 				waited = landing;
 				await waited;
 			}
-			// Only a reading does: news alone may be of an earlier turn.
-			const stands = known && space?.link === on && outcome.notice.reason !== "hosting.switch_off";
+			// Only a reading does: news alone may be of an earlier turn. And only
+			// where it stood otherwise: an off asked for again, to have it saved,
+			// was off before.
+			const stands =
+				known && stood !== on && space?.link === on && outcome.notice.reason !== "hosting.switch_off";
 			return stands ? { taken: true } : outcome;
 		},
 	};

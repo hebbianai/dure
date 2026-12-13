@@ -60,6 +60,8 @@ function computer(first: { on: boolean; joined?: boolean; hosts?: boolean }) {
 		hold: {} as Record<string, Promise<void> | undefined>,
 		/** Whether the backend can save what it is told. */
 		saves: true,
+		/** The backend can't be reached to turn it. */
+		unreachable: false,
 		/** The turn is done, and its answer never comes. */
 		answerLost: false,
 		/** How many times this device's records can't be read first. */
@@ -80,6 +82,7 @@ function computer(first: { on: boolean; joined?: boolean; hosts?: boolean }) {
 				return says;
 			case "hub_team_link":
 				state.turns.push(args?.on === true);
+				if (state.unreachable) throw { code: "team_unreachable" };
 				// Off is done also where it can't be saved; on is what was saved.
 				state.on = args?.on === true && state.saves;
 				tell();
@@ -379,10 +382,17 @@ describe("the switch in Settings", () => {
 		await press(document.activeElement);
 		await settled();
 		expect(document.activeElement).toBe(button(t("common.retry")));
+		// Also where it is refused for another reason.
+		here.unreachable = true;
+		await press(document.activeElement);
+		await settled();
+		expect(document.activeElement).toBe(button(t("common.retry")));
+		here.unreachable = false;
 		here.saves = true;
 		await press(document.activeElement);
 		await settled();
-		expect(here.turns).toEqual([false, false, false]);
+		expect(here.turns).toEqual([false, false, false, false]);
+		expect(button(t("common.retry"))).toBeNull();
 		expect(screen.queryByText(t("team.notice.hostingSwitchOff"))).toBeNull();
 		expect(document.activeElement).toBe(toggle());
 	});
