@@ -748,8 +748,12 @@ describe("the pinned pnpm in CI", () => {
       const checkout = job.steps?.find(
         (step) => step.uses?.startsWith("actions/checkout@") && !step.with?.path,
       );
-      if (!prepare || [undefined, "${{ github.sha }}"].includes(checkout.with?.ref)) continue;
-      expect(prepare, label).toContain("ci-prepare-pnpm.mjs || corepack enable");
+      if (!prepare) continue;
+      if (job.defaults?.run?.["working-directory"] === "source") {
+        expect(prepare, label).toContain("node ../scripts/ci-prepare-pnpm.mjs");
+      } else if (![undefined, "${{ github.sha }}"].includes(checkout.with?.ref)) {
+        expect(prepare, label).toContain("ci-prepare-pnpm.mjs || corepack enable");
+      }
     }
   });
 });

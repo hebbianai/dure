@@ -581,6 +581,7 @@ jobs:
         if: runner.environment != 'github-hosted'
         run: node ../scripts/release-host-lease.mjs hold --ttl-minutes 75
       - name: Enable the pinned package manager
+        if: runner.environment == 'github-hosted'
         run: node ../scripts/ci-prepare-pnpm.mjs
       - name: Install the pinned Tauri CLI
         run: corepack pnpm install --frozen-lockfile --ignore-scripts
