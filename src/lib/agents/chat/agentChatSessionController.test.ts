@@ -3218,6 +3218,111 @@ describe("AgentChatSessionController", () => {
 	});
 });
 
+describe("input whose sender keeps its own text", () => {
+	const conflict = () =>
+		new DureBackendRequestError(
+			"agent_conversation_conflict",
+			"agent_conversation_conflict",
+			{ kind: "operation", disposition: "stale_generation" },
+		);
+	async function started(fixture: ReturnType<typeof client>) {
+		const controller = new AgentChatSessionController({
+			agentId: "agent-1",
+			interactionSessionId: "interaction-1",
+			client: fixture.transport,
+		});
+		controller.start();
+		await settle();
+		return controller;
+	}
+	const startedInputs = (fixture: ReturnType<typeof client>) =>
+		vi
+			.mocked(fixture.transport.startTurn)
+			.mock.calls.map(([request]) => request.input);
+
+	it("reports a refused send once and lets the next send through", async () => {
+		const fixture = client();
+		vi.mocked(fixture.transport.startTurn).mockRejectedValueOnce(conflict());
+		const controller = await started(fixture);
+
+		await expect(controller.send("first", "sender")).rejects.toMatchObject({
+			code: "agent_conversation_conflict",
+		});
+		expect(controller.getSnapshot()).toMatchObject({
+			sending: false,
+			retryTurnAvailable: false,
+		});
+		expect(storedSubmissions.size).toBe(0);
+
+		await controller.send("second", "sender");
+		expect(startedInputs(fixture)).toEqual(["first", "second"]);
+	});
+
+	it("leaves nothing behind when the queue refuses it", async () => {
+		const fixture = client();
+		vi.mocked(fixture.transport.enqueueTurn).mockRejectedValueOnce(conflict());
+		const controller = await started(fixture);
+
+		await expect(
+			controller.steerOrQueue("first", "sender"),
+		).rejects.toMatchObject({ code: "agent_conversation_conflict" });
+		expect(controller.getSnapshot().retryTurnAvailable).toBe(false);
+		expect(storedSubmissions.size).toBe(0);
+
+		expect(await controller.steerOrQueue("second", "sender")).toBe("queued");
+		await controller.send("third", "sender");
+		expect(startedInputs(fixture)).toEqual(["third"]);
+	});
+
+	it("is not held back by a send the composer retains, which stays offered", async () => {
+		const fixture = client();
+		vi.mocked(fixture.transport.startTurn).mockRejectedValueOnce(
+			new Error("response lost"),
+		);
+		const controller = await started(fixture);
+		await expect(controller.send("from the composer")).rejects.toThrow(
+			"response lost",
+		);
+		expect(controller.getSnapshot().retryTurnAvailable).toBe(true);
+
+		await controller.send("from dure send", "sender");
+		expect(startedInputs(fixture)).toEqual([
+			"from the composer",
+			"from dure send",
+		]);
+		expect(controller.getSnapshot().retryTurnAvailable).toBe(true);
+		expect(storedSubmissions.size).toBe(1);
+		await expect(controller.send("composer again")).rejects.toThrow(
+			"agent_chat_turn_already_pending",
+		);
+	});
+
+	it("is not held back by a send retained before the app restarted", async () => {
+		const retained: AgentChatSubmission = {
+			agentId: "agent-1",
+			kind: "start",
+			routeAuthority: ROUTE_AUTHORITY,
+			request: {
+				schemaVersion: 1,
+				interactionSessionId: "interaction-1",
+				runtime: { runtimeGeneration: "runtime-1", providerEpoch: "query-1" },
+				turnId: "chat-turn-earlier",
+				clientMessageId: "chat-message-earlier",
+				input: "refused before the restart",
+				requestedAtMs: 1,
+			},
+		};
+		storedSubmissions.set(agentChatSubmissionKey(retained), retained);
+		const fixture = client();
+		const controller = await started(fixture);
+		expect(controller.getSnapshot().retryTurnAvailable).toBe(true);
+
+		await controller.send("reviewed", "sender");
+		expect(startedInputs(fixture)).toEqual(["reviewed"]);
+		expect(storedSubmissions.size).toBe(1);
+	});
+});
+
 describe("goal observation and writes", () => {
 	it("reobserves a teammate's goal through the conversation and does not replay a conflicting edit", async () => {
 		const fixture = client();
