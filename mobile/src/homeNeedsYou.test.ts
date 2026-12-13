@@ -355,6 +355,11 @@ describe("the Needs you section on home", () => {
 		const [one] = cardsOf([asks("one")]);
 		const failed = { attentionId: "attention-7", state: "failed", problem: "chat.approval.failed" } as const;
 		draw([asks("one"), asks("two")], { [needsYouKey(one)]: failed });
+		// What home's place across a render goes by (`homeScroll.ts`).
+		expect(
+			document.querySelector<HTMLElement>(".home__body .needs-you [data-request]")
+				?.dataset.request,
+		).toBe(needsYouKey(one));
 		expect(cards()).toEqual([
 			["one", t("chat.approval.failed")],
 			["two", undefined],

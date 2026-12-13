@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
-import { basename, dirname, join, normalize, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { HOSTED_MACOS_JOBS, RUST_JOB_SCOPES } from "../public-ci.mjs";
@@ -14,7 +14,7 @@ import {
   onlyMacCanCheck,
 } from "./pull-request-macos-checks.mjs";
 import { classifyChangedPaths } from "./push-gate-scope.mjs";
-import { declaredModules } from "./rust-module-conditions.mjs";
+import { declaredModules, moduleFiles } from "./rust-module-conditions.mjs";
 import { particularToWindows } from "./windows-installer-paths.mjs";
 
 const root = resolve(fileURLToPath(new URL("../..", import.meta.url)));
@@ -43,14 +43,13 @@ function filesWithModulesOnlyFor(only) {
     // folder of its name. #[path] is relative to the file itself.
     const beside = ["lib", "main", "mod"].includes(stem) || /\/(?:bin|examples|tests)$/.test(dirname(file));
     const folder = beside ? dirname(file) : join(dirname(file), stem);
-    for (const { name, inline, path, conditions } of declaredModules(read(file))) {
+    for (const module of declaredModules(read(file))) {
+      const { inline, conditions } = module;
       if (inline) {
         if (only.test(conditions)) containing.add(file);
         continue;
       }
-      const target = (path ? [join(dirname(file), path)] : [join(folder, `${name}.rs`), join(folder, name, "mod.rs")])
-        .map(normalize)
-        .find((candidate) => existsSync(join(root, candidate)));
+      const target = moduleFiles(module, dirname(file), folder).find((candidate) => existsSync(join(root, candidate)));
       if (target) declared.set(target, [...(declared.get(target) ?? []), { file, conditions }]);
     }
   }

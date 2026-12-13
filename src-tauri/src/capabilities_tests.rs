@@ -1,0 +1,132 @@
+//! Only the app's own pages may call the app, in every window it opens.
+//!
+//! Tauri takes a page for the app's own when it comes from the built frontend,
+//! from a scheme the app registers, or from the development server in a
+//! development build. It refuses any other page unless a capability names its
+//! address under `remote`. These tests fail once something here opens the app
+//! to another page, or once Tauri stops refusing. They do not see a
+//! configuration that is given to a single build on its command line.
+
+use serde_json::{json, Value};
+use tauri::Manager;
+
+use crate::full_window::test_support::{self, invoke, invoke_from, window};
+
+/// Every capability file of this build, whatever its name or format: the build
+/// script collects them here.
+const BUILT_CAPABILITIES: &str = include_str!(concat!(env!("OUT_DIR"), "/capabilities.json"));
+
+/// An app command. Tauri has no list of them, so it refuses by the page alone.
+#[tauri::command]
+fn app_command() {}
+
+#[test]
+fn no_capability_file_names_a_page_outside_the_app() {
+    let capabilities: serde_json::Map<String, Value> =
+        serde_json::from_str(BUILT_CAPABILITIES).unwrap();
+    assert!(capabilities.contains_key("default"), "{:?}", capabilities.keys());
+    for (name, capability) in &capabilities {
+        assert!(
+            capability.get("remote").is_none_or(Value::is_null),
+            "the capability {name:?} lets pages outside the app call it: {}",
+            capability["remote"]
+        );
+    }
+}
+
+#[test]
+fn no_configuration_opens_the_app_to_another_page() {
+    let mut configurations = 0;
+    for entry in std::fs::read_dir(env!("CARGO_MANIFEST_DIR")).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        if !(name.starts_with("tauri.") && name.ends_with(".json")) {
+            continue;
+        }
+        let configuration: Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(
+            configuration.pointer("/app/security/capabilities"),
+            None,
+            "{name}: capabilities belong in their own files, where these tests read them"
+        );
+        if let Some(frontend) = configuration.pointer("/build/frontendDist") {
+            assert!(
+                frontend.as_str().is_some_and(|path| !path.contains("://")),
+                "{name}: a site would be the app's own page: {frontend}"
+            );
+        }
+        configurations += 1;
+    }
+    assert!(configurations > 0);
+}
+
+#[test]
+fn no_code_opens_the_app_to_another_page() {
+    let mut schemes = Vec::new();
+    for (path, source) in test_support::sources() {
+        if path.ends_with(file!().rsplit(['/', '\\']).next().unwrap()) {
+            continue;
+        }
+        let name = path.display();
+        assert!(!source.contains("add_capability"), "{name} adds a capability");
+        for (at, _) in source.match_indices("generate_context!") {
+            let arguments = &source[at + "generate_context!".len()..];
+            assert!(
+                arguments.starts_with("()") || arguments.starts_with("(test = true)"),
+                "{name}: generate_context! may name capability files these tests do not read"
+            );
+        }
+        let registrations = source.matches("uri_scheme_protocol(").count();
+        schemes.extend(std::iter::repeat_n(name.to_string(), registrations));
+    }
+    // It serves one video or PDF, never a page (`presented_media.rs`).
+    assert_eq!(
+        schemes,
+        ["presented_media.rs"],
+        "Tauri takes a page from a registered scheme for the app's own"
+    );
+}
+
+#[test]
+fn a_page_outside_the_app_calls_nothing_from_any_window() {
+    let app = test_support::app(
+        tauri::test::mock_builder().invoke_handler(tauri::generate_handler![app_command]),
+    );
+    let mut pages = vec![app.get_webview_window("main").unwrap()];
+    for label in [
+        crate::design_mode::DESIGN_MODE_WINDOW_LABEL,
+        "win-1751234567890-0",
+        "win-popout-desk-a",
+        "win-session-agent-a",
+        "win-diff-agent-a",
+        "win-presentation",
+        "desktop-hmux-qa-run-a",
+    ] {
+        pages.push(window(&app, label));
+    }
+    for page in &pages {
+        let label = page.label();
+        assert_eq!(invoke(page, "app_command", json!({})), Ok(()), "{label}");
+        for url in [
+            "https://example.com/",
+            "http://localhost:3000/",
+            "http://127.0.0.1:8080/",
+            "https://tauri.localhost.example.com/",
+            "file:///tmp/page.html",
+            "about:srcdoc",
+        ] {
+            for command in [
+                "app_command",
+                "plugin:team|workspaces",
+                "plugin:webview|create_webview_window",
+                "plugin:clipboard-manager|read_text",
+                "plugin:event|listen",
+            ] {
+                let refused = invoke_from(page, url, command, json!({}))
+                    .expect_err(&format!("{command} from {url} in {label}"));
+                assert!(refused.contains("not allowed"), "{command}: {refused}");
+            }
+        }
+    }
+}

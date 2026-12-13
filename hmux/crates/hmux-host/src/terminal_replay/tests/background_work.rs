@@ -1,3 +1,4 @@
+use super::super::terminal_dialog::TERMINAL_DIALOG_GRACE;
 use super::*;
 use crate::local_protocol::{AgentStartupGate, AgentStateReportCausality, AgentTurnFailure};
 
@@ -398,5 +399,57 @@ fn an_unread_prompt_leaves_completions_as_they_were() {
     assert_eq!(
         replay.agent_runtime_state().unwrap().turn_completed_count,
         1
+    );
+}
+
+/// A turn left work running or scheduled, and a later one stopped at the
+/// sign-in. Signing in moves past that gate without a turn's end, so the
+/// work the earlier turn left stands: the session is busy, and once the
+/// person closed the confirmation its prompt takes input (#1714).
+#[test]
+fn signing_in_leaves_the_work_an_earlier_turn_left() {
+    let (mut replay, _) = provider_ready_for_agent_prompt();
+    let now = Instant::now();
+    let mut signed_out = report(4, AgentRuntimeActivity::Waiting, false);
+    signed_out.attention = AgentRuntimeAttention::InputRequired;
+    signed_out.startup_gate = Some(AgentStartupGate::Login);
+    let mut signed_in = report(5, AgentRuntimeActivity::Waiting, false);
+    signed_in.resolved_startup_gate = Some(AgentStartupGate::Login);
+    for mut reported in [
+        report(1, AgentRuntimeActivity::Working, false),
+        report(2, AgentRuntimeActivity::Waiting, true),
+        report(3, AgentRuntimeActivity::Working, false),
+        signed_out,
+        signed_in,
+    ] {
+        if reported.activity == AgentRuntimeActivity::Waiting && !reported.background_work {
+            reported.working_ttl_ms = None;
+        }
+        replay.apply_agent_state_report_at(reported, now).unwrap();
+    }
+    assert_eq!(replay.agent_startup_gate(), None);
+    assert!(!replay.is_semantically_quiescent());
+
+    replay
+        .record_controller_submit(SubmitWrite::OrdinaryEnter, ProgramStatusRead::Settled)
+        .unwrap();
+    let answered = Instant::now();
+    replay.expire_agent_runtime_state(answered).unwrap();
+    replay
+        .expire_agent_runtime_state(answered + TERMINAL_DIALOG_GRACE)
+        .unwrap();
+    let state = replay.agent_runtime_state().unwrap();
+    assert_eq!(
+        (state.activity, state.attention, state.background_work),
+        (
+            AgentRuntimeActivity::Working,
+            AgentRuntimeAttention::None,
+            true
+        )
+    );
+    assert!(!replay.is_semantically_quiescent());
+    assert_eq!(
+        replay.agent_prompt_admission(&existing_conversation_prompt_target()),
+        AgentPromptAdmission::Eligible
     );
 }

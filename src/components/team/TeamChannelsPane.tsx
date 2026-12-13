@@ -12,6 +12,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { IconButton } from "@/components/ui/icon-button";
 import { Input } from "@/components/ui/input";
+import { TeamName } from "@/components/team/TeamName";
 import { TeamInlineNotice } from "@/components/team/TeamNotice";
 import { t } from "@/lib/i18n";
 import {
@@ -108,7 +109,7 @@ function ConversationRow({
 				<Glyph aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
 			)}
 			<span className="min-w-0 flex-1 truncate">
-				{conversationTitle(snapshot, conversation)}
+				<TeamName name={conversationTitle(snapshot, conversation)} />
 				{unread > 0 && <span className="sr-only">, {t("team.sidebar.unread")}</span>}
 			</span>
 			{mentions > 0 && (
@@ -294,8 +295,8 @@ export function TeamChannelsPane({
 	const may = organizationControls(organization?.granted ?? []);
 	const { channels, dms } = useMemo(() => {
 		const byTitle = (a: TeamListedConversation, b: TeamListedConversation) =>
-			conversationTitle(snapshot, a.conversation).localeCompare(
-				conversationTitle(snapshot, b.conversation),
+			(conversationTitle(snapshot, a.conversation) ?? "").localeCompare(
+				conversationTitle(snapshot, b.conversation) ?? "",
 			);
 		return {
 			channels: listed.filter((each) => each.conversation.kind === "channel").sort(byTitle),

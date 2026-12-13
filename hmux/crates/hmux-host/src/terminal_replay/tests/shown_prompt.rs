@@ -4,10 +4,11 @@
 //! PermissionRequest hooks, keeps it while any prompt waits, names what it
 //! asks unless that is long, and reports no answer: not the person's, not
 //! their own hook's (#1595, #1609).
+use super::super::held_prompts::HELD_PROMPTS_GRACE;
 use super::*;
 use crate::local_protocol::{
     AgentApprovalChoice, AgentApprovalDialog, AgentApprovalDialogDrawing, AgentApprovalRequest,
-    AgentStartupGate, AgentStateReportCausality,
+    AgentInputReason, AgentStartupGate, AgentStateReportCausality,
 };
 use base64::Engine as _;
 
@@ -666,54 +667,78 @@ fn an_approval_stands_while_the_program_shows_its_dialog() {
     }
 }
 
-/// The program comes to `idle` with no turn to report: the person denied the
-/// request, their hook denied it and interrupted the turn, or an Escape
-/// interrupted the approved tool, before or after the report arrived. The
+type Step = fn(&mut TerminalReplay);
+
+/// The program shows the dialog of command 2.
+fn shows_its_dialog(replay: &mut TerminalReplay) {
+    replay.ingest_output(&dialog_of(2)).unwrap();
+}
+
+/// The program works, as on the approved tool.
+fn works(replay: &mut TerminalReplay) {
+    replay.ingest_output(WORKING).unwrap();
+}
+
+/// The program is back at its prompt. The approved tool may have run for
+/// long.
+fn idles(replay: &mut TerminalReplay) {
+    let later = Instant::now() + Duration::from_secs(60);
+    replay.ingest_output_at(IDLE, later).unwrap();
+}
+
+/// The provider asks to run command 2, in its next event.
+fn reports_the_request(replay: &mut TerminalReplay) {
+    let sequence = replay.report_causality.as_ref().unwrap().sequence + 1;
+    ask_as(replay, sequence, 2);
+}
+
+/// How a request of the turn ends with no turn to report: the person denied
+/// it, their hook denied it and interrupted the turn, or an Escape
+/// interrupted the approved tool, before or after the report arrived.
+const INTERRUPTED: [(&str, &[Step]); 9] = [
+    (
+        "denied with Escape",
+        &[shows_its_dialog, reports_the_request, escape, idles],
+    ),
+    (
+        "denied by their hook",
+        &[shows_its_dialog, reports_the_request, idles],
+    ),
+    (
+        "denied before its report",
+        &[shows_its_dialog, escape, idles, reports_the_request],
+    ),
+    (
+        "denied as its report came",
+        &[shows_its_dialog, escape, reports_the_request, idles],
+    ),
+    (
+        "denied before the Host read its dialog",
+        &[escape, shows_its_dialog, reports_the_request, idles],
+    ),
+    (
+        "the tool interrupted",
+        &[shows_its_dialog, reports_the_request, works, escape, idles],
+    ),
+    (
+        "the tool interrupted, the report after the dialog",
+        &[shows_its_dialog, works, reports_the_request, escape, idles],
+    ),
+    (
+        "the tool interrupted, the report after the key",
+        &[shows_its_dialog, works, escape, reports_the_request, idles],
+    ),
+    (
+        "the tool interrupted, the report last",
+        &[shows_its_dialog, works, escape, idles, reports_the_request],
+    ),
+];
+
+/// The program comes to `idle` with no turn to report (`INTERRUPTED`). The
 /// provider waits, no turn is counted, and a sender's prompt is admitted.
 #[test]
 fn a_program_back_at_its_prompt_leaves_a_provider_that_waits() {
-    type Step = fn(&mut TerminalReplay);
-    let blocked: Step = |replay| drop(replay.ingest_output(&dialog_of(2)).unwrap());
-    let works: Step = |replay| drop(replay.ingest_output(WORKING).unwrap());
-    // The approved tool may have run for long.
-    let idles: Step = |replay| {
-        let later = Instant::now() + Duration::from_secs(60);
-        drop(replay.ingest_output_at(IDLE, later).unwrap());
-    };
-    let reported: Step = |replay| ask(replay, 2);
-    let cases: [(&str, &[Step]); 9] = [
-        ("denied with Escape", &[blocked, reported, escape, idles]),
-        ("denied by their hook", &[blocked, reported, idles]),
-        (
-            "denied before its report",
-            &[blocked, escape, idles, reported],
-        ),
-        (
-            "denied as its report came",
-            &[blocked, escape, reported, idles],
-        ),
-        (
-            "denied before the Host read its dialog",
-            &[escape, blocked, reported, idles],
-        ),
-        (
-            "the tool interrupted",
-            &[blocked, reported, works, escape, idles],
-        ),
-        (
-            "the tool interrupted, the report after the dialog",
-            &[blocked, works, reported, escape, idles],
-        ),
-        (
-            "the tool interrupted, the report after the key",
-            &[blocked, works, escape, reported, idles],
-        ),
-        (
-            "the tool interrupted, the report last",
-            &[blocked, works, escape, idles, reported],
-        ),
-    ];
-    for (case, steps) in cases {
+    for (case, steps) in INTERRUPTED {
         let mut replay = in_a_turn();
         for step in steps {
             step(&mut replay);
@@ -725,6 +750,44 @@ fn a_program_back_at_its_prompt_leaves_a_provider_that_waits() {
             AgentPromptAdmission::Eligible,
             "{case}"
         );
+        assert!(replay.is_semantically_quiescent(), "{case}");
+    }
+}
+
+/// The last turn ended beside work it left: cron jobs, a wakeup, a shell. A
+/// job fires a turn, or the person sends one, and it ends with no turn to
+/// report (`INTERRUPTED`). Claude Code 2.1.346 keeps that work through the
+/// interrupt and runs no hook for it (#1714), so the provider is back where
+/// that work left it: its prompt takes input, and the session is busy. Only
+/// the end of a later turn says what is left.
+#[test]
+fn an_interrupted_turn_leaves_the_work_an_earlier_turn_left() {
+    for (case, steps) in INTERRUPTED {
+        let mut replay = with_background_work();
+        replay
+            .apply_agent_state_report(event(4, working()))
+            .unwrap();
+        assert!(!replay.agent_runtime_state().unwrap().background_work);
+        for step in steps {
+            step(&mut replay);
+        }
+        assert_asks_nothing(&replay, AgentRuntimeActivity::Working, case);
+        assert!(
+            replay.agent_runtime_state().unwrap().background_work,
+            "{case}"
+        );
+        assert!(!replay.has_interrupt_request(), "{case}");
+        assert_eq!(admission(&replay), AgentPromptAdmission::Eligible, "{case}");
+        assert!(!replay.is_semantically_quiescent(), "{case}");
+
+        // The next turn's end says that nothing is left.
+        replay
+            .apply_agent_state_report(event(6, working()))
+            .unwrap();
+        stop(&mut replay, 7);
+        let ended = replay.agent_runtime_state().unwrap();
+        assert_eq!(ended.activity, AgentRuntimeActivity::Waiting, "{case}");
+        assert!(replay.is_semantically_quiescent(), "{case}");
     }
 }
 
@@ -808,6 +871,103 @@ fn work_that_goes_on_after_an_answer_is_not_only_scheduled() {
         assert!(!state.scheduled_only, "{case}: {state:?}");
         assert!(!replay.is_scheduled_work_stop_boundary(), "{case}");
     }
+}
+
+/// A turn's end that says nothing is left counts as soon as it arrives,
+/// though the next turn's begin supersedes it before it settles: an
+/// interrupted turn after it leaves a provider that waits.
+#[test]
+fn a_superseded_turn_end_leaves_nothing_behind() {
+    let mut replay = with_background_work();
+    replay
+        .apply_agent_state_report(event(4, working()))
+        .unwrap();
+    let mut ends = state_report(
+        AgentRuntimeActivity::Waiting,
+        AgentRuntimeAttention::None,
+        true,
+    );
+    ends.turn_completion_id = Some("turn-1".into());
+    replay.apply_agent_state_report(event(5, ends)).unwrap();
+    replay
+        .apply_agent_state_report(event(6, working()))
+        .unwrap();
+    let (case, steps) = INTERRUPTED[0];
+    for step in steps {
+        step(&mut replay);
+    }
+    assert_asks_nothing(&replay, AgentRuntimeActivity::Waiting, case);
+    assert!(!replay.agent_runtime_state().unwrap().background_work);
+    assert!(replay.is_semantically_quiescent());
+}
+
+/// After such an interrupted turn, the person's unsent text holds a
+/// sender's messages at a prompt that would take them, so once their grace
+/// is up they wait on the person, as at a waiting prompt.
+#[test]
+fn messages_held_after_an_interrupted_turn_wait_on_the_person() {
+    let mut replay = with_background_work();
+    replay
+        .apply_agent_state_report(event(4, working()))
+        .unwrap();
+    for step in INTERRUPTED[0].1 {
+        step(&mut replay);
+    }
+    replay
+        .record_controller_draft_edit(
+            ControllerDraftEdit::inserted("xxxxx"),
+            ProgramStatusRead::Settled,
+        )
+        .unwrap();
+    replay
+        .hold_agent_prompt(AgentPromptKey::of(b"inbox message 1"), 1_000)
+        .unwrap();
+    let raised = replay
+        .expire_agent_runtime_state(Instant::now() + HELD_PROMPTS_GRACE)
+        .unwrap()
+        .expect("the grace is up");
+    assert_eq!(
+        (raised.attention, raised.input_reason),
+        (
+            AgentRuntimeAttention::InputRequired,
+            Some(AgentInputReason::HeldPrompts)
+        )
+    );
+    assert!(!replay.is_semantically_quiescent());
+}
+
+/// A turn's end that a later event overtook still names work that may run:
+/// hooks that overlap, such as a background agent's tool call beside the
+/// turn's Stop, can arrive in either order. So an interrupted turn after it
+/// leaves that work, as one after a Stop read in order does.
+#[test]
+fn an_overtaken_turn_end_still_leaves_its_work() {
+    let mut replay = in_a_turn();
+    let mut agents_call = working();
+    agents_call.background_work = true;
+    replay
+        .apply_agent_state_report(event(3, agents_call))
+        .unwrap();
+    let mut stopped = state_report(
+        AgentRuntimeActivity::Waiting,
+        AgentRuntimeAttention::None,
+        false,
+    );
+    stopped.background_work = true;
+    assert_eq!(
+        replay.apply_agent_state_report(event(2, stopped)).unwrap(),
+        AgentStateReportFold::NoOp
+    );
+    replay
+        .apply_agent_state_report(event(4, working()))
+        .unwrap();
+    let (case, steps) = INTERRUPTED[0];
+    for step in steps {
+        step(&mut replay);
+    }
+    assert_asks_nothing(&replay, AgentRuntimeActivity::Working, case);
+    assert!(replay.agent_runtime_state().unwrap().background_work);
+    assert!(!replay.is_semantically_quiescent());
 }
 
 /// A program that reports no status shows the Host no dialog: the request is
