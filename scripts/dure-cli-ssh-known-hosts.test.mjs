@@ -36,22 +36,28 @@ describe("known_hosts names and lines", () => {
   });
 
   it("files each line under one name and keeps its marker, key and comment", () => {
+    const found = [
+      `vm-trust ssh-ed25519 ${KEY} accepted  by ssh`,
+      `|1|c2FsdA==|aGFzaA== ssh-ed25519 ${KEY}`,
+      `@revoked vm-trust,*.corp ssh-ed25519 ${OTHER_KEY}`,
+    ];
     expect(
-      fileKnownHostsLinesUnder(
-        [
-          `vm-trust ssh-ed25519 ${KEY} accepted  by ssh`,
-          `|1|c2FsdA==|aGFzaA== ssh-ed25519 ${KEY}`,
-          `@revoked vm-trust,*.corp ssh-ed25519 ${OTHER_KEY}`,
-          `@cert-authority *.corp ssh-ed25519 ${OTHER_KEY} ca`,
-        ],
-        "[10.0.0.5]:2222",
-      ),
+      fileKnownHostsLinesUnder(found, { from: "vm-trust", to: "[10.0.0.5]:2222" }),
     ).toEqual([
       `[10.0.0.5]:2222 ssh-ed25519 ${KEY} accepted by ssh`,
       `[10.0.0.5]:2222 ssh-ed25519 ${KEY}`,
       `@revoked [10.0.0.5]:2222 ssh-ed25519 ${OTHER_KEY}`,
-      `@cert-authority [10.0.0.5]:2222 ssh-ed25519 ${OTHER_KEY} ca`,
     ]);
+  });
+
+  it("keeps a certificate authority only under the name its certificates were checked against", () => {
+    const authority = `@cert-authority *.corp ssh-ed25519 ${OTHER_KEY} ca`;
+    expect(
+      fileKnownHostsLinesUnder([authority], { from: "vm.corp", to: "[10.0.0.5]:2222" }),
+    ).toEqual([]);
+    expect(
+      fileKnownHostsLinesUnder([authority], { from: "vm.corp", to: "vm.corp" }),
+    ).toEqual([`@cert-authority vm.corp ssh-ed25519 ${OTHER_KEY} ca`]);
   });
 
   it.skipIf(!sshKeygenAvailable)(

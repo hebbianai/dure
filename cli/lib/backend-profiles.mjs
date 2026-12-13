@@ -96,7 +96,8 @@ export const BACKEND_SETUP_GUIDE =
 /** What to do about a refusal. It follows the message and its detail, so the
  * reason is read first and the remedy last. */
 const NEXT_STEPS = Object.freeze({
-  backend_profiles_add_host_key_unknown: "Connect to it once with ssh, then retry",
+  backend_profiles_add_host_key_unknown:
+    "Add its key to known_hosts, usually by connecting to it once with ssh, then retry",
   backend_profiles_add_no_backend:
     "Start one there: on a Linux host, run `dure backend install` from this computer " +
     "with the same ID and --host, which installs this computer's release there and adds " +

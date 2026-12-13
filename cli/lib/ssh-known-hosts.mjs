@@ -24,13 +24,17 @@ export function readKnownHostsLines(name, file) {
   return output.split("\n").filter((line) => line && !line.startsWith("#"));
 }
 
-/** `lines` filed under `name` alone, each keeping its marker, key and comment.
- * Keys trusted under another name, such as a `HostKeyAlias`, then apply to a
- * connection that dials `name` with no SSH config, and to nothing else. */
-export function fileKnownHostsLinesUnder(lines, name) {
-  return lines.map((line) => {
+/** The lines found under the name `from`, filed under the name `to` alone,
+ * each keeping its marker, key and comment. Keys trusted under another name,
+ * such as a `HostKeyAlias`, then apply to a connection that dials `to` with no
+ * SSH config, and to nothing else. A certificate authority vouches only for
+ * the names its certificates list, which OpenSSH checks against the name it
+ * looks the key up under, so its lines are kept only under that same name. */
+export function fileKnownHostsLinesUnder(lines, { from, to }) {
+  return lines.flatMap((line) => {
     const fields = line.trim().split(/\s+/);
     const marker = fields[0].startsWith("@") ? [fields.shift()] : [];
-    return [...marker, name, ...fields.slice(1)].join(" ");
+    if (marker[0] === "@cert-authority" && from !== to) return [];
+    return [[...marker, to, ...fields.slice(1)].join(" ")];
   });
 }

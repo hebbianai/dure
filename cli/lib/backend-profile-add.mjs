@@ -111,13 +111,19 @@ function trustedKnownHosts(host, readKnownHostKeys) {
   const dialled = knownHostsName(host.host, host.port);
   const saved = typeof host.knownHostsName === "string" ? host.knownHostsName.trim() : "";
   const name = saved || dialled;
-  const lines = readKnownHostKeys(name);
-  if (lines.length === 0) {
+  const found = readKnownHostKeys(name);
+  const lines = fileKnownHostsLinesUnder(found, { from: name, to: dialled });
+  const trustsAKey = (candidates) =>
+    candidates.some((line) => !line.trimStart().startsWith("@revoked"));
+  if (!trustsAKey(lines)) {
     fail("backend_profiles_add_host_key_unknown", {
-      detail: `nothing is filed under ${name}`,
+      detail: trustsAKey(found)
+        ? `only a certificate authority is trusted under ${name}, and a profile ` +
+          `dialling ${dialled} needs the host's own key there`
+        : `no key is trusted under ${name}`,
     });
   }
-  return `${fileKnownHostsLinesUnder(lines, dialled).join("\n")}\n`;
+  return `${lines.join("\n")}\n`;
 }
 
 function profileAuth(profileId, host, homeDirectory) {

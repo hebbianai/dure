@@ -472,8 +472,43 @@ describe("dure profiles add", () => {
 
       expect(error.code).toBe("backend_profiles_add_host_key_unknown");
       expect(error.message).toBe(
-        "that SSH host's key is not in known_hosts: nothing is filed under vm-trust. " +
-          "Connect to it once with ssh, then retry",
+        "that SSH host's key is not in known_hosts: no key is trusted under vm-trust. " +
+          "Add its key to known_hosts, usually by connecting to it once with ssh, then retry",
+      );
+      expect(remote.calls).toHaveLength(0);
+    },
+  );
+
+  it.skipIf(!sshKeygenAvailable)(
+    "refuses a host trusted under its HostKeyAlias only through a certificate authority",
+    async () => {
+      const root = seededHome();
+      mkdirSync(join(root, ".ssh"), { mode: 0o700 });
+      // Its certificates name the alias, which the profile's ssh never checks.
+      writeFileSync(
+        join(root, ".ssh", "known_hosts"),
+        `@cert-authority *.example.test ssh-ed25519 ${ed25519PublicKey(4)}\n`,
+        { mode: 0o600 },
+      );
+      const remote = remoteHost();
+      const { readKnownHostKeys: _injected, ...deps } = dependencies(root, remote, {
+        homeDirectory: root,
+        lookupHost: async () => ({
+          ...HOST,
+          host: "10.0.0.5",
+          port: 2222,
+          knownHostsName: "vm.example.test",
+        }),
+      });
+
+      const error = await refusal(
+        addSshBackendProfile({ profileId: "vm-1", hostId: HOST.id }, deps),
+      );
+
+      expect(error.code).toBe("backend_profiles_add_host_key_unknown");
+      expect(error.message).toContain(
+        "only a certificate authority is trusted under vm.example.test, and a profile " +
+          "dialling [10.0.0.5]:2222 needs the host's own key there",
       );
       expect(remote.calls).toHaveLength(0);
     },
