@@ -1,16 +1,8 @@
 use super::*;
+use crate::test_environment::TestEnvironment;
 use hmux_client::LocalSessionCatalog;
 
 fn with_discovery_alias<T>(fixture: &Fixture, operation: impl FnOnce() -> T) -> T {
-    struct Restore(Option<std::ffi::OsString>);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            match self.0.take() {
-                Some(value) => std::env::set_var("HMUX_DISCOVERY_ROOT", value),
-                None => std::env::remove_var("HMUX_DISCOVERY_ROOT"),
-            }
-        }
-    }
     // Fixture::new proves the serial runner owns all roots before mutation.
     let actual = environment_path("HMUX_DISCOVERY_ROOT");
     let alias = fixture.checkout.parent().unwrap().join("discovery-alias");
@@ -18,8 +10,7 @@ fn with_discovery_alias<T>(fixture: &Fixture, operation: impl FnOnce() -> T) -> 
     let spelling = format!("{}//", alias.display());
     assert_ne!(Path::new(&spelling), actual);
     assert_eq!(Path::new(&spelling).canonicalize().unwrap(), actual);
-    let _restore = Restore(std::env::var_os("HMUX_DISCOVERY_ROOT"));
-    std::env::set_var("HMUX_DISCOVERY_ROOT", spelling);
+    let _environment = TestEnvironment::set([("HMUX_DISCOVERY_ROOT", spelling)]);
     operation()
 }
 

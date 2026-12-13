@@ -118,9 +118,9 @@ describe("release CI job evidence", () => {
     "Frontend checks (shard 2)",
     "Frontend checks (shard 3)",
     "Script checks (vitest)",
-    "Script checks (node scripts/qa/mobile-live.test.mjs)",
-    "Script checks (deadline scripts/dure-cli-wait.test.mjs)",
-    "Script checks (process scripts/run-dev-app.test.mjs)",
+    "Script checks (frontend authority)",
+    "Script checks (launch and processes)",
+    "Script checks (deadlines)",
     "Mobile web checks",
     "Shared protocol (ubuntu-24.04)",
     "Hmux checks",
@@ -168,8 +168,8 @@ describe("release CI job evidence", () => {
       "Frontend checks (shard 2) skipped",
     ]);
     expect(
-      ciEvidenceGaps(listing({ "Script checks (deadline scripts/dure-cli-wait.test.mjs)": "failure" })),
-    ).toEqual(["Script checks (deadline scripts/dure-cli-wait.test.mjs) failure"]);
+      ciEvidenceGaps(listing({ "Script checks (deadlines)": "failure" })),
+    ).toEqual(["Script checks (deadlines) failure"]);
     expect(ciEvidenceGaps(listing({ "Script checks (vitest)": null }))).toEqual([
       "Script checks (vitest) unfinished",
     ]);
@@ -207,7 +207,7 @@ describe("release CI job evidence", () => {
     expect(ids((name) => name === RELEASE_CI_REQUIRED_JOB)).toEqual(["public-repository"]);
     expect(RELEASE_CI_EVIDENCE_JOB_PREFIXES.map((prefix) => ids((name) => name.startsWith(prefix)))).toEqual([
       ["frontend"],
-      ["scripts-deadline", "scripts-node", "scripts-process", "scripts-vitest"],
+      ["scripts-grouped", "scripts-vitest"],
     ]);
   });
 });

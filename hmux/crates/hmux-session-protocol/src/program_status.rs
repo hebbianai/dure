@@ -10,10 +10,11 @@
 //! reports reach the Host's attention in two ways. A dialog the program keeps
 //! reporting open while no provider report raised an attention is published
 //! as `input_required` with the reason `terminal_dialog` until it closes. And
-//! they show that the provider's question or approval is over: key input
-//! closed its dialog and the program is `idle`, its turn ended with no dialog
-//! open, or, for a provider reported with `AgentStateReport::causality`, key
-//! input interrupted the program.
+//! they show whether the provider's question or approval still waits: for a
+//! provider reported with `AgentStateReport::causality` it waits while the
+//! program reports a dialog open; for any other it is over once key input
+//! closed its dialog and the program is `idle`. Either is over when its turn
+//! ended with no dialog open.
 use serde::{Deserialize, Serialize};
 use std::fmt;
 

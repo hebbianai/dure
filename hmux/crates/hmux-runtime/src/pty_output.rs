@@ -1,6 +1,8 @@
 use std::sync::MutexGuard;
 
 use hmux_host::terminal_replay::IngestedTerminalOutput;
+#[cfg(feature = "terminal-state-stream")]
+use hmux_host::terminal_replay::ProgramStatusRead;
 
 use super::*;
 
@@ -58,12 +60,13 @@ pub(super) fn output_loop(state: Arc<ServerState>) {
 }
 
 /// Applies the output readable at decision time before an input whose
-/// admission reads it. A program draws a dialog and then reports it (OSC 7501
-/// `blocked`), so a decision taken while those bytes still sit in the PTY
-/// would type into the dialog. Returns holding the PTY I/O lock once a read
+/// admission reads it. A program draws a dialog and reports it (OSC 7501
+/// `blocked`) in one go, so a decision taken while those bytes still sit in
+/// the PTY would type into the dialog. Returns holding the PTY I/O lock once a read
 /// finds nothing more, so the decision taken under it reads what the PTY had
-/// for it. A program that keeps writing is read `MAX_SETTLE_READS` times; the
-/// decision then misses what it wrote during the last read.
+/// for it (`Settled`). A program that keeps writing is read
+/// `MAX_SETTLE_READS` times; the decision then misses what it wrote during
+/// the last read (`Unsettled`).
 ///
 /// The caller holds the input frame, so what the reads leave to report goes
 /// to `reports`, which report once the caller lets the frame go; see
@@ -73,10 +76,10 @@ pub(super) fn settle_pty_output<'a>(
     state: &'a ServerState,
     mut pty_io: MutexGuard<'a, pty_io::PtyIo>,
     reports: &mut OutputReports<'_>,
-) -> MutexGuard<'a, pty_io::PtyIo> {
+) -> (MutexGuard<'a, pty_io::PtyIo>, ProgramStatusRead) {
     for _ in 0..MAX_SETTLE_READS {
         match read_pty_output(state, &mut pty_io, true) {
-            OutputRead::Idle | OutputRead::Closed => break,
+            OutputRead::Idle | OutputRead::Closed => return (pty_io, ProgramStatusRead::Settled),
             OutputRead::Discarded => {}
             OutputRead::Applied(publication) => {
                 drop(pty_io);
@@ -88,7 +91,7 @@ pub(super) fn settle_pty_output<'a>(
             }
         }
     }
-    pty_io
+    (pty_io, ProgramStatusRead::Unsettled)
 }
 
 /// What one PTY read did. Publishing waits until the caller released the PTY
@@ -159,6 +162,7 @@ fn read_pty_output<'a>(
             // but presentation failure must never apply backpressure to the
             // provider. Later reads keep consuming the PTY without creating a
             // second model authority.
+            host.stop_reading_output();
             state
                 .terminal_mutation_stopped
                 .store(true, Ordering::Release);

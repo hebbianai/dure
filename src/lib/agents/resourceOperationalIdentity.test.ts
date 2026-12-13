@@ -31,6 +31,17 @@ const host: SshHostConfig = {
 };
 
 describe("resource operational identity", () => {
+	it("tells two machines at one address by the known_hosts name", () => {
+		const siteA = { ...host, knownHostsName: "db-a" };
+		expect(sameSshHostOperationalIdentity({ ...siteA }, siteA)).toBe(true);
+		expect(
+			sameSshHostOperationalIdentity(
+				{ ...siteA, knownHostsName: "db-b" },
+				siteA,
+			),
+		).toBe(false);
+	});
+
 	it("ignores Agent presentation while detecting a different registration", () => {
 		const agent = agentFixture({
 			id: "agent-1",
