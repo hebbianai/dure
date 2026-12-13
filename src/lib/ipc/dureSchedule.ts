@@ -7,10 +7,10 @@ import {
 	withScheduleInteractionPreference,
 } from "@/lib/automations/scheduleContract";
 import {
-	createDureBackendRequester,
 	dureBackendCapabilityMissing as capabilityMissing,
-	type DureBackendInvoke,
 	type DureBackendOperation,
+	createDureBackendRequester,
+	type DureBackendInvoke,
 } from "@/lib/ipc/dureBackend";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
 import { readDureProjects } from "@/lib/ipc/dureProjects";

@@ -364,6 +364,7 @@ function mapBackendError(error: unknown): ClientViewTransportError {
 	if (
 		code === "backend_transport_capability_missing" ||
 		code === "backend_transport_operation_unsupported" ||
+		code === "backend_transport_operation_not_listed" ||
 		code === "backend_operation_unsupported"
 	) {
 		return { kind: "unsupported", message };

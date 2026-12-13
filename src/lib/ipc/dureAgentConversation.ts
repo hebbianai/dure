@@ -29,12 +29,12 @@ import type { ProviderConversationActivity } from "@/lib/ipc/conversations";
 import {
 	createDureBackendRequester,
 	DureBackendAuthorityFence,
-	dureBackendCapabilityMissing,
 	type DureBackendIdentity,
 	type DureBackendInvoke,
-	dureBackendInvokeFailure,
-	type DureBackendOperation,
 	DureBackendRequestError,
+	type DureBackendOperation,
+	dureBackendCapabilityMissing,
+	dureBackendInvokeFailure,
 	parseDureBackendEnvelope,
 } from "@/lib/ipc/dureBackend";
 import {

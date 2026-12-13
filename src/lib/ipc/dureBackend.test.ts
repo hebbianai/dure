@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { t } from "@/lib/i18n";
 import {
 	assertDureBackendRouteAuthority,
 	createDureBackendRequester,
@@ -371,6 +372,20 @@ describe("Dure backend route IPC", () => {
 				"fallback",
 			).failure,
 		).toEqual({ kind: "authority_changed" });
+	});
+
+	it("ends with a sentence when the app refuses the operation itself", () => {
+		const refused = dureBackendInvokeFailure(
+			{
+				code: "backend_transport_operation_not_listed",
+				message: "this version of the app does not send this operation",
+			},
+			"fallback",
+			"fallback",
+		);
+		expect(refused.message).toBe(t("ipc.dureBackend.operationNotListed"));
+		// Nothing was sent: the outcome is known, and trying again changes nothing.
+		expect(refused.failure).toEqual({ kind: "operation", disposition: "terminal" });
 	});
 
 	it("rejects an exact request response from any other route revision", async () => {

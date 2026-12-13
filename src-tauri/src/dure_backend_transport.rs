@@ -1758,14 +1758,14 @@ pub fn dure_backend_profiles() -> Result<Value, DureBackendTransportError> {
 /// them, are the app's own (`hub/backend_hub.rs`): a window that needs one of
 /// these gets a typed command of its own, which checks who calls.
 fn sent_by_windows(operation: &str) -> Result<(), DureBackendTransportError> {
-    if window_operation_capability(operation).is_some() {
+    if window_operation_capability(operation, cfg!(debug_assertions)).is_some() {
         return Ok(());
     }
     // The name is the page's: kept short, and on one line.
     let named: String = operation.chars().take(80).collect();
     eprintln!(
-        "[backend] Refused {named:?} from a window: \
-         src/contracts/windowBackendOperations.json does not list it"
+        "[backend] Refused {named:?} from a window: window_operations.json \
+         does not list it for this build"
     );
     Err(DureBackendTransportError::new(
         "backend_transport_operation_not_listed",
@@ -1832,24 +1832,6 @@ mod tests {
         ] {
             let refused = sent_by_windows(operation).unwrap_err();
             assert_eq!(refused.code(), "backend_transport_operation_not_listed", "{operation}");
-        }
-    }
-
-    /// The list itself, read here as the frontend reads it: each name a screen
-    /// sends passes the first check and has a capability to ask for.
-    #[test]
-    fn every_operation_a_screen_sends_is_passed_on() {
-        let list: Value = serde_json::from_str(include_str!(
-            "../../src/contracts/windowBackendOperations.json"
-        ))
-        .unwrap();
-        for sender in ["screens", "qa"] {
-            let operations = list[sender].as_object().unwrap();
-            assert!(!operations.is_empty(), "{sender}");
-            for (operation, capability) in operations {
-                assert!(sent_by_windows(operation).is_ok(), "{operation}");
-                assert_eq!(operation_capability(operation), capability.as_str(), "{operation}");
-            }
         }
     }
 

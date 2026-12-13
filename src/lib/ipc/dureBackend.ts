@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import type windowBackendOperations from "@/contracts/windowBackendOperations.json";
+import type windowOperations from "../../../src-tauri/src/dure_backend_transport/window_operations.json";
 import { t } from "@/lib/i18n";
 import {
 	type DureBackendRouteAuthorityV1,
@@ -15,12 +15,18 @@ export type DureBackendInvoke = (
 	arguments_: Record<string, unknown>,
 ) => Promise<unknown>;
 
-/** The operations a window may send. The desktop reads the same list and
- * refuses any other name (`operation_capability.rs`): a new operation needs a
- * line there, with the capability the backend declares for it. */
-export type DureBackendOperation =
-	| keyof (typeof windowBackendOperations)["screens"]
-	| keyof (typeof windowBackendOperations)["qa"];
+/** The operations a screen may send. The desktop reads the same file and
+ * refuses any other name, so a new operation needs a line in it, with the
+ * capability the backend declares for it. */
+export type DureBackendOperation = keyof (typeof windowOperations)["screens"];
+
+/** What a QA page may send as well. A release refuses these. */
+export type DureBackendQaOperation =
+	| DureBackendOperation
+	| keyof (typeof windowOperations)["qa"];
+
+/** The app refused the operation itself and sent nothing. */
+const OPERATION_NOT_LISTED = "backend_transport_operation_not_listed";
 
 export interface DureBackendIdentity {
 	id: string;
@@ -201,14 +207,15 @@ export function dureBackendInvokeFailure(
 	const backendCode = token(candidateCode) ? candidateCode : undefined;
 	const code = backendCode ?? fallbackCode;
 	const message =
-		// The app refused it itself: nothing a person did, and nothing to retry.
-		code === "backend_transport_operation_not_listed"
+		code === OPERATION_NOT_LISTED
 			? t("ipc.dureBackend.operationNotListed")
 			: typeof candidate?.message === "string" && candidate.message
 				? candidate.message
 				: t(fallbackMessage);
 	const failure: DureRequestFailureV1 = disposition
 		? { kind: "operation", disposition }
+		: code === OPERATION_NOT_LISTED
+			? { kind: "operation", disposition: "terminal" }
 		: backendCode === "backend_transport_authority_changed"
 			? { kind: "authority_changed" }
 			: backendCode && !backendCode.startsWith("backend_transport_")
@@ -217,9 +224,18 @@ export function dureBackendInvokeFailure(
 	return new DureBackendRequestError(code, message, failure, details);
 }
 
+/** Sends what a screen may send. */
+export type DureBackendRequester = (
+	operation: DureBackendOperation,
+	body: Record<string, unknown>,
+	request?: DureBackendRequestRouteV1,
+) => Promise<DureBackendResponse>;
+
 /** Shared generation-fenced IPC carrier. Domain clients still own parsing and
  * retry policy; this boundary validates the one backend envelope exactly once. */
-export function createDureBackendRequester({
+export function createDureBackendRequester<
+	Operation extends DureBackendQaOperation = DureBackendOperation,
+>({
 	profileId,
 	invokeCommand = (command, arguments_) => invoke(command, arguments_),
 	invalidResponseCode,
@@ -243,7 +259,7 @@ export function createDureBackendRequester({
 	const backendAuthority = authority ?? new DureBackendAuthorityFence();
 
 	return async (
-		operation: DureBackendOperation,
+		operation: Operation,
 		body: Record<string, unknown>,
 		request?: DureBackendRequestRouteV1,
 	): Promise<DureBackendResponse> => {
