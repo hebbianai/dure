@@ -551,7 +551,8 @@ impl Harbor {
         Signed::sign(entry, &self.organization, &forger, &key).unwrap()
     }
 
-    /// From here on the host serves `entries` as what follows in the log.
+    /// From here on the host serves `entries` as what follows in the log: after
+    /// the entries it holds, which a reading asks for again first.
     fn serves_entries(&self, entries: Vec<LogEntry>) {
         let entries: Vec<Value> = entries
             .iter()
@@ -560,8 +561,11 @@ impl Harbor {
         self.host.tells(move |asked, honestly| {
             let mut frame = honestly();
             if asked.reads() == Some("members") {
-                frame["document"]["with"]["entries"] = json!(entries);
-                frame["document"]["with"]["more"] = json!(false);
+                let page = frame.pointer_mut("/document/with").unwrap();
+                if page["more"] == json!(false) {
+                    let served = page["entries"].as_array_mut().unwrap();
+                    served.extend(entries.iter().cloned());
+                }
             }
             vec![frame]
         });

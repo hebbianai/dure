@@ -106,14 +106,16 @@ fn a_log_entry_of_a_later_kind_ends_the_log_and_keeps_what_came_before() {
     let newer = newer();
     newer.host.tells(|asked, honestly| {
         let mut frame = honestly();
+        // After the entries the host holds, which a reading asks for again
+        // first.
         if asked.reads() == Some("members") {
             let entries = frame.pointer_mut("/document/with/entries").unwrap();
-            *entries = json!([{ "entry": {
+            entries.as_array_mut().unwrap().push(json!({ "entry": {
                 "seq": 3,
                 "prev": "00".repeat(32),
                 "entry": "qa_later",
                 "signature": "00".repeat(64),
-            } }]);
+            } }));
         }
         vec![frame]
     });
