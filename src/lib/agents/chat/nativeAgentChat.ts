@@ -128,7 +128,7 @@ export function nativeAgentPromptBackendProfileId(agent: Agent): string {
 	);
 }
 
-/** A message the person wrote, not one Dure did (`origin`). */
+/** A message the person wrote, not one Dure or the provider did (`origin`). */
 function personsEntry(
 	entry: ProviderConversationTranscriptV1["entries"][number],
 ): boolean {
@@ -512,20 +512,23 @@ function joinedTranscriptReads(
 	};
 }
 
-/** What one message of a provider transcript shows as: Dure's inbox wake is
- * its own kind of row, never the person's message. */
+/** What one message of a provider transcript shows as: what neither the
+ * person nor the agent said (`origin`) is its own kind of row. */
 function messageBody(
 	source: ProviderTranscriptSource,
 	entry: Extract<AgentTranscriptEntryV1, { kind: "message" }>,
 	readHere: boolean,
 ): AgentTimelineRowV1["item"]["body"] {
-	if (entry.origin) {
-		return {
-			type: entry.origin.kind,
-			agentId: source.agentId,
-			reference: entry.origin.reference,
-			messages: entry.origin.messages,
-		};
+	switch (entry.origin?.kind) {
+		case "inbox_wake":
+			return {
+				type: "inbox_wake",
+				agentId: source.agentId,
+				reference: entry.origin.reference,
+				messages: entry.origin.messages,
+			};
+		case "conversation_summary":
+			return { type: "conversation_summary", markdown: entry.text };
 	}
 	const images = readHere
 		? transcriptMessageImages(source, entry.attachments)
@@ -536,6 +539,16 @@ function messageBody(
 		markdown: entry.text,
 		...(images.length > 0 ? { images } : {}),
 	};
+}
+
+/** When the provider recorded a message, for the rows that show it; 0 for
+ * the others, so that no duration is ever counted from one. */
+function shownAtMs(
+	entry: Extract<AgentTranscriptEntryV1, { kind: "message" }>,
+): number {
+	return entry.origin?.kind === "conversation_summary"
+		? Date.parse(entry.origin.recordedAt ?? "") || 0
+		: 0;
 }
 
 function row(
@@ -566,9 +579,8 @@ function row(
  * person's message names the images its record holds
  * (`transcriptMessageImages`), which a row reads when it shows them; a page a
  * backend read names files on that backend, so its messages name none. While
- * the Agent works its open turn is the page's `activeTurn`. Provider
- * entries carry no timestamps, so durations stay unset rather than
- * invented.
+ * the Agent works its open turn is the page's `activeTurn`. Messages carry
+ * no timestamps, so durations stay unset rather than invented.
  *
  * `older` are the older pages loaded above the newest read (oldest first; see
  * `providerHistoryPages`). While older records remain, a view that can read
@@ -676,14 +688,16 @@ export function nativeAgentChatPage({
 	};
 	entries.forEach((entry, index) => {
 		pushToolsThrough(index);
-		if (entry.kind !== "message" || !entry.text.trim()) return;
+		if (entry.kind !== "message") return;
+		// What neither of them said shows even without its words.
+		if (!entry.text.trim() && !entry.origin) return;
 		if (entry.role === "user") openTurn(`native-turn:${index + 1}`, 0);
 		push({
 			itemId: `native-entry:${index + 1}`,
 			turnId,
 			clientMessageId: turnId,
 			body: messageBody(source, entry, readHere),
-			createdAtMs: 0,
+			createdAtMs: shownAtMs(entry),
 		});
 	});
 	pushToolsThrough(entries.length);

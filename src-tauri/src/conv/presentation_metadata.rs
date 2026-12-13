@@ -4,8 +4,8 @@
 use super::{codex_thread_index, user_text};
 use crate::usage_cache::FileStamp;
 use dure_provider_profile::transcript::{
-    claude_context_injection, claude_project_key, codex_user_text, provider_context_injection,
-    safe_id,
+    claude_context_injection, claude_project_key, claude_written_record, codex_user_text,
+    provider_context_injection, safe_id,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -141,7 +141,12 @@ fn observe_line(metadata: &mut Metadata, provider: &str, line: &[u8]) -> bool {
     metadata.activity_at.get_or_insert(timestamp);
     let prompt = match provider {
         "codex" => codex_user_text(&value),
-        "claude" if value.get("type").and_then(Value::as_str) == Some("user") => user_text(&value),
+        "claude"
+            if value.get("type").and_then(Value::as_str) == Some("user")
+                && !claude_written_record(&value) =>
+        {
+            user_text(&value)
+        }
         _ => None,
     };
     if let Some(prompt) = prompt.filter(|text| !text.trim().is_empty()) {

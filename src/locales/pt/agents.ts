@@ -277,6 +277,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.answer.allowed": "Solicitação permitida",
 	"agents.chat.answer.declined": "Solicitação recusada",
 	"agents.chat.goal.continuing": "Continuando o objetivo",
+	"agents.chat.conversationSummarized": "Conversa resumida",
 	"agents.chat.inbox.label": "Entrada",
 	"agents.chat.inbox.message": "Mensagem recebida",
 	"agents.chat.inbox.digest": "Entrada · {n} mensagens",

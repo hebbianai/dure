@@ -106,6 +106,13 @@ export type AgentTimelineItemBodyV1 =
 			messages: number;
 	  }
 	| {
+			/** The provider compacted the conversation here, and this is the
+			 * summary the agent goes on from: empty when the provider recorded
+			 * none. The client holds it, like `inbox_wake`. */
+			type: "conversation_summary";
+			markdown: string;
+	  }
+	| {
 			type: "queued_input";
 			state: AgentQueuedTurnStateV1;
 			/** The queued text, where the client holds it: a terminal agent's

@@ -475,17 +475,39 @@ function providerAttachments(value) {
   );
 }
 
-/** Who wrote a message the provider records as the user's, when the reader
- * says it was not the person. The field is additive like the attachments, so
- * an origin this client does not know leaves the message as it was. */
+/** What a transcript entry is when neither the person nor the agent said it,
+ * by its origin's kind: how a printed transcript heads it, and the origin as
+ * this client keeps it, or undefined when it is malformed. */
+const ENTRY_ORIGINS = new Map([
+  [
+    "inbox_wake",
+    {
+      heading: "Inbox wake",
+      read: ({ kind, reference, messages }) =>
+        token(reference) && Number.isSafeInteger(messages) && messages > 0
+          ? { kind, reference, messages }
+          : undefined,
+    },
+  ],
+  [
+    "conversation_summary",
+    {
+      heading: "Conversation summary",
+      read: ({ kind, recordedAt }) => ({
+        kind,
+        ...(typeof recordedAt === "string" && Date.parse(recordedAt) > 0
+          ? { recordedAt }
+          : {}),
+      }),
+    },
+  ],
+]);
+
+/** The origin the reader names for an entry. The field is additive like the
+ * attachments, so an origin this client does not know leaves the message as
+ * it was. */
 function providerEntryOrigin(value) {
-  return record(value) &&
-    value.kind === "inbox_wake" &&
-    token(value.reference) &&
-    Number.isSafeInteger(value.messages) &&
-    value.messages > 0
-    ? { kind: "inbox_wake", reference: value.reference, messages: value.messages }
-    : undefined;
+  return record(value) ? ENTRY_ORIGINS.get(value.kind)?.read(value) : undefined;
 }
 
 /** Converts a provider-owned transcript into the shared model: a native CLI
@@ -657,11 +679,13 @@ function indentedJson(value) {
     .join("\n");
 }
 
-/** Whose message it is: the assistant's, the person's, or Dure's own prompt
- * telling the agent to read its inbox. */
+/** Whose message it is: the assistant's, the person's, or what an entry
+ * neither of them said is. */
 function messageAuthor(entry) {
-  if (entry.origin?.kind === "inbox_wake") return "Inbox wake";
-  return entry.role === "user" ? "User" : "Assistant";
+  return (
+    ENTRY_ORIGINS.get(entry.origin?.kind)?.heading ??
+    (entry.role === "user" ? "User" : "Assistant")
+  );
 }
 
 function formatEntry(entry) {

@@ -18,6 +18,7 @@ mod backend_page;
 mod claude_local_command;
 mod claude_pasted_content;
 mod claude_project;
+mod conversation_summary;
 #[cfg(feature = "hub")]
 pub mod hub;
 mod image_size;
@@ -34,6 +35,7 @@ pub use backend_page::{BackendActivityPage, ConversationRecord, Prepended};
 use claude_local_command::{ClaudeLocalCommand, claude_local_command};
 use claude_pasted_content::{claude_cut_pasted_text, claude_pasted_text};
 pub use claude_project::claude_project_key;
+use conversation_summary::{CLAUDE_SUMMARY_FLAG, conversation_summary};
 pub use images::{
     MAX_MESSAGE_IMAGES, MAX_RECORD_IMAGE_BYTES, MAX_TRANSCRIPT_IMAGE_BYTES,
     ProviderTranscriptAttachment, TranscriptImage, TranscriptImageReference,
@@ -85,17 +87,25 @@ pub struct ProviderTranscriptEntry {
     /// reads a message's images with [`transcript_record_images`].
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<ProviderTranscriptAttachment>,
-    /// Who wrote a user message that the person did not; absent for theirs.
+    /// What the entry is when neither the person nor the agent said it;
+    /// absent for what they did.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub origin: Option<TranscriptEntryOrigin>,
 }
 
-/// What wrote a message the provider records as the user's.
+/// What an entry is that neither the person nor the agent said.
 #[derive(Serialize, Clone, Debug, Eq, PartialEq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum TranscriptEntryOrigin {
     /// Dure woke the agent to read its inbox (see [`inbox_wake`]).
     InboxWake { reference: String, messages: u64 },
+    /// The provider compacted the conversation and wrote this summary of the
+    /// messages before it (see [`conversation_summary`]).
+    ConversationSummary {
+        /// When, as the provider recorded it.
+        #[serde(rename = "recordedAt", skip_serializing_if = "Option::is_none")]
+        recorded_at: Option<String>,
+    },
 }
 
 impl ProviderTranscriptEntry {
@@ -135,6 +145,18 @@ impl ProviderTranscriptEntry {
             claude_cut_pasted_text(recorded),
             Vec::new(),
         )
+    }
+
+    /// The entry for a summary the provider wrote. The agent's model wrote
+    /// it, so a client that does not know its origin shows the agent's text
+    /// and never a message from the person.
+    pub(crate) fn conversation_summary(text: String, recorded_at: Option<String>) -> Self {
+        Self {
+            role: ConversationTurnRole::Agent,
+            text,
+            attachments: Vec::new(),
+            origin: Some(TranscriptEntryOrigin::ConversationSummary { recorded_at }),
+        }
     }
 
     /// What the entry costs a read's output bound.
@@ -286,18 +308,35 @@ pub fn claude_context_injection(text: &str) -> bool {
     starts_with_any(text, context_injection_prefixes("claude"))
 }
 
-/// A user record Claude Code wrote itself, which is not the person's message:
-/// what its own view leaves out (`isMeta`, such as a scheduled prompt, a
-/// skill's instructions or hook feedback), a background task's notification,
-/// and the marker where the person interrupted a turn. Chat's seeded history
-/// (`agent-sdk-history.mjs`) follows the same rule.
-fn claude_written_record(value: &Value, text: &str) -> bool {
-    value.get("isMeta").and_then(Value::as_bool) == Some(true)
-        || value.pointer("/origin/kind").and_then(Value::as_str) == Some("task-notification")
-        || claude_interrupt_marker(text)
+/// The flags Claude Code sets on a user record it wrote itself: what its own
+/// view leaves out (`isMeta`, such as a scheduled prompt, a skill's
+/// instructions or hook feedback), and its summary of a compacted
+/// conversation.
+pub const CLAUDE_WRITTEN_FLAGS: &[&str] = &["isMeta", CLAUDE_SUMMARY_FLAG];
+
+/// The origins Claude Code names on a user record it wrote itself: a
+/// background task's notification.
+pub const CLAUDE_WRITTEN_ORIGINS: &[&str] = &["task-notification"];
+
+/// Whether Claude Code marks `value` as a user record it wrote itself, which
+/// is not the person's message. The readers that run where a transcript lives
+/// are given the same two lists. Chat's seeded history
+/// (`agent-sdk-history.mjs`) follows the same rule, but for the summary,
+/// which it still seeds as a message.
+#[must_use]
+pub fn claude_written_record(value: &Value) -> bool {
+    CLAUDE_WRITTEN_FLAGS
+        .iter()
+        .any(|flag| value.get(flag) == Some(&Value::Bool(true)))
+        || value
+            .pointer("/origin/kind")
+            .and_then(Value::as_str)
+            .is_some_and(|origin| CLAUDE_WRITTEN_ORIGINS.contains(&origin))
 }
 
-/// `[Request interrupted by user]`, or its `… for tool use]` form.
+/// The marker Claude Code writes where the person interrupted a turn, which
+/// its record does not mark: `[Request interrupted by user]`, or its `… for
+/// tool use]` form.
 fn claude_interrupt_marker(text: &str) -> bool {
     text.trim()
         .strip_prefix("[Request interrupted by user")
@@ -337,7 +376,10 @@ pub fn claude_turn(value: &Value) -> Option<(ConversationTurnRole, String)> {
     if role == ConversationTurnRole::Agent {
         return Some((role, text));
     }
-    if claude_context_injection(&text) || claude_written_record(value, &text) {
+    if claude_written_record(value)
+        || claude_context_injection(&text)
+        || claude_interrupt_marker(&text)
+    {
         return None;
     }
     match claude_local_command(&text) {
@@ -605,6 +647,8 @@ fn activity_window(
     })
 }
 
+/// Reads the turn a record holds: what the person or the agent said. What a
+/// provider wrote itself is none.
 pub type TurnParser = fn(&Value) -> Option<(ConversationTurnRole, String)>;
 
 fn provider_parsers(provider: &str) -> Result<(TurnParser, ToolEventParser), String> {
@@ -862,6 +906,8 @@ fn read_window(
                 };
                 entry = Some(ProviderTranscriptEntry::new(role, text, attachments));
             }
+        } else {
+            entry = conversation_summary(provider, &value);
         }
         let events = tool_events.map_or_else(Vec::new, |tool_events| tool_events(&value));
         if entry.is_none() && events.is_empty() {

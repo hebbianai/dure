@@ -481,6 +481,54 @@ describe("native conversation timeline", () => {
 		]);
 	});
 
+	it("shows a compaction's summary in its place in the turn, as no one's message", () => {
+		const recordedAt = "2026-12-13T05:41:07.000Z";
+		const summary = (
+			text: string,
+			at?: string,
+		): ProviderConversationTranscriptV1["entries"][number] => ({
+			role: "agent",
+			text,
+			origin: {
+				kind: "conversation_summary",
+				...(at ? { recordedAt: at } : {}),
+			},
+		});
+		const compacted = transcript([
+			{ role: "user", text: "Start" },
+			{ role: "agent", text: "Working." },
+			summary("Summary:\n1. Start", recordedAt),
+			{ role: "agent", text: "Done." },
+			summary(""),
+		]);
+		const page = nativeAgentChatPage({
+			source,
+			transcript: compacted,
+			terminalEpoch: "epoch-1",
+			working: false,
+		});
+		// One turn runs on around it, and copying the reply leaves it out.
+		expect(blocks(page)).toEqual([
+			{
+				state: "completed",
+				messages: ["user:Start", "assistant:Working.", "assistant:Done."],
+				assistantMarkdown: "Working.\n\nDone.",
+				workedMs: 0,
+			},
+		]);
+		const summaries = page.rows.flatMap(({ item }) =>
+			item.body.type === "conversation_summary"
+				? [[item.body.markdown, item.createdAtMs]]
+				: [],
+		);
+		expect(summaries).toEqual([
+			["Summary:\n1. Start", Date.parse(recordedAt)],
+			// A provider that keeps its summary and the time to itself.
+			["", 0],
+		]);
+		expect(nativeTranscriptUserEntries(compacted)).toBe(1);
+	});
+
 	it("refuses a transcript for another conversation or provider", () => {
 		for (const mismatched of [
 			transcript([], { conversationId: "conversation-two" }),

@@ -278,6 +278,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.answer.allowed": "请求已允许",
 	"agents.chat.answer.declined": "请求已拒绝",
 	"agents.chat.goal.continuing": "继续推进目标",
+	"agents.chat.conversationSummarized": "对话已总结",
 	"agents.chat.inbox.label": "收件箱",
 	"agents.chat.inbox.message": "收件箱消息",
 	"agents.chat.inbox.digest": "收件箱 · {n} 条消息",
