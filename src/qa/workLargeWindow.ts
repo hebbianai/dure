@@ -20,7 +20,7 @@ import {
 	rememberAgentSessionSource,
 } from "@/lib/workspace/window/agentSessionWindowSource";
 import { waitForSecondaryWindowCreation } from "@/lib/workspace/window/secondaryWindowOperation";
-import { SECONDARY_WINDOW_LABEL_PREFIX } from "@/lib/workspace/window/windowLabel";
+import { agentSessionWindowLabel } from "@/lib/workspace/window/windowLabel";
 import { windowRoleUrl } from "@/lib/workspace/window/windowRole";
 import { GLASS_WINDOW_NATIVE_OPTIONS } from "@/lib/workspace/window/windows";
 import { durableAppStorage, useStore } from "@/store";
@@ -128,7 +128,7 @@ function windowFacts(started: Started, source: AgentSessionSource) {
  * background QA run must not. It is open once the pane hands its view over. */
 async function openLargeWindow(started: Started, source: AgentSessionSource) {
 	rememberAgentSessionSource(started.agentId, source);
-	const label = `${SECONDARY_WINDOW_LABEL_PREFIX}session-${started.agentId}`;
+	const label = agentSessionWindowLabel(started.agentId);
 	const opened = new WebviewWindow(label, {
 		...(await webviewStorageOptions()),
 		url: windowRoleUrl({

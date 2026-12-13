@@ -56,8 +56,8 @@ import {
 } from "@/lib/files/externalFileDrop";
 import { describeFileTreeFileDropError } from "@/lib/files/fileTreeFileDrop";
 import { publishFileDeletion } from "@/lib/files/fileDeletionEvents";
-import { isSshRefusal, sshFailureText } from "@/lib/ssh/sshHostRefusal";
-import { showErrorToast, showToast } from "@/lib/toast";
+import { showSshFailureToast } from "@/lib/ssh/sshFailureToast";
+import { showToast } from "@/lib/toast";
 
 interface Ctx {
   source: "local" | "ssh";
@@ -432,8 +432,8 @@ export function FileTree({
         setRefreshRevision((revision) => revision + 1);
         showToast(t("sidebar.fileTree.deleteRemote.success", { name: entry.name }));
       } catch (deleteError) {
-        showErrorToast(
-          t("sidebar.fileTree.deleteRemote.failed", { error: await sshFailureText(deleteError) }),
+        await showSshFailureToast(deleteError, (error) =>
+          t("sidebar.fileTree.deleteRemote.failed", { error }),
         );
       } finally {
         setDeletingPath(null);
@@ -459,12 +459,8 @@ export function FileTree({
         setRefreshRevision((revision) => revision + 1);
         showToast(t("sidebar.fileTree.addFiles.success", { n: payloads.length }));
       } catch (dropError) {
-        showErrorToast(
-          t("sidebar.fileTree.addFiles.failed", {
-            error: isSshRefusal(dropError)
-              ? await sshFailureText(dropError)
-              : describeFileTreeFileDropError(dropError, t),
-          }),
+        await showSshFailureToast(describeFileTreeFileDropError(dropError, t), (error) =>
+          t("sidebar.fileTree.addFiles.failed", { error }),
         );
       } finally {
         setDropPending(null);

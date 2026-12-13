@@ -12,7 +12,7 @@ import {
 	mountedDockviewEntries,
 } from "@/lib/workspace/dock/dockRegistry";
 import { waitForSecondaryWindowCreation } from "@/lib/workspace/window/secondaryWindowOperation";
-import { SECONDARY_WINDOW_LABEL_PREFIX } from "@/lib/workspace/window/windowLabel";
+import { agentSessionWindowLabel } from "@/lib/workspace/window/windowLabel";
 import { GLASS_WINDOW_NATIVE_OPTIONS } from "@/lib/workspace/window/windows";
 import { WORK_VIEW_DEFAULT } from "@/lib/work/workViewState";
 import { useWorkViewStore } from "@/lib/work/workViewStore";
@@ -198,7 +198,7 @@ function titled(
  * app name, as when its source pane brings it back without a title, so the
  * OS title it reports is the one the window sets itself. */
 async function openLargeWindow(agentId: string, title: string) {
-	const label = `${SECONDARY_WINDOW_LABEL_PREFIX}session-${agentId}`;
+	const label = agentSessionWindowLabel(agentId);
 	const opened = new WebviewWindow(label, {
 		...(await webviewStorageOptions()),
 		url: `index.html?sessionWindow=${encodeURIComponent(agentId)}&sourceWindow=main`,

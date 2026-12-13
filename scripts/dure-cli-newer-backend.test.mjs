@@ -192,7 +192,7 @@ process.exit(receipts[process.argv[2]] ? 0 : 9);
     reopenBackend: listen,
     serveLaunches: () => readFileSync(log, "utf8").split("\n").filter(Boolean)
       .map((line) => JSON.parse(line)).filter((args) => args[0] === "serve"),
-    runCli: (command) => execFileAsync(process.execPath, [cliPath, "backend", command, "--json"], {
+    runCli: (...args) => execFileAsync(process.execPath, [cliPath, ...args], {
       env: environment,
       timeout: 10_000,
     }),
@@ -450,7 +450,7 @@ describe("compatible same-build backend reuse", () => {
     });
     const before = readFileSync(state.descriptorPath);
     // The bounded executable records serve and exits; it never runs a real service.
-    await expect(state.runCli("activate")).rejects.toMatchObject({
+    await expect(state.runCli("backend", "activate", "--json")).rejects.toMatchObject({
       code: 2,
       stderr: expect.stringContaining('"code":"recovering"'),
     });
@@ -471,7 +471,7 @@ describe("compatible same-build backend reuse", () => {
   it("reuses an explicit activation of the same exact installation", async () => {
     const state = await fixture({ sameBuild: true, capabilities: CONTROL_PLANE_CAPABILITIES });
     const before = readFileSync(state.descriptorPath);
-    const result = await state.runCli("activate");
+    const result = await state.runCli("backend", "activate", "--json");
     expect(JSON.parse(result.stdout)).toMatchObject({
       status: "ready", authority: { generation: state.descriptor.generation },
     });
@@ -509,7 +509,7 @@ describe("compatible same-build backend reuse", () => {
   it("reconciles from the real CLI without activating another same-build payload", async () => {
     const state = await fixture({ sameBuild: true, differentClientExecutable: true });
     const before = readFileSync(state.descriptorPath);
-    const result = await state.runCli("reconcile");
+    const result = await state.runCli("backend", "reconcile", "--json");
     expect(JSON.parse(result.stdout)).toMatchObject({
       status: "ready", authority: { generation: state.descriptor.generation },
     });
@@ -634,4 +634,18 @@ describe("compatible same-build backend reuse", () => {
     await expect(state.select()).rejects.toMatchObject({ code });
     expect(readFileSync(state.log, "utf8")).toBe("");
   });
+
+  it("names the capability a same-build owner lacks when the real CLI refuses a send", async () => {
+    const capabilities = [...CONTROL_PLANE_CAPABILITIES];
+    const state = await fixture({ sameBuild: true, differentClientExecutable: true, capabilities });
+    await state.runCli("backend", "reconcile", "--json");
+    // An older release of the same build answers from now on (#1724).
+    capabilities.splice(capabilities.indexOf("phone_hub.v1"), 1);
+    await expect(state.runCli("send", "session-1721", "hello")).rejects.toMatchObject({
+      stderr: expect.stringContaining("The backend cannot be used (backend_transport_capability_missing): " +
+        "the backend does not provide a required capability (phone_hub.v1). Nothing was sent."),
+    });
+    expect(new Set(state.requests.map((request) => request.operation))).toEqual(new Set(["backend.ping"]));
+    expect(readFileSync(state.log, "utf8")).toBe("");
+  }, 10_000);
 });

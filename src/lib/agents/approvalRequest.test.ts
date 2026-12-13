@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
 	type AgentApprovalRequest,
 	approvalShown,
+	approvalUnshown,
 	parseAgentApprovalRequest,
 	pendingApproval,
 } from "@/lib/agents/approvalRequest";
@@ -108,6 +109,44 @@ describe("parseAgentApprovalRequest", () => {
 			{ toolName: "Bash", choices: ["approve", "maybe", "deny"] },
 		]) {
 			expect(parseAgentApprovalRequest(value)).toBeUndefined();
+		}
+	});
+});
+
+describe("approvalUnshown", () => {
+	const answered = {
+		choices: ["approve", "deny"],
+		dialogName: "approve",
+	} as const;
+
+	it("is the change, for a tool that changes the file its card names", () => {
+		for (const toolName of ["Write", "Edit", "MultiEdit", "NotebookEdit"]) {
+			expect(
+				approvalUnshown({ toolName, summary: "/tmp/a.ts", ...answered }),
+			).toBe("file_change");
+		}
+	});
+
+	it("is something else for any other request nobody called whole", () => {
+		for (const asked of [
+			// What the page is read for.
+			{ toolName: "WebFetch", summary: "https://example.com/notes" },
+			// A command its reporter did not call whole, or an older Host's.
+			{ toolName: "Bash", summary: "npm test" },
+			// No file is shown, so the card cannot say that only the file is.
+			{ toolName: "Write" },
+			{ toolName: "write", summary: "/tmp/a.ts" },
+		]) {
+			expect(approvalUnshown({ ...asked, ...answered })).toBe("other");
+		}
+	});
+
+	it("is nothing for a whole request, and for one answered in the terminal", () => {
+		expect(approvalUnshown({ ...request, whole: true })).toBeUndefined();
+		for (const toolName of ["Write", "WebFetch", "Bash"]) {
+			expect(
+				approvalUnshown({ toolName, summary: "/tmp/a.ts", choices: [] }),
+			).toBeUndefined();
 		}
 	});
 });

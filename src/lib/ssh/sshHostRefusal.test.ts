@@ -16,6 +16,7 @@ import {
 	isSshRefusal,
 	sshFailureText,
 	sshRefusalOf,
+	sshRefusalText,
 	sshRefusalView,
 } from "./sshHostRefusal";
 
@@ -82,13 +83,19 @@ describe("sshRefusalView", () => {
 			setLang(lang);
 			for (const refusal of refusals) {
 				const { message, steps } = sshRefusalView(refusal);
-				for (const text of [message, ...steps.map((step) => step.text)]) {
+				for (const text of [message, ...steps.flatMap((step) => [step.text, step.textToOpen ?? ""])]) {
 					expect(text).not.toMatch(/ssh\.refusal\.|[{}]/);
 				}
 				expect(message).toContain("db.corp");
 			}
 		},
 	);
+
+	it("says what the button does where the command is opened, not shown", () => {
+		expect(sshRefusalText(sshRefusalView(unknown), { opened: true })).toBe(
+			"This computer has no trusted key for “db.corp”, so Dure didn't log in.\nOpen the command in a terminal, compare the key it shows with the server's and answer yes.",
+		);
+	});
 
 	it("tells a jump host from the Host itself", () => {
 		const { message } = sshRefusalView({ ...unknown, name: "gate", jumpHost: true });

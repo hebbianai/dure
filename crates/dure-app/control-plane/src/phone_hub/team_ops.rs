@@ -49,6 +49,10 @@ pub(super) async fn dispatch(
     operation: &str,
     body: &Value,
 ) -> Result<Value, BackendDispatchError> {
+    // What gives waits for the switch; what takes away never does (D0 6).
+    if [CREATE, SEAL, UNFREEZE].contains(&operation) && !hosting.switch.on() {
+        return Err(BackendDispatchError::from("team_link_off"));
+    }
     match operation {
         CREATE => create(hosting, parse(body)?).await,
         SEAL => {

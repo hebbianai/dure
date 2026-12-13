@@ -143,6 +143,8 @@ async fn answer_approval(
             choice,
             keys,
             ANSWER_TIMEOUT,
+            // The desktop's own card, of this build.
+            |_| true,
         )
         .map_err(|error| {
             BackendDispatchError::from(match error.code() {

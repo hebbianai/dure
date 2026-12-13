@@ -14,7 +14,18 @@ import { XIcon } from "lucide-react"
 function Dialog({
   ...props
 }: React.ComponentProps<typeof DialogPrimitive.Root>) {
-  return <DialogPrimitive.Root data-slot="dialog" {...props} />
+  return (
+    <InDialogContext value>
+      <DialogPrimitive.Root data-slot="dialog" {...props} />
+    </InDialogContext>
+  )
+}
+
+const InDialogContext = React.createContext(false)
+
+/** Whether this renders in a dialog, which would cover a pane opened from it. */
+function useInDialog() {
+  return React.use(InDialogContext)
 }
 
 function DialogTrigger({
@@ -170,7 +181,7 @@ function DialogContent({
           // alpha were measured off a native macOS menu, so the saturation is
           // already baked into the numbers and applying it again would double
           // up.
-          "fixed top-1/2 left-1/2 z-50 grid w-full max-w-[calc(100%-2rem)] grid-cols-1 -translate-x-1/2 -translate-y-1/2 gap-4 rounded-[var(--glass-radius-pane)] bg-glass-pane/92 dark:bg-glass-pane/88 p-6 text-sm text-sidebar-foreground shadow-dialog backdrop-blur-[40px] backdrop-saturate-150 duration-100 outline-none sm:max-w-sm data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95",
+          "fixed top-1/2 left-1/2 z-50 grid w-full max-w-[calc(100%-2rem)] grid-cols-1 -translate-x-1/2 -translate-y-1/2 gap-4 rounded-[var(--glass-radius-pane)] bg-glass-pane/(--glass-dialog-alpha) p-6 text-sm text-sidebar-foreground shadow-dialog backdrop-blur-[40px] backdrop-saturate-150 duration-100 outline-none sm:max-w-sm data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95",
           className
         )}
         {...props}
@@ -270,4 +281,4 @@ function DialogDescription({
   )
 }
 
-export { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger };
+export { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger, useInDialog };

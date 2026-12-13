@@ -295,12 +295,10 @@ export function ProjectHeaderRow({
 export function AgentItemRow({
   provider,
   name,
-  branch,
+  info,
   activity,
-  unread,
   menu,
   menuOpen,
-  diffBadge,
   title,
   className,
   onKeyDown,
@@ -308,15 +306,12 @@ export function AgentItemRow({
 }: {
   provider: Provider;
   name: string;
-  branch?: string;
+  /** The second line, after its branch glyph. */
+  info: ReactNode;
   activity: AgentDisplayState;
-  /** 확인하지 않은 done/blocked/입력대기 에피소드가 있으면 점에 링 표시 */
-  unread?: boolean;
   /** 우측 22px 슬롯 (점 세개 메뉴) — group-hover 시 표시 */
   menu?: ReactNode;
   menuOpen?: boolean;
-  /** 브랜치 행 우측의 ±변경량 배지 슬롯 */
-  diffBadge?: ReactNode;
   title?: string;
   className?: string;
 } & React.HTMLAttributes<HTMLDivElement>) {
@@ -342,16 +337,12 @@ export function AgentItemRow({
         <div className="flex items-center gap-1">
           <ProviderBadge provider={provider} className="size-4 rounded-[6px] border-0" />
           <OverflowRevealText className="text-xs leading-none font-medium text-sidebar-foreground" text={name} />
-          <ActivityDot activity={activity} unread={unread} className="ml-0.5 size-[5px]" />
+          <ActivityDot activity={activity} className="ml-0.5 size-[5px]" />
         </div>
-        {branch && (
-          <div className="flex w-full items-center gap-1">
-            <GitBranch className="size-[10px] shrink-0 text-muted-foreground" />
-            <OverflowRevealText text={branch}
-              className="min-w-0 flex-1 font-mono text-meta leading-none text-muted-foreground" />
-            {diffBadge}
-          </div>
-        )}
+        <div className="flex w-full items-center gap-1">
+          <GitBranch className="size-[10px] shrink-0 text-muted-foreground" />
+          {info}
+        </div>
       </div>
       {/* opacity가 아니라 display로 숨김 — 안 보일 때 이름 공간을 뺏지 않게 */}
       <span

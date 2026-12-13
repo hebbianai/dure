@@ -44,8 +44,8 @@ export function useNativeAgentTranscriptPage({
 	working: boolean;
 	/** The surface is the shown one where it lives (a pane's visible tab). */
 	shown?: boolean;
-	/** A sent prompt the transcript has not shown yet. */
-	pending?: NativeAgentChatPendingPrompt;
+	/** The sent prompts the transcript has not shown yet, in order. */
+	pending?: readonly NativeAgentChatPendingPrompt[];
 }) {
 	const { agentId, provider, conversationId } = source;
 	const cursor = nativeAgentChatRefreshCursor({
