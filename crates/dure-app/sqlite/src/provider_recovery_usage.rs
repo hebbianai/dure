@@ -6,6 +6,7 @@ use dure_app::{
 use sqlx::{AssertSqlSafe, Row, SqliteConnection};
 
 use crate::error::map_sqlx;
+use crate::provider_credential_profiles::RegisteredLogin;
 
 /// One row per login. `observed_at_ms` is the latest usage reading;
 /// `reported_at_ms` when an Agent last hit the login's limit, and
@@ -60,14 +61,14 @@ pub(crate) async fn observe_on(
 pub(crate) async fn report_on(
     connection: &mut SqliteConnection,
     provider_id: &ProviderIdV1,
-    source: &AgentExecutionProfileV1,
+    source: &RegisteredLogin,
     cause: AccountRecoveryCauseV1,
     observed_at_ms: i64,
 ) -> Result<(), DomainStoreErrorV1> {
     let AgentExecutionProfileV1::CredentialReference {
         reference_id,
         credential_generation: Some(generation),
-    } = source
+    } = source.profile()
     else {
         return Ok(());
     };
@@ -243,14 +244,14 @@ impl OpenAccounts {
     /// source's own login, or one in `unusable`.
     pub(crate) fn usable_from(
         &self,
-        source: &AgentExecutionProfileV1,
+        source: &RegisteredLogin,
         unusable: &[ProviderCredentialProfileV1],
     ) -> UsableAccounts<'_> {
         UsableAccounts(
             self.0
                 .iter()
                 .filter(|(account, _)| {
-                    !account.is_login(source)
+                    !account.is_login(source.profile())
                         && !unusable
                             .iter()
                             .any(|profile| same_login(profile, &account.profile))
@@ -312,7 +313,7 @@ pub(crate) async fn open_accounts_on(
 pub(crate) async fn select_on(
     connection: &mut SqliteConnection,
     accounts: &[ProviderRecoveryAccountV1],
-    source: &AgentExecutionProfileV1,
+    source: &RegisteredLogin,
     unusable: &[ProviderCredentialProfileV1],
     observed_at_ms: i64,
 ) -> Result<Option<ProviderRecoveryAccountV1>, DomainStoreErrorV1> {
@@ -327,6 +328,7 @@ pub(crate) async fn select_on(
 mod tests {
     use super::*;
     use crate::SqliteDomainStore;
+    use crate::provider_credential_profiles::RegisteredAccounts;
     use dure_app::{CURRENT_STORE_SCHEMA_VERSION, DomainStore, ProviderRecoveryStore};
     use tempfile::TempDir;
 
@@ -375,10 +377,10 @@ mod tests {
         report_on(
             &mut connection,
             &provider_id,
-            &AgentExecutionProfileV1::CredentialReference {
+            &RegisteredAccounts::default().login(&AgentExecutionProfileV1::CredentialReference {
                 reference_id: "credential.account-a".into(),
                 credential_generation: Some("generation-a".into()),
-            },
+            }),
             AccountRecoveryCauseV1::SignedOut,
             200,
         )
@@ -412,9 +414,12 @@ mod tests {
             .unwrap();
         let mut connection = store.pool.acquire().await.unwrap();
         let provider_id = ProviderIdV1::new("claude").unwrap();
-        let login = |name: &str| AgentExecutionProfileV1::CredentialReference {
-            reference_id: format!("credential.{name}"),
-            credential_generation: Some(format!("generation-{name}")),
+        let registered = |profile| RegisteredAccounts::default().login(&profile);
+        let login = |name: &str| {
+            registered(AgentExecutionProfileV1::CredentialReference {
+                reference_id: format!("credential.{name}"),
+                credential_generation: Some(format!("generation-{name}")),
+            })
         };
         for (name, cause) in [
             ("out", AccountRecoveryCauseV1::SignedOut),
@@ -436,7 +441,7 @@ mod tests {
 
         let open = open_accounts_on(&mut connection, &pool, 300).await.unwrap();
 
-        let offered = |source: &AgentExecutionProfileV1, unusable: &[_]| {
+        let offered = |source: &RegisteredLogin, unusable: &[_]| {
             let UsableAccounts(accounts) = open.usable_from(source, unusable);
             accounts
                 .into_iter()
@@ -447,13 +452,13 @@ mod tests {
         assert_eq!(offered(&login("b"), &[]), ["a", "c"]);
         assert_eq!(offered(&login("elsewhere"), &[]), ["a", "b", "c"]);
         assert_eq!(
-            offered(&AgentExecutionProfileV1::ProviderDefault, &[]),
+            offered(&registered(AgentExecutionProfileV1::ProviderDefault), &[]),
             ["a", "b", "c"]
         );
-        let renamed = AgentExecutionProfileV1::CredentialReference {
+        let renamed = registered(AgentExecutionProfileV1::CredentialReference {
             reference_id: "credential.another-id".into(),
             credential_generation: Some("generation-c".into()),
-        };
+        });
         assert_eq!(offered(&renamed, &[]), ["a", "b"]);
         assert_eq!(offered(&login("a"), &[pool[2].profile.clone()]), ["c"]);
     }

@@ -1,4 +1,5 @@
 use super::*;
+use crate::provider_credential_profiles::{RegisteredAccounts, RegisteredLogin};
 use dure_app::{
     AgentCompleteTurnEffectV1, AgentInteractionProfileV1, AgentProviderConversationPlanV1,
     AgentQueuedTurnStore, AgentRecoveryAttemptV1, AgentRecoveryRecordV1, AgentRecoverySetAsideV1,
@@ -11,6 +12,11 @@ use dure_app::{
     ProviderRecoveryAccountV1, ProviderRecoveryPolicyPutV1, ProviderRecoveryStore,
     ProviderRecoveryUsageV1, agent_runtime_transition_identity,
 };
+
+/// The login of a profile that names its generation, which needs no lookup.
+fn login(profile: &dure_app::AgentExecutionProfileV1) -> RegisteredLogin {
+    RegisteredAccounts::default().login(profile)
+}
 
 /// Logins an attempt cannot use, set aside before it selects again.
 fn unusable<const N: usize>(profiles: [ProviderCredentialProfileV1; N]) -> AgentRecoverySetAsideV1 {
@@ -444,7 +450,7 @@ async fn fresh_usage_precedes_unknown_and_recent_limits_survive_restart() {
         .await
         .unwrap();
     let mut connection = reopened.pool.acquire().await.unwrap();
-    let source = profiles[2].execution_profile();
+    let source = login(&profiles[2].execution_profile());
     let picked =
         crate::provider_recovery_usage::select_on(&mut connection, &profiles, &source, &[], 400)
             .await
@@ -454,7 +460,7 @@ async fn fresh_usage_precedes_unknown_and_recent_limits_survive_restart() {
     crate::provider_recovery_usage::report_on(
         &mut connection,
         &profiles[1].profile.provider_id,
-        &profiles[1].execution_profile(),
+        &login(&profiles[1].execution_profile()),
         dure_app::AccountRecoveryCauseV1::Limit,
         410,
     )
@@ -499,7 +505,7 @@ async fn equal_headroom_prefers_a_login_an_agent_ran_on() {
         }
     };
     let mut connection = store.pool.acquire().await.unwrap();
-    let source = other.execution_profile();
+    let source = login(&other.execution_profile());
     let order = [never_ran.clone(), ran.clone()];
     let pick = |picked: Option<ProviderRecoveryAccountV1>| picked.unwrap().profile.reference_id;
 
@@ -542,7 +548,7 @@ async fn equal_headroom_prefers_a_login_an_agent_ran_on() {
     let picked = crate::provider_recovery_usage::select_on(
         &mut connection,
         &[other.clone(), ran.clone()],
-        &moved.execution_profile(),
+        &login(&moved.execution_profile()),
         &[],
         31 * 60 * 1000,
     )
@@ -1158,7 +1164,7 @@ mod native {
                 crate::provider_recovery_usage::select_on(
                     &mut connection,
                     &profiles,
-                    &from_b,
+                    &login(&from_b),
                     &[],
                     300,
                 )
@@ -2148,48 +2154,63 @@ mod native {
         );
     }
 
-    /// A resumed terminal Agent can carry its account ID alone. Its login is
-    /// on the list under another ID, which only the registered account tells.
-    #[tokio::test]
-    async fn a_native_source_without_a_generation_shares_by_its_registered_login() {
-        let root = TempDir::new().unwrap();
-        // Account folders carry their provider's name, which the shared
-        // fixture's provider cannot give one.
-        let provider_id = dure_app::ProviderIdV1::new("claude").unwrap();
+    /// A login of Claude's, whose account folders the shared fixture's provider
+    /// cannot name. `work` is another ID of account A's login.
+    fn claude_login(reference: &str) -> ProviderCredentialProfileV1 {
+        ProviderCredentialProfileV1 {
+            schema_version: 1,
+            provider_id: dure_app::ProviderIdV1::new("claude").unwrap(),
+            reference_id: reference.into(),
+            credential_generation: match reference {
+                "credential.account-a" | "work" => "credential-generation-7",
+                "credential.account-b" => "credential-generation-8",
+                other => panic!("no login {other}"),
+            }
+            .into(),
+        }
+    }
+
+    fn claude_policy(references: &[&str]) -> ProviderRecoveryPolicyPutV1 {
+        ProviderRecoveryPolicyPutV1 {
+            provider_id: claude_login("work").provider_id,
+            accounts: references
+                .iter()
+                .map(|reference| ProviderRecoveryAccountV1 {
+                    profile: claude_login(reference),
+                    name: (*reference).into(),
+                })
+                .collect(),
+            ..policy()
+        }
+    }
+
+    /// A terminal Agent whose selection carries the ID of account A alone, as
+    /// its first one does. Only the registered account tells which other ID
+    /// names its login.
+    async fn native_store_without_a_generation(
+        path: &std::path::Path,
+        policy: ProviderRecoveryPolicyPutV1,
+    ) -> SqliteDomainStore {
+        let provider_id = policy.provider_id.clone();
         let store = super::super::provision_with_binding(
-            &root.path().join("native-alias.sqlite"),
+            path,
             AgentInteractionBindingV1 {
                 provider_id: provider_id.clone(),
                 ..interaction_binding()
             },
         )
         .await;
-        let without_the_login = || {
-            let mut policy = policy_without_the_source();
-            policy.provider_id = provider_id.clone();
-            for account in &mut policy.accounts {
-                account.profile.provider_id = provider_id.clone();
-            }
-            policy
-        };
-        let login = |reference: &str| ProviderCredentialProfileV1 {
-            schema_version: 1,
-            provider_id: provider_id.clone(),
-            reference_id: reference.into(),
-            credential_generation: "credential-generation-7".into(),
-        };
         for reference in ["credential.account-a", "work"] {
-            let profile = login(reference);
             store
                 .register_provider_credential_profile(
                     None,
                     &ProviderCredentialProfileRegistrationV1 {
                         profile_directory_name: ProviderCredentialProfileDirectoryNameV1::new(
-                            &profile.provider_id,
+                            &provider_id,
                             "claude-work",
                         )
                         .unwrap(),
-                        profile,
+                        profile: claude_login(reference),
                         profile_device: 10,
                         profile_inode: 20,
                     },
@@ -2199,7 +2220,7 @@ mod native {
         }
         store
             .initialize_agent_runtime_selection(&AgentRuntimeSelectionV1 {
-                provider_id: provider_id.clone(),
+                provider_id,
                 execution_profile: dure_app::AgentExecutionProfileV1::CredentialReference {
                     reference_id: "credential.account-a".into(),
                     credential_generation: None,
@@ -2212,15 +2233,21 @@ mod native {
             .upsert_agent_checkpoint_binding_authority(&authority())
             .await
             .unwrap();
-        let mut by_other_id = without_the_login();
-        by_other_id.accounts.push(ProviderRecoveryAccountV1 {
-            profile: login("work"),
-            name: "Work".into(),
-        });
         store
-            .put_provider_recovery_policy(&by_other_id, 100)
+            .put_provider_recovery_policy(&policy, 100)
             .await
             .unwrap();
+        store
+    }
+
+    #[tokio::test]
+    async fn a_native_source_without_a_generation_shares_by_its_registered_login() {
+        let root = TempDir::new().unwrap();
+        let store = native_store_without_a_generation(
+            &root.path().join("native-alias.sqlite"),
+            claude_policy(&["credential.account-b", "work"]),
+        )
+        .await;
         assert_eq!(store.agent_recovery_kept(&agent()).await.unwrap(), None);
         assert!(store.agent_recovery_kept_agents().await.unwrap().is_empty());
         let limit = failure(AgentTurnFailureReasonV1::UsageLimit, "attention-3");
@@ -2233,7 +2260,7 @@ mod native {
                 &ProviderRecoveryPolicyPutV1 {
                     expected_revision: 1,
                     idempotency_key: "leave-the-login-out".into(),
-                    ..without_the_login()
+                    ..claude_policy(&["credential.account-b"])
                 },
                 250,
             )
@@ -2247,6 +2274,101 @@ mod native {
             store.agent_recovery_kept_agents().await.unwrap(),
             vec![agent()]
         );
+    }
+
+    /// A list that names only the Agent's own login, by its other ID, has no
+    /// account to move to, so a sign-out is not promised a move either (#1701).
+    #[tokio::test]
+    async fn a_native_source_without_a_generation_never_moves_to_its_own_login() {
+        let root = TempDir::new().unwrap();
+        let store = native_store_without_a_generation(
+            &root.path().join("own-login.sqlite"),
+            claude_policy(&["work"]),
+        )
+        .await;
+        assert_eq!(
+            store.agent_signed_out_switches(300).await.unwrap(),
+            Vec::new()
+        );
+        let limit = failure(AgentTurnFailureReasonV1::UsageLimit, "attention-3");
+        let record = prepare_native(&store, &limit).await.unwrap();
+        assert_eq!(record.target, None);
+        assert_eq!(record.held(), None);
+        assert_eq!(record.stopped, Some(AgentRecoveryStopV1::Exhausted));
+    }
+
+    /// With its first target set aside, an attempt chooses again among the
+    /// other logins only.
+    #[tokio::test]
+    async fn a_native_source_without_a_generation_is_not_chosen_again_later() {
+        let root = TempDir::new().unwrap();
+        let store = native_store_without_a_generation(
+            &root.path().join("own-login-later.sqlite"),
+            claude_policy(&["work", "credential.account-b"]),
+        )
+        .await;
+        let limit = failure(AgentTurnFailureReasonV1::UsageLimit, "attention-3");
+        let record = prepare_native(&store, &limit).await.unwrap();
+        assert_eq!(
+            record.target.map(|target| target.profile),
+            Some(claude_login("credential.account-b"))
+        );
+        let attempt = store
+            .reselect_agent_recovery_target(
+                &record.attempt_id,
+                &unusable([claude_login("credential.account-b")]),
+                None,
+                300,
+            )
+            .await
+            .unwrap();
+        assert_eq!(attempt.target(), None);
+        assert_eq!(attempt.stopped(), Some(&AgentRecoveryStopV1::Exhausted));
+        // The attempt still names the account as the Agent's selection does.
+        assert_eq!(
+            attempt.source_execution_profile(),
+            &store
+                .agent_runtime_selection(&agent())
+                .await
+                .unwrap()
+                .unwrap()
+                .execution_profile
+        );
+    }
+
+    /// The limit and the expired sign-in of an Agent that carries its account
+    /// ID alone are recorded for its login, so no other Agent moves there.
+    #[tokio::test]
+    async fn a_native_source_without_a_generation_reports_its_registered_login() {
+        for (reason, column) in [
+            (AgentTurnFailureReasonV1::UsageLimit, "reported_at_ms"),
+            (
+                AgentTurnFailureReasonV1::AuthenticationFailed,
+                "signed_out_at_ms",
+            ),
+        ] {
+            let root = TempDir::new().unwrap();
+            let store = native_store_without_a_generation(
+                &root.path().join("report.sqlite"),
+                claude_policy(&["credential.account-a", "credential.account-b"]),
+            )
+            .await;
+            prepare_native(&store, &failure(reason, "attention-3"))
+                .await
+                .unwrap();
+            let reported = sqlx::query_as::<_, (String, String, Option<i64>)>(sqlx::AssertSqlSafe(
+                format!("SELECT reference_id, credential_generation, {column} FROM provider_recovery_usage"),
+            ))
+            .fetch_all(&store.pool)
+            .await
+            .unwrap();
+            let login = claude_login("credential.account-a");
+            assert_eq!(
+                reported,
+                vec![(login.reference_id, login.credential_generation, Some(200))],
+                "{column}"
+            );
+        }
     }
 
     /// A wait keeps the time it was given, but names the list as its reason
@@ -2583,7 +2705,7 @@ async fn selection_skips_every_id_of_the_source_or_a_set_aside_login() {
     let mut source_alias = accounts[0].clone();
     source_alias.profile.reference_id = "credential.account-a-alias".into();
     accounts.insert(0, source_alias);
-    let source = interaction_binding().execution_profile;
+    let source = login(&interaction_binding().execution_profile);
     let mut connection = store.pool.acquire().await.unwrap();
     // accounts: a-alias, a (the source), b, c, c-alias.
     let picked = crate::provider_recovery_usage::select_on(
