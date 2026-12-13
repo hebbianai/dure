@@ -1819,6 +1819,7 @@ impl TerminalReplay {
         };
         let completion_id = report.turn_completion_id.clone();
         let proves_only_scheduled_work = delivered && self.proves_only_scheduled_work(&report);
+        let ends_turn = self.ends_turn(&report);
         // Background work is no evidence that the provider read submitted input.
         let acknowledges_input = delivered
             && report.expected_observation.is_none()
@@ -1877,8 +1878,9 @@ impl TerminalReplay {
                 .provider_prompt
                 .follow_report(&report, keeps_attention_episode),
         }
-        // A turn that leaves background work running is not completed.
-        if report.turn_completed {
+        // A turn that leaves background work running has not ended for its
+        // prompts: that work may still ask.
+        if ends_turn {
             self.provider_prompt.turn_ended();
         }
         // Every later report supersedes a pending candidate, even when its

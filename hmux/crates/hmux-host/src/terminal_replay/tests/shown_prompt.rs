@@ -172,6 +172,25 @@ fn stop(replay: &mut TerminalReplay, sequence: u64) {
         .unwrap();
 }
 
+/// The turn's Stop as event `sequence`, settled, with nothing left but prompts
+/// scheduled to run later.
+fn stop_with_only_scheduled_work(replay: &mut TerminalReplay, sequence: u64) {
+    let mut ends = state_report(
+        AgentRuntimeActivity::Waiting,
+        AgentRuntimeAttention::None,
+        false,
+    );
+    ends.background_work = true;
+    ends.scheduled_only = true;
+    let now = Instant::now();
+    replay
+        .apply_agent_state_report_at(event(sequence, ends), now)
+        .unwrap();
+    replay
+        .expire_agent_runtime_state(now + Duration::from_secs(1))
+        .unwrap();
+}
+
 /// Key input the Host wrote or the person typed, Escape included.
 fn escape(replay: &mut TerminalReplay) {
     replay.record_controller_key_input();
@@ -746,6 +765,27 @@ fn a_background_agents_request_leaves_its_work_in_the_background() {
     }
 }
 
+/// The turn left only prompts scheduled to run later. A request raised after
+/// that asks for work of its own, which runs once it is answered.
+#[test]
+fn work_that_goes_on_after_an_answer_is_not_only_scheduled() {
+    let mut replay = in_a_turn();
+    stop_with_only_scheduled_work(&mut replay, 3);
+    assert!(replay.is_scheduled_work_stop_boundary());
+    // The end of the turn overtook the request's report.
+    ask_as(&mut replay, 2, 4);
+    replay.ingest_output(&dialog_of(4)).unwrap();
+    assert_asks(&replay, 4);
+    for (status, case) in [(None, "it asks"), (Some(WORKING), "its tool runs")] {
+        if let Some(status) = status {
+            replay.ingest_output(status).unwrap();
+        }
+        let state = replay.agent_runtime_state().unwrap();
+        assert!(!state.scheduled_only, "{case}: {state:?}");
+        assert!(!replay.is_scheduled_work_stop_boundary(), "{case}");
+    }
+}
+
 /// A program that reports no status shows the Host no dialog: the request is
 /// raised at once, to answer in the terminal, and waits for the provider's
 /// next report. So is one asked once the Host reads the terminal no more.
@@ -943,9 +983,11 @@ fn a_forgotten_request_keeps_its_name() {
     stopped.background_work = true;
     replay.apply_agent_state_report(event(5, stopped)).unwrap();
     assert_waits_in_the_terminal(&asked_again(replay, 6), "its background work runs");
-    let mut replay = forgotten(false);
-    stop(&mut replay, 5);
-    assert_asks(&asked_again(replay, 6), 2);
+    for stop in [stop, stop_with_only_scheduled_work] {
+        let mut replay = forgotten(false);
+        stop(&mut replay, 5);
+        assert_asks(&asked_again(replay, 6), 2);
+    }
     let mut replay = forgotten(true);
     replay.ingest_output(IDLE).unwrap();
     assert_asks(&asked_again(replay, 6), 2);

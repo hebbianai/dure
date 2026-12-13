@@ -422,7 +422,7 @@ impl TerminalReplay {
         let stands = status.state == ProgramStatusState::Blocked
             && self.has_open_provider_prompt()
             && report.attention == AgentRuntimeAttention::None
-            && !report.turn_completed;
+            && !self.ends_turn(report);
         if !stands {
             return None;
         }
@@ -651,6 +651,7 @@ impl TerminalReplay {
             activity: AgentRuntimeActivity::Waiting,
             attention: prompt.attention,
             background_work: false,
+            scheduled_only: false,
             ..AgentRuntimeObservation::of(current)
         };
         self.fold_agent_runtime_observation_with_request(
@@ -676,6 +677,8 @@ impl TerminalReplay {
             activity,
             attention: AgentRuntimeAttention::None,
             background_work,
+            // What the answer let go on runs.
+            scheduled_only: false,
             ..AgentRuntimeObservation::of(current)
         };
         self.fold_agent_runtime_observation(past, false, false, now)

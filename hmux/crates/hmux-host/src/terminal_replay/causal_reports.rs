@@ -144,6 +144,12 @@ impl TerminalReplay {
             && (follows_turn || self.submitted_over(work_id) == Some(SubmittedInput::DialogAnswer))
     }
 
+    /// Whether `report` ends the turn with nothing of it running on: it
+    /// completed, or only prompts scheduled to run later are left.
+    pub(super) fn ends_turn(&self, report: &AgentStateReportObservation) -> bool {
+        report.turn_completed || self.proves_only_scheduled_work(report)
+    }
+
     /// Whether the provider is reported through events its source orders,
     /// each delivered on its own: Claude Code's hooks. No event covers the
     /// answer to a prompt or an interrupt, one can arrive after what it
