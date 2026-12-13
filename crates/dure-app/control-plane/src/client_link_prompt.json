@@ -1,0 +1,9 @@
+{
+  "en": { "allow_messages": "allow messages from agents on the server {host} (port {port}, user {user}) to reach agents on this Mac" },
+  "ko": { "allow_messages": "서버 {host}(포트 {port}, 사용자 {user})의 에이전트가 이 Mac의 에이전트에게 메시지를 보내도록 허용하기" },
+  "ja": { "allow_messages": "サーバー {host}(ポート {port}、ユーザー {user})のエージェントからこの Mac のエージェントへのメッセージを許可" },
+  "zh": { "allow_messages": "允许服务器 {host}（端口 {port}，用户 {user}）上的智能体给这台 Mac 上的智能体发消息" },
+  "es": { "allow_messages": "permitir que los agentes del servidor {host} (puerto {port}, usuario {user}) envíen mensajes a los agentes de este Mac" },
+  "fr": { "allow_messages": "autoriser les agents du serveur {host} (port {port}, utilisateur {user}) à envoyer des messages aux agents de ce Mac" },
+  "pt": { "allow_messages": "permitir que os agentes do servidor {host} (porta {port}, usuário {user}) enviem mensagens aos agentes deste Mac" }
+}

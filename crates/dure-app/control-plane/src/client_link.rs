@@ -1,52 +1,54 @@
 //! Consent for a remote backend to reach this computer's agents
 //! (`client_link.v1`, #1799).
 //!
-//! - `client_link.consent.challenge`: a challenge for the app's consent, held
-//!   by this connection.
-//! - `client_link.consent.put`: the person gives consent for one SSH backend
-//!   profile. This backend reads where the profile points and which host key
-//!   it pins itself, and keeps them with the consent.
+//! - `client_link.consent.put`: consent for one SSH backend profile. This
+//!   backend reads where the profile points and which host key it pins
+//!   itself, asks the person, and keeps both with the consent.
 //! - `client_link.consent.remove`: withdraws it, from anywhere.
-//! - `client_link.consents`: every consent, and whether this backend honours
-//!   it now.
+//! - `client_link.consents`: how this backend asks, every consent, and
+//!   whether it honours each now.
 //!
-//! Who may give consent depends on how this backend's own code is signed,
-//! which it reads once at startup:
-//! - A signed release takes consent only from the signed app, which asks the
-//!   person. The app takes a challenge and answers it on one connection, and
-//!   the same process image must have sent both and meet the app's code
-//!   requirement (`dure-caller-signature`). It never honours a terminal's
-//!   consent, not even one already in its store.
-//! - Any other build, and other platforms, also take a terminal's consent:
-//!   from a person at an interactive terminal, outside any agent, who typed
-//!   the profile's host. The CLI checks the terminal, and this backend only
-//!   that the typed host is the profile's. That slows a hijacked local agent
-//!   down; it doesn't stop one.
-//! - A backend that can't tell how it is signed takes and honours none.
+//! This backend asks the person itself, so who sent the request doesn't
+//! matter. How it asks is decided once, at startup, from the session it runs
+//! in ([`ConsentAsking`]), so nothing a caller does when it asks can move it
+//! to a weaker way:
+//! - In the person's graphical session on macOS it shows the system's prompt
+//!   (Touch ID or the account password), with fixed words naming the server
+//!   from its own catalog: host, port and user. Nobody but the person can
+//!   answer it, whoever asked. Only consent given that way is honoured there.
+//! - Elsewhere (Linux, or a Mac reached over SSH with nobody at its screen),
+//!   a person at an interactive terminal outside any agent types the
+//!   profile's host. The CLI checks the terminal, and this backend that the
+//!   host is the profile's. That slows a hijacked local agent down; it
+//!   doesn't stop one.
 //!
 //! Consent stops an agent from turning this on through Dure's API. It
 //! doesn't stop code running as the same user that writes Dure's files, the
 //! backend's store among them; nothing inside Dure can.
 
 use std::fmt::Write as _;
-use std::os::fd::RawFd;
+use std::sync::{Arc, LazyLock};
+use std::time::Duration;
 
 use dure_app::{
     CLIENT_LINK_SCHEMA_VERSION_V1, ClientLinkConsentPutV1, ClientLinkConsentV1,
     ClientLinkDestinationV1, ClientLinkGrantedViaV1,
 };
 use dure_backend_client::{ProfileTransport, RuntimeConfig, read_catalog, selected_profile};
-use dure_caller_signature::{APP_IDENTIFIER, OwnSigning, PeerHandshake, release_requirement};
+use dure_presence::{Languages, Phrases, PresenceError, fill};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::capability_wire::{CapabilityWire, clock, random_id};
-use crate::{BackendDispatchError, BackendRequest, ServiceState};
+use crate::{BackendDispatchError, BackendFailureDispositionV1, ServiceState};
 
-pub(crate) const CONSENT_CHALLENGE: &str = "client_link.consent.challenge";
 pub(crate) const CONSENT_PUT: &str = "client_link.consent.put";
 pub(crate) const CONSENT_REMOVE: &str = "client_link.consent.remove";
 pub(crate) const CONSENTS: &str = "client_link.consents";
+
+/// How long the system's prompt waits for the person before it closes as
+/// cancelled. `consent.put` has that much longer than an ordinary request.
+pub(crate) const PROMPT_WAIT: Duration = Duration::from_secs(120);
 
 const WIRE: CapabilityWire = CapabilityWire {
     schema_version: CLIENT_LINK_SCHEMA_VERSION_V1,
@@ -55,41 +57,74 @@ const WIRE: CapabilityWire = CapabilityWire {
     receipt_invalid: "client_link_receipt_invalid",
 };
 
-/// What the connection found out about the process that sent a request.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub(crate) enum CallerCheck {
-    /// Nothing, or nothing that passed.
-    #[default]
-    None,
-    /// `consent.challenge`: the challenge this connection now holds.
-    Challenge(String),
-    /// `consent.put` answered this connection's challenge, the process image
-    /// that took the challenge sent it, and that image meets the release
-    /// app's code requirement.
-    ReleaseApp,
+/// How this backend asks the person for consent.
+#[derive(Clone)]
+pub(crate) enum ConsentAsking {
+    /// The system's presence prompt, shown by this backend itself.
+    Presence(Arc<dyn AskPresence>),
+    /// A person at a terminal who types the profile's host.
+    Terminal,
 }
 
-/// Checks who sent `request`, which was just read from `socket`, against
-/// the connection's `handshake`.
-pub(crate) fn check_caller(
-    handshake: &mut PeerHandshake,
-    request: &BackendRequest,
-    socket: RawFd,
-) -> CallerCheck {
-    match request.operation.as_str() {
-        CONSENT_CHALLENGE => handshake
-            .challenge(socket)
-            .map_or(CallerCheck::None, CallerCheck::Challenge),
-        CONSENT_PUT => {
-            let answer = request.body.get("challenge").and_then(Value::as_str);
-            if handshake.answered_by(socket, answer, &release_requirement(APP_IDENTIFIER)) {
-                CallerCheck::ReleaseApp
-            } else {
-                CallerCheck::None
-            }
-        }
-        _ => CallerCheck::None,
+/// The system's presence prompt, behind a seam so that tests never show it.
+pub(crate) trait AskPresence: Send + Sync {
+    /// The languages of this computer and account.
+    fn languages(&self) -> Languages;
+    /// Shows `words` after this program's name and returns once the person
+    /// passed, or `limit` has gone by. Blocks.
+    fn ask(&self, words: &str, limit: Duration) -> Result<(), PresenceError>;
+}
+
+struct SystemPresence;
+
+impl AskPresence for SystemPresence {
+    fn languages(&self) -> Languages {
+        dure_presence::languages()
     }
+
+    fn ask(&self, words: &str, limit: Duration) -> Result<(), PresenceError> {
+        dure_presence::ask(words, Some(limit))
+    }
+}
+
+impl ConsentAsking {
+    /// The system's prompt in the person's graphical session, where it can be
+    /// shown; a terminal anywhere else.
+    pub(crate) fn of_this_session() -> Self {
+        if dure_presence::graphical_session() {
+            Self::Presence(Arc::new(SystemPresence))
+        } else {
+            Self::Terminal
+        }
+    }
+
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Presence(_) => "presence",
+            Self::Terminal => "terminal",
+        }
+    }
+}
+
+/// The words of the system's prompt, after this program's name ("… is
+/// trying to …"): the server as this backend's catalog names it, in the
+/// computer's language and again in the account's if that is another.
+pub(crate) fn prompt_words(destination: &ClientLinkDestinationV1, languages: &Languages) -> String {
+    static PHRASES: LazyLock<Phrases> =
+        LazyLock::new(|| Phrases::parse(include_str!("client_link_prompt.json")));
+    // The catalog admits only letters, digits and `.:-` in a host, and
+    // letters, digits, `_` and `-` in a user, so neither can end the phrase
+    // or pose as another.
+    let values = [
+        ("host", destination.host.clone()),
+        ("port", destination.port.to_string()),
+        ("user", destination.user.clone()),
+    ];
+    PHRASES
+        .words(languages, |copy| {
+            Ok::<_, ()>(fill(&copy["allow_messages"], &values))
+        })
+        .unwrap_or_default()
 }
 
 #[derive(Deserialize)]
@@ -109,18 +144,9 @@ pub(crate) async fn invoke(
     state: &ServiceState,
     operation: &str,
     body: &Value,
-    caller: &CallerCheck,
 ) -> Result<Value, BackendDispatchError> {
     match operation {
-        CONSENT_CHALLENGE => {
-            let request: BareBodyV1 = WIRE.parse(body)?;
-            WIRE.schema(request.schema_version)?;
-            let CallerCheck::Challenge(challenge) = caller else {
-                return Err("backend_entropy_unavailable".into());
-            };
-            Ok(json!({ "schemaVersion": CLIENT_LINK_SCHEMA_VERSION_V1, "challenge": challenge }))
-        }
-        CONSENT_PUT => put(state, WIRE.parse(body)?, caller).await,
+        CONSENT_PUT => put(state, WIRE.parse(body)?).await,
         CONSENT_REMOVE => {
             let request: RemoveBodyV1 = WIRE.parse(body)?;
             WIRE.schema(request.schema_version)?;
@@ -145,20 +171,26 @@ pub(crate) async fn invoke(
                     json!({ "consent": consent, "holds": holds })
                 })
                 .collect::<Vec<_>>();
-            Ok(json!({ "schemaVersion": CLIENT_LINK_SCHEMA_VERSION_V1, "consents": consents }))
+            Ok(json!({
+                "schemaVersion": CLIENT_LINK_SCHEMA_VERSION_V1,
+                "asks": state.consent_asking.name(),
+                "consents": consents,
+            }))
         }
         _ => Err("backend_operation_unsupported".into()),
     }
 }
 
-/// Whether this backend honours `consent` now: it takes consent given that
-/// way, and the profile still points where it did and pins what it did.
-/// Remote outboxes are read only under consent this backend honours.
+/// Whether this backend honours `consent` now: it was given in a way this
+/// backend takes, and the profile still points where it did and pins what
+/// it did. Remote outboxes are read only under consent this backend honours.
+/// A backend that shows the prompt honours only consent given at its
+/// prompt: a terminal's could have come from another copy of the backend,
+/// started where nobody is at the screen.
 pub(crate) fn honours(state: &ServiceState, consent: &ClientLinkConsentV1) -> bool {
-    let taken = match state.signing {
-        OwnSigning::Release => consent.granted_via == ClientLinkGrantedViaV1::App,
-        OwnSigning::NotRelease => true,
-        OwnSigning::Unknown => false,
+    let taken = match state.consent_asking {
+        ConsentAsking::Presence(_) => consent.granted_via == ClientLinkGrantedViaV1::Presence,
+        ConsentAsking::Terminal => true,
     };
     taken
         && profile_now(state, &consent.profile_id)
@@ -168,43 +200,34 @@ pub(crate) fn honours(state: &ServiceState, consent: &ClientLinkConsentV1) -> bo
 async fn put(
     state: &ServiceState,
     request: ClientLinkConsentPutV1,
-    caller: &CallerCheck,
 ) -> Result<Value, BackendDispatchError> {
     request
         .validate()
         .map_err(|error| WIRE.store_error(error))?;
-    match (state.signing, request.granted_via) {
-        (OwnSigning::Unknown, _) => {
-            return Err(
-                BackendDispatchError::terminal("client_link_consent_unavailable").with_message(
-                    "this backend can't tell how its own code is signed, so it takes no consent",
-                ),
-            );
-        }
-        (_, ClientLinkGrantedViaV1::App) if *caller != CallerCheck::ReleaseApp => {
-            return Err(
-                BackendDispatchError::terminal("client_link_consent_not_the_app")
-                    .with_message("only the signed Dure app may give consent as the app"),
-            );
-        }
-        (OwnSigning::Release, ClientLinkGrantedViaV1::Terminal) => {
-            return Err(
-                BackendDispatchError::terminal("client_link_consent_needs_the_app").with_message(
-                    "on this computer, the Dure app asks the person for this consent",
-                ),
-            );
-        }
-        _ => {}
-    }
     let (destination, host_key_pin) = profile_now(state, &request.profile_id)?;
-    if request.granted_via == ClientLinkGrantedViaV1::Terminal
-        && request.typed_host.as_deref() != Some(destination.host.as_str())
-    {
-        return Err(
-            BackendDispatchError::terminal("client_link_consent_host_mismatch")
-                .with_message("the host typed is not the one the profile points at"),
-        );
-    }
+    let granted_via = match &state.consent_asking {
+        ConsentAsking::Presence(asker) => {
+            if request.typed_host.is_some() {
+                return Err(WIRE.request_invalid());
+            }
+            let words = prompt_words(&destination, &asker.languages());
+            let asker = Arc::clone(asker);
+            let answer = tokio::task::spawn_blocking(move || asker.ask(&words, PROMPT_WAIT))
+                .await
+                .unwrap_or(Err(PresenceError::Unavailable));
+            answer.map_err(refused)?;
+            ClientLinkGrantedViaV1::Presence
+        }
+        ConsentAsking::Terminal => {
+            if request.typed_host.as_deref() != Some(destination.host.as_str()) {
+                return Err(
+                    BackendDispatchError::terminal("client_link_consent_host_mismatch")
+                        .with_message("the host typed is not the one the profile points at"),
+                );
+            }
+            ClientLinkGrantedViaV1::Terminal
+        }
+    };
     let consent = ClientLinkConsentV1 {
         schema_version: CLIENT_LINK_SCHEMA_VERSION_V1,
         consent_id: random_id()?,
@@ -212,7 +235,7 @@ async fn put(
         destination,
         host_key_pin,
         scope: request.scope,
-        granted_via: request.granted_via,
+        granted_via,
         granted_at_ms: clock()?,
     };
     forget_removed_profiles(state).await?;
@@ -222,6 +245,25 @@ async fn put(
         .await
         .map_err(|error| WIRE.store_error(error))?;
     WIRE.encode(&consent)
+}
+
+/// Why the prompt gave no consent. Nothing here falls back to another way of
+/// asking.
+fn refused(error: PresenceError) -> BackendDispatchError {
+    match error {
+        PresenceError::Cancelled | PresenceError::Failed => {
+            BackendDispatchError::terminal("client_link_consent_declined")
+                .with_message("the person didn't confirm on this Mac's prompt")
+        }
+        PresenceError::Busy => BackendDispatchError::terminal("client_link_consent_busy")
+            .with_message("this Mac's prompt is already asking about another server")
+            .with_disposition(BackendFailureDispositionV1::RetrySame),
+        PresenceError::Unavailable => {
+            BackendDispatchError::terminal("client_link_consent_unavailable").with_message(
+                "this Mac can't show its confirmation prompt now: it may have no password set",
+            )
+        }
+    }
 }
 
 /// Forgets the consents of profiles the catalog no longer has, which can
@@ -288,4 +330,70 @@ fn profile_now(
         },
         pin,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::Value;
+
+    use super::*;
+
+    fn destination() -> ClientLinkDestinationV1 {
+        ClientLinkDestinationV1 {
+            host: "build.example.test".into(),
+            port: 2222,
+            user: "runner".into(),
+        }
+    }
+
+    /// The words exactly as the person reads them after "… is trying to":
+    /// in the computer's language, then once more in the account's.
+    #[test]
+    fn the_prompt_names_the_server_in_fixed_words() {
+        assert_eq!(
+            prompt_words(&destination(), &Languages::default()),
+            "allow messages from agents on the server build.example.test (port 2222, user runner) to reach agents on this Mac"
+        );
+        let both = Languages {
+            computer: Some("en-US".into()),
+            account: Some("ko-KR".into()),
+        };
+        assert_eq!(
+            prompt_words(&destination(), &both),
+            "allow messages from agents on the server build.example.test (port 2222, user runner) to reach agents on this Mac\n\n\
+             서버 build.example.test(포트 2222, 사용자 runner)의 에이전트가 이 Mac의 에이전트에게 메시지를 보내도록 허용하기"
+        );
+    }
+
+    /// Every language names the host, the port and the user once, in the
+    /// seven languages the app's own prompt has.
+    #[test]
+    fn every_language_names_the_host_port_and_user() {
+        let phrases: serde_json::Map<String, Value> =
+            serde_json::from_str(include_str!("client_link_prompt.json")).unwrap();
+        let mut languages: Vec<_> = phrases.keys().cloned().collect();
+        languages.sort();
+        assert_eq!(languages, ["en", "es", "fr", "ja", "ko", "pt", "zh"]);
+        for (language, copy) in &phrases {
+            let phrase = copy["allow_messages"].as_str().unwrap();
+            for place in ["{host}", "{port}", "{user}"] {
+                assert_eq!(phrase.matches(place).count(), 1, "{language} {place}");
+            }
+            let words = prompt_words(
+                &destination(),
+                &Languages {
+                    computer: Some(language.clone()),
+                    account: None,
+                },
+            );
+            assert!(words.starts_with(&fill(
+                phrase,
+                &[
+                    ("host", "build.example.test".into()),
+                    ("port", "2222".into()),
+                    ("user", "runner".into()),
+                ]
+            )));
+        }
+    }
 }

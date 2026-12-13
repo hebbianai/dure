@@ -389,10 +389,6 @@ struct BackendRequest {
     body: Value,
     #[serde(default)]
     connection: Option<BackendConnection>,
-    /// What the connection found out about the process that sent the
-    /// request; never read from the request's bytes.
-    #[serde(skip)]
-    caller: client_link::CallerCheck,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -722,8 +718,9 @@ struct ServiceState {
     /// The Dure home this backend serves: its backend profile catalog and
     /// SSH references (`dure-backend-client`).
     home: PathBuf,
-    /// How this backend's own running code is signed, read once at startup.
-    signing: dure_caller_signature::OwnSigning,
+    /// How this backend asks the person for consent to a remote backend,
+    /// decided once at startup from the session it runs in.
+    consent_asking: client_link::ConsentAsking,
     agent_providers: Arc<AgentProviderRegistry>,
     provider_runtime_integrations: Arc<dyn provider_extension::ProviderRuntimeIntegrationSource>,
     runtime_adapters: Arc<RuntimeAdapterRegistry>,
@@ -3952,14 +3949,8 @@ async fn dispatch_authorized(
                 .await
                 .map_err(agent_conversation_api_error)
         }
-        client_link::CONSENT_CHALLENGE
-        | client_link::CONSENT_PUT
-        | client_link::CONSENT_REMOVE
-        | client_link::CONSENTS => {
-            boxed_operation(|| {
-                client_link::invoke(state, &request.operation, &request.body, &request.caller)
-            })
-            .await
+        client_link::CONSENT_PUT | client_link::CONSENT_REMOVE | client_link::CONSENTS => {
+            boxed_operation(|| client_link::invoke(state, &request.operation, &request.body)).await
         }
         client_outbox::SEND
         | client_outbox::STATUS
@@ -4523,7 +4514,6 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UnixStream) -> io::
     }
     let mut reader = BufReader::new(stream);
     let mut persistent = false;
-    let mut handshake = dure_caller_signature::PeerHandshake::default();
     loop {
         let mut source = Vec::new();
         let read_timeout = if persistent {
@@ -4543,12 +4533,10 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UnixStream) -> io::
         if source.len() as u64 > MAX_REQUEST_BYTES || !source.ends_with(b"\n") {
             return Ok(());
         }
-        let mut request: BackendRequest = match serde_json::from_slice(&source) {
+        let request: BackendRequest = match serde_json::from_slice(&source) {
             Ok(request) => request,
             Err(_) => return Ok(()),
         };
-        request.caller =
-            client_link::check_caller(&mut handshake, &request, reader.get_ref().as_raw_fd());
         if request.operation == agent_conversation_api::SUBSCRIBE_OPERATION {
             return agent_conversation_api::handle_subscription(state, reader, request).await;
         }

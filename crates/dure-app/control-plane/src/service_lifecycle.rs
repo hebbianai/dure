@@ -685,7 +685,7 @@ pub async fn prepare_with_agent_conversation_runtimes(
         hmux_identity,
         projects_catalog_path,
         home: options.home.clone(),
-        signing: dure_caller_signature::own_signing(),
+        consent_asking: crate::client_link::ConsentAsking::of_this_session(),
         store,
         credential_profiles,
         structured_runtimes,

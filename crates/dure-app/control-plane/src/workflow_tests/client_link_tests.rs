@@ -1,14 +1,17 @@
 //! Consent for a remote backend to reach this computer's agents (#1799,
-//! slice 3a), over the backend wire. The signature check itself, with real
-//! processes on macOS, is `dure-caller-signature`'s.
+//! slice 3a), over the backend wire. The system's prompt is a fake here:
+//! no test shows the real one.
+use std::sync::Mutex;
+use std::time::Duration;
+
 use dure_backend_client::test_support::{
     local_profile, remote_profile, replace_catalog, write_catalog_profiles,
     write_ssh_reference_fixture,
 };
-use dure_caller_signature::OwnSigning;
+use dure_presence::{Languages, PresenceError};
 
 use super::*;
-use crate::client_link::CallerCheck;
+use crate::client_link::{AskPresence, ConsentAsking, PROMPT_WAIT};
 
 /// The fixture's home holds the SSH profiles `remote-a` and `remote-b`
 /// (pinned to `known-hosts-a` and `-b`) and the local one.
@@ -25,30 +28,46 @@ fn profiles(state: &ServiceState) -> std::collections::BTreeMap<String, PathBuf>
     paths
 }
 
+/// The system's prompt, answering `answer` and keeping what it was asked.
+struct FakePresence {
+    answer: Result<(), PresenceError>,
+    asked: Mutex<Vec<(String, Duration)>>,
+}
+
+impl AskPresence for FakePresence {
+    fn languages(&self) -> Languages {
+        Languages::default()
+    }
+
+    fn ask(&self, words: &str, limit: Duration) -> Result<(), PresenceError> {
+        self.asked.lock().unwrap().push((words.to_owned(), limit));
+        self.answer
+    }
+}
+
+fn prompt(answer: Result<(), PresenceError>) -> Arc<FakePresence> {
+    Arc::new(FakePresence {
+        answer,
+        asked: Mutex::new(Vec::new()),
+    })
+}
+
 async fn link_request(
     state: &ServiceState,
     operation: &str,
     body: Value,
-    caller: CallerCheck,
 ) -> Result<Value, BackendDispatchError> {
     let mut wire = orchestration_backend_request(state, operation, "", Value::Null);
     wire.operation = operation.into();
     wire.expected.required_capabilities = vec!["client_link.v1".into()];
     wire.body = body;
-    wire.caller = caller;
     dispatch(state, &wire).await
 }
 
-async fn consents(state: &ServiceState) -> Value {
-    link_request(
-        state,
-        "client_link.consents",
-        json!({ "schemaVersion": 1 }),
-        CallerCheck::None,
-    )
-    .await
-    .unwrap()["consents"]
-        .clone()
+async fn listed(state: &ServiceState) -> Value {
+    link_request(state, "client_link.consents", json!({ "schemaVersion": 1 }))
+        .await
+        .unwrap()
 }
 
 fn refused(result: Result<Value, BackendDispatchError>) -> String {
@@ -58,12 +77,11 @@ fn refused(result: Result<Value, BackendDispatchError>) -> String {
         .to_owned()
 }
 
-fn terminal(profile: &str, typed_host: Option<&str>) -> Value {
+fn put(profile: &str, typed_host: Option<&str>) -> Value {
     let mut body = json!({
         "schemaVersion": 1,
         "profileId": profile,
         "scope": "introduced",
-        "grantedVia": "terminal",
     });
     if let Some(host) = typed_host {
         body["typedHost"] = json!(host);
@@ -71,163 +89,133 @@ fn terminal(profile: &str, typed_host: Option<&str>) -> Value {
     body
 }
 
-fn app(profile: &str, challenge: &str) -> Value {
-    json!({
-        "schemaVersion": 1,
-        "profileId": profile,
-        "scope": "any",
-        "grantedVia": "app",
-        "challenge": challenge,
-    })
+async fn give(state: &ServiceState, body: Value) -> Result<Value, BackendDispatchError> {
+    link_request(state, "client_link.consent.put", body).await
 }
 
 const HOST: &str = "build.example.test";
+const WORDS: &str = "allow messages from agents on the server build.example.test (port 22, user dure_runner) to reach agents on this Mac";
 
-/// Where no signed app can ask (this backend is no signed release), a
-/// terminal gives consent with the profile's host typed. The consent keeps
-/// where the profile points and the host key it pins, and holds until either
-/// changes; anyone may withdraw it.
+/// Where no prompt can be shown, a terminal gives consent with the profile's
+/// host typed. The consent keeps where the profile points and the host key
+/// it pins, and holds until either changes; anyone may withdraw it.
 #[tokio::test]
 async fn a_terminal_gives_consent_that_holds_for_where_the_profile_points() {
     let (_root, state, _, _) = fixture(Vec::new()).await;
     let paths = profiles(&state);
-    let consent = link_request(
-        &state,
-        "client_link.consent.put",
-        terminal("remote-a", Some(HOST)),
-        CallerCheck::None,
-    )
-    .await
-    .unwrap();
+    let consent = give(&state, put("remote-a", Some(HOST))).await.unwrap();
     assert_eq!(
         consent["destination"],
         json!({ "host": HOST, "port": 22, "user": "dure_runner" })
     );
     assert_eq!(consent["grantedVia"], "terminal");
     assert_eq!(consent["hostKeyPin"].as_str().unwrap().len(), 64);
-    assert_eq!(consents(&state).await[0]["holds"], true);
+    let list = listed(&state).await;
+    assert_eq!(list["asks"], "terminal");
+    assert_eq!(list["consents"][0]["holds"], true);
 
     // The pinned host key changes: the consent no longer holds.
     std::fs::write(&paths["__KNOWN_HOSTS_A__"], b"another-host-key\n").unwrap();
-    assert_eq!(consents(&state).await[0]["holds"], false);
+    assert_eq!(listed(&state).await["consents"][0]["holds"], false);
 
     let removed = link_request(
         &state,
         "client_link.consent.remove",
         json!({ "schemaVersion": 1, "profileId": "remote-a" }),
-        CallerCheck::None,
     )
     .await
     .unwrap();
     assert_eq!(removed["removed"], true);
-    assert_eq!(consents(&state).await, json!([]));
+    assert_eq!(listed(&state).await["consents"], json!([]));
 }
 
-/// Consent is refused when it can't be what it says: a typed host that
-/// isn't the profile's, the app's consent from a caller the connection
-/// didn't find to be the signed app, a profile that isn't remote or doesn't
-/// exist.
+/// A terminal's consent is refused for a host that isn't the profile's, or
+/// none, and for a profile that isn't remote or doesn't exist.
 #[tokio::test]
-async fn consent_that_cannot_be_what_it_says_is_refused() {
+async fn a_terminals_consent_that_cannot_be_what_it_says_is_refused() {
     let (_root, state, _, _) = fixture(Vec::new()).await;
     profiles(&state);
-    let challenge = "c".repeat(32);
-    let attempt = |body, caller| link_request(&state, "client_link.consent.put", body, caller);
     for (body, code) in [
         (
-            terminal("remote-a", Some("other.example.test")),
+            put("remote-a", Some("other.example.test")),
             "client_link_consent_host_mismatch",
         ),
+        (put("remote-a", None), "client_link_consent_host_mismatch"),
         (
-            app("remote-a", &challenge),
-            "client_link_consent_not_the_app",
-        ),
-        (
-            terminal("local", Some("localhost")),
+            put("local", Some("localhost")),
             "client_link_profile_not_remote",
         ),
         (
-            terminal("remote-z", Some(HOST)),
+            put("remote-z", Some(HOST)),
             "client_link_profile_unavailable",
         ),
-        (terminal("remote-a", None), "client_link_request_invalid"),
     ] {
-        assert_eq!(refused(attempt(body, CallerCheck::None).await), code);
+        assert_eq!(refused(give(&state, body).await), code);
     }
-    // The app's consent, when the connection found the signed app, is taken.
-    let consent = attempt(app("remote-a", &challenge), CallerCheck::ReleaseApp)
-        .await
-        .unwrap();
-    assert_eq!(consent["grantedVia"], "app");
+    assert_eq!(listed(&state).await["consents"], json!([]));
 }
 
-/// A signed release takes consent only from the app, and never honours a
-/// terminal's consent, even one already in its store: another copy of the
-/// backend, re-signed ad hoc, could have stored it.
+/// Where it can, the backend asks the person itself, at the system's prompt,
+/// with fixed words naming the server from its own catalog, whoever sent
+/// the request.
 #[tokio::test]
-async fn a_release_backend_takes_and_honours_only_the_apps_consent() {
+async fn the_backend_asks_at_the_systems_prompt_with_fixed_words() {
     let (_root, mut state, _, _) = fixture(Vec::new()).await;
     profiles(&state);
-    link_request(
-        &state,
-        "client_link.consent.put",
-        terminal("remote-a", Some(HOST)),
-        CallerCheck::None,
-    )
-    .await
-    .unwrap();
-    state.signing = OwnSigning::Release;
-    assert_eq!(consents(&state).await[0]["holds"], false);
+    let presence = prompt(Ok(()));
+    state.consent_asking = ConsentAsking::Presence(presence.clone());
+    let consent = give(&state, put("remote-a", None)).await.unwrap();
+    assert_eq!(consent["grantedVia"], "presence");
     assert_eq!(
-        refused(
-            link_request(
-                &state,
-                "client_link.consent.put",
-                terminal("remote-b", Some(HOST)),
-                CallerCheck::None,
-            )
-            .await
-        ),
-        "client_link_consent_needs_the_app"
+        *presence.asked.lock().unwrap(),
+        vec![(WORDS.to_owned(), PROMPT_WAIT)]
     );
-    link_request(
-        &state,
-        "client_link.consent.put",
-        app("remote-a", &"c".repeat(32)),
-        CallerCheck::ReleaseApp,
-    )
-    .await
-    .unwrap();
-    let listed = consents(&state).await;
-    assert_eq!(listed[0]["consent"]["grantedVia"], "app");
-    assert_eq!(listed[0]["holds"], true);
+    let list = listed(&state).await;
+    assert_eq!(list["asks"], "presence");
+    assert_eq!(list["consents"][0]["holds"], true);
 }
 
-/// A backend that can't tell how its own code is signed takes no consent
-/// and honours none.
+/// A prompt the person didn't pass gives no consent, and nothing falls back
+/// to another way of asking.
 #[tokio::test]
-async fn a_backend_unsure_of_its_own_signature_takes_and_honours_no_consent() {
+async fn a_prompt_that_is_not_passed_gives_no_consent() {
     let (_root, mut state, _, _) = fixture(Vec::new()).await;
     profiles(&state);
-    link_request(
-        &state,
-        "client_link.consent.put",
-        terminal("remote-a", Some(HOST)),
-        CallerCheck::None,
-    )
-    .await
-    .unwrap();
-    state.signing = OwnSigning::Unknown;
-    assert_eq!(consents(&state).await[0]["holds"], false);
-    for (body, caller) in [
-        (terminal("remote-b", Some(HOST)), CallerCheck::None),
-        (app("remote-b", &"c".repeat(32)), CallerCheck::ReleaseApp),
+    for (answer, code) in [
+        (PresenceError::Cancelled, "client_link_consent_declined"),
+        (PresenceError::Failed, "client_link_consent_declined"),
+        (PresenceError::Busy, "client_link_consent_busy"),
+        (
+            PresenceError::Unavailable,
+            "client_link_consent_unavailable",
+        ),
     ] {
-        assert_eq!(
-            refused(link_request(&state, "client_link.consent.put", body, caller).await),
-            "client_link_consent_unavailable"
-        );
+        state.consent_asking = ConsentAsking::Presence(prompt(Err(answer)));
+        assert_eq!(refused(give(&state, put("remote-a", None)).await), code);
     }
+    assert_eq!(listed(&state).await["consents"], json!([]));
+}
+
+/// A backend that shows the prompt takes no typed host, and honours only
+/// consent given at its prompt: a terminal's could have come from another
+/// copy of the backend, started where nobody is at the screen.
+#[tokio::test]
+async fn a_backend_that_shows_the_prompt_honours_only_consent_given_there() {
+    let (_root, mut state, _, _) = fixture(Vec::new()).await;
+    profiles(&state);
+    give(&state, put("remote-a", Some(HOST))).await.unwrap();
+    let presence = prompt(Ok(()));
+    state.consent_asking = ConsentAsking::Presence(presence.clone());
+    assert_eq!(listed(&state).await["consents"][0]["holds"], false);
+    assert_eq!(
+        refused(give(&state, put("remote-b", Some(HOST))).await),
+        "client_link_request_invalid"
+    );
+    assert!(presence.asked.lock().unwrap().is_empty());
+    give(&state, put("remote-a", None)).await.unwrap();
+    let list = listed(&state).await;
+    assert_eq!(list["consents"][0]["consent"]["grantedVia"], "presence");
+    assert_eq!(list["consents"][0]["holds"], true);
 }
 
 /// Consents of profiles the catalog no longer has are forgotten when
@@ -237,96 +225,15 @@ async fn consent_for_a_removed_profile_is_forgotten() {
     let (_root, state, _, _) = fixture(Vec::new()).await;
     profiles(&state);
     for profile in ["remote-a", "remote-b"] {
-        link_request(
-            &state,
-            "client_link.consent.put",
-            terminal(profile, Some(HOST)),
-            CallerCheck::None,
-        )
-        .await
-        .unwrap();
+        give(&state, put(profile, Some(HOST))).await.unwrap();
     }
     replace_catalog(&state.home, remote_profile("remote-a", false));
-    assert_eq!(consents(&state).await.as_array().unwrap().len(), 2);
-    link_request(
-        &state,
-        "client_link.consent.put",
-        terminal("remote-a", Some(HOST)),
-        CallerCheck::None,
-    )
-    .await
-    .unwrap();
-    let listed = consents(&state).await;
-    assert_eq!(listed.as_array().unwrap().len(), 1);
-    assert_eq!(listed[0]["consent"]["profileId"], "remote-a");
-}
-
-/// The handshake over a real connection: the challenge comes back on it,
-/// and a put that answers it is checked against the process that sent both.
-/// This test process is no signed app (and off macOS nothing is), so the
-/// app's consent is refused; a challenge the connection never gave is too.
-#[tokio::test]
-async fn the_apps_consent_answers_a_challenge_on_the_same_connection() {
-    let (_root, mut state, _, _) = fixture(Vec::new()).await;
-    make_fixture_mutation_authority(&mut state);
-    profiles(&state);
-    let state = Arc::new(state);
-    let (client, server) = UnixStream::pair().unwrap();
-    let handled = tokio::spawn(handle_connection(Arc::clone(&state), server));
-    let (reader, mut writer) = client.into_split();
-    let mut reader = BufReader::new(reader);
-    let request = |operation: &str, body: Value| {
-        let mut source = serde_json::to_vec(&json!({
-            "schemaVersion": 1,
-            "apiVersion": BACKEND_PROTOCOL_API,
-            "kind": BACKEND_REQUEST_KIND,
-            "requestId": format!("link-{}", operation.replace('.', "-")),
-            "operation": operation,
-            "expected": {
-                "backendId": state.descriptor.backend_id,
-                "generation": state.descriptor.generation,
-                "protocol": {
-                    "minimum": { "major": 1, "minor": 0 },
-                    "maximum": { "major": 1, "minor": 0 }
-                },
-                "requiredCapabilities": ["client_link.v1", "backend.connection.persistent"]
-            },
-            "connection": { "mode": "persistent_v1" },
-            "body": body
-        }))
-        .unwrap();
-        source.push(b'\n');
-        source
-    };
-    let mut answer = async |source: Vec<u8>| {
-        writer.write_all(&source).await.unwrap();
-        let mut line = String::new();
-        reader.read_line(&mut line).await.unwrap();
-        serde_json::from_str::<Value>(&line).unwrap()
-    };
-    let challenged = answer(request(
-        "client_link.consent.challenge",
-        json!({ "schemaVersion": 1 }),
-    ))
-    .await;
-    let challenge = challenged["result"]["challenge"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    assert_eq!(challenge.len(), 32);
-    let put = answer(request(
-        "client_link.consent.put",
-        app("remote-a", &challenge),
-    ))
-    .await;
-    assert_eq!(put["error"]["code"], "client_link_consent_not_the_app");
-    let unasked = answer(request(
-        "client_link.consent.put",
-        app("remote-a", &"c".repeat(32)),
-    ))
-    .await;
-    assert_eq!(unasked["error"]["code"], "client_link_consent_not_the_app");
-    drop(writer);
-    handled.await.unwrap().unwrap();
-    assert_eq!(consents(&state).await, json!([]));
+    assert_eq!(
+        listed(&state).await["consents"].as_array().unwrap().len(),
+        2
+    );
+    give(&state, put("remote-a", Some(HOST))).await.unwrap();
+    let list = listed(&state).await;
+    assert_eq!(list["consents"].as_array().unwrap().len(), 1);
+    assert_eq!(list["consents"][0]["consent"]["profileId"], "remote-a");
 }

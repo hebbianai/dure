@@ -11,9 +11,8 @@
 //! once. Only an administrator can change the computer's, so the words are
 //! always there in that one.
 
-use std::collections::HashMap;
 use std::fmt;
-use std::sync::{LazyLock, Mutex, TryLockError};
+use std::sync::{LazyLock, Mutex};
 
 use dure_team::conversation::check_called;
 use dure_team::id::{Handle, OrgId, PrincipalId, ResourceId, RoleName};
@@ -25,22 +24,7 @@ use unicode_security::confusable_detection::skeleton;
 
 use super::keystore::Class;
 
-#[cfg(target_os = "macos")]
-#[path = "presence_macos.rs"]
-mod system;
-
-/// No other system has a prompt yet, and no build there has a keystore that
-/// would let one count.
-#[cfg(not(target_os = "macos"))]
-mod system {
-    pub(super) fn ask(_reason: &str) -> Result<(), super::PresenceError> {
-        Err(super::PresenceError::Unavailable)
-    }
-
-    pub(super) fn languages() -> super::Languages {
-        super::Languages::default()
-    }
-}
+use dure_presence::{fill, Languages, Phrases};
 
 /// The person approved one command. Only [`approve`] makes it, and it is
 /// neither copied nor kept: attesting the command takes it. A command that
@@ -82,6 +66,17 @@ impl fmt::Display for PresenceError {
 }
 
 impl std::error::Error for PresenceError {}
+
+impl From<dure_presence::PresenceError> for PresenceError {
+    fn from(error: dure_presence::PresenceError) -> Self {
+        match error {
+            dure_presence::PresenceError::Cancelled => Self::Cancelled,
+            dure_presence::PresenceError::Failed => Self::Failed,
+            dure_presence::PresenceError::Unavailable => Self::Unavailable,
+            dure_presence::PresenceError::Busy => Self::Busy,
+        }
+    }
+}
 
 /// A management command, as the person is asked about it.
 #[derive(Clone, Copy, Debug)]
@@ -153,22 +148,14 @@ pub(super) enum Author<'a> {
     Agent,
 }
 
-/// The languages a person may read, as the system names them.
-#[derive(Debug, Default)]
-struct Languages {
-    /// The computer's. Only an administrator changes it.
-    computer: Option<String>,
-    /// The account's. Any of its programs can change it.
-    account: Option<String>,
-}
-
 /// Asks the person to approve `request`, where this build's keystore lets an
 /// approval count. Blocks until they answer, so never call it on the main
 /// thread.
 pub(super) fn approve(class: Class, request: &Request<'_>) -> Result<Presence, PresenceError> {
-    static OPEN: Mutex<()> = Mutex::new(());
-    approve_through(class, request, system::languages, |reason| {
-        alone(&OPEN, || system::ask(reason))
+    // No other system has a prompt yet, and no build there has a keystore
+    // that would let one count: asking there is unavailable.
+    approve_through(class, request, dure_presence::languages, |reason| {
+        dure_presence::ask(reason, None).map_err(PresenceError::from)
     })
 }
 
@@ -206,7 +193,7 @@ pub(super) fn confirm_natively(
     native: &dyn Fn(&NativeConfirm) -> bool,
 ) -> Result<(), PresenceError> {
     static OPEN: Mutex<()> = Mutex::new(());
-    confirm_natively_in(request, &system::languages(), |asked| {
+    confirm_natively_in(request, &dure_presence::languages(), |asked| {
         alone(&OPEN, || {
             if native(asked) {
                 Ok(())
@@ -265,13 +252,7 @@ fn alone(
     open: &Mutex<()>,
     ask: impl FnOnce() -> Result<(), PresenceError>,
 ) -> Result<(), PresenceError> {
-    let _open = match open.try_lock() {
-        Ok(open) => open,
-        // It guards no data, so a question that panicked left nothing wrong.
-        Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
-        Err(TryLockError::WouldBlock) => return Err(PresenceError::Busy),
-    };
-    ask()
+    dure_presence::alone(open, PresenceError::Busy, ask)
 }
 
 impl Request<'_> {
@@ -279,14 +260,7 @@ impl Request<'_> {
     /// computer's language, and once more in the account's if that is another, as
     /// a paragraph of its own.
     fn words(&self, languages: &Languages) -> Result<String, PresenceError> {
-        let computer = copy(languages.computer.as_deref());
-        let account = copy(languages.account.as_deref());
-        let mut words = self.reason(computer)?;
-        if !std::ptr::eq(computer, account) {
-            words.push_str("\n\n");
-            words.push_str(&self.reason(account)?);
-        }
-        Ok(words)
+        phrases().words(languages, |copy| self.reason(copy))
     }
 
     /// The phrase the system's own sentence continues with.
@@ -394,36 +368,18 @@ fn compared(code: &JoinCode) -> String {
     apart(&format!("{first}\u{00A0}{second}"))
 }
 
-type Copy = HashMap<String, String>;
+type Copy = dure_presence::Copy;
+
+fn phrases() -> &'static Phrases {
+    static PHRASES: LazyLock<Phrases> =
+        LazyLock::new(|| Phrases::parse(include_str!("presence_copy.json")));
+    &PHRASES
+}
 
 /// The phrases for a language as the system names it, such as `ko-KR`, or the
 /// canonical English ones.
 fn copy(language: Option<&str>) -> &'static Copy {
-    static COPY: LazyLock<HashMap<String, Copy>> = LazyLock::new(|| {
-        serde_json::from_str(include_str!("presence_copy.json"))
-            .expect("the prompt's phrases are a map of languages")
-    });
-    let languages = &*COPY;
-    language
-        .and_then(|name| name.split(['-', '_']).next())
-        .and_then(|name| languages.get(name))
-        .unwrap_or(&languages["en"])
-}
-
-/// Puts each value in its place once. A value is never read as a phrase, so a
-/// name that looks like a place stays a name.
-fn fill(phrase: &str, values: &[(&str, String)]) -> String {
-    let mut filled = String::with_capacity(phrase.len());
-    let mut rest = phrase;
-    while let Some((before, after)) = rest.split_once('{') {
-        filled.push_str(before);
-        let (place, after) = after.split_once('}').expect("each place is closed");
-        let value = values.iter().find(|(name, _)| *name == place);
-        filled.push_str(&value.expect("each place has a value").1);
-        rest = after;
-    }
-    filled.push_str(rest);
-    filled
+    phrases().of(language)
 }
 
 /// As many characters of a name as the prompt shows (contract D0, 5.4).

@@ -4,11 +4,12 @@
  * this computer. This computer's backend keeps the consent
  * (`client_link.v1`) and reads that backend's messages only while it holds.
  *
- * On a signed Dure release only the Dure app may turn it on, and that
- * backend never honours consent given anywhere else. Elsewhere a person
- * turns it on here, at an interactive terminal outside any agent, by typing
- * the host; that slows a hijacked local agent down, but doesn't stop one.
- * Anyone may turn it off.
+ * The backend asks the person itself. On a Mac where someone is at the
+ * screen it shows the system's prompt (Touch ID or the account password),
+ * naming the server, whoever ran this command. Elsewhere a person turns it
+ * on here, at an interactive terminal outside any agent, by typing the host;
+ * that slows a hijacked local agent down, but doesn't stop one. Anyone may
+ * turn it off.
  *
  * Consent stops an agent from turning this on through Dure's API. It doesn't
  * stop code running as the same user that writes Dure's files.
@@ -19,7 +20,7 @@ import { callerClaim } from "./contracts/caller-agent-environment.mjs";
 export const CLIENT_LINK_CAPABILITY = "client_link.v1";
 
 export const PROFILE_MESSAGES_HELP = `dure profiles messages <ID>                     Show whether agents on that backend may message yours
-dure profiles messages <ID> on [--scope any]    Let them (from a terminal, outside any agent)
+dure profiles messages <ID> on [--scope any]    Let them
 dure profiles messages <ID> off                 Stop them
 
 Agents on the backend profile <ID> reaches may then leave messages for agents on
@@ -28,10 +29,11 @@ their inboxes, marked as untrusted. With the default scope only the agents this
 computer introduced to that backend can be reached; --scope any lets them reach
 any of yours. The consent holds only while the profile points at the same host,
 port and user and pins the same host key.
-On a signed Dure release only the Dure app may turn messages on. Elsewhere, turn
-them on here in an interactive terminal outside any agent, by typing the host.
-That slows a hijacked local agent down but doesn't stop one. Anyone may turn
-them off.
+On a Mac where you are at the screen, this computer's backend asks you itself,
+at the system's prompt (Touch ID or your password), naming the server's host,
+port and user. Elsewhere, turn messages on here in an interactive terminal
+outside any agent, by typing the host; that slows a hijacked local agent down
+but doesn't stop one. Anyone may turn them off.
 This stops an agent from turning messages on through Dure. It doesn't stop a
 program running as you that changes Dure's own files.`;
 
@@ -71,12 +73,45 @@ function describe(profileId, entry) {
   if (!entry) return `Agents on ${profileId} can't message your agents.\n`;
   const { consent, holds } = entry;
   const scope = consent.scope === "any" ? "any of your agents" : "the agents this computer introduced to it";
-  const given = `${consent.grantedVia === "app" ? "the Dure app" : "a terminal"} on ${new Date(consent.grantedAtMs).toISOString()}`;
+  const given = `${consent.grantedVia === "presence" ? "this Mac's prompt" : "a terminal"} on ${new Date(consent.grantedAtMs).toISOString()}`;
   return holds
-    ? `Agents on ${profileId} may message ${scope}. Turned on from ${given}.\n`
-    : `Agents on ${profileId} were allowed to message ${scope} (turned on from ${given}), but that no longer ` +
-      "holds: the profile now points elsewhere or pins another host key, or this Dure takes consent only from " +
-      "the Dure app. Turn messages on again to allow it.\n";
+    ? `Agents on ${profileId} may message ${scope}. Turned on at ${given}.\n`
+    : `Agents on ${profileId} were allowed to message ${scope} (turned on at ${given}), but that no longer ` +
+      "holds: the profile now points elsewhere or pins another host key, or it was turned on at a terminal and " +
+      "this Mac takes consent only at its prompt. Turn messages on again to allow it.\n";
+}
+
+/** What the backend's refusal to take consent means here, by its code. */
+const PUT_REFUSALS = {
+  client_link_consent_declined: ["profile_messages_declined", "You didn't confirm on this Mac's prompt. Nothing was changed."],
+  client_link_consent_busy: ["profile_messages_busy",
+    "This Mac's prompt is already asking about another server. Answer it, then try again."],
+  client_link_consent_unavailable: ["profile_messages_unavailable",
+    "This Mac can't show its confirmation prompt now; it may have no password set. Nothing was changed."],
+  client_link_consent_host_mismatch: ["profile_messages_host_mismatch",
+    "That isn't the host the profile points at. Nothing was changed."],
+};
+
+/** The host, as a person at an interactive terminal outside any agent typed it. */
+async function typedHost(profileId, reach, { profiles, environment, isTty, readLine }) {
+  if (callerClaim(environment)) {
+    throw refusal("Messages are turned on by a person, not from inside an agent. Nothing was changed.", "profile_messages_inside_agent");
+  }
+  if (!isTty) {
+    throw refusal("Turning messages on asks you to type the host, so it runs in an interactive terminal. Nothing was changed.", "profile_messages_not_interactive");
+  }
+  const profile = profiles.find((candidate) => candidate.id === profileId);
+  const host = profile?.transport?.kind === "ssh" ? profile.transport.host : undefined;
+  if (!host) {
+    throw refusal(`No SSH backend profile named ${profileId}. List them with dure profiles list. Nothing was changed.`, "profile_messages_not_remote");
+  }
+  const typed = (await readLine(
+    `Agents on ${host} will be able to leave messages for ${reach}. Anyone who can run as ` +
+    `${profile.transport.user} there can, too. Type the host (${host}) to allow it: `)).trim();
+  if (typed !== host) {
+    throw refusal("That isn't the host. Nothing was changed.", "profile_messages_host_mismatch");
+  }
+  return typed;
 }
 
 /** Runs one `dure profiles messages` command; resolves to the exit code. */
@@ -96,36 +131,19 @@ export async function runProfileMessages(rest, {
     stdout(describe(profileId, consents.find((entry) => entry.consent.profileId === profileId)));
     return 0;
   }
-  if (callerClaim(environment)) {
-    throw refusal("Messages are turned on by a person, not from inside an agent. Nothing was changed.", "profile_messages_inside_agent");
-  }
-  if (!isTty) {
-    throw refusal("Turning messages on asks you to type the host, so it runs in an interactive terminal. Nothing was changed.", "profile_messages_not_interactive");
-  }
-  const profile = profiles.find((candidate) => candidate.id === profileId);
-  const host = profile?.transport?.kind === "ssh" ? profile.transport.host : undefined;
-  if (!host) {
-    throw refusal(`No SSH backend profile named ${profileId}. List them with dure profiles list. Nothing was changed.`, "profile_messages_not_remote");
-  }
   const reach = scope === "any" ? "any of your agents" : "the agents this computer introduced to it";
-  const typed = (await readLine(
-    `Agents on ${host} will be able to leave messages for ${reach}. Anyone who can run as ` +
-    `${profile.transport.user} there can, too. Type the host (${host}) to allow it: `)).trim();
-  if (typed !== host) {
-    throw refusal("That isn't the host. Nothing was changed.", "profile_messages_host_mismatch");
+  const { asks } = await call(backend, request, "client_link.consents", { schemaVersion: 1 });
+  const body = { schemaVersion: 1, profileId, scope };
+  if (asks === "presence") {
+    stdout("Confirm on this Mac's prompt, which names the server. Nothing changes until you do.\n");
+  } else {
+    body.typedHost = await typedHost(profileId, reach, { profiles, environment, isTty, readLine });
   }
   try {
-    await call(backend, request, "client_link.consent.put",
-      { schemaVersion: 1, profileId, scope, grantedVia: "terminal", typedHost: typed });
+    await call(backend, request, "client_link.consent.put", body);
   } catch (error) {
-    if (remoteCode(error) === "client_link_consent_needs_the_app") {
-      throw refusal("On this computer only the Dure app may turn messages on, and it can't ask for this yet. Nothing was changed.",
-        "profile_messages_needs_the_app");
-    }
-    if (remoteCode(error) === "client_link_consent_unavailable") {
-      throw refusal("This computer's Dure backend can't tell how its own code is signed, so it takes no consent. Nothing was changed.",
-        "profile_messages_unavailable");
-    }
+    const refused = PUT_REFUSALS[remoteCode(error)];
+    if (refused) throw refusal(refused[1], refused[0]);
     throw error;
   }
   stdout(`Agents on ${profileId} may now message ${reach}.\n`);

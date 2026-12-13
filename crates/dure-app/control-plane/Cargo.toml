@@ -17,8 +17,8 @@ dure-agent-transcripts = { path = "../agent-transcripts" }
 dure-app = { path = ".." }
 # Reading backend profiles and reaching a remote backend over one (#1799).
 dure-backend-client = { path = "../backend-client" }
-# Whether a connection's peer, or this backend, is a signed release (#1799).
-dure-caller-signature = { path = "../caller-signature" }
+# The system's presence prompt for consent to a remote backend (#1799).
+dure-presence = { path = "../presence" }
 dure-git-checkout = { path = "../git-checkout" }
 dure-hub-protocol = { path = "../../dure-hub-protocol" }
 dure-provider-adapter = { path = "../provider-adapter" }

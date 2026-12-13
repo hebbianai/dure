@@ -4,9 +4,9 @@
 //!
 //! A consent names what it was given for: the profile, the host, port and
 //! user it points at, and the host key it pins. A profile that now points
-//! elsewhere, or pins another key, has no consent. It also says who gave it:
-//! the signed app on this computer, or a person at a terminal where no app
-//! can ask.
+//! elsewhere, or pins another key, has no consent. It also says how the
+//! person gave it: at the system's prompt, which the backend showed itself,
+//! or at a terminal where no prompt can be shown.
 //!
 //! Consent stops an agent from turning this on through Dure's API. It
 //! doesn't stop code running as the same user that writes Dure's files,
@@ -34,14 +34,15 @@ pub enum ClientLinkScopeV1 {
     Any,
 }
 
-/// Who gave the consent.
+/// How the person gave the consent.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ClientLinkGrantedViaV1 {
-    /// The signed app on this computer, after asking the person.
-    App,
-    /// A person at an interactive terminal, outside any agent, who typed the
-    /// host. Only where no signed app can ask.
+    /// At the system's presence prompt (Touch ID or the account password),
+    /// which this computer's backend showed itself.
+    Presence,
+    /// At an interactive terminal, outside any agent, by typing the host.
+    /// Only where no prompt can be shown.
     Terminal,
 }
 
@@ -106,19 +107,15 @@ impl ClientLinkDestinationV1 {
 }
 
 /// `client_link.consent.put`: give consent for one SSH profile. The backend
-/// reads where the profile points and what it pins itself; the request only
-/// names the profile, the scope and who gives it. The app's consent answers
-/// the challenge the app took on the same connection; a terminal's carries
-/// the host the person typed.
+/// reads where the profile points and what it pins itself, and asks the
+/// person its own way; the request only names the profile and the scope,
+/// and, where the backend asks at a terminal, the host the person typed.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ClientLinkConsentPutV1 {
     pub schema_version: u16,
     pub profile_id: String,
     pub scope: ClientLinkScopeV1,
-    pub granted_via: ClientLinkGrantedViaV1,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub challenge: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub typed_host: Option<String>,
 }
@@ -129,18 +126,14 @@ impl ClientLinkConsentPutV1 {
             return Err(invalid("schemaVersion", "unsupported"));
         }
         profile_id(&self.profile_id)?;
-        match (self.granted_via, &self.challenge, &self.typed_host) {
-            (ClientLinkGrantedViaV1::App, Some(challenge), None) => hex("challenge", challenge, 32),
-            (ClientLinkGrantedViaV1::Terminal, None, Some(host))
-                if host.len() <= MAX_HOST_BYTES =>
-            {
-                Ok(())
-            }
-            _ => Err(invalid(
-                "grantedVia",
-                "the app's consent answers a challenge; a terminal's names the typed host",
-            )),
+        if self
+            .typed_host
+            .as_ref()
+            .is_some_and(|host| host.is_empty() || host.len() > MAX_HOST_BYTES)
+        {
+            return Err(invalid("typedHost", "must be a host name"));
         }
+        Ok(())
     }
 }
 
@@ -212,31 +205,20 @@ mod tests {
     }
 
     #[test]
-    fn the_app_answers_a_challenge_and_a_terminal_names_the_host_it_typed() {
-        let put = |via, challenge: Option<&str>, typed: Option<&str>| ClientLinkConsentPutV1 {
+    fn a_request_names_the_profile_and_at_most_a_typed_host() {
+        let put = |typed: Option<&str>| ClientLinkConsentPutV1 {
             schema_version: 1,
             profile_id: "build-box".into(),
             scope: ClientLinkScopeV1::Any,
-            granted_via: via,
-            challenge: challenge.map(String::from),
             typed_host: typed.map(String::from),
         };
-        let challenge = "c".repeat(32);
-        let app = ClientLinkGrantedViaV1::App;
-        let terminal = ClientLinkGrantedViaV1::Terminal;
-        put(terminal, None, Some("build.example.test"))
-            .validate()
-            .unwrap();
-        put(app, Some(&challenge), None).validate().unwrap();
-        for refused in [
-            put(terminal, None, None),
-            put(terminal, Some(&challenge), Some("build.example.test")),
-            put(app, None, None),
-            put(app, Some("not-hex"), None),
-            put(app, Some(&challenge), Some("build.example.test")),
-        ] {
-            assert!(refused.validate().is_err(), "{refused:?}");
-        }
+        put(None).validate().unwrap();
+        put(Some("build.example.test")).validate().unwrap();
+        assert!(put(Some("")).validate().is_err());
+        assert!(put(Some(&"h".repeat(254))).validate().is_err());
+        let mut unnamed = put(None);
+        unnamed.profile_id = "Build Box".into();
+        assert!(unnamed.validate().is_err());
         let mut bad = consent();
         bad.destination.host = "host; rm -rf".into();
         assert!(bad.validate().is_err());

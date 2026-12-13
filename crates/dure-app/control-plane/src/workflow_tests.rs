@@ -1443,7 +1443,7 @@ async fn fixture_with_source_launch_authority(
         canonical_descriptor_path,
         projects_catalog_path: root.path().join("backend-projects.json"),
         home: root.path().to_path_buf(),
-        signing: dure_caller_signature::OwnSigning::NotRelease,
+        consent_asking: crate::client_link::ConsentAsking::Terminal,
         agent_providers: Arc::new(provider_extension::test_agent_provider_registry(
             provider.to_str().unwrap(),
         )),
@@ -1737,7 +1737,7 @@ async fn reopen_fixture_service_state_with_prompt_observation(
         canonical_descriptor_path: state.canonical_descriptor_path.clone(),
         projects_catalog_path: state.projects_catalog_path.clone(),
         home: state.home.clone(),
-        signing: state.signing,
+        consent_asking: state.consent_asking.clone(),
         agent_providers: Arc::clone(&state.agent_providers),
         provider_runtime_integrations: Arc::clone(&state.provider_runtime_integrations),
         runtime_adapters: Arc::new(runtime_extension::local_hmux_runtime_registry(
@@ -1876,7 +1876,6 @@ fn binding_ensure_request(
             },
         }),
         connection: None,
-        caller: Default::default(),
     }
 }
 
@@ -5294,7 +5293,6 @@ async fn workflow_show_reads_only_the_exact_active_receipt() {
         },
         body: serde_json::to_value(&body).unwrap(),
         connection: None,
-        caller: Default::default(),
     };
     assert_eq!(
         receipt(&dispatch(&state, &backend_request).await.unwrap()),
@@ -5360,7 +5358,6 @@ async fn worker_done_requires_the_exact_session_and_replays_one_completion() {
         },
         body: serde_json::to_value(body).unwrap(),
         connection: None,
-        caller: Default::default(),
     };
     let completed = receipt(&dispatch(&state, &backend_request).await.unwrap());
     assert_eq!(completed.status, WorkflowDispatchStateV1::Completed);
@@ -7158,7 +7155,6 @@ fn orchestration_backend_request(
             "body": body,
         }),
         connection: None,
-        caller: Default::default(),
     }
 }
 

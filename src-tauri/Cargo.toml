@@ -114,6 +114,9 @@ memchr = "2.8.2"
 dure-agent-transcripts = { path = "../crates/dure-app/agent-transcripts" }
 # Reading backend profiles and reaching their backends (`src/dure_backend_transport.rs`).
 dure-backend-client = { path = "../crates/dure-app/backend-client" }
+# The system's presence prompt before a management command is signed
+# (`src/team/presence.rs`).
+dure-presence = { path = "../crates/dure-app/presence" }
 dure-phone-hub = { path = "../crates/dure-app/phone-hub" }
 hebbian-process-sampler = { path = "../crates/hebbian-process-sampler" }
 hmux-client = { path = "../hmux/crates/hmux-client", default-features = false, features = ["local-runtime", "terminal-state-stream"] }
@@ -173,9 +176,6 @@ objc2-foundation = { version = "0.3", features = [
   "NSDictionary",
   "NSUserDefaults",
 ] }
-# The presence prompt before a management command is signed
-# (`src/team/presence_macos.rs`).
-objc2-local-authentication = { version = "0.3.2", default-features = false, features = ["std", "block2", "LAContext", "LAError"] }
 objc2-user-notifications = "0.3.2"
 
 [dev-dependencies]

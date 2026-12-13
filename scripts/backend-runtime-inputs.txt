@@ -20,8 +20,6 @@ crates/dure-app/agent-transcripts/Cargo.toml
 crates/dure-app/agent-transcripts/src
 crates/dure-app/backend-client/Cargo.toml
 crates/dure-app/backend-client/src
-crates/dure-app/caller-signature/Cargo.toml
-crates/dure-app/caller-signature/src
 crates/dure-app/protocol/Cargo.toml
 crates/dure-app/protocol/src
 crates/dure-app/provider-profile/Cargo.toml
@@ -34,6 +32,8 @@ crates/dure-app/hub-conversation/Cargo.toml
 crates/dure-app/hub-conversation/src
 crates/dure-app/phone-hub/Cargo.toml
 crates/dure-app/phone-hub/src
+crates/dure-app/presence/Cargo.toml
+crates/dure-app/presence/src
 crates/dure-app/session-runtime/Cargo.toml
 crates/dure-app/session-runtime/src
 crates/dure-app/provider-adapter/Cargo.toml

@@ -209,7 +209,6 @@ fn recovery_request(
             "expectedBinding": expected_binding,
         }),
         connection: None,
-        caller: Default::default(),
     }
 }
 

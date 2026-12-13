@@ -11,11 +11,11 @@ description = "Tauri-independent application and extension contracts for Dure"
 members = [
     "agent-transcripts",
     "backend-client",
-    "caller-signature",
     "control-plane",
     "git-checkout",
     "hub-conversation",
     "phone-hub",
+    "presence",
     "protocol",
     "provider-adapter",
     "provider-hooks",
