@@ -14,6 +14,7 @@ vi.mock("@/lib/ipc", () => ({
 
 import {
 	isSshRefusal,
+	noteSshRetry,
 	sshFailureText,
 	sshRefusalOf,
 	sshRefusalText,
@@ -74,7 +75,19 @@ describe("sshRefusalView", () => {
 		{ ...host, reason: "knownHostsCommand", connect: CONNECT },
 		{ ...host, reason: "notKept", connect: CONNECT },
 		{ ...host, reason: "revoked" },
+		{ ...host, reason: "shownRevoked" },
 		{ ...host, reason: "unreadable", detail: "ssh-keygen: not found" },
+		{ ...host, reason: "anotherType", shown: "ED25519", known: ["RSA"], connect: CONNECT },
+		{ ...host, reason: "anotherType", shown: null, known: ["RSA"], connect: CONNECT },
+		{
+			...host,
+			reason: "changed",
+			onFile: [
+				{ file: "/h/known_hosts", lines: [3], forget: "ssh-keygen -R db.corp -f /h/known_hosts" },
+				{ file: "/etc/ssh/ssh_known_hosts", lines: [1, 9], forget: null },
+			],
+			connect: CONNECT,
+		},
 	];
 
 	it.each(["en", "ko", "ja", "zh", "es", "fr", "pt"] as const)(
@@ -82,14 +95,53 @@ describe("sshRefusalView", () => {
 		(lang) => {
 			setLang(lang);
 			for (const refusal of refusals) {
-				const { message, steps } = sshRefusalView(refusal);
-				for (const text of [message, ...steps.flatMap((step) => [step.text, step.textToOpen ?? ""])]) {
+				const { message, steps, notes = [] } = sshRefusalView(refusal, "SHA256:x");
+				for (const text of [message, ...steps.flatMap((step) => [step.text, step.textToOpen ?? ""]), ...notes]) {
 					expect(text).not.toMatch(/ssh\.refusal\.|[{}]/);
 				}
 				expect(message).toContain("db.corp");
 			}
 		},
 	);
+
+	it("asks whoever runs the server before it removes a changed key", () => {
+		const { steps } = sshRefusalView({
+			...host,
+			reason: "changed",
+			onFile: [
+				{ file: "/h/known_hosts", lines: [3, 7], forget: "ssh-keygen -R db.corp -f /h/known_hosts" },
+				{ file: "/etc/ssh/ssh_known_hosts", lines: [1], forget: null },
+			],
+			connect: CONNECT,
+		});
+		expect(steps.map((step) => step.command)).toEqual([
+			undefined,
+			"ssh-keygen -R db.corp -f /h/known_hosts",
+			undefined,
+			CONNECT,
+		]);
+		expect(steps[0]?.text).toMatch(/^First ask whoever runs the server whether its key was changed/);
+		expect(steps[1]?.text).toContain("/h/known_hosts (lines 3, 7)");
+		expect(steps[2]?.text).toContain("/etc/ssh/ssh_known_hosts (line 1)");
+	});
+
+	it("says what else it can be only when a retry brought the refusal back", async () => {
+		const text =
+			"ssh host key rejected: db.corp:22 offered an SSH host key that is not trusted for it (SHA256:x). db.corp showed …";
+		mocks.sshHostRefusal.mockResolvedValue({
+			...host,
+			reason: "anotherType",
+			shown: "ED25519",
+			known: ["RSA"],
+			connect: CONNECT,
+		});
+		expect((await sshRefusalOf(text))?.notes).toHaveLength(1);
+		noteSshRetry("timed out");
+		noteSshRetry(new Error(text));
+		const back = await sshRefusalOf(text);
+		expect(back?.notes).toHaveLength(2);
+		expect(back?.notes?.[1]).toMatch(/may be on file under another name.*Compare the key SHA256:x with/s);
+	});
 
 	it("says what the button does where the command is opened, not shown", () => {
 		expect(sshRefusalText(sshRefusalView(unknown), { opened: true })).toBe(

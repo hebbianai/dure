@@ -1751,7 +1751,7 @@ fn pairing_says_how_to_reuse_a_key_on_file_under_another_name() {
     let failure = refused["hosts"][0]["failure"].as_str().unwrap().to_owned();
     assert!(
         failure.contains(&format!(
-            "If this message comes back after a full login, that key is already on file under \
+            "If this message comes back after a full login, that key may be on file under \
              another name, and ssh does not add it twice: copy its line in known_hosts and put \
              {known_as} in place of the name it starts with."
         )),
@@ -1782,6 +1782,83 @@ fn pairing_says_how_to_reuse_a_key_on_file_under_another_name() {
 
     let answer = laptop.pair_known_as(&target, &known_as, &target.public_key());
     assert_eq!(answer["hosts"][0]["installed"], true, "{answer}");
+}
+
+/// Pairs with `target` while known_hosts holds only another server's key, filed
+/// under the machine's name without a port, then accepts the target's own beside
+/// it.
+#[test]
+fn pairing_leaves_the_key_of_the_server_on_port_22_alone() {
+    let jump = SshdLab::start();
+    let target = SshdLab::start();
+    let substitute = SshdLab::start();
+    target.authorize_line(&target.public_key());
+    let laptop = AliasLaptop::new(&jump, &target, &substitute);
+    laptop.reach_target(&target, "");
+    let known_as = format!("[127.0.0.1]:{}", target.port);
+    laptop.trust("127.0.0.1", &substitute);
+
+    let answer = laptop.pair_known_as(&target, &known_as, &target.public_key());
+    assert_eq!(answer["hosts"][0]["installed"], false, "{answer}");
+    let failure = answer["hosts"][0]["failure"].as_str().unwrap();
+    assert!(
+        failure.starts_with(&format!("{known_as} has no enrolled known_hosts key. "))
+            && failure.ends_with("then try again. Nothing was installed")
+            && !failure.contains("ssh-keygen"),
+        "{failure}"
+    );
+    laptop.accept_as_told(quoted_after(failure, "Connect once with `"));
+    let kept = std::fs::read_to_string(substitute.path("host_key.pub")).unwrap();
+    let known_hosts = std::fs::read_to_string(&laptop.known_hosts).unwrap();
+    assert!(
+        known_hosts.contains(&format!("127.0.0.1 {}", kept.trim())),
+        "{known_hosts}"
+    );
+
+    let answer = laptop.pair_known_as(&target, &known_as, &target.public_key());
+    assert_eq!(answer["hosts"][0]["installed"], true, "{answer}");
+}
+
+/// The key on file is not the one to replace where the server shows a key that
+/// is marked as revoked, in known_hosts or in a list of either format.
+#[test]
+fn pairing_names_no_command_for_a_server_that_shows_a_revoked_key() {
+    let jump = SshdLab::start();
+    let target = SshdLab::start();
+    let substitute = SshdLab::start();
+    target.authorize_line(&target.public_key());
+    let known_as = format!("[127.0.0.1]:{}", target.port);
+    let host_key = target.path("host_key.pub");
+    let binary = target.path("revoked_krl");
+    let status = Command::new("ssh-keygen")
+        .args(["-q", "-k", "-f"])
+        .args([&binary, &host_key])
+        .status()
+        .unwrap();
+    assert!(status.success());
+    for list in [None, Some(&host_key), Some(&binary)] {
+        let laptop = AliasLaptop::new(&jump, &target, &substitute);
+        laptop.reach_target(
+            &target,
+            &list.map_or_else(String::new, |list| {
+                format!("RevokedHostKeys \"{}\"\n", list.display())
+            }),
+        );
+        laptop.trust(&known_as, &substitute);
+        if list.is_none() {
+            laptop.trust(&format!("@revoked {known_as}"), &target);
+        }
+        let answer = laptop.pair_known_as(&target, &known_as, &target.public_key());
+        assert_eq!(answer["hosts"][0]["installed"], false, "{list:?}: {answer}");
+        assert_eq!(
+            answer["hosts"][0]["failure"],
+            format!(
+                "{known_as} showed a host key that is marked as revoked on this computer. Ask \
+                 whoever runs the server for its new key. Nothing was installed"
+            ),
+            "{list:?}"
+        );
+    }
 }
 
 /// Pairs with `target` while known_hosts holds another machine's key under
