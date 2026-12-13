@@ -14,6 +14,11 @@ export function popoutWindowLabel(desktopId: string): string {
 	return label;
 }
 
+/** One stable window for an agent's large view. */
+export function agentSessionWindowLabel(agentId: string): string {
+	return `${SECONDARY_WINDOW_LABEL_PREFIX}session-${agentId}`;
+}
+
 /** A full workspace window by its label's shape: main, or `win-<time>-<n>`,
  *  the label the native app mints when a desktop tab is torn out. Any page
  *  may name a window like this, so a native command meant only for full

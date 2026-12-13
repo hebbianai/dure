@@ -5,9 +5,9 @@ use tauri::{Manager, TitleBarStyle, WebviewUrl, WebviewWindow, WindowEvent};
 
 use super::test_support::{self, create_window, invoke, window, MockApp};
 use super::{
-    caller, desktop_url, for_full_windows, forget_destroyed, full_window_config, main_rebuilt_by,
-    minted_label, open_desktop_window, own_page, FullWindows, FULL_WINDOW_COMMANDS,
-    MAIN_WINDOW_LABEL,
+    caller, desktop_url, for_listed_windows, forget_destroyed, full_window_config,
+    main_rebuilt_by, minted_label, open_desktop_window, own_page, FullWindows,
+    FULL_WINDOW_COMMANDS, MAIN_WINDOW_LABEL, PANE_WINDOW_COMMANDS,
 };
 
 fn builder() -> tauri::Builder<MockRuntime> {
@@ -301,7 +301,7 @@ fn only_the_apps_own_page_is_a_caller() {
 
 #[test]
 fn a_full_window_led_to_another_site_is_not_a_caller() {
-    let app = test_support::app(tauri::test::mock_builder().invoke_handler(for_full_windows(
+    let app = test_support::app(tauri::test::mock_builder().invoke_handler(for_listed_windows(
         tauri::generate_handler![hub_host_act],
     )));
     let main = app.get_webview_window(MAIN_WINDOW_LABEL).unwrap();
@@ -312,11 +312,15 @@ fn a_full_window_led_to_another_site_is_not_a_caller() {
     assert!(invoke(&main, "hub_host_act", json!({})).is_err());
 }
 
-/// Stands for every name in the list: the check reads the name alone.
+/// Stands for every name in its list: the check reads the name alone.
 #[tauri::command]
 fn hub_host_act() {}
 
-/// One that is not in the list.
+/// The same for the windows that hold panes.
+#[tauri::command]
+fn ssh_copy_account() {}
+
+/// One that is in neither list.
 #[tauri::command]
 fn hub_devices() {}
 
@@ -324,7 +328,7 @@ fn hub_devices() {}
 /// page that opens a window may give it any label.
 #[test]
 fn the_listed_commands_answer_full_windows_alone() {
-    let app = test_support::app(tauri::test::mock_builder().invoke_handler(for_full_windows(
+    let app = test_support::app(tauri::test::mock_builder().invoke_handler(for_listed_windows(
         tauri::generate_handler![hub_host_act, hub_devices, open_desktop_window],
     )));
     let main = app.get_webview_window(MAIN_WINDOW_LABEL).unwrap();
@@ -349,13 +353,44 @@ fn the_listed_commands_answer_full_windows_alone() {
     }
 }
 
+/// An agent's pane works the same wherever it is shown. A window without panes
+/// shows the app's own page too, and has no use for an account.
+#[test]
+fn the_accounts_commands_answer_the_windows_that_hold_panes() {
+    let app = test_support::app(tauri::test::mock_builder().invoke_handler(for_listed_windows(
+        tauri::generate_handler![ssh_copy_account],
+    )));
+    let main = app.get_webview_window(MAIN_WINDOW_LABEL).unwrap();
+    let popout = window(&app, "win-popout-desk-a");
+    for page in [&main, &popout, &window(&app, "win-session-agent-a")] {
+        assert_eq!(invoke(page, "ssh_copy_account", json!({})), Ok(()), "{}", page.label());
+    }
+    for label in [
+        "win-presentation",
+        "win-diff-agent-a",
+        "win-source-control",
+        "win-popout",
+        "desktop-hmux-qa-run-a",
+        "dure-design-browser",
+    ] {
+        let page = window(&app, label);
+        let refused = invoke(&page, "ssh_copy_account", json!({})).expect_err(label);
+        assert!(refused.contains("pane_window_required"), "{label}: {refused}");
+        // It can't give itself the label of one that does, either.
+        assert!(create_window(&page, "win-popout-desk-b").is_err(), "{label}");
+    }
+
+    popout.navigate("https://example.com/".parse().unwrap()).unwrap();
+    assert!(invoke(&popout, "ssh_copy_account", json!({})).is_err());
+}
+
 /// A name nobody registers guards nothing: a renamed command must take its
 /// place in the list with it. The handler lists functions, so no command may
 /// answer to a name other than its function's.
 #[test]
 fn the_app_registers_each_listed_command_behind_the_check() {
     let (_, after) = include_str!("lib.rs")
-        .split_once("full_window::for_full_windows(tauri::generate_handler![")
+        .split_once("full_window::for_listed_windows(tauri::generate_handler![")
         .expect("the app's commands are behind the check");
     let (commands, _) = after.split_once("]))").unwrap();
     let registered: Vec<&str> = commands
@@ -363,9 +398,11 @@ fn the_app_registers_each_listed_command_behind_the_check() {
         .filter_map(|line| line.trim().strip_suffix(','))
         .filter_map(|path| path.rsplit("::").next())
         .collect();
-    for command in FULL_WINDOW_COMMANDS {
+    for command in FULL_WINDOW_COMMANDS.iter().chain(PANE_WINDOW_COMMANDS) {
         let count = registered.iter().filter(|name| *name == command).count();
         assert_eq!(count, 1, "{command}");
+        let listed = [FULL_WINDOW_COMMANDS, PANE_WINDOW_COMMANDS].concat();
+        assert_eq!(listed.iter().filter(|name| *name == command).count(), 1, "{command}");
     }
     for (path, source) in test_support::sources() {
         for line in source.lines().filter(|line| line.contains("tauri::command(")) {

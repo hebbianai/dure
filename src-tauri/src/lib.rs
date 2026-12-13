@@ -2181,7 +2181,7 @@ pub fn run() {
             }
             Ok(())
         })
-        .invoke_handler(full_window::for_full_windows(tauri::generate_handler![
+        .invoke_handler(full_window::for_listed_windows(tauri::generate_handler![
             mobile_simulator::live::mobile_simulator_live_start,
             mobile_simulator::live::mobile_simulator_live_frame,
             mobile_simulator::live::mobile_simulator_live_stop,

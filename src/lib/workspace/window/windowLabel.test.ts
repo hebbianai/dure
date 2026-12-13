@@ -1,5 +1,7 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
+	agentSessionWindowLabel,
 	popoutWindowLabel,
 	presentingWindowLabel,
 	SECONDARY_WINDOW_LABEL_PREFIX,
@@ -12,6 +14,14 @@ describe("workspace window labels", () => {
 		expect(popoutWindowLabel("space-1")).toBe(
 			`${SECONDARY_WINDOW_LABEL_PREFIX}popout-space-1`,
 		);
+	});
+
+	// The desktop answers an agent pane's account commands in these windows too.
+	it("names the windows panes move to as the desktop knows them", () => {
+		const desktop = readFileSync("src-tauri/src/full_window.rs", "utf8");
+		for (const label of [popoutWindowLabel("x"), agentSessionWindowLabel("x")]) {
+			expect(desktop).toContain(`"${label.slice(0, -1)}"`);
+		}
 	});
 
 	it("rejects Space identities that cannot address a Tauri window", () => {
