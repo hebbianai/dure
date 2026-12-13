@@ -13,10 +13,13 @@ interface BackendCompatibilityState {
   /** How each configured SSH backend stands against this app (#1751), in
    *  catalog order. */
   backends: readonly BackendStatus[];
+  /** How this computer's backend stands: Chat names it when it is older than
+   *  this app (#1736). Null until it is read. */
+  localBackend: BackendStatus | null;
 }
 
 export const useBackendCompatibilityStore = create<BackendCompatibilityState>(
-  () => ({ compatibility: null, backends: [] }),
+  () => ({ compatibility: null, backends: [], localBackend: null }),
 );
 
 /** 정합 상태 주기 감시. 트렁크가 빠른 dev에서는 프론트만 vite로 리로드되고
@@ -55,10 +58,16 @@ export function startBackendCompatibilityWatch(
       }
       const appVersion = compatibility.backend?.packageVersion;
       if (!appVersion) return;
-      const backends = (await observeBackends()).map((observed) =>
-        backendStatus(observed, appVersion),
-      );
-      if (!disposed) useBackendCompatibilityStore.setState({ backends });
+      const observed = await observeBackends();
+      const statusOf = (kind: "local" | "ssh") =>
+        observed
+          .filter(({ profile }) => profile.kind === kind)
+          .map((backend) => backendStatus(backend, appVersion));
+      if (!disposed)
+        useBackendCompatibilityStore.setState({
+          backends: statusOf("ssh"),
+          localBackend: statusOf("local")[0] ?? null,
+        });
     } catch {
       /* 백엔드 무응답 — 다음 주기에 재시도 */
     }

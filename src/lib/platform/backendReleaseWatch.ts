@@ -1,8 +1,6 @@
-// What each configured SSH backend answers about its Dure release (#1136,
+// What each configured backend answers about its Dure release (#1136,
 // #1751). A backend is updated on its own host and keeps its release's bugs
-// until it is, whatever version the computers that use it run (#1133). The
-// backend on this computer is the app's own, watched by its compatibility
-// check, so it is not listed here.
+// until it is, whatever version the computers that use it run (#1133).
 //
 // A backend's release cannot change before its profile's route revision does:
 // the revision covers the backend's generation, which changes whenever the
@@ -62,8 +60,8 @@ const ANSWERED_RECHECK_MS = 5 * 60_000;
 const answered = ({ state }: DureBackendReleaseObservation) =>
 	state === "reported" || state === "unreported";
 
-/** Returns the check: every configured SSH backend, in catalog order, with
- * what it answered. Overlapping calls share one pass. */
+/** Returns the check: every configured backend, in catalog order, with what
+ * it answered. Overlapping calls share one pass. */
 export function createBackendReleaseTracker(
 	runtime: BackendReleaseRuntime = nativeRuntime,
 ): () => Promise<readonly ObservedBackend[]> {
@@ -108,11 +106,9 @@ export function createBackendReleaseTracker(
 	}
 
 	async function check() {
-		const profiles = (
-			await runtime
-				.profiles()
-				.catch((): readonly DureBackendProfileSummary[] => [])
-		).filter((profile) => profile.kind === "ssh");
+		const profiles = await runtime
+			.profiles()
+			.catch((): readonly DureBackendProfileSummary[] => []);
 		for (const profileId of observed.keys()) {
 			if (!profiles.some((profile) => profile.id === profileId))
 				observed.delete(profileId);
