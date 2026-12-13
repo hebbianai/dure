@@ -583,6 +583,30 @@ describe("compatible same-build backend reuse", () => {
     10_000,
   );
 
+  it("joins a restarted owner that answered before this CLI read its new descriptor", async () => {
+    let published;
+    const state = await fixture({
+      sameBuild: true,
+      capabilities: CONTROL_PLANE_CAPABILITIES,
+      // A restarted service publishes its descriptor before its first answer.
+      onRequest: ({ descriptor, writeDescriptor }) => {
+        if (!published || descriptor.processId === published.processId) return;
+        Object.assign(descriptor, published);
+        writeDescriptor();
+      },
+    });
+    const observed = structuredClone(state.descriptor);
+    await state.closeBackend();
+    recordOtherDeviceNumbers(state);
+    const selection = state.select();
+    await waitUntil(() => state.serveLaunches().length > 0);
+    published = { ...observed, processId: observed.processId + 1 };
+    await state.reopenBackend();
+    const selected = await selection;
+    expect(selected.profile.expected.generation).toBe(observed.generation);
+    expect(JSON.parse(readFileSync(state.descriptorPath, "utf8"))).toEqual(published);
+  }, 10_000);
+
   it("joins a slow owner once it answers instead of replacing it", async () => {
     const state = await fixture({
       sameBuild: true,

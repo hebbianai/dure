@@ -1044,9 +1044,10 @@ async function restartRecordedService(descriptor, root, options) {
     try {
       return await joinCompatibleService(current, root, environment);
     } catch (error) {
-      // A restarted service publishes its descriptor as it starts.
-      if (error?.code === "local_backend_descriptor_changed") return null;
-      throw error;
+      // A restarted service binds the generation's socket before it publishes
+      // its descriptor, so a join may have checked the stopped one's.
+      if (isDeepStrictEqual(readDescriptor(root), current)) throw error;
+      return null;
     }
   });
   if (!restarted) fail("recovering");
