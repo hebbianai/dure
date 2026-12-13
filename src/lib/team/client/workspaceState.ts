@@ -7,10 +7,17 @@ import type {
 	TeamChecked,
 	TeamEvent,
 	TeamMessagePage,
+	TeamMissing,
 	TeamRange,
 	TeamUnsentChange,
 	TeamWatched,
 } from "@/lib/team/client/contract";
+import {
+	afterWholeList,
+	type PlaceConflicts,
+	withPlaceConflicts,
+	writingAnyway,
+} from "@/lib/team/client/placeConflicts";
 import type { JoinedWorkspace } from "@/lib/team/client/teamClient";
 import type {
 	ConversationId,
@@ -27,9 +34,13 @@ export interface MessageWindow {
 	older: boolean;
 	/** The window reaches the newest message, so a new one joins it. */
 	atLatest: boolean;
+	/** The number of the newest message in its reach that could not be
+	 * checked, and is not held. */
+	missing?: number;
 }
 
-type Listed = Omit<TeamListedConversation, "granted">;
+/** As the host lists it: its key is made where the view reads it. */
+type Listed = Omit<TeamListedConversation, "granted" | "key">;
 
 export interface WorkspaceState {
 	workspace: JoinedWorkspace;
@@ -53,6 +64,12 @@ export interface WorkspaceState {
 	/** This app's own record of what it checked here does not hold: nothing
 	 * shows as signed until the person resets it. */
 	memoryBroken: boolean;
+	/** The host shows another membership than this app followed: until the
+	 * log is read to its end without that. */
+	membershipConflict: boolean;
+	/** The conversations the host tells of, or told of, as another place
+	 * than this app holds them as. */
+	placeConflicts: PlaceConflicts;
 	/** The person's changes the host has not answered, oldest first. */
 	unsent: readonly TeamUnsentChange[];
 }
@@ -72,6 +89,8 @@ export function emptyWorkspace(workspace: JoinedWorkspace): WorkspaceState {
 		threads: new Map(),
 		stale: false,
 		memoryBroken: false,
+		membershipConflict: false,
+		placeConflicts: new Map(),
 		unsent: [],
 	};
 }
@@ -94,12 +113,23 @@ export function withPage(
 ): MessageWindow {
 	const page = { ...answered, messages: heldRemovals(window, answered.messages) };
 	if (range === "latest" || !window) {
-		return { messages: [...page.messages].sort(bySeq), older: range === "latest" ? page.more : true, atLatest: true };
+		return withMissing(
+			{ messages: [...page.messages].sort(bySeq), older: range === "latest" ? page.more : true, atLatest: true },
+			page.missing,
+		);
 	}
 	const messages = mergeMessages(window.messages, page.messages);
-	return "before" in range
-		? { ...window, messages, older: page.more }
-		: { ...window, messages, atLatest: !page.more };
+	return withMissing(
+		"before" in range
+			? { ...window, messages, older: page.more }
+			: { ...window, messages, atLatest: !page.more },
+		page.missing,
+	);
+}
+
+/** `window` with a message missing at `seq`: only the newest is told. */
+function withMissing(window: MessageWindow, seq: number | undefined): MessageWindow {
+	return seq === undefined ? window : { ...window, missing: Math.max(seq, window.missing ?? 0) };
 }
 
 /** A page's messages, with one the host says was removed kept only where
@@ -137,10 +167,25 @@ function removedOver(held: TeamMessage, removed: TeamMessage): TeamMessage | und
 const withEntry = <K, V>(map: ReadonlyMap<K, V>, key: K, value: V): ReadonlyMap<K, V> =>
 	new Map(map).set(key, value);
 
-/** What this app's check found, kept where the view says it: a record that
- * does not hold stays so until it is reset. */
-function noteChecked(state: WorkspaceState, checked: TeamChecked | undefined): WorkspaceState {
-	return checked?.memoryBroken && !state.memoryBroken ? { ...state, memoryBroken: true } : state;
+/** What this app's check found, kept where the view says it. A check that
+ * found nothing clears nothing: most look at less than the whole. A record
+ * that does not hold stays so until it is reset, and what the host shows
+ * otherwise until a read of all of it (`answerOnto`) has it as it was. */
+export function noteChecked(state: WorkspaceState, checked: TeamChecked | undefined): WorkspaceState {
+	if (!checked) return state;
+	const placeConflicts = withPlaceConflicts(state.placeConflicts, checked.placeConflicts ?? []);
+	const memoryBroken = state.memoryBroken || checked.memoryBroken === true;
+	const membershipConflict = state.membershipConflict || checked.membershipConflict === true;
+	return memoryBroken === state.memoryBroken &&
+		membershipConflict === state.membershipConflict &&
+		placeConflicts === state.placeConflicts
+		? state
+		: { ...state, memoryBroken, membershipConflict, placeConflicts };
+}
+
+/** The person writes in a conversation the host tells of as another place. */
+export function withWritingAnyway(state: WorkspaceState, conversation: ConversationId): WorkspaceState {
+	return { ...state, placeConflicts: writingAnyway(state.placeConflicts, conversation) };
 }
 
 /** The reset of this app's record taken: what it read is read again. */
@@ -177,7 +222,11 @@ function answerOnto(
 			if (answer.answer !== "conversations") return state;
 			const listed = new Map(asked.replace ? [] : state.listed);
 			for (const item of answer.items) listed.set(item.conversation.id, item);
-			return { ...state, listed };
+			// A whole list says of every conversation how the host has it now.
+			const placeConflicts = asked.replace
+				? afterWholeList(state.placeConflicts, answer.checked?.placeConflicts ?? [])
+				: state.placeConflicts;
+			return { ...state, listed, placeConflicts };
 		}
 		case "granted":
 			if (answer.answer !== "granted") return state;
@@ -186,7 +235,15 @@ function answerOnto(
 				: { ...state, conversationGrants: withEntry(state.conversationGrants, asked.conversation, answer.actions) };
 		case "people":
 			return answer.answer === "people"
-				? { ...state, people: new Map(answer.people.map((person) => [person.id, person])) }
+				? {
+						...state,
+						// Nobody is no one's answer but a host's that went back
+						// before this app had read who is in: the names stay.
+						people: answer.people.length
+							? new Map(answer.people.map((person) => [person.id, person]))
+							: state.people,
+						membershipConflict: answer.checked?.membershipConflict ?? state.membershipConflict,
+					}
 				: state;
 		case "channel_members": {
 			if (answer.answer !== "channel_members") return state;
@@ -360,9 +417,10 @@ function applyEvent(state: WorkspaceState, event: TeamEvent): WorkspaceState {
 				held.shownAs === "removed" ? held : { ...held, reactions: event.reactions },
 			);
 		case "purged": {
-			const keep = (window: MessageWindow): MessageWindow => ({
+			const keep = ({ missing, ...window }: MessageWindow): MessageWindow => ({
 				...window,
 				messages: window.messages.filter((message) => message.seq > event.through),
+				...(missing !== undefined && missing > event.through ? { missing } : {}),
 			});
 			const timeline = state.timelines.get(event.conversation);
 			const threads = new Map(state.threads);
@@ -435,7 +493,22 @@ export function withReadMark(
  * what is held may be behind, so it is read again (`stale`). */
 export function applyWatched(state: WorkspaceState, watched: TeamWatched): WorkspaceState {
 	const next = replayEvents(noteChecked(state, watched.checked), watched.events);
-	return { ...next, stale: next.stale || watched.gap };
+	const told = (watched.missing ?? []).reduce(missingAt, next);
+	return { ...told, stale: told.stale || watched.gap };
+}
+
+/** A message that could not be checked, in the window it would have joined;
+ * outside of it, a later read brings what is missing there. */
+function missingAt(state: WorkspaceState, { conversation, thread, seq }: TeamMissing): WorkspaceState {
+	const into = <K>(windows: ReadonlyMap<K, MessageWindow>, key: K) => {
+		const window = windows.get(key);
+		// Before the messages held, it is a page still to be read.
+		const within = window?.atLatest && seq > (window.messages[0]?.seq ?? 0);
+		return window && within ? withEntry(windows, key, withMissing(window, seq)) : windows;
+	};
+	return thread === undefined
+		? { ...state, timelines: into(state.timelines, conversation) }
+		: { ...state, threads: into(state.threads, threadKey(conversation, thread)) };
 }
 
 /** Events applied in order. Each applies the same however often it is

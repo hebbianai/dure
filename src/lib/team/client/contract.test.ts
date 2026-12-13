@@ -71,22 +71,39 @@ const read = (answer: unknown) => ({ read: answer, keyUse: "own" });
 
 describe("readShown", () => {
 	it("reads a list of conversations, and what the check found", () => {
-		const answer = readShown(read({ ...GOLDEN.conversations, with: { ...GOLDEN.conversations.with, dropped: 1, conflict: true } }));
-		expect(answer).toMatchObject({
-			answer: "conversations",
-			next: "cnv-2",
-			checked: { dropped: 1, membershipConflict: true },
+		const answer = readShown(
+			read({ ...GOLDEN.conversations, with: { ...GOLDEN.conversations.with, dropped: 1, conflicting: [{ id: "cnv-1", told: { id: "cnv-1", kind: "dm", visibility: "private", parties: ["a", "b"] } }, { id: "cnv-2" }, 7] } }),
+		);
+		expect(answer).toMatchObject({ answer: "conversations", next: "cnv-2" });
+		expect("checked" in answer ? answer.checked : undefined).toEqual({
+			dropped: 1,
+			placeConflicts: [{ id: "cnv-1", told: '["dm","private",["a","b"]]' }, { id: "cnv-2" }],
 		});
 		expect("refused" in answer || answer.answer !== "conversations" ? [] : answer.items).toHaveLength(2);
 	});
 
+	it("reads what the reader chose to be alerted by, and a level it has no word for as unknown", () => {
+		const items = (with_: unknown) => {
+			const answer = readShown(read({ answer: "conversations", with: with_ }));
+			return "refused" in answer || answer.answer !== "conversations" ? [] : answer.items;
+		};
+		const [chose, nothing] = items(GOLDEN.conversations.with);
+		expect(chose.notifications).toEqual({ level: "mentions", mutedUntilMs: 60000 });
+		expect(nothing).not.toHaveProperty("notifications");
+		const [newer] = items({
+			items: [{ ...GOLDEN.conversations.with.items[0], notifications: { level: "threads_only", mutedUntilMs: null } }],
+		});
+		expect(newer.notifications).toEqual({ level: "unknown" });
+	});
+
 	it("reads a checked page, each message marked by how it was checked", () => {
-		const answer = readShown(read({ ...GOLDEN.messages, with: { ...GOLDEN.messages.with, dropped: 2, memoryBroken: true, placeConflict: true } }));
+		const answer = readShown(read({ ...GOLDEN.messages, with: { ...GOLDEN.messages.with, dropped: 2, memoryBroken: true, membershipConflict: true, placeConflict: true, place: { id: "cnv-1", kind: "channel", visibility: "open" }, missing: 4 } }));
 		expect(answer).toMatchObject({
 			answer: "messages",
 			more: true,
 			messages: [{ id: "msg-2", shownAs: "agent", notDelivered: [{ agent: "prn-000005", reason: "conversation.agent_run" }] }],
-			checked: { dropped: 2, memoryBroken: true, placeConflict: true },
+			missing: 4,
+			checked: { dropped: 2, memoryBroken: true, membershipConflict: true, placeConflicts: [{ id: "cnv-1" }] },
 		});
 	});
 
@@ -225,7 +242,7 @@ describe("readReplied", () => {
 describe("readPeople", () => {
 	it("reads people by a name it can read or their handle, with their roles in the log and whether they are gone", () => {
 		expect(
-			readPeople([
+			readPeople({ people: [
 				{ principal: "prn-mina", name: "Mina Park", handle: "mina", role: "organization.owner" },
 				{ principal: "prn-theo", handle: "theo", role: "organization.member" },
 				{ principal: "prn-ann", handle: "ann", role: "organization.viewer" },
@@ -233,13 +250,20 @@ describe("readPeople", () => {
 				{ principal: "prn-max", handle: "max", role: "organization.auditor" },
 				{ principal: "prn-zoe", name: "Zoe", handle: "zoe", role: "organization.member", gone: true },
 				{ handle: "nobody" },
-			]),
-		).toEqual([
+			] }),
+		).toEqual({ answer: "people", people: [
 			{ kind: "person", id: "prn-mina", name: "Mina Park", handle: "mina", role: "owner" },
 			{ kind: "person", id: "prn-theo", name: "theo", handle: "theo", role: "member" },
 			{ kind: "person", id: "prn-ann", name: "ann", handle: "ann", role: "viewer" },
 			{ kind: "person", id: "prn-max", name: "max", handle: "max", role: "member" },
 			{ kind: "person", id: "prn-zoe", name: "Zoe", handle: "zoe", role: "member", gone: true },
-		]);
+		] });
+	});
+
+	it("says whether the host has another member log than the one this app followed, when it was read to its end", () => {
+		const said = (membershipConflict?: unknown) => readPeople({ people: [], membershipConflict }).checked;
+		expect(said(true)).toEqual({ membershipConflict: true });
+		expect(said(false)).toEqual({ membershipConflict: false });
+		expect(said()).toBeUndefined();
 	});
 });

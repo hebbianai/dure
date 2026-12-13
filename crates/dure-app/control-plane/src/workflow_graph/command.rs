@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::process::Stdio;
 
 use agent_orchestration::domain::graph::ActionValues;
+use hebbian_bounded_process::launch_umask;
 use serde_json::json;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 
@@ -50,6 +51,7 @@ pub(super) async fn execute(
         .stderr(Stdio::piped())
         .process_group(0)
         .kill_on_drop(true);
+    launch_umask::restore(command.as_std_mut());
     let mut child = command
         .spawn()
         .map_err(|_| failure("command_spawn_failed", false))?;

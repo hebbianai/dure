@@ -273,6 +273,30 @@ describe("CLI read of one registered SSH Host", () => {
 		expect(JSON.stringify(result)).not.toContain("legacy-password");
 	});
 
+	it("names the known_hosts name its connections check the key under", async () => {
+		const imported: SshHostConfig = {
+			...host,
+			sshConfigAlias: "vm",
+			knownHostsName: "vm-trust",
+		};
+		const following: SshHostConfig = {
+			...imported,
+			id: "host-vm2",
+			followsSshConfig: true,
+		};
+		const hosts = () => [imported, following];
+
+		const result = await lookup({ hostId: "host-vm2" }, { hosts });
+		expect(result).toMatchObject({
+			ok: true,
+			host: { sshConfigAlias: "vm", knownHostsName: "vm-trust" },
+		});
+		// Dialled as saved, so its key is checked under its address.
+		const dialled = await lookup({ hostId: "host-vm1" }, { hosts });
+		expect(dialled).toMatchObject({ ok: true, host: { sshConfigAlias: "vm" } });
+		expect(JSON.stringify(dialled)).not.toContain("knownHostsName");
+	});
+
 	it("reports a Host that is not registered", async () => {
 		await expect(lookup({ hostId: "host-missing" })).resolves.toEqual({
 			ok: false,

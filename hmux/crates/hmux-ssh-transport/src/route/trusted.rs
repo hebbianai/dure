@@ -13,6 +13,7 @@
 
 use super::known_host::KnownHost;
 use super::process;
+use super::rejected::ShownKey;
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD};
 use sha2::{Digest as _, Sha256};
@@ -44,15 +45,17 @@ impl HostKey {
     /// `None` for a key that does not decode or is not of the type its line
     /// claims. OpenSSH skips both.
     fn new(key_type: &str, blob: &str) -> Option<Self> {
-        let key = STANDARD.decode(blob).ok()?;
+        Self::from_wire(&STANDARD.decode(blob).ok()?).filter(|key| key.key_type == key_type)
+    }
+
+    /// The key a server sent, which starts with its type.
+    #[must_use]
+    pub fn from_wire(key: &[u8]) -> Option<Self> {
         let (length, rest) = key.split_first_chunk::<4>()?;
         let length = usize::try_from(u32::from_be_bytes(*length)).ok()?;
-        if rest.get(..length)? != key_type.as_bytes() {
-            return None;
-        }
         Some(Self {
-            key_type: key_type.to_string(),
-            blob: blob.to_string(),
+            key_type: std::str::from_utf8(rest.get(..length)?).ok()?.to_string(),
+            blob: STANDARD.encode(key),
             fingerprint: format!("SHA256:{}", STANDARD_NO_PAD.encode(Sha256::digest(key))),
         })
     }
@@ -93,7 +96,7 @@ impl Entries {
 }
 
 /// Why no key is trusted for a Host.
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Untrusted {
     /// Nothing says anything about it.
     Unknown,
@@ -223,19 +226,39 @@ pub struct Filed {
     pub global: bool,
 }
 
-/// Where the keys for `known_host` are filed, as `ssh-keygen -F` says: under
-/// its name, or, where nothing is filed under the name with its port, under
-/// the bare host name. Lines of a certificate authority or a revoked key are
-/// not among them.
-pub fn filed_at(known_host: &KnownHost) -> Result<Vec<Filed>, Untrusted> {
-    let filed = filed_under(&known_host.entry, known_host)?;
-    match &known_host.entry_without_port {
-        Some(bare) if filed.is_empty() => filed_under(bare, known_host),
-        _ => Ok(filed),
+/// Whether `shown` is marked as revoked for `known_host`, under its name with
+/// or without the port, or in its list of revoked keys.
+pub(super) fn is_revoked(shown: &ShownKey, known_host: &KnownHost) -> Result<bool, Untrusted> {
+    let Some(fingerprint) = &shown.fingerprint else {
+        return Ok(shown.revoked);
+    };
+    if shown.revoked {
+        return Ok(true);
+    }
+    let names = [
+        Some(&known_host.entry),
+        known_host.entry_without_port.as_ref(),
+    ];
+    for name in names.into_iter().flatten() {
+        let revoked = Entries::of(name, known_host)?.revoked;
+        if revoked.iter().any(|key| key.fingerprint == *fingerprint) {
+            return Ok(true);
+        }
+    }
+    match (&known_host.revoked_keys, &shown.key) {
+        (Some(file), Some(key)) => listed_as_revoked(&BTreeSet::from([HostKey::clone(key)]), file)
+            .map(|listed| !listed.is_empty())
+            .map_err(Untrusted::Unreadable),
+        _ => Ok(false),
     }
 }
 
-fn filed_under(name: &str, known_host: &KnownHost) -> Result<Vec<Filed>, Untrusted> {
+/// Where the keys for `known_host` are filed under its name, as `ssh-keygen -F`
+/// says. Keys under the bare host name are not among them: they are the keys of
+/// the server on port 22. Nor are lines of a certificate authority or a revoked
+/// key.
+pub(super) fn filed_at(known_host: &KnownHost) -> Result<Vec<Filed>, Untrusted> {
+    let name = known_host.entry.as_str();
     let files = known_host
         .user_files
         .iter()

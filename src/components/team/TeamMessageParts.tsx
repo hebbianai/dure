@@ -22,7 +22,7 @@ import type { MessageControls } from "@/lib/team/grantedControls";
 import { nameInWords, principalNames } from "@/lib/team/principalLine";
 import { type PrincipalId, principalName, type TeamMessage } from "@/lib/team/teamModel";
 import { notDeliveredKey } from "@/lib/team/teamNotices";
-import { momentLabel } from "@/lib/team/teamTime";
+import { momentLabel } from "@/lib/ui/moment";
 import type { ThreadSummary } from "@/lib/team/timelineRows";
 import { MENU_SURFACE_CLASS, OPAQUE_SURFACE_CLASS } from "@/lib/ui/menuSurface";
 import { cn } from "@/lib/utils";
@@ -137,17 +137,20 @@ export function MessageActions({
 export function EditBody({
 	body,
 	busy,
+	closed,
 	onSave,
 	onCancel,
 }: {
 	body: string;
 	busy: boolean;
+	/** Nothing is written in the conversation now: the words stay here. */
+	closed: boolean;
 	onSave(body: string): void;
 	onCancel(): void;
 }) {
 	const [draft, setDraft] = useState(body);
 	const save = () => {
-		if (busy) return;
+		if (busy || closed) return;
 		if (draft.trim() && draft !== body) onSave(draft);
 		else onCancel();
 	};

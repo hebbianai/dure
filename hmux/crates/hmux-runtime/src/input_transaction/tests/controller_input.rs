@@ -38,6 +38,7 @@ fn accepted_submit_does_not_invent_provider_activity() {
                         terminal_epoch: waiting.terminal_epoch,
                         runtime_revision: waiting.revision,
                         observed_through_output_seq: waiting.observed_through_output_seq,
+                        ends_scheduled_work: false,
                     },
                 )
                 .unwrap(),

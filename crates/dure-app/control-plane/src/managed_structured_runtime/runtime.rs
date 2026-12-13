@@ -115,10 +115,12 @@ impl StructuredProviderRuntime for ManagedStructuredRuntimeManager<SqliteDomainS
         Box::pin(async move { self.stop_binding(binding, false).await.map(|_| ()) })
     }
 
-    fn hosts_session<'a>(
+    fn hosted_binding<'a>(
         &'a self,
         session: &'a WorkflowSessionGenerationV1,
-    ) -> StructuredProviderRuntimeFuture<'a, bool> {
-        Box::pin(async move { Ok(self.hosts_session_generation(session).await) })
+    ) -> StructuredProviderRuntimeFuture<'a, Option<AgentInteractionBindingV1>> {
+        Box::pin(
+            async move { Ok(ManagedStructuredRuntimeManager::hosted_binding(self, session).await) },
+        )
     }
 }

@@ -416,6 +416,107 @@ describe("dure profiles add", () => {
     },
   );
 
+  it.skipIf(!sshKeygenAvailable)(
+    "finds the key under the HostKeyAlias the Host was saved with and files it under the address it dials",
+    async () => {
+      const root = seededHome();
+      mkdirSync(join(root, ".ssh"), { mode: 0o700 });
+      // What `ssh vm` stores when its config block sets `HostKeyAlias vm-trust`.
+      writeFileSync(
+        join(root, ".ssh", "known_hosts"),
+        [
+          `vm-trust ssh-ed25519 ${ed25519PublicKey(1)} accepted by ssh`,
+          `[vm.example.test]:2222 ssh-ed25519 ${ed25519PublicKey(2)}`,
+          "",
+        ].join("\n"),
+        { mode: 0o600 },
+      );
+      const remote = remoteHost();
+      const { readKnownHostKeys: _injected, ...deps } = dependencies(root, remote, {
+        homeDirectory: root,
+        lookupHost: async () => ({
+          ...HOST,
+          port: 2222,
+          sshConfigAlias: "vm",
+          knownHostsName: "vm-trust",
+        }),
+      });
+
+      await addSshBackendProfile({ profileId: "vm-1", hostId: HOST.id }, deps);
+
+      expect(readFileSync(join(root, "backend-ssh", "vm-1.known_hosts"), "utf8")).toBe(
+        `[vm.example.test]:2222 ssh-ed25519 ${ed25519PublicKey(1)} accepted by ssh\n`,
+      );
+    },
+  );
+
+  it.skipIf(!sshKeygenAvailable)(
+    "names the known_hosts name it looked for when nothing is filed there",
+    async () => {
+      const root = seededHome();
+      mkdirSync(join(root, ".ssh"), { mode: 0o700 });
+      writeFileSync(
+        join(root, ".ssh", "known_hosts"),
+        `[vm.example.test]:2222 ssh-ed25519 ${ed25519PublicKey(2)}\n`,
+        { mode: 0o600 },
+      );
+      const remote = remoteHost();
+      const { readKnownHostKeys: _injected, ...deps } = dependencies(root, remote, {
+        homeDirectory: root,
+        lookupHost: async () => ({ ...HOST, port: 2222, knownHostsName: "vm-trust" }),
+      });
+
+      const error = await refusal(
+        addSshBackendProfile({ profileId: "vm-1", hostId: HOST.id }, deps),
+      );
+
+      expect(error.code).toBe("backend_profiles_add_host_key_unknown");
+      expect(error.message).toBe(
+        "that SSH host's key is not in known_hosts: no key is trusted under vm-trust. " +
+          "Connect to it once with ssh, then retry",
+      );
+      expect(remote.calls).toHaveLength(0);
+    },
+  );
+
+  it.skipIf(!sshKeygenAvailable)(
+    "refuses a host trusted under its HostKeyAlias only through a certificate authority",
+    async () => {
+      const root = seededHome();
+      mkdirSync(join(root, ".ssh"), { mode: 0o700 });
+      // Its certificates name the alias, which the profile's ssh never checks.
+      writeFileSync(
+        join(root, ".ssh", "known_hosts"),
+        `@cert-authority *.example.test ssh-ed25519 ${ed25519PublicKey(4)}\n`,
+        { mode: 0o600 },
+      );
+      const remote = remoteHost();
+      const { readKnownHostKeys: _injected, ...deps } = dependencies(root, remote, {
+        homeDirectory: root,
+        lookupHost: async () => ({
+          ...HOST,
+          host: "10.0.0.5",
+          port: 2222,
+          knownHostsName: "vm.example.test",
+        }),
+      });
+
+      const error = await refusal(
+        addSshBackendProfile({ profileId: "vm-1", hostId: HOST.id }, deps),
+      );
+
+      // `ssh vm` stores nothing for a host its certificate authority vouches
+      // for, and a direct `ssh` files the key under the address.
+      expect(error.code).toBe("backend_profiles_add_host_key_certified_only");
+      expect(error.message).toBe(
+        "only a certificate authority vouches for that SSH host, and a backend profile " +
+          "needs the host's own key: nothing else is trusted under vm.example.test. " +
+          "Add the host's own key to ~/.ssh/known_hosts under that name, then retry",
+      );
+      expect(remote.calls).toHaveLength(0);
+    },
+  );
+
   it("refuses a key file that SSH could not safely use", async () => {
     const root = seededHome();
     const keyPath = join(root, "id_shared");
@@ -436,13 +537,14 @@ describe("dure profiles add", () => {
     expect(remote.calls).toHaveLength(0);
   });
 
-  it("explains its usage when --host is missing", () => {
+  it("explains its usage and where the host ID comes from when --host is missing", () => {
     const root = seededHome();
 
     const result = runCli(["profiles", "add", "vm-1"], { DURE_HOME: root });
 
     expect(result.status).not.toBe(0);
     expect(result.stderr).toContain("dure profiles add <ID> --host");
+    expect(result.stderr).toContain("host.id that dure client host add");
   });
 
   it("rejects an invalid profile ID before contacting anything", async () => {
@@ -643,6 +745,54 @@ process.stdout.write(JSON.stringify({
   );
 });
 
+describe("finding the commands that set up a server", () => {
+  it.each([
+    [["profiles", "add"], "dure profiles add <ID> --host <APP_SSH_HOST_ID>"],
+    [["backend", "install"], "dure backend install <ID> --host <APP_SSH_HOST_ID>"],
+  ])("%j --help says where the host ID comes from and what comes next", (command, usage) => {
+    const result = runCli([...command, "--help"], { DURE_HOME: seededHome() });
+
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain(usage);
+    expect(result.stdout).toContain(
+      "<APP_SSH_HOST_ID> is the host.id that dure client host add <SSH_CONFIG_ALIAS>",
+    );
+    expect(result.stdout).toContain("sign a provider in on the host and register it: dure accounts help");
+  });
+
+  it("lists them under one heading in dure --help", () => {
+    const result = runCli(["--help"], { DURE_HOME: seededHome() });
+
+    const section = result.stdout
+      .split("\n\n")
+      .find((block) => block.startsWith("Set up a server over SSH"));
+    expect(section).toBeDefined();
+    for (const command of [
+      "dure client host add <SSH_CONFIG_ALIAS>",
+      "dure client host add --hostname HOST --user USER",
+      "dure backend install <ID> --host <APP_SSH_HOST_ID>",
+      "dure profiles add <ID> --host <APP_SSH_HOST_ID>",
+      "dure client project add",
+    ]) {
+      expect(section).toContain(command);
+      expect(result.stdout.split(command)).toHaveLength(2);
+    }
+  });
+
+  it("says the app keeps the host list when no app is running", () => {
+    const result = runCli(["profiles", "add", "vm-1", "--host", HOST.id, "--json"], {
+      DURE_HOME: seededHome(),
+    });
+
+    expect(result.status).toBe(2);
+    const { error } = JSON.parse(result.stdout);
+    expect(error.code).toBe("client_unavailable");
+    expect(error.message).toContain("Dure keeps SSH hosts in its desktop app");
+    expect(error.message).toContain("ask the person to");
+    expect(error.message).not.toContain("inspect the original delivery");
+  });
+});
+
 describe("app SSH host lookup", () => {
   const descriptor = (capabilities) => ({
     port: 4242,
@@ -657,6 +807,31 @@ describe("app SSH host lookup", () => {
 
     expect(error.code).toBe("client_capability_missing");
     expect(error.message).toContain("ssh_hosts.get_v1");
+  });
+
+  it("names the command that adds a host the app does not have", async () => {
+    const error = await refusal(
+      lookupAppSshHost("host-missing", {
+        descriptor: descriptor(["ssh_hosts.get_v1"]),
+        fetchImpl: async () =>
+          new Response(
+            JSON.stringify({
+              ok: false,
+              error: {
+                code: "ssh_host_not_found",
+                message: "SSH host host-missing is not registered in this app",
+              },
+            }),
+          ),
+      }),
+    );
+
+    expect(error.code).toBe("ssh_host_not_found");
+    expect(error.message).toBe(
+      "SSH host host-missing is not registered in this app. Add the server with " +
+        "dure client host add <SSH_CONFIG_ALIAS> (or --hostname HOST --user USER) " +
+        "and pass the host.id it prints.",
+    );
   });
 
   it("asks the app for exactly that host", async () => {

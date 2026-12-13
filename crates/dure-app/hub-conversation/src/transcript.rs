@@ -107,7 +107,8 @@ fn appended_answer(
 }
 
 /// One read of the transcript as the phone's messages, with the cursor naming
-/// where the read ended. Tool calls stay with the reader.
+/// where the read ended. Tool calls, and what is no message
+/// ([`hub::conversation_entry`]), stay with the reader.
 fn transcript_parts(
     conversation: &ObservedConversation,
     cursor: &ConversationCursor,
@@ -124,7 +125,7 @@ fn transcript_parts(
             .transcript
             .entries
             .into_iter()
-            .map(hub::conversation_entry)
+            .filter_map(hub::conversation_entry)
             .collect(),
         final_response: page.transcript.final_response,
         history_complete: page.transcript.history_complete,

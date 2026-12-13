@@ -18,20 +18,24 @@ export function TeamThreadPanel({
 	title,
 	root,
 	onClose,
+	onLatestShown,
 }: {
 	listed: TeamListedConversation;
 	title: string;
 	root: number;
 	onClose(): void;
+	/** Told whether the newest reply is on screen. */
+	onLatestShown?: (shown: boolean) => void;
 }) {
 	const { snapshot, actions } = useTeamChannels();
-	const id = listed.conversation.id;
-	useEffect(() => actions.show(id, root), [actions, id, root]);
-	const messages = snapshot.messages.get(id);
-	const milestones = snapshot.milestones.get(id);
+	const { key } = listed;
+	useEffect(() => actions.show(key, root), [actions, key, root]);
+	const messages = snapshot.messages.get(key);
+	const milestones = snapshot.milestones.get(key);
+	const missing = snapshot.missing?.get(key)?.find((each) => each.thread === root)?.seq;
 	const rows = useMemo(
-		() => timelineRows(messages ?? [], milestones ?? [], { kind: "thread", root }),
-		[messages, milestones, root],
+		() => timelineRows(messages ?? [], milestones ?? [], { kind: "thread", root }, missing),
+		[messages, milestones, root, missing],
 	);
 	const removed = messages?.some((message) => message.seq === root && message.shownAs === "removed");
 	return (
@@ -42,15 +46,17 @@ export function TeamThreadPanel({
 		>
 			<div className="@container/chat flex min-h-0 flex-1 flex-col">
 				<TeamTimeline
+					conversation={key}
 					rows={rows}
 					granted={listed.granted}
 					inThread
 					onOpenThread={noThread}
+					onLatestShown={onLatestShown}
 				/>
 				{!removed && (
 					<TeamComposer
-						key={`${id}:${root}`}
-						conversation={id}
+						key={`${key}:${root}`}
+						conversation={key}
 						granted={listed.granted}
 						threadRoot={root}
 						placeholder={t("team.composer.replyPlaceholder")}

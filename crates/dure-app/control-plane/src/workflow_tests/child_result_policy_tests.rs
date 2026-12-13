@@ -9,7 +9,7 @@ use dure_app::{
 
 use super::child_result_delivery_tests::{
     ChatConversation, PARENT_SESSION, PARENT_WORKSPACE, move_child_to_chat, parent_message,
-    report_child, spawn_child_linked_to, spawn_linked_child,
+    parent_reads_inbox, report_child, spawn_child_linked_to, spawn_linked_child,
 };
 
 const POLICY_CAPABILITY: &str = "agent_spawn.child_result_delivery.policy.v1";
@@ -188,6 +188,7 @@ async fn a_parent_hears_only_the_outcomes_its_childs_policy_names() {
         "fix-12 needs approval"
     );
     assert_eq!(prompt_deliverer.requests().len(), 1);
+    parent_reads_inbox(&state, &context, "read-approval").await;
 
     // Under none, nothing reaches the parent.
     set_policy(&state, &child, "none").await;

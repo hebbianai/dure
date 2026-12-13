@@ -11,6 +11,7 @@ import { Titled } from "@/components/ui/tooltip";
 import { DisclosureChevron } from "@/components/ui/disclosure-chevron";
 import { IconButton } from "@/components/ui/icon-button";
 import { ActiveBranchFeed } from "@/components/scm/ActiveBranchFeed";
+import { GitFailureScreen } from "@/components/scm/GitFailureNote";
 import {
   SecondaryWindowShell,
   useSecondaryWindowBoot,
@@ -27,7 +28,9 @@ import {
   readCommitPatch,
   readFileDiff,
   runGitVerb,
+  unansweredFailure,
   type CommitMeta,
+  type GitActionFailure,
 } from "@/lib/scm/desktopGit";
 import { projectForFocus, repositoryProject } from "@/lib/scm/repositoryProject";
 import {
@@ -195,23 +198,30 @@ const DETAIL_PATCH = { file: readFileDiff, commit: readCommitPatch } as const;
 function DetailArea({ target, onClose }: { target: DetailTarget; onClose: () => void }) {
   const [text, setText] = useState<string | null>(null);
   const [meta, setMeta] = useState<CommitMeta | null>(null);
+  /** Why the detail couldn't be read, such as a Host that can't be reached. */
+  const [failure, setFailure] = useState<GitActionFailure | null>(null);
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     let cancelled = false;
     setText(null);
     setMeta(null);
+    setFailure(null);
+    const fail = (error: unknown) => {
+      if (!cancelled) setFailure(unansweredFailure(error, t("scm.gitRead.failed")));
+    };
     if (target.kind === "commit") {
       // 메타(작성자·날짜·메시지)는 구조화 카드로, 패치는 stat+diff만 받는다.
       void readCommitMeta(target.project, target.ref).then((next) => {
         if (!cancelled) setMeta(next);
-      });
+      }, fail);
     }
     void DETAIL_PATCH[target.kind](target.project, target.ref).then((out) => {
       if (!cancelled) setText(out || t("scm.status.noChanges"));
-    });
+    }, fail);
     return () => {
       cancelled = true;
     };
-  }, [target]);
+  }, [target, attempt]);
 
   const heading =
     target.kind === "file" ? target.ref : `${t("common.commit")} ${target.ref.slice(0, 12)}`;
@@ -225,7 +235,9 @@ function DetailArea({ target, onClose }: { target: DetailTarget; onClose: () => 
           <X />
         </IconButton>
       </div>
-      {text === null ? (
+      {failure ? (
+        <GitFailureScreen failure={failure} onRefresh={() => setAttempt((n) => n + 1)} />
+      ) : text === null ? (
         <p className="px-3 py-2 text-xs text-muted-foreground">{t("common.loading")}</p>
       ) : (
         <div className="flex min-h-0 flex-1 flex-col">
@@ -309,9 +321,14 @@ export function SourceControlWindowRoot() {
     if (!ctxProject) return;
     let cancelled = false;
     const run = () => {
-      void runGitVerb(ctxProject, "backgroundFetch").then((r) => {
-        if (!cancelled && r.code === 0) setFetchTick((tick) => tick + 1);
-      });
+      // A Host that can't be reached is for the reads to say; a fetch in the
+      // background has nothing to add, and the next one tries again.
+      void runGitVerb(ctxProject, "backgroundFetch").then(
+        (r) => {
+          if (!cancelled && r.code === 0) setFetchTick((tick) => tick + 1);
+        },
+        () => {},
+      );
     };
     run();
     const timer = setMaintenanceLaneInterval(run, 60_000, "scm-auto-fetch");

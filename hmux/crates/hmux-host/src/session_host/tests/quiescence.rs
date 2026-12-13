@@ -14,6 +14,7 @@ fn acknowledged_input_never_revalidates_a_pre_input_quiescence_fence() {
         terminal_epoch: before.terminal_epoch.clone(),
         runtime_revision: before.revision,
         observed_through_output_seq: host.current_output_seq(),
+        ends_scheduled_work: false,
     };
     assert!(
         host.matches_agent_runtime_quiescence(&current, &previous)
@@ -42,6 +43,7 @@ fn acknowledged_input_never_revalidates_a_pre_input_quiescence_fence() {
         terminal_epoch: after.terminal_epoch,
         runtime_revision: after.revision,
         observed_through_output_seq: snapshot.sequence_through,
+        ends_scheduled_work: false,
     };
     assert!(
         host.matches_agent_runtime_quiescence(&current, &fresh)
@@ -80,6 +82,7 @@ fn inspection_and_stop_share_pending_input_until_submission_is_acknowledged() {
             terminal_epoch: runtime.terminal_epoch,
             runtime_revision: runtime.revision,
             observed_through_output_seq: snapshot.sequence_through,
+            ends_scheduled_work: false,
         };
         assert_eq!(
             host.matches_agent_runtime_quiescence(&current, &fence)
@@ -130,6 +133,7 @@ fn quiescence_fence_pairs_the_waiting_revision_with_a_current_output_snapshot() 
         terminal_epoch: waiting.terminal_epoch.clone(),
         runtime_revision: waiting.revision,
         observed_through_output_seq: waiting.observed_through_output_seq,
+        ends_scheduled_work: false,
     };
     assert!(
         host.matches_agent_runtime_quiescence(&current, &expected)
@@ -149,6 +153,7 @@ fn quiescence_fence_pairs_the_waiting_revision_with_a_current_output_snapshot() 
         terminal_epoch: waiting.terminal_epoch.clone(),
         runtime_revision: waiting.revision,
         observed_through_output_seq: waiting.observed_through_output_seq + 1,
+        ends_scheduled_work: false,
     };
     assert!(
         host.matches_agent_runtime_quiescence(&current, &refreshed)
@@ -188,6 +193,7 @@ fn quiescence_fence_pairs_the_waiting_revision_with_a_current_output_snapshot() 
         terminal_epoch: controller_waiting.terminal_epoch,
         runtime_revision: controller_waiting.revision,
         observed_through_output_seq: controller_waiting.observed_through_output_seq,
+        ends_scheduled_work: false,
     };
     assert!(
         !host
@@ -219,6 +225,7 @@ fn semantic_working_expiry_cannot_authorize_idle_stop() {
             terminal_epoch: observed.terminal_epoch.clone(),
             runtime_revision: observed.revision,
             observed_through_output_seq: host.current_output_seq(),
+            ends_scheduled_work: false,
         };
         assert!(
             !host
@@ -234,6 +241,7 @@ fn semantic_working_expiry_cannot_authorize_idle_stop() {
             terminal_epoch: waiting.terminal_epoch,
             runtime_revision: waiting.revision,
             observed_through_output_seq: host.current_output_seq(),
+            ends_scheduled_work: false,
         };
         assert!(
             host.matches_agent_runtime_quiescence(&current, &expected)
@@ -259,6 +267,7 @@ fn process_existence_cannot_authorize_idle_stop() {
         terminal_epoch: observed.terminal_epoch.clone(),
         runtime_revision: observed.revision,
         observed_through_output_seq: host.current_output_seq(),
+        ends_scheduled_work: false,
     };
     assert!(
         !host
@@ -288,6 +297,7 @@ fn a_settled_turn_failure_admits_only_its_exact_stop_fence() {
         working_ttl_ms: None,
         expected_observation: None,
         background_work: false,
+        scheduled_only: false,
         startup_gate: None,
         approval_request: None,
         turn_failure,
@@ -312,6 +322,7 @@ fn a_settled_turn_failure_admits_only_its_exact_stop_fence() {
         terminal_epoch: failed.terminal_epoch.clone(),
         runtime_revision: failed.revision,
         observed_through_output_seq: host.current_output_seq(),
+        ends_scheduled_work: false,
     };
     assert!(
         host.matches_agent_runtime_quiescence(&current, &at_failure)
@@ -374,6 +385,7 @@ fn a_settled_turn_failure_admits_only_its_exact_stop_fence() {
                 terminal_epoch: untyped.terminal_epoch.clone(),
                 runtime_revision: untyped.revision,
                 observed_through_output_seq: host.current_output_seq(),
+                ends_scheduled_work: false,
             },
         )
         .unwrap()
@@ -400,6 +412,7 @@ fn a_settled_sign_in_gate_admits_its_exact_stop_fence_and_a_question_does_not() 
         working_ttl_ms: None,
         expected_observation: None,
         background_work: false,
+        scheduled_only: false,
         startup_gate,
         approval_request: None,
         turn_failure: None,
@@ -422,10 +435,115 @@ fn a_settled_sign_in_gate_admits_its_exact_stop_fence_and_a_question_does_not() 
                     terminal_epoch: waiting.terminal_epoch.clone(),
                     runtime_revision: waiting.revision,
                     observed_through_output_seq: host.current_output_seq(),
+                    ends_scheduled_work: false,
                 },
             )
             .unwrap(),
             admitted
         );
     }
+}
+
+/// A turn that ended with only scheduled prompts pending admits a fenced stop
+/// whose caller accepts that, and only while that exact turn is current.
+/// Work that runs never does, whatever the fence accepts.
+#[test]
+fn only_scheduled_work_admits_a_stop_that_accepts_ending_it() {
+    use crate::local_protocol::{
+        AgentRuntimeActivity, AgentRuntimeAttention, ManagedProviderStopQuiescenceFence,
+    };
+    use crate::terminal_replay::AgentStateReportObservation;
+    let current = fence("runner-1", 1, "terminal-1");
+    let mut sequence = 0;
+    let mut apply = |host: &mut SessionHost, activity, background_work, scheduled_only| {
+        sequence += 1;
+        host.apply_agent_state_report(
+            &current,
+            AgentStateReportObservation {
+                progress: None,
+                activity,
+                attention: AgentRuntimeAttention::None,
+                turn_completed: false,
+                turn_completion_id: None,
+                causality: Some(crate::local_protocol::AgentStateReportCausality {
+                    sequence,
+                    work_id: Some("turn-1".into()),
+                }),
+                working_ttl_ms: None,
+                expected_observation: None,
+                background_work,
+                scheduled_only,
+                startup_gate: None,
+                approval_request: None,
+                turn_failure: None,
+                resolved_startup_gate: None,
+            },
+        )
+        .unwrap()
+    };
+    let observed = |host: &SessionHost, ends_scheduled_work| {
+        let snapshot = host.current_snapshot(ScreenSnapshotProfile::Full).unwrap();
+        let runtime = snapshot.agent_runtime_state.unwrap();
+        ManagedProviderStopQuiescenceFence {
+            terminal_epoch: runtime.terminal_epoch,
+            runtime_revision: runtime.revision,
+            observed_through_output_seq: snapshot.sequence_through,
+            ends_scheduled_work,
+        }
+    };
+    let admits = |host: &SessionHost, fence: &ManagedProviderStopQuiescenceFence| {
+        host.matches_agent_runtime_quiescence(&current, fence)
+            .unwrap()
+    };
+    let settle = |host: &mut SessionHost| {
+        host.expire_agent_runtime_state(
+            &current,
+            Instant::now() + std::time::Duration::from_secs(1),
+        )
+        .unwrap();
+    };
+    let mut host = host();
+
+    apply(&mut host, AgentRuntimeActivity::Working, false, false);
+    apply(&mut host, AgentRuntimeActivity::Waiting, true, false);
+    for ends_scheduled_work in [false, true] {
+        assert!(
+            !admits(&host, &observed(&host, ends_scheduled_work)),
+            "a running shell or subagent is never ended by this stop"
+        );
+    }
+
+    apply(&mut host, AgentRuntimeActivity::Waiting, true, true);
+    settle(&mut host);
+    assert!(
+        !admits(&host, &observed(&host, false)),
+        "scheduled work is not idle"
+    );
+    let scheduled = observed(&host, true);
+    assert!(admits(&host, &scheduled));
+
+    // Background work seen later, such as a subagent's tool call, takes the
+    // fact back without a turn of the provider's own.
+    let AgentStateReportFold::Applied(running) =
+        apply(&mut host, AgentRuntimeActivity::Working, true, false)
+    else {
+        panic!("running work must be published");
+    };
+    assert!(running.background_work && !running.scheduled_only);
+    assert!(!admits(&host, &scheduled));
+    assert!(!admits(&host, &observed(&host, true)));
+
+    // So does a new turn, such as a scheduled prompt firing, and typed input.
+    apply(&mut host, AgentRuntimeActivity::Waiting, true, true);
+    settle(&mut host);
+    let scheduled = observed(&host, true);
+    assert!(admits(&host, &scheduled));
+    apply(&mut host, AgentRuntimeActivity::Working, false, false);
+    assert!(!admits(&host, &scheduled));
+    assert!(!admits(&host, &observed(&host, true)));
+    apply(&mut host, AgentRuntimeActivity::Waiting, true, true);
+    settle(&mut host);
+    assert!(admits(&host, &observed(&host, true)));
+    host.record_controller_input(&current).unwrap();
+    assert!(!admits(&host, &observed(&host, true)));
 }

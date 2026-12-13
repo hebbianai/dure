@@ -110,13 +110,25 @@ export function normalizeDeferredCredentialSwitchIntent(
 	};
 }
 
+/** Nothing runs, and only prompts the provider scheduled to run later keep it
+ * busy. That is no idle state, but the backend restarts such a Terminal agent
+ * when someone asks, so a requested switch neither queues nor waits for it. */
+function holdsOnlyScheduledWork(runtime: HmuxAgentRuntimeState): boolean {
+	return (
+		runtime.lifecycle === "running" &&
+		runtime.scheduledOnly === true &&
+		runtime.attention === "none" &&
+		runtime.attentionId == null
+	);
+}
+
 function managedCredentialReplacementHasActiveTurn(
 	runtime: HmuxAgentRuntimeState,
 	inputWorking = false,
 ): boolean {
 	return (
 		inputWorking ||
-		runtime.activity === "working" ||
+		(runtime.activity === "working" && !holdsOnlyScheduledWork(runtime)) ||
 		runtime.attention === "approval_required"
 	);
 }
@@ -313,7 +325,10 @@ export function evaluateDeferredCredentialSwitchIntent(
 	) {
 		return { kind: "waiting" };
 	}
-	if (!isAuthoritativeIdleRuntimeState(runtime)) {
+	if (
+		!isAuthoritativeIdleRuntimeState(runtime) &&
+		!holdsOnlyScheduledWork(runtime)
+	) {
 		if (
 			runtime.activity === "working" &&
 			(baselineOrdering > 0 || checkpointRevision !== undefined)

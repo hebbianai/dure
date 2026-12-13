@@ -8,7 +8,7 @@ import {
 	SelectValue,
 } from "@/components/ui/select";
 import { t } from "@/lib/i18n";
-import type { DureBackendProfileSummary } from "@/lib/ipc/dureBackendProfiles";
+import type { DureBackendProfileChoice } from "@/lib/ipc/dureBackendProfiles";
 
 export function BackendServerSelect({
 	profiles,
@@ -17,7 +17,7 @@ export function BackendServerSelect({
 	label,
 	disabled,
 }: {
-	profiles: DureBackendProfileSummary[];
+	profiles: DureBackendProfileChoice[];
 	value?: string;
 	onChange: (id: string) => void;
 	label: string;

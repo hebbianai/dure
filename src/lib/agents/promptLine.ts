@@ -21,7 +21,7 @@ const MAX_LINE_LENGTH = 200;
  * Code writes one only for an image it attached, so every token leaves. A
  * prompt that was only images says how many; one of only other files names
  * them. */
-function promptWords(prompt: string): string {
+export function promptWords(prompt: string): string {
 	const { body, attachments } = splitPromptAttachments(
 		splitDureSendHeader(prompt)?.body ?? prompt,
 	);
@@ -57,7 +57,8 @@ export function lastPrompt(
 	prompts: ProviderConversationTranscriptV1["entries"],
 ): LastPrompt | undefined {
 	for (const { text, origin } of [...prompts].reverse()) {
-		if (origin) return { kind: origin.kind, wake: origin };
+		if (origin?.kind === "inbox_wake") return { kind: origin.kind, wake: origin };
+		if (origin) continue;
 		const line = promptLine(text);
 		if (line) return { kind: "line", line };
 	}

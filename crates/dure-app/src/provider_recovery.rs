@@ -23,23 +23,6 @@ impl ProviderRecoveryAccountV1 {
             credential_generation: Some(self.profile.credential_generation.clone()),
         }
     }
-
-    /// Whether an Agent on `login` runs on this account: by its account ID,
-    /// or by another ID registered for the same login. The provider's own
-    /// login is never a registered account.
-    #[must_use]
-    pub fn is_login(&self, login: &AgentExecutionProfileV1) -> bool {
-        match login {
-            AgentExecutionProfileV1::CredentialReference {
-                reference_id,
-                credential_generation,
-            } => {
-                reference_id == &self.profile.reference_id
-                    || credential_generation.as_ref() == Some(&self.profile.credential_generation)
-            }
-            AgentExecutionProfileV1::ProviderDefault => false,
-        }
-    }
 }
 
 /// The organization a provider login signs in to, as the provider records it
@@ -151,7 +134,10 @@ impl ProviderRecoveryPolicyV1 {
     #[must_use]
     pub fn shares(&self, login: &AgentExecutionProfileV1) -> bool {
         matches!(login, AgentExecutionProfileV1::ProviderDefault)
-            || self.accounts.iter().any(|account| account.is_login(login))
+            || self
+                .accounts
+                .iter()
+                .any(|account| account.profile.is_login(login))
     }
 
     /// Whether recovery may move an agent from `source` to `target`: both

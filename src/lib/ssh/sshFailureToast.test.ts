@@ -10,6 +10,7 @@ vi.mock("@/lib/workspace/dock/typedCommandTerminal", () => ({ typedCommandTermin
 vi.mock("@/lib/toast", () => ({ showErrorToast: mocks.toast }));
 
 import { showSshFailureToast } from "./sshFailureToast";
+import { sshRefusalSteps } from "./sshRefusalSteps";
 
 const step = (command?: string) => ({ text: "Do this.", command, textToOpen: command && "Open it." });
 const report = (detail: string) => `Could not open db: ${detail}`;
@@ -35,13 +36,23 @@ it("prints the command where no terminal can open", async () => {
 	expect(mocks.toast).toHaveBeenCalledWith("Could not open db: No key.\nDo this.\nssh -- db", undefined);
 });
 
-it("has no action where the steps belong in order", async () => {
-	mocks.refusal.mockResolvedValue({ message: "Not kept.", steps: [step(), step("ssh -- db")] });
-	await showSshFailureToast(new Error("x"), report);
-	expect(mocks.toast).toHaveBeenCalledWith(
-		"Could not open db: Not kept.\nDo this.\nDo this.\nssh -- db",
-		undefined,
-	);
+it("starts with what to do first where there are more steps, and shows the rest", async () => {
+	const refusal = { message: "Changed.", steps: [step(), step("ssh-keygen -R db"), step("ssh -- db")] };
+	mocks.refusal.mockResolvedValue(refusal);
+	await showSshFailureToast(new Error("x"), report, { paneId: "pane-1" });
+	const shown = ["Could not open db: Changed.\nDo this.", { paneId: "pane-1", action: { label: "Show steps", run: expect.any(Function) } }];
+	expect(mocks.toast).toHaveBeenCalledExactlyOnceWith(...shown);
+	expect(mocks.typed).not.toHaveBeenCalled();
+
+	const steps = vi.fn();
+	const unsubscribe = sshRefusalSteps.subscribe(steps);
+	mocks.toast.mock.calls[0]?.[1].action.run();
+	expect(steps).toHaveBeenCalledExactlyOnceWith({ refusal, onLeave: expect.any(Function) });
+	// A step that opened a terminal leaves the next one a click away.
+	steps.mock.calls[0]?.[0].onLeave();
+	expect(mocks.toast).toHaveBeenCalledTimes(2);
+	expect(mocks.toast).toHaveBeenLastCalledWith(...shown);
+	unsubscribe();
 });
 
 it("reports any other failure in its own words", async () => {

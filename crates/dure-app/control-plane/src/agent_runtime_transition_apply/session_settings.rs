@@ -168,6 +168,7 @@ mod tests {
             target_launch_selection: None,
             workspace_move: None,
             requested_at_ms: 2,
+            pending_scheduled_prompts: None,
         };
         intent.validate().unwrap();
         intent

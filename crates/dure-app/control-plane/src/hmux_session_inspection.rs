@@ -264,11 +264,17 @@ impl HmuxSessionInspection {
         // the agent's messages. Nothing asks for an answer there.
         let holds_messages =
             self.host_input_reason() == Some(hmux_session_protocol::AgentInputReason::HeldPrompts);
+        let input_pending = holds_messages || self.controller_input_pending == Some(true);
+        // Scheduled prompts alone do not hold a requested restart, so unsent
+        // text beside them is what does.
+        if input_pending && state.is_settled_with_scheduled_work() {
+            return AgentBusyReason::InputPending;
+        }
         AgentActivityEvidence {
             attention_required: state.attention != AgentRuntimeAttention::None && !holds_messages,
             background_work: state.background_work,
             working: state.activity == AgentRuntimeActivity::Working,
-            input_pending: holds_messages || self.controller_input_pending == Some(true),
+            input_pending,
         }
         .busy_reason()
         .unwrap_or(AgentBusyReason::StateUnavailable)
@@ -281,11 +287,43 @@ impl HmuxSessionInspection {
     pub(crate) fn managed_stop_quiescence_fence(
         &self,
     ) -> Result<ManagedStopQuiescenceFence, &'static str> {
+        self.managed_stop_fence(|_| self.is_stop_boundary())
+    }
+
+    /// Whether only prompts the provider scheduled to run later keep it busy,
+    /// from a Host that can say so.
+    pub(crate) fn only_scheduled_work(&self) -> Option<bool> {
+        self.supports(hmux_session_protocol::MANAGED_PROVIDER_SCHEDULED_WORK_STOP_CAPABILITY)
+            .then(|| {
+                self.agent_runtime_state
+                    .as_ref()
+                    .is_some_and(AgentRuntimeState::is_settled_with_scheduled_work)
+            })
+    }
+
+    /// The fence for a stop that ends a provider holding only prompts it
+    /// scheduled to run later: the provider itself said that nothing runs, and
+    /// the Host admits the stop at this exact observation. Whether to end it
+    /// there is the caller's decision.
+    pub(crate) fn managed_stop_scheduled_work_fence(
+        &self,
+    ) -> Result<ManagedStopQuiescenceFence, &'static str> {
+        if !self.supports(hmux_session_protocol::MANAGED_PROVIDER_SCHEDULED_WORK_STOP_CAPABILITY) {
+            return Err("hmux_scheduled_work_stop_unavailable");
+        }
+        self.managed_stop_fence(AgentRuntimeState::is_settled_with_scheduled_work)
+            .map(ManagedStopQuiescenceFence::ending_scheduled_work)
+    }
+
+    fn managed_stop_fence(
+        &self,
+        admits: impl FnOnce(&AgentRuntimeState) -> bool,
+    ) -> Result<ManagedStopQuiescenceFence, &'static str> {
         let state = self
             .agent_runtime_state
             .as_ref()
             .filter(|_| self.lifecycle == "ready" && self.health == "healthy")
-            .filter(|_| self.is_stop_boundary())
+            .filter(|state| admits(state))
             .ok_or("hmux_agent_runtime_not_quiescent")?;
         // This is the Host's existing input protection, not inferred activity.
         // An older Host leaves it unknown and retains its exact stop fence;
@@ -404,6 +442,10 @@ pub(crate) struct AgentRuntimeState {
     /// the turn ended while work the provider started is still running.
     #[serde(default)]
     background_work: bool,
+    /// Beside `background_work`: nothing runs, and only prompts the provider
+    /// scheduled to run later are pending. Older Hosts never say so.
+    #[serde(default)]
+    scheduled_only: bool,
     /// Why the turn ended on an API error, beside `error`, from Hosts that
     /// negotiate turn failures. Kept as its token so a reason this backend
     /// does not know reads as none instead of an unreadable descriptor.
@@ -434,6 +476,16 @@ impl AgentRuntimeState {
 
     pub(crate) fn attention_id(&self) -> Option<&str> {
         self.attention_id.as_deref()
+    }
+
+    /// The turn ended, nothing runs, and only prompts the provider scheduled
+    /// keep the session busy: no attention is open.
+    fn is_settled_with_scheduled_work(&self) -> bool {
+        self.lifecycle == AgentRuntimeLifecycle::Running
+            && self.background_work
+            && self.scheduled_only
+            && self.attention == AgentRuntimeAttention::None
+            && self.attention_id.is_none()
     }
 
     /// The provider is stopped at its sign-in, as a Host that projects the
@@ -966,6 +1018,66 @@ mod tests {
             let parsed = parse(&refused);
             assert!(!parsed.is_stop_boundary(), "{refused}");
             assert!(parsed.managed_stop_quiescence_fence().is_err(), "{refused}");
+        }
+    }
+
+    /// Scheduled prompts are never an idle boundary, but a Host that admits
+    /// ending their provider gives the exact fence that says so. Work that
+    /// runs, an open question, typed input or an older Host gives none.
+    #[test]
+    fn a_turn_that_ended_with_only_scheduled_prompts_takes_a_fence_that_says_so() {
+        let ended = || {
+            let mut observed = inspection();
+            observed["capabilities"] =
+                json!([hmux_session_protocol::MANAGED_PROVIDER_SCHEDULED_WORK_STOP_CAPABILITY]);
+            observed["controllerInputPending"] = json!(false);
+            let state = &mut observed["agentRuntimeState"];
+            state["activity"] = json!("working");
+            state["background_work"] = json!(true);
+            state["scheduled_only"] = json!(true);
+            observed
+        };
+        let parse = |value: &serde_json::Value| {
+            parse_exact_hmux_session(&serde_json::to_vec(value).unwrap(), &expected()).unwrap()
+        };
+
+        let parsed = parse(&ended());
+        assert!(!parsed.is_stop_boundary());
+        assert!(parsed.managed_stop_quiescence_fence().is_err());
+        let fence = parsed.managed_stop_scheduled_work_fence().unwrap();
+        assert!(fence.ends_scheduled_work());
+        assert_eq!(fence.runtime_revision(), 3);
+        assert_eq!(fence.observed_through_output_seq(), 9);
+
+        let mut older_host = ended();
+        older_host["capabilities"] = json!([]);
+        let mut running = ended();
+        running["agentRuntimeState"]["scheduled_only"] = json!(false);
+        let mut asking = ended();
+        asking["agentRuntimeState"]["activity"] = json!("waiting");
+        asking["agentRuntimeState"]["background_work"] = json!(false);
+        asking["agentRuntimeState"]["scheduled_only"] = json!(false);
+        asking["agentRuntimeState"]["attention"] = json!("input_required");
+        asking["agentRuntimeState"]["attention_id"] = json!("attention-3");
+        let mut input_pending = ended();
+        input_pending["controllerInputPending"] = json!(true);
+        let mut idle = ended();
+        idle["agentRuntimeState"]["activity"] = json!("waiting");
+        idle["agentRuntimeState"]["background_work"] = json!(false);
+        idle["agentRuntimeState"]["scheduled_only"] = json!(false);
+        // Unsent text is what holds the restart then, not the schedule.
+        assert_eq!(
+            parse(&input_pending).busy_reason(),
+            AgentBusyReason::InputPending
+        );
+        assert_eq!(parse(&ended()).only_scheduled_work(), Some(true));
+        assert_eq!(parse(&running).only_scheduled_work(), Some(false));
+        assert_eq!(parse(&older_host).only_scheduled_work(), None);
+        for refused in [older_host, running, asking, input_pending, idle] {
+            assert!(
+                parse(&refused).managed_stop_scheduled_work_fence().is_err(),
+                "{refused}"
+            );
         }
     }
 

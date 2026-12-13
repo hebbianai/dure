@@ -1,3 +1,4 @@
+import type { DureBackendProfileSummary } from "@/lib/ipc/dureBackendProfiles";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
 
 export function testDureBackendRouteAuthority(
@@ -22,5 +23,21 @@ export function testDureBackendRouteAuthority(
 							user: "dure",
 						},
 					},
+	};
+}
+
+/** A profile list entry whose backend lacks nothing this app asks for. */
+export function testDureBackendProfile(
+	id: string,
+	kind: DureBackendProfileSummary["kind"],
+	overrides: Partial<DureBackendProfileSummary> = {},
+): DureBackendProfileSummary {
+	return {
+		id,
+		default: false,
+		kind,
+		missingCapabilities: [],
+		protocolSupported: true,
+		...overrides,
 	};
 }

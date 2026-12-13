@@ -170,6 +170,13 @@ pub(super) async fn load_or_admit_with_activation(
         source_already_stopped || activation == TargetActivation::Deferred,
     )?;
 
+    // Only a restart someone asked for, into a terminal session its launch can
+    // tell, may end a provider that holds scheduled prompts; never hibernation.
+    let may_end_scheduled_prompts = body.source_stop_policy
+        == AgentRuntimeSourceStopPolicyV1::Preserve
+        && activation == TargetActivation::Immediate
+        && body.target_interaction_profile == AgentInteractionProfileV1::NativeCli;
+    let mut pending_scheduled_prompts = None;
     let (source_authority, provider_conversation_ref) = match source_authority {
         AgentRuntimeBindingAuthorityV1::NativeCli { authority } if !source_already_stopped => {
             let inspection = inspect_native_source(state, &source, &authority)
@@ -190,13 +197,27 @@ pub(super) async fn load_or_admit_with_activation(
                 && !inspection.is_exited_exact()
                 && !inspection.is_stop_boundary()
             {
-                return Err(source_busy_refusal(
-                    state,
-                    &source,
-                    &inspection,
-                    provider_conversation_ref.as_option(),
-                )
-                .await);
+                let scheduled = if may_end_scheduled_prompts {
+                    only_scheduled_prompts(
+                        state,
+                        &source,
+                        &inspection,
+                        provider_conversation_ref.as_option(),
+                    )
+                    .await
+                } else {
+                    None
+                };
+                let Some((_, prompts)) = scheduled else {
+                    return Err(source_busy_refusal(
+                        state,
+                        &source,
+                        &inspection,
+                        provider_conversation_ref.as_option(),
+                    )
+                    .await);
+                };
+                pending_scheduled_prompts = Some(prompts);
             }
             if matches!(
                 body.source_stop_policy,
@@ -278,6 +299,7 @@ pub(super) async fn load_or_admit_with_activation(
         target_execution_profile,
         target_launch_selection,
         workspace_move: None,
+        pending_scheduled_prompts,
         requested_at_ms,
     };
     let admitted = match activation {
