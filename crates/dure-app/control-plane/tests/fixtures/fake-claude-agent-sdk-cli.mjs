@@ -67,7 +67,15 @@ function write(value) {
 	outputSequence += 1;
 }
 
-function initialize(requestId) {
+// Settings the launch says come in the initialize request: Claude Code
+// confirms that it took them, or the SDK ends the session.
+const settingsInInitialize = process.argv.some(
+	(argument) =>
+		argument.startsWith("--initialize-fields=") &&
+		argument.slice("--initialize-fields=".length).split(",").includes("settings"),
+);
+
+function initialize(request, requestId) {
 	write({
 		response: {
 			request_id: requestId,
@@ -78,6 +86,7 @@ function initialize(requestId) {
 				commands: [],
 				models: [],
 				output_style: "default",
+				...(settingsInInitialize && request.settings ? { settings_applied: true } : {}),
 			},
 			subtype: "success",
 		},
@@ -300,7 +309,7 @@ for await (const line of lines) {
 	if (!line) continue;
 	const value = JSON.parse(line);
 	if (value.type === "control_request" && value.request?.subtype === "initialize") {
-		initialize(value.request_id);
+		initialize(value.request, value.request_id);
 	} else if (value.type === "control_request" && value.request?.subtype === "interrupt") {
 		respondToInterrupt(value.request_id);
 	} else if (value.type === "control_response") {
