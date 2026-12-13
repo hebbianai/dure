@@ -1,5 +1,8 @@
-use super::{clip, message_title::last_message_title_from_windows, user_text};
-use dure_provider_profile::transcript::claude_turn;
+use super::{
+    clip,
+    message_title::{claude_message, last_message_title_from_windows},
+    user_text,
+};
 use serde_json::Value;
 use std::{fs, path::Path};
 
@@ -45,7 +48,7 @@ pub(super) fn named_title(prefix: &str, suffix: Option<&str>, id: &str) -> Optio
 /// A conversation's name, or without one the last message someone wrote.
 pub(super) fn title(content: &str, id: &str) -> Option<String> {
     named_title(content, None, id)
-        .or_else(|| last_message_title_from_windows(Some(content), None, claude_turn))
+        .or_else(|| last_message_title_from_windows(Some(content), None, claude_message))
 }
 
 /// The title of a conversation, and the first meaningful user UUID as the

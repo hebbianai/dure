@@ -835,8 +835,7 @@ const REMOTE_LIST_SCRIPT: &str = r##"import collections,glob,hashlib,itertools,j
 cwd=sys.argv[1]; prov=sys.argv[2]; home=os.path.expanduser("~"); profile=sys.argv[3] or None; claude_project=sys.argv[4]; out=[]
 profile_root=os.path.join(home,profile) if profile else None
 limit=1024*1024; safe_id=re.compile(r"^[A-Za-z0-9._:+-]{1,256}$")
-TITLE=__MAX_TITLE_CHARS__; RECORD_TEXT=4096; TITLE_RECORDS=16
-def clip(value): return str(value).strip()[:TITLE]
+def clip(value): return str(value).strip()[:__MAX_TITLE_CHARS__]
 def same(left,right):
   return isinstance(left,str) and isinstance(right,str) and bool(left) and bool(right) and os.path.realpath(left)==os.path.realpath(right)
 def text(value):
@@ -851,32 +850,46 @@ def add(cid,title,mtime):
     out.append({"id":cid,"title":clip(title) or "(Untitled)","mtime":int(mtime)})
 # A conversation nobody named is titled by its last message. What tells a
 # message from what the provider or Dure wrote is decided where this answer is
-# read (`read_remote_list`), so the records go there as they are, only their
-# text cut: its names, and the first and the newest records that carry any.
+# read (`read_remote_list`), so this hands over records rather than a title:
+# the conversation's names, its first records and its newest, each with the
+# facts those readers look at. A long text keeps its start and its end, where
+# the tags that tell a paste or a command stand. The 50 conversations listed
+# hand over 38 KB each at most, well below what one SSH answer holds.
+TEXT_START=2048; TEXT_END=1024; FIRST_BYTES=10000; NEWEST_BYTES=28000
+FACTS=("type","isMeta","isCompactSummary","commandMode","sessionId","customTitle","aiTitle")
 def short(value):
-  if isinstance(value,str): return value[:RECORD_TEXT]
-  if isinstance(value,list): return [dict(part,text=part["text"][:RECORD_TEXT]) for part in value if isinstance(part,dict) and isinstance(part.get("text"),str)]
-  return None
+  if isinstance(value,str): return value if len(value)<=TEXT_START+TEXT_END else value[:TEXT_START]+value[-TEXT_END:]
+  if not isinstance(value,list): return None
+  parts=[]; held=0
+  for part in value:
+    words=short(part.get("text") if isinstance(part,dict) else part)
+    if not isinstance(words,str) or held>=TEXT_START+TEXT_END: continue
+    parts.append({"type":part.get("type"),"text":words} if isinstance(part,dict) else words); held+=len(words)
+  return parts
 def facts(value):
-  kept={key:entry[:TITLE] if isinstance(entry,str) else entry for key,entry in value.items() if entry is None or isinstance(entry,(bool,int,str))}
+  kept={key:short(value[key]) if isinstance(value[key],str) else value[key] for key in FACTS if isinstance(value.get(key),(bool,str))}
   origin=value.get("origin")
   return dict(kept,origin={"kind":origin.get("kind")}) if isinstance(origin,dict) else kept
 def add_records(cid,records,mtime):
   if isinstance(cid,str) and safe_id.fullmatch(cid):
     out.append({"id":cid,"records":records,"mtime":int(mtime)})
-def titling(file,wanted,reduce):
-  names={}; first=[]; newest=collections.deque(maxlen=TITLE_RECORDS)
+def titling(file,cid,wanted,reduce):
+  names={}; first=[]; first_room=FIRST_BYTES; newest=collections.deque(); newest_room=NEWEST_BYTES
   with open(file,encoding="utf-8",errors="replace") as handle:
     for line in handle:
       if not any(mark in line for mark in wanted): continue
-      try: record=reduce(json.loads(line))
-      except Exception: record=None
+      try:
+        record=reduce(json.loads(line)); size=len(json.dumps(record,ensure_ascii=False).encode("utf-8"))
+      except Exception: continue
       if record is None: continue
       if record.get("type") in CLAUDE_NAMES:
-        names[(record.get("sessionId"),)+tuple(key for key in ("customTitle","aiTitle") if str(record.get(key) or "").strip())]=record
-      elif first: newest.append(record)
-      else: first.append(record)
-  return list(names.values())+first+list(newest)
+        named=tuple(key for key in ("customTitle","aiTitle") if str(record.get(key) or "").strip())
+        if named and record.get("sessionId") in (None,cid): names.pop(named,None); names[named]=record
+        continue
+      if not newest and size<=first_room: first.append(record); first_room-=size; continue
+      newest.append((record,size)); newest_room-=size
+      while newest_room<0: newest_room+=newest.popleft()[1]
+  return list(names.values())+first+[record for record,size in newest]
 CLAUDE_NAMES=("custom-title","ai-title","summary")
 def claude_record(value):
   if value.get("type") in CLAUDE_NAMES: return facts(value)
@@ -887,7 +900,7 @@ def claude_record(value):
   content=short(value["message"].get("content"))
   return dict(facts(value),message={"content":content}) if content else None
 def codex_record(value):
-  payload=value.get("payload")
+  payload=value.get("payload",value)
   if not isinstance(payload,dict): return None
   if payload.get("type")=="user_message" and isinstance(payload.get("message"),str): return {"payload":{"type":"user_message","message":short(payload["message"])}}
   content=short(payload.get("content")) if payload.get("type")=="message" and payload.get("role")=="user" else None
@@ -904,14 +917,14 @@ if prov=="codex":
       with open(file) as handle: first=handle.readline()
       metadata=json.loads(first)
       if not same(metadata.get("payload",{}).get("cwd",""),cwd): continue
-      add_records(metadata.get("payload",{}).get("id"),titling(file,('user_message','"user"'),codex_record),os.path.getmtime(file))
+      cid=metadata.get("payload",{}).get("id"); add_records(cid,titling(file,cid,('user_message','"user"'),codex_record),os.path.getmtime(file))
     except Exception: pass
 elif prov=="claude":
   root=profile_root or os.path.join(home,".claude")
   for file in itertools.islice(glob.iglob(os.path.join(root,"projects",claude_project,"*.jsonl")),200):
     try:
       if os.path.getsize(file)>limit: continue
-      add_records(os.path.basename(file)[:-6],titling(file,('"user"','queued_command','-title"','"summary"'),claude_record),os.path.getmtime(file))
+      cid=os.path.basename(file)[:-6]; add_records(cid,titling(file,cid,('"user"','queued_command','-title"','"summary"'),claude_record),os.path.getmtime(file))
     except Exception: pass
 elif prov=="gemini":
   base=os.environ.get("GEMINI_CLI_HOME") or home
@@ -1037,7 +1050,7 @@ for item in out:
   if item["id"] in ids: continue
   ids.add(item["id"]); unique.append(item)
   if len(unique)>=50: break
-print(json.dumps(unique))
+sys.stdout.buffer.write(json.dumps(unique,ensure_ascii=False).encode("utf-8","replace"))
 "##;
 
 /// One conversation as the remote script answers it: titled, or with the

@@ -18,7 +18,8 @@ use super::{
 };
 use crate::{
     conv::{
-        claude_session_title::named_title, message_title::last_message_title_from_windows,
+        claude_session_title::named_title,
+        message_title::{claude_message, last_message_title_from_windows},
         stamped_cache::StampedCache,
     },
     usage_cache::FileStamp,
@@ -69,7 +70,7 @@ impl TranscriptOutcome {
             return Self::Skip;
         };
         let title = named_title(prefix, suffix, id)
-            .or_else(|| last_message_title_from_windows(Some(prefix), suffix, claude_turn));
+            .or_else(|| last_message_title_from_windows(Some(prefix), suffix, claude_message));
         let (model, effort) = claude_session_settings(prefix, suffix);
         Self::Conversation(Arc::new(TranscriptFacts {
             provider: "claude",

@@ -200,6 +200,10 @@ fn a_long_message_titles_its_conversation_alike_locally_and_over_ssh() {
 
 /// What both readers title one conversation with these records.
 fn titles(provider: &str, records: &[Value]) -> [String; 2] {
+    titles_of(provider, &jsonl(records.iter().cloned()))
+}
+
+fn titles_of(provider: &str, records: &str) -> [String; 2] {
     let temporary = tempfile::tempdir().unwrap();
     let home = temporary.path();
     let cwd = home.join("workspace");
@@ -218,7 +222,7 @@ fn titles(provider: &str, records: &[Value]) -> [String; 2] {
             Some(meta),
         ),
     };
-    write(&path, &jsonl(first.into_iter().chain(records.iter().cloned())), "one");
+    write(&path, &format!("{}{records}", jsonl(first)), "one");
     [local, remote].map(|list| {
         let [conversation] = list(home, &cwd, provider).try_into().unwrap();
         conversation.title
@@ -242,6 +246,8 @@ fn both_readers_title_by_the_last_message_someone_wrote() {
     let name = |kind: &str, field: &str, text: &str, id: &str| {
         json!({"type": kind, field: text, "sessionId": id})
     };
+    let summary = json!({"type": "user", "isCompactSummary": true,
+        "message": {"content": "This session is being continued from a previous conversation."}});
     let names = vec![
         name("custom-title", "customTitle", "Picker", "one"),
         name("custom-title", "customTitle", "Another conversation", "two"),
@@ -254,7 +260,8 @@ fn both_readers_title_by_the_last_message_someone_wrote() {
         ("claude", vec![claude("First"), claude(TITLE), claude(WAKE)], TITLE),
         ("claude", vec![claude("First"), claude(&pasted)], TITLE),
         ("claude", vec![claude("First"), steered], TITLE),
-        ("claude", vec![claude(TITLE), skill, finished], TITLE),
+        ("claude", vec![claude(TITLE), skill.clone(), finished.clone()], TITLE),
+        ("claude", vec![claude(TITLE), claude("<command-name>/exit</command-name>"), summary], TITLE),
         ("claude", vec![claude("First"), claude(sent)], sent),
         ("claude", names, "Picker"),
         ("claude", vec![claude(WAKE)], "(Untitled)"),
@@ -270,4 +277,39 @@ fn both_readers_title_by_the_last_message_someone_wrote() {
         assert!(cut.len() < long.len());
         assert_eq!(titles(provider, &[record]), [cut.clone(), cut], "{provider}");
     }
+}
+
+/// The script cuts what it hands over, and neither a long text nor a long row
+/// of wakes may change the title.
+#[test]
+fn what_the_script_leaves_out_changes_no_title() {
+    let claude = |text: &str| json!({"type": "user", "uuid": text, "message": {"content": text}});
+    let codex = |text: &str| json!({"type": "event_msg", "payload": {"type": "user_message", "message": text}});
+    let lines = "한 줄 a line\n".repeat(900);
+    let output = format!("<bash-stdout>{lines}</bash-stdout><bash-stderr></bash-stderr>");
+    let quoted = format!("why does this fail?\n\n<pasted_content id=\"49de\">\n{lines}\n</pasted_content id=\"49de\">\n");
+    let context = "<environment_context>\n  <cwd>/w</cwd>\n</environment_context>";
+    let skill = json!({"type": "user", "isMeta": true, "message": {"content": lines}});
+    let after = |first: Vec<Value>, then: Value, times: usize| {
+        first.into_iter().chain(std::iter::repeat_n(then, times)).collect::<Vec<_>>()
+    };
+    for (provider, records) in [
+        ("claude", vec![claude(TITLE), claude("<bash-input>git log</bash-input>"), claude(&output)]),
+        ("claude", after(vec![claude("First"), claude(TITLE)], claude(WAKE), 40)),
+        ("claude", after(vec![skill, claude(TITLE)], claude(WAKE), 400)),
+        ("codex", after(vec![codex(context), codex(TITLE), codex(TITLE)], codex(WAKE), 40)),
+    ] {
+        assert_eq!(titles(provider, &records), [TITLE, TITLE], "{provider}");
+    }
+    let [local, remote] = titles("claude", &[claude("First"), claude(&quoted)]);
+    assert!(local.starts_with("why does this fail?\n\n한 줄 a line\n"), "{local}");
+    assert_eq!(remote, local);
+}
+
+/// One record no reader can decode costs its own line, not the whole list.
+#[test]
+fn a_record_with_half_a_character_costs_only_itself() {
+    let half = r#"{"type":"user","message":{"content":"cut \ud83d"}}"#;
+    let records = format!("{}{half}\n", jsonl([json!({"type": "user", "message": {"content": TITLE}})]));
+    assert_eq!(titles_of("claude", &records), [TITLE, TITLE]);
 }

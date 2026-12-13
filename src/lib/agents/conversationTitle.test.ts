@@ -62,10 +62,16 @@ describe("withReadableTurns", () => {
 		});
 	});
 
-	it("keeps a message nothing would be left of, and a conversation without turns", () => {
-		const bare = { recentTurns: [{ role: "user" as const, text: "[dure send · from lead]" }] };
-		const none: { id: string; recentTurns?: typeof bare.recentTurns } = { id: "two" };
-		expect(withReadableTurns([bare])).toEqual([bare]);
+	it("leaves out a message that says nothing to a person, and only that", () => {
+		const said = { role: "user" as const, text: "Check the links." };
+		const finished = {
+			role: "user" as const,
+			text: "<task-notification>\n<task-id>a1</task-id>\n</task-notification>",
+		};
+		expect(withReadableTurns([{ recentTurns: [said, finished] }])).toEqual([
+			{ recentTurns: [said] },
+		]);
+		const none: { id: string; recentTurns?: (typeof said)[] } = { id: "two" };
 		expect(withReadableTurns([none])).toEqual([none]);
 	});
 });

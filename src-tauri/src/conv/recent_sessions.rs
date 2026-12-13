@@ -23,7 +23,7 @@ mod transcript_facts;
 use super::codex_thread_index::state_database_path as codex_state_database_path;
 use super::{
     clip, gemini_user_title,
-    message_title::{last_message_title_from_windows, spoken_turns},
+    message_title::{claude_message, last_message_title_from_windows, spoken_turns},
 };
 use serde_json::Value;
 use sqlx::{
@@ -1359,7 +1359,7 @@ fn claude_subagent_preview(
         .and_then(Value::as_str)
         .and_then(|value| bounded_label(value, 96))
         .or_else(|| parent.and_then(|fact| fact.title.clone()))
-        .or_else(|| last_message_title_from_windows(prefix, suffix, claude_turn))
+        .or_else(|| last_message_title_from_windows(prefix, suffix, claude_message))
         .unwrap_or_else(|| id.clone());
     let kind = metadata
         .and_then(|value| value.get("agentType"))

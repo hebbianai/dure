@@ -7,7 +7,9 @@
 //! wrote them, so no rule about them is written twice.
 
 use super::clip;
-use dure_provider_profile::transcript::{ConversationTurnRole, ProviderTranscriptEntry};
+use dure_provider_profile::transcript::{
+    claude_turn, text_content, ConversationTurnRole, ProviderTranscriptEntry,
+};
 use serde_json::Value;
 
 /// The turns of `content` someone took, oldest first, each message as it was
@@ -28,6 +30,23 @@ pub(super) fn spoken_turns(
                 message.origin.is_none().then_some((role, message.text))
             }
         })
+}
+
+/// A Claude turn a title can come from. A command the person ran (`/exit`)
+/// says nothing of what a conversation is about, and neither does other text
+/// Claude Code keeps in tags or its summary of a compacted conversation. A
+/// pasted message stands in a tag too, and is one.
+pub(super) fn claude_message(value: &Value) -> Option<(ConversationTurnRole, String)> {
+    let recorded = value.pointer("/message/content").and_then(text_content);
+    let tagged = recorded.is_some_and(|text| {
+        let sent = ProviderTranscriptEntry::recorded_prompt(text).text;
+        sent.trim_start().starts_with('<')
+    });
+    let summary = value.get("isCompactSummary").and_then(Value::as_bool) == Some(true);
+    if tagged || summary {
+        return None;
+    }
+    claude_turn(value)
 }
 
 /// The last message someone wrote in `content`, as its conversation's title.
