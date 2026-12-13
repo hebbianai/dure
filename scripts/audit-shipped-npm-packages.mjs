@@ -70,11 +70,11 @@ export function judgeAdvisories(report, ignored) {
   const severe = advisories.filter(({ severity }) => BLOCKING_SEVERITIES.has(severity));
   // pnpm counts what it found before its settings leave anything out.
   const { critical, high } = report.metadata.vulnerabilities;
-  const hidden = critical + high - severe.length;
-  if (hidden > 0) {
+  const found = critical + high;
+  if (!(found <= severe.length)) {
     throw new Error(
-      `pnpm's settings leave ${hidden} high or critical advisories out of the report; ` +
-        "record exceptions in the CI job instead",
+      `pnpm found ${found} high or critical advisories and its settings let the report ` +
+        `list ${severe.length}; record exceptions in the CI job instead`,
     );
   }
   const reported = new Set(advisories.map(({ id }) => id));
@@ -106,7 +106,10 @@ async function readReport(directory) {
     );
     const report = parseReport(result.stdout);
     if (report) return report;
-    const answer = (result.error?.message ?? (result.stderr || result.stdout)).trim().slice(0, 500);
+    const answer = [result.error?.message, result.stdout, result.stderr]
+      .filter((text) => text?.trim())
+      .join("\n")
+      .slice(0, 800);
     const wait = RETRY_DELAYS_MS[attempt - 1];
     if (wait === undefined) {
       throw new Error(`no audit report for ${directory} after ${attempt} attempts: ${answer}`);

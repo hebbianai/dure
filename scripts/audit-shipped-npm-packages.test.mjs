@@ -72,7 +72,11 @@ describe("npm advisories of shipped packages", () => {
     const { 2: _critical, ...listed } = report.advisories;
     expect(() =>
       judgeAdvisories({ ...report, advisories: listed }, new Set([high, critical])),
-    ).toThrow("leave 1 high or critical advisories out of the report");
+    ).toThrow("found 2 high or critical advisories and its settings let the report list 1");
+    // A count that is missing proves nothing.
+    expect(() =>
+      judgeAdvisories({ ...report, metadata: { vulnerabilities: {} } }, new Set()),
+    ).toThrow("record exceptions in the CI job");
   });
 
   it("refuses an exception that names no advisory", () => {
