@@ -1,11 +1,10 @@
 use crate::shell_words;
 use base64::Engine;
 use dure_private_files::{
-    check_file_name, create_unique_directory, FileNames, PrivateFiles, Tightened,
-    MAX_BYTES as MAX_DROPPED_BYTES, MAX_FILE_NAME_BYTES, MAX_FILES as MAX_DROPPED_FILES,
+    check_file_names, create_unique_directory, PrivateFiles, MAX_BYTES as MAX_DROPPED_BYTES,
+    MAX_FILE_NAME_BYTES, MAX_FILES as MAX_DROPPED_FILES,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -104,15 +103,7 @@ fn save_local_files(files: Vec<DecodedDroppedFile>) -> Result<Vec<String>, Strin
 }
 
 fn validate_publish_file_names(files: &[DecodedDroppedFile]) -> Result<(), String> {
-    let mut names = HashSet::with_capacity(files.len());
-    for file in files {
-        let name = file.file_name.as_str();
-        check_file_name(name)?;
-        if !names.insert(name) {
-            return Err(format!("dropped_file_name_duplicate: {name}"));
-        }
-    }
-    Ok(())
+    check_file_names(files.iter().map(|file| file.file_name.as_str()))
 }
 
 #[cfg(unix)]
@@ -584,7 +575,7 @@ const QUICK_DISPATCH_FOLDER: &str = "quick-dispatch";
 /// there (`read_chat_attachment`).
 fn save_attachments(folder: &Path, files: Vec<DroppedFilePayload>) -> Result<Vec<String>, String> {
     let files = decode_payloads(files)?;
-    let paths = PrivateFiles::in_folder(folder, FileNames::Kept)?.write_all(
+    let paths = PrivateFiles::in_folder(folder)?.write_all(
         files
             .iter()
             .map(|file| (file.file_name.as_str(), file.data.as_slice())),
@@ -595,9 +586,11 @@ fn save_attachments(folder: &Path, files: Vec<DroppedFilePayload>) -> Result<Vec
         .collect())
 }
 
-/// Make the app's attachment folders private to this account again, once per
-/// start and off the main thread: each folder `0700`, each file `0600`. Says
-/// what it changed, and nothing when there was nothing to change.
+/// Set the app's attachment folders to private modes at each start, off the
+/// main thread: each folder `0700`, each file `0600`. Says what it changed,
+/// and nothing when there was nothing to change. A folder that is a link is
+/// left to its target, and said so.
+#[cfg(unix)]
 pub(crate) fn keep_attachment_folders_private() {
     let Ok((root, _)) = crate::app_home::app_root_resolution() else {
         return;
@@ -606,8 +599,13 @@ pub(crate) fn keep_attachment_folders_private() {
         .name("attachment-modes".into())
         .spawn(move || {
             for folder in [CHAT_ATTACHMENTS_FOLDER, QUICK_DISPATCH_FOLDER] {
-                let tightened = dure_private_files::tighten(&root.join(folder));
-                if tightened != Tightened::default() {
+                let path = root.join(folder);
+                if fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_symlink()) {
+                    eprintln!("[attachments] {folder} is a link; its target keeps its own modes");
+                    continue;
+                }
+                let tightened = dure_private_files::tighten(&path);
+                if tightened != dure_private_files::Tightened::default() {
                     eprintln!(
                         "[attachments] {folder}: made {} folders and {} files private; {} could not be changed",
                         tightened.folders, tightened.files, tightened.failed

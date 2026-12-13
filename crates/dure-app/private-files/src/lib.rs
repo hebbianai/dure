@@ -1,17 +1,20 @@
 //! Saving the files a person hands to an agent, privately.
 //!
 //! A message's files go to a folder only its owner can read (`0700`), each
-//! file created new (`create_new`, never over another) and `0600`. Either
-//! the folder is created for the message and never reused, its files named
-//! by their place and a sanitized form of their name ([`FileNames::Numbered`],
-//! [`PrivateFiles::create`]); or it is a folder kept for a conversation,
-//! created private if missing, its files keeping the person's own names
-//! ([`FileNames::Kept`], [`PrivateFiles::in_folder`]). A message is written
-//! whole or not at all: a file that fails takes the message's files with it,
-//! and a folder the message created.
+//! file `0600` and never written over another. Either the folder is created
+//! for the message and never reused, its files named by their place and a
+//! sanitized form of their name ([`PrivateFiles::create`]); or it is a
+//! folder kept for a conversation or a task, created private if missing,
+//! its files keeping the person's own names ([`PrivateFiles::in_folder`]).
+//! A message is written whole or not at all: a file that fails takes the
+//! message's files with it, and a folder created for the message alone.
 //!
-//! [`tighten`] makes a tree of such files private again where something left
-//! them open.
+//! Each file is written under a hidden name of its own and only then given
+//! its name ([`PARTIAL_PREFIX`]), so a name never holds part of a file, and
+//! a name that is taken stays as it is.
+//!
+//! [`tighten`] sets a tree of such files to the same modes: each folder
+//! `0700`, each file `0600`.
 //!
 //! # Who uses it
 //!
@@ -28,7 +31,7 @@
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -40,8 +43,21 @@ pub const MAX_BYTES: usize = 50 * 1024 * 1024;
 pub const MAX_FILE_NAME_BYTES: usize = 255;
 /// The longest sanitized name a stored file keeps, in bytes.
 pub const MAX_STORED_NAME_BYTES: usize = 160;
+/// What a file is called while it is written, before it takes its name. A
+/// writer that stopped partway leaves only such a hidden name behind.
+pub const PARTIAL_PREFIX: &str = ".dure-partial-";
 
-static NEXT_DIRECTORY: AtomicU64 = AtomicU64::new(0);
+static NEXT_NAME: AtomicU64 = AtomicU64::new(0);
+
+/// A name no other writer in this process or another holds now.
+fn unique_suffix() -> String {
+    let sequence = NEXT_NAME.fetch_add(1, Ordering::Relaxed);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    format!("{}-{nanos:x}-{sequence:x}", std::process::id())
+}
 
 /// `file_name` with nothing but letters, digits, `.`, `-` and `_`, cut to
 /// [`MAX_STORED_NAME_BYTES`]: no path, quote or shell syntax survives.
@@ -78,20 +94,40 @@ pub fn stored_file_name(index: usize, file_name: &str) -> String {
 }
 
 /// Check that `file_name` names one file in a folder, as a person gave it:
-/// not empty or longer than [`MAX_FILE_NAME_BYTES`], not `.` or `..`, no
-/// `/` and no control character.
+/// a single plain path component (not `.` or `..`, no separator, no drive
+/// or root), no control character, and at most [`MAX_FILE_NAME_BYTES`]. On
+/// Windows `\` and `:` are refused as well.
 ///
 /// # Errors
 /// When it is not such a name.
 pub fn check_file_name(file_name: &str) -> Result<(), String> {
-    if file_name.is_empty()
+    let mut components = Path::new(file_name).components();
+    let one_plain = matches!(
+        (components.next(), components.next()),
+        (Some(Component::Normal(name)), None) if name == file_name
+    );
+    if !one_plain
         || file_name.len() > MAX_FILE_NAME_BYTES
-        || file_name == "."
-        || file_name == ".."
         || file_name.contains('/')
+        || (cfg!(windows) && file_name.contains(['\\', ':']))
         || file_name.chars().any(char::is_control)
     {
         return Err(format!("dropped_file_name_invalid: {file_name:?}"));
+    }
+    Ok(())
+}
+
+/// Check a message's names: each a name ([`check_file_name`]), none repeated.
+///
+/// # Errors
+/// For the first name that is not one or repeats.
+pub fn check_file_names<'a>(names: impl IntoIterator<Item = &'a str>) -> Result<(), String> {
+    let mut seen = std::collections::HashSet::new();
+    for name in names {
+        check_file_name(name)?;
+        if !seen.insert(name) {
+            return Err(format!("dropped_file_name_duplicate: {name}"));
+        }
     }
     Ok(())
 }
@@ -119,15 +155,13 @@ fn private_directory_builder() -> fs::DirBuilder {
 }
 
 /// Create `path` and any missing folder above it, each new one private; one
-/// that exists keeps its mode. Whether `path` itself was created.
-fn create_private_folders(path: &Path) -> Result<bool, String> {
-    let existed = path.is_dir();
+/// that exists keeps its mode.
+fn create_private_folders(path: &Path) -> Result<(), String> {
     let mut builder = private_directory_builder();
     builder
         .recursive(true)
         .create(path)
-        .map_err(|error| format!("dropped_files_directory_create_failed: {error}"))?;
-    Ok(!existed)
+        .map_err(|error| format!("dropped_files_directory_create_failed: {error}"))
 }
 
 /// Create a new private directory under `root` whose name starts with
@@ -138,15 +172,7 @@ fn create_private_folders(path: &Path) -> Result<bool, String> {
 /// When no new directory could be created.
 pub fn create_unique_directory(root: &Path, prefix: &str) -> Result<PathBuf, String> {
     for _ in 0..32 {
-        let sequence = NEXT_DIRECTORY.fetch_add(1, Ordering::Relaxed);
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|duration| duration.as_nanos())
-            .unwrap_or(0);
-        let path = root.join(format!(
-            "{prefix}{}-{nanos:x}-{sequence:x}",
-            std::process::id()
-        ));
+        let path = root.join(format!("{prefix}{}", unique_suffix()));
         match create_private_directory(&path) {
             Ok(()) => return Ok(path),
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -173,15 +199,42 @@ pub fn create_private_file(path: &Path) -> std::io::Result<fs::File> {
     options.open(path)
 }
 
+/// Write `data` to a new private file named `path`, never over another and
+/// never leaving part of it under that name: it is written whole under a
+/// hidden name beside it, then linked to its name.
+fn write_new_file(path: &Path, data: &[u8]) -> Result<(), String> {
+    let folder = path.parent().unwrap_or(Path::new("."));
+    let partial = folder.join(format!("{PARTIAL_PREFIX}{}", unique_suffix()));
+    let written = create_private_file(&partial)
+        .map_err(|error| format!("dropped_file_create_failed: {error}"))
+        .and_then(|mut file| {
+            file.write_all(data)
+                .map_err(|error| format!("dropped_file_write_failed: {error}"))?;
+            file.sync_all()
+                .map_err(|error| format!("dropped_file_sync_failed: {error}"))
+        })
+        .and_then(|()| {
+            fs::hard_link(&partial, path).map_err(|error| {
+                if error.kind() == std::io::ErrorKind::AlreadyExists {
+                    format!(
+                        "dropped_file_destination_exists: {}",
+                        path.file_name().unwrap_or_default().to_string_lossy()
+                    )
+                } else {
+                    format!("dropped_file_create_failed: {error}")
+                }
+            })
+        });
+    let _ = fs::remove_file(&partial);
+    written
+}
+
 /// How a message's files are named in their folder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum FileNames {
-    /// `<n>-<sanitized name>` ([`stored_file_name`]), in a folder of the
-    /// message's own: two files of one name stay apart.
+enum Names {
+    /// `<n>-<sanitized name>`, in a folder of the message's own.
     Numbered,
-    /// The person's own names ([`check_file_name`]), in a folder that may
-    /// hold earlier messages' files. A name that repeats in the message or is
-    /// taken already is refused before anything is written.
+    /// The person's own names, in a folder that may hold earlier messages'.
     Kept,
 }
 
@@ -190,16 +243,15 @@ pub enum FileNames {
 #[derive(Debug)]
 pub struct PrivateFiles {
     directory: PathBuf,
-    names: FileNames,
-    /// This message created its folder, so a discard takes the folder too.
-    created: bool,
+    names: Names,
     paths: Vec<PathBuf>,
     bytes: usize,
 }
 
 impl PrivateFiles {
     /// A new private folder for one message, under `root` with a name that
-    /// starts with `prefix`, its files [`FileNames::Numbered`]. A missing
+    /// starts with `prefix`, its files named `<n>-<sanitized name>`
+    /// ([`stored_file_name`]), so two of one name stay apart. A missing
     /// `root`, and any folder above it, is created private too.
     ///
     /// # Errors
@@ -208,21 +260,22 @@ impl PrivateFiles {
         create_private_folders(root)?;
         Ok(Self {
             directory: create_unique_directory(root, prefix)?,
-            names: FileNames::Numbered,
-            created: true,
+            names: Names::Numbered,
             paths: Vec::new(),
             bytes: 0,
         })
     }
 
-    /// Write into `directory`, a folder kept for a conversation or a task:
-    /// created private if missing (with any folder above it), reused as it
-    /// is otherwise. Paths are given through the folder's canonical path.
+    /// Write into `directory`, a folder kept for a conversation or a task,
+    /// under the person's own names ([`check_file_name`]): created private
+    /// if missing (with any folder above it), reused as it is otherwise, and
+    /// never removed by a message. Paths are given through the folder's
+    /// canonical path.
     ///
     /// # Errors
     /// When the folder cannot be created or is not a folder.
-    pub fn in_folder(directory: &Path, names: FileNames) -> Result<Self, String> {
-        let created = create_private_folders(directory)?;
+    pub fn in_folder(directory: &Path) -> Result<Self, String> {
+        create_private_folders(directory)?;
         let directory = fs::canonicalize(directory)
             .map_err(|error| format!("dropped_files_destination_invalid: {error}"))?;
         if !directory.is_dir() {
@@ -232,20 +285,19 @@ impl PrivateFiles {
         }
         Ok(Self {
             directory,
-            names,
-            created,
+            names: Names::Kept,
             paths: Vec::new(),
             bytes: 0,
         })
     }
 
-    /// Where the `index`th file named `file_name` goes.
+    /// Where the message's next file, named `file_name`, goes.
     fn path_for(&self, file_name: &str) -> Result<PathBuf, String> {
         match self.names {
-            FileNames::Numbered => Ok(self
+            Names::Numbered => Ok(self
                 .directory
                 .join(stored_file_name(self.paths.len(), file_name))),
-            FileNames::Kept => {
+            Names::Kept => {
                 check_file_name(file_name)?;
                 Ok(self.directory.join(file_name))
             }
@@ -258,7 +310,7 @@ impl PrivateFiles {
     ///
     /// # Errors
     /// When the message would pass [`MAX_FILES`] or [`MAX_BYTES`], the name
-    /// is refused, or the file cannot be written.
+    /// is refused or taken, or the file cannot be written.
     pub fn add(&mut self, file_name: &str, data: &[u8]) -> Result<&Path, String> {
         if self.paths.len() >= MAX_FILES {
             return Err(format!(
@@ -271,32 +323,15 @@ impl PrivateFiles {
             .filter(|bytes| *bytes <= MAX_BYTES)
             .ok_or_else(|| "dropped_files_total_limit: files exceed 50 MiB combined".to_string())?;
         let path = self.path_for(file_name)?;
-        let mut file = create_private_file(&path).map_err(|error| {
-            if error.kind() == std::io::ErrorKind::AlreadyExists {
-                format!("dropped_file_destination_exists: {file_name}")
-            } else {
-                format!("dropped_file_create_failed: {error}")
-            }
-        })?;
-        let written = file
-            .write_all(data)
-            .map_err(|error| format!("dropped_file_write_failed: {error}"))
-            .and_then(|()| {
-                file.sync_all()
-                    .map_err(|error| format!("dropped_file_sync_failed: {error}"))
-            });
-        if let Err(error) = written {
-            let _ = fs::remove_file(&path);
-            return Err(error);
-        }
+        write_new_file(&path, data)?;
         self.bytes = bytes;
         self.paths.push(path);
         Ok(self.paths.last().expect("just pushed"))
     }
 
-    /// Write a whole message: every file, or none of them. With
-    /// [`FileNames::Kept`] the names are checked first, so a message whose
-    /// name repeats or is taken writes nothing.
+    /// Write a whole message: every file, or none of them. In a kept folder
+    /// the names are checked first ([`check_file_names`], and none taken
+    /// already), so such a message writes nothing.
     ///
     /// # Errors
     /// As [`Self::add`], for the first file that fails.
@@ -318,23 +353,19 @@ impl PrivateFiles {
         Ok(self.keep())
     }
 
-    /// The person's names in a kept folder: each a name, none repeated, none
-    /// taken already.
+    /// The person's names in a kept folder: names, none repeated, none taken.
     fn check_kept_names(&self, files: &[(&str, &[u8])]) -> Result<(), String> {
-        if self.names != FileNames::Kept {
+        if self.names != Names::Kept {
             return Ok(());
         }
-        let mut names = std::collections::HashSet::with_capacity(files.len());
-        for (name, _) in files {
-            check_file_name(name)?;
-            if !names.insert(*name) {
-                return Err(format!("dropped_file_name_duplicate: {name}"));
-            }
-            if fs::symlink_metadata(self.directory.join(name)).is_ok() {
-                return Err(format!("dropped_file_destination_exists: {name}"));
-            }
+        check_file_names(files.iter().map(|(name, _)| *name))?;
+        match files
+            .iter()
+            .find(|(name, _)| fs::symlink_metadata(self.directory.join(name)).is_ok())
+        {
+            Some((name, _)) => Err(format!("dropped_file_destination_exists: {name}")),
+            None => Ok(()),
         }
-        Ok(())
     }
 
     /// The message's folder.
@@ -355,13 +386,13 @@ impl PrivateFiles {
         self.paths
     }
 
-    /// Remove the files this message wrote, and its folder if it created it.
-    /// A kept folder's earlier files stay.
+    /// Remove the files this message wrote, and a folder created for it
+    /// alone ([`Self::create`]). A kept folder stays with its other files.
     pub fn discard(self) {
         for path in &self.paths {
             let _ = fs::remove_file(path);
         }
-        if self.created {
+        if self.names == Names::Numbered {
             let _ = fs::remove_dir(&self.directory);
         }
     }
@@ -372,53 +403,65 @@ impl PrivateFiles {
 pub struct Tightened {
     pub folders: usize,
     pub files: usize,
-    /// Entries whose mode could not be read or set.
+    /// Entries whose mode could not be read or set, or folders that could
+    /// not be listed.
     pub failed: usize,
 }
 
-/// Make the tree under `root` private again: each folder `0700`, each file
-/// `0600`, those already so left alone. Links are not followed, and
-/// anything but a folder or a plain file is left as it is. Nothing is done
-/// off Unix, or when `root` is missing.
+/// Set the tree under `root` to private modes: each folder `0700`, each file
+/// `0600`, those already so left alone. Links are not followed, `root`
+/// included; a file with other links is left as it is, since its other
+/// names may be outside the tree; anything but a folder or a plain file is
+/// left too. Nothing is done off Unix, or when `root` is missing.
+#[cfg(unix)]
 #[must_use]
 pub fn tighten(root: &Path) -> Tightened {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
     let mut tightened = Tightened::default();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mut pending = vec![root.to_path_buf()];
-        while let Some(path) = pending.pop() {
-            let Ok(metadata) = fs::symlink_metadata(&path) else {
-                tightened.failed += usize::from(path != root);
-                continue;
-            };
-            let (mode, count) = if metadata.is_dir() {
-                (0o700, &mut tightened.folders)
-            } else if metadata.is_file() {
-                (0o600, &mut tightened.files)
-            } else {
-                continue;
-            };
-            if metadata.permissions().mode() & 0o777 != mode {
-                match fs::set_permissions(&path, fs::Permissions::from_mode(mode)) {
-                    Ok(()) => *count += 1,
-                    Err(_) => {
-                        tightened.failed += 1;
-                        continue;
-                    }
-                }
-            }
-            if metadata.is_dir() {
-                match fs::read_dir(&path) {
-                    Ok(entries) => pending.extend(entries.flatten().map(|entry| entry.path())),
-                    Err(_) => tightened.failed += 1,
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(path) = pending.pop() {
+        let Ok(metadata) = fs::symlink_metadata(&path) else {
+            tightened.failed += usize::from(path != root);
+            continue;
+        };
+        let (mode, count) = if metadata.is_dir() {
+            (0o700, &mut tightened.folders)
+        } else if metadata.is_file() && metadata.nlink() == 1 {
+            (0o600, &mut tightened.files)
+        } else {
+            continue;
+        };
+        if metadata.permissions().mode() & 0o777 != mode {
+            match fs::set_permissions(&path, fs::Permissions::from_mode(mode)) {
+                Ok(()) => *count += 1,
+                Err(_) => {
+                    tightened.failed += 1;
+                    continue;
                 }
             }
         }
+        if metadata.is_dir() {
+            match fs::read_dir(&path) {
+                Ok(entries) => {
+                    for entry in entries {
+                        match entry {
+                            Ok(entry) => pending.push(entry.path()),
+                            Err(_) => tightened.failed += 1,
+                        }
+                    }
+                }
+                Err(_) => tightened.failed += 1,
+            }
+        }
     }
-    #[cfg(not(unix))]
-    let _ = root;
     tightened
+}
+
+/// Off Unix a file's access is its folder's, and nothing is changed.
+#[cfg(not(unix))]
+#[must_use]
+pub fn tighten(_root: &Path) -> Tightened {
+    Tightened::default()
 }
 
 #[cfg(test)]
@@ -503,11 +546,11 @@ mod tests {
     fn a_kept_folder_takes_the_next_message_beside_the_last() {
         let root = tempfile::tempdir().unwrap();
         let folder = root.path().join("chat-attachments").join("conversation-1");
-        let first = PrivateFiles::in_folder(&folder, FileNames::Kept)
+        let first = PrivateFiles::in_folder(&folder)
             .unwrap()
             .write_all([("shot 1.png", b"one".as_slice())])
             .unwrap();
-        let second = PrivateFiles::in_folder(&folder, FileNames::Kept)
+        let second = PrivateFiles::in_folder(&folder)
             .unwrap()
             .write_all([("notes.txt", b"two".as_slice())])
             .unwrap();
@@ -531,7 +574,7 @@ mod tests {
     fn a_kept_folder_never_overwrites() {
         let root = tempfile::tempdir().unwrap();
         let folder = root.path().join("conversation-1");
-        PrivateFiles::in_folder(&folder, FileNames::Kept)
+        PrivateFiles::in_folder(&folder)
             .unwrap()
             .write_all([("shot.png", b"first".as_slice())])
             .unwrap();
@@ -554,9 +597,7 @@ mod tests {
                 "dropped_file_name_invalid:",
             ),
         ] {
-            let written = PrivateFiles::in_folder(&folder, FileNames::Kept)
-                .unwrap()
-                .write_all(files);
+            let written = PrivateFiles::in_folder(&folder).unwrap().write_all(files);
             assert!(written.unwrap_err().starts_with(error), "{error}");
         }
         let left: Vec<_> = fs::read_dir(&folder)
@@ -568,16 +609,64 @@ mod tests {
         assert!(!root.path().join("escape.png").exists());
     }
 
-    /// A message whose kept folder it created leaves no folder behind.
+    /// A refused message leaves a kept folder, even one it made, for the
+    /// conversation's other messages.
     #[test]
-    fn a_refused_message_takes_a_folder_it_created_with_it() {
+    fn a_refused_message_leaves_a_kept_folder() {
         let root = tempfile::tempdir().unwrap();
         let folder = root.path().join("conversation-1");
-        let written = PrivateFiles::in_folder(&folder, FileNames::Kept)
+        let written = PrivateFiles::in_folder(&folder)
             .unwrap()
             .write_all([("a.png", b"x".as_slice()), ("a.png", b"y".as_slice())]);
         assert!(written.is_err());
-        assert!(!folder.exists());
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
+    }
+
+    /// Nothing but the files themselves is left in their folder: no hidden
+    /// name a file was written under.
+    #[test]
+    fn leaves_no_partial_file_behind() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("conversation-1");
+        PrivateFiles::in_folder(&folder)
+            .unwrap()
+            .write_all([("a.png", b"x".as_slice()), ("b.png", b"y".as_slice())])
+            .unwrap();
+        let mut names: Vec<_> = fs::read_dir(&folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["a.png", "b.png"]);
+    }
+
+    #[test]
+    fn a_name_is_one_plain_file_name() {
+        for name in ["shot.png", "스크린샷 1.png", "..hidden", "a..b"] {
+            assert!(check_file_name(name).is_ok(), "{name}");
+        }
+        for name in [
+            "",
+            ".",
+            "..",
+            "a/b",
+            "/abs.png",
+            "../up.png",
+            "a\nb",
+            &"a".repeat(256),
+        ] {
+            assert!(check_file_name(name).is_err(), "{name:?}");
+        }
+        #[cfg(windows)]
+        for name in ["a\\b.png", "C:x.png", "..\\up.png"] {
+            assert!(check_file_name(name).is_err(), "{name:?}");
+        }
+        assert!(check_file_names(["a", "b"]).is_ok());
+        assert!(
+            check_file_names(["a", "a"])
+                .unwrap_err()
+                .starts_with("dropped_file_name_duplicate:")
+        );
     }
 
     #[cfg(unix)]
@@ -603,6 +692,11 @@ mod tests {
         fs::write(&outside, b"z").unwrap();
         set(&outside, 0o644);
         std::os::unix::fs::symlink(&outside, folder.join("link.txt")).unwrap();
+        // A file with another name outside the tree keeps its mode there.
+        let shared = root.path().join("shared.txt");
+        fs::write(&shared, b"w").unwrap();
+        set(&shared, 0o644);
+        fs::hard_link(&shared, folder.join("shared.txt")).unwrap();
 
         assert_eq!(
             tighten(&tree),
@@ -616,6 +710,7 @@ mod tests {
         assert_eq!(mode(&folder), 0o700);
         assert_eq!(mode(&folder.join("shot.png")), 0o600);
         assert_eq!(mode(&outside), 0o644);
+        assert_eq!(mode(&shared), 0o644);
         // Once is enough.
         assert_eq!(tighten(&tree), Tightened::default());
         assert_eq!(tighten(&root.path().join("missing")), Tightened::default());
