@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { continuationTimeLabel } from "@/lib/agents/chat/turnFailureReason";
+import { clockTimeLabel } from "@/lib/ui/clockTime";
 import { recoveryText } from "./agentRowText";
 import { currentLanguage, t } from "./i18n";
 import { DEFAULT_SETTINGS_PREFERENCES, saveSettingsPreferences } from "./settingsPreferences";
@@ -62,7 +62,7 @@ describe("mobile message resolution", () => {
 		const atMs = new Date(2026, 10, 27, 15, 10).getTime();
 		const text = recoveryText({ continuesAtMs: atMs }, atMs - 60_000);
 		expect(text).toContain(words);
-		expect(text).toContain(continuationTimeLabel(atMs, language, atMs - 60_000));
+		expect(text).toContain(clockTimeLabel(atMs, language, atMs - 60_000));
 	});
 
 	/** #1329: a held agent's row names the account it waits for and, for
@@ -82,7 +82,7 @@ describe("mobile message resolution", () => {
 	] as const)("says why a waiting agent stays on its account in %s", (language, organization, pinned) => {
 		saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, language });
 		const atMs = new Date(2026, 10, 27, 8, 40).getTime();
-		const time = continuationTimeLabel(atMs, language, atMs - 60_000);
+		const time = clockTimeLabel(atMs, language, atMs - 60_000);
 		expect(
 			recoveryText(
 				{ continuesAtMs: atMs, heldReason: "other_organization", heldAccount: "Work" },
