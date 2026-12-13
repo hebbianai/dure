@@ -33,12 +33,13 @@ pub(super) fn fingerprints(known_host: &KnownHost) -> Result<Vec<String>, String
     trusted_fingerprints(known_host).map_err(|untrusted| refusal(known_host, false, &untrusted))
 }
 
-/// Refuses a jump host `ssh` would not pass. OpenSSH connects to it by itself,
-/// so a certificate authority or a `KnownHostsCommand` is enough there.
-pub(super) fn require_known_jump_host(known_host: &KnownHost) -> Result<(), String> {
+/// Why `ssh` would not pass a jump host, if it would not. OpenSSH connects to
+/// it by itself, so a certificate authority or a `KnownHostsCommand` is enough
+/// there.
+pub(super) fn jump_host_untrusted(known_host: &KnownHost) -> Option<Untrusted> {
     match trusted_fingerprints(known_host) {
-        Ok(_) | Err(Untrusted::ByAuthority | Untrusted::ByCommand) => Ok(()),
-        Err(untrusted) => Err(refusal(known_host, true, &untrusted)),
+        Ok(_) | Err(Untrusted::ByAuthority | Untrusted::ByCommand) => None,
+        Err(untrusted) => Some(untrusted),
     }
 }
 
@@ -46,18 +47,23 @@ pub(super) fn require_known_jump_host(known_host: &KnownHost) -> Result<(), Stri
 /// [`Untrusted::reason`] words it. The parts are kept for the app, which words
 /// the refusal itself.
 pub(super) fn refusal(known_host: &KnownHost, jump_host: bool, why: &Untrusted) -> String {
+    let text = format!("{UNTRUSTED_CODE}{}", reason(known_host, jump_host, why));
+    record(&text, untrusted(known_host, jump_host, why));
+    text
+}
+
+/// What a refusal's text starts with, for the app to know it by.
+pub(super) const UNTRUSTED_CODE: &str = "remote_hmux_host_untrusted: ";
+
+/// That refusal's sentence, without its code.
+pub(super) fn reason(known_host: &KnownHost, jump_host: bool, why: &Untrusted) -> String {
     let entry = &known_host.entry;
     let name = if jump_host {
         format!("the jump host {entry}")
     } else {
         entry.clone()
     };
-    let text = format!(
-        "remote_hmux_host_untrusted: {}",
-        why.reason(&name, known_host)
-    );
-    record(&text, untrusted(known_host, jump_host, why));
-    text
+    why.reason(&name, known_host)
 }
 
 /// The parts of that refusal. Each names the command its sentence gives.
