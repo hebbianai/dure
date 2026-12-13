@@ -72,7 +72,7 @@ export type BackendUpdateRun = {
 );
 
 /** What a status says of the backend's release, to tell when it changed. */
-export function backendStatusBasis(status: BackendStatus): string {
+function backendStatusBasis(status: BackendStatus): string {
 	return `${status.kind}:${"version" in status ? status.version : ""}`;
 }
 
