@@ -152,3 +152,12 @@ it("rejects with the Host and the backend's reason when the connection fails bef
 	await expect(request).rejects.toBeInstanceOf(GitHostUnreachable);
 	await expect(request).rejects.toMatchObject({ host: "Build box", reason });
 });
+
+it("keeps the backend's own failure for a request that reached the Host but didn't come back whole", async () => {
+	ipc.ssh.mockRejectedValue("ssh_exec_timeout");
+	const project = { id: "p", name: "p", path: "/srv/repo", kind: "ssh", sshHostId: "host-a" } as Project;
+
+	const request = gitExec(project, ["push"]);
+
+	await expect(request).rejects.toBe("ssh_exec_timeout");
+});

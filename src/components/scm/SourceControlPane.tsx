@@ -79,6 +79,9 @@ function RepoCard({
   const [msg, setMsg] = useState("");
   const [busy, setBusy] = useState<GitAction | null>(null);
   const [err, setErr] = useState<GitActionFailure | null>(null);
+  /** Why the last read of the card's status failed, such as a Host that
+   *  can't be reached; the next read that works clears it. */
+  const [readErr, setReadErr] = useState<GitActionFailure | null>(null);
   /** HEAD has a parent to undo to; the first commit has none. */
   const [undoable, setUndoable] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
@@ -88,17 +91,22 @@ function RepoCard({
   }, [collapseSignal]);
 
   const refresh = useCallback(async () => {
-    const [next, canUndo] = await Promise.all([gitInfo(project), canUndoLastCommit(project)]);
-    // The pane read this folder's root before it showed the card; a checkout
-    // that has gone since then is found by that read on the next refresh.
-    setInfo("unreadable" in next ? null : next);
-    setUndoable(canUndo);
+    try {
+      const [next, canUndo] = await Promise.all([gitInfo(project), canUndoLastCommit(project)]);
+      // The pane read this folder's root before it showed the card; a checkout
+      // that has gone since then is found by that read on the next refresh.
+      setInfo("unreadable" in next ? null : next);
+      setUndoable(canUndo);
+      setReadErr(null);
+    } catch (error) {
+      setReadErr(actionError("status", error));
+    }
   }, [project]);
   // refreshSignal이 따로 필요한 이유: 헤더 새로고침은 대개 repoRoot를 같은
   // 값으로 되돌려놓아서 focusProject(useMemo)도, 그래서 refresh의 정체성도
   // 그대로다 — 신호가 없으면 아무 일도 일어나지 않는다.
   useEffect(() => {
-    void refresh().catch((error: unknown) => setErr(actionError("status", error)));
+    void refresh();
   }, [refresh, refreshSignal]);
 
   /** Runs one git action; what it reports as failed shows under the card. */
@@ -132,6 +140,8 @@ function RepoCard({
 
   const sync = () => run("sync", () => syncBranch(project));
 
+  /** An action's own failure first; otherwise why the status couldn't be read. */
+  const note = err ?? readErr;
   const dirty = (info?.files.length ?? 0) > 0;
   const ahead = info?.ahead ?? 0;
   const behind = info?.behind ?? 0;
@@ -367,7 +377,7 @@ function RepoCard({
           })}
         </div>
       )}
-      {err && <GitFailureNote failure={err} className="px-4 pb-1" />}
+      {note && <GitFailureNote failure={note} className="px-4 pb-1" />}
       </>
       )}
     </div>

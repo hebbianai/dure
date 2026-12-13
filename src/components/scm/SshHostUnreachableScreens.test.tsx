@@ -220,12 +220,27 @@ describe("the Source Control window's detail on a Host it can't reach", () => {
 });
 
 describe("source control in the sidebar on a Host it can't reach", () => {
+	const focus = { key: "pane-1", cwd: "/srv/repo", source: "ssh" as const, hostId: "host-a", label: "repo" };
+
+	it("says so under the card while a refresh can't reach it, and stops once one does", async () => {
+		backend.reachable = true;
+		const { rerender } = render(<SourceControlPane ctxOverride={focus} refreshSignal={0} />);
+		await screen.findByText("First commit");
+
+		backend.reachable = false;
+		rerender(<SourceControlPane ctxOverride={focus} refreshSignal={1} />);
+		// The card stays, with the note under it, and the graph says so too.
+		await waitFor(() => expect(screen.getAllByRole("alert")).toHaveLength(2));
+		expect(screen.getByText(t("common.changes"))).toBeTruthy();
+
+		backend.reachable = true;
+		rerender(<SourceControlPane ctxOverride={focus} refreshSignal={2} />);
+		await screen.findByText("First commit");
+		await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+	});
+
 	it("says so instead of loading for ever, and reads again on Refresh", async () => {
-		render(
-			<SourceControlPane
-				ctxOverride={{ key: "pane-1", cwd: "/srv/repo", source: "ssh", hostId: "host-a", label: "repo" }}
-			/>,
-		);
+		render(<SourceControlPane ctxOverride={focus} />);
 		const alert = await unreachableAlert();
 		expect(screen.queryByText(t("common.loading"))).toBeNull();
 

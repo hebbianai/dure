@@ -26,6 +26,12 @@ export class GitHostUnreachable extends Error {
   }
 }
 
+/** How the backend words an ssh_exec_once request that reached the Host, or
+ *  never needed it: refused here as too large, or its answer didn't come back
+ *  whole (ssh_exec_timeout, ssh_exec_output_limit). Git may have run, so these
+ *  stay the request's own failure. Any other rejection is the connection. */
+const EXEC_REFUSAL = /\bssh_exec_[a-z_]+/;
+
 /** Runs a git subcommand in the project's repository: locally through
  *  git_exec, on an SSH Host through ssh. It resolves with git's result, git's
  *  own failures included, and rejects with GitHostUnreachable when the
@@ -36,7 +42,8 @@ export async function gitExec(project: Project, args: string[]): Promise<ExecRes
     if (!host) return { stdout: "", stderr: t("common.sshHostNotFound"), code: -1 };
     const cmd = `git -C ${shellQuote(project.path)} ${args.map(shellQuote).join(" ")}`;
     return sshExecOnce(hostToOpts(host), cmd).catch((error: unknown) => {
-      throw new GitHostUnreachable(host.name, errorMessage(error));
+      const reason = errorMessage(error);
+      throw EXEC_REFUSAL.test(reason) ? error : new GitHostUnreachable(host.name, reason);
     });
   }
   return gitExecLocal(project.path, args);
