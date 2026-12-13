@@ -811,9 +811,11 @@ impl DeviceClient {
                     // beside the proof (11).
                     Err(failed) => match revocation(&failed) {
                         Some((removal, entries)) => {
+                            // More only while entries lie between the last
+                            // one and the removal.
                             let more = entries
                                 .last()
-                                .is_some_and(|last| last.statement.seq < removal.statement.seq);
+                                .is_some_and(|last| last.statement.seq + 1 < removal.statement.seq);
                             pages.proof = Some(removal);
                             let entries = entries.into_iter().map(|entry| (entry, None)).collect();
                             (entries, more, true)

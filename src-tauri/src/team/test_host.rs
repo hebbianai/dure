@@ -84,24 +84,30 @@ impl TestHost {
         }
     }
 
-    /// `step`'s page of the log, as a host that has every entry this one
-    /// served would answer `query`: entries asked again from before the page
-    /// begins come first, those the page's first entry follows from, or all
-    /// of them up to the newest for a page with none. A page made with
-    /// [`exactly`] goes as it is.
+    /// `step`'s page of the log, or entries of a `revoked`, as a host that
+    /// has every entry this one served would answer `query`: entries asked
+    /// again from before the page begins come first, those its first entry
+    /// follows from, or all of them up to the newest when it has none. An
+    /// answer made with [`exactly`] goes as it is.
     fn overlapping(&self, mut step: Step, host: &TeamHost, query: &[u8]) -> Step {
-        let Ok(ended) = &step.ended else {
+        let (bytes, refused) = match &step.ended {
+            Ok(bytes) => (bytes.clone(), false),
+            Err(HubClientError::Refused(bytes)) => (bytes.clone(), true),
+            Err(_) => return step,
+        };
+        let Ok(mut framed) = serde_json::from_slice::<Value>(&bytes) else {
             return step;
         };
-        let Ok(mut answer) = serde_json::from_slice::<Value>(ended) else {
-            return step;
+        let written = |framed: Value| match refused {
+            false => Ok(frame(framed)),
+            true => Err(HubClientError::Refused(frame(framed))),
         };
-        if answer
+        if framed
             .as_object_mut()
-            .and_then(|answer| answer.remove("test_exact"))
+            .and_then(|framed| framed.remove("test_exact"))
             .is_some()
         {
-            step.ended = Ok(frame(answer));
+            step.ended = written(framed);
             return step;
         }
         let asked: Result<dure_team::frame::ToHost<dure_team::host::Query>, _> =
@@ -113,39 +119,65 @@ impl TestHost {
         else {
             return step;
         };
-        let Some(entries) = answer["document"]["with"]["entries"].as_array().cloned() else {
-            return step;
+        // A page's entries come with their certificates; a refusal's alone.
+        let pointer = match refused {
+            false => "/document/with/entries",
+            true if framed["document"]["refused"] == "revoked" => "/document/why/entries",
+            true => return step,
         };
-        let organization = OrgId::new(host.organization_id.as_str()).unwrap();
+        // A refusal without entries has none written.
+        let entries = match framed.pointer(pointer).and_then(Value::as_array) {
+            Some(entries) => entries.clone(),
+            None if refused => Vec::new(),
+            None => return step,
+        };
+        let logged = |item: &Value| match refused {
+            false => item.clone(),
+            true => json!({ "entry": item }),
+        };
         let read =
             |logged: &Value| serde_json::from_value::<LogEntry>(logged["entry"].clone()).ok();
+        // Only a page's entries are the host's log as it serves it.
         let mut served = self.served.lock().unwrap();
-        for logged in &entries {
-            if let Some(entry) = read(logged) {
-                served.insert(entry.statement.seq, logged.clone());
+        for item in entries.iter().filter(|_| !refused) {
+            if let Some(entry) = read(item) {
+                served.insert(entry.statement.seq, item.clone());
             }
         }
-        let first = entries.first().and_then(read);
+        let first = entries.first().map(logged).as_ref().and_then(read);
         let before = first.as_ref().map_or(u64::MAX, |first| first.statement.seq);
-        let mut again: Vec<Value> = served
-            .range(after + 1..before)
-            .map(|(_, logged)| logged.clone())
-            .collect();
-        // Only what the page's first entry follows from.
+        let mut again: Vec<Value> = match after + 1 < before {
+            true => served
+                .range(after + 1..before)
+                .map(|(_, logged)| logged.clone())
+                .collect(),
+            false => Vec::new(),
+        };
+        // Only what the first entry follows from.
         if let (Some(first), Some(last)) = (&first, again.last().and_then(read)) {
             let follows = last.statement.seq + 1 == first.statement.seq
-                && last.hash(&organization) == Some(first.statement.prev);
+                && last.hash(&OrgId::new(host.organization_id.as_str()).unwrap())
+                    == Some(first.statement.prev);
             if !follows {
                 again.clear();
             }
         }
-        if again.is_empty() {
-            step.ended = Ok(frame(answer));
-            return step;
+        drop(served);
+        if !again.is_empty() {
+            let mut all: Vec<Value> = again
+                .into_iter()
+                .map(|logged| match refused {
+                    false => logged,
+                    true => logged["entry"].clone(),
+                })
+                .collect();
+            all.extend(entries);
+            match refused {
+                false => framed["document"]["with"]["entries"] = Value::Array(all),
+                true => framed["document"]["why"]["entries"] = Value::Array(all),
+            }
         }
-        again.extend(entries);
-        answer["document"]["with"]["entries"] = Value::Array(again);
-        step.ended = Ok(frame(answer));
+        step.ended = written(framed);
         step
     }
 

@@ -178,11 +178,15 @@ fn a_third_history_while_sending_stops_it_at_once() {
     assert_eq!(again.send_back(kept, later()), Ok(SendBack::Stopped));
     assert!(host.changes().is_empty());
     assert_eq!(again.send_back(kept, later()), Ok(SendBack::Done));
-    // The next reading finds another history, and says what it lost.
-    again.follow(kept).unwrap();
+    // The next reading finds another history and follows it: the app's own
+    // entries 4 and 5 are kept beside it, and given to the host only to keep
+    // beside its log, never as entries of it.
+    assert_eq!(again.follow(kept), Ok(Reading::Read { head: 4 }));
     let restored = again.restored(kept).unwrap().unwrap();
-    assert!(!restored.sending);
-    assert_eq!(again.send_back(kept, later()), Ok(SendBack::Done));
+    assert!(!restored.sending && !restored.lost.is_empty());
+    assert_eq!(again.send_back(kept, later()), Ok(SendBack::Sent(2)));
+    assert_eq!(host.changes(), [Asked::KeepBeside(4), Asked::KeepBeside(5)]);
+    assert_eq!(host.beside(), organization.log[3..]);
     assert_eq!(host.log(), third);
 }
 
