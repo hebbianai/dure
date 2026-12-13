@@ -2,11 +2,9 @@ import { createInterface } from "node:readline";
 import { callJevMcpTool, jevMcpTool } from "./jev-mcp-tool.mjs";
 import { appControlMcpTools, callAppControlMcpTool } from "./app-control-mcp-tools.mjs";
 import {
-  checkpointCursor,
   createOrchestrationRequest,
   defaultOrchestrationEndpoint,
   exactAcknowledgementCheckpoint,
-  loadCursor,
   requestOrchestration,
 } from "./orchestration-client.mjs";
 import { BackendTransportError } from "./backend-transport.mjs";
@@ -18,9 +16,11 @@ import { runEntryPoint } from "./process-exit.mjs";
 import { completionRequestSchema } from "./contracts/orchestration-completion.mjs";
 import { answerDecisionRequestSchema, interactionOpenRequestSchema } from "./contracts/orchestration-interaction.mjs";
 import {
-  currentOrchestrationCheckpointPath,
+  checkpointedCursor,
+  currentOrchestrationCheckpoint,
   parseOrchestrationIntegrationReceipt,
   resolveCurrentDispatchContext,
+  writeCheckpoint,
 } from "./orchestration-lifecycle.mjs";
 import {
   nextWorkCandidatesSchema,
@@ -554,11 +554,8 @@ async function readCurrentEvents({
 }) {
   const intent = eventReadIntent(input);
   const context = await currentDispatchContext(environment, dependencies);
-  const checkpointPath = currentOrchestrationCheckpointPath(
-    environment,
-    context.endpointFence?.endpointRef,
-  );
-  const acknowledgedCursor = loadCursor(checkpointPath);
+  const checkpoint = currentOrchestrationCheckpoint(environment, context.endpointFence?.endpointRef);
+  const acknowledgedCursor = checkpointedCursor(checkpoint);
   const after = Math.max(
     acknowledgedCursor,
     intent.acknowledgement?.through ?? 0,
@@ -592,16 +589,12 @@ async function readCurrentEvents({
     },
   );
   if (intent.acknowledgement) {
-    const checkpoint = exactAcknowledgementCheckpoint(
+    const acknowledged = exactAcknowledgementCheckpoint(
       response.receipt,
       intent.acknowledgement.through,
     );
-    if (checkpoint.through >= acknowledgedCursor) {
-      checkpointCursor(
-        checkpointPath,
-        checkpoint.through,
-        checkpoint.deliveryReceiptId,
-      );
+    if (acknowledged.through >= acknowledgedCursor) {
+      writeCheckpoint(checkpoint, acknowledged.through, acknowledged.deliveryReceiptId);
     }
   }
   const read = intent.includeInteractions

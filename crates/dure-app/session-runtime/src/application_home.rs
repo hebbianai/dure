@@ -6,12 +6,16 @@
 //! - **Missing:** it is created owner-only, with any missing folder above it:
 //!   `0700` on Unix, and on Windows a protected DACL for the owner and
 //!   SYSTEM, as Hmux creates its own state (`hmux_local_platform`'s private
-//!   storage).
+//!   storage), which checks each level it makes. On Unix the folder it is
+//!   created in must be this account's or root's, and not open to others'
+//!   writing unless it is sticky (`/tmp`); otherwise it is refused.
 //! - **A folder this account owns:** `0700` on Unix, set through a handle
 //!   opened without following a link. On Windows its ACL is left as it is.
 //! - **Owned by another account:** refused; nothing is changed.
-//! - **A link:** left to its target, which keeps its own mode; `dure doctor`
-//!   says when that target is open to other accounts.
+//! - **A link:** on Unix refused when the link is not this account's or
+//!   root's, or the folder it leads to is not this account's; otherwise left
+//!   to its target, which keeps its own mode (`dure doctor` says when that
+//!   target is open to other accounts).
 //!
 //! The CLI keeps the same rule in `cli/lib/app-control-location.mjs`
 //! (`ensureAppRoot`).
@@ -41,6 +45,8 @@ pub enum ApplicationHomeError {
     ForeignOwner(PathBuf),
     #[error("the Dure home {0} is not a folder")]
     NotAFolder(PathBuf),
+    #[error("the folder {0} the Dure home would be made in is open to other accounts")]
+    UnsafeParent(PathBuf),
     #[error("could not keep the Dure home {path} private: {source}")]
     Io { path: PathBuf, source: io::Error },
 }
@@ -57,7 +63,9 @@ impl ApplicationHomeError {
 impl From<ApplicationHomeError> for io::Error {
     fn from(error: ApplicationHomeError) -> Self {
         let kind = match &error {
-            ApplicationHomeError::ForeignOwner(_) => io::ErrorKind::PermissionDenied,
+            ApplicationHomeError::ForeignOwner(_) | ApplicationHomeError::UnsafeParent(_) => {
+                io::ErrorKind::PermissionDenied
+            }
             ApplicationHomeError::NotAFolder(_) => io::ErrorKind::InvalidInput,
             ApplicationHomeError::Io { source, .. } => source.kind(),
         };
@@ -76,6 +84,7 @@ pub fn ensure_application_home(path: &Path) -> Result<ApplicationHome, Applicati
         std::fs::symlink_metadata(path).is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
     };
     if missing(path) {
+        safe_parent(path)?;
         match hmux_local_platform::private_storage::create_directory_all(path) {
             Ok(()) => return Ok(ApplicationHome::Created),
             Err(error) if missing(path) => {
@@ -88,6 +97,51 @@ pub fn ensure_application_home(path: &Path) -> Result<ApplicationHome, Applicati
     existing(path)
 }
 
+/// This process's effective user id.
+#[cfg(unix)]
+fn effective_uid() -> u32 {
+    // SAFETY: `geteuid` reads this process's effective user id and cannot fail.
+    unsafe { libc::geteuid() }
+}
+
+/// This account or root: who may own what the home stands in or behind.
+#[cfg(unix)]
+fn trusted(uid: u32) -> bool {
+    uid == 0 || uid == effective_uid()
+}
+
+/// The folder a missing home is made in, its nearest existing ancestor:
+/// this account's or root's, through a link and the link itself, and not
+/// open to others' writing unless it is sticky.
+#[cfg(unix)]
+fn safe_parent(path: &Path) -> Result<(), ApplicationHomeError> {
+    use std::os::unix::fs::MetadataExt;
+
+    let Some(mut parent) = path.parent() else {
+        return Ok(());
+    };
+    while std::fs::symlink_metadata(parent).is_err() {
+        match parent.parent() {
+            Some(above) if !above.as_os_str().is_empty() => parent = above,
+            _ => return Ok(()),
+        }
+    }
+    let link = std::fs::symlink_metadata(parent)
+        .map_err(|error| ApplicationHomeError::io(parent, error))?;
+    let folder =
+        std::fs::metadata(parent).map_err(|error| ApplicationHomeError::io(parent, error))?;
+    let shared = folder.mode() & 0o002 != 0 && folder.mode() & 0o1000 == 0;
+    if !trusted(link.uid()) || !trusted(folder.uid()) || shared {
+        return Err(ApplicationHomeError::UnsafeParent(parent.to_path_buf()));
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn safe_parent(_path: &Path) -> Result<(), ApplicationHomeError> {
+    Ok(())
+}
+
 #[cfg(unix)]
 fn existing(path: &Path) -> Result<ApplicationHome, ApplicationHomeError> {
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
@@ -95,7 +149,7 @@ fn existing(path: &Path) -> Result<ApplicationHome, ApplicationHomeError> {
     let metadata =
         std::fs::symlink_metadata(path).map_err(|error| ApplicationHomeError::io(path, error))?;
     if metadata.file_type().is_symlink() {
-        return Ok(ApplicationHome::Linked);
+        return linked(path, &metadata);
     }
     if !metadata.is_dir() {
         return Err(ApplicationHomeError::NotAFolder(path.to_path_buf()));
@@ -109,8 +163,7 @@ fn existing(path: &Path) -> Result<ApplicationHome, ApplicationHomeError> {
     let metadata = folder
         .metadata()
         .map_err(|error| ApplicationHomeError::io(path, error))?;
-    // SAFETY: `geteuid` reads this process's effective user id and cannot fail.
-    if metadata.uid() != unsafe { libc::geteuid() } {
+    if metadata.uid() != effective_uid() {
         return Err(ApplicationHomeError::ForeignOwner(path.to_path_buf()));
     }
     if metadata.mode() & 0o777 == 0o700 {
@@ -120,6 +173,32 @@ fn existing(path: &Path) -> Result<ApplicationHome, ApplicationHomeError> {
         .set_permissions(std::fs::Permissions::from_mode(0o700))
         .map_err(|error| ApplicationHomeError::io(path, error))?;
     Ok(ApplicationHome::Tightened)
+}
+
+/// A link at the home: this account's or root's, to a folder this account
+/// owns. The folder's mode is left as it is.
+#[cfg(unix)]
+fn linked(path: &Path, link: &std::fs::Metadata) -> Result<ApplicationHome, ApplicationHomeError> {
+    use std::os::unix::fs::MetadataExt;
+
+    if !trusted(link.uid()) {
+        return Err(ApplicationHomeError::ForeignOwner(path.to_path_buf()));
+    }
+    let folder = match std::fs::metadata(path) {
+        Ok(folder) => folder,
+        // A link to nothing holds nothing yet; writing through it fails on its own.
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Ok(ApplicationHome::Linked);
+        }
+        Err(error) => return Err(ApplicationHomeError::io(path, error)),
+    };
+    if !folder.is_dir() {
+        return Err(ApplicationHomeError::NotAFolder(path.to_path_buf()));
+    }
+    if folder.uid() != effective_uid() {
+        return Err(ApplicationHomeError::ForeignOwner(path.to_path_buf()));
+    }
+    Ok(ApplicationHome::Linked)
 }
 
 #[cfg(not(unix))]
@@ -207,11 +286,68 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn makes_a_home_only_in_a_folder_no_other_account_can_change() {
+        let root = tempfile::tempdir().unwrap();
+        let open = root.path().join("shared");
+        fs::create_dir(&open).unwrap();
+        fs::set_permissions(&open, fs::Permissions::from_mode(0o777)).unwrap();
+        let home = open.join("a").join("dure");
+        assert!(matches!(
+            ensure_application_home(&home),
+            Err(ApplicationHomeError::UnsafeParent(_))
+        ));
+        assert!(!open.join("a").exists());
+        // Sticky, as /tmp is: others cannot remove or rename what is made there.
+        fs::set_permissions(&open, fs::Permissions::from_mode(0o1777)).unwrap();
+        assert_eq!(
+            ensure_application_home(&home).unwrap(),
+            ApplicationHome::Created
+        );
+    }
+
+    /// Only a test run as root can give a folder or a link to another account.
+    #[test]
+    fn refuses_a_link_another_account_made_or_leads_to() {
+        if effective_uid() != 0 {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let theirs = root.path().join("theirs");
+        fs::create_dir(&theirs).unwrap();
+        fs::set_permissions(&theirs, fs::Permissions::from_mode(0o777)).unwrap();
+        std::os::unix::fs::chown(&theirs, Some(65_534), Some(65_534)).unwrap();
+        let home = root.path().join(".dure");
+        std::os::unix::fs::symlink(&theirs, &home).unwrap();
+        assert!(matches!(
+            ensure_application_home(&home),
+            Err(ApplicationHomeError::ForeignOwner(_))
+        ));
+        assert_eq!(mode(&theirs), 0o777);
+
+        let mine = root.path().join("mine");
+        fs::create_dir(&mine).unwrap();
+        let made_by_them = root.path().join("dure-link");
+        std::os::unix::fs::symlink(&mine, &made_by_them).unwrap();
+        std::os::unix::fs::lchown(&made_by_them, Some(65_534), Some(65_534)).unwrap();
+        assert!(matches!(
+            ensure_application_home(&made_by_them),
+            Err(ApplicationHomeError::ForeignOwner(_))
+        ));
+        // A folder above that belongs to another account.
+        let foreign_parent = root.path().join("their-profiles");
+        fs::create_dir(&foreign_parent).unwrap();
+        std::os::unix::fs::chown(&foreign_parent, Some(65_534), Some(65_534)).unwrap();
+        assert!(matches!(
+            ensure_application_home(&foreign_parent.join("dure")),
+            Err(ApplicationHomeError::UnsafeParent(_))
+        ));
+    }
+
     /// Only a test run as root can give a folder to another account.
     #[test]
     fn refuses_a_home_another_account_owns_and_changes_nothing() {
-        // SAFETY: reads this process's effective user id.
-        if unsafe { libc::geteuid() } != 0 {
+        if effective_uid() != 0 {
             return;
         }
         let root = tempfile::tempdir().unwrap();

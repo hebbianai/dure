@@ -31,6 +31,9 @@ export function appRootDirectory(environment = process.env, homeDirectory = home
   return environment.DURE_HOME || join(homeDirectory, ".dure");
 }
 
+/** The refusals of `ensureAppRoot`: a root this account cannot keep private. */
+export const APP_ROOT_REFUSALS = new Set(["dure_root_foreign_owner", "dure_root_unsafe_parent"]);
+
 /**
  * Keep the Dure app root private to this account: the CLI's one owner of its
  * mode, with the rule the app and the backend keep in
@@ -38,13 +41,18 @@ export function appRootDirectory(environment = process.env, homeDirectory = home
  * the root calls it first.
  *
  * - Missing: created owner-only, with any missing folder above it: `0700`,
- *   or on Windows each folder with a protected ACL for the owner and SYSTEM
- *   before it takes its name, so a step that fails leaves no folder.
+ *   each level checked once made. The folder it is created in must be this
+ *   account's or root's, and not open to others' writing unless it is
+ *   sticky (`/tmp`); otherwise refused (`dure_root_unsafe_parent`). On
+ *   Windows each folder gets a protected ACL for the owner and SYSTEM before
+ *   it takes its name.
  * - A folder this account owns: made `0700` through a descriptor opened
  *   without following a link. On Windows its ACL is left as it is.
  * - Owned by another account: refused (`dure_root_foreign_owner`), nothing
  *   changed.
- * - A link: left to its target (`dure doctor` says when that is open).
+ * - A link: refused when the link is not this account's or root's, or its
+ *   folder is not this account's; otherwise left to its target, whose mode
+ *   is not changed (`dure doctor` says when it is open).
  * - Not a folder: refused (`dure_root_not_a_folder`).
  *
  * Returns what it found: "created", "private", "tightened", "linked" or
@@ -62,10 +70,7 @@ export function ensureAppRoot(
   if (!lstatOrNull(root)) {
     try {
       if (platform === "win32") createProtected(root, { run, systemRoot });
-      else {
-        mkdirSync(dirname(root), { recursive: true, mode: 0o700 });
-        mkdirSync(root, { mode: 0o700 });
-      }
+      else createPrivate(root, geteuid);
       return "created";
     } catch (error) {
       // Another process created it first: what is there now answers.
@@ -73,7 +78,7 @@ export function ensureAppRoot(
     }
   }
   const found = lstatSync(root);
-  if (found.isSymbolicLink()) return "linked";
+  if (found.isSymbolicLink()) return platform === "win32" ? "linked" : linkedRoot(root, found, geteuid);
   if (!found.isDirectory()) throw appRootError("dure_root_not_a_folder", root);
   if (platform === "win32") return "kept";
   const descriptor = openSync(
@@ -141,6 +146,53 @@ export function appRootDependency(
       state: foreign ? "another-account" : open ? "open" : "private",
     }],
   };
+}
+
+/** This account and root: who may own what the root stands in or behind. */
+const trusted = (uid, geteuid) => uid === 0 || uid === geteuid();
+
+/**
+ * Create `root` and any missing folder above it `0700`, in a folder no other
+ * account can change, and check each level once made: a folder this account
+ * owns, open to no one else.
+ */
+function createPrivate(root, geteuid) {
+  let parent = dirname(root);
+  while (!lstatOrNull(parent) && dirname(parent) !== parent) parent = dirname(parent);
+  const link = lstatSync(parent);
+  const folder = statSync(parent);
+  const shared = (folder.mode & 0o002) !== 0 && (folder.mode & 0o1000) === 0;
+  if (!trusted(link.uid, geteuid) || !trusted(folder.uid, geteuid) || shared) {
+    throw appRootError("dure_root_unsafe_parent", parent);
+  }
+  const first = mkdirSync(dirname(root), { recursive: true, mode: 0o700 });
+  mkdirSync(root, { mode: 0o700 });
+  for (let level = root; ; level = dirname(level)) {
+    const made = lstatSync(level);
+    if (!made.isDirectory() || made.uid !== geteuid() || (made.mode & 0o077) !== 0) {
+      throw appRootError("dure_root_foreign_owner", level);
+    }
+    if (level === (first ?? root)) break;
+  }
+}
+
+/**
+ * A link at the root: this account's or root's, to a folder this account
+ * owns. The folder's mode is left as it is.
+ */
+function linkedRoot(root, link, geteuid) {
+  if (!trusted(link.uid, geteuid)) throw appRootError("dure_root_foreign_owner", root);
+  let folder;
+  try {
+    folder = statSync(root);
+  } catch (error) {
+    // A link to nothing holds nothing yet; writing through it fails on its own.
+    if (error?.code === "ENOENT") return "linked";
+    throw error;
+  }
+  if (!folder.isDirectory()) throw appRootError("dure_root_not_a_folder", root);
+  if (folder.uid !== geteuid()) throw appRootError("dure_root_foreign_owner", root);
+  return "linked";
 }
 
 function lstatOrNull(path) {

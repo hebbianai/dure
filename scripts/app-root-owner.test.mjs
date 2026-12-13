@@ -29,8 +29,11 @@ import {
   resolveHmuxToolchainIdentity,
 } from "../cli/lib/local-backend.mjs";
 import { migrateHome } from "../cli/lib/migrate-home.mjs";
-import { checkpointCursor } from "../cli/lib/orchestration-client.mjs";
-import { currentOrchestrationCheckpointPath } from "../cli/lib/orchestration-lifecycle.mjs";
+import {
+  checkpointedCursor,
+  currentOrchestrationCheckpoint,
+  writeCheckpoint,
+} from "../cli/lib/orchestration-lifecycle.mjs";
 import { dureCacheFile, writeOwnerCacheJson } from "../cli/lib/owner-cache-file.mjs";
 import { installSkill } from "../cli/lib/skill-install.mjs";
 
@@ -96,6 +99,46 @@ describe.skipIf(!unix)("ensureAppRoot", () => {
     const root = join(scratch(), ".dure");
     writeFileSync(root, "not a folder");
     expect(() => ensureAppRoot(root)).toThrow(expect.objectContaining({ code: "dure_root_not_a_folder" }));
+  });
+
+  it("refuses a link to a folder another account owns, and changes nothing there", () => {
+    // `/` belongs to root, not to whoever runs this.
+    const root = join(scratch(), ".dure");
+    symlinkSync("/", root);
+    if (process.geteuid() !== 0) {
+      expect(() => ensureAppRoot(root)).toThrow(expect.objectContaining({ code: "dure_root_foreign_owner" }));
+    }
+  });
+
+  it("refuses a link another account made", () => {
+    const target = openRoot();
+    const root = join(scratch(), ".dure");
+    symlinkSync(target, root);
+    // The link is this test's; as seen by someone else, it is another account's.
+    const someoneElse = () => process.geteuid() + 1;
+    expect(() => ensureAppRoot(root, { geteuid: someoneElse })).toThrow(
+      expect.objectContaining({ code: "dure_root_foreign_owner" }),
+    );
+    expect(mode(target)).toBe(0o755);
+  });
+
+  it("creates a root only in a folder no other account can change", () => {
+    const open = join(scratch(), "shared");
+    mkdirSync(open);
+    chmodSync(open, 0o777);
+    expect(() => ensureAppRoot(join(open, "a", "dure"))).toThrow(
+      expect.objectContaining({ code: "dure_root_unsafe_parent" }),
+    );
+    expect(existsSync(join(open, "a"))).toBe(false);
+    // Sticky, as /tmp is: others cannot remove or rename what this account makes there.
+    chmodSync(open, 0o1777);
+    expect(ensureAppRoot(join(open, "a", "dure"))).toBe("created");
+    // A folder another account owns.
+    const theirs = scratch();
+    expect(() => ensureAppRoot(join(theirs, "dure"), { geteuid: () => process.geteuid() + 1 })).toThrow(
+      expect.objectContaining({ code: "dure_root_unsafe_parent" }),
+    );
+    expect(existsSync(join(theirs, "dure"))).toBe(false);
   });
 });
 
@@ -237,14 +280,26 @@ describe.skipIf(!unix)("every CLI path that can create the root", () => {
 
   it("the orchestration cursor checkpoint", () => {
     const root = openRoot();
-    const checkpoint = currentOrchestrationCheckpointPath({ DURE_HOME: root }, "endpoint-1");
+    const checkpoint = currentOrchestrationCheckpoint({ DURE_HOME: root }, "endpoint-1");
+    expect(checkpoint.refused).toBeUndefined();
     expect(mode(root)).toBe(0o700);
-    checkpointCursor(checkpoint, 1, "receipt-1");
+    writeCheckpoint(checkpoint, 1, "receipt-1");
+    expect(checkpointedCursor(checkpoint)).toBe(1);
     expect(mode(join(root, "orchestration"))).toBe(0o700);
-    // A root that cannot be kept private never stops a hook.
+    // A root that cannot be made never stops a hook; writing then fails on its own.
     const notAFolder = join(scratch(), "dure");
     writeFileSync(notAFolder, "x");
-    expect(() => currentOrchestrationCheckpointPath({ DURE_HOME: notAFolder }, "endpoint-1")).not.toThrow();
+    expect(() => currentOrchestrationCheckpoint({ DURE_HOME: notAFolder }, "endpoint-1")).not.toThrow();
+    // A root this account cannot keep private holds no checkpoint: none is read, and writing one fails.
+    const open = join(scratch(), "shared");
+    mkdirSync(open);
+    chmodSync(open, 0o777);
+    const refused = currentOrchestrationCheckpoint({ DURE_HOME: join(open, "dure") }, "endpoint-1");
+    expect(refused.refused).toBe("dure_root_unsafe_parent");
+    expect(checkpointedCursor(refused)).toBe(0);
+    expect(() => writeCheckpoint(refused, 1, "receipt-1")).toThrow(
+      expect.objectContaining({ code: "dure_root_unsafe_parent" }),
+    );
   });
 
   it("a browser recording's saved output", async () => {
