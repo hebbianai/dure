@@ -286,7 +286,7 @@ test("get lists each login once with its local profile name, usage windows and r
     "  acc-unmatched  name unknown     usage unknown",
     "Switch with: dure runs switch-account RUN --account NAME, or an account ID. Any ID of one login selects the same credential.",
     "Use the provider's default login, which needs no registration: dure runs switch-account RUN --account default --confirm-restart",
-    "Add a login signed in on this backend's host: dure accounts register claude --dir NAME --backend local (see dure accounts help)",
+    "Sign claude in on this backend's host: dure accounts add claude --backend local (see dure accounts help)",
   ].join("\n"));
 
   const json = accountsCommand({ result, home, environment, args: ["--json"] });
@@ -569,7 +569,7 @@ test("a signed-out local login is shown with how to sign its profile directory i
     "  CLAUDE_CONFIG_DIR=~/.dure/accounts/claude-out claude auth login",
     "Switch with: dure runs switch-account RUN --account NAME, or an account ID. Any ID of one login selects the same credential.",
     "Use the provider's default login, which needs no registration: dure runs switch-account RUN --account default --confirm-restart",
-    "Add a login signed in on this backend's host: dure accounts register claude --dir NAME --backend local (see dure accounts help)",
+    "Sign claude in on this backend's host: dure accounts add claude --backend local (see dure accounts help)",
   ].join("\n"));
   const json = accountsCommand({ result, home, environment, args: ["--json"] });
   assert.equal(await json.run(), true);

@@ -212,7 +212,7 @@ test("list shows one provider's logins on the chosen backend, signed in or not, 
     "  claude-spare  name unknown  signed out · usage unknown",
     "Profile directory names are read from this computer, so they are unknown for remote backend vm.",
     ...FOOTER,
-    "Add a login signed in on this backend's host: dure accounts register claude --dir NAME --backend vm (see dure accounts help)",
+    "Sign claude in on this backend's host: dure accounts add claude --backend vm (see dure accounts help)",
   ].join("\n"));
   assert.deepEqual(f.errors, []);
 });
@@ -233,7 +233,7 @@ test("list without a provider lists every provider that has accounts, with the s
     "  No kimi accounts are registered on this backend.",
     "Profile directory names are read from this computer, so they are unknown for remote backend vm.",
     ...FOOTER,
-    "Add a login signed in on this backend's host: dure accounts register PROVIDER --dir NAME --backend vm (see dure accounts help)",
+    "Sign a provider in on this backend's host: dure accounts add PROVIDER --backend vm (see dure accounts help)",
   ].join("\n"));
 });
 

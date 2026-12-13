@@ -337,10 +337,9 @@ function policyState(policy) {
   return `${policy.enabled ? "on" : "off"}, revision ${policy.revision}`;
 }
 
-/** One provider's heading and a row per login. */
-function providerLines({ providerId, policy, accounts, boundary }, backendId, nowMs) {
-  const lines = [`${providerId} accounts on backend ${backendId} (automatic recovery: ${policyState(policy)})`];
-  if (accounts.length === 0) lines.push(`  No ${providerId} accounts are registered on this backend.`);
+/** A row per login, with its notes, as dure accounts list shows them. */
+export function accountRows({ accounts, boundary }, nowMs) {
+  const lines = [];
   const idWidth = Math.max(0, ...accounts.map(({ referenceId }) => referenceId.length));
   const labelWidth = Math.max(0, ...accounts.map((account) => accountLabel(account).length));
   for (const account of accounts) {
@@ -353,6 +352,14 @@ function providerLines({ providerId, policy, accounts, boundary }, backendId, no
     ];
     lines.push(...notes.map((note) => `${" ".repeat(idWidth + 4)}${note}`));
   }
+  return lines;
+}
+
+/** One provider's heading and a row per login. */
+function providerLines({ providerId, policy, accounts, boundary }, backendId, nowMs) {
+  const lines = [`${providerId} accounts on backend ${backendId} (automatic recovery: ${policyState(policy)})`];
+  if (accounts.length === 0) lines.push(`  No ${providerId} accounts are registered on this backend.`);
+  lines.push(...accountRows({ accounts, boundary }, nowMs));
   for (const group of Array.isArray(policy?.groups) ? policy.groups : []) {
     lines.push(`  recovery group ${group.name}: ${group.accounts.join(", ")}`);
   }
@@ -381,6 +388,6 @@ export function formatRegisteredAccounts({ backend, listings, nowMs = Date.now()
   const provider = listings.length === 1 ? listings[0].providerId : "PROVIDER";
   lines.push("Switch with: dure runs switch-account RUN --account NAME, or an account ID. Any ID of one login selects the same credential.");
   lines.push("Use the provider's default login, which needs no registration: dure runs switch-account RUN --account default --confirm-restart");
-  lines.push(`Add a login signed in on this backend's host: dure accounts register ${provider} --dir NAME --backend ${backendId} (see dure accounts help)`);
+  lines.push(`Sign ${listings.length === 1 ? provider : "a provider"} in on this backend's host: dure accounts add ${provider} --backend ${backendId} (see dure accounts help)`);
   return lines.join("\n");
 }

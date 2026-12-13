@@ -46,6 +46,20 @@ pub(super) async fn dispatch(
                 .map_err(provider_credential_profile_error)?;
             Ok(json!({ "schemaVersion": 1, "profile": profile }))
         }
+        provider_sign_in::START_OPERATION
+        | provider_sign_in::READ_OPERATION
+        | provider_sign_in::ANSWER_OPERATION
+        | provider_sign_in::CANCEL_OPERATION => {
+            let now_ms = now_ms()
+                .map_err(|_| BackendDispatchError::from("provider_sign_in_clock_unavailable"))?;
+            provider_sign_in::dispatch(
+                &state.credential_profiles,
+                &request.operation,
+                &request.body,
+                now_ms,
+            )
+            .await
+        }
         // An app publishes the accounts it selected, so a Run started while
         // that app is closed uses them.
         "provider_credential_profile.select" => {

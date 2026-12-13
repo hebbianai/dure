@@ -111,6 +111,28 @@ fn resolve_on_path(
     Err(reason.error())
 }
 
+/// Gives a provider process this backend's environment without its own
+/// session and Hmux variables, and the selected login's `environment` on top.
+pub(crate) fn apply_provider_environment(
+    command: &mut tokio::process::Command,
+    environment: &hmux_client::ProviderStateEnvironment,
+) {
+    for (key, _) in std::env::vars_os() {
+        let name = key.to_string_lossy();
+        if name == "HMUX"
+            || name.starts_with("HMUX_")
+            || name.starts_with("DURE_")
+            || crate::claude_structured_runtime::outer_claude_session_environment(&name)
+        {
+            command.env_remove(key);
+        }
+    }
+    for key in environment.removals() {
+        command.env_remove(key);
+    }
+    command.envs(environment.values());
+}
+
 /// A bounded metadata probe through the shared process owner. This never starts
 /// a conversation and never receives an account's credential environment.
 pub(super) async fn require_version_range(
