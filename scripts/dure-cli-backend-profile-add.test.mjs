@@ -14,10 +14,8 @@ import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import {
-  addSshBackendProfile,
-  lookupAppSshHost,
-} from "../cli/lib/backend-profile-add.mjs";
+import { lookupAppSshHost } from "../cli/lib/app-control-client.mjs";
+import { addSshBackendProfile } from "../cli/lib/backend-profile-add.mjs";
 import {
   BACKEND_PROFILES_KIND,
   BACKEND_SETUP_GUIDE,

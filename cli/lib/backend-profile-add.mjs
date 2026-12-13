@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
-import { AppControlClientError, requestAppControl } from "./app-control-client.mjs";
+import { AppControlClientError } from "./app-control-client.mjs";
 import { validPingResult } from "./backend-profile-preflight.mjs";
 import {
   BACKEND_PROFILES_KIND,
@@ -14,6 +14,7 @@ import {
   parseBackendProfiles,
   parseProfileId,
   projectBackendProfile,
+  reachesSshDestination,
   resolveBackendProfilesPath,
 } from "./backend-profiles.mjs";
 import {
@@ -38,7 +39,6 @@ import { readOwnerFile, replaceOwnerStateFile } from "./local-backend.mjs";
 import { localBackendErrorReport } from "./local-backend-error.mjs";
 
 const API_VERSION = "dure.backend-profiles/v1";
-const HOST_LOOKUP_CAPABILITY = "ssh_hosts.get_v1";
 const MAX_KNOWN_HOSTS_BYTES = 64 * 1024;
 const MAX_REMOTE_DESCRIPTOR_BYTES = 64 * 1024;
 const PROBE_DEADLINE_MS = 15_000;
@@ -73,29 +73,6 @@ export function parseBackendProfileAddArguments(args) {
     return null;
   }
   return { profileId: positional[0], hostId };
-}
-
-/** Read one registered host from the app that owns the SSH host registry. */
-export async function lookupAppSshHost(hostId, { descriptor, fetchImpl } = {}) {
-  if (descriptor && !descriptor.capabilities?.includes(HOST_LOOKUP_CAPABILITY)) {
-    throw new AppControlClientError(
-      "client_capability_missing",
-      `Update the running Dure app; ${HOST_LOOKUP_CAPABILITY} is required.`,
-    );
-  }
-  const payload = await requestAppControl({
-    descriptor,
-    path: "/ssh/hosts/get",
-    body: { hostId },
-    fetchImpl,
-  });
-  if (payload.host?.id !== hostId) {
-    throw new AppControlClientError(
-      "client_response_invalid",
-      "The Dure app returned a different SSH host than the one requested.",
-    );
-  }
-  return payload.host;
 }
 
 /** Only keys the user already trusts, found the way the app finds them. */
@@ -162,13 +139,7 @@ function catalogSource(profiles, base = {}) {
 
 function assertDestinationAvailable(catalog, profile) {
   const existing = catalog.profiles.find((candidate) => candidate.id === profile.id);
-  if (
-    existing &&
-    (existing.transport.kind !== "ssh" ||
-      existing.transport.host !== profile.transport.host ||
-      existing.transport.port !== profile.transport.port ||
-      existing.transport.user !== profile.transport.user)
-  ) {
+  if (existing && !reachesSshDestination(existing.transport, profile.transport)) {
     fail("backend_profiles_add_profile_exists");
   }
   return existing;

@@ -1,8 +1,8 @@
+import { lookupAppSshHost } from "./app-control-client.mjs";
 import {
   addSshBackendProfile,
   backendProfileAddErrorReport,
   formatBackendProfileAddReport,
-  lookupAppSshHost,
   parseBackendProfileAddArguments,
 } from "./backend-profile-add.mjs";
 import { loadBackendProfilesWithDefault } from "./local-backend.mjs";
