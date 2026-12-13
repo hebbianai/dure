@@ -1,61 +1,67 @@
-/** A request's card, or what follows them all, by its distance from the top
- * edge of home's body. */
+/** This close to its top, home shows what comes in: less than a heading. */
+const NEAR_TOP = 40;
+
+/** A request's card, or a section below the requests, by its distance from the
+ * top edge of home's body. */
 interface Place {
-	/** The request's key; none for what follows the requests. */
-	readonly request?: string;
+	readonly name: string;
+	readonly request: boolean;
 	readonly begins: number;
 	readonly inView: boolean;
 }
 
-/** Where the Needs you cards stand, from the top, and where they end. The list
- * below them orders itself anew as agents work, so its rows are no places. */
+/** The places home can keep, from the top. The list orders itself anew as
+ * agents work, so its rows are none, but its start is one. */
 function placesIn(body: Element): Place[] {
 	const view = body.getBoundingClientRect();
-	const place = (element: Element, request?: string): Place => {
+	return [
+		...body.querySelectorAll<HTMLElement>(
+			"[data-request], .finished, .home__list",
+		),
+	].map((element) => {
 		const { top, bottom } = element.getBoundingClientRect();
+		const { request } = element.dataset;
 		return {
-			...(request === undefined ? {} : { request }),
+			name: request === undefined ? element.className : `request ${request}`,
+			request: request !== undefined,
 			begins: top - view.top,
 			inView: bottom > view.top && top < view.bottom,
 		};
-	};
-	const places = [
-		...body.querySelectorAll<HTMLElement>("[data-request]"),
-	].map((card) => place(card, card.dataset.request));
-	const last =
-		body.querySelector(".needs-you") ?? body.querySelector(".home__pull");
-	const rest = last?.nextElementSibling;
-	return rest ? [...places, place(rest)] : places;
+	});
 }
 
-/** Puts `body` back to where the person read: what they saw of the requests, or
- * of what follows them, keeps its place as cards above it come and go. */
+/** What the person reads: the place at the top edge, and those in view below. */
+function placesRead(places: readonly Place[]): Place[] {
+	let first = 0;
+	places.forEach(({ begins }, index) => {
+		if (begins <= 0) first = index;
+	});
+	return places.slice(first).filter(({ inView }) => inView);
+}
+
+/** Puts `body` back to where the person read: it keeps its place as cards above
+ * it come and go. */
 function restoreReading(
 	body: Element,
 	scrollTop: number,
-	before: readonly Place[],
+	read: readonly Place[],
 ): void {
 	body.scrollTop = scrollTop;
-	// At the top one sees what comes in.
-	if (scrollTop === 0) return;
-	const after = placesIn(body);
-	const shown = before.filter(
-		({ request, begins, inView }) =>
-			inView || (request === undefined && begins <= 0),
-	);
-	const kept = shown.find(({ request }) =>
-		after.some((place) => place.request === request),
-	);
-	const now = after.find(({ request }) => request === kept?.request);
-	if (kept && now) body.scrollTop += now.begins - kept.begins;
-	if (kept === shown[0]) return;
+	if (scrollTop < NEAR_TOP) return;
+	const after = new Map(placesIn(body).map((place) => [place.name, place]));
+	const kept = read.find(({ name }) => after.has(name));
+	if (kept)
+		body.scrollTop += (after.get(kept.name)?.begins ?? 0) - kept.begins;
+	// The rest of a card that stood above what they read may go.
+	const half = body.getBoundingClientRect().height / 2;
+	if (kept && (kept === read[0] || kept.begins < half)) return;
 	// The request they read is gone. One that came into its place is read from
 	// its first line.
-	const first = placesIn(body).find(({ inView }) => inView);
+	const [first] = placesRead(placesIn(body));
 	if (
-		first?.request !== undefined &&
+		first?.request &&
 		first.begins < 0 &&
-		!shown.some(({ request }) => request === first.request)
+		!read.some(({ name }) => name === first.name)
 	)
 		body.scrollTop += first.begins;
 }
@@ -65,9 +71,10 @@ export function preserveHomeScroll(
 	root: HTMLElement,
 	render: () => void,
 ): void {
-	const read = root.querySelector(".home__body");
-	const top = read?.scrollTop ?? 0;
-	const before = read && top > 0 ? placesIn(read) : [];
+	const previous = root.querySelector(".home__body");
+	const top = previous?.scrollTop ?? 0;
+	const read =
+		previous && top >= NEAR_TOP ? placesRead(placesIn(previous)) : [];
 	const left = root.querySelector(".tabs")?.scrollLeft ?? 0;
 	const group = root.querySelector<HTMLElement>(".home")?.dataset.group;
 	const menu = root.querySelector(".home-menu");
@@ -116,6 +123,6 @@ export function preserveHomeScroll(
 		body &&
 		root.querySelector<HTMLElement>(".home")?.dataset.group === group
 	)
-		restoreReading(body, top, before);
+		restoreReading(body, top, read);
 	if (tabs) tabs.scrollLeft = left;
 }

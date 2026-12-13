@@ -172,7 +172,8 @@ fn says_everything(method: &str, params: &Value, input: Option<&Value>) -> bool 
         FILE_APPROVAL => {
             input
                 .and_then(|input| input.get("changes"))
-                .is_some_and(Value::is_array)
+                .and_then(Value::as_array)
+                .is_some_and(|changes| !changes.is_empty())
                 && params.as_object().is_some_and(|fields| {
                     fields.iter().all(|(field, value)| {
                         value.is_null() || NOT_ASKED.contains(&field.as_str())

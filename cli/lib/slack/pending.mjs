@@ -70,7 +70,9 @@ export class SlackPendingRequests {
       if (!result.answer) return { response: { response_action: "errors", errors: result.errors } };
       answer = result.answer;
     } else {
-      if (action.action_id === "dure.pending.allow" && !canAllow(entry.presentation)) return {};
+      // The message in Slack may still be an earlier one that shows less.
+      const { failed, updating } = this.journal.data.outbound[entry.key];
+      if (action.action_id === "dure.pending.allow" && (failed || updating || !canAllow(entry.presentation))) return {};
       answer = { decision: action.action_id === "dure.pending.allow" ? "allow" : "deny" };
     }
     const sourceId = submission ? payload.view.id : action.action_ts;

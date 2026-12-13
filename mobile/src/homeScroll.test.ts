@@ -27,6 +27,7 @@ function home() {
 	const draw = (
 		requests: readonly [string, number][],
 		agents: readonly string[] = ["x", "y", "z"],
+		finished = 0,
 	) =>
 		preserveHomeScroll(document.body, () => {
 			let above = 0;
@@ -64,6 +65,7 @@ function home() {
 							),
 						]
 					: []),
+				...(finished ? [stack("home-cards finished", finished, [])] : []),
 				stack(
 					"home__list",
 					0,
@@ -137,6 +139,44 @@ describe("home's place across a render", () => {
 			draw(requests, ["z", "y", "x"]);
 			expect(body.scrollTop).toBe(500);
 		}
+	});
+
+	it("keeps the next request in its place when the last of the one above it goes", () => {
+		const { body, draw, place } = home();
+		const [z, a, b]: [string, number][] = [
+			["z", 900],
+			["a", 800],
+			["b", 1200],
+		];
+		draw([z, a, b]);
+		body.scrollTop = 40 + 900 + 800 - 10;
+		expect(place("b")).toBe(10);
+		draw([z, b]);
+		expect(place("b")).toBe(10);
+		// At the answers of "a", it is "a" one reads: "z" follows from its start.
+		draw([z, a, b]);
+		body.scrollTop = 40 + 900 + 800 - 400;
+		draw([z, b]);
+		expect(place("z")).toBe(0);
+	});
+
+	it("keeps the list in its place as finished work comes and goes above it", () => {
+		const { body, draw, place } = home();
+		draw([]);
+		body.scrollTop = 300;
+		expect(place("x")).toBe(-300);
+		draw([["a", 500]], undefined, 200);
+		expect(place("x")).toBe(-300);
+		draw([], undefined, 350);
+		expect(place("x")).toBe(-300);
+	});
+
+	it("shows what comes in when home stands just below its top", () => {
+		const { body, draw, place } = home();
+		draw([]);
+		body.scrollTop = 20;
+		draw([["new", 300]]);
+		expect(place("new")).toBe(20);
 	});
 
 	it("shows what comes in when home stands at its top", () => {

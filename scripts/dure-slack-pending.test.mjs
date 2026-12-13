@@ -215,6 +215,9 @@ test("a request says its reason, its place and its description, and a command on
 test("characters that are not drawn are written as codes, and emoji stay", async (t) => {
   const code = (point) => String.fromCodePoint(point);
   const hidden = [0x7, 0x9, 0xad, 0xa0, 0x61c, 0x200b, 0x200d, 0x2028, 0x202e, 0x2066, 0x2800, 0x3000, 0x3164, 0xfe0f, 0xfeff, 0xfffc, 0xe0041];
+  // A sign that is no emoji hides no joiner.
+  const sign = await fixture(t, permission({ presentation: { title: `${code(0xa9)}${code(0x200d)}${code(0xae)}`, whole: true } }));
+  assert.ok(sign.calls.writes[0].text.startsWith(`${code(0xa9)}\\u{200d}${code(0xae)}`));
   const emoji = `${code(0x26a0)}${code(0xfe0f)} ${code(0x1f469)}${code(0x200d)}${code(0x1f4bb)} ${code(0x1f44d)}${code(0x1f3fd)}`;
   const f = await fixture(t, permission({ presentation: { title: `a${hidden.map(code).join("b")}c ${emoji}`, whole: true } }));
   const { text } = f.calls.writes[0];
@@ -230,6 +233,46 @@ test("an open request is drawn from what the backend says of it now, and a settl
   f.state.pending = [];
   await f.bridge.tick((error) => { throw error; });
   assert.ok(f.calls.writes.at(-1).blocks.every((block) => block.type === "section" && !("expand" in block)));
+});
+
+test("an update that Slack did not take for now is sent again, and Allow waits for it", async (t) => {
+  const f = await fixture(t, permission({ toolName: "Bash", input: { command: "ls" }, presentation: { whole: true } }));
+  const write = f.slack.write;
+  const sent = () => f.calls.backend.filter((call) => call.operation === "agent_conversation.answer_pending").length;
+  f.state.pending[0].request.payload.input.command = "ls -a";
+  for (const error of [Object.assign(new Error("rate limit"), { code: "slack_rate_limited" }), new TypeError("fetch failed")]) {
+    f.slack.write = async () => { throw error; };
+    await f.bridge.tick(() => {});
+    f.bridge.interact(f.action("allow", "U2", "300.001"));
+    await f.bridge.tick(() => {});
+    assert.equal(sent(), 0, "the message in Slack still shows the earlier command");
+  }
+  f.slack.write = write;
+  await f.bridge.tick((error) => { throw error; });
+  assert.match(f.calls.writes.at(-1).text, /ls -a/);
+  f.bridge.interact(f.action("allow", "U2", "300.002"));
+  await f.bridge.tick((error) => { throw error; });
+  assert.equal(sent(), 1);
+});
+
+test("an update that Slack refuses is final, and Allow is not taken from what stands there", async (t) => {
+  const f = await fixture(t, permission({ toolName: "Bash", input: { command: "ls" }, presentation: { whole: true } }));
+  f.state.pending[0].request.payload.input.command = "ls -a";
+  let tries = 0;
+  f.slack.write = async () => { tries += 1; throw Object.assign(new Error("gone"), { code: "slack_message_not_found" }); };
+  await f.bridge.tick(() => {});
+  f.bridge.interact(f.action("allow"));
+  await f.bridge.tick(() => {});
+  assert.equal(tries, 1);
+  assert.equal(f.calls.backend.some((call) => call.operation === "agent_conversation.answer_pending"), false);
+});
+
+test("a plan says what approving it does, and a tool that is the title is named once", async (t) => {
+  const plan = await fixture(t, permission({ toolName: "ExitPlanMode", input: { plan: "# Plan" }, presentation: { whole: true } }));
+  assert.ok(plan.calls.writes[0].text.startsWith("Plan ready for review\n\nApprove the plan to let the agent start working.\n\n"));
+  assert.ok(!plan.calls.writes[0].text.includes("ExitPlanMode"));
+  const tool = await fixture(t, permission({ toolName: "Read", input: { file_path: "a" }, presentation: { whole: true } }));
+  assert.ok(tool.calls.writes[0].text.startsWith("Read\n\n{"));
 });
 
 test("a request of the chat has no answers once the agent works in its terminal", async (t) => {

@@ -22,7 +22,8 @@ const NOT_DRAWN = new RegExp(String.raw`(${EMOJI}(?:\u200d${EMOJI})*|[0-9#*]\ufe
 const drawn = (text) => text.replace(NOT_DRAWN, (found, emoji) => emoji ?? `\\u{${found.codePointAt(0).toString(16)}}`);
 
 function permissionText({ permission, toolName, input, plan }) {
-  const title = permission.title ?? (plan ? "Plan ready for review" : "Permission requested");
+  // The only title that Claude may give a plan is its tool's name.
+  const title = plan ? "Plan ready for review" : permission.title ?? "Permission requested";
   return drawn([title, plan || title === toolName ? undefined : toolName,
     plan ? "Approve the plan to let the agent start working." : undefined,
     permission.description, permission.blockedPath, permission.decisionReason,
