@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { AppControlClientError, requestAppControl } from "./app-control-client.mjs";
+import { APP_SSH_HOST_ADVICE } from "./app-ssh-hosts.mjs";
 import { validPingResult } from "./backend-profile-preflight.mjs";
 import {
   BACKEND_PROFILES_KIND,
@@ -93,6 +94,7 @@ export async function lookupAppSshHost(hostId, { descriptor, fetchImpl } = {}) {
     path: "/ssh/hosts/get",
     body: { hostId },
     fetchImpl,
+    advice: APP_SSH_HOST_ADVICE,
   });
   if (payload.host?.id !== hostId) {
     throw new AppControlClientError(

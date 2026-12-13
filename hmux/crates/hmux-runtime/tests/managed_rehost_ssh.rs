@@ -1253,6 +1253,7 @@ fn remote_waiting_fence(
                 conversation_identity: None,
                 expected_observation: None,
                 background_work: false,
+                scheduled_only: false,
                 startup_gate: None,
                 resolved_startup_gate: None,
                 turn_failure: None,

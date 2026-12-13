@@ -22,6 +22,9 @@ mod inbox_digest;
 #[path = "interaction_vertical_slice/inbox_selection.rs"]
 mod inbox_selection;
 
+#[path = "interaction_vertical_slice/inbox_unread_wake.rs"]
+mod inbox_unread_wake;
+
 use agent_orchestration::contract::{
     AnswerDecisionRequest, CompleteDispatchRequest, CreateRunRequest, DeliveryWakeState,
     DeliveryWakeTransition, DispatchContextReceipt, EventAcknowledgement, GetInteractionRequest,

@@ -522,7 +522,12 @@ describe("dure backend install", () => {
         },
       ],
     });
-    expect(formatBackendInstallReport(report)).toContain(`Not ready yet on ${HOST.id}`);
+    const text = formatBackendInstallReport(report);
+    expect(text).toContain(`Not ready yet on ${HOST.id}`);
+    // Signing a provider in on the host is the next step after any install.
+    expect(text.split("\n").at(-1)).toBe(
+      "To run agents there, sign a provider in on the host and register it: dure accounts help.",
+    );
     expect(profiles()).toEqual(["other", "vm-1"]);
     expect(readdirSync(temporaryRoot)).toEqual([]);
   });

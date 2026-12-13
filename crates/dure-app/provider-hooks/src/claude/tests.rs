@@ -332,6 +332,11 @@ fn background_work_snapshot_controls_completion() {
         );
         assert_eq!(report.background_work, background, "{label}");
         assert_eq!(
+            report.scheduled_only,
+            case["scheduledOnly"].as_bool().unwrap_or(false),
+            "{label}",
+        );
+        assert_eq!(
             report.attention == AgentRuntimeAttention::ApprovalRequired,
             case["attention"] == "approval_required",
             "{label}",

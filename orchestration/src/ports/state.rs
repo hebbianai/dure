@@ -755,7 +755,9 @@ impl StoreState {
         )?;
         // A read does not prove the recipient handled the Event: an
         // acknowledgement also reads the Events after its cursor. Only an
-        // acknowledged delivery no longer needs its wake.
+        // acknowledged delivery no longer needs its wake, or one whose wake
+        // waited for an earlier wake's read once a read returned its Event
+        // (`wake_held`).
         let unacknowledged =
             self.deliveries[delivery_index].receipt.state != DeliveryState::Acknowledged;
         let current = self.deliveries[delivery_index].receipt.wake.as_ref();
@@ -789,14 +791,11 @@ impl StoreState {
             ),
             // A queued wake proved that nothing was written, so an
             // unacknowledged delivery may claim it again once its target can
-            // take a prompt. A superseded one leaves the wake to the newer Message.
+            // take a prompt, as long as it is still held (`wake_held`): a
+            // superseded one leaves the wake to the newer Message.
             DeliveryWakeTransition::Claim
-                if current.is_some_and(|wake| {
-                    wake.state == DeliveryWakeState::Pending
-                        || (unacknowledged
-                            && wake.state == DeliveryWakeState::QueuedUntilNextTurn
-                            && !wake.superseded())
-                }) =>
+                if current.is_some_and(|wake| wake.state == DeliveryWakeState::Pending)
+                    || (unacknowledged && self.wake_held(delivery_index)) =>
             {
                 Some(DeliveryWakeReceipt {
                     state: DeliveryWakeState::Uncertain,

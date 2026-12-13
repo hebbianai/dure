@@ -420,6 +420,7 @@ fn create_managed_with_current_grammar(root: &Path, discovery: &Path, cwd: &Path
         conversation_identity: None,
         expected_observation: None,
         background_work: false,
+        scheduled_only: false,
         startup_gate: None,
         approval_request: None,
         turn_failure: None,

@@ -1,6 +1,6 @@
 ---
 name: dure
-description: Coordinate with other Dure agents through the `dure` CLI — see who is running, start another agent on a project or Space, schedule durable runs, read or send to a teammate's terminal, place and close client panes, claim the issue, branch and paths you work on and check for overlaps, see which worktrees hold the host's disk space and reclaim finished ones, and reach the orchestration contract for dispatched work. Use when working as part of a multi-agent Dure session, when asked to check for instructions, declare or check who works on what, hand work to another agent, run something on a schedule, or open work in a pane.
+description: Coordinate with other Dure agents through the `dure` CLI — see who is running, start another agent on a project or Space, schedule durable runs, read or send to a teammate's terminal, place and close client panes, claim the issue, branch and paths you work on and check for overlaps, see which worktrees hold the host's disk space and reclaim finished ones, add a server over SSH and set up a backend there, and reach the orchestration contract for dispatched work. Use when working as part of a multi-agent Dure session, when asked to check for instructions, declare or check who works on what, hand work to another agent, run something on a schedule, open work in a pane, or work on another server.
 ---
 
 # Dure CLI
@@ -17,6 +17,10 @@ account. The guide covers it. When the person has to act or would want to know
 now (a decision, a blocker, the end of long work), tell them with
 `dure notify "..."`; the guide says when not to. It also covers
 `dispatch.deadline.set` / `dispatch.deadline.get` for durable coordinator attention.
+To work on another server, add it yourself with `dure client host add`: it puts
+the server in the running Dure app's SSH host list and prints the host ID that
+`--host` takes (`dure backend install`, `dure profiles add`,
+`dure client project add`). The guide's "Add a server" covers it.
 
 Use the `dure` executable selected for this session for both the guide and later
 commands. If the session supplies an explicit CLI path, keep using that path;
