@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DownloadEvent } from "@tauri-apps/plugin-updater";
-import { setLang } from "@/lib/i18n";
+import { resolveText, setLang } from "@/lib/i18n";
 import {
 	checkForAppUpdates,
 	APP_UPDATE_SOURCE_REF,
@@ -65,6 +65,12 @@ function publish(version: string) {
 
 const resource = () => publish("0.2.5");
 
+/** The download progress as the card draws it. */
+function drawnProgress() {
+	const progress = updateNoticeSnapshot().notices[0].progress;
+	return progress && { ...progress, label: resolveText(progress.label) };
+}
+
 function deferred() {
 	let resolve!: () => void;
 	const promise = new Promise<void>((done) => {
@@ -80,7 +86,7 @@ describe("user-owned update stages", () => {
 			event?.({ event: "Started", data: { contentLength: 1000 } });
 			for (let index = 0; index < 1000; index++)
 				event?.({ event: "Progress", data: { chunkLength: 1 } });
-			expect(updateNoticeSnapshot().notices[0].progress).toEqual({
+			expect(drawnProgress()).toEqual({
 				label: "1000B of 1000B downloaded",
 				percent: 100,
 			});
@@ -91,6 +97,8 @@ describe("user-owned update stages", () => {
 		try {
 			await performUpdateNoticeAction(APP_UPDATE_SOURCE_REF);
 			expect(changed.mock.calls.length).toBeLessThan(110);
+			// A failed expectation inside download() would surface as a failed download.
+			expect(updateNoticeSnapshot().notices[0]?.phase).toBe("ready");
 		} finally {
 			stop();
 		}
@@ -126,19 +134,19 @@ describe("user-owned update stages", () => {
 		try {
 			event({ event: "Started", data: {} });
 			event({ event: "Progress", data: { chunkLength: 512 } });
-			expect(updateNoticeSnapshot().notices[0].progress).toEqual({
+			expect(drawnProgress()).toEqual({
 				label: "512B downloaded",
 			});
 			event({ event: "Started", data: { contentLength: 1024 } });
 			event({ event: "Progress", data: { chunkLength: 512 } });
-			expect(updateNoticeSnapshot().notices[0].progress).toEqual({
+			expect(drawnProgress()).toEqual({
 				label: "512B of 1KB downloaded",
 				percent: 50,
 			});
 			event({ event: "Finished" });
 			expect(updateNoticeSnapshot().notices[0]).toMatchObject({
 				phase: "running",
-				progress: { label: "Verifying download…" },
+				progress: { label: { key: "platform.updater.verifying" } },
 			});
 			expect(update.install).not.toHaveBeenCalled();
 		} finally {
@@ -147,7 +155,7 @@ describe("user-owned update stages", () => {
 		}
 		expect(updateNoticeSnapshot().notices[0]).toMatchObject({
 			phase: "ready",
-			primaryAction: { label: "Install and restart" },
+			primaryAction: { label: { key: "platform.updater.installRestart" } },
 		});
 		expect(updateNoticeSnapshot().notices[0].progress).toBeUndefined();
 	});
@@ -162,7 +170,7 @@ describe("user-owned update stages", () => {
 		await performUpdateNoticeAction(APP_UPDATE_SOURCE_REF);
 		expect(updateNoticeSnapshot().notices[0]).toMatchObject({
 			phase: "failed",
-			primaryAction: { label: "Download update" },
+			primaryAction: { label: { key: "platform.updater.download" } },
 			error: expect.stringContaining("invalid signature"),
 		});
 		expect(update.install).not.toHaveBeenCalled();
@@ -184,7 +192,7 @@ describe("user-owned update stages", () => {
 			expect(mocks.relaunch).not.toHaveBeenCalled();
 			expect(updateNoticeSnapshot().notices[0]).toMatchObject({
 				details: "0.2.4 → 0.2.5",
-				primaryAction: { label: "Install and restart" },
+				primaryAction: { label: { key: "platform.updater.installRestart" } },
 			});
 		},
 	);
@@ -218,7 +226,7 @@ describe("user-owned update stages", () => {
 		expect(mocks.relaunch).not.toHaveBeenCalled();
 		expect(updateNoticeSnapshot().notices[0]).toMatchObject({
 			phase: "failed",
-			primaryAction: { label: "Install and restart" },
+			primaryAction: { label: { key: "platform.updater.installRestart" } },
 		});
 		await performUpdateNoticeAction(APP_UPDATE_SOURCE_REF);
 		expect(update.download).toHaveBeenCalledOnce();
@@ -236,7 +244,7 @@ describe("user-owned update stages", () => {
 		await performUpdateNoticeAction(APP_UPDATE_SOURCE_REF);
 		expect(updateNoticeSnapshot().notices[0]).toMatchObject({
 			phase: "failed",
-			primaryAction: { label: "Restart Dure" },
+			primaryAction: { label: { key: "platform.updater.restart" } },
 		});
 		await performUpdateNoticeAction(APP_UPDATE_SOURCE_REF);
 		expect(update.download).toHaveBeenCalledOnce();
@@ -273,10 +281,13 @@ describe("the newest published release", () => {
 		expect(newest.download).toHaveBeenCalledOnce();
 		expect(updateNoticeSnapshot().notices[0]).toMatchObject({
 			revision: JSON.stringify(["0.2.4", "0.2.7"]),
-			description: "Dure 0.2.7 is ready.",
+			description: {
+				key: "platform.updater.versionReady",
+				vars: { version: "0.2.7" },
+			},
 			details: "0.2.4 → 0.2.7",
 			phase: "ready",
-			primaryAction: { label: "Install and restart" },
+			primaryAction: { label: { key: "platform.updater.installRestart" } },
 		});
 	});
 
@@ -294,7 +305,7 @@ describe("the newest published release", () => {
 		expect(updateNoticeSnapshot().notices[0]).toMatchObject({
 			details: "0.2.4 → 0.2.7",
 			phase: "ready",
-			primaryAction: { label: "Install and restart" },
+			primaryAction: { label: { key: "platform.updater.installRestart" } },
 		});
 	});
 
@@ -309,7 +320,7 @@ describe("the newest published release", () => {
 		expect(updateNoticeSnapshot().notices[0]).toMatchObject({
 			details: "0.2.4 → 0.2.7",
 			phase: "ready",
-			primaryAction: { label: "Download update" },
+			primaryAction: { label: { key: "platform.updater.download" } },
 		});
 	});
 
@@ -333,7 +344,7 @@ describe("the newest published release", () => {
 		expect(offered.download).toHaveBeenCalledOnce();
 		expect(updateNoticeSnapshot().notices[0]).toMatchObject({
 			phase: "ready",
-			primaryAction: { label: "Install and restart" },
+			primaryAction: { label: { key: "platform.updater.installRestart" } },
 		});
 	});
 
@@ -363,7 +374,7 @@ describe("the newest published release", () => {
 			expect(offered.close).not.toHaveBeenCalled();
 			expect(updateNoticeSnapshot().notices[0]).toMatchObject({
 				details: "0.2.4 → 0.2.5",
-				primaryAction: { label: "Install and restart" },
+				primaryAction: { label: { key: "platform.updater.installRestart" } },
 			});
 		} finally {
 			vi.useRealTimers();
