@@ -415,6 +415,61 @@ fn only_what_this_computer_hosts_is_tried_again_at_once() {
     assert_eq!(waits(&cove, 1), Waited::Over);
 }
 
+/// A host that takes what the person does is there: a watch that waits to try
+/// it again tries now, so that a message it took shows at once. Not one it
+/// refused or did not answer, nor a read mark, which the window sends by
+/// itself; and not another organization's.
+#[test]
+fn what_a_host_takes_from_the_person_ends_the_wait_of_its_watch() {
+    use super::super::test_host::listed;
+    let organization = Organization::new();
+    let general =
+        super::super::test_host::conversation(dure_team::conversation::ConversationKind::Channel);
+    let (host, _) = listed(&organization, &general);
+    let (_home, state) = state();
+    *lock(&state.device) = Some(Arc::new(device(&organization, &host)));
+    let told = Arc::default();
+    let watch = |organization: &OrgId| {
+        state
+            .subscribe(organization, "main", channel(&told, true), now())
+            .unwrap()
+            .1
+            .unwrap()
+    };
+    let (here, elsewhere) = (watch(organization.id()), watch(&org("org-cove")));
+    let waits = |shared: &Shared| shared.stop.wait(Duration::from_millis(1), true);
+    let replies = |uses, document| opens(uses, json!({ "frame": "reply", "document": document }));
+    let change = |command| state.change(organization.id(), command, None, None, 5);
+
+    // Away: the message is kept, and the watch waits on.
+    host.then(unreachable());
+    assert!(change(post(None, Vec::new())).is_err());
+    assert_eq!(waits(&here), Waited::Over);
+    // A read mark it takes.
+    host.then(replies(3, json!({ "reply": "done" })));
+    let mark = Command::MarkRead {
+        conversation: general.id.clone(),
+        seq: 1,
+    };
+    change(mark).unwrap();
+    assert_eq!(waits(&here), Waited::Over);
+    // A message it takes.
+    host.then(replies(
+        4,
+        json!({ "reply": "posted", "seq": 1, "notDelivered": [] }),
+    ));
+    change(post(None, Vec::new())).unwrap();
+    assert_eq!(waits(&here), Waited::Nudged);
+    assert_eq!(waits(&elsewhere), Waited::Over);
+
+    // What else a person does says itself whether the host took it.
+    for (took, waited) in [(true, Waited::Nudged), (false, Waited::Over)] {
+        let done = state.person_does(organization.id(), |_, _| Ok(took), |took| *took);
+        assert_eq!(done, Ok(took));
+        assert_eq!(waits(&here), waited);
+    }
+}
+
 #[test]
 fn only_the_channels_windows_reach_the_team_commands() {
     let build = include_str!("../../build.rs");

@@ -1103,15 +1103,59 @@ impl TeamState {
         Ok((token, shared))
     }
 
-    /// This computer's hub hosts `organizations` again: a watch of one that
-    /// waits to try its lost connection again tries now.
+    /// This computer's hub hosts `organizations` again.
     fn hosted_again(&self, organizations: &[String]) {
-        let watches = lock(&self.watches);
         for organization in organizations {
-            if let Some(shared) = watches.get(organization) {
-                shared.stop.nudge();
-            }
+            self.host_is_there(organization);
         }
+    }
+
+    /// The host of `organization` is there: its watch, when it waits to try a
+    /// lost connection again, tries now.
+    fn host_is_there(&self, organization: &str) {
+        if let Some(shared) = lock(&self.watches).get(organization) {
+            shared.stop.nudge();
+        }
+    }
+
+    /// Does what the person asked for in `organization`. Once its host `took`
+    /// it, the host is there ([`Self::host_is_there`]): its watch may wait up
+    /// to a minute and a half for one long away, and what the person wrote
+    /// would be nowhere on screen until then.
+    fn person_does<T>(
+        &self,
+        organization: &OrgId,
+        does: impl FnOnce(&Device, &Kept) -> Result<T, TeamError>,
+        took: impl FnOnce(&T) -> bool,
+    ) -> Result<T, TeamError> {
+        let _flight = self.take_off(organization)?;
+        let device = self.device()?;
+        let kept = device.kept(organization.as_str())?;
+        let done = does(&device, &kept)?;
+        if took(&done) {
+            self.host_is_there(organization.as_str());
+        }
+        Ok(done)
+    }
+
+    /// Makes `command` in `organization`, as [`send`] sends it. A read mark
+    /// is the window's own: it follows each time the watch comes back, and
+    /// would bring it back time and again where a host takes marks and cuts
+    /// every watch.
+    fn change(
+        &self,
+        organization: &OrgId,
+        command: Command,
+        thread: Option<u64>,
+        target: Option<&Target>,
+        now_ms: u64,
+    ) -> Result<TeamReplied, TeamError> {
+        let person = !matches!(command, Command::MarkRead { .. });
+        self.person_does(
+            organization,
+            |device, kept| send(device, kept, command, thread, target, now_ms),
+            |_| person,
+        )
     }
 
     /// A watch ended: it is let go, unless a newer one took its place.
@@ -1537,10 +1581,7 @@ async fn command<R: Runtime>(
     person_requires(&command).ok_or(TeamError::code(NOT_ALLOWED))?;
     let organization = organization_id(&organization)?;
     blocking(app, move |state| {
-        let _flight = state.take_off(&organization)?;
-        let device = state.device()?;
-        let kept = device.kept(organization.as_str())?;
-        send(&device, &kept, command, thread, target.as_ref(), now_ms())
+        state.change(&organization, command, thread, target.as_ref(), now_ms())
     })
     .await
 }
@@ -2124,17 +2165,20 @@ async fn try_again<R: Runtime>(
     let organization = organization_id(&organization)?;
     let client_id = ClientId::new(message).map_err(|_| TeamError::code(NOT_ALLOWED))?;
     blocking(app, move |state| {
-        let _flight = state.take_off(&organization)?;
-        let device = state.device()?;
-        let kept = device.kept(organization.as_str())?;
-        let replied = device
-            .client
-            .try_again(&kept, &client_id)
-            .map_err(|failed| standing(&device, &kept, failed))?;
-        Ok(replied.map(|replied| TeamReplied {
-            reply: replied.document,
-            key_use: replied.key_use.into(),
-        }))
+        state.person_does(
+            &organization,
+            |device, kept| {
+                let replied = device
+                    .client
+                    .try_again(kept, &client_id)
+                    .map_err(|failed| standing(device, kept, failed))?;
+                Ok(replied.map(|replied| TeamReplied {
+                    reply: replied.document,
+                    key_use: replied.key_use.into(),
+                }))
+            },
+            Option::is_some,
+        )
     })
     .await
 }
@@ -2160,18 +2204,22 @@ async fn take_down<R: Runtime>(
     let conversation =
         ResourceId::new(conversation).map_err(|_| TeamError::code(UNKNOWN_CONVERSATION))?;
     blocking(app, move |state| {
-        let _flight = state.take_off(&organization)?;
-        let device = state.device()?;
-        let kept = device.kept(organization.as_str())?;
-        let client_id = fresh_client_id().map_err(|error| TeamError::from(Failed::from(error)))?;
-        let replied = device
-            .client
-            .take_down(&kept, &conversation, seq, thread, &target, &client_id)
-            .map_err(|failed| standing(&device, &kept, failed))?;
-        Ok(TeamReplied {
-            reply: replied.document,
-            key_use: replied.key_use.into(),
-        })
+        state.person_does(
+            &organization,
+            |device, kept| {
+                let client_id =
+                    fresh_client_id().map_err(|error| TeamError::from(Failed::from(error)))?;
+                let replied = device
+                    .client
+                    .take_down(kept, &conversation, seq, thread, &target, &client_id)
+                    .map_err(|failed| standing(device, kept, failed))?;
+                Ok(TeamReplied {
+                    reply: replied.document,
+                    key_use: replied.key_use.into(),
+                })
+            },
+            |_| true,
+        )
     })
     .await
 }
@@ -2263,25 +2311,28 @@ async fn try_all_again<R: Runtime>(
     caller(&webview)?;
     let organization = organization_id(&organization)?;
     blocking(app, move |state| {
-        let _flight = state.take_off(&organization)?;
-        let device = state.device()?;
-        let kept = device.kept(organization.as_str())?;
-        let again = device
-            .client
-            .send_all_again(&kept, &except)
-            .map_err(|failed| standing(&device, &kept, failed))?;
-        Ok(TeamAgain {
-            answered: again.answered,
-            refused: again
-                .refused
-                .into_iter()
-                .map(|(message, document)| TeamRefusedAgain {
-                    message,
-                    refused: Failed::from(ClientError::Refused(document)).into(),
+        state.person_does(
+            &organization,
+            |device, kept| {
+                let again = device
+                    .client
+                    .send_all_again(kept, &except)
+                    .map_err(|failed| standing(device, kept, failed))?;
+                Ok(TeamAgain {
+                    answered: again.answered,
+                    refused: again
+                        .refused
+                        .into_iter()
+                        .map(|(message, document)| TeamRefusedAgain {
+                            message,
+                            refused: Failed::from(ClientError::Refused(document)).into(),
+                        })
+                        .collect(),
+                    unsent: again.unsent,
                 })
-                .collect(),
-            unsent: again.unsent,
-        })
+            },
+            |again| again.answered > 0,
+        )
     })
     .await
 }
