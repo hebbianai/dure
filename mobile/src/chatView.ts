@@ -41,6 +41,7 @@ import "./chatView.css";
 import { type AgentApprovalChoice, approvalShown, pendingApproval } from "@/lib/agents/approvalRequest";
 import { PROVIDER_TASK_STATUS } from "@/lib/agents/providerTaskStatus";
 import type { AgentRuntimeState } from "./agentRuntimeState";
+import { approvalUnshownLine } from "./approvalUnshown";
 import iconChevronRight from "./assets/icon-chevron-right.svg";
 import { type BackgroundWorkAnswer, backgroundWorkView } from "./backgroundWork";
 import {
@@ -553,7 +554,9 @@ export function createChatView(options: ChatViewOptions): ChatController {
         void answerApproval(pending.attentionId, choice));
       return button;
     });
-    approvalActions.replaceChildren(approvalTerminal, ...buttons);
+    // The line that says what the card leaves out is the way to the terminal.
+    const unshown = approvalUnshownLine(pending.request, options.openTerminal);
+    approvalActions.replaceChildren(unshown ?? approvalTerminal, ...buttons);
   };
 
   const paintAttention = () => {

@@ -105,6 +105,34 @@ export function parseAgentApprovalRequest(
 	};
 }
 
+/** The tools that change a file. Their summary is the file's path, and the
+ * change itself is not in it. */
+const FILE_CHANGING_TOOLS: ReadonlySet<string> = new Set([
+	"Edit",
+	"MultiEdit",
+	"NotebookEdit",
+	"Write",
+]);
+
+/** What a card that takes answers does not show of its request: the change to
+ * the file it names, or something else, such as what a fetched page is read
+ * for. */
+export type ApprovalUnshown = "file_change" | "other";
+
+/** What the card of `request` leaves to the terminal, which every surface
+ * says in one line so that a part is never shown as the whole request.
+ * Nothing for a whole request, and for one answered in the terminal, whose
+ * card leads there already. */
+export function approvalUnshown(
+	request: AgentApprovalRequest,
+): ApprovalUnshown | undefined {
+	if (request.whole || request.choices.length === 0) return undefined;
+	return request.summary !== undefined &&
+		FILE_CHANGING_TOOLS.has(request.toolName)
+		? "file_change"
+		: "other";
+}
+
 /** An approval a chat can show, and answer while it offers choices. */
 export interface PendingApproval {
 	readonly attentionId: string;

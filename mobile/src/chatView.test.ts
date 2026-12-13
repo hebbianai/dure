@@ -741,7 +741,7 @@ describe("the chat view", () => {
     const problem = container.querySelector<HTMLElement>(".chat__approval-problem");
     expect(problem?.hidden).toBe(false);
     expect(problem?.textContent).toBe(t("chat.approval.changed"));
-    container.querySelector<HTMLButtonElement>(".chat__approval-terminal")?.click();
+    container.querySelector<HTMLButtonElement>(".approval-unshown")?.click();
     expect(options.openTerminal).toHaveBeenCalled();
   });
 
