@@ -146,8 +146,11 @@ export function createTeamSpaceSource(calls: TeamSpaceCalls): TeamSpaceSource {
 		async turn(on) {
 			const stood = space?.link;
 			const outcome = await calls.turn(on);
-			// Taken, it stands so from now on, and the rest is read after it.
-			if (outcome.taken && space) says({ ...space, link: on });
+			// Turned off, and not saved.
+			const unsaved = !outcome.taken && outcome.notice.reason === "hosting.switch_off";
+			// Taken, or done without being saved, it stands so from now on, and
+			// the rest is read after it.
+			if ((outcome.taken || unsaved) && space) says({ ...space, link: on });
 			void changed();
 			if (outcome.taken) return outcome;
 			// Refused, it may stand otherwise than it shows; and as it was asked
@@ -161,8 +164,7 @@ export function createTeamSpaceSource(calls: TeamSpaceCalls): TeamSpaceSource {
 			// Only a reading does: news alone may be of an earlier turn. And only
 			// where it stood otherwise: an off asked for again, to have it saved,
 			// was off before.
-			const stands =
-				known && stood !== on && space?.link === on && outcome.notice.reason !== "hosting.switch_off";
+			const stands = known && stood !== on && space?.link === on && !unsaved;
 			return stands ? { taken: true } : outcome;
 		},
 	};

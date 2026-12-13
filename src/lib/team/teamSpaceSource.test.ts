@@ -201,6 +201,21 @@ describe("the team space's one answer", () => {
 		stop();
 	});
 
+	it("is off at once by a refusal that says so: an off that wasn't saved", async () => {
+		const { source, turn, says } = backend(ON);
+		const stop = source.start();
+		await settled();
+		const refused = { taken: false, notice: { reason: "hosting.switch_off" } } as never;
+		turn.mockImplementationOnce(async () => {
+			// No news of it came, and the hub can't say how it stands.
+			says(undefined);
+			return refused;
+		});
+		expect(await source.turn(false)).toEqual(refused);
+		expect(source.getSnapshot()).toEqual(OFF);
+		stop();
+	});
+
 	it("takes no refusal back for how it stood already", async () => {
 		// Off, and not saved: what is asked for again is to save it.
 		const { source, turn } = backend(OFF);
