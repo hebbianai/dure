@@ -4423,13 +4423,41 @@ async function cmdDoctor(opts) {
   }
 }
 
-const PROFILES_USAGE = "dure profiles <list|show|resolve|test> [ID] [--backend ID] [--json]\n       dure profiles add <ID> --host <APP_SSH_HOST_ID> [--json]";
+const PROFILES_USAGE = "dure profiles <list|show|resolve|test> [ID] [--backend ID] [--json]\n       dure profiles add <ID> --host <APP_SSH_HOST_ID> [--json]\n       dure profiles messages <ID> [on [--scope any] | off]";
 
 /** Backend setup: `profiles add` and `backend install` read the host from the connected app. */
 async function cmdBackendSetup(command, opts) {
   const commands = await import("./lib/backend-setup-command.mjs");
   const context = { fail, cliScriptPath: CLI_SCRIPT_PATH, loadServer, packageVersion: cliPackageVersion(CLI_SCRIPT_PATH) };
   return await commands[command](opts, context);
+}
+
+/** `dure profiles messages`: whether agents on a remote backend may message
+ * this computer's agents (#1799). */
+async function cmdProfileMessages(rest, loadBackendProfiles) {
+  const [{ runProfileMessages }, { runNotifyCommand }] = await Promise.all([
+    import("./lib/profile-messages-command.mjs"), import("./lib/notify-command.mjs")]);
+  const readLine = async (question) => {
+    const { createInterface } = await import("node:readline/promises");
+    const terminal = createInterface({ input: process.stdin, output: process.stdout });
+    try {
+      return await terminal.question(question);
+    } finally {
+      terminal.close();
+    }
+  };
+  try {
+    process.exitCode = await runProfileMessages(rest, {
+      backend: await appBackendContext(),
+      profiles: loadBackendProfiles().profiles,
+      readLine,
+      // The person learns it was turned on, through the Dure app on this
+      // computer when one runs.
+      notify: (message) => runNotifyCommand([message], { loadDescriptor: loadServer, stdout: () => {}, stderr: () => {} }),
+    });
+  } catch (error) {
+    fail(error instanceof Error ? error.message : String(error));
+  }
 }
 
 /** backend profile 조회 — 앱 레지스트리나 app daemon이 없어도 동작한다. */
@@ -4454,6 +4482,7 @@ async function cmdProfiles(opts) {
     return;
   }
   if (action === "add") return await cmdBackendSetup("runProfilesAddCommand", opts);
+  if (action === "messages") return await cmdProfileMessages(opts.rest.slice(1), loadBackendProfiles);
   if (!new Set(["list", "show", "resolve", "test"]).has(action)) {
     fail(`Usage: ${PROFILES_USAGE}`);
   }

@@ -326,8 +326,9 @@ fn clock() -> Result<i64, BackendDispatchError> {
     now_ms().map_err(|_| BackendDispatchError::from("backend_clock_invalid"))
 }
 
-/// 128 random bits as 32 lowercase hex digits.
-fn random_hex() -> Result<String, BackendDispatchError> {
+/// 128 random bits as 32 lowercase hex digits: an entry, epoch or consent
+/// ID.
+pub(crate) fn random_hex() -> Result<String, BackendDispatchError> {
     let mut bytes = [0_u8; 16];
     getrandom::fill(&mut bytes)
         .map_err(|_| BackendDispatchError::from("client_outbox_entropy_unavailable"))?;

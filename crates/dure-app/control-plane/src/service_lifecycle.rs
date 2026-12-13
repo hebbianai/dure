@@ -684,6 +684,7 @@ pub async fn prepare_with_agent_conversation_runtimes(
         pull_requests: crate::pull_requests::PullRequestService::on_path(),
         hmux_identity,
         projects_catalog_path,
+        home: options.home.clone(),
         store,
         credential_profiles,
         structured_runtimes,

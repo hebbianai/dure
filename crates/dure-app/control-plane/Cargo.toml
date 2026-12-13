@@ -15,6 +15,8 @@ chrono = { version = "0.4.42", default-features = false, features = ["std"] }
 chrono-tz = "0.10.4"
 dure-agent-transcripts = { path = "../agent-transcripts" }
 dure-app = { path = ".." }
+# Reading backend profiles and reaching a remote backend over one (#1799).
+dure-backend-client = { path = "../backend-client" }
 dure-git-checkout = { path = "../git-checkout" }
 dure-hub-protocol = { path = "../../dure-hub-protocol" }
 dure-provider-adapter = { path = "../provider-adapter" }
@@ -62,8 +64,14 @@ dure-relay = { path = "../../dure-relay" }
 dure-team-qa = { path = "../../dure-team-qa" }
 dure-hub-client = { path = "../../dure-hub-client" }
 dure-phone-hub = { path = "../phone-hub", features = ["test-support"] }
+dure-backend-client = { path = "../backend-client", features = ["test-support"] }
 tokio = { version = "1", features = ["test-util"] }
 sqlx = { version = "=0.9.1", default-features = false, features = ["runtime-tokio", "sqlite-bundled", "sqlite-unlock-notify"] }
+
+# Whether a backend connection's peer is the signed app (`caller_signature.rs`).
+[target.'cfg(target_os = "macos")'.dependencies]
+core-foundation = "0.10"
+security-framework = "3"
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 mach2 = "0.7"

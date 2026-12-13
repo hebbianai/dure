@@ -120,6 +120,8 @@ mod schedule_runtime;
 mod workflow_graph;
 use orchestration_invoke::invoke_orchestration;
 mod caller_agent_claim;
+mod caller_signature;
+mod client_link;
 mod client_outbox;
 mod service_lifecycle;
 mod session_chat_runtime;
@@ -387,6 +389,10 @@ struct BackendRequest {
     body: Value,
     #[serde(default)]
     connection: Option<BackendConnection>,
+    /// What this backend could tell about the process that sent the request,
+    /// from the connection, never from the request.
+    #[serde(skip)]
+    caller: caller_signature::CallerSignature,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -713,6 +719,9 @@ struct ServiceState {
     canonical_descriptor_path: PathBuf,
     hmux_identity: HmuxToolchainIdentity,
     projects_catalog_path: PathBuf,
+    /// The Dure home this backend serves: its backend profile catalog and
+    /// SSH references (`dure-backend-client`).
+    home: PathBuf,
     agent_providers: Arc<AgentProviderRegistry>,
     provider_runtime_integrations: Arc<dyn provider_extension::ProviderRuntimeIntegrationSource>,
     runtime_adapters: Arc<RuntimeAdapterRegistry>,
@@ -3941,6 +3950,12 @@ async fn dispatch_authorized(
                 .await
                 .map_err(agent_conversation_api_error)
         }
+        client_link::CONSENT_PUT | client_link::CONSENT_REMOVE | client_link::CONSENTS => {
+            boxed_operation(|| {
+                client_link::invoke(state, &request.operation, &request.body, request.caller)
+            })
+            .await
+        }
         client_outbox::SEND
         | client_outbox::STATUS
         | client_outbox::CLIENTS
@@ -4522,10 +4537,13 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UnixStream) -> io::
         if source.len() as u64 > MAX_REQUEST_BYTES || !source.ends_with(b"\n") {
             return Ok(());
         }
-        let request: BackendRequest = match serde_json::from_slice(&source) {
+        let mut request: BackendRequest = match serde_json::from_slice(&source) {
             Ok(request) => request,
             Err(_) => return Ok(()),
         };
+        if client_link::checks_caller(&request.operation) {
+            request.caller = caller_signature::of_peer(reader.get_ref().as_raw_fd());
+        }
         if request.operation == agent_conversation_api::SUBSCRIBE_OPERATION {
             return agent_conversation_api::handle_subscription(state, reader, request).await;
         }

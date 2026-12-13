@@ -2420,6 +2420,7 @@ fn dispatch_stop_request(
         },
         body,
         connection: None,
+        caller: Default::default(),
     }
 }
 
