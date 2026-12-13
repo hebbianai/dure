@@ -2195,11 +2195,13 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::pull_request_events::CREATE_AGENT_SPAWN_RECEIPTS_UPDATED_INDEX,
     crate::app_selected_accounts::CREATE_APP_SELECTED_ACCOUNTS,
     crate::agent_recovery_pin::ADD_PIN_CHOICE,
-    crate::client_outbox::CREATE_ENTRIES,
-    crate::client_outbox::CREATE_ENTRIES_CLIENT_INDEX,
-    crate::client_outbox::CREATE_CLIENTS,
-    crate::client_outbox::CREATE_CLIENTS_SEEN_INDEX,
-    crate::client_outbox::CREATE_META,
+    crate::client_outbox::CREATE_ALL[0],
+    crate::client_outbox::CREATE_ALL[1],
+    crate::client_outbox::CREATE_ALL[2],
+    crate::client_outbox::CREATE_ALL[3],
+    crate::client_outbox::CREATE_ALL[4],
+    crate::client_outbox::CREATE_ALL[5],
+    crate::client_outbox::CREATE_ALL[6],
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -3418,13 +3420,7 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                     metadata.migration,
                     67,
                     68,
-                    &[
-                        crate::client_outbox::CREATE_ENTRIES,
-                        crate::client_outbox::CREATE_ENTRIES_CLIENT_INDEX,
-                        crate::client_outbox::CREATE_CLIENTS,
-                        crate::client_outbox::CREATE_CLIENTS_SEEN_INDEX,
-                        crate::client_outbox::CREATE_META,
-                    ],
+                    &crate::client_outbox::CREATE_ALL,
                     "migrate_v67_to_v68",
                 )
                 .await?;

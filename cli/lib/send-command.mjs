@@ -121,8 +121,8 @@ Terminal receipts prove bytes were written to the PTY, not provider acceptance.
 --to-client, as the first option, leaves a plain-text message (up to 16 KiB) for an agent
 on a computer that uses this backend, named as on that computer (an Agent ID or a name). It waits in this
 backend until that computer reads it over the backend profile it holds and puts it in its
-agent's inbox. That computer takes messages only after the person turned them on for this
-host there; until then nothing is kept. The backend names the sending agent itself, from
+agent's inbox. No computer reads these messages yet, so for now the send is refused and
+nothing is kept. The backend names the sending agent itself, from
 the agent this command runs in, so it works only inside an agent of this backend. With
 several such computers, --client names one. Nothing is written to a terminal.
 A target whose dure ls ACTIVITY shows error:usage_limit or error:rate_limit

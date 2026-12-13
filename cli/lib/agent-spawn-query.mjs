@@ -212,6 +212,15 @@ export function validSpawnParentAgent(value) {
   return exactKeys(value, ["agentId"]) && isDureDomainIdV1(value.agentId);
 }
 
+/** The agent on a computer that started a Run over its backend profile
+ * (`client_outbox.v1`, #1799): that computer's outbox ID and its own Agent
+ * ID. A backend records it; nothing reads it yet. */
+export function validSpawnParentClient(value) {
+  return exactKeys(value, ["clientId", "agentId"]) &&
+    typeof value.clientId === "string" && /^[a-z0-9-]{16,64}$/.test(value.clientId) &&
+    isDureDomainIdV1(value.agentId);
+}
+
 /** A Run's recorded parent — an exact Session or an Agent — in the request
  * field the backend records it under. */
 export function spawnParentFields(parent) {
@@ -319,7 +328,7 @@ function validNormalizedRequest(value) {
   const interactionKeys = value?.interactionPreference === undefined
     ? []
     : ["interactionPreference"];
-  const recordedKeys = ["parent", "parentAgent", "sendDelivery", "agentNameSupplied"]
+  const recordedKeys = ["parent", "parentAgent", "parentClient", "sendDelivery", "agentNameSupplied"]
     .filter((key) => value?.[key] !== undefined);
   return (
     exactKeys(value, [
@@ -342,6 +351,7 @@ function validNormalizedRequest(value) {
     validRequestFields(value) &&
     (value.parent === undefined || validSpawnParent(value.parent)) &&
     (value.parentAgent === undefined || validSpawnParentAgent(value.parentAgent)) &&
+    (value.parentClient === undefined || validSpawnParentClient(value.parentClient)) &&
     validSendDelivery(value) &&
     validAgentNameSupplied(value) &&
     (value.interactionPreference === undefined ||
@@ -382,13 +392,14 @@ function validPreviewRequest(value) {
       ...conversationKeys,
       "promptDigest",
       ...setupKeys,
-      ...["model", "effort", "executionProfile", "parent", "parentAgent", "parentClaim", "sendDelivery",
+      ...["model", "effort", "executionProfile", "parent", "parentAgent", "parentClient", "parentClaim", "sendDelivery",
         "agentNameSupplied"].filter((key) => value[key] !== undefined),
     ]) &&
     (value.providerConversationRef === undefined ||
       isDureProviderConversationRefV1(value.providerConversationRef)) &&
     (value.parent === undefined || validSpawnParent(value.parent)) &&
     (value.parentAgent === undefined || validSpawnParentAgent(value.parentAgent)) &&
+    (value.parentClient === undefined || validSpawnParentClient(value.parentClient)) &&
     (value.parentClaim === undefined || validSpawnParentClaim(value.parentClaim)) &&
     validSendDelivery(value) &&
     validAgentNameSupplied(value) &&

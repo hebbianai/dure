@@ -67,6 +67,7 @@ fn spawn_draft(idempotency_key: &str) -> AgentSpawnPlanIntentDraftV1 {
             interaction_preference: None,
             parent: None,
             parent_agent: None,
+            parent_client: None,
             send_delivery: None,
             agent_name_supplied: false,
         },

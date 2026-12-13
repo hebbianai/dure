@@ -419,6 +419,7 @@ async fn seed_dispatch_stop_with_runtime(
             interaction_preference: None,
             parent: None,
             parent_agent: None,
+            parent_client: None,
             send_delivery: None,
             agent_name_supplied: false,
         },

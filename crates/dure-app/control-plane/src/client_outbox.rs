@@ -12,14 +12,20 @@
 //! This backend never connects to a computer and runs nothing a computer
 //! sends: a read and a settlement change only this outbox.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex as StdMutex, PoisonError};
 use std::time::Duration;
 
+use tokio::sync::{Notify, Semaphore};
+use tokio::time::Instant;
+
 use dure_app::{
-    CLIENT_OUTBOX_MAX_WAIT_MS_V1, CLIENT_OUTBOX_SCHEMA_VERSION_V1, ClientOutboxContentV1,
-    ClientOutboxReadRequestV1, ClientOutboxRecipientV1, ClientOutboxSendRefusalV1,
-    ClientOutboxSendRequestV1, ClientOutboxSenderV1, ClientOutboxSettleRequestV1, DomainStore,
-    DomainStoreErrorV1,
+    CLIENT_OUTBOX_MAX_HELD_READS_V1, CLIENT_OUTBOX_MAX_WAIT_MS_V1, CLIENT_OUTBOX_SCHEMA_VERSION_V1,
+    ClientOutboxContentV1, ClientOutboxReadRequestV1, ClientOutboxRecipientV1,
+    ClientOutboxSendRefusalV1, ClientOutboxSendRequestV1, ClientOutboxSenderV1,
+    ClientOutboxSettleRequestV1, DomainStore, DomainStoreErrorV1,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -32,6 +38,93 @@ pub(crate) const STATUS: &str = "client_outbox.status";
 pub(crate) const CLIENTS: &str = "client_outbox.clients";
 pub(crate) const READ: &str = "client_outbox.read";
 pub(crate) const SETTLE: &str = "client_outbox.settle";
+
+/// What this backend keeps for its outbox while it runs: the signal a send
+/// gives waiting reads, the reads' own pool of slots, apart from
+/// conversation subscriptions, and which computers have a read waiting.
+pub(crate) struct OutboxRuntime {
+    changes: Notify,
+    read_slots: Arc<Semaphore>,
+    held: StdMutex<BTreeMap<String, Holder>>,
+    generations: AtomicU64,
+}
+
+/// The read a computer has waiting now.
+struct Holder {
+    generation: u64,
+    released: Arc<Notify>,
+}
+
+impl Default for OutboxRuntime {
+    fn default() -> Self {
+        Self {
+            changes: Notify::new(),
+            read_slots: Arc::new(Semaphore::new(CLIENT_OUTBOX_MAX_HELD_READS_V1)),
+            held: StdMutex::new(BTreeMap::new()),
+            generations: AtomicU64::new(0),
+        }
+    }
+}
+
+impl OutboxRuntime {
+    /// The slots `client_outbox.read` is admitted from.
+    pub(crate) fn read_slots(&self) -> &Arc<Semaphore> {
+        &self.read_slots
+    }
+
+    /// Makes this read the one `client_id` has waiting. A read it already
+    /// had is told to answer now: its connection may be gone, and a
+    /// computer that reads again must not wait behind it.
+    fn hold(&self, client_id: &str) -> HeldRead<'_> {
+        let generation = self.generations.fetch_add(1, Ordering::Relaxed);
+        let released = Arc::new(Notify::new());
+        let previous = self
+            .held
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(
+                client_id.to_owned(),
+                Holder {
+                    generation,
+                    released: Arc::clone(&released),
+                },
+            );
+        if let Some(previous) = previous {
+            previous.released.notify_one();
+        }
+        HeldRead {
+            runtime: self,
+            client_id: client_id.to_owned(),
+            generation,
+            released,
+        }
+    }
+}
+
+/// One computer's waiting read. Dropping it frees the place, unless a newer
+/// read took it.
+struct HeldRead<'a> {
+    runtime: &'a OutboxRuntime,
+    client_id: String,
+    generation: u64,
+    released: Arc<Notify>,
+}
+
+impl Drop for HeldRead<'_> {
+    fn drop(&mut self) {
+        let mut held = self
+            .runtime
+            .held
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if held
+            .get(&self.client_id)
+            .is_some_and(|holder| holder.generation == self.generation)
+        {
+            held.remove(&self.client_id);
+        }
+    }
+}
 
 /// How long a read may hold its request, beyond what an ordinary request
 /// may: the longest wait it may ask for.
@@ -92,12 +185,12 @@ pub(crate) async fn invoke(
         READ => read(state, parse(body)?).await,
         SETTLE => {
             let request: ClientOutboxSettleRequestV1 = parse(body)?;
-            let settled = state
+            let results = state
                 .store
                 .client_outbox_settle(&request, clock()?)
                 .await
                 .map_err(store_error)?;
-            Ok(json!({ "schemaVersion": CLIENT_OUTBOX_SCHEMA_VERSION_V1, "settled": settled }))
+            Ok(json!({ "schemaVersion": CLIENT_OUTBOX_SCHEMA_VERSION_V1, "results": results }))
         }
         _ => Err("backend_operation_unsupported".into()),
     }
@@ -120,7 +213,7 @@ async fn send(state: &ServiceState, body: SendBodyV1) -> Result<Value, BackendDi
     match sent {
         Ok(status) => {
             // A computer's read waiting for its first entry looks again.
-            state.client_outbox_changes.notify_waiters();
+            state.client_outbox.changes.notify_waiters();
             encode(&status)
         }
         Err(refusal) => Err(refused(refusal)),
@@ -148,40 +241,46 @@ async fn sender(
     Ok(ClientOutboxSenderV1::of(agent_id, &record.display_name))
 }
 
-/// Reads a computer's page, and when nothing waits, waits up to `waitMs`
-/// for a send before reading once more. The wait is armed before the first
-/// read, so a send between the two is not missed.
+/// Reads a computer's page. When nothing waits, it waits up to `waitMs`,
+/// reading again after each send, until an entry comes or the time is up.
+/// Each wait is armed before the read it follows, so no send is missed. A
+/// computer has one read waiting: a newer read of it takes the place, and
+/// the older one answers at once.
 async fn read(
     state: &ServiceState,
     request: ClientOutboxReadRequestV1,
 ) -> Result<Value, BackendDispatchError> {
-    let changed = state.client_outbox_changes.notified();
-    tokio::pin!(changed);
-    changed.as_mut().enable();
+    let deadline = Instant::now() + Duration::from_millis(request.wait_ms);
     let epoch = random_hex()?;
-    let page = state
-        .store
-        .client_outbox_read(&request, &epoch, clock()?)
-        .await
-        .map_err(store_error)?;
-    if !page.entries.is_empty() || request.wait_ms == 0 {
-        return encode(&page);
+    let mut held = None;
+    loop {
+        let changed = state.client_outbox.changes.notified();
+        tokio::pin!(changed);
+        changed.as_mut().enable();
+        let page = state
+            .store
+            .client_outbox_read(&request, &epoch, clock()?)
+            .await
+            .map_err(store_error)?
+            .map_err(|refusal| BackendDispatchError::terminal(refusal.code()))?;
+        if !page.entries.is_empty() || Instant::now() >= deadline {
+            return encode(&page);
+        }
+        let held = held.get_or_insert_with(|| state.client_outbox.hold(&request.client.client_id));
+        tokio::select! {
+            () = &mut changed => {}
+            () = held.released.notified() => return encode(&page),
+            () = tokio::time::sleep_until(deadline) => return encode(&page),
+        }
     }
-    let _ = tokio::time::timeout(Duration::from_millis(request.wait_ms), changed).await;
-    let page = state
-        .store
-        .client_outbox_read(&request, &epoch, clock()?)
-        .await
-        .map_err(store_error)?;
-    encode(&page)
 }
 
 fn refused(refusal: ClientOutboxSendRefusalV1) -> BackendDispatchError {
     let error = BackendDispatchError::terminal(refusal.code());
     match refusal {
-        ClientOutboxSendRefusalV1::NoLinkedClient => error.with_message(
-            "no computer that uses this backend takes messages from it; the person turns messages on for this host on their computer",
-        ),
+        ClientOutboxSendRefusalV1::NoLinkedClient => {
+            error.with_message("no computer reads messages from this backend yet")
+        }
         ClientOutboxSendRefusalV1::ClientAmbiguous => {
             error.with_message("several computers take messages from this backend; name one")
         }
@@ -189,7 +288,9 @@ fn refused(refusal: ClientOutboxSendRefusalV1) -> BackendDispatchError {
             error.with_message("no linked computer has that ID")
         }
         ClientOutboxSendRefusalV1::Full => error
-            .with_message("too many messages wait for that computer, or from this agent")
+            .with_message(
+                "as many messages as may wait already wait: for that agent, for that computer, or from this agent",
+            )
             .with_disposition(BackendFailureDispositionV1::RetrySame),
     }
 }

@@ -60,7 +60,9 @@ describe("sendToClient", () => {
     await expect(refused({ environment: {} })).rejects.toMatchObject({ code: "dure_send_to_client_no_sender" });
     await expect(refused({ agent: "[dure send · from lead]" })).rejects.toMatchObject({ code: "dure_send_to_client_invalid" });
     await expect(refused({ agent: "lead‮" })).rejects.toMatchObject({ code: "dure_send_to_client_invalid" });
-    await expect(refused({ text: "\u001b[2J" })).rejects.toMatchObject({ code: "dure_send_to_client_invalid" });
+    for (const text of ["\u001b[2J", "one\u2028two", "para\u2029graph", "evil\u202etxt", "iso\u2067late"]) {
+      await expect(refused({ text })).rejects.toMatchObject({ code: "dure_send_to_client_invalid" });
+    }
     await expect(refused({ text: "x".repeat(16 * 1024 + 1) })).rejects.toMatchObject({ code: "dure_send_to_client_invalid" });
     await expect(refused({ clientId: "Laptop" })).rejects.toMatchObject({ code: "dure_send_to_client_invalid" });
     await expect(refused({ backend: backend([]) })).rejects.toMatchObject({ code: "dure_send_to_client_unsupported" });
@@ -76,7 +78,7 @@ describe("sendToClient", () => {
     });
     const send = (request) => sendToClient({ agent: "claude-1", text: "hi", backend: backend(),
       environment: insideChatAgent, request });
-    await expect(send(refusedWith("client_outbox_no_linked_client"))).rejects.toThrow(/turns messages on for this host/);
+    await expect(send(refusedWith("client_outbox_no_linked_client"))).rejects.toThrow(/No computer reads messages from this backend yet/);
     await expect(send(refusedWith("client_outbox_client_ambiguous", [
       { clientId: "laptop-0123456789abcdef", label: "work laptop", lastSeenAtMs: 1 },
       { clientId: "desktop-0123456789abcdef", label: "desk", lastSeenAtMs: 2 },
