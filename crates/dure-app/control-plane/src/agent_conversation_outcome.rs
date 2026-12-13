@@ -249,13 +249,13 @@ pub(crate) async fn observe_agent(state: &ServiceState, agent_id: &AgentIdV1) ->
             "errorCode": "agent_conversation_observation_unavailable",
         }))
     };
-    let page = match read_tail(state, &binding, OUTCOME_TAIL_ROWS).await {
+    let page = match read_tail(&state.store, &binding, OUTCOME_TAIL_ROWS).await {
         Ok(Some(page)) => page,
         // The conversation moved to another runtime since it was selected.
         Ok(None) => return None,
         Err(_) => return unavailable(),
     };
-    let Ok(latest) = latest_turn_completed(state, &page.binding).await else {
+    let Ok(latest) = latest_turn_completed(&state.store, &page.binding).await else {
         return unavailable();
     };
     Some(ConversationOutcome::from_page(&page).observation(&page.binding, latest))
@@ -308,12 +308,11 @@ fn starts_or_ends_turn(body: &AgentTimelineItemBodyV1) -> bool {
 /// The newest `limit` rows of the binding's conversation, or `None` when the
 /// conversation no longer belongs to this exact binding.
 pub(crate) async fn read_tail(
-    state: &ServiceState,
+    store: &SqliteDomainStore,
     binding: &AgentInteractionBindingV1,
     limit: usize,
 ) -> Result<Option<AgentTimelinePageV1>, DomainStoreErrorV1> {
-    let read = state
-        .store
+    let read = store
         .read_agent_timeline(&AgentTimelineReadRequestV1 {
             schema_version: 1,
             interaction_session_id: binding.interaction_session_id.clone(),
@@ -339,11 +338,10 @@ pub(crate) async fn read_tail(
 /// reader that compares two values sees each finished turn once however long
 /// the turn ran.
 pub(crate) async fn latest_turn_completed(
-    state: &ServiceState,
+    store: &SqliteDomainStore,
     binding: &AgentInteractionBindingV1,
 ) -> Result<Option<i64>, DomainStoreErrorV1> {
-    Ok(state
-        .store
+    Ok(store
         .latest_agent_turn_completed(&binding.interaction_session_id)
         .await?
         .filter(|cursor| cursor.epoch == binding.timeline_epoch)
