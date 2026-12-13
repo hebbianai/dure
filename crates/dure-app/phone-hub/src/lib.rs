@@ -19,6 +19,7 @@ pub mod agent_chat;
 mod agent_chat_request;
 pub mod agent_setting;
 pub mod alerts;
+mod allow;
 pub mod app_host;
 mod attach;
 pub mod attention;

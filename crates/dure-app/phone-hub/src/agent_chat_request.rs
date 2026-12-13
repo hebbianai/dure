@@ -6,7 +6,9 @@
 //! whether its text says everything it got and is drawn as it is written.
 
 use super::agent_chat::text_field;
+use super::allow::{Asked, takes_allow};
 use dure_hub_protocol::agent_chat::AgentChatPendingKind;
+use dure_hub_protocol::allow::{ALLOW_ONCE, AllowShown};
 use dure_provider_hooks::native_approval::{
     ClaudePermissionPrompt, claude_permission_prompt, is_drawn_as_written,
 };
@@ -24,17 +26,40 @@ pub(super) fn permission_for_phone(provider_id: &str, payload: &Value) -> AgentC
         presented_text(payload)
     };
     let passed_on = payload.pointer("/presentation/whole") == Some(&Value::Bool(true));
+    let shown = summary.as_deref().map(printable);
     let whole = passed_on
         && says_all
-        && summary.is_some()
+        && shown.is_some()
+        && shown == summary
         && tool_name.as_deref().is_none_or(is_drawn_as_written);
     AgentChatPendingKind::Permission {
         tool_name,
         display_name: said(payload, "displayName"),
-        summary,
+        summary: shown,
         whole,
         allow_scope: said(payload, "allowScope"),
     }
+}
+
+/// Whether the computer takes a phone's Allow for this request, read as it
+/// waits now. A phone that predates `AllowShown` showed only the tool's name,
+/// and a chat agent's card offers Allow only for a whole request.
+pub(super) fn takes_phone_allow(
+    provider_id: &str,
+    payload: &Value,
+    shown: Option<&AllowShown>,
+) -> bool {
+    let AgentChatPendingKind::Permission {
+        whole, allow_scope, ..
+    } = permission_for_phone(provider_id, payload)
+    else {
+        return false;
+    };
+    let asked = Asked {
+        whole,
+        scope: allow_scope.as_deref().unwrap_or(ALLOW_ONCE),
+    };
+    takes_allow(&asked, shown.filter(|shown| !shown.partial))
 }
 
 fn said(payload: &Value, field: &str) -> Option<String> {
@@ -96,6 +121,20 @@ fn presented_text(payload: &Value) -> (Option<String>, bool) {
 
 fn shows_whole(text: &str) -> bool {
     text.len() <= MAX_SUMMARY_BYTES && is_drawn_as_written(text)
+}
+
+/// A control character other than a line break or a tab as a blank, as a
+/// terminal agent's summary has it: a phone shows no text with one.
+fn printable(text: &str) -> String {
+    text.chars()
+        .map(|c| {
+            if c.is_control() && c != '\n' && c != '\t' {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect()
 }
 
 /// `input` with every line break and control character as its code.
@@ -232,6 +271,64 @@ mod tests {
         );
         assert!(!whole);
         assert!(text.is_some_and(|text| text.len() <= MAX_SUMMARY_BYTES && text.ends_with('…')));
+    }
+
+    /// A phone shows no text with a control character, so it crosses as a
+    /// blank, and the request is not whole.
+    #[test]
+    fn a_control_character_crosses_as_a_blank() {
+        let reason = json!({
+            "presentation": { "description": "Needs\r the \u{1b}[2Knetwork", "whole": true },
+            "input": { "command": "npm install" },
+        });
+        assert_eq!(
+            asked("codex", reason),
+            (Some("Needs  the  [2Knetwork\n\nnpm install".into()), false)
+        );
+        let confirm = json!({ "presentation": { "title": "Go on?\u{85}", "whole": true } });
+        assert_eq!(asked("pi", confirm), (Some("Go on? ".into()), false));
+    }
+
+    #[test]
+    fn a_phones_allow_is_taken_only_for_a_whole_request_it_showed() {
+        let once = |partial| AllowShown {
+            scope: ALLOW_ONCE.to_string(),
+            partial,
+        };
+        let turn = AllowShown {
+            scope: "turn".to_string(),
+            partial: false,
+        };
+        let bash = json!({ "toolName": "Bash", "input": { "command": "ls" }, "presentation": { "whole": true } });
+        assert!(takes_phone_allow("claude", &bash, Some(&once(false))));
+        // A phone that predates it showed only the tool's name.
+        assert!(!takes_phone_allow("claude", &bash, None));
+        assert!(!takes_phone_allow("claude", &bash, Some(&turn)));
+        // A chat agent's card offers Allow only for a whole request.
+        assert!(!takes_phone_allow("claude", &bash, Some(&once(true))));
+        let not_passed_on =
+            json!({ "toolName": "Bash", "input": { "command": "ls" }, "presentation": {} });
+        assert!(!takes_phone_allow(
+            "claude",
+            &not_passed_on,
+            Some(&once(false))
+        ));
+        let permissions = json!({
+            "presentation": { "description": "Network", "allowScope": "turn", "whole": true },
+            "input": { "network": true },
+        });
+        assert!(takes_phone_allow("codex", &permissions, Some(&turn)));
+        assert!(!takes_phone_allow(
+            "codex",
+            &permissions,
+            Some(&once(false))
+        ));
+        let opencode = json!({ "presentation": { "title": "bash", "description": "[\"ls\"]" } });
+        assert!(!takes_phone_allow(
+            "opencode",
+            &opencode,
+            Some(&once(false))
+        ));
     }
 
     #[test]

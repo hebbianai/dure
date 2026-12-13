@@ -329,7 +329,8 @@ export interface AgentChatActionAnswer {
 
 /** The phone's answer to a pending request. */
 type AgentChatAnswer =
-  | { kind: "permission"; allow: boolean }
+  /** `shown`: with Allow, how long it holds as the card named it (`dure_hub_protocol::allow`). */
+  | { kind: "permission"; allow: boolean; shown?: { scope: string } }
   | { kind: "question"; answers: Record<string, string> };
 
 /** A chat-owned agent, as the computer's `chat_sessions` entry names it. */

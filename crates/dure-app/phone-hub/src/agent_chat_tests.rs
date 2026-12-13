@@ -3,6 +3,7 @@ use crate::layout::{ChatAgent, LayoutState, SessionPlacement, SidebarLayout};
 use dure_hub_protocol::agent_chat::{
     AgentChatActionState, AgentChatTimelineOutcome, read_action, read_timeline, read_watch_event,
 };
+use dure_hub_protocol::allow::AllowShown;
 use dure_hub_protocol::watch::WatchSignal;
 use std::collections::BTreeMap;
 use std::sync::Mutex;
@@ -933,7 +934,10 @@ fn a_permission_is_answered_the_way_the_desktop_card_answers_it() {
     let result = answer(
         &chats(&backend),
         "request-1",
-        AgentChatAnswer::Permission { allow: false },
+        AgentChatAnswer::Permission {
+            allow: false,
+            shown: None,
+        },
     );
     assert_eq!(result.state, AgentChatActionState::Done, "{result:?}");
     let body = backend.body_of("agent_conversation.answer_pending");
@@ -941,6 +945,57 @@ fn a_permission_is_answered_the_way_the_desktop_card_answers_it() {
     assert_eq!(body["requestId"], "request-1");
     assert_eq!(body["clientMessageId"], "message-a");
     assert_eq!(body["idempotencyKey"], "phone-answer-answer-1");
+}
+
+/// The computer takes Allow only from a phone that showed the whole request:
+/// one that predates it showed only the tool's name, and reads why.
+#[test]
+fn a_permission_is_allowed_only_as_the_phone_showed_it() {
+    let backend = backend(true, |operation, body| match operation {
+        "agent_conversation.answer_pending" => answered(body),
+        other => panic!("unexpected {other}"),
+    });
+    let chats = chats(&backend);
+    let allow = |shown: Option<AllowShown>| {
+        answer(
+            &chats,
+            "request-1",
+            AgentChatAnswer::Permission { allow: true, shown },
+        )
+    };
+    for shown in [
+        None,
+        Some(AllowShown {
+            scope: "turn".to_string(),
+            partial: false,
+        }),
+    ] {
+        let refused = allow(shown);
+        assert_eq!(
+            refused.code,
+            Some(AgentChatRefusal::Rejected),
+            "{refused:?}"
+        );
+        assert_eq!(
+            refused.detail.as_deref(),
+            Some("Answer this on the computer.")
+        );
+    }
+    assert!(
+        !backend
+            .operations()
+            .iter()
+            .any(|operation| operation == "agent_conversation.answer_pending")
+    );
+    let allowed = allow(Some(AllowShown {
+        scope: "once".to_string(),
+        partial: false,
+    }));
+    assert_eq!(allowed.state, AgentChatActionState::Done, "{allowed:?}");
+    assert_eq!(
+        backend.body_of("agent_conversation.answer_pending")["answer"],
+        json!({"decision": "allow"})
+    );
 }
 
 #[test]
@@ -961,7 +1016,10 @@ fn a_question_is_answered_by_question_id() {
     let wrong_kind = answer(
         &chats,
         "request-2",
-        AgentChatAnswer::Permission { allow: true },
+        AgentChatAnswer::Permission {
+            allow: true,
+            shown: None,
+        },
     );
     assert_eq!(wrong_kind.code, Some(AgentChatRefusal::InvalidRequest));
     let answers = BTreeMap::from([("Which database?".to_string(), "SQLite".to_string())]);
@@ -979,7 +1037,10 @@ fn a_request_no_longer_pending_is_not_found() {
     let result = answer(
         &chats(&backend),
         "request-gone",
-        AgentChatAnswer::Permission { allow: true },
+        AgentChatAnswer::Permission {
+            allow: true,
+            shown: None,
+        },
     );
     assert_eq!(result.code, Some(AgentChatRefusal::RequestNotFound));
 }

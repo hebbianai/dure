@@ -1096,7 +1096,13 @@ mod tests {
                 agent_id: "agent-1".to_string(),
                 action_id: "answer-1".to_string(),
                 request_id: "request-1".to_string(),
-                answer: crate::agent_chat::AgentChatAnswer::Permission { allow: true },
+                answer: crate::agent_chat::AgentChatAnswer::Permission {
+                    allow: true,
+                    shown: Some(crate::allow::AllowShown {
+                        scope: "once".to_string(),
+                        partial: false,
+                    }),
+                },
             },
             HubRequest::AgentChatAnswerV1 {
                 box_id: "this-laptop".to_string(),
@@ -1146,7 +1152,18 @@ mod tests {
         let value = serde_json::to_value(&agent_chat_requests()[3]).expect("to value");
         assert_eq!(
             value["answer"],
-            serde_json::json!({ "kind": "permission", "allow": true })
+            serde_json::json!({ "kind": "permission", "allow": true, "shown": { "scope": "once" } })
+        );
+        // What a phone that predates `shown` sends.
+        let older: crate::agent_chat::AgentChatAnswer =
+            serde_json::from_value(serde_json::json!({ "kind": "permission", "allow": true }))
+                .expect("reads");
+        assert_eq!(
+            older,
+            crate::agent_chat::AgentChatAnswer::Permission {
+                allow: true,
+                shown: None,
+            }
         );
         let first = serde_json::to_value(HubRequest::AgentChatTimelineV1 {
             box_id: "b".to_string(),

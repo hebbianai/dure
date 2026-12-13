@@ -48,6 +48,7 @@
 //! also never lists a [`HubChatSession`], so the phone asks only a desktop that
 //! answers.
 
+use crate::allow::AllowShown;
 use crate::catalog::SessionPresentation;
 use crate::conversation::{
     ConversationError, read_versioned_as, serialized_len, truncate_on_char_boundary,
@@ -119,8 +120,14 @@ pub struct HubChatSession {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AgentChatAnswer {
-    /// Allow or deny the tool once, the two buttons of the desktop's card.
-    Permission { allow: bool },
+    /// Allow or deny the tool, the two buttons of the desktop's card. Allow
+    /// says what the phone showed; a computer takes it only with that, for a
+    /// request it sent whole (`crate::allow`).
+    Permission {
+        allow: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        shown: Option<AllowShown>,
+    },
     /// The answer to each question, by the question's id: the chosen labels
     /// joined with ", ", or the person's own words.
     Question { answers: BTreeMap<String, String> },

@@ -265,38 +265,42 @@ describe("the chat of a chat-owned agent", () => {
     }
   });
 
-  it("allows the request it shows, and reads the next one from its first line", async () => {
+  it("allows the request it shows, under the scope its card names", async () => {
     vi.useFakeTimers();
     try {
-      const request = (id: string) =>
-        ({ request_id: id, kind: "permission", tool_name: "Bash", display_name: null, summary: id, whole: true }) as const;
-      let pending = [request("request-1"), request("request-2")];
+      const request = (id: string, allow_scope?: string) =>
+        ({ request_id: id, kind: "permission", tool_name: "Bash", display_name: null, summary: id, whole: true, allow_scope }) as const;
+      let pending = [request("request-1"), request("request-2", "turn")];
       const { container, options } = open({
         fetch: vi.fn(async () => answer(timeline({ pending }))),
         act: vi.fn(async (): Promise<AgentChatActionAnswer> => {
-          pending = [request("request-2")];
+          pending = pending.slice(1);
           return { state: "done" };
         }),
       });
-      await vi.advanceTimersByTimeAsync(NEW_CARD_HOLD_MS);
-      const cards = container.querySelector<HTMLElement>(".agent-chat__cards")!;
-      cards.scrollTop = 90;
-      const allow = [...cards.querySelectorAll("button")].find(
-        (button) => button.textContent === t("agentChat.permission.allow"),
-      );
-      allow?.dispatchEvent(new Event("pointerdown"));
-      allow?.dispatchEvent(new MouseEvent("click", { detail: 1 }));
-      // The card drawn again while its answer is on the way keeps its place.
-      expect(cards.scrollTop).toBe(90);
-      await vi.advanceTimersByTimeAsync(100);
+      const press = async (label: string) => {
+        await vi.advanceTimersByTimeAsync(NEW_CARD_HOLD_MS);
+        const button = [...container.querySelectorAll("button")].find((each) => each.textContent === label);
+        button?.dispatchEvent(new Event("pointerdown"));
+        button?.dispatchEvent(new MouseEvent("click", { detail: 1 }));
+        await vi.advanceTimersByTimeAsync(100);
+      };
+      const cards = () => [...container.querySelectorAll<HTMLElement>(".agent-chat__card")];
+      await vi.advanceTimersByTimeAsync(0);
+      // The cards' place is kept by request (`requestCardsScroll.ts`).
+      expect(cards().map((card) => card.dataset.request)).toEqual(["request-1", "request-2"]);
+      await press(t("agentChat.permission.allow"));
       expect(options.act).toHaveBeenCalledWith({
         kind: "answer",
         actionId: "press-1",
         requestId: "request-1",
-        answer: { kind: "permission", allow: true },
+        answer: { kind: "permission", allow: true, shown: { scope: "once" } },
       });
-      expect(cards.querySelectorAll(".agent-chat__card")).toHaveLength(1);
-      expect(cards.scrollTop).toBe(0);
+      expect(cards().map((card) => card.dataset.request)).toEqual(["request-2"]);
+      await press(t("agentChat.permission.allowForTurn"));
+      expect(options.act).toHaveBeenLastCalledWith(
+        expect.objectContaining({ requestId: "request-2", answer: { kind: "permission", allow: true, shown: { scope: "turn" } } }),
+      );
     } finally {
       vi.useRealTimers();
     }

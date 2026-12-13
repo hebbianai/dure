@@ -1070,7 +1070,8 @@ mod tests {
     fn chat_action_input_reads_the_screens_shape() {
         let input: AgentChatActionInput = serde_json::from_value(serde_json::json!({
             "kind": "answer", "boxId": "box-1", "agentId": "agent-1", "actionId": "press-1",
-            "requestId": "request-1", "answer": {"kind": "permission", "allow": true},
+            "requestId": "request-1",
+            "answer": {"kind": "permission", "allow": true, "shown": {"scope": "turn"}},
         }))
         .expect("reads");
         let HubRequest::AgentChatAnswerV1 {
@@ -1080,7 +1081,16 @@ mod tests {
             panic!("an answer");
         };
         assert_eq!(request_id, "request-1");
-        assert_eq!(answer, AgentChatAnswer::Permission { allow: true });
+        assert_eq!(
+            answer,
+            AgentChatAnswer::Permission {
+                allow: true,
+                shown: Some(dure_hub_protocol::allow::AllowShown {
+                    scope: "turn".to_string(),
+                    partial: false,
+                }),
+            }
+        );
     }
 
     #[test]

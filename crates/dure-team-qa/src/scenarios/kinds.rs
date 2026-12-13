@@ -136,7 +136,10 @@ pub fn existing_kinds() -> Vec<HubRequest> {
             agent_id: id(),
             action_id: id(),
             request_id: id(),
-            answer: AgentChatAnswer::Permission { allow: true },
+            answer: AgentChatAnswer::Permission {
+                allow: true,
+                shown: None,
+            },
         },
         HubRequest::AgentChatWatchV1 {
             box_id: id(),

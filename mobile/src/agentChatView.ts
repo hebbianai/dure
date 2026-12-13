@@ -60,6 +60,7 @@ import type {
   WatchNotice,
 } from "./ipc";
 import { newActionId } from "./launch";
+import { keepReadingCards } from "./requestCardsScroll";
 import { createRequestPresses } from "./requestPress";
 
 export interface AgentChatViewOptions {
@@ -321,7 +322,8 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
           kind: "answer",
           actionId: actionId(),
           requestId: pending.request_id,
-          answer: { kind: "permission", allow },
+          // The computer takes Allow only with what the card showed.
+          answer: allow ? { kind: "permission", allow, shown: { scope } } : { kind: "permission", allow },
         });
       });
       actions.append(button);
@@ -399,28 +401,29 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
 
   const presses = createRequestPresses();
   let cardsDrawn = "";
-  let firstDrawn: string | undefined;
   const paintCards = () => {
     const pending = fallback ? [] : (timeline?.pending ?? []);
     const drawn = JSON.stringify([pending, answering]);
     if (drawn === cardsDrawn) return;
     cardsDrawn = drawn;
     presses.place(pending.map((request) => request.request_id));
-    const first = pending[0]?.request_id;
-    const place = first === firstDrawn ? cards.scrollTop : 0;
-    firstDrawn = first;
-    cards.replaceChildren(
-      ...pending.map((request) => {
-        if (request.kind === "permission") return permissionCard(request);
-        if (request.kind === "question") return questionCard(request);
-        const card = element("div", "agent-chat__card");
-        card.append(element("p", "agent-chat__card-title", t("agentChat.pending.elsewhere")));
-        return card;
-      }),
-    );
-    cards.hidden = pending.length === 0;
-    // Another request is read from its first line.
-    cards.scrollTop = place;
+    const cardFor = (request: AgentChatPending) => {
+      if (request.kind === "permission") return permissionCard(request);
+      if (request.kind === "question") return questionCard(request);
+      const card = element("div", "agent-chat__card");
+      card.append(element("p", "agent-chat__card-title", t("agentChat.pending.elsewhere")));
+      return card;
+    };
+    keepReadingCards(cards, () => {
+      cards.replaceChildren(
+        ...pending.map((request) => {
+          const card = cardFor(request);
+          card.dataset.request = request.request_id;
+          return card;
+        }),
+      );
+      cards.hidden = pending.length === 0;
+    });
     for (const id of drafts.keys()) {
       if (!pending.some((request) => request.request_id === id)) drafts.delete(id);
     }

@@ -30,6 +30,7 @@
 
 pub mod agent_chat;
 pub mod agent_setting;
+pub mod allow;
 pub mod background_work;
 pub mod catalog;
 pub mod conversation;
