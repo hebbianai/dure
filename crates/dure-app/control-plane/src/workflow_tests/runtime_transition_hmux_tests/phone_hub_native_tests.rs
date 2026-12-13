@@ -160,16 +160,28 @@ exec cat > "$typed"
     let attention_id = runtime()
         .attention_id
         .expect("the Host names the approval it projects");
-    let answered: HubAgentPromptResult = phone
-        .ask(HubRequest::AgentApprovalAnswerV1 {
-            box_id: entry.box_id.clone(),
-            workspace_id: entry.workspace_id.clone(),
-            session_id: entry.session_id.clone(),
-            expected_terminal_epoch: entry.terminal_epoch.clone(),
-            attention_id,
-            choice: "approve".into(),
-        })
+    let allow = |shown| HubRequest::AgentApprovalAnswerV1 {
+        box_id: entry.box_id.clone(),
+        workspace_id: entry.workspace_id.clone(),
+        session_id: entry.session_id.clone(),
+        expected_terminal_epoch: entry.terminal_epoch.clone(),
+        attention_id: attention_id.clone(),
+        choice: "approve".into(),
+        shown,
+    };
+    // An Allow under another scope than the request's is not typed.
+    let refused: HubAgentPromptResult = phone
+        .ask(allow(Some(dure_hub_protocol::allow::AllowShown {
+            scope: "turn".into(),
+            partial: false,
+        })))
         .await;
+    assert_eq!(
+        refused.code,
+        Some(dure_hub_protocol::conversation::ConversationRefusal::UnsupportedRuntime),
+        "{refused:?}"
+    );
+    let answered: HubAgentPromptResult = phone.ask(allow(None)).await;
     assert_eq!(
         answered.state,
         AgentPromptState::WrittenToPty,

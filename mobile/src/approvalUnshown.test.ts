@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { AgentApprovalRequest } from "@/lib/agents/approvalRequest";
-import { approvalUnshownLine } from "./approvalUnshown";
+import { allowShown, approvalUnshownLine } from "./approvalUnshown";
 import { t } from "./i18n";
 
 const answers = { choices: ["approve", "deny"], dialogName: "approve" } as const;
@@ -34,5 +34,16 @@ describe("the line of a card that does not show its whole request", () => {
 		]) {
 			expect(approvalUnshownLine(request, openTerminal)).toBeUndefined();
 		}
+	});
+});
+
+describe("what goes with an answer", () => {
+	it("says what the card said beside its Allow, and nothing with a Deny", () => {
+		const whole = { toolName: "Bash", summary: "npm test", ...answers, whole: true as const };
+		const write = { toolName: "Write", summary: "/tmp/a.ts", ...answers };
+		expect(allowShown(whole, "approve")).toEqual({ scope: "once" });
+		expect(allowShown(write, "approve")).toEqual({ scope: "once", partial: true });
+		expect(allowShown(whole, "approve_always")).toEqual({ scope: "always" });
+		expect(allowShown(write, "deny")).toBeUndefined();
 	});
 });

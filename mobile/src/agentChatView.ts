@@ -42,6 +42,7 @@ import {
   timelineFailure,
   toolStateKey,
 } from "./agentChat";
+import { parseAgentApprovalRequest } from "@/lib/agents/approvalRequest";
 import iconChevronLeft from "./assets/icon-chevron-left.svg";
 import type { CopyText } from "./chatCodeBlock";
 import { createChatFrame, type LogRow } from "./chatFrame";
@@ -49,16 +50,17 @@ import { messageRow } from "./chatMessageRow";
 import { element, glyph, loader, withMessageLang } from "./dom";
 import { createHubWatch } from "./hubWatch";
 import { t } from "./i18n";
+import type { AgentChatPending } from "./agentChatPendingWire";
 import type {
   AgentChatAction,
   AgentChatActionAnswer,
   AgentChatItem,
-  AgentChatPending,
   AgentChatTimeline,
   AgentChatTimelineAnswer,
   WatchNotice,
 } from "./ipc";
 import { newActionId } from "./launch";
+import { keepReadingCards } from "./requestCardsScroll";
 import { createRequestPresses } from "./requestPress";
 
 export interface AgentChatViewOptions {
@@ -145,6 +147,12 @@ function itemRow(item: AgentChatItem, copyText: CopyText): LogRow | undefined {
 function noticeText(notice: AgentChatNotice): string {
   return t(notice.key, notice.values);
 }
+
+/** What allowing a request is called, by how long it holds. */
+const ALLOW_LABELS: ReadonlyMap<string, string> = new Map([
+  ["once", "agentChat.permission.allow"],
+  ["turn", "agentChat.permission.allowForTurn"],
+]);
 
 export function createAgentChatView(options: AgentChatViewOptions): AgentChatController {
   const activeMs = options.activePollMs ?? AGENT_CHAT_ACTIVE_POLL_MS;
@@ -285,28 +293,43 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
 
   const permissionCard = (pending: AgentChatPending & { kind: "permission" }) => {
     const card = element("div", "agent-chat__card");
-    card.dataset.request = pending.request_id;
-    const name = pending.display_name?.trim() || pending.tool_name?.trim();
+    const name = pending.tool_name?.trim() || pending.display_name?.trim();
+    // Read as a terminal agent's request is: what it can't show is not whole.
+    const request = parseAgentApprovalRequest({
+      toolName: name || t("agentChat.permission.unnamed"),
+      summary: pending.summary ?? undefined,
+      choices: [],
+      whole: pending.whole,
+    });
+    const scope = pending.allow_scope ?? "once";
+    const allowLabel = ALLOW_LABELS.get(scope);
+    const allowable = request?.whole === true && request.summary !== undefined && allowLabel !== undefined;
     card.append(
       element(
         "p",
         "agent-chat__card-title",
-        name ? t("agentChat.permission.named", { tool: name }) : t("agentChat.permission.unnamed"),
+        name ? t("agentChat.permission.named", { tool: request?.toolName ?? name }) : t("agentChat.permission.unnamed"),
       ),
-      element("p", "agent-chat__card-hint", t("agentChat.permission.hint")),
     );
+    if (request?.summary) card.append(element("pre", "chat__approval-summary", request.summary));
+    if (!allowable) card.append(element("p", "agent-chat__card-hint", t("agentChat.permission.hint")));
     const actions = element("div", "agent-chat__card-actions");
-    const deny = element("button", "pair-button pair-button--outline", t("agentChat.permission.deny"));
-    deny.type = "button";
-    presses.wire(deny, pending.request_id, () => answering !== undefined, () => {
-      void answer(pending, {
-        kind: "answer",
-        actionId: actionId(),
-        requestId: pending.request_id,
-        answer: { kind: "permission", allow: false },
+    const choose = (allow: boolean, className: string, label: string) => {
+      const button = element("button", `pair-button ${className}`, label);
+      button.type = "button";
+      presses.wire(button, pending.request_id, () => answering !== undefined, () => {
+        void answer(pending, {
+          kind: "answer",
+          actionId: actionId(),
+          requestId: pending.request_id,
+          // The computer takes Allow only with what the card showed.
+          answer: allow ? { kind: "permission", allow, shown: { scope } } : { kind: "permission", allow },
+        });
       });
-    });
-    actions.append(deny);
+      actions.append(button);
+    };
+    choose(false, "pair-button--outline", t("agentChat.permission.deny"));
+    if (allowable) choose(true, "pair-button--solid", t(allowLabel));
     card.append(actions);
     return card;
   };
@@ -318,7 +341,6 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
     };
     drafts.set(pending.request_id, draft);
     const card = element("div", "agent-chat__card");
-    card.dataset.request = pending.request_id;
     const submit = element("button", "pair-button pair-button--solid", t("agentChat.question.submit"));
     submit.type = "button";
     const ready = () => questionAnswers(pending.questions, draft.selections, draft.others);
@@ -385,16 +407,23 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
     if (drawn === cardsDrawn) return;
     cardsDrawn = drawn;
     presses.place(pending.map((request) => request.request_id));
-    cards.replaceChildren(
-      ...pending.map((request) => {
-        if (request.kind === "permission") return permissionCard(request);
-        if (request.kind === "question") return questionCard(request);
-        const card = element("div", "agent-chat__card");
-        card.append(element("p", "agent-chat__card-title", t("agentChat.pending.elsewhere")));
-        return card;
-      }),
-    );
-    cards.hidden = pending.length === 0;
+    const cardFor = (request: AgentChatPending) => {
+      if (request.kind === "permission") return permissionCard(request);
+      if (request.kind === "question") return questionCard(request);
+      const card = element("div", "agent-chat__card");
+      card.append(element("p", "agent-chat__card-title", t("agentChat.pending.elsewhere")));
+      return card;
+    };
+    keepReadingCards(cards, () => {
+      cards.replaceChildren(
+        ...pending.map((request) => {
+          const card = cardFor(request);
+          card.dataset.request = request.request_id;
+          return card;
+        }),
+      );
+      cards.hidden = pending.length === 0;
+    });
     for (const id of drafts.keys()) {
       if (!pending.some((request) => request.request_id === id)) drafts.delete(id);
     }

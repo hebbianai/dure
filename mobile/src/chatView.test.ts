@@ -617,7 +617,7 @@ describe("the chat view", () => {
     card?.querySelector<HTMLButtonElement>(".chat__approval-action--primary")?.click();
     card?.querySelector<HTMLButtonElement>(".chat__approval-action--primary")?.click();
     expect(answerApproval).toHaveBeenCalledTimes(1);
-    expect(answerApproval).toHaveBeenCalledWith("attention-3", "approve", "terminal-1");
+    expect(answerApproval).toHaveBeenCalledWith("attention-3", "approve", "terminal-1", { scope: "once", partial: true });
     answers.shift()?.({ state: "written_to_pty", record_id: "r-9" });
     await vi.advanceTimersByTimeAsync(0);
     expect(container.querySelector<HTMLElement>(".chat__approval")?.hidden).toBe(true);
