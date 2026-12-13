@@ -53,7 +53,7 @@ updates:
   # a path-dependent workspace's Cargo.lock stale, so the "Dependabot Cargo
   # lockfiles" workflow re-resolves every Cargo.lock on its pull requests. The
   # public CI "Dependency advisories" job audits the shipped lockfiles among
-  # them.
+  # them, and the shipped npm trees above.
   - package-ecosystem: cargo
     directories:
       - /src-tauri

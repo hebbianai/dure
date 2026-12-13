@@ -14,6 +14,7 @@ import { usePaneActionPending } from "@/components/workspace/useNamedPaneAction"
 import { useWorkspaceRuntimeDesktopId } from "@/components/workspace/WorkspaceRuntimeContext";
 import { agentRowModel } from "@/lib/agents/agentRowModel";
 import { t } from "@/lib/i18n";
+import { cn } from "@/lib/utils";
 import { agentSessionWindowTarget } from "@/lib/workspace/window/agentSessionWindowTarget";
 import { openAgentSessionWindow } from "@/lib/workspace/window/windows";
 import type { Agent } from "@/types";
@@ -28,6 +29,10 @@ function useStatusCardPlacement(agent: Agent): AgentRowPlacement {
 		...(agent.branch ? { branch: agent.branch } : {}),
 	};
 }
+
+/** Buttons without a surface line up by their labels: they reach out of the
+ * card's inset by their own padding, where it has one. */
+const REACH_OUT = "-mx-2 @max-[150px]:mx-0";
 
 /** What an agent pane too small to read shows instead of its terminal or
  * conversation: the agent's row, a way to its large window, and how to get
@@ -69,9 +74,9 @@ export function AgentStatusCard({
 		: undefined;
 	const rehosting = usePaneActionPending(paneId, "rehost");
 	const usual = (
-		<div className="flex flex-col items-start gap-1 px-1">
+		<div className={cn("flex flex-col items-start gap-1", REACH_OUT)}>
 			{openLargeWindow && (
-				<Button variant="ghost" size="xs" onClick={openLargeWindow}>
+				<Button variant="ghost" size="xs" wrap onClick={openLargeWindow}>
 					<Expand />
 					{largeView
 						? t("terminal.largeView.bringToFront")
@@ -88,7 +93,7 @@ export function AgentStatusCard({
 	return (
 		<div
 			data-slot="agent-status-card"
-			className="flex h-full min-h-0 flex-col gap-2 overflow-y-auto p-2"
+			className="@container flex h-full min-h-0 flex-col gap-2 overflow-y-auto p-2"
 		>
 			{facts && (
 				<AgentRow
@@ -97,16 +102,25 @@ export function AgentStatusCard({
 					onSelect={openLargeWindow}
 				/>
 			)}
-			{rehosting && (
-				<StatusCardMessage text={t("workspace.rehost.progress")} />
-			)}
-			{/* Kept while it is refreshed: the message says why when that fails. */}
-			<div hidden={rehosting}>{message ? message(usual) : usual}</div>
-			{children && (
-				<div className="flex flex-wrap items-center gap-1 px-1 empty:hidden">
-					{children}
-				</div>
-			)}
+			{/* In line with the inside of the row. The narrowest cards give that
+			 * room to the words, so fewer of them break. */}
+			<div className="flex flex-col gap-2 px-3 @max-[150px]:px-0">
+				{rehosting && (
+					<StatusCardMessage text={t("workspace.rehost.progress")} />
+				)}
+				{/* Kept while it is refreshed: the message says why when that fails. */}
+				<div hidden={rehosting}>{message ? message(usual) : usual}</div>
+				{children && (
+					<div
+						className={cn(
+							"flex flex-wrap items-center gap-1 empty:hidden",
+							REACH_OUT,
+						)}
+					>
+						{children}
+					</div>
+				)}
+			</div>
 		</div>
 	);
 }

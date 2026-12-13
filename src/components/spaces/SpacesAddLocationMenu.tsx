@@ -158,6 +158,7 @@ export function SpacesAddLocationMenu({
         <AddRemoteProjectDialog
           hostId={remoteHostId}
           onClose={() => setRemoteHostId(null)}
+          onLeave={() => setRemoteHostId(null)}
         />
       )}
     </>

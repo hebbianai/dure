@@ -285,6 +285,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
 
   const permissionCard = (pending: AgentChatPending & { kind: "permission" }) => {
     const card = element("div", "agent-chat__card");
+    card.dataset.request = pending.request_id;
     const name = pending.display_name?.trim() || pending.tool_name?.trim();
     card.append(
       element(
@@ -317,6 +318,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
     };
     drafts.set(pending.request_id, draft);
     const card = element("div", "agent-chat__card");
+    card.dataset.request = pending.request_id;
     const submit = element("button", "pair-button pair-button--solid", t("agentChat.question.submit"));
     submit.type = "button";
     const ready = () => questionAnswers(pending.questions, draft.selections, draft.others);

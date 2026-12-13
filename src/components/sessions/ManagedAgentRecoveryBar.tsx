@@ -274,6 +274,7 @@ export function ManagedAgentRecoveryBar({
 					<Button
 						size="xs"
 						variant="outline"
+						wrap
 						title={
 							refreshConversationId
 								? t("workspace.refresh.description")
@@ -354,6 +355,7 @@ export function ManagedAgentRecoveryBar({
 							</div>
 							<Button
 								size="sm"
+								wrap
 								className="@max-[360px]/managed-recovery:self-end"
 								disabled={actionDisabled || !selectedConversationId}
 								onClick={() =>
@@ -380,6 +382,7 @@ export function ManagedAgentRecoveryBar({
 					{onOpenShell && (
 						<Button
 							size="sm"
+							wrap
 							variant="ghost"
 							disabled={actionDisabled}
 							onClick={() => {
@@ -395,6 +398,7 @@ export function ManagedAgentRecoveryBar({
 					)}
 					<Button
 						size="sm"
+						wrap
 						variant={hasExactConversationOption ? "secondary" : "default"}
 						disabled={actionDisabled}
 						onClick={() => void startFreshConversation()}
@@ -404,6 +408,7 @@ export function ManagedAgentRecoveryBar({
 					{storedConversationId && (
 						<Button
 							size="sm"
+							wrap
 							disabled={actionDisabled}
 							onClick={() => void recoverConversation(storedConversationId)}
 						>
@@ -415,9 +420,7 @@ export function ManagedAgentRecoveryBar({
 			</div>
 		</div>
 	);
-	return placement === "card" ? (
-		<div className="px-3">{choice}</div>
-	) : (
-		<DockedSessionMessage>{choice}</DockedSessionMessage>
-	);
+	// A status card has its own inset.
+	if (placement === "card") return choice;
+	return <DockedSessionMessage>{choice}</DockedSessionMessage>;
 }

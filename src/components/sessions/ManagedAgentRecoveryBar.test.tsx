@@ -747,6 +747,9 @@ describe("ManagedAgentRecoveryBar", () => {
 			expect(
 				screen.getAllByRole("button").map((button) => button.textContent?.trim()),
 			).toEqual([t("common.refresh")]);
+			expect(screen.getByRole("button").className).toContain(
+				"whitespace-normal",
+			);
 			// Input is not dead on the strength of a failed census: Ctrl+C must
 			// keep interrupting the provider instead of opening a shell.
 			expect(onAvailabilityChange).toHaveBeenLastCalledWith(true, false);
@@ -1147,6 +1150,33 @@ describe("ManagedAgentRecoveryBar", () => {
 				"agent:agent-1",
 			),
 		);
+	});
+
+	it.each([
+		["the stored conversation", agent.conversationId],
+		["a conversation to pick", undefined],
+	])("lets the label of every button wrap with %s", async (_, conversationId) => {
+		useStore.setState({ agents: [{ ...agent, conversationId }] });
+		mocks.listConversations.mockResolvedValue([
+			{ id: "conversation-1", title: "Recovered conversation", mtime: 1 },
+		]);
+		render(
+			<ManagedAgentRecoveryBar
+				agentId={agent.id}
+				panelId="agent:agent-1"
+				binding={binding}
+				onOpenShell={vi.fn()}
+				onAvailabilityChange={vi.fn()}
+			/>,
+		);
+		await screen.findByRole("button", {
+			name: t("sessions.recovery.resumeExactConversation"),
+		});
+		const buttons = screen.getAllByRole("button");
+		expect(buttons).toHaveLength(3);
+		for (const button of buttons) {
+			expect(button.className).toContain("whitespace-normal");
+		}
 	});
 
 	it("starts a fresh conversation when no exact conversation can be recovered", async () => {

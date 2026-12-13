@@ -1939,6 +1939,10 @@ mod tests {
             "agent_runtime.stop",
             "agent_runtime.remove",
             "agent_runtime.transition",
+            // Resume after a failed Resume, and the resource monitor's cleanup.
+            "agent_runtime.hibernate",
+            "agent_runtime.wake",
+            "agent_runtime.idle.inspect",
         ] {
             assert_eq!(operation_capability(operation), Some(operation));
         }

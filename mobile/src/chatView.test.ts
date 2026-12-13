@@ -606,7 +606,7 @@ describe("the chat view", () => {
     });
     controller?.observe(asking);
     const card = container.querySelector<HTMLElement>(".chat__approval");
-    expect(card?.hidden).toBe(false);
+    expect([card?.hidden, card?.dataset.request]).toEqual([false, expect.stringContaining("attention-3")]);
     expect(card?.querySelector(".chat__approval-summary")?.textContent).toBe("cargo test");
     expect(container.querySelector<HTMLElement>(".chat__attention")?.hidden).toBe(true);
     const labels = [...(card?.querySelectorAll(".chat__approval-action") ?? [])].map((button) => button.textContent);
@@ -741,7 +741,7 @@ describe("the chat view", () => {
     const problem = container.querySelector<HTMLElement>(".chat__approval-problem");
     expect(problem?.hidden).toBe(false);
     expect(problem?.textContent).toBe(t("chat.approval.changed"));
-    container.querySelector<HTMLButtonElement>(".chat__approval-terminal")?.click();
+    container.querySelector<HTMLButtonElement>(".approval-unshown")?.click();
     expect(options.openTerminal).toHaveBeenCalled();
   });
 
