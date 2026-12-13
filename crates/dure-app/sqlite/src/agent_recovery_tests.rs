@@ -2323,6 +2323,8 @@ mod native {
             .await
             .unwrap();
         assert_eq!(attempt.target(), None);
+        // No login is left; the list does name the Agent's own.
+        assert_eq!(attempt.held(), None);
         assert_eq!(attempt.stopped(), Some(&AgentRecoveryStopV1::Exhausted));
         // The attempt still names the account as the Agent's selection does.
         assert_eq!(
