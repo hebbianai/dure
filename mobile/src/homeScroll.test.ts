@@ -98,6 +98,10 @@ describe("home's place across a render", () => {
 			["d", 1000],
 		]);
 		expect(place("c")).toBe(0);
+		// And the list, when no request is left.
+		body.scrollTop = 300;
+		draw([]);
+		expect(place("x")).toBe(0);
 	});
 
 	it("shows the next request whole when the one above it is answered", () => {
