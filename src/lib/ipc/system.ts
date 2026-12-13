@@ -441,9 +441,6 @@ export interface RemoteLoginPosture {
 export const remoteLoginPosture = () =>
 	invoke<RemoteLoginPosture>("remote_login_posture");
 
-/** 시스템 설정의 공유 창을 연다. 앱이 켜 주지는 않는다. */
-export const openSharingSettings = () => invoke<void>("open_sharing_settings");
-
 // ── 폰 허브 ────────────────────────────────────────────────────────────
 //
 // SSH 페어링(위)과 다른 경로다. 이쪽은 앱이 직접 리스너를 띄우므로 사용자가

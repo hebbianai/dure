@@ -29,9 +29,7 @@ use serde::Serialize;
 use tauri::ipc::Channel;
 use tauri::plugin::{Builder, TauriPlugin};
 use tauri::webview::PageLoadEvent;
-use tauri::{AppHandle, Manager, RunEvent, Runtime, Url, Webview, WindowEvent};
-
-use crate::full_window::FullWindows;
+use tauri::{AppHandle, Manager, RunEvent, Runtime, Webview, WindowEvent};
 
 use super::client::{ClientError, DeviceClient, Failed, Silence};
 use super::keystore::{Class, Keystore};
@@ -997,29 +995,7 @@ impl Device {
 /// by label pattern; a page that may create windows can choose such a label,
 /// so the window must also be one Rust opened as a full window.
 pub(crate) fn caller<R: Runtime>(webview: &Webview<R>) -> Result<String, TeamError> {
-    let label = webview.label();
-    let url = webview.url().map_err(|_| TeamError::code(NOT_ALLOWED))?;
-    let full_window = webview
-        .try_state::<FullWindows>()
-        .is_some_and(|windows| windows.admits(label));
-    // Where this build's development server is (`pnpm app:dev` gives each
-    // checkout its own port). A release build has no pages there.
-    let config = webview.app_handle().config();
-    let development = config.build.dev_url.as_ref().filter(|_| cfg!(debug_assertions));
-    if full_window && local_page(&url, development) {
-        Ok(label.to_owned())
-    } else {
-        Err(TeamError::code(NOT_ALLOWED))
-    }
-}
-
-/// The app's own page: never a site a window was led to.
-fn local_page(url: &Url, development: Option<&Url>) -> bool {
-    match (url.scheme(), url.host_str()) {
-        ("tauri", Some("localhost")) => true,
-        ("http" | "https", Some("tauri.localhost")) => true,
-        _ => development.is_some_and(|server| server.origin() == url.origin()),
-    }
+    crate::full_window::caller(webview).ok_or_else(|| TeamError::code(NOT_ALLOWED))
 }
 
 /// A window's command, read as the core reads one and written out again:
