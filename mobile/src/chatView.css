@@ -303,22 +303,16 @@
   border-radius: 12px;
 }
 
+/* As tall as the chat's other small presses (a queued message's Edit and
+   Cancel, Retry), so the chip is pressed where it is drawn. */
 .chat__background-summary {
-  position: relative;
   display: flex;
   align-items: center;
   gap: 8px;
-  min-height: 28px;
+  min-height: 32px;
   padding: 0 12px 0 8px;
   cursor: pointer;
   list-style: none;
-}
-
-/* Drawn small, pressed like a row: the press reaches a finger's height. */
-.chat__background-summary::before {
-  content: "";
-  position: absolute;
-  inset: -8px 0;
 }
 
 .chat__background-chevron {
@@ -343,9 +337,9 @@
 .chat__background-rows {
   /* The open panel takes at most about 40% of what the screen shows (the
      keyboard's share left out): its summary line, this margin and the
-     panel's foot are the 40px. More rows scroll here, so the conversation's
+     panel's foot are the 44px. More rows scroll here, so the conversation's
      latest line stays in view above it. */
-  max-height: calc(var(--app-viewport-height, 100dvh) * 0.4 - 40px);
+  max-height: calc(var(--app-viewport-height, 100dvh) * 0.4 - 44px);
   overflow-y: auto;
   margin: 6px 0 0;
   padding: 0 12px 0 8px;

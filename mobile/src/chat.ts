@@ -448,17 +448,14 @@ export function sendsNow(admission: PromptAdmission, queued: boolean): boolean {
 }
 
 /**
- * A message sent now would wait on the phone until the agent is free: it
- * works and takes no prompt during its turn, it asks something in its
- * terminal, or it is still starting. The composer says so only while this
- * holds (#1749). An idle agent, one that takes a prompt during its turn, one
- * that exited and one the phone has heard nothing from give it no line.
+ * A message sent now would wait on the phone until the agent is free: the
+ * chat would hold it (`admission` is `later`) while the agent works, asks
+ * something in its terminal or is still starting. The composer says so only
+ * while this holds (#1749). A held message to an agent that exited or one the
+ * phone has heard nothing from waits for no "free", so it gives no line.
  */
-export function sendWaits(
-  runtime: AgentRuntimeState | undefined,
-  { whileWorking }: { readonly whileWorking: boolean },
-): boolean {
+export function sendWaits(runtime: AgentRuntimeState | undefined, admission: PromptAdmission): boolean {
+  if (admission !== "later") return false;
   const readiness = agentReadiness(runtime);
-  if (readiness === "attention" || readiness === "starting") return true;
-  return readiness === "working" && promptAdmission(runtime, { whileWorking, unseen: false }) === "later";
+  return readiness === "working" || readiness === "attention" || readiness === "starting";
 }

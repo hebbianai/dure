@@ -496,6 +496,21 @@ describe("the chat view", () => {
       expect(document.getElementById(described)?.textContent).toBe("");
     });
 
+    /** The next message waits on the phone until the agent takes up the first. */
+    it("says a message would wait once one sent during the turn is not in the transcript yet", async () => {
+      const { options, container } = open({ promptWhileWorking: true });
+      controller?.setVisible(true);
+      await flush();
+      controller?.observe(working());
+      type(container, "Also lint");
+      await flush();
+      expect(options.send).toHaveBeenCalledTimes(1);
+      expect(sendLabel(container)).toBe(t("chat.composer.queue"));
+      const hint = container.querySelector<HTMLElement>(".chat__hint");
+      expect(hint?.hidden).toBe(false);
+      expect(hint?.textContent).toBe(t("chat.composer.waits"));
+    });
+
     /** The Host admits during a turn only on the program's own word that it works. */
     it("holds a prompt until the program reports it works", async () => {
       const { options, container } = open({ promptWhileWorking: true });

@@ -575,7 +575,7 @@ export function createChatView(options: ChatViewOptions): ChatController {
     const text = !note ? "" : note.kind === "problem" ? problemText(note.problem) : returnedText(note.reason);
     composerNote.hidden = text === "";
     composerNote.textContent = text;
-    const waits = text === "" && !queued && sendWaits(runtime, { whileWorking: options.promptWhileWorking === true });
+    const waits = text === "" && !queued && sendWaits(runtime, admission());
     frame.showHint(waits ? t("chat.composer.waits") : undefined);
   };
 

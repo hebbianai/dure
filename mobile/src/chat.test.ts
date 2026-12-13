@@ -224,31 +224,36 @@ describe("promptAdmission", () => {
 
 describe("sendWaits", () => {
   const working = runtime({ activity: "working", programStatus: "working" });
-  const holds = { whileWorking: false };
-  const takes = { whileWorking: true };
+  /** As the chat routes a message now. */
+  const waits = (state: AgentRuntimeState | undefined, whileWorking: boolean, unseen = false) =>
+    sendWaits(state, promptAdmission(state, { whileWorking, unseen }));
 
   it("says nothing while a message sent now goes at once", () => {
-    expect(sendWaits(runtime(), holds)).toBe(false);
-    expect(sendWaits(working, takes)).toBe(false);
+    expect(waits(runtime(), false)).toBe(false);
+    expect(waits(working, true)).toBe(false);
     // Background work an ended turn left running is no turn.
-    expect(sendWaits(runtime({ activity: "working", backgroundWork: true }), holds)).toBe(false);
+    expect(waits(runtime({ activity: "working", backgroundWork: true }), false)).toBe(false);
   });
 
   it("waits while the agent works and takes no prompt during its turn", () => {
-    expect(sendWaits(working, holds)).toBe(true);
+    expect(waits(working, false)).toBe(true);
     // The Host takes one during a turn only on the program's own word.
-    expect(sendWaits(runtime({ activity: "working", programStatus: "blocked" }), takes)).toBe(true);
+    expect(waits(runtime({ activity: "working", programStatus: "blocked" }), true)).toBe(true);
+  });
+
+  it("waits during a turn behind a message sent in it that the transcript does not show yet", () => {
+    expect(waits(working, true, true)).toBe(true);
   });
 
   it("waits while the agent asks in its terminal or is still starting", () => {
-    expect(sendWaits(runtime({ attention: "approval_required" }), takes)).toBe(true);
-    expect(sendWaits(runtime({ lifecycle: "starting" }), takes)).toBe(true);
+    expect(waits(runtime({ attention: "approval_required" }), true)).toBe(true);
+    expect(waits(runtime({ lifecycle: "starting" }), true)).toBe(true);
   });
 
   /** Neither is a wait: one cannot take a prompt, the other is not known yet. */
   it("says nothing for an agent that exited or one the phone has heard nothing from", () => {
-    expect(sendWaits(runtime({ lifecycle: "exited" }), holds)).toBe(false);
-    expect(sendWaits(undefined, holds)).toBe(false);
+    expect(waits(runtime({ lifecycle: "exited" }), false)).toBe(false);
+    expect(waits(undefined, false)).toBe(false);
   });
 });
 
