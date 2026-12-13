@@ -9,7 +9,7 @@
  * sending agent itself, from the Agent or Session this process runs as.
  */
 import { BackendTransportError, backendTransportErrorReport, performBackendProfileRequest } from "./backend-transport.mjs";
-import { callerAgentClaim } from "./contracts/caller-session.mjs";
+import { callerClaim } from "./contracts/caller-agent-environment.mjs";
 import { requireSendBackend } from "./send-backend-refusal.mjs";
 
 export const CLIENT_OUTBOX_CAPABILITY = "client_outbox.v1";
@@ -88,7 +88,7 @@ export async function sendToClient({
   if (/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/u.test(text)) {
     throw refusal("A message to a computer is plain text without control, line separator or direction characters.", "dure_send_to_client_invalid");
   }
-  const sender = callerAgentClaim(environment);
+  const sender = callerClaim(environment);
   if (!sender) {
     throw refusal("dure send --to-client runs inside an agent of this backend, which the message comes from.", "dure_send_to_client_no_sender");
   }
