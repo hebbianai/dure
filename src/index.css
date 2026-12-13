@@ -292,12 +292,16 @@
        걷어낸 길이다(App.tsx). */
     --glass-menu: #fafafa;
     /* How much of its own colour a floating surface paints: menus and notices
-       (MENU_GLASS_FILL_CLASS), dialogs, tooltips. Its backdrop blur covers
-       the rest, so a WebView without that blur gets 100% for all three
-       (data-backdrop-blur, below). */
+       (MENU_GLASS_FILL_CLASS), dialogs, tooltips, the image viewer's toolbar.
+       Its backdrop blur covers the rest, so a WebView without that blur gets
+       opaque values for all of them (data-backdrop-blur, below). */
     --glass-menu-alpha: 67%;
     --glass-dialog-alpha: 92%;
     --glass-tooltip-alpha: 92%;
+    --glass-toolbar-alpha: 90%;
+    /* The round button that floats over a timeline or a terminal. */
+    --glass-float: var(--glass-tray);
+    --glass-float-hover: var(--glass-tint-hover);
     --glass-menu-hairline: #09090b17; /* #09090B 9% */
     --glass-shadow-menu: /* Glass/Menu */
         0 10px 28px 0 #09090b38,
@@ -808,6 +812,9 @@
     --glass-menu-alpha: 100%;
     --glass-dialog-alpha: 100%;
     --glass-tooltip-alpha: 100%;
+    --glass-toolbar-alpha: 100%;
+    --glass-float: var(--glass-menu);
+    --glass-float-hover: color-mix(in srgb, var(--foreground) 8%, var(--glass-menu));
 }
 
 @layer base {

@@ -258,9 +258,9 @@ function TooltipContent({
         // past the edge is this triangle: 14×7 and 11×6.
         width={size === "sm" ? 11 : 14}
         height={size === "sm" ? 6 : 7}
-        // The tail cannot blur; the same 80% of the inverse tone reads as
-        // the bubble continuing at 7px.
-        className="fill-primary/92"
+        // The tail cannot blur; the bubble's own alpha of the inverse tone
+        // reads as the bubble continuing at 7px.
+        className="fill-primary/(--glass-tooltip-alpha)"
       />
     </TooltipPrimitive.Content>
   );

@@ -276,7 +276,7 @@ describe("Tooltip", () => {
     expect(arrow).not.toBeNull();
     expect(arrow?.getAttribute("width")).toBe("14");
     expect(arrow?.getAttribute("height")).toBe("7");
-    expect(arrow?.getAttribute("class")).toContain("fill-primary/92");
+    expect(arrow?.getAttribute("class")).toContain("fill-primary/(--glass-tooltip-alpha)");
     expect(
       queryContent()?.querySelector("[data-slot='tooltip-description']"),
     ).toBeNull();
