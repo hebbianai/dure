@@ -146,6 +146,20 @@ impl AgentStateReportObservation {
     pub(super) fn reports_only_background_work(&self) -> bool {
         self.background_work && !self.turn_completed
     }
+
+    /// What the report says the provider's turn left as it ended: background
+    /// work beside its ready prompt, or nothing once the turn completed.
+    /// None for a report that ends no turn, or one that failed: its provider
+    /// says nothing of that work.
+    pub(super) fn work_left_by_turn(&self) -> Option<bool> {
+        if self.turn_completed {
+            Some(false)
+        } else if self.background_work && self.activity == AgentRuntimeActivity::Waiting {
+            Some(true)
+        } else {
+            None
+        }
+    }
 }
 
 /// Fold outcome for one agent state report. `Applied` carries the projection
@@ -847,6 +861,33 @@ impl TerminalReplay {
                 || (state.is_settled_startup_gate()
                     && state.startup_gate == Some(AgentStartupGate::Login))
         })
+    }
+
+    /// What the running provider does at rest with nothing to attend to,
+    /// when no turn's end says what is left: it waits, or the work the last
+    /// turn's end left runs on beside its ready prompt. A turn the person
+    /// interrupts reports no end: Claude Code runs no hook for it, and the
+    /// cron jobs, wakeups and shells left before it outlive it (#1714).
+    pub(super) fn at_rest(&self) -> (AgentRuntimeActivity, bool) {
+        if self.turn_left_work {
+            (AgentRuntimeActivity::Working, true)
+        } else {
+            (AgentRuntimeActivity::Waiting, false)
+        }
+    }
+
+    /// Remembers what the turn `report` ends left (`work_left_by_turn`).
+    pub(super) fn remember_turn_end(&mut self, report: &AgentStateReportObservation) {
+        if let Some(left) = report.work_left_by_turn() {
+            self.turn_left_work = left;
+        }
+    }
+
+    /// Remembers work the turn that `report`, overtaken by a later event,
+    /// ends left: it may still run. Nothing it says ends work, since a newer
+    /// report may already have said what is left.
+    pub(super) fn remember_overtaken_turn_end(&mut self, report: &AgentStateReportObservation) {
+        self.turn_left_work |= report.work_left_by_turn() == Some(true);
     }
 
     /// The gate the running provider last reported it is stopped at, such
