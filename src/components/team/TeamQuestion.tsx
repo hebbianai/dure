@@ -10,6 +10,7 @@ import {
 	type DecisionAnswerProjection,
 } from "@/lib/interactions/interactionProjection";
 import {
+	type ConversationKey,
 	principalName,
 	type TeamMessage,
 	type TeamNotice,
@@ -30,16 +31,16 @@ function mayAnswer(question: Question, viewer: string, members: readonly string[
  * choices, one click for a single choice; who may answer when the reader
  * may not; and, once answered, the answer and who gave it. An answer is
  * information for the agent, never a permission. */
-export function TeamQuestion({ message }: { message: TeamMessage }) {
+export function TeamQuestion({ conversation, message }: { conversation: ConversationKey; message: TeamMessage }) {
 	const { snapshot, actions } = useTeamChannels();
 	const question = message.question;
 	const [picked, setPicked] = useState<ReadonlySet<string>>(new Set());
 	const [text, setText] = useState("");
 	const [busy, setBusy] = useState(false);
 	const [notice, setNotice] = useState<TeamNotice>();
-	const closed = usePlaceNotice(message.conversation) === "closed";
+	const closed = usePlaceNotice(conversation) === "closed";
 	if (!question) return null;
-	const members = snapshot.members.get(message.conversation) ?? [];
+	const members = snapshot.members.get(conversation) ?? [];
 	const allowed =
 		!question.answer && mayAnswer(question, snapshot.viewer, members);
 	// An answer goes to the same readers as a message written there.
@@ -47,7 +48,7 @@ export function TeamQuestion({ message }: { message: TeamMessage }) {
 	const send = async (value: DecisionAnswerProjection) => {
 		setBusy(true);
 		const outcome = await settle(() =>
-			actions.answer(message.conversation, message.seq, value),
+			actions.answer(conversation, message.seq, value),
 		);
 		setBusy(false);
 		setNotice(outcome.notice);
