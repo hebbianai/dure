@@ -4,7 +4,8 @@
 //! never reused: `0700`, each file created new (`create_new`) and `0600`,
 //! named by its place in the message and a sanitized form of its name
 //! ([`stored_file_name`]). A message is written whole or not at all: a file
-//! that fails takes the directory with it.
+//! that fails takes the directory with it, and so does a message dropped
+//! before it is kept, on any path out of its caller.
 //!
 //! # Who uses it
 //!
@@ -139,13 +140,22 @@ pub fn create_private_file(path: &Path) -> std::io::Result<fs::File> {
 }
 
 /// One message's files, written one at a time into the directory created
-/// for them. Kept with [`Self::keep`], or removed whole with
-/// [`Self::discard`].
+/// for them. Kept with [`Self::keep`]; removed whole with [`Self::discard`],
+/// or when dropped unkept.
 #[derive(Debug)]
 pub struct PrivateFiles {
     directory: PathBuf,
     paths: Vec<PathBuf>,
     bytes: usize,
+    kept: bool,
+}
+
+impl Drop for PrivateFiles {
+    fn drop(&mut self) {
+        if !self.kept {
+            let _ = fs::remove_dir_all(&self.directory);
+        }
+    }
 }
 
 impl PrivateFiles {
@@ -172,6 +182,7 @@ impl PrivateFiles {
             directory,
             paths: Vec::new(),
             bytes: 0,
+            kept: false,
         }
     }
 
@@ -222,10 +233,7 @@ impl PrivateFiles {
         files: impl IntoIterator<Item = (&'a str, &'a [u8])>,
     ) -> Result<Vec<PathBuf>, String> {
         for (file_name, data) in files {
-            if let Err(error) = self.add(file_name, data) {
-                self.discard();
-                return Err(error);
-            }
+            self.add(file_name, data)?;
         }
         Ok(self.keep())
     }
@@ -244,13 +252,15 @@ impl PrivateFiles {
 
     /// Keep the message's files where they are.
     #[must_use]
-    pub fn keep(self) -> Vec<PathBuf> {
-        self.paths
+    pub fn keep(mut self) -> Vec<PathBuf> {
+        self.kept = true;
+        std::mem::take(&mut self.paths)
     }
 
-    /// Remove the message's directory and everything written into it.
+    /// Remove the message's directory and everything written into it: what
+    /// dropping it unkept does.
     pub fn discard(self) {
-        let _ = fs::remove_dir_all(&self.directory);
+        drop(self);
     }
 }
 
@@ -269,6 +279,32 @@ mod tests {
             safe_file_name(&"가".repeat(100)).len(),
             MAX_STORED_NAME_BYTES / 3 * 3
         );
+    }
+
+    /// Whichever way its caller leaves, a message it did not keep is gone.
+    #[test]
+    fn a_message_dropped_unkept_leaves_nothing() {
+        let root = tempfile::tempdir().unwrap();
+        let mut files = PrivateFiles::create(root.path(), "phone-").unwrap();
+        files.add("shot.png", b"png").unwrap();
+        let directory = files.directory().to_owned();
+        drop(files);
+        assert!(!directory.exists());
+
+        let left = std::panic::catch_unwind(|| {
+            let mut files = PrivateFiles::create(root.path(), "phone-").unwrap();
+            files.add("shot.png", b"png").unwrap();
+            let directory = files.directory().to_owned();
+            std::panic::panic_any(directory);
+        })
+        .unwrap_err();
+        assert!(!left.downcast_ref::<PathBuf>().unwrap().exists());
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
+
+        let mut files = PrivateFiles::create(root.path(), "phone-").unwrap();
+        files.add("shot.png", b"png").unwrap();
+        let kept = files.keep();
+        assert!(kept[0].is_file());
     }
 
     #[test]

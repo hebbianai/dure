@@ -260,8 +260,8 @@ exec cat > "$typed"
     hmux.stop(&source);
 }
 
-/// A picture's bytes, as far as its type is told.
-const PICTURE: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR-native";
+/// A 16×16 PNG's header: as much of a picture as its type and size are told by.
+const PICTURE: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x10\0\0\0\x10\x08\x06\0\0\0";
 
 /// What the provider fixture has recorded, once `arrived` holds.
 fn wait_typed(path: &Path, arrived: impl Fn(&[u8]) -> bool) -> Vec<u8> {

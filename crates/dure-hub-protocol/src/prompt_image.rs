@@ -3,10 +3,10 @@
 //! # How they cross
 //!
 //! `AgentPromptV2` is `AgentPromptV1` plus one [`PromptImageHeader`] per
-//! picture: its type and its length. The pictures follow the greeting as
-//! data frames, one per picture in the headers' order ([`write_image`],
-//! [`read_image`]), the way `StageSessionFileV1` sends its file. A prompt
-//! with no picture stays an `AgentPromptV1`.
+//! picture: its type and its length. The pictures follow the greeting as raw
+//! byte frames ([`crate::frame::encode_bytes`]), one per picture in the
+//! headers' order ([`write_image`], [`read_image`]). A prompt with no picture
+//! stays an `AgentPromptV1`.
 //!
 //! # Who checks what
 //!
@@ -14,15 +14,17 @@
 //! to these limits, so it can say why before anything leaves. That is a
 //! courtesy. The computer checks everything again:
 //! - the headers' bounds: at most [`MAX_PROMPT_IMAGES`], each at most
-//!   [`MAX_PROMPT_IMAGE_BYTES`] long ([`check_bounds`]). No phone sends more,
-//!   so headers past them are refused before a picture is read;
-//! - their types: each in [`PromptImageType`] ([`check_types`]). A type this
-//!   computer does not take is refused with a reason once the pictures were
-//!   read off ([`skip_image`]), so the phone hears it;
-//! - each frame: no longer than its header's length allows
-//!   ([`frame_limit`]), exactly that length once decoded, and leading bytes
-//!   that show its header's type ([`PromptImageType::sniff`]).
+//!   [`MAX_PROMPT_IMAGE_BYTES`] long, with a media type of at most
+//!   [`MAX_MEDIA_TYPE_BYTES`] ASCII bytes ([`check_bounds`]). No phone sends
+//!   more, so headers past them are refused before a picture is read;
+//! - their types: each in [`PromptImageType`] ([`check_types`]);
+//! - each frame: no longer than its header said, exactly that long, leading
+//!   bytes that show its header's type ([`PromptImageType::sniff`]), and
+//!   dimensions within [`MAX_PROMPT_IMAGE_PIXELS`]
+//!   ([`PromptImageType::dimensions`]).
 //!
+//! A refusal for anything but the bounds reads the remaining pictures off
+//! without keeping them ([`skip_image`]), so a phone still sending hears it.
 //! A computer holds at most one picture at a time.
 //!
 //! # What does not cross
@@ -34,21 +36,25 @@
 
 use crate::conversation::{AgentPromptTextError, normalize_agent_prompt};
 use crate::frame::{self, FrameError};
-use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
 
 /// The most pictures one prompt carries: the desktop's per-message limit.
 pub const MAX_PROMPT_IMAGES: usize = 5;
 
-/// The longest picture, decoded: the phone's file frame
-/// (`session_file::MAX_FILE_BASE64_BYTES`). Five of them stay within the
-/// desktop's 50 MiB per message.
+/// The longest picture: the phone's file frame (`session_file`). Five of them
+/// stay within the desktop's 50 MiB per message.
 pub const MAX_PROMPT_IMAGE_BYTES: u64 = 10 * 1024 * 1024;
 
-/// One picture's frame: its base64 and the JSON around it.
-pub const MAX_PROMPT_IMAGE_FRAME_BYTES: usize =
-    (MAX_PROMPT_IMAGE_BYTES as usize).div_ceil(3) * 4 + 1024;
+/// The most pixels a picture may have: a 40-megapixel photo, more than any
+/// phone sends once downsized, and far below what decoding a picture made to
+/// look small would cost.
+pub const MAX_PROMPT_IMAGE_PIXELS: u64 = 40_000_000;
+
+/// The longest media type a header may name, in ASCII bytes.
+pub const MAX_MEDIA_TYPE_BYTES: usize = 32;
+
+const _: () = assert!(MAX_PROMPT_IMAGE_BYTES <= u32::MAX as u64);
 
 /// The picture types a prompt carries: those every client draws and the
 /// computer reads back (`isShownImageFile`).
@@ -107,6 +113,94 @@ impl PromptImageType {
             None
         }
     }
+
+    /// A picture's width and height as its header states them, read without
+    /// decoding it. `None` when the header does not state them where this
+    /// type keeps them.
+    #[must_use]
+    pub fn dimensions(self, bytes: &[u8]) -> Option<(u32, u32)> {
+        match self {
+            // The IHDR chunk comes first, its width and height big-endian.
+            Self::Png => (bytes.get(12..16)? == b"IHDR")
+                .then(|| Some((be32(bytes, 16)?, be32(bytes, 20)?)))
+                .flatten(),
+            // The logical screen, little-endian.
+            Self::Gif => Some((le16(bytes, 6)?, le16(bytes, 8)?)),
+            Self::Jpeg => jpeg_dimensions(bytes),
+            Self::Webp => webp_dimensions(bytes),
+        }
+    }
+}
+
+fn be16(bytes: &[u8], at: usize) -> Option<u32> {
+    Some(u32::from(u16::from_be_bytes(
+        bytes.get(at..at + 2)?.try_into().ok()?,
+    )))
+}
+
+fn be32(bytes: &[u8], at: usize) -> Option<u32> {
+    Some(u32::from_be_bytes(bytes.get(at..at + 4)?.try_into().ok()?))
+}
+
+fn le16(bytes: &[u8], at: usize) -> Option<u32> {
+    Some(u32::from(u16::from_le_bytes(
+        bytes.get(at..at + 2)?.try_into().ok()?,
+    )))
+}
+
+fn le24(bytes: &[u8], at: usize) -> Option<u32> {
+    let three = bytes.get(at..at + 3)?;
+    Some(u32::from_le_bytes([three[0], three[1], three[2], 0]))
+}
+
+/// The first start-of-frame segment's size, walking the segments from the
+/// start of the picture.
+fn jpeg_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    let mut at = 2;
+    loop {
+        if *bytes.get(at)? != 0xff {
+            return None;
+        }
+        while *bytes.get(at)? == 0xff {
+            at += 1;
+        }
+        let marker = *bytes.get(at)?;
+        at += 1;
+        match marker {
+            // Markers that stand alone.
+            0x01 | 0xd0..=0xd8 => {}
+            // The end, or the image data, before any frame header.
+            0xd9 | 0xda => return None,
+            // A start of frame (not a table or arithmetic-coding segment):
+            // length, precision, height, width.
+            0xc0..=0xcf if !matches!(marker, 0xc4 | 0xc8 | 0xcc) => {
+                return Some((be16(bytes, at + 5)?, be16(bytes, at + 3)?));
+            }
+            _ => {
+                let length = usize::try_from(be16(bytes, at)?).ok()?;
+                if length < 2 {
+                    return None;
+                }
+                at += length;
+            }
+        }
+    }
+}
+
+/// The canvas of a WebP's first chunk: lossy (`VP8 `), lossless (`VP8L`) or
+/// extended (`VP8X`).
+fn webp_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    match bytes.get(12..16)? {
+        b"VP8 " if bytes.get(23..26)? == [0x9d, 0x01, 0x2a] => {
+            Some((le16(bytes, 26)? & 0x3fff, le16(bytes, 28)? & 0x3fff))
+        }
+        b"VP8L" if *bytes.get(20)? == 0x2f => {
+            let bits = u32::from_le_bytes(bytes.get(21..25)?.try_into().ok()?);
+            Some(((bits & 0x3fff) + 1, ((bits >> 14) & 0x3fff) + 1))
+        }
+        b"VP8X" => Some((le24(bytes, 24)? + 1, le24(bytes, 27)? + 1)),
+        _ => None,
+    }
 }
 
 /// One picture, as the greeting announces it.
@@ -116,15 +210,8 @@ pub struct PromptImageHeader {
     /// newer phone's type is refused with a reason, not a greeting that does
     /// not parse.
     pub media_type: String,
-    /// Its length, decoded.
+    /// Its length in bytes.
     pub bytes: u64,
-}
-
-/// One picture's bytes, sent after the greeting.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct PromptImageFrame {
-    data_b64: String,
 }
 
 /// Why pictures were refused, in words for a person.
@@ -132,14 +219,51 @@ struct PromptImageFrame {
 pub enum PromptImageError {
     /// No picture, or more than [`MAX_PROMPT_IMAGES`].
     Count { count: usize },
-    /// A type outside [`PromptImageType`].
-    Type { media_type: String },
+    /// A media type longer than [`MAX_MEDIA_TYPE_BYTES`] or not ASCII.
+    MediaType,
     /// Empty, or longer than [`MAX_PROMPT_IMAGE_BYTES`].
     Size { bytes: u64 },
+    /// A type outside [`PromptImageType`].
+    Type { media_type: String },
+    /// A frame longer than its header said: what follows cannot be read.
+    Length,
     /// A frame that is not the picture its header announced.
     Mismatch,
-    /// The frame could not be read.
-    Frame(String),
+    /// A picture whose header states no size this computer can read.
+    Unreadable,
+    /// A picture past [`MAX_PROMPT_IMAGE_PIXELS`].
+    Pixels { width: u32, height: u32 },
+    /// The phone's upload stopped or stalled before a picture was read: its
+    /// link, not its picture.
+    Stopped(&'static str),
+}
+
+impl PromptImageError {
+    /// The phone's link failed, not what it sent: asking again may work.
+    #[must_use]
+    pub fn is_link(&self) -> bool {
+        matches!(self, Self::Stopped(_))
+    }
+
+    /// The frame was read whole, so the pictures after it can still be read
+    /// off.
+    #[must_use]
+    pub fn leaves_the_stream_in_step(&self) -> bool {
+        matches!(
+            self,
+            Self::Mismatch | Self::Unreadable | Self::Pixels { .. }
+        )
+    }
+
+    fn from_frame(error: FrameError) -> Self {
+        match error {
+            FrameError::OutOfRange { .. } | FrameError::Malformed(_) => Self::Length,
+            FrameError::TimedOut => Self::Stopped("the phone stopped sending in time"),
+            FrameError::Closed | FrameError::Truncated(_) => {
+                Self::Stopped("the phone's upload ended before the pictures did")
+            }
+        }
+    }
 }
 
 impl std::fmt::Display for PromptImageError {
@@ -149,46 +273,57 @@ impl std::fmt::Display for PromptImageError {
                 formatter,
                 "A prompt carries 1 to {MAX_PROMPT_IMAGES} pictures, not {count}"
             ),
-            Self::Type { media_type } => write!(
-                formatter,
-                "Pictures can be PNG, JPEG, GIF or WebP, not {media_type:?}"
-            ),
+            Self::MediaType => formatter.write_str("A picture's type is not a media type"),
             Self::Size { bytes } => write!(
                 formatter,
                 "Pictures can be up to {} MB each; this one is {bytes} bytes",
                 MAX_PROMPT_IMAGE_BYTES / (1024 * 1024)
             ),
+            Self::Type { media_type } => write!(
+                formatter,
+                "Pictures can be PNG, JPEG, GIF or WebP, not {media_type:?}"
+            ),
+            Self::Length => formatter.write_str("A picture is longer than its prompt announced"),
             Self::Mismatch => {
                 formatter.write_str("A picture is not the type or length its prompt announced")
             }
-            Self::Frame(detail) => write!(formatter, "A picture could not be read: {detail}"),
+            Self::Unreadable => formatter.write_str("A picture does not say how large it is"),
+            Self::Pixels { width, height } => write!(
+                formatter,
+                "Pictures can have up to {} megapixels; this one is {width}×{height}",
+                MAX_PROMPT_IMAGE_PIXELS / 1_000_000
+            ),
+            Self::Stopped(detail) => write!(formatter, "The pictures could not be read: {detail}"),
         }
     }
 }
 
 impl std::error::Error for PromptImageError {}
 
-/// Check the headers' count and lengths: what bounds the pictures that
-/// follow them.
+/// Check the headers' count, lengths and media types' size: what bounds the
+/// pictures that follow them.
 ///
 /// # Errors
-/// When there is no picture or more than [`MAX_PROMPT_IMAGES`], or one is
-/// empty or longer than [`MAX_PROMPT_IMAGE_BYTES`].
+/// When there is no picture or more than [`MAX_PROMPT_IMAGES`], one is empty
+/// or longer than [`MAX_PROMPT_IMAGE_BYTES`], or a media type is longer than
+/// [`MAX_MEDIA_TYPE_BYTES`] or not ASCII.
 pub fn check_bounds(headers: &[PromptImageHeader]) -> Result<(), PromptImageError> {
     if headers.is_empty() || headers.len() > MAX_PROMPT_IMAGES {
         return Err(PromptImageError::Count {
             count: headers.len(),
         });
     }
-    match headers
-        .iter()
-        .find(|header| header.bytes == 0 || header.bytes > MAX_PROMPT_IMAGE_BYTES)
-    {
-        Some(header) => Err(PromptImageError::Size {
-            bytes: header.bytes,
-        }),
-        None => Ok(()),
+    for header in headers {
+        if header.media_type.len() > MAX_MEDIA_TYPE_BYTES || !header.media_type.is_ascii() {
+            return Err(PromptImageError::MediaType);
+        }
+        if header.bytes == 0 || header.bytes > MAX_PROMPT_IMAGE_BYTES {
+            return Err(PromptImageError::Size {
+                bytes: header.bytes,
+            });
+        }
     }
+    Ok(())
 }
 
 /// Name each header's type.
@@ -222,16 +357,6 @@ pub fn check_headers(
     check_types(headers)
 }
 
-/// The longest frame a picture of `bytes` crosses in: its base64 and the
-/// JSON around it.
-#[must_use]
-pub fn frame_limit(bytes: u64) -> usize {
-    usize::try_from(bytes.min(MAX_PROMPT_IMAGE_BYTES))
-        .map_or(MAX_PROMPT_IMAGE_FRAME_BYTES, |bytes| {
-            bytes.div_ceil(3) * 4 + 64
-        })
-}
-
 /// The person's words beside pictures: what [`normalize_agent_prompt`]
 /// accepts, or nothing. A prompt of pictures alone is sent as it is on the
 /// desktop.
@@ -245,24 +370,22 @@ pub fn normalize_text_beside_images(text: &str) -> Result<String, AgentPromptTex
     }
 }
 
-/// Phone side: send one picture after the greeting.
+/// Phone side: send one picture after the greeting, as a raw byte frame.
 ///
 /// # Errors
-/// When the picture is over the limit or the stream refuses it.
+/// When the picture is empty or over the limit, or the stream refuses it.
 pub fn write_image(writer: &mut impl Write, bytes: &[u8]) -> Result<(), String> {
-    let frame = PromptImageFrame {
-        data_b64: base64::engine::general_purpose::STANDARD.encode(bytes),
-    };
-    let encoded = frame::encode(&frame, MAX_PROMPT_IMAGE_FRAME_BYTES)
-        .map_err(|error: FrameError| error.to_string())?;
+    let limit = usize::try_from(MAX_PROMPT_IMAGE_BYTES).map_err(|error| error.to_string())?;
+    let framed = frame::encode_bytes(bytes, limit).map_err(|error| error.to_string())?;
     writer
-        .write_all(&encoded)
+        .write_all(&framed)
         .and_then(|()| writer.flush())
         .map_err(|error| error.to_string())
 }
 
 /// Computer side: read the picture `header` announced, and check that it is
-/// that picture: its length, and leading bytes of the announced type.
+/// that picture: no longer than announced, exactly that long, leading bytes
+/// of the announced type, and within [`MAX_PROMPT_IMAGE_PIXELS`].
 ///
 /// # Errors
 /// When the frame cannot be read or is not the picture announced.
@@ -271,39 +394,98 @@ pub fn read_image(
     header: &PromptImageHeader,
     kind: PromptImageType,
 ) -> Result<Vec<u8>, PromptImageError> {
-    let frame: PromptImageFrame = frame::read(reader, frame_limit(header.bytes))
-        .map_err(|error| PromptImageError::Frame(error.to_string()))?;
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(frame.data_b64)
-        .map_err(|_| PromptImageError::Frame("not base64".to_owned()))?;
+    let limit = usize::try_from(header.bytes).map_err(|_| PromptImageError::Length)?;
+    let bytes = frame::read_bytes(reader, limit).map_err(PromptImageError::from_frame)?;
     if bytes.len() as u64 != header.bytes || PromptImageType::sniff(&bytes) != Some(kind) {
         return Err(PromptImageError::Mismatch);
+    }
+    let (width, height) = kind
+        .dimensions(&bytes)
+        .filter(|(width, height)| *width > 0 && *height > 0)
+        .ok_or(PromptImageError::Unreadable)?;
+    if u64::from(width) * u64::from(height) > MAX_PROMPT_IMAGE_PIXELS {
+        return Err(PromptImageError::Pixels { width, height });
     }
     Ok(bytes)
 }
 
-/// Computer side: read past the picture `header` announced without looking
-/// at it, so a refusal is heard by a phone that is still sending.
+/// Computer side: read past the picture `header` announced without keeping
+/// it, so a refusal is heard by a phone that is still sending. Nothing is
+/// held: the frame streams through.
 ///
 /// # Errors
-/// When the frame cannot be read.
+/// When the frame is longer than announced, or the stream stops.
 pub fn skip_image(
     reader: &mut impl Read,
     header: &PromptImageHeader,
 ) -> Result<(), PromptImageError> {
-    frame::read_bytes(reader, frame_limit(header.bytes))
-        .map(drop)
-        .map_err(|error| PromptImageError::Frame(error.to_string()))
+    const ENDED: &str = "the phone's upload ended before the pictures did";
+    let mut prefix = [0_u8; 4];
+    reader
+        .read_exact(&mut prefix)
+        .map_err(|_| PromptImageError::Stopped(ENDED))?;
+    let length = u64::from(u32::from_be_bytes(prefix));
+    if length == 0 || length > header.bytes {
+        return Err(PromptImageError::Length);
+    }
+    let skipped = std::io::copy(&mut reader.take(length), &mut std::io::sink())
+        .map_err(|_| PromptImageError::Stopped("the phone stopped sending in time"))?;
+    if skipped == length {
+        Ok(())
+    } else {
+        Err(PromptImageError::Stopped(ENDED))
+    }
+}
+
+/// Pictures a test can send: each a valid header of its type and size.
+#[cfg(any(test, feature = "test-pictures"))]
+pub mod test_pictures {
+    /// A PNG `width`×`height` header.
+    #[must_use]
+    pub fn png(width: u32, height: u32) -> Vec<u8> {
+        let mut bytes = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+        bytes.extend_from_slice(&width.to_be_bytes());
+        bytes.extend_from_slice(&height.to_be_bytes());
+        bytes.extend_from_slice(&[8, 6, 0, 0, 0]);
+        bytes
+    }
+
+    /// A JPEG with an APP0 segment, then a baseline frame `width`×`height`.
+    #[must_use]
+    pub fn jpeg(width: u16, height: u16) -> Vec<u8> {
+        let mut bytes = vec![0xff, 0xd8, 0xff, 0xe0, 0, 16];
+        bytes.extend_from_slice(b"JFIF\0\x01\x01\0\0\x01\0\x01\0\0");
+        bytes.extend_from_slice(&[0xff, 0xc0, 0, 17, 8]);
+        bytes.extend_from_slice(&height.to_be_bytes());
+        bytes.extend_from_slice(&width.to_be_bytes());
+        bytes.extend_from_slice(&[3, 1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1]);
+        bytes
+    }
+
+    /// A GIF's header with a `width`×`height` screen.
+    #[must_use]
+    pub fn gif(width: u16, height: u16) -> Vec<u8> {
+        let mut bytes = b"GIF89a".to_vec();
+        bytes.extend_from_slice(&width.to_le_bytes());
+        bytes.extend_from_slice(&height.to_le_bytes());
+        bytes.extend_from_slice(&[0, 0, 0]);
+        bytes
+    }
+
+    /// An extended WebP (`VP8X`) with a `width`×`height` canvas.
+    #[must_use]
+    pub fn webp(width: u32, height: u32) -> Vec<u8> {
+        let mut bytes = b"RIFF\x16\0\0\0WEBPVP8X\x0a\0\0\0\0\0\0\0".to_vec();
+        bytes.extend_from_slice(&(width - 1).to_le_bytes()[..3]);
+        bytes.extend_from_slice(&(height - 1).to_le_bytes()[..3]);
+        bytes
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::test_pictures::{gif, jpeg, png, webp};
     use super::*;
-
-    const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR";
-    const JPEG: &[u8] = &[0xff, 0xd8, 0xff, 0xe0, 0, 0x10, b'J', b'F', b'I', b'F'];
-    const GIF: &[u8] = b"GIF89a\x01\0\x01\0";
-    const WEBP: &[u8] = b"RIFF\x1a\0\0\0WEBPVP8 ";
 
     fn header(media_type: &str, bytes: usize) -> PromptImageHeader {
         PromptImageHeader {
@@ -312,15 +494,23 @@ mod tests {
         }
     }
 
+    fn sent(pictures: &[&[u8]]) -> Vec<u8> {
+        let mut stream = Vec::new();
+        for picture in pictures {
+            write_image(&mut stream, picture).unwrap();
+        }
+        stream
+    }
+
     #[test]
     fn sniffs_each_type_by_its_leading_bytes() {
         for (bytes, kind) in [
-            (PNG, PromptImageType::Png),
-            (JPEG, PromptImageType::Jpeg),
-            (GIF, PromptImageType::Gif),
-            (WEBP, PromptImageType::Webp),
+            (png(1, 1), PromptImageType::Png),
+            (jpeg(1, 1), PromptImageType::Jpeg),
+            (gif(1, 1), PromptImageType::Gif),
+            (webp(1, 1), PromptImageType::Webp),
         ] {
-            assert_eq!(PromptImageType::sniff(bytes), Some(kind));
+            assert_eq!(PromptImageType::sniff(&bytes), Some(kind));
             assert_eq!(
                 PromptImageType::from_media_type(kind.media_type()),
                 Some(kind)
@@ -336,7 +526,42 @@ mod tests {
     }
 
     #[test]
-    fn checks_the_headers_against_the_limits() {
+    fn reads_each_types_size_from_its_header() {
+        assert_eq!(
+            PromptImageType::Png.dimensions(&png(4032, 3024)),
+            Some((4032, 3024))
+        );
+        assert_eq!(
+            PromptImageType::Jpeg.dimensions(&jpeg(1920, 1080)),
+            Some((1920, 1080))
+        );
+        assert_eq!(
+            PromptImageType::Gif.dimensions(&gif(320, 240)),
+            Some((320, 240))
+        );
+        assert_eq!(
+            PromptImageType::Webp.dimensions(&webp(2048, 1536)),
+            Some((2048, 1536))
+        );
+        let mut lossy = b"RIFF\0\0\0\0WEBPVP8 \0\0\0\0\0\0\0\x9d\x01\x2a".to_vec();
+        lossy.extend_from_slice(&[0x00, 0x04, 0x00, 0x03]);
+        assert_eq!(PromptImageType::Webp.dimensions(&lossy), Some((1024, 768)));
+        let mut lossless = b"RIFF\0\0\0\0WEBPVP8L\0\0\0\0\x2f".to_vec();
+        lossless.extend_from_slice(&(639_u32 | (479 << 14)).to_le_bytes());
+        assert_eq!(
+            PromptImageType::Webp.dimensions(&lossless),
+            Some((640, 480))
+        );
+        // A header cut short; a JPEG whose image starts before any frame.
+        assert_eq!(PromptImageType::Png.dimensions(&png(1, 1)[..18]), None);
+        assert_eq!(
+            PromptImageType::Jpeg.dimensions(&[0xff, 0xd8, 0xff, 0xda, 0, 2]),
+            None
+        );
+    }
+
+    #[test]
+    fn checks_the_headers_bounds_and_types() {
         let five = vec![header("image/png", 10); MAX_PROMPT_IMAGES];
         assert_eq!(
             check_headers(&five).unwrap(),
@@ -344,129 +569,161 @@ mod tests {
         );
         let six = vec![header("image/png", 10); MAX_PROMPT_IMAGES + 1];
         assert_eq!(
-            check_headers(&six),
+            check_bounds(&six),
             Err(PromptImageError::Count { count: 6 })
         );
-        assert_eq!(
-            check_headers(&[]),
-            Err(PromptImageError::Count { count: 0 })
-        );
-        assert!(matches!(
-            check_headers(&[header("image/heic", 10)]),
-            Err(PromptImageError::Type { .. })
-        ));
+        assert_eq!(check_bounds(&[]), Err(PromptImageError::Count { count: 0 }));
         let limit = MAX_PROMPT_IMAGE_BYTES as usize;
-        assert!(check_headers(&[header("image/jpeg", limit)]).is_ok());
+        assert!(check_bounds(&[header("image/jpeg", limit)]).is_ok());
         assert_eq!(
-            check_headers(&[header("image/jpeg", limit + 1)]),
+            check_bounds(&[header("image/jpeg", limit + 1)]),
             Err(PromptImageError::Size {
                 bytes: limit as u64 + 1
             })
         );
         assert!(matches!(
-            check_headers(&[header("image/jpeg", 0)]),
+            check_bounds(&[header("image/jpeg", 0)]),
             Err(PromptImageError::Size { .. })
         ));
-    }
-
-    #[test]
-    fn a_picture_crosses_as_the_header_announced_it() {
-        let mut stream = Vec::new();
-        write_image(&mut stream, PNG).unwrap();
-        let read = read_image(
-            &mut stream.as_slice(),
-            &header("image/png", PNG.len()),
-            PromptImageType::Png,
-        );
-        assert_eq!(read.unwrap(), PNG);
-    }
-
-    #[test]
-    fn refuses_a_picture_that_is_not_the_one_announced() {
-        let sent = |bytes: &[u8]| {
-            let mut stream = Vec::new();
-            write_image(&mut stream, bytes).unwrap();
-            stream
-        };
-        // Another length.
-        let stream = sent(PNG);
+        // A media type is short ASCII; an unknown one is a type refusal.
         assert_eq!(
-            read_image(
-                &mut stream.as_slice(),
-                &header("image/png", PNG.len() + 1),
-                PromptImageType::Png
-            ),
-            Err(PromptImageError::Mismatch)
+            check_bounds(&[header(&"x".repeat(MAX_MEDIA_TYPE_BYTES + 1), 10)]),
+            Err(PromptImageError::MediaType)
         );
-        // Another type than announced, and no picture at all.
-        for bytes in [JPEG, b"#!/bin/sh\nrm -rf /\n".as_slice()] {
-            let stream = sent(bytes);
-            assert_eq!(
-                read_image(
-                    &mut stream.as_slice(),
-                    &header("image/png", bytes.len()),
-                    PromptImageType::Png
-                ),
-                Err(PromptImageError::Mismatch)
-            );
-        }
-        // A frame longer than its header allows is not read at all.
-        let stream = sent(&[JPEG, &[0; 200]].concat());
-        assert!(matches!(
-            read_image(
-                &mut stream.as_slice(),
-                &header("image/jpeg", 2),
-                PromptImageType::Jpeg
-            ),
-            Err(PromptImageError::Frame(_))
-        ));
-        // Nor is one over any picture's limit.
-        let mut oversized = Vec::new();
-        let too_long = vec![0_u8; MAX_PROMPT_IMAGE_FRAME_BYTES];
-        oversized.extend_from_slice(&(too_long.len() as u32).to_be_bytes());
-        oversized.extend_from_slice(&too_long);
-        assert!(matches!(
-            read_image(
-                &mut oversized.as_slice(),
-                &header("image/png", 10),
-                PromptImageType::Png
-            ),
-            Err(PromptImageError::Frame(_))
-        ));
-    }
-
-    #[test]
-    fn bounds_and_types_are_checked_apart() {
+        assert_eq!(
+            check_bounds(&[header("image/pñg", 10)]),
+            Err(PromptImageError::MediaType)
+        );
         let unknown = [header("image/avif", 10)];
         assert!(check_bounds(&unknown).is_ok());
         assert!(matches!(
             check_types(&unknown),
             Err(PromptImageError::Type { .. })
         ));
-        assert!(matches!(
-            check_bounds(&[header("image/png", 0)]),
-            Err(PromptImageError::Size { .. })
-        ));
+    }
+
+    #[test]
+    fn a_picture_crosses_as_raw_bytes_as_the_header_announced_it() {
+        let picture = png(800, 600);
+        let stream = sent(&[&picture]);
+        // A length prefix and the bytes themselves: no encoding around them.
+        assert_eq!(stream.len(), 4 + picture.len());
+        let read = read_image(
+            &mut stream.as_slice(),
+            &header("image/png", picture.len()),
+            PromptImageType::Png,
+        );
+        assert_eq!(read.unwrap(), picture);
+    }
+
+    #[test]
+    fn refuses_a_picture_that_is_not_the_one_announced() {
+        let picture = png(10, 10);
+        // Shorter than announced; another type; no picture at all.
+        for (bytes, announced) in [
+            (picture.clone(), picture.len() + 1),
+            (jpeg(10, 10), jpeg(10, 10).len()),
+            (b"#!/bin/sh\nrm -rf /\n".to_vec(), 19),
+        ] {
+            let stream = sent(&[&bytes]);
+            assert_eq!(
+                read_image(
+                    &mut stream.as_slice(),
+                    &header("image/png", announced),
+                    PromptImageType::Png
+                ),
+                Err(PromptImageError::Mismatch)
+            );
+        }
+        // Longer than announced is not read at all.
+        let stream = sent(&[&picture]);
+        assert_eq!(
+            read_image(
+                &mut stream.as_slice(),
+                &header("image/png", picture.len() - 1),
+                PromptImageType::Png
+            ),
+            Err(PromptImageError::Length)
+        );
+    }
+
+    #[test]
+    fn refuses_a_picture_past_the_pixel_cap_or_of_no_size() {
+        for (picture, kind, media_type) in [
+            (png(50_000, 50_000), PromptImageType::Png, "image/png"),
+            (webp(10_000, 5_000), PromptImageType::Webp, "image/webp"),
+        ] {
+            let stream = sent(&[&picture]);
+            assert!(matches!(
+                read_image(
+                    &mut stream.as_slice(),
+                    &header(media_type, picture.len()),
+                    kind
+                ),
+                Err(PromptImageError::Pixels { .. })
+            ));
+        }
+        let empty = png(0, 0);
+        let stream = sent(&[&empty]);
+        assert_eq!(
+            read_image(
+                &mut stream.as_slice(),
+                &header("image/png", empty.len()),
+                PromptImageType::Png
+            ),
+            Err(PromptImageError::Unreadable)
+        );
+    }
+
+    /// A stopped upload is the link, not the picture.
+    #[test]
+    fn a_stream_that_stops_is_told_apart() {
+        let picture = png(10, 10);
+        let stream = sent(&[&picture]);
+        let error = read_image(
+            &mut &stream[..stream.len() - 3],
+            &header("image/png", picture.len()),
+            PromptImageType::Png,
+        )
+        .unwrap_err();
+        assert!(error.is_link(), "{error:?}");
+        assert!(!PromptImageError::Mismatch.is_link());
+        assert!(PromptImageError::Mismatch.leaves_the_stream_in_step());
+        assert!(!PromptImageError::Length.leaves_the_stream_in_step());
     }
 
     /// A refused picture is read past whole, and the next is read as sent.
     #[test]
-    fn skips_a_picture_without_looking_at_it() {
-        let mut stream = Vec::new();
-        write_image(&mut stream, JPEG).unwrap();
-        write_image(&mut stream, PNG).unwrap();
+    fn skips_a_picture_without_keeping_it() {
+        let first = jpeg(10, 10);
+        let second = png(10, 10);
+        let stream = sent(&[&first, &second]);
         let mut reader = stream.as_slice();
-        skip_image(&mut reader, &header("image/avif", JPEG.len())).unwrap();
+        skip_image(&mut reader, &header("image/avif", first.len())).unwrap();
         assert_eq!(
             read_image(
                 &mut reader,
-                &header("image/png", PNG.len()),
+                &header("image/png", second.len()),
                 PromptImageType::Png
             )
             .unwrap(),
-            PNG
+            second
         );
         assert!(reader.is_empty());
+        // Longer than announced, or cut short, cannot be skipped.
+        let stream = sent(&[&first]);
+        assert_eq!(
+            skip_image(
+                &mut stream.as_slice(),
+                &header("image/jpeg", first.len() - 1)
+            ),
+            Err(PromptImageError::Length)
+        );
+        assert!(
+            skip_image(&mut &stream[..6], &header("image/jpeg", first.len()))
+                .unwrap_err()
+                .is_link()
+        );
     }
 
     #[test]
