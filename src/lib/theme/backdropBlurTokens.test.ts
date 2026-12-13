@@ -27,8 +27,8 @@ describe("a WebView that draws no backdrop blur", () => {
 		expect([...solid.keys()].sort()).toEqual([...glass.keys()].sort());
 		for (const [name, value] of solid) {
 			if (name.endsWith("-alpha")) expect(value, name).toBe("100%");
-			// Mixed with, or the same as, the menu's own opaque colour.
-			else expect(value, name).toMatch(/^(?:color-mix\(.*)?var\(--glass-menu\)\)?$/);
+			// A tint laid on the pane's own opaque colour.
+			else expect(value, name).toMatch(/^color-mix\(in srgb, .* \d+%, var\(--glass-pane\)\)$/);
 		}
 	});
 

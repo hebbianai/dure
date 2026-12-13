@@ -813,8 +813,9 @@
     --glass-dialog-alpha: 100%;
     --glass-tooltip-alpha: 100%;
     --glass-toolbar-alpha: 100%;
-    --glass-float: var(--glass-menu);
-    --glass-float-hover: color-mix(in srgb, var(--foreground) 8%, var(--glass-menu));
+    /* The same tints as above, laid on the pane's own colour. */
+    --glass-float: color-mix(in srgb, #ffffff 15%, var(--glass-pane));
+    --glass-float-hover: color-mix(in srgb, var(--foreground) 7%, var(--glass-pane));
 }
 
 @layer base {
