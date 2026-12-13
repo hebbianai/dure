@@ -168,6 +168,30 @@ describe("a recovery beside the pane's attachment", () => {
 		expect(getHmuxPaneHealth(paneHealthId)).toBeUndefined();
 	});
 
+	it("tells a recovery that runs from an attachment that reconnects", () => {
+		const { result } = renderHook(() =>
+			useHmuxPaneHealthPresentation(paneHealthId),
+		);
+		// The same words from both: only who says them differs.
+		act(() =>
+			observe({ kind: "connection", state: "recovering", reason: "reboot" }),
+		);
+		expect(result.current?.recovery).toBeUndefined();
+		let recovery!: ReturnType<typeof beginHmuxPaneRecovery>;
+		act(() => {
+			recovery = beginHmuxPaneRecovery(paneHealthId, "reboot");
+		});
+		expect(result.current?.recovery).toBe("running");
+		act(() => recovery.end());
+		expect(result.current?.state).toBe("recovering");
+		expect(result.current?.recovery).toBeUndefined();
+		act(() => beginHmuxPaneRecovery(paneHealthId, "reboot").fail("refused"));
+		expect(result.current).toMatchObject({
+			state: "error",
+			recovery: "failed",
+		});
+	});
+
 	it("gives the pane back to its attachment when it ends", () => {
 		observe(frame);
 		const attached = getHmuxPaneHealth(paneHealthId);
@@ -214,6 +238,27 @@ describe("a recovery beside the pane's attachment", () => {
 		beginHmuxPaneRecovery(paneHealthId, "reboot").fail("stop refused");
 		observe({ kind: "connection", state: "connecting" });
 		expect(getHmuxPaneHealth(paneHealthId)?.state).toBe("connecting");
+	});
+
+	it("stands against an attachment that only goes on retrying the lost session", () => {
+		observe(frame);
+		const recovery = beginHmuxPaneRecovery(paneHealthId, "reboot");
+		recovery.fail("folder missing");
+		const failed = { state: "error", reason: "folder missing" };
+		for (const reason of ["reattach", "connection refused"]) {
+			observe({ kind: "connection", state: "recovering", reason });
+			expect(getHmuxPaneHealth(paneHealthId)).toMatchObject(failed);
+		}
+		// The attachment gave up as well: that is newer, and no less true.
+		observe({ kind: "connection", state: "error", reason: "reconnect limit" });
+		expect(getHmuxPaneHealth(paneHealthId)).toMatchObject({
+			state: "error",
+			reason: "reconnect limit",
+		});
+
+		beginHmuxPaneRecovery(paneHealthId, "reboot").fail("folder missing");
+		observe(frame);
+		expect(getHmuxPaneHealth(paneHealthId)?.state).toBe("live");
 	});
 
 	it("runs on when the pane's view goes away, and still says how it ended", () => {

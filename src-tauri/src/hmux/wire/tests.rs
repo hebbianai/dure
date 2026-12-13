@@ -1,9 +1,9 @@
 use std::cell::Cell;
 
 use hmux_client::{
-    AgentRuntimeActivity, AgentRuntimeAttention, AgentRuntimeLifecycle,
-    AgentRuntimeStateDescriptor, AgentRuntimeStateSource, EndpointDescriptor, EndpointKind,
-    ExactSessionProbeResult, ProcessDescriptor, ProtocolVersion,
+    AgentApprovalChoice, AgentApprovalRequest, AgentRuntimeActivity, AgentRuntimeAttention,
+    AgentRuntimeLifecycle, AgentRuntimeStateDescriptor, AgentRuntimeStateSource, EndpointDescriptor,
+    EndpointKind, ExactSessionProbeResult, ProcessDescriptor, ProtocolVersion,
     ProviderConversationIdentityDescriptor, ProviderConversationIdentitySource, SessionClass,
     SessionDescriptor, SessionInspection, SessionLifecycle, SessionRetirementPolicy,
     SessionRetirementReceipt, SessionRetirementReceiptReason, SessionRetirementReceiptState,
@@ -336,6 +336,27 @@ fn agent_runtime_state_projection_carries_turn_completed_count() {
     let serialized = serde_json::to_value(projected).unwrap();
     assert!(serialized.get("heldPrompts").is_none());
     assert_eq!(serialized["attentionId"], serde_json::Value::Null);
+}
+
+#[test]
+fn agent_runtime_state_projection_carries_whether_an_approval_is_said_whole() {
+    for whole in [true, false] {
+        let request = AgentApprovalRequest {
+            tool_name: "Bash".into(),
+            summary: "ls".into(),
+            choices: vec![AgentApprovalChoice::Approve, AgentApprovalChoice::Deny],
+            whole,
+            dialog: None,
+            dialog_name: Some("approve Bash: ls".into()),
+        };
+        let projected = project_agent_runtime_state(AgentRuntimeStateDescriptor {
+            approval_request: Some(request.into()),
+            ..runtime_state(AgentRuntimeAttention::ApprovalRequired)
+        });
+        let projected = serde_json::to_value(projected).unwrap();
+        let said = projected["approvalRequest"].get("whole");
+        assert_eq!(said, whole.then_some(&serde_json::Value::Bool(true)));
+    }
 }
 
 #[test]

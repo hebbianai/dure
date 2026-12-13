@@ -744,7 +744,7 @@ impl WindowsHmuxState {
         let delivery = access.delivery();
         // Windows binds no provider credentials to a conversation yet, so it
         // observes nothing before the identity record is encoded.
-        let initial_records = encode_initial_records(&surface, delivery, |_| {}).map_err(|error| {
+        let initial_records = encode_initial_records(&surface, &delivery, |_| {}).map_err(|error| {
             StructuredTerminalAttachFailure::adapter(
                 "hmux_structured_record_encoding_failed",
                 error,
@@ -835,11 +835,28 @@ impl WindowsHmuxState {
         if surface.stopping.load(Ordering::Acquire) || surface.ended.load(Ordering::Acquire) {
             return Err("hmux_structured_upstream_retired: attachment is retired".to_string());
         }
+        surface.delivery.expect_answer();
         surface
             .upstream
             .send_envelope(&record)
             .map(|record_id| record_id.to_string())
             .map_err(client_message)
+    }
+
+    fn set_structured_terminal_background(
+        &self,
+        observer_id: &str,
+        background: bool,
+    ) -> Result<(), String> {
+        validate_identifier("observer id", observer_id)?;
+        let surfaces = self
+            .surfaces
+            .lock()
+            .map_err(|_| "Windows Hmux structured terminal registry poisoned".to_string())?;
+        if let Some(surface) = surfaces.get(observer_id) {
+            surface.delivery.set_background(background);
+        }
+        Ok(())
     }
 
     fn detach_structured_terminal(&self, observer_id: &str) -> Result<(), String> {
@@ -1579,6 +1596,17 @@ pub(crate) fn hmux_structured_terminal_upstream(
     record: Vec<u8>,
 ) -> Result<String, String> {
     state.structured_terminal_upstream(&observer_id, record)
+}
+
+/// Says whether the person works in another pane, which paces this one's
+/// frames. A retired observer is no error: its pane is being replaced.
+#[tauri::command]
+pub(crate) fn hmux_structured_terminal_set_background(
+    state: State<'_, Arc<WindowsHmuxState>>,
+    observer_id: String,
+    background: bool,
+) -> Result<(), String> {
+    state.set_structured_terminal_background(&observer_id, background)
 }
 
 #[tauri::command]

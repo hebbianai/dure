@@ -1587,7 +1587,7 @@ async fn a_limited_turn_waits_for_its_reported_reset_without_sending() {
     // A Chat Agent's sign-out is its failed turn, not a terminal to move.
     assert_eq!(
         waits["result"],
-        json!({ "schemaVersion": 1, "waits": [wait], "signedOutSwitches": [], "held": [], "pinned": [] })
+        json!({ "schemaVersion": 1, "waits": [wait], "signedOutSwitches": [], "held": [], "pinned": [], "kept": [] })
     );
     // A stopped wait leaves the list, and its Agent's read omits it.
     state
@@ -2029,6 +2029,7 @@ async fn a_pinned_agent_waits_on_its_own_account_instead_of_moving() {
     let pinned = pin(&state, &agent_id, Some(true)).await;
     assert_eq!(pinned["result"]["pinned"], true, "{pinned}");
     assert!(pinned["result"]["pinnedAtMs"].is_i64(), "{pinned}");
+    assert_eq!(pinned["result"]["kept"], "pinned", "{pinned}");
     let hold = crate::agent_recovery::advance(&state, &agent_id).await;
     assert!(
         matches!(
@@ -2055,6 +2056,7 @@ async fn a_pinned_agent_waits_on_its_own_account_instead_of_moving() {
         "{waits}"
     );
     assert_eq!(waits["result"]["pinned"], json!([agent_id]), "{waits}");
+    assert_eq!(waits["result"]["kept"], json!([agent_id]), "{waits}");
     assert_eq!(runtime.opens.load(Ordering::SeqCst), 0);
     assert_eq!(selected_reference(&state, &agent_id).await, "default");
 
@@ -2068,10 +2070,10 @@ async fn a_pinned_agent_waits_on_its_own_account_instead_of_moving() {
         .unwrap()
         .unwrap();
     assert_eq!(prepared.target().unwrap().profile.reference_id, "other");
-    assert_eq!(
-        pin(&state, &agent_id, None).await["result"]["pinned"],
-        false
-    );
+    let unchosen = pin(&state, &agent_id, None).await;
+    assert_eq!(unchosen["result"]["pinned"], false, "{unchosen}");
+    // The provider's own login shares the listed accounts.
+    assert!(unchosen["result"].get("kept").is_none(), "{unchosen}");
     pin(&state, &agent_id, Some(true)).await;
     assert_eq!(
         crate::agent_recovery::advance(&state, &agent_id).await,
@@ -2088,6 +2090,7 @@ async fn a_pinned_agent_waits_on_its_own_account_instead_of_moving() {
     let unpinned = pin(&state, &agent_id, Some(false)).await;
     assert_eq!(unpinned["result"]["pinned"], false, "{unpinned}");
     assert!(unpinned["result"]["pinnedAtMs"].is_null(), "{unpinned}");
+    assert!(unpinned["result"].get("kept").is_none(), "{unpinned}");
     // And no list names it any more.
     let waits = request_over_test_connection(
         Arc::clone(&state),
@@ -2097,4 +2100,5 @@ async fn a_pinned_agent_waits_on_its_own_account_instead_of_moving() {
     )
     .await;
     assert_eq!(waits["result"]["pinned"], json!([]), "{waits}");
+    assert_eq!(waits["result"]["kept"], json!([]), "{waits}");
 }

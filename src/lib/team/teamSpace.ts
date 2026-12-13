@@ -17,8 +17,8 @@ export interface TeamSpaceStatus {
 }
 
 /** The phone hub's word: off without the team link, and `undefined` when
- * it could not give one (no hub, or no answer), which shows no team space
- * either but is asked again. */
+ * it could not give one (no hub, or no answer in time), which shows no team
+ * space either but is asked again. */
 export function readTeamSpace(): Promise<TeamSpaceStatus | undefined> {
 	return hubTeamSpace();
 }

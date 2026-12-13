@@ -220,6 +220,7 @@ describe("phone width on a narrower desktop terminal", () => {
 		fireEvent.wheel(terminalViewport(view.container), { deltaY: -120 });
 		await flushFrames();
 		expect(sentRecords("viewportIntent")).toHaveLength(1);
+		fireEvent.scroll(viewport);
 		await changePhone(view, undefined);
 		await settleWidth(records[0], 38, 20, {
 			columns: 38,
@@ -260,5 +261,56 @@ describe("phone width on a narrower desktop terminal", () => {
 			projectionRevision: 11n,
 		});
 		expect(viewport.scrollLeft).toBe(50);
+	});
+
+	it("pans from where the pane stands after a move reset it without a scroll event", async () => {
+		const { view, records } = await narrowTerminal();
+		await changePhone(view, 53);
+		await settleWidth(records[0], 53, 20, {
+			columns: 53,
+			texts: ["retained text"],
+		});
+		const viewport = view.getByTestId("structured-terminal-presentation");
+		const surface = terminalViewport(view.container);
+		fireEvent.wheel(surface, { deltaX: 200 });
+		expect(viewport.scrollLeft).toBe(150);
+		// Browsers do this when the pane's element gets another parent.
+		viewport.scrollLeft = 0;
+		fireEvent.wheel(surface, { deltaX: 20 });
+		expect(viewport.scrollLeft).toBe(20);
+	});
+
+	it("paints output without reading the live scroll position, which would lay the whole window out again", async () => {
+		const { view, records } = await narrowTerminal();
+		const viewport = view.getByTestId("structured-terminal-presentation");
+		const liveScrollLeft = vi.fn(() => 0);
+		Object.defineProperty(viewport, "scrollLeft", {
+			configurable: true,
+			get: liveScrollLeft,
+			set: vi.fn(),
+		});
+		for (const projectionRevision of [10n, 11n]) {
+			await deliverViewportFrame(records[0], {
+				columns: 38,
+				texts: [`output ${projectionRevision}`],
+				projectionRevision,
+			});
+		}
+		expect(terminalViewport(view.container).textContent).toContain("output 11");
+		expect(liveScrollLeft).not.toHaveBeenCalled();
+	});
+
+	it("returns a terminal that fits to its first column after the browser scrolled it", async () => {
+		const { view, records } = await narrowTerminal();
+		const viewport = view.getByTestId("structured-terminal-presentation");
+		// Revealing the input at the right edge scrolls the presentation itself.
+		viewport.scrollLeft = 4;
+		fireEvent.scroll(viewport);
+		await deliverViewportFrame(records[0], {
+			columns: 38,
+			texts: ["next output"],
+			projectionRevision: 10n,
+		});
+		expect(viewport.scrollLeft).toBe(0);
 	});
 });

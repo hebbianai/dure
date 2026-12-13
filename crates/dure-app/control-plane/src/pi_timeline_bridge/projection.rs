@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use crate::agent_conversation::AgentProviderCommandErrorV1 as Error;
 use crate::pi_session_client::{Entries, field};
 use crate::provider_timeline_journal::{digest, protocol_error, store_error};
+use crate::provider_turn_boundary::TurnBoundary;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -47,19 +48,53 @@ pub(super) fn item(
 
 pub(super) fn lifecycle(
     context: &TurnContext,
-    state: AgentTimelineLifecycleStateV1,
+    boundary: TurnBoundary,
     at: i64,
 ) -> Result<AgentTimelineItemDraftV1, Error> {
     item(
-        &format!("turn:{}:{state:?}", context.turn_id),
+        &format!("turn:{}:{}", context.turn_id, boundary.row_name()),
         Some(context),
         None,
-        AgentTimelineItemBodyV1::Lifecycle {
-            state,
-            detail: None,
-        },
+        boundary.body(),
         at,
     )
+}
+
+/// The role of a message that belongs to a turn. Pi records four message
+/// roles, and the fourth, `bashExecution`, belongs to none. A role it may add
+/// later is left out, as an entry type the projection does not know is.
+fn turn_role(entry: &Value) -> Option<&str> {
+    entry
+        .pointer("/message/role")
+        .and_then(Value::as_str)
+        .filter(|role| {
+            entry.get("type").and_then(Value::as_str) == Some("message")
+                && matches!(*role, "user" | "assistant" | "toolResult")
+        })
+}
+
+/// Where Pi stands with the newest turn, which its last entry does not always
+/// say.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum NewestTurn {
+    Running,
+    Settled,
+    /// Settled after someone stopped it.
+    Stopped,
+}
+
+/// How a turn ended on an error Pi recorded, by the entries after it on the
+/// branch, if it ended there. Pi also records an error it recovers from: it
+/// retries the request, or compacts the conversation first, and goes on in
+/// the same turn. Stopped while it waits to retry, it records nothing more.
+fn error_end(later: &[&Value], newest: NewestTurn) -> Option<TurnBoundary> {
+    // Pi says why only in prose.
+    let failed = TurnBoundary::Failed(AgentTurnFailureReasonV1::ProviderError);
+    match (later.iter().find_map(|entry| turn_role(entry)), newest) {
+        (Some("user"), _) | (None, NewestTurn::Settled) => Some(failed),
+        (None, NewestTurn::Stopped) => Some(TurnBoundary::Canceled),
+        (Some(_), _) | (None, NewestTurn::Running) => None,
+    }
 }
 
 /// The selected conversation branch, oldest first.
@@ -151,9 +186,11 @@ pub(super) struct ProjectedHistory {
     pub(super) window_start: Option<u64>,
 }
 
+/// The timeline items of `entries`, whose newest turn stands at `newest`.
 pub(super) fn project(
     entries: &Entries,
     anchors: &BTreeMap<AgentClientMessageIdV1, PromptAnchor>,
+    newest: NewestTurn,
 ) -> Result<ProjectedHistory, Error> {
     let mut at_leaf = BTreeMap::new();
     for anchor in anchors.values() {
@@ -179,7 +216,7 @@ pub(super) fn project(
     let mut items = Vec::new();
     let mut accepted = BTreeMap::new();
     let mut completed = std::collections::BTreeSet::new();
-    for entry in selected {
+    for (index, entry) in selected.iter().enumerate() {
         let id = field(entry, "id")?;
         if entry.get("type").and_then(Value::as_str) == Some("message") {
             let message = entry
@@ -190,9 +227,6 @@ pub(super) fn project(
                 .get("timestamp")
                 .and_then(Value::as_i64)
                 .ok_or_else(|| protocol_error("Pi message timestamp missing"))?;
-            // Pi records four message roles. A role it may add later is left
-            // out, as an entry type the projection does not know is.
-            let turn_role = matches!(role, "user" | "assistant" | "toolResult");
             if role == "bashExecution" {
                 items.push(shell_command(id, message, at)?);
             }
@@ -213,14 +247,10 @@ pub(super) fn project(
             }
             // In a window, the entries before its oldest prompt end a turn
             // whose prompt the window left out. They show without that turn.
-            if turn_role && (context.is_some() || before.is_some()) {
+            if turn_role(entry).is_some() && (context.is_some() || before.is_some()) {
                 let turn = context.as_ref();
                 if let Some(context) = turn.filter(|_| role == "user") {
-                    items.push(lifecycle(
-                        context,
-                        AgentTimelineLifecycleStateV1::TurnStarted,
-                        at,
-                    )?);
+                    items.push(lifecycle(context, TurnBoundary::Started, at)?);
                 }
                 if role != "user" || imported_user {
                     let parts = match message.get("content") {
@@ -289,14 +319,15 @@ pub(super) fn project(
                         }
                     }
                 }
-                let terminal = match message.get("stopReason").and_then(Value::as_str) {
-                    Some("stop" | "length") => Some(AgentTimelineLifecycleStateV1::TurnCompleted),
-                    Some("error" | "aborted") => Some(AgentTimelineLifecycleStateV1::TurnFailed),
+                let end = match message.get("stopReason").and_then(Value::as_str) {
+                    Some("stop" | "length") => Some(TurnBoundary::Completed),
+                    Some("aborted") => Some(TurnBoundary::Canceled),
+                    Some("error") => error_end(&selected[index + 1..], newest),
                     _ => None,
                 };
-                if let (Some(state), Some(context)) = (terminal, turn) {
+                if let (Some(end), Some(context)) = (end, turn) {
                     completed.insert(context.client_message_id.clone());
-                    items.push(lifecycle(context, state, at)?);
+                    items.push(lifecycle(context, end, at)?);
                 }
             }
         }
@@ -497,7 +528,7 @@ mod tests {
             omits_older: false,
             offsets: BTreeMap::new(),
         };
-        let history = project(&entries, &anchors).unwrap();
+        let history = project(&entries, &anchors, NewestTurn::Settled).unwrap();
         assert_eq!(
             history
                 .accepted
@@ -525,7 +556,7 @@ mod tests {
             "pi-imported"
         );
         entries.entries.push(json!({"id":"answer","parentId":null}));
-        assert!(project(&entries, &anchors).is_err());
+        assert!(project(&entries, &anchors, NewestTurn::Settled).is_err());
     }
 
     #[test]
@@ -577,7 +608,7 @@ mod tests {
             omits_older: false,
             offsets: BTreeMap::new(),
         };
-        let history = project(&entries, &BTreeMap::new()).unwrap();
+        let history = project(&entries, &BTreeMap::new(), NewestTurn::Settled).unwrap();
         let tools = history
             .items
             .iter()
@@ -695,12 +726,12 @@ mod tests {
     #[test]
     fn a_window_opens_behind_a_boundary_and_continues_each_item_once() {
         let whole = session(6);
-        let full = project(&window(&whole, 0), &BTreeMap::new()).unwrap();
+        let full = project(&window(&whole, 0), &BTreeMap::new(), NewestTurn::Settled).unwrap();
         assert!(!full.omits_older);
 
         // The window starts at turn 2's tool result.
         let mut entries = window(&whole[..20], 10);
-        let mut history = project(&entries, &BTreeMap::new()).unwrap();
+        let mut history = project(&entries, &BTreeMap::new(), NewestTurn::Settled).unwrap();
         assert!(history.omits_older);
         let mut timeline = Vec::new();
         append(&mut timeline, history.take_items(false, false).unwrap());
@@ -730,7 +761,7 @@ mod tests {
         // boundary appears.
         entries.entries.extend_from_slice(&whole[20..]);
         entries.leaf_id = Some("answer-5".into());
-        let mut history = project(&entries, &BTreeMap::new()).unwrap();
+        let mut history = project(&entries, &BTreeMap::new(), NewestTurn::Settled).unwrap();
         assert!(history.omits_older);
         let meets = history
             .items
@@ -776,7 +807,7 @@ mod tests {
             },
         )]);
         for start in [0, 8] {
-            let history = project(&window(&whole, start), &anchors).unwrap();
+            let history = project(&window(&whole, start), &anchors, NewestTurn::Settled).unwrap();
             assert_eq!(
                 history
                     .accepted
@@ -816,7 +847,7 @@ mod tests {
         let mut entries = window(&whole, 4);
         let mut timeline = Vec::new();
         let sync = |entries: &mut Entries, timeline: &mut Vec<AgentTimelineItemDraftV1>| {
-            let mut history = project(entries, &anchors).unwrap();
+            let mut history = project(entries, &anchors, NewestTurn::Settled).unwrap();
             let meets = history
                 .items
                 .iter()
@@ -892,7 +923,7 @@ mod tests {
         let first = json!({"id":"first","parentId":null,"type":"message","message":{"role":"bashExecution","command":"ls","output":"","exitCode":0,"cancelled":false,"truncated":false,"timestamp":0}});
         entries[0]["parentId"] = json!("first");
         entries.insert(0, first);
-        let history = project(&window(&entries, 0), &BTreeMap::new()).unwrap();
+        let history = project(&window(&entries, 0), &BTreeMap::new(), NewestTurn::Settled).unwrap();
         assert_eq!(
             shown(&history.items),
             [
@@ -947,7 +978,7 @@ mod tests {
                 },
             },
         )]);
-        let history = project(&window(&entries, 0), &anchors).unwrap();
+        let history = project(&window(&entries, 0), &anchors, NewestTurn::Settled).unwrap();
         assert_eq!(
             history
                 .accepted
@@ -967,7 +998,7 @@ mod tests {
     fn only_a_window_that_leaves_history_out_opens_with_a_boundary() {
         let whole = session(2);
         let opens = |entries: Entries, meets_timeline, holds_turns| {
-            let mut history = project(&entries, &BTreeMap::new()).unwrap();
+            let mut history = project(&entries, &BTreeMap::new(), NewestTurn::Settled).unwrap();
             history
                 .take_items(meets_timeline, holds_turns)
                 .unwrap()
@@ -991,10 +1022,10 @@ mod tests {
             shown(&[opens(window(&whole, 0), false, false)]),
             ["pi-turn-prompt-0 TurnStarted"]
         );
-        let mut empty = project(&window(&whole, 8), &BTreeMap::new()).unwrap();
+        let mut empty = project(&window(&whole, 8), &BTreeMap::new(), NewestTurn::Settled).unwrap();
         assert!(empty.take_items(false, false).unwrap().is_empty());
         let mut cut = window(&whole, 4);
         cut.omits_older = false;
-        assert!(project(&cut, &BTreeMap::new()).is_err());
+        assert!(project(&cut, &BTreeMap::new(), NewestTurn::Settled).is_err());
     }
 }

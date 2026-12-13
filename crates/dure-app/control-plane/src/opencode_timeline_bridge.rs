@@ -21,6 +21,7 @@ use crate::structured_provider_runtime::{
 };
 
 use crate::provider_timeline_journal::{ProviderTimelineJournal, digest, now_ms};
+use crate::provider_turn_boundary::TurnBoundary;
 
 mod history;
 mod projection;
@@ -29,9 +30,8 @@ use projection::*;
 
 #[derive(Default)]
 struct Projection {
-    turns: BTreeMap<String, TurnContext>,
+    turns: Turns,
     pending: BTreeMap<String, (PendingKind, Value)>,
-    accepted_turn: Option<String>,
     /// When the oldest message of the history window the attach read was
     /// created.
     history_starts_at_ms: Option<i64>,
@@ -120,13 +120,6 @@ pub(crate) async fn attach<S: AgentTimelineStore + 'static>(
 }
 
 impl Projection {
-    /// A provider message that completed the accepted Dure turn releases it.
-    fn observe_completion(&mut self, completed_user: Option<&String>) {
-        if completed_user.is_some() && completed_user == self.accepted_turn.as_ref() {
-            self.accepted_turn = None;
-        }
-    }
-
     /// Whether a changed message is older than the history window, so the
     /// timeline holds it already or leaves it out behind a boundary.
     /// Appending it would place it after newer rows.
@@ -146,20 +139,24 @@ impl<S: AgentTimelineStore + 'static> OpenCodeTimelineBridge<S> {
     async fn hydrate_within(&self, bounds: HistoryWindowBounds) -> Result<(), CommandError> {
         let mut projection = self.projection.lock().await;
         let existing = self.journal.existing_rows().await?;
-        projection.accepted_turn = existing
-            .active_turn
-            .as_ref()
-            .map(|turn| user_message_id(&turn.client_message_id));
         for row in &existing.rows {
-            if let (Some(client), Some(turn)) = (&row.item.client_message_id, &row.item.turn_id) {
-                projection
-                    .turns
-                    .entry(user_message_id(client))
-                    .or_insert_with(|| TurnContext {
-                        turn_id: turn.clone(),
-                        client_message_id: client.clone(),
-                    });
+            if let Some(context) = TurnContext::of_row(&row.item) {
+                if let Some(user) = started_message(&row.item) {
+                    projection.turns.know(user.to_owned(), context.clone());
+                }
+                projection.turns.know(context.first_message(), context);
             }
+        }
+        if let Some(active) = existing.active_turn {
+            let context = TurnContext {
+                turn_id: active.turn_id,
+                client_message_id: active.client_message_id,
+            };
+            let first = context.first_message();
+            projection.turns.running = Some(RunningTurn {
+                started_at_ms: message_created_at_ms(&self.client, &self.session, &first).await?,
+                context,
+            });
         }
         let window = history_window(
             &self.client,
@@ -170,9 +167,6 @@ impl<S: AgentTimelineStore + 'static> OpenCodeTimelineBridge<S> {
             &self.places,
         )
         .await?;
-        for completed_user in &window.completed_users {
-            projection.observe_completion(Some(completed_user));
-        }
         projection.history_starts_at_ms = window.starts_at_ms;
         self.journal.append_once(window.items).await?;
         self.journal.settle_history().await?;
@@ -220,10 +214,8 @@ impl<S: AgentTimelineStore + 'static> OpenCodeTimelineBridge<S> {
         if projection.precedes_history(message) {
             return Ok(());
         }
-        let (items, completed_user) = message_items(message, &mut projection.turns)?;
-        self.journal.append_once(items).await?;
-        projection.observe_completion(completed_user.as_ref());
-        Ok(())
+        let items = message_items(message, &mut projection.turns)?;
+        self.journal.append_once(items).await
     }
 
     async fn sync_pending(&self, projection: &mut Projection) -> Result<(), CommandError> {
@@ -305,17 +297,14 @@ impl<S: AgentTimelineStore + 'static> OpenCodeTimelineBridge<S> {
                 | "question.rejected",
             ) => self.sync_pending(&mut projection).await?,
             Some("session.error") => {
-                if let Some(user) = projection.accepted_turn.take() {
-                    if let Some(context) = projection.turns.get(&user) {
-                        let item = lifecycle(
-                            &user,
-                            context,
-                            None,
-                            AgentTimelineLifecycleStateV1::TurnFailed,
-                            now_ms()?,
-                        )?;
-                        self.journal.append_once(vec![item]).await?;
-                    }
+                let end = error_boundary(&properties["error"]);
+                // OpenCode compacts the conversation and goes on. Where it
+                // cannot, a message of the turn records the error.
+                if end != TurnBoundary::Failed(AgentTurnFailureReasonV1::ContextWindowExceeded)
+                    && let Some(running) = projection.turns.running.take()
+                {
+                    let end = turn_end(&running.context, None, end, now_ms()?)?;
+                    self.journal.append_once(vec![end]).await?;
                 }
             }
             _ => {}
@@ -344,7 +333,7 @@ impl<S: AgentTimelineStore + 'static> ManagedProviderConnection for OpenCodeTime
         Box::pin(async move {
             let projection = self.projection.lock().await;
             self.accepting.store(false, Ordering::SeqCst);
-            projection.accepted_turn.is_none()
+            projection.turns.running.is_none()
                 && self
                     .client
                     .is_busy(&self.session)
@@ -372,7 +361,7 @@ impl<S: AgentTimelineStore + 'static> AgentProviderCommands for OpenCodeTimeline
                     "OpenCode is switching runtimes",
                 ));
             }
-            if projection.accepted_turn.is_some()
+            if projection.turns.running.is_some()
                 || self
                     .client
                     .is_busy(&self.session)
@@ -385,13 +374,11 @@ impl<S: AgentTimelineStore + 'static> AgentProviderCommands for OpenCodeTimeline
                 ));
             }
             let id = user_message_id(&intent.client_message_id);
-            projection.turns.insert(
-                id.clone(),
-                TurnContext {
-                    turn_id: intent.turn_id.clone(),
-                    client_message_id: intent.client_message_id.clone(),
-                },
-            );
+            let context = TurnContext {
+                turn_id: intent.turn_id.clone(),
+                client_message_id: intent.client_message_id.clone(),
+            };
+            projection.turns.know(id.clone(), context.clone());
             if self
                 .client
                 .message(&self.session, &id)
@@ -401,6 +388,7 @@ impl<S: AgentTimelineStore + 'static> AgentProviderCommands for OpenCodeTimeline
             {
                 return Ok(json!({"messageID": id}));
             }
+            let started_at_ms = Some(now_ms()?);
             self.client
                 .prompt(
                     &self.session,
@@ -411,7 +399,10 @@ impl<S: AgentTimelineStore + 'static> AgentProviderCommands for OpenCodeTimeline
                 )
                 .await
                 .map_err(provider_error)?;
-            projection.accepted_turn = Some(id.clone());
+            projection.turns.running = Some(RunningTurn {
+                context,
+                started_at_ms,
+            });
             Ok(json!({"messageID": id}))
         })
     }
@@ -460,9 +451,10 @@ impl<S: AgentTimelineStore + 'static> AgentProviderCommands for OpenCodeTimeline
             self.exact_binding(binding)?;
             let projection = self.projection.lock().await;
             let active = projection
-                .accepted_turn
+                .turns
+                .running
                 .as_ref()
-                .and_then(|id| projection.turns.get(id))
+                .map(|running| &running.context)
                 .ok_or_else(|| {
                     CommandError::new("turn_not_active", "OpenCode has no active Dure turn")
                 })?;

@@ -13,7 +13,8 @@ import { TURN_JOB_NAME } from "./lib/hosted-macos-line.mjs";
 const WORKFLOW = "public-repository.yml";
 const POLL_MS = 5_000;
 // The jobs in front of the line take about a minute, and so does a cancellation.
-const ATTEMPTS = 60;
+export const WAIT_LIMIT_MS = 5 * 60_000;
+const ATTEMPTS = WAIT_LIMIT_MS / POLL_MS;
 
 /**
  * What to do about a run with these jobs: "restart" while it stands in the line

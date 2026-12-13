@@ -4,6 +4,7 @@ use serde_json::json;
 use tokio::time::{Duration, timeout};
 
 use super::conformance_support::*;
+use crate::timeline_bridge_test_support::{told_failure, turn_ends};
 
 #[test]
 #[ignore = "requires isolated OpenCode, fake LLM, and actual Hmux conformance fixture"]
@@ -68,6 +69,15 @@ fn live_opencode_keeps_the_exact_conversation_across_settings_and_reconnect() {
     assert_eq!(descriptor.session_id, observed.session_id);
 }
 
+/// The fixture model at low effort, with approvals asked for.
+fn fixture_settings() -> ProviderTurnSettings {
+    ProviderTurnSettings::new(
+        ProviderPermissionModeV1::Default,
+        Some(AgentSpawnModelSelectionV1::parse("fixture/fixture-model").unwrap()),
+        Some(AgentSpawnEffortSelectionV1::parse("low").unwrap()),
+    )
+}
+
 async fn exercise(
     root: &Path,
     reconnect: bool,
@@ -80,11 +90,7 @@ async fn exercise(
     )
     .await;
     let agent_id = AgentIdV1::new("agent-opencode-scale-0").unwrap();
-    let mut settings = ProviderTurnSettings::new(
-        ProviderPermissionModeV1::Default,
-        Some(AgentSpawnModelSelectionV1::parse("fixture/fixture-model").unwrap()),
-        Some(AgentSpawnEffortSelectionV1::parse("low").unwrap()),
-    );
+    let mut settings = fixture_settings();
     let mut binding = if reconnect {
         let selected = store
             .agent_runtime_selection(&agent_id)
@@ -97,22 +103,7 @@ async fn exercise(
             .await
             .unwrap()
     } else {
-        store
-            .initialize_agent_runtime_selection(&AgentRuntimeSelectionV1 {
-                schema_version: 1,
-                agent_id: agent_id.clone(),
-                provider_id: ProviderIdV1::new("opencode").unwrap(),
-                interaction_profile: AgentInteractionProfileV1::StructuredProtocol,
-                execution_profile: AgentExecutionProfileV1::ProviderDefault,
-                permission_mode: settings.permission_mode.clone(),
-                model: settings.model.clone(),
-                effort: settings.effort.clone(),
-                revision: 1,
-                selected_by_operation_id: None,
-                updated_at_ms: 4,
-            })
-            .await
-            .unwrap();
+        select_chat(&store, ManagedProviderKind::OpenCode, &agent_id, &settings).await;
         manager
             .open_runtime(open_request(&agent_id, None, &settings))
             .await
@@ -335,27 +326,8 @@ fn live_opencode_opens_a_long_terminal_conversation_in_chat() {
         let session = SessionId::parse("ses_dure_terminal_history").unwrap();
         record_terminal_conversation(&root.join("workspace-0"), &session, 200).await;
         let agent_id = AgentIdV1::new("agent-opencode-scale-0").unwrap();
-        let settings = ProviderTurnSettings::new(
-            ProviderPermissionModeV1::Default,
-            Some(AgentSpawnModelSelectionV1::parse("fixture/fixture-model").unwrap()),
-            Some(AgentSpawnEffortSelectionV1::parse("low").unwrap()),
-        );
-        store
-            .initialize_agent_runtime_selection(&AgentRuntimeSelectionV1 {
-                schema_version: 1,
-                agent_id: agent_id.clone(),
-                provider_id: ProviderIdV1::new("opencode").unwrap(),
-                interaction_profile: AgentInteractionProfileV1::StructuredProtocol,
-                execution_profile: AgentExecutionProfileV1::ProviderDefault,
-                permission_mode: settings.permission_mode.clone(),
-                model: settings.model.clone(),
-                effort: settings.effort.clone(),
-                revision: 1,
-                selected_by_operation_id: None,
-                updated_at_ms: 4,
-            })
-            .await
-            .unwrap();
+        let settings = fixture_settings();
+        select_chat(&store, ManagedProviderKind::OpenCode, &agent_id, &settings).await;
 
         let binding = manager
             .open_runtime(open_request(
@@ -447,6 +419,90 @@ fn live_opencode_opens_a_long_terminal_conversation_in_chat() {
 /// `scripts/qa/opencode-provider-conformance.mjs` asks for the same file.
 const LARGE_READ_BYTES: usize = 52_000_000;
 
+/// The ways an OpenCode turn ends, as the fixture model makes it: refused,
+/// refused once and then answered when OpenCode retries by itself, over the
+/// model's context, after which OpenCode compacts the conversation and goes on
+/// with the same turn, and stopped while the model holds its answer. Only the
+/// refused turn is a failure the person is told of.
+#[test]
+#[ignore = "requires isolated OpenCode, fake LLM, and actual Hmux conformance fixture"]
+fn live_opencode_tells_only_a_turn_it_gave_up_on_as_a_failure() {
+    let root =
+        PathBuf::from(std::env::var_os("DURE_QA_OPENCODE_RUNTIME_ROOT").unwrap()).join("ends");
+    tests::owner_directory(&root);
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        use crate::opencode_session_client::SessionId;
+        let (store, service, manager) = fixture(
+            &root,
+            false,
+            ManagedProviderKind::OpenCode,
+            env_path("DURE_QA_OPENCODE_BIN"),
+        )
+        .await;
+        let agent = AgentIdV1::new("agent-opencode-scale-0").unwrap();
+        let chat = fixture_settings();
+        select_chat(&store, ManagedProviderKind::OpenCode, &agent, &chat).await;
+        let session = SessionId::parse("ses_dure_turn_ends").unwrap();
+        let (mut server, client) = terminal_server(&root.join("workspace-0")).await;
+        client.create(&session).await.unwrap();
+        server.kill().await.unwrap();
+        let binding = manager
+            .open_runtime(open_request(&agent, Some(session.as_str().into()), &chat))
+            .await
+            .unwrap();
+        for (prompt, stop_after, end, told) in [
+            (
+                "DURE_QA_REFUSED",
+                None,
+                "TurnFailed authentication_failed",
+                true,
+            ),
+            ("DURE_QA_RETRIED", None, "TurnCompleted", false),
+            ("DURE_QA_OVERFLOW", None, "TurnCompleted", false),
+            // Last, since OpenCode can still be ending a stopped turn when it
+            // takes the next prompt, and then ends that one too.
+            (
+                "DURE_QA_STOPPED",
+                Some(Duration::ZERO),
+                "TurnCanceled",
+                false,
+            ),
+        ] {
+            let page = end_turn(&manager, &service, &binding, prompt, stop_after).await;
+            assert_eq!(
+                turn_ends(&page).last().map(String::as_str),
+                Some(end),
+                "{prompt}"
+            );
+            assert_eq!(told_failure(&page).is_some(), told, "{prompt}");
+        }
+        let page = page(&service, &binding).await;
+        let ends = turn_ends(&page);
+        println!("OpenCode turns ended: {ends:?}");
+        assert_eq!(ends.len(), 4, "each turn ends once");
+        let answers = page
+            .rows
+            .iter()
+            .filter(|row| {
+                matches!(
+                    &row.item.body,
+                    AgentTimelineItemBodyV1::Message { markdown, .. }
+                        if markdown == "Dure OpenCode fixture answer."
+                )
+            })
+            .count();
+        assert_eq!(
+            answers, 3,
+            "the retry, the compaction's summary and what follows it"
+        );
+        manager.stop_binding(&binding, false).await.unwrap();
+    });
+}
+
 /// A Terminal Agent's OpenCode conversation in which the model read a large
 /// PDF moves into Chat, and the model reads it again during a Chat turn.
 #[test]
@@ -484,27 +540,8 @@ fn live_opencode_reads_a_large_file_in_the_terminal_and_in_chat() {
         .await;
         server.kill().await.unwrap();
         let agent_id = AgentIdV1::new("agent-opencode-scale-0").unwrap();
-        let settings = ProviderTurnSettings::new(
-            ProviderPermissionModeV1::Default,
-            Some(AgentSpawnModelSelectionV1::parse("fixture/fixture-model").unwrap()),
-            Some(AgentSpawnEffortSelectionV1::parse("low").unwrap()),
-        );
-        store
-            .initialize_agent_runtime_selection(&AgentRuntimeSelectionV1 {
-                schema_version: 1,
-                agent_id: agent_id.clone(),
-                provider_id: ProviderIdV1::new("opencode").unwrap(),
-                interaction_profile: AgentInteractionProfileV1::StructuredProtocol,
-                execution_profile: AgentExecutionProfileV1::ProviderDefault,
-                permission_mode: settings.permission_mode.clone(),
-                model: settings.model.clone(),
-                effort: settings.effort.clone(),
-                revision: 1,
-                selected_by_operation_id: None,
-                updated_at_ms: 4,
-            })
-            .await
-            .unwrap();
+        let settings = fixture_settings();
+        select_chat(&store, ManagedProviderKind::OpenCode, &agent_id, &settings).await;
         let reads = |page: &AgentTimelinePageV1| {
             page.rows
                 .iter()

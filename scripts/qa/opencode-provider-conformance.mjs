@@ -21,6 +21,21 @@ let largeReads = 0;
 let releaseOfflineTurn;
 const offlineTurnReleased = new Promise((resolve) => { releaseOfflineTurn = resolve; });
 
+// Main requests per prompt that the model refuses, so OpenCode ends its turn
+// or recovers from it (opencode_tests.rs reads how each turn ends in Chat).
+const refusals = new Map();
+/** The refusal of this request, if the newest prompt asks for one. */
+function refusal(user) {
+  const marker = user.match(/DURE_QA_(REFUSED|RETRIED|OVERFLOW)/u)?.[1];
+  if (!marker) return undefined;
+  const count = (refusals.get(marker) ?? 0) + 1;
+  refusals.set(marker, count);
+  if (marker === "REFUSED") return { status: 401, message: "The fixture key is invalid.", code: "invalid_api_key" };
+  if (count > 1) return undefined;
+  return marker === "RETRIED" ? { status: 503, message: "The fixture model is overloaded.", code: "server_error" }
+    : { status: 400, message: "This model's maximum context length is 8192 tokens. However, your messages resulted in 9000 tokens.", code: "context_length_exceeded" };
+}
+
 const server = http.createServer(async (request, response) => {
   if (request.url === "/fixture/release-offline-turn") {
     releaseOfflineTurn();
@@ -40,7 +55,15 @@ const server = http.createServer(async (request, response) => {
   // sends the file it read back in a message after the tool result.
   const largeReadPrompt = body.messages?.findLastIndex((message) => message.role === "user" && JSON.stringify(message.content ?? "").includes("DURE_QA_LARGE_READ")) ?? -1;
   const largeRead = mainTurn && largeReadPrompt !== -1 && !body.messages.slice(largeReadPrompt).some((message) => message.role === "tool");
-  observations.push({ model: body.model, effort: body.reasoning_effort, mainTurn, needsPermission, largeRead });
+  const refused = mainTurn ? refusal(user) : undefined;
+  observations.push({ model: body.model, effort: body.reasoning_effort, mainTurn, needsPermission, largeRead, refused: refused?.status });
+  if (refused) {
+    response.writeHead(refused.status, { "Content-Type": "application/json" });
+    response.end(JSON.stringify({ error: { message: refused.message, type: refused.code, code: refused.code } }));
+    return;
+  }
+  // This turn runs until Chat stops it.
+  if (mainTurn && user.includes("DURE_QA_STOPPED")) return;
   // The fourth tool turn cannot ask for approval until the first control
   // plane is gone. This proves the process owns policy without a timing guess.
   if (needsPermission && toolSequence === 3) await offlineTurnReleased;
@@ -83,6 +106,7 @@ try {
     "live_opencode_keeps_the_exact_conversation_across_settings_and_reconnect",
     "live_opencode_opens_a_long_terminal_conversation_in_chat",
     "live_opencode_reads_a_large_file_in_the_terminal_and_in_chat",
+    "live_opencode_tells_only_a_turn_it_gave_up_on_as_a_failure",
   ]) process.stdout.write(await run(testBinary, ["--ignored", "--exact", `managed_structured_runtime::opencode_tests::${test}`, "--nocapture"], { env }));
   const actual = observations.filter((entry) => entry.mainTurn);
   for (const [modelId, effort] of [["fixture-model", "low"], ["fixture-alternate", "low"], ["fixture-alternate", "high"]]) {
@@ -90,6 +114,7 @@ try {
   }
   assert.equal(actual.filter((entry) => entry.needsPermission).length, 4);
   assert.equal(actual.filter((entry) => entry.largeRead).length, 2, "OpenCode reads the large PDF once in the Terminal and once in Chat");
+  assert.deepEqual(actual.map((entry) => entry.refused).filter(Boolean), [401, 503, 400], "OpenCode asks again only for a request it retries");
   const evidence = process.env.DURE_QA_OPENCODE_EVIDENCE ?? `/tmp/dure-opencode-conformance-${process.pid}.json`;
   fs.writeFileSync(evidence, JSON.stringify({ version: "1.18.29", observations }, null, 2), { mode: 0o600 });
   console.log(`OpenCode 1.18.29 conformance passed; evidence: ${evidence}`);

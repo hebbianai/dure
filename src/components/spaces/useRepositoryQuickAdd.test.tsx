@@ -25,6 +25,10 @@ vi.mock("@/lib/settings/providerLaunchDefaults", () => ({
 	ensureProviderLaunchDefaultsProjection: mocks.ensureDefaults,
 }));
 vi.mock("@/lib/toast", () => ({ showErrorToast: mocks.showErrorToast }));
+vi.mock("@/lib/ssh/sshHostRefusal", () => ({
+	sshFailureText: async (cause: Error) =>
+		cause.message === "refused" ? "No trusted key.\nssh -- db" : cause.message,
+}));
 vi.mock("@/components/spaces/useSpacesPaneState", () => ({
 	ensureProjectForPath: mocks.ensureProjectForPath,
 	readAccounts: () => [],
@@ -318,6 +322,17 @@ describe("repository quick Add Agent action", () => {
 			windowLabel: "main",
 			position,
 		});
+	});
+
+	it("says why a Host was refused, with the command", async () => {
+		mocks.prepare.mockRejectedValue(new Error("refused"));
+		const { result } = renderHook(() => useRepositoryQuickAdd(vi.fn()));
+		await act(() =>
+			result.current.onAddRepositoryAgent("space-1", target, "claude"),
+		);
+		expect(mocks.showErrorToast).toHaveBeenCalledWith(
+			expect.stringContaining("No trusted key.\nssh -- db"),
+		);
 	});
 
 	it("settles a failed launch without waiting for native modal acknowledgement", async () => {

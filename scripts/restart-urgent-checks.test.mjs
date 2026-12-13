@@ -1,11 +1,11 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { URGENT_LABEL } from "./hosted-macos-turn.mjs";
-import { restartPlan, restartUrgentChecks } from "./restart-urgent-checks.mjs";
+import { WAIT_LIMIT_MS, restartPlan, restartUrgentChecks } from "./restart-urgent-checks.mjs";
 
 const root = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const workflowOf = (name) => parse(readFileSync(resolve(root, ".github/workflows", name), "utf8"));
@@ -96,25 +96,29 @@ describe("the urgent pull request workflow", () => {
   const { restart, unlabel } = workflow.jobs;
 
   it("acts on the label and on closing, with the rights each needs", () => {
-    expect(workflow.on).toEqual({ pull_request_target: { types: ["labeled", "closed"] } });
+    expect(workflow.on).toEqual({ pull_request: { types: ["labeled", "closed"] } });
     expect(workflow.permissions).toEqual({ contents: "read" });
     expect(Object.keys(workflow.jobs)).toEqual(["restart", "unlabel"]);
     expect(restart.permissions).toEqual({ actions: "write", contents: "read" });
     expect(unlabel.permissions).toEqual({ "pull-requests": "write" });
-    const runs = (job, { action, label = null, labels = [], state = "open", repository: where = repository }) =>
+    const runs = (job, { action, label = null, labels = [], state = "open", repository: where = repository, from = where, actor = "maintainer" }) =>
       runInNewContext(job.if.replaceAll("github.event.pull_request.labels.*.name", "labels"), {
         labels,
         contains: (list, name) => list.includes(name),
-        github: { repository: where, event: { action, label: { name: label }, pull_request: { state } } },
+        github: { repository: where, actor, event: { action, label: { name: label }, pull_request: { state, head: { repo: { full_name: from } } } } },
       });
     expect(runs(restart, { action: "labeled", label: URGENT_LABEL })).toBe(true);
     expect(runs(restart, { action: "labeled", label: "bug", labels: [URGENT_LABEL] })).toBe(false);
     expect(runs(restart, { action: "labeled", label: URGENT_LABEL, state: "closed" })).toBe(false);
     expect(runs(restart, { action: "labeled", label: URGENT_LABEL, repository: "someone/dure" })).toBe(false);
+    expect(runs(restart, { action: "labeled", label: URGENT_LABEL, from: "someone/dure" })).toBe(false);
+    expect(runs(restart, { action: "labeled", label: URGENT_LABEL, actor: "dependabot[bot]" })).toBe(false);
     expect(runs(restart, { action: "closed", label: URGENT_LABEL })).toBe(false);
     expect(runs(unlabel, { action: "closed", labels: ["bug", URGENT_LABEL] })).toBe(true);
     expect(runs(unlabel, { action: "closed", labels: ["bug"] })).toBe(false);
     expect(runs(unlabel, { action: "labeled", labels: [URGENT_LABEL] })).toBe(false);
+    expect(runs(unlabel, { action: "closed", labels: [URGENT_LABEL], from: "someone/dure" })).toBe(false);
+    expect(runs(unlabel, { action: "closed", labels: [URGENT_LABEL], actor: "dependabot[bot]" })).toBe(false);
     expect(runs(unlabel, { action: "closed", labels: [URGENT_LABEL], repository: "someone/dure" })).toBe(false);
     expect(unlabel.steps[0].run).toContain(`/labels/${encodeURIComponent(URGENT_LABEL)}`);
   });
@@ -132,7 +136,24 @@ describe("the urgent pull request workflow", () => {
     // Nothing the pull request's author writes reaches a shell.
     for (const step of Object.values(workflow.jobs).flatMap((job) => job.steps)) expect(step.run ?? "").not.toContain("${{");
     expect(text).not.toMatch(/pull_request\.(?:title|body|head\.(?:ref|label))/);
-    expect(restart.steps.at(-1).env.PULL_REQUEST).toBe("${{ github.event.pull_request.number }}");
+  });
+
+  it("starts the script with what it needs, and gives it time for both of its waits", () => {
+    const { run, env } = restart.steps.at(-1);
+    expect(run).toBe("node scripts/restart-urgent-checks.mjs");
+    expect(existsSync(resolve(root, run.split(" ")[1]))).toBe(true);
+    expect(env).toEqual({ GH_TOKEN: "${{ github.token }}", PULL_REQUEST: "${{ github.event.pull_request.number }}" });
+    expect(unlabel.steps[0].env.GH_TOKEN).toBe("${{ github.token }}");
+    // Cut off after the cancellation, it would leave the checks cancelled.
+    expect(restart["timeout-minutes"] * 60_000).toBeGreaterThanOrEqual(3 * WAIT_LIMIT_MS);
+  });
+
+  it("waits for no event that GitHub blocks on a public repository", () => {
+    // Such a workflow never starts and leaves a red run for every event.
+    for (const file of readdirSync(resolve(root, ".github/workflows")).filter((name) => /\.ya?ml$/.test(name))) {
+      const { on } = workflowOf(file);
+      expect(typeof on === "string" ? [on] : Array.isArray(on) ? on : Object.keys(on), file).not.toContain("pull_request_target");
+    }
   });
 
   it("finds the waiting job under the name the turn gives it", () => {
