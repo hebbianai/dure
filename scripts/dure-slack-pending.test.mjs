@@ -137,6 +137,7 @@ test("permissions use the provider's existing allow/deny path and actual failed 
     toolName: "Read", input: { file_path: "README.md" }, presentation: { title: "Read README.md", description: "Read the project instructions" },
   } } });
   assert.match(f.calls.writes[0].text, /README.md/);
+  assert.deepEqual(f.calls.writes[0].blocks.at(-1).elements.map((element) => element.text.text), ["Deny", "Allow once"]);
   f.state.outcome = "uncertain";
   const original = f.action("allow");
   f.bridge.interact(original);

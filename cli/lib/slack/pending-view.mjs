@@ -57,7 +57,7 @@ export function pendingMessage(entry, attempts) {
   const blocks = sections(text);
   if (!entry.resolved && !delivered && !entry.completion) {
     const elements = [button("deny", isPermission ? "Deny" : "Decline", key)];
-    if (isPermission) elements.push(button("allow", "Allow", key));
+    if (isPermission) elements.push(button("allow", "Allow once", key));
     else if (canAnswerQuestions(presentation)) elements.push(button("open", "Answer", key));
     blocks.push({ type: "actions", elements });
   }
