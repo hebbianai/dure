@@ -1,3 +1,4 @@
+import { SquareTerminal } from "lucide-react";
 import { type ReactNode, useEffect, useId, useState } from "react";
 import { AgentPendingRequestCard } from "@/components/agents/chat/AgentPendingRequestCard";
 import { ChatAlert } from "@/components/agents/chat/ChatAlert";
@@ -12,6 +13,7 @@ import type { NativeAgentChatState } from "@/components/agents/useNativeAgentCha
 import { useNativeAgentInputWhileWorking } from "@/components/agents/useNativeAgentInputWhileWorking";
 import { usePromptAttachments } from "@/components/agents/usePromptAttachments";
 import { Button } from "@/components/ui/button";
+import { ToolbarControl } from "@/components/ui/toolbar-control";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import { approvalShown, pendingApproval } from "@/lib/agents/approvalRequest";
 import type { AgentChatDraft } from "@/lib/agents/chat/agentChatDraftStoreSlice";
@@ -391,14 +393,11 @@ export function NativeAgentChatComposer({
 			controls={
 				<>
 					{onContinueInTerminal && !answersInTerminal && (
-						<Button
-							type="button"
-							variant="ghost"
-							size="xs"
+						<ToolbarControl
+							label={t("agents.finalResponse.continueInTerminal")}
+							icon={<SquareTerminal aria-hidden="true" className="size-3.5" />}
 							onClick={onContinueInTerminal}
-						>
-							{t("agents.finalResponse.continueInTerminal")}
-						</Button>
+						/>
 					)}
 					{reason && !rehostOffer && !answersInTerminal && (
 						<span

@@ -388,11 +388,14 @@ describe("Pro conversation view", () => {
 		expect(screen.queryByRole("textbox", { name: "Native prompt" })).toBeNull();
 		fireEvent.change(composer(), { target: { value: "draft prompt" } });
 
-		fireEvent.click(
-			screen.getByRole("button", {
-				name: t("agents.finalResponse.continueInTerminal"),
-			}),
-		);
+		// The composer's way to the terminal is an icon control, named for
+		// assistive technology and its tooltip.
+		const toTerminal = screen.getByRole("button", {
+			name: t("agents.finalResponse.continueInTerminal"),
+		});
+		expect(toTerminal.textContent).toBe("");
+		expect(toTerminal.getAttribute("type")).toBe("button");
+		fireEvent.click(toTerminal);
 		expect(
 			screen.getByRole("textbox", { name: "Native prompt" }),
 		).toHaveProperty("value", "unsent draft");
@@ -800,11 +803,15 @@ describe("Pro conversation view", () => {
 		// Said once: the composer neither repeats it nor offers the way again.
 		for (const repeated of [
 			"agents.nativeChat.reason.attention",
-			"agents.finalResponse.continueInTerminal",
 			"agents.chat.requestDetails",
 		]) {
 			expect(screen.queryByText(t(repeated))).toBeNull();
 		}
+		expect(
+			screen.queryByRole("button", {
+				name: t("agents.finalResponse.continueInTerminal"),
+			}),
+		).toBeNull();
 		expect(screen.queryByRole("alert")).toBeNull();
 		expect(screen.getByText("cargo test -p dure")).toBeTruthy();
 		for (const name of ["deny", "allow", "allowAlways"]) {
