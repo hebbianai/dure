@@ -1,6 +1,7 @@
 import { BellRing, ExternalLink, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useId, useState } from "react";
 import { PageTitle } from "@/components/settings/PageTitle";
+import { useChannelsTabShown } from "@/components/team/TeamSpaceRoot";
 import { SelectField, SelectOption } from "@/components/ui/select-field";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -83,6 +84,8 @@ export function NotificationsPage() {
 	const raw = useStore((s) => s.notifyPrefs);
 	const set = useStore((s) => s.setNotifyPrefs);
 	const np: NotifyPrefs = { ...DEFAULT_NOTIFY_PREFS, ...raw };
+	// Team chat alerts exist only while the team space shows.
+	const teamShown = useChannelsTabShown();
 	const [nativeStatus, setNativeStatus] =
 		useState<NativeNotificationStatus | null>(null);
 	const [lastReceipt, setLastReceipt] =
@@ -262,6 +265,14 @@ export function NotificationsPage() {
 						checked={np.agentMessage}
 						onCheckedChange={(v) => set({ agentMessage: v })}
 					/>
+					{teamShown && (
+						<SwitchRow
+							title={t("settings.notifications.event.teamMessages.title")}
+							desc={t("settings.notifications.event.teamMessages.desc")}
+							checked={np.teamMessages}
+							onCheckedChange={(v) => set({ teamMessages: v })}
+						/>
+					)}
 					<SwitchRow
 						title={t("settings.notifications.event.terminalBell.title")}
 						desc={t("settings.notifications.event.terminalBell.desc")}

@@ -5,7 +5,7 @@
 
 import { useDureBackendAnsweredSince } from "@/lib/ipc/dureBackendAnswers";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
-import type { OlderBackendRelease } from "@/lib/platform/backendReleaseWatch";
+import type { BackendStatus } from "@/lib/platform/backendStatus";
 
 type BackendFailureCause = "unreachable" | "older";
 
@@ -35,13 +35,32 @@ export function backendFailureCause(
 		: undefined;
 }
 
+/** This computer's backend on an older Dure release than this app. */
+export interface OlderBackend {
+	/** Null when it did not report its release. */
+	readonly version: string | null;
+	readonly appVersion: string;
+}
+
 /** What this window knows of the backend since a failure. */
 export interface BackendFailureContext {
 	/** The backend answered a request after the failure. */
 	readonly answeredSince: boolean;
 	/** The backend runs an older release than this app, when the main
 	 * window's release check knows it (#1136). */
-	readonly older?: OlderBackendRelease;
+	readonly older?: OlderBackend;
+}
+
+/** This computer's backend as an older one, when its status says it runs a
+ * release behind `appVersion`. */
+export function olderBackend(
+	local: BackendStatus | null,
+	appVersion: string | undefined,
+): OlderBackend | undefined {
+	if (!local || !appVersion) return undefined;
+	return local.kind === "behind" || local.kind === "outdated"
+		? { version: local.version, appVersion }
+		: undefined;
 }
 
 /** Over once a backend the app could not reach has answered a request since,
@@ -61,8 +80,11 @@ export function useBackendFailureContext(
 	sinceMs: number | undefined,
 ): BackendFailureContext {
 	const answeredSince = useDureBackendAnsweredSince(profileId, sinceMs);
-	const older = useBackendCompatibilityStore((state) =>
-		state.olderBackends.find((backend) => backend.profileId === profileId),
+	const local = useBackendCompatibilityStore((state) =>
+		state.localBackend?.profileId === profileId ? state.localBackend : null,
 	);
-	return { answeredSince, older };
+	const appVersion = useBackendCompatibilityStore(
+		(state) => state.compatibility?.backend?.packageVersion,
+	);
+	return { answeredSince, older: olderBackend(local, appVersion) };
 }

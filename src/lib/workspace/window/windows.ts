@@ -38,6 +38,7 @@ import {
 	rememberAgentSessionSource,
 	subscribeAgentSessionRuntimeState,
 } from "@/lib/workspace/window/agentSessionWindowSource";
+import { backendStatusWindowMirror } from "@/lib/platform/backendStatusWindowMirror";
 import { agentRuntimeWindowMirror } from "@/lib/workspace/window/agentRuntimeWindowMirror";
 import { paneRecoveryWindowMirror } from "@/lib/workspace/window/paneRecoveryWindowMirror";
 import { subscribeAgentSessionWindowCommands } from "@/lib/workspace/window/agentSessionWindowCommand";
@@ -553,6 +554,7 @@ export function startWebviewKeyboardFocus(): () => void {
 const MAIN_WINDOW_MIRRORS = [
 	agentRuntimeWindowMirror,
 	paneRecoveryWindowMirror,
+	backendStatusWindowMirror,
 ];
 
 /** Re-read authoritative durable state after another WebView commits it,

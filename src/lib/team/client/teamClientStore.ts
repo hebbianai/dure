@@ -11,6 +11,7 @@ import type {
 	TeamQuery,
 	TeamRefused,
 	TeamReply,
+	TeamWatched,
 } from "@/lib/team/client/contract";
 import { createMemberReads, MEMBERS_PAGE } from "@/lib/team/client/memberReads";
 import { inTurn, MAX_RETRY_MS, type Retries, retries, spread } from "@/lib/team/client/pacing";
@@ -105,6 +106,14 @@ interface Watching {
  * reached, doubling up to the longest. */
 const RETRY_MS = 1_000;
 
+/** One watch batch as the store applied it to a workspace. */
+export interface AppliedWatch {
+	organization: OrganizationId;
+	before: WorkspaceState;
+	watched: TeamWatched;
+	after: WorkspaceState;
+}
+
 export interface TeamClientState {
 	/** Joined workspaces in the order the device lists them. */
 	workspaces: ReadonlyMap<OrganizationId, WorkspaceState>;
@@ -120,6 +129,8 @@ export function createTeamClientStore(
 	const busyMs = options.busyMs ?? BUSY_WAIT_MS;
 	let state: TeamClientState = { workspaces: new Map(), read: false };
 	const listeners = new Set<() => void>();
+	/** Who hears each watch batch once it is applied. */
+	const watchedListeners = new Set<(batch: AppliedWatch) => void>();
 	const watching = new Map<OrganizationId, Watching>();
 	/** For each workspace, how many list reads began, and the newest that
 	 * was applied: an older list never replaces a newer one. */
@@ -496,10 +507,14 @@ export function createTeamClientStore(
 			}
 			const before = state.workspaces.get(organization);
 			update(organization, (held) => applyWatched(held, watched));
+			const after = state.workspaces.get(organization);
 			// What is due is judged against what was held before the batch:
 			// a conversation the list did not know yet, a root it holds.
 			if (before) enqueue(organization, followUps(before, watched.events));
 			if (watched.gap) void reread(organization, watch, mine);
+			if (before && after) {
+				for (const listener of watchedListeners) listener({ organization, before, watched, after });
+			}
 		});
 		watch.stop = () => {
 			watch.stopped = true;
@@ -590,6 +605,16 @@ export function createTeamClientStore(
 			listeners.add(listener);
 			return () => listeners.delete(listener);
 		},
+		/** Hears each watch batch once it is applied, with the workspace as
+		 * held before and after it. */
+		observeWatched(listener: (batch: AppliedWatch) => void) {
+			watchedListeners.add(listener);
+			return () => {
+				watchedListeners.delete(listener);
+			};
+		},
+		/** Reads who is in the organization again. */
+		readPeople: people.read,
 		/** Reads every joined workspace and starts watching each. */
 		async start() {
 			running = true;
