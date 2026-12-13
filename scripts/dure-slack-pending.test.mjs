@@ -156,6 +156,17 @@ test("permissions use the provider's existing allow/deny path and actual failed 
   assert.deepEqual(Object.values(f.journal.data.inbox).map((entry) => entry.state), ["failed", "delivered"]);
 });
 
+test("a long request is posted whole and unfolded, above its answers", async (t) => {
+  const command = Array.from({ length: 400 }, (_, line) => `echo ${line + 1}`).join("\n");
+  const f = await fixture(t, { ...pending, request: { ...pending.request, kind: "permission", payload: { toolName: "Bash", input: { command } } } });
+  const { blocks } = f.calls.writes[0];
+  const text = blocks.slice(0, -1);
+  assert.ok(text.length > 1);
+  assert.ok(text.every((block) => block.type === "section" && block.expand === true));
+  assert.ok(text.map((block) => block.text.text).join("").includes(JSON.stringify(command)));
+  assert.equal(blocks.at(-1).type, "actions");
+});
+
 test("Dure-side resolution updates the existing Slack prompt without inventing a Slack answer", async (t) => {
   const f = await fixture(t);
   f.state.pending = [];

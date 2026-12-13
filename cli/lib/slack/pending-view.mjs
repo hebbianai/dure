@@ -4,7 +4,10 @@ const plain = (text, limit) => ({ type: "plain_text", text: limit ? Array.from(t
 const sections = (text) => {
   const characters = Array.from(text);
   const blocks = [];
-  for (let offset = 0; offset < characters.length; offset += 3000) blocks.push({ type: "section", text: plain(characters.slice(offset, offset + 3000).join("")) });
+  for (let offset = 0; offset < characters.length; offset += 3000) {
+    // Without `expand` Slack may fold a long text behind "See more".
+    blocks.push({ type: "section", expand: true, text: plain(characters.slice(offset, offset + 3000).join("")) });
+  }
   return blocks;
 };
 const button = (action, label, key) => ({ type: "button", action_id: `dure.pending.${action}`, text: plain(label), value: key });
