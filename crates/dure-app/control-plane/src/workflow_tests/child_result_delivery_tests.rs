@@ -135,6 +135,12 @@ pub(super) fn report_child(
     .unwrap();
 }
 
+/// The parent reads its inbox, as it does after a wake, so the next outcome
+/// wakes it again instead of waiting for that read.
+pub(super) async fn parent_reads_inbox(state: &ServiceState, context: &Value, request_id: &str) {
+    super::inbox_digest_tests::worker_read(state, context, request_id, &json!(0), 128, None).await;
+}
+
 pub(super) async fn parent_message(
     state: &ServiceState,
     context: &Value,
@@ -217,6 +223,7 @@ async fn a_child_outcome_reaches_its_parent_once_as_a_durable_message() {
         .await
         .unwrap();
     assert_eq!(prompt_deliverer.requests().len(), 1);
+    parent_reads_inbox(&state, &context, "read-turn").await;
 
     // A pending approval is its own outcome, and so is the Run's exit.
     let approval_in_turn = |attention_id: &str| {
@@ -248,6 +255,7 @@ async fn a_child_outcome_reaches_its_parent_once_as_a_durable_message() {
         .await
         .unwrap();
     assert_eq!(prompt_deliverer.requests().len(), 2);
+    parent_reads_inbox(&state, &context, "read-approval-4").await;
 
     // Once answered, the child works on in the same turn and asks again. The
     // new request is a new outcome even though no turn finished in between.
@@ -271,6 +279,7 @@ async fn a_child_outcome_reaches_its_parent_once_as_a_durable_message() {
         "fix-12 needs approval"
     );
     assert_eq!(prompt_deliverer.requests().len(), 3);
+    parent_reads_inbox(&state, &context, "read-approval-7").await;
     report_child(&state, &authority, "exited", "waiting", ("none", None), "2");
     child_result_delivery::tick(&state, &mut deliveries)
         .await
@@ -647,6 +656,7 @@ async fn a_chat_child_reports_each_outcome_once_after_moving_from_a_terminal() {
         .await
         .unwrap();
     assert_eq!(prompt_deliverer.requests().len(), 1);
+    parent_reads_inbox(&state, &context, "read-terminal-turn").await;
 
     // Two requests in one turn are two outcomes, each named by its request.
     chat.commit(
@@ -662,6 +672,7 @@ async fn a_chat_child_reports_each_outcome_once_after_moving_from_a_terminal() {
     let body = approval["common"]["descriptionMarkdown"].as_str().unwrap();
     assert!(body.contains(&format!("`dure transcript {}`", agent.as_str())));
     assert!(!body.contains("dure read"));
+    parent_reads_inbox(&state, &context, "read-permission").await;
     chat.commit(
         &state,
         vec![
@@ -678,6 +689,7 @@ async fn a_chat_child_reports_each_outcome_once_after_moving_from_a_terminal() {
         "fix-12 needs input"
     );
     assert_eq!(prompt_deliverer.requests().len(), 3);
+    parent_reads_inbox(&state, &context, "read-question").await;
 
     // The finished turn carries its answer and pull request.
     chat.commit(
@@ -730,6 +742,7 @@ async fn a_chat_child_reports_each_outcome_once_after_moving_from_a_terminal() {
         .await
         .unwrap();
     assert_eq!(prompt_deliverer.requests().len(), 4);
+    parent_reads_inbox(&state, &context, "read-finished").await;
     chat.commit(
         &state,
         vec![chat.row(
@@ -749,6 +762,7 @@ async fn a_chat_child_reports_each_outcome_once_after_moving_from_a_terminal() {
         "fix-12 stopped on an error"
     );
     assert_eq!(prompt_deliverer.requests().len(), 5);
+    parent_reads_inbox(&state, &context, "read-error").await;
 
     // A stop ends the Run's reports.
     let close = chat.stop(&state).await;

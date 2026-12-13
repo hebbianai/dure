@@ -1165,6 +1165,10 @@ five or more unread messages waiting, it gets one digest of them (how many,
 since when, from whom) instead of one wake per message; the messages stay in
 its inbox, and their held wakes count as written by that digest. `dure wait
 --message --until turn_started` on any of them follows the digest's turn.
+A message sent while the target's last wake is still unread gets no wake of
+its own, since the read that wake starts returns it too; `dure wait --message`
+reports its wake as `earlier_wake_unread`. It gets one only if that read leaves
+it unread, or once the earlier wake has gone unread for two minutes.
 A wake reaches a target whose provider takes typed input during a turn, such
 as Claude Code, at its next step, as a plain `dure send` does; any other target
 gets it once it is idle at its prompt. An open question, approval or dialog,
