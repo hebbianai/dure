@@ -4,10 +4,11 @@ import { ChatInputError, sendChatInput } from "../cli/lib/chat-input.mjs";
 import { parseOpts } from "../cli/lib/cli-options.mjs";
 import { runSendCommand } from "../cli/lib/send-command.mjs";
 import { sendToUnlistedTarget } from "../cli/lib/send-unlisted-target.mjs";
+import { hmuxSession } from "./lib/dure-session-test-fixture.mjs";
 
 afterEach(() => vi.restoreAllMocks());
 
-const RESOLVE = "agent_runtime.native_session.resolve.v1";
+const SHOW = "sessions.show";
 const binding = {
   schemaVersion: 1, agentId: "agent-chat", interactionSessionId: "claude-chat-conversation",
   runtime: { runtimeGeneration: "claude-runtime-1", providerEpoch: "claude-query-1" },
@@ -26,6 +27,16 @@ function runtimeOf(agentId, interactionProfile) {
     projectionContext: { schemaVersion: 1, identity: { kind: "registered" },
       agent: { agentId, providerId: "claude", workspaceId: "workspace-chat" },
       workspace, project: { projectId: "qa", rootPath: "/repo" } } };
+}
+
+/** The backend's row of the live Session `sessionId`, with the Chat runtime
+ * that runs there, if any, as `sessions.show` answers it. */
+function sessionRow(sessionId, workspaceId, chatAgentId) {
+  return hmuxSession(1, { session_id: sessionId, workspace_id: workspaceId, provider_id: "claude",
+    ...(chatAgentId ? { chatRuntime: {
+      agentId: chatAgentId, interactionSessionId: "claude-chat-conversation", lifecycle: "running",
+      activity: "waiting", attention: "none", timelineEpoch: "timeline-1", turnCompletedSequence: "1",
+      executionProfile: { kind: "provider_default" } } } : {}) });
 }
 
 /** A provider without a mid-turn channel: the backend records the steer
@@ -53,9 +64,9 @@ function chatBackend(answers = {}) {
   const defaults = {
     "agent_runtime.projection.inspect": (request) =>
       runtimeOf(request.body.agentId, request.body.agentId === "agent-chat" ? "structured_protocol" : undefined),
-    [RESOLVE]: (request) => ({ schemaVersion: 1, sessionId: request.body.sessionId, complete: true, agents: [],
-      chatRuntime: request.body.sessionId === "claude-chat-relay"
-        ? { state: "agent", agentId: "agent-chat" } : { state: "none" } }),
+    [SHOW]: (request) => ({ schemaVersion: 1, session: sessionRow(request.body.sessionId,
+      request.body.workspaceId ?? "workspace-chat",
+      request.body.sessionId === "claude-chat-relay" ? "agent-chat" : undefined) }),
     "agent_conversation.inspect": () => ({ schemaVersion: 1, binding }),
     "agent_conversation.inspect_input": (request) =>
       ({ schemaVersion: 1, input: inputs.get(request.body.clientMessageId) ?? null }),
@@ -69,7 +80,8 @@ function chatBackend(answers = {}) {
   return {
     requests,
     writes: () => requests.filter((request) => /_turn$/.test(request.operation)),
-    backend: { profile: { id: "local", expected: { capabilities: [RESOLVE] } }, transportOptions: {} },
+    backend: { profile: { id: "local", transport: { kind: "local" }, expected: { capabilities: [SHOW] } },
+      transportOptions: {} },
     requestBackend: vi.fn(async (_profile, request) => {
       requests.push(request);
       const answer = answers[request.operation] ?? defaults[request.operation];
@@ -213,19 +225,18 @@ describe("dure send to a target the app's Agent list does not name", () => {
     const { input, sendExactSession, f } = await unlisted("claude-chat-relay", ["--workspace", "workspace-chat"]);
     expect(input.receipt.kind).toBe("structured_chat");
     expect(sendExactSession).not.toHaveBeenCalled();
-    expect(f.requests.find((request) => request.operation === RESOLVE).body)
+    expect(f.requests.find((request) => request.operation === SHOW).body)
       .toEqual({ schemaVersion: 1, sessionId: "claude-chat-relay", workspaceId: "workspace-chat" });
   });
 
   it.each([
     ["a Session no Chat runtime runs in", "session-plain", undefined],
-    ["a terminal Agent's Session on a backend that predates the Chat runtime report", "claude-chat-relay",
-      { [RESOLVE]: (request) => ({ schemaVersion: 1, sessionId: request.body.sessionId, complete: true, agents: [] }) }],
+    ["a Session on a backend that predates the Chat runtime row field", "claude-chat-relay",
+      { [SHOW]: (request) => ({ schemaVersion: 1, session: sessionRow(request.body.sessionId, "workspace-chat") }) }],
+    ["a Session the backend answers it cannot show", "session-missing",
+      { [SHOW]: refusal("hmux_session_query_failed") }],
     ["a terminal Agent's ID", "agent-terminal", { "agent_runtime.projection.inspect": (request) =>
       runtimeOf(request.body.agentId, "native_cli") }],
-    ["a terminal Agent's Session while a chat runtime is starting", "session-terminal", { [RESOLVE]: (request) => ({
-      schemaVersion: 1, sessionId: request.body.sessionId, complete: true, chatRuntime: { state: "unknown" },
-      agents: [{ agentId: "agent-terminal", workspaceId: "workspace-1", bindingGeneration: 1 }] }) }],
   ])("writes to %s as an exact Session, as before", async (_case, target, answers) => {
     const { input, sendExactSession, f } = await unlisted(target, [], chatBackend(answers));
     expect(sendExactSession).toHaveBeenCalledTimes(1);
@@ -259,20 +270,13 @@ describe("dure send to a target the app's Agent list does not name", () => {
     expect(f.requests).toEqual([]);
   });
 
-  it("sends nothing while a Chat runtime that may run in the Session is starting or stopping", async () => {
-    const { refusal: refused, sendExactSession, f } = await unlisted("claude-chat-relay", [], chatBackend({
-      [RESOLVE]: (request) => ({ schemaVersion: 1, sessionId: request.body.sessionId, complete: true, agents: [],
-        chatRuntime: { state: "unknown" } }) }));
-    expect(refused).toContain("cannot tell yet whether claude-chat-relay is its Session");
-    expect(refused).toContain("Nothing was sent");
-    expect(sendExactSession).not.toHaveBeenCalled();
-    expect(f.writes()).toEqual([]);
-  });
-
-  it("sends nothing when the backend cannot say what the target is", async () => {
-    const { refusal: refused, sendExactSession } = await unlisted("agent-chat", [], chatBackend({
-      "agent_runtime.projection.inspect": new BackendTransportError("backend_transport_unavailable") }));
-    expect(refused).toBe("Could not ask the backend what agent-chat is (backend_transport_unavailable). Nothing was sent.");
+  it.each([
+    ["agent-chat", "agent_runtime.projection.inspect"],
+    ["claude-chat-relay", SHOW],
+  ])("sends nothing to %s when the backend cannot be asked what it is", async (target, operation) => {
+    const { refusal: refused, sendExactSession } = await unlisted(target, [], chatBackend({
+      [operation]: new BackendTransportError("backend_transport_unavailable") }));
+    expect(refused).toBe(`Could not ask the backend what ${target} is (backend_transport_unavailable). Nothing was sent.`);
     expect(sendExactSession).not.toHaveBeenCalled();
   });
 

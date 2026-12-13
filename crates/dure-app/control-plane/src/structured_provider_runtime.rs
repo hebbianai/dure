@@ -16,8 +16,6 @@ use crate::claude_structured_runtime::{
 use crate::hmux_session_inspection::AgentActivityEvidence;
 use dure_app_sqlite::SqliteDomainStore;
 use hmux_client::{ProviderStateEnvironment, SessionDescriptor};
-use serde::Serialize;
-use tokio::sync::Mutex;
 
 /// Names the Dure Agent a Chat agent's own tool processes run for, so a
 /// `dure run` started from one of its tool shells can record that Agent as
@@ -186,85 +184,6 @@ pub(crate) fn replacement_target_conversation_matches(
     }
 }
 
-/// The Hmux Session a Chat runtime lookup asks about: the exact generation a
-/// provider reports from inside it, or a Session a client names by ID, in a
-/// workspace when it knows which. A Chat runtime's Session ID already names
-/// its runtime generation, so the ID alone selects one runtime.
-#[derive(Clone, Copy, Debug)]
-pub(crate) enum ChatRuntimeSession<'a> {
-    Generation(&'a WorkflowSessionGenerationV1),
-    Named {
-        session_id: &'a str,
-        workspace_id: Option<&'a str>,
-    },
-}
-
-impl ChatRuntimeSession<'_> {
-    /// Whether the runtime whose own Session `descriptor` describes is this one.
-    pub(crate) fn runs_in(&self, descriptor: &SessionDescriptor) -> bool {
-        match self {
-            Self::Generation(session) => {
-                descriptor.session_id == session.session_id
-                    && descriptor.workspace_id == session.workspace_id
-                    && descriptor.provider_id == session.provider_id.as_str()
-                    && descriptor.runner_principal == session.runner_principal
-                    && descriptor.runner_instance == session.runner_instance
-                    && descriptor.channel_epoch == session.channel_epoch
-                    && descriptor.host_instance_id == session.host_instance_id
-                    && descriptor.terminal_epoch == session.terminal_epoch
-            }
-            Self::Named {
-                session_id,
-                workspace_id,
-            } => {
-                descriptor.session_id == *session_id
-                    && workspace_id.is_none_or(|workspace| descriptor.workspace_id == workspace)
-            }
-        }
-    }
-}
-
-/// What the Chat runtimes know of one Hmux Session.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-#[serde(tag = "state", rename_all = "snake_case")]
-pub(crate) enum ChatRuntimeHost {
-    /// This Agent's live Chat runtime runs there.
-    Agent {
-        #[serde(rename = "agentId")]
-        agent_id: AgentIdV1,
-    },
-    /// No live Chat runtime runs there.
-    None,
-    /// A runtime that is starting or stopping could, and cannot say yet.
-    Unknown,
-}
-
-/// What an adapter's runtime slots say about `session`: the Agent of the live
-/// runtime that runs there; otherwise unknown while a slot is busy starting or
-/// stopping its runtime, since it cannot say; otherwise none. `relay` names
-/// an active runtime's own Session and Agent.
-pub(crate) fn slots_session_host<T>(
-    slots: &[Arc<Mutex<Option<T>>>],
-    session: ChatRuntimeSession<'_>,
-    relay: impl Fn(&T) -> (&SessionDescriptor, &AgentIdV1),
-) -> ChatRuntimeHost {
-    let mut answer = ChatRuntimeHost::None;
-    for slot in slots {
-        let Ok(active) = slot.try_lock() else {
-            answer = ChatRuntimeHost::Unknown;
-            continue;
-        };
-        if let Some((descriptor, agent_id)) = active.as_ref().map(&relay)
-            && session.runs_in(descriptor)
-        {
-            return ChatRuntimeHost::Agent {
-                agent_id: agent_id.clone(),
-            };
-        }
-    }
-    answer
-}
-
 /// Provider-private process ownership behind the provider-neutral spawn,
 /// inspect, and runtime-transition journals.
 pub(crate) trait StructuredProviderRuntime: Send + Sync {
@@ -356,18 +275,17 @@ pub(crate) trait StructuredProviderRuntime: Send + Sync {
         Box::pin(async { Ok(None) })
     }
 
-    /// Which Agent's live Chat runtime, of this adapter's, runs in this Hmux
-    /// Session. A provider there, and every tool it starts, carries that
-    /// Session's `HMUX_*` identity, yet no Agent binds it as a terminal
-    /// Session, and its terminal does not feed the conversation.
-    /// Orchestration names the Chat runtime from this answer instead of a
-    /// missing binding, and a client sends to that Agent's conversation
-    /// instead of writing to the Session.
-    fn session_host<'a>(
+    /// The binding of the live Chat runtime of this adapter that runs in this
+    /// exact Hmux Session generation. A provider there, and every tool it
+    /// starts, carries that Session's `HMUX_*` identity, yet no Agent binds
+    /// it as a terminal Session. Orchestration uses this answer to name the
+    /// Chat runtime instead of a missing binding, and a Session listing to
+    /// name its Agent and state. `None` when the adapter cannot say.
+    fn hosted_binding<'a>(
         &'a self,
-        _session: ChatRuntimeSession<'a>,
-    ) -> StructuredProviderRuntimeFuture<'a, ChatRuntimeHost> {
-        Box::pin(async { Ok(ChatRuntimeHost::None) })
+        _session: &'a WorkflowSessionGenerationV1,
+    ) -> StructuredProviderRuntimeFuture<'a, Option<AgentInteractionBindingV1>> {
+        Box::pin(async { Ok(None) })
     }
 
     /// Retires the exact failed structured target moved into a corrected
@@ -435,32 +353,14 @@ impl StructuredProviderRuntimeRegistry {
             .map(str::to_owned)
     }
 
-    /// Which Agent's live Chat runtime runs in this Session: asked of the
-    /// Session provider's adapter for an exact generation, and of every
-    /// adapter for a Session named by ID. An adapter that fails to answer
-    /// cannot say either.
-    pub(crate) async fn session_host(&self, session: ChatRuntimeSession<'_>) -> ChatRuntimeHost {
-        let runtimes: Vec<_> = match session {
-            ChatRuntimeSession::Generation(generation) => self
-                .runtimes
-                .get(&generation.provider_id)
-                .into_iter()
-                .collect(),
-            ChatRuntimeSession::Named { .. } => self.runtimes.values().collect(),
-        };
-        let mut answer = ChatRuntimeHost::None;
-        for runtime in runtimes {
-            match runtime
-                .session_host(session)
-                .await
-                .unwrap_or(ChatRuntimeHost::Unknown)
-            {
-                ChatRuntimeHost::None => {}
-                ChatRuntimeHost::Unknown => answer = ChatRuntimeHost::Unknown,
-                hosted @ ChatRuntimeHost::Agent { .. } => return hosted,
-            }
-        }
-        answer
+    /// The binding of the Chat runtime of this Session's provider that runs
+    /// in it, when one does.
+    pub(crate) async fn hosted_binding(
+        &self,
+        session: &WorkflowSessionGenerationV1,
+    ) -> Option<AgentInteractionBindingV1> {
+        let runtime = self.runtimes.get(&session.provider_id)?;
+        runtime.hosted_binding(session).await.ok().flatten()
     }
 
     pub(crate) fn providers(&self) -> BTreeSet<ProviderIdV1> {
@@ -470,6 +370,21 @@ impl StructuredProviderRuntimeRegistry {
             .cloned()
             .collect()
     }
+}
+
+/// Whether a Chat runtime's Hmux Session is this exact generation.
+pub(crate) fn runs_session_generation(
+    descriptor: &SessionDescriptor,
+    session: &WorkflowSessionGenerationV1,
+) -> bool {
+    descriptor.session_id == session.session_id
+        && descriptor.workspace_id == session.workspace_id
+        && descriptor.provider_id == session.provider_id.as_str()
+        && descriptor.runner_principal == session.runner_principal
+        && descriptor.runner_instance == session.runner_instance
+        && descriptor.channel_epoch == session.channel_epoch
+        && descriptor.host_instance_id == session.host_instance_id
+        && descriptor.terminal_epoch == session.terminal_epoch
 }
 
 /// Retire the one replacement fence carried by a failed transition before a
@@ -501,13 +416,6 @@ pub(crate) async fn retire_transition_replacement_source(
 impl StructuredProviderRuntime for ClaudeStructuredRuntimeManager<SqliteDomainStore> {
     fn runtime_version(&self) -> Option<&str> {
         self.claude_code_version()
-    }
-
-    fn session_host<'a>(
-        &'a self,
-        session: ChatRuntimeSession<'a>,
-    ) -> StructuredProviderRuntimeFuture<'a, ChatRuntimeHost> {
-        Box::pin(async move { Ok(self.relay_session_host(session).await) })
     }
 
     fn workspace_move_availability(&self) -> Result<(), StructuredProviderRuntimeErrorV1> {
@@ -621,6 +529,15 @@ impl StructuredProviderRuntime for ClaudeStructuredRuntimeManager<SqliteDomainSt
                 .await
                 .map_err(claude_error)
         })
+    }
+
+    fn hosted_binding<'a>(
+        &'a self,
+        session: &'a WorkflowSessionGenerationV1,
+    ) -> StructuredProviderRuntimeFuture<'a, Option<AgentInteractionBindingV1>> {
+        Box::pin(
+            async move { Ok(ClaudeStructuredRuntimeManager::hosted_binding(self, session).await) },
+        )
     }
 
     fn retire_replacement_source<'a>(

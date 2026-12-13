@@ -1588,6 +1588,7 @@ dependencies = [
  "dure-provider-profile",
  "fs2",
  "getrandom 0.4.3",
+ "hebbian-bounded-process",
  "hmux-client",
  "hmux-runtime-contract",
  "hmux-session-protocol",

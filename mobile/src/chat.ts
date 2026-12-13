@@ -446,3 +446,16 @@ export function chatRows(entries: readonly ConversationEntry[]): ChatRow[] {
 export function sendsNow(admission: PromptAdmission, queued: boolean): boolean {
   return admission !== "later" && !queued;
 }
+
+/**
+ * A message sent now would wait on the phone until the agent is free: the
+ * chat would hold it (`admission` is `later`) while the agent works, asks
+ * something in its terminal or is still starting. The composer says so only
+ * while this holds (#1749). A held message to an agent that exited or one the
+ * phone has heard nothing from waits for no "free", so it gives no line.
+ */
+export function sendWaits(runtime: AgentRuntimeState | undefined, admission: PromptAdmission): boolean {
+  if (admission !== "later") return false;
+  const readiness = agentReadiness(runtime);
+  return readiness === "working" || readiness === "attention" || readiness === "starting";
+}

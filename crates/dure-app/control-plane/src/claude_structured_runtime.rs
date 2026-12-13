@@ -16,6 +16,7 @@ use dure_app::{
     AgentRuntimeTransitionStore, AgentSpawnEffortSelectionV1, AgentSpawnModelSelectionV1,
     AgentTimelineStore, DomainStore, DomainStoreErrorV1, OperationIdV1,
     ProviderCredentialProfileStore, ProviderIdV1, ProviderPermissionModeV1, SessionBindingRecordV1,
+    WorkflowSessionGenerationV1,
 };
 use hmux_client::{
     LocalProcessGenerationStatus, MANAGED_STOP_CONVERSATION_FENCE_REQUEST_VERSION,
@@ -44,9 +45,9 @@ use crate::provider_credential_profile::{
     ProviderCredentialProfileErrorV1, ProviderCredentialProfileRegistry,
 };
 use crate::structured_provider_runtime::{
-    ChatRuntimeHost, ChatRuntimeSession, StructuredProviderTargetQuiescenceV1,
-    replacement_provider_conversation_ref, replacement_target_conversation_matches,
-    slots_session_host, transition_owns_structured_source,
+    StructuredProviderTargetQuiescenceV1, replacement_provider_conversation_ref,
+    replacement_target_conversation_matches, runs_session_generation,
+    transition_owns_structured_source,
 };
 
 #[cfg(test)]
@@ -307,7 +308,7 @@ impl ClaudeStructuredRuntimeConfiguration {
 struct ActiveClaudeRuntime {
     binding: AgentInteractionBindingV1,
     cwd: PathBuf,
-    /// The Hmux Session the runtime's process relay runs in.
+    /// The relay's Hmux Session, where Claude and its tools run.
     relay: SessionDescriptor,
     launch_options: ClaudeStructuredLaunchOptionsV1,
     host_identity: ClaudeDch1HostIdentity,
@@ -1748,6 +1749,21 @@ where
         Ok(())
     }
 
+    /// The binding of this manager's live runtime whose relay runs in this
+    /// exact Hmux Session generation. A slot that is busy launching or
+    /// stopping cannot say, so it does not count.
+    pub(crate) async fn hosted_binding(
+        &self,
+        session: &WorkflowSessionGenerationV1,
+    ) -> Option<AgentInteractionBindingV1> {
+        let slots: Vec<ClaudeRuntimeSlot> = self.slots.lock().await.values().cloned().collect();
+        slots.iter().find_map(|slot| {
+            let active = slot.try_lock().ok()?;
+            let runtime = active.as_ref()?;
+            runs_session_generation(&runtime.relay, session).then(|| runtime.binding.clone())
+        })
+    }
+
     /// What the connected SDK host reports this exact source's Query doing.
     /// Advisory before admission: the idle-only retirement rechecks it.
     pub(crate) async fn source_activity(
@@ -1759,18 +1775,6 @@ where
             .query_activity(&identity)
             .await
             .map_err(|_| ClaudeStructuredRuntimeErrorV1::RuntimeUnavailable)
-    }
-
-    /// Which Agent's live Claude runtime has its process relay in this Hmux
-    /// Session.
-    pub(crate) async fn relay_session_host(
-        &self,
-        session: ChatRuntimeSession<'_>,
-    ) -> ChatRuntimeHost {
-        let slots: Vec<ClaudeRuntimeSlot> = self.slots.lock().await.values().cloned().collect();
-        slots_session_host(&slots, session, |runtime| {
-            (&runtime.relay, &runtime.binding.agent_id)
-        })
     }
 
     pub(crate) async fn retire_replacement_source(

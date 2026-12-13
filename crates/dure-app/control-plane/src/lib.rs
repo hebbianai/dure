@@ -120,6 +120,7 @@ mod schedule_runtime;
 mod workflow_graph;
 use orchestration_invoke::invoke_orchestration;
 mod service_lifecycle;
+mod session_chat_runtime;
 mod storage_api;
 mod storage_pressure;
 mod storage_warning;
@@ -1971,10 +1972,12 @@ async fn list_sessions(state: &ServiceState, body: SessionsListBody) -> Result<V
     {
         return Err("hmux_session_payload_invalid".into());
     }
+    let mut sessions = catalog.sessions;
+    session_chat_runtime::attach(state, &mut sessions).await;
     let mut response = json!({
         "schemaVersion": 1,
         "complete": true,
-        "sessions": catalog.sessions,
+        "sessions": sessions,
     });
     if catalog.truncation.items {
         response["truncation"] = json!({
@@ -1999,7 +2002,7 @@ async fn show_session(state: &ServiceState, body: SessionsShowBody) -> Result<Va
     if let Some(workspace_id) = &body.workspace_id {
         arguments.extend(["--workspace".into(), workspace_id.clone()]);
     }
-    let session = query_hmux_sessions(&state.hmux_identity, &arguments).await?;
+    let mut session = query_hmux_sessions(&state.hmux_identity, &arguments).await?;
     if !session.is_object()
         || session["session_id"] != body.session_id
         || body
@@ -2009,6 +2012,7 @@ async fn show_session(state: &ServiceState, body: SessionsShowBody) -> Result<Va
     {
         return Err("dure_session_query_identity_mismatch".into());
     }
+    session_chat_runtime::attach(state, std::slice::from_mut(&mut session)).await;
     Ok(json!({ "schemaVersion": 1, "session": session }))
 }
 
@@ -3092,12 +3096,11 @@ async fn run_authority_error(
     if !matches!(error, DomainStoreErrorV1::IdentityConflict { .. }) {
         return orchestration_store_error(error);
     }
-    if let structured_provider_runtime::ChatRuntimeHost::Agent { .. } = state
+    if state
         .structured_runtimes
-        .session_host(structured_provider_runtime::ChatRuntimeSession::Generation(
-            session,
-        ))
+        .hosted_binding(session)
         .await
+        .is_some()
     {
         return BackendDispatchError {
             code: ORCHESTRATION_INTERACTION_PROFILE_UNSUPPORTED.into(),

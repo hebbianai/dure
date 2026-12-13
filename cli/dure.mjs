@@ -3160,13 +3160,12 @@ async function cmdTui(opts) {
     runSessionTui,
   } = await import("./lib/session-tui.mjs");
   const { loadSessionClientProjection } = await import("./lib/client-registry.mjs");
+  const { recordedLocalBackend } = await import("./lib/session-query-collector.mjs");
   // Across backends, as with dure ls, DURE_BACKEND_PROFILE does not narrow the list.
   const allBackends = opts.allBackends === true;
   const backendRequested = !allBackends &&
     (opts.backendSpecified || Boolean(process.env.DURE_BACKEND_PROFILE?.trim()));
-  const backend = backendRequested
-    ? await backendProfileQueryContext(opts)
-    : null;
+  const backend = backendRequested ? await backendProfileQueryContext(opts) : null;
   const resolveBackend = allBackends
     ? rememberBackendContexts((id) =>
         backendProfileQueryContext({ backendSpecified: true, backend: id }),
@@ -3182,10 +3181,10 @@ async function cmdTui(opts) {
       collect: collectManagedAgents({
         allBackends,
         backend,
+        localBackend: backend ? null : recordedLocalBackend(),
         hmuxCommand: hmuxCommand(),
         resolveBackend,
-        loadRegistry: () =>
-          loadSessionClientProjection({ registryPath: REG, clientId }),
+        loadRegistry: () => loadSessionClientProjection({ registryPath: REG, clientId }),
       }),
     });
   } catch (error) {

@@ -2,13 +2,7 @@
 //! names it, so a client that lost its own Agent list can still select the
 //! Agent of a live Session. Identity only: the Host stays the liveness
 //! authority and callers re-read the Agent's runtime projection before acting.
-//!
-//! The answer also names the Agent whose live Chat runtime runs in that
-//! Session (`chatRuntime`). No Agent binds such a Session, and its terminal
-//! does not feed the conversation, so a client sends that Agent's input to
-//! its conversation instead. A backend that predates the field leaves it out.
 use super::*;
-use crate::structured_provider_runtime::ChatRuntimeSession;
 
 pub(super) const OPERATION: &str = "agent_runtime.native_session.resolve.v1";
 const HMUX_RUNTIME_KIND: &str = "runtime.hmux";
@@ -48,13 +42,6 @@ pub(super) async fn resolve(
     .ok_or_else(|| "agent_runtime_native_session_resolve_failed".to_string())?;
     let complete = owners.len() <= MAX_SESSION_OWNERS as usize;
     owners.truncate(MAX_SESSION_OWNERS as usize);
-    let chat_runtime = state
-        .structured_runtimes
-        .session_host(ChatRuntimeSession::Named {
-            session_id: &body.session_id,
-            workspace_id: body.workspace_id.as_deref(),
-        })
-        .await;
     Ok(json!({
         "schemaVersion": 1,
         "sessionId": body.session_id,
@@ -68,7 +55,6 @@ pub(super) async fn resolve(
             }))
             .collect::<Vec<_>>(),
         "complete": complete,
-        "chatRuntime": chat_runtime,
     }))
 }
 

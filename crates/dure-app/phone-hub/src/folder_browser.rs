@@ -5,6 +5,7 @@
 //! given none opens no folder.
 
 use dure_hub_protocol::folder_browser::{FolderEntry, HubFolderBrowserResult};
+use hebbian_bounded_process::launch_umask;
 use std::path::{Component, Path, PathBuf};
 
 const NO_HOME: &str = "Could not find the home directory";
@@ -64,7 +65,7 @@ fn create_inside(home: &Path, parent: &str, name: &str) -> HubFolderBrowserResul
         }
     };
     let target = parent.join(name);
-    match std::fs::create_dir(&target) {
+    match launch_umask::create_dir(&target) {
         Ok(()) => {}
         // A retry after response loss stays idempotent: an existing directory
         // with the requested name is already the requested result.

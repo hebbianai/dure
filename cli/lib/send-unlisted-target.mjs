@@ -2,7 +2,8 @@ import { randomUUID } from "node:crypto";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { ChatInputError, sendChatInput } from "./chat-input.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
-import { inspectAgentRuntime, resolveSessionOwners } from "./run-agent-selection.mjs";
+import { inspectAgentRuntime } from "./run-agent-selection.mjs";
+import { collectSessionQuery } from "./session-query.mjs";
 
 // `dure send` to a target the app's Agent list does not name: an Agent ID or
 // an exact Session, on a backend that runs without the app or for an Agent
@@ -30,18 +31,15 @@ async function chatAgentOf(target, workspaceId, scope) {
     return observation.state === "stable" &&
       observation.receipt.authority?.interactionProfile === "structured_protocol" ? target : null;
   }
-  const owners = await resolveSessionOwners({ ...scope, sessionId: target, workspaceId }).catch((cause) => {
-    throw unreadable(cause);
+  // The backend's own row of the Session names the Chat runtime that runs
+  // there (`chatRuntime`). A Session the backend answers it cannot show is
+  // left to the exact Session lookup, which says why.
+  const shown = await collectSessionQuery({
+    action: "show", sessionId: target, workspaceId, backend: scope.backend, requestBackend: scope.requestBackend,
   });
-  // A terminal Agent's own Session is never a Chat runtime's.
-  if (!owners || owners.agentIds.length > 0) return null;
-  const { chatRuntime } = owners;
-  if (chatRuntime?.state === "unknown") {
-    throw refusal("dure_send_chat_runtime_unsettled",
-      `A chat runtime on this backend is starting or stopping, so Dure cannot tell yet whether ${target} is its ` +
-      "Session. Nothing was sent; send again.");
-  }
-  return chatRuntime?.state === "agent" ? chatRuntime.agentId : null;
+  if (shown.kind === "dure.sessions.show") return shown.session.chatRuntime?.agentId ?? null;
+  if (shown.error?.code === "backend_transport_remote_error" || CAPABILITY_MISSING.has(shown.error?.code)) return null;
+  throw unreadable(shown.error);
 }
 
 /** The Chat agent's receipt, or the refusal that sent nothing or left the

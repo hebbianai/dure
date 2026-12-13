@@ -15,13 +15,15 @@
  * - **The composer keeps its focus and selection** across the app's redraws.
  *   The app replaces its whole tree on every render; one frame lives as long
  *   as its chat and is mounted into each new tree.
- * - **The field grows with its text** up to the stylesheet's cap, and the
- *   send button never takes the keyboard down.
+ * - **One field holds the text and its controls**, the send button at its
+ *   right end. The field grows with its text up to the stylesheet's cap and
+ *   then scrolls; a press on the field's own edge puts the caret in it, and
+ *   neither Send nor another control in it takes the keyboard down.
  * - **Pulling the log down asks again.**
  */
 
 import "./chatView.css";
-import iconArrowRight from "./assets/icon-arrow-right.svg";
+import iconArrowUp from "./assets/icon-arrow-up.svg";
 import { element, glyph } from "./dom";
 import { t } from "./i18n";
 import { attachPullToRefresh } from "./pullToRefresh";
@@ -66,7 +68,7 @@ export interface ChatFrameOptions {
   readonly top: HTMLElement;
   /** What sits between the log and the composer, in order. */
   readonly aboveComposer?: readonly HTMLElement[];
-  /** Controls in the composer before the send button. */
+  /** Controls inside the field, before the send button. */
   readonly composerControls?: readonly HTMLElement[];
   /** Pull-to-refresh asks this. */
   readonly refresh: () => void;
@@ -80,7 +82,7 @@ export interface ChatFrame {
   /** What is on its way or not yet a message, under the list. */
   readonly outgoing: HTMLElement;
   readonly status: HTMLElement;
-  /** The composer's one line of feedback. */
+  /** The composer's one line of feedback, read out as it changes. */
   readonly note: HTMLElement;
   readonly input: HTMLTextAreaElement;
   readonly send: HTMLButtonElement;
@@ -97,11 +99,20 @@ export interface ChatFrame {
   followEnd(): void;
   /** Grow the field with its text. */
   fitInput(): void;
+  /**
+   * Show a standing line over the field, or none: what happens to a message
+   * sent now. Not read out as it changes; the field names it as its
+   * description instead.
+   */
+  showHint(text: string | undefined): void;
   /** Put the frame into `container`, keeping its place, focus and selection. */
   mount(container: HTMLElement): void;
   /** The chat was hidden: the person left the field. */
   release(): void;
 }
+
+/** Names each frame's hint, so its field can point at it. */
+let frames = 0;
 
 export function createChatFrame(options: ChatFrameOptions): ChatFrame {
   let pinned = true;
@@ -124,15 +135,21 @@ export function createChatFrame(options: ChatFrameOptions): ChatFrame {
 
   const note = element("p", "chat__note");
   note.setAttribute("role", "status");
+  const hint = element("p", "chat__hint");
+  hint.id = `chat-hint-${++frames}`;
+  hint.hidden = true;
   const composer = element("div", "chat__composer");
+  const field = element("div", "chat__field");
   const input = element("textarea", "chat__input");
   input.rows = 1;
   input.setAttribute("aria-label", t("chat.composer.label"));
+  input.setAttribute("aria-describedby", hint.id);
   const send = element("button", "chat__send");
   send.type = "button";
-  send.append(glyph(iconArrowRight, 18));
-  composer.append(input, ...(options.composerControls ?? []), send);
-  root.append(scroll, ...(options.aboveComposer ?? []), note, composer);
+  send.append(glyph(iconArrowUp, 16));
+  field.append(input, ...(options.composerControls ?? []), send);
+  composer.append(field);
+  root.append(scroll, ...(options.aboveComposer ?? []), note, hint, composer);
 
   scroll.addEventListener("scroll", () => {
     if (!scroll.isConnected) return;
@@ -150,8 +167,16 @@ export function createChatFrame(options: ChatFrameOptions): ChatFrame {
       if (input.isConnected && document.activeElement !== input) wantsFocus = false;
     }, 0);
   });
-  // The send circle must not take the keyboard down with the field's focus.
-  send.addEventListener("pointerdown", (event) => event.preventDefault());
+  // Send and the field's other controls must not take the keyboard down
+  // with the text's focus; only the text area takes a press as its own.
+  field.addEventListener("pointerdown", (event) => {
+    if (event.target !== input) event.preventDefault();
+  });
+  // The field is drawn larger than its text area: a press on its edge, beside
+  // a control, is a press in the field.
+  field.addEventListener("click", (event) => {
+    if (event.target === field) input.focus();
+  });
   attachPullToRefresh(scroll, pull, options.refresh, () => scroll.scrollTop);
 
   return {
@@ -203,6 +228,11 @@ export function createChatFrame(options: ChatFrameOptions): ChatFrame {
     fitInput() {
       input.style.height = "auto";
       input.style.height = `${input.scrollHeight}px`;
+    },
+    showHint(text) {
+      // Emptied as well as hidden: a description reads a hidden line too.
+      hint.textContent = text ?? "";
+      hint.hidden = text === undefined;
     },
     mount(container) {
       if (root.parentElement === container) return;

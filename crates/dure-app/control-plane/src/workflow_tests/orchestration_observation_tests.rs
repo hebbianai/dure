@@ -48,11 +48,10 @@ async fn assert_context_observation(fault: ObservationFault) {
                 )
             }
             ObservationFault::RuntimeChanged => {
-                fs::write(
+                write_fixture_executable(
                     &executable,
                     format!("{original}\n# runtime replaced after backend startup\n"),
-                )
-                .unwrap();
+                );
                 (
                     "orchestration_session_unavailable",
                     "hmux_runtime_identity_changed",
@@ -162,7 +161,7 @@ async fn assert_context_observation(fault: ObservationFault) {
                 .is_none()
         );
 
-        fs::write(&executable, original).unwrap();
+        write_fixture_executable(&executable, original);
         if descriptor.exists() {
             fs::remove_file(&descriptor).unwrap();
         }
@@ -318,108 +317,6 @@ async fn enrolling_a_live_session_no_agent_binds_is_stale_not_retryable() {
     );
 }
 
-/// A Chat runtime whose one live runtime, `agent`'s, runs in exactly one Hmux
-/// Session generation.
-pub(super) struct HostingChatRuntime {
-    pub(super) session: WorkflowSessionGenerationV1,
-    pub(super) agent: AgentIdV1,
-}
-
-impl HostingChatRuntime {
-    /// A registry that holds only this runtime, for its Session's provider.
-    pub(super) fn registry(
-        self,
-    ) -> Arc<structured_provider_runtime::StructuredProviderRuntimeRegistry> {
-        let mut runtimes =
-            structured_provider_runtime::StructuredProviderRuntimeRegistry::default();
-        runtimes
-            .register(self.session.provider_id.clone(), Arc::new(self))
-            .unwrap();
-        Arc::new(runtimes)
-    }
-}
-
-impl structured_provider_runtime::StructuredProviderRuntime for HostingChatRuntime {
-    fn open(
-        &self,
-        _request: structured_provider_runtime::StructuredProviderOpenRequestV1,
-    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<'_, AgentInteractionBindingV1>
-    {
-        Box::pin(async { Err(CountingStructuredRuntime::unavailable()) })
-    }
-
-    fn attach_existing<'a>(
-        &'a self,
-        _selection: &'a AgentRuntimeSelectionV1,
-        _binding: &'a AgentInteractionBindingV1,
-    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<'a, AgentInteractionBindingV1>
-    {
-        Box::pin(async { Err(CountingStructuredRuntime::unavailable()) })
-    }
-
-    fn open_replacement<'a>(
-        &'a self,
-        _request: structured_provider_runtime::StructuredProviderOpenRequestV1,
-        _transition: &'a dure_app::AgentRuntimeTransitionRecordV1,
-        _provider_state_environment: hmux_client::ProviderStateEnvironment,
-    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<'a, AgentInteractionBindingV1>
-    {
-        Box::pin(async { Err(CountingStructuredRuntime::unavailable()) })
-    }
-
-    fn stop_replacement_source<'a>(
-        &'a self,
-        _transition: &'a dure_app::AgentRuntimeTransitionRecordV1,
-    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<'a, ()> {
-        Box::pin(async { Err(CountingStructuredRuntime::unavailable()) })
-    }
-
-    fn retire_replacement_source<'a>(
-        &'a self,
-        _transition: &'a dure_app::AgentRuntimeTransitionRecordV1,
-    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<
-        'a,
-        dure_app::AgentRuntimeReplacementAuthorityV1,
-    > {
-        Box::pin(async { Err(CountingStructuredRuntime::unavailable()) })
-    }
-
-    fn stop_current<'a>(
-        &'a self,
-        _binding: &'a AgentInteractionBindingV1,
-    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<'a, ()> {
-        Box::pin(async { Err(CountingStructuredRuntime::unavailable()) })
-    }
-
-    fn session_host<'a>(
-        &'a self,
-        session: structured_provider_runtime::ChatRuntimeSession<'a>,
-    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<
-        'a,
-        structured_provider_runtime::ChatRuntimeHost,
-    > {
-        use structured_provider_runtime::{ChatRuntimeHost, ChatRuntimeSession};
-        let hosted = match session {
-            ChatRuntimeSession::Generation(session) => *session == self.session,
-            ChatRuntimeSession::Named {
-                session_id,
-                workspace_id,
-            } => {
-                session_id == self.session.session_id
-                    && workspace_id.is_none_or(|workspace| workspace == self.session.workspace_id)
-            }
-        };
-        let host = if hosted {
-            ChatRuntimeHost::Agent {
-                agent_id: self.agent.clone(),
-            }
-        } else {
-            ChatRuntimeHost::None
-        };
-        Box::pin(async move { Ok(host) })
-    }
-}
-
 /// A Chat (structured) runtime runs its provider inside an Hmux Session that no
 /// Agent binds as a terminal Session, so its orchestration tools cannot
 /// enroll. The refusal names the Chat runtime and is terminal: resending, a
@@ -429,11 +326,15 @@ async fn enrolling_a_chat_runtime_session_is_refused_as_terminal() {
     let (_root, mut state, launcher, _) = fixture_with_delivery(Vec::new(), Vec::new()).await;
     let (body, session) = live_unbound_session(&state).await;
     let hosting = |hosted: WorkflowSessionGenerationV1| {
-        HostingChatRuntime {
-            session: hosted,
-            agent: AgentIdV1::new("agent-chat-host").unwrap(),
-        }
-        .registry()
+        let mut runtimes =
+            structured_provider_runtime::StructuredProviderRuntimeRegistry::default();
+        runtimes
+            .register(
+                hosted.provider_id.clone(),
+                Arc::new(HostingChatRuntime::new(hosted)),
+            )
+            .unwrap();
+        Arc::new(runtimes)
     };
 
     // A Chat runtime that hosts another generation leaves this Session's

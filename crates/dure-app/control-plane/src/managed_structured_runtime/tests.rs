@@ -2,8 +2,6 @@ use super::*;
 use crate::codex_timeline_bridge::CodexTimelineBridge;
 use crate::fixture_executable::write_fixture_executable;
 use crate::json_rpc_socket_client::JsonRpcSocketClient;
-use crate::structured_provider_runtime::ChatRuntimeSession;
-use dure_app::WorkflowSessionGenerationV1;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -556,19 +554,10 @@ async fn disconnected_runtime_slot_is_released_when_exact_stop_fails() {
     );
 }
 
-/// What `manager` knows of `session`.
-async fn host(
-    manager: &ManagedStructuredRuntimeManager<SqliteDomainStore>,
-    session: ChatRuntimeSession<'_>,
-) -> ChatRuntimeHost {
-    manager.session_host(session).await.unwrap()
-}
-
 /// A Chat runtime's provider reaches the orchestration tools with the
 /// `HMUX_*` identity of the Session it runs in. The manager names only that
-/// exact live generation as its own, and a client naming the Session by ID
-/// finds the same Agent; any other generation is not claimed, and a slot that
-/// is busy launching or stopping cannot say.
+/// exact live generation as its own; any other generation, and a slot that is
+/// busy launching or stopping, is not claimed.
 #[tokio::test]
 async fn a_live_chat_runtime_hosts_only_its_exact_session_generation() {
     let root = tempfile::Builder::new()
@@ -635,12 +624,9 @@ async fn a_live_chat_runtime_hosts_only_its_exact_session_generation() {
         host_instance_id: "host-test".into(),
         terminal_epoch: "terminal-test".into(),
     };
-    let hosted = ChatRuntimeHost::Agent {
-        agent_id: binding.agent_id.clone(),
-    };
     assert_eq!(
-        host(&manager, ChatRuntimeSession::Generation(&session)).await,
-        ChatRuntimeHost::None,
+        manager.hosted_binding(&session).await,
+        None,
         "no runtime is live yet"
     );
 
@@ -678,41 +664,17 @@ async fn a_live_chat_runtime_hosts_only_its_exact_session_generation() {
         .await
         .insert(binding.interaction_session_id.clone(), Arc::clone(&slot));
 
-    assert_eq!(
-        host(&manager, ChatRuntimeSession::Generation(&session)).await,
-        hosted
-    );
+    assert_eq!(manager.hosted_binding(&session).await, Some(binding));
     let mut successor = session.clone();
     successor.terminal_epoch = "terminal-successor".into();
-    assert_eq!(
-        host(&manager, ChatRuntimeSession::Generation(&successor)).await,
-        ChatRuntimeHost::None
-    );
+    assert_eq!(manager.hosted_binding(&successor).await, None);
     let mut elsewhere = session.clone();
     elsewhere.workspace_id = "workspace-elsewhere".into();
-    assert_eq!(
-        host(&manager, ChatRuntimeSession::Generation(&elsewhere)).await,
-        ChatRuntimeHost::None
-    );
-    // A client that knows only the Session ID, with or without its
-    // workspace, names the same runtime.
-    let named = |workspace_id| ChatRuntimeSession::Named {
-        session_id: &session.session_id,
-        workspace_id,
-    };
-    assert_eq!(host(&manager, named(None)).await, hosted);
-    assert_eq!(
-        host(&manager, named(Some(session.workspace_id.as_str()))).await,
-        hosted
-    );
-    assert_eq!(
-        host(&manager, named(Some("workspace-elsewhere"))).await,
-        ChatRuntimeHost::None
-    );
+    assert_eq!(manager.hosted_binding(&elsewhere).await, None);
     let busy = slot.lock().await;
     assert_eq!(
-        host(&manager, ChatRuntimeSession::Generation(&session)).await,
-        ChatRuntimeHost::Unknown,
+        manager.hosted_binding(&session).await,
+        None,
         "a slot busy launching or stopping cannot say"
     );
     drop(busy);

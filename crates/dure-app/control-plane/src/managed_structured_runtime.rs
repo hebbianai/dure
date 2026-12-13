@@ -8,7 +8,7 @@ use dure_app::{
     AgentInteractionSessionIdV1, AgentProviderRuntimeFenceV1, AgentRuntimeBindingAuthorityV1,
     AgentRuntimeReplacementAuthorityV1, AgentRuntimeReplacementV1, AgentRuntimeTransitionRecordV1,
     AgentRuntimeTransitionStateV1, AgentRuntimeTransitionStore, AgentTimelineStore, DomainStore,
-    ProviderCredentialProfileStore, ProviderIdV1,
+    ProviderCredentialProfileStore, ProviderIdV1, WorkflowSessionGenerationV1,
 };
 use dure_app_sqlite::SqliteDomainStore;
 use hmux_client::{PresentationCheckpointPredecessor, ProviderStateEnvironment, SessionDescriptor};
@@ -22,11 +22,11 @@ use crate::provider_credential_profile::{
 };
 use crate::provider_turn_settings::ProviderTurnSettings;
 use crate::structured_provider_runtime::{
-    ChatRuntimeHost, ChatRuntimeSession, StructuredProviderOpenRequestV1,
-    StructuredProviderRuntime, StructuredProviderRuntimeErrorKindV1 as ErrorKind,
-    StructuredProviderRuntimeErrorV1 as Error, StructuredProviderRuntimeFuture,
-    StructuredProviderWorkspaceOpenReceiptV1, replacement_provider_conversation_ref,
-    slots_session_host, transition_owns_structured_source,
+    StructuredProviderOpenRequestV1, StructuredProviderRuntime,
+    StructuredProviderRuntimeErrorKindV1 as ErrorKind, StructuredProviderRuntimeErrorV1 as Error,
+    StructuredProviderRuntimeFuture, StructuredProviderWorkspaceOpenReceiptV1,
+    replacement_provider_conversation_ref, runs_session_generation,
+    transition_owns_structured_source,
 };
 
 use crate::managed_provider_connection::{AttachedProviderConnection, ManagedProviderConnection};
@@ -1197,11 +1197,18 @@ where
         }
     }
 
-    /// Which Agent's live runtime of this manager runs in this Hmux Session.
-    async fn runtime_session_host(&self, session: ChatRuntimeSession<'_>) -> ChatRuntimeHost {
+    /// The binding of this manager's live runtime that runs in this exact
+    /// Hmux Session generation. A slot that is busy launching or stopping
+    /// cannot say, so it does not count.
+    async fn hosted_binding(
+        &self,
+        session: &WorkflowSessionGenerationV1,
+    ) -> Option<AgentInteractionBindingV1> {
         let slots: Vec<RuntimeSlot> = self.slots.lock().await.values().cloned().collect();
-        slots_session_host(&slots, session, |runtime| {
-            (&runtime.descriptor, &runtime.binding.agent_id)
+        slots.iter().find_map(|slot| {
+            let active = slot.try_lock().ok()?;
+            let runtime = active.as_ref()?;
+            runs_session_generation(&runtime.descriptor, session).then(|| runtime.binding.clone())
         })
     }
 }
