@@ -64,6 +64,48 @@ interface TeamOrganization {
 	/** Some conversations are not listed, because the host tells of them as
 	 * another place than this app remembers. */
 	leftOut?: true;
+	/** The host was put back from an older copy, and this app has something
+	 * to tell of it. */
+	restored?: TeamRestored;
+	/** Who is in comes from the log this app kept while the host is behind:
+	 * it may be out of date. */
+	peopleOutOfDate?: true;
+	/** The host has what it lost again: the notice says so, once. */
+	restoreEnded?: true;
+}
+
+/** Someone a lost change names, by the display name and handle of the entry
+ * that let them in: no id is shown. `principal` is for the ordinary actions. */
+export interface TeamNamed {
+	principal: PrincipalId;
+	handle: string;
+	/** Absent where it is not one a person can read. */
+	name?: string;
+}
+
+/** A change the host lost when it was put back from an older copy, as this
+ * app had it (D0 4.1 rule 4). */
+export interface TeamLostChange {
+	kind: "removal" | "admission" | "leave";
+	person: TeamNamed;
+	/** Who made it; none for a leave, which its person made. */
+	by?: TeamNamed;
+	/** What may be done about it with the ordinary actions, where the log
+	 * allows it now: remove the person again, or invite them again. */
+	action?: "remove" | "invite";
+}
+
+/** What this app tells of a host that went back, while there is something
+ * to tell. */
+export interface TeamRestored {
+	/** What the host lost can't be told: the log this app kept does not
+	 * reach what it followed. */
+	cannotTell?: true;
+	lost: readonly TeamLostChange[];
+	/** This app gives the host back what it lost. */
+	sending?: true;
+	/** The host keeps no more of the changes this app made that it lost. */
+	setAsideRefused?: true;
 }
 
 /** What an agent's home publishes about it, never stored by the host
