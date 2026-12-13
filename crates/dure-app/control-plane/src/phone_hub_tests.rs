@@ -55,7 +55,7 @@ fn nowhere() -> TranscriptLocations {
     }
 }
 
-/// This service, holding the host lock, as `host_when_active` leaves it.
+/// This service, hosting as `host_while` does once it holds the host lock.
 async fn hosting(dure_home: &Path) -> PhoneHubService {
     hosting_with(dure_home, PushService::new(None)).await
 }

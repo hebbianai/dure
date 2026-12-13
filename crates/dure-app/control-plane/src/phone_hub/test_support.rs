@@ -15,12 +15,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-/// The host lock of `dure_home`, taken as the backend that hosts takes it.
+/// The host lock of `dure_home`, which no other backend holds in the test.
 pub(crate) fn host_lock(dure_home: &std::path::Path) -> HostLock {
-    HubHome::in_dure_home(dure_home)
-        .try_lock_host()
-        .unwrap()
-        .expect("no other process hosts")
+    HubHome::in_dure_home(dure_home).lock_host_in_test()
 }
 
 /// A real relay on loopback.

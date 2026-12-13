@@ -721,19 +721,27 @@ impl PhoneHubService {
         Ok((Arc::clone(&identity.registry), Arc::clone(&hosting.alerts)))
     }
 
-    /// Host for `backend` exactly while `current` says it is the mutation
-    /// authority, until [`Self::close`]: take the host lock when another
-    /// process lets go of it, and let go when another backend becomes the
-    /// authority. Returns once it has let go after `close`.
+    /// Host for `backend` while `current` says it is the mutation authority,
+    /// until [`Self::close`]: take the host lock once another process lets go
+    /// of it, and let go once another backend is the authority, each within a
+    /// pace or two ([`FOLLOW_PACE`]). Returns once it has let go after `close`.
     ///
     /// Every change of hosting is made here, one at a time, and runs to its
     /// end: `close` is seen between two of them. So a hand-over that has
     /// begun is never cut off with its relay link still running.
+    ///
+    /// It lets go only when two looks in a row say this backend is not the
+    /// authority: one may be a descriptor that could not be read, such as
+    /// with no file descriptor left, and letting go drops every phone.
     pub(crate) async fn host_while(&self, backend: Weak<ServiceState>, current: impl Fn() -> bool) {
         let mut closing = self.closing.subscribe();
         let mut rest = FIRST_REST;
+        let mut was_current = false;
         while !*closing.borrow_and_update() {
-            let wait = match self.follow(&backend, current()).await {
+            let is_current = current();
+            let replaced = !is_current && !was_current;
+            was_current = is_current;
+            let wait = match self.follow(&backend, is_current, replaced).await {
                 Ok(()) => {
                     rest = FIRST_REST;
                     FOLLOW_PACE
@@ -753,12 +761,18 @@ impl PhoneHubService {
         self.shutdown().await;
     }
 
-    /// One step toward hosting exactly while this backend is `current`.
-    async fn follow(&self, backend: &Weak<ServiceState>, current: bool) -> Result<(), String> {
+    /// One step toward hosting while this backend is the authority: take
+    /// the hub when it is `current`, let go of it once it was `replaced`.
+    async fn follow(
+        &self,
+        backend: &Weak<ServiceState>,
+        current: bool,
+        replaced: bool,
+    ) -> Result<(), String> {
         let hosting = self.hosting.lock().await.is_some();
         if current && !hosting {
             self.try_host(backend).await?;
-        } else if !current && hosting {
+        } else if replaced && hosting {
             eprintln!(
                 "[phone-hub] Another backend is the current one: letting go of the phone hub"
             );

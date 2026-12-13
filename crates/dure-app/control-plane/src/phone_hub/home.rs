@@ -202,6 +202,20 @@ impl HubHome {
         }
     }
 
+    /// Hold this identity, in a test in which no other backend hosts it. A
+    /// process another test forks holds the lock's descriptor until it
+    /// executes, so the lock may be taken for a moment: this tries for a while.
+    #[cfg(test)]
+    pub(crate) fn lock_host_in_test(&self) -> HostLock {
+        for _ in 0..400 {
+            if let Some(lock) = self.try_lock_host().expect("the host lock opens") {
+                return lock;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        panic!("another process hosts the phone hub");
+    }
+
     /// What the home holds now.
     pub(crate) fn state(&self, _lock: &HostLock) -> HomeState {
         let directory = self.directory();

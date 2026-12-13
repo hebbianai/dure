@@ -2,7 +2,7 @@
 //! and while it holds the host lock (#1750).
 
 use super::*;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use tokio::task::JoinHandle;
 
 /// Whether `service` hosts now.
@@ -99,6 +99,47 @@ async fn a_replaced_backend_that_goes_on_running_lets_go_of_the_phones() {
 
     closed(&replaced, replaced_follows).await;
     closed(&replacement, replacement_follows).await;
+}
+
+/// One look that says another backend is the authority does not drop the
+/// phones: it may be a descriptor that could not be read. Two in a row let go.
+#[tokio::test(flavor = "multi_thread")]
+async fn one_doubtful_look_keeps_the_phones_and_two_let_go() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let service = Arc::new(unhosted(dure_home.path(), PushService::new(None)));
+    // How many of the next looks say another backend is the authority.
+    let doubts = Arc::new(AtomicUsize::new(0));
+    let follows = tokio::spawn({
+        let service = Arc::clone(&service);
+        let doubts = Arc::clone(&doubts);
+        async move {
+            service
+                .host_while(Weak::new(), || {
+                    doubts
+                        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                            left.checked_sub(1)
+                        })
+                        .is_err()
+                })
+                .await;
+        }
+    });
+    until_followed("it hosts", async || hosts_now(&service).await).await;
+
+    doubts.store(1, Ordering::SeqCst);
+    until_followed("the doubtful look", async || {
+        doubts.load(Ordering::SeqCst) == 0
+    })
+    .await;
+    tokio::time::sleep(2 * FOLLOW_PACE).await;
+    assert!(
+        hosts_now(&service).await,
+        "one doubtful look dropped the phones"
+    );
+
+    doubts.store(2, Ordering::SeqCst);
+    until_followed("it lets go", async || !hosts_now(&service).await).await;
+    closed(&service, follows).await;
 }
 
 /// A backend whose hub waits for another process to let go of the host lock
