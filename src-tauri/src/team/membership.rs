@@ -569,15 +569,10 @@ impl DeviceClient {
                 beside: &read.beside,
             };
             let mut decision = compared.decide();
-            if let Decided::Parted {
-                set_aside,
-                own_from,
-                ..
-            } = &mut decision
-            {
+            if let Decided::Parted { set_aside, .. } = &mut decision {
                 // Kept beside the log this app follows now, and saved with the
                 // cut; the host gets those it does not keep yet.
-                chain.body.set_aside(own_from.clone());
+                chain.body.set_aside(set_aside.clone());
                 set_aside.retain(|entry| !read.beside.contains(entry));
             }
             decided = Some(decision);

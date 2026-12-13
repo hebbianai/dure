@@ -585,3 +585,33 @@ fn a_decision_made_while_the_host_is_asked_stops_the_older_one() {
         .iter()
         .all(|asked| !matches!(asked, Asked::Extend(_))));
 }
+
+/// The app followed the host to another history, and back to the first one
+/// it stops between the cut and the record: the history it left last is the
+/// one the record still follows, and the next start finds it.
+#[test]
+fn a_stop_while_moving_back_finds_the_history_left_last() {
+    let (organization, host, theirs) = another_at_four();
+    let kept = &organization.member.kept;
+    assert_eq!(
+        on(&organization.member, &host).follow(kept),
+        Ok(Reading::Read { head: 4 })
+    );
+    // Back to the first history, stopped between the cut and the record.
+    host.put_back(&organization.log);
+    quit(&organization.member.organizations);
+    assert!(super::super::record::tests::stopping_at(
+        "held saved",
+        || {
+            let _ = on(&organization.member, &host).follow(kept);
+        }
+    ));
+    let hash = theirs[3].hash(organization.id()).unwrap();
+    assert_eq!(progress(&organization).head, LogHead { seq: 4, hash });
+
+    quit(&organization.member.organizations);
+    let again = on(&organization.member, &host);
+    assert_eq!(again.follow(kept), Ok(Reading::Read { head: 5 }));
+    assert_eq!(progress(&organization).head, organization.head());
+    assert!(!again.restored(kept).unwrap().unwrap().cannot_tell);
+}

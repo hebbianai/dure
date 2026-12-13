@@ -126,11 +126,10 @@ pub(super) enum Decided {
     /// what was lost.
     Parted {
         restored: Restored,
-        /// What the host does not keep beside its log yet goes to it.
+        /// The app's own history from where the host's parted from it: kept
+        /// beside the log the app follows from now on, and what the host
+        /// does not keep beside its log yet goes to it.
         set_aside: Vec<LogEntry>,
-        /// The app's own history from where the host's parted from it,
-        /// kept beside the log the app follows from now on.
-        own_from: Vec<LogEntry>,
     },
     /// One of the logs does not hold: a reading says so as ever.
     Broken,
@@ -193,11 +192,6 @@ impl Compared<'_> {
                     .iter()
                     .map(|aside| aside.entry.clone())
                     .collect(),
-                own_from: usize::try_from(parted.at)
-                    .ok()
-                    .and_then(|at| self.own.entries.get(at.checked_sub(1)?..))
-                    .unwrap_or_default()
-                    .to_vec(),
             },
             WentBack::DoesNotHold(_) | WentBack::OwnLogStops(_) => Decided::Broken,
         }
@@ -378,9 +372,6 @@ impl DeviceClient {
         let organization = &kept.joined().organization;
         let mut sent = 0;
         for give in batch {
-            if lock(&followed).decision() != decision {
-                return Ok(SendBack::Stopped);
-            }
             let (command, id, seq) = match give {
                 Give::Extend(entry, device) => {
                     let seq = entry.statement.seq;
