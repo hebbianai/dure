@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 import type { DureBackendReleaseObservation } from "@/lib/ipc/dureBackendRelease";
 import type { ObservedBackend } from "@/lib/platform/backendReleaseWatch";
 import {
+	type BackendStatus,
 	backendStatus,
+	backendsByAttention,
 	MINIMUM_BACKEND_RELEASE,
 	parseBackendStatuses,
 } from "@/lib/platform/backendStatus";
@@ -135,5 +137,35 @@ describe("parseBackendStatuses", () => {
 			expect(parseBackendStatuses([...statuses, broken])).toBeUndefined();
 		}
 		expect(parseBackendStatuses({})).toBeUndefined();
+	});
+});
+
+describe("backendsByAttention", () => {
+	it("puts what needs the person first, by name within each status", () => {
+		const status = (profileId: string, kind: BackendStatus["kind"]) =>
+			({
+				profileId,
+				remote: null,
+				...(kind === "outdated"
+					? { kind, reason: "features", version: null }
+					: kind === "behind" || kind === "current"
+						? { kind, version: "0.2.110" }
+						: { kind }),
+			}) as BackendStatus;
+		const backends = [
+			status("zeta", "current"),
+			status("new", "checking"),
+			status("gpu", "behind"),
+			status("beta", "outdated"),
+			status("away", "unreachable"),
+			status("alpha", "outdated"),
+			status("ci", "current"),
+		];
+
+		expect(
+			backendsByAttention(backends).map(({ profileId }) => profileId),
+		).toEqual(["alpha", "beta", "away", "gpu", "ci", "zeta", "new"]);
+		// The store's own order stays the catalog's.
+		expect(backends[0]?.profileId).toBe("zeta");
 	});
 });

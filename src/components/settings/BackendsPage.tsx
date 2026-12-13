@@ -7,6 +7,7 @@ import { currentLang, t } from "@/lib/i18n";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import {
 	type BackendStatus,
+	backendsByAttention,
 	MINIMUM_BACKEND_RELEASE,
 } from "@/lib/platform/backendStatus";
 import { openExternalUrl } from "@/lib/platform/externalOpen";
@@ -33,7 +34,7 @@ export function BackendsPage() {
 						{t("settings.backends.empty")}
 					</p>
 				) : (
-					backends.map((backend) => (
+					backendsByAttention(backends).map((backend) => (
 						<BackendRow
 							key={backend.profileId}
 							backend={backend}

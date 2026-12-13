@@ -55,6 +55,31 @@ export function backendStatus(
 		: { ...base, kind: "behind", version };
 }
 
+/** Which statuses need the person first; "Checking…" settles by itself. */
+const ATTENTION_ORDER: Record<BackendStatus["kind"], number> = {
+	outdated: 0,
+	unreachable: 1,
+	behind: 2,
+	current: 3,
+	checking: 4,
+};
+
+/** Backends in the order a person deals with them: by status, then by name,
+ * so the order stays the same from pass to pass. */
+export function backendsByAttention(
+	backends: readonly BackendStatus[],
+): BackendStatus[] {
+	return [...backends].sort(
+		(left, right) =>
+			ATTENTION_ORDER[left.kind] - ATTENTION_ORDER[right.kind] ||
+			(left.profileId < right.profileId
+				? -1
+				: left.profileId > right.profileId
+					? 1
+					: 0),
+	);
+}
+
 const MAX_BACKENDS = 32;
 const RELEASE_VERSION =
 	/^(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})$/;

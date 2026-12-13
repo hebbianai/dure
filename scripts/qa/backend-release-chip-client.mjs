@@ -124,11 +124,11 @@ const SEEDED = {
   few: [["build-vm", "Outdated"], ["gpu-box", "Update available"]],
   many: [
     ["build-vm", "Outdated"],
-    ["gpu-box", "Update available"],
     ["old-box", "Outdated"],
     ["staging", "Can't be reached"],
-    ["ci-runner", "Up to date"],
+    ["gpu-box", "Update available"],
     ["lab-mac", "Update available"],
+    ["ci-runner", "Up to date"],
   ],
 };
 

@@ -78,8 +78,8 @@ describe("BackendsPage", () => {
 		).toEqual([
 			["build-vm", "Outdated"],
 			["old-box", "Outdated"],
-			["gpu-box", "Update available"],
 			["staging", "Can't be reached"],
+			["gpu-box", "Update available"],
 			["ci", "Up to date"],
 			["new", "Checking…"],
 		]);
