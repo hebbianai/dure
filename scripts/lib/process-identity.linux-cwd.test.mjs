@@ -62,15 +62,31 @@ boundary.observe_points(["42"], include_cwd=True)
     expect(result.stdout).toBe("");
   });
 
-  it("reads a process that the kernel is releasing as gone", () => {
-    const read = (parent, group, session) => run(`
-fields = ["X", *sys.argv[2:5], "0", "-1", "4", *["0"] * 12, "123"]
-boundary.read_proc_stat = lambda descriptor, allow_inaccessible: fields
-identity = boundary.read_process_identity_from_directory(77)
-print(identity and identity["group"])
-`, parent, group, session);
-    expect(read("2", "3", "3").stdout.trim()).toBe("3");
-    expect(read("0", "-1", "-1").stdout.trim()).toBe("None");
+  it("tells a released process from one whose main thread was replaced, and reads the exiting mark", () => {
+    // Each read of stat: state, parent, group, session and the kernel's flags.
+    const read = (...stats) => {
+      const result = run(`
+import json
+stats = iter(json.loads(sys.argv[2]))
+def read_proc_stat(descriptor, allow_inaccessible):
+    stat = next(stats)
+    if stat is None:
+        return None
+    state, parent, group, session, flags = stat
+    return [state, parent, group, session, "0", "-1", flags, *["0"] * 12, "123"]
+boundary.read_proc_stat = read_proc_stat
+print(json.dumps(boundary.read_process_identity_from_directory(77)))
+`, JSON.stringify(stats));
+      expect(result.status, result.stderr).toBe(0);
+      return JSON.parse(result.stdout);
+    };
+    const live = ["S", "2", "3", "3", "4194304"];
+    const released = ["X", "0", "-1", "-1", "4194308"];
+    expect(read(live)).toMatchObject({ state: "S", group: 3, exiting: false, start_ticks: "123" });
+    expect(read(["R", "2", "3", "3", "4194308"])).toMatchObject({ group: 3, exiting: true });
+    expect(read(released, null)).toBeNull();
+    expect(read(released, released)).toBeNull();
+    expect(read(released, live)).toMatchObject({ group: 3, exiting: false });
   });
 
   it.each(["ENOENT", "EACCES", "EIO"])("retains a live %s cwd failure as unknown", error => {

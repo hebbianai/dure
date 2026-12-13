@@ -102,25 +102,27 @@ def read_proc_stat(proc_directory, allow_inaccessible=False):
 def read_process_identity_from_directory(
     proc_directory, allow_inaccessible=False
 ):
-    fields = read_proc_stat(proc_directory, allow_inaccessible)
-    if fields is None:
-        return None
-    try:
-        group = int(fields[2], 10)
-        # While the kernel releases an ended process, its stat can still be read
-        # for a moment, without a group or session: it is gone.
-        if group < 0:
+    # A stat without a group (-1) was read while the kernel released the main
+    # thread. Either the process is gone, or another of its threads took its
+    # place by running exec; only a second read tells.
+    for _ in range(2):
+        fields = read_proc_stat(proc_directory, allow_inaccessible)
+        if fields is None:
             return None
-        return {
-            "state": fields[0],
-            "parent": int(fields[1], 10),
-            "group": group,
-            "session": int(fields[3], 10),
-            "exiting": bool(int(fields[6], 10) & PF_EXITING),
-            "start_ticks": fields[19],
-        }
-    except ValueError:
-        fail("malformed proc identity")
+        try:
+            identity = {
+                "state": fields[0],
+                "parent": int(fields[1], 10),
+                "group": int(fields[2], 10),
+                "session": int(fields[3], 10),
+                "exiting": bool(int(fields[6], 10) & PF_EXITING),
+                "start_ticks": fields[19],
+            }
+        except ValueError:
+            fail("malformed proc identity")
+        if identity["group"] >= 0:
+            return identity
+    return None
 
 
 def read_process_identity(pid):
@@ -268,10 +270,10 @@ def observe_points(arguments, include_cwd=False):
                             continue
                         if identity["start_ticks"] != after["start_ticks"]:
                             fail("process identity changed during cwd observation")
-                        # Exit closes a process's files, then withdraws its cwd,
-                        # and only then makes it a zombie. From the withdrawal on
-                        # it holds as little as one. A live process with an
-                        # unreadable cwd stays unknown.
+                        # Exit lets go of a process's files, then withdraws its
+                        # cwd, and only then makes it a zombie. After the
+                        # withdrawal it runs no more of its program, as a zombie.
+                        # A live process with an unreadable cwd stays unknown.
                         withdrawn = after["exiting"] and error.errno == errno.ENOENT
                         if after["state"] != "Z" and not withdrawn:
                             fail(f"process cwd unavailable errno={error.errno}")
