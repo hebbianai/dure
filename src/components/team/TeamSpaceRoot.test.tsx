@@ -165,4 +165,44 @@ describe("the team space root", () => {
 		// What this device keeps itself, and nothing that goes to a host.
 		expect([...asked].sort()).toEqual(["plugin:team|joins", "plugin:team|workspaces"]);
 	});
+
+	it("has the alerts follow the switch: they run over the link, and end with it", async () => {
+		vi.resetModules();
+		const stopped = vi.fn();
+		const installed = vi.fn();
+		vi.doMock("@/lib/team/chatAlertService", () => ({
+			installChatAlerts: (store: unknown) => {
+				installed(store);
+				return () => stopped(store);
+			},
+		}));
+		try {
+			const { TeamSpaceRoot: Fresh } = await import("@/components/team/TeamSpaceRoot");
+			const { teamSpace } = await import("@/lib/team/teamSpace");
+			let link = true;
+			mocks.invoke.mockReset();
+			mocks.invoke.mockImplementation(async (command: string) => {
+				if (command === "hub_team_space") return { offered: true, link, hosted: 0 };
+				return command === "plugin:team|workspaces" || command === "hub_team_list" ? [] : undefined;
+			});
+			render(<Fresh>{null}</Fresh>);
+			await vi.waitFor(() => expect(installed).toHaveBeenCalledTimes(1));
+			const on = installed.mock.calls[0][0];
+			expect(stopped).not.toHaveBeenCalled();
+			// Turned off: what ran over the link has ended, and nothing is left
+			// that could alert of it.
+			link = false;
+			teamSpace.look();
+			await vi.waitFor(() => expect(stopped).toHaveBeenCalledWith(on));
+			// And on again: over the new link, not the one that ended.
+			link = true;
+			const before = installed.mock.calls.length;
+			teamSpace.look();
+			await vi.waitFor(() => expect(installed.mock.calls.length).toBeGreaterThan(before));
+			expect(installed.mock.lastCall?.[0]).not.toBe(on);
+			expect(stopped).not.toHaveBeenCalledWith(installed.mock.lastCall?.[0]);
+		} finally {
+			vi.doUnmock("@/lib/team/chatAlertService");
+		}
+	});
 });
