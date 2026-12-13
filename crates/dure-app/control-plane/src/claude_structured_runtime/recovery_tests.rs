@@ -28,12 +28,24 @@ use hmux_client::{
 use sha2::{Digest, Sha256};
 use tokio::time::{Duration, Instant};
 
+use super::managed_create_tests::managed_create_descriptor;
 use super::*;
 use crate::agent_conversation_api::AgentConversationRuntimeRegistry;
 use crate::claude_sdk_host_supervisor::ClaudeSdkHostSupervisorConfiguration;
 
-#[tokio::test]
-async fn active_reopen_attempts_recovery_without_reusing_an_unproved_host_receipt() {
+/// A manager with one active Claude runtime: its binding, `stale`, carries
+/// a host receipt nothing has proved, and its relay runs in
+/// [`managed_create_descriptor`]'s Session.
+struct ActiveRuntimeFixture {
+    _root: tempfile::TempDir,
+    manager: ClaudeStructuredRuntimeManager<SqliteDomainStore>,
+    conversation_service: Arc<AgentConversationService<SqliteDomainStore>>,
+    stale: AgentInteractionBindingV1,
+    selection: AgentRuntimeSelectionV1,
+    completed: AgentInteractionBindingV1,
+}
+
+async fn active_runtime_fixture() -> ActiveRuntimeFixture {
     let root = tempfile::Builder::new()
         .prefix("dcrt-history-projection-")
         .tempdir_in("/tmp")
@@ -187,6 +199,7 @@ async fn active_reopen_attempts_recovery_without_reusing_an_unproved_host_receip
         Arc::new(Mutex::new(Some(ActiveClaudeRuntime {
             binding: stale.clone(),
             cwd: workspace.clone(),
+            relay: managed_create_descriptor(),
             launch_options: ClaudeStructuredLaunchOptionsV1::default(),
             host_identity: ClaudeDch1HostIdentity {
                 host_generation: "host-history-projection".into(),
@@ -206,6 +219,26 @@ async fn active_reopen_attempts_recovery_without_reusing_an_unproved_host_receip
         }))),
     );
 
+    ActiveRuntimeFixture {
+        _root: root,
+        manager,
+        conversation_service,
+        stale,
+        selection,
+        completed,
+    }
+}
+
+#[tokio::test]
+async fn active_reopen_attempts_recovery_without_reusing_an_unproved_host_receipt() {
+    let ActiveRuntimeFixture {
+        _root,
+        manager,
+        conversation_service,
+        stale,
+        selection,
+        completed,
+    } = active_runtime_fixture().await;
     // The empty launch environment deliberately has no HOME or PATH. Reaching
     // RuntimeUnavailable proves the stale receipt was discarded and recovery
     // entered the canonical launch path without creating another relay.
@@ -231,6 +264,72 @@ async fn active_reopen_attempts_recovery_without_reusing_an_unproved_host_receip
             .unwrap(),
         Some(completed)
     );
+}
+
+/// What `manager` knows of the Session `session_id` names.
+async fn named_host(
+    manager: &ClaudeStructuredRuntimeManager<SqliteDomainStore>,
+    session_id: &str,
+    workspace_id: Option<&str>,
+) -> ChatRuntimeHost {
+    manager
+        .relay_session_host(ChatRuntimeSession::Named {
+            session_id,
+            workspace_id,
+        })
+        .await
+}
+
+/// A live runtime's relay Session names its Agent, by exact ID and in its
+/// workspace; any other Session, and a slot busy starting or stopping its
+/// runtime, does not.
+#[tokio::test]
+async fn a_live_runtime_names_its_relay_session_as_its_agents() {
+    let fixture = active_runtime_fixture().await;
+    let relay = managed_create_descriptor();
+    let hosted = ChatRuntimeHost::Agent {
+        agent_id: fixture.stale.agent_id.clone(),
+    };
+    assert_eq!(
+        named_host(&fixture.manager, &relay.session_id, None).await,
+        hosted
+    );
+    assert_eq!(
+        named_host(
+            &fixture.manager,
+            &relay.session_id,
+            Some(&relay.workspace_id)
+        )
+        .await,
+        hosted
+    );
+    assert_eq!(
+        named_host(
+            &fixture.manager,
+            &relay.session_id,
+            Some("workspace-elsewhere")
+        )
+        .await,
+        ChatRuntimeHost::None
+    );
+    assert_eq!(
+        named_host(&fixture.manager, "claude-chat-elsewhere", None).await,
+        ChatRuntimeHost::None
+    );
+    let slot = fixture
+        .manager
+        .slots
+        .lock()
+        .await
+        .get(&fixture.stale.interaction_session_id)
+        .cloned()
+        .unwrap();
+    let busy = slot.lock().await;
+    assert_eq!(
+        named_host(&fixture.manager, "claude-chat-elsewhere", None).await,
+        ChatRuntimeHost::Unknown
+    );
+    drop(busy);
 }
 
 #[tokio::test]

@@ -8,7 +8,7 @@ use dure_app::{
     AgentInteractionSessionIdV1, AgentProviderRuntimeFenceV1, AgentRuntimeBindingAuthorityV1,
     AgentRuntimeReplacementAuthorityV1, AgentRuntimeReplacementV1, AgentRuntimeTransitionRecordV1,
     AgentRuntimeTransitionStateV1, AgentRuntimeTransitionStore, AgentTimelineStore, DomainStore,
-    ProviderCredentialProfileStore, ProviderIdV1, WorkflowSessionGenerationV1,
+    ProviderCredentialProfileStore, ProviderIdV1,
 };
 use dure_app_sqlite::SqliteDomainStore;
 use hmux_client::{PresentationCheckpointPredecessor, ProviderStateEnvironment, SessionDescriptor};
@@ -22,10 +22,11 @@ use crate::provider_credential_profile::{
 };
 use crate::provider_turn_settings::ProviderTurnSettings;
 use crate::structured_provider_runtime::{
-    StructuredProviderOpenRequestV1, StructuredProviderRuntime,
-    StructuredProviderRuntimeErrorKindV1 as ErrorKind, StructuredProviderRuntimeErrorV1 as Error,
-    StructuredProviderRuntimeFuture, StructuredProviderWorkspaceOpenReceiptV1,
-    replacement_provider_conversation_ref, transition_owns_structured_source,
+    ChatRuntimeHost, ChatRuntimeSession, StructuredProviderOpenRequestV1,
+    StructuredProviderRuntime, StructuredProviderRuntimeErrorKindV1 as ErrorKind,
+    StructuredProviderRuntimeErrorV1 as Error, StructuredProviderRuntimeFuture,
+    StructuredProviderWorkspaceOpenReceiptV1, replacement_provider_conversation_ref,
+    slots_session_host, transition_owns_structured_source,
 };
 
 use crate::managed_provider_connection::{AttachedProviderConnection, ManagedProviderConnection};
@@ -1196,33 +1197,13 @@ where
         }
     }
 
-    /// Whether a live runtime of this manager runs in this exact Hmux Session
-    /// generation. A slot that is busy launching or stopping cannot say, so
-    /// it does not count.
-    async fn hosts_session_generation(&self, session: &WorkflowSessionGenerationV1) -> bool {
+    /// Which Agent's live runtime of this manager runs in this Hmux Session.
+    async fn runtime_session_host(&self, session: ChatRuntimeSession<'_>) -> ChatRuntimeHost {
         let slots: Vec<RuntimeSlot> = self.slots.lock().await.values().cloned().collect();
-        slots.iter().any(|slot| {
-            slot.try_lock().is_ok_and(|active| {
-                active
-                    .as_ref()
-                    .is_some_and(|runtime| runs_session_generation(&runtime.descriptor, session))
-            })
+        slots_session_host(&slots, session, |runtime| {
+            (&runtime.descriptor, &runtime.binding.agent_id)
         })
     }
-}
-
-fn runs_session_generation(
-    descriptor: &SessionDescriptor,
-    session: &WorkflowSessionGenerationV1,
-) -> bool {
-    descriptor.session_id == session.session_id
-        && descriptor.workspace_id == session.workspace_id
-        && descriptor.provider_id == session.provider_id.as_str()
-        && descriptor.runner_principal == session.runner_principal
-        && descriptor.runner_instance == session.runner_instance
-        && descriptor.channel_epoch == session.channel_epoch
-        && descriptor.host_instance_id == session.host_instance_id
-        && descriptor.terminal_epoch == session.terminal_epoch
 }
 
 fn presentation_predecessor(

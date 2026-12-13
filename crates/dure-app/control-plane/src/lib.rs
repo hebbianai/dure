@@ -3092,7 +3092,13 @@ async fn run_authority_error(
     if !matches!(error, DomainStoreErrorV1::IdentityConflict { .. }) {
         return orchestration_store_error(error);
     }
-    if state.structured_runtimes.hosts_session(session).await {
+    if let structured_provider_runtime::ChatRuntimeHost::Agent { .. } = state
+        .structured_runtimes
+        .session_host(structured_provider_runtime::ChatRuntimeSession::Generation(
+            session,
+        ))
+        .await
+    {
         return BackendDispatchError {
             code: ORCHESTRATION_INTERACTION_PROFILE_UNSUPPORTED.into(),
             message: "orchestration reaches an agent that runs a native CLI; this agent runs on its Chat runtime".into(),

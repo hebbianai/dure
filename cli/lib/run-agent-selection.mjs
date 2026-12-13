@@ -145,25 +145,35 @@ export async function resolveRunAgent({ selector, retry, registry, backend, requ
 export const NATIVE_SESSION_RESOLVE_CAPABILITY = "agent_runtime.native_session.resolve.v1";
 const MAX_SESSION_OWNERS = 8;
 
+/** What a backend reports of the Chat runtime in a Session: the Agent whose
+ * live Chat runtime runs there, none, or unknown while one is starting or
+ * stopping. A backend that predates the report leaves it out (undefined). */
+function validChatRuntime(value) {
+  return value === undefined || (value?.state === "agent" ? isDureDomainIdV1(value.agentId)
+    : ["none", "unknown"].includes(value?.state));
+}
+
 function validSessionResolution(value, sessionId) {
   return value?.schemaVersion === 1 && value.sessionId === sessionId && typeof value.complete === "boolean" &&
     Array.isArray(value.agents) && value.agents.length <= MAX_SESSION_OWNERS &&
     value.agents.every((owner) => isDureDomainIdV1(owner?.agentId) && isDureDomainIdV1(owner.workspaceId) &&
-      Number.isSafeInteger(owner.bindingGeneration) && owner.bindingGeneration > 0);
+      Number.isSafeInteger(owner.bindingGeneration) && owner.bindingGeneration > 0) &&
+    validChatRuntime(value.chatRuntime);
 }
 
-/** The IDs of the Agents whose backend binding names this native Session, or
- * null when the backend cannot say. This needs no app Agent list, so it still
- * resolves a live Session after the app lost its state. It maps identity only;
- * the caller re-reads each Agent's runtime. */
-export async function sessionAgentIds({ sessionId, backend, requestBackend }) {
+/** Who a backend says runs in this native Session, or null when it cannot
+ * say: `agentIds`, the Agents whose binding names it, and `chatRuntime`, the
+ * Chat runtime there (see validChatRuntime). This needs no app Agent list, so
+ * it still resolves a live Session after the app lost its state. It maps
+ * identity only; the caller re-reads each Agent's runtime. */
+export async function resolveSessionOwners({ sessionId, workspaceId, backend, requestBackend }) {
   if (!backend.profile.expected?.capabilities?.includes(NATIVE_SESSION_RESOLVE_CAPABILITY)) return null;
   let response;
   try {
     response = await requestBackend(backend.profile, {
       requestId: randomUUID(), operation: NATIVE_SESSION_RESOLVE_CAPABILITY,
       requiredCapabilities: [NATIVE_SESSION_RESOLVE_CAPABILITY],
-      body: { schemaVersion: 1, sessionId },
+      body: { schemaVersion: 1, sessionId, ...(workspaceId === undefined ? {} : { workspaceId }) },
     }, backend.transportOptions);
   } catch (error) {
     // A backend started before this read keeps resolving Agent IDs only.
@@ -173,7 +183,13 @@ export async function sessionAgentIds({ sessionId, backend, requestBackend }) {
   if (!validSessionResolution(response.result, sessionId)) {
     throw Object.assign(new Error("The backend returned an invalid Session lookup."), { code: "runs_response_invalid" });
   }
-  return response.result.agents.map((owner) => owner.agentId);
+  return { agentIds: response.result.agents.map((owner) => owner.agentId), chatRuntime: response.result.chatRuntime };
+}
+
+/** The IDs of the Agents whose backend binding names this native Session, or
+ * null when the backend cannot say (see resolveSessionOwners). */
+export async function sessionAgentIds({ sessionId, backend, requestBackend }) {
+  return (await resolveSessionOwners({ sessionId, backend, requestBackend }))?.agentIds ?? null;
 }
 
 async function sessionAgentCandidates({ selector, backend, requestBackend }) {

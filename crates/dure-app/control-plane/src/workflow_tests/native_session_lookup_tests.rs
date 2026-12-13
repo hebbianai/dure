@@ -1,3 +1,4 @@
+use super::orchestration_observation_tests::HostingChatRuntime;
 use super::*;
 
 const OPERATION: &str = "agent_runtime.native_session.resolve.v1";
@@ -107,6 +108,7 @@ async fn a_live_session_resolves_to_its_bound_agent_over_the_backend_wire() {
                 "bindingGeneration": 1,
             }],
             "complete": true,
+            "chatRuntime": { "state": "none" },
         })
     );
 
@@ -138,6 +140,56 @@ async fn a_live_session_resolves_to_its_bound_agent_over_the_backend_wire() {
         );
     }
     // Resolution reads identity only: no Host or provider is contacted.
+    assert!(launcher.requests().is_empty());
+}
+
+/// A Chat runtime's own Session is bound to no Agent as a terminal Session.
+/// The answer names the Agent whose Chat runtime runs there, by Session ID
+/// and within its workspace, so a client sends to that Agent's conversation
+/// instead of writing to the Session.
+#[tokio::test]
+async fn a_chat_runtime_session_names_its_agent() {
+    let (_root, mut state, launcher, _prompt_deliverer) = fixture(Vec::new()).await;
+    let hosted: WorkflowSessionGenerationV1 = serde_json::from_value(json!({
+        "sessionId": "claude-chat-hosted",
+        "workspaceId": "chat-workspace",
+        "providerId": "claude",
+        "runnerPrincipal": "principal",
+        "runnerInstance": "instance",
+        "channelEpoch": "1",
+        "hostInstanceId": "host",
+        "terminalEpoch": "terminal",
+    }))
+    .unwrap();
+    state.structured_runtimes = HostingChatRuntime {
+        session: hosted,
+        agent: AgentIdV1::new("chat-agent").unwrap(),
+    }
+    .registry();
+    let state = Arc::new(state);
+
+    for body in [
+        json!({ "schemaVersion": 1, "sessionId": "claude-chat-hosted" }),
+        json!({ "schemaVersion": 1, "sessionId": "claude-chat-hosted", "workspaceId": "chat-workspace" }),
+    ] {
+        let found = resolve(&state, body).await;
+        assert_eq!(found["result"]["agents"], json!([]), "{found}");
+        assert_eq!(
+            found["result"]["chatRuntime"],
+            json!({ "state": "agent", "agentId": "chat-agent" })
+        );
+    }
+    for body in [
+        json!({ "schemaVersion": 1, "sessionId": "claude-chat-hosted", "workspaceId": "other" }),
+        json!({ "schemaVersion": 1, "sessionId": "claude-chat-other" }),
+    ] {
+        let other = resolve(&state, body).await;
+        assert_eq!(
+            other["result"]["chatRuntime"],
+            json!({ "state": "none" }),
+            "{other}"
+        );
+    }
     assert!(launcher.requests().is_empty());
 }
 

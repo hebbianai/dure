@@ -44,8 +44,9 @@ use crate::provider_credential_profile::{
     ProviderCredentialProfileErrorV1, ProviderCredentialProfileRegistry,
 };
 use crate::structured_provider_runtime::{
-    StructuredProviderTargetQuiescenceV1, replacement_provider_conversation_ref,
-    replacement_target_conversation_matches, transition_owns_structured_source,
+    ChatRuntimeHost, ChatRuntimeSession, StructuredProviderTargetQuiescenceV1,
+    replacement_provider_conversation_ref, replacement_target_conversation_matches,
+    slots_session_host, transition_owns_structured_source,
 };
 
 #[cfg(test)]
@@ -306,6 +307,8 @@ impl ClaudeStructuredRuntimeConfiguration {
 struct ActiveClaudeRuntime {
     binding: AgentInteractionBindingV1,
     cwd: PathBuf,
+    /// The Hmux Session the runtime's process relay runs in.
+    relay: SessionDescriptor,
     launch_options: ClaudeStructuredLaunchOptionsV1,
     host_identity: ClaudeDch1HostIdentity,
     query_identity: ClaudeDch1QueryIdentity,
@@ -1284,6 +1287,7 @@ where
         *active = Some(ActiveClaudeRuntime {
             binding,
             cwd,
+            relay: descriptor,
             launch_options,
             host_identity: attachment.host_identity,
             query_identity,
@@ -1467,6 +1471,7 @@ where
         *active = Some(ActiveClaudeRuntime {
             binding: attached_binding.clone(),
             cwd: context.cwd,
+            relay,
             launch_options,
             host_identity: attachment.host_identity,
             query_identity,
@@ -1754,6 +1759,18 @@ where
             .query_activity(&identity)
             .await
             .map_err(|_| ClaudeStructuredRuntimeErrorV1::RuntimeUnavailable)
+    }
+
+    /// Which Agent's live Claude runtime has its process relay in this Hmux
+    /// Session.
+    pub(crate) async fn relay_session_host(
+        &self,
+        session: ChatRuntimeSession<'_>,
+    ) -> ChatRuntimeHost {
+        let slots: Vec<ClaudeRuntimeSlot> = self.slots.lock().await.values().cloned().collect();
+        slots_session_host(&slots, session, |runtime| {
+            (&runtime.relay, &runtime.binding.agent_id)
+        })
     }
 
     pub(crate) async fn retire_replacement_source(

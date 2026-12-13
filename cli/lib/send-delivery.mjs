@@ -8,6 +8,7 @@
  * options that exist only for terminal input and never falls back to it.
  */
 import { AGENT_SPAWN_SEND_DELIVERIES, AGENT_SPAWN_SEND_DELIVERY_CAPABILITY } from "./agent-spawn-query.mjs";
+import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { listRunRecords, sessionAgentIds } from "./run-agent-selection.mjs";
 import { requireSendBackend } from "./send-backend-refusal.mjs";
@@ -51,7 +52,7 @@ export async function recordedSendDelivery({ agentIds, backend, requestBackend }
  * Session mapped to the Agents bound to it. A backend that cannot record the
  * choice (it does not advertise the capability) has none; one that cannot be
  * used refuses the send (send-backend-refusal.mjs). */
-export async function sendTargetDelivery({ target, backend, requestBackend }) {
+export async function sendTargetDelivery({ target, backend, requestBackend = performBackendProfileRequest }) {
   if (UNCONFIGURED_BACKEND.has(backend?.error?.code)) return null;
   requireSendBackend(backend);
   if (!backend.profile.expected?.capabilities?.includes(AGENT_SPAWN_SEND_DELIVERY_CAPABILITY)) return null;

@@ -318,9 +318,25 @@ async fn enrolling_a_live_session_no_agent_binds_is_stale_not_retryable() {
     );
 }
 
-/// A Chat runtime that hosts exactly one Hmux Session generation.
-struct HostingChatRuntime {
-    session: WorkflowSessionGenerationV1,
+/// A Chat runtime whose one live runtime, `agent`'s, runs in exactly one Hmux
+/// Session generation.
+pub(super) struct HostingChatRuntime {
+    pub(super) session: WorkflowSessionGenerationV1,
+    pub(super) agent: AgentIdV1,
+}
+
+impl HostingChatRuntime {
+    /// A registry that holds only this runtime, for its Session's provider.
+    pub(super) fn registry(
+        self,
+    ) -> Arc<structured_provider_runtime::StructuredProviderRuntimeRegistry> {
+        let mut runtimes =
+            structured_provider_runtime::StructuredProviderRuntimeRegistry::default();
+        runtimes
+            .register(self.session.provider_id.clone(), Arc::new(self))
+            .unwrap();
+        Arc::new(runtimes)
+    }
 }
 
 impl structured_provider_runtime::StructuredProviderRuntime for HostingChatRuntime {
@@ -375,11 +391,32 @@ impl structured_provider_runtime::StructuredProviderRuntime for HostingChatRunti
         Box::pin(async { Err(CountingStructuredRuntime::unavailable()) })
     }
 
-    fn hosts_session<'a>(
+    fn session_host<'a>(
         &'a self,
-        session: &'a WorkflowSessionGenerationV1,
-    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<'a, bool> {
-        Box::pin(async move { Ok(*session == self.session) })
+        session: structured_provider_runtime::ChatRuntimeSession<'a>,
+    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<
+        'a,
+        structured_provider_runtime::ChatRuntimeHost,
+    > {
+        use structured_provider_runtime::{ChatRuntimeHost, ChatRuntimeSession};
+        let hosted = match session {
+            ChatRuntimeSession::Generation(session) => *session == self.session,
+            ChatRuntimeSession::Named {
+                session_id,
+                workspace_id,
+            } => {
+                session_id == self.session.session_id
+                    && workspace_id.is_none_or(|workspace| workspace == self.session.workspace_id)
+            }
+        };
+        let host = if hosted {
+            ChatRuntimeHost::Agent {
+                agent_id: self.agent.clone(),
+            }
+        } else {
+            ChatRuntimeHost::None
+        };
+        Box::pin(async move { Ok(host) })
     }
 }
 
@@ -392,15 +429,11 @@ async fn enrolling_a_chat_runtime_session_is_refused_as_terminal() {
     let (_root, mut state, launcher, _) = fixture_with_delivery(Vec::new(), Vec::new()).await;
     let (body, session) = live_unbound_session(&state).await;
     let hosting = |hosted: WorkflowSessionGenerationV1| {
-        let mut runtimes =
-            structured_provider_runtime::StructuredProviderRuntimeRegistry::default();
-        runtimes
-            .register(
-                hosted.provider_id.clone(),
-                Arc::new(HostingChatRuntime { session: hosted }),
-            )
-            .unwrap();
-        Arc::new(runtimes)
+        HostingChatRuntime {
+            session: hosted,
+            agent: AgentIdV1::new("agent-chat-host").unwrap(),
+        }
+        .registry()
     };
 
     // A Chat runtime that hosts another generation leaves this Session's
