@@ -61,9 +61,10 @@ export function TeamSpaceRoot({ children }: { children: ReactNode }) {
 			void status.then((read) => {
 				if (!live) return;
 				if (read === undefined) {
-					// The hub could not say (a backend still coming up): asked
-					// again soon, and when the window is next focused. The
-					// stored tab is left as it is meanwhile.
+					// The hub could not say, or did not answer in time (a
+					// backend still coming up): asked again soon, and when the
+					// window is next focused. The stored tab is left as it is
+					// meanwhile.
 					status = undefined;
 					if (again === undefined) {
 						again = setTimeout(ask, wait);

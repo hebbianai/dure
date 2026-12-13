@@ -378,7 +378,8 @@ shows the account from a current client projection, or `unknown` when unavailabl
 Automatic account recovery moves an agent only within its account's organization,
 between personal plans, or within a recovery group (`dure recovery --help`). Add
 `--no-recovery` to keep the Run on its account even then; at its limit it waits
-instead. `dure runs recovery NAME on|off` changes that later.
+instead. An agent on a registered account that is not on the recovery list also
+stays there. `dure runs recovery NAME on|off` changes either later.
 
 ## Switch an existing Agent's account
 
@@ -1226,7 +1227,7 @@ waiting on. Do not notify:
 - twice for the same outcome, or to repeat a message that was rate limited.
 
 A message is 1 to 280 characters. Line breaks are kept; other control
-characters and invisible characters that reorder or hide text are refused
+characters, invisible characters and characters that reorder text are refused
 with exit 2. Each sender may send 3 at once, then 1 every 20 seconds, and at
 most 30 an hour; a rate-limited message is not shown and its receipt carries
 `retryAfterMs`. The command exits 0 only when the message was shown, and 1 when

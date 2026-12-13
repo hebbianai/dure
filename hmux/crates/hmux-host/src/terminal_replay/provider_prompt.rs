@@ -32,7 +32,7 @@
 //!   when it asked;
 //! - work its answer let go on can still be interrupted. The program coming
 //!   to `idle`, with no finished or failed turn to report, leaves a provider
-//!   that waits.
+//!   at rest: it waits, or runs on what an earlier turn's end left (`at_rest`).
 //!
 //! For any other reporter the program may show something else than what the
 //! provider asked, so its dialog closing ends the prompt only after key input
@@ -508,8 +508,9 @@ impl TerminalReplay {
 
     /// Folds a report that a later event overtook (`causal_report_matches`).
     /// It says nothing of the provider any more, except that a prompt it
-    /// asked may still wait: hooks that overlap can arrive in either
-    /// order. Such a prompt waits for its dialog.
+    /// asked may still wait, and work its turn's end left may still run:
+    /// hooks that overlap can arrive in either order. Such a prompt waits
+    /// for its dialog, and nothing it says ends that work (`at_rest`).
     pub(super) fn fold_overtaken_report(
         &mut self,
         report: AgentStateReportObservation,
@@ -520,6 +521,9 @@ impl TerminalReplay {
             .as_ref()
             .zip(self.report_causality.as_ref())
             .is_some_and(|(incoming, current)| incoming.sequence < current.sequence);
+        if overtaken {
+            self.remember_overtaken_turn_end(&report);
+        }
         if !overtaken || !asks(report.attention) {
             return Ok(AgentStateReportFold::NoOp);
         }
@@ -576,8 +580,9 @@ impl TerminalReplay {
         if self.provider_prompt.episode == PromptEpisode::Left
             && status.state == ProgramStatusState::Idle
         {
+            let (activity, background_work) = self.at_rest();
             published = self
-                .fold_past_prompt(AgentRuntimeActivity::Waiting, false, now)?
+                .fold_past_prompt(activity, background_work, now)?
                 .or(published);
             self.provider_prompt = ProviderPrompt::default();
             self.interrupt_requested = false;

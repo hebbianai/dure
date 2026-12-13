@@ -192,7 +192,7 @@ fn encode_json(record: &impl Serialize) -> Result<Vec<u8>, String> {
 /// The caller observes the conversation identity before it is encoded.
 pub(crate) fn encode_initial_records(
     surface: &TerminalSurfaceAttachment,
-    delivery: StructuredTerminalDelivery,
+    delivery: &StructuredTerminalDelivery,
     observe_conversation_identity: impl FnOnce(&ProviderConversationIdentityDescriptor),
 ) -> Result<VecDeque<Vec<u8>>, String> {
     let mut records = VecDeque::new();

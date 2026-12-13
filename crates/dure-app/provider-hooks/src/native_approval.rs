@@ -31,6 +31,9 @@ pub struct NativeApprovalPrompt {
     pub tool_name: String,
     /// The tool input a person needs to judge the request, bounded.
     pub summary: String,
+    /// Whether the summary is the tool's whole input, as Claude gave it, and
+    /// is drawn as it is written (`is_drawn_as_written`).
+    pub whole: bool,
     /// The dialog Claude asks this with, when it is known how it is drawn.
     pub dialog: Option<AgentApprovalDialog>,
 }
@@ -53,6 +56,22 @@ const CLAUDE_SUMMARY_FIELDS: &[(&str, &str)] = &[
     ("Glob", "pattern"),
     ("Grep", "pattern"),
 ];
+
+/// The tools whose summarized field can say the whole input, with the fields
+/// beside it that a person allows nothing more by: what Claude calls the
+/// command, how long it may take, and which part of a file is read. The others
+/// always ask more than their field, such as what a `Write` writes, and a hook
+/// that predates `tool_input_slimmed` drops that from a large event.
+const CLAUDE_INPUT_ASIDES: &[(&str, &[&str])] = &[
+    ("Bash", &["description", "timeout"]),
+    ("Read", &["limit", "offset"]),
+    ("WebSearch", &[]),
+    ("Glob", &[]),
+    ("Grep", &[]),
+];
+
+/// The fields of a Bash input that ask nothing while they are `false`.
+const CLAUDE_OFF_WHEN_FALSE: &[&str] = &["run_in_background", CLAUDE_UNSANDBOXED_FIELD];
 
 /// The field of a Bash input that asks to run outside the sandbox.
 pub const CLAUDE_UNSANDBOXED_FIELD: &str = "dangerouslyDisableSandbox";
@@ -181,10 +200,12 @@ fn claude_dialog_drawing(
     })
 }
 
-/// Whether the dialog and the card show all of `text` as it is: Claude draws a
-/// tab as blanks and some invisible characters by their code, its name leaves a
-/// secret out as `[REDACTED]`, and nobody sees blanks at the end of a line.
-fn is_drawn_as_written(text: &str) -> bool {
+/// Whether the dialog, and a card or an alert, show all of `text` as it is:
+/// Claude draws a tab as blanks and some invisible characters by their code, its
+/// name leaves a secret out as `[REDACTED]`, and nobody sees blanks at the end of
+/// a line.
+#[must_use]
+pub fn is_drawn_as_written(text: &str) -> bool {
     !text.trim().is_empty()
         && !text.contains("[REDACTED]")
         && !text.lines().any(|line| line.ends_with(' '))
@@ -270,7 +291,9 @@ pub fn claude_approval_summary_fields() -> impl Iterator<Item = &'static str> {
 /// (control characters other than line breaks and tabs become spaces) and at
 /// most `max_summary_bytes`, cut on a character boundary. Cutting each text in
 /// the input to at least `max_summary_bytes` characters leaves the summary
-/// unchanged, which is how the script hook slims an oversized event.
+/// unchanged, which is how the script hook slims an oversized event. That hook
+/// also says so (`tool_input_slimmed`): what it dropped does not show, so the
+/// summary of such an event is never the whole input.
 #[must_use]
 pub fn claude_permission_prompt(
     event: &Map<String, Value>,
@@ -300,11 +323,34 @@ pub fn claude_permission_prompt(
         (None, Some(input)) if !input.is_null() => input.to_string(),
         _ => String::new(),
     };
+    let summary = bounded_summary(&text, max_summary_bytes);
+    let whole = summary == text
+        && is_drawn_as_written(&text)
+        && event.get("tool_input_slimmed").is_none()
+        && field.is_none_or(|field| says_the_whole_input(tool_name, field, input));
     ClaudePermissionPrompt::Approval(Some(NativeApprovalPrompt {
         tool_name: tool_name.to_string(),
-        summary: bounded_summary(&text, max_summary_bytes),
+        summary,
+        whole,
         dialog: claude_dialog(event, tool_name, &text),
     }))
+}
+
+/// Whether `field` says all of `tool_name`'s input but its asides.
+fn says_the_whole_input(tool_name: &str, field: &str, input: Option<&Value>) -> bool {
+    let Some((_, asides)) = CLAUDE_INPUT_ASIDES
+        .iter()
+        .find(|(tool, _)| *tool == tool_name)
+    else {
+        return false;
+    };
+    input.and_then(Value::as_object).is_some_and(|input| {
+        input.iter().all(|(key, value)| {
+            let key = key.as_str();
+            let is_off = CLAUDE_OFF_WHEN_FALSE.contains(&key) && *value == Value::Bool(false);
+            key == field || asides.contains(&key) || is_off
+        })
+    })
 }
 
 fn bounded_summary(text: &str, max_bytes: usize) -> String {
@@ -566,8 +612,10 @@ mod tests {
             let command = format!("ls{character} -la");
             let event =
                 serde_json::json!({ "tool_name": "Bash", "tool_input": { "command": command } });
-            let drawing = approval(event).dialog.and_then(|dialog| dialog.drawing);
+            let asked = approval(event);
+            let drawing = asked.dialog.and_then(|dialog| dialog.drawing);
             assert_eq!(drawing, None, "U+{:04X}", u32::from(character));
+            assert!(!asked.whole, "U+{:04X}", u32::from(character));
         }
         for command in [
             "ls -la",
@@ -576,10 +624,9 @@ mod tests {
         ] {
             let event =
                 serde_json::json!({ "tool_name": "Bash", "tool_input": { "command": command } });
-            assert!(
-                approval(event).dialog.unwrap().drawing.is_some(),
-                "{command}"
-            );
+            let asked = approval(event);
+            assert!(asked.dialog.unwrap().drawing.is_some(), "{command}");
+            assert!(asked.whole, "{command}");
         }
         for (tool, input) in [
             ("Task", serde_json::json!({ "prompt": "go" })),
@@ -589,6 +636,101 @@ mod tests {
             let event = serde_json::json!({ "tool_name": tool, "tool_input": input });
             assert_eq!(approval(event).dialog, None, "{tool}");
         }
+    }
+
+    #[test]
+    fn a_summary_is_whole_only_when_it_says_all_of_the_input_as_claude_gave_it() {
+        let whole = |tool: &str, input: Value| {
+            approval(serde_json::json!({ "tool_name": tool, "tool_input": input })).whole
+        };
+        for (tool, input) in [
+            ("Bash", serde_json::json!({ "command": "npm test" })),
+            (
+                "Bash",
+                serde_json::json!({ "command": "a\n  b", "description": "Run", "timeout": 9 }),
+            ),
+            (
+                "Read",
+                serde_json::json!({ "file_path": "/tmp/a", "offset": 1, "limit": 2 }),
+            ),
+            (
+                "Bash",
+                serde_json::json!({
+                    "command": "ls", "run_in_background": false, "dangerouslyDisableSandbox": false,
+                }),
+            ),
+            ("WebSearch", serde_json::json!({ "query": "two words" })),
+            (
+                "mcp__fixture__lookup",
+                serde_json::json!({ "id": 7, "q": "a\nb" }),
+            ),
+        ] {
+            assert!(whole(tool, input.clone()), "{tool} {input}");
+        }
+        for (tool, input) in [
+            // What the summary leaves out.
+            (
+                "Write",
+                serde_json::json!({ "file_path": "/tmp/a", "content": "body" }),
+            ),
+            (
+                "Edit",
+                serde_json::json!({ "file_path": "/tmp/a", "old_string": "a", "new_string": "b" }),
+            ),
+            (
+                "Bash",
+                serde_json::json!({ "command": "ls", "dangerouslyDisableSandbox": true }),
+            ),
+            (
+                "Bash",
+                serde_json::json!({ "command": "ls", "run_in_background": true }),
+            ),
+            (
+                "WebFetch",
+                serde_json::json!({ "url": "https://example.test", "prompt": "read" }),
+            ),
+            // What a hook that predates `tool_input_slimmed` left of one.
+            ("Write", serde_json::json!({ "file_path": "/tmp/a" })),
+            ("Edit", serde_json::json!({ "file_path": "/tmp/a" })),
+            ("MultiEdit", serde_json::json!({ "file_path": "/tmp/a" })),
+            (
+                "NotebookEdit",
+                serde_json::json!({ "notebook_path": "/a.ipynb" }),
+            ),
+            (
+                "WebFetch",
+                serde_json::json!({ "url": "https://example.test" }),
+            ),
+            // What it alters or cuts.
+            ("Bash", serde_json::json!({ "command": "rm a\rb" })),
+            ("Bash", serde_json::json!({ "command": "rm a\u{b}b" })),
+            ("Bash", serde_json::json!({ "command": "rm a\\ " })),
+            ("Bash", serde_json::json!({ "command": "x".repeat(2049) })),
+            // What is not drawn as it is written.
+            ("Bash", serde_json::json!({ "command": "a\tb" })),
+            ("Bash", serde_json::json!({ "command": "a \nb" })),
+            (
+                "mcp__fixture__lookup",
+                serde_json::json!({ "q": "a\u{202e}b" }),
+            ),
+            // What it cannot say.
+            ("Bash", serde_json::json!({ "command": "" })),
+            ("Bash", serde_json::json!({ "command": ["ls"] })),
+            ("Bash", serde_json::json!("ls")),
+            ("mcp__fixture__lookup", Value::Null),
+        ] {
+            assert!(!whole(tool, input.clone()), "{tool} {input}");
+        }
+        // The script hook's last form of an oversized event keeps the
+        // summarized field alone, and says so.
+        assert!(
+            !approval(serde_json::json!({
+                "tool_name": "Bash",
+                "tool_input": { "command": "ls" },
+                "tool_input_slimmed": true,
+            }))
+            .whole
+        );
     }
 
     #[test]

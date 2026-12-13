@@ -200,8 +200,8 @@ export function buildInitialAgentRegistration(input: {
 }
 
 /** The name of the account an Agent runs on, as its rows and menus show it;
- * undefined for the provider's own login or an account this app does not
- * list. */
+ * undefined for the provider's own login. An account this app does not list
+ * goes by its ID. */
 export function agentAccountName(
 	agent: Pick<
 		Agent,
@@ -212,5 +212,6 @@ export function agentAccountName(
 	const referenceId = agentCredentialReferenceId(agent);
 	return referenceId === undefined
 		? undefined
-		: accounts.find((account) => account.id === referenceId)?.name;
+		: (accounts.find((account) => account.id === referenceId)?.name ??
+				referenceId);
 }

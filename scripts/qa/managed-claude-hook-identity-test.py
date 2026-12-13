@@ -198,6 +198,8 @@ class ClaudeHookSlimmingTest(unittest.TestCase):
         )
         self.assertEqual(summarized["tool_input"], {"file_path": "/fixture/notes.md"})
         for slim in (bounded, summarized):
+            # The path alone does not show that the content was dropped.
+            self.assertIs(slim["tool_input_slimmed"], True)
             self.assertEqual(slim["cwd"], "/fixture")
 
     def test_slimmed_permission_prompt_keeps_whose_it_is_and_the_sandbox(self):

@@ -623,6 +623,25 @@ describe("the chat view", () => {
     expect(container.querySelector<HTMLElement>(".chat__approval")?.hidden).toBe(true);
   });
 
+  it("reads another request from its first line, and keeps the place in one", () => {
+    const { container } = open({ answerApproval: vi.fn() });
+    const ask = (attentionId: string) =>
+      controller?.observe(
+        runtime({
+          attention: "approval_required",
+          attentionId,
+          approvalRequest: { toolName: "Bash", choices: ["approve", "deny"], dialogName: "approve Bash: ls" },
+        }),
+      );
+    const card = container.querySelector<HTMLElement>(".chat__approval")!;
+    ask("attention-3");
+    card.scrollTop = 80;
+    ask("attention-3");
+    expect(card.scrollTop).toBe(80);
+    ask("attention-4");
+    expect(card.scrollTop).toBe(0);
+  });
+
   it("takes no press meant for the request that stood there before", async () => {
     vi.useFakeTimers();
     const answerApproval = vi.fn<NonNullable<ChatViewOptions["answerApproval"]>>(async () => ({

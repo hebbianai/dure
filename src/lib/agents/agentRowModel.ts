@@ -3,6 +3,7 @@
 // home as they arrive. This module decides what a row says and in which
 // order, as semantic values; each client turns them into its own copy. It
 // imports no store, i18n or React, so the phone's build can share it.
+import type { RecoveryHold } from "@/lib/agents/accountRecoveryContract";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import type { AgentHostWait } from "@/lib/agents/inputReason";
 import type { NeedsPerson } from "@/lib/agents/needsPerson";
@@ -83,7 +84,7 @@ export interface AgentRecoveryNote {
 	readonly continuesAtMs?: number;
 	/** Why recovery keeps the waiting agent on its own account instead of
 	 * moving it; only beside `continuesAtMs`. */
-	readonly heldReason?: "pinned" | "other_organization";
+	readonly heldReason?: RecoveryHold;
 	/** The name of the account it waits for; absent for the provider's own
 	 * login. */
 	readonly heldAccount?: string;

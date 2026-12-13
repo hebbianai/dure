@@ -34,8 +34,10 @@ struct WaitFacts {
 
 /// The wait the Host raises over `observed`, if any. A provider attention is
 /// always its own. A dialog holds the keys whatever the turn does, so it
-/// comes first. Held prompts wait on the person only once the agent waits at
-/// its prompt: while it works, its messages would wait for the turn anyway.
+/// comes first. Held prompts wait on the person only once the agent's prompt
+/// would take them: it waits there, or its turn ended beside background work
+/// (`background_work`). While a turn works, its messages would wait for the
+/// turn anyway.
 fn raised_reason(
     observed: &AgentRuntimeStateProjection,
     facts: WaitFacts,
@@ -47,7 +49,9 @@ fn raised_reason(
     }
     if facts.dialog_due {
         Some(AgentInputReason::TerminalDialog)
-    } else if facts.held_prompts_due && observed.activity == AgentRuntimeActivity::Waiting {
+    } else if facts.held_prompts_due
+        && (observed.activity == AgentRuntimeActivity::Waiting || observed.background_work)
+    {
         Some(AgentInputReason::HeldPrompts)
     } else {
         None
@@ -200,6 +204,15 @@ mod tests {
             raised_reason(&working, HELD),
             None,
             "held prompts wait for the turn while the agent works"
+        );
+        let beside_background_work = AgentRuntimeStateProjection {
+            background_work: true,
+            ..working.clone()
+        };
+        assert_eq!(
+            raised_reason(&beside_background_work, HELD),
+            Some(AgentInputReason::HeldPrompts),
+            "a turn that ended beside background work has a prompt that takes them"
         );
         for attention in [
             AgentRuntimeAttention::InputRequired,

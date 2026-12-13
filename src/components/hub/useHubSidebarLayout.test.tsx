@@ -76,7 +76,7 @@ describe("useHubSidebarLayout — mobile presentation", () => {
 		useAgentAttention.setState({
 			recoveryWaits: {},
 			recoveryHeld: {},
-			recoveryPinned: {},
+			recoveryKept: {},
 			displayStates: {},
 			switchingAccount: {},
 		});
@@ -304,7 +304,7 @@ describe("useHubSidebarLayout — mobile presentation", () => {
 				signedOutSwitches: {},
 				unknown: {},
 				held: { [agent.id]: "pinned" },
-				pinned: { [agent.id]: true },
+				kept: { [agent.id]: true },
 			}),
 		);
 		expect(presentation("hmux-1")).toMatchObject({
@@ -331,7 +331,7 @@ describe("useHubSidebarLayout — mobile presentation", () => {
 				waits: {},
 				signedOutSwitches: {},
 				unknown: {},
-				pinned: { [agent.id]: false },
+				kept: { [agent.id]: false },
 			}),
 		);
 		expect(presentation("hmux-1")?.agentSettings).toEqual([

@@ -28,6 +28,7 @@ pub async fn toggle_window_maximize_atomic(window: tauri::WebviewWindow) -> Resu
 }
 
 #[tauri::command]
+#[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
 pub async fn observe_current_window_live_resize(
     window: tauri::WebviewWindow,
 ) -> Result<bool, String> {

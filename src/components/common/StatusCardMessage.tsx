@@ -15,7 +15,7 @@ export function StatusCardMessage({
 	children?: ReactNode;
 }) {
 	return (
-		<div className="flex flex-col items-start gap-1.5 px-3">
+		<div className="flex flex-col items-start gap-1.5">
 			<p role="status" className="text-meta leading-4 text-muted-foreground">
 				{text}
 			</p>

@@ -137,9 +137,13 @@ mod usage;
 mod usage_cache;
 mod usage_cache_runtime;
 mod usage_recent_runtime;
+mod volume_identity;
 mod working_directory;
 #[cfg(test)]
 mod windows_managed_provider_launch;
+
+#[cfg(test)]
+mod capabilities_tests;
 
 use conversation_commands::{
     follow_provider_conversation_transcript, list_conversations, list_provider_conversations,
@@ -186,6 +190,7 @@ const APP_FEATURES: &[&str] = &[
     // connection goes where OpenSSH resolves it, through its ProxyJump or
     // ProxyCommand route.
     "ssh.config-alias-route-v1",
+    "ssh.host-refusal-v1",
     "git.remote-checkout-helper-v1",
     "git.existing-worktree-v1",
 ];
@@ -1788,6 +1793,7 @@ mod tests {
         assert!(caps.features.contains(&"hmux.managed-launch-prompt-v1"));
         assert!(caps.features.contains(&"hmux.managed-create-chain-stop-v2"));
         assert!(caps.features.contains(&"ssh.config-alias-route-v1"));
+        assert!(caps.features.contains(&"ssh.host-refusal-v1"));
     }
 
     #[test]
@@ -2176,7 +2182,7 @@ pub fn run() {
             }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler(full_window::for_full_windows(tauri::generate_handler![
             mobile_simulator::live::mobile_simulator_live_start,
             mobile_simulator::live::mobile_simulator_live_frame,
             mobile_simulator::live::mobile_simulator_live_stop,
@@ -2212,7 +2218,6 @@ pub fn run() {
             hub::commands::hub_session_file_result,
             hub::commands::hub_remote_file_diff,
             remote_login::remote_login_posture,
-            remote_login::open_sharing_settings,
             server::cli_request_claim,
             server::cli_request_begin_decision,
             server::cli_request_complete,
@@ -2266,6 +2271,7 @@ pub fn run() {
             hmux::structured_terminal::hmux_structured_terminal_next,
             hmux::structured_terminal::hmux_structured_terminal_detach,
             hmux::structured_terminal::hmux_structured_terminal_upstream,
+            hmux::structured_terminal::hmux_structured_terminal_set_background,
             hmux::command_input::hmux_command_input,
             hmux::command_input::hmux_initial_agent_prompt,
             hmux_standalone_create,
@@ -2309,6 +2315,7 @@ pub fn run() {
             ssh_prepare_account_overlay,
             sshconfig::ssh_config_hosts,
             ssh::route::ssh_config_alias_route,
+            ssh::refusal::ssh_host_refusal,
             git_status,
             git_availability::git_availability,
             git_repository::local_repository_status,
@@ -2461,7 +2468,7 @@ pub fn run() {
             plugin_issue_tracker::dure_issue_tracker_query,
             plugin_issue_tracker::dure_issue_tracker_watch_subscribe,
             plugin_issue_tracker::dure_issue_tracker_watch_unsubscribe,
-        ])
+        ]))
         .build(context)
         .expect("error while building tauri application");
     let mut durable_exit = durable_window_exit::DurableWindowExitCoordinator::default();

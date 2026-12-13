@@ -65,6 +65,7 @@ const HELD_TEXT: Readonly<
 	Record<NonNullable<AgentRecoveryNote["heldReason"]>, string>
 > = {
 	pinned: "home.row.heldPinned",
+	unlisted: "home.row.heldUnlisted",
 	other_organization: "home.row.heldOtherOrganization",
 };
 

@@ -29,6 +29,8 @@
 // queue entry, unless it touches what only a Mac can check or somebody asks for
 // them (lib/pull-request-macos-checks.mjs). Only pull requests do: their runs are
 // evidence for no commit of main, and every other event runs all it selects.
+// Linux formats and lints the same code on the pull request (runLinuxLints), and in
+// every other run, so that a commit is never released past a lint nobody ran.
 //
 // The plan also names the commit it verifiably compared against, so checks
 // relative to a base (the god-file growth check) measure the same change. A
@@ -82,11 +84,14 @@ export const HOSTED_MACOS_JOBS = Object.freeze([
 // The one of them that also runs on Linux and Windows. Without a turn it leaves
 // out only its macOS part.
 export const PARTLY_MACOS_JOBS = Object.freeze(["runSharedProtocolChecks"]);
+// The ones whose code the linux-lints job checks on Linux.
+export const LINUX_LINTED_JOBS = Object.freeze(["runHmuxChecks", "runDesktopChecks"]);
 const PLAN_KEYS = Object.freeze([
   "runCodeChecks",
   ...Object.keys(RUST_JOB_SCOPES),
   "runMacosTurn",
   "macosInQueue",
+  "runLinuxLints",
 ]);
 // Every plan output: the job selections, then the commit the plan compared
 // against (empty when it could not compare).
@@ -103,6 +108,7 @@ const CODE_RESULTS = Object.freeze({
   MACOS_TURN_RESULT: "RUN_MACOS_TURN",
   // Only says on the pull request's page where those jobs run.
   MACOS_IN_QUEUE_RESULT: "MACOS_IN_QUEUE",
+  LINUX_LINTS_RESULT: "RUN_LINUX_LINTS",
   SHARED_PROTOCOL_RESULT: "RUN_SHARED_PROTOCOL_CHECKS",
   DEPENDENCY_ADVISORIES_RESULT: "RUN_CODE_CHECKS",
   HMUX_RESULT: "RUN_HMUX_CHECKS",
@@ -246,6 +252,7 @@ export function planPublicCi({
     const onlyMac = paths.find(onlyMacCanCheck);
     const macosHere = macosRequested ?? (onlyMac ? `it changes ${onlyMac}, which only a Mac can check` : null);
     const macosInQueue = eventName === "pull_request" && needsMacos && !macosHere;
+    const runLinuxLints = LINUX_LINTED_JOBS.some((job) => rustJobs[job]);
     if (macosInQueue) {
       for (const job of HOSTED_MACOS_JOBS) if (!PARTLY_MACOS_JOBS.includes(job)) rustJobs[job] = false;
     }
@@ -254,6 +261,7 @@ export function planPublicCi({
       ...rustJobs,
       runMacosTurn: needsMacos && !macosInQueue,
       macosInQueue,
+      runLinuxLints,
       ...(eventName === "pull_request" && needsMacos && macosHere ? { macosHere } : {}),
       comparisonBase: base.toLowerCase(),
       reason: checkedByQueue

@@ -7,9 +7,9 @@ the Fly app `dure-push` in `nrt`, reached at `https://push.dureai.dev/` (a
 CNAME to `dure-push.fly.dev`). It runs as exactly one machine with one volume.
 
 On the computer, whatever hosts the phone hub signs and sends. A backend that
-lists `alerts.v1` in `phone_hub.status` raises alerts itself for the agents in
-terminal sessions there, so those go out with the app closed, and it passes on
-the app's own alerts. Either way an event id goes out once. An app whose
+lists `alerts.v1` in `phone_hub.status` raises alerts itself for its own agents,
+in terminal sessions and on chat, so those go out with the app closed, and it
+passes on the app's own alerts. Either way an event id goes out once. An app whose
 backend does not host the hub hosts it itself and sends only while it is open.
 Each reads the service's send URL, `https://push.dureai.dev/v1/send`, from
 `DURE_PUSH_ENDPOINT` in its own environment, and registers at `register`
@@ -64,7 +64,7 @@ agent:
 
 | Kind | Text (en) | Also carries | Category that identifier adds |
 | --- | --- | --- | --- |
-| `approval` | An agent is waiting for your approval. | `approval` (`attentionId`, `terminalEpoch`) | `dure.approval` |
+| `approval` | An agent is waiting for your approval. | `approval` (`attentionId`, `terminalEpoch`) | `dure.request` |
 | `done` | An agent finished its turn. | `reply` (`terminalEpoch`) | `dure.reply` |
 | `input` | An agent is waiting for your answer. | none | none |
 | `message` | An agent sent you a message. | `notice` | none |
@@ -74,6 +74,20 @@ service only sees `notice`, the opaque id the computer keeps the text under,
 for the phone to ask that computer for the text. A `notice` on another kind,
 or without an agent, is refused. A phone set to approvals only gets
 `200 filtered` for every kind but `approval`.
+
+An alert offers Allow once only when it shows the whole request. The service
+never sees the request, so on the phone `dure.request` has one action, Deny.
+The phone's notification service reads the request from the computer and, when
+the alert's text is all of it, moves the alert to the category
+`dure.request.whole`, which also has Allow once. When it read that the computer
+takes no answer to the request now, it takes the category away, and Deny with
+it. Without an answer from the computer, or with **Agent details in
+notifications** off, the alert keeps Deny. The app checks the text against the
+request again when Allow once is pressed. The service never sends
+`dure.request.whole`. Nor does it send `dure.approval`, under which older
+phones registered other actions. They show an alert with a category they don't
+know without actions, and a tap still opens the agent. Deploy the service with
+`dure.request` before any computer sends alerts.
 
 ## Limits
 

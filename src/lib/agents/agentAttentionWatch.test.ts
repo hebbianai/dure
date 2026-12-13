@@ -14,6 +14,7 @@ const src = (
 ): AgentAttentionSource => ({
   agentId,
   sessionId: `sess-${agentId}`,
+  seatKey: `sess-${agentId}`,
   tiers: { heuristic: "waiting", ...tiers },
 });
 
@@ -416,6 +417,7 @@ describe("deriveAttentionResolution", () => {
     const moved = (tiers: Partial<AgentAttentionSource["tiers"]>) => ({
       ...src("a", tiers),
       sessionId: "sess-a-moved",
+      seatKey: "sess-a-moved",
     });
     const moving = deriveAttentionResolution(
       prev({ a: "input" }),

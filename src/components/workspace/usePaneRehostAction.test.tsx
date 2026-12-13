@@ -8,6 +8,7 @@ import * as refreshTiming from "@/lib/hmux/managed/managedRefreshTiming";
 import { t } from "@/lib/i18n";
 import { invokePaneAction } from "@/lib/workspace/pane/paneActionRegistry";
 import { agentFixture, managedBindingFixture } from "@/test/agentFixtures";
+import { useStore } from "@/store";
 import { usePaneRehostAction } from "./usePaneRehostAction";
 
 const mocks = vi.hoisted(() => ({
@@ -51,6 +52,7 @@ beforeEach(() => vi.clearAllMocks());
 afterEach(() => {
 	cleanup();
 	vi.restoreAllMocks();
+	useStore.setState({ agents: [] });
 });
 
 describe("exact Refresh recovery", () => {
@@ -62,6 +64,7 @@ describe("exact Refresh recovery", () => {
 				runtimeBinding: binding,
 				conversationId: "exact-conversation",
 			});
+			useStore.setState({ agents: [agent] });
 			mocks.resume.mockRejectedValueOnce(
 				new Error(
 					"session_checkout_closing: checkout claim admission is closed",
@@ -88,6 +91,7 @@ describe("exact Refresh recovery", () => {
 				expect(mocks.wake).toHaveBeenCalledExactlyOnceWith(
 					agent.id,
 					"exact-conversation",
+					binding.sessionId,
 				),
 			);
 			expect(mocks.error).not.toHaveBeenCalled();

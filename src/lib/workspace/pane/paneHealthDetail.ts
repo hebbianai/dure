@@ -19,10 +19,10 @@ export interface PaneHealthReceipts {
 	readonly presentedSequence?: string | number;
 }
 
-/** The health chip's hover title. The chip itself says only that something
- *  is wrong; the session's name, class, host build, retirement policy and the
- *  whole health diagnostic — state, control-plane detail, reason, epoch and
- *  sequence receipts — stay here (Pinpoint report 2026-07-31). */
+/** What follows the chip's word in its hover title. The chip itself says only
+ *  that something is wrong; the session's name, class, host build, retirement
+ *  policy and the whole health diagnostic — state, control-plane detail, reason,
+ *  epoch and sequence receipts — stay here (Pinpoint report 2026-07-31). */
 export function paneHealthChipTitle(input: {
 	sessionLabel: string;
 	metadata: HmuxSessionSummary | undefined;
