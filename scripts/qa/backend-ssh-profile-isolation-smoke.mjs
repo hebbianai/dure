@@ -249,7 +249,7 @@ try {
         "--manifest-path",
         "src-tauri/Cargo.toml",
         "--lib",
-        "dure_backend_transport::ssh_references::tests::real_ssh_profiles_keep_native_authority_isolated",
+        "dure_backend_transport::tests::ssh_profiles::real_ssh_profiles_keep_native_authority_isolated",
         "--",
         "--ignored",
         "--exact",

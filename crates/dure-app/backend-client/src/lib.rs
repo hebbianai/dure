@@ -1,0 +1,28 @@
+//! The client side of a Dure backend profile.
+//!
+//! A profile in `backend-profiles.json` names a backend and how to reach it:
+//! its local socket, or an SSH host whose `dure-control-plane gateway`
+//! forwards to the socket there. This crate reads and validates the catalog,
+//! pins the SSH materials a profile references, builds the fixed SSH argv,
+//! and holds one persistent connection that exchanges bounded requests and
+//! responses. Who sends what, and how often, stays with each caller.
+#![cfg(unix)]
+
+mod connection;
+mod error;
+mod profile;
+pub mod route_authority;
+mod ssh;
+pub mod ssh_references;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;
+#[cfg(test)]
+mod tests;
+mod wire;
+
+pub use connection::*;
+pub use error::*;
+pub use profile::*;
+pub use route_authority::{DureBackendRouteAuthorityV1, DureBackendRouteV1};
+pub use ssh::*;
+pub use wire::*;
