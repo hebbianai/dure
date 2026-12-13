@@ -12,7 +12,8 @@ import {
   questionAnswers,
   timelineFailure,
 } from "./agentChat";
-import type { AgentChatItem, AgentChatQuestion, AgentChatTimeline } from "./ipc";
+import type { AgentChatQuestion } from "./agentChatPendingWire";
+import type { AgentChatItem, AgentChatTimeline } from "./ipc";
 
 function message(sequence: number, text = `message ${sequence}`): AgentChatItem {
   return { kind: "message", sequence, role: "agent", text };

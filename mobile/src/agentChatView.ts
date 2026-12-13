@@ -50,11 +50,11 @@ import { messageRow } from "./chatMessageRow";
 import { element, glyph, loader, withMessageLang } from "./dom";
 import { createHubWatch } from "./hubWatch";
 import { t } from "./i18n";
+import type { AgentChatPending } from "./agentChatPendingWire";
 import type {
   AgentChatAction,
   AgentChatActionAnswer,
   AgentChatItem,
-  AgentChatPending,
   AgentChatTimeline,
   AgentChatTimelineAnswer,
   WatchNotice,

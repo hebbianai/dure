@@ -9,6 +9,7 @@ import type { ServerReport } from "./census";
 import type { ServerEntry } from "./servers";
 import type { RemoteSession } from "./sessions";
 import type { SessionAccountOutcome } from "./sessionAccountWire";
+import type { AgentChatPending } from "./agentChatPendingWire";
 
 export type SessionResolution =
   | { state: "resolved"; session: RemoteSession }
@@ -291,34 +292,6 @@ export type AgentChatItem =
   | { kind: "error"; sequence: number; message: string }
   /** A kind of row a later computer sends. */
   | { kind: "unknown" };
-
-export interface AgentChatQuestion {
-  /** The key of this question's answer. */
-  id: string;
-  question: string;
-  header?: string | null;
-  options: { label: string; description?: string | null }[];
-  multi_select: boolean;
-  allow_other: boolean;
-  is_secret: boolean;
-}
-
-/** A request waiting for the person. */
-export type AgentChatPending =
-  | {
-      request_id: string;
-      kind: "permission";
-      tool_name?: string | null;
-      display_name?: string | null;
-      /** What it asks to run, bounded. Absent from an older computer. */
-      summary?: string | null;
-      /** The names and the summary say everything the person would allow. */
-      whole?: boolean;
-      /** How long Allow holds, such as `turn`. Without it, for this once. */
-      allow_scope?: string | null;
-    }
-  | { request_id: string; kind: "question"; questions: AgentChatQuestion[] }
-  | { request_id: string; kind: "unknown" };
 
 /** Rust `AgentChatTimeline`. */
 export interface AgentChatTimeline {
