@@ -212,12 +212,21 @@ pub(super) fn project(
     // A prompt Dure sent follows the leaf it was sent at, which may precede
     // the branch's oldest entry in a window.
     let mut next = at_leaf.get(&before).copied();
-    let mut context = None;
+    let mut context: Option<TurnContext> = None;
     let mut items = Vec::new();
     let mut accepted = BTreeMap::new();
     let mut completed = std::collections::BTreeSet::new();
+    // When the newest entry before one was written, for an entry that says
+    // so in another form.
+    let mut last_at = 0;
     for (index, entry) in selected.iter().enumerate() {
         let id = field(entry, "id")?;
+        if entry.get("type").and_then(Value::as_str) == Some("compaction") {
+            let running = context
+                .as_ref()
+                .filter(|turn| !completed.contains(&turn.client_message_id));
+            items.push(conversation_summary(id, entry, running, last_at)?);
+        }
         if entry.get("type").and_then(Value::as_str) == Some("message") {
             let message = entry
                 .get("message")
@@ -227,6 +236,7 @@ pub(super) fn project(
                 .get("timestamp")
                 .and_then(Value::as_i64)
                 .ok_or_else(|| protocol_error("Pi message timestamp missing"))?;
+            last_at = at;
             if role == "bashExecution" {
                 items.push(shell_command(id, message, at)?);
             }
@@ -342,6 +352,40 @@ pub(super) fn project(
         omits_older: before.is_some(),
         window_start,
     })
+}
+
+/// A compaction of the conversation, which Pi records with the summary it
+/// goes on from. It shows as any provider's compaction does: in the turn
+/// that went on through it, after the request outgrew the model's context,
+/// and in none when Pi compacted after the turn ended. Pi does not record what
+/// set it off.
+fn conversation_summary(
+    id: &str,
+    entry: &Value,
+    turn: Option<&TurnContext>,
+    after: i64,
+) -> Result<AgentTimelineItemDraftV1, Error> {
+    let at = entry
+        .get("timestamp")
+        .and_then(Value::as_str)
+        .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+        .map_or(after, |at| at.timestamp_millis());
+    let summary = AgentConversationSummaryV1 {
+        markdown: entry
+            .get("summary")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+        trigger: None,
+        command: None,
+    };
+    item(
+        &format!("entry:{id}:summary"),
+        turn,
+        Some(id),
+        summary.into_body("provider.pi"),
+        at,
+    )
 }
 
 /// A command the person ran in Pi itself (`!`, or `!!` to keep it out of the
@@ -918,6 +962,78 @@ mod tests {
                 "dure-turn Dure answer",
                 "dure-turn TurnCompleted",
             ]
+        );
+    }
+
+    /// Pi's compaction is the same summary row as any provider's: in the turn
+    /// that went on through it after an overflow, and in none after a turn
+    /// that ended.
+    #[test]
+    fn a_compaction_is_its_summary_where_pi_ran_it() {
+        let compaction = |id: &str, parent: &str, summary: &str| json!({"type":"compaction","id":id,"parentId":parent,"timestamp":"1970-01-01T00:00:01.500Z","summary":summary,"firstKeptEntryId":"prompt-0","tokensBefore":180_000});
+        let mut entries = session(2);
+        // Turn 1 outgrew the context: Pi records the error, compacts and
+        // retries in the same turn.
+        entries[5]["message"]["content"] = json!([]);
+        entries[5]["message"]["stopReason"] = json!("error");
+        entries[5]["message"]["errorMessage"] = json!("prompt is too long");
+        entries[6] = compaction("overflow", "call-1", "## Goal\nFix the menu");
+        entries[7]["parentId"] = json!("overflow");
+        // After turn 1 ended, Pi compacted again by itself.
+        let last = entries.last().unwrap()["id"].as_str().unwrap().to_owned();
+        entries.push(compaction("after", &last, ""));
+        let history = project(&window(&entries, 0), &BTreeMap::new(), NewestTurn::Settled).unwrap();
+        let summaries = history
+            .items
+            .iter()
+            .filter_map(|item| match &item.body {
+                AgentTimelineItemBodyV1::ProviderEvidence {
+                    namespace,
+                    kind,
+                    value,
+                } if kind == AGENT_CONVERSATION_SUMMARY_EVIDENCE_KIND_V1 => Some((
+                    item.turn_id.as_ref().map(|turn| turn.as_str().to_owned()),
+                    item.provider_message_id
+                        .as_ref()
+                        .unwrap()
+                        .as_str()
+                        .to_owned(),
+                    namespace.clone(),
+                    value.clone(),
+                    item.created_at_ms,
+                )),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            summaries,
+            [
+                (
+                    Some("pi-turn-prompt-1".to_owned()),
+                    "pi-overflow".to_owned(),
+                    "provider.pi".to_owned(),
+                    json!({"markdown": "## Goal\nFix the menu"}),
+                    1500,
+                ),
+                (
+                    None,
+                    "pi-after".to_owned(),
+                    "provider.pi".to_owned(),
+                    json!({"markdown": ""}),
+                    1500,
+                ),
+            ]
+        );
+        // The turn still ends on its retried answer.
+        assert_eq!(
+            shown(&history.items)
+                .iter()
+                .filter(|row| row.starts_with("pi-turn-prompt-1"))
+                .cloned()
+                .collect::<Vec<_>>()
+                .last()
+                .unwrap(),
+            "pi-turn-prompt-1 TurnCompleted"
         );
     }
 
