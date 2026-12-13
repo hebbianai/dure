@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
@@ -36,6 +35,11 @@ import {
 } from "./backend-transport.mjs";
 import { readOwnerFile, replaceOwnerStateFile } from "./local-backend.mjs";
 import { localBackendErrorReport } from "./local-backend-error.mjs";
+import {
+  fileKnownHostsLinesUnder,
+  knownHostsName,
+  readKnownHostsLines,
+} from "./ssh-known-hosts.mjs";
 
 const API_VERSION = "dure.backend-profiles/v1";
 const HOST_LOOKUP_CAPABILITY = "ssh_hosts.get_v1";
@@ -98,20 +102,22 @@ export async function lookupAppSshHost(hostId, { descriptor, fetchImpl } = {}) {
   return payload.host;
 }
 
-/** Only keys the user already trusts, found the way the app finds them. */
-function readKnownHostKeysFromUserFile(host, port, homeDirectory) {
-  const lookup = port === 22 ? host : `[${host}]:${port}`;
-  let output;
-  try {
-    output = execFileSync(
-      "ssh-keygen",
-      ["-F", lookup, "-f", join(homeDirectory, ".ssh", "known_hosts")],
-      { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] },
-    );
-  } catch {
-    return [];
+/** The known_hosts lines of the keys the user already trusts for a registered
+ * host. They are looked up under the name the app checks its key under (its
+ * SSH config alias's `HostKeyAlias` when it follows one that sets it) and
+ * filed under the address the profile dials, since a profile's SSH reads no
+ * SSH config. */
+function trustedKnownHosts(host, readKnownHostKeys) {
+  const dialled = knownHostsName(host.host, host.port);
+  const saved = typeof host.knownHostsName === "string" ? host.knownHostsName.trim() : "";
+  const name = saved || dialled;
+  const lines = readKnownHostKeys(name);
+  if (lines.length === 0) {
+    fail("backend_profiles_add_host_key_unknown", {
+      detail: `nothing is filed under ${name}`,
+    });
   }
-  return output.split("\n").filter((line) => line && !line.startsWith("#"));
+  return `${fileKnownHostsLinesUnder(lines, dialled).join("\n")}\n`;
 }
 
 function profileAuth(profileId, host, homeDirectory) {
@@ -363,8 +369,8 @@ export async function withRegisteredSshHost(
     homeDirectory = homedir(),
     loadCatalog,
     lookupHost,
-    readKnownHostKeys = (host, port) =>
-      readKnownHostKeysFromUserFile(host, port, homeDirectory),
+    readKnownHostKeys = (name) =>
+      readKnownHostsLines(name, join(homeDirectory, ".ssh", "known_hosts")),
     sshExchange = exchangeSshBackendRequest,
   },
   step,
@@ -386,12 +392,10 @@ export async function withRegisteredSshHost(
   );
   parseBackendProfiles(catalogSource([draft]));
   assertDestinationAvailable(await loadCatalog(), draft);
-  const keys = readKnownHostKeys(host.host, host.port);
-  if (keys.length === 0) fail("backend_profiles_add_host_key_unknown");
+  const knownHosts = trustedKnownHosts(host, readKnownHostKeys);
 
   const catalogPath = resolveBackendProfilesPath({ environment });
   const root = dirname(catalogPath);
-  const knownHosts = `${keys.join("\n")}\n`;
   const probeDirectory = mkdtempSync(join(root, ".backend-ssh-probe-"));
   try {
     const candidateKnownHosts = join(probeDirectory, "known_hosts");
