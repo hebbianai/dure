@@ -10,9 +10,11 @@ const consent = { consentId: "0".repeat(32), profileId: "build-box", scope: "int
 function run(rest, overrides = {}) {
   const output = [];
   const request = overrides.request ?? vi.fn(async (_profile, { operation }) => ({
-    result: operation === "client_link.consents"
-      ? { asks: overrides.asks ?? "terminal", consents: overrides.consents ?? [] }
-      : { removed: true },
+    result: {
+      "client_link.consents": { asks: overrides.asks ?? "terminal", consents: overrides.consents ?? [] },
+      "client_link.consent.ask": { askId: "a".repeat(32), code: "0377" },
+      "client_link.consent.wait": { ...consent, grantedVia: "presence" },
+    }[operation] ?? { removed: true },
   }));
   const result = runProfileMessages(rest, {
     backend: backend(), profiles, environment: {}, isTty: true, readLine: async () => "build.example.test",
@@ -22,6 +24,19 @@ function run(rest, overrides = {}) {
 }
 
 const puts = (request) => request.mock.calls.filter(([, { operation }]) => operation === "client_link.consent.put");
+const sent = (request) => request.mock.calls.map(([, call]) => call);
+const NO_PROMPT = "No prompt was opened by this command; cancel any prompt on this Mac's screen.";
+
+/** A backend that asks at its prompt and refuses `operation` with `code`. */
+function refusing(operation, code) {
+  return vi.fn(async (_profile, call) => {
+    if (call.operation === "client_link.consents") return { result: { asks: "presence", consents: [] } };
+    if (call.operation === "client_link.consent.ask" && operation !== call.operation) {
+      return { result: { askId: "a".repeat(32), code: "0377" } };
+    }
+    throw new BackendTransportError("backend_transport_remote_error", { details: { code } });
+  });
+}
 
 describe("dure profiles messages", () => {
   it("reads its words", () => {
@@ -53,35 +68,25 @@ describe("dure profiles messages", () => {
     expect(off.request.mock.calls[0][1]).toMatchObject({ operation: "client_link.consent.remove", body: { profileId: "build-box" } });
   });
 
-  it("leaves the asking to this Mac's prompt where the backend shows one, with this command's code first", async () => {
+  it("leaves the asking to this Mac's prompt, and shows the backend's code once the prompt is showing", async () => {
     const readLine = vi.fn();
     const on = run(["build-box", "on", "--scope", "any"], {
-      asks: "presence", environment: { DURE_AGENT_ID: "agent-1" }, isTty: false, readLine, code: () => "0377",
+      asks: "presence", environment: { DURE_AGENT_ID: "agent-1" }, isTty: false, readLine,
     });
     await expect(on.result).resolves.toBe(0);
-    expect(puts(on.request).map(([, call]) => call)).toEqual([{
-      operation: "client_link.consent.put",
-      body: { schemaVersion: 1, profileId: "build-box", scope: "any", code: "0377" },
-      requiredCapabilities: [CLIENT_LINK_CAPABILITY],
-    }]);
+    expect(sent(on.request).slice(1)).toEqual([
+      { operation: "client_link.consent.ask", body: { schemaVersion: 1, profileId: "build-box", scope: "any" },
+        requiredCapabilities: [CLIENT_LINK_CAPABILITY] },
+      { operation: "client_link.consent.wait", body: { schemaVersion: 1, askId: "a".repeat(32) },
+        requiredCapabilities: [CLIENT_LINK_CAPABILITY] },
+    ]);
     expect(readLine).not.toHaveBeenCalled();
     expect(on.output.join("")).toBe(
       "This command's code: 0377\n" +
-      "Confirm on this Mac's prompt with code 0377, and cancel a prompt with any other code. " +
+      "Confirm this Mac's prompt only if it shows code 0377, and cancel any other. " +
       "Nothing changes until you confirm.\n" +
       "Consent to messages from agents on build-box for any of your agents is recorded. " +
       "Nothing reads that backend's messages yet.\n");
-  });
-
-  it("makes a new four-digit code each time", async () => {
-    const codes = new Set();
-    for (let index = 0; index < 20; index += 1) {
-      const on = run(["build-box", "on"], { asks: "presence" });
-      await on.result;
-      codes.add(puts(on.request)[0][1].body.code);
-    }
-    for (const code of codes) expect(code).toMatch(/^\d{4}$/);
-    expect(codes.size).toBeGreaterThan(1);
   });
 
   it("elsewhere turns it on only for a person at a terminal who typed the host", async () => {
@@ -111,20 +116,24 @@ describe("dure profiles messages", () => {
       ["client_link_consent_busy", "profile_messages_busy"],
       ["client_link_consent_paused", "profile_messages_paused"],
       ["client_link_consent_unavailable", "profile_messages_unavailable"],
-      ["client_link_consent_host_mismatch", "profile_messages_host_mismatch"],
       ["client_link_profile_not_remote", "profile_messages_not_remote"],
       ["client_link_profile_unavailable", "profile_messages_profile_unavailable"],
       ["client_link_request_invalid", "profile_messages_request_invalid"],
       ["client_link_store_failed", "profile_messages_store_failed"],
       ["backend_operation_unsupported", "profile_messages_refused"],
     ]) {
-      const request = vi.fn(async (_profile, { operation }) => {
-        if (operation === "client_link.consents") return { result: { asks: "presence", consents: [] } };
+      // Refused before any prompt showed: no code, and nothing to confirm.
+      const early = run(["build-box", "on"], { request: refusing("client_link.consent.ask", remote) });
+      await expect(early.result).rejects.toMatchObject({ code });
+      await expect(early.result).rejects.toThrow(new RegExp(`Nothing was changed\\. ${NO_PROMPT.replace(/[.;']/g, "\\$&")}$`));
+      expect(early.output).toEqual([]);
+      // At a terminal, put's refusals.
+      const terminal = run(["build-box", "on"], { request: vi.fn(async (_profile, { operation }) => {
+        if (operation === "client_link.consents") return { result: { asks: "terminal", consents: [] } };
         throw new BackendTransportError("backend_transport_remote_error", { details: { code: remote } });
-      });
-      const { result } = run(["build-box", "on"], { request });
-      await expect(result).rejects.toMatchObject({ code });
-      await expect(result).rejects.toThrow(/Nothing was changed\.$/);
+      }) });
+      await expect(terminal.result).rejects.toMatchObject({ code });
+      await expect(terminal.result).rejects.toThrow(/Nothing was changed\.$/);
     }
     const unknown = vi.fn(async () => {
       throw new BackendTransportError("backend_transport_remote_error", { details: { code: "backend_operation_unsupported" } });
@@ -133,15 +142,34 @@ describe("dure profiles messages", () => {
       .toThrow("This computer's backend refused it (backend_operation_unsupported). Nothing was changed.");
   });
 
-  it("never tells the person to confirm a prompt this command didn't open", async () => {
-    const request = vi.fn(async (_profile, { operation }) => {
-      if (operation === "client_link.consents") return { result: { asks: "presence", consents: [] } };
-      throw new BackendTransportError("backend_transport_remote_error", { details: { code: "client_link_consent_busy" } });
-    });
-    const busy = run(["build-box", "on"], { request, code: () => "4821" });
+  it("after the prompt showed, says what the person answered", async () => {
+    for (const [remote, code, message] of [
+      ["client_link_consent_declined", "profile_messages_declined", "You didn't confirm on this Mac's prompt. Nothing was changed."],
+      ["client_link_ask_unknown", "profile_messages_ask_unknown",
+        "This computer's backend has no record of this command's prompt any more. Nothing was changed."],
+    ]) {
+      const late = run(["build-box", "on"], { request: refusing("client_link.consent.wait", remote) });
+      await expect(late.result).rejects.toMatchObject({ code, message });
+      expect(late.output.join("")).toMatch(/^This command's code: 0377\n/);
+    }
+  });
+
+  it("never shows a code for a prompt this command didn't open", async () => {
+    const busy = run(["build-box", "on"], { request: refusing("client_link.consent.ask", "client_link_consent_busy") });
     await expect(busy.result).rejects.toThrow(
-      "The prompt on this Mac's screen was not opened by this command. Cancel it. Nothing was changed.");
-    expect(busy.output.join("")).toMatch(/^This command's code: 4821\nConfirm on this Mac's prompt with code 4821, and cancel a prompt with any other code\./);
+      `This Mac's prompt is already open for another request. Nothing was changed. ${NO_PROMPT}`);
+    expect(busy.output).toEqual([]);
+    const unreachable = run(["build-box", "on"], { request: vi.fn(async (_profile, { operation }) => {
+      if (operation === "client_link.consents") return { result: { asks: "presence", consents: [] } };
+      throw new BackendTransportError("backend_transport_unavailable");
+    }) });
+    await expect(unreachable.result).rejects.toThrow(new RegExp(`${NO_PROMPT.replace(/[.;']/g, "\\$&")}$`));
+    expect(unreachable.output).toEqual([]);
+    const garbled = run(["build-box", "on"], { request: vi.fn(async (_profile, { operation }) => ({
+      result: operation === "client_link.consents" ? { asks: "presence", consents: [] } : { askId: "a".repeat(32), code: "12" },
+    })) });
+    await expect(garbled.result).rejects.toMatchObject({ code: "profile_messages_request_invalid" });
+    expect(garbled.output).toEqual([]);
   });
 
   it("says plainly what consent doesn't stop, and that nothing reads messages yet", () => {
@@ -149,7 +177,8 @@ describe("dure profiles messages", () => {
     for (const sentence of [
       "Nothing reads a remote backend's messages yet, so no message arrives because of it.",
       "at the system's prompt (Touch ID or your password), naming the server's host, port and user, which of " +
-        "your agents it opens up, and a code this command shows you first. Confirm only a prompt with that code.",
+        "your agents it opens up, and a code this command shows you once the prompt is showing. Confirm only a " +
+        "prompt with that code.",
       "There an agent can't give consent through Dure's API or CLI, and with nobody logged in at the screen nobody can.",
       "An agent that talks to the backend itself can send the host too, so that only slows a hijacked local agent down.",
       "Neither way stops a program running as you that rewrites Dure's own files.",

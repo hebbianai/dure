@@ -1,8 +1,8 @@
 //! The consents a person gave for remote backends to reach this computer's
-//! agents (#1799): one row per backend profile, and the prompts refused in a
-//! row, which pause the next.
+//! agents (#1799): one row per backend profile, and the pause between the
+//! prompts that ask for them.
 
-use dure_app::{ClientLinkConsentV1, ClientLinkPromptRefusalsV1, DomainStoreErrorV1};
+use dure_app::{ClientLinkConsentV1, ClientLinkPromptPauseV1, DomainStoreErrorV1};
 
 use crate::SqliteDomainStore;
 use crate::error::{map_sqlx, serialization};
@@ -14,11 +14,11 @@ CREATE TABLE IF NOT EXISTS client_link_consents (
 )
 "#;
 
-pub(crate) const CREATE_PROMPT_REFUSALS: &str = r#"
-CREATE TABLE IF NOT EXISTS client_link_prompt_refusals (
+pub(crate) const CREATE_PROMPT_PAUSE: &str = r#"
+CREATE TABLE IF NOT EXISTS client_link_prompt_pause (
     id INTEGER PRIMARY KEY NOT NULL CHECK (id = 1),
     in_a_row INTEGER NOT NULL,
-    last_at_ms INTEGER NOT NULL
+    paused_until_ms INTEGER NOT NULL
 )
 "#;
 
@@ -57,48 +57,53 @@ impl SqliteDomainStore {
         Ok(removed > 0)
     }
 
-    /// The prompts refused in a row, if the last one was refused.
-    pub async fn client_link_prompt_refusals(
+    /// The pause between prompts, once a prompt has been shown.
+    pub async fn client_link_prompt_pause(
         &self,
-    ) -> Result<Option<ClientLinkPromptRefusalsV1>, DomainStoreErrorV1> {
+    ) -> Result<Option<ClientLinkPromptPauseV1>, DomainStoreErrorV1> {
         let row = sqlx::query_as::<_, (i64, i64)>(
-            "SELECT in_a_row, last_at_ms FROM client_link_prompt_refusals WHERE id = 1",
+            "SELECT in_a_row, paused_until_ms FROM client_link_prompt_pause WHERE id = 1",
         )
         .fetch_optional(&self.pool)
         .await
-        .map_err(|error| map_sqlx("read_client_link_prompt_refusals", error))?;
+        .map_err(|error| map_sqlx("read_client_link_prompt_pause", error))?;
         Ok(
-            row.map(|(in_a_row, last_at_ms)| ClientLinkPromptRefusalsV1 {
+            row.map(|(in_a_row, paused_until_ms)| ClientLinkPromptPauseV1 {
                 in_a_row: u32::try_from(in_a_row).unwrap_or(u32::MAX),
-                last_at_ms,
+                paused_until_ms,
             }),
         )
     }
 
-    /// Counts one more prompt refused in a row, ended at `at_ms`.
-    pub async fn record_client_link_prompt_refusal(
+    /// Replaces the pause with `next`, only if it is still `seen`: one
+    /// conditional statement, so two processes on this store never both
+    /// claim a prompt. Whether it was replaced.
+    pub async fn replace_client_link_prompt_pause(
         &self,
-        at_ms: i64,
-    ) -> Result<(), DomainStoreErrorV1> {
-        sqlx::query(
-            "INSERT INTO client_link_prompt_refusals (id, in_a_row, last_at_ms) VALUES (1, 1, ?1) \
-            ON CONFLICT (id) DO UPDATE SET in_a_row = MIN(in_a_row + 1, 1000), \
-            last_at_ms = excluded.last_at_ms",
-        )
-        .bind(at_ms)
+        seen: Option<ClientLinkPromptPauseV1>,
+        next: ClientLinkPromptPauseV1,
+    ) -> Result<bool, DomainStoreErrorV1> {
+        let replaced = match seen {
+            None => sqlx::query(
+                "INSERT INTO client_link_prompt_pause (id, in_a_row, paused_until_ms) \
+                 VALUES (1, ?1, ?2) ON CONFLICT (id) DO NOTHING",
+            )
+            .bind(i64::from(next.in_a_row))
+            .bind(next.paused_until_ms),
+            Some(seen) => sqlx::query(
+                "UPDATE client_link_prompt_pause SET in_a_row = ?1, paused_until_ms = ?2 \
+                 WHERE id = 1 AND in_a_row = ?3 AND paused_until_ms = ?4",
+            )
+            .bind(i64::from(next.in_a_row))
+            .bind(next.paused_until_ms)
+            .bind(i64::from(seen.in_a_row))
+            .bind(seen.paused_until_ms),
+        }
         .execute(&self.pool)
         .await
-        .map_err(|error| map_sqlx("record_client_link_prompt_refusal", error))?;
-        Ok(())
-    }
-
-    /// Ends the run of refused prompts: the person passed one.
-    pub async fn clear_client_link_prompt_refusals(&self) -> Result<(), DomainStoreErrorV1> {
-        sqlx::query("DELETE FROM client_link_prompt_refusals")
-            .execute(&self.pool)
-            .await
-            .map_err(|error| map_sqlx("clear_client_link_prompt_refusals", error))?;
-        Ok(())
+        .map_err(|error| map_sqlx("replace_client_link_prompt_pause", error))?
+        .rows_affected();
+        Ok(replaced == 1)
     }
 
     /// Every consent, by profile.
@@ -174,33 +179,59 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn refused_prompts_are_counted_in_a_row_until_one_passes() {
+    async fn the_pause_is_replaced_only_from_what_was_seen() {
         let root = TempDir::new().unwrap();
         let store = SqliteDomainStore::open(root.path().join("store.sqlite"))
             .await
             .unwrap();
-        assert_eq!(store.client_link_prompt_refusals().await.unwrap(), None);
-        store.record_client_link_prompt_refusal(10).await.unwrap();
-        store.record_client_link_prompt_refusal(20).await.unwrap();
-        assert_eq!(
-            store.client_link_prompt_refusals().await.unwrap(),
-            Some(ClientLinkPromptRefusalsV1 {
-                in_a_row: 2,
-                last_at_ms: 20
-            })
+        assert_eq!(store.client_link_prompt_pause().await.unwrap(), None);
+        let first = ClientLinkPromptPauseV1 {
+            in_a_row: 1,
+            paused_until_ms: 10,
+        };
+        let second = ClientLinkPromptPauseV1 {
+            in_a_row: 2,
+            paused_until_ms: 20,
+        };
+        assert!(
+            store
+                .replace_client_link_prompt_pause(None, first)
+                .await
+                .unwrap()
         );
-        store.clear_client_link_prompt_refusals().await.unwrap();
-        assert_eq!(store.client_link_prompt_refusals().await.unwrap(), None);
+        // Another claim from the same empty store loses.
+        assert!(
+            !store
+                .replace_client_link_prompt_pause(None, second)
+                .await
+                .unwrap()
+        );
+        assert!(
+            !store
+                .replace_client_link_prompt_pause(Some(second), first)
+                .await
+                .unwrap()
+        );
+        assert!(
+            store
+                .replace_client_link_prompt_pause(Some(first), second)
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            store.client_link_prompt_pause().await.unwrap(),
+            Some(second)
+        );
     }
 
     #[tokio::test]
-    async fn schema_sixty_eight_gains_consents_and_refusals() {
+    async fn schema_sixty_eight_gains_consents_and_the_prompt_pause() {
         let root = TempDir::new().unwrap();
         let path = root.path().join("store.sqlite");
         let store = SqliteDomainStore::open(&path).await.unwrap();
         for statement in [
             "DROP TABLE client_link_consents",
-            "DROP TABLE client_link_prompt_refusals",
+            "DROP TABLE client_link_prompt_pause",
             "UPDATE store_metadata SET schema_version = 68",
         ] {
             sqlx::query(statement).execute(&store.pool).await.unwrap();
@@ -215,6 +246,17 @@ mod tests {
             .put_client_link_consent(&consent("build-box", ClientLinkScopeV1::Any))
             .await
             .unwrap();
-        migrated.record_client_link_prompt_refusal(1).await.unwrap();
+        assert!(
+            migrated
+                .replace_client_link_prompt_pause(
+                    None,
+                    ClientLinkPromptPauseV1 {
+                        in_a_row: 1,
+                        paused_until_ms: 1
+                    }
+                )
+                .await
+                .unwrap()
+        );
     }
 }

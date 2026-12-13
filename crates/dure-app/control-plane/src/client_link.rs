@@ -1,10 +1,16 @@
 //! Consent for a remote backend to reach this computer's agents
 //! (`client_link.v1`, #1799).
 //!
-//! - `client_link.consent.put`: consent for one SSH backend profile. This
-//!   backend reads where the profile points and which host key it pins
-//!   itself, asks the person, and keeps both with the consent.
+//! - `client_link.consent.ask` and `client_link.consent.wait` (macOS):
+//!   consent for one SSH backend profile at the system's prompt. `ask`
+//!   shows the prompt, with a code this backend chose for it, and answers
+//!   with that code once the prompt is showing; `wait` gives the answer.
+//! - `client_link.consent.put` (Linux and Windows): consent for one SSH
+//!   backend profile, with the host a person typed.
 //! - `client_link.consent.remove`: withdraws it, from anywhere.
+//!
+//! Either way this backend reads where the profile points and which host
+//! key it pins itself, and keeps both with the consent.
 //! - `client_link.consents`: how this backend asks, every consent, and
 //!   whether it honours each now.
 //!
@@ -14,13 +20,14 @@
 //! a weaker way:
 //! - On macOS it always shows the system's prompt (Touch ID or the account
 //!   password), with fixed words naming the server from its own catalog
-//!   (host, port and user), which agents it opens up, and the code the
-//!   asking command showed the person. Nobody but the person can answer it,
-//!   whoever asked, and only consent given that way is honoured. With
-//!   nobody at the screen no prompt can be shown, so no consent is given.
-//!   After a prompt the person declined or left, no other is shown for a
-//!   while, longer with each refusal in a row; the store keeps the
-//!   refusals, so a restart doesn't lift the pause.
+//!   (host, port and user), which agents it opens up, and a code it chose
+//!   for that one prompt, which the asking command shows the person. Nobody
+//!   but the person can answer it, whoever asked, and only consent given
+//!   that way is honoured. With nobody at the screen no prompt can be
+//!   shown, so no consent is given. After every prompt no other is shown
+//!   for a while, longer with each refusal in a row. The store counts a
+//!   prompt as refused before it is shown, so neither stopping the backend
+//!   mid-prompt nor a second process on the store lifts the pause.
 //! - On Linux and Windows the request carries the profile's host, typed by
 //!   a person. The CLI asks for it only at an interactive terminal outside
 //!   any agent, but an agent that talks to this backend itself can send it
@@ -32,28 +39,42 @@
 //! can.
 
 use std::fmt::Write as _;
-use std::sync::{Arc, LazyLock};
+use std::path::Path;
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::Duration;
 
 use dure_app::{
-    CLIENT_LINK_SCHEMA_VERSION_V1, ClientLinkConsentPutV1, ClientLinkConsentV1,
-    ClientLinkDestinationV1, ClientLinkGrantedViaV1, ClientLinkScopeV1,
+    CLIENT_LINK_SCHEMA_VERSION_V1, ClientLinkConsentAskV1, ClientLinkConsentPutV1,
+    ClientLinkConsentV1, ClientLinkConsentWaitV1, ClientLinkDestinationV1, ClientLinkGrantedViaV1,
+    ClientLinkPromptPauseV1, ClientLinkScopeV1,
 };
 use dure_backend_client::{ProfileTransport, RuntimeConfig, read_catalog, selected_profile};
 use dure_presence::{Languages, Phrases, PresenceError, fill};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tokio::sync::watch;
 
 use crate::capability_wire::{CapabilityWire, clock, random_id};
-use crate::{BackendDispatchError, ServiceState};
+use crate::{BackendDispatchError, ServiceState, SqliteDomainStore};
 
+pub(crate) const CONSENT_ASK: &str = "client_link.consent.ask";
+pub(crate) const CONSENT_WAIT: &str = "client_link.consent.wait";
 pub(crate) const CONSENT_PUT: &str = "client_link.consent.put";
 pub(crate) const CONSENT_REMOVE: &str = "client_link.consent.remove";
 pub(crate) const CONSENTS: &str = "client_link.consents";
 
 /// How long the system's prompt waits for the person before it closes as
-/// cancelled. `consent.put` has that much longer than an ordinary request.
+/// cancelled. `consent.wait` has that much longer than an ordinary request.
 pub(crate) const PROMPT_WAIT: Duration = Duration::from_secs(120);
+
+/// The longest a prompt can be open: its wait, and the time the system has
+/// to close it.
+const PROMPT_OPEN_AT_MOST: Duration =
+    Duration::from_secs(PROMPT_WAIT.as_secs() + dure_presence::CLOSE_WAIT.as_secs());
+
+/// How long `consent.ask` gives the system to answer at once, as it does
+/// when it can't show a prompt, before it says the prompt is showing.
+const SHOWING_AFTER: Duration = Duration::from_millis(300);
 
 const WIRE: CapabilityWire = CapabilityWire {
     schema_version: CLIENT_LINK_SCHEMA_VERSION_V1,
@@ -74,9 +95,37 @@ pub(crate) enum ConsentAsking {
 /// The system's prompt as this backend shows it.
 pub(crate) struct Prompt {
     asker: Arc<dyn AskPresence>,
-    /// Held while a question is open, so one is open at a time, and whether
-    /// a pause holds is read, and a refusal recorded, while it is held.
+    /// Held while a prompt is open: one at a time in this process.
     open: Arc<tokio::sync::Mutex<()>>,
+    /// The latest ask, whose answer `consent.wait` gives.
+    latest: Mutex<Option<Ask>>,
+}
+
+#[derive(Clone)]
+struct Ask {
+    id: String,
+    answer: watch::Receiver<Option<Answer>>,
+}
+
+/// What became of an ask: the consent the person gave, or why there is
+/// none.
+type Answer = Result<ClientLinkConsentV1, Unanswered>;
+
+#[derive(Clone, Copy, Debug)]
+enum Unanswered {
+    Prompt(PresenceError),
+    /// The person passed, and the consent couldn't be recorded.
+    NotRecorded,
+}
+
+impl Unanswered {
+    fn error(self) -> BackendDispatchError {
+        match self {
+            Self::Prompt(error) => refused(error),
+            Self::NotRecorded => BackendDispatchError::terminal("client_link_store_failed")
+                .with_message("the person passed the prompt, and the consent couldn't be recorded"),
+        }
+    }
 }
 
 /// The system's presence prompt, behind a seam so that tests never show it.
@@ -115,6 +164,7 @@ impl ConsentAsking {
         Self::Presence(Arc::new(Prompt {
             asker,
             open: Arc::new(tokio::sync::Mutex::new(())),
+            latest: Mutex::new(None),
         }))
     }
 
@@ -127,52 +177,179 @@ impl ConsentAsking {
 }
 
 impl Prompt {
-    /// Asks the person, one question at a time, unless the prompts refused
-    /// in a row still pause it. The answer is recorded by a task of its own,
-    /// so a caller that goes away while the prompt is open doesn't keep a
-    /// refusal from counting. Nothing here falls back to another way of
-    /// asking.
-    async fn ask(&self, state: &ServiceState, words: String) -> Result<(), BackendDispatchError> {
+    /// Shows the prompt for `request`, one at a time: claims it in the
+    /// store, unless the pause still holds, chooses its code, and answers
+    /// with the code and the ask's ID once the prompt is showing. A task of
+    /// its own waits for the person, records what the prompt ended as, and
+    /// records the consent when the person passed, whether or not anyone
+    /// waits for it. Nothing here falls back to another way of asking.
+    async fn ask(
+        &self,
+        state: &ServiceState,
+        request: ClientLinkConsentAskV1,
+    ) -> Result<Value, BackendDispatchError> {
+        request
+            .validate()
+            .map_err(|error| WIRE.store_error(error))?;
+        let (destination, host_key_pin) = profile_now(state, &request.profile_id)?;
         let Ok(open) = Arc::clone(&self.open).try_lock_owned() else {
             return Err(refused(PresenceError::Busy));
         };
-        let asked_at = clock()?;
-        let refusals = state
-            .store
-            .client_link_prompt_refusals()
-            .await
-            .map_err(|error| WIRE.store_error(error))?;
-        if refusals.is_some_and(|refusals| asked_at < refusals.paused_until_ms()) {
-            return Err(
-                BackendDispatchError::terminal("client_link_consent_paused").with_message(
-                    "this Mac's prompt was declined or left unanswered too recently; each refusal \
-                     in a row doubles the wait, up to 10 minutes",
-                ),
-            );
-        }
+        let now = clock()?;
+        let claim = claim_prompt(&state.store, now).await?;
+        let code = random_code()?;
+        let ask_id = random_id()?;
+        let words = prompt_words(&destination, request.scope, &code, &self.asker.languages());
+        let (tell, answer) = watch::channel(None);
+        *self.latest.lock().unwrap_or_else(PoisonError::into_inner) = Some(Ask {
+            id: ask_id.clone(),
+            answer: answer.clone(),
+        });
         let asker = Arc::clone(&self.asker);
         let store = Arc::clone(&state.store);
-        let answered = tokio::spawn(async move {
+        let home = state.home.clone();
+        let consent = ClientLinkConsentV1 {
+            schema_version: CLIENT_LINK_SCHEMA_VERSION_V1,
+            consent_id: random_id()?,
+            profile_id: request.profile_id,
+            destination,
+            host_key_pin,
+            scope: request.scope,
+            granted_via: ClientLinkGrantedViaV1::Presence,
+            granted_at_ms: now,
+        };
+        tokio::spawn(async move {
             let _open = open;
-            let answer = tokio::task::spawn_blocking(move || asker.ask(&words, PROMPT_WAIT))
+            let said = tokio::task::spawn_blocking(move || asker.ask(&words, PROMPT_WAIT))
                 .await
                 .unwrap_or(Err(PresenceError::Unavailable));
-            let recorded = match answer {
-                Ok(()) => store.clear_client_link_prompt_refusals().await,
-                Err(PresenceError::Cancelled | PresenceError::Failed) => {
-                    let ended_at = clock().unwrap_or(asked_at);
-                    store.record_client_link_prompt_refusal(ended_at).await
-                }
-                Err(PresenceError::Busy | PresenceError::Unavailable) => Ok(()),
+            let ended_at = clock().unwrap_or(now);
+            let ended = match said {
+                Ok(()) => ClientLinkPromptPauseV1::passed(ended_at),
+                Err(PresenceError::Cancelled | PresenceError::Failed) => claim.refused(ended_at),
+                Err(PresenceError::Busy | PresenceError::Unavailable) => claim.not_shown(ended_at),
             };
-            (answer, recorded)
+            // Should this fail, the claim stays: a longer pause, never a
+            // shorter one.
+            let _ = store
+                .replace_client_link_prompt_pause(Some(claim), ended)
+                .await;
+            let answer = match said {
+                Ok(()) => record(
+                    &store,
+                    &home,
+                    ClientLinkConsentV1 {
+                        granted_at_ms: ended_at,
+                        ..consent
+                    },
+                )
+                .await
+                .map_err(|_| Unanswered::NotRecorded),
+                Err(error) => Err(Unanswered::Prompt(error)),
+            };
+            let _ = tell.send(Some(answer));
         });
-        let (answer, recorded) = answered
+        let mut early = answer;
+        if tokio::time::timeout(SHOWING_AFTER, early.wait_for(Option::is_some))
             .await
-            .unwrap_or((Err(PresenceError::Unavailable), Ok(())));
-        recorded.map_err(|error| WIRE.store_error(error))?;
-        answer.map_err(refused)
+            .is_ok()
+        {
+            let answered = early.borrow().clone();
+            if let Some(Err(unanswered)) = answered {
+                return Err(unanswered.error());
+            }
+        }
+        Ok(json!({
+            "schemaVersion": CLIENT_LINK_SCHEMA_VERSION_V1,
+            "askId": ask_id,
+            "code": code,
+        }))
     }
+
+    /// The answer to the ask `request` names, once the person gave it.
+    async fn wait(&self, request: ClientLinkConsentWaitV1) -> Result<Value, BackendDispatchError> {
+        request
+            .validate()
+            .map_err(|error| WIRE.store_error(error))?;
+        let ask = self
+            .latest
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+            .filter(|ask| ask.id == request.ask_id)
+            .ok_or_else(|| {
+                BackendDispatchError::terminal("client_link_ask_unknown")
+                    .with_message("this backend has no such ask: a later one replaced it")
+            })?;
+        let mut answer = ask.answer;
+        let answered = answer
+            .wait_for(Option::is_some)
+            .await
+            .map(|answered| answered.clone())
+            .ok()
+            .flatten()
+            .unwrap_or(Err(Unanswered::Prompt(PresenceError::Unavailable)));
+        match answered {
+            Ok(consent) => WIRE.encode(&consent),
+            Err(unanswered) => Err(unanswered.error()),
+        }
+    }
+}
+
+/// Counts a prompt as refused before it is shown, unless the pause still
+/// holds: one conditional replacement in the store, so that neither a
+/// backend stopped mid-prompt and started again nor a second process on the
+/// same store shows another before the pause is over. A pause stamped
+/// further ahead than any prompt could have set, after the clock moved
+/// back, is first brought within one pause of now.
+async fn claim_prompt(
+    store: &SqliteDomainStore,
+    now: i64,
+) -> Result<ClientLinkPromptPauseV1, BackendDispatchError> {
+    let open_ms = i64::try_from(PROMPT_OPEN_AT_MOST.as_millis()).unwrap_or(i64::MAX);
+    let paused = || {
+        BackendDispatchError::terminal("client_link_consent_paused").with_message(
+            "this Mac's prompt was shown too recently; each refusal in a row doubles the wait, up \
+             to 10 minutes",
+        )
+    };
+    let mut seen = store
+        .client_link_prompt_pause()
+        .await
+        .map_err(|error| WIRE.store_error(error))?;
+    if let Some(found) = seen {
+        let trusted = found.clamped(now, open_ms);
+        if trusted != found {
+            if !store
+                .replace_client_link_prompt_pause(Some(found), trusted)
+                .await
+                .map_err(|error| WIRE.store_error(error))?
+            {
+                return Err(refused(PresenceError::Busy));
+            }
+            seen = Some(trusted);
+        }
+        if trusted.holds_at(now) {
+            return Err(paused());
+        }
+    }
+    let claim = ClientLinkPromptPauseV1::claimed(seen, now.saturating_add(open_ms));
+    if !store
+        .replace_client_link_prompt_pause(seen, claim)
+        .await
+        .map_err(|error| WIRE.store_error(error))?
+    {
+        return Err(refused(PresenceError::Busy));
+    }
+    Ok(claim)
+}
+
+/// Four random digits, chosen by this backend for one prompt.
+fn random_code() -> Result<String, BackendDispatchError> {
+    let mut bytes = [0_u8; 4];
+    getrandom::fill(&mut bytes)
+        .map_err(|_| BackendDispatchError::from("backend_entropy_unavailable"))?;
+    Ok(format!("{:04}", u32::from_le_bytes(bytes) % 10_000))
 }
 
 /// The words of the system's prompt, after this program's name ("… is
@@ -224,11 +401,21 @@ pub(crate) async fn invoke(
     body: &Value,
 ) -> Result<Value, BackendDispatchError> {
     match operation {
+        CONSENT_ASK => match &state.consent_asking {
+            ConsentAsking::Presence(prompt) => prompt.ask(state, WIRE.parse(body)?).await,
+            ConsentAsking::Terminal => Err(WIRE.request_invalid()),
+        },
+        CONSENT_WAIT => match &state.consent_asking {
+            ConsentAsking::Presence(prompt) => prompt.wait(WIRE.parse(body)?).await,
+            ConsentAsking::Terminal => Err(WIRE.request_invalid()),
+        },
         CONSENT_PUT => put(state, WIRE.parse(body)?).await,
         CONSENT_REMOVE => {
             let request: RemoveBodyV1 = WIRE.parse(body)?;
             WIRE.schema(request.schema_version)?;
-            forget_removed_profiles(state).await?;
+            forget_removed_profiles(&state.store, &state.home)
+                .await
+                .map_err(|error| WIRE.store_error(error))?;
             let removed = state
                 .store
                 .remove_client_link_consent(&request.profile_id)
@@ -274,6 +461,8 @@ pub(crate) fn honours(state: &ServiceState, consent: &ClientLinkConsentV1) -> bo
             .is_ok_and(|(destination, pin)| consent.holds_for(&destination, &pin))
 }
 
+/// Consent at a terminal, on Linux and Windows: the host the person typed
+/// must be the profile's. A Mac takes consent only at its prompt.
 async fn put(
     state: &ServiceState,
     request: ClientLinkConsentPutV1,
@@ -281,30 +470,16 @@ async fn put(
     request
         .validate()
         .map_err(|error| WIRE.store_error(error))?;
+    if !matches!(state.consent_asking, ConsentAsking::Terminal) {
+        return Err(WIRE.request_invalid());
+    }
     let (destination, host_key_pin) = profile_now(state, &request.profile_id)?;
-    let granted_via = match &state.consent_asking {
-        ConsentAsking::Presence(prompt) => {
-            let (Some(code), None) = (&request.code, &request.typed_host) else {
-                return Err(WIRE.request_invalid());
-            };
-            let languages = prompt.asker.languages();
-            let words = prompt_words(&destination, request.scope, code, &languages);
-            prompt.ask(state, words).await?;
-            ClientLinkGrantedViaV1::Presence
-        }
-        ConsentAsking::Terminal => {
-            if request.code.is_some() {
-                return Err(WIRE.request_invalid());
-            }
-            if request.typed_host.as_deref() != Some(destination.host.as_str()) {
-                return Err(
-                    BackendDispatchError::terminal("client_link_consent_host_mismatch")
-                        .with_message("the host typed is not the one the profile points at"),
-                );
-            }
-            ClientLinkGrantedViaV1::Terminal
-        }
-    };
+    if request.typed_host.as_deref() != Some(destination.host.as_str()) {
+        return Err(
+            BackendDispatchError::terminal("client_link_consent_host_mismatch")
+                .with_message("the host typed is not the one the profile points at"),
+        );
+    }
     let consent = ClientLinkConsentV1 {
         schema_version: CLIENT_LINK_SCHEMA_VERSION_V1,
         consent_id: random_id()?,
@@ -312,16 +487,24 @@ async fn put(
         destination,
         host_key_pin,
         scope: request.scope,
-        granted_via,
+        granted_via: ClientLinkGrantedViaV1::Terminal,
         granted_at_ms: clock()?,
     };
-    forget_removed_profiles(state).await?;
-    state
-        .store
-        .put_client_link_consent(&consent)
+    let consent = record(&state.store, &state.home, consent)
         .await
         .map_err(|error| WIRE.store_error(error))?;
     WIRE.encode(&consent)
+}
+
+/// Keeps `consent`, after forgetting the consents of removed profiles.
+async fn record(
+    store: &SqliteDomainStore,
+    home: &Path,
+    consent: ClientLinkConsentV1,
+) -> Result<ClientLinkConsentV1, dure_app::DomainStoreErrorV1> {
+    forget_removed_profiles(store, home).await?;
+    store.put_client_link_consent(&consent).await?;
+    Ok(consent)
 }
 
 /// Why the prompt gave no consent.
@@ -345,7 +528,9 @@ fn refused(error: PresenceError) -> BackendDispatchError {
 /// Every consent, after forgetting those of removed profiles: what every
 /// reader of consents reads.
 async fn consents(state: &ServiceState) -> Result<Vec<ClientLinkConsentV1>, BackendDispatchError> {
-    forget_removed_profiles(state).await?;
+    forget_removed_profiles(&state.store, &state.home)
+        .await
+        .map_err(|error| WIRE.store_error(error))?;
     state
         .store
         .client_link_consents()
@@ -357,26 +542,22 @@ async fn consents(state: &ServiceState) -> Result<Vec<ClientLinkConsentV1>, Back
 /// consents are read, given or withdrawn. A profile added again under the
 /// same ID then starts without one, and the consents stay within the
 /// catalog's bound on profiles.
-async fn forget_removed_profiles(state: &ServiceState) -> Result<(), BackendDispatchError> {
-    let Ok(catalog) = read_catalog(&state.home) else {
+async fn forget_removed_profiles(
+    store: &SqliteDomainStore,
+    home: &Path,
+) -> Result<(), dure_app::DomainStoreErrorV1> {
+    let Ok(catalog) = read_catalog(home) else {
         return Ok(());
     };
-    let consents = state
-        .store
-        .client_link_consents()
-        .await
-        .map_err(|error| WIRE.store_error(error))?;
-    for consent in consents {
+    for consent in store.client_link_consents().await? {
         if !catalog
             .profiles
             .iter()
             .any(|profile| profile.id == consent.profile_id)
         {
-            state
-                .store
+            store
                 .remove_client_link_consent(&consent.profile_id)
-                .await
-                .map_err(|error| WIRE.store_error(error))?;
+                .await?;
         }
     }
     Ok(())

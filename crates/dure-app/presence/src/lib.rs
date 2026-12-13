@@ -52,6 +52,10 @@ pub fn languages() -> Languages {
     Languages::default()
 }
 
+/// How long a prompt closed for taking too long has to say so: [`ask`]
+/// returns at most this long after its `limit`.
+pub const CLOSE_WAIT: Duration = Duration::from_secs(5);
+
 /// Shows `reason` after this program's name, and returns once the person
 /// passed, or `limit` has gone by, which closes the prompt as cancelled.
 /// Blocks, so never call it where blocking stalls others; one question is

@@ -3950,7 +3950,11 @@ async fn dispatch_authorized(
                 .await
                 .map_err(agent_conversation_api_error)
         }
-        client_link::CONSENT_PUT | client_link::CONSENT_REMOVE | client_link::CONSENTS => {
+        client_link::CONSENT_ASK
+        | client_link::CONSENT_WAIT
+        | client_link::CONSENT_PUT
+        | client_link::CONSENT_REMOVE
+        | client_link::CONSENTS => {
             boxed_operation(|| client_link::invoke(state, &request.operation, &request.body)).await
         }
         client_outbox::SEND

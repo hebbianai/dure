@@ -49,9 +49,9 @@ pub(super) fn policy_for(
             action: ResponseDeadlineAction::CancelOperation,
         },
         // A computer's outbox read may wait for a first entry before it
-        // answers, and consent waits for the person at the system's prompt,
-        // so each has that much longer than an ordinary request.
-        client_link::CONSENT_PUT => RequestExecutionPolicy {
+        // answers, and a consent's ask waits for the person at the system's
+        // prompt, so each has that much longer than an ordinary request.
+        client_link::CONSENT_WAIT => RequestExecutionPolicy {
             response_deadline: request_deadline.saturating_add(client_link::PROMPT_WAIT),
             action: ResponseDeadlineAction::CancelOperation,
         },
@@ -158,13 +158,19 @@ mod tests {
     }
 
     #[test]
-    fn consent_has_the_prompts_wait_beyond_an_ordinary_deadline() {
+    fn waiting_for_consent_has_the_prompts_wait_beyond_an_ordinary_deadline() {
         let request = Duration::from_secs(20);
         let workflow = Duration::from_secs(180);
-        let put = policy_for(client_link::CONSENT_PUT, request, workflow);
-        assert_eq!(put.response_deadline, Duration::from_secs(140));
-        assert_eq!(put.action, ResponseDeadlineAction::CancelOperation);
-        assert!(put.response_deadline <= longest_response_deadline(request, workflow));
+        let wait = policy_for(client_link::CONSENT_WAIT, request, workflow);
+        assert_eq!(wait.response_deadline, Duration::from_secs(140));
+        assert_eq!(wait.action, ResponseDeadlineAction::CancelOperation);
+        assert!(wait.response_deadline <= longest_response_deadline(request, workflow));
+        for quick in [client_link::CONSENT_ASK, client_link::CONSENT_PUT] {
+            assert_eq!(
+                policy_for(quick, request, workflow).response_deadline,
+                request
+            );
+        }
     }
 
     #[test]

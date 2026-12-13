@@ -52,9 +52,14 @@ impl AskPresence for FakePresence {
 }
 
 fn prompt(answer: Result<(), PresenceError>) -> Arc<FakePresence> {
+    slow(answer, 0)
+}
+
+/// A prompt the person answers after `millis`.
+fn slow(answer: Result<(), PresenceError>, millis: u64) -> Arc<FakePresence> {
     Arc::new(FakePresence {
         answer,
-        delay: Duration::ZERO,
+        delay: Duration::from_millis(millis),
         asked: Mutex::new(Vec::new()),
     })
 }
@@ -105,20 +110,52 @@ fn put(profile: &str, typed_host: Option<&str>) -> Value {
     body
 }
 
-/// A request the CLI sends where the backend shows the prompt: the code it
-/// showed the person.
-fn coded(profile: &str) -> Value {
-    let mut body = put(profile, None);
-    body["code"] = json!("4821");
-    body
-}
-
 async fn give(state: &ServiceState, body: Value) -> Result<Value, BackendDispatchError> {
     link_request(state, "client_link.consent.put", body).await
 }
 
+/// Where the backend shows the prompt: `ask` shows it, and answers with its
+/// code and ID; `wait` gives the person's answer.
+async fn ask(
+    state: &ServiceState,
+    profile: &str,
+    scope: &str,
+) -> Result<Value, BackendDispatchError> {
+    link_request(
+        state,
+        "client_link.consent.ask",
+        json!({ "schemaVersion": 1, "profileId": profile, "scope": scope }),
+    )
+    .await
+}
+
+async fn wait(state: &ServiceState, asked_for: &Value) -> Result<Value, BackendDispatchError> {
+    link_request(
+        state,
+        "client_link.consent.wait",
+        json!({ "schemaVersion": 1, "askId": asked_for["askId"] }),
+    )
+    .await
+}
+
+/// Ends the pause, leaving `in_a_row` prompts refused in a row.
+async fn pause_ends(state: &ServiceState, in_a_row: u32) {
+    let seen = state.store.client_link_prompt_pause().await.unwrap();
+    let ended = dure_app::ClientLinkPromptPauseV1 {
+        in_a_row,
+        paused_until_ms: 0,
+    };
+    assert!(
+        state
+            .store
+            .replace_client_link_prompt_pause(seen, ended)
+            .await
+            .unwrap()
+    );
+}
+
 const HOST: &str = "build.example.test";
-const WORDS: &str = "allow messages from agents on the server build.example.test (port 22, user dure_runner) to reach the agents this Mac introduced to that server (code 4821)";
+const WORDS_WITHOUT_CODE: &str = "allow messages from agents on the server build.example.test (port 22, user dure_runner) to reach the agents this Mac introduced to that server";
 
 /// On Linux and Windows a terminal gives consent with the profile's host
 /// typed. The consent keeps where the profile points and the host key it
@@ -156,8 +193,8 @@ async fn a_terminal_gives_consent_that_holds_for_where_the_profile_points() {
 }
 
 /// A terminal's consent is refused for a host that isn't the profile's, or
-/// none, with a prompt's code, and for a profile that isn't remote or
-/// doesn't exist.
+/// none, with a code, which only a backend chooses, and for a profile that
+/// isn't remote or doesn't exist.
 #[tokio::test]
 async fn a_terminals_consent_that_cannot_be_what_it_says_is_refused() {
     let (_root, state, _, _) = fixture(Vec::new()).await;
@@ -236,31 +273,42 @@ async fn a_mac_always_asks_at_the_prompt() {
 
 /// On a Mac the backend asks the person itself, at the system's prompt,
 /// with fixed words naming the server from its own catalog, the agents it
-/// opens up and the asking command's code.
+/// opens up and a code it chose for that one prompt. `ask` answers with the
+/// code once the prompt is showing; `wait` gives the consent.
 #[tokio::test]
-async fn the_backend_asks_at_the_systems_prompt_with_fixed_words() {
+async fn the_backend_asks_at_the_systems_prompt_with_its_own_code() {
     let (_root, mut state, _, _) = fixture(Vec::new()).await;
     profiles(&state);
     let presence = prompt(Ok(()));
     state.consent_asking = shows(&presence);
-    let consent = give(&state, coded("remote-a")).await.unwrap();
-    assert_eq!(consent["grantedVia"], "presence");
+    let asked_for = ask(&state, "remote-a", "introduced").await.unwrap();
+    let code = asked_for["code"].as_str().unwrap().to_owned();
+    assert!(code.len() == 4 && code.bytes().all(|byte| byte.is_ascii_digit()));
     assert_eq!(
         *presence.asked.lock().unwrap(),
-        vec![(WORDS.to_owned(), PROMPT_WAIT)]
+        vec![(format!("{WORDS_WITHOUT_CODE} (code {code})"), PROMPT_WAIT)]
     );
+    let consent = wait(&state, &asked_for).await.unwrap();
+    assert_eq!(consent["grantedVia"], "presence");
     let list = listed(&state).await;
     assert_eq!(list["asks"], "presence");
     assert_eq!(list["consents"][0]["holds"], true);
 
-    // A wider scope reads differently.
-    let mut any = coded("remote-b");
-    any["scope"] = json!("any");
-    any["code"] = json!("0377");
-    give(&state, any).await.unwrap();
+    // Even a passed prompt pauses the next.
+    assert_eq!(
+        refused(ask(&state, "remote-b", "any").await),
+        "client_link_consent_paused"
+    );
+    pause_ends(&state, 0).await;
+    let wider = ask(&state, "remote-b", "any").await.unwrap();
+    wait(&state, &wider).await.unwrap();
     assert_eq!(
         presence.asked.lock().unwrap()[1].0,
-        "allow messages from agents on the server build.example.test (port 22, user dure_runner) to reach any agent on this Mac (code 0377)"
+        format!(
+            "allow messages from agents on the server build.example.test (port 22, user \
+             dure_runner) to reach any agent on this Mac (code {})",
+            wider["code"].as_str().unwrap()
+        )
     );
 
     // Consent given at the prompt holds for a backend that asks at a
@@ -270,7 +318,8 @@ async fn the_backend_asks_at_the_systems_prompt_with_fixed_words() {
 }
 
 /// A prompt the person didn't pass gives no consent, and nothing falls back
-/// to another way of asking.
+/// to another way of asking. A prompt that ends at once is told by `ask`
+/// itself, before any code is given; a later one by `wait`.
 #[tokio::test]
 async fn a_prompt_that_is_not_passed_gives_no_consent() {
     let (_root, mut state, _, _) = fixture(Vec::new()).await;
@@ -284,125 +333,170 @@ async fn a_prompt_that_is_not_passed_gives_no_consent() {
             "client_link_consent_unavailable",
         ),
     ] {
-        state
-            .store
-            .clear_client_link_prompt_refusals()
-            .await
-            .unwrap();
+        pause_ends(&state, 0).await;
         state.consent_asking = shows(&prompt(Err(answer)));
-        assert_eq!(refused(give(&state, coded("remote-a")).await), code);
+        assert_eq!(refused(ask(&state, "remote-a", "introduced").await), code);
     }
+    pause_ends(&state, 0).await;
+    state.consent_asking = shows(&slow(Err(PresenceError::Cancelled), 600));
+    let asked_for = ask(&state, "remote-a", "introduced").await.unwrap();
+    assert_eq!(
+        refused(wait(&state, &asked_for).await),
+        "client_link_consent_declined"
+    );
     assert_eq!(listed(&state).await["consents"], json!([]));
 }
 
-/// After a prompt the person declined or left, no other is shown for a
-/// while, also by a backend started again: the store keeps the refusals.
-/// Each refusal in a row doubles the pause, and passing a prompt ends the
-/// run. A prompt that couldn't be shown, or one already open, counts for
-/// nothing.
+/// The store counts a prompt as refused before it is shown. A backend
+/// stopped while its prompt is open, and started again, shows no other until
+/// that prompt couldn't still be open and its pause is over.
 #[tokio::test]
-async fn a_refused_prompt_pauses_the_next_longer_each_time() {
+async fn a_prompt_is_counted_before_it_is_shown() {
     let (_root, mut state, _, _) = fixture(Vec::new()).await;
     profiles(&state);
-    let declined = prompt(Err(PresenceError::Cancelled));
-    state.consent_asking = shows(&declined);
-    give(&state, coded("remote-a")).await.unwrap_err();
-    // A backend started again shows no prompt either.
-    let again = prompt(Ok(()));
-    state.consent_asking = shows(&again);
-    assert_eq!(
-        refused(give(&state, coded("remote-b")).await),
-        "client_link_consent_paused"
-    );
-    assert_eq!(asked(&again), 0);
-
-    // 31 s after one refusal the prompt shows again; refused once more, it
-    // pauses for a minute.
-    let now = clock().unwrap();
-    state
+    let open = slow(Ok(()), 1_500);
+    state.consent_asking = shows(&open);
+    let before = clock().unwrap();
+    ask(&state, "remote-a", "introduced").await.unwrap();
+    let claimed = state
         .store
-        .clear_client_link_prompt_refusals()
-        .await
-        .unwrap();
-    state
-        .store
-        .record_client_link_prompt_refusal(now - 31_000)
-        .await
-        .unwrap();
-    let failed = prompt(Err(PresenceError::Failed));
-    state.consent_asking = shows(&failed);
-    give(&state, coded("remote-a")).await.unwrap_err();
-    assert_eq!(asked(&failed), 1);
-    let refusals = state
-        .store
-        .client_link_prompt_refusals()
+        .client_link_prompt_pause()
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(refusals.in_a_row, 2);
-    assert_eq!(
-        refusals.paused_until_ms() - refusals.last_at_ms,
-        2 * dure_app::CLIENT_LINK_FIRST_PAUSE_MS
-    );
-
-    // Once the pause is over, passing a prompt gives consent and ends the
-    // run of refusals.
-    state
-        .store
-        .clear_client_link_prompt_refusals()
-        .await
-        .unwrap();
-    state
-        .store
-        .record_client_link_prompt_refusal(now - 31_000)
-        .await
-        .unwrap();
+    assert_eq!(claimed.in_a_row, 1);
+    assert!(claimed.paused_until_ms >= before + 125_000 + 30_000);
+    // Started again while the prompt is open: a new backend, a new lock.
+    let again = prompt(Ok(()));
     state.consent_asking = shows(&again);
-    give(&state, coded("remote-a")).await.unwrap();
     assert_eq!(
-        state.store.client_link_prompt_refusals().await.unwrap(),
-        None
+        refused(ask(&state, "remote-b", "introduced").await),
+        "client_link_consent_paused"
     );
-
-    for answer in [PresenceError::Unavailable, PresenceError::Busy] {
-        let presence = prompt(Err(answer));
-        state.consent_asking = shows(&presence);
-        give(&state, coded("remote-a")).await.unwrap_err();
-        give(&state, coded("remote-a")).await.unwrap_err();
-        assert_eq!(asked(&presence), 2, "{answer:?}");
-    }
+    assert_eq!(asked(&again), 0);
 }
 
-/// One question is open at a time: a second request while the prompt is
-/// open is told so, and shows nothing.
+/// After a refusal the pause doubles with each in a row, and a pass ends the
+/// run but still pauses. A prompt that couldn't be shown leaves the run as
+/// it was, with no pause.
 #[tokio::test]
-async fn a_second_request_while_the_prompt_is_open_is_busy() {
+async fn the_pause_grows_with_refusals_and_a_pass_ends_the_run() {
     let (_root, mut state, _, _) = fixture(Vec::new()).await;
     profiles(&state);
-    let slow = Arc::new(FakePresence {
-        answer: Ok(()),
-        delay: Duration::from_millis(300),
-        asked: Mutex::new(Vec::new()),
-    });
-    state.consent_asking = shows(&slow);
-    let (first, second) = tokio::join!(give(&state, coded("remote-a")), async {
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        give(&state, coded("remote-b")).await
-    });
-    first.unwrap();
-    assert_eq!(refused(second), "client_link_consent_busy");
-    assert_eq!(asked(&slow), 1);
+    pause_ends(&state, 1).await;
+    state.consent_asking = shows(&prompt(Err(PresenceError::Failed)));
+    let before = clock().unwrap();
+    ask(&state, "remote-a", "introduced").await.unwrap_err();
+    let pause = state
+        .store
+        .client_link_prompt_pause()
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(pause.in_a_row, 2);
+    assert!(pause.paused_until_ms >= before + 60_000);
+    assert!(pause.paused_until_ms <= clock().unwrap() + 60_000);
+
+    pause_ends(&state, 3).await;
+    let unshown = prompt(Err(PresenceError::Unavailable));
+    state.consent_asking = shows(&unshown);
+    for _ in 0..2 {
+        ask(&state, "remote-a", "introduced").await.unwrap_err();
+    }
+    assert_eq!(asked(&unshown), 2);
+    assert_eq!(
+        state
+            .store
+            .client_link_prompt_pause()
+            .await
+            .unwrap()
+            .unwrap()
+            .in_a_row,
+        3
+    );
+
+    state.consent_asking = shows(&prompt(Ok(())));
+    let asked_for = ask(&state, "remote-a", "introduced").await.unwrap();
+    wait(&state, &asked_for).await.unwrap();
+    let pause = state
+        .store
+        .client_link_prompt_pause()
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(pause.in_a_row, 0);
+    assert!(pause.holds_at(clock().unwrap()));
 }
 
-/// A backend that shows the prompt takes no typed host, nor a request
-/// without the asking command's code, and honours only consent given at
-/// its prompt: a terminal's can have come from an agent that sent the host
-/// itself.
+/// A pause stamped further ahead than any prompt could have set, as after
+/// the clock moved back, costs at most one pause.
+#[tokio::test]
+async fn a_pause_from_the_future_costs_at_most_one_pause() {
+    let (_root, mut state, _, _) = fixture(Vec::new()).await;
+    profiles(&state);
+    let seen = state.store.client_link_prompt_pause().await.unwrap();
+    let ahead = dure_app::ClientLinkPromptPauseV1 {
+        in_a_row: 2,
+        paused_until_ms: i64::MAX / 2,
+    };
+    assert!(
+        state
+            .store
+            .replace_client_link_prompt_pause(seen, ahead)
+            .await
+            .unwrap()
+    );
+    state.consent_asking = shows(&prompt(Ok(())));
+    assert_eq!(
+        refused(ask(&state, "remote-a", "introduced").await),
+        "client_link_consent_paused"
+    );
+    let pause = state
+        .store
+        .client_link_prompt_pause()
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        pause.paused_until_ms
+            <= clock().unwrap() + 125_000 + dure_app::CLIENT_LINK_LONGEST_PAUSE_MS
+    );
+}
+
+/// One prompt is open at a time: a second ask while it is open is told so
+/// and shows nothing. Only the latest ask can be waited for.
+#[tokio::test]
+async fn a_second_ask_while_the_prompt_is_open_is_busy() {
+    let (_root, mut state, _, _) = fixture(Vec::new()).await;
+    profiles(&state);
+    let open = slow(Ok(()), 600);
+    state.consent_asking = shows(&open);
+    let first = ask(&state, "remote-a", "introduced").await.unwrap();
+    assert_eq!(
+        refused(ask(&state, "remote-b", "any").await),
+        "client_link_consent_busy"
+    );
+    assert_eq!(asked(&open), 1);
+    assert_eq!(
+        refused(wait(&state, &json!({ "askId": "0".repeat(32) })).await),
+        "client_link_ask_unknown"
+    );
+    wait(&state, &first).await.unwrap();
+}
+
+/// A backend that shows the prompt takes no consent at a terminal, and
+/// honours only consent given at its prompt: a terminal's can have come
+/// from an agent that sent the host itself. A terminal backend shows no
+/// prompt.
 #[tokio::test]
 async fn a_backend_that_shows_the_prompt_honours_only_consent_given_there() {
     let (_root, mut state, _, _) = fixture(Vec::new()).await;
     profiles(&state);
     give(&state, put("remote-a", Some(HOST))).await.unwrap();
+    assert_eq!(
+        refused(ask(&state, "remote-a", "introduced").await),
+        "client_link_request_invalid"
+    );
     let presence = prompt(Ok(()));
     state.consent_asking = shows(&presence);
     assert_eq!(listed(&state).await["consents"][0]["holds"], false);
@@ -413,7 +507,8 @@ async fn a_backend_that_shows_the_prompt_honours_only_consent_given_there() {
         );
     }
     assert_eq!(asked(&presence), 0);
-    give(&state, coded("remote-a")).await.unwrap();
+    let asked_for = ask(&state, "remote-a", "introduced").await.unwrap();
+    wait(&state, &asked_for).await.unwrap();
     let list = listed(&state).await;
     assert_eq!(list["consents"][0]["consent"]["grantedVia"], "presence");
     assert_eq!(list["consents"][0]["holds"], true);
@@ -450,7 +545,7 @@ async fn consent_for_a_removed_profile_is_forgotten() {
 /// the screen, where the probe workflow takes a screenshot of it: never
 /// where a person works. It runs only with `DURE_SHOW_THE_REAL_PROMPT=1`
 /// and `--ignored`. Nobody answers, so after the wait the prompt closes as
-/// declined, and the next request is paused without a prompt.
+/// declined, and the next ask is paused without a prompt.
 #[cfg(target_os = "macos")]
 #[ignore = "shows the system's prompt"]
 #[tokio::test]
@@ -461,16 +556,16 @@ async fn the_real_prompt_closes_unanswered_and_pauses_the_next() {
     let (_root, mut state, _, _) = fixture(Vec::new()).await;
     profiles(&state);
     state.consent_asking = ConsentAsking::of_this_platform();
-    let mut any = coded("remote-a");
-    any["scope"] = json!("any");
     let started = std::time::Instant::now();
+    let asked_for = ask(&state, "remote-a", "any").await.unwrap();
+    println!("the prompt's code: {}", asked_for["code"]);
     assert_eq!(
-        refused(give(&state, any.clone()).await),
+        refused(wait(&state, &asked_for).await),
         "client_link_consent_declined"
     );
     assert!(started.elapsed() >= PROMPT_WAIT);
     assert_eq!(
-        refused(give(&state, any).await),
+        refused(ask(&state, "remote-a", "any").await),
         "client_link_consent_paused"
     );
 }

@@ -78,14 +78,11 @@ fn ask_in(
             // question open here.
             // SAFETY: invalidating a context any thread holds is allowed.
             unsafe { context.invalidate() };
-            answered.recv_timeout(CLOSE_WAIT).ok()
+            answered.recv_timeout(super::CLOSE_WAIT).ok()
         }),
     };
     answer.unwrap_or(Err(PresenceError::Unavailable))
 }
-
-/// How long a prompt closed for taking too long has to say so.
-const CLOSE_WAIT: Duration = Duration::from_secs(5);
 
 /// Only a pass without an error is a person.
 fn outcome(passed: bool, code: Option<isize>) -> Result<(), PresenceError> {
