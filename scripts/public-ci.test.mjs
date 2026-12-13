@@ -773,14 +773,15 @@ describe("public CI workflow wiring", () => {
     // The same workspaces as those two jobs' lints, and the lockfiles they use.
     const manifests = (text) =>
       [...new Set([...text.matchAll(/cargo clippy --locked --manifest-path (\S+)/g)].map((match) => match[1]))].sort();
-    const gates = ["hmux:clippy", "verify:push:desktop"].map((name) => packageScripts[name]).join("\n");
+    const gates = ["hmux:clippy", "verify:push:desktop", "desktop:windows"].map((name) => packageScripts[name]).join("\n");
     expect(manifests(commands)).toEqual(["hmux/Cargo.toml", "src-tauri/Cargo.toml"]);
+    expect(packageScripts["verify:push:desktop"]).toContain("pnpm desktop:windows");
     expect(manifests(commands)).toEqual(manifests(gates));
     expect(LINUX_LINTED_JOBS).toEqual(["runHmuxChecks", "runDesktopChecks"]);
     // The commands of the gates themselves, except the one that builds the Ghostty
     // core.
     const here = commands.split("\n").filter((line) => line.startsWith("cargo "));
-    const gate = ["hmux:fmt", "hmux:clippy", "hmux:windows"].flatMap((name) => packageScripts[name].split(" && "));
+    const gate = ["hmux:fmt", "hmux:clippy", "hmux:windows", "desktop:windows"].flatMap((name) => packageScripts[name].split(" && "));
     const ghostty = gate.filter((command) => command.includes("--features terminal-state-stream"));
     expect(ghostty).toHaveLength(1);
     const desktop = packageScripts["verify:push:desktop"].split(" && ").find((command) => command.startsWith("cargo clippy"));

@@ -121,6 +121,11 @@ fn screen_services(app: &tauri::AppHandle, state: &HubState) -> Result<HubServic
     .serving_agent_chats(agent_chats(app, state))
     .redeeming(Arc::clone(&state.codes))
     .registering_push_with(Arc::new(super::desktop_host::push_service()));
+    // A phone's pictures go with the app's own chat attachments.
+    let services = match crate::app_home::app_root_resolution() {
+        Ok((root, _)) => services.saving_attachments_in(root.join("chat-attachments")),
+        Err(_) => services,
+    };
     Ok(match dirs::home_dir() {
         Some(home) => services.browsing_folders_in(home),
         None => services,

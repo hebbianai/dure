@@ -1424,6 +1424,7 @@ dependencies = [
  "dure-hub-client",
  "dure-hub-protocol",
  "dure-phone-hub",
+ "dure-private-files",
  "dure-provider-adapter",
  "dure-provider-profile",
  "dure-relay",
@@ -1583,6 +1584,7 @@ dependencies = [
  "dure-app",
  "dure-hub-conversation",
  "dure-hub-protocol",
+ "dure-private-files",
  "dure-provider-adapter",
  "dure-provider-hooks",
  "dure-provider-profile",
@@ -1605,6 +1607,10 @@ dependencies = [
  "ureq",
  "url",
 ]
+
+[[package]]
+name = "dure-private-files"
+version = "0.1.0"
 
 [[package]]
 name = "dure-provider-adapter"
