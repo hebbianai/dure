@@ -6,6 +6,9 @@
 //! pins the SSH materials a profile references, builds the fixed SSH argv,
 //! and holds one persistent connection that exchanges bounded requests and
 //! responses. Who sends what, and how often, stays with each caller.
+//!
+//! The desktop app uses it today. The control plane will use it to read the
+//! outbox of a remote backend over that backend's profile (#1799).
 #![cfg(unix)]
 
 mod connection;

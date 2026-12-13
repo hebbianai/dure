@@ -110,7 +110,7 @@ fn material_identity(path: PathBuf) -> Result<FileIdentity, DureBackendTransport
     material_identity_with_hook(path, || {})
 }
 
-pub fn material_identity_with_hook(
+pub(crate) fn material_identity_with_hook(
     path: PathBuf,
     after_open: impl FnOnce(),
 ) -> Result<FileIdentity, DureBackendTransportError> {
@@ -235,7 +235,7 @@ fn write_snapshot(
     Ok(path)
 }
 
-pub fn pin_with_hook(
+pub(crate) fn pin_with_hook(
     references: &SshReferences,
     after_open: impl Fn(&Path),
 ) -> Result<PinnedSshReferences, DureBackendTransportError> {
@@ -299,7 +299,7 @@ fn read_catalog(path: &Path) -> Result<Option<Vec<u8>>, DureBackendTransportErro
     read_catalog_with_hook(path, || {})
 }
 
-pub fn read_catalog_with_hook(
+pub(crate) fn read_catalog_with_hook(
     path: &Path,
     after_open: impl FnOnce(),
 ) -> Result<Option<Vec<u8>>, DureBackendTransportError> {

@@ -89,7 +89,7 @@ impl PersistentConnection {
         Self::connect_with_material_hook(selected, config, deadline, |_| {}).await
     }
 
-    pub async fn connect_with_material_hook(
+    pub(crate) async fn connect_with_material_hook(
         selected: &SelectedProfile,
         config: &RuntimeConfig,
         deadline: Instant,
@@ -283,7 +283,7 @@ impl PersistentConnection {
         self.close_with_material_hook(|| {}).await;
     }
 
-    pub async fn close_with_material_hook(self, before_material_drop: impl FnOnce()) {
+    pub(crate) async fn close_with_material_hook(self, before_material_drop: impl FnOnce()) {
         if let Self::Ssh {
             mut child,
             stdin,
