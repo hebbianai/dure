@@ -990,9 +990,20 @@ fn after_a_restart_a_listing_that_changed_a_place_is_neither_kept_nor_signed_in(
     super::super::client::quit(&organization.member.organizations);
     let mut private = general.clone();
     private.visibility = Visibility::Private;
-    let (_host, again) = listed(&organization, &private);
-    // Not kept as the host lists it, and nothing is signed there.
+    let (host, again) = listed(&organization, &private);
+    // Not kept as the host lists it, nor listed so: what it was is not known
+    // any more, only that it was another place. And nothing is signed there.
     assert!(again.kept_conversation(kept, &general.id).is_none());
+    host.then(opens(3, listing(&[&private])));
+    let read = again.conversations(kept, None, 50).unwrap().document;
+    assert_eq!(read.conflicting, std::slice::from_ref(&general.id));
+    assert!(read.items.is_empty(), "{read:?}");
+    // It may be all a page has, and the next one is asked for all the same.
+    let next = dure_team::id::ResourceId::new("general").unwrap();
+    host.then(opens(4, listing_on(&[&private], Some(next.clone()))));
+    let read = again.conversations(kept, None, 50).unwrap().document;
+    assert!(read.items.is_empty() && read.dropped == 0, "{read:?}");
+    assert_eq!(read.next, Some(next));
     let post = Command::Post {
         conversation: general.id.clone(),
         thread: None,
@@ -1003,6 +1014,25 @@ fn after_a_restart_a_listing_that_changed_a_place_is_neither_kept_nor_signed_in(
         signed: None,
     };
     assert!(again.sign_as_found(kept, post, None, None, 5).is_err());
+}
+
+/// What this process holds can be older than the memory, which another program
+/// of the person's wrote since. Where the two differ, the app can't say what the
+/// conversation is, and does not list it.
+#[test]
+fn a_place_the_memory_holds_otherwise_is_not_listed_as_this_process_holds_it() {
+    let organization = Organization::new();
+    let general = conversation(ConversationKind::Channel);
+    let (host, client) = listed(&organization, &general);
+    let kept = &organization.member.kept;
+    let mut private = general.clone();
+    private.visibility = Visibility::Private;
+    saves(&organization, |held, key| held.learn_place(key, &private)).unwrap();
+
+    host.then(opens(3, listing(&[&general])));
+    let read = client.conversations(kept, None, 50).unwrap().document;
+    assert_eq!(read.conflicting, std::slice::from_ref(&general.id));
+    assert!(read.items.is_empty(), "{read:?}");
 }
 
 #[test]
