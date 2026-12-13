@@ -86,7 +86,8 @@ pub(crate) async fn put_on(
     .map(|row| choice(&row))
 }
 
-fn choice(row: &SqliteRow) -> AgentRecoveryPinV1 {
+/// The choice of a row with both its columns.
+pub(crate) fn choice(row: &SqliteRow) -> AgentRecoveryPinV1 {
     AgentRecoveryPinV1 {
         pinned: row.get("pinned"),
         chosen_at_ms: row.get("pinned_at_ms"),

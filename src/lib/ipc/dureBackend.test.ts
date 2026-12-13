@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { t } from "@/lib/i18n";
 import {
 	assertDureBackendRouteAuthority,
 	createDureBackendRequester,
@@ -177,7 +178,7 @@ describe("DureBackendAuthorityFence", () => {
 		});
 		const snapshot = () =>
 			request(
-				"resource.read",
+				"projects.list",
 				{ schemaVersion: 1 },
 				{ kind: "complete_selected_snapshot" },
 			);
@@ -221,12 +222,12 @@ describe("DureBackendAuthorityFence", () => {
 			requestFailedMessage: "failed",
 		});
 		const snapshotA = request(
-			"resource.read",
+			"projects.list",
 			{ schemaVersion: 1 },
 			{ kind: "complete_selected_snapshot" },
 		);
 		await expect(
-			request("resource.apply", { schemaVersion: 1 }),
+			request("projects.register", { schemaVersion: 1 }),
 		).resolves.toMatchObject({ backend: { generation: "generation-b" } });
 
 		resolveSnapshotA(envelope("generation-a"));
@@ -258,7 +259,7 @@ describe("Dure backend route IPC", () => {
 		});
 
 		await request(
-			"agent_runtime.inspect",
+			"agent_runtime.projection.inspect",
 			{ schemaVersion: 1 },
 			{ kind: "complete_selected_snapshot" },
 		);
@@ -270,7 +271,7 @@ describe("Dure backend route IPC", () => {
 
 		expect(invokeCommand).toHaveBeenNthCalledWith(1, "dure_backend_request", {
 			route: { kind: "selected", profileId: "local" },
-			operation: "agent_runtime.inspect",
+			operation: "agent_runtime.projection.inspect",
 			body: { schemaVersion: 1 },
 		});
 		expect(invokeCommand).toHaveBeenNthCalledWith(2, "dure_backend_request", {
@@ -301,39 +302,39 @@ describe("Dure backend route IPC", () => {
 		});
 
 		await request(
-			"resource.read",
+			"projects.list",
 			{ schemaVersion: 1 },
 			{ kind: "complete_selected_snapshot" },
 		);
 		generation = "generation-2";
 		await expect(
-			request("resource.apply", { schemaVersion: 1 }),
+			request("projects.register", { schemaVersion: 1 }),
 		).rejects.toMatchObject({
 			code: "changed",
 			failure: { kind: "authority_changed" },
 		});
 		await expect(
-			request("resource.apply", { schemaVersion: 1 }),
+			request("projects.register", { schemaVersion: 1 }),
 		).rejects.toMatchObject({
 			code: "changed",
 			failure: { kind: "authority_changed" },
 		});
 		await expect(
 			request(
-				"resource.apply",
+				"projects.register",
 				{ schemaVersion: 1 },
 				{ kind: "exact", authority: route(undefined, generation) },
 			),
 		).resolves.toMatchObject({ backend: { generation: "generation-2" } });
 		await expect(
 			request(
-				"resource.read",
+				"projects.list",
 				{ schemaVersion: 1 },
 				{ kind: "complete_selected_snapshot" },
 			),
 		).resolves.toMatchObject({ backend: { generation: "generation-2" } });
 		await expect(
-			request("resource.apply", { schemaVersion: 1 }),
+			request("projects.register", { schemaVersion: 1 }),
 		).resolves.toMatchObject({ backend: { generation: "generation-2" } });
 	});
 
@@ -371,7 +372,7 @@ describe("Dure backend route IPC", () => {
 		});
 		const snapshot = () =>
 			request(
-				"resource.read",
+				"projects.list",
 				{ schemaVersion: 1 },
 				{ kind: "complete_selected_snapshot" },
 			);
@@ -433,6 +434,20 @@ describe("Dure backend route IPC", () => {
 				"fallback",
 			).failure,
 		).toEqual({ kind: "authority_changed" });
+	});
+
+	it("ends with a sentence when the app refuses the operation itself", () => {
+		const refused = dureBackendInvokeFailure(
+			{
+				code: "backend_transport_operation_not_listed",
+				message: "this version of the app does not send this operation",
+			},
+			"fallback",
+			"fallback",
+		);
+		expect(refused.message).toBe(t("ipc.dureBackend.operationNotListed"));
+		// Nothing was sent: the outcome is known, and trying again changes nothing.
+		expect(refused.failure).toEqual({ kind: "operation", disposition: "terminal" });
 	});
 
 	it("rejects an exact request response from any other route revision", async () => {

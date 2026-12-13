@@ -7,6 +7,7 @@
 //! stores is one Dure finds.
 
 use super::resolve::Resolution;
+use super::trusted::Filed;
 use crate::session::{SshEndpoint, openssh_host_key_algorithms};
 use std::path::{Path, PathBuf};
 
@@ -90,20 +91,33 @@ pub struct ConnectCommand {
 
 impl ConnectCommand {
     /// `ssh` to a config alias, which names its own account and port.
-    pub(super) fn to_alias(alias: &str) -> Self {
+    #[must_use]
+    pub fn to_alias(alias: &str) -> Self {
         Self::to(alias, None, None)
     }
 
     /// `ssh` to the account `user` at an address.
-    pub(super) fn to_address(endpoint: &SshEndpoint, user: &str) -> Self {
+    #[must_use]
+    pub fn to_address(endpoint: &SshEndpoint, user: &str) -> Self {
         let port = (endpoint.port != 22).then(|| endpoint.port.to_string());
         Self::to(&endpoint.host, port.as_deref(), Some(user))
     }
 
     pub(super) fn to(destination: &str, port: Option<&str>, user: Option<&str>) -> Self {
-        let mut options = ["-o", "StrictHostKeyChecking=ask", "-o", "BatchMode=no"]
-            .map(String::from)
-            .to_vec();
+        // A shared connection and a DNS record would each spare the key the
+        // question.
+        let mut options = [
+            "-o",
+            "StrictHostKeyChecking=ask",
+            "-o",
+            "BatchMode=no",
+            "-o",
+            "ControlPath=none",
+            "-o",
+            "VerifyHostKeyDNS=no",
+        ]
+        .map(String::from)
+        .to_vec();
         if let Some(port) = port {
             options.extend(["-p".into(), port.into()]);
         }
@@ -116,15 +130,53 @@ impl ConnectCommand {
         }
     }
 
+    /// The same command logging in as `user`, as a caller that names the
+    /// account itself does.
+    #[must_use]
+    pub fn as_user(mut self, user: &str) -> Self {
+        if !user.is_empty() {
+            self.options.extend(["-l".into(), user.into()]);
+        }
+        self
+    }
+
+    /// The same command logging in with the key file at `path` and no other,
+    /// as a caller that names its own key does.
+    #[must_use]
+    pub fn with_identity_file(self, path: &str) -> Self {
+        let mut command = self.with_option("IdentitiesOnly=yes".into());
+        command.options.extend(["-i".into(), path.into()]);
+        command
+    }
+
+    /// The same command without the SSH config, for a caller that dials the
+    /// address it was given and nothing the config adds.
+    #[must_use]
+    pub fn without_ssh_config(mut self) -> Self {
+        self.options.splice(0..0, ["-F".into(), "none".into()]);
+        self
+    }
+
     /// The same command through the jump hosts `hops`, for a hop behind them.
     pub(super) fn through(mut self, hops: &str) -> Self {
         self.options.extend(["-J".into(), hops.into()]);
         self
     }
 
-    pub(super) fn with_option(mut self, option: String) -> Self {
-        self.options.extend(["-o".into(), option]);
+    /// The same command with `-o option`, unless it has it already.
+    #[must_use]
+    pub fn with_option(mut self, option: String) -> Self {
+        if !self.options.contains(&option) {
+            self.options.extend(["-o".into(), option]);
+        }
         self
+    }
+
+    /// The same command letting `ssh` add the server's other host keys once it
+    /// has logged in, checking the server by the key it knows.
+    #[must_use]
+    pub fn adding_host_keys(self) -> Self {
+        self.with_option("UpdateHostKeys=yes".into())
     }
 
     /// The same command for a Host whose certificate is trusted: the server
@@ -159,6 +211,191 @@ impl ConnectCommand {
         }
         command
     }
+}
+
+/// What a person does about a server that showed a host key other than the
+/// ones on file for it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum OtherHostKey {
+    /// No key of the type it showed is on file: the server has more key types
+    /// than known_hosts holds. `ssh` adds them only after checking the server
+    /// by the key it knows, so this is also the safe guess where the type
+    /// shown is not known.
+    AnotherType {
+        name: String,
+        /// The type shown, as `ED25519`, `ECDSA` or `RSA`, where it is known.
+        shown: Option<String>,
+        /// The types on file, named the same way.
+        known: Vec<String>,
+        /// The command that logs in and adds the others.
+        connect: String,
+    },
+    /// A key of that type is on file, and another: it was changed, or this
+    /// is another machine.
+    Changed {
+        name: String,
+        /// Where the old key is on file.
+        on_file: Vec<OnFile>,
+        /// The command that shows the new key to accept.
+        connect: String,
+    },
+}
+
+/// Where an old key is on file, and how to remove it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct OnFile {
+    pub file: String,
+    pub lines: Vec<usize>,
+    /// The command that removes it, or `None` for a file the machine's
+    /// administrator keeps.
+    pub forget: Option<String>,
+}
+
+impl OtherHostKey {
+    /// The case of a server known as `known_host` that showed a key of
+    /// `shown_type` (as `ssh-ed25519`), with keys of `known_types` on file
+    /// where `filed` says ([`super::filed_at`]).
+    #[must_use]
+    pub fn of(
+        known_host: &KnownHost,
+        shown_type: Option<&str>,
+        known_types: &[String],
+        filed: &[Filed],
+    ) -> Self {
+        let name = known_host.entry.clone();
+        if shown_type.is_some_and(|shown| known_types.iter().any(|known| known == shown)) {
+            let on_file = filed
+                .iter()
+                .map(|filed| OnFile {
+                    file: filed.file.display().to_string(),
+                    lines: filed.lines.clone(),
+                    forget: (!filed.global).then(|| forget_command(&filed.name, &filed.file)),
+                })
+                .collect();
+            return Self::Changed {
+                name,
+                on_file,
+                connect: known_host.connect.to_string(),
+            };
+        }
+        // Two ECDSA keys of different curves are named by their curves.
+        let short = |key_type: &str| key_type_name(key_type, false);
+        let collides = shown_type
+            .is_some_and(|shown| known_types.iter().any(|known| short(known) == short(shown)));
+        let named = |key_type: &str| key_type_name(key_type, collides);
+        let mut known = known_types
+            .iter()
+            .map(|known| named(known))
+            .collect::<Vec<_>>();
+        known.dedup();
+        Self::AnotherType {
+            name,
+            shown: shown_type.map(named),
+            known,
+            connect: known_host.connect.clone().adding_host_keys().to_string(),
+        }
+    }
+
+    /// What to do, in English.
+    #[must_use]
+    pub fn sentence(&self) -> String {
+        match self {
+            Self::AnotherType {
+                name,
+                shown,
+                known,
+                connect,
+            } => {
+                let shown = shown
+                    .as_ref()
+                    .map_or_else(|| "another".to_owned(), |shown| format!("an {shown}"));
+                let on_file = match known.as_slice() {
+                    [one] => format!("its {one} key is"),
+                    many => format!("its {} keys are", many.join(" and ")),
+                };
+                format!(
+                    "{name} showed {shown} host key, but only {on_file} on file. Connect once \
+                     with `{connect}` and log in fully. ssh checks the server by the key it knows \
+                     and adds the others. Then try again. If ssh says the key has changed, ask \
+                     whoever runs the server first. If this message comes back after a full \
+                     login, that key is already on file under another name, and ssh does not add \
+                     it twice: copy its line in known_hosts and put {name} in place of the name \
+                     it starts with."
+                )
+            }
+            Self::Changed {
+                name,
+                on_file,
+                connect,
+            } => {
+                let removal = on_file
+                    .iter()
+                    .map(|on_file| {
+                        let lines = lines_text(&on_file.lines);
+                        let file = &on_file.file;
+                        match &on_file.forget {
+                            Some(forget) => format!(" ({file}, {lines}) with `{forget}`"),
+                            None => format!(
+                                " ({file}, {lines}), which whoever manages this computer has to \
+                                 change"
+                            ),
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" and");
+                format!(
+                    "{name} showed a different host key than the one on file. Ask whoever runs \
+                     the server whether it was changed. Only if they confirm it, remove the old \
+                     key{removal}, then connect once with `{connect}`, and check and accept the \
+                     new key. Removing a line forgets every server it names, and each of the \
+                     others is asked about again."
+                )
+            }
+        }
+    }
+}
+
+/// `line 3`, `lines 3 and 7`, `lines 3, 5 and 7`.
+fn lines_text(lines: &[usize]) -> String {
+    match lines {
+        [one] => format!("line {one}"),
+        [rest @ .., last] => {
+            let rest = rest.iter().map(ToString::to_string).collect::<Vec<_>>();
+            format!("lines {} and {last}", rest.join(", "))
+        }
+        [] => "no line".to_owned(),
+    }
+}
+
+/// The command that removes the keys filed under `name` from `file`.
+fn forget_command(name: &str, file: &Path) -> String {
+    forget_command_in(Shell::HERE, name, file)
+}
+
+fn forget_command_in(shell: Shell, name: &str, file: &Path) -> String {
+    format!(
+        "ssh-keygen -R {} -f {}",
+        shell.word(name),
+        shell.word(&file.display().to_string())
+    )
+}
+
+/// A key type as `ssh` names it to a person: `ED25519`, `ECDSA`, `RSA`, with
+/// an ECDSA key's curve where `with_curve`.
+fn key_type_name(key_type: &str, with_curve: bool) -> String {
+    let name = match key_type {
+        "ssh-ed25519" => "ED25519",
+        "ssh-rsa" => "RSA",
+        "ssh-dss" => "DSA",
+        "ecdsa-sha2-nistp256" if with_curve => "ECDSA P-256",
+        "ecdsa-sha2-nistp384" if with_curve => "ECDSA P-384",
+        "ecdsa-sha2-nistp521" if with_curve => "ECDSA P-521",
+        other if other.starts_with("ecdsa-sha2-") => "ECDSA",
+        other if other.starts_with("sk-ssh-ed25519") => "ED25519-SK",
+        other if other.starts_with("sk-ecdsa-sha2-") => "ECDSA-SK",
+        other => other,
+    };
+    name.to_owned()
 }
 
 /// The shells a person pastes the command into.
@@ -213,7 +450,8 @@ mod tests {
 
     #[test]
     fn the_connect_command_always_asks_and_never_reads_the_host_as_an_option() {
-        const ASKING: &str = "ssh -o StrictHostKeyChecking=ask -o BatchMode=no";
+        const ASKING: &str = "ssh -o StrictHostKeyChecking=ask -o BatchMode=no -o ControlPath=none \
+                              -o VerifyHostKeyDNS=no";
         assert_eq!(
             address("10.0.0.5", 2222, "ops"),
             format!("{ASKING} -p 2222 -l ops -- 10.0.0.5")
@@ -239,11 +477,98 @@ mod tests {
             .with_option("HostKeyAlgorithms=ssh-ed25519,rsa-sha2-512".into());
         assert_eq!(
             command.in_shell(Shell::Windows),
-            "ssh -o StrictHostKeyChecking=ask -o BatchMode=no -l \"CORP\\dev\" \
+            "ssh -o StrictHostKeyChecking=ask -o BatchMode=no -o ControlPath=none \
+             -o VerifyHostKeyDNS=no -l \"CORP\\dev\" \
              -o \"HostKeyAlgorithms=ssh-ed25519,rsa-sha2-512\" -- \"x&calc\""
         );
         let plain = ConnectCommand::to_alias("db.corp");
         assert_eq!(plain.in_shell(Shell::Windows), plain.in_shell(Shell::Posix));
+    }
+
+    #[test]
+    fn the_command_that_forgets_a_hosts_keys_names_its_file() {
+        assert_eq!(
+            forget_command_in(
+                Shell::Posix,
+                "[db.example]:2222",
+                Path::new("/home/me/.ssh/known_hosts")
+            ),
+            "ssh-keygen -R '[db.example]:2222' -f /home/me/.ssh/known_hosts"
+        );
+        assert_eq!(lines_text(&[3]), "line 3");
+        assert_eq!(lines_text(&[3, 5, 7]), "lines 3, 5 and 7");
+    }
+
+    #[test]
+    fn another_key_type_is_told_from_a_changed_key() {
+        let known_host = KnownHost {
+            entry: "db.corp".into(),
+            entry_without_port: None,
+            user_files: vec!["/home/me/.ssh/known_hosts".into()],
+            global_files: Vec::new(),
+            revoked_keys: None,
+            known_hosts_command: false,
+            connect: ConnectCommand::to_alias("db"),
+        };
+        let rsa = ["ssh-rsa".to_string()];
+        let another = OtherHostKey::of(&known_host, Some("ssh-ed25519"), &rsa, &[]);
+        assert!(
+            matches!(&another, OtherHostKey::AnotherType { shown: Some(shown), known, connect, .. }
+                if shown == "ED25519" && known == &["RSA"] && connect.contains("-o UpdateHostKeys=yes -- db")),
+            "{another:?}"
+        );
+        assert!(
+            another.sentence().starts_with(
+                "db.corp showed an ED25519 host key, but only its RSA key is on file."
+            ),
+            "{}",
+            another.sentence()
+        );
+        let unread = OtherHostKey::of(&known_host, None, &rsa, &[]);
+        assert!(
+            unread
+                .sentence()
+                .starts_with("db.corp showed another host key")
+        );
+        let curves = OtherHostKey::of(
+            &known_host,
+            Some("ecdsa-sha2-nistp384"),
+            &["ecdsa-sha2-nistp256".to_string()],
+            &[],
+        );
+        assert!(
+            curves.sentence().starts_with(
+                "db.corp showed an ECDSA P-384 host key, but only its ECDSA P-256 key is on file."
+            ),
+            "{}",
+            curves.sentence()
+        );
+
+        let filed = [
+            Filed {
+                file: "/home/me/.ssh/known_hosts".into(),
+                name: "db.corp".into(),
+                lines: vec![3],
+                global: false,
+            },
+            Filed {
+                file: "/etc/ssh/ssh_known_hosts".into(),
+                name: "db.corp".into(),
+                lines: vec![1, 9],
+                global: true,
+            },
+        ];
+        let changed = OtherHostKey::of(&known_host, Some("ssh-rsa"), &rsa, &filed);
+        let OtherHostKey::Changed { on_file, .. } = &changed else {
+            panic!("{changed:?}");
+        };
+        assert_eq!(on_file.len(), 2);
+        assert!(on_file[1].forget.is_none());
+        let sentence = changed.sentence();
+        assert!(
+            sentence.contains("remove the old key (/home/me/.ssh/known_hosts, line 3) with `ssh-keygen -R db.corp -f /home/me/.ssh/known_hosts` and (/etc/ssh/ssh_known_hosts, lines 1 and 9), which whoever manages this computer has to change, then connect once with `ssh "),
+            "{sentence}"
+        );
     }
 
     #[test]

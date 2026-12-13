@@ -89,12 +89,14 @@ pub use managed_broker::{
     reconcile_managed_stop_over_ssh, rehost_managed_over_ssh, stop_managed_over_ssh,
 };
 pub use route::{
-    ConnectCommand, Destination, JumpHost, KnownHost, OpenSsh, Place, PrintedConfig, ProxyStream,
-    RouteProcess, SavedHost, SshRoute,
+    ConnectCommand, Destination, Filed, HostKey, JumpHost, KnownHost, OnFile, OpenSsh,
+    OtherHostKey, Place, PrintedConfig, ProxyStream, RouteProcess, SavedHost, SshRoute, Untrusted,
+    filed_at, keys_of_one_machine, trusted_fingerprints, trusted_keys, types_of,
 };
 pub use session::{
     DEFAULT_GATEWAY_COMMAND, HostKeyPolicy, SshAuthentication, SshEndpoint, SshExecConfig,
-    ask_for_known_types_first, openssh_host_key_algorithms,
+    ask_for_known_types_first, host_key_algorithms_for, host_key_type_rank,
+    openssh_host_key_algorithms,
 };
 pub use standalone_create::{RetainedRemoteStandaloneCreation, create_standalone_durably_over_ssh};
 pub use transport::{SshFrameReader, SshFrameWriter, SshInterrupt};

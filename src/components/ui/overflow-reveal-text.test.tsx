@@ -91,4 +91,53 @@ describe("OverflowRevealText", () => {
 		act(() => vi.advanceTimersByTime(OVERFLOW_REVEAL_DELAY_MS));
 		expect(content.style.transform).toBe("");
 	});
+
+	describe("inline, between other parts of a line", () => {
+		const FADE = /mask-image/;
+		let resized: () => void = () => undefined;
+
+		function renderInline(viewportWidth: number, contentWidth: number) {
+			const widths = { clientWidth: viewportWidth, scrollWidth: contentWidth };
+			vi.stubGlobal(
+				"ResizeObserver",
+				class {
+					constructor(callback: () => void) {
+						resized = callback;
+					}
+					observe() {}
+					disconnect() {}
+				},
+			);
+			for (const name of ["clientWidth", "scrollWidth"] as const)
+				vi.spyOn(HTMLElement.prototype, name, "get").mockImplementation(
+					() => widths[name],
+				);
+			render(<OverflowRevealText inline text="agent/license-audit" />);
+			const content = screen.getByText("agent/license-audit");
+			const viewport = content.parentElement as HTMLElement;
+			return { content, viewport, widths };
+		}
+
+		afterEach(() => vi.restoreAllMocks());
+
+		it("keeps no room behind its text and fades only while it is cut", () => {
+			const { content, viewport, widths } = renderInline(100, 100);
+			expect(content.className).not.toContain("pr-4");
+			expect(viewport.className).not.toMatch(FADE);
+			widths.clientWidth = 60;
+			act(() => resized());
+			expect(viewport.className).toMatch(FADE);
+			widths.clientWidth = 100;
+			act(() => resized());
+			expect(viewport.className).not.toMatch(FADE);
+		});
+
+		it("reveals its end clear of the fade", () => {
+			vi.useFakeTimers();
+			const { content, viewport } = renderInline(60, 100);
+			fireEvent.pointerEnter(viewport, { pointerType: "mouse" });
+			act(() => vi.advanceTimersByTime(OVERFLOW_REVEAL_DELAY_MS));
+			expect(content.style.transform).toBe("translateX(-56px)");
+		});
+	});
 });

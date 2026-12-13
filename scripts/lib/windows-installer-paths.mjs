@@ -19,7 +19,7 @@ const WINDOWS_PATTERNS = Object.freeze([
   /^\.github\/workflows\/windows-desktop\.yml$/,
   /^scripts\/qa\/windows-desktop-[^/]+$/,
   /^scripts\/(?:build-hmux-product-runtime|build-remote-git-checkout-helper|stage-hmux-runtime|stage-remote-git-checkout-helper|with-hmux-build-environment)\.sh$/,
-  /^scripts\/(?:ensure-ghostty-vt-proof|remote-git-checkout-helper-artifact)\.mjs$/,
+  /^scripts\/(?:ci-prepare-pnpm|ensure-ghostty-vt-proof|remote-git-checkout-helper-artifact)\.mjs$/,
   /^hmux\/crates\/terminal-core-ghostty\//,
 ]);
 

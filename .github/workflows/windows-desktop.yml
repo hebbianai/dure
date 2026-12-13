@@ -171,7 +171,8 @@ jobs:
           node-version-file: .node-version
           package-manager-cache: false
       - name: Enable the pinned package manager
-        run: corepack enable
+        # A build of a commit from before this script only enables it.
+        run: node scripts/ci-prepare-pnpm.mjs || corepack enable
       - name: Install pinned dependencies
         run: corepack pnpm install --frozen-lockfile
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2

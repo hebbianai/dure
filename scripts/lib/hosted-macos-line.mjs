@@ -47,7 +47,9 @@ export const RELEASE_SUPPLY_JOB = "linux-packages";
  * Why an unfinished release still has to get a hosted macOS runner, or null. It
  * asks for them in stages, and GitHub lists a stage's jobs only once they are
  * queued, so it goes first until its last stage has its runners. The rest of a
- * release, an hour or more, needs no others (the wiring test checks this).
+ * release, an hour or more, needs no others (the wiring test checks this), but
+ * for an entitled build's launch check (#1441): its jobs come after the build,
+ * and while they wait for runners the release goes first again.
  */
 export function releaseNeed({ jobs }) {
   const builds = jobs.filter((job) => job.name === RELEASE_BUILD_JOB);

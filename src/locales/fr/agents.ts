@@ -108,6 +108,8 @@ export const agents: Record<string, string> = {
 	"agents.nativeChat.approval.title": "Autoriser {tool} ?",
 	"agents.nativeChat.approval.inTerminal": "Répondez à cette demande dans le terminal.",
 	"agents.nativeChat.approval.openTerminal": "Ouvrir le terminal",
+	"agents.nativeChat.approval.unshown.file_change": "Seul le fichier est affiché. La modification est dans le terminal.",
+	"agents.nativeChat.approval.unshown.other": "La demande complète est dans le terminal.",
 	"agents.nativeChat.approval.error.changed": "Non envoyé : cette demande a déjà reçu une réponse ou le terminal affiche autre chose. Vérifiez le terminal.",
 	"agents.nativeChat.approval.error.unavailable": "Impossible de répondre à cette demande ici. Répondez-y dans le terminal.",
 	"agents.nativeChat.approval.error.unconfirmed": "La réponse n'a pas pu être confirmée. Vérifiez le terminal avant de répondre à nouveau.",

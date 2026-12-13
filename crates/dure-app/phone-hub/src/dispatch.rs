@@ -290,6 +290,7 @@ pub(super) fn serve(
             expected_terminal_epoch,
             attention_id,
             choice,
+            shown,
         } => write_frame(
             &mut tls,
             dure_hub_protocol::conversation::encode_prompt(&conversation::answer_approval(
@@ -301,6 +302,7 @@ pub(super) fn serve(
                     expected_terminal_epoch,
                     attention_id,
                     choice,
+                    shown,
                 },
             )),
             "the answer result",
