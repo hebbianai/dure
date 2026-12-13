@@ -357,6 +357,12 @@ pub enum AgentPromptStateV1 {
 mod prompt_take_up;
 pub use prompt_take_up::waiting_prompts;
 
+mod conversation_summary;
+pub use conversation_summary::{
+    AGENT_CONVERSATION_SUMMARY_EVIDENCE_KIND_V1, AgentCompactionTriggerV1,
+    AgentConversationSummaryV1,
+};
+
 /// The provider evidence kind a runtime records in a failed turn, before its
 /// failure, with `{"error": <provider error class> | null, "status": <HTTP
 /// status> | null}`: the provider's own class for the failure and the HTTP

@@ -275,25 +275,33 @@ fn pis_compaction_is_an_entry_of_the_branch() {
     );
 }
 
+/// The rule Chat's driver follows too (`claude-compaction.mjs`).
 #[test]
 fn only_claudes_own_notes_leave_the_text() {
-    for (recorded, shown) in [
-        (
-            // Claude Code 2.1.306 put no reminder around the tools.
-            "Continued.\n\n<tools-used-before-summary>Bash</tools-used-before-summary>\nSummary",
-            "Continued.\n\nSummary",
-        ),
-        (
-            "Continued.\n\n<system-reminder>\nnever closed\n\nSummary\n</system-reminder>",
-            "Continued.\n\n<system-reminder>\nnever closed\n\nSummary\n</system-reminder>",
-        ),
-        (
-            "Summary\n\n<remote-control-device-report/>\n2. Next\n3. Last",
-            "Summary\n\n<remote-control-device-report/>\n2. Next\n3. Last",
-        ),
-        ("<artifact-content-authored-by-others/>", ""),
-        ("", ""),
-    ] {
-        assert_eq!(without_claude_notes(recorded), shown);
+    #[derive(serde::Deserialize)]
+    struct Table {
+        #[serde(rename = "schemaVersion")]
+        schema_version: u32,
+        cases: Vec<Case>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Case {
+        case: String,
+        recorded: String,
+        shown: String,
+    }
+    let table: Table = serde_json::from_str(include_str!(
+        "../testdata/claude-compaction-summary-v1.json"
+    ))
+    .unwrap();
+    assert_eq!(table.schema_version, 1);
+    assert!(!table.cases.is_empty());
+    for case in table.cases {
+        assert_eq!(
+            without_claude_notes(&case.recorded),
+            case.shown,
+            "{}",
+            case.case
+        );
     }
 }

@@ -1,6 +1,13 @@
 import { createHash } from "node:crypto";
 
 import { createClaudeQueryInteractionBroker } from "./agent-sdk-interactions.mjs";
+import {
+	claudeSummaryText,
+	compactCommand,
+	compactionTrigger,
+	conversationSummary,
+	fittedSummary,
+} from "./claude-compaction.mjs";
 import { errorReason } from "./error-reason.mjs";
 import {
 	attestClaudeRuntimeArtifact,
@@ -863,6 +870,35 @@ export function createClaudeAgentSdkQueryFactory({
 		// listed them. The level is per process: this query's process starts
 		// with none, and every membership change replaces the whole set.
 		let backgroundTaskCount = 0;
+		// What set off the compaction whose summary comes next: Claude
+		// streams the boundary, then the summary as a synthetic user message.
+		// Undefined while none is under way, null when the boundary says
+		// nothing of it.
+		let compaction;
+		const emitConversationSummary = (message) => {
+			const trigger = compaction ?? undefined;
+			compaction = undefined;
+			const turn = activeTurn;
+			const recorded = message.message?.content;
+			const text =
+				typeof recorded === "string"
+					? recorded
+					: Array.isArray(recorded)
+						? recorded.map((block) => (block?.type === "text" ? block.text : "")).join("")
+						: "";
+			// A compaction the person asked for is the turn's own prompt.
+			const command = trigger === "manual" ? compactCommand(turn?.input) : undefined;
+			const clientMessageId = turn?.clientMessageId ?? null;
+			const summary = fittedSummary(
+				conversationSummary({ command, markdown: claudeSummaryText(text), trigger }),
+				(fitted) =>
+					fitsSharedClaudeSdkHostEvent("conversation_summary", {
+						clientMessageId,
+						summary: fitted,
+					}),
+			);
+			emit("conversation_summary", { clientMessageId, summary });
+		};
 		const emitCommandCatalog = (commands) => {
 			if (terminalDelivered) return;
 			const catalog = providerCommandCatalog(commands, terminalSlashCommands);
@@ -996,6 +1032,18 @@ export function createClaudeAgentSdkQueryFactory({
 						// Mode evidence is advisory; it never fails the live stream.
 					}
 				}
+			}
+			if (message.type === "system" && message.subtype === "compact_boundary") {
+				compaction = compactionTrigger(message.compact_metadata?.trigger) ?? null;
+			}
+			if (
+				message.type === "user" &&
+				message.isSynthetic === true &&
+				message.parent_tool_use_id === null &&
+				compaction !== undefined
+			) {
+				emitConversationSummary(message);
+				return;
 			}
 			if (message.type === "stream_event") {
 				handleStreamEvent(message);
@@ -1422,6 +1470,9 @@ export function createClaudeAgentSdkQueryFactory({
 					...completion,
 					clientMessageId,
 					finalAssistantTextBlock: null,
+					// What the person sent, which a compaction they asked for
+					// with it names as its command.
+					input: turnInput,
 					// Every prompt sent into this turn, its own and each steer;
 					// Claude's results for the turn name one of them. The turn
 					// ends at a result only once Claude has taken up each of them.

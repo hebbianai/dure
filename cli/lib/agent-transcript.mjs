@@ -1,5 +1,6 @@
 import { presentPendingAnswer } from "./contracts/agent-pending-presentation.mjs";
 import { waitingPrompts } from "./contracts/agent-prompt-take-up.mjs";
+import { readConversationSummary, summarizedPrompts } from "./contracts/conversation-summary.mjs";
 import { sessionExitReason } from "./contracts/agent-session-exit.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { record } from "./contracts/wire-validation.mjs";
@@ -102,6 +103,21 @@ function markHeldPrompts(entries, rows, turn, epoch) {
   return entries.map((entry) => (held.has(entry.id) ? { ...entry, held: true } : entry));
 }
 
+/** `entries` without the prompts compactions stand for, each shown as its
+ * summary instead (`summarizedPrompts`). `rows` are every row read. */
+function withoutSummarizedPrompts(entries, rows, epoch) {
+  const summarized = summarizedPrompts(rows);
+  if (summarized.size === 0) return entries;
+  const prompts = new Set(
+    rows.flatMap(({ cursor, item }) =>
+      item.body.type === "message" && item.body.role === "user" && summarized.has(item.clientMessageId)
+        ? [entryId(epoch, cursor.sequence)]
+        : [],
+    ),
+  );
+  return entries.filter((entry) => !prompts.has(entry.id));
+}
+
 function transcriptEntry(row, epoch) {
   if (
     !record(row) ||
@@ -129,6 +145,18 @@ function transcriptEntry(row, epoch) {
         fail("agent_transcript_response_invalid", "A message row is invalid.");
       }
       return { ...base, kind: "message", role: body.role, text: body.markdown };
+    case "conversation_summary":
+      return {
+        ...base,
+        kind: "message",
+        role: "assistant",
+        text: body.markdown,
+        origin: {
+          kind: "conversation_summary",
+          ...(body.trigger === undefined ? {} : { trigger: body.trigger }),
+          ...(body.command === undefined ? {} : { command: body.command }),
+        },
+      };
     case "goal_continuation":
       if (typeof body.objective !== "string" || !Number.isSafeInteger(body.goal_revision) || body.goal_revision < 1) {
         fail("agent_transcript_response_invalid", "A goal continuation row is invalid.");
@@ -318,7 +346,11 @@ function parsePage(read, request, expectedBinding, expectedIdentity) {
       record(row.item) && isDureDomainIdV1(row.item.itemId) ? [row.item.itemId] : [],
     ),
   );
-  const entries = page.rows
+  // A compaction's evidence reads as its summary (`readConversationSummary`).
+  const rows = page.rows.map((row) =>
+    record(row.item) ? { ...row, item: { ...row.item, body: readConversationSummary(row.item.body) } } : row,
+  );
+  const entries = rows
     .map((row) => transcriptEntry(row, parsedBinding.timelineEpoch))
     .filter((entry) => entry !== null);
   const liveEntries = page.liveText
@@ -326,7 +358,7 @@ function parsePage(read, request, expectedBinding, expectedIdentity) {
     .filter((entry) => entry !== null);
   return {
     binding: parsedBinding,
-    rows: page.rows,
+    rows,
     activeTurn: activeTurn(page.activeTurn),
     entries,
     liveEntries,
@@ -637,8 +669,12 @@ export async function collectAgentTranscript({
       liveEntries = page.liveEntries;
       turn = page.activeTurn;
     }
-    entries = [...page.entries, ...entries];
     rows = [...page.rows, ...rows];
+    entries = withoutSummarizedPrompts(
+      [...page.entries, ...entries],
+      rows,
+      page.binding.timelineEpoch,
+    );
     if (entryLimit === null && entries.length + liveEntries.length > AGENT_TRANSCRIPT_MAX_ENTRIES) {
       fail(
         "agent_transcript_entry_limit",

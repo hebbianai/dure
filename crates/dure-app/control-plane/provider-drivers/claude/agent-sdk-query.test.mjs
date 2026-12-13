@@ -1376,6 +1376,92 @@ test("a successful result supplies assistant text when partial messages are abse
 	await controller.close();
 });
 
+/** What Claude streams for a compaction, as Claude Code 2.1.346 does: the
+ * boundary with its trigger, then the summary as a synthetic user message,
+ * and after a typed /compact the replayed output of that command. */
+function compactionMessages(trigger, summary, { typed = false } = {}) {
+	return [
+		{
+			compact_metadata: { pre_tokens: 15, trigger },
+			logical_parent_uuid: "aaaaaaaa-0000-4111-8222-000000000001",
+			session_id: SESSION_ID,
+			subtype: "compact_boundary",
+			type: "system",
+			uuid: "aaaaaaaa-0000-4111-8222-000000000002",
+		},
+		{
+			isSynthetic: true,
+			message: { content: summary, role: "user" },
+			parent_tool_use_id: null,
+			session_id: SESSION_ID,
+			type: "user",
+			uuid: "aaaaaaaa-0000-4111-8222-000000000003",
+		},
+		...(typed
+			? [
+					{
+						isReplay: true,
+						local_command_run: true,
+						message: { content: "<local-command-stdout>Compacted</local-command-stdout>", role: "user" },
+						parent_tool_use_id: null,
+						session_id: SESSION_ID,
+						type: "user",
+						uuid: "aaaaaaaa-0000-4111-8222-000000000004",
+					},
+				]
+			: []),
+	];
+}
+
+const RECORDED_SUMMARY =
+	"This session is being continued.\n\n<system-reminder>\n<tools-used-before-summary>Bash</tools-used-before-summary>\n</system-reminder>\nSummary:\n1. Fix the menu";
+
+test("a compaction is one summary event in the turn it ran in", async () => {
+	const summaries = async (index, input, messages) => {
+		const prepared = binding(index, null);
+		const observed = observations(prepared);
+		const controller = await createController(
+			prepared,
+			observed,
+			scriptedQuery(observed, { assistantMessages: false, beforeResult: messages }),
+		);
+		await controller.startTurn({ clientMessageId: `compact-turn-${index}`, input });
+		await controller.close();
+		return observed.events
+			.filter(({ kind }) => kind === "conversation_summary")
+			.map(({ payload }) => payload);
+	};
+	const markdown = "This session is being continued.\n\nSummary:\n1. Fix the menu";
+	assert.deepEqual(
+		await summaries(
+			40,
+			"/compact keep the tests",
+			compactionMessages("manual", RECORDED_SUMMARY, { typed: true }),
+		),
+		[
+			{
+				clientMessageId: "compact-turn-40",
+				summary: { command: "/compact keep the tests", markdown, trigger: "manual" },
+			},
+		],
+	);
+	assert.deepEqual(
+		await summaries(41, "Fix the menu", compactionMessages("auto", RECORDED_SUMMARY)),
+		[{ clientMessageId: "compact-turn-41", summary: { markdown, trigger: "auto" } }],
+	);
+	// Only the message right after a boundary is its summary.
+	const [, synthetic] = compactionMessages("auto", RECORDED_SUMMARY);
+	assert.deepEqual(await summaries(42, "Fix the menu", [synthetic]), []);
+	// One past the host's event bound keeps its beginning.
+	const [long] = await summaries(
+		43,
+		"Fix the menu",
+		compactionMessages("auto", `Summary:\n${"요약 ".repeat(40 * 1024)}`),
+	);
+	assert.match(long.summary.markdown, /^Summary:\n요약 .*…$/su);
+	assert.ok(Buffer.byteLength(JSON.stringify(long)) <= 64 * 1024);
+});
+
 test("a result-only final answer follows a tool preamble", async () => {
 	const prepared = binding(13, null);
 	const observed = observations(prepared);

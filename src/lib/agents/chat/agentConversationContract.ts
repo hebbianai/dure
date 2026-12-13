@@ -45,6 +45,7 @@ export type {
 	AgentTimelineReadV1,
 } from "./agentConversationTypes";
 import { parseRecoveryObservation } from "@/lib/agents/accountRecoveryContract";
+import { readConversationSummary } from "../../../../cli/lib/contracts/conversation-summary.mjs";
 import {
 	hasOnlyKeys,
 	nonNegativeInteger,
@@ -539,12 +540,12 @@ function parseTimelineBody(
 				token(candidate.namespace) &&
 				token(candidate.kind) &&
 				boundedJson(candidate.value)
-				? {
-						type: "provider_evidence",
+				? readConversationSummary({
+						type: "provider_evidence" as const,
 						namespace: candidate.namespace,
 						kind: candidate.kind,
 						value: candidate.value,
-					}
+					})
 				: undefined;
 		default:
 			return undefined;

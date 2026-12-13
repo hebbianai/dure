@@ -573,6 +573,57 @@ describe("agent transcript policy", () => {
     ]);
   });
 
+  it("prints a Chat agent's compaction as its summary, in place of the /compact it was typed for", async () => {
+    const summary = (sequence, clientMessageId, value) =>
+      turnRow(sequence, null, clientMessageId, {
+        type: "provider_evidence",
+        namespace: "provider.claude",
+        kind: "conversation_summary",
+        value,
+      });
+    // The summary arrives on a newer page than the prompt it stands for.
+    const readPage = vi
+      .fn()
+      .mockResolvedValueOnce(
+        page(
+          [
+            summary(5, "prompt-2", { markdown: "Summary:\n1. Fix the menu", trigger: "manual", command: "/compact keep the tests" }),
+            turnRow(6, "turn-3", "prompt-3", { type: "message", role: "user", markdown: "Open the pull request." }),
+            summary(7, "prompt-3", { markdown: "Summary again", trigger: "auto" }),
+            summary(8, "prompt-3", { text: "unreadable" }),
+          ],
+          { hasMore: true },
+        ),
+      )
+      .mockResolvedValueOnce(
+        page(
+          [
+            row(3, { type: "message", role: "assistant", markdown: "Fixed." }),
+            turnRow(4, "turn-2", "prompt-2", { type: "message", role: "user", markdown: "/compact keep the tests" }),
+          ],
+          { finalSequence: 3 },
+        ),
+      );
+
+    const transcript = await collectAgentTranscript({
+      agentId: "agent-1",
+      providerId: "codex",
+      interactionSessionId: "interaction-1",
+      entryLimit: null,
+      readPage,
+    });
+
+    expect(transcript.entries.map(({ role, text, origin }) => [role, text, origin])).toEqual([
+      ["assistant", "Fixed.", undefined],
+      ["assistant", "Summary:\n1. Fix the menu", { kind: "conversation_summary", trigger: "manual", command: "/compact keep the tests" }],
+      ["user", "Open the pull request.", undefined],
+      ["assistant", "Summary again", { kind: "conversation_summary", trigger: "auto" }],
+    ]);
+    const printed = formatAgentTranscript(transcript);
+    expect(printed).toContain("## Conversation summary (/compact)\n\n/compact keep the tests\n\nSummary:\n1. Fix the menu");
+    expect(printed).toContain("## Conversation summary (automatic)\n\nSummary again");
+  });
+
   it("marks nothing once the turn ended or on a timeline without take-up evidence", async () => {
     const rows = [
       turnRow(1, "turn-2", "prompt-2", { type: "message", role: "user", markdown: "Fix the build" }),
