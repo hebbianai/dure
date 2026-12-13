@@ -121,10 +121,12 @@ export function createTauriTeamClient(): TeamClient {
 						onWatched(news.watched);
 					}
 					// A watch that ended may have passed something over: read
-					// again, and watch anew unless this device was removed.
+					// again, and watch anew unless this device was removed, or
+					// left: then there is nothing more to watch or tell.
 					if (news.news === "ended") {
 						token = undefined;
 						if (news.code === "team_removed") onWatched({ gap: true, events: [], removed: true });
+						else if (news.code === "team_left") return;
 						else {
 							onWatched({ gap: true, events: [] });
 							later();
