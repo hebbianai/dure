@@ -1010,6 +1010,19 @@ describe("the Channels view", () => {
 		expect(composer()).toBeTruthy();
 	});
 
+	it("says what a host restored from an earlier copy is missing in place of the line that it has other members", () => {
+		withHostShowing({
+			organization: {
+				membershipConflict: true,
+				restored: { lost: [{ kind: "leave", person: { principal: "prn-bo", handle: "bo" } }] },
+			},
+		});
+		const [notice] = said();
+		expect(notice).toContain(t("team.restore.heading"));
+		expect(notice).toContain(t("team.restore.leave", { person: "@bo" }));
+		expect(notice).not.toContain(t("team.host.members"));
+	});
+
 	it("asks an owner to check, not to ask an owner", () => {
 		withHostShowing({
 			owner: true,

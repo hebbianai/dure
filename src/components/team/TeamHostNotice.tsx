@@ -1,10 +1,14 @@
 import { TriangleAlert } from "lucide-react";
 import type { ReactNode } from "react";
 import { CHAT_COMPOSER_BOX } from "@/components/agents/chat/ChatComposerShell";
+import { useFlowRequest, useOptionalTeamFlows } from "@/components/team/flows/TeamFlowsContext";
+import { TeamRestoreNotice } from "@/components/team/TeamRestoreNotice";
 import { useChannelsSelection } from "@/components/team/useChannelsSelection";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { t } from "@/lib/i18n";
+import { useTeamFlowsView } from "@/lib/team/flows/flowsViewStore";
+import { workspaceControls, workspaceSettingsRows } from "@/lib/team/flows/workspaceFlows";
 import type { TeamChannelsSnapshot } from "@/lib/team/teamModel";
 import { cn } from "@/lib/utils";
 
@@ -33,13 +37,45 @@ export function TeamHostNotice({ organization }: { organization: TeamChannelsSna
 	const { owner } = organization;
 	return (
 		<>
-			{organization.membershipConflict && (
-				<TeamStrip slot="team-host-members">{t(owner ? "team.host.membersOwner" : "team.host.members")}</TeamStrip>
+			{organization.restored ? (
+				<RestoreNotice organization={organization} />
+			) : (
+				organization.membershipConflict && (
+					<TeamStrip slot="team-host-members">{t(owner ? "team.host.membersOwner" : "team.host.members")}</TeamStrip>
+				)
 			)}
 			{organization.leftOut && (
 				<TeamStrip slot="team-host-left-out">{t(owner ? "team.host.leftOutOwner" : "team.host.leftOut")}</TeamStrip>
 			)}
 		</>
+	);
+}
+
+/** The restore notice, with the ordinary removal and invite of the
+ * workspace flows: offered where this person manages the workspace from
+ * here, as on the Settings page. */
+function RestoreNotice({ organization }: { organization: TeamChannelsSnapshot["organizations"][number] }) {
+	const flows = useOptionalTeamFlows();
+	const { busy, notice, run } = useFlowRequest();
+	const row =
+		flows &&
+		workspaceSettingsRows(flows.snapshot.workspaces, flows.snapshot.hosted).find((each) => each.id === organization.id);
+	if (!organization.restored) return null;
+	return (
+		<TeamStrip slot="team-host-restored">
+			<TeamRestoreNotice
+			restored={organization.restored}
+			outOfDate={organization.peopleOutOfDate === true}
+			owner={organization.owner === true}
+			manages={row ? workspaceControls(row).removeMembers : false}
+			busy={busy}
+			notice={notice}
+			onRemove={(person, done) => {
+				if (flows) void run(() => flows.actions.removeMember(organization.id, person.principal), done);
+			}}
+			onInvite={() => useTeamFlowsView.getState().open({ kind: "invite", organization: organization.id })}
+			/>
+		</TeamStrip>
 	);
 }
 
