@@ -32,21 +32,24 @@ describe("dure profiles messages", () => {
     }
   });
 
-  it("says whether a consent holds, and turns it off from anywhere", async () => {
+  it("says whether a consent holds, that nothing reads messages yet, and withdraws it from anywhere", async () => {
     const shown = run(["build-box"], { consents: [{ consent, holds: true }] });
     await shown.result;
-    expect(shown.output.join("")).toMatch(/may message the agents this computer introduced to it\. Turned on at a terminal/);
+    expect(shown.output.join("")).toBe(
+      "Consent to messages from agents on build-box for the agents this computer introduced to it, given at a " +
+      `terminal on ${new Date(consent.grantedAtMs).toISOString()}. Nothing reads that backend's messages yet.\n`);
     const prompted = run(["build-box"], { consents: [{ consent: { ...consent, grantedVia: "presence" }, holds: true }] });
     await prompted.result;
-    expect(prompted.output.join("")).toMatch(/Turned on at this Mac's prompt/);
+    expect(prompted.output.join("")).toMatch(/given at this Mac's prompt/);
     const stale = run(["build-box"], { consents: [{ consent, holds: false }] });
     await stale.result;
-    expect(stale.output.join("")).toMatch(/no longer holds: the profile now points elsewhere or pins another host key, or it was turned on at a terminal/);
+    expect(stale.output.join("")).toMatch(/no\s+longer holds: the profile now points elsewhere or pins another host key, or it was given at a terminal/);
     const none = run(["build-box"]);
     await none.result;
-    expect(none.output.join("")).toBe("Agents on build-box can't message your agents.\n");
+    expect(none.output.join("")).toBe("No consent to messages from agents on build-box.\n");
     const off = run(["build-box", "off"], { environment: { DURE_AGENT_ID: "agent-1" }, isTty: false });
     await off.result;
+    expect(off.output.join("")).toBe("No consent to messages from agents on build-box.\n");
     expect(off.request.mock.calls[0][1]).toMatchObject({ operation: "client_link.consent.remove", body: { profileId: "build-box" } });
   });
 
@@ -62,14 +65,17 @@ describe("dure profiles messages", () => {
     expect(readLine).not.toHaveBeenCalled();
     expect(on.output.join("")).toBe(
       "Confirm on this Mac's prompt, which names the server. Nothing changes until you do.\n" +
-      "Agents on build-box may now message any of your agents.\n");
+      "Consent to messages from agents on build-box for any of your agents is recorded. " +
+      "Nothing reads that backend's messages yet.\n");
   });
 
   it("elsewhere turns it on only for a person at a terminal who typed the host", async () => {
     const on = run(["build-box", "on", "--scope", "any"]);
     await expect(on.result).resolves.toBe(0);
     expect(puts(on.request)[0][1].body).toEqual({ schemaVersion: 1, profileId: "build-box", scope: "any", typedHost: "build.example.test" });
-    expect(on.output.join("")).toBe("Agents on build-box may now message any of your agents.\n");
+    expect(on.output.join("")).toBe(
+      "Consent to messages from agents on build-box for any of your agents is recorded. " +
+      "Nothing reads that backend's messages yet.\n");
     for (const [overrides, code] of [
       [{ environment: { DURE_AGENT_ID: "agent-1" } }, "profile_messages_inside_agent"],
       [{ environment: { HMUX_SESSION_ID: "session-1", HMUX_WORKSPACE_ID: "workspace-1" } }, "profile_messages_inside_agent"],
@@ -101,9 +107,16 @@ describe("dure profiles messages", () => {
     }
   });
 
-  it("says plainly what consent doesn't stop", () => {
-    expect(PROFILE_MESSAGES_HELP).toMatch(/at the system's prompt \(Touch ID or your password\), naming the\s+server's host, port and user and which of your agents it opens up; there an\s+agent can't turn messages on/);
-    expect(PROFILE_MESSAGES_HELP).toMatch(/An agent that talks to the\s+backend itself can send the host too, so that only slows a hijacked local\s+agent down/);
-    expect(PROFILE_MESSAGES_HELP).toMatch(/Neither way stops a program running\s+as you that changes Dure's own files/);
+  it("says plainly what consent doesn't stop, and that nothing reads messages yet", () => {
+    const help = PROFILE_MESSAGES_HELP.replace(/\s+/g, " ");
+    for (const sentence of [
+      "Nothing reads a remote backend's messages yet, so no message arrives because of it.",
+      "at the system's prompt (Touch ID or your password), naming the server's host, port and user and which of " +
+        "your agents it opens up; there an agent can't give consent.",
+      "An agent that talks to the backend itself can send the host too, so that only slows a hijacked local agent down.",
+      "Neither way stops a program running as you that changes Dure's own files.",
+    ]) {
+      expect(help).toContain(sentence);
+    }
   });
 });

@@ -1,16 +1,17 @@
 /**
- * `dure profiles messages <ID> [on [--scope any] | off]` (#1799): whether
- * agents on the backend a profile reaches may leave messages for agents on
- * this computer. This computer's backend keeps the consent
- * (`client_link.v1`) and reads that backend's messages only while it holds.
+ * `dure profiles messages <ID> [on [--scope any] | off]` (#1799): the
+ * person's consent that agents on the backend a profile reaches may leave
+ * messages for agents on this computer. This computer's backend keeps the
+ * consent (`client_link.v1`). Nothing reads a remote backend's messages yet;
+ * what does will read them only while the consent holds.
  *
  * The backend asks the person itself. On a Mac whose screen this account is
  * logged in at, it shows the system's prompt (Touch ID or the account
  * password), naming the server and the agents it opens up, whoever ran this
- * command; there an agent can't turn it on. Elsewhere a person turns it on
- * here, at an interactive terminal outside any agent, by typing the host.
- * An agent that talks to the backend itself can send the host too, so that
- * only slows a hijacked local agent down. Anyone may turn it off.
+ * command; there an agent can't give it. Elsewhere a person gives it here,
+ * at an interactive terminal outside any agent, by typing the host. An
+ * agent that talks to the backend itself can send the host too, so that
+ * only slows a hijacked local agent down. Anyone may withdraw it.
  *
  * Neither stops code running as the same user that writes Dure's files.
  */
@@ -19,24 +20,24 @@ import { callerClaim } from "./contracts/caller-agent-environment.mjs";
 
 export const CLIENT_LINK_CAPABILITY = "client_link.v1";
 
-export const PROFILE_MESSAGES_HELP = `dure profiles messages <ID>                     Show whether agents on that backend may message yours
-dure profiles messages <ID> on [--scope any]    Let them
-dure profiles messages <ID> off                 Stop them
+export const PROFILE_MESSAGES_HELP = `dure profiles messages <ID>                     Show your consent to messages from agents on that backend
+dure profiles messages <ID> on [--scope any]    Give it
+dure profiles messages <ID> off                 Withdraw it
 
-Agents on the backend profile <ID> reaches may then leave messages for agents on
-this computer, which this computer's backend reads over that profile and puts in
-their inboxes, marked as untrusted. With the default scope only the agents this
-computer introduced to that backend can be reached; --scope any lets them reach
-any of yours. The consent holds only while the profile points at the same host,
-port and user and pins the same host key.
+Records your consent that agents on the backend profile <ID> reaches may leave
+messages for agents on this computer: by default only for the agents this
+computer introduced to that backend, with --scope any for any of yours. This
+computer's backend keeps the consent, and it holds only while the profile
+points at the same host, port and user and pins the same host key. Nothing
+reads a remote backend's messages yet, so no message arrives because of it.
 On a Mac where you are logged in at the screen, this computer's backend asks
 you itself, at the system's prompt (Touch ID or your password), naming the
 server's host, port and user and which of your agents it opens up; there an
-agent can't turn messages on. Elsewhere, turn them on here in an interactive
-terminal outside any agent, by typing the host. An agent that talks to the
-backend itself can send the host too, so that only slows a hijacked local
-agent down. Anyone may turn messages off. Neither way stops a program running
-as you that changes Dure's own files.`;
+agent can't give consent. Elsewhere, give it here in an interactive terminal
+outside any agent, by typing the host. An agent that talks to the backend
+itself can send the host too, so that only slows a hijacked local agent down.
+Anyone may withdraw consent. Neither way stops a program running as you that
+changes Dure's own files.`;
 
 function refusal(message, code) {
   return Object.assign(new Error(message), { code });
@@ -70,16 +71,22 @@ async function call(backend, request, operation, body) {
   return response.result;
 }
 
+/** Which of this computer's agents a consent is for. */
+function reachOf(scope) {
+  return scope === "any" ? "any of your agents" : "the agents this computer introduced to it";
+}
+
+const NOTHING_READS = "Nothing reads that backend's messages yet.";
+
 function describe(profileId, entry) {
-  if (!entry) return `Agents on ${profileId} can't message your agents.\n`;
+  if (!entry) return `No consent to messages from agents on ${profileId}.\n`;
   const { consent, holds } = entry;
-  const scope = consent.scope === "any" ? "any of your agents" : "the agents this computer introduced to it";
   const given = `${consent.grantedVia === "presence" ? "this Mac's prompt" : "a terminal"} on ${new Date(consent.grantedAtMs).toISOString()}`;
   return holds
-    ? `Agents on ${profileId} may message ${scope}. Turned on at ${given}.\n`
-    : `Agents on ${profileId} were allowed to message ${scope} (turned on at ${given}), but that no longer ` +
-      "holds: the profile now points elsewhere or pins another host key, or it was turned on at a terminal and " +
-      "this Mac takes consent only at its prompt. Turn messages on again to allow it.\n";
+    ? `Consent to messages from agents on ${profileId} for ${reachOf(consent.scope)}, given at ${given}. ${NOTHING_READS}\n`
+    : `Consent to messages from agents on ${profileId} for ${reachOf(consent.scope)} was given at ${given}, but no ` +
+      "longer holds: the profile now points elsewhere or pins another host key, or it was given at a terminal and " +
+      `this Mac takes consent only at its prompt. Give it again with dure profiles messages ${profileId} on.\n`;
 }
 
 /** What the backend's refusal to take consent means here, by its code. */
@@ -98,10 +105,10 @@ const PUT_REFUSALS = {
 /** The host, as a person at an interactive terminal outside any agent typed it. */
 async function typedHost(profileId, reach, { profiles, environment, isTty, readLine }) {
   if (callerClaim(environment)) {
-    throw refusal("Messages are turned on by a person, not from inside an agent. Nothing was changed.", "profile_messages_inside_agent");
+    throw refusal("Consent is given by a person, not from inside an agent. Nothing was changed.", "profile_messages_inside_agent");
   }
   if (!isTty) {
-    throw refusal("Turning messages on asks you to type the host, so it runs in an interactive terminal. Nothing was changed.", "profile_messages_not_interactive");
+    throw refusal("Giving consent asks you to type the host, so it runs in an interactive terminal. Nothing was changed.", "profile_messages_not_interactive");
   }
   const profile = profiles.find((candidate) => candidate.id === profileId);
   const host = profile?.transport?.kind === "ssh" ? profile.transport.host : undefined;
@@ -109,8 +116,8 @@ async function typedHost(profileId, reach, { profiles, environment, isTty, readL
     throw refusal(`No SSH backend profile named ${profileId}. List them with dure profiles list. Nothing was changed.`, "profile_messages_not_remote");
   }
   const typed = (await readLine(
-    `Agents on ${host} will be able to leave messages for ${reach}. Anyone who can run as ` +
-    `${profile.transport.user} there can, too. Type the host (${host}) to allow it: `)).trim();
+    `This consents to messages from agents on ${host}, and from anyone who can run as ` +
+    `${profile.transport.user} there, for ${reach}. Type the host (${host}) to give it: `)).trim();
   if (typed !== host) {
     throw refusal("That isn't the host. Nothing was changed.", "profile_messages_host_mismatch");
   }
@@ -126,7 +133,7 @@ export async function runProfileMessages(rest, {
   const { profileId, action, scope } = parseProfileMessagesArgs(rest);
   if (action === "off") {
     await call(backend, request, "client_link.consent.remove", { schemaVersion: 1, profileId });
-    stdout(`Agents on ${profileId} can't message your agents.\n`);
+    stdout(`No consent to messages from agents on ${profileId}.\n`);
     return 0;
   }
   if (action === "show") {
@@ -134,7 +141,7 @@ export async function runProfileMessages(rest, {
     stdout(describe(profileId, consents.find((entry) => entry.consent.profileId === profileId)));
     return 0;
   }
-  const reach = scope === "any" ? "any of your agents" : "the agents this computer introduced to it";
+  const reach = reachOf(scope);
   const { asks } = await call(backend, request, "client_link.consents", { schemaVersion: 1 });
   const body = { schemaVersion: 1, profileId, scope };
   if (asks === "presence") {
@@ -149,6 +156,6 @@ export async function runProfileMessages(rest, {
     if (refused) throw refusal(refused[1], refused[0]);
     throw error;
   }
-  stdout(`Agents on ${profileId} may now message ${reach}.\n`);
+  stdout(`Consent to messages from agents on ${profileId} for ${reach} is recorded. ${NOTHING_READS}\n`);
   return 0;
 }

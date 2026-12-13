@@ -4432,8 +4432,8 @@ async function cmdBackendSetup(command, opts) {
   return await commands[command](opts, context);
 }
 
-/** `dure profiles messages`: whether agents on a remote backend may message
- * this computer's agents (#1799). */
+/** `dure profiles messages`: the person's consent to messages from agents on
+ * a remote backend to this computer's agents (#1799). */
 async function cmdProfileMessages(rest, loadBackendProfiles) {
   const { runProfileMessages } = await import("./lib/profile-messages-command.mjs");
   const readLine = async (question) => {

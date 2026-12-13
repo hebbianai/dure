@@ -243,7 +243,8 @@ pub(crate) async fn invoke(
 
 /// Whether this backend honours `consent` now: it was given in a way this
 /// backend takes, and the profile still points where it did and pins what
-/// it did. Remote outboxes are read only under consent this backend honours.
+/// it did. The link that will read remote outboxes reads only under
+/// consent this backend honours.
 /// A backend that shows the prompt honours only consent given at its
 /// prompt: a terminal's was given while nobody was at this computer's
 /// screen, where an agent can type the host itself.
