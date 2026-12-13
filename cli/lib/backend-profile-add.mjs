@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { AppControlClientError, requestAppControl } from "./app-control-client.mjs";
+import { ensureAppRoot } from "./app-control-location.mjs";
 import { validPingResult } from "./backend-profile-preflight.mjs";
 import {
   BACKEND_PROFILES_KIND,
@@ -391,6 +392,7 @@ export async function withRegisteredSshHost(
 
   const catalogPath = resolveBackendProfilesPath({ environment });
   const root = dirname(catalogPath);
+  ensureAppRoot(root);
   const knownHosts = `${keys.join("\n")}\n`;
   const probeDirectory = mkdtempSync(join(root, ".backend-ssh-probe-"));
   try {

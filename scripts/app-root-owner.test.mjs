@@ -9,6 +9,7 @@ import {
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   realpathSync,
   rmSync,
   statSync,
@@ -16,9 +17,11 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { appRootDependency, ensureAppRoot } from "../cli/lib/app-control-location.mjs";
+import { recordingOutput } from "../cli/lib/browser-recording-output.mjs";
+import { defaultBrowserStateOutput } from "../cli/lib/browser-state-files.mjs";
 import { loadOrCreateFeedbackDeviceId } from "../cli/lib/feedback-command.mjs";
 import {
   defaultHmuxDiscoveryRoot,
@@ -80,6 +83,15 @@ describe.skipIf(!unix)("ensureAppRoot", () => {
     expect(mode(target)).toBe(0o755);
   });
 
+  it("refuses a root another account owns, and changes nothing", () => {
+    const root = openRoot();
+    const someoneElse = () => process.geteuid() + 1;
+    expect(() => ensureAppRoot(root, { geteuid: someoneElse })).toThrow(
+      expect.objectContaining({ code: "dure_root_foreign_owner" }),
+    );
+    expect(mode(root)).toBe(0o755);
+  });
+
   it("refuses a root that is not a folder", () => {
     const root = join(scratch(), ".dure");
     writeFileSync(root, "not a folder");
@@ -89,35 +101,47 @@ describe.skipIf(!unix)("ensureAppRoot", () => {
 
 describe("ensureAppRoot on Windows", () => {
   const user = { status: 0, stdout: '"desk\\\\person","S-1-5-21-1-2-3-1001"\r\n' };
+  const whoami = "C:\\Windows\\System32\\whoami.exe";
+  const icacls = "C:\\Windows\\System32\\icacls.exe";
+  const windows = (run) => ({ platform: "win32", run, systemRoot: "C:\\Windows" });
+  const granting = (calls) => (command, args) => {
+    calls.push([command, args]);
+    return command === whoami ? user : { status: 0, stdout: "" };
+  };
 
-  it("gives a root it creates a protected ACL for the owner and SYSTEM", () => {
-    const root = join(scratch(), "dure");
+  it("gives each folder it creates a protected ACL for the owner and SYSTEM before it takes its name", () => {
+    const parent = join(scratch(), "profile");
+    const root = join(parent, "dure");
     const calls = [];
-    const run = (command, args) => {
-      calls.push([command, args]);
-      return command === "whoami" ? user : { status: 0, stdout: "" };
-    };
-    expect(ensureAppRoot(root, { platform: "win32", run })).toBe("created");
+    expect(ensureAppRoot(root, windows(granting(calls)))).toBe("created");
+    const acl = ["/inheritance:r", "/grant:r", "*S-1-5-21-1-2-3-1001:(OI)(CI)F", "*S-1-5-18:(OI)(CI)F"];
     expect(calls).toEqual([
-      ["whoami", ["/user", "/fo", "csv", "/nh"]],
-      [
-        "icacls",
-        [root, "/inheritance:r", "/grant:r", "*S-1-5-21-1-2-3-1001:(OI)(CI)F", "*S-1-5-18:(OI)(CI)F"],
-      ],
+      [whoami, ["/user", "/fo", "csv", "/nh"]],
+      [icacls, [expect.stringMatching(/profile\.dure-new-[0-9a-f]{12}$/), ...acl]],
+      [whoami, ["/user", "/fo", "csv", "/nh"]],
+      [icacls, [expect.stringMatching(/dure\.dure-new-[0-9a-f]{12}$/), ...acl]],
     ]);
+    expect(readdirSync(dirname(parent))).toEqual(["profile"]);
+    expect(readdirSync(parent)).toEqual(["dure"]);
   });
 
-  it("leaves an existing root's ACL as it is, and says when it could not protect a new one", () => {
-    const existing = openRoot();
+  it("leaves no folder when it could not protect one, and tries again next time", () => {
+    const root = join(scratch(), "dure");
+    const failing = (command) => (command === whoami ? user : { status: 5, stdout: "" });
+    expect(() => ensureAppRoot(root, windows(failing))).toThrow(
+      expect.objectContaining({ code: "dure_root_protect_failed" }),
+    );
+    expect(readdirSync(dirname(root))).toEqual([]);
+    const calls = [];
+    expect(ensureAppRoot(root, windows(granting(calls)))).toBe("created");
+    expect(calls).toHaveLength(2);
+  });
+
+  it("leaves an existing root's ACL as it is", () => {
     const never = () => {
       throw new Error("not asked");
     };
-    expect(ensureAppRoot(existing, { platform: "win32", run: never })).toBe("kept");
-    const root = join(scratch(), "dure");
-    const failing = (command) => (command === "whoami" ? user : { status: 5, stdout: "" });
-    expect(() => ensureAppRoot(root, { platform: "win32", run: failing })).toThrow(
-      expect.objectContaining({ code: "dure_root_protect_failed" }),
-    );
+    expect(ensureAppRoot(openRoot(), windows(never))).toBe("kept");
   });
 });
 
@@ -127,6 +151,24 @@ describe.skipIf(!unix)("dure doctor's Dure folder row", () => {
     expect(appRootDependency({ DURE_HOME: root }).ok).toBe(true);
     ensureAppRoot(root);
     expect(appRootDependency({ DURE_HOME: root })).toMatchObject({ id: "app-root", ok: true });
+  });
+
+  it("says when another account owns the root, when it cannot be read, and that Windows is not checked", () => {
+    const root = join(scratch(), "dure");
+    ensureAppRoot(root);
+    const foreign = appRootDependency({ DURE_HOME: root }, { geteuid: () => process.geteuid() + 1 });
+    expect(foreign).toMatchObject({ ok: false, details: [{ state: "another-account" }] });
+    expect(foreign.guidance).toContain("another account on this computer owns");
+    const dangling = join(scratch(), ".dure");
+    symlinkSync(join(dangling, "..", "gone"), dangling);
+    expect(appRootDependency({ DURE_HOME: dangling })).toMatchObject({
+      ok: false,
+      details: [{ path: dangling, state: "unreadable" }],
+    });
+    expect(appRootDependency({ DURE_HOME: dangling }, { platform: "win32" })).toMatchObject({
+      ok: true,
+      details: [{ state: "not-checked" }],
+    });
   });
 
   it("says when a linked root's target is open to other accounts, and how to close it", () => {
@@ -203,6 +245,19 @@ describe.skipIf(!unix)("every CLI path that can create the root", () => {
     const notAFolder = join(scratch(), "dure");
     writeFileSync(notAFolder, "x");
     expect(() => currentOrchestrationCheckpointPath({ DURE_HOME: notAFolder }, "endpoint-1")).not.toThrow();
+  });
+
+  it("a browser recording's saved output", async () => {
+    const root = openRoot();
+    const profile = { id: "local", expected: "expected", endpoint: "endpoint" };
+    await recordingOutput(profile, "resource-1", "operation-1", "clip.webm", { DURE_HOME: root }, scratch());
+    expect(mode(root)).toBe(0o700);
+  });
+
+  it("a browser state's default output", async () => {
+    const root = openRoot();
+    await defaultBrowserStateOutput({ DURE_HOME: root }, "resource-1", false);
+    expect(mode(root)).toBe(0o700);
   });
 
   it("migrate-home, whose renamed folder keeps the legacy one's mode", () => {

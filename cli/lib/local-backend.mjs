@@ -683,8 +683,8 @@ export function resolveHmuxToolchainIdentity(environment) {
     fail("local_backend_hmux_discovery_root_invalid");
   }
   if (explicitRoot === undefined) {
+    try { ensureAppRoot(appHome(environment)); } catch (error) { fail("local_backend_root_unsafe", { cause: error }); }
     try {
-      ensureAppRoot(appHome(environment));
       mkdirSync(requestedRoot, { recursive: true, mode: 0o700 });
       assertOwnerDirectory(requestedRoot, "local_backend_hmux_discovery_root_invalid");
     } catch (error) {

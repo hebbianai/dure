@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import {
   closeSync,
   constants,
@@ -9,10 +10,12 @@ import {
   openSync,
   readFileSync,
   realpathSync,
+  renameSync,
+  rmdirSync,
   statSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, win32 } from "node:path";
 
 /** The backend profile the app on this computer publishes to. */
 export const APP_BACKEND_ID = "local";
@@ -34,23 +37,35 @@ export function appRootDirectory(environment = process.env, homeDirectory = home
  * `dure_session_runtime::application_home`. Every CLI path that can create
  * the root calls it first.
  *
- * - Missing: created owner-only (`0700`, with any missing folder above it);
- *   on Windows with a protected ACL for the owner and SYSTEM.
+ * - Missing: created owner-only, with any missing folder above it: `0700`,
+ *   or on Windows each folder with a protected ACL for the owner and SYSTEM
+ *   before it takes its name, so a step that fails leaves no folder.
  * - A folder this account owns: made `0700` through a descriptor opened
  *   without following a link. On Windows its ACL is left as it is.
  * - Owned by another account: refused (`dure_root_foreign_owner`), nothing
  *   changed.
  * - A link: left to its target (`dure doctor` says when that is open).
+ * - Not a folder: refused (`dure_root_not_a_folder`).
  *
  * Returns what it found: "created", "private", "tightened", "linked" or
  * "kept".
  */
-export function ensureAppRoot(root, { platform = process.platform, run = spawnSync } = {}) {
+export function ensureAppRoot(
+  root,
+  {
+    platform = process.platform,
+    run = spawnSync,
+    geteuid = process.geteuid,
+    systemRoot = process.env.SystemRoot,
+  } = {},
+) {
   if (!lstatOrNull(root)) {
-    mkdirSync(dirname(root), { recursive: true, mode: 0o700 });
     try {
-      mkdirSync(root, { mode: 0o700 });
-      if (platform === "win32") protectForOwner(root, run);
+      if (platform === "win32") createProtected(root, { run, systemRoot });
+      else {
+        mkdirSync(dirname(root), { recursive: true, mode: 0o700 });
+        mkdirSync(root, { mode: 0o700 });
+      }
       return "created";
     } catch (error) {
       // Another process created it first: what is there now answers.
@@ -67,7 +82,7 @@ export function ensureAppRoot(root, { platform = process.platform, run = spawnSy
   );
   try {
     const opened = fstatSync(descriptor);
-    if (opened.uid !== process.getuid()) throw appRootError("dure_root_foreign_owner", root);
+    if (opened.uid !== geteuid()) throw appRootError("dure_root_foreign_owner", root);
     if ((opened.mode & 0o777) === 0o700) return "private";
     fchmodSync(descriptor, 0o700);
     return "tightened";
@@ -77,27 +92,54 @@ export function ensureAppRoot(root, { platform = process.platform, run = spawnSy
 }
 
 /**
- * The app root as `dure doctor` reports it: ok unless other accounts on this
- * computer can open it. A link's target is what is read, since the app and
- * the CLI leave a link to it.
+ * The app root as `dure doctor` reports it: ok unless another account owns
+ * it or other accounts can open it. A link's target is what is read, since
+ * the app and the CLI leave a link to it. Windows ACLs are not read.
  */
-export function appRootDependency(environment = process.env, { platform = process.platform } = {}) {
+export function appRootDependency(
+  environment = process.env,
+  { platform = process.platform, geteuid = process.geteuid } = {},
+) {
   const root = appRootDirectory(environment);
   const base = { id: "app-root", label: "Dure folder private to this account" };
+  if (platform === "win32") {
+    return { ...base, ok: true, details: [{ path: root, state: "not-checked" }] };
+  }
   let target;
-  let mode;
+  let found;
   try {
     target = realpathSync(root);
-    mode = statSync(target).mode & 0o777;
-  } catch {
-    return { ...base, ok: true, details: [{ path: root, state: "missing" }] };
+    found = statSync(target);
+  } catch (error) {
+    if (error?.code === "ENOENT" && !lstatOrNull(root)) {
+      return { ...base, ok: true, details: [{ path: root, state: "missing" }] };
+    }
+    return {
+      ...base,
+      ok: false,
+      guidance: `${root} cannot be read (${error?.code ?? "unknown error"})`,
+      details: [{ path: root, state: "unreadable" }],
+    };
   }
-  const open = platform !== "win32" && (mode & 0o077) !== 0;
+  const mode = found.mode & 0o777;
+  const foreign = found.uid !== geteuid();
+  const open = (mode & 0o077) !== 0;
+  const quoted = `'${target.replaceAll("'", "'\\''")}'`;
+  const guidance = foreign
+    ? `another account on this computer owns ${target}; point DURE_HOME at a folder you own`
+    : open
+      ? `other accounts on this computer can open ${target}; run: chmod 700 ${quoted}`
+      : undefined;
   return {
     ...base,
-    ok: !open,
-    ...(open ? { guidance: `other accounts on this computer can open ${target}; run: chmod 700 '${target.replaceAll("'", "'\\''")}'` } : {}),
-    details: [{ path: root, target, mode: mode.toString(8), state: open ? "open" : "private" }],
+    ok: guidance === undefined,
+    ...(guidance ? { guidance } : {}),
+    details: [{
+      path: root,
+      target,
+      mode: mode.toString(8),
+      state: foreign ? "another-account" : open ? "open" : "private",
+    }],
   };
 }
 
@@ -115,16 +157,42 @@ function appRootError(code, root) {
 }
 
 /**
- * A protected ACL on a folder Dure created on Windows: the owner and SYSTEM,
- * nothing inherited, as Hmux creates its own state.
+ * Create `folder` on Windows, and any missing folder above it, each with a
+ * protected ACL (the owner and SYSTEM, nothing inherited, as Hmux creates its
+ * own state) set under a temporary name before it is renamed into place. A
+ * step that fails removes the empty temporary folder, so no folder is left
+ * with the ACL it inherited.
  */
-function protectForOwner(folder, run) {
+function createProtected(folder, options) {
+  const parent = dirname(folder);
+  if (parent !== folder && !lstatOrNull(parent)) {
+    try {
+      createProtected(parent, options);
+    } catch (error) {
+      if (error?.code !== "EEXIST") throw error;
+    }
+  }
+  const staged = `${folder}.dure-new-${randomBytes(6).toString("hex")}`;
+  mkdirSync(staged);
+  try {
+    protectForOwner(staged, options);
+    renameSync(staged, folder);
+  } catch (error) {
+    rmdirSync(staged);
+    if (lstatOrNull(folder)) throw appRootError("EEXIST", folder);
+    throw error;
+  }
+}
+
+/** Give `folder` a protected ACL for this account and SYSTEM. */
+function protectForOwner(folder, { run, systemRoot }) {
+  const system32 = win32.join(systemRoot || "C:\\Windows", "System32");
   const options = { encoding: "utf8", windowsHide: true };
-  const user = run("whoami", ["/user", "/fo", "csv", "/nh"], options);
+  const user = run(win32.join(system32, "whoami.exe"), ["/user", "/fo", "csv", "/nh"], options);
   const sid = /"(S-1-[0-9-]+)"/.exec(user.stdout ?? "")?.[1];
   if (user.status !== 0 || !sid) throw appRootError("dure_root_protect_failed", folder);
   const granted = run(
-    "icacls",
+    win32.join(system32, "icacls.exe"),
     [folder, "/inheritance:r", "/grant:r", `*${sid}:(OI)(CI)F`, "*S-1-5-18:(OI)(CI)F"],
     options,
   );

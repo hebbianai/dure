@@ -175,6 +175,9 @@ export function installSkill({
 	bundleDir = DEFAULT_BUNDLE_DIR,
 	createProviderHome = false,
 }) {
+	// The receipt goes in the Dure folder: a folder that cannot be kept
+	// private stops the install before it writes anything.
+	ensureAppRoot(appRootDirectory(environment));
 	const providerHome = providerHomePath(home, provider);
 	if (!existsSync(providerHome)) {
 		if (!createProviderHome) {
