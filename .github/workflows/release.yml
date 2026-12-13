@@ -217,7 +217,8 @@ jobs:
       # hosted VM has no global pnpm, only Corepack.
       - name: Enable the pinned package manager
         if: runner.environment == 'github-hosted'
-        run: corepack enable
+        # A release of a commit from before this script only enables it.
+        run: node scripts/ci-prepare-pnpm.mjs || corepack enable
       - name: Lease isolated verification target
         env:
           CARGO_TARGET_DIR: ""
@@ -411,7 +412,7 @@ jobs:
       # hosted VM has no global pnpm, only Corepack.
       - name: Enable the pinned package manager
         if: runner.environment == 'github-hosted'
-        run: corepack enable
+        run: node ../scripts/ci-prepare-pnpm.mjs
       - name: Install pinned dependencies
         run: corepack pnpm install --frozen-lockfile
       # A disposable hosted runner has no signing identity: import it into a
@@ -579,6 +580,9 @@ jobs:
       - name: Refresh the release host lease
         if: runner.environment != 'github-hosted'
         run: node ../scripts/release-host-lease.mjs hold --ttl-minutes 75
+      - name: Enable the pinned package manager
+        if: runner.environment == 'github-hosted'
+        run: node ../scripts/ci-prepare-pnpm.mjs
       - name: Install the pinned Tauri CLI
         run: corepack pnpm install --frozen-lockfile --ignore-scripts
       # The self-hosted signing host's download speed swings from 77 KB/s to
