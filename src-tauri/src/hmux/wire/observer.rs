@@ -116,6 +116,9 @@ pub struct ObserverApprovalRequest {
     pub choices: Vec<hmux_client::AgentApprovalChoice>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dialog_name: Option<String>,
+    /// The tool name and the summary say the whole request.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub whole: bool,
 }
 
 impl fmt::Debug for ObserverApprovalRequest {
@@ -224,6 +227,7 @@ pub(crate) fn project_agent_runtime_state(
                 summary: request.summary,
                 choices: request.choices,
                 dialog_name: request.dialog_name,
+                whole: request.whole,
             })
         }),
         held_prompts: state.held_prompts.map(|held| ObserverHeldPrompts {

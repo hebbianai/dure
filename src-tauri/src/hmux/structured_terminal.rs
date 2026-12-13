@@ -421,6 +421,19 @@ pub(crate) fn hmux_structured_terminal_upstream(
         .structured_terminal_upstream(&observer_id, record)
 }
 
+/// Says whether the person works in another pane, which paces this one's
+/// frames. A retired observer is no error: its pane is being replaced.
+#[tauri::command]
+pub(crate) fn hmux_structured_terminal_set_background(
+    state: State<'_, AppState>,
+    observer_id: String,
+    background: bool,
+) -> Result<(), String> {
+    state
+        .hmux
+        .set_structured_terminal_background(&observer_id, background)
+}
+
 pub(super) struct StructuredTerminalTask {
     observer_id: String,
     pane_attachment: PaneAttachmentIdentity,
@@ -968,7 +981,7 @@ impl HmuxManager {
             let initial = surface.current_frame().clone();
             let departure = surface.detach_handle();
             let selected_capabilities = surface.selected_capabilities().to_vec();
-            let initial_records = encode_initial_records(&surface, delivery, |identity| {
+            let initial_records = encode_initial_records(&surface, &delivery, |identity| {
                 observe_structured_provider_conversation_identity(
                     generation_proof.as_ref(),
                     identity,
@@ -1185,6 +1198,7 @@ impl HmuxManager {
                         .flatten()
                 })
                 .ok_or_else(|| "structured terminal connection is not attached".to_string())?;
+            task.pull.delivery.expect_answer();
             (
                 slot.clone(),
                 task.pull.clone(),
@@ -1196,6 +1210,26 @@ impl HmuxManager {
             return Err(error);
         }
         Ok("queued".to_string())
+    }
+
+    fn set_structured_terminal_background(
+        &self,
+        observer_id: &str,
+        background: bool,
+    ) -> Result<(), String> {
+        validate_identifier("observer id", observer_id)?;
+        let entries = self
+            .structured_terminals
+            .lock()
+            .map_err(|_| "Hmux structured terminal registry poisoned".to_string())?;
+        if let Some(task) = entries
+            .values()
+            .find(|entry| entry.observer_id() == observer_id)
+            .and_then(StructuredTerminalEntry::attached)
+        {
+            task.pull.delivery.set_background(background);
+        }
+        Ok(())
     }
 
     pub(super) fn has_live_structured_terminal_generation(
@@ -1806,7 +1840,7 @@ mod tests {
             stop,
             ended: Arc::new(AtomicBool::new(false)),
             conversation_generation: None,
-            delivery: StructuredTerminalDelivery::Viewport,
+            delivery: RequestedTerminalSurfaceAccess::Writer.delivery(),
         }
     }
 

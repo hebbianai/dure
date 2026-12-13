@@ -324,6 +324,7 @@ fn permission_request(object: &Map<String, Value>) -> HookState {
             tool_name: prompt.tool_name,
             summary: prompt.summary,
             choices: vec![AgentApprovalChoice::Approve, AgentApprovalChoice::Deny],
+            whole: prompt.whole,
             dialog: prompt.dialog,
             dialog_name: None,
         })

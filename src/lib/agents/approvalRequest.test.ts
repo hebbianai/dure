@@ -28,6 +28,7 @@ describe("parseAgentApprovalRequest", () => {
 				summary: "cargo test\n  --all",
 				choices: ["approve", "approve_always", "deny"],
 				dialogName: "approve Bash: cargo test --all",
+				whole: true,
 			},
 			{
 				toolName: "Read",
@@ -67,6 +68,26 @@ describe("parseAgentApprovalRequest", () => {
 				choices: ["approve", "deny"],
 			})?.summary,
 		).toBe("rm fdp.txt");
+	});
+
+	it("is the whole request only when its reporter says so and nothing was taken out", () => {
+		for (const [toolName, summary, whole] of [
+			["Write", "/tmp/a", undefined],
+			["Write", "/tmp/a", false],
+			["Write", "/tmp/a", "yes"],
+			["Bash", "rm \u202efdp.txt", true],
+			["Bash", "\u200b", true],
+			["Ba\u200bsh", "ls", true],
+		]) {
+			expect(
+				parseAgentApprovalRequest({
+					toolName,
+					summary,
+					choices: ["approve", "deny"],
+					whole,
+				}),
+			).not.toHaveProperty("whole");
+		}
 	});
 
 	it("leaves anything malformed absent instead of failing the state", () => {

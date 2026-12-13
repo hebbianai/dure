@@ -1042,6 +1042,8 @@ fn revocation_host(
         key_path: current
             .map(|host| host.key_path.clone())
             .unwrap_or_else(|| record.key_path.clone()),
+        // Revoking is fenced by the recorded pin, not by where the alias leads.
+        known_hosts_name: None,
         target,
     }
 }

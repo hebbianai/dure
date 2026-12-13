@@ -2189,6 +2189,7 @@ mod tests {
                     crate::AgentApprovalChoice::Approve,
                     crate::AgentApprovalChoice::Deny,
                 ],
+                whole: false,
                 dialog: None,
                 dialog_name: None,
             })),
@@ -3178,6 +3179,7 @@ mod tests {
                 AgentApprovalChoice::ApproveAlways,
                 AgentApprovalChoice::Deny,
             ],
+            whole: true,
             dialog: Some(AgentApprovalDialog {
                 name: "approve Bash: cargo test --all".into(),
                 drawing: Some(Box::new(AgentApprovalDialogDrawing {
@@ -3193,11 +3195,14 @@ mod tests {
             }),
             dialog_name: Some("approve Bash: cargo test --all".into()),
         };
-        // A peer that predates the dialog sends none and ignores this one.
+        // A peer that predates the dialog and `whole` sends neither and ignores
+        // both, and one that cannot say the request is whole says nothing of it.
         let older = serde_json::from_str::<AgentApprovalRequest>(
             r#"{"tool_name":"Bash","choices":["approve","deny"],"later":1}"#,
         )
         .unwrap();
+        assert!(!older.whole);
+        assert!(!serde_json::to_string(&older).unwrap().contains("whole"));
         assert_eq!((older.dialog, older.dialog_name), (None, None));
         let codec = FrameCodec::new(FrameLimits::default());
         let valid = AgentStateReport {

@@ -37,6 +37,7 @@ import {
 	type RepositoryQuickAddTarget,
 } from "@/lib/spaces/repositoryQuickAdd";
 import { repositoryQuickAgentPolicy } from "@/lib/spaces/repositoryQuickAgentLaunch";
+import { sshFailureText } from "@/lib/ssh/sshHostRefusal";
 import { showErrorToast } from "@/lib/toast";
 import { openAgentPanel, withDesktopDockview } from "@/lib/workspace/dock";
 import { openTerminal } from "@/lib/workspace/dock/terminalOpen";
@@ -234,7 +235,7 @@ export function useRepositoryQuickAdd(
 					throw cause;
 				}
 			} catch (cause) {
-				const message = t("spaces.repository.startFailed", { e: String(cause) });
+				const message = t("spaces.repository.startFailed", { e: await sshFailureText(cause) });
 				if (paneId) showErrorToast(message, { paneId });
 				else showErrorToast(message);
 			}

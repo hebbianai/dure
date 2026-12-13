@@ -443,6 +443,10 @@ fn ancestor_ambiguity_isolated_to_the_exact_target_after_coverage() {
 
 #[test]
 fn successor_admission_refuses_the_129th_identity_before_allocator() {
+    assert_eq!(
+        max_successor_chain_identities(),
+        MAX_MANAGED_CREATE_CHAIN_STOP_IDENTITIES
+    );
     let root = secure_root();
     let workspace_id = "workspace-successor-admission-bound";
     let digest = request_digest(1);

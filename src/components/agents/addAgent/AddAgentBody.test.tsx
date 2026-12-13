@@ -524,6 +524,16 @@ afterEach(() => {
 	cleanup();
 });
 
+/** Picks from the existing worktrees once they have loaded: the list is shown
+ *  disabled before, and opens nothing. */
+async function chooseExistingWorktreePath(path: string) {
+	const selector = await screen.findByRole<HTMLButtonElement>("combobox", {
+		name: "기존 워크트리",
+	});
+	await waitFor(() => expect(selector.disabled).toBe(false));
+	chooseSelectValue(selector, path);
+}
+
 describe("location", () => {
 	it("recovers a stale repository flag and displays the worktree controls for the same selected project", async () => {
 		useStore.setState({ projects: [{ ...repo, isRepo: false }] });
@@ -1324,10 +1334,7 @@ describe("기존 linked worktree", () => {
 		});
 		renderBody();
 		fireEvent.click(await screen.findByRole("radio", { name: "기존 워크트리" }));
-		const selector = await screen.findByRole("combobox", {
-			name: "기존 워크트리",
-		});
-		chooseSelectValue(selector, existingWorktreeRef.canonicalPath);
+		await chooseExistingWorktreePath(existingWorktreeRef.canonicalPath);
 		fireEvent.click(screen.getByRole("button", { name: "다시 확인" }));
 
 		await waitFor(() =>
@@ -1366,7 +1373,7 @@ describe("기존 linked worktree", () => {
 
 		renderBody();
 		fireEvent.click(await screen.findByRole("radio", { name: "기존 워크트리" }));
-		chooseSelectValue(await screen.findByRole("combobox", { name: "기존 워크트리" }), existingWorktreeRef.canonicalPath);
+		await chooseExistingWorktreePath(existingWorktreeRef.canonicalPath);
 		fireEvent.click(screen.getByRole("button", { name: "다시 확인" }));
 
 		const recover = await screen.findByRole("button", {
@@ -1391,10 +1398,7 @@ describe("기존 linked worktree", () => {
 		expect((fresh as HTMLInputElement).checked).toBe(true);
 		fireEvent.click(screen.getByRole("radio", { name: "기존 워크트리" }));
 
-		const selector = await screen.findByRole("combobox", {
-			name: "기존 워크트리",
-		});
-		chooseSelectValue(selector, existingWorktreeRef.canonicalPath);
+		await chooseExistingWorktreePath(existingWorktreeRef.canonicalPath);
 		await waitForSubmitEnabled();
 
 		fireEvent.click(submitButton());
@@ -1453,7 +1457,7 @@ describe("기존 linked worktree", () => {
 		});
 		renderBody();
 		fireEvent.click(await screen.findByRole("radio", { name: "기존 워크트리" }));
-		chooseSelectValue(await screen.findByRole("combobox", { name: "기존 워크트리" }), existingWorktreeRef.canonicalPath);
+		await chooseExistingWorktreePath(existingWorktreeRef.canonicalPath);
 
 		await waitForSubmitEnabled();
 		fireEvent.click(submitButton());
@@ -1469,7 +1473,7 @@ describe("기존 linked worktree", () => {
 	it("does not run checkout setup over existing work", async () => {
 		renderBody();
 		fireEvent.click(await screen.findByRole("radio", { name: "기존 워크트리" }));
-		chooseSelectValue(await screen.findByRole("combobox", { name: "기존 워크트리" }), existingWorktreeRef.canonicalPath);
+		await chooseExistingWorktreePath(existingWorktreeRef.canonicalPath);
 		await waitForSubmitEnabled();
 
 		fireEvent.click(submitButton());
@@ -1490,7 +1494,7 @@ describe("기존 linked worktree", () => {
 		});
 		renderBody();
 		fireEvent.click(await screen.findByRole("radio", { name: "기존 워크트리" }));
-		chooseSelectValue(await screen.findByRole("combobox", { name: "기존 워크트리" }), existingWorktreeRef.canonicalPath);
+		await chooseExistingWorktreePath(existingWorktreeRef.canonicalPath);
 		await waitForSubmitEnabled();
 
 		fireEvent.click(submitButton());

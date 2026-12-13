@@ -86,6 +86,7 @@ fn asking(attention_id: &str) -> WatchedApproval {
                 summary: Some("ls -la".into()),
                 choices: vec!["approve".into(), "deny".into()],
                 dialog_name: Some("approve Bash: ls -la".into()),
+                whole: true,
             },
         },
     }
@@ -185,6 +186,7 @@ fn the_catalog_serves_what_the_watch_read_on_that_sessions_row_alone() {
                         "summary": "ls -la",
                         "choices": ["approve", "deny"],
                         "dialogName": "approve Bash: ls -la",
+                        "whole": true,
                     },
                 },
             }),
@@ -281,16 +283,19 @@ fn the_newest_read_512_are_held() {
 
 /// The approval is what the desktop publishes of the Host's request: the
 /// characters that only format text are dropped, so no request reads as
-/// another, and a summary with nothing left is none.
+/// another, and a summary with nothing left is none. Dropping any, it no longer
+/// says the whole request.
 #[test]
 fn the_approval_is_what_the_desktop_publishes() {
-    let request = |summary: &str| AgentApprovalRequest {
-        tool_name: "Ba\u{200B}sh".into(),
+    let asks = |tool_name: &str, summary: &str| AgentApprovalRequest {
+        tool_name: tool_name.into(),
         summary: summary.into(),
         choices: vec![AgentApprovalChoice::Approve, AgentApprovalChoice::Deny],
         dialog: None,
         dialog_name: Some("approve Bash: x".into()),
+        whole: true,
     };
+    let request = |summary: &str| asks("Ba\u{200B}sh", summary);
     let shown = approval("attention-1", &request("rm -rf\u{202E}gpj.exe\n\tbuild"));
     assert_eq!(
         shown,
@@ -301,9 +306,25 @@ fn the_approval_is_what_the_desktop_publishes() {
                 summary: Some("rm -rfgpj.exe\n\tbuild".into()),
                 choices: vec!["approve".into(), "deny".into()],
                 dialog_name: Some("approve Bash: x".into()),
+                whole: false,
             },
         }
     );
+    for (tool_name, summary, whole) in [
+        ("Bash", "rm -rf build\n\tls", true),
+        ("Bash", "", true),
+        ("Bash", "rm -rf\u{202E}gpj.exe", false),
+        ("Bash", "\u{FEFF}", false),
+        ("Ba\u{200B}sh", "ls", false),
+    ] {
+        let shown = approval("attention-1", &asks(tool_name, summary));
+        assert_eq!(shown.request.whole, whole, "{tool_name:?} {summary:?}");
+    }
+    let partial = AgentApprovalRequest {
+        whole: false,
+        ..asks("Write", "/tmp/a")
+    };
+    assert!(!approval("attention-1", &partial).request.whole);
     // Without its dialog on the terminal, no choice can be given.
     let elsewhere = AgentApprovalRequest {
         dialog_name: None,

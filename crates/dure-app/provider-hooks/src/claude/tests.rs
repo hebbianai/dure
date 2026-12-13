@@ -387,6 +387,7 @@ fn a_permission_prompt_carries_its_command_and_offered_answers() {
     let request = report.approval_request.expect("the prompt's content");
     assert_eq!(request.tool_name, "Bash");
     assert_eq!(request.summary, "cargo test -p dure");
+    assert!(request.whole);
     // What Claude would stop asking about is wider than this request.
     assert_eq!(request.choices, vec![Approve, Deny]);
     assert_eq!(
@@ -402,6 +403,7 @@ fn a_permission_prompt_carries_its_command_and_offered_answers() {
     .approval_request
     .unwrap();
     assert_eq!(request.summary, "/tmp/fixture.txt");
+    assert!(!request.whole);
     assert_eq!(request.choices, vec![Approve, Deny]);
 }
 

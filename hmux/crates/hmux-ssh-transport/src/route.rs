@@ -53,7 +53,7 @@ pub use presented::Place;
 use proxy::PendingProxy;
 #[cfg(unix)]
 pub use proxy::{ProxyStream, RouteProcess};
-pub use resolve::JumpHost;
+pub use resolve::{JumpHost, PrintedConfig};
 #[cfg(not(unix))]
 use unsupported::PendingProxy;
 #[cfg(not(unix))]
@@ -276,7 +276,7 @@ impl Destination {
     /// it no address and no proxy, as it gives one that was removed.
     #[must_use]
     pub fn is_own_name(&self, alias: &str) -> bool {
-        self.proxy.is_none() && self.configured.host.eq_ignore_ascii_case(alias)
+        self.arrival().is_own_name(alias)
     }
 
     /// Refuses an alias the configuration no longer defines, for a Host saved
@@ -284,20 +284,14 @@ impl Destination {
     /// a host name, and whoever answers to it would be offered the Host's
     /// credentials.
     pub fn require_defined(&self, alias: &str, saved_host: &str) -> Result<(), SshTransportError> {
-        if self.is_own_name(alias) && !saved_host.eq_ignore_ascii_case(alias) {
-            return Err(SshTransportError::AliasLost {
-                alias: alias.to_string(),
-                saved_host: saved_host.to_string(),
-            });
-        }
-        Ok(())
+        self.arrival().require_defined(alias, saved_host)
     }
 
     /// Whether the configuration leads to the address and account `saved`
     /// names, and knows the machine there by the same name.
     #[must_use]
     pub fn is_where_saved(&self, saved: SavedHost<'_>) -> bool {
-        self.is_at_saved_address(saved) && self.known_as == saved.name()
+        self.arrival().is_where_saved(saved)
     }
 
     /// Where `alias`, which this was resolved for, leads.
@@ -306,12 +300,13 @@ impl Destination {
         Place::new(alias, &self.user, &self.configured, self.known_as.clone())
     }
 
-    fn is_at_saved_address(&self, saved: SavedHost<'_>) -> bool {
-        self.configured
-            .host
-            .eq_ignore_ascii_case(&saved.endpoint.host)
-            && self.configured.port == saved.endpoint.port
-            && self.user == saved.user
+    fn arrival(&self) -> Arrival<'_> {
+        Arrival {
+            user: &self.user,
+            configured: &self.configured,
+            known_as: &self.known_as,
+            proxied: self.proxy.is_some(),
+        }
     }
 
     /// Refuses a lost alias, and any place but the one `saved` names when the
@@ -330,21 +325,7 @@ impl Destination {
     /// Saving the Host again accepts it.
     #[must_use]
     pub fn moved(&self, alias: &str, saved: SavedHost<'_>) -> SshTransportError {
-        // Where the address is the same, only the name tells the two apart.
-        let same_address = self.is_at_saved_address(saved);
-        let shown = |user: &str, endpoint: &SshEndpoint, name: &str| {
-            let place = format!("{user} at {}, port {}", endpoint.host, endpoint.port);
-            if same_address {
-                format!("{place}, known as {name}")
-            } else {
-                place
-            }
-        };
-        SshTransportError::AliasMoved {
-            alias: alias.to_string(),
-            now: shown(&self.user, &self.configured, &self.known_as),
-            saved: shown(saved.user, saved.endpoint, &saved.name()),
-        }
+        self.arrival().moved(alias, saved)
     }
 
     /// The proxy the route goes through, as `ProxyJump bastion` or
@@ -371,6 +352,65 @@ impl Destination {
     /// the caller dials `endpoint` itself.
     pub fn open(&mut self) -> Result<Option<ProxyStream>, SshTransportError> {
         self.proxy.take().map(PendingProxy::start).transpose()
+    }
+}
+
+/// Where a connection logs in, as it is compared with where a Host was
+/// saved: the account, the address the configuration gives, and the
+/// known_hosts name of the machine there. A [`Destination`] and a
+/// [`PrintedConfig`] are both compared through this one rule.
+#[derive(Clone, Copy)]
+struct Arrival<'a> {
+    user: &'a str,
+    configured: &'a SshEndpoint,
+    known_as: &'a str,
+    /// Whether the route goes through a `ProxyJump` or `ProxyCommand`.
+    proxied: bool,
+}
+
+impl Arrival<'_> {
+    fn is_own_name(self, alias: &str) -> bool {
+        !self.proxied && self.configured.host.eq_ignore_ascii_case(alias)
+    }
+
+    fn require_defined(self, alias: &str, saved_host: &str) -> Result<(), SshTransportError> {
+        if self.is_own_name(alias) && !saved_host.eq_ignore_ascii_case(alias) {
+            return Err(SshTransportError::AliasLost {
+                alias: alias.to_string(),
+                saved_host: saved_host.to_string(),
+            });
+        }
+        Ok(())
+    }
+
+    fn is_where_saved(self, saved: SavedHost<'_>) -> bool {
+        self.is_at_saved_address(saved) && self.known_as == saved.name()
+    }
+
+    fn is_at_saved_address(self, saved: SavedHost<'_>) -> bool {
+        self.configured
+            .host
+            .eq_ignore_ascii_case(&saved.endpoint.host)
+            && self.configured.port == saved.endpoint.port
+            && self.user == saved.user
+    }
+
+    fn moved(self, alias: &str, saved: SavedHost<'_>) -> SshTransportError {
+        // Where the address is the same, only the name tells the two apart.
+        let same_address = self.is_at_saved_address(saved);
+        let shown = |user: &str, endpoint: &SshEndpoint, name: &str| {
+            let place = format!("{user} at {}, port {}", endpoint.host, endpoint.port);
+            if same_address {
+                format!("{place}, known as {name}")
+            } else {
+                place
+            }
+        };
+        SshTransportError::AliasMoved {
+            alias: alias.to_string(),
+            now: shown(self.user, self.configured, self.known_as),
+            saved: shown(saved.user, saved.endpoint, &saved.name()),
+        }
     }
 }
 

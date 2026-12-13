@@ -137,6 +137,7 @@ fn approval_event(sequence: u64, command: u64) -> AgentStateReportObservation {
         tool_name: "Bash".into(),
         summary: format!("command {command}"),
         choices: vec![AgentApprovalChoice::Approve, AgentApprovalChoice::Deny],
+        whole: true,
         dialog: Some(AgentApprovalDialog {
             name: format!("approve Bash: command {command}"),
             drawing: Some(Box::new(AgentApprovalDialogDrawing {

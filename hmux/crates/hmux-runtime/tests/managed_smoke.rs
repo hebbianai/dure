@@ -5198,6 +5198,7 @@ fn awaiting_approval(name: &str) -> (UnixAgentPromptFixture, String) {
                 hmux_client::AgentApprovalChoice::Approve,
                 hmux_client::AgentApprovalChoice::Deny,
             ],
+            whole: true,
             dialog: Some(hmux_client::AgentApprovalDialog {
                 name: "approve Bash: ls".into(),
                 drawing: Some(Box::new(hmux_client::AgentApprovalDialogDrawing {

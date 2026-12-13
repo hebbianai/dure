@@ -25,9 +25,9 @@ use hmux_host::provider_epoch::{ExitTombstone, ProviderExitKind};
 use hmux_runtime_contract::{
     MANAGED_CREATE_ADVANCE_BROKER_SUBCOMMAND, MANAGED_CREATE_BROKER_SUBCOMMAND,
     MANAGED_CREATE_RECONCILE_BROKER_SUBCOMMAND, MANAGED_CREATE_SUCCESSOR_DIGEST_CONFLICT_CODE,
-    MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER, MAX_MANAGED_CREATE_CHAIN_STOP_IDENTITIES,
-    ManagedCreateAdvanceBrokerResponse, ManagedCreateAdvanceRequest, ManagedCreateOutcome,
-    ManagedRehostRecipe, TerminalDefaultColors, read_json_frame, write_json_frame,
+    MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER, ManagedCreateAdvanceBrokerResponse,
+    ManagedCreateAdvanceRequest, ManagedCreateOutcome, ManagedRehostRecipe, TerminalDefaultColors,
+    read_json_frame, write_json_frame,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -47,6 +47,8 @@ mod checkpointed_retry;
 use checkpointed_retry::CheckpointedRetryFixture;
 #[path = "managed_create_reconcile/exact_close.rs"]
 mod exact_close;
+#[path = "managed_create_reconcile/host_exit_before_ready.rs"]
+mod host_exit_before_ready;
 #[path = "managed_create_reconcile/prepared_request.rs"]
 mod prepared_request;
 #[path = "managed_create_reconcile/refused_source_stop.rs"]
@@ -234,6 +236,34 @@ fn run_definite_pre_spawn_failure(
     response
 }
 
+/// One advance or replacement through the broker with test-only environment;
+/// no response when the broker was cut before it answered.
+fn run_advance_broker(
+    discovery_root: &std::path::Path,
+    cwd: &std::path::Path,
+    request: &ManagedCreateAdvanceRequest,
+    environment: &[(&str, &std::ffi::OsStr)],
+) -> (
+    std::process::ExitStatus,
+    Option<ManagedCreateAdvanceBrokerResponse>,
+) {
+    let mut broker = Command::new(env!("CARGO_BIN_EXE_hmux-runtime"))
+        .arg("--no-autostart")
+        .arg(MANAGED_CREATE_ADVANCE_BROKER_SUBCOMMAND)
+        .current_dir(cwd)
+        .env(hmux_client::DISCOVERY_ROOT_ENV, discovery_root)
+        .env_remove("HMUX_BROKER_TIMING_REQUEST")
+        .envs(environment.iter().copied())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    write_json_frame(broker.stdin.as_mut().unwrap(), request).unwrap();
+    drop(broker.stdin.take());
+    let response = read_json_frame(broker.stdout.as_mut().unwrap()).ok();
+    (broker.wait().unwrap(), response)
+}
+
 fn run_managed_create_advance(
     discovery_root: &std::path::Path,
     cwd: &std::path::Path,
@@ -243,39 +273,21 @@ fn run_managed_create_advance(
     std::process::ExitStatus,
     Option<ManagedCreateAdvanceBrokerResponse>,
 ) {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_hmux-runtime"));
-    command
-        .arg("--no-autostart")
-        .arg(MANAGED_CREATE_ADVANCE_BROKER_SUBCOMMAND)
-        .current_dir(cwd)
-        .env(hmux_client::DISCOVERY_ROOT_ENV, discovery_root)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped());
-    if let Some(fault) = fault {
-        match fault.strip_prefix("managed_stop:") {
-            Some(stop_fault) => {
-                command.env("HMUX_TEST_MANAGED_STOP_FAULT", stop_fault);
-            }
-            None => match fault.strip_prefix("managed_create:") {
-                Some(create_fault) => {
-                    command.env("HMUX_TEST_MANAGED_CREATE_FAULT", create_fault);
-                }
-                None => {
-                    command.env("HMUX_TEST_MANAGED_CREATE_ADVANCE_FAULT", fault);
-                }
-            },
+    let fault = fault.map(|fault| {
+        if let Some(stop) = fault.strip_prefix("managed_stop:") {
+            ("HMUX_TEST_MANAGED_STOP_FAULT", stop.as_ref())
+        } else if let Some(create) = fault.strip_prefix("managed_create:") {
+            ("HMUX_TEST_MANAGED_CREATE_FAULT", create.as_ref())
+        } else {
+            ("HMUX_TEST_MANAGED_CREATE_ADVANCE_FAULT", fault.as_ref())
         }
-    }
-    let mut child = command.spawn().unwrap();
-    write_json_frame(
-        child.stdin.as_mut().unwrap(),
+    });
+    run_advance_broker(
+        discovery_root,
+        cwd,
         &ManagedCreateAdvanceRequest::new(request.clone()).unwrap(),
+        fault.as_slice(),
     )
-    .unwrap();
-    drop(child.stdin.take());
-    let response = read_json_frame(child.stdout.as_mut().unwrap()).ok();
-    let status = child.wait().unwrap();
-    (status, response)
 }
 
 fn successor_edges(discovery_root: &std::path::Path) -> Vec<serde_json::Value> {
@@ -2376,8 +2388,23 @@ fn chain_stop_from_successor_completes_ancestor_stop_journal() {
     );
 }
 
+/// The ledger re-reads the complete chain for each identity it adds, so this
+/// lowers the bound to a short chain. The ledger's own tests hold it at the 128
+/// identities of the wire format.
 #[test]
 fn chain_capacity_preflight_preserves_the_live_tail_provider() {
+    const CHAIN_LIMIT: usize = 4;
+    let advance_at_the_limit = |discovery_root, cwd, request: &ManagedCreateRequest| {
+        run_advance_broker(
+            discovery_root,
+            cwd,
+            &ManagedCreateAdvanceRequest::new(request.clone()).unwrap(),
+            &[(
+                "HMUX_TEST_MANAGED_CREATE_CHAIN_LIMIT",
+                CHAIN_LIMIT.to_string().as_ref(),
+            )],
+        )
+    };
     let state = tempfile::tempdir().unwrap();
     let discovery_root = state.path().join("discovery");
     fs::create_dir(&discovery_root).unwrap();
@@ -2385,7 +2412,7 @@ fn chain_capacity_preflight_preserves_the_live_tail_provider() {
     let cwd = std::env::current_dir().unwrap().canonicalize().unwrap();
     fs::write(state.path().join("hold-open"), b"1").unwrap();
     let workspace_id = "capacity-preflight-workspace";
-    let tail_index = MAX_MANAGED_CREATE_CHAIN_STOP_IDENTITIES - 1;
+    let tail_index = CHAIN_LIMIT - 1;
     let tail_request = ManagedCreateRequest::new(
         format!("capacity-create-{tail_index}"),
         format!("capacity-session-{tail_index}"),
@@ -2501,16 +2528,19 @@ fn chain_capacity_preflight_preserves_the_live_tail_provider() {
         ));
     }
 
-    let runtime = std::path::Path::new(env!("CARGO_BIN_EXE_hmux-runtime"));
-    let creator = ManagedSessionCreator::new(runtime).with_discovery_root(&discovery_root);
-    let advanced = creator
-        .create_or_reconcile_and_advance(requests[0].clone())
-        .unwrap();
-    let ManagedCreateAdvanceResolution::Advanced(receipt) = advanced else {
-        panic!("the prepared chain must advance to its live tail")
+    let (status, response) = advance_at_the_limit(&discovery_root, &cwd, &requests[0]);
+    assert!(status.success());
+    let Some(ManagedCreateAdvanceBrokerResponse::Advanced(receipt)) = response else {
+        panic!("the prepared chain must advance to its live tail: {response:?}")
     };
-    assert_eq!(receipt.receipt().session_id(), tail_request.session_id());
-    let provider_process = receipt.session().descriptor().provider_process.clone();
+    assert_eq!(receipt.session_id(), tail_request.session_id());
+    let provider_process = LocalSessionCatalog::new(&discovery_root)
+        .find(&SessionSelector::new(
+            tail_request.session_id(),
+            Some(workspace_id.into()),
+        ))
+        .unwrap()
+        .provider_process;
     assert_eq!(
         probe_local_process_generation(&provider_process).unwrap(),
         LocalProcessGenerationStatus::Live,
@@ -2536,15 +2566,15 @@ fn chain_capacity_preflight_preserves_the_live_tail_provider() {
         .unwrap(),
     )
     .unwrap();
-    let (status, response) = run_managed_create_advance(&discovery_root, &cwd, &changed_tail, None);
+    let (status, response) = advance_at_the_limit(&discovery_root, &cwd, &changed_tail);
     assert!(status.success());
     let Some(ManagedCreateAdvanceBrokerResponse::AuthorityUnavailable(authority)) = response else {
-        panic!("the 129th identity must return bounded authority refusal")
+        panic!("an identity past the limit must return bounded authority refusal: {response:?}")
     };
     assert!(
         authority
             .message
-            .contains("successor would exceed 128 identities")
+            .contains(&format!("successor would exceed {CHAIN_LIMIT} identities"))
     );
     assert_eq!(
         probe_local_process_generation(&provider_process).unwrap(),
@@ -2573,7 +2603,10 @@ fn chain_capacity_preflight_preserves_the_live_tail_provider() {
         .retarget_identity("capacity-overflow-create", &overflow_session_id)
         .unwrap();
     fs::write(state.path().join("hold-open"), b"1").unwrap();
-    let overflow = creator.create(overflow_request.clone()).unwrap();
+    let overflow = ManagedSessionCreator::new(env!("CARGO_BIN_EXE_hmux-runtime"))
+        .with_discovery_root(&discovery_root)
+        .create(overflow_request.clone())
+        .unwrap();
     let overflow_process = overflow.session().descriptor().provider_process.clone();
     inject_existing_v3_edge_without_capacity_check(
         &discovery_root,
@@ -2581,10 +2614,12 @@ fn chain_capacity_preflight_preserves_the_live_tail_provider() {
         &overflow_request,
     );
 
-    let (status, response) = run_managed_create_advance(&discovery_root, &cwd, &requests[0], None);
+    let (status, response) = advance_at_the_limit(&discovery_root, &cwd, &requests[0]);
     assert!(status.success());
     let Some(ManagedCreateAdvanceBrokerResponse::Refused(failure)) = response else {
-        panic!("a retained 129th identity must return bounded authority refusal")
+        panic!(
+            "a retained identity past the limit must return bounded authority refusal: {response:?}"
+        )
     };
     assert_eq!(
         failure.code,
@@ -2593,12 +2628,12 @@ fn chain_capacity_preflight_preserves_the_live_tail_provider() {
     assert!(
         failure
             .message
-            .contains("successor chain exceeds 128 identities")
+            .contains(&format!("successor chain exceeds {CHAIN_LIMIT} identities"))
     );
     assert_eq!(
         probe_local_process_generation(&overflow_process).unwrap(),
         LocalProcessGenerationStatus::Live,
-        "retained-chain capacity refusal must not touch the 129th provider",
+        "retained-chain capacity refusal must not touch the provider past the limit",
     );
 
     fs::remove_file(state.path().join("hold-open")).unwrap();
