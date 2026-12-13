@@ -1,5 +1,8 @@
+import { emitTo } from "@tauri-apps/api/event";
 import { create } from "zustand";
 import { appCompatibility, type AppCompatibility } from "@/lib/ipc";
+import { disposableListener } from "@/lib/platform/disposableListener";
+import { listenWhenReady } from "@/lib/platform/tauriBridge";
 import { createBackendReleaseTracker } from "@/lib/platform/backendReleaseWatch";
 import { type BackendStatus, backendStatus } from "@/lib/platform/backendStatus";
 import {
@@ -18,6 +21,22 @@ interface BackendCompatibilityState {
 export const useBackendCompatibilityStore = create<BackendCompatibilityState>(
   () => ({ compatibility: null, backends: [] }),
 );
+
+/** Another window asks the main window's watch for a pass with this. */
+const RECHECK_EVENT = "dure://backend/recheck";
+
+/** The running watch's pass, so an update can ask for one at once. */
+let probeNow: (() => void) | undefined;
+
+/** Checks the backends now. The watch runs in the main window, so another
+ *  window asks it to, and hears the outcome through the main-window mirror. */
+export function recheckBackends(): void {
+  if (probeNow) probeNow();
+  else
+    void emitTo({ kind: "WebviewWindow", label: "main" }, RECHECK_EVENT).catch(
+      () => {},
+    );
+}
 
 /** 정합 상태 주기 감시. 트렁크가 빠른 dev에서는 프론트만 vite로 리로드되고
  *  Rust 백엔드는 옛 빌드로 남아 skew가 "나중에" 생긴다 — 부팅 시 1회 검사로는
@@ -65,6 +84,9 @@ export function startBackendCompatibilityWatch(
   };
 
   void probe();
+  const ownProbe = () => void probe();
+  probeNow = ownProbe;
+  const stopRecheck = disposableListener(listenWhenReady(RECHECK_EVENT, ownProbe));
   const timer = setMaintenanceLaneInterval(
     () => {
       if (document.visibilityState !== "hidden") void probe();
@@ -78,6 +100,8 @@ export function startBackendCompatibilityWatch(
   document.addEventListener("visibilitychange", onVisibility);
   return () => {
     disposed = true;
+    if (probeNow === ownProbe) probeNow = undefined;
+    stopRecheck();
     clearMaintenanceLaneInterval(timer);
     document.removeEventListener("visibilitychange", onVisibility);
   };

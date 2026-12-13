@@ -24,6 +24,7 @@ import {
   updateSshBackend,
 } from "../cli/lib/backend-install.mjs";
 import { BACKEND_PROFILES_KIND, loadBackendProfiles } from "../cli/lib/backend-profiles.mjs";
+import { backendSetupProgress } from "../cli/lib/backend-setup-command.mjs";
 import { exchangeSshStdio } from "../cli/lib/backend-ssh-stdio.mjs";
 import { debDataArchive, debInstalledSizeKiB } from "../cli/lib/deb-archive.mjs";
 import {
@@ -697,6 +698,20 @@ describe("dure backend install", () => {
 
     expect(error.code).toBe("backend_install_ssh_failed");
     expect(host.calls).toEqual(["facts", "install"]);
+  });
+});
+
+describe("progress with --json", () => {
+  it("is one JSON line per stage, the package named while it downloads", () => {
+    expect(backendSetupProgress({ stage: "download", name: DEB })).toEqual({
+      schemaVersion: 1,
+      kind: "dure.backend.install.progress",
+      stage: "download",
+      name: DEB,
+    });
+    expect(JSON.stringify(backendSetupProgress({ stage: "check" }))).toBe(
+      '{"schemaVersion":1,"kind":"dure.backend.install.progress","stage":"check"}',
+    );
   });
 });
 

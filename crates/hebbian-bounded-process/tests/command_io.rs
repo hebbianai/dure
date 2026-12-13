@@ -1,4 +1,6 @@
-use hebbian_bounded_process::{CommandFailure, CommandSpec, TimeoutStage, run};
+use hebbian_bounded_process::{
+    CommandFailure, CommandSpec, TimeoutStage, run, run_watching_stderr,
+};
 use std::time::Duration;
 
 fn fixture(mode: &str) -> CommandSpec {
@@ -28,6 +30,38 @@ fn screenshot_sized_output_does_not_spend_its_deadline_sleeping_between_reads() 
             assert!(output.stderr.is_empty());
         }
     }
+}
+
+/// The child reports one line, then waits until the watch has seen it.
+#[cfg(unix)]
+#[test]
+fn the_stderr_watch_sees_a_line_while_the_command_still_runs() {
+    let scratch = tempfile::tempdir().unwrap();
+    let seen_first = scratch.path().join("seen-first");
+    let mut command = CommandSpec::new("/bin/sh");
+    command
+        .args([
+            "-c",
+            r#"printf 'first\n' >&2; while [ ! -e "$1" ]; do sleep 0.01; done; printf 'second\n' >&2"#,
+            "sh",
+        ])
+        .arg(&seen_first)
+        .capture_stderr(true);
+    let mut seen = Vec::new();
+    let output = run_watching_stderr(&command, Duration::from_secs(10), 64, |stderr| {
+        if stderr == b"first\n" {
+            std::fs::write(&seen_first, b"").unwrap();
+        }
+        seen.push(stderr.to_vec());
+    })
+    .unwrap();
+    assert!(output.status.success());
+    assert_eq!(output.stderr, b"first\nsecond\n");
+    assert_eq!(seen.first().map(Vec::as_slice), Some(b"first\n".as_slice()));
+    assert_eq!(
+        seen.last().map(Vec::as_slice),
+        Some(b"first\nsecond\n".as_slice())
+    );
 }
 
 #[test]

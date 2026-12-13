@@ -496,11 +496,25 @@ pub fn run(
     timeout: Duration,
     output_limit: usize,
 ) -> Result<CommandOutput, CommandFailure> {
+    run_watching_stderr(command, timeout, output_limit, |_| {})
+}
+
+/// [`run`], and `watch` sees the stderr captured so far each time it grows
+/// while the command runs, for a command that reports progress there. Select
+/// stderr with [`CommandSpec::capture_stderr`]; the output limit bounds it as
+/// it does in `run`.
+pub fn run_watching_stderr(
+    command: &CommandSpec,
+    timeout: Duration,
+    output_limit: usize,
+    watch: impl FnMut(&[u8]),
+) -> Result<CommandOutput, CommandFailure> {
     supervisor::supervise(
         platform::spawn(command)?,
         Instant::now() + timeout,
         output_limit,
         command.output_limit_action(),
+        watch,
     )
 }
 

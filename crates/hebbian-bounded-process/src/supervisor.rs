@@ -94,16 +94,19 @@ pub(crate) fn supervise(
     deadline: Instant,
     output_limit: usize,
     output_limit_action: OutputLimitAction,
+    watch_stderr: impl FnMut(&[u8]),
 ) -> Result<CommandOutput, CommandFailure> {
-    supervise_with_clock(
+    supervise_watching_with_clock(
         process,
         deadline,
         output_limit,
         output_limit_action,
         &mut SystemClock,
+        watch_stderr,
     )
 }
 
+#[cfg(test)]
 fn supervise_with_clock(
     process: impl SupervisedProcess,
     deadline: Instant,
@@ -111,12 +114,39 @@ fn supervise_with_clock(
     output_limit_action: OutputLimitAction,
     clock: &mut impl Clock,
 ) -> Result<CommandOutput, CommandFailure> {
+    supervise_watching_with_clock(
+        process,
+        deadline,
+        output_limit,
+        output_limit_action,
+        clock,
+        |_| {},
+    )
+}
+
+/// `watch_stderr` sees the stderr captured so far each time a poll grew it.
+fn supervise_watching_with_clock(
+    process: impl SupervisedProcess,
+    deadline: Instant,
+    output_limit: usize,
+    output_limit_action: OutputLimitAction,
+    clock: &mut impl Clock,
+    mut watch_stderr: impl FnMut(&[u8]),
+) -> Result<CommandOutput, CommandFailure> {
     let mut execution = Supervision::new(process, deadline, output_limit, output_limit_action);
-    while !execution.poll(|| clock.now())? {
+    let mut stderr_seen = 0;
+    loop {
+        let finished = execution.poll(|| clock.now());
+        if execution.stderr.bytes.len() > stderr_seen {
+            stderr_seen = execution.stderr.bytes.len();
+            watch_stderr(&execution.stderr.bytes);
+        }
+        if finished? {
+            return Ok(execution.into_output());
+        }
         let remaining = deadline.saturating_duration_since(clock.now());
         clock.wait(&mut execution.process, remaining.min(PROCESS_POLL_INTERVAL))?;
     }
-    Ok(execution.into_output())
 }
 
 pub(crate) async fn supervise_async<S, F>(
@@ -296,6 +326,7 @@ mod tests {
     struct FakeProcess {
         reads: VecDeque<Result<ReadState, CommandFailure>>,
         stderr_reads: VecDeque<Result<ReadState, CommandFailure>>,
+        stderr_chunks: VecDeque<&'static [u8]>,
         exits: VecDeque<Result<bool, CommandFailure>>,
         finish: Result<ExitStatus, CommandFailure>,
         dropped: Rc<Cell<bool>>,
@@ -316,6 +347,9 @@ mod tests {
             _output_limit: usize,
         ) -> Result<ReadState, CommandFailure> {
             if stream == OutputStream::Stderr {
+                if let Some(chunk) = self.stderr_chunks.pop_front() {
+                    _captured.extend_from_slice(chunk);
+                }
                 self.stderr_reads
                     .pop_front()
                     .unwrap_or(Ok(ReadState::Pending))
@@ -351,6 +385,7 @@ mod tests {
             FakeProcess {
                 reads: reads.into_iter().collect(),
                 stderr_reads: [Ok(ReadState::Complete)].into(),
+                stderr_chunks: VecDeque::new(),
                 exits: exits.into_iter().collect(),
                 finish,
                 dropped: Rc::clone(&dropped),
@@ -367,6 +402,62 @@ mod tests {
     ) -> Result<CommandOutput, CommandFailure> {
         let deadline = clock.now + PROCESS_POLL_INTERVAL;
         supervise_with_clock(process, deadline, 8, OutputLimitAction::CloseStream, clock)
+    }
+
+    #[test]
+    fn the_stderr_watch_sees_each_growth_once_and_the_failure_still_returns() {
+        let (mut process, dropped) = fake(
+            [
+                Ok(ReadState::Pending),
+                Ok(ReadState::Pending),
+                Ok(ReadState::Complete),
+            ],
+            [Ok(false), Ok(false), Ok(true)],
+            Ok(success_status()),
+        );
+        process.stderr_reads = [
+            Ok(ReadState::Pending),
+            Ok(ReadState::Pending),
+            Ok(ReadState::Pending),
+            Ok(ReadState::Complete),
+        ]
+        .into();
+        process.stderr_chunks = [b"a\n".as_slice(), b"".as_slice(), b"b\n".as_slice()].into();
+        let now = Instant::now();
+        let mut seen = Vec::new();
+        let output = supervise_watching_with_clock(
+            process,
+            now + Duration::from_secs(30),
+            64,
+            OutputLimitAction::CloseStream,
+            &mut FakeClock { now },
+            |stderr| seen.push(stderr.to_vec()),
+        )
+        .unwrap();
+        assert_eq!(seen, [b"a\n".to_vec(), b"a\nb\n".to_vec()]);
+        assert_eq!(output.stderr, b"a\nb\n");
+        assert!(dropped.get());
+
+        let (mut process, dropped) =
+            fake([Ok(ReadState::Pending)], [Ok(false)], Ok(success_status()));
+        process.stderr_reads = [Ok(ReadState::Pending)].into();
+        process.stderr_chunks = [b"late\n".as_slice()].into();
+        let mut seen = Vec::new();
+        let mut clock = FakeClock { now };
+        assert_eq!(
+            supervise_watching_with_clock(
+                process,
+                now,
+                64,
+                OutputLimitAction::CloseStream,
+                &mut clock,
+                |stderr| seen.push(stderr.to_vec()),
+            )
+            .unwrap_err(),
+            CommandFailure::Timeout(TimeoutStage::ProcessExit)
+        );
+        assert_eq!(seen, [b"late\n".to_vec()]);
+        assert!(dropped.get());
     }
 
     #[test]

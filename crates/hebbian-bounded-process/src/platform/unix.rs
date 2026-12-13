@@ -104,6 +104,7 @@ fn run_unix_bound_command_inner(
         Instant::now() + timeout,
         output_limit,
         specification.output_limit_action(),
+        |_| {},
     )
     .map_err(UnixBoundCommandFailure::Command)
 }
