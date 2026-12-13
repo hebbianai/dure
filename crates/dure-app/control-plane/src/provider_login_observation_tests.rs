@@ -471,8 +471,14 @@ fn codex_reads_the_app_check_by_account_id_and_its_signed_out_result() {
         Some((Some(40.0), (NOW_S - 100) * 1000))
     );
     assert_eq!(work.limit_resets_at_ms(), Some((NOW_S + 600) * 1000));
-    let signed_out = observe_at(None, &["acc-out"]);
+    let out = application_home.join("accounts/codex-out");
+    let signed_out = observe_at(Some(out.as_path()), &["acc-out"]);
     assert_eq!(signed_out.signed_in, Some(false));
+    // The check found no credential, so one stored now is a sign-in since.
+    write(&out.join("auth.json"), &json!({"tokens": {}}));
+    let signed_in_since = observe_at(Some(out.as_path()), &["acc-out"]);
+    assert_eq!(signed_in_since.signed_in, None);
+    assert_eq!(signed_in_since.usage, signed_out.usage);
     // Another failed check says nothing about the login, and a login
     // that never produced a reading still reports why.
     let down = observe_at(None, &["acc-down"]);
@@ -504,6 +510,7 @@ fn a_registered_login_is_served_as_its_windows_check_and_sign_in() {
     let login = RegisteredLoginObservationV1 {
         credential_generation: "credential-v2-work".into(),
         signed_in: Some(false),
+        renewed_at_ms: Some(NOW_MS),
         usage: Some(LoginUsageV1 {
             captured_at_ms: Some(captured * 1000),
             five_hour: None,
@@ -709,6 +716,28 @@ fn the_listing_shows_sign_in_from_the_stored_login_and_the_provider() {
             "{stored:?} {status:?}"
         );
     }
+}
+
+/// `security find-generic-password` lists an item's attributes; an item it
+/// does not find prints nothing here.
+#[test]
+fn the_keychain_says_when_a_login_was_written() {
+    let attributes = br#"keychain: "/Users/person/Library/Keychains/login.keychain-db"
+class: "genp"
+attributes:
+    "cdat"<timedate>=0x32303236313230383036343032345A00  "20261201000000Z\000"
+    "mdat"<timedate>=0x32303236313230383036343032345A00  "20261208064024Z\000"
+    "svce"<blob>="Claude Code-credentials"
+"#;
+    assert_eq!(
+        keychain_item_written_at_ms(attributes),
+        Some(1_796_712_024_000)
+    );
+    assert_eq!(keychain_item_written_at_ms(b""), None);
+    assert_eq!(
+        keychain_item_written_at_ms(br#"    "mdat"<timedate>=<NULL>"#),
+        None
+    );
 }
 
 /// The organization a login signs in to and whose its plan makes it, from

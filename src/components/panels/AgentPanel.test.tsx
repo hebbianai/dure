@@ -6,6 +6,7 @@ import { AgentPanel } from "@/components/panels/AgentPanel";
 import type { AgentPanelDockProps } from "@/components/panels/agentPanelContract";
 import { t } from "@/lib/i18n";
 import { normalizePersistedPaneDefinition } from "@/lib/workspace/layout/persistedPaneLayout";
+import { beginPaneActionProgress } from "@/lib/workspace/pane/paneActionRegistry";
 import { agentFixture } from "@/test/agentFixtures";
 import type { Agent } from "@/types";
 
@@ -189,8 +190,15 @@ describe("AgentPanel", () => {
 				get: () => 600,
 			});
 			try {
-				render(<AgentPanel {...props()} />);
+				const panelProps = props();
+				const view = render(<AgentPanel {...panelProps} />);
 				expect(mountedProps()?.statusCard).toBe(true);
+				// The card stays and says that the pane is refreshed.
+				const finish = beginPaneActionProgress(panelProps.api.id, "rehost");
+				view.rerender(<AgentPanel {...panelProps} />);
+				expect(view.container.querySelector("[inert]")).not.toBeNull();
+				expect(view.container.querySelector("[data-replaced]")).toBeNull();
+				act(finish);
 			} finally {
 				if (size) Object.defineProperty(HTMLElement.prototype, "clientWidth", size);
 				else Reflect.deleteProperty(HTMLElement.prototype, "clientWidth");

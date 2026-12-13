@@ -1,6 +1,7 @@
 use super::test_support::{Phone, Socket, attach_as, operation, relay, turn_on, wait_registered};
 use super::*;
-use dure_hub_protocol::hello::HubRequest;
+use dure_hub_protocol::frame::FrameError;
+use dure_hub_protocol::hello::{HelloError, HubRequest};
 use dure_hub_protocol::push::{
     ApnsEnvironment, PushLanguage, PushPreference, PushSubscription, PushSubscriptionResult,
 };
@@ -43,10 +44,9 @@ fn toolchain(root: &Path) -> HmuxToolchainIdentity {
 /// Transcript roots no test writes to.
 fn nowhere() -> TranscriptLocations {
     TranscriptLocations {
-        roots: dure_provider_profile::transcript::ProviderStateRoots::resolve(
+        roots: dure_provider_profile::transcript::TranscriptRoots::resolve(
             Path::new("/nonexistent-home"),
-            None,
-            None,
+            |_| None,
         ),
         home: None,
     }
@@ -113,7 +113,7 @@ async fn turning_the_hub_on_registers_and_pairs_phones() {
     let status = operation(&service, STATUS, json!({ "schemaVersion": 1 })).await;
     assert_eq!(
         status["features"],
-        json!(["host.v1", "screen.v1", "alerts.v1"])
+        json!(["host.v1", "screen.v1", "alerts.v1", "one_time_codes.v1"])
     );
     assert_eq!(status["home"], "absent");
     assert_eq!(status["ownerChannel"], Value::Null);
@@ -146,6 +146,78 @@ async fn turning_the_hub_on_registers_and_pairs_phones() {
 
     let off = operation(&service, DISABLE, json!({ "schemaVersion": 1 })).await;
     assert_eq!(off["relay"]["running"], false);
+    service.shutdown().await;
+}
+
+/// Drawing a code registers nothing. The phone that redeems it through the
+/// relay is registered under the id the code reserved, also after the relay
+/// link was started again, and no second phone is.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_drawn_code_registers_the_one_phone_that_redeems_it() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let relay = relay();
+    let service = hosting(dure_home.path()).await;
+    let status = turn_on(&service, &relay).await;
+    let devices = async || {
+        let listed = operation(&service, DEVICES, json!({ "schemaVersion": 1 })).await;
+        listed["devices"].as_array().unwrap().clone()
+    };
+    let draw = || {
+        operation(
+            &service,
+            DRAW_CODE,
+            json!({ "schemaVersion": 1, "label": "My phone" }),
+        )
+    };
+
+    let code = draw().await;
+    assert_eq!(code["serverId"], status["serverId"]);
+    assert_eq!(code["fingerprint"], status["fingerprint"]);
+    assert_eq!(code["relayEndpoint"], relay);
+    assert_eq!(code["token"], Value::Null);
+    assert!(devices().await.is_empty());
+
+    assert!(code["redeemableForMs"].as_u64().unwrap() > 0);
+    turn_on(&service, &relay).await;
+    let phone = Phone::redeeming(&code, "First phone").await.unwrap();
+    // A refusal reaches the phone through the relay as the hub's clean close.
+    assert!(matches!(
+        Phone::redeeming(&code, "Second phone").await.err(),
+        Some(HelloError::Frame(FrameError::Closed))
+    ));
+    let listed = devices().await;
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0]["device_id"], code["deviceId"]);
+    assert_eq!(listed[0]["label"], "First phone");
+    assert_eq!(listed[0]["redeemed"]["connected"], false);
+
+    phone.catalog().await;
+    assert_eq!(devices().await[0]["redeemed"]["connected"], true);
+
+    let withdraw = |code: &Value| {
+        operation(
+            &service,
+            WITHDRAW_CODE,
+            json!({ "schemaVersion": 1, "deviceId": code["deviceId"] }),
+        )
+    };
+    assert_eq!(withdraw(&code).await["withdrawal"], "redeemed");
+    let withdrawn = draw().await;
+    assert_eq!(withdraw(&withdrawn).await["withdrawal"], "withdrawn");
+    assert!(matches!(
+        Phone::redeeming(&withdrawn, "Late phone").await.err(),
+        Some(HelloError::Frame(FrameError::Closed))
+    ));
+    let revoked = draw().await;
+    let answer = operation(
+        &service,
+        REVOKE,
+        json!({ "schemaVersion": 1, "deviceId": revoked["deviceId"] }),
+    )
+    .await;
+    assert_eq!(answer["revoked"], true);
+    assert!(Phone::redeeming(&revoked, "Late phone").await.is_err());
+    assert_eq!(devices().await.len(), 1);
     service.shutdown().await;
 }
 
@@ -222,6 +294,27 @@ async fn a_restarted_backend_still_sends_the_kept_sidebar() {
         next.kept_layout().await.unwrap().layout().get(),
         published.kept()
     );
+    next.shutdown().await;
+}
+
+/// The backend that starts after a reboot registers its phones' hub again,
+/// also where macOS gave the volume another device number meanwhile.
+#[tokio::test]
+async fn phones_reach_the_hub_again_after_a_reboot_renumbers_the_volume() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let service = hosting(dure_home.path()).await;
+    let before = turn_on(&service, &relay()).await;
+    service.shutdown().await;
+    let file = dure_home.path().join("phone-hub/hub-autostart.json");
+    let mut record: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    let device = record["home"]["device"].as_u64().unwrap();
+    record["home"]["device"] = json!(device.wrapping_add(1));
+    crate::private_record::write(&file, &record).unwrap();
+
+    let next = hosting(dure_home.path()).await;
+    let after = wait_registered(&next).await;
+    assert_eq!(after["home"], "hosted");
+    assert_eq!(after["serverId"], before["serverId"]);
     next.shutdown().await;
 }
 
@@ -490,7 +583,11 @@ async fn a_push_service_that_fails_keeps_every_subscription() {
             "{failing:?}: {}",
             failed.code
         );
-        assert_eq!(push.take(), [alerted("aa", &failed_episode)], "{failing:?}");
+        // After a 403 the service is also asked whether it still takes the
+        // phone, and here it does.
+        let mut sent = push.take();
+        sent.retain(|sent| sent.event.is_some());
+        assert_eq!(sent, [alerted("aa", &failed_episode)], "{failing:?}");
         *answer.lock().unwrap() = Ok(202);
         operation(&service, ALERT, done(&next_episode)).await;
         assert_eq!(

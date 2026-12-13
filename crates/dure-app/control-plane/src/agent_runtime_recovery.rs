@@ -45,7 +45,7 @@ const RECOVERY_RESCAN_INTERVAL: Duration = if cfg!(test) {
 /// missing credential, a recorded launch failure) while each completion wakes
 /// the asker again, so it waits out the longest recovery backoff. Tests
 /// shorten it so the wait is provable in real time.
-pub(crate) const UNRECOVERED_RUNTIME_HOLD: Duration = if cfg!(test) {
+const UNRECOVERED_RUNTIME_HOLD: Duration = if cfg!(test) {
     Duration::from_secs(5)
 } else {
     RECOVERY_RETRY_MAX

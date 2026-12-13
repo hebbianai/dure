@@ -46,6 +46,24 @@ pub(super) async fn dispatch(
                 .map_err(provider_credential_profile_error)?;
             Ok(json!({ "schemaVersion": 1, "profile": profile }))
         }
+        // An app publishes the accounts it selected, so a Run started while
+        // that app is closed uses them.
+        "provider_credential_profile.select" => {
+            let selection: dure_app::AppSelectedAccountsV1 =
+                serde_json::from_value(request.body.clone()).map_err(|_| {
+                    BackendDispatchError::from("provider_credential_profile_request_invalid")
+                })?;
+            state
+                .store
+                .put_app_selected_accounts(&selection)
+                .await
+                .map_err(|error| {
+                    provider_credential_profile_error(provider_credential_profile::map_store_error(
+                        error,
+                    ))
+                })?;
+            Ok(json!({ "schemaVersion": 1 }))
+        }
         "provider_catalog.read" => {
             provider_model_catalog::read(request.body.clone(), &state.structured_runtimes).await
         }

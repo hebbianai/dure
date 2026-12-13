@@ -870,7 +870,7 @@ describe("UnopenedAgentRow diff badge", () => {
     act(() => {
       publishConversationMetadata(titledAgent.id, titledAgent.conversationId!, {
         title: "Provider thread title", activityAt: null,
-        recentPrompts: ["Restore my prompt", "<task-notification><task-id>one</task-id></task-notification>"],
+        prompt: "Restore my prompt",
       });
     });
     expect(screen.getByText("repo · Restore my prompt")).toBeTruthy();

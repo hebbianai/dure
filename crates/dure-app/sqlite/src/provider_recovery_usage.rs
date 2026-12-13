@@ -246,21 +246,11 @@ impl OpenAccounts {
         source: &AgentExecutionProfileV1,
         unusable: &[ProviderCredentialProfileV1],
     ) -> UsableAccounts<'_> {
-        let source_login = |profile: &ProviderCredentialProfileV1| match source {
-            AgentExecutionProfileV1::CredentialReference {
-                reference_id,
-                credential_generation,
-            } => {
-                reference_id == &profile.reference_id
-                    || credential_generation.as_ref() == Some(&profile.credential_generation)
-            }
-            AgentExecutionProfileV1::ProviderDefault => false,
-        };
         UsableAccounts(
             self.0
                 .iter()
                 .filter(|(account, _)| {
-                    !source_login(&account.profile)
+                    !account.is_login(source)
                         && !unusable
                             .iter()
                             .any(|profile| same_login(profile, &account.profile))

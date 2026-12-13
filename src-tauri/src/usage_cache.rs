@@ -20,7 +20,7 @@ use std::{
     io::{BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::Arc,
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use fs2::FileExt;
@@ -244,6 +244,10 @@ struct ClaudeEntry {
     #[serde(default)]
     resume: Resume,
     records: Vec<ClaudeRecord>,
+    /// Records from before this moment were given up for space. `None` holds
+    /// every record of the file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    floor: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -271,8 +275,8 @@ pub struct UsageScanCache {
     compact_persisted: bool,
 }
 
-const CACHE_VERSION: u32 = 5;
-const JOURNAL_VERSION: u32 = 4;
+const CACHE_VERSION: u32 = 6;
+const JOURNAL_VERSION: u32 = 5;
 const JOURNAL_COMPACT_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_CACHE_FILE_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_CACHE_JOURNAL_BYTES: u64 = 16 * 1024 * 1024;
@@ -281,6 +285,17 @@ const JOURNAL_WRITE_BUFFER_BYTES: usize = 64 * 1024;
 const MAX_CACHE_ENTRIES_PER_PROVIDER: usize = 8_192;
 const MAX_CLAUDE_RECORDS: usize = 262_144;
 const MAX_CODEX_RECENT_BUCKETS: usize = 262_144;
+
+/// How long exact event times outlive everything older when space runs out.
+/// The usage badge reads the last 5 and 24 hours every two minutes; the rest
+/// of two days keeps a clock set backwards from asking for what is gone.
+const KEPT_RECENT_HOURS: u64 = 48;
+
+/// The ISO time from which a cache short of space keeps exact event times.
+pub(crate) fn kept_recent_since(now: SystemTime) -> String {
+    let since = now - Duration::from_secs(KEPT_RECENT_HOURS * 3600);
+    crate::usage::epoch_to_iso(since.duration_since(UNIX_EPOCH).map_or(0, |age| age.as_secs()))
+}
 
 impl ClaudeEntry {
     fn append(&mut self, stamp: FileStamp, resume: Resume, mut records: Vec<ClaudeRecord>) {
@@ -563,10 +578,18 @@ impl UsageScanCache {
     }
 
     /// 이 파일을 어떻게 읽을지. Reuse면 파일을 열지 않고, Tail이면 그 오프셋
-    /// 이후만 읽는다.
-    pub fn claude_plan(&self, path: &Path, now: FileStamp) -> ResumePlan {
+    /// 이후만 읽는다. `required_since` 이후 기록을 이미 내려놓은 항목은 Full이다.
+    pub fn claude_plan(
+        &self,
+        path: &Path,
+        now: FileStamp,
+        required_since: &str,
+    ) -> ResumePlan {
         let Some(key) = path.to_str() else { return ResumePlan::Full };
         let Some(e) = self.claude.get(key) else { return ResumePlan::Full };
+        if e.floor.as_deref().is_some_and(|floor| floor > required_since) {
+            return ResumePlan::Full;
+        }
         // 지문이 같으면 앞부분을 읽을 이유조차 없다.
         if e.stamp == now {
             return ResumePlan::Reuse;
@@ -584,7 +607,7 @@ impl UsageScanCache {
             let records = compact_claude(records);
             self.claude.insert(
                 key.to_string(),
-                Arc::new(ClaudeEntry { stamp, resume, records }),
+                Arc::new(ClaudeEntry { stamp, resume, records, floor: None }),
             );
             self.mark_claude_dirty(key);
         }
@@ -714,27 +737,7 @@ impl UsageScanCache {
     }
 
     fn enforce_capacity_protecting(&mut self, protected_codex: Option<&str>) -> bool {
-        let mut changed = false;
-        while self.claude.len() > MAX_CACHE_ENTRIES_PER_PROVIDER
-            || self
-                .claude
-                .values()
-                .map(|entry| entry.records.len())
-                .sum::<usize>()
-                > MAX_CLAUDE_RECORDS
-        {
-            let Some(key) = self
-                .claude
-                .iter()
-                .min_by_key(|(_, entry)| entry.stamp.mtime)
-                .map(|(key, _)| key.clone())
-            else {
-                break;
-            };
-            self.claude.remove(&key);
-            self.mark_claude_dirty(&key);
-            changed = true;
-        }
+        let mut changed = self.enforce_claude_capacity();
         while self.codex.len() > MAX_CACHE_ENTRIES_PER_PROVIDER {
             let Some(key) = self
                 .codex
@@ -785,6 +788,58 @@ impl UsageScanCache {
             changed = true;
         }
         changed
+    }
+
+    /// Makes room among the Claude files, the least recently written first.
+    /// Old records go before any file does: a long conversation holds months
+    /// of them, and a file given up whole while the recent windows still read
+    /// it is read from its start again by every scan, gigabytes each time
+    /// (#1599).
+    fn enforce_claude_capacity(&mut self) -> bool {
+        let mut held = self
+            .claude
+            .values()
+            .map(|entry| entry.records.len())
+            .sum::<usize>();
+        if self.claude.len() <= MAX_CACHE_ENTRIES_PER_PROVIDER && held <= MAX_CLAUDE_RECORDS {
+            return false;
+        }
+        let mut keys = self
+            .claude
+            .iter()
+            .map(|(key, entry)| (entry.stamp.mtime, key.clone()))
+            .collect::<Vec<_>>();
+        keys.sort();
+        let since = kept_recent_since(SystemTime::now());
+        for (_, key) in &keys {
+            if held <= MAX_CLAUDE_RECORDS {
+                break;
+            }
+            let Some(entry) = self.claude.get_mut(key) else { continue };
+            let old = entry.records.iter().filter(|record| record.ts < since).count();
+            if old == 0 {
+                continue;
+            }
+            let entry = Arc::make_mut(entry);
+            entry.records.retain(|record| record.ts >= since);
+            entry.records.shrink_to_fit();
+            // A clock set back must not make what is gone count as kept.
+            if entry.floor.as_deref().is_none_or(|floor| floor < since.as_str()) {
+                entry.floor = Some(since.clone());
+            }
+            held -= old;
+            self.mark_claude_dirty(key);
+        }
+        for (_, key) in &keys {
+            if self.claude.len() <= MAX_CACHE_ENTRIES_PER_PROVIDER && held <= MAX_CLAUDE_RECORDS {
+                break;
+            }
+            if let Some(entry) = self.claude.remove(key) {
+                held -= entry.records.len();
+                self.mark_claude_dirty(key);
+            }
+        }
+        true
     }
 
     fn compact_claude_records(&mut self) {
@@ -1227,7 +1282,13 @@ pub fn recent_jsonl(dir: &Path, since: SystemTime, out: &mut Vec<PathBuf>) {
     let Ok(rd) = fs::read_dir(dir) else { return };
     for e in rd.flatten() {
         let p = e.path();
-        if p.is_dir() {
+        // The listing already says what most entries are; only a link has to
+        // be followed to know.
+        let is_dir = match e.file_type() {
+            Ok(kind) if !kind.is_symlink() => kind.is_dir(),
+            _ => p.is_dir(),
+        };
+        if is_dir {
             recent_jsonl(&p, since, out);
         } else if p.extension().is_some_and(|x| x == "jsonl") {
             if let Ok(meta) = p.metadata() {
@@ -1327,14 +1388,136 @@ mod tests {
             vec![ClaudeRecord { input: 5, ..Default::default() }],
         );
 
-        assert_eq!(cache.claude_plan(&f, stamp), ResumePlan::Reuse);
+        assert_eq!(cache.claude_plan(&f, stamp, ""), ResumePlan::Reuse);
 
         fs::write(&f, "one\ntwo\n").unwrap();
         let grown = FileStamp::of(&f).unwrap();
         assert_eq!(
-            cache.claude_plan(&f, grown),
+            cache.claude_plan(&f, grown, ""),
             ResumePlan::Tail(4),
             "자란 파일은 이미 읽은 곳부터 이어 읽어야 한다"
+        );
+    }
+
+    #[test]
+    fn old_records_go_before_a_file_the_recent_windows_read() {
+        let now = SystemTime::now();
+        let hours_ago = |hours: u64| {
+            crate::usage::epoch_to_iso(
+                now.duration_since(UNIX_EPOCH).unwrap().as_secs() - hours * 3600,
+            )
+        };
+        let record = |id: String, ts: &str| ClaudeRecord {
+            id: Some(id),
+            ts: ts.to_string(),
+            ..Default::default()
+        };
+        let (month_ago, hour_ago, day_ago) = (hours_ago(720), hours_ago(1), hours_ago(24));
+        // Two conversations, both written to in the last day, hold more than
+        // fits: a month of work each, and an hour of it new.
+        let (older, newer) = (Path::new("/older.jsonl"), Path::new("/newer.jsonl"));
+        let stamp = |mtime| FileStamp { mtime, size: 1 };
+        let mut cache = UsageScanCache::empty();
+        for (path, mtime) in [(older, 1), (newer, 2)] {
+            let mut records = (0..MAX_CLAUDE_RECORDS / 2)
+                .map(|index| record(format!("{mtime}-{index}"), &month_ago))
+                .collect::<Vec<_>>();
+            records.extend((0..3).map(|index| record(format!("{mtime}-new-{index}"), &hour_ago)));
+            cache.put_claude(path, stamp(mtime), Resume::default(), records);
+        }
+        cache.dirty_claude.clear();
+
+        assert!(cache.enforce_capacity());
+
+        // The recent windows find everything they read, so no file is read again.
+        assert_eq!(cache.claude_plan(older, stamp(1), &day_ago), ResumePlan::Reuse);
+        assert_eq!(cache.claude_plan(newer, stamp(2), &day_ago), ResumePlan::Reuse);
+        assert_eq!(cache.claude_cached(older).unwrap().len(), 3);
+        // A longer window has to read the file that gave up its past, only that one.
+        assert_eq!(cache.claude_plan(older, stamp(1), &month_ago), ResumePlan::Full);
+        assert_eq!(cache.claude_plan(newer, stamp(2), &month_ago), ResumePlan::Reuse);
+        assert_eq!(cache.dirty_claude, BTreeSet::from(["/older.jsonl".to_string()]));
+        // What was given up stays known after a restart.
+        let persisted: UsageScanCache =
+            serde_json::from_slice(&serde_json::to_vec(&cache).unwrap()).unwrap();
+        assert_eq!(persisted.claude_plan(older, stamp(1), &month_ago), ResumePlan::Full);
+        assert!(!cache.enforce_capacity(), "what is left fits");
+    }
+
+    #[test]
+    fn a_clock_set_back_never_brings_given_up_records_back() {
+        let hours_ago = |hours: u64| {
+            kept_recent_since(
+                SystemTime::now() + Duration::from_secs((KEPT_RECENT_HOURS - hours) * 3600),
+            )
+        };
+        let path = Path::new("/log.jsonl");
+        let stamp = FileStamp { mtime: 1, size: 1 };
+        let mut cache = UsageScanCache::empty();
+        let records = (0..=MAX_CLAUDE_RECORDS)
+            .map(|index| ClaudeRecord {
+                id: Some(index.to_string()),
+                ts: "2020-01-01T00:00:00Z".into(),
+                ..Default::default()
+            })
+            .collect();
+        cache.put_claude(path, stamp, Resume::default(), records);
+        // Given up until 10 hours ago, by a clock that ran ahead of this one.
+        let floor = hours_ago(10);
+        Arc::make_mut(cache.claude.get_mut("/log.jsonl").unwrap()).floor = Some(floor.clone());
+
+        assert!(cache.enforce_capacity());
+
+        assert_eq!(cache.claude["/log.jsonl"].floor, Some(floor));
+        assert_eq!(cache.claude_plan(path, stamp, &hours_ago(24)), ResumePlan::Full);
+        assert_eq!(cache.claude_plan(path, stamp, &hours_ago(5)), ResumePlan::Reuse);
+    }
+
+    #[test]
+    fn files_are_given_up_when_recent_records_alone_do_not_fit() {
+        let now = crate::usage::epoch_to_iso(
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs(),
+        );
+        let mut cache = UsageScanCache::empty();
+        for (path, mtime) in [("/older.jsonl", 1), ("/newer.jsonl", 2)] {
+            let records = (0..MAX_CLAUDE_RECORDS / 2 + 1)
+                .map(|index| ClaudeRecord {
+                    id: Some(format!("{mtime}-{index}")),
+                    ts: now.clone(),
+                    ..Default::default()
+                })
+                .collect();
+            let stamp = FileStamp { mtime, size: 1 };
+            cache.put_claude(Path::new(path), stamp, Resume::default(), records);
+        }
+
+        assert!(cache.enforce_capacity());
+
+        assert!(cache.claude_cached(Path::new("/older.jsonl")).is_none());
+        assert!(cache.claude_cached(Path::new("/newer.jsonl")).is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn recent_logs_are_found_through_linked_folders() {
+        let dir = tmpdir("linked");
+        fs::create_dir_all(dir.join("elsewhere")).unwrap();
+        fs::create_dir_all(dir.join("projects/real")).unwrap();
+        fs::write(dir.join("elsewhere/linked.jsonl"), "x\n").unwrap();
+        fs::write(dir.join("projects/real/own.jsonl"), "x\n").unwrap();
+        fs::write(dir.join("projects/real/notes.txt"), "x\n").unwrap();
+        std::os::unix::fs::symlink(dir.join("elsewhere"), dir.join("projects/link")).unwrap();
+
+        let mut found = Vec::new();
+        recent_jsonl(&dir.join("projects"), UNIX_EPOCH, &mut found);
+        found.sort();
+
+        assert_eq!(
+            found,
+            vec![
+                dir.join("projects/link/linked.jsonl"),
+                dir.join("projects/real/own.jsonl"),
+            ]
         );
     }
 
@@ -1390,7 +1573,7 @@ mod tests {
         assert!(write.compact_first);
         assert!(write.write(home.to_str().unwrap()));
         let compact = fs::read_to_string(cache_path(home.to_str().unwrap())).unwrap();
-        assert!(compact.starts_with("{\"version\":5,"));
+        assert!(compact.starts_with(&format!("{{\"version\":{CACHE_VERSION},")));
         assert!(!compact.contains("msg"));
     }
 
@@ -1429,7 +1612,7 @@ mod tests {
         let mut write = cache.take_write().expect("oversized snapshot must be retired");
         assert!(write.write(home.to_str().unwrap()));
         assert!(fs::metadata(&path).unwrap().len() < MAX_CACHE_FILE_BYTES);
-        assert!(fs::read_to_string(path).unwrap().starts_with("{\"version\":5,"));
+        assert!(fs::read_to_string(path).unwrap().starts_with(&format!("{{\"version\":{CACHE_VERSION},")));
     }
 
     #[test]
@@ -1455,7 +1638,7 @@ mod tests {
         assert!(write_snapshot_atomic(home.to_str().unwrap(), &cache));
 
         let again = UsageScanCache::load(home.to_str().unwrap());
-        assert_eq!(again.claude_plan(&f, stamp), ResumePlan::Reuse);
+        assert_eq!(again.claude_plan(&f, stamp, ""), ResumePlan::Reuse);
         let records = again.claude_cached(&f).expect("저장한 항목이 살아 있어야 한다");
         assert_eq!(records[0].id.as_deref(), Some("msg_1"));
         assert_eq!(records[0].cache_write, 4);

@@ -5,9 +5,11 @@ use dure_app::{
     AgentRecoveryStopV1, AgentRecoveryStore, AgentRuntimeBindingAuthorityV1,
     AgentRuntimeSelectionV1, AgentRuntimeSourceStopPolicyV1,
     AgentRuntimeTransitionAdvanceRequestV1, AgentRuntimeTransitionAdvanceV1,
-    AgentRuntimeTransitionIntentV1, AgentRuntimeTransitionStore, ProviderCredentialProfileV1,
-    ProviderPermissionModeV1, ProviderRecoveryAccountV1, ProviderRecoveryPolicyPutV1,
-    ProviderRecoveryStore, ProviderRecoveryUsageV1, agent_runtime_transition_identity,
+    AgentRuntimeTransitionIntentV1, AgentRuntimeTransitionStore,
+    ProviderCredentialProfileDirectoryNameV1, ProviderCredentialProfileRegistrationV1,
+    ProviderCredentialProfileStore, ProviderCredentialProfileV1, ProviderPermissionModeV1,
+    ProviderRecoveryAccountV1, ProviderRecoveryPolicyPutV1, ProviderRecoveryStore,
+    ProviderRecoveryUsageV1, agent_runtime_transition_identity,
 };
 
 /// Logins an attempt cannot use, set aside before it selects again.
@@ -1417,6 +1419,40 @@ mod native {
         );
     }
 
+    /// The list promises only a move recovery would make. An Agent on an account
+    /// the policy leaves out stays there, until a person turns recovery on for
+    /// it, and again once they keep it on its account.
+    #[tokio::test]
+    async fn the_sign_out_list_follows_the_choice_made_for_an_agent() {
+        let root = TempDir::new().unwrap();
+        let store = native_store(
+            &root.path().join("choice.sqlite"),
+            AgentInteractionProfileV1::NativeCli,
+            policy_without_the_source(),
+        )
+        .await;
+        assert_eq!(
+            store.agent_signed_out_switches(300).await.unwrap(),
+            Vec::new()
+        );
+        store
+            .put_agent_recovery_pin(&agent(), false, 210)
+            .await
+            .unwrap();
+        assert_eq!(
+            store.agent_signed_out_switches(300).await.unwrap(),
+            signed_out_switch("terminal-epoch-1", None)
+        );
+        store
+            .put_agent_recovery_pin(&agent(), true, 220)
+            .await
+            .unwrap();
+        assert_eq!(
+            store.agent_signed_out_switches(300).await.unwrap(),
+            Vec::new()
+        );
+    }
+
     /// Recovery that was switched off again leaves its policy behind. Nothing
     /// reads that provider's Agents, here one with an unreadable selection, so
     /// none can keep the others' list from being answered.
@@ -2041,6 +2077,234 @@ mod native {
         );
     }
 
+    /// The list names two other accounts, and neither an expired sign-in nor
+    /// a limit moves the Agent to one.
+    #[tokio::test]
+    async fn an_unlisted_native_source_waits_for_the_reset_instead_of_moving() {
+        let root = TempDir::new().unwrap();
+        let store = native_store(
+            &root.path().join("native-unlisted.sqlite"),
+            AgentInteractionProfileV1::NativeCli,
+            ProviderRecoveryPolicyPutV1 {
+                continue_after_reset: true,
+                ..policy_without_the_source()
+            },
+        )
+        .await;
+        let signed_out = failure(
+            AgentTurnFailureReasonV1::AuthenticationFailed,
+            "attention-3",
+        );
+        let record = prepare_native(&store, &signed_out).await.unwrap();
+        assert_eq!(record.target, None);
+        assert_eq!(record.stopped, Some(AgentRecoveryStopV1::Exhausted));
+
+        let record = prepare_native(&store, &reset_failure("attention-4", 10_000))
+            .await
+            .unwrap();
+        assert_eq!(record.target, None);
+        assert_eq!(record.held(), Some(dure_app::AgentRecoveryHoldV1::Unlisted));
+        assert_eq!(record.stopped, None);
+        let resume_at_ms = record.resume_at_ms.unwrap();
+        assert!((70_000..=190_000).contains(&resume_at_ms), "{resume_at_ms}");
+    }
+
+    #[tokio::test]
+    async fn a_native_source_taken_off_the_list_before_its_move_stays() {
+        let root = TempDir::new().unwrap();
+        let store = native_store(
+            &root.path().join("native-delisted.sqlite"),
+            AgentInteractionProfileV1::NativeCli,
+            policy(),
+        )
+        .await;
+        let limit = failure(AgentTurnFailureReasonV1::UsageLimit, "attention-3");
+        let record = prepare_native(&store, &limit).await.unwrap();
+        assert!(record.target.is_some());
+        store
+            .put_provider_recovery_policy(
+                &ProviderRecoveryPolicyPutV1 {
+                    expected_revision: 1,
+                    idempotency_key: "leave-the-source-out".into(),
+                    ..policy_without_the_source()
+                },
+                250,
+            )
+            .await
+            .unwrap();
+        let attempt = store
+            .reselect_agent_recovery_target(
+                &record.attempt_id,
+                &AgentRecoverySetAsideV1::default(),
+                None,
+                300,
+            )
+            .await
+            .unwrap();
+        assert_eq!(attempt.target(), None);
+        assert_eq!(
+            attempt.held(),
+            Some(dure_app::AgentRecoveryHoldV1::Unlisted)
+        );
+    }
+
+    /// A resumed terminal Agent can carry its account ID alone. Its login is
+    /// on the list under another ID, which only the registered account tells.
+    #[tokio::test]
+    async fn a_native_source_without_a_generation_shares_by_its_registered_login() {
+        let root = TempDir::new().unwrap();
+        // Account folders carry their provider's name, which the shared
+        // fixture's provider cannot give one.
+        let provider_id = dure_app::ProviderIdV1::new("claude").unwrap();
+        let store = super::super::provision_with_binding(
+            &root.path().join("native-alias.sqlite"),
+            AgentInteractionBindingV1 {
+                provider_id: provider_id.clone(),
+                ..interaction_binding()
+            },
+        )
+        .await;
+        let without_the_login = || {
+            let mut policy = policy_without_the_source();
+            policy.provider_id = provider_id.clone();
+            for account in &mut policy.accounts {
+                account.profile.provider_id = provider_id.clone();
+            }
+            policy
+        };
+        let login = |reference: &str| ProviderCredentialProfileV1 {
+            schema_version: 1,
+            provider_id: provider_id.clone(),
+            reference_id: reference.into(),
+            credential_generation: "credential-generation-7".into(),
+        };
+        for reference in ["credential.account-a", "work"] {
+            let profile = login(reference);
+            store
+                .register_provider_credential_profile(
+                    None,
+                    &ProviderCredentialProfileRegistrationV1 {
+                        profile_directory_name: ProviderCredentialProfileDirectoryNameV1::new(
+                            &profile.provider_id,
+                            "claude-work",
+                        )
+                        .unwrap(),
+                        profile,
+                        profile_device: 10,
+                        profile_inode: 20,
+                    },
+                )
+                .await
+                .unwrap();
+        }
+        store
+            .initialize_agent_runtime_selection(&AgentRuntimeSelectionV1 {
+                provider_id: provider_id.clone(),
+                execution_profile: dure_app::AgentExecutionProfileV1::CredentialReference {
+                    reference_id: "credential.account-a".into(),
+                    credential_generation: None,
+                },
+                ..selection(AgentInteractionProfileV1::NativeCli)
+            })
+            .await
+            .unwrap();
+        store
+            .upsert_agent_checkpoint_binding_authority(&authority())
+            .await
+            .unwrap();
+        let mut by_other_id = without_the_login();
+        by_other_id.accounts.push(ProviderRecoveryAccountV1 {
+            profile: login("work"),
+            name: "Work".into(),
+        });
+        store
+            .put_provider_recovery_policy(&by_other_id, 100)
+            .await
+            .unwrap();
+        assert_eq!(store.agent_recovery_kept(&agent()).await.unwrap(), None);
+        assert!(store.agent_recovery_kept_agents().await.unwrap().is_empty());
+        let limit = failure(AgentTurnFailureReasonV1::UsageLimit, "attention-3");
+        let record = prepare_native(&store, &limit).await.unwrap();
+        assert!(!record.unlisted);
+        assert!(record.target.is_some());
+
+        store
+            .put_provider_recovery_policy(
+                &ProviderRecoveryPolicyPutV1 {
+                    expected_revision: 1,
+                    idempotency_key: "leave-the-login-out".into(),
+                    ..without_the_login()
+                },
+                250,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            store.agent_recovery_kept(&agent()).await.unwrap(),
+            Some(dure_app::AgentRecoveryHoldV1::Unlisted)
+        );
+        assert_eq!(
+            store.agent_recovery_kept_agents().await.unwrap(),
+            vec![agent()]
+        );
+    }
+
+    /// A wait keeps the time it was given, but names the list as its reason
+    /// only while the list leaves the account out.
+    #[tokio::test]
+    async fn a_wait_stops_naming_the_list_once_the_account_is_on_it() {
+        let root = TempDir::new().unwrap();
+        let unlisted = ProviderRecoveryPolicyPutV1 {
+            continue_after_reset: true,
+            ..policy_without_the_source()
+        };
+        let store = native_store(
+            &root.path().join("native-listed-later.sqlite"),
+            AgentInteractionProfileV1::NativeCli,
+            unlisted.clone(),
+        )
+        .await;
+        let record = prepare_native(&store, &reset_failure("attention-4", 10_000))
+            .await
+            .unwrap();
+        let waits = store.agent_recovery_waits().await.unwrap();
+        let held = async || store.agent_recovery_held(&record.attempt_id).await.unwrap();
+        assert_eq!(waits.len(), 1);
+        assert_eq!(held().await, Some(dure_app::AgentRecoveryHoldV1::Unlisted));
+        store
+            .put_provider_recovery_policy(
+                &ProviderRecoveryPolicyPutV1 {
+                    continue_after_reset: true,
+                    expected_revision: 1,
+                    idempotency_key: "list-the-source".into(),
+                    ..policy()
+                },
+                250,
+            )
+            .await
+            .unwrap();
+        assert_eq!(held().await, None);
+        assert_eq!(store.agent_recovery_waits().await.unwrap(), waits);
+
+        store
+            .put_provider_recovery_policy(
+                &ProviderRecoveryPolicyPutV1 {
+                    expected_revision: 2,
+                    idempotency_key: "leave-it-out-again".into(),
+                    ..unlisted
+                },
+                260,
+            )
+            .await
+            .unwrap();
+        assert_eq!(held().await, Some(dure_app::AgentRecoveryHoldV1::Unlisted));
+        store
+            .put_agent_recovery_pin(&agent(), false, 270)
+            .await
+            .unwrap();
+        assert_eq!(held().await, None);
+    }
+
     #[tokio::test]
     async fn native_attempt_rows_stay_out_of_conversation_queries() {
         let root = TempDir::new().unwrap();
@@ -2643,27 +2907,36 @@ async fn a_pinned_agents_attempt_selects_no_account() {
     let path = root.path().join("pinned.sqlite");
     let store = initialized(&path).await;
     let agent_id = interaction_binding().agent_id;
+    let pin = |pinned, chosen_at_ms| dure_app::AgentRecoveryPinV1 {
+        pinned,
+        chosen_at_ms,
+    };
     assert_eq!(store.agent_recovery_pin(&agent_id).await.unwrap(), None);
+    assert_eq!(store.agent_recovery_kept(&agent_id).await.unwrap(), None);
     assert_eq!(
         store
             .put_agent_recovery_pin(&agent_id, true, 200)
             .await
             .unwrap(),
-        Some(200)
+        pin(true, 200)
     );
     assert_eq!(
         store
             .put_agent_recovery_pin(&agent_id, true, 250)
             .await
             .unwrap(),
-        Some(200),
+        pin(true, 200),
         "pinning again keeps the first pin"
     );
     store.close().await;
     let store = SqliteDomainStore::open(&path).await.unwrap();
     assert_eq!(
         store.agent_recovery_pin(&agent_id).await.unwrap(),
-        Some(200)
+        Some(pin(true, 200))
+    );
+    assert_eq!(
+        store.agent_recovery_kept(&agent_id).await.unwrap(),
+        Some(dure_app::AgentRecoveryHoldV1::Pinned)
     );
     let record = prepare(&store).await;
     assert!(record.pinned);
@@ -2675,6 +2948,133 @@ async fn a_pinned_agents_attempt_selects_no_account() {
             .put_agent_recovery_pin(&agent_id, false, 300)
             .await
             .unwrap(),
-        None
+        pin(false, 300)
     );
+    assert_eq!(store.agent_recovery_kept(&agent_id).await.unwrap(), None);
+}
+
+/// The policy without the source's own account: the Agent runs on a
+/// registered account the recovery list leaves out.
+fn policy_without_the_source() -> ProviderRecoveryPolicyPutV1 {
+    let mut policy = policy();
+    policy
+        .accounts
+        .retain(|account| account.profile.reference_id != "credential.account-a");
+    policy
+}
+
+/// An Agent on a registered account the recovery list leaves out stays on
+/// it, held for that reason, while the list has accounts to move to (#1490).
+#[tokio::test]
+async fn an_unlisted_source_is_not_moved() {
+    let root = TempDir::new().unwrap();
+    let store = initialized_with(
+        &root.path().join("unlisted.sqlite"),
+        policy_without_the_source(),
+        vec![super::failure::failure_row(1, Some("usage_limit"))],
+    )
+    .await;
+    let agent_id = interaction_binding().agent_id;
+    assert_eq!(
+        store.agent_recovery_kept(&agent_id).await.unwrap(),
+        Some(dure_app::AgentRecoveryHoldV1::Unlisted)
+    );
+    assert_eq!(
+        store.agent_recovery_kept_agents().await.unwrap(),
+        vec![agent_id.clone()]
+    );
+    // An older client's list of pins keeps its meaning: nobody pinned it.
+    assert!(store.agent_recovery_pinned().await.unwrap().is_empty());
+    let record = prepare(&store).await;
+    assert!(record.unlisted);
+    assert!(!record.pinned);
+    assert_eq!(record.target, None);
+    assert_eq!(record.stopped, Some(AgentRecoveryStopV1::Exhausted));
+    assert_eq!(record.held(), Some(dure_app::AgentRecoveryHoldV1::Unlisted));
+    // It stopped for that reason, whatever the list says later.
+    store
+        .put_provider_recovery_policy(
+            &ProviderRecoveryPolicyPutV1 {
+                expected_revision: 1,
+                idempotency_key: "list-the-source".into(),
+                ..policy()
+            },
+            400,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        store.agent_recovery_held(&record.attempt_id).await.unwrap(),
+        Some(dure_app::AgentRecoveryHoldV1::Unlisted)
+    );
+}
+
+/// An Agent on a listed account still moves to another listed account.
+#[tokio::test]
+async fn a_listed_source_still_moves_within_the_list() {
+    let root = TempDir::new().unwrap();
+    let store = initialized(&root.path().join("listed.sqlite")).await;
+    let agent_id = interaction_binding().agent_id;
+    assert_eq!(store.agent_recovery_kept(&agent_id).await.unwrap(), None);
+    let record = prepare(&store).await;
+    assert!(!record.unlisted);
+    assert_eq!(
+        record.target.as_ref().unwrap().profile,
+        policy().accounts[1].profile
+    );
+    assert_eq!(record.held(), None);
+}
+
+/// A person who turned recovery on for an Agent on an account the list
+/// leaves out lets it move to the listed accounts; their later pin keeps it
+/// on its account again.
+#[tokio::test]
+async fn an_unlisted_source_with_recovery_turned_on_follows_that_choice() {
+    let root = TempDir::new().unwrap();
+    let store = initialized_with(
+        &root.path().join("unlisted-on.sqlite"),
+        policy_without_the_source(),
+        vec![super::failure::failure_row(1, Some("usage_limit"))],
+    )
+    .await;
+    let agent_id = interaction_binding().agent_id;
+    store
+        .put_agent_recovery_pin(&agent_id, false, 200)
+        .await
+        .unwrap();
+    assert_eq!(store.agent_recovery_kept(&agent_id).await.unwrap(), None);
+    assert!(store.agent_recovery_kept_agents().await.unwrap().is_empty());
+    let record = prepare(&store).await;
+    assert!(!record.unlisted);
+    assert_eq!(
+        record.target.as_ref().unwrap().profile,
+        policy_without_the_source().accounts[0].profile
+    );
+    store
+        .put_agent_recovery_pin(&agent_id, true, 250)
+        .await
+        .unwrap();
+    assert_eq!(
+        store.agent_recovery_kept(&agent_id).await.unwrap(),
+        Some(dure_app::AgentRecoveryHoldV1::Pinned)
+    );
+}
+
+/// With switching accounts off, nothing is held for its account.
+#[tokio::test]
+async fn an_unlisted_source_is_not_held_when_switching_is_off() {
+    let root = TempDir::new().unwrap();
+    let store = initialized_with(
+        &root.path().join("unlisted-off.sqlite"),
+        ProviderRecoveryPolicyPutV1 {
+            enabled: false,
+            continue_after_reset: true,
+            ..policy_without_the_source()
+        },
+        vec![super::failure::failure_row(1, Some("usage_limit"))],
+    )
+    .await;
+    let agent_id = interaction_binding().agent_id;
+    assert_eq!(store.agent_recovery_kept(&agent_id).await.unwrap(), None);
+    assert!(store.agent_recovery_kept_agents().await.unwrap().is_empty());
 }

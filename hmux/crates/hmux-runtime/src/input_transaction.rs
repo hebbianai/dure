@@ -29,12 +29,10 @@ pub(crate) enum InputAdmission {
         wait: Duration,
     },
     /// Keys that answer one pending attention, admitted only while that
-    /// attention is current and no key input reached the PTY since it was
-    /// raised.
+    /// attention is current, no key input reached the PTY since it was raised
+    /// and, for an approval, the terminal shows the dialog they answer.
     #[cfg(feature = "terminal-state-stream")]
-    AttentionResponse {
-        expected_attention_id: String,
-    },
+    AttentionResponse(hmux_host::terminal_replay::AttentionResponse),
     /// The person's Enter or Backspaces for the unsent draft the Host
     /// counted, admitted only while that exact draft revision is current and
     /// no dialog, question or approval holds the keys.
@@ -123,9 +121,15 @@ impl InputAdmission {
             // Never degrade to ordinary keys: an unnegotiated answer is an
             // authorization refusal, not unfenced input.
             return if fenced.attention_response {
-                Ok(Self::AttentionResponse {
-                    expected_attention_id: response.expected_attention_id.clone(),
-                })
+                Ok(Self::AttentionResponse(
+                    hmux_host::terminal_replay::AttentionResponse {
+                        expected_attention_id: response.expected_attention_id.clone(),
+                        key: match response.keys.as_slice() {
+                            [key] if key.modifiers == 0 && !key.repeat => Some(key.key.clone()),
+                            _ => None,
+                        },
+                    },
+                ))
             } else {
                 Err(hmux_runtime_contract::TERMINAL_ATTENTION_RESPONSE_INPUT_CAPABILITY)
             };
@@ -233,7 +237,7 @@ impl InputAdmission {
             #[cfg(feature = "terminal-state-stream")]
             Self::DraftResolution { .. } => SubmitWrite::OrdinaryEnter,
             #[cfg(feature = "terminal-state-stream")]
-            Self::AgentPrompt(_) | Self::DraftGuarded { .. } | Self::AttentionResponse { .. } => {
+            Self::AgentPrompt(_) | Self::DraftGuarded { .. } | Self::AttentionResponse(_) => {
                 SubmitWrite::Admitted
             }
         }
@@ -247,7 +251,7 @@ impl InputAdmission {
             Self::AgentPrompt(prompt) => Some((&prompt.target, prompt.wait)),
             Self::Ordinary
             | Self::DraftGuarded { .. }
-            | Self::AttentionResponse { .. }
+            | Self::AttentionResponse(_)
             | Self::DraftResolution { .. } => None,
         }
     }
@@ -317,15 +321,17 @@ impl InputAdmission {
         &self,
         host: &mut SessionHost,
         fence: &SessionFence,
+        read: ProgramStatusRead,
+        paste_open: bool,
     ) -> Result<Option<OperationReceiptReason>, SessionHostError> {
         Ok(match self {
             Self::DraftGuarded { .. } => host
                 .input_reserved_for_person(fence)?
                 .then_some(OperationReceiptReason::UnsubmittedDraft),
-            Self::AttentionResponse {
-                expected_attention_id,
-            } => (!host.attention_response_admitted(fence, expected_attention_id)?)
-                .then_some(OperationReceiptReason::AttentionChanged),
+            // In an open paste the keys are pasted text.
+            Self::AttentionResponse(response) => (paste_open
+                || !host.attention_response_admitted(fence, response, read)?)
+            .then_some(OperationReceiptReason::AttentionChanged),
             Self::DraftResolution {
                 expected_draft_revision,
             } => (!host.admit_draft_resolution(fence, *expected_draft_revision)?)
@@ -336,12 +342,12 @@ impl InputAdmission {
 
     /// Whether a pass of this write applies the provider's readable output
     /// before it decides: every pass before the first byte, since each one
-    /// decides again. A sender's write and a draft resolution always do: a
-    /// program draws a dialog before it reports it, and those bytes may
-    /// still sit in the PTY. Any other write does while the Host sees a dialog
-    /// (`terminal_dialog_open`, read only then): its keys count as that
-    /// dialog's answer, which a report of rest still in the PTY would
-    /// correct.
+    /// decides again. A sender's write, a draft resolution and an attention's
+    /// answer always do: a program draws and reports a dialog in one go, and
+    /// those bytes may still sit in the PTY. Any other write does while the
+    /// Host sees a dialog (`terminal_dialog_open`, read only then): its keys
+    /// count as that dialog's answer, which a report of rest still in the PTY
+    /// would correct.
     #[cfg(all(unix, feature = "terminal-state-stream"))]
     pub(crate) fn settles_before_write(
         &self,
@@ -351,7 +357,10 @@ impl InputAdmission {
         before_first_byte
             && (matches!(
                 self,
-                Self::AgentPrompt(_) | Self::DraftGuarded { .. } | Self::DraftResolution { .. }
+                Self::AgentPrompt(_)
+                    | Self::DraftGuarded { .. }
+                    | Self::DraftResolution { .. }
+                    | Self::AttentionResponse(_)
             ) || terminal_dialog_open())
     }
 
@@ -374,7 +383,7 @@ impl InputAdmission {
             Self::DraftGuarded { wait } => Some(*wait),
             Self::Ordinary
             | Self::AgentPrompt(_)
-            | Self::AttentionResponse { .. }
+            | Self::AttentionResponse(_)
             | Self::DraftResolution { .. } => None,
         }
     }
@@ -408,7 +417,7 @@ impl InputAdmission {
             }
             Self::Ordinary
             | Self::DraftGuarded { .. }
-            | Self::AttentionResponse { .. }
+            | Self::AttentionResponse(_)
             | Self::DraftResolution { .. } => AgentPromptAdmission::Eligible,
         })
     }
@@ -446,7 +455,7 @@ impl InputAdmission {
             }
             Self::Ordinary
             | Self::DraftGuarded { .. }
-            | Self::AttentionResponse { .. }
+            | Self::AttentionResponse(_)
             | Self::DraftResolution { .. } => (OperationReceiptReason::HostExiting, None),
         }
     }
@@ -619,8 +628,9 @@ pub(crate) use prepared::{InputStep, PreparedInput};
 /// transaction in nonblocking steps without retaining Host state while waiting.
 #[cfg(any(windows, all(test, feature = "terminal-state-stream")))]
 /// Applies one input with a writer that completes synchronously, as the
-/// Windows Host does. It applies no provider output before deciding, so its
-/// read of the program's status is `Unsettled`.
+/// Windows Host does. It can not apply the provider's readable output before
+/// deciding, so its read is `Unsettled`, and an approval's answer goes out
+/// only once the provider wrote nothing for a while.
 pub(crate) fn apply_input_transaction(
     host: &mut SessionHost,
     fence: &SessionFence,

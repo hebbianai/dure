@@ -17,6 +17,7 @@ import {
 	type TeamRefused,
 } from "@/lib/team/client/contract";
 import type { JoinedWorkspace, TeamClient } from "@/lib/team/client/teamClient";
+import { settleWithin } from "@/lib/scheduling/settleWithin";
 
 /** The least time between a watch that ended and the next (the device
  * client keeps the same floor), doubling up to the longest while one does
@@ -167,15 +168,28 @@ export function createTauriTeamClient(): TeamClient {
 	};
 }
 
+/** How long the hub's team-space word is waited for. The native read asks
+ * the backend a few things in turn (its status, then what it hosts), each
+ * within the transport's default 10 s deadline once the backend is up, so
+ * a read that still answers does so well inside this. One still out by
+ * then (a call left pending while the backend comes up) is one the hub
+ * could not answer. */
+export const HUB_TEAM_SPACE_ANSWER_MS = 30_000;
+
 /** What the team space reads of this computer's phone hub: whether the team
  * link may start, and how many organizations the backend hosts. The hub's
  * operations are the app's native side's only (`hub_team_space`).
- * `undefined` when the hub could not say. */
+ * `undefined` when the hub could not say, or did not answer within
+ * `HUB_TEAM_SPACE_ANSWER_MS`. */
 export async function hubTeamSpace(): Promise<
 	{ link: boolean; hosted: number; hosting?: string } | undefined
 > {
 	try {
-		const read = await invoke<unknown>("hub_team_space");
+		const read = await settleWithin(
+			invoke<unknown>("hub_team_space"),
+			HUB_TEAM_SPACE_ANSWER_MS,
+			undefined,
+		);
 		const doc = record(read);
 		return doc && typeof doc.link === "boolean" && typeof doc.hosted === "number"
 			? {

@@ -100,7 +100,13 @@ pub struct PairingStartRequest {
 /// 이전 것을 먼저 죽인다.
 #[derive(Default)]
 pub struct PairingProcess {
-    child: Arc<Mutex<Option<Child>>>,
+    running: Arc<Mutex<Option<Running>>>,
+}
+
+struct Running {
+    child: Child,
+    /// The device whose keys it records ([`PairingStartRequest::device_id`]).
+    device_id: Option<String>,
 }
 
 impl PairingProcess {
@@ -110,19 +116,33 @@ impl PairingProcess {
     /// 우리가 원하던 상태다. 살아 있는데 죽지 않는 경우는 다음 `wait`에서
     /// 드러난다.
     pub fn stop(&self) {
-        let mut guard = self.child.lock().unwrap_or_else(|error| error.into_inner());
-        if let Some(mut child) = guard.take() {
-            let _ = child.kill();
-            let _ = child.wait();
+        self.stop_if(|_| true);
+    }
+
+    /// Stop the pairing started for `device_id`, and no other. Whether it was
+    /// the one running.
+    pub(crate) fn stop_for(&self, device_id: &str) -> bool {
+        self.stop_if(|running| running.device_id.as_deref() == Some(device_id))
+    }
+
+    fn stop_if(&self, which: impl FnOnce(&Running) -> bool) -> bool {
+        let mut guard = self.running.lock().unwrap_or_else(|error| error.into_inner());
+        if !guard.as_ref().is_some_and(which) {
+            return false;
         }
+        if let Some(mut running) = guard.take() {
+            let _ = running.child.kill();
+            let _ = running.child.wait();
+        }
+        true
     }
 }
 
-fn wait_for_child(child: &Arc<Mutex<Option<Child>>>) -> Option<std::process::ExitStatus> {
+fn wait_for_child(running: &Arc<Mutex<Option<Running>>>) -> Option<std::process::ExitStatus> {
     loop {
-        let mut guard = child.lock().unwrap_or_else(|error| error.into_inner());
-        let running = guard.as_mut()?;
-        match running.try_wait() {
+        let mut guard = running.lock().unwrap_or_else(|error| error.into_inner());
+        let child = &mut guard.as_mut()?.child;
+        match child.try_wait() {
             Ok(Some(status)) => {
                 guard.take();
                 return Some(status);
@@ -318,7 +338,9 @@ fn pairing_arguments(request: &PairingStartRequest) -> Vec<String> {
 ///
 /// 프로세스는 계속 살아 있다 — 폰이 오기를 기다리는 중이다. 결과는
 /// `mobile-pairing-finished` 이벤트로 나중에 온다.
-#[tauri::command]
+///
+/// Not a command: its payload lets a phone into the person's servers, and no
+/// window asks for one alone (`hub_pairing_offer` checks who asks).
 pub async fn mobile_pairing_start(
     app: tauri::AppHandle,
     request: PairingStartRequest,
@@ -390,9 +412,12 @@ pub async fn mobile_pairing_start(
 
     let stderr = child.stderr.take();
     *app.state::<PairingProcess>()
-        .child
+        .running
         .lock()
-        .unwrap_or_else(|error| error.into_inner()) = Some(child);
+        .unwrap_or_else(|error| error.into_inner()) = Some(Running {
+        child,
+        device_id: request.device_id,
+    });
 
     // 끝날 때를 지켜보다 화면에 알린다. 이 스레드가 없으면 페어링이 성공해도
     // 화면은 QR을 계속 띄운 채 남는다.
@@ -401,7 +426,7 @@ pub async fn mobile_pairing_start(
     // `stop()`이 막히고, 화면을 닫아도 프로세스가 안 죽는다.
     let watcher = handle;
     std::thread::spawn(move || {
-        let Some(status) = wait_for_child(&watcher.state::<PairingProcess>().child) else {
+        let Some(status) = wait_for_child(&watcher.state::<PairingProcess>().running) else {
             return;
         };
         let mut detail = String::new();
@@ -462,12 +487,6 @@ pub fn mobile_pairing_qr(payload: String) -> Result<QrMatrix, String> {
     Ok(QrMatrix { size, modules })
 }
 
-/// 돌고 있는 페어링을 멈춘다. 화면을 닫거나 코드를 다시 만들 때.
-#[tauri::command]
-pub fn mobile_pairing_stop(app: tauri::AppHandle) {
-    app.state::<PairingProcess>().stop();
-}
-
 /// 광고할 수 있는 주소 목록.
 #[tauri::command]
 pub fn mobile_pairing_networks() -> Vec<NetworkChoice> {
@@ -488,7 +507,61 @@ pub(crate) fn revoke_ssh_pairing(
     forget_unreachable: bool,
 ) -> Result<Vec<PairingRevokeFailure>, String> {
     let binary = resolve_hmux(app)?;
-    let listing = Command::new(&binary)
+    let _one_at_a_time = one_removal_at_a_time();
+    remove_ssh_keys(&binary, device_id, KeysOf::ThePhone, forget_unreachable)
+}
+
+/// Take back the invite drawn for `device_id`: stop it if it still waits, and
+/// remove the keys it gave. The same phone's other pairings stay.
+pub(crate) fn take_back_ssh_invite(
+    app: &tauri::AppHandle,
+    device_id: &str,
+    forget_unreachable: bool,
+) -> Result<Vec<PairingRevokeFailure>, String> {
+    let binary = resolve_hmux(app)?;
+    let _one_at_a_time = one_removal_at_a_time();
+    remove_keys_and_invite(
+        || remove_ssh_keys(&binary, device_id, KeysOf::ThisPairing, forget_unreachable),
+        || app.state::<PairingProcess>().stop_for(device_id),
+    )
+}
+
+/// A removal lists the records first. Of two that list the same one, the
+/// second would fail to find it once the first is done.
+fn one_removal_at_a_time() -> std::sync::MutexGuard<'static, ()> {
+    static REMOVALS: Mutex<()> = Mutex::new(());
+    REMOVALS.lock().unwrap_or_else(|error| error.into_inner())
+}
+
+/// Which keys go with a device.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum KeysOf {
+    /// Those of every pairing of the same phone: the person removed it.
+    ThePhone,
+    /// Those this one pairing gave. The same phone may be paired under another
+    /// device.
+    ThisPairing,
+}
+
+/// The keys first: `hmux pair revoke` waits for an installation that is under
+/// way. Stopped halfway, its key could still land after the removal. One that
+/// began between the two left its record first, so the second look finds it.
+fn remove_keys_and_invite<T>(remove: impl Fn() -> T, stop: impl FnOnce() -> bool) -> T {
+    let removed = remove();
+    if stop() {
+        remove()
+    } else {
+        removed
+    }
+}
+
+fn remove_ssh_keys(
+    binary: &std::path::Path,
+    device_id: &str,
+    reach: KeysOf,
+    forget_unreachable: bool,
+) -> Result<Vec<PairingRevokeFailure>, String> {
+    let listing = Command::new(binary)
         .arg("pair")
         .arg("list")
         .arg("--json")
@@ -502,7 +575,8 @@ pub(crate) fn revoke_ssh_pairing(
             String::from_utf8_lossy(&listing.stderr).trim()
         ));
     }
-    let pairings = ssh_pairings_of_device(&String::from_utf8_lossy(&listing.stdout), device_id)?;
+    let pairings =
+        ssh_pairings_of_device(&String::from_utf8_lossy(&listing.stdout), device_id, reach)?;
     if pairings.is_empty() {
         return Ok(Vec::new());
     }
@@ -513,7 +587,7 @@ pub(crate) fn revoke_ssh_pairing(
     let inventory = inventory.is_file().then_some(inventory);
     let mut all_failures = Vec::new();
     for id in pairings {
-        let mut command = Command::new(&binary);
+        let mut command = Command::new(binary);
         command.arg("pair").arg("revoke").arg(&id).arg("--json");
         if let Some(inventory) = &inventory {
             command.arg("--inventory").arg(inventory);
@@ -573,7 +647,11 @@ fn pairing_revoke_failures(report: &str) -> Result<Vec<PairingRevokeFailure>, St
 ///
 /// 목록에 없는 id 는 빈 결과다: 허브에만 등록된 기기와, 이 화면이 생기기 전에
 /// 짝지은 기기가 그렇다. 지울 것이 없다는 뜻이지 실패가 아니다.
-fn ssh_pairings_of_device(listing: &str, device_id: &str) -> Result<Vec<String>, String> {
+fn ssh_pairings_of_device(
+    listing: &str,
+    device_id: &str,
+    reach: KeysOf,
+) -> Result<Vec<String>, String> {
     let listing = serde_json::from_str::<serde_json::Value>(listing)
         .map_err(|error| format!("Could not parse the paired device list: {error}"))?;
     let devices = listing
@@ -594,7 +672,8 @@ fn ssh_pairings_of_device(listing: &str, device_id: &str) -> Result<Vec<String>,
     };
     // 지문이 비어 있는 기록은 자기 자신하고만 묶는다. 빈 값끼리 같다고 보면
     // 서로 무관한 폰들을 한꺼번에 지우게 된다.
-    let fingerprint = field(target, "fingerprint").filter(|value| !value.is_empty());
+    let fingerprint = field(target, "fingerprint")
+        .filter(|value| !value.is_empty() && reach == KeysOf::ThePhone);
     Ok(devices
         .iter()
         .filter(|device| match (&fingerprint, field(device, "fingerprint")) {
@@ -710,15 +789,52 @@ mod tests {
         }"#;
 
         assert_eq!(
-            ssh_pairings_of_device(listing, "device_2f9c81aa").unwrap(),
+            ssh_pairings_of_device(listing, "device_2f9c81aa", KeysOf::ThePhone).unwrap(),
             vec!["device_2f9c81aa", "4ef42451-154d-43ba"]
         );
         // 다른 폰은 건드리지 않는다. 기기 하나를 지우는 일이 온 집안의 폰을
         // 끊는 일이 되면 아무도 그 버튼을 못 누른다.
         assert_eq!(
-            ssh_pairings_of_device(listing, "device_00000000").unwrap(),
+            ssh_pairings_of_device(listing, "device_00000000", KeysOf::ThePhone).unwrap(),
             vec!["device_00000000"]
         );
+    }
+
+    /// A code taken back unused: the phone that used only its invite may be
+    /// paired under another device, and stays so.
+    #[test]
+    fn taking_a_code_back_collects_that_pairing_alone() {
+        let listing = r#"{
+            "devices": [
+                { "device_id": "device_2f9c81aa", "fingerprint": "SHA256:phone" },
+                { "device_id": "device_00000000", "fingerprint": "SHA256:phone" }
+            ]
+        }"#;
+
+        assert_eq!(
+            ssh_pairings_of_device(listing, "device_00000000", KeysOf::ThisPairing).unwrap(),
+            vec!["device_00000000"]
+        );
+        assert!(
+            ssh_pairings_of_device(listing, "device_11111111", KeysOf::ThisPairing)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn the_keys_go_before_the_invite_and_again_after_one_that_was_waiting() {
+        for (waiting, expected) in [(false, "keys stop"), (true, "keys stop keys")] {
+            let log = std::cell::RefCell::new(Vec::new());
+            remove_keys_and_invite(
+                || log.borrow_mut().push("keys"),
+                || {
+                    log.borrow_mut().push("stop");
+                    waiting
+                },
+            );
+            assert_eq!(log.borrow().join(" "), expected);
+        }
     }
 
     /// 목록에 없는 id 는 지울 것이 없다는 뜻이다: 허브에만 등록된 기기와, 이
@@ -728,16 +844,16 @@ mod tests {
         let listing = r#"{"devices": [{ "device_id": "device_2f9c81aa" }]}"#;
 
         assert!(
-            ssh_pairings_of_device(listing, "device_00000000")
+            ssh_pairings_of_device(listing, "device_00000000", KeysOf::ThePhone)
                 .unwrap()
                 .is_empty()
         );
         assert!(
-            ssh_pairings_of_device(r#"{"devices": []}"#, "device_2f9c81aa")
+            ssh_pairings_of_device(r#"{"devices": []}"#, "device_2f9c81aa", KeysOf::ThePhone)
                 .unwrap()
                 .is_empty()
         );
-        assert!(ssh_pairings_of_device("사람이 읽는 문장", "device_2f9c81aa").is_err());
+        assert!(ssh_pairings_of_device("사람이 읽는 문장", "device_2f9c81aa", KeysOf::ThePhone).is_err());
     }
 
     /// 지문을 아직 적지 않던 판의 기록은 자기 자신하고만 묶인다. 빈 값끼리
@@ -752,7 +868,7 @@ mod tests {
         }"#;
 
         assert_eq!(
-            ssh_pairings_of_device(listing, "device_a").unwrap(),
+            ssh_pairings_of_device(listing, "device_a", KeysOf::ThePhone).unwrap(),
             vec!["device_a"]
         );
     }
@@ -782,19 +898,34 @@ mod tests {
 
     #[test]
     fn the_watcher_keeps_the_running_pairing_stoppable() {
-        let process = PairingProcess::default();
-        let child = Command::new("sleep").arg("30").spawn().unwrap();
-        *process
-            .child
-            .lock()
-            .unwrap_or_else(|error| error.into_inner()) = Some(child);
-        let watched = process.child.clone();
+        let process = waiting_for(None);
+        let watched = process.running.clone();
         let watcher = std::thread::spawn(move || wait_for_child(&watched));
 
         process.stop();
 
         assert!(watcher.join().unwrap().is_none());
-        assert!(process.child.lock().unwrap().is_none());
+        assert!(process.running.lock().unwrap().is_none());
+    }
+
+    fn waiting_for(device_id: Option<&str>) -> PairingProcess {
+        let process = PairingProcess::default();
+        *process.running.lock().unwrap() = Some(Running {
+            child: Command::new("sleep").arg("30").spawn().unwrap(),
+            device_id: device_id.map(str::to_string),
+        });
+        process
+    }
+
+    /// The code before may be taken back after the next one's invite started.
+    #[test]
+    fn only_the_invite_of_that_device_is_stopped() {
+        let process = waiting_for(Some("device_new"));
+        assert!(!process.stop_for("device_old"));
+        assert!(process.running.lock().unwrap().is_some());
+        assert!(process.stop_for("device_new"));
+        assert!(process.running.lock().unwrap().is_none());
+        assert!(!process.stop_for("device_new"));
     }
 
     #[test]

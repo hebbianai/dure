@@ -3,6 +3,7 @@ import { describe, expect, test } from "vitest";
 import { parse } from "yaml";
 import {
   ciEvidenceGaps,
+  exactCiEvidenceRuns,
   exactSuccessfulCiRuns,
   normalizeFullCommitSha,
   RELEASE_CI_EVIDENCE_JOB_PREFIXES,
@@ -80,6 +81,32 @@ describe("release exact-base gate", () => {
     const evidence = [run(3, "push", "main"), run(4, "workflow_dispatch", "main"), run(5, "workflow_dispatch", "v0.2.73")];
     expect(exactSuccessfulCiRuns(BASE, [pullRequest, ...evidence])).toEqual(evidence);
   });
+
+  test("adds the merge queue's runs only beside a push or dispatch run of the commit", () => {
+    const run = (databaseId, overrides = {}) => ({
+      databaseId,
+      headSha: BASE,
+      event: "merge_group",
+      headBranch: `gh-readonly-queue/main/pr-1574-${OTHER}`,
+      status: "completed",
+      conclusion: "success",
+      ...overrides,
+    });
+    const runs = [
+      run(1),
+      run(2, { headSha: OTHER }),
+      run(3, { conclusion: "failure" }),
+      run(4, { status: "in_progress", conclusion: "" }),
+      run(5, { headBranch: `gh-readonly-queue/release/pr-1574-${OTHER}` }),
+      run(6, { headBranch: `gh-readonly-queue/main/pr-1574-${OTHER.slice(0, 12)}` }),
+      run(7, { event: "pull_request" }),
+      run(8, { event: "push", headBranch: "main" }),
+    ];
+    expect(exactSuccessfulCiRuns(BASE, runs)).toEqual([runs[7]]);
+    expect(exactCiEvidenceRuns(BASE, runs)).toEqual([runs[7], runs[0]]);
+    // Each queue run checked only its own change, so alone it proves nothing.
+    expect(exactCiEvidenceRuns(BASE, runs.slice(0, 7))).toEqual([]);
+  });
 });
 
 describe("release CI job evidence", () => {
@@ -91,9 +118,9 @@ describe("release CI job evidence", () => {
     "Frontend checks (shard 2)",
     "Frontend checks (shard 3)",
     "Script checks (vitest)",
-    "Script checks (node scripts/qa/mobile-live.test.mjs)",
-    "Script checks (deadline scripts/dure-cli-wait.test.mjs)",
-    "Script checks (process scripts/run-dev-app.test.mjs)",
+    "Script checks (frontend authority)",
+    "Script checks (launch and processes)",
+    "Script checks (deadlines)",
     "Mobile web checks",
     "Shared protocol (ubuntu-24.04)",
     "Hmux checks",
@@ -141,8 +168,8 @@ describe("release CI job evidence", () => {
       "Frontend checks (shard 2) skipped",
     ]);
     expect(
-      ciEvidenceGaps(listing({ "Script checks (deadline scripts/dure-cli-wait.test.mjs)": "failure" })),
-    ).toEqual(["Script checks (deadline scripts/dure-cli-wait.test.mjs) failure"]);
+      ciEvidenceGaps(listing({ "Script checks (deadlines)": "failure" })),
+    ).toEqual(["Script checks (deadlines) failure"]);
     expect(ciEvidenceGaps(listing({ "Script checks (vitest)": null }))).toEqual([
       "Script checks (vitest) unfinished",
     ]);
@@ -180,7 +207,7 @@ describe("release CI job evidence", () => {
     expect(ids((name) => name === RELEASE_CI_REQUIRED_JOB)).toEqual(["public-repository"]);
     expect(RELEASE_CI_EVIDENCE_JOB_PREFIXES.map((prefix) => ids((name) => name.startsWith(prefix)))).toEqual([
       ["frontend"],
-      ["scripts-deadline", "scripts-node", "scripts-process", "scripts-vitest"],
+      ["scripts-grouped", "scripts-vitest"],
     ]);
   });
 });
