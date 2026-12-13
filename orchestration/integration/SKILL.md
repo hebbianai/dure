@@ -16,6 +16,11 @@ client and canonical service as Dure desktop, CLI, SDK, and remote workers.
   `interactions` entries are read with this Session's own context, so no
   capability is copied; an entry with `error` could not be read. A later
   Message can correct an earlier one, so handle the backlog as a whole.
+- If you read your inbox often, add `compact: true`. It keeps each Event's
+  cursor and kind, `nextCursor`, any acknowledgement, and each record's title,
+  text, sender, time, revision, response and answer at the same paths, and
+  leaves out targets, audiences, capabilities and deliveries. Call
+  `orchestration_interaction_get` when you need a whole record.
 - A wake line can arrive during your turn. A provider that takes typed input
   while it works, such as Claude Code, gets it at its next step, as it would a
   person's message; any other provider gets it once it is idle at its prompt.
@@ -28,6 +33,10 @@ client and canonical service as Dure desktop, CLI, SDK, and remote workers.
   digest wake instead: after the usual `Dure inbox message:` line it says how
   many wait, since when and from whom. Nothing in it was dropped or marked
   read.
+- A Message that arrives while your last wake line is still unread gets no
+  wake line of its own (`wake.reasonCode` `earlier_wake_unread`): your next
+  in-order read returns it with the others. Only a Message that read leaves
+  unread gets one later.
 - To triage a large backlog, `orchestration_events_read` takes
   `order: "newest_first"`, or a `sender`: `{"agent": id}` for the Agent Dure
   resolved, `{"label": text}` for a label alone, or `"unknown"`. Such a read
@@ -135,7 +144,11 @@ The message stays in its inbox and Dure retries the wake; do not resend. With
 `wake.reasonCode` `superseded_by_repeat`, the same sender sent the same Message
 again before it was read: the newer copy carries the wake, and both stay in the
 inbox. With `superseded_by_replacement`, the same sender sent a newer Message
-with the same `common.sender.replaceKey`; the newer one carries the wake. A
+with the same `common.sender.replaceKey`; the newer one carries the wake. With
+`earlier_wake_unread`, an earlier wake to the destination was not read yet and
+the read it starts returns this Message too, so it gets a wake line only if
+that read leaves it unread, or once the earlier wake has gone unread for two
+minutes. A
 Message's `common.sender` names who it was sent for: `agent` is the Agent the
 backend resolved from the Session the sender reported, `label` is the sender's
 own text, and `replaceKey` names a stream of its Messages, such as a status,

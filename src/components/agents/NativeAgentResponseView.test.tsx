@@ -570,7 +570,10 @@ describe("Pro conversation view", () => {
 			return screen.findByRole("alert");
 		};
 		afterEach(() => {
-			useBackendCompatibilityStore.setState({ olderBackends: [] });
+			useBackendCompatibilityStore.setState({
+				compatibility: null,
+				localBackend: null,
+			});
 		});
 
 		it("says when and why, offers Try again, and goes once the backend answers", async () => {
@@ -614,9 +617,29 @@ describe("Pro conversation view", () => {
 		it("names an older backend and its fix, and stays until a send gets through", async () => {
 			act(() =>
 				useBackendCompatibilityStore.setState({
-					olderBackends: [
-						{ profileId: "local", version: "0.2.99", appVersion: "0.2.116" },
-					],
+					compatibility: {
+						mode: "current",
+						comparisonBasis: "runtime-fingerprint",
+						frontendBuildId: "0.2.116+front",
+						frontendSourceRevision: null,
+						frontendWorktreeOverlay: "unknown",
+						frontendRuntimeFingerprint: null,
+						backend: {
+							name: "dure-backend",
+							packageVersion: "0.2.116",
+							protocolVersion: 1,
+							buildId: "0.2.116+back",
+							runtimeFingerprint: null,
+							features: [],
+						},
+						missingFeatures: [],
+					},
+					localBackend: {
+						profileId: "local",
+						remote: null,
+						kind: "behind",
+						version: "0.2.99",
+					},
 				}),
 			);
 			mocks.send.mockRejectedValueOnce({
@@ -637,7 +660,7 @@ describe("Pro conversation view", () => {
 			// It keeps answering what it can; that does not end it, nor does
 			// this window no longer knowing its release.
 			await backendAnswers();
-			act(() => useBackendCompatibilityStore.setState({ olderBackends: [] }));
+			act(() => useBackendCompatibilityStore.setState({ localBackend: null }));
 			await backendAnswers();
 			expect(screen.getByRole("alert")).toBe(alert);
 

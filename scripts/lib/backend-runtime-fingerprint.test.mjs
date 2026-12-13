@@ -19,6 +19,31 @@ import {
 import { withoutLocalGitOverrides } from "./git-environment.mjs";
 
 const roots = [];
+
+/** The path crates `crates` link, themselves included, repository-relative. */
+function linkedPathCrates(root, crates) {
+  const linked = new Set();
+  const visit = (crate) => {
+    if (linked.has(crate)) return;
+    linked.add(crate);
+    const manifest = readFileSync(path.join(root, crate, "Cargo.toml"), "utf8");
+    let linking = false;
+    for (const line of manifest.split("\n")) {
+      const header = /^\s*\[\[?([^\]]+)\]\]?\s*$/.exec(line);
+      if (header) {
+        const section = header[1].replace(/'[^']*'|"[^"]*"/g, "");
+        linking = /(^|\.)(build-)?dependencies(\.|$)|^patch\./.test(section);
+        continue;
+      }
+      const dependency = linking && /\bpath\s*=\s*"([^"]+)"/.exec(line);
+      if (dependency) {
+        visit(path.relative(root, path.resolve(root, crate, dependency[1])));
+      }
+    }
+  };
+  for (const crate of crates) visit(crate);
+  return [...linked].sort();
+}
 const GIT_ISOLATION_TIMEOUT_MS = 15_000;
 
 function git(root, ...args) {
@@ -137,6 +162,34 @@ describe("backend runtime fingerprint", () => {
         "crates/dure-app/control-plane/src",
       ]),
     );
+  });
+
+  // A path crate the app, its backend or its Hmux runtime links is part of
+  // what they run: a change to it must rebuild them. Dev-dependencies are
+  // not linked; optional ones are counted, as a build may turn them on.
+  it("covers every path crate the app and its backend link", () => {
+    const { sourceInputs } = readBackendRuntimeInputs(process.cwd());
+    const covered = (input) =>
+      sourceInputs.some(
+        (entry) => input === entry || input.startsWith(`${entry}/`),
+      );
+    const missing = linkedPathCrates(process.cwd(), [
+      "src-tauri",
+      "crates/dure-app/control-plane",
+      "hmux/crates/hmux-runtime",
+    ]).flatMap((crate) =>
+      ["Cargo.toml", "src", "build.rs"]
+        .map((input) => `${crate}/${input}`)
+        .filter(
+          (input) =>
+            !covered(input) &&
+            (input.endsWith("/build.rs")
+              ? statSync(input, { throwIfNoEntry: false })
+              : true),
+        ),
+    );
+
+    expect(missing).toEqual([]);
   });
 
   it("matches canonical Git blob identities for raw working-tree bytes", () => {

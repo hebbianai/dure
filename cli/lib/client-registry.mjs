@@ -84,11 +84,16 @@ export function backendProfileId(backend) {
   return backend?.profile?.transport?.kind === "ssh" ? backend.profile.id : "local";
 }
 
+/** The backend profile ID the app's Agent list places an Agent on, if any. */
+export function agentPlacement(agent) {
+  return agent.interactionProfile?.kind === "structured_protocol"
+    ? agent.interactionProfile.backendProfileId : agent.runtimeBinding?.hostId;
+}
+
 /** Whether the app's Agent list can mean an Agent on this backend. An Agent
  * it places on none stays possible, since the backend confirms it. */
 export function agentMayRunOn(agent, backend) {
-  const placed = agent.interactionProfile?.kind === "structured_protocol"
-    ? agent.interactionProfile.backendProfileId : agent.runtimeBinding?.hostId;
+  const placed = agentPlacement(agent);
   return placed === undefined || placed === null || placed === backendProfileId(backend);
 }
 

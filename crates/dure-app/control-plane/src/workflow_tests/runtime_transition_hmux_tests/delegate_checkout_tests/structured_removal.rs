@@ -268,6 +268,7 @@ async fn park_failed_replacement(
             }),
             workspace_move: None,
             requested_at_ms: now_ms().unwrap(),
+            pending_scheduled_prompts: None,
         })
         .await
         .unwrap();

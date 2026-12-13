@@ -17,7 +17,7 @@ import {
   readChildren,
 } from "../cli/lib/run-children.mjs";
 import { runReceiptSummary } from "../cli/lib/run-presentation.mjs";
-import { collectWait, parseWaitArguments } from "../cli/lib/wait-command.mjs";
+import { collectWait, parseWaitArguments, runWaitCommand } from "../cli/lib/wait-command.mjs";
 import { projectSession } from "../cli/lib/session-runtime-projection.mjs";
 import { receipt, request } from "./fixtures/agent-spawn-receipts.mjs";
 import { hmuxSession } from "./lib/dure-session-test-fixture.mjs";
@@ -323,7 +323,7 @@ describe("dure run from a Chat agent records its Agent", () => {
     const runs = [run("a", { parent: undefined, parentAgent: PARENT_AGENT, sessionId: undefined })];
     const listRuns = vi.fn(async () => ({ page: { schemaVersion: 1, runs, nextCursor: null } }));
     const report = await collectWait(parseWaitArguments(["--children", "all", "--timeout", "5"]), {
-      backend: backend(), sessionBackend: null, environment: CHAT_CALLER_ENV, listRuns,
+      backend: null, runBackend: async () => backend(), environment: CHAT_CALLER_ENV, listRuns,
       querySession: vi.fn(), now: () => 0, pause: async () => {},
     });
     // The link is found; observing a chat child's turns is a later step.
@@ -387,7 +387,9 @@ describe("children of a parent", () => {
   });
 });
 
-function waitFor(mode, runs, sessions, adapters = {}) {
+/** A children wait outside the app: Sessions are read locally, and the Run
+ * records come from `runsBackend`. */
+function waitFor(mode, runs, sessions, { backend: runsBackend = backend(), ...adapters } = {}) {
   let elapsed = 0;
   const querySession = vi.fn(async ({ sessionId }) => {
     const reports = sessions[sessionId];
@@ -398,8 +400,8 @@ function waitFor(mode, runs, sessions, adapters = {}) {
   return {
     querySession,
     listRuns,
-    result: collectWait(parseWaitArguments(["--children", mode, "--timeout", "5"]), {
-      backend: backend(), sessionBackend: null, environment: CALLER_ENV, querySession, listRuns,
+    result: collectWait(parseWaitArguments(["--children", ...[mode].flat(), "--timeout", "5"]), {
+      backend: null, runBackend: async () => runsBackend, environment: CALLER_ENV, querySession, listRuns,
       now: () => elapsed, pause: async (ms) => { elapsed += ms; }, ...adapters,
     }),
   };
@@ -606,6 +608,42 @@ describe("dure wait <chat agent>", () => {
     expect(await result).toMatchObject({ state: "completed", exitCode: 0 });
   });
 
+  it("finds the agent on the default backend when no backend was selected and the app's list names no Session", async () => {
+    const runBackend = vi.fn(async () => backend({ capabilities: OBSERVES }));
+    const chat = waitOnAgent("a", [conversation(), conversation(), finishedTurn("1")], { backend: null, runBackend });
+    expect(await chat.result).toMatchObject({ state: "completed", backendId: "local", target: { agentId: "agent-a" } });
+    expect(runBackend).toHaveBeenCalledOnce();
+
+    const bound = vi.fn();
+    const binding = { source: "local", hostId: "local", sessionId: "session-a", workspaceId: "workspace-a" };
+    const inApp = waitOnAgent("a", [], { backend: null, runBackend: bound, registry: registry([{ id: "agent-a", name: "a", runtimeBinding: binding }]) });
+    await inApp.result;
+    expect(bound).not.toHaveBeenCalled();
+    expect(inApp.querySession).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "session-a", backend: null }));
+
+    const missing = Object.assign(new Error("No backend profile is configured."), { code: "backend_profiles_config_missing" });
+    const unreachable = waitOnAgent("a", [], { backend: null, runBackend: async () => ({ error: missing }) });
+    expect(await unreachable.result).toMatchObject({ state: "unknown", exitCode: 2, error: { code: "backend_profiles_config_missing" } });
+
+    const unlisted = waitOnAgent("a", [], {
+      backend: null, runBackend, listRuns: async () => ({ error: { code: "backend_transport_failed", message: "Listing failed." } }),
+    });
+    expect(await unlisted.result).toMatchObject({ backendId: "local", error: { code: "backend_transport_failed" } });
+  });
+
+  it("names the backend it searched when no Run matches and the app's list is unavailable", async () => {
+    const { result, observeRun } = waitOnAgent("typo", []);
+    expect(await result).toMatchObject({ state: "unknown", exitCode: 2, backendId: "local", error: {
+      code: "wait_arguments_invalid", message: expect.stringContaining("No Run record on backend local matches typo"),
+    } });
+    expect(observeRun).not.toHaveBeenCalled();
+  });
+
+  it("reads a Run with nothing to observe yet as unavailable, not as a missing name", async () => {
+    const { result } = waitOnAgent("a", [null]);
+    expect(await result).toMatchObject({ state: "unknown", exitCode: 2, error: { code: "wait_runtime_unavailable" } });
+  });
+
   it("reads a terminal Run without the app through the Session it started in", async () => {
     const { result, querySession } = waitOnAgent("agent-b", [null], { runs: [run("b")] });
     await result;
@@ -683,8 +721,8 @@ function waitOnReported(mode, polls, adapters = {}) {
   const fallback = { listRuns: vi.fn(), querySession: vi.fn(), observeRun: vi.fn() };
   return {
     read, fallback,
-    result: collectWait(parseWaitArguments(["--children", mode, "--timeout", "5"]), {
-      backend: backend({ capabilities: REPORTS }), sessionBackend: null, environment: CALLER_ENV,
+    result: collectWait(parseWaitArguments(["--children", ...[mode].flat(), "--timeout", "5"]), {
+      backend: null, runBackend: async () => backend({ capabilities: REPORTS }), environment: CALLER_ENV,
       readChildren: read, ...fallback, now: () => elapsed, pause: async (ms) => { elapsed += ms; }, ...adapters,
     }),
   };
@@ -781,6 +819,173 @@ describe("dure wait --children on a backend that reports its children", () => {
   });
 });
 
+describe("dure wait --children next", () => {
+  const chat = (name, settlement) => reported(name, settlement, { sessionId: undefined });
+  const finished = (name, sequence) => chat(name, { state: "turn_completed", turnCompletedSequence: sequence });
+  const working = (name, sequence) => chat(name, { state: "working", turnCompletedSequence: sequence });
+  const cursorOf = (marks) => `c1.${Buffer.from(JSON.stringify(marks)).toString("base64url")}`;
+
+  it("waits past a child that stays settled, where any returns at once, until a child settles anew", async () => {
+    const any = waitOnReported("any", [[finished("a", "5"), working("b", "2")]]);
+    expect(await any.result).toMatchObject({ state: "completed", exitCode: 0 });
+    expect(any.read).toHaveBeenCalledTimes(1);
+
+    const next = waitOnReported("next", [
+      [finished("a", "5"), working("b", "2")],
+      [finished("a", "5"), working("b", "2")],
+      [finished("a", "6"), working("b", "2")],
+    ]);
+    const report = await next.result;
+    expect(report).toMatchObject({ state: "completed", exitCode: 0, target: { parent: PARENT, mode: "next" } });
+    expect(report.observation.children[0]).toMatchObject({ name: "a", state: "turn_completed", turnCompletedSequence: "6" });
+    expect(next.read).toHaveBeenCalledTimes(3);
+
+    const quiet = waitOnReported("next", [[finished("a", "5"), working("b", "2")]]);
+    const timedOut = await quiet.result;
+    expect(timedOut).toMatchObject({ state: "unknown", exitCode: 124, error: { code: "wait_timeout" } });
+    expect(timedOut.observation.cursor).toMatch(/^c1\.[\w-]+$/u);
+  });
+
+  it("without outcome IDs, counts a child that settles again after working, but not after a failed reading", async () => {
+    const asks = chat("a", { state: "input_required", turnCompletedSequence: "3" });
+    const { result, read } = waitOnReported("next", [
+      [asks],
+      [chat("a", { state: "unavailable", errorCode: "child_settlement_timeout" })],
+      [asks],
+      [working("a", "3")],
+      [asks],
+    ]);
+    expect(await result).toMatchObject({ state: "failed", exitCode: 1, error: { code: "wait_children_action_required" } });
+    expect(read).toHaveBeenCalledTimes(5);
+  });
+
+  it("counts a child that settles differently, and a new child that settles", async () => {
+    const differently = waitOnReported("next", [
+      [finished("a", "5")],
+      [chat("a", { state: "approval_required", turnCompletedSequence: "5" })],
+    ]);
+    const report = await differently.result;
+    expect(report).toMatchObject({ state: "failed", exitCode: 1 });
+    expect(report.observation.children[0]).toMatchObject({ state: "attention_required", attention: "approval_required" });
+
+    const added = waitOnReported("next", [[working("a", "1")], [working("a", "1"), run("c", { launchState: "failed" })]]);
+    expect(await added.result).toMatchObject({ state: "failed", exitCode: 1, error: { code: "wait_children_action_required" } });
+    expect(added.read).toHaveBeenCalledTimes(2);
+  });
+
+  it("starts from an earlier result's cursor, so a child that settled between two waits is not missed", async () => {
+    const first = await waitOnReported("any", [[finished("a", "5"), working("b", "2")]]).result;
+    const { cursor } = first.observation;
+
+    const missed = waitOnReported(["next", "--after", cursor], [[finished("a", "5"), finished("b", "3")]]);
+    const report = await missed.result;
+    expect(report).toMatchObject({ state: "completed", exitCode: 0 });
+    expect(missed.read).toHaveBeenCalledTimes(1);
+    expect(report.observation.cursor).not.toBe(cursor);
+
+    const unchanged = waitOnReported(["next", "--after", cursor], [[finished("a", "5"), working("b", "2")]]);
+    expect(await unchanged.result).toMatchObject({ state: "unknown", exitCode: 124 });
+  });
+
+  it("tells a second question or approval in one turn by the backend's outcome ID", async () => {
+    const approval = (outcomeId) => reported("a", { state: "approval_required", turnCompletedCount: "5" }, { outcomeId });
+    const first = await waitOnReported("any", [[approval("1".repeat(32))]]).result;
+    expect(first).toMatchObject({ state: "failed", exitCode: 1 });
+    expect(first.observation.children[0]).toMatchObject({ outcomeId: "1".repeat(32) });
+
+    // The lead answered; the child asked again before the next wait started.
+    const again = waitOnReported(["next", "--after", first.observation.cursor], [[approval("2".repeat(32))]]);
+    expect(await again.result).toMatchObject({ state: "failed", exitCode: 1, error: { code: "wait_children_action_required" } });
+    expect(again.read).toHaveBeenCalledTimes(1);
+
+    const same = waitOnReported(["next", "--after", first.observation.cursor], [[approval("1".repeat(32))]]);
+    expect(await same.result).toMatchObject({ state: "unknown", exitCode: 124 });
+  });
+
+  it("does not count a child that comes back to an outcome it already reported", async () => {
+    const turn = reported("a", { state: "turn_completed", turnCompletedCount: "3" }, { outcomeId: "3".repeat(32) });
+    const dialog = reported("a", { state: "dialog_open", turnCompletedCount: "3" }, { outcomeId: "d".repeat(32) });
+    const busy = reported("a", { state: "working", turnCompletedCount: "3" });
+    const first = await waitOnReported("next", [[turn], [dialog]]).result;
+    expect(first).toMatchObject({ state: "failed", exitCode: 1 });
+
+    // The dialog closed and background work came and went: still turn 3.
+    const after = waitOnReported(["next", "--after", first.observation.cursor], [[turn], [busy], [turn]]);
+    expect(await after.result).toMatchObject({ state: "unknown", exitCode: 124 });
+    expect(after.read.mock.calls.length).toBeGreaterThan(3);
+  });
+
+  it("reads an exit once, with or without its turn count", async () => {
+    const { result } = waitOnReported("next", [
+      [reported("a", { state: "exited", turnCompletedCount: "3" })],
+      [reported("a", { state: "exited", turnCompletedCount: null })],
+    ]);
+    expect(await result).toMatchObject({ state: "unknown", exitCode: 124 });
+  });
+
+  it("keeps waiting on settled children and is unknown only when no child can be observed", async () => {
+    const unobservable = reported("u", { state: "unobservable", turnCompletedCount: null });
+    expect(await waitOnReported("next", [[finished("a", "5"), unobservable]]).result)
+      .toMatchObject({ state: "unknown", exitCode: 124, error: { code: "wait_timeout" } });
+    expect(await waitOnReported("next", [[unobservable]]).result)
+      .toMatchObject({ state: "unknown", exitCode: 2, error: { code: "wait_children_unobservable" } });
+  });
+
+  it("reads a terminal child's next finished turn on a backend without agent_spawn.children.v1", async () => {
+    const { result, querySession } = waitFor("next", [run("a")], {
+      "session-a": [
+        session({ activity: "waiting", turn_completed_count: "1" }),
+        session({ activity: "waiting", turn_completed_count: "1" }),
+        session({ activity: "waiting", turn_completed_count: "2" }),
+      ],
+    });
+    expect(await result).toMatchObject({ state: "completed", exitCode: 0 });
+    expect(querySession).toHaveBeenCalledTimes(3);
+  });
+
+  it("prints the next wait, which resumes from this result", async () => {
+    const backendReports = backend({ capabilities: REPORTS });
+    const resolveContext = (children) => async () => ({
+      backend: backendReports, sessionBackend: null, environment: CALLER_ENV,
+      readChildren: async () => ({ children }),
+    });
+    let text = "";
+    expect(await runWaitCommand(["--children", "any", "--timeout", "5"], {
+      resolveContext: resolveContext([finished("a", "5")]), output: (chunk) => { text += chunk; },
+    })).toBe(0);
+    const printed = text.match(/^next: dure wait (--children next --after c1\.[\w-]+)$/mu);
+    expect(printed).not.toBeNull();
+
+    let json = "";
+    expect(await runWaitCommand([...printed[1].split(" "), "--timeout", "0", "--json"], {
+      resolveContext: resolveContext([finished("a", "6")]), output: (chunk) => { json += chunk; },
+    })).toBe(0);
+    expect(JSON.parse(json)).toMatchObject({ state: "completed", target: { mode: "next" } });
+
+    // A named parent is quoted, so it never becomes shell syntax.
+    text = "";
+    await runWaitCommand(["--children", "any", "lead $(one)", "--workspace", "workspace-lead", "--timeout", "5"], {
+      resolveContext: resolveContext([finished("a", "5")]), output: (chunk) => { text += chunk; },
+    });
+    expect(text).toMatch(/^next: dure wait --children next --after c1\.[\w-]+ 'lead \$\(one\)' --workspace workspace-lead$/mu);
+  });
+
+  it("parses --after only as a cursor for next", () => {
+    const cursor = cursorOf({ "spawn-a": ["~turn_completed/5/", "f".repeat(32)] });
+    expect(parseWaitArguments(["--children", "next", "--after", cursor])).toMatchObject({
+      subject: "children", childrenMode: "next",
+      childrenAfter: new Map([["spawn-a", ["~turn_completed/5/", "f".repeat(32)]]]),
+    });
+    expect(parseWaitArguments(["--children", "next"])).toMatchObject({ childrenAfter: undefined });
+    expect(() => parseWaitArguments(["--children", "any", "--after", cursor])).toThrow(/--after/);
+    for (const malformed of ["", "spawn-a", "c1.", "c1.!!", cursorOf(["spawn-a"]), cursorOf({ "spawn-a": "x" }),
+      cursorOf({ "spawn-a": [] }), cursorOf({ "spawn-a": [5] }), cursorOf({ "spawn-a": Array(5).fill("x") }), cursorOf({ "": ["x"] })]) {
+      expect(() => parseWaitArguments(["--children", "next", "--after", malformed])).toThrow(/--after/);
+    }
+    expect(() => parseWaitArguments(["agent-a", "--after", cursor])).toThrow(/exactly one/);
+  });
+});
+
 describe("the children request", () => {
   const reporting = backend({ capabilities: REPORTS });
   const page = (runs, nextCursor = null) => ({ schemaVersion: 1, runs, nextCursor });
@@ -831,6 +1036,8 @@ describe("the children request", () => {
       [reported("a", { state: "turn_completed", turnCompletedCount: "-1" })],
       [reported("a", { state: "unavailable" })],
       [reported("a", { state: "working", errorCode: "hmux_descriptor_timeout" })],
+      [reported("a", { state: "turn_completed", turnCompletedCount: "1" }, { outcomeId: "not-an-outcome" })],
+      [run("a", { launchState: "applying", outcomeId: "0".repeat(32) })],
     ]) {
       await expect(answer(runs)).rejects.toMatchObject({ code: "runs_response_invalid" });
     }

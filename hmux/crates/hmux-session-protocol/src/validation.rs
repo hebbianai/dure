@@ -669,6 +669,9 @@ fn validate_agent_runtime_state_projection(
     {
         return Err(inconsistent("agent_runtime_state.background_work"));
     }
+    if projection.scheduled_only && !projection.background_work {
+        return Err(inconsistent("agent_runtime_state.scheduled_only"));
+    }
     if projection.approval_request.as_ref().is_some_and(|request| {
         projection.attention != AgentRuntimeAttention::ApprovalRequired || !request.is_valid()
     }) {
@@ -756,6 +759,11 @@ fn validate_agent_state_report(
             || frame.attention != AgentRuntimeAttention::None)
     {
         return Err(inconsistent("agent_state_report.background_work"));
+    }
+    if frame.scheduled_only
+        && (!frame.background_work || frame.activity != AgentRuntimeActivity::Waiting)
+    {
+        return Err(inconsistent("agent_state_report.scheduled_only"));
     }
     if frame.startup_gate.is_some()
         && (frame.identity_only
@@ -2000,6 +2008,7 @@ mod tests {
             turn_completed_count: 1,
             program_status: None,
             background_work: false,
+            scheduled_only: false,
             held_prompts: Some(crate::HeldAgentPromptsProjection {
                 count,
                 since_unix_ms: 1_000,
@@ -2100,6 +2109,7 @@ mod tests {
             turn_completed_count: 1,
             program_status: None,
             background_work: false,
+            scheduled_only: false,
             held_prompts: Some(crate::HeldAgentPromptsProjection {
                 count: 6,
                 since_unix_ms: 1_000,
@@ -2171,6 +2181,7 @@ mod tests {
             turn_completed_count: 0,
             program_status: None,
             background_work: false,
+            scheduled_only: false,
             held_prompts: None,
             turn_failure: None,
             startup_gate: None,
@@ -2338,6 +2349,7 @@ mod tests {
                 turn_completed_count: 1,
                 program_status: None,
                 background_work: false,
+                scheduled_only: false,
                 held_prompts: None,
                 turn_failure: None,
                 startup_gate: None,
@@ -2413,6 +2425,7 @@ mod tests {
             working_ttl_ms: None,
             expected_observation: None,
             background_work: false,
+            scheduled_only: false,
             startup_gate: None,
             conversation_identity: Some(crate::ProviderConversationIdentityReport {
                 provider_id: "claude".into(),
@@ -2477,6 +2490,7 @@ mod tests {
             conversation_identity: None,
             expected_observation: None,
             background_work: true,
+            scheduled_only: false,
             startup_gate: None,
             turn_failure: None,
             resolved_startup_gate: None,
@@ -2498,8 +2512,28 @@ mod tests {
                 })
             );
         }
+        // Only the end of a turn says that nothing but scheduled work is left.
+        for (activity, background_work, valid) in [
+            (AgentRuntimeActivity::Waiting, true, true),
+            (AgentRuntimeActivity::Working, true, false),
+            (AgentRuntimeActivity::Waiting, false, false),
+        ] {
+            let scheduled = crate::AgentStateReport {
+                activity,
+                background_work,
+                scheduled_only: true,
+                ..report.clone()
+            };
+            assert_eq!(
+                frame(FrameBody::AgentStateReport(scheduled))
+                    .validate(&FrameLimits::default())
+                    .is_ok(),
+                valid
+            );
+        }
         let plain = crate::AgentStateReport {
             background_work: false,
+            scheduled_only: false,
             ..report
         };
         assert!(
@@ -2524,6 +2558,7 @@ mod tests {
             turn_completed_count: 0,
             program_status: None,
             background_work: true,
+            scheduled_only: false,
             held_prompts: None,
             turn_failure: None,
             startup_gate: None,
@@ -2535,6 +2570,49 @@ mod tests {
                 .is_ok()
         );
         assert!(!busy.is_semantically_quiescent());
+        // Work that runs is never a boundary a stop may end; prompts that are
+        // only scheduled are, for a stop that accepts it.
+        assert!(!busy.is_settled_with_scheduled_work());
+        assert!(
+            serde_json::to_value(&busy)
+                .unwrap()
+                .get("scheduled_only")
+                .is_none()
+        );
+        let scheduled = AgentRuntimeStateProjection {
+            scheduled_only: true,
+            ..busy.clone()
+        };
+        assert!(scheduled.is_settled_with_scheduled_work());
+        assert!(!scheduled.is_semantically_quiescent());
+        assert!(
+            frame(FrameBody::AgentRuntimeState(scheduled.clone()))
+                .validate(&FrameLimits::default())
+                .is_ok()
+        );
+        for other in [
+            AgentRuntimeStateProjection {
+                attention: AgentRuntimeAttention::ApprovalRequired,
+                attention_id: Some("approval-1".into()),
+                ..scheduled.clone()
+            },
+            AgentRuntimeStateProjection {
+                source: AgentRuntimeStateSource::ControllerInput,
+                ..scheduled.clone()
+            },
+        ] {
+            assert!(!other.is_settled_with_scheduled_work());
+        }
+        assert_eq!(
+            frame(FrameBody::AgentRuntimeState(AgentRuntimeStateProjection {
+                background_work: false,
+                ..scheduled
+            }))
+            .validate(&FrameLimits::default()),
+            Err(FrameValidationError::Inconsistent {
+                field: "agent_runtime_state.scheduled_only",
+            })
+        );
         // Decoders that predate the field keep reading a working session.
         let encoded = serde_json::to_value(&busy).unwrap();
         assert_eq!(encoded["activity"], "working");
@@ -2551,6 +2629,7 @@ mod tests {
         );
         let plain = AgentRuntimeStateProjection {
             background_work: false,
+            scheduled_only: false,
             ..idle
         };
         assert!(
@@ -2583,6 +2662,7 @@ mod tests {
             conversation_identity: None,
             expected_observation: None,
             background_work: false,
+            scheduled_only: false,
             startup_gate: Some(AgentStartupGate::Login),
             turn_failure: None,
             resolved_startup_gate: None,
@@ -2775,6 +2855,7 @@ mod tests {
             conversation_identity: None,
             expected_observation: None,
             background_work: false,
+            scheduled_only: false,
             startup_gate: None,
             turn_failure: Some(AgentTurnFailure::RateLimit),
             resolved_startup_gate: None,
@@ -2821,6 +2902,7 @@ mod tests {
             },
             AgentStateReport {
                 background_work: true,
+                scheduled_only: false,
                 ..valid.clone()
             },
         ] {
@@ -2857,6 +2939,7 @@ mod tests {
             turn_completed_count: 0,
             program_status: None,
             background_work: false,
+            scheduled_only: false,
             held_prompts: None,
             turn_failure: Some(AgentTurnFailure::UsageLimit),
             startup_gate: None,
@@ -2945,6 +3028,7 @@ mod tests {
             conversation_identity: None,
             expected_observation: None,
             background_work: false,
+            scheduled_only: false,
             startup_gate: None,
             approval_request: None,
             question_request: None,
@@ -3022,6 +3106,7 @@ mod tests {
             turn_completed_count: 4,
             program_status: None,
             background_work: false,
+            scheduled_only: false,
             held_prompts: None,
             turn_failure: None,
             input_reason: None,
@@ -3110,6 +3195,7 @@ mod tests {
             turn_completed_count: 1,
             program_status: None,
             background_work: false,
+            scheduled_only: false,
             held_prompts: None,
             turn_failure: None,
             startup_gate: None,
@@ -3200,6 +3286,7 @@ mod tests {
             turn_completed_count: 1,
             program_status: None,
             background_work: false,
+            scheduled_only: false,
             held_prompts: Some(HeldAgentPromptsProjection {
                 count: 3,
                 since_unix_ms: 1_000,
@@ -3295,6 +3382,7 @@ mod tests {
             conversation_identity: None,
             expected_observation: None,
             background_work: false,
+            scheduled_only: false,
             startup_gate: None,
             turn_failure: None,
             resolved_startup_gate: None,
@@ -3402,6 +3490,7 @@ mod tests {
             conversation_identity: None,
             expected_observation: None,
             background_work: false,
+            scheduled_only: false,
             startup_gate: None,
             turn_failure: None,
             resolved_startup_gate: None,
@@ -3431,6 +3520,7 @@ mod tests {
                     output_sequence: 0,
                 }),
                 background_work: false,
+                scheduled_only: false,
                 ..valid.clone()
             },
         ] {
@@ -3513,6 +3603,7 @@ mod tests {
                         output_sequence: 0,
                     }),
                     background_work: false,
+                    scheduled_only: false,
                     ..valid.clone()
                 },
                 "agent_state_report.expected_observation.runtime_revision",
@@ -3532,6 +3623,7 @@ mod tests {
                         output_sequence: 0,
                     }),
                     background_work: false,
+                    scheduled_only: false,
                     ..valid.clone()
                 },
                 "agent_state_report.identity_only_expected_observation",
@@ -3550,6 +3642,7 @@ mod tests {
                         output_sequence: 0,
                     }),
                     background_work: false,
+                    scheduled_only: false,
                     ..valid.clone()
                 },
                 "agent_state_report.expected_observation_conversation_identity",

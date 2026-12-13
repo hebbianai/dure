@@ -60,6 +60,14 @@ impl std::fmt::Display for AgentProviderCommandErrorV1 {
 
 impl std::error::Error for AgentProviderCommandErrorV1 {}
 
+/// The refusal of a provider without a mid-turn channel.
+fn steer_unsupported() -> AgentProviderCommandErrorV1 {
+    AgentProviderCommandErrorV1::new(
+        "steer_unsupported",
+        "this provider cannot accept mid-turn input",
+    )
+}
+
 pub type AgentProviderCommandFuture<'a> =
     Pin<Box<dyn Future<Output = Result<Value, AgentProviderCommandErrorV1>> + Send + 'a>>;
 
@@ -73,20 +81,21 @@ pub trait AgentProviderCommands: Send + Sync {
         intent: &'a AgentStartTurnIntentV1,
     ) -> AgentProviderCommandFuture<'a>;
 
+    /// Whether the provider has a mid-turn channel ([`Self::steer_turn`]).
+    /// A steer to one without is refused before anything is recorded, and
+    /// clients fall back to queueing.
+    fn steers(&self) -> bool {
+        false
+    }
+
     /// Delivers one user message into the RUNNING turn, applied by the
-    /// provider at its next tool boundary. Providers without a mid-turn
-    /// channel keep the default refusal and clients fall back to queueing.
+    /// provider at its next tool boundary. Only called when [`Self::steers`].
     fn steer_turn<'a>(
         &'a self,
         _binding: &'a AgentInteractionBindingV1,
         _intent: &'a AgentStartTurnIntentV1,
     ) -> AgentProviderCommandFuture<'a> {
-        Box::pin(async {
-            Err(AgentProviderCommandErrorV1::new(
-                "steer_unsupported",
-                "this provider cannot accept mid-turn input",
-            ))
-        })
+        Box::pin(async { Err(steer_unsupported()) })
     }
 
     fn answer_pending<'a>(
@@ -637,7 +646,9 @@ where
 
     /// Mid-turn steering: journal the user row into the running turn, then
     /// hand the message to the provider, which applies it at its next tool
-    /// boundary. Same durable effect machinery as start_turn.
+    /// boundary. Same durable effect machinery as start_turn. A provider
+    /// without a mid-turn channel is refused first, so no row says the
+    /// message reached a turn it never could.
     pub async fn steer_turn<P>(
         &self,
         provider: &P,
@@ -646,6 +657,9 @@ where
     where
         P: AgentProviderCommands + ?Sized,
     {
+        if !provider.steers() {
+            return Err(AgentConversationErrorV1::Provider(steer_unsupported()));
+        }
         let prepared = self.store.record_agent_steer_intent(intent).await?;
         if prepared.newly_prepared {
             self.publish_after_commit(

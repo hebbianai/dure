@@ -2,7 +2,7 @@ import { CircleCheck, TriangleAlert } from "lucide-react";
 import { t } from "@/lib/i18n";
 import type { TeamNotice } from "@/lib/team/teamModel";
 import { NOTICE_LINKS, noticeKey, noticeSaysDone } from "@/lib/team/teamNotices";
-import { momentLabel } from "@/lib/team/teamTime";
+import { momentLabel } from "@/lib/ui/moment";
 import { cn } from "@/lib/utils";
 
 /** What the host said about a request, in words, and until when. */

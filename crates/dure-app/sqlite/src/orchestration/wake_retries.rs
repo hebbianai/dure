@@ -1,4 +1,4 @@
-use agent_orchestration::contract::DeliveryReceipt;
+use agent_orchestration::contract::{DeliveryReceipt, UNREAD_WAKE_REASON};
 use sqlx::AssertSqlSafe;
 
 use super::*;
@@ -22,9 +22,12 @@ pub struct QueuedOrchestrationWakeV1 {
 /// reasons qualify: they name a target that was not ready yet, not one that
 /// can never take a prompt. A delivery that was read but not acknowledged
 /// still qualifies, as it does for the wake claim: an acknowledgement also
-/// reads the Events after its cursor. Its retry window opens when the
-/// message opened, or again when the Host last held its wake at a provider
-/// limit (`record_held`), so time spent held does not count against it.
+/// reads the Events after its cursor. A wake that waited for the read of an
+/// earlier wake is the exception, as it is for the claim: once a read
+/// returned its Event, that earlier wake did what it would. Its retry window
+/// opens when the message opened, or again when the Host last held its wake
+/// at a provider limit (`record_held`), so time spent held does not count
+/// against it.
 pub(crate) async fn queued(
     pool: &SqlitePool,
     reason_codes: &[&str],
@@ -50,6 +53,8 @@ pub(crate) async fn queued(
          WHERE delivery.delivery_state <> 'acknowledged'
            AND json_extract(delivery.delivery_json, '$.receipt.wake.state') = 'queued_until_next_turn'
            AND json_extract(delivery.delivery_json, '$.receipt.wake.reasonCode') IN ({reasons})
+           AND (json_extract(delivery.delivery_json, '$.receipt.wake.reasonCode') <> ?
+                OR delivery.delivery_state = 'queued')
            AND json_extract(delivery.delivery_json, '$.receipt.wake.updatedAtMs') <= ?
            AND MAX(json_extract(event.event_json, '$.recordedAtMs'),
                    COALESCE(delivery.wake_held_at_ms, 0)) >= ?
@@ -63,6 +68,7 @@ pub(crate) async fn queued(
         statement = statement.bind(*reason_code);
     }
     statement
+        .bind(UNREAD_WAKE_REASON)
         .bind(queued_before_ms)
         .bind(window_opened_after_ms)
         .bind(i64::from(limit))

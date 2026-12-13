@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+// First, so that no module below copies the tag deploy key into its environment.
+import { releaseTagKey } from "./lib/release-tag-key.mjs";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -11,11 +13,12 @@ import {
   planBetaMetadataUpdate,
 } from "./lib/beta-release-metadata.mjs";
 import { withoutLocalGitOverrides } from "./lib/git-environment.mjs";
-import { publishedReleaseFloor } from "./lib/published-release-floor.mjs";
+import { releaseSelectionReader, releaseVersionFloor } from "./lib/release-version-floor.mjs";
 import {
   RELEASE_CANDIDATE_FILES,
   releaseCargoWorkspacesAt,
 } from "./lib/release-candidate.mjs";
+import { releasePushRemote } from "./lib/release-push.mjs";
 import {
   ciEvidenceGaps,
   exactCiEvidenceRuns,
@@ -163,18 +166,16 @@ const output = (values) => {
 
 function admission(source, current) {
   const log = (line) => console.error(`release version: ${line}; the next version comes from main's files`);
-  const readSelection = (runId) => {
-    const directory = fs.mkdtempSync(path.join(os.tmpdir(), "dure-release-selection-"));
-    gh("run", "download", runId, "--repo", RELEASE_REPOSITORY, "--name", "release-selection", "--dir", directory);
-    assert.deepEqual(fs.readdirSync(directory), ["selection.json"], "release_selection_mismatch");
-    return JSON.parse(fs.readFileSync(path.join(directory, "selection.json")));
-  };
-  const published = publishedReleaseFloor({
+  const readSelection = releaseSelectionReader((runId, directory) =>
+    gh("run", "download", runId, "--repo", RELEASE_REPOSITORY, "--name", "release-selection", "--dir", directory));
+  const published = releaseVersionFloor({
     api: (route) => api(route, { absent: true }),
     readSelection,
     repository: RELEASE_REPOSITORY,
     sourceSha: source,
     workflowSha: process.env.GITHUB_SHA,
+    // Only a rerun of the version step can find the tag it pushed before.
+    currentRunId: command === "version" && Number(process.env.GITHUB_RUN_ATTEMPT || 1) > 1 ? process.env.GITHUB_RUN_ID : null,
     // The version step runs after the long verification: wait out more of a GitHub outage.
     attempts: command === "version" ? 6 : 3,
     log,
@@ -451,16 +452,6 @@ function version() {
   checkVersionCommit(sha, selected.sourceSha, selected.tag);
   git("tag", selected.tag, sha);
   if (!process.env.GH_TOKEN) throw new Error("release_write_token_required");
-  const auth = Buffer.from(`x-access-token:${process.env.GH_TOKEN}`).toString(
-    "base64",
-  );
-  const pushEnvironment = {
-    ...environment,
-    GIT_TERMINAL_PROMPT: "0",
-    GIT_CONFIG_COUNT: "1",
-    GIT_CONFIG_KEY_0: "http.https://github.com/.extraheader",
-    GIT_CONFIG_VALUE_0: `AUTHORIZATION: basic ${auth}`,
-  };
   const target = `https://github.com/${RELEASE_REPOSITORY}.git`;
   const branch = `refs/heads/release/${selected.tag}`;
   const tagRef = `refs/tags/${selected.tag}`;
@@ -469,23 +460,25 @@ function version() {
     "",
     "release_refs_already_reserved",
   );
-  const pushed = spawnSync(
-    "git",
-    [
-      "-c",
-      "core.hooksPath=/dev/null",
-      "push",
-      "--atomic",
-      target,
-      `HEAD:${branch}`,
-      `${tagRef}:${tagRef}`,
-    ],
-    {
-      env: pushEnvironment,
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "pipe"],
-    },
-  );
+  const remote = releasePushRemote({
+    repository: RELEASE_REPOSITORY,
+    token: process.env.GH_TOKEN,
+    key: releaseTagKey,
+    environment,
+  });
+  console.log(`Pushing the release branch and tag with ${remote.credential}.`);
+  let pushed;
+  try {
+    pushed = spawnSync(
+      "git",
+      ["-c", "core.hooksPath=/dev/null", "push", "--atomic", remote.target, `HEAD:${branch}`, `${tagRef}:${tagRef}`],
+      { env: remote.env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
+    );
+  } finally {
+    remote.cleanup();
+  }
+  if (pushed.status !== 0)
+    console.error(`git push ended with ${pushed.status ?? pushed.signal}:\n${pushed.stderr ?? ""}`);
   const observed = git("ls-remote", "--refs", target, branch, tagRef)
     .split("\n")
     .map((line) => line.split(/\s+/));

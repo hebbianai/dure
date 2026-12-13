@@ -21,6 +21,10 @@ vi.mock("@/lib/ipc/notifications", () => ({
 }));
 vi.mock("@/lib/settings/notify", () => ({ systemNotify: vi.fn() }));
 const platform = vi.hoisted(() => ({ current: "macos" as "macos" | "windows" }));
+const teamSpace = vi.hoisted(() => ({ shown: false }));
+vi.mock("@/components/team/TeamSpaceRoot", () => ({
+	useChannelsTabShown: () => teamSpace.shown,
+}));
 vi.mock("@/lib/workspace/desktop/desktopPlatform", () => ({
 	isMacPlatform: () => platform.current === "macos",
 	detectDesktopPlatform: () => platform.current,
@@ -33,6 +37,7 @@ import { DEFAULT_NOTIFY_PREFS, useStore } from "@/store";
 afterEach(() => {
 	cleanup();
 	platform.current = "macos";
+	teamSpace.shown = false;
 	useStore.setState({ notifyPrefs: { ...DEFAULT_NOTIFY_PREFS } });
 });
 
@@ -50,6 +55,17 @@ describe("NotificationsPage", () => {
 		render(<NotificationsPage />);
 		expect(screen.getByText("승인 필요")).toBeTruthy();
 		expect(screen.getByText("Agent 세션 종료")).toBeTruthy();
+	});
+
+	it("offers the team chat switch, on by default, only while the team space shows", () => {
+		render(<NotificationsPage />);
+		expect(screen.queryByText("다이렉트 메시지와 멘션")).toBeNull();
+		cleanup();
+		teamSpace.shown = true;
+		render(<NotificationsPage />);
+		expect(useStore.getState().notifyPrefs.teamMessages).toBe(true);
+		fireEvent.click(screen.getByText("다이렉트 메시지와 멘션"));
+		expect(useStore.getState().notifyPrefs).toMatchObject({ teamMessages: false, agentMessage: true, enabled: true });
 	});
 
 	it("Dock 배지 스위치가 알림 스위치와 따로 배지 설정을 바꾼다", () => {
