@@ -1,9 +1,12 @@
 import { backendReleaseCurrency, observeBackendRelease } from "./backend-release.mjs";
 import { recordedManagedLocalProfile } from "./local-backend.mjs";
 import { readRecoveryWaits } from "./recovery-waits.mjs";
-import { asksBackendForAgents, readBackendProjection } from "./session-backend-projection.mjs";
+import {
+  asksBackendForAgents, asksBackendForChatRuntime, readBackendProjection, readChatRuntime,
+} from "./session-backend-projection.mjs";
 import { collectAliveSessionQuery, collectLiveFirstSessionQuery } from "./session-census.mjs";
-import { DEFAULT_SESSION_QUERY_DEADLINE_MS, namingProjection } from "./session-query.mjs";
+import { namingProjection } from "./session-naming.mjs";
+import { DEFAULT_SESSION_QUERY_DEADLINE_MS } from "./session-query.mjs";
 
 // What `dure ls` and `dure inspect` collect: the session census, plus what the
 // backend that owns a listing reports beside it, each read once for the whole
@@ -19,8 +22,11 @@ export function sessionQueryCollector({ alive = false, backend = null, clientVer
   const localBackend = localProfile && { profile: localProfile, transportOptions: {} };
   return withBackendRelease(
     withRecoveryWaits(
-      withBackendProjections(
-        alive ? collectAliveSessionQuery : collectLiveFirstSessionQuery,
+      withChatRuntimes(
+        withBackendProjections(
+          alive ? collectAliveSessionQuery : collectLiveFirstSessionQuery,
+          { localBackend },
+        ),
         { localBackend },
       ),
       { localBackend },
@@ -86,6 +92,35 @@ export function withBackendProjections(collect, {
         ? await readProjection(backend, session, options)
         : null,
     });
+    if (report.kind === "dure.sessions.list") {
+      return { ...report, sessions: await Promise.all(report.sessions.map(attach)) };
+    }
+    return report.kind === "dure.sessions.show"
+      ? { ...report, session: await attach(report.session) }
+      : report;
+  };
+}
+
+/** Each row a Chat runtime runs in says so (`chatRuntime`): its Agent, the
+ * account it runs on and what its conversation says it is doing (#1791). A
+ * listing through a backend carries it on each row; a Hmux listing of this
+ * machine asks the managed local backend for the live rows nothing else
+ * names an Agent for, after the census, within its deadline. */
+export function withChatRuntimes(collect, {
+  localBackend = null,
+  readChat = readChatRuntime,
+} = {}) {
+  return async (query) => {
+    const report = await collect(query);
+    const backend = query.backend ?? localBackend;
+    const options = {
+      requestBackend: query.requestBackend,
+      deadlineMs: query.deadlineMs ?? DEFAULT_SESSION_QUERY_DEADLINE_MS,
+      signal: query.signal,
+    };
+    const attach = async (session) => asksBackendForChatRuntime(backend, session)
+      ? { ...session, chatRuntime: await readChat(backend, session, options) }
+      : session;
     if (report.kind === "dure.sessions.list") {
       return { ...report, sessions: await Promise.all(report.sessions.map(attach)) };
     }

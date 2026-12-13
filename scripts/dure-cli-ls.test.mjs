@@ -31,7 +31,7 @@ import {
   sessionQueryExitCode,
 } from "../cli/lib/session-query.mjs";
 import { collectAllBackendsSessionQuery } from "../cli/lib/session-query-all-backends.mjs";
-import { withBackendProjections, withRecoveryWaits } from "../cli/lib/session-query-collector.mjs";
+import { withBackendProjections, withChatRuntimes, withRecoveryWaits } from "../cli/lib/session-query-collector.mjs";
 import { NATIVE_SESSION_RESOLVE_CAPABILITY } from "../cli/lib/run-agent-selection.mjs";
 
 const temporaryRoots = [];
@@ -1600,5 +1600,172 @@ describe("dure ls names the Agent of a live Session the app does not list (#1295
     const report = await collect({ backend: { profile: { id: "local", transport: { kind: "local" } } } });
 
     expect(report.sessions[0].recoveryWaits).toEqual([{ agentId: "agent-run", attemptId: "attempt-1", resumeAtMs: 1 }]);
+  });
+});
+
+describe("dure ls shows what a Chat runtime's Agent is doing (#1791)", () => {
+  const ACTIVITY = 8;
+  const AGENTS = 11;
+  const ACCOUNT = 12;
+  // The Host of a Chat runtime's Session is never told a turn started: it
+  // reads waiting while the runtime's conversation says it works.
+  const hostWaiting = {
+    terminal_epoch: "terminal-1",
+    revision: "1",
+    observed_through_output_seq: "11",
+    lifecycle: "running",
+    activity: "waiting",
+    attention: "none",
+    attention_id: null,
+    source: "process_lifecycle",
+    turn_completed_count: "0",
+  };
+  const chatRuntime = (overrides = {}) => ({
+    agentId: "agent-chat-2",
+    interactionSessionId: "interaction-chat-2",
+    lifecycle: "running",
+    activity: "working",
+    attention: "none",
+    timelineEpoch: "timeline-chat-2",
+    turnCompletedSequence: "4",
+    executionProfile: { kind: "credential_reference", reference_id: "acc-chat", credential_generation: "generation-1" },
+    ...overrides,
+  });
+  const chatSession = (runtime = chatRuntime()) =>
+    hmuxSession(2, { provider_id: "claude", agentRuntimeState: hostWaiting, chatRuntime: runtime });
+
+  it("reads the turn and the account from a backend listing, in its one request", () => {
+    const root = temporaryRoot();
+    const hmux = installHmuxStub(root, { error: "must not execute" }, { status: 77 });
+    const remote = installRemoteBackendFixture(root, [hmuxSession(1), chatSession()]);
+
+    const env = remoteEnvironment(root, remote);
+    const table = runSessionCli(root, hmux, ["ls", "--backend", "remote-build"], env);
+    const json = runSessionCli(root, hmux, ["ls", "--backend", "remote-build", "--json"], env);
+
+    expect(table.status, `${table.stdout}\n${table.stderr}`).toBe(0);
+    const row = rowOf(table.stdout, "session-2");
+    expect([row[ACTIVITY], row[AGENTS], row[ACCOUNT]]).toEqual(["working", "agent-chat-2", "acc-chat"]);
+    // A terminal row keeps its Host's state and its unknown account.
+    expect(rowOf(table.stdout, "session-1")[ACCOUNT]).toBe("unknown");
+    const sessions = JSON.parse(json.stdout).sessions;
+    expect(sessions[0].chatRuntime).toBeNull();
+    expect(sessions[1].chatRuntime).toEqual({
+      agentId: "agent-chat-2",
+      interactionSessionId: "interaction-chat-2",
+      timelineEpoch: "timeline-chat-2",
+      lifecycle: "running",
+      activity: "working",
+      attention: "none",
+      attentionId: null,
+      turnCompletedSequence: "4",
+      accountReference: "acc-chat",
+    });
+    // The Host's own observation is kept beside it.
+    expect(sessions[1].runtime.agentRuntimeState.activity).toBe("waiting");
+    expect(requestedOperations(remote)).toEqual([
+      "backend.release", "backend.release", "sessions.list", "sessions.list",
+    ]);
+  });
+
+  it("shows the attention a Chat turn waits on and the provider's own sign-in", () => {
+    const root = temporaryRoot();
+    const hmux = installHmuxStub(root, { error: "must not execute" }, { status: 77 });
+    const remote = installRemoteBackendFixture(root, [chatSession(chatRuntime({
+      activity: "waiting",
+      attention: "approval_required",
+      attentionId: "permission-1",
+      executionProfile: { kind: "provider_default" },
+    }))]);
+
+    const table = runSessionCli(root, hmux, ["ls", "--backend", "remote-build"], remoteEnvironment(root, remote));
+
+    expect(table.status, `${table.stdout}\n${table.stderr}`).toBe(0);
+    const row = rowOf(table.stdout, "session-2");
+    expect([row[ACTIVITY], row[ACCOUNT]]).toEqual(["approval_required", "provider_default"]);
+  });
+
+  it("keeps the Host's state when the Chat runtime is malformed or the Session is not live", () => {
+    const root = temporaryRoot();
+    const hmux = installHmuxStub(root, { error: "must not execute" }, { status: 77 });
+    const remote = installRemoteBackendFixture(root, [
+      chatSession(chatRuntime({ activity: "busy" })),
+      hmuxSession(3, {
+        health: "exited", manifestLifecycle: "exited", effectiveLifecycle: "exited", lifecycle: "exited",
+        chatRuntime: chatRuntime(),
+      }),
+    ]);
+
+    const json = runSessionCli(root, hmux, ["ls", "--backend", "remote-build", "--json"], remoteEnvironment(root, remote));
+
+    expect(json.status, `${json.stdout}\n${json.stderr}`).toBe(0);
+    expect(JSON.parse(json.stdout).sessions.map((session) => session.chatRuntime)).toEqual([null, null]);
+  });
+
+  it("asks this machine's backend for a live row no Agent is bound to on plain dure ls", async () => {
+    const root = temporaryRoot();
+    const hmux = installHmuxStub(root, [hmuxSession(1), hmuxSession(2, { provider_id: "claude" })]);
+    writeRegistry(root, [localAgent("agent-app")]);
+    const { profile, socketPath } = managedLocalCatalog(root, [
+      "sessions.list", "sessions.show", NATIVE_SESSION_RESOLVE_CAPABILITY,
+    ]);
+    const backend = localBackendServer(profile, (request) => {
+      if (request.operation === NATIVE_SESSION_RESOLVE_CAPABILITY) {
+        return { schemaVersion: 1, sessionId: request.body.sessionId, complete: true, agents: [] };
+      }
+      if (request.operation === "sessions.show") {
+        return { schemaVersion: 1, session: chatSession() };
+      }
+      return { schemaVersion: 1 };
+    });
+    await listen(backend.server, socketPath);
+    try {
+      const table = await runSessionCliAsync(root, hmux, ["ls"]);
+
+      expect(table.status, `${table.stdout}\n${table.stderr}`).toBe(0);
+      const row = rowOf(table.stdout, "session-2");
+      expect([row[ACTIVITY], row[AGENTS], row[ACCOUNT]]).toEqual(["working", "agent-chat-2", "acc-chat"]);
+      // The row the app names is not asked about.
+      const shown = backend.requests.filter((request) => request.operation === "sessions.show");
+      expect(shown.map((request) => request.body)).toEqual([
+        { schemaVersion: 1, sessionId: "session-2", workspaceId: "workspace-2" },
+      ]);
+    } finally {
+      await new Promise((resolve) => backend.server.close(resolve));
+    }
+  });
+
+  it("asks only for live rows nothing else names, on a backend on this machine", async () => {
+    const row = (sessionId, { state = "alive", agents = [], backendAgents = [], chat = null } = {}) => ({
+      sessionId,
+      liveness: { state },
+      clientProjection: { state: agents.length ? "current" : "absent", agents },
+      backendProjection: { state: backendAgents.length ? "current" : "absent", agents: backendAgents },
+      chatRuntime: chat,
+    });
+    const read = [];
+    const collect = withChatRuntimes(async () => ({
+      kind: "dure.sessions.list",
+      sessions: [
+        row("named", { agents: [{ id: "agent-app" }] }),
+        row("bound", { backendAgents: [{ id: "agent-run" }] }),
+        row("listed", { chat: { agentId: "agent-listed" } }),
+        row("exited", { state: "exited" }),
+        row("chat"),
+      ],
+    }), {
+      readChat: async (backend, session) => {
+        read.push([backend.profile.id, session.sessionId]);
+        return { agentId: "agent-chat" };
+      },
+    });
+
+    const local = await collect({ backend: { profile: { id: "local", transport: { kind: "local" } } } });
+    const remote = await collect({ backend: { profile: { id: "remote-build", transport: { kind: "ssh" } } } });
+
+    expect(read).toEqual([["local", "chat"]]);
+    expect(local.sessions.map((session) => session.chatRuntime?.agentId ?? null))
+      .toEqual([null, null, "agent-listed", null, "agent-chat"]);
+    expect(remote.sessions.at(-1).chatRuntime).toBeNull();
   });
 });

@@ -1,7 +1,7 @@
 // The list behind `dure tui`: pure state, key handling and rendering. The
 // terminal loop that drives it lives in session-tui.mjs.
 
-import { isSignedOut } from "./session-runtime-projection.mjs";
+import { isSignedOut, sessionAgentState } from "./session-runtime-projection.mjs";
 
 const NEEDS_INPUT_ATTENTION = new Set(["input_required", "approval_required"]);
 const HEADER_LINES = 2;
@@ -84,12 +84,13 @@ export function fitCells(value, width) {
   return `${clipped}\u2026${" ".repeat(width - used - 1)}`;
 }
 
-// State comes only from Host observations. A Host that cannot be reached says
-// nothing about its processes, so it reads unknown rather than exited.
+// State comes only from Host observations, or a Chat runtime's conversation
+// where one runs. A Host that cannot be reached says nothing about its
+// processes, so it reads unknown rather than exited.
 function agentState(session) {
   if (session.liveness.state === "exited") return "exited";
   if (session.liveness.state !== "alive") return "unknown";
-  const runtime = session.runtime?.agentRuntimeState;
+  const runtime = sessionAgentState(session);
   if (!runtime) return "unknown";
   if (runtime.lifecycle === "exited") return "exited";
   if (isSignedOut(runtime)) return "signed out";

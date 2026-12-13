@@ -1,0 +1,69 @@
+//! What a Session listing says about a row a Chat runtime runs in. A Chat
+//! runtime's provider runs inside a managed Hmux Session, but the Host of
+//! that Session is never told when a turn starts or ends: the runtime's
+//! committed conversation is the one authority for what its Agent is doing
+//! (`agent_conversation_outcome`). So `sessions.list` and `sessions.show` add
+//! to each live row a Chat runtime runs in that runtime's Agent, the account
+//! it runs on, and its state as the app reads it
+//! (`agent_conversation_activity`). Clients that predate the field ignore it.
+
+use dure_app::{AgentExecutionProfileV1, ProviderIdV1, WorkflowSessionGenerationV1};
+use serde::Serialize;
+use serde_json::Value;
+
+use crate::ServiceState;
+use crate::agent_conversation_activity::{AgentActivityV1, observe};
+
+/// The row field that carries it.
+const FIELD: &str = "chatRuntime";
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SessionChatRuntimeV1 {
+    #[serde(flatten)]
+    activity: AgentActivityV1,
+    /// The account the runtime was started on.
+    execution_profile: AgentExecutionProfileV1,
+}
+
+/// Adds the Chat runtime that runs in each row, where one does.
+pub(crate) async fn attach(state: &ServiceState, rows: &mut [Value]) {
+    for row in rows {
+        if let Some(chat) = chat_runtime(state, row).await {
+            row[FIELD] = chat;
+        }
+    }
+}
+
+async fn chat_runtime(state: &ServiceState, row: &Value) -> Option<Value> {
+    let session = live_generation(row)?;
+    let binding = state.structured_runtimes.hosted_binding(&session).await?;
+    let activity = observe(&state.store, &binding.agent_id).await.ok()??;
+    // The Agent's chat runtime has moved on from this Session's conversation.
+    if activity.interaction_session_id != binding.interaction_session_id {
+        return None;
+    }
+    serde_json::to_value(SessionChatRuntimeV1 {
+        activity,
+        execution_profile: binding.execution_profile,
+    })
+    .ok()
+}
+
+/// The exact generation of a row Hmux observed live.
+fn live_generation(row: &Value) -> Option<WorkflowSessionGenerationV1> {
+    if row.get("health")?.as_str()? != "healthy" {
+        return None;
+    }
+    let field = |name: &str| row.get(name)?.as_str().map(str::to_owned);
+    Some(WorkflowSessionGenerationV1 {
+        session_id: field("session_id")?,
+        workspace_id: field("workspace_id")?,
+        provider_id: ProviderIdV1::new(field("provider_id")?).ok()?,
+        runner_principal: field("runner_principal")?,
+        runner_instance: field("runner_instance")?,
+        channel_epoch: field("channel_epoch")?,
+        host_instance_id: field("host_instance_id")?,
+        terminal_epoch: field("terminal_epoch")?,
+    })
+}
