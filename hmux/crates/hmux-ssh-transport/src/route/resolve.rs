@@ -108,6 +108,11 @@ fn read(output: &str) -> Result<Resolution, String> {
             }
             // A connection shared with an earlier `ssh` checks no key at all.
             "controlpath" if set => checks_again_with.push("ControlPath=none"),
+            // A server proved by Kerberos alone shows no host key to check.
+            // Only builds that offer GSSAPI key exchange print the option.
+            "gssapikeyexchange" if is_on(value) => {
+                checks_again_with.push("GSSAPIKeyExchange=no");
+            }
             "canonicalizehostname" => canonicalizes = is_on(value) || value == "always",
             "proxyjump" if set => jump = Some(value.to_string()),
             "proxycommand" if set => command = Some(value.to_string()),
@@ -154,6 +159,7 @@ pub struct PrintedConfig {
     known_as: String,
     canonicalizes: bool,
     proxied: bool,
+    resolution: Resolution,
 }
 
 impl PrintedConfig {
@@ -162,14 +168,31 @@ impl PrintedConfig {
         let resolution = read(output)?;
         Ok(Self {
             known_as: entry_of(&resolution),
-            user: resolution.user,
+            user: resolution.user.clone(),
             configured: SshEndpoint {
-                host: resolution.host_name,
+                host: resolution.host_name.clone(),
                 port: resolution.port,
             },
             canonicalizes: resolution.canonicalizes,
             proxied: resolution.proxy.is_some(),
+            resolution,
         })
+    }
+
+    /// The `-o` options that make `ssh` check the server's key where this
+    /// configuration would skip that check, as [`KnownHost::connect`] names
+    /// them. Only an option `ssh -G` reports turned on is among them, so the
+    /// client knows every one.
+    #[must_use]
+    pub fn checks_again_with(&self) -> &[&'static str] {
+        &self.resolution.checks_again_with
+    }
+
+    /// Where OpenSSH looks up the key of the machine this command reaches,
+    /// with `connect` for the command a person trusts a new key with.
+    #[must_use]
+    pub fn known_host(&self, connect: ConnectCommand) -> KnownHost {
+        KnownHost::new(&self.resolution, connect)
     }
 
     /// Whether a search list may have completed the host name. The name the
@@ -538,7 +561,7 @@ mod tests {
         let switches = parse(&format!(
             "{RESOLVED}canonicalizehostname always\nnohostauthenticationforlocalhost yes\n\
              nohostauthenticationforproxycommand yes\ncontrolpath /tmp/cm-%C\n\
-             knownhostscommand /usr/bin/keys %H\n"
+             knownhostscommand /usr/bin/keys %H\ngssapikeyexchange yes\n"
         ))
         .unwrap();
         assert!(switches.canonicalizes && switches.known_hosts_command);
@@ -547,7 +570,8 @@ mod tests {
             [
                 "NoHostAuthenticationForLocalhost=no",
                 "NoHostAuthenticationForProxyCommand=no",
-                "ControlPath=none"
+                "ControlPath=none",
+                "GSSAPIKeyExchange=no"
             ]
         );
         assert!(parse("user ops\nport 22\n").is_err());

@@ -35,15 +35,18 @@ export const MENU_SIDE_OFFSET = 4
  *  표면(사용량 팝오버)이 이 한 줄을 공유한다. 치수(라운드·여백·테두리를 거는
  *  방식)는 각 표면이 자기 것을 갖는다. hairline 색만 같은 계열을 쓴다.
  *
- *  복사해 두지 말 것 — 이 파일이 존재하는 이유가 그것이다(위 주석). */
+ *  복사해 두지 말 것 — 이 파일이 존재하는 이유가 그것이다(위 주석).
+ *
+ *  The alpha is a token, not a class per theme: where the WebView draws no
+ *  blur, index.css makes it 100% for this, the dialogs and the tooltips. */
 export const MENU_GLASS_FILL_CLASS =
-  "bg-glass-menu/67 backdrop-blur-[15px] dark:bg-glass-menu/75"
+  "bg-glass-menu/(--glass-menu-alpha) backdrop-blur-[15px]"
 
 /** The pane's own opaque surface, over a menu's or dialog's glass: for the
  *  team space's decision surfaces and the menus beside its unread and
  *  waiting counts, where what sits behind must not read through
  *  (design/SOUL.md section 4). The glass above stays every other menu's. */
-export const OPAQUE_SURFACE_CLASS = "bg-glass-pane backdrop-blur-none dark:bg-glass-pane"
+export const OPAQUE_SURFACE_CLASS = "bg-glass-pane backdrop-blur-none"
 
 export const MENU_SURFACE_CLASS =
   `rounded-lg border border-glass-menu-hairline ${MENU_GLASS_FILL_CLASS} p-1 text-popover-foreground shadow-menu`

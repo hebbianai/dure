@@ -39,14 +39,14 @@ afterEach(() => vi.useRealTimers());
 describe("the TeamClient over the device client", () => {
 	it("lists the workspaces the device keeps, by the name its record keeps, with whether the system prompts and it manages", async () => {
 		mocks.invoke.mockResolvedValueOnce([
-			{ id: "org-1", name: "Harbor", principal: "prn-mina", noticed: 0, untoldUses: 0, prompts: true, manages: true },
-			{ id: "org-2", name: "", principal: "prn-mina", noticed: 0, untoldUses: 0, prompts: false, manages: false },
+			{ id: "org-1", name: "Harbor", principal: "prn-mina", noticed: 0, untoldUses: 0, prompts: true, manages: true, founded: true },
+			{ id: "org-2", name: "", principal: "prn-mina", noticed: 0, untoldUses: 0, prompts: false, manages: false, founded: false },
 			{ principal: "no id" },
 		]);
 		expect(await createTauriTeamClient().workspaces()).toEqual([
-			{ id: "org-1", name: "Harbor", principal: "prn-mina", prompts: true, manages: true },
+			{ id: "org-1", name: "Harbor", principal: "prn-mina", prompts: true, manages: true, founded: true },
 			// No name to show: the host's hello names it.
-			{ id: "org-2", principal: "prn-mina", prompts: false, manages: false },
+			{ id: "org-2", principal: "prn-mina", prompts: false, manages: false, founded: false },
 		]);
 		expect(mocks.invoke).toHaveBeenCalledWith("plugin:team|workspaces", undefined);
 	});
@@ -66,7 +66,7 @@ describe("the TeamClient over the device client", () => {
 		});
 		expect(mocks.invoke).toHaveBeenLastCalledWith("plugin:team|query", { organization: "org-1", query });
 
-		mocks.invoke.mockResolvedValueOnce([{ principal: "prn-ray", name: "Ray", handle: "ray", role: "organization.member" }]);
+		mocks.invoke.mockResolvedValueOnce({ people: [{ principal: "prn-ray", name: "Ray", handle: "ray", role: "organization.member" }] });
 		expect(await client.query("org-1", { read: "people" })).toEqual({
 			answer: "people",
 			people: [{ kind: "person", id: "prn-ray", name: "Ray", handle: "ray", role: "member" }],

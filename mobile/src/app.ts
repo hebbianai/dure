@@ -4308,9 +4308,9 @@ export function startApp(root: HTMLElement): () => void {
         // and only past the same approval sheet as a key typed in the terminal.
         ...((session as Partial<HubProbeSession>).approval_answer === true
           ? {
-              answerApproval: (attentionId, choice, terminalEpoch) =>
+              answerApproval: (attentionId, choice, terminalEpoch, shown) =>
                 gatedApproval(() =>
-                  ipc.hubAgentApprovalAnswer(source.id, target, terminalEpoch, attentionId, choice),
+                  ipc.hubAgentApprovalAnswer(source.id, target, terminalEpoch, attentionId, choice, shown),
                 ),
             }
           : {}),

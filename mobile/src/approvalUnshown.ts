@@ -7,6 +7,7 @@
  */
 
 import {
+	type AgentApprovalChoice,
 	type AgentApprovalRequest,
 	approvalUnshown,
 } from "@/lib/agents/approvalRequest";
@@ -39,4 +40,28 @@ export function approvalUnshownLine(
 	);
 	line.addEventListener("click", () => openTerminal());
 	return line;
+}
+
+/** What a card said beside its Allow (`AllowShown` in dure-hub-protocol). */
+export interface AllowShown {
+	/** How long Allow holds, as its button names it. */
+	readonly scope: "once" | "always";
+	/** The card had the line above. */
+	readonly partial?: true;
+}
+
+/**
+ * What goes with the answer `choice` from the card of `request`. The computer
+ * takes an Allow only for a whole request, or with the word that the card said
+ * it was not whole. A Deny needs none.
+ */
+export function allowShown(
+	request: AgentApprovalRequest,
+	choice: AgentApprovalChoice,
+): AllowShown | undefined {
+	if (choice === "deny") return undefined;
+	return {
+		scope: choice === "approve" ? "once" : "always",
+		...(approvalUnshown(request) ? { partial: true as const } : {}),
+	};
 }

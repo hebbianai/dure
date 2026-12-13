@@ -125,8 +125,8 @@ process.stdout.write(JSON.stringify({
   authority: { backendId: "dure-local", generation },
 }));
 `,
-  { mode: 0o755 },
 );
+chmodSync(join(binRoot, "dure.mjs"), 0o755);
 
 const controlPlaneDigest = digest(controlPlanePath);
 const hmuxExecutablePath = realpathSync(controlPlanePath);

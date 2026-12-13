@@ -23,6 +23,8 @@ function request() {
 	};
 }
 
+const inMain = () => "main";
+
 describe("handleCliStructuredRunPresentation", () => {
 	it("preserves the backend's explicit checkout destination when presenting Chat", async () => {
 		const worktree = {
@@ -35,7 +37,12 @@ describe("handleCliStructuredRunPresentation", () => {
 		const result = await handleCliStructuredRunPresentation(
 			{ ...request(), worktree },
 			"request-custom-checkout",
-			{ claim: async () => true, present, presentBackground: vi.fn() },
+			{
+				windowLabel: inMain,
+				claim: async () => true,
+				present,
+				presentBackground: vi.fn(),
+			},
 		);
 		expect(result).toEqual({ ok: true });
 		expect(present).toHaveBeenCalledWith(
@@ -61,7 +68,7 @@ describe("handleCliStructuredRunPresentation", () => {
 		const result = await handleCliStructuredRunPresentation(
 			request(),
 			"request-1",
-			{ claim, present, presentBackground: vi.fn() },
+			{ windowLabel: inMain, claim, present, presentBackground: vi.fn() },
 		);
 
 		expect(claim).toHaveBeenCalledOnce();
@@ -91,7 +98,12 @@ describe("handleCliStructuredRunPresentation", () => {
 		await handleCliStructuredRunPresentation(
 			{ ...request(), parent },
 			"request-parent",
-			{ claim: async () => true, present, presentBackground: vi.fn() },
+			{
+				windowLabel: inMain,
+				claim: async () => true,
+				present,
+				presentBackground: vi.fn(),
+			},
 		);
 		expect(present).toHaveBeenCalledWith(
 			expect.any(Object),
@@ -103,10 +115,43 @@ describe("handleCliStructuredRunPresentation", () => {
 			handleCliStructuredRunPresentation(
 				{ ...request(), parent: { sessionId: "session-lead" } },
 				"request-parent-invalid",
-				{ claim: async () => true, present: refused, presentBackground: vi.fn() },
+				{
+					windowLabel: inMain,
+					claim: async () => true,
+					present: refused,
+					presentBackground: vi.fn(),
+				},
 			),
 		).resolves.toMatchObject({ ok: false, error: { code: "invalid_request" } });
 		expect(refused).not.toHaveBeenCalled();
+	});
+
+	it("leaves a background Run to a window that holds panes", async () => {
+		const { spaceId: _space, ...run } = request();
+		const background = { ...run, presentation: "background" };
+		const claim = vi.fn(async () => true);
+		const presentBackground = vi.fn(async () => ({ id: "agent-1" }) as never);
+		const taken = (label: string) =>
+			handleCliStructuredRunPresentation(background, "request-background", {
+				claim,
+				present: vi.fn(),
+				presentBackground,
+				windowLabel: () => label,
+			});
+
+		for (const label of [
+			"win-source-control",
+			"win-diff-agent-1",
+			"win-presentation",
+		]) {
+			await expect(taken(label)).resolves.toBeNull();
+		}
+		expect(claim).not.toHaveBeenCalled();
+		// Also with the main window closed, whatever window the request names.
+		for (const label of ["main", "win-1791187000000-0", "win-popout-desk-a"]) {
+			await expect(taken(label)).resolves.toMatchObject({ ok: true });
+		}
+		expect(presentBackground).toHaveBeenCalledTimes(3);
 	});
 
 	it("carries a Chat agent parent to the presentation", async () => {
@@ -115,7 +160,12 @@ describe("handleCliStructuredRunPresentation", () => {
 		await handleCliStructuredRunPresentation(
 			{ ...request(), parent },
 			"request-parent-agent",
-			{ claim: async () => true, present, presentBackground: vi.fn() },
+			{
+				windowLabel: inMain,
+				claim: async () => true,
+				present,
+				presentBackground: vi.fn(),
+			},
 		);
 		expect(present).toHaveBeenCalledWith(
 			expect.any(Object),
@@ -128,7 +178,12 @@ describe("handleCliStructuredRunPresentation", () => {
 		await handleCliStructuredRunPresentation(
 			{ ...request(), startedAtMs: 1_000 },
 			"request-started",
-			{ claim: async () => true, present, presentBackground: vi.fn() },
+			{
+				windowLabel: inMain,
+				claim: async () => true,
+				present,
+				presentBackground: vi.fn(),
+			},
 		);
 		expect(present).toHaveBeenCalledWith(
 			expect.any(Object),
@@ -141,6 +196,7 @@ describe("handleCliStructuredRunPresentation", () => {
 				{ ...request(), startedAtMs: "1000" },
 				"request-started-invalid",
 				{
+					windowLabel: inMain,
 					claim: async () => true,
 					present: refused,
 					presentBackground: vi.fn(),
@@ -155,7 +211,12 @@ describe("handleCliStructuredRunPresentation", () => {
 		await handleCliStructuredRunPresentation(
 			{ ...request(), workerColumnFloor: true },
 			"request-floor",
-			{ claim: async () => true, present, presentBackground: vi.fn() },
+			{
+				windowLabel: inMain,
+				claim: async () => true,
+				present,
+				presentBackground: vi.fn(),
+			},
 		);
 		expect(present).toHaveBeenCalledWith(
 			expect.any(Object),
@@ -170,6 +231,7 @@ describe("handleCliStructuredRunPresentation", () => {
 			const refused = vi.fn();
 			await expect(
 				handleCliStructuredRunPresentation(invalid, "request-floor-invalid", {
+					windowLabel: inMain,
 					claim: async () => true,
 					present: refused,
 					presentBackground: refused,
@@ -190,7 +252,12 @@ describe("handleCliStructuredRunPresentation", () => {
 			handleCliStructuredRunPresentation(
 				{ ...request(), providerConversationRef },
 				"request-provider-conversation",
-				{ claim: async () => true, present, presentBackground: vi.fn() },
+				{
+					windowLabel: inMain,
+					claim: async () => true,
+					present,
+					presentBackground: vi.fn(),
+				},
 			),
 		).resolves.toEqual({ ok: true });
 		expect(present).toHaveBeenCalledWith(
@@ -206,7 +273,12 @@ describe("handleCliStructuredRunPresentation", () => {
 			const result = await handleCliStructuredRunPresentation(
 				{ ...request(), providerConversationRef },
 				"request-invalid-provider-conversation",
-				{ claim: async () => true, present, presentBackground: vi.fn() },
+				{
+					windowLabel: inMain,
+					claim: async () => true,
+					present,
+					presentBackground: vi.fn(),
+				},
 			);
 
 			expect(present).not.toHaveBeenCalled();
@@ -222,7 +294,12 @@ describe("handleCliStructuredRunPresentation", () => {
 		const result = await handleCliStructuredRunPresentation(
 			{ ...request(), interactionSessionId: "" },
 			"request-2",
-			{ claim: async () => true, present, presentBackground: vi.fn() },
+			{
+				windowLabel: inMain,
+				claim: async () => true,
+				present,
+				presentBackground: vi.fn(),
+			},
 		);
 
 		expect(present).not.toHaveBeenCalled();
@@ -237,7 +314,12 @@ describe("handleCliStructuredRunPresentation", () => {
 		const result = await handleCliStructuredRunPresentation(
 			{ ...request(), permissionMode: "auto_edit" },
 			"request-auto-edit",
-			{ claim: async () => true, present, presentBackground: vi.fn() },
+			{
+				windowLabel: inMain,
+				claim: async () => true,
+				present,
+				presentBackground: vi.fn(),
+			},
 		);
 
 		expect(result).toEqual({ ok: true });
@@ -256,7 +338,12 @@ describe("handleCliStructuredRunPresentation", () => {
 			const result = await handleCliStructuredRunPresentation(
 				invalid,
 				"request-invalid-identity",
-				{ claim: async () => true, present, presentBackground: vi.fn() },
+				{
+					windowLabel: inMain,
+					claim: async () => true,
+					present,
+					presentBackground: vi.fn(),
+				},
 			);
 
 			expect(present).not.toHaveBeenCalled();
@@ -279,7 +366,12 @@ describe("handleCliStructuredRunPresentation", () => {
 				projectPath: "/srv/repo",
 			},
 			"request-remote-1",
-			{ claim: async () => true, present, presentBackground: vi.fn() },
+			{
+				windowLabel: inMain,
+				claim: async () => true,
+				present,
+				presentBackground: vi.fn(),
+			},
 		);
 
 		expect(result).toEqual({ ok: true });
@@ -307,6 +399,7 @@ it("projects a background Run without selecting or opening a Space", async () =>
 		{ ...background, presentation: "background" },
 		"background-run",
 		{
+			windowLabel: inMain,
 			claim: async () => true,
 			present,
 			presentBackground,

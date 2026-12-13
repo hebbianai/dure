@@ -1124,12 +1124,12 @@ fn two_devices_go_on_through_host_restarts() {
             }
             // 2: what Zoe's app kept goes once.
             let again: Again = until("Zoe's app sends what it kept", || {
-                let again = joiner.send_all_again(&zoe).ok()?;
+                let again = joiner.send_all_again(&zoe, &[]).ok()?;
                 (again.answered == 1).then_some(again)
             });
             assert_eq!(again.refused + again.unsent, 0, "{again:?}");
             assert!(joiner.all_unsent(&zoe).unwrap().is_empty());
-            assert_eq!(joiner.send_all_again(&zoe).unwrap(), Again::default());
+            assert_eq!(joiner.send_all_again(&zoe, &[]).unwrap(), Again::default());
             until("Ada's watch tells of Zoe's post", || {
                 adas.posted_since(served).then_some(())
             });

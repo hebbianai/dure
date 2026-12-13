@@ -3,7 +3,10 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { Circle } from "lucide-react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { SessionListRow } from "@/components/sessions/SessionListRow";
+import {
+	SessionListRow,
+	SessionStatusBadge,
+} from "@/components/sessions/SessionListRow";
 import { OVERFLOW_REVEAL_DELAY_MS } from "@/components/ui/overflow-reveal-text";
 
 afterEach(() => {
@@ -75,5 +78,16 @@ describe("SessionListRow", () => {
 
 		expect(onMenu).toHaveBeenCalledOnce();
 		expect(onActivate).not.toHaveBeenCalled();
+	});
+});
+
+describe("SessionStatusBadge", () => {
+	it("has no fill in either theme, whatever the badge's variant brings", () => {
+		render(<SessionStatusBadge status="Shown in a pane" />);
+		const fills = screen
+			.getByText("Shown in a pane")
+			.className.split(" ")
+			.filter((name) => /^(dark:)?bg-/.test(name));
+		expect(fills).toEqual(["bg-transparent", "dark:bg-transparent"]);
 	});
 });

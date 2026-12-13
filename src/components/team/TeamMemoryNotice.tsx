@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useTeamChannels } from "@/components/team/TeamChannelsContext";
+import { TeamStrip } from "@/components/team/TeamHostNotice";
 import { TeamInlineNotice } from "@/components/team/TeamNotice";
-import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import {
 	Dialog,
@@ -43,14 +43,8 @@ export function TeamMemoryNotice({
 	};
 	return (
 		<>
-			{/* The pane's strip: the tone on the glyph and the one action, on
-			    the conversation header's size and insets. */}
-			<Alert
-				tone="warn"
-				surface="strip"
-				role="status"
-				data-slot="team-memory-notice"
-				className="shrink-0 pt-1.5 pr-2 pl-4 text-xs"
+			<TeamStrip
+				slot="team-memory-notice"
 				action={
 					<Button
 						type="button"
@@ -66,11 +60,11 @@ export function TeamMemoryNotice({
 				}
 			>
 				{t("team.memory.notice")}
-			</Alert>
+			</TeamStrip>
 			<Dialog open={open} onOpenChange={(next) => !busy && setOpen(next)}>
 				<DialogContent
 					// Opaque: a decision surface (design/SOUL.md section 4).
-					className="bg-glass-pane backdrop-blur-none sm:max-w-md dark:bg-glass-pane"
+					className="bg-glass-pane backdrop-blur-none sm:max-w-md"
 					dismiss={busy ? "none" : "all"}
 					showCloseButton={!busy}
 				>
