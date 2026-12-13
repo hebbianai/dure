@@ -7,14 +7,14 @@
 //! a later reading that decides anew stops whatever an older decision was
 //! sending.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
 use dure_team::host::{Answer, Command, Query, Refusal};
 use dure_team::id::{ClientId, KeystoreClass, OrgId, PrincipalId};
 use dure_team::identity::{
-    DeviceCertificate, LogEntry, LogHead, Logs, Lost, Member, PersonRef, PublicKey, Reader, Seen,
-    WentBack,
+    DeviceCertificate, EntryHash, LogEntry, LogHead, Logs, Lost, Member, PersonRef, PublicKey,
+    Reader, Seen, WentBack,
 };
 use sha2::{Digest, Sha256};
 
@@ -103,6 +103,14 @@ pub(super) enum Give {
     KeepBeside(LogEntry),
 }
 
+impl Give {
+    pub(super) fn entry(&self) -> &LogEntry {
+        match self {
+            Self::Extend(entry, _) | Self::KeepBeside(entry) => entry,
+        }
+    }
+}
+
 /// What one decision gives the host, still to go, in order.
 #[derive(Clone, Debug)]
 pub(super) struct Sending {
@@ -111,6 +119,33 @@ pub(super) struct Sending {
     pub(super) entries: VecDeque<Give>,
     /// Not before then: apps that decided at once begin apart.
     pub(super) not_before: Instant,
+    /// What this decision gave already: each entry goes once a decision,
+    /// whatever a host answers and keeps.
+    pub(super) given: HashSet<EntryHash>,
+}
+
+impl Sending {
+    /// A decision's first sending.
+    pub(super) fn new(decision: u64, entries: VecDeque<Give>, not_before: Instant) -> Self {
+        Self {
+            decision,
+            entries,
+            not_before,
+            given: HashSet::new(),
+        }
+    }
+
+    /// What it still has to give.
+    pub(super) fn to_give<'a>(
+        &'a self,
+        organization: &'a OrgId,
+    ) -> impl Iterator<Item = &'a Give> + 'a {
+        self.entries.iter().filter(move |give| {
+            give.entry()
+                .hash(organization)
+                .is_some_and(|hash| !self.given.contains(&hash))
+        })
+    }
 }
 
 /// What a reading decided about a host that went back.
@@ -232,17 +267,20 @@ impl<'a> Devices<'a> {
         self.by_principal
             .get(&member.principal)?
             .iter()
+            .rev()
             .copied()
             .find(|device| certifies(self.organization, self.keys, &person, device))
     }
 
-    /// The certificate that goes with `entry`: of whom it let in.
+    /// The certificate that goes with `entry`: of whom it let in, the newest
+    /// this app kept of theirs.
     fn of_entry(&self, entry: &LogEntry) -> Option<&'a DeviceCertificate> {
         let (principal, person_key) = let_in(entry)?;
         let person = (principal, person_key);
         self.by_principal
             .get(&person.0)?
             .iter()
+            .rev()
             .copied()
             .find(|device| certifies(self.organization, self.keys, &person, device))
     }
@@ -335,10 +373,11 @@ impl DeviceClient {
     /// Whether the newest decision about a host that went back still has
     /// entries to give it.
     pub fn gives_back(&self, kept: &Kept) -> bool {
+        let organization = &kept.joined().organization;
         self.followed(kept).is_ok_and(|followed| {
             lock(&followed)
                 .sending()
-                .is_some_and(|sending| !sending.entries.is_empty())
+                .is_some_and(|sending| sending.to_give(organization).next().is_some())
         })
     }
 
@@ -358,20 +397,28 @@ impl DeviceClient {
     /// only to look and to take an entry off, never while the host is asked.
     pub fn send_back(&self, kept: &Kept, now: Instant) -> Result<SendBack, Failed> {
         let followed = self.followed(kept)?;
+        let organization = &kept.joined().organization;
         let (decision, batch) = {
             let followed = lock(&followed);
-            let Some(sending) = followed.sending().filter(|s| !s.entries.is_empty()) else {
+            let Some(sending) = followed.sending() else {
                 return Ok(SendBack::Done);
             };
+            let batch: Vec<_> = sending
+                .to_give(organization)
+                .take(MAX_SEND)
+                .cloned()
+                .collect();
+            if batch.is_empty() {
+                return Ok(SendBack::Done);
+            }
             if now < sending.not_before {
                 return Ok(SendBack::Wait(sending.not_before - now));
             }
-            let batch: Vec<_> = sending.entries.iter().take(MAX_SEND).cloned().collect();
             (sending.decision, batch)
         };
-        let organization = &kept.joined().organization;
         let mut sent = 0;
         for give in batch {
+            let hash = give.entry().hash(organization);
             let (command, id, seq) = match give {
                 Give::Extend(entry, device) => {
                     let seq = entry.statement.seq;
@@ -408,24 +455,23 @@ impl DeviceClient {
             }
             match self.command(kept, &["members.v1"], &command, &id) {
                 Ok(_) => {
-                    let mut followed = lock(&followed);
-                    match seq {
-                        Some(seq) => followed.held_through(decision, seq),
-                        None => followed.gave_one(decision),
-                    }
+                    lock(&followed).gave(decision, hash);
                     sent += 1;
                 }
                 Err(failed) => match refusal(&failed) {
-                    Some(Refusal::LogOutOfOrder { .. } | Refusal::LogConflict(_)) => {
-                        lock(&followed).stop(decision);
-                        return Ok(SendBack::Stopped);
-                    }
+                    // For now only, or not answered: the next turn tries it.
+                    Some(Refusal::Busy { .. } | Refusal::DiskLow) | None => return Err(failed),
                     // Each member gives a host only so many to keep beside.
                     Some(Refusal::Limited { .. }) if seq.is_none() => {
                         lock(&followed).refused_aside(decision);
                         return Ok(SendBack::Stopped);
                     }
-                    _ => return Err(failed),
+                    // Anything else the host answers this entry the same
+                    // again: the attempt ends, and a reading decides anew.
+                    Some(_) => {
+                        lock(&followed).stop(decision);
+                        return Ok(SendBack::Stopped);
+                    }
                 },
             }
         }

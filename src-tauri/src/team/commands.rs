@@ -44,7 +44,7 @@ use super::reading::{
     most_telling, Change, Conflicting, ConversationsRead, MessagesRead, Missing, RootShown,
     ShownEvent,
 };
-use super::record::{Kept, Organizations};
+use super::record::{Kept, Organizations, RecordError};
 use super::watch::{WatchEnd, WatchNews, WatchStop, WatchedPage};
 use super::went_back::{LostAction, LostKind, Named, Restored, SendBack};
 
@@ -86,6 +86,39 @@ const GIVE_BACK_PAUSE: Duration = Duration::from_secs(30);
 
 /// How long a sender waits between its turns, for the reading after one.
 const GIVE_BACK_TURN: Duration = Duration::from_secs(2);
+
+/// Turns of giving a host that went back what it lost, until nothing is left
+/// to give. Turns that gave nothing in a row, and calls that failed in a row,
+/// end it; a later reading starts it again. A reading that finds this device
+/// removed ends it too.
+fn give_back_turns(device: &Device, kept: &Kept) {
+    let (mut idle, mut failed) = (0, 0);
+    loop {
+        match device.client.send_back(kept, Instant::now()) {
+            Ok(SendBack::Done) => return,
+            Ok(SendBack::Wait(delay)) => std::thread::sleep(delay),
+            Ok(turn) => {
+                failed = 0;
+                idle = match turn {
+                    SendBack::Sent(given) if given > 0 => 0,
+                    _ => idle + 1,
+                };
+                if idle > GIVE_BACK_TRIES {
+                    return;
+                }
+                std::thread::sleep(GIVE_BACK_TURN);
+                if device.client.follow(kept) == Ok(Reading::Removed) {
+                    return;
+                }
+            }
+            Err(_) if failed < GIVE_BACK_TRIES => {
+                failed += 1;
+                std::thread::sleep(GIVE_BACK_PAUSE);
+            }
+            Err(_) => return,
+        }
+    }
+}
 /// Too much is already under way for this organization.
 const BUSY: &str = "team_busy";
 /// What the command names is not there as the host shows it and the app
@@ -883,35 +916,23 @@ impl TeamState {
             return;
         }
         let giving_back = Arc::clone(&self.giving_back);
-        std::thread::spawn(move || {
-            // Turns that gave nothing in a row, and calls that failed: a host
-            // that answers but keeps nothing, or is gone, is left for a later
-            // reading of `people` to try again.
-            let (mut idle, mut failed) = (0, 0);
-            loop {
-                match device.client.send_back(&kept, Instant::now()) {
-                    Ok(SendBack::Done) => break,
-                    Ok(SendBack::Wait(delay)) => std::thread::sleep(delay),
-                    Ok(turn) => {
-                        idle = match turn {
-                            SendBack::Sent(given) if given > 0 => 0,
-                            _ => idle + 1,
-                        };
-                        if idle > GIVE_BACK_TRIES {
-                            break;
-                        }
-                        std::thread::sleep(GIVE_BACK_TURN);
-                        let _ = device.client.follow(&kept);
-                    }
-                    Err(_) if failed < GIVE_BACK_TRIES => {
-                        failed += 1;
-                        std::thread::sleep(GIVE_BACK_PAUSE);
-                    }
-                    Err(_) => break,
-                }
+        std::thread::spawn(move || loop {
+            give_back_turns(&device, &kept);
+            // Decided while this sender was ending: it goes on.
+            let mut giving = lock(&giving_back);
+            if !device.client.gives_back(&kept) {
+                giving.remove(&organization);
+                return;
             }
-            lock(&giving_back).remove(&organization);
         });
+    }
+
+    /// Starts giving a host that went back what it lost, when a reading of
+    /// `kept` decided there is something to give.
+    fn give_back_if_due(&self, device: &Arc<Device>, kept: &Kept) {
+        if device.client.gives_back(kept) {
+            self.give_back(Arc::clone(device), kept.clone());
+        }
     }
 
     /// This device's records. One that could not be made is tried again at
@@ -1365,9 +1386,7 @@ async fn people<R: Runtime>(
         let device = state.device()?;
         let kept = device.kept(organization.as_str())?;
         let told = people_now(&device, &kept)?;
-        if device.client.gives_back(&kept) {
-            state.give_back(Arc::clone(&device), kept);
-        }
+        state.give_back_if_due(&device, &kept);
         Ok(told)
     })
     .await
@@ -2350,6 +2369,7 @@ async fn query<R: Runtime>(
             }
             _ => return Err(TeamError::code(NOT_ALLOWED)),
         };
+        state.give_back_if_due(&device, &kept);
         Ok(TeamRead {
             read,
             key_use: key_use.into(),
@@ -2477,7 +2497,10 @@ async fn watch<R: Runtime>(
                         }],
                         WatchNews::Silent => vec![TeamWatchNews::Silent],
                         WatchNews::Watched(page) => {
-                            match show_page(&device.client, &kept, page, &shared.stop, &mut owed) {
+                            let shown =
+                                show_page(&device.client, &kept, page, &shared.stop, &mut owed);
+                            state.give_back_if_due(&device, &kept);
+                            match shown {
                                 PageShown::News(news) => news,
                                 PageShown::Removed => {
                                     gone = true;
@@ -2514,6 +2537,12 @@ async fn watch<R: Runtime>(
                         let code = match device.client.follow_after(&kept, Some(proof)) {
                             Ok(Reading::Removed) => Some(REMOVED),
                             Ok(Reading::Conflict { .. }) => Some(CONFLICT),
+                            // Another reading found the removal first and
+                            // dropped the record (K2's review of #1773).
+                            Err(Failed {
+                                error: ClientError::Record(RecordError::Missing),
+                                ..
+                            }) => Some(REMOVED),
                             _ => None,
                         };
                         if let Some(code) = code {
