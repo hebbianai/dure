@@ -13,41 +13,38 @@
 import { randomUUID } from "node:crypto";
 import { BackendTransportError, performBackendProfileRequest } from "./backend-transport.mjs";
 import { agentDisplayName } from "./client-registry.mjs";
+import { agentRuntimeChatBinding } from "./contracts/agent-runtime.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
-import { formatRunCandidates, listRunRecords, selectRunRecord } from "./run-agent-selection.mjs";
+import { formatRunCandidates, inspectAgentRuntime, listRunRecords } from "./run-agent-selection.mjs";
 import { requireSendBackend, sendBackendUnconfigured } from "./send-backend-refusal.mjs";
 
-const INSPECT = "agent_conversation.inspect";
 const READ = "agent_conversation.read";
 const READ_CAPABILITY = "agent_conversation.read.v7";
 const START = "agent_conversation.start_turn";
 const STEER = "agent_conversation.steer_turn";
 const ENQUEUE = "agent_conversation.enqueue_turn";
 const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
+const CAPABILITY_MISSING = "backend_transport_capability_missing";
 
 /** The backend's own refusals of a write: it did nothing, so the same send
  * may be made again. Any other failure may have delivered. */
 const REFUSALS = new Set([
   "agent_conversation_not_found", "agent_conversation_request_invalid",
   "agent_conversation_runtime_unavailable", "agent_conversation_provider_failed",
-  "agent_conversation_steer_unsupported", "recovering", "backend_busy",
+  "agent_conversation_steer_unsupported", "recovering", "backend_busy", CAPABILITY_MISSING,
 ]);
 
 /** Refusals after which the message waits in the conversation's queue. */
 const QUEUE_INSTEAD = new Set(["agent_conversation_steer_unsupported", "agent_conversation_runtime_unavailable"]);
 
-function remoteCode(error) {
-  return error instanceof BackendTransportError && error.code === "backend_transport_remote_error"
-    ? error.details?.code : undefined;
-}
-
-/** The backend predates the operation, or does not serve it to this CLI. */
-function unsupported(error) {
-  return error instanceof BackendTransportError && error.code === "backend_transport_capability_missing";
-}
-
 function failureCode(error) {
-  return remoteCode(error) ?? error?.code ?? "request_failed";
+  const remote = error instanceof BackendTransportError && error.code === "backend_transport_remote_error"
+    ? error.details?.code : undefined;
+  return remote ?? error?.code ?? "request_failed";
+}
+
+function failed(code) {
+  return Object.assign(new Error(code), { code });
 }
 
 async function ask({ backend, requestBackend }, operation, capability, body) {
@@ -56,85 +53,94 @@ async function ask({ backend, requestBackend }, operation, capability, body) {
   return response.result;
 }
 
-/** The Agent's conversation on this backend, or null when it has none: a
- * terminal Agent, or one this backend never ran. */
-async function conversationOf(route, agentId) {
-  let result;
-  try {
-    result = await ask(route, INSPECT, INSPECT, { schemaVersion: 1, agentId });
-  } catch (error) {
-    if (unsupported(error) || remoteCode(error) === "agent_conversation_not_found") return null;
-    throw error;
-  }
-  const binding = result?.binding;
-  if (binding === null) return null;
-  if (binding?.agentId !== agentId || !isDureDomainIdV1(binding.interactionSessionId)) {
-    throw Object.assign(new Error("invalid conversation binding"), { code: "agent_conversation_response_invalid" });
-  }
-  return binding;
+/** The conversation an Agent runs on now, or undefined when it does not run
+ * as chat now: it runs in its terminal (which keeps its earlier
+ * conversation), is stopped or changing runtime, or this backend does not
+ * manage it. The backend's runtime view decides, as for its own inbox. */
+async function currentChat(route, agentId) {
+  const { observation, error } = await inspectAgentRuntime(route, agentId);
+  if (error?.code === CAPABILITY_MISSING) return undefined;
+  if (error) throw failed(error.code);
+  return agentRuntimeChatBinding(observation);
 }
 
-/** The one Run record the selector names, undefined when none does. A name
- * several Runs share refuses with the command that selects each one. */
-async function selectedRun(route, selector) {
+/** The Runs a selector names by name, Run ID or Agent ID; an Agent ID with
+ * no Run (an Agent the app launched) names itself. */
+async function namedRuns(route, selector) {
   let listed;
   try {
     listed = await listRunRecords({ ...route, selector });
   } catch (error) {
-    if (unsupported(error)) return undefined;
-    throw error;
+    if (error?.code !== CAPABILITY_MISSING) throw error;
   }
-  if (listed.error) throw Object.assign(new Error(listed.error.code), { code: listed.error.code });
-  const selection = await selectRunRecord({ ...route, page: listed.page, selector, retry: (agentId) => ["send", agentId] });
-  if (selection.error) {
-    throw Object.assign(new Error([selection.error.message, ...formatRunCandidates(selection.error.candidates),
-      "Nothing was sent."].join("\n")), { code: selection.error.code, refusal: true });
+  if (listed?.error) throw failed(listed.error.code);
+  const runs = listed?.page.runs ?? [];
+  if (listed?.page.nextCursor) {
+    throw Object.assign(new Error(`More than ${runs.length} Runs match ${selector}. Send to one by its Agent ID. ` +
+      "Nothing was sent."), { refusal: true });
   }
-  return selection.run;
+  const exact = runs.filter((run) => run.agentId === selector);
+  return exact.length ? exact : runs.length ? runs : [{ agentId: selector, name: selector }];
 }
 
 /** The chat Agent a selector names on this backend, for a selector the
  * app's Agent list does not hold: a Run name, Run ID or Agent ID whose Agent
- * has a conversation. Null leaves the selector an exact Session ID. A
- * backend that cannot answer refuses the send, as reading the target's send
- * delivery there would. */
+ * runs as chat now. Null leaves the selector an exact Session ID. Several
+ * such Agents refuse with the send for each; a backend that cannot answer
+ * refuses the send, as reading the target's send delivery there would. */
 export async function findChatAgent({ selector, backend, requestBackend = performBackendProfileRequest }) {
   if (sendBackendUnconfigured(backend) || !isDureDomainIdV1(selector)) return null;
   requireSendBackend(backend);
   const route = { backend, requestBackend };
+  const chats = [];
   try {
-    const run = await selectedRun(route, selector);
-    const agentId = run?.agentId ?? selector;
-    const binding = await conversationOf(route, agentId);
-    if (!binding) return null;
-    return {
-      id: agentId, name: run?.name ?? agentId,
-      interactionProfile: { schemaVersion: 1, kind: "structured_protocol",
-        backendProfileId: backend.profile.id, interactionSessionId: binding.interactionSessionId },
-    };
+    for (const run of await namedRuns(route, selector)) {
+      const binding = await currentChat(route, run.agentId);
+      if (binding) chats.push({ run, binding });
+    }
   } catch (error) {
     if (error.refusal) throw error;
     throw new Error(`Could not look up ${selector} on backend ${backend.profile.id} (${failureCode(error)}). Nothing was sent.`,
       { cause: error });
   }
+  if (chats.length > 1) {
+    throw new Error([`${chats.length} chat Agents match ${selector}. Retry with one of them:`,
+      ...formatRunCandidates(chats.map(({ run }) => ({ ...run, retry: ["send", run.agentId] }))),
+      "Nothing was sent."].join("\n"));
+  }
+  const [chat] = chats;
+  return chat ? {
+    id: chat.run.agentId, name: chat.run.name,
+    interactionProfile: { schemaVersion: 1, kind: "structured_protocol",
+      backendProfileId: backend.profile.id, interactionSessionId: chat.binding.interactionSessionId },
+  } : null;
 }
 
 /** The Agent's current conversation as its newest page shows it, with the
  * turn that runs now, if any. Nothing is written yet. */
 async function currentPage(route, agent) {
+  const name = agentDisplayName(agent);
+  let binding;
+  let page;
   try {
-    const binding = await conversationOf(route, agent.id);
-    if (!binding) throw Object.assign(new Error("no conversation"), { code: "agent_conversation_not_found" });
-    const { read } = await ask(route, READ, READ_CAPABILITY, { schemaVersion: 1,
-      interactionSessionId: binding.interactionSessionId, direction: "tail", cursor: null, limit: 1 });
-    if (read?.type !== "page" || read.page?.binding?.interactionSessionId !== binding.interactionSessionId) {
-      throw Object.assign(new Error("conversation changed"), { code: "agent_conversation_changed" });
+    binding = await currentChat(route, agent.id);
+    if (binding) {
+      const { read } = await ask(route, READ, READ_CAPABILITY, { schemaVersion: 1,
+        interactionSessionId: binding.interactionSessionId, direction: "tail", cursor: null, limit: 1 });
+      if (read?.type !== "page" || read.page?.binding?.interactionSessionId !== binding.interactionSessionId) {
+        throw failed("agent_conversation_changed");
+      }
+      page = read.page;
     }
-    return read.page;
   } catch (error) {
-    throw new Error(`Could not read ${agentDisplayName(agent)}'s conversation on backend ` +
-      `${route.backend.profile.id} (${failureCode(error)}). Nothing was sent.`, { cause: error });
+    throw new Error(`Could not read ${name}'s conversation on backend ${route.backend.profile.id} ` +
+      `(${failureCode(error)}). Nothing was sent.`, { cause: error });
   }
+  if (!binding) {
+    throw new Error(`${name} does not run as a chat Agent now: it is stopped, changing runtime or moved to its ` +
+      "terminal. Nothing was sent.");
+  }
+  return page;
 }
 
 /** One write of the message, once. Returns the refusal that sends it to the
@@ -148,7 +154,7 @@ async function writeTurn(route, agent, operation, intent, accepted) {
   } catch (error) {
     const code = failureCode(error);
     if (QUEUE_INSTEAD.has(code) && operation !== ENQUEUE) return code;
-    throw new Error(REFUSALS.has(code) || unsupported(error)
+    throw new Error(REFUSALS.has(code)
       ? `${name}'s conversation refused the message (${code}). Nothing was sent.`
       : `Delivery to ${name}'s conversation is uncertain (${code}) and was not retried. ` +
         `Read it with ${transcript} before sending again.`, { cause: error });
@@ -168,6 +174,8 @@ async function writeTurn(route, agent, operation, intent, accepted) {
 export async function sendAgentConversationInput({
   agent, text, backend, requestBackend = performBackendProfileRequest, now = Date.now, newId = randomUUID,
 }) {
+  // The app refuses the same, and the backend would start an empty turn.
+  if (!text.trim()) throw new Error("Chat input must not be empty. Nothing was sent.");
   requireSendBackend(backend);
   const route = { backend, requestBackend };
   const page = await currentPage(route, agent);
@@ -186,8 +194,8 @@ export async function sendAgentConversationInput({
   if (!queueInstead) return received(turn.delivery);
   await writeTurn(route, agent, ENQUEUE, intent(`cli-turn-${newId()}`), ["queued", "dispatched"]);
   if (queueInstead === "agent_conversation_runtime_unavailable") {
-    process.stderr.write(`${agentDisplayName(agent)}'s provider is not running, so the message waits in its queue ` +
-      "and starts a turn when the provider runs again. Dure starts it again by itself unless the Agent was stopped.\n");
+    process.stderr.write(`${agentDisplayName(agent)}'s provider is not running, so the message waits in its queue; ` +
+      "the backend starts the provider again to take it.\n");
   }
   return received("queued");
 }

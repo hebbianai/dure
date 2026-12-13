@@ -38,8 +38,9 @@ The recipient may be an agent name, project/name, Agent ID (such as the sender a
 message names), exact local managed Session ID, or the ID of a pane that shows the
 Agent (from dure client observe), mounted or not.
 A recipient the app's Agent list does not hold may name a chat Agent on the local
-backend: its Run name, Run ID or Agent ID selects it, so a chat Run is reachable where
-no app runs. A name several Runs there share refuses and lists each one's Agent ID.
+backend: the Run name, Run ID or Agent ID of an Agent that runs as chat now selects it,
+so a chat Run is reachable where no app runs. A name several such Agents share refuses
+and lists each one's Agent ID.
 A name that Agents in several projects share selects the one in the sending Agent's
 own project when exactly one there has it; otherwise nothing is sent and the
 candidates are listed. The receipt names the Agent as project/name.
@@ -127,9 +128,9 @@ Chat input goes through the running app that lists the Agent and reports sent, s
 queued or drafted. Without that app it goes straight to the Agent's conversation on its
 backend: a new turn while the conversation is idle, steered into the running turn, or
 queued for the next turn when the provider cannot steer or is not running (the backend
-starts it again unless the Agent was stopped). --no-enter, --window-label and
---idempotency-key need the app. With --no-enter, review the structured chat draft and use
-Send when ready.
+starts it again). An Agent that is stopped, changing runtime or moved to its terminal
+refuses. --no-enter, --window-label and --idempotency-key need the app. With --no-enter,
+review the structured chat draft and use Send when ready.
 Errors go to stderr with non-zero exit status; uncertain delivery is not retried.
 A process watchdog timeout has deliveryState=outcome_unknown. Read and inspect the
 target before retrying; a missing receipt does not prove the message was not sent.
@@ -399,7 +400,9 @@ export async function runSendCommand(
     }
   }
   if (typeof agent !== "string" && opts.workspace && opts.workspace !== agent.runtimeBinding?.workspaceId) {
-    return fail("--workspace does not match the selected Agent session");
+    return fail(agent.interactionProfile ? `${agentDisplayName(agent)} is a chat Agent, which has no Session for ` +
+      "--workspace to select. Send without --workspace. Nothing was sent."
+      : "--workspace does not match the selected Agent session");
   }
   let text;
   try {

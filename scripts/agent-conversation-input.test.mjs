@@ -1,16 +1,23 @@
+import { createServer as createHttpServer } from "node:http";
 import { createServer } from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { findChatAgent, sendAgentConversationInput } from "../cli/lib/agent-conversation-input.mjs";
+import { AppControlClientError, isAppUnreached } from "../cli/lib/app-control-client.mjs";
 import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
 import { sendStructuredAgentInput } from "../cli/lib/structured-agent-input.mjs";
+import { chatAuthority, stableRuntimeObservation, terminalAuthority, unmanagedRuntimeObservation }
+  from "./fixtures/agent-runtime-observations.mjs";
 
 afterEach(() => vi.restoreAllMocks());
 
+const INSPECT = "agent_runtime.projection.inspect";
 const runtime = { runtimeGeneration: "runtime-1", providerEpoch: "epoch-1" };
-const binding = { schemaVersion: 1, agentId: "agent-1", interactionSessionId: "interaction-1", runtime };
+const binding = (agentId = "agent-1") => ({ schemaVersion: 1, agentId, providerId: "claude",
+  interactionSessionId: `interaction-${agentId}`, runtime });
+const chat = (agentId = "agent-1") => stableRuntimeObservation({ agentId, authority: chatAuthority(binding(agentId)) });
 const backend = { profile: { id: "local", expected: { capabilities: [] } }, transportOptions: { deadlineMs: 5 } };
 const agent = { id: "agent-1", name: "work-6", interactionProfile: { schemaVersion: 1, kind: "structured_protocol",
-  backendProfileId: "local", interactionSessionId: "interaction-1" } };
+  backendProfileId: "local", interactionSessionId: "interaction-agent-1" } };
 const run = (name, agentId) => ({ agentId, operationId: `operation-${agentId}`, name, providerId: "claude",
   workspaceId: "workspace-1", projectId: "project-1", launchState: "succeeded", createdAtMs: 1, updatedAtMs: 2 });
 const refused = (code) => new BackendTransportError("backend_transport_remote_error", { details: { code } });
@@ -31,8 +38,8 @@ function fakeBackend(answers) {
 }
 
 const conversation = (activeTurn = null) => ({
-  "agent_conversation.inspect": { schemaVersion: 1, binding },
-  "agent_conversation.read": { schemaVersion: 1, read: { type: "page", page: { binding, activeTurn } } },
+  [INSPECT]: chat(),
+  "agent_conversation.read": { schemaVersion: 1, read: { type: "page", page: { binding: binding(), activeTurn } } },
 });
 const receipt = (state, extra = {}) => ({ schemaVersion: 1, receipt: { state, ...extra } });
 
@@ -47,13 +54,12 @@ function send(answers, extra = {}) {
 describe("sendAgentConversationInput", () => {
   it("starts a turn in an idle conversation", async () => {
     const { fake, result } = send({ ...conversation(), "agent_conversation.start_turn": receipt("accepted") });
-    expect(await result).toEqual({ agentId: "agent-1", sessionId: "interaction-1", enter: true, byteLength: 6,
+    expect(await result).toEqual({ agentId: "agent-1", sessionId: "interaction-agent-1", enter: true, byteLength: 6,
       receipt: { kind: "structured_chat", delivery: "sent" } });
-    expect(fake.operations()).toEqual(["agent_conversation.inspect", "agent_conversation.read",
-      "agent_conversation.start_turn"]);
-    expect(fake.requests[1].body).toEqual({ schemaVersion: 1, interactionSessionId: "interaction-1",
+    expect(fake.operations()).toEqual([INSPECT, "agent_conversation.read", "agent_conversation.start_turn"]);
+    expect(fake.requests[1].body).toEqual({ schemaVersion: 1, interactionSessionId: "interaction-agent-1",
       direction: "tail", cursor: null, limit: 1 });
-    expect(fake.requests[2].body).toEqual({ schemaVersion: 1, interactionSessionId: "interaction-1", runtime,
+    expect(fake.requests[2].body).toEqual({ schemaVersion: 1, interactionSessionId: "interaction-agent-1", runtime,
       turnId: "cli-turn-id-1", clientMessageId: "cli-message-id-2", input: "hello", requestedAtMs: 1_000 });
     expect(fake.requests[2].options).toMatchObject({ deadlineMs: 5, maxResponseBytes: 2 * 1024 * 1024 });
   });
@@ -86,8 +92,8 @@ describe("sendAgentConversationInput", () => {
       "agent_conversation.enqueue_turn": receipt("dispatched") });
     expect((await result).receipt.delivery).toBe("queued");
     expect(fake.operations().slice(-2)).toEqual(["agent_conversation.start_turn", "agent_conversation.enqueue_turn"]);
-    expect(stderr.mock.calls.join("")).toBe("work-6's provider is not running, so the message waits in its queue " +
-      "and starts a turn when the provider runs again. Dure starts it again by itself unless the Agent was stopped.\n");
+    expect(stderr.mock.calls.join("")).toBe("work-6's provider is not running, so the message waits in its queue; " +
+      "the backend starts the provider again to take it.\n");
   });
 
   it("states a refusal as nothing sent", async () => {
@@ -115,11 +121,20 @@ describe("sendAgentConversationInput", () => {
     await expect(result).rejects.toThrow(message);
   });
 
-  it("refuses an Agent whose conversation is gone without writing", async () => {
-    const { fake, result } = send({ "agent_conversation.inspect": { schemaVersion: 1, binding: null } });
-    await expect(result).rejects.toThrow("Could not read work-6's conversation on backend local " +
-      "(agent_conversation_not_found). Nothing was sent.");
-    expect(fake.operations()).toEqual(["agent_conversation.inspect"]);
+  it.each([
+    ["moved to its terminal", stableRuntimeObservation({ agentId: "agent-1", authority: terminalAuthority })],
+    ["stopped or unknown", unmanagedRuntimeObservation("agent-1")],
+  ])("refuses an Agent %s without writing", async (_state, observation) => {
+    const { fake, result } = send({ [INSPECT]: observation });
+    await expect(result).rejects.toThrow("work-6 does not run as a chat Agent now: it is stopped, changing runtime " +
+      "or moved to its terminal. Nothing was sent.");
+    expect(fake.operations()).toEqual([INSPECT]);
+  });
+
+  it.each(["", " \n"])("refuses empty input, as `dure enter` sends, before asking the backend: %j", async (text) => {
+    const { fake, result } = send({}, { text });
+    await expect(result).rejects.toThrow("Chat input must not be empty. Nothing was sent.");
+    expect(fake.requests).toEqual([]);
   });
 });
 
@@ -131,25 +146,23 @@ describe("findChatAgent", () => {
   const runs = (...entries) => ({ schemaVersion: 1, nextCursor: null, runs: entries });
 
   it("selects a chat Run by name", async () => {
-    const { fake, result } = lookup("work-6", { "agent_spawn.list": runs(run("work-6", "agent-1")),
-      "agent_conversation.inspect": { schemaVersion: 1, binding } });
-    expect(await result).toEqual({ ...agent });
-    expect(fake.requests.map((request) => request.body)).toEqual([
-      { schemaVersion: 1, selector: "work-6" }, { schemaVersion: 1, agentId: "agent-1" }]);
+    const { fake, result } = lookup("work-6", { "agent_spawn.list": runs(run("work-6", "agent-1")), [INSPECT]: chat() });
+    expect(await result).toEqual(agent);
+    expect(fake.requests.map((request) => [request.operation, request.body])).toEqual([
+      ["agent_spawn.list", { schemaVersion: 1, selector: "work-6" }],
+      [INSPECT, { schemaVersion: 1, agentId: "agent-1" }]]);
   });
 
   it("selects an Agent ID that has no Run record, by its ID", async () => {
-    const { result } = lookup("agent-1", { "agent_spawn.list": runs(),
-      "agent_conversation.inspect": { schemaVersion: 1, binding } });
+    const { result } = lookup("agent-1", { "agent_spawn.list": runs(), [INSPECT]: chat() });
     expect(await result).toMatchObject({ id: "agent-1", name: "agent-1" });
   });
 
-  it("leaves a terminal Run and an unknown selector to the exact Session path", async () => {
+  it("leaves an Agent that runs in its terminal, and an unknown selector, to the exact Session path", async () => {
     const terminal = lookup("work-7", { "agent_spawn.list": runs(run("work-7", "agent-7")),
-      "agent_conversation.inspect": { schemaVersion: 1, binding: null } });
+      [INSPECT]: stableRuntimeObservation({ agentId: "agent-7", authority: terminalAuthority }) });
     expect(await terminal.result).toBeNull();
-    const unknown = lookup("session-1", { "agent_spawn.list": runs(),
-      "agent_conversation.inspect": refused("agent_conversation_not_found") });
+    const unknown = lookup("session-1", { "agent_spawn.list": runs(), [INSPECT]: unmanagedRuntimeObservation("session-1") });
     expect(await unknown.result).toBeNull();
   });
 
@@ -163,19 +176,23 @@ describe("findChatAgent", () => {
 
   it("reads an Agent ID alone from a backend without Run records", async () => {
     const { fake, result } = lookup("agent-1", {
-      "agent_spawn.list": new BackendTransportError("backend_transport_capability_missing"),
-      "agent_conversation.inspect": { schemaVersion: 1, binding } });
+      "agent_spawn.list": new BackendTransportError("backend_transport_capability_missing"), [INSPECT]: chat() });
     expect(await result).toMatchObject({ id: "agent-1" });
-    expect(fake.operations()).toEqual(["agent_spawn.list", "agent_conversation.inspect"]);
+    expect(fake.operations()).toEqual(["agent_spawn.list", INSPECT]);
   });
 
-  it("refuses a name several Runs share and names the send for each", async () => {
-    const { fake, result } = lookup("work-6", { "agent_spawn.list": runs(run("work-6", "agent-1"),
-      run("work-6", "agent-2")) });
-    await expect(result).rejects.toThrow("2 Runs match work-6. Retry with one of them:\n" +
+  it("selects the one chat Agent among Runs that share its name", async () => {
+    const { result } = lookup("work-6", { "agent_spawn.list": runs(run("work-6", "agent-1"), run("work-6", "agent-7")),
+      [INSPECT]: [chat(), stableRuntimeObservation({ agentId: "agent-7", authority: terminalAuthority })] });
+    expect(await result).toEqual(agent);
+  });
+
+  it("refuses a name several chat Agents share and names the send for each", async () => {
+    const { result } = lookup("work-6", { "agent_spawn.list": runs(run("work-6", "agent-1"), run("work-6", "agent-2")),
+      [INSPECT]: [chat("agent-1"), chat("agent-2")] });
+    await expect(result).rejects.toThrow("2 chat Agents match work-6. Retry with one of them:\n" +
       "  work-6\tproject-1\tsucceeded\n    dure send agent-1\n" +
       "  work-6\tproject-1\tsucceeded\n    dure send agent-2\nNothing was sent.");
-    expect(fake.operations()).toEqual(["agent_spawn.list"]);
   });
 
   it("refuses the send when the backend cannot answer", async () => {
@@ -209,6 +226,22 @@ describe("sendStructuredAgentInput routes", () => {
     expect((await result).receipt).toEqual({ kind: "structured_chat", delivery: "sent" });
     expect(resolveBackend).toHaveBeenCalledWith("local");
     expect(fake.operations().at(-1)).toBe("agent_conversation.start_turn");
+  });
+
+  it("never takes the backend once an app may have acted", async () => {
+    // The app reads the request and drops the connection without an answer.
+    const server = createHttpServer((request) => request.on("end", () => request.socket.destroy()).resume());
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+      const { fake, result } = route({ descriptor: { port: server.address().port, token: "token" } });
+      await expect(result).rejects.toThrow("Dure client request failed");
+      expect(fake.requests).toEqual([]);
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
+    for (const code of ["client_request_timeout", "client_response_failed", "client_response_invalid", "unauthorized"]) {
+      expect(isAppUnreached(new AppControlClientError(code, "failed")), code).toBe(false);
+    }
   });
 
   it("keeps what only the app has with the app", async () => {
