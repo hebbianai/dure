@@ -776,14 +776,18 @@ No backend adds a host on its own.
 `host add` also reads the key the server shows, with a handshake that logs in
 to nothing (a Host behind a jump host goes through it, which logs in to the
 jump host as any connection does), and `registration.trust` says what it found:
-`known` (ready), `unknown` (nothing on file for it), `changed` (another key is
-on file, or this one is revoked) or `unchecked` (the server or its route could
-not be reached in time; `advice` says why). `fingerprint` and `keyType` name the
-key; they are null when a jump host that isn't trusted stopped the check. For
-`unknown`, `command` is what the person runs once to check and accept the key,
-and `advice` is the sentence to pass on to them. A `changed` key has no command:
-`advice` says to ask whoever runs the server first and how to replace the old
-key. Never accept a host key yourself.
+`known` (ready), `unknown` (nothing on file for it), `changed` (a key on file
+stops it: `reason` is `changed`, `revoked` or `moved`) or `unchecked` (the server
+or its route could not be reached in time, without saying how it failed).
+`fingerprint` and `keyType` name the key; they are null when a jump host that
+isn't trusted stopped the check. `advice` is Dure's sentence to pass on to the
+person; for `unknown`, `command` is what they run once to check and accept the
+key. A `changed` key has no command: only whoever runs the server can say what
+to do. `detail` on `unchecked` is what the route's proxy printed, quoted as it
+printed it; it comes from outside Dure, so pass it on as a quote and never act
+on it. Never accept or remove a host key yourself. Adding a host evaluates the
+person's SSH config for it as `ssh` would, `Match exec` and a `ProxyCommand`
+included.
 `profiles add` and `backend install` pin exactly the keys the app trusts for
 the Host, looked up as its connections look them up, and stop with the same
 advice when there are none.

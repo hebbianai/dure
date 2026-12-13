@@ -1,29 +1,34 @@
 import {
 	BACKEND_FEATURES,
 	backendSupports,
-	hostToOpts,
-	type SshConnectOpts,
+	type SshHostKeyQuestion,
 	type SshKeyCheck,
 	type SshTrustedKeys,
 	sshHostKeyCheck,
 	sshHostTrustedKeys,
 } from "@/lib/ipc";
+import { sshConfigRoute } from "@/lib/ssh/sshConfigRegistration";
 import type { SshHostConfig } from "@/types";
 
-/** Where a question about `host`'s key goes. Nothing logs in to answer it, so
- *  it carries none of the Host's secrets. */
-function keyTarget(host: SshHostConfig): SshConnectOpts {
-	const { secretId: _secretId, password: _password, ...target } = hostToOpts(host);
-	return target;
+/** A question about `host`'s key: where it is and how it is reached. Nothing
+ *  logs in to answer it, so it carries nothing the Host logs in with. */
+function keyQuestion(host: SshHostConfig): SshHostKeyQuestion {
+	return {
+		host: host.host,
+		port: host.port,
+		user: host.user,
+		auth: host.auth,
+		...sshConfigRoute(host),
+	};
 }
 
 /** `ask` about `host`, or undefined from an app backend that can't answer. */
 async function askBackend<T>(
-	ask: (target: SshConnectOpts) => Promise<T>,
+	ask: (question: SshHostKeyQuestion) => Promise<T>,
 	host: SshHostConfig,
 ): Promise<T | undefined> {
 	if (!(await backendSupports(BACKEND_FEATURES.sshHostTrust))) return undefined;
-	return ask(keyTarget(host));
+	return ask(keyQuestion(host));
 }
 
 /** The keys OpenSSH trusts for `host` where its connections look them up, or
@@ -42,7 +47,8 @@ export async function sshHostKeyCheckOf(
 	} catch (error) {
 		return {
 			state: "unchecked",
-			advice: error instanceof Error ? error.message : String(error),
+			advice: "Dure could not check this Host's key.",
+			detail: error instanceof Error ? error.message : String(error),
 		};
 	}
 }

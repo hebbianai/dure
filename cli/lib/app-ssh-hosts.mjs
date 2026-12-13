@@ -47,13 +47,14 @@ export function hostKeyCheck(trust) {
   const said = trust?.state === "known" ? trust.fingerprint : trust?.advice;
   return KEY_CHECK_STATES.has(trust?.state) && typeof said === "string"
     ? trust
-    : { state: "unchecked", advice: UPDATE_FOR_KEY_CHECK };
+    : { state: "unchecked", advice: UPDATE_FOR_KEY_CHECK, detail: null };
 }
 
 /** Text from the app, on one terminal line. */
 const printable = (text) => String(text).replace(/[\u0000-\u001f\u007f-\u009f]/g, " ");
 
-/** The `host add` receipt as text: the Host's ID and what its key check found. */
+/** The `host add` receipt as text: the Host's ID and what its key check found.
+ * What a route printed is quoted apart from Dure's own words. */
 export function formatHostRegistration({ host, created, trust }) {
   const key = trust.fingerprint ? ` (${printable(trust.keyType)} ${printable(trust.fingerprint)})` : "";
   return [
@@ -61,6 +62,7 @@ export function formatHostRegistration({ host, created, trust }) {
     trust.state === "known"
       ? `  Its host key is trusted${key}.`
       : `  Host key ${trust.state}${key}: ${printable(trust.advice)}`,
+    ...(typeof trust.detail === "string" ? [`  The route said: ${JSON.stringify(printable(trust.detail))}`] : []),
     ...(trust.state === "unknown" || trust.state === "changed" ? [ASK_THE_PERSON] : []),
   ].join("\n");
 }

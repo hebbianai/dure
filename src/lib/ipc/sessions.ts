@@ -786,9 +786,20 @@ export type SshTrustedKeys =
 	| { state: "trusted"; keys: SshTrustedKey[] }
 	| { state: "untrusted"; advice: string; refusal: SshHostRefusal | null };
 
+/** What a question about a Host's key is asked with: where the Host is and how
+ *  it is reached, never how it logs in. The app refuses any other field. */
+export interface SshHostKeyQuestion {
+	host: string;
+	port: number;
+	user: string;
+	auth: "auto" | "password" | "key";
+	sshConfigAlias?: string;
+	knownHostsName?: string;
+}
+
 /** The key a Host's server showed to a handshake that logged in to nothing,
  *  and what it means. `command` shows a person the key to accept; `advice` is
- *  the sentence to pass on. */
+ *  the app's sentence to pass on; `detail` is what a route's proxy printed. */
 export type SshKeyCheck =
 	| { state: "known"; fingerprint: string; keyType: string }
 	| {
@@ -801,20 +812,21 @@ export type SshKeyCheck =
 			refusal: SshHostRefusal;
 	  }
 	| {
-			/** No one command: the old key goes first, as `advice` says. */
+			/** A key on file stops it; only whoever runs the server can say what
+			 *  to do, so there is no command. */
 			state: "changed";
 			fingerprint: string;
 			keyType: string;
+			reason: "changed" | "revoked" | "moved";
 			advice: string;
-			refusal: SshHostRefusal | null;
 	  }
-	| { state: "unchecked"; advice: string };
+	| { state: "unchecked"; advice: string; detail: string | null };
 
-export const sshHostTrustedKeys = (opts: SshConnectOpts) =>
-	invoke<SshTrustedKeys>("ssh_host_trusted_keys", { opts });
+export const sshHostTrustedKeys = (question: SshHostKeyQuestion) =>
+	invoke<SshTrustedKeys>("ssh_host_trusted_keys", { question });
 
-export const sshHostKeyCheck = (opts: SshConnectOpts) =>
-	invoke<SshKeyCheck>("ssh_host_key_check", { opts });
+export const sshHostKeyCheck = (question: SshHostKeyQuestion) =>
+	invoke<SshKeyCheck>("ssh_host_key_check", { question });
 
 /** 로컬 계정의 자격증명 파일만 원격 계정 디렉터리로 복사한다. 복사된 파일명을 반환. */
 export const sshCopyAccount = async (

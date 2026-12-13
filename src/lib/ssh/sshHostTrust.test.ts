@@ -36,13 +36,14 @@ describe("questions about a Host's key", () => {
 		backend.trustedKeys.mockClear();
 	});
 
-	it("go where the Host's connections go, without its secrets", async () => {
-		await sshHostKeyCheckOf(host);
+	it("go where the Host's connections go, with nothing it logs in with", async () => {
+		await sshHostKeyCheckOf({ ...host, keyPath: "~/.ssh/id_vm" });
 		await sshHostTrustedKeysOf(host);
 
 		for (const ask of [backend.keyCheck, backend.trustedKeys]) {
-			const [target] = ask.mock.calls[0];
-			expect(target).toMatchObject({
+			const [question] = ask.mock.calls[0];
+			// The app refuses any other field.
+			expect(question).toEqual({
 				host: "vm.example.test",
 				port: 2222,
 				user: "dure",
@@ -50,8 +51,6 @@ describe("questions about a Host's key", () => {
 				sshConfigAlias: "vm",
 				knownHostsName: "vm-trust",
 			});
-			expect(JSON.stringify(target)).not.toContain("secret-not-for-a-key-check");
-			expect(JSON.stringify(target)).not.toContain("legacy-password");
 		}
 		expect(backend.supports).toHaveBeenCalledWith("ssh.host-trust-v1");
 	});
@@ -70,7 +69,8 @@ describe("questions about a Host's key", () => {
 
 		await expect(sshHostKeyCheckOf(host)).resolves.toEqual({
 			state: "unchecked",
-			advice: "ssh_host_key_check_task_failed: gone",
+			advice: "Dure could not check this Host's key.",
+			detail: "ssh_host_key_check_task_failed: gone",
 		});
 	});
 });

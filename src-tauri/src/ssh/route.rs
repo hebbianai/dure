@@ -230,8 +230,16 @@ pub(super) fn attach(
     opts: &SshOptions,
     local: &Local,
 ) -> Result<Attached, String> {
-    let endpoint = endpoint_of(opts);
-    let saved = saved_of(opts, &endpoint);
+    let endpoint = SshEndpoint {
+        host: opts.host.clone(),
+        port: opts.port.unwrap_or(22),
+    };
+    let saved = saved_host(
+        &endpoint,
+        &opts.user,
+        opts.known_hosts_name.as_deref(),
+        opts.auth.as_deref(),
+    );
     let alias = opts.ssh_config_alias.as_deref();
     let located = local.locate(saved, alias)?;
     let pins = match &located.same_machine {
@@ -266,24 +274,6 @@ pub(super) fn attach(
         asked,
         user: destination.user,
     })
-}
-
-/// Where `opts`' Host was saved.
-pub(super) fn endpoint_of(opts: &SshOptions) -> SshEndpoint {
-    SshEndpoint {
-        host: opts.host.clone(),
-        port: opts.port.unwrap_or(22),
-    }
-}
-
-/// The Host `opts` describes, saved at `endpoint`.
-pub(super) fn saved_of<'a>(opts: &'a SshOptions, endpoint: &'a SshEndpoint) -> SavedHost<'a> {
-    saved_host(
-        endpoint,
-        &opts.user,
-        opts.known_hosts_name.as_deref(),
-        opts.auth.as_deref(),
-    )
 }
 
 /// Asks `session` for host keys of `known_types` first and gives it its
