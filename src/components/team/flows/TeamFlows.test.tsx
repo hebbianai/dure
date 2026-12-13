@@ -46,12 +46,7 @@ afterEach(() => {
 	cleanup();
 	vi.clearAllMocks();
 	useTeamFlowsView.setState({ dialog: null, held: null });
-	useChannelsView.setState({
-		organization: null,
-		conversations: new Map(),
-		panel: null,
-		creatingChannel: null,
-	});
+	useChannelsView.setState(useChannelsView.getInitialState(), true);
 });
 
 const TAKEN = { taken: true } as const;
@@ -71,7 +66,9 @@ function channel(
 	};
 }
 
-function channels(withWorkspace = true): TeamChannelsSnapshot {
+/** With `elsewhere`, another workspace's host gave its channel the same id
+ * as Studio's, and it comes first. */
+function channels(withWorkspace = true, elsewhere = false): TeamChannelsSnapshot {
 	return {
 		viewer: "mina",
 		organizations: withWorkspace
@@ -82,6 +79,7 @@ function channels(withWorkspace = true): TeamChannelsSnapshot {
 						personal: false,
 						granted: ["organization.read", "member.invite"],
 					},
+					...(elsewhere ? [{ id: "p", name: "Cove", personal: false, granted: ["organization.read"] }] : []),
 				]
 			: [],
 		organizationMembers: new Map([["o", ["mina"]]]),
@@ -89,6 +87,7 @@ function channels(withWorkspace = true): TeamChannelsSnapshot {
 			["mina", { kind: "person", id: "mina", name: "Mina", handle: "mina" }],
 		]),
 		conversations: new Map([
+			...(elsewhere ? [["p", [channel("c-design", "cove-design", [])]] as const] : []),
 			[
 				"o",
 				[
@@ -188,16 +187,18 @@ function Harness({
 	initial,
 	actions,
 	workspace,
+	elsewhere,
 }: {
 	initial: TeamFlowsSnapshot;
 	actions: TeamFlowsActions;
 	workspace: boolean;
+	elsewhere: boolean;
 }) {
 	const [snapshot, set] = useState(initial);
 	setFlows = set;
 	return (
 		<TeamChannelsProvider
-			source={{ snapshot: channels(workspace), actions: channelActions() }}
+			source={{ snapshot: channels(workspace, elsewhere), actions: channelActions() }}
 		>
 			<TeamFlowsProvider source={{ snapshot, actions }}>
 				<TeamChannelsPane
@@ -215,12 +216,14 @@ function show({
 	initial = flows(),
 	actions = flowActions(),
 	workspace = true,
+	elsewhere = false,
 }: {
 	initial?: TeamFlowsSnapshot;
 	actions?: TeamFlowsActions;
 	workspace?: boolean;
+	elsewhere?: boolean;
 } = {}) {
-	render(<Harness initial={initial} actions={actions} workspace={workspace} />);
+	render(<Harness initial={initial} actions={actions} workspace={workspace} elsewhere={elsewhere} />);
 	return actions;
 }
 
@@ -950,8 +953,9 @@ describe("admitting", () => {
 		).toBeTruthy();
 	});
 
-	it("admits only a join whose code exists, and names the channels the host left out", async () => {
+	it("admits only a join whose code exists, and names the channels the host left out as that workspace does", async () => {
 		const actions = show({
+			elsewhere: true,
 			initial: flows({
 				waiting: new Map([
 					[

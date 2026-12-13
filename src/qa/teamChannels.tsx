@@ -400,8 +400,8 @@ export function TeamChannelsQaRoot({ scenario }: { scenario: TeamChannelsScenari
 		const { start } = fixture;
 		if (!start) return;
 		const view = useChannelsView.getState();
-		view.selectOrganization(start.organization);
-		if (start.conversation) view.selectConversation(start.organization, start.conversation);
+		if (start.conversation) view.selectConversation(start.conversation);
+		else view.selectOrganization(start.organization);
 	}, [fixture]);
 	return scenario === "client" ? (
 		<ClientChannels fixture={fixture} />

@@ -25,7 +25,7 @@ import {
 	dmPartner,
 	type TeamListedConversation,
 } from "@/lib/team/teamModel";
-import { type ChannelsPanel, useChannelsView } from "@/lib/team/channelsViewStore";
+import { CHOICE_WAITS_MS, type ChannelsPanel, useChannelsView } from "@/lib/team/channelsViewStore";
 import { agentDisplayState } from "@/lib/team/teamNotices";
 import { timelineRows } from "@/lib/team/timelineRows";
 import { workspaceLabel } from "@/lib/team/workspaceLabel";
@@ -201,6 +201,12 @@ export function TeamChannelsMain() {
 	useEffect(() => {
 		if (organization) stay(organization.id, selected?.key);
 	}, [stay, awaited, organization, selected?.key]);
+	const giveUp = useChannelsView((view) => view.giveUp);
+	useEffect(() => {
+		if (!awaited) return;
+		const waiting = setTimeout(() => giveUp(awaited), CHOICE_WAITS_MS);
+		return () => clearTimeout(waiting);
+	}, [giveUp, awaited]);
 	const broken = organization?.memoryBroken;
 	// What this app found amiss heads whatever shows, a thread too. The tree
 	// stays the same with or without it, so the draft, the scroll and the

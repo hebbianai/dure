@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useTeamChannels } from "@/components/team/TeamChannelsContext";
-import { useChannelsView } from "@/lib/team/channelsViewStore";
+import { choiceToShow, useChannelsView } from "@/lib/team/channelsViewStore";
 import type { ConversationKey, TeamListedConversation, TeamPlaceNotice } from "@/lib/team/teamModel";
 import { settle } from "@/lib/team/teamNotices";
 
@@ -11,10 +11,17 @@ export function useChannelsSelection() {
 	const { snapshot } = useTeamChannels();
 	const view = useChannelsView();
 	const find = (id: string | null) => snapshot.organizations.find((each) => each.id === id);
-	// One chosen and still to be listed moves no one from the one on screen.
-	const organization = find(view.organization) ?? find(view.shown) ?? snapshot.organizations[0];
+	// One chosen and still to be listed moves no one from what is on screen.
+	const choice = choiceToShow(
+		view,
+		(id, conversation) =>
+			find(id) !== undefined &&
+			(conversation === undefined ||
+				snapshot.conversations.get(id)?.some((each) => each.key === conversation) === true),
+	);
+	const organization = find(choice?.organization ?? view.shown) ?? snapshot.organizations[0];
 	const listed = organization ? (snapshot.conversations.get(organization.id) ?? []) : [];
-	const remembered = organization && view.conversations.get(organization.id);
+	const remembered = choice?.conversation ?? (organization && view.conversations.get(organization.id));
 	const selected =
 		listed.find((each) => each.key === remembered) ??
 		listed.find((each) => each.conversation.kind === "channel") ??
@@ -26,8 +33,7 @@ export function useChannelsSelection() {
 		// Only where it was opened.
 		panel: view.panel && view.panel.conversation === selected?.key ? view.panel : null,
 		selectOrganization: view.selectOrganization,
-		select: (conversation: ConversationKey) =>
-			organization && view.selectConversation(organization.id, conversation),
+		select: view.selectConversation,
 		openPanel: view.openPanel,
 		creatingChannel: organization !== undefined && view.creatingChannel === organization.id,
 		setCreatingChannel: (creating: boolean) =>

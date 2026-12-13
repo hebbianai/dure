@@ -440,12 +440,7 @@ describe("TeamMessageRow", () => {
 
 describe("the Channels view", () => {
 	beforeEach(() => {
-		useChannelsView.setState({
-			organization: null,
-			conversations: new Map(),
-			panel: null,
-			creatingChannel: null,
-		});
+		useChannelsView.setState(useChannelsView.getInitialState(), true);
 	});
 
 	it("offers no reply under a message the host says was removed", () => {
@@ -599,7 +594,7 @@ describe("the Channels view", () => {
 		fireEvent.click(screen.getByRole("button", { name: t("team.members.title") }));
 		expect(everywhere()).not.toContain("prn-");
 		// A direct conversation, its title the other's name.
-		act(() => useChannelsView.getState().selectConversation("o", conversationKey("o", "d")));
+		act(() => useChannelsView.getState().selectConversation(conversationKey("o", "d")));
 		expect(everywhere()).not.toContain("prn-");
 		const placeholder = () => screen.getByRole("textbox").getAttribute("placeholder");
 		expect(placeholder()).toBe(t("team.composer.placeholderUnnamed"));
@@ -616,7 +611,7 @@ describe("the Channels view", () => {
 		expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Ray");
 		expect(placeholder()).toBe(t("team.composer.placeholder", { name: "Ray" }));
 		expect(everywhere()).not.toContain(t("team.someone"));
-		act(() => useChannelsView.getState().selectConversation("o", C));
+		act(() => useChannelsView.getState().selectConversation(C));
 	});
 
 	it("gives no member count, and nothing to show more of, until the people load", () => {
@@ -700,7 +695,7 @@ describe("the Channels view", () => {
 			visibility: "private",
 			clientId: expect.any(String),
 		});
-		expect(useChannelsView.getState().conversations.get("o")).toBe(conversationKey("o", "c-new"));
+		expect(useChannelsView.getState().awaited).toEqual({ organization: "o", conversation: conversationKey("o", "c-new") });
 	});
 
 	it("offers to start a channel or a direct message only where the organization grants it", () => {
@@ -798,7 +793,7 @@ describe("the Channels view", () => {
 			});
 			expect(given.post).toHaveBeenCalledWith(other, expect.objectContaining({ body: "for the cove" }), undefined);
 		} finally {
-			act(() => useChannelsView.setState({ organization: null, conversations: new Map(), panel: null }));
+			act(() => useChannelsView.setState(useChannelsView.getInitialState(), true));
 		}
 	});
 

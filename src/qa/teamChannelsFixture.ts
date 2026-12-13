@@ -62,11 +62,14 @@ interface Written {
 /** A written fixture with every conversation under its workspace, as the
  * view takes it. */
 function byKey({ snapshot, start }: Written): TeamChannelsFixture {
-	const keys = new Map(
-		[...snapshot.conversations].flatMap(([organization, all]) =>
-			all.map(({ conversation }) => [conversation.id, conversationKey(organization, conversation.id)] as const),
-		),
-	);
+	const keys = new Map<string, ConversationKey>();
+	for (const [organization, all] of snapshot.conversations) {
+		for (const { conversation } of all) {
+			// What is written below names a conversation by its id alone.
+			if (keys.has(conversation.id)) throw new Error(`two workspaces of this scenario have a "${conversation.id}"`);
+			keys.set(conversation.id, conversationKey(organization, conversation.id));
+		}
+	}
 	const keyed = <Value>(entries: ReadonlyMap<string, Value>) =>
 		new Map([...entries].flatMap(([id, value]) => {
 			const key = keys.get(id);

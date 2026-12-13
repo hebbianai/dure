@@ -7,8 +7,8 @@ import { TeamChannelsMain } from "@/components/team/TeamChannelsMain";
 import { TeamChannelsPane } from "@/components/team/TeamChannelsPane";
 import { TeamClientSource } from "@/components/team/TeamClientSource";
 import { t } from "@/lib/i18n";
-import { useChannelsView } from "@/lib/team/channelsViewStore";
-import type { TeamReply, TeamRefused, TeamWatched } from "@/lib/team/client/contract";
+import { CHOICE_WAITS_MS, useChannelsView } from "@/lib/team/channelsViewStore";
+import type { TeamCommand, TeamReply, TeamRefused, TeamWatched } from "@/lib/team/client/contract";
 import { createFakeTeamHost, type FakeOrganization } from "@/lib/team/client/fakeTeamClient";
 import type { TeamClient } from "@/lib/team/client/teamClient";
 import { conversationKey, type TeamMessage } from "@/lib/team/teamModel";
@@ -110,6 +110,20 @@ async function view(first: readonly string[]) {
 		holdWatch() {
 			late = [];
 		},
+		/** From now on the host answers `what` when the test does, each in its
+		 * turn. */
+		hold(what: TeamCommand["do"]) {
+			const arrive: ((answer: TeamReply | TeamRefused) => void)[] = [];
+			const command = vi.mocked(client.command).getMockImplementation();
+			vi.mocked(client.command).mockImplementation((organization, asked) =>
+				asked.do === what || !command
+					? new Promise((resolve) => {
+							arrive.push(resolve);
+						})
+					: command(organization, asked),
+			);
+			return arrive;
+		},
 		releaseWatch: async () => {
 			const waiting = late ?? [];
 			late = undefined;
@@ -125,6 +139,11 @@ async function view(first: readonly string[]) {
 			act(() => told.get(from)?.({ gap: true, events: [], removed: true }));
 			await settle(30);
 		},
+		/** Which conversations were read, in order. */
+		read: () =>
+			vi.mocked(client.command).mock.calls.flatMap(([, command]) =>
+				command.do === "mark_read" ? [command.conversation] : [],
+			),
 		sent: (what: string) =>
 			vi.mocked(client.command).mock.calls.flatMap(([to, command]) => (command.do === what ? [to] : [])),
 	};
@@ -132,13 +151,15 @@ async function view(first: readonly string[]) {
 
 afterEach(() => {
 	cleanup();
-	useChannelsView.setState({ organization: null, conversations: new Map(), panel: null, awaited: null, shown: null, creatingChannel: null });
+	useChannelsView.setState(useChannelsView.getInitialState(), true);
 });
 
 const heading = () => screen.getByRole("heading", { level: 1 }).textContent;
 const channelName = () => screen.queryByRole("textbox", { name: t("team.sidebar.channelName") }) as HTMLInputElement | null;
 const composer = (word: string) =>
 	screen.getByPlaceholderText(t("team.composer.placeholder", { name: `#${word}-general` })) as HTMLTextAreaElement;
+const writing = (name: string) =>
+	screen.getByPlaceholderText(t("team.composer.placeholder", { name: `#${name}` })) as HTMLTextAreaElement;
 const choose = (organization: string) => act(() => useChannelsView.getState().selectOrganization(organization));
 
 describe("when the view goes to another workspace by itself", () => {
@@ -160,6 +181,20 @@ describe("when the view goes to another workspace by itself", () => {
 		expect(reply()).toBeTruthy();
 		await list(["org-b"]);
 		expect(heading()).toBe("cove-general");
+		expect(reply()).toBeNull();
+	});
+
+	it("has closed a thread left behind when the person comes back to it", async () => {
+		await view(["org-a"]);
+		await create("random");
+		await toGeneral();
+		fireEvent.click(screen.getByRole("button", { name: new RegExp(t("team.thread.replies.one")) }));
+		await settle();
+		const reply = () => screen.queryByPlaceholderText(t("team.composer.replyPlaceholder"));
+		expect(reply()).toBeTruthy();
+		fireEvent.click(screen.getByRole("button", { name: /random/ }));
+		await settle();
+		await toGeneral();
 		expect(reply()).toBeNull();
 	});
 
@@ -204,15 +239,31 @@ describe("a workspace or a conversation that comes to be listed first", () => {
 	});
 });
 
+const create = async (name: string) => {
+	fireEvent.click(screen.getByRole("button", { name: t("team.sidebar.createChannel") }));
+	fireEvent.change(channelName() ?? document.body, { target: { value: name } });
+	await act(async () => {
+		fireEvent.submit(channelName()?.closest("form") ?? document.body);
+	});
+	await settle();
+};
+const startDm = async (word: string) => {
+	fireEvent.keyDown(screen.getByRole("button", { name: t("team.sidebar.startDirectMessage") }), { key: "Enter" });
+	fireEvent.click(screen.getByRole("menuitem", { name: new RegExp(`Ray at ${word}`) }));
+	await settle();
+};
+/** Back to harbor's channel: the host lists those made since before it. */
+const toGeneral = async () => {
+	fireEvent.click(screen.getByRole("button", { name: /harbor-general/ }));
+	await settle();
+	fireEvent.change(writing("harbor-general"), { target: { value: "half a thought" } });
+};
+const untouched = () => {
+	expect(heading()).toBe("harbor-general");
+	expect(writing("harbor-general").value).toBe("half a thought");
+};
+
 describe("what the person chose, and is not listed yet", () => {
-	const create = async (name: string) => {
-		fireEvent.click(screen.getByRole("button", { name: t("team.sidebar.createChannel") }));
-		fireEvent.change(channelName() ?? document.body, { target: { value: name } });
-		await act(async () => {
-			fireEvent.submit(channelName()?.closest("form") ?? document.body);
-		});
-		await settle();
-	};
 
 	it("opens a new channel once the watch tells of it, also when something else comes first", async () => {
 		const { holdWatch, releaseWatch, told } = await view(["org-a"]);
@@ -224,6 +275,67 @@ describe("what the person chose, and is not listed yet", () => {
 		await settle();
 		await releaseWatch();
 		expect(heading()).toBe("plans");
+	});
+
+	it("keeps the conversation on screen until then, not the first one listed, and reads no other", async () => {
+		const { holdWatch, releaseWatch, read } = await view(["org-a"]);
+		await create("random");
+		await toGeneral();
+		holdWatch();
+		const before = read().length;
+		await create("plans");
+		untouched();
+		expect(read().slice(before)).toEqual([]);
+		await releaseWatch();
+		expect(heading()).toBe("plans");
+	});
+
+	it("names people as the workspace on screen does, though the choice is in another one listed", async () => {
+		await view(["org-a", "org-b"]);
+		const members = () => {
+			const toggle = screen.getByRole("button", { name: t("team.members.show", { count: 2 }) });
+			fireEvent.click(toggle);
+			const names = [/Ray at harbor/, /Ray at cove/].map((name) => screen.queryAllByText(name).length > 0);
+			fireEvent.click(toggle);
+			return names;
+		};
+		expect(members()).toEqual([true, false]);
+		act(() => useChannelsView.getState().selectConversation(conversationKey("org-b", "still-to-come")));
+		await settle();
+		expect(heading()).toBe("harbor-general");
+		expect(members()).toEqual([true, false]);
+	});
+
+	it("waits so long and no longer: one its host never lists takes no one from what they do", async () => {
+		const { client, host } = await view(["org-a"]);
+		await create("random");
+		await toGeneral();
+		const command = vi.mocked(client.command).getMockImplementation();
+		vi.mocked(client.command).mockImplementation((organization, asked) =>
+			asked.do === "create_channel"
+				? Promise.resolve({ reply: "conversation", id: "cnv-nowhere" })
+				: (command?.(organization, asked) ?? Promise.reject(new Error("no host"))),
+		);
+		const listed = async (name: string, clientId: string) => {
+			act(() => {
+				host.act("org-a", "prn-me", { do: "create_channel", name, visibility: "open", clientId });
+				host.restartLog("org-a");
+			});
+			await vi.waitFor(() => expect(screen.getByRole("button", { name: new RegExp(name) })).toBeTruthy());
+			await settle();
+		};
+		vi.useFakeTimers({ shouldAdvanceTime: true });
+		try {
+			await create("plans");
+			// Another channel comes to be listed first meanwhile.
+			await listed("aaa", "aaa");
+			untouched();
+			await act(() => vi.advanceTimersByTimeAsync(CHOICE_WAITS_MS));
+			await listed("plans", "nowhere");
+			untouched();
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
 	it("opens a direct conversation, and not a channel others read", async () => {
@@ -253,7 +365,7 @@ describe("what the person chose, and is not listed yet", () => {
 		const { list } = await view(["org-a"]);
 		expect(heading()).toBe("harbor-general");
 		const general = conversationKey("org-b", "general");
-		act(() => useChannelsView.getState().selectConversation("org-b", general));
+		act(() => useChannelsView.getState().selectConversation(general));
 		await settle();
 		expect(heading()).toBe("harbor-general");
 		await list(["org-a", "org-b"]);
@@ -266,7 +378,7 @@ describe("what the person chose, and is not listed yet", () => {
 			act(() => {
 				const { selectOrganization, selectConversation } = useChannelsView.getState();
 				if (waits === "a workspace") selectOrganization("org-c");
-				else selectConversation("org-c", conversationKey("org-c", "general"));
+				else selectConversation(conversationKey("org-c", "general"));
 			});
 			fireEvent.change(composer("cove"), { target: { value: "half a thought" } });
 			await list(["org-a", "org-b"], "org-b");
@@ -369,6 +481,83 @@ describe("an answer that comes after the person went to another workspace", () =
 		await late({ reply: "conversation", id: "general" }, true);
 		expect(heading()).toBe("cove-general");
 		expect(composer("cove").value).toBe("half a thought");
+	});
+
+	it("opens nothing once they chose something else, though that is still to be listed", async () => {
+		for (const what of ["open_dm", "create_channel"] as const) {
+			const { list, hold } = await view(["org-a"]);
+			const arrive = hold(what);
+			if (what === "open_dm") await startDm("harbor");
+			else await create("plans");
+			choose("org-b");
+			await act(async () => arrive[0]({ reply: "conversation", id: "general" }));
+			await settle();
+			await list(["org-a", "org-b"]);
+			expect(heading(), what).toBe("cove-general");
+			cleanup();
+			useChannelsView.setState(useChannelsView.getInitialState(), true);
+		}
+	});
+
+	it("opens nothing once they chose another conversation of the same workspace", async () => {
+		const { hold } = await view(["org-a"]);
+		await create("random");
+		const arrive = hold("create_channel");
+		await create("plans");
+		fireEvent.click(screen.getByRole("button", { name: /harbor-general/ }));
+		await act(async () => arrive[0]({ reply: "conversation", id: "cnv-random" }));
+		await settle();
+		expect(heading()).toBe("harbor-general");
+		// It was made all the same: its field is done with.
+		expect(channelName()).toBeNull();
+	});
+
+	it("opens nothing where the view went elsewhere by itself, also once the workspace is back", async () => {
+		const { hold, list } = await view(["org-a", "org-b"]);
+		const arrive = hold("open_dm");
+		await startDm("harbor");
+		await list(["org-b"]);
+		expect(heading()).toBe("cove-general");
+		await act(async () => arrive[0]({ reply: "conversation", id: "general" }));
+		await list(["org-a", "org-b"], "org-b");
+		expect(heading()).toBe("cove-general");
+	});
+
+	it("closes no field that was opened in another workspace since", async () => {
+		const { hold } = await view(["org-a", "org-b"]);
+		const arrive = hold("create_channel");
+		await create("plans");
+		choose("org-b");
+		await settle();
+		fireEvent.click(screen.getByRole("button", { name: t("team.sidebar.createChannel") }));
+		fireEvent.change(channelName() ?? document.body, { target: { value: "cove-plans" } });
+		await act(async () => arrive[0]({ reply: "conversation", id: "general" }));
+		expect(heading()).toBe("cove-general");
+		expect(channelName()?.value).toBe("cove-plans");
+	});
+
+	it("leaves another workspace's notice alone, whichever host answers last", async () => {
+		const told = () => screen.queryByText(t("team.notice.denied"));
+		const { hold } = await view(["org-a", "org-b"]);
+		const arrive = hold("open_dm");
+		choose("org-a");
+		await startDm("harbor");
+		choose("org-b");
+		await settle();
+		await startDm("cove");
+		await act(async () => arrive[1]({ refused: { reason: "denied" } }));
+		expect(told()).toBeTruthy();
+		// Harbor's host lets the person in there: cove's refusal stands.
+		await act(async () => arrive[0]({ reply: "conversation", id: "general" }));
+		expect(told()).toBeTruthy();
+		choose("org-a");
+		expect(told()).toBeNull();
+		// And a refusal there takes nothing from cove's.
+		await startDm("harbor");
+		await act(async () => arrive[2]({ refused: { reason: "denied" } }));
+		expect(told()).toBeTruthy();
+		choose("org-b");
+		expect(told()).toBeTruthy();
 	});
 
 	it("shows a refusal only in the workspace that refused", async () => {
