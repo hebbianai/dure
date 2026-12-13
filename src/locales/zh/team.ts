@@ -122,7 +122,7 @@ export const team: Record<string, string> = {
 	"team.restore.remove": "移除…",
 	"team.restore.invite": "邀请…",
 	"team.restore.cannotTell": "Dure 无法判断该副本缺少哪些更改。",
-	"team.restore.sending": "Dure 正在把缺少的更改发回给它。",
+	"team.restore.sending": "Dure 正在把缺少的更改发送给那台电脑。",
 	"team.restore.outOfDate": "在它跟上之前，成员列表可能不是最新的。",
 	"team.restore.setAsideRefused": "它没有保留在此处所做、但不在该副本中的更改记录。",
 	"team.restore.ownerCan": "所有者可以重新进行这些更改。",

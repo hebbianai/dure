@@ -122,7 +122,7 @@ export const team: Record<string, string> = {
 	"team.restore.remove": "제거…",
 	"team.restore.invite": "초대…",
 	"team.restore.cannotTell": "그 사본에 어떤 변경이 빠져 있는지 Dure가 알 수 없습니다.",
-	"team.restore.sending": "Dure가 빠진 변경을 다시 보내고 있습니다.",
+	"team.restore.sending": "Dure가 빠진 변경을 그 컴퓨터에 보내고 있습니다.",
 	"team.restore.outOfDate": "따라잡을 때까지 멤버 목록이 최신이 아닐 수 있습니다.",
 	"team.restore.setAsideRefused": "그 사본에 없는, 여기서 한 변경의 기록은 남기지 않았습니다.",
 	"team.restore.ownerCan": "소유자가 이 변경을 다시 할 수 있습니다.",

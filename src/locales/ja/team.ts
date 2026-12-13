@@ -122,7 +122,7 @@ export const team: Record<string, string> = {
 	"team.restore.remove": "削除…",
 	"team.restore.invite": "招待…",
 	"team.restore.cannotTell": "そのコピーにどの変更が欠けているか、Dure では判断できません。",
-	"team.restore.sending": "欠けている変更を Dure が送り返しています。",
+	"team.restore.sending": "欠けている変更を Dure がそのコンピュータに送っています。",
 	"team.restore.outOfDate": "追いつくまで、メンバーの一覧が最新でない場合があります。",
 	"team.restore.setAsideRefused": "そのコピーにない、ここで行われた変更の記録は保持されませんでした。",
 	"team.restore.ownerCan": "オーナーはこれらの変更をもう一度行えます。",

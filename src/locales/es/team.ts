@@ -122,7 +122,7 @@ export const team: Record<string, string> = {
 	"team.restore.remove": "Quitar…",
 	"team.restore.invite": "Invitar…",
 	"team.restore.cannotTell": "Dure no puede saber qué cambios le faltan a esa copia.",
-	"team.restore.sending": "Dure le está devolviendo los cambios que le faltan.",
+	"team.restore.sending": "Dure está enviando a ese ordenador los cambios que le faltan.",
 	"team.restore.outOfDate": "Puede que la lista de quién está dentro no esté al día hasta que se ponga al día.",
 	"team.restore.setAsideRefused": "No guardó constancia de los cambios hechos aquí que no están en esa copia.",
 	"team.restore.ownerCan": "Un propietario puede volver a hacer estos cambios.",

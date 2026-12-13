@@ -123,7 +123,7 @@ export const teamEnglishTranslations: Record<string, string> = {
 	"team.restore.remove": "Remove…",
 	"team.restore.invite": "Invite…",
 	"team.restore.cannotTell": "Dure can't tell which changes that copy is missing.",
-	"team.restore.sending": "Dure is giving it back the changes it's missing.",
+	"team.restore.sending": "Dure is sending that computer the changes it's missing.",
 	"team.restore.outOfDate": "Who is in may be out of date until it catches up.",
 	"team.restore.setAsideRefused": "It didn't keep a record of the changes made here that aren't in that copy.",
 	"team.restore.ownerCan": "An owner can make these changes again.",

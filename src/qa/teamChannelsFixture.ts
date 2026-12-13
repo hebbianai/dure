@@ -15,6 +15,7 @@ import {
 	type TeamMilestone,
 	type TeamMissingMessages,
 	type TeamPrincipal,
+	type TeamRestored,
 	type TeamUnsent,
 } from "@/lib/team/teamModel";
 
@@ -33,6 +34,9 @@ export type TeamChannelsScenario =
 	| "host-missing"
 	| "host-private-owner"
 	| "host-members-owner"
+	| "host-restored"
+	| "host-restored-owner"
+	| "host-restored-unknown"
 	| "owner"
 	| "unsent";
 
@@ -604,6 +608,9 @@ export function teamChannelsScenario(value: string | null): TeamChannelsScenario
 		value === "host-missing" ||
 		value === "host-private-owner" ||
 		value === "host-members-owner" ||
+		value === "host-restored" ||
+		value === "host-restored-owner" ||
+		value === "host-restored-unknown" ||
 		value === "owner" ||
 		value === "unsent"
 		? value
@@ -646,6 +653,46 @@ function memoryFixture(prompt: boolean): Written {
 			...fixture.snapshot,
 			organizations: fixture.snapshot.organizations.map((organization) =>
 				organization.id === open ? { ...organization, memoryBroken: { prompt } } : organization,
+			),
+		},
+	};
+}
+
+/** "few", where the host was restored from an earlier copy (#1402): what it
+ * lost, while this app gives it back and who is in may be out of date; or
+ * that this app can't tell what it lost. */
+function restoredFixture(what: "lost" | "unknown", owner = false): Written {
+	const fixture = fewFixture();
+	const open = fixture.start?.organization;
+	const named = (id: string) => {
+		const one = PEOPLE.find((each) => each.id === id);
+		return { principal: id, handle: one?.handle ?? id, ...(one ? { name: one.name } : {}) };
+	};
+	const restored: TeamRestored =
+		what === "lost"
+			? {
+					lost: [
+						{ kind: "removal", person: named("p-theo"), by: named(VIEWER), action: "remove" },
+						{ kind: "admission", person: named("p-ana"), by: named("p-ray"), action: "invite" },
+						{ kind: "leave", person: named("p-ray") },
+					],
+					sending: true,
+				}
+			: { lost: [], cannotTell: true };
+	return {
+		...fixture,
+		snapshot: {
+			...fixture.snapshot,
+			organizations: fixture.snapshot.organizations.map((organization) =>
+				organization.id === open
+					? {
+							...organization,
+							membershipConflict: true as const,
+							restored,
+							peopleOutOfDate: true as const,
+							...(owner ? { owner: true as const } : {}),
+						}
+					: organization,
 			),
 		},
 	};
@@ -793,6 +840,12 @@ function written(scenario: TeamChannelsScenario): Written {
 			return otherwiseFixture("private", true);
 		case "host-members-owner":
 			return otherwiseFixture("members", true);
+		case "host-restored":
+			return restoredFixture("lost");
+		case "host-restored-owner":
+			return restoredFixture("lost", true);
+		case "host-restored-unknown":
+			return restoredFixture("unknown");
 		case "unsent":
 			return unsentFixture();
 		case "owner":

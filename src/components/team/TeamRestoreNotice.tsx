@@ -53,7 +53,7 @@ export function TeamRestoreNotice({
 					</p>
 					<ul
 						aria-label={t("team.restore.missing")}
-						className="m-0 flex list-none flex-col p-0"
+						className="m-0 flex max-w-2xl list-none flex-col p-0"
 					>
 						{lines.map((line) =>
 							line.action && removing === line.key ? (
@@ -64,6 +64,8 @@ export function TeamRestoreNotice({
 										})}
 										confirmLabel={t("team.flows.settings.remove")}
 										busy={busy}
+											// Its text where the rows' text is.
+											className="-ml-3"
 										onCancel={() => setRemoving(undefined)}
 										onConfirm={() => {
 											const person = line.action?.person;
