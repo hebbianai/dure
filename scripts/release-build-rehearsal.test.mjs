@@ -215,9 +215,10 @@ describe("release build rehearsal wiring", () => {
       const bin = path.join(root, "bin");
       fs.mkdirSync(results);
       fs.mkdirSync(bin);
-      // What the three artifacts hold once merged, with the fill build's
-      // record missing, as when that build failed.
-      for (const name of ["baseline.json", "baseline.log", "fill.sccache.json", "fill.log", "warm.json", "warm.sccache.json", "warm.log"]) {
+      // What the artifacts hold once merged when the fill build failed: it
+      // still wrote its record and its cache statistics, and the warm build,
+      // which needs it, never ran.
+      for (const name of ["baseline.json", "baseline.log", "fill.json", "fill.sccache.json", "fill.log"]) {
         fs.writeFileSync(path.join(results, name), "{}");
       }
       const node = path.join(bin, "node");
@@ -232,7 +233,7 @@ describe("release build rehearsal wiring", () => {
         "scripts/release-build-rehearsal.mjs",
         "report",
         path.join(results, "baseline.json"),
-        path.join(results, "warm.json"),
+        path.join(results, "fill.json"),
       ]);
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
