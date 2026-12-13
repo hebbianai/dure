@@ -27,7 +27,8 @@ concurrency:
   # overlap, so a push waits for the running push run, and the hosted macOS
   # pool holds at most one push fan-out. A rerun of an older push run gets its
   # own group, so it cannot replace HEAD's waiting run. Every manual dispatch and
-  # every merge queue entry has its own group and finishes.
+  # every merge queue entry has its own group and finishes, unless GitHub
+  # replaces the entry (merge-queue-cleanup.yml).
   group: public-repository-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.event_name == 'push' && github.run_attempt == '1' && github.ref_name || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
@@ -42,6 +43,8 @@ jobs:
       # job would be skipped on pull requests, and GitHub then also skips every
       # job below it whose condition has no status function.
       actions: read
+      # Only the step that looks for a label on the pull request reads it.
+      pull-requests: read
     outputs:
       push_base: ${{ steps.push-base.outputs.sha }}
       comparison_base: ${{ steps.plan.outputs.comparison_base }}
@@ -52,6 +55,7 @@ jobs:
       run_relay_checks: ${{ steps.plan.outputs.run_relay_checks }}
       run_shared_protocol_checks: ${{ steps.plan.outputs.run_shared_protocol_checks }}
       run_macos_turn: ${{ steps.plan.outputs.run_macos_turn }}
+      macos_in_queue: ${{ steps.plan.outputs.macos_in_queue }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -72,6 +76,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           CI_HEAD_SHA: ${{ github.sha }}
         run: node scripts/public-ci.mjs push-base
+      # A pull request leaves its macOS checks to the merge queue unless a label
+      # asks for them or it changes what only a Mac can check. A dispatch on its
+      # branch runs all of them, too.
+      - name: Look for a label that asks for the macOS checks
+        id: macos
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PULL_REQUEST: ${{ github.event.pull_request.number }}
+        run: node scripts/public-ci.mjs macos-request
       # A push base that no successful run checked selects every check.
       - name: Classify the complete change
         id: plan
@@ -79,6 +93,7 @@ jobs:
           CI_EVENT_NAME: ${{ github.event_name }}
           CI_BASE_SHA: ${{ env.EVENT_BASE_SHA || steps.push-base.outputs.checked == 'true' && steps.push-base.outputs.sha || '' }}
           CI_HEAD_SHA: ${{ github.sha }}
+          CI_MACOS_REQUEST: ${{ steps.macos.outputs.reason }}
         run: node scripts/public-ci.mjs plan
 
   documentation:
@@ -222,64 +237,25 @@ jobs:
         timeout-minutes: 15
         run: sh scripts/ci-script-test-user.sh run corepack pnpm exec vitest run --project scripts
 
-  scripts-node:
-    name: Script checks (node ${{ matrix.file }})
+  # The script tests that need an invocation of their own, in a few groups
+  # (SCRIPT_TEST_GROUPS): each file runs by itself, one after the other, in an empty
+  # home. The job's summary names every file that failed and its failed tests.
+  scripts-grouped:
+    name: Script checks (${{ matrix.group }})
     needs: [plan]
     if: ${{ needs.plan.outputs.run_code_checks == 'true' }}
     strategy:
       fail-fast: false
       matrix:
-        file:
-          - cli/lib/provider-launch-selection.test.mjs
-          - scripts/qa/managed-gemini-hooks.test.mjs
-          - scripts/qa/managed-openclaude-hooks.test.mjs
-          - scripts/qa/managed-opencode-plugin.test.mjs
-          - scripts/qa/managed-qwen-hooks.test.mjs
-          - scripts/qa/mobile-live.test.mjs
-          - scripts/qa/workspace-native-focus-client.test.mjs
+        group:
+          - frontend authority
+          - launch and processes
+          - app deploy
+          - deadlines
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version-file: .node-version
-          package-manager-cache: false
-      - name: Enable the pinned package manager
-        run: corepack enable
-      - name: Prepare isolated script test user
-        run: sh scripts/ci-script-test-user.sh prepare
-      - name: Run node test (${{ matrix.file }})
-        run: sh scripts/ci-script-test-user.sh run node --test ${{ matrix.file }}
-
-  scripts-deadline:
-    name: Script checks (deadline ${{ matrix.file }})
-    needs: [plan]
-    if: ${{ needs.plan.outputs.run_code_checks == 'true' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        file:
-          - scripts/dure-cli-hmux.test.mjs
-          - scripts/dure-cli-ls.test.mjs
-          - scripts/dure-cli-orchestration-status.test.mjs
-          - scripts/dure-cli-read-latency.test.mjs
-          - scripts/dure-cli-wait.test.mjs
-          - scripts/lib/dev-hmux-tool.test.mjs
-          - scripts/lib/process-identity-relations.test.mjs
-          - scripts/qa/hmux-remote-soak.test.mjs
-          - scripts/qa/lib/bounded-owned-process-group.test.mjs
-          - scripts/qa/lib/owned-process-group.test.mjs
-          - scripts/qa/spawn-prompt-ssh-receipt-loss-smoke.test.mjs
-          - scripts/run-hmux-tests.preparation.test.mjs
-          - scripts/run-hmux-tests.test.mjs
-    runs-on: ubuntu-24.04
-    # The test step keeps the 5-minute bound and measures only the test. Setup
-    # has its own bound, so slow provisioning fails setup, never the deadline.
-    timeout-minutes: 20
+    # Every file has its own limit, which measures only the test. Setup has one,
+    # too, so slow provisioning fails setup, never a deadline.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -294,50 +270,10 @@ jobs:
       - name: Prepare isolated script test user
         timeout-minutes: 10
         run: sh scripts/ci-script-test-user.sh prepare
-      - name: Run deadline-sensitive script test (${{ matrix.file }})
-        timeout-minutes: 5
-        run: sh scripts/ci-script-test-user.sh run corepack pnpm exec vitest run ${{ matrix.file }}
-
-  scripts-process:
-    name: Script checks (process ${{ matrix.file }})
-    needs: [plan]
-    if: ${{ needs.plan.outputs.run_code_checks == 'true' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        file:
-          - scripts/dure-cli-diagnostics.test.mjs
-          - scripts/dure-cli-install.test.mjs
-          - scripts/dure-cli-mutation-lock.test.mjs
-          - scripts/lib/dev-launch-supervisor.test.mjs
-          - scripts/lib/dev-launch-supervisor.retirement-failure.test.mjs
-          - scripts/lib/process-group-witness.test.mjs
-          - scripts/provision-hmux-remote.test.mjs
-          - scripts/queue-dev-app-deploy.test.mjs
-          - scripts/qa/lib/tauri-app-launch.test.mjs
-          - scripts/qa/lib/tauri-app-runner.test.mjs
-          - scripts/qa/pane-app-restart-app.test.mjs
-          - scripts/run-dev-app.frontend-authority.test.mjs
-          - scripts/run-dev-app.test.mjs
-          - scripts/run-dev-frontend.test.mjs
-          - scripts/run-dev-launch-child.test.mjs
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version-file: .node-version
-          package-manager-cache: false
-      - name: Enable the pinned package manager
-        run: corepack enable
-      - name: Prepare isolated script test user
-        run: sh scripts/ci-script-test-user.sh prepare
-      - name: Run process fixture script test (${{ matrix.file }})
-        run: sh scripts/ci-script-test-user.sh run corepack pnpm exec vitest run ${{ matrix.file }}
+      - name: Run the files of the group, one after the other
+        env:
+          GROUP: ${{ matrix.group }}
+        run: node scripts/ci-script-test-group.mjs "$GROUP"
 
   mobile-web:
     name: Mobile web checks
@@ -364,7 +300,7 @@ jobs:
   # dispatch runs need those runners first (#836). The matrix's other runners
   # wait with them. A change that needs no hosted macOS job skips the turn, and
   # other runs then know from its result that this one needs none (the name is
-  # TURN_JOB_NAME in scripts/hosted-macos-turn.mjs).
+  # TURN_JOB_NAME in scripts/lib/hosted-macos-line.mjs).
   macos-turn:
     name: Hosted macOS turn
     needs: plan
@@ -372,16 +308,39 @@ jobs:
     permissions:
       actions: read
       contents: read
+      pull-requests: read
     uses: ./.github/workflows/hosted-macos-turn.yml
+
+  # One line on the pull request's page. Its name is the message.
+  macos-in-queue:
+    name: macOS checks run in the merge queue
+    needs: plan
+    if: ${{ needs.plan.outputs.macos_in_queue == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Say how to run them earlier
+        run: |
+          {
+            echo "The macOS checks of this change run in the merge queue, on the commit it puts on main."
+            echo "To run them on the pull request, start this workflow on its branch, or set the label \`ci: macos\` before the next push."
+          } >> "$GITHUB_STEP_SUMMARY"
 
   shared-protocol:
     name: Shared protocol (${{ matrix.os }})
     needs: [plan, macos-turn]
-    if: ${{ needs.plan.outputs.run_shared_protocol_checks == 'true' }}
+    # Its macOS part runs only with a turn. Without one the turn is skipped, and
+    # GitHub would then skip this job as well if the condition had no status
+    # function.
+    if: >-
+      ${{ needs.plan.outputs.run_shared_protocol_checks == 'true' && !cancelled() &&
+      needs.macos-turn.result == (needs.plan.outputs.run_macos_turn == 'true' && 'success' || 'skipped') }}
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, windows-2025, macos-15]
+        exclude:
+          - os: ${{ needs.plan.outputs.run_macos_turn == 'true' && 'none' || 'macos-15' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
@@ -626,11 +585,10 @@ jobs:
       - documentation
       - frontend
       - scripts-vitest
-      - scripts-node
-      - scripts-deadline
-      - scripts-process
+      - scripts-grouped
       - mobile-web
       - macos-turn
+      - macos-in-queue
       - shared-protocol
       - hmux
       - app
@@ -661,14 +619,14 @@ jobs:
           RUN_RELAY_CHECKS: ${{ needs.plan.outputs.run_relay_checks }}
           RUN_SHARED_PROTOCOL_CHECKS: ${{ needs.plan.outputs.run_shared_protocol_checks }}
           RUN_MACOS_TURN: ${{ needs.plan.outputs.run_macos_turn }}
+          MACOS_IN_QUEUE: ${{ needs.plan.outputs.macos_in_queue }}
           DOCUMENTATION_RESULT: ${{ needs.documentation.result }}
           FRONTEND_RESULT: ${{ needs.frontend.result }}
           SCRIPTS_VITEST_RESULT: ${{ needs.scripts-vitest.result }}
-          SCRIPTS_NODE_RESULT: ${{ needs.scripts-node.result }}
-          SCRIPTS_DEADLINE_RESULT: ${{ needs.scripts-deadline.result }}
-          SCRIPTS_PROCESS_RESULT: ${{ needs.scripts-process.result }}
+          SCRIPTS_GROUPED_RESULT: ${{ needs.scripts-grouped.result }}
           MOBILE_WEB_RESULT: ${{ needs.mobile-web.result }}
           MACOS_TURN_RESULT: ${{ needs.macos-turn.result }}
+          MACOS_IN_QUEUE_RESULT: ${{ needs.macos-in-queue.result }}
           SHARED_PROTOCOL_RESULT: ${{ needs.shared-protocol.result }}
           HMUX_RESULT: ${{ needs.hmux.result }}
           APP_RESULT: ${{ needs.app.result }}

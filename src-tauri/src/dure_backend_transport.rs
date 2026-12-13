@@ -1807,6 +1807,8 @@ mod tests {
             "phone_hub.enable",
             "phone_hub.disable",
             "phone_hub.pair",
+            "phone_hub.draw_code",
+            "phone_hub.withdraw_code",
             "phone_hub.devices",
             "phone_hub.revoke",
             "phone_hub.alert",
@@ -2066,6 +2068,10 @@ mod tests {
         ] {
             assert_eq!(operation_capability(operation), Some(operation));
         }
+        assert_eq!(
+            operation_capability("provider_credential_profile.select"),
+            Some("provider_credential_profile.register")
+        );
         assert_eq!(
             operation_capability("agent_conversation.read"),
             Some("agent_conversation.read.v7")

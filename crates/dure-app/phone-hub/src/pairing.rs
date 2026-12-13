@@ -24,7 +24,6 @@
 //! 나중에 항목이 늘어나는 것도 값싸진다: JSON 에 필드를 더하면 되고, 옛 폰은
 //! 모르는 필드를 무시한다.
 
-use super::identity::DeviceToken;
 // QR 이 나르는 문서와 그 검사는 `dure-hub-protocol` 이 소유한다. 이 페이로드는
 // **폰이 읽으려고** 존재하므로 쓰는 쪽과 읽는 쪽이 한 정의를 봐야 한다. 여기
 // 남는 것은 켜져 있는 허브에서 그 문서를 만드는 일뿐.
@@ -32,7 +31,7 @@ pub use dure_hub_protocol::offer::{
     HubOffer, OfferError, OfferGrant, decode, encode, is_fingerprint, is_hub_offer,
 };
 
-/// 켜져 있는 허브와 방금 만든 토큰으로 제안 하나를 만든다.
+/// 켜져 있는 허브와 방금 만든 `grant` 로 제안 하나를 만든다.
 /// `relay` 는 릴레이에 등록되어 있을 때의 `(주소, server_id)`.
 ///
 /// 등록되지 않았으면 `None` 이다. 그 경우 QR 은 직결 주소만 나르고, 폰은 같은
@@ -43,7 +42,7 @@ pub fn offer_for(
     address: &str,
     port: u16,
     fingerprint: &str,
-    device: &DeviceToken,
+    grant: OfferGrant,
     box_label: &str,
     relay: Option<(&str, &str)>,
     direct_pairing_payload: &str,
@@ -51,7 +50,7 @@ pub fn offer_for(
     HubOffer {
         endpoint: format!("{address}:{port}"),
         fingerprint: fingerprint.to_string(),
-        grant: OfferGrant::Token(device.token.clone()),
+        grant,
         box_label: box_label.to_string(),
         relay_endpoint: relay.map(|(endpoint, _)| endpoint.to_string()),
         server_id: relay.map(|(_, server_id)| server_id.to_string()),
@@ -99,7 +98,7 @@ mod tests {
             "192.168.0.7",
             47823,
             &certificate.fingerprint(),
-            &device,
+            OfferGrant::Token(device.token.clone()),
             "내 노트북",
             Some(("relay.example:8787", "server-1")),
             direct_pairing(),

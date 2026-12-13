@@ -8,9 +8,9 @@ pub use dure_provider_profile::transcript::{
     ProviderConversationTranscript,
 };
 use dure_provider_profile::transcript::{
-    bounded_prefix, bounded_suffix, claude_turn, codex_content_text, codex_turn,
-    find_claude_conversation, mtime, provider_context_injection, safe_id, text_content,
-    transcript_name, TranscriptWindows, MAX_TRANSCRIPT_DISCOVERY_ENTRIES,
+    bounded_prefix, bounded_suffix, claude_turn, codex_turn, find_claude_conversation, mtime,
+    read_roots, safe_id, text_content, transcript_name, TranscriptRoots, TranscriptWindows,
+    MAX_TRANSCRIPT_DISCOVERY_ENTRIES,
 };
 use serde::Serialize;
 #[path = "pi_sessions.rs"]
@@ -21,6 +21,7 @@ mod session_title_tests;
 #[path = "transcript_facts.rs"]
 mod transcript_facts;
 use super::codex_thread_index::state_database_path as codex_state_database_path;
+use super::{clip, gemini_user_title, latest_codex_title};
 use serde_json::Value;
 use sqlx::{
     sqlite::{SqliteConnectOptions, SqlitePoolOptions},
@@ -244,11 +245,9 @@ struct Candidate {
 
 #[derive(Clone)]
 struct DiscoveryRoots {
-    claude_projects: PathBuf,
-    codex_sessions: PathBuf,
+    transcripts: TranscriptRoots,
     codex_state_database: PathBuf,
     gemini: PathBuf,
-    pi_sessions: PathBuf,
     grok: PathBuf,
     opencode_data: PathBuf,
     opencode_db_override: Option<PathBuf>,
@@ -286,33 +285,23 @@ impl DiscoveryRoots {
                     opencode_data.join(value)
                 }
             });
-        let codex_root = transcripts
-            .codex_sessions
-            .parent()
-            .map(Path::to_path_buf)
-            .unwrap_or_default();
+        // Codex keeps its state database beside its sessions, in CODEX_HOME.
         let codex_state_database = codex_state_database_path(
-            &codex_root,
+            transcripts.codex_sessions.parent().unwrap_or(Path::new("")),
             std::env::var_os("CODEX_SQLITE_HOME")
                 .filter(|value| !value.is_empty())
                 .map(PathBuf::from),
         );
 
         Self {
-            claude_projects: transcripts.claude_projects,
-            codex_sessions: transcripts.codex_sessions,
+            transcripts,
             codex_state_database,
             gemini,
-            pi_sessions: transcripts.pi_sessions.unwrap_or_default(),
             grok,
             opencode_data,
             opencode_db_override,
         }
     }
-}
-
-fn clip(value: &str) -> String {
-    value.trim().chars().take(64).collect()
 }
 
 fn referenced_directory(marker: &Path, prefix: &str) -> Option<PathBuf> {
@@ -1036,33 +1025,6 @@ fn collect_claude_with_cache(root: &Path, output: &mut Vec<Candidate>, cache: &T
     }
 }
 
-fn codex_user_text(value: &Value) -> Option<String> {
-    let payload = value.get("payload").unwrap_or(value);
-    if payload.get("type").and_then(Value::as_str) == Some("user_message") {
-        return payload
-            .get("message")
-            .and_then(Value::as_str)
-            .map(str::to_string);
-    }
-    if payload.get("type").and_then(Value::as_str) == Some("message")
-        && payload.get("role").and_then(Value::as_str) == Some("user")
-    {
-        return payload.get("content").and_then(codex_content_text);
-    }
-    None
-}
-
-fn latest_codex_title(content: &str) -> Option<String> {
-    content
-        .lines()
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .filter_map(|value| codex_user_text(&value))
-        .filter(|text| !provider_context_injection(text))
-        .map(|text| text.split_whitespace().collect::<Vec<_>>().join(" "))
-        .filter(|text| !text.is_empty())
-        .map(|text| clip(&text))
-        .next_back()
-}
 
 fn codex_interaction_kind(metadata: &Value) -> Option<ConversationInteractionKind> {
     match metadata.pointer("/payload/originator").and_then(Value::as_str) {
@@ -1434,28 +1396,12 @@ fn claude_subagent_preview(
 
 
 
-fn transcript_for_roots(
-    roots: &DiscoveryRoots,
-    provider: &str,
-    conversation_id: &str,
-) -> Result<ProviderConversationTranscript, String> {
-    dure_provider_profile::transcript::read_roots(
-        &dure_provider_profile::transcript::TranscriptRoots {
-            claude_projects: roots.claude_projects.clone(),
-            codex_sessions: roots.codex_sessions.clone(),
-            pi_sessions: roots.pi_sessions.clone(),
-        },
-        provider,
-        conversation_id,
-    )
-}
-
 pub fn transcript_global(
     provider: &str,
     conversation_id: &str,
 ) -> Result<ProviderConversationTranscript, String> {
-    transcript_for_roots(
-        &DiscoveryRoots::from_environment(),
+    read_roots(
+        &DiscoveryRoots::from_environment().transcripts,
         provider,
         conversation_id,
     )
@@ -2227,16 +2173,6 @@ fn collect_remote_codex(scan: &mut RemoteScan<'_>, root: &Path, output: &mut Vec
     count_codex_subagents(&mut output[output_start..], codex.subagents);
 }
 
-fn gemini_user_title(value: &Value) -> Option<String> {
-    if value.get("type").and_then(Value::as_str) == Some("user") {
-        return value.get("content").and_then(text_content);
-    }
-    value
-        .get("messages")
-        .and_then(Value::as_array)
-        .and_then(|messages| messages.iter().find_map(gemini_user_title))
-}
-
 fn gemini_record(path: &Path, cwd: &str) -> Option<Candidate> {
     let metadata = fs::metadata(path).ok()?;
     if !metadata.is_file() || metadata.len() == 0 {
@@ -2604,10 +2540,10 @@ fn finalize(mut candidates: Vec<Candidate>) -> Vec<ProviderConversationRecord> {
 
 async fn discover(roots: &DiscoveryRoots) -> Vec<ProviderConversationRecord> {
     let mut candidates = Vec::new();
-    collect_claude(&roots.claude_projects, &mut candidates);
-    collect_codex(&roots.codex_sessions, &mut candidates);
+    collect_claude(&roots.transcripts.claude_projects, &mut candidates);
+    collect_codex(&roots.transcripts.codex_sessions, &mut candidates);
     collect_gemini(&roots.gemini, &mut candidates);
-    pi_sessions::collect(&roots.pi_sessions, &mut candidates);
+    pi_sessions::collect(&roots.transcripts.pi_sessions, &mut candidates);
     collect_grok(&roots.grok, &mut candidates);
     collect_opencode_json(&roots.opencode_data, &mut candidates);
     for database in opencode_database_paths(roots) {
@@ -2632,7 +2568,7 @@ async fn details_for_roots(
     }
     match provider {
         "claude" => {
-            let root = roots.claude_projects.clone();
+            let root = roots.transcripts.claude_projects.clone();
             let conversation_id = conversation_id.to_string();
             tauri::async_runtime::spawn_blocking(move || {
                 claude_details(&root, &conversation_id)
@@ -2641,13 +2577,13 @@ async fn details_for_roots(
             .map_err(|error| format!("Claude details task failed: {error}"))?
         }
         "codex" => codex_details(
-            &roots.codex_sessions,
+            &roots.transcripts.codex_sessions,
             &roots.codex_state_database,
             conversation_id,
         )
         .await,
         "pi" => {
-            let root = roots.pi_sessions.clone();
+            let root = roots.transcripts.pi_sessions.clone();
             let conversation_id = conversation_id.to_string();
             tauri::async_runtime::spawn_blocking(move || {
                 pi_sessions::details(&root, &conversation_id)
@@ -2963,11 +2899,9 @@ mod tests {
 
     fn roots(temporary: &tempfile::TempDir) -> DiscoveryRoots {
         DiscoveryRoots {
-            claude_projects: temporary.path().join(".claude/projects"),
-            codex_sessions: temporary.path().join(".codex/sessions"),
+            transcripts: TranscriptRoots::resolve(temporary.path(), |_| None),
             codex_state_database: temporary.path().join(".codex/state_5.sqlite"),
             gemini: temporary.path().join(".gemini"),
-            pi_sessions: temporary.path().join(".pi/agent/sessions"),
             grok: temporary.path().join(".grok"),
             opencode_data: temporary.path().join(".local/share/opencode"),
             opencode_db_override: None,
@@ -2978,7 +2912,7 @@ mod tests {
     fn exports_the_exact_native_codex_conversation_without_context_injections() {
         let temporary = tempfile::tempdir().unwrap();
         let roots = roots(&temporary);
-        let directory = roots.codex_sessions.join("2026/09/01");
+        let directory = roots.transcripts.codex_sessions.join("2026/09/01");
         fs::create_dir_all(&directory).unwrap();
         let conversation_id = "conversation-exact";
         let records = [
@@ -3018,7 +2952,7 @@ mod tests {
         )
         .unwrap();
 
-        let transcript = transcript_for_roots(&roots, "codex", conversation_id).unwrap();
+        let transcript = read_roots(&roots.transcripts, "codex", conversation_id).unwrap();
 
         assert!(transcript.history_complete);
         assert_eq!(
@@ -3047,7 +2981,12 @@ mod tests {
             ]
         );
 
-        let archived = roots.codex_sessions.parent().unwrap().join("archived_sessions");
+        let archived = roots
+            .transcripts
+            .codex_sessions
+            .parent()
+            .unwrap()
+            .join("archived_sessions");
         fs::create_dir_all(&archived).unwrap();
         fs::rename(
             rollout,
@@ -3055,7 +2994,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            transcript_for_roots(&roots, "codex", conversation_id)
+            read_roots(&roots.transcripts, "codex", conversation_id)
                 .unwrap()
                 .entries,
             transcript.entries
@@ -3136,7 +3075,7 @@ mod tests {
         let temporary = tempfile::tempdir().unwrap();
         let roots = roots(&temporary);
         let cwd = temporary.path().join("work");
-        let project = roots.claude_projects.join("project");
+        let project = roots.transcripts.claude_projects.join("project");
         fs::create_dir_all(&cwd).unwrap();
         fs::create_dir_all(&project).unwrap();
         for (id, is_sidechain) in [
@@ -3158,7 +3097,7 @@ mod tests {
         }
 
         let mut candidates = Vec::new();
-        collect_claude(&roots.claude_projects, &mut candidates);
+        collect_claude(&roots.transcripts.claude_projects, &mut candidates);
         assert_eq!(
             finalize(candidates)
                 .into_iter()
@@ -3177,6 +3116,7 @@ mod tests {
         fs::create_dir_all(&cwd).unwrap();
 
         let claude = roots
+            .transcripts
             .claude_projects
             .join("project/conversation-claude.jsonl");
         fs::create_dir_all(claude.parent().unwrap()).unwrap();
@@ -3232,6 +3172,7 @@ mod tests {
         .unwrap();
 
         let claude_subagents = roots
+            .transcripts
             .claude_projects
             .join("project/conversation-claude/subagents");
         fs::create_dir_all(&claude_subagents).unwrap();
@@ -3262,7 +3203,10 @@ mod tests {
         )
         .unwrap();
 
-        let codex = roots.codex_sessions.join("2026/08/15/rollout.jsonl");
+        let codex = roots
+            .transcripts
+            .codex_sessions
+            .join("2026/08/15/rollout.jsonl");
         fs::create_dir_all(codex.parent().unwrap()).unwrap();
         fs::write(
             &codex,
@@ -3316,6 +3260,7 @@ mod tests {
 
         fs::write(
             roots
+                .transcripts
                 .codex_sessions
                 .join("2026/08/15/rollout-subagent.jsonl"),
             [
@@ -3363,8 +3308,8 @@ mod tests {
         ));
 
         let mut candidates = Vec::new();
-        collect_claude(&roots.claude_projects, &mut candidates);
-        collect_codex(&roots.codex_sessions, &mut candidates);
+        collect_claude(&roots.transcripts.claude_projects, &mut candidates);
+        collect_codex(&roots.transcripts.codex_sessions, &mut candidates);
         let records = finalize(candidates);
         let details = records
             .iter()
@@ -3462,7 +3407,7 @@ mod tests {
         tauri::async_runtime::block_on(async {
             let temporary = tempfile::tempdir().unwrap();
             let roots = roots(&temporary);
-            fs::create_dir_all(&roots.codex_sessions).unwrap();
+            fs::create_dir_all(&roots.transcripts.codex_sessions).unwrap();
             create_codex_authority_state(
                 &roots,
                 &[
@@ -3517,9 +3462,11 @@ mod tests {
             let conversation_id = "legacy-top-level";
             let child_id = "legacy-child";
             let rollout = roots
+                .transcripts
                 .codex_sessions
                 .join("2026/08/27/rollout-legacy-top-level.jsonl");
             let child_rollout = roots
+                .transcripts
                 .codex_sessions
                 .join("2026/08/27/rollout-legacy-child.jsonl");
             fs::create_dir_all(rollout.parent().unwrap()).unwrap();
@@ -3602,7 +3549,7 @@ mod tests {
 
             assert_eq!(
                 exact_codex_input_authority(
-                    &roots.codex_sessions,
+                    &roots.transcripts.codex_sessions,
                     &roots.codex_state_database,
                     conversation_id,
                 )
@@ -3611,7 +3558,7 @@ mod tests {
             );
             assert_eq!(
                 exact_codex_input_authority(
-                    &roots.codex_sessions,
+                    &roots.transcripts.codex_sessions,
                     &roots.codex_state_database,
                     child_id,
                 )
@@ -3639,7 +3586,7 @@ mod tests {
             connection.close().await.unwrap();
             assert_eq!(
                 exact_codex_input_authority(
-                    &roots.codex_sessions,
+                    &roots.transcripts.codex_sessions,
                     &roots.codex_state_database,
                     conversation_id,
                 )
@@ -3648,7 +3595,7 @@ mod tests {
             );
             assert_eq!(
                 exact_codex_input_authority(
-                    &roots.codex_sessions,
+                    &roots.transcripts.codex_sessions,
                     &roots.codex_state_database,
                     child_id,
                 )
@@ -3669,7 +3616,10 @@ mod tests {
         let roots = roots(&temporary);
         let cwd = temporary.path().join("work");
         fs::create_dir_all(&cwd).unwrap();
-        let path = roots.codex_sessions.join("2026/08/15/rollout-keep.jsonl");
+        let path = roots
+            .transcripts
+            .codex_sessions
+            .join("2026/08/15/rollout-keep.jsonl");
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         let body = |parent: &str| {
             serde_json::json!({
@@ -3687,7 +3637,7 @@ mod tests {
 
         let mut warm = HashMap::new();
         collect_codex_subagent_files_with_cache(
-            &roots.codex_sessions,
+            &roots.transcripts.codex_sessions,
             "parent-aaaa",
             &mut 0,
             &mut warm,
@@ -3715,7 +3665,7 @@ mod tests {
         drop(file);
         let mut third = HashMap::new();
         collect_codex_subagent_files_with_cache(
-            &roots.codex_sessions,
+            &roots.transcripts.codex_sessions,
             "parent-aaaa",
             &mut 0,
             &mut third,
@@ -3739,7 +3689,10 @@ mod tests {
         let roots = roots(&temporary);
         let cwd = temporary.path().join("work");
         fs::create_dir_all(&cwd).unwrap();
-        let path = roots.codex_sessions.join("2026/08/15/rollout-sub.jsonl");
+        let path = roots
+            .transcripts
+            .codex_sessions
+            .join("2026/08/15/rollout-sub.jsonl");
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         let body = |parent: &str| {
             serde_json::json!({
@@ -3757,7 +3710,7 @@ mod tests {
 
         let mut first = HashMap::new();
         collect_codex_subagent_files_with_cache(
-            &roots.codex_sessions,
+            &roots.transcripts.codex_sessions,
             "parent-aaaa",
             &mut 0,
             &mut first,
@@ -3775,7 +3728,7 @@ mod tests {
 
         let mut second = HashMap::new();
         collect_codex_subagent_files_with_cache(
-            &roots.codex_sessions,
+            &roots.transcripts.codex_sessions,
             "parent-aaaa",
             &mut 0,
             &mut second,
@@ -3794,7 +3747,7 @@ mod tests {
         drop(file);
         let mut third = HashMap::new();
         collect_codex_subagent_files_with_cache(
-            &roots.codex_sessions,
+            &roots.transcripts.codex_sessions,
             "parent-aaaa",
             &mut 0,
             &mut third,
@@ -3815,7 +3768,10 @@ mod tests {
         let roots = roots(&temporary);
         let cwd = temporary.path().join("work");
         fs::create_dir_all(&cwd).unwrap();
-        let codex = roots.codex_sessions.join("2026/08/15/rollout-cache.jsonl");
+        let codex = roots
+            .transcripts
+            .codex_sessions
+            .join("2026/08/15/rollout-cache.jsonl");
         fs::create_dir_all(codex.parent().unwrap()).unwrap();
         let body = |title: &str| {
             [
@@ -3842,7 +3798,7 @@ mod tests {
         let cache = StampedCache::default();
 
         let mut first = Vec::new();
-        collect_codex_with_cache(&roots.codex_sessions, &mut first, &cache);
+        collect_codex_with_cache(&roots.transcripts.codex_sessions, &mut first, &cache);
         assert_eq!(
             finalize(first).into_iter().next().unwrap().title,
             "Original 1title"
@@ -3857,7 +3813,7 @@ mod tests {
         drop(file);
 
         let mut second = Vec::new();
-        collect_codex_with_cache(&roots.codex_sessions, &mut second, &cache);
+        collect_codex_with_cache(&roots.transcripts.codex_sessions, &mut second, &cache);
         assert_eq!(
             finalize(second).into_iter().next().unwrap().title,
             "Original 1title"
@@ -3869,7 +3825,7 @@ mod tests {
         file.set_modified(touched).unwrap();
         drop(file);
         let mut third = Vec::new();
-        collect_codex_with_cache(&roots.codex_sessions, &mut third, &cache);
+        collect_codex_with_cache(&roots.transcripts.codex_sessions, &mut third, &cache);
         assert_eq!(
             finalize(third).into_iter().next().unwrap().title,
             "Rewritten title"
@@ -3911,6 +3867,7 @@ mod tests {
         let cwd = temporary.path().join("work");
         fs::create_dir_all(&cwd).unwrap();
         let path = roots
+            .transcripts
             .claude_projects
             .join("project/conversation-cache.jsonl");
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -3918,7 +3875,7 @@ mod tests {
         let cache = TranscriptCache::default();
         let listed = |cache: &TranscriptCache| {
             let mut output = Vec::new();
-            collect_claude_with_cache(&roots.claude_projects, &mut output, cache);
+            collect_claude_with_cache(&roots.transcripts.claude_projects, &mut output, cache);
             finalize(output).into_iter().next().unwrap()
         };
         assert_eq!(listed(&cache).title, "Original 1title");
@@ -3949,11 +3906,12 @@ mod tests {
         let cwd = temporary.path().join("worktree");
         fs::create_dir_all(&cwd).unwrap();
         let claude = roots
+            .transcripts
             .claude_projects
             .join("project/conversation-placed.jsonl");
         fs::create_dir_all(claude.parent().unwrap()).unwrap();
         fs::write(&claude, claude_turns(&cwd, &["Work in the worktree"])).unwrap();
-        let codex = roots.codex_sessions.join("2026/12/01/rollout-placed.jsonl");
+        let codex = roots.transcripts.codex_sessions.join("2026/12/01/rollout-placed.jsonl");
         fs::create_dir_all(codex.parent().unwrap()).unwrap();
         fs::write(
             &codex,
@@ -3967,8 +3925,8 @@ mod tests {
         let cache = TranscriptCache::default();
         let listed = |cache: &TranscriptCache| {
             let mut output = Vec::new();
-            collect_claude_with_cache(&roots.claude_projects, &mut output, cache);
-            collect_codex_with_cache(&roots.codex_sessions, &mut output, cache);
+            collect_claude_with_cache(&roots.transcripts.claude_projects, &mut output, cache);
+            collect_codex_with_cache(&roots.transcripts.codex_sessions, &mut output, cache);
             finalize(output)
         };
         let before = listed(&cache);
@@ -3980,6 +3938,7 @@ mod tests {
 
         fs::remove_dir_all(&cwd).unwrap();
         let subagents = roots
+            .transcripts
             .claude_projects
             .join("project/conversation-placed/subagents");
         fs::create_dir_all(&subagents).unwrap();
@@ -4002,7 +3961,10 @@ mod tests {
         let roots = roots(&temporary);
         let cwd = temporary.path().join("work");
         fs::create_dir_all(&cwd).unwrap();
-        let codex = roots.codex_sessions.join("2026/08/15/rollout-large.jsonl");
+        let codex = roots
+            .transcripts
+            .codex_sessions
+            .join("2026/08/15/rollout-large.jsonl");
         fs::create_dir_all(codex.parent().unwrap()).unwrap();
         fs::write(
             &codex,
@@ -4034,7 +3996,7 @@ mod tests {
         .unwrap();
 
         let mut candidates = Vec::new();
-        collect_codex(&roots.codex_sessions, &mut candidates);
+        collect_codex(&roots.transcripts.codex_sessions, &mut candidates);
         let record = finalize(candidates).into_iter().next().unwrap();
 
         assert!(record.recent_turns.is_empty());
@@ -4046,7 +4008,7 @@ mod tests {
     fn a_compressed_codex_rollout_is_listed_with_its_latest_turns() {
         let temporary = tempfile::tempdir().unwrap();
         let roots = roots(&temporary);
-        let day = roots.codex_sessions.join("2026/10/12");
+        let day = roots.transcripts.codex_sessions.join("2026/10/12");
         fs::create_dir_all(&day).unwrap();
         fs::write(
             day.join("rollout-2026-10-12T00-00-00-019f0000-0000-7000-8000-000000000820.jsonl.zst"),
@@ -4057,7 +4019,7 @@ mod tests {
         .unwrap();
 
         let mut candidates = Vec::new();
-        collect_codex(&roots.codex_sessions, &mut candidates);
+        collect_codex(&roots.transcripts.codex_sessions, &mut candidates);
         let records = finalize(candidates);
 
         assert_eq!(records.len(), 1);
@@ -4083,7 +4045,10 @@ mod tests {
         let roots = roots(&temporary);
         let cwd = temporary.path().join("work");
         fs::create_dir_all(&cwd).unwrap();
-        let codex = roots.codex_sessions.join("2026/09/03/rollout-title.jsonl");
+        let codex = roots
+            .transcripts
+            .codex_sessions
+            .join("2026/09/03/rollout-title.jsonl");
         fs::create_dir_all(codex.parent().unwrap()).unwrap();
         fs::write(
             &codex,
@@ -4105,7 +4070,12 @@ mod tests {
         )
         .unwrap();
         fs::write(
-            roots.codex_sessions.parent().unwrap().join("session_index.jsonl"),
+            roots
+                .transcripts
+                .codex_sessions
+                .parent()
+                .unwrap()
+                .join("session_index.jsonl"),
             [
                 serde_json::json!({
                     "id": "conversation-title",
@@ -4122,7 +4092,7 @@ mod tests {
         .unwrap();
 
         let mut candidates = Vec::new();
-        collect_codex(&roots.codex_sessions, &mut candidates);
+        collect_codex(&roots.transcripts.codex_sessions, &mut candidates);
         let record = finalize(candidates).into_iter().next().unwrap();
 
         assert_eq!(record.title, "clean code");
@@ -4135,6 +4105,7 @@ mod tests {
         let cwd = temporary.path().join("work");
         fs::create_dir_all(&cwd).unwrap();
         let codex = roots
+            .transcripts
             .codex_sessions
             .join("2026/08/15/rollout-incomplete-suffix.jsonl");
         fs::create_dir_all(codex.parent().unwrap()).unwrap();
@@ -4166,7 +4137,7 @@ mod tests {
         .unwrap();
 
         let mut candidates = Vec::new();
-        collect_codex(&roots.codex_sessions, &mut candidates);
+        collect_codex(&roots.transcripts.codex_sessions, &mut candidates);
         let record = finalize(candidates).into_iter().next().unwrap();
 
         assert!(record.recent_turns.is_empty());
@@ -4212,6 +4183,7 @@ mod tests {
             }
 
             let claude = roots
+                .transcripts
                 .claude_projects
                 .join("project/conversation-claude.jsonl");
             fs::create_dir_all(claude.parent().unwrap()).unwrap();
@@ -4249,6 +4221,7 @@ mod tests {
             .unwrap();
 
             let codex = roots
+                .transcripts
                 .codex_sessions
                 .join("2026/07/31/rollout-codex.jsonl");
             fs::create_dir_all(codex.parent().unwrap()).unwrap();
@@ -4292,7 +4265,7 @@ mod tests {
             )
             .unwrap();
 
-            let pi = roots.pi_sessions.join("project/pi.jsonl");
+            let pi = roots.transcripts.pi_sessions.join("project/pi.jsonl");
             fs::create_dir_all(pi.parent().unwrap()).unwrap();
             fs::write(
                 &pi,
@@ -4611,7 +4584,7 @@ mod tests {
         tauri::async_runtime::block_on(async {
             let temporary = tempfile::tempdir().unwrap();
             let roots = roots(&temporary);
-            let directory = roots.pi_sessions.join("project");
+            let directory = roots.transcripts.pi_sessions.join("project");
             fs::create_dir_all(&directory).unwrap();
             for (id, parent) in [("pi-current", None), ("pi-fork", Some("/old/session.jsonl"))] {
                 let path = directory.join(format!("2026-09-11_{id}.jsonl"));
@@ -4636,13 +4609,13 @@ mod tests {
         tauri::async_runtime::block_on(async {
             let temporary = tempfile::tempdir().unwrap();
             let roots = roots(&temporary);
-            fs::create_dir_all(&roots.pi_sessions).unwrap();
+            fs::create_dir_all(&roots.transcripts.pi_sessions).unwrap();
             for (filename, content) in [
                 ("missing", serde_json::json!({"type": "session", "id": "another", "cwd": temporary.path()}).to_string()),
                 ("malformed", "{not-json}".to_string()),
                 ("relative", serde_json::json!({"type": "session", "id": "relative", "cwd": "relative/path"}).to_string()),
             ] {
-                fs::write(roots.pi_sessions.join(format!("{filename}.jsonl")), content).unwrap();
+                fs::write(roots.transcripts.pi_sessions.join(format!("{filename}.jsonl")), content).unwrap();
                 let details = details_for_roots(&roots, "pi", filename).await.unwrap();
                 assert_eq!(details.input_authority, ProviderConversationInputAuthority::Unverified);
             }
@@ -4655,7 +4628,7 @@ mod tests {
         tauri::async_runtime::block_on(async {
             let temporary = tempfile::tempdir().unwrap();
             let roots = roots(&temporary);
-            let directory = roots.pi_sessions.join("project");
+            let directory = roots.transcripts.pi_sessions.join("project");
             fs::create_dir_all(&directory).unwrap();
             fs::write(directory.join("malformed.jsonl"), "{not-json}\n").unwrap();
             fs::write(

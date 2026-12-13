@@ -63,9 +63,42 @@ export const SCRIPT_TEST_PROJECTS = Object.freeze([
   }),
 ]);
 
+// The jobs of the public checks that run the projects with separate invocations.
+// Each job prepares one runner, which takes a minute, and then runs its files one
+// after the other (ci-script-test-group.mjs). Most files take a few seconds, so a
+// job for each spent far more on preparing than on testing (#1598). No group takes
+// much longer than the slowest file, which needs five minutes.
+const LAUNCH_TEST_PATHS = Object.freeze(
+  PROCESS_FIXTURE_TEST_PATHS.filter(
+    (path) =>
+      ![
+        "scripts/run-dev-app.frontend-authority.test.mjs",
+        "scripts/queue-dev-app-deploy.test.mjs",
+        "scripts/run-dev-app.test.mjs",
+      ].includes(path),
+  ),
+);
+export const SCRIPT_TEST_GROUPS = Object.freeze({
+  "frontend authority": Object.freeze(["scripts/run-dev-app.frontend-authority.test.mjs"]),
+  "launch and processes": LAUNCH_TEST_PATHS,
+  "app deploy": Object.freeze(["scripts/queue-dev-app-deploy.test.mjs", "scripts/run-dev-app.test.mjs"]),
+  "deadlines": Object.freeze([...DEADLINE_SENSITIVE_PROCESS_TEST_PATHS, ...NODE_TEST_PATHS]),
+});
+
 export function scriptTestProjectForPath(path) {
   return (
     SCRIPT_TEST_PROJECTS.find((project) => project.paths?.includes(path))?.name ??
     "scripts"
   );
+}
+
+export function vitestArguments(project, paths = []) {
+  return ["pnpm", "exec", "vitest", "run", "--project", project, ...paths];
+}
+
+/** The command that runs these files of a project, or all of it. */
+export function projectInvocation(project, paths = []) {
+  return project.runner === "node"
+    ? { command: process.execPath, args: ["--test", ...paths] }
+    : { command: "corepack", args: vitestArguments(project.name, paths) };
 }

@@ -2,17 +2,22 @@
  * desktop and phone chats. The Host names the approval (`attentionId`) and
  * carries what its provider asked; the chats show it and answer it through
  * the Host, which writes the provider's keys only while this exact approval
- * is pending and no one has typed into the terminal since it was raised.
+ * is pending, its dialog is on the terminal, and no one has typed there since
+ * it was raised.
  * This module imports nothing, so the phone's build can share it. */
 
 /** One answer a provider offers for an approval. */
 export type AgentApprovalChoice = "approve" | "approve_always" | "deny";
 
-/** A pending approval's tool, bounded input summary and offered answers. */
+/** A pending approval's tool, bounded input summary and the answers that can
+ * be given from here. None while the request's dialog is not on the terminal:
+ * the surface then shows the request and leads to the terminal. */
 export interface AgentApprovalRequest {
 	readonly toolName: string;
 	readonly summary?: string;
 	readonly choices: readonly AgentApprovalChoice[];
+	/** The dialog the choices answer, present exactly when there are any. */
+	readonly dialogName?: string;
 }
 
 const CHOICES: ReadonlySet<string> = new Set<AgentApprovalChoice>([
@@ -22,6 +27,7 @@ const CHOICES: ReadonlySet<string> = new Set<AgentApprovalChoice>([
 ]);
 const TOOL_NAME_MAX_BYTES = 128;
 const SUMMARY_MAX_BYTES = 2048;
+const DIALOG_NAME_MAX_BYTES = 2048;
 // The Host bounds what it carries; rendering removes formatting characters
 // again so no Host version can reorder what the person approves.
 const FORMATTING = /\p{Cf}/gu;
@@ -40,15 +46,29 @@ function hasControl(value: string, lineBreaks: boolean): boolean {
 	});
 }
 
-/** What a pending approval asks, from its `toolName`, `summary` and
- * `choices`. Optional presentation from newer Hosts must never invalidate
+/** The answers a provider may offer: distinct, with a way to approve and a way
+ * to refuse, or none at all. */
+function isChoices(value: unknown): value is AgentApprovalChoice[] {
+	return (
+		Array.isArray(value) &&
+		value.every((choice) => CHOICES.has(choice)) &&
+		new Set(value).size === value.length &&
+		(value.length === 0 ||
+			(value.includes("approve") && value.includes("deny")))
+	);
+}
+
+/** What a pending approval asks, from its `toolName`, `summary`, `choices` and
+ * `dialogName`. Optional presentation from newer Hosts must never invalidate
  * the Host's semantic state: anything malformed is simply absent, and the
- * approval is answered in the terminal as before. */
+ * approval is answered in the terminal as before. A request whose Host does
+ * not name the dialog on the terminal, as older ones cannot, has no answer to
+ * give from here. */
 export function parseAgentApprovalRequest(
 	value: unknown,
 ): AgentApprovalRequest | undefined {
 	if (!record(value)) return undefined;
-	const { toolName, summary, choices } = value;
+	const { toolName, summary, choices, dialogName } = value;
 	if (
 		typeof toolName !== "string" ||
 		!toolName ||
@@ -58,25 +78,26 @@ export function parseAgentApprovalRequest(
 			(typeof summary !== "string" ||
 				bytes(summary) > SUMMARY_MAX_BYTES ||
 				hasControl(summary, true))) ||
-		!Array.isArray(choices) ||
-		choices.length === 0 ||
-		!choices.every((choice) => CHOICES.has(choice)) ||
-		new Set(choices).size !== choices.length ||
-		!choices.includes("approve") ||
-		!choices.includes("deny")
+		!isChoices(choices)
 	) {
 		return undefined;
 	}
 	const shown =
 		typeof summary === "string" ? summary.replace(FORMATTING, "") : "";
+	const onTheTerminal =
+		choices.length > 0 &&
+		typeof dialogName === "string" &&
+		dialogName !== "" &&
+		bytes(dialogName) <= DIALOG_NAME_MAX_BYTES &&
+		!hasControl(dialogName, false);
 	return {
 		toolName: toolName.replace(FORMATTING, ""),
 		...(shown ? { summary: shown } : {}),
-		choices: choices as AgentApprovalChoice[],
+		...(onTheTerminal ? { choices, dialogName } : { choices: [] }),
 	};
 }
 
-/** An approval a chat can show and answer. */
+/** An approval a chat can show, and answer while it offers choices. */
 export interface PendingApproval {
 	readonly attentionId: string;
 	readonly request: AgentApprovalRequest;

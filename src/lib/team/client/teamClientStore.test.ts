@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { channelsActions, channelsSnapshot } from "@/lib/team/client/channelsSource";
-import type { TeamWatched } from "@/lib/team/client/contract";
+import type { TeamAnswer, TeamRefused, TeamWatched } from "@/lib/team/client/contract";
 import { createFakeTeamHost, type FakeOrganization } from "@/lib/team/client/fakeTeamClient";
 import type { TeamClient } from "@/lib/team/client/teamClient";
 import type { PageVisibility } from "@/lib/team/client/readMarks";
@@ -355,6 +355,185 @@ describe("the store's reads and the watch together", () => {
 		// The next page goes on after the last one listed.
 		expect(held()?.moreMembers.get("cnv-design")).toBe("prn-x47");
 		expect(channelsSnapshot(store.getState(), "org-studio").moreMembers?.has("cnv-design")).toBe(true);
+	});
+
+	/** A store over one workspace whose channel has `extra` members past its
+	 * own two, in id order after them. */
+	const crowded = async (extra: number) => {
+		const [studio] = seed();
+		const late = Array.from({ length: extra }, (_, index) => `prn-x${String(index).padStart(3, "0")}`);
+		studio.conversations[0].members.push(...late);
+		const host = createFakeTeamHost([studio]);
+		/** What the host answers a members read with, or when, instead of its
+		 * own answer at once: `after` is where the page goes on from. */
+		const reads = {
+			answer: undefined as
+				| ((after: string | undefined) => TeamAnswer | TeamRefused | undefined | Promise<TeamAnswer | TeamRefused | undefined>)
+				| undefined,
+		};
+		const client: TeamClient = {
+			...host.client,
+			query: async (organization, query) => {
+				const own = () => host.client.query(organization, query);
+				return query.read === "channel_members" ? ((await reads.answer?.(query.after)) ?? own()) : own();
+			},
+		};
+		const store = createTeamClientStore(client, { retryMs: 5, visibility: windowShown().visibility });
+		await store.start();
+		await store.show("org-studio", "cnv-design");
+		const held = () => store.getState().workspaces.get("org-studio");
+		const members = () => held()?.members.get("cnv-design") ?? [];
+		/** A watch gap, until everything shown is read again. */
+		const gap = () =>
+			new Promise<void>((done) => {
+				let stale = false;
+				const stop = store.subscribe(() => {
+					if (held()?.stale) stale = true;
+					else if (stale) {
+						stop();
+						done();
+					}
+				});
+				host.restartLog("org-studio");
+			});
+		return { host, store, held, members, late, reads, gap };
+	};
+
+	it("shows a conversation's members a page more at a time, until all are there", async () => {
+		const { store, held, members, late } = await crowded(120);
+		expect(members()).toHaveLength(50);
+		expect(await store.showMoreMembers("org-studio", "cnv-design")).toEqual({ taken: true });
+		expect(members()).toHaveLength(100);
+		expect(held()?.moreMembers.has("cnv-design")).toBe(true);
+		expect(await store.showMoreMembers("org-studio", "cnv-design")).toEqual({ taken: true });
+		expect(members()).toHaveLength(122);
+		expect(new Set(members()).size).toBe(122);
+		expect(members()).toContain(late[119]);
+		expect(held()?.moreMembers.has("cnv-design")).toBe(false);
+	});
+
+	it("keeps every page of members shown through the read after a gap", async () => {
+		const { store, members, late, gap } = await crowded(170);
+		await store.showMoreMembers("org-studio", "cnv-design");
+		const sizes: number[] = [];
+		store.subscribe(() => sizes.push(members().length));
+		await gap();
+		// Never fewer on the way either: the pages are applied as one list.
+		expect(new Set(sizes)).toEqual(new Set([100]));
+		// And it goes on from its end.
+		await store.showMoreMembers("org-studio", "cnv-design");
+		expect(members()).toHaveLength(150);
+		expect(members()).toContain(late[147]);
+	});
+
+	/** Holds what it is given until it is let go. */
+	const held = <T,>() => {
+		let release: (value: T) => void = () => {};
+		const given = new Promise<T>((resolve) => {
+			release = resolve;
+		});
+		return { given, release };
+	};
+
+	it("brings a page asked for while everything is read again, where the first one now ends elsewhere", async () => {
+		const { host, store, members, reads, gap } = await crowded(120);
+		const from = store.getState().workspaces.get("org-studio")?.moreMembers.get("cnv-design");
+		const click = held<undefined>();
+		reads.answer = (after) => (after === from ? click.given : undefined);
+		const more = store.showMoreMembers("org-studio", "cnv-design");
+		// Someone who sorts before the rest entered: the pages move by one.
+		host.enter("org-studio", "cnv-design", "prn-a");
+		await gap();
+		expect(members()).toHaveLength(100);
+		// Brought already, it is not brought again while its own read hangs.
+		await gap();
+		expect(members()).toHaveLength(100);
+		click.release(undefined);
+		expect(await more).toEqual({ taken: true });
+		expect(members()).toHaveLength(100);
+		expect(members()).toContain("prn-a");
+		expect(new Set(members()).size).toBe(100);
+	});
+
+	it("brings a page asked for after a whole read asked for the first one", async () => {
+		const { store, members, reads, gap } = await crowded(120);
+		const first = held<undefined>();
+		const click = held<TeamRefused>();
+		let asked = false;
+		reads.answer = (after) => {
+			if (after === undefined) {
+				asked = true;
+				return first.given;
+			}
+			// The click's own read; the whole read's gets the host's answer.
+			const mine = reads.answer;
+			reads.answer = undefined;
+			return mine ? click.given : undefined;
+		};
+		const again = gap();
+		await vi.waitFor(() => expect(asked).toBe(true));
+		const more = store.showMoreMembers("org-studio", "cnv-design");
+		first.release(undefined);
+		await again;
+		expect(members()).toHaveLength(100);
+		// Refused in the end, it was brought all the same: nothing to say, and
+		// the next whole read keeps it.
+		click.release({ refused: { reason: "unavailable" } });
+		expect(await more).toEqual({ taken: true });
+		await gap();
+		expect(members()).toHaveLength(100);
+	});
+
+	it("asks once for a page pressed for twice", async () => {
+		const { store, members, reads, gap } = await crowded(170);
+		let asked = 0;
+		reads.answer = () => {
+			asked += 1;
+			return undefined;
+		};
+		const press = () => store.showMoreMembers("org-studio", "cnv-design");
+		expect(await Promise.all([press(), press()])).toEqual([{ taken: true }, { taken: true }]);
+		expect(asked).toBe(1);
+		expect(members()).toHaveLength(100);
+		await gap();
+		expect(members()).toHaveLength(100);
+	});
+
+	it("leaves out someone who left while the page that lists them was on its way", async () => {
+		const { host, store, members, late, reads } = await crowded(120);
+		const answer = held<undefined>();
+		const page = { answer: "channel_members", members: late.slice(48, 98), next: late[97] } as const;
+		reads.answer = () => answer.given.then(() => page);
+		const more = store.showMoreMembers("org-studio", "cnv-design");
+		host.leave("org-studio", "cnv-design", late[60]);
+		answer.release(undefined);
+		await more;
+		expect(members()).toHaveLength(99);
+		expect(members()).not.toContain(late[60]);
+	});
+
+	it("reads past a page that lists nobody, as a host gives one for people who can no longer read", async () => {
+		const { store, held, members, late, reads } = await crowded(120);
+		const from = held()?.moreMembers.get("cnv-design");
+		reads.answer = (after) =>
+			after === from ? { answer: "channel_members", members: [], next: late[97] } : undefined;
+		expect(await store.showMoreMembers("org-studio", "cnv-design")).toEqual({ taken: true });
+		expect(members()).toHaveLength(72);
+		expect(members()).toContain(late[119]);
+		expect(held()?.moreMembers.has("cnv-design")).toBe(false);
+	});
+
+	it("says why more members could not be read, and keeps the ones held", async () => {
+		const { store, members, reads, gap } = await crowded(120);
+		reads.answer = (after) => (after === undefined ? undefined : { refused: { reason: "denied" } });
+		expect(await store.showMoreMembers("org-studio", "cnv-design")).toEqual({ taken: false, notice: { reason: "denied" } });
+		expect(members()).toHaveLength(50);
+		reads.answer = undefined;
+		// The page refused is not one shown: a read after a gap leaves it.
+		await gap();
+		expect(members()).toHaveLength(50);
+		expect(await store.showMoreMembers("org-studio", "cnv-design")).toEqual({ taken: true });
+		expect(members()).toHaveLength(100);
 	});
 
 	it("finds someone to write to past the members page held, keeping no more of it", async () => {
