@@ -6,7 +6,35 @@ set -u
 out="$PWD/out"
 mkdir -p "$out"
 uid=$(id -u)
-swiftc -O .probe/la-probe.swift -o "$out/dure-control-plane"
+# The same program three times: as it is, and with an Info.plist embedded in
+# its __TEXT,__info_plist section that names it "Dure" (once with only the
+# names, once also with a bundle identifier, in case the system needs one).
+plist() { # file, extra keys
+  cat > "$1" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>CFBundleName</key><string>Dure</string>
+  <key>CFBundleDisplayName</key><string>Dure</string>$2
+</dict></plist>
+PLIST
+}
+mkdir -p "$out/plain" "$out/named" "$out/named-id"
+plist "$out/named.plist" ""
+plist "$out/named-id.plist" "
+  <key>CFBundleIdentifier</key><string>dure-control-plane</string>"
+swiftc -O .probe/la-probe.swift -o "$out/plain/dure-control-plane"
+for variant in named named-id; do
+  swiftc -O .probe/la-probe.swift -o "$out/$variant/dure-control-plane" \
+    -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __info_plist -Xlinker "$out/$variant.plist"
+done
+for variant in plain named named-id; do
+  {
+    echo "== $variant"
+    otool -s __TEXT __info_plist "$out/$variant/dure-control-plane" | head -3
+    codesign -dv "$out/$variant/dure-control-plane" 2>&1 | grep -E "Identifier|Info.plist"
+  } >> "$out/binaries.txt" 2>&1
+done
 reason="allow messages from agents on build.example.test (port 22, user dure_runner) to reach agents on this Mac"
 
 {
@@ -40,7 +68,7 @@ agent() { # label domain session-type
 <plist version="1.0"><dict>
   <key>Label</key><string>dev.probe.la-1799-$1</string>
   <key>ProgramArguments</key><array>
-    <string>$out/dure-control-plane</string><string>$1</string><string>interactive</string>
+    <string>$out/plain/dure-control-plane</string><string>$1</string><string>interactive</string>
     <string>20</string><string>$reason</string>
   </array>
   <key>EnvironmentVariables</key><dict><key>PROBE_LOG</key><string>$out/$1.txt</string></dict>
@@ -55,16 +83,23 @@ PLIST
   launchctl bootout "$2/dev.probe.la-1799-$1" >> "$out/$1.txt" 2>&1 || true
 }
 
-# 1. Control: with interaction not allowed, nothing is shown.
-PROBE_LOG="$out/silent.txt" "$out/dure-control-plane" silent silent 5 "$reason"
-
-# 2. Started as the Dure CLI starts the backend: spawned detached, then let go.
-PROBE_LOG="$out/detached.txt" node -e '
+# Started as the Dure CLI starts the backend: spawned detached, then let go.
+detached() { # label, variant
+  PROBE_LOG="$out/$1.txt" node -e '
 const { spawn } = require("node:child_process");
 const child = spawn(process.argv[1], process.argv.slice(2), { detached: true, stdio: "ignore" });
-child.unref();' "$out/dure-control-plane" detached interactive 20 "$reason"
-capture detached
-finished "$out/detached.txt"
+child.unref();' "$out/$2/dure-control-plane" "$1" interactive 20 "$reason"
+  capture "$1"
+  finished "$out/$1.txt"
+}
+
+# 1. Control: with interaction not allowed, nothing is shown.
+PROBE_LOG="$out/silent.txt" "$out/plain/dure-control-plane" silent silent 5 "$reason"
+
+# 2. Detached, as it is, and with each embedded Info.plist.
+detached detached plain
+detached detached-named named
+detached detached-named-id named-id
 
 # 3. A LaunchAgent in the person's GUI (Aqua) session.
 agent launchagent "gui/$uid" Aqua
