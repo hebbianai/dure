@@ -265,8 +265,7 @@ function PermissionAnswers({
 	if (!aside) return <div className={cn("mt-3", answers)}>{children}</div>;
 	return (
 		<div className="mt-3 flex flex-wrap items-center justify-end gap-x-3 gap-y-2">
-			{/* Chinese and Japanese break it between its sentences, not in a word. */}
-			<p className="min-w-0 flex-auto break-keep text-balance text-[11px] leading-4 text-muted-foreground">
+			<p className="min-w-0 flex-auto text-balance text-[11px] leading-4 text-muted-foreground">
 				{aside}
 			</p>
 			<div className={answers}>{children}</div>
