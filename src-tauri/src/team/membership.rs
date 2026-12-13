@@ -78,6 +78,9 @@ pub(super) struct Followed {
     /// `own` is the app's history as kept beside the log it follows, whole
     /// as it was saved with the cut that left it.
     own_beside: bool,
+    /// How many of the entries the host keeps beside its log `log` read
+    /// (D0 4.1 rule 5): a reading asks only for those after them.
+    beside_read: u64,
 }
 
 impl Followed {
@@ -468,6 +471,7 @@ impl DeviceClient {
         };
         let check = checking.then(|| from.unwrap_or(began_head.seq));
         let followed_own_beside = followed.own_beside;
+        let followed_beside_read = followed.beside_read;
         let Followed {
             log,
             kept: chain,
@@ -481,9 +485,11 @@ impl DeviceClient {
         };
         let asking = Asking {
             check,
+            beside_after: followed_beside_read,
             ..Asking::default()
         };
         let mut decided = None;
+        let mut replaced_beside = false;
         let mut read = self.read_on(kept, &keys, log, Some(keeping), asking)?;
         // Asked for once a check came back, not by one that failed.
         *asked_devices |= checking;
@@ -514,6 +520,9 @@ impl DeviceClient {
             read.key_use = heard(read.key_use, again.key_use);
             read.broken = again.broken;
             read.beside = again.beside;
+            // The host's log from its first entry: what it keeps beside it is
+            // read whole again.
+            replaced_beside = true;
             // The log from its first entry decides, and the proof that came
             // with it.
             read.proof = again.proof;
@@ -732,12 +741,27 @@ impl DeviceClient {
             .was_removed(&me)
                 || self.left_in(kept, &log, &me);
             followed.log = log;
+            followed.beside_read = 0;
             if removed {
                 let seen = followed.log.seen().clone();
                 drop(followed);
                 self.drop_organization(kept, seen)?;
                 return Ok((Reading::Removed, read.key_use));
             }
+        }
+        // What the host keeps beside its log, read with it (rule 5): a message
+        // signed on such a history is judged on it.
+        if replaced_beside {
+            followed.beside_read = 0;
+        }
+        if !read.beside.is_empty() {
+            let _ = followed.log.read_beside(
+                &joined.organization,
+                &joined.root_key,
+                &keys,
+                &read.beside,
+            );
+            followed.beside_read += read.beside.len() as u64;
         }
         followed.began_with = followed.log.seen().clone();
         let head = followed.log.head().seq;
@@ -1103,6 +1127,7 @@ impl DeviceClient {
             }
         }
         followed.log = log;
+        followed.beside_read = 0;
         followed.began_with = began_with;
         // A reading in this process reached the host's end with these very
         // entries, as a join that became an organization: it holds still.
@@ -1253,6 +1278,7 @@ impl DeviceClient {
             decisions: 0,
             kept_short: false,
             own_beside: false,
+            beside_read: 0,
         }));
         logs.insert(kept.id().to_owned(), Arc::clone(&followed));
         Ok(followed)

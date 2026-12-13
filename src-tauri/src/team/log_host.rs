@@ -71,6 +71,11 @@ impl LogHost {
         self.0.beside.lock().unwrap().clone()
     }
 
+    /// Keeps `entries` beside its log, as apps gave them.
+    pub(super) fn keep(&self, entries: &[LogEntry]) {
+        self.0.beside.lock().unwrap().extend(entries.iter().cloned());
+    }
+
     /// Serves `device` beside the entry that let its person in.
     pub(super) fn certify(&self, device: DeviceCertificate) {
         let principal = device.statement.principal.as_str().to_owned();

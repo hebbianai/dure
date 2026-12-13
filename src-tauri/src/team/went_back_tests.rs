@@ -309,3 +309,53 @@ fn a_stop_between_the_cut_and_the_record_loses_nothing() {
     assert_eq!(again.send_back(kept, later()), Ok(SendBack::Sent(2)));
     assert_eq!(host.beside(), organization.log[3..]);
 }
+
+/// D0 4.1 rule 5: an app that follows a host which keeps another history
+/// beside its log reads it too, and a message signed on that history is
+/// judged on it.
+#[test]
+fn a_message_signed_on_a_history_kept_beside_the_log_is_judged_on_it() {
+    use super::super::test_host::{conversation, signed};
+    use dure_team::conversation::ConversationKind;
+    let mut organization = Organization::new();
+    let two = organization.log.clone();
+    let beside = another_after(&organization, &two);
+    let_in(&mut organization, 1);
+    let host = LogHost::new(organization.id(), &organization.log, 50);
+    host.keep(std::slice::from_ref(&beside));
+    let joined = organization.member.kept.joined();
+    host.certify(
+        dure_team::identity::Signed::sign(
+            dure_team::identity::MemberDevice {
+                principal: joined.principal.clone(),
+                device: joined.device.clone(),
+                device_key: joined.device_key,
+                device_kind: dure_team::id::DeviceKind::new(dure_team::id::DeviceKind::DESKTOP)
+                    .unwrap(),
+                keystore_class: joined.keystore_class.clone(),
+            },
+            organization.id(),
+            &organization.member.keys,
+            organization.member.keys.person(),
+        )
+        .unwrap(),
+    );
+    let kept = &organization.member.kept;
+    let client = on(&organization.member, &host);
+    assert_eq!(client.follow(kept), Ok(Reading::Read { head: 3 }));
+
+    let channel = conversation(ConversationKind::Channel);
+    let head = LogHead {
+        seq: 3,
+        hash: beside.hash(organization.id()).unwrap(),
+    };
+    let message = signed(&organization, &channel, head, 1, "hi", None);
+    let checked = client
+        .check_messages(kept, &channel, vec![message], None)
+        .unwrap();
+    assert_eq!(checked.shown.len(), 1);
+    assert!(matches!(
+        checked.shown[0],
+        super::super::messages::Shown::Signed { .. }
+    ));
+}
