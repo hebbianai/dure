@@ -137,19 +137,22 @@ fn refused(code: ConversationRefusal, detail: impl ToString) -> HubAgentPromptRe
 }
 
 /// A new private folder for a prompt's pictures, `announced` bytes in all,
-/// if this computer has a place to save them and, when it knows the disk's
-/// `free` space, room for them past [`FREE_SPACE_FLOOR`].
+/// if this computer has a place to save them, routes them to a session
+/// (`conversation::ROUTES_PICTURES`) and, when it knows the disk's `free`
+/// space, has room for them past [`FREE_SPACE_FLOOR`].
 fn saving(
     attachments: Option<&Path>,
     announced: u64,
     free: Option<u64>,
 ) -> Result<PrivateFiles, HubAgentPromptResult> {
-    let root = attachments.ok_or_else(|| {
-        refused(
-            ConversationRefusal::Unavailable,
-            "This computer cannot receive pictures",
-        )
-    })?;
+    let root = attachments
+        .filter(|_| conversation::ROUTES_PICTURES)
+        .ok_or_else(|| {
+            refused(
+                ConversationRefusal::Unavailable,
+                "This computer cannot receive pictures",
+            )
+        })?;
     if free.is_some_and(|free| announced.saturating_add(FREE_SPACE_FLOOR) > free) {
         return Err(refused(
             ConversationRefusal::Unavailable,

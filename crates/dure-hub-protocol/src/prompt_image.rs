@@ -23,9 +23,10 @@
 //!   dimensions within [`MAX_PROMPT_IMAGE_PIXELS`]
 //!   ([`PromptImageType::dimensions`]).
 //!
-//! A refusal for anything but the bounds reads the remaining pictures off
-//! without keeping them ([`skip_image`]), so a phone still sending hears it.
-//! A computer holds at most one picture at a time.
+//! A refusal after the bounds reads the remaining pictures off without
+//! keeping them ([`skip_image`]), so a phone still sending hears it, unless
+//! the frames can no longer be followed: one longer than its header said, or
+//! an upload that stopped. A computer holds at most one picture at a time.
 //!
 //! # What does not cross
 //!
@@ -46,9 +47,12 @@ pub const MAX_PROMPT_IMAGES: usize = 5;
 /// stay within the desktop's 50 MiB per message.
 pub const MAX_PROMPT_IMAGE_BYTES: u64 = 10 * 1024 * 1024;
 
-/// The most pixels a picture may have: a 40-megapixel photo, more than any
-/// phone sends once downsized, and far below what decoding a picture made to
-/// look small would cost.
+/// The most pixels the canvas a picture is drawn into may have: a
+/// 40-megapixel photo, more than any phone sends once downsized. It bounds
+/// what decoding one frame costs, however small the file. The frames of an
+/// animated picture are drawn into that one canvas: a GIF frame past its
+/// declared screen widens the canvas, so it counts
+/// ([`PromptImageType::dimensions`]); PNG and WebP frames must lie within it.
 pub const MAX_PROMPT_IMAGE_PIXELS: u64 = 40_000_000;
 
 /// The longest media type a header may name, in ASCII bytes.
@@ -114,9 +118,10 @@ impl PromptImageType {
         }
     }
 
-    /// A picture's width and height as its header states them, read without
-    /// decoding it. `None` when the header does not state them where this
-    /// type keeps them.
+    /// The width and height of the canvas a picture is drawn into, read from
+    /// its headers without decoding it. For a GIF that is its screen widened
+    /// to every frame, as decoders widen it. `None` when the header does not
+    /// state them where this type keeps them.
     #[must_use]
     pub fn dimensions(self, bytes: &[u8]) -> Option<(u32, u32)> {
         match self {
@@ -124,8 +129,7 @@ impl PromptImageType {
             Self::Png => (bytes.get(12..16)? == b"IHDR")
                 .then(|| Some((be32(bytes, 16)?, be32(bytes, 20)?)))
                 .flatten(),
-            // The logical screen, little-endian.
-            Self::Gif => Some((le16(bytes, 6)?, le16(bytes, 8)?)),
+            Self::Gif => gif_dimensions(bytes),
             Self::Jpeg => jpeg_dimensions(bytes),
             Self::Webp => webp_dimensions(bytes),
         }
@@ -151,6 +155,65 @@ fn le16(bytes: &[u8], at: usize) -> Option<u32> {
 fn le24(bytes: &[u8], at: usize) -> Option<u32> {
     let three = bytes.get(at..at + 3)?;
     Some(u32::from_le_bytes([three[0], three[1], three[2], 0]))
+}
+
+/// The logical screen (little-endian, after the signature), widened to the
+/// extent of every frame's image descriptor, walking the blocks from the
+/// start. A walk that runs out of bytes or meets an unknown block ends there,
+/// as a decoder's does.
+fn gif_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    let (mut width, mut height) = (le16(bytes, 6)?, le16(bytes, 8)?);
+    let mut at = 13 + color_table(*bytes.get(10)?);
+    // Skip a run of sub-blocks: each its size, then that many bytes, until a
+    // size of zero.
+    let sub_blocks = |mut at: usize| -> Option<usize> {
+        loop {
+            let size = usize::from(*bytes.get(at)?);
+            at += 1 + size;
+            if size == 0 {
+                return Some(at);
+            }
+        }
+    };
+    loop {
+        match bytes.get(at) {
+            // An extension: its label, then sub-blocks.
+            Some(0x21) => match sub_blocks(at + 2) {
+                Some(next) => at = next,
+                None => break,
+            },
+            // An image: its place and size, its color table, the LZW code
+            // size, then sub-blocks.
+            Some(0x2c) => {
+                let (Some(left), Some(top), Some(frame_width), Some(frame_height), Some(&packed)) = (
+                    le16(bytes, at + 1),
+                    le16(bytes, at + 3),
+                    le16(bytes, at + 5),
+                    le16(bytes, at + 7),
+                    bytes.get(at + 9),
+                ) else {
+                    break;
+                };
+                width = width.max(left + frame_width);
+                height = height.max(top + frame_height);
+                match sub_blocks(at + 10 + color_table(packed) + 1) {
+                    Some(next) => at = next,
+                    None => break,
+                }
+            }
+            _ => break,
+        }
+    }
+    Some((width, height))
+}
+
+/// The bytes of the color table a GIF's packed field announces.
+fn color_table(packed: u8) -> usize {
+    if packed & 0x80 == 0 {
+        0
+    } else {
+        3 << ((packed & 0x07) + 1)
+    }
 }
 
 /// The first start-of-frame segment's size, walking the segments from the
@@ -494,6 +557,28 @@ mod tests {
         }
     }
 
+    /// A GIF screen with a 4-color global table, and a comment extension.
+    fn gif_with_color_table(width: u16, height: u16) -> Vec<u8> {
+        let mut bytes = b"GIF89a".to_vec();
+        bytes.extend_from_slice(&width.to_le_bytes());
+        bytes.extend_from_slice(&height.to_le_bytes());
+        bytes.extend_from_slice(&[0x81, 0, 0]);
+        bytes.extend_from_slice(&[0; 12]);
+        bytes.extend_from_slice(&[0x21, 0xfe, 3, b'h', b'i', b'!', 0]);
+        bytes
+    }
+
+    /// One GIF frame at `left`,`top`, `width`×`height`, with a local color
+    /// table and one data sub-block.
+    fn gif_frame(left: u16, top: u16, width: u16, height: u16) -> Vec<u8> {
+        let mut bytes = vec![0x21, 0xf9, 4, 0, 10, 0, 0, 0, 0x2c];
+        for value in [left, top, width, height] {
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+        bytes.extend_from_slice(&[0x80, 0, 0, 0, 0, 0, 0, 2, 2, 0x4c, 0x01, 0]);
+        bytes
+    }
+
     fn sent(pictures: &[&[u8]]) -> Vec<u8> {
         let mut stream = Vec::new();
         for picture in pictures {
@@ -538,6 +623,20 @@ mod tests {
         assert_eq!(
             PromptImageType::Gif.dimensions(&gif(320, 240)),
             Some((320, 240))
+        );
+        // Frames within the screen leave it; one past it widens it, as a
+        // decoder widens the canvas it draws into.
+        let mut animated = gif_with_color_table(320, 240);
+        for _ in 0..3 {
+            animated.extend_from_slice(&gif_frame(10, 10, 300, 200));
+        }
+        animated.push(0x3b);
+        assert_eq!(PromptImageType::Gif.dimensions(&animated), Some((320, 240)));
+        let mut widened = gif(1, 1);
+        widened.extend_from_slice(&gif_frame(0, 0, 60_000, 50_000));
+        assert_eq!(
+            PromptImageType::Gif.dimensions(&widened),
+            Some((60_000, 50_000))
         );
         assert_eq!(
             PromptImageType::Webp.dimensions(&webp(2048, 1536)),
@@ -652,6 +751,11 @@ mod tests {
         for (picture, kind, media_type) in [
             (png(50_000, 50_000), PromptImageType::Png, "image/png"),
             (webp(10_000, 5_000), PromptImageType::Webp, "image/webp"),
+            (
+                [gif(1, 1), gif_frame(0, 0, 60_000, 50_000)].concat(),
+                PromptImageType::Gif,
+                "image/gif",
+            ),
         ] {
             let stream = sent(&[&picture]);
             assert!(matches!(
