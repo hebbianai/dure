@@ -197,9 +197,10 @@ function errorResult(secret) {
 
 // A turn Claude runs on its own, as the pinned CLI does when a background
 // task it started reports back: no host prompt, a fresh init, the answer, and
-// a result that names the task notification instead of a prompt uuid.
-function pushProviderInitiatedTurn(output, prepared, text) {
-	output.push(initializationMessage(prepared));
+// a result that names the task notification instead of a prompt uuid. The
+// init names the directory Claude's shell is in by then.
+function pushProviderInitiatedTurn(output, prepared, text, { cwd = prepared.cwd } = {}) {
+	output.push({ ...initializationMessage(prepared), cwd });
 	pushAssistantMessage(output, { delta: text, providerMessageId: "message-provider-turn" });
 	const result = {
 		...successResult(undefined, text),
@@ -629,6 +630,12 @@ function interactiveQuery(observed) {
 				if (turnInput === "provider turn after") {
 					// The turn left a background task that reports back after it.
 					pushProviderInitiatedTurn(output, observed.bindings.at(-1), "background task finished");
+				} else if (turnInput === "provider turn after cd") {
+					// The turn also ran `cd crates/app`, and Claude's shell stays there.
+					const prepared = observed.bindings.at(-1);
+					pushProviderInitiatedTurn(output, prepared, "background task finished", {
+						cwd: `${prepared.cwd}/crates/app`,
+					});
 				}
 			}
 		})().catch((error) => output.fail(error));
@@ -1077,6 +1084,29 @@ test("a turn Claude runs on its own after a background task leaves the Query ope
 	);
 
 	const next = await controller.startTurn({ clientMessageId: "provider-turn-message-2", input: "hello" });
+	assert.equal(next.sdkUserMessageId, observed.inputs[1].uuid);
+	await controller.close();
+});
+
+test("Claude's own turn after its shell changed directory leaves the Query open", async () => {
+	const prepared = binding();
+	const observed = observations(prepared);
+	const controller = await createController(prepared, observed, interactiveQuery(observed));
+	const initialized = () =>
+		observed.events.filter(({ kind }) => kind === "provider_session_initialized");
+
+	await controller.startTurn({ clientMessageId: "moved-shell-message-1", input: "provider turn after cd" });
+	await waitForCondition(() => observed.terminals.length > 0 || initialized().length === 2);
+	assert.deepEqual(observed.terminals, [], "a `cd` in a tool call is not a stream failure");
+	assert.deepEqual(observed.children[0].hostFailures, []);
+	assert.equal(observed.closeCalls, 0);
+	assert.deepEqual(
+		initialized().map(({ payload }) => payload.cwd),
+		[prepared.cwd, prepared.cwd],
+		"the session keeps the directory it was launched in",
+	);
+
+	const next = await controller.startTurn({ clientMessageId: "moved-shell-message-2", input: "hello" });
 	assert.equal(next.sdkUserMessageId, observed.inputs[1].uuid);
 	await controller.close();
 });

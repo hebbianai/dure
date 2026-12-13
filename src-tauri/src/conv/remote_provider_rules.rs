@@ -6,13 +6,18 @@
 //! `dure-provider-transcript`, and written into the script when its command
 //! is built, so the readers here and on the host follow the same list.
 
-use dure_provider_profile::transcript::{context_injection_prefixes, CODEX_TEXT_PART_TYPES};
+use dure_provider_profile::transcript::{
+    context_injection_prefixes, CLAUDE_COMMAND_CAVEATS, CLAUDE_OUTPUT_TAGS, CLAUDE_WRITTEN_FLAGS,
+    CLAUDE_WRITTEN_ORIGINS, CODEX_TEXT_PART_TYPES,
+};
 
 /// `script` with each rule's placeholder replaced by a Python tuple of its
-/// strings: `__CODEX_TEXT_PARTS__`, `__CODEX_CONTEXT_PREFIXES__` and
-/// `__CLAUDE_CONTEXT_PREFIXES__`.
+/// strings: `__CODEX_TEXT_PARTS__`, `__CODEX_CONTEXT_PREFIXES__`,
+/// `__CLAUDE_CONTEXT_PREFIXES__`, `__CLAUDE_WRITTEN_FLAGS__`,
+/// `__CLAUDE_WRITTEN_ORIGINS__`, `__CLAUDE_COMMAND_CAVEATS__` and
+/// `__CLAUDE_OUTPUT_TAGS__`.
 pub(super) fn with_provider_rules(script: &str) -> String {
-    let rules: [(&str, Vec<&str>); 3] = [
+    let rules: [(&str, Vec<&str>); 7] = [
         ("__CODEX_TEXT_PARTS__", CODEX_TEXT_PART_TYPES.to_vec()),
         (
             "__CODEX_CONTEXT_PREFIXES__",
@@ -22,6 +27,16 @@ pub(super) fn with_provider_rules(script: &str) -> String {
             "__CLAUDE_CONTEXT_PREFIXES__",
             context_injection_prefixes("claude").collect(),
         ),
+        ("__CLAUDE_WRITTEN_FLAGS__", CLAUDE_WRITTEN_FLAGS.to_vec()),
+        (
+            "__CLAUDE_WRITTEN_ORIGINS__",
+            CLAUDE_WRITTEN_ORIGINS.to_vec(),
+        ),
+        (
+            "__CLAUDE_COMMAND_CAVEATS__",
+            CLAUDE_COMMAND_CAVEATS.to_vec(),
+        ),
+        ("__CLAUDE_OUTPUT_TAGS__", CLAUDE_OUTPUT_TAGS.to_vec()),
     ];
     rules
         .iter()

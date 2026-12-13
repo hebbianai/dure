@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -43,6 +44,55 @@ function materializationFixtureEnvironment(overrides = {}) {
 afterEach(() => {
   for (const directory of temporaryDirectories.splice(0)) {
     fs.rmSync(directory, { force: true, recursive: true });
+  }
+});
+
+test("reuses a finished artifact only as its receipt describes it, and makes room for a new one", () => {
+  const cache = path.join(temporaryDirectory(), "cache");
+  const target = "aarch64-apple-darwin";
+  const artifact = path.join(cache, "artifacts/recipe", target, "artifact");
+  const files = {
+    ghostty_source_archive: "provenance/ghostty-source.tar.gz",
+    zig_archive: "provenance/zig.tar.xz",
+    library: "lib/libghostty-vt.a",
+    history_iterator_library: "lib/second.a",
+  };
+  const hash = (text) => createHash("sha256").update(text).digest("hex");
+  const write = (file, text) => {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, text);
+  };
+  const finish = () => {
+    const lines = [`target=${target}`, "zig_version=0.16.0", "headers=include/ghostty", "headers_sha256=checked by Cargo"];
+    for (const [name, file] of Object.entries(files)) {
+      write(path.join(artifact, file), name);
+      lines.push(`${name}=${file}`, `${name.replace("source_archive", "source")}_sha256=${hash(name)}`);
+    }
+    write(path.join(artifact, "hmux-ghostty-vt-proof.receipt"), `${lines.join("\n")}\n`);
+  };
+  const prepare = () =>
+    ensureGhosttyVtProof({
+      arch: "arm64",
+      platform: "darwin",
+      target,
+      environment: { DURE_GHOSTTY_VT_CACHE_ROOT: cache },
+      runCommand() {
+        throw new Error("builds again");
+      },
+    });
+  finish();
+  expect(prepare()).toBe(artifact);
+  write(path.join(cache, "targets", `${target}.txt`), `${artifact}\n`);
+  expect(prepare()).toBe(artifact);
+
+  for (const file of Object.values(files)) {
+    for (const damage of [() => write(path.join(artifact, file), "damaged"), () => fs.rmSync(path.join(artifact, file))]) {
+      finish();
+      damage();
+      expect(prepare, file).toThrow("builds again");
+      // The builder refuses to replace an artifact that is there.
+      expect(fs.readdirSync(path.dirname(artifact)), file).toEqual([]);
+    }
   }
 });
 

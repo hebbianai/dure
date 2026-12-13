@@ -1,3 +1,4 @@
+import { APP_SSH_HOST_ID_SOURCE, PROVIDER_SIGN_IN_NEXT } from "./app-ssh-hosts.mjs";
 import {
   addSshBackendProfile,
   backendProfileAddErrorReport,
@@ -28,6 +29,8 @@ const PROGRESS = Object.freeze({
     "Setting its start at boot, downloading the Claude chat runtime there and checking what else it needs…",
 });
 
+const HELP_ARGUMENTS = new Set(["-h", "--help"]);
+
 /** Run `perform` and print its report, or its error report and exit 2. */
 async function reportOutcome(opts, perform, { format, errorReport }) {
   try {
@@ -53,8 +56,13 @@ const progressFor = (opts) => (event) => {
  * `flags` are the boolean options this command takes besides `--json`. */
 async function runHostCommand(opts, context, usage, { perform, format, errorReport, flags = [] }) {
   const args = opts.rest.slice(1);
+  const help = `Usage: ${usage}\n${APP_SSH_HOST_ID_SOURCE}\n${PROVIDER_SIGN_IN_NEXT}`;
+  if (args.some((arg) => HELP_ARGUMENTS.has(arg))) {
+    process.stdout.write(`${help}\n`);
+    return;
+  }
   const request = parseBackendProfileAddArguments(args.filter((arg) => !flags.includes(arg)));
-  if (!request || opts.backendSpecified) context.fail(`Usage: ${usage}`);
+  if (!request || opts.backendSpecified) context.fail(help);
   await reportOutcome(
     opts,
     () =>

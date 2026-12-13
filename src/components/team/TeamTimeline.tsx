@@ -8,6 +8,7 @@ import { TeamMessageRow } from "@/components/team/TeamMessageRow";
 import { TeamMilestoneRow } from "@/components/team/TeamMilestoneRow";
 import { useLocalDayTick } from "@/components/spaces/useNowTick";
 import { t } from "@/lib/i18n";
+import type { ConversationKey } from "@/lib/team/teamModel";
 import { dayLabel } from "@/lib/team/teamTime";
 import type { TimelineRow } from "@/lib/team/timelineRows";
 
@@ -42,11 +43,13 @@ function RuleLine({ label, tone }: { label: string; tone: "quiet" | "unread" }) 
  * conversation uses: windowed, following the newest row, keeping its place
  * when older rows arrive above. */
 export function TeamTimeline({
+	conversation,
 	rows,
 	granted,
 	inThread,
 	onOpenThread,
 }: {
+	conversation: ConversationKey;
 	rows: readonly TimelineRow[];
 	granted: readonly string[];
 	inThread: boolean;
@@ -107,6 +110,7 @@ export function TeamTimeline({
 				keepMounted: row.message.question !== undefined && !row.message.question.answer,
 				content: (
 					<TeamMessageRow
+						conversation={conversation}
 						message={row.message}
 						grouped={row.grouped}
 						thread={row.thread}
@@ -117,6 +121,6 @@ export function TeamTimeline({
 				),
 			};
 		});
-	}, [rows, granted, inThread, onOpenThread, dayStart]);
+	}, [conversation, rows, granted, inThread, onOpenThread, dayStart]);
 	return <AgentChatVirtualTimeline items={items} layout="start" />;
 }

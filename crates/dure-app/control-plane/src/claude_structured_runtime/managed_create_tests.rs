@@ -59,7 +59,7 @@ fn managed_create_files(root: &Path) -> ClaudeRuntimeFiles {
     }
 }
 
-fn managed_create_descriptor() -> SessionDescriptor {
+pub(super) fn managed_create_descriptor() -> SessionDescriptor {
     SessionDescriptor {
         schema_version: 1,
         session_id: "claude-chat-create-test".into(),
