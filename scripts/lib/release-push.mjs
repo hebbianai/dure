@@ -25,26 +25,41 @@ const quoted = (value) => {
 export function releasePushRemote({ repository, token, key, environment, temporary = os.tmpdir() }) {
   if (key) {
     const directory = fs.mkdtempSync(path.join(temporary, "dure-release-push-"));
-    const identity = path.join(directory, "release-tag-key");
-    const knownHosts = path.join(directory, "known_hosts");
-    fs.writeFileSync(identity, key.endsWith("\n") ? key : `${key}\n`, { mode: 0o600, flag: "wx" });
-    fs.writeFileSync(knownHosts, `${GITHUB_SSH_HOST_KEY}\n`, { mode: 0o600, flag: "wx" });
-    const ssh = [
-      "ssh", "-F", "/dev/null",
-      "-i", quoted(identity),
-      "-o", "IdentitiesOnly=yes",
-      "-o", "IdentityAgent=none",
-      "-o", `UserKnownHostsFile=${quoted(knownHosts)}`,
-      "-o", "GlobalKnownHostsFile=/dev/null",
-      "-o", "StrictHostKeyChecking=yes",
-      "-o", "BatchMode=yes",
-    ].join(" ");
-    return {
-      credential: "the release-tags deploy key",
-      target: `git@github.com:${repository}.git`,
-      env: { ...environment, GIT_TERMINAL_PROMPT: "0", GIT_SSH_COMMAND: ssh },
-      cleanup: () => fs.rmSync(directory, { recursive: true, force: true }),
-    };
+    try {
+      // Every path is checked before the key is written anywhere.
+      const identity = path.join(directory, "release-tag-key");
+      const knownHosts = path.join(directory, "known_hosts");
+      const ssh = [
+        "ssh", "-F", "/dev/null",
+        "-i", quoted(identity),
+        "-o", "IdentitiesOnly=yes",
+        "-o", "IdentityAgent=none",
+        "-o", `UserKnownHostsFile=${quoted(knownHosts)}`,
+        "-o", "GlobalKnownHostsFile=/dev/null",
+        "-o", "StrictHostKeyChecking=yes",
+        "-o", "BatchMode=yes",
+      ].join(" ");
+      fs.writeFileSync(knownHosts, `${GITHUB_SSH_HOST_KEY}\n`, { mode: 0o600, flag: "wx" });
+      fs.writeFileSync(identity, key.endsWith("\n") ? key : `${key}\n`, { mode: 0o600, flag: "wx" });
+      const env = {
+        ...environment,
+        GIT_TERMINAL_PROMPT: "0",
+        // Neither the machine's nor the user's git configuration takes part.
+        GIT_CONFIG_NOSYSTEM: "1",
+        GIT_CONFIG_GLOBAL: "/dev/null",
+        GIT_SSH_COMMAND: ssh,
+      };
+      delete env.RELEASE_TAG_KEY;
+      return {
+        credential: "the release-tags deploy key",
+        target: `git@github.com:${repository}.git`,
+        env,
+        cleanup: () => fs.rmSync(directory, { recursive: true, force: true }),
+      };
+    } catch (error) {
+      fs.rmSync(directory, { recursive: true, force: true });
+      throw error;
+    }
   }
   if (!token) throw new Error("release_write_token_required");
   const auth = Buffer.from(`x-access-token:${token}`).toString("base64");

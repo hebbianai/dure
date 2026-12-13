@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+// First, so that no module below copies the tag deploy key into its environment.
+import { releaseTagKey } from "./lib/release-tag-key.mjs";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -462,7 +464,7 @@ function version() {
   const remote = releasePushRemote({
     repository: RELEASE_REPOSITORY,
     token: process.env.GH_TOKEN,
-    key: process.env.RELEASE_TAG_KEY,
+    key: releaseTagKey,
     environment,
   });
   console.log(`Pushing the release branch and tag with ${remote.credential}.`);
@@ -476,6 +478,8 @@ function version() {
   } finally {
     remote.cleanup();
   }
+  if (pushed.status !== 0)
+    console.error(`git push ended with ${pushed.status ?? pushed.signal}:\n${pushed.stderr ?? ""}`);
   const observed = git("ls-remote", "--refs", target, branch, tagRef)
     .split("\n")
     .map((line) => line.split(/\s+/));

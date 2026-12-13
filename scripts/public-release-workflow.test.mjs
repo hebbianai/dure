@@ -638,6 +638,13 @@ test("separates protected workflow helpers from the immutable selected applicati
     expect(job.environment, name).not.toBe("release-tags");
     expect(JSON.stringify(job), name).not.toContain("RELEASE_TAG_KEY");
   }
+  expect(JSON.stringify(workflow.jobs.version).match(/secrets\.\w+/g)).toEqual(["secrets.RELEASE_TAG_KEY"]);
+  for (const file of fs.readdirSync(".github/workflows")) {
+    if (file === "release.yml") continue;
+    const text = fs.readFileSync(path.join(".github/workflows", file), "utf8");
+    expect(text, file).not.toContain("release-tags");
+    expect(text, file).not.toContain("RELEASE_TAG_KEY");
+  }
   expect(workflow.jobs.draft.env.RELEASE_SOURCE_SHA).toBe("${{ needs.source.outputs.source_sha }}");
   expect(workflow.jobs.build.steps[0]["working-directory"]).toBe("${{ github.workspace }}");
 });

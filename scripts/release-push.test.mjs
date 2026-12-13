@@ -28,13 +28,17 @@ test("pushes over SSH with the deploy key, trusting only GitHub's pinned host ke
     repository: "hebbianai/dure",
     token: "run-token",
     key: "-----BEGIN OPENSSH PRIVATE KEY-----\nfixture\n-----END OPENSSH PRIVATE KEY-----",
-    environment: { PATH: "/usr/bin" },
+    environment: { PATH: "/usr/bin", RELEASE_TAG_KEY: "must not pass on" },
     temporary: root,
   });
   expect(remote.credential).toBe("the release-tags deploy key");
   expect(remote.target).toBe("git@github.com:hebbianai/dure.git");
   expect(remote.env.PATH).toBe("/usr/bin");
   expect(remote.env.GIT_CONFIG_VALUE_0).toBeUndefined();
+  // Neither the machine's nor the user's git configuration takes part, and the
+  // key itself is not in the push's environment.
+  expect(remote.env).toMatchObject({ GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_TERMINAL_PROMPT: "0" });
+  expect(remote.env.RELEASE_TAG_KEY).toBeUndefined();
   const ssh = remote.env.GIT_SSH_COMMAND;
   for (const option of [
     "-F /dev/null",
@@ -76,4 +80,13 @@ test("pushes with the run's token as before when the environment has no key", ()
   expect(() => releasePushRemote({ repository: "hebbianai/dure", environment: {}, temporary: root })).toThrow(
     "release_write_token_required",
   );
+});
+
+test("writes no key when a path cannot be quoted, and leaves nothing behind", () => {
+  const parent = path.join(temporary(), "it's here");
+  fs.mkdirSync(parent);
+  expect(() =>
+    releasePushRemote({ repository: "hebbianai/dure", token: "run-token", key: "fixture key", environment: {}, temporary: parent }),
+  ).toThrow("release_push_path_invalid");
+  expect(fs.readdirSync(parent)).toEqual([]);
 });
