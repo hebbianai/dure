@@ -70,12 +70,38 @@ pub fn openssh_host_key_algorithms() -> String {
 /// the same way.
 pub fn ask_for_known_types_first<T: AsRef<str>>(algorithms: &mut [T], known: &[String]) {
     algorithms.sort_by_key(|algorithm| {
-        let key_type = match algorithm.as_ref() {
-            "rsa-sha2-512" | "rsa-sha2-256" => "ssh-rsa",
-            other => other,
-        };
+        let key_type = key_type_of(algorithm.as_ref());
         !known.iter().any(|known| known == key_type)
     });
+}
+
+/// The type of the keys a host key algorithm proves.
+fn key_type_of(algorithm: &str) -> &str {
+    match algorithm {
+        "rsa-sha2-512" | "rsa-sha2-256" => "ssh-rsa",
+        other => other,
+    }
+}
+
+/// The algorithms of the client's list that prove a key of `key_type`, in
+/// their order; none for a type it does not ask for.
+#[must_use]
+pub fn host_key_algorithms_for(key_type: &str) -> Vec<&'static str> {
+    HOST_KEY_ALGORITHMS
+        .iter()
+        .map(AsRef::as_ref)
+        .filter(|algorithm| key_type_of(algorithm) == key_type)
+        .collect()
+}
+
+/// Where keys of `key_type` come in the order the client asks for host keys,
+/// with no type known first, as a phone asks; `None` for a type it does not
+/// ask for.
+#[must_use]
+pub fn host_key_type_rank(key_type: &str) -> Option<usize> {
+    HOST_KEY_ALGORITHMS
+        .iter()
+        .position(|algorithm| key_type_of(algorithm.as_ref()) == key_type)
 }
 
 /// A client that asks for host keys of `known_types` first.
