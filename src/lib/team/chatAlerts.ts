@@ -203,21 +203,26 @@ export function chatAlertNotices(
 	const conversations = new Set(
 		alerts.map((alert) => `${alert.organization}\u0000${alert.conversation}`),
 	).size;
-	const newest = alerts[alerts.length - 1];
 	// Named by its newest message: the same burst told again is the same
 	// summary.
-	const eventId = `team-summary:${chatAlertEventId(newest).slice("team:".length)}`;
+	const summaryId = (newest: ChatAlert) =>
+		`team-summary:${chatAlertEventId(newest).slice("team:".length)}`;
 	if (conversations > 1) {
 		return [
 			{
 				title: t("team.alert.summaryTitle"),
 				body: t("team.alert.summary", { count: alerts.length, conversations }),
-				eventId,
+				eventId: summaryId(alerts[alerts.length - 1]),
 			},
 		];
 	}
 	// One conversation reads as its newest message, and how many more came
-	// before it.
+	// before it. Alerts come in the order their authors were named, so the
+	// newest is the one its conversation numbered last.
+	const newest = alerts.reduce((last, alert) =>
+		alert.seq > last.seq ? alert : last,
+	);
+	const eventId = summaryId(newest);
 	const { title, body } = noticeOf(newest);
 	const more = t("team.alert.summaryMore", { count: alerts.length - 1 });
 	return [{ title, body: `${body}\n${more}`, eventId }];

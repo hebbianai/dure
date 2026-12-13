@@ -220,6 +220,31 @@ describe("createChatAlertNotifier", () => {
 		expect(sent.map((notice) => notice.body)).toEqual(["message 2"]);
 	});
 
+	it("shows the newest message of a summary also when an older one's author is named last", async () => {
+		const { notifier, sent, names } = harness();
+		notifier.observe(
+			applied(
+				workspace(),
+				posted(
+					message(1, { author: "zoe" }),
+					message(2),
+					message(3),
+					message(4),
+				),
+			),
+		);
+		names.set("zoe", "Zoe");
+		notifier.recheck();
+		await vi.advanceTimersByTimeAsync(MAX_GATHER_MS);
+		expect(sent).toEqual([
+			{
+				title: "Ray Kim",
+				body: "message 4\n3 more",
+				eventId: 'team-summary:["studio","dm-ray",4]',
+			},
+		]);
+	});
+
 	it("lets an alert go when its author is not named in time: an id is never shown", async () => {
 		const { notifier, sent, names } = harness();
 		names.clear();

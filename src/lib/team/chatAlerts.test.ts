@@ -437,6 +437,14 @@ describe("chatAlertNotices", () => {
 		expect(
 			chatAlertNotices([...inDm.slice(0, 3), alert(6, { preview: "" })])[0].body,
 		).toBe("Sent you a message\n3 more");
+		// One whose author was named last is still the oldest message.
+		expect(chatAlertNotices([alert(4), alert(5), alert(6), alert(3)])).toEqual([
+			{
+				title: "Ray Kim",
+				body: "message 6\n3 more",
+				eventId: 'team-summary:["studio","dm-ray",6]',
+			},
+		]);
 	});
 
 	it("names each message by its organization, conversation and number", () => {
