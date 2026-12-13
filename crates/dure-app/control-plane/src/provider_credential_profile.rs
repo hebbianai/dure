@@ -28,7 +28,7 @@ use crate::provider_sign_in::ProviderSignIns;
 use dure_provider_profile::claude_login::{self, StoredCredential};
 use marker::{
     new_credential_generation, observe_profile_directory, publish_profile_generation,
-    read_profile_generation, reobserve_same_profile_directory,
+    read_profile_generation, read_published_profile_generation, reobserve_same_profile_directory,
 };
 
 #[derive(Clone, Deserialize)]
@@ -1083,6 +1083,49 @@ where
         }))
     }
 
+    /// The generation of the login an Agent's process was started on, when its
+    /// `stored` profile names the account ID alone: the one registered for the
+    /// ID now, if it was in the account's folder before the process's Host was
+    /// created, at `host_created_unix_ms`. The provider starts no earlier than
+    /// its Host. A generation that came later, or a time that is not known,
+    /// proves nothing: the ID may have had another login then.
+    pub(crate) async fn generation_at_start(
+        &self,
+        provider_id: &ProviderIdV1,
+        stored: &AgentExecutionProfileV1,
+        host_created_unix_ms: Option<u64>,
+    ) -> Option<String> {
+        let reference_id = stored.unclaimed_reference_id()?;
+        let host_created_unix_ms = host_created_unix_ms?;
+        let registered = self
+            .registered_reference(provider_id, reference_id)
+            .await
+            .ok()?;
+        let error = ProviderCredentialProfileErrorV1::StaleGeneration;
+        let folder =
+            observe_profile_directory(&self.home, &registered.profile_directory_name, error)
+                .ok()?;
+        let published =
+            read_published_profile_generation(&folder, provider_id, reference_id, error).ok()??;
+        (published.generation == registered.profile.credential_generation
+            && u64::try_from(published.since_unix_ms).ok()? < host_created_unix_ms)
+            .then_some(published.generation)
+    }
+
+    /// `stored` with the generation `generation_at_start` proves, as a
+    /// selection records the login of a process that just started.
+    pub(crate) async fn login_at_start(
+        &self,
+        provider_id: &ProviderIdV1,
+        stored: &AgentExecutionProfileV1,
+        host_created_unix_ms: Option<u64>,
+    ) -> AgentExecutionProfileV1 {
+        let generation = self
+            .generation_at_start(provider_id, stored, host_created_unix_ms)
+            .await;
+        stored.claiming(|_| generation)
+    }
+
     /// Reuse managed profile preparation before reading its existing trust.
     pub(crate) async fn check_unattended_claude_workspace(
         &self,
@@ -1127,7 +1170,8 @@ where
     /// or they sign in as the same provider account as the source, and the
     /// accounts outside the source's organization that the policy does not
     /// group with it. A login this host cannot read has no known
-    /// organization.
+    /// organization, and neither has a source that names its account ID
+    /// alone: the login registered for it now may be another one.
     pub(crate) async fn observe_recovery_pool(
         &self,
         provider_id: &ProviderIdV1,
@@ -1154,7 +1198,10 @@ where
             if !policy.may_move(
                 ProviderRecoveryLoginV1 {
                     login: source,
-                    organization: source_login.organization.as_ref(),
+                    organization: source_login
+                        .organization
+                        .as_ref()
+                        .filter(|_| source.unclaimed_reference_id().is_none()),
                 },
                 ProviderRecoveryLoginV1 {
                     login: &target,
@@ -1242,7 +1289,9 @@ where
     }
 
     /// The host's latest record of one login, with every ID registered for
-    /// its profile directory. `None` when the profile cannot be resolved.
+    /// its profile directory. A profile that names its account ID alone is
+    /// read by the login registered for it now. `None` when the profile cannot
+    /// be resolved.
     async fn observe_login(
         &self,
         provider_id: &ProviderIdV1,
@@ -1252,7 +1301,20 @@ where
     ) -> Option<ProviderLoginObservationV1> {
         let resolved = match profile {
             AgentExecutionProfileV1::ProviderDefault => None,
-            profile => Some(self.resolve(provider_id, profile).await.ok().flatten()?),
+            profile => {
+                let registered_now = profile.claiming(|reference_id| {
+                    registered
+                        .iter()
+                        .find(|account| account.reference_id == reference_id)
+                        .map(|account| account.credential_generation.clone())
+                });
+                Some(
+                    self.resolve(provider_id, &registered_now)
+                        .await
+                        .ok()
+                        .flatten()?,
+                )
+            }
         };
         Some(self.observe_resolved_login(
             provider_id,
@@ -2282,6 +2344,93 @@ mod tests {
         assert_eq!(
             fs::read_to_string(profile_generation_path(&profile_path)).unwrap(),
             format!("{}\n", replacement.credential_generation)
+        );
+    }
+
+    /// A stored account ID alone says which account an Agent was started on,
+    /// not which login was behind it. The one registered now counts as the
+    /// Agent's when it was in the folder before the Agent's Host existed.
+    #[tokio::test]
+    async fn a_login_is_the_agents_only_when_it_is_older_than_its_host() {
+        let temporary = tempfile::tempdir().unwrap();
+        let home = temporary.path();
+        owner_directory_at(&home.join("accounts"));
+        let profile_path = home.join("accounts/claude-work");
+        owner_directory_at(&profile_path);
+        let store = Arc::new(
+            SqliteDomainStore::open(home.join("application-state.sqlite3"))
+                .await
+                .unwrap(),
+        );
+        let registry = ProviderCredentialProfileRegistry::new(home.to_path_buf(), store);
+        let claude = ProviderIdV1::new("claude").unwrap();
+        let register = async || {
+            registry
+                .register(RegisterProviderCredentialProfileBodyV1 {
+                    schema_version: PROVIDER_CREDENTIAL_PROFILE_SCHEMA_VERSION_V1,
+                    provider_id: "claude".into(),
+                    reference_id: "acc-profile-a".into(),
+                    profile_directory_name: "claude-work".into(),
+                })
+                .await
+                .unwrap()
+                .credential_generation
+        };
+        let login = |reference: &str, generation: Option<&str>| {
+            AgentExecutionProfileV1::CredentialReference {
+                reference_id: reference.into(),
+                credential_generation: generation.map(str::to_owned),
+            }
+        };
+        let id_alone = login("acc-profile-a", None);
+        let changed_at_ms = || {
+            let marker = fs::metadata(profile_generation_path(&profile_path)).unwrap();
+            u64::try_from(marker.ctime() * 1000 + marker.ctime_nsec() / 1_000_000).unwrap()
+        };
+
+        let first = register().await;
+        let started = changed_at_ms() + 1;
+        let at_start = async |stored: &AgentExecutionProfileV1, host: Option<u64>| {
+            registry.login_at_start(&claude, stored, host).await
+        };
+        assert_eq!(
+            at_start(&id_alone, Some(started)).await,
+            login("acc-profile-a", Some(&first))
+        );
+        for (host, why) in [
+            (
+                Some(started - 1),
+                "registered in the Host's own millisecond",
+            ),
+            (Some(started - 60_000), "registered after the Host started"),
+            (None, "a Host that does not say when it started"),
+        ] {
+            assert_eq!(at_start(&id_alone, host).await, id_alone, "{why}");
+        }
+        // Nothing to look up, whatever the times say.
+        for stored in [
+            AgentExecutionProfileV1::ProviderDefault,
+            login("acc-profile-a", Some("an-earlier-generation")),
+            login("acc-not-registered", None),
+        ] {
+            assert_eq!(at_start(&stored, Some(started)).await, stored);
+        }
+
+        // Another login in the folder: not the one the Agent was started on.
+        fs::rename(&profile_path, home.join("accounts/claude-retired")).unwrap();
+        owner_directory_at(&profile_path);
+        assert_eq!(at_start(&id_alone, Some(started)).await, id_alone);
+        let second = register().await;
+        assert_ne!(second, first);
+        assert_eq!(
+            at_start(&id_alone, Some(changed_at_ms())).await,
+            id_alone,
+            "the folder was replaced while the Agent ran"
+        );
+        assert_eq!(
+            at_start(&id_alone, Some(changed_at_ms() + 1)).await,
+            login("acc-profile-a", Some(&second)),
+            "an Agent started since runs on the new login"
         );
     }
 

@@ -81,12 +81,33 @@ pub(super) fn reobserve_same_profile_directory(
     Ok(after)
 }
 
+/// The generation a profile folder holds.
+pub(super) struct PublishedProfileGeneration {
+    pub(super) generation: String,
+    /// When its marker came to be as it is in this folder. It is the file's
+    /// change time: the marker is written once, and whatever touches or copies
+    /// it later moves this time forward, never back.
+    pub(super) since_unix_ms: i64,
+}
+
 pub(super) fn read_profile_generation(
     observation: &ProfileDirectoryObservation,
     provider_id: &ProviderIdV1,
     reference_id: &str,
     error: ProviderCredentialProfileErrorV1,
 ) -> Result<Option<String>, ProviderCredentialProfileErrorV1> {
+    Ok(
+        read_published_profile_generation(observation, provider_id, reference_id, error)?
+            .map(|published| published.generation),
+    )
+}
+
+pub(super) fn read_published_profile_generation(
+    observation: &ProfileDirectoryObservation,
+    provider_id: &ProviderIdV1,
+    reference_id: &str,
+    error: ProviderCredentialProfileErrorV1,
+) -> Result<Option<PublishedProfileGeneration>, ProviderCredentialProfileErrorV1> {
     let mut file = match open_profile_generation_file(&observation.directory) {
         Ok(file) => file,
         Err(file_error) if file_error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -113,7 +134,10 @@ pub(super) fn read_profile_generation(
         credential_generation: generation.into(),
     };
     profile.validate().map_err(|_| error)?;
-    Ok(Some(profile.credential_generation))
+    Ok(Some(PublishedProfileGeneration {
+        generation: profile.credential_generation,
+        since_unix_ms: metadata.ctime() * 1000 + metadata.ctime_nsec() / 1_000_000,
+    }))
 }
 
 pub(super) fn publish_profile_generation(
