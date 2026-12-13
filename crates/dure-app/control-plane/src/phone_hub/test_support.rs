@@ -4,11 +4,12 @@
 use super::PhoneHubService;
 use super::home::{HostLock, HubHome};
 use dure_hub_protocol::catalog::HubCatalog;
-use dure_hub_protocol::hello::HubRequest;
+use dure_hub_protocol::hello::{self, HelloError, HubHelloAck, HubRequest};
 use dure_phone_hub::screen_link::screen::{self, Answers, AttachError, Attachment};
 use dure_phone_hub::test_phone;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
+use std::io::Write as _;
 use std::net::TcpListener;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -100,21 +101,59 @@ impl Phone {
         Self(operation(hub, super::PAIR, body).await)
     }
 
+    /// The phone that redeems `code`, the answer of the operation that drew
+    /// it, as `name`, through the relay; or what it read instead.
+    pub(crate) async fn redeeming(code: &Value, name: &str) -> Result<Self, HelloError> {
+        let (phone, name) = (Self(code.clone()), name.to_string());
+        let token = phone
+            .blocking(move |phone| {
+                let request = HubRequest::RedeemOfferV1 {
+                    redemption_id: name.clone().into(),
+                    device_label: name,
+                };
+                let transport = test_phone::through_relay(
+                    phone.field("relayEndpoint"),
+                    phone.field("serverId"),
+                )
+                .expect("the relay pairs the phone");
+                let mut tls = test_phone::pinned(transport, phone.field("fingerprint"));
+                let greeting = hello::encode_hello_for(phone.field("secret"), request).unwrap();
+                tls.write_all(&greeting).and_then(|()| tls.flush()).unwrap();
+                let ack = hello::read_ack(&mut tls)?;
+                assert_eq!(ack.device_id, phone.field("deviceId"));
+                dure_hub_protocol::redemption::read(&mut tls)
+            })
+            .await?;
+        let mut paired = code.clone();
+        paired["token"] = json!(token);
+        Ok(Self(paired))
+    }
+
     pub(crate) fn field(&self, name: &str) -> &str {
         self.0[name].as_str().unwrap()
     }
 
     /// Send `request` and return the stream the hub answers on.
     pub(crate) fn connect(&self, request: HubRequest) -> test_phone::PhoneStream {
-        let (_, stream) = test_phone::ask(
+        let (_, stream) = self
+            .greet("token", request)
+            .expect("the hub accepts the paired phone");
+        stream
+    }
+
+    /// Greet the hub through the relay with the credential in field `with`.
+    fn greet(
+        &self,
+        with: &str,
+        request: HubRequest,
+    ) -> Result<(HubHelloAck, test_phone::PhoneStream), String> {
+        test_phone::ask(
             self.field("relayEndpoint"),
             self.field("serverId"),
             self.field("fingerprint"),
-            self.field("token"),
+            self.field(with),
             request,
         )
-        .expect("the hub accepts the paired phone");
-        stream
     }
 
     pub(crate) async fn catalog(&self) -> HubCatalog {

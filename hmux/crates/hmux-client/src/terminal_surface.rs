@@ -439,6 +439,19 @@ impl fmt::Debug for TerminalSurfaceEvent {
     }
 }
 
+/// How long [`TerminalSurfaceAttachment::read_held_delivery_record`] keeps a
+/// frame for a newer one.
+pub trait FrameHold {
+    /// Asked once, when a frame's wait begins: when it goes at the latest.
+    fn due(&self) -> Instant;
+
+    /// Asked again whenever a newer frame took its place: whether somebody
+    /// looks at the screen by now, so that the newest one goes at once.
+    fn is_over(&self) -> bool {
+        false
+    }
+}
+
 /// One ephemeral terminal projection and its single underlying connection.
 ///
 /// The leaf retains only the latest complete bounded frame. It has no history
@@ -610,8 +623,10 @@ impl TerminalSurfaceAttachment {
     /// generation with `choice`, written as `keys` (W3C key and code pairs the
     /// provider's prompt takes for that choice). Refuses before writing
     /// (`hmux_attention_response_changed`) unless the attach seed shows that
-    /// approval pending and offering `choice`; the Host then rechecks the
-    /// attention under its PTY writer. There is no retry.
+    /// approval pending, offering `choice` and with its dialog on the
+    /// terminal; the Host then rechecks all of it under its PTY writer. A Host
+    /// that cannot say which dialog the terminal shows takes no answer from
+    /// here. There is no retry.
     #[cfg(feature = "local-runtime")]
     pub fn answer_local_approval(
         catalog: &LocalSessionCatalog,
@@ -830,23 +845,23 @@ impl TerminalSurfaceAttachment {
     }
 
     /// As [`Self::read_delivery_record`], for a screen nobody is looking at. A
-    /// frame waits until the time `frame_due` gives when its wait begins, and
-    /// newer frames replace it. Any other record ends the wait, so the order is
-    /// unchanged and only pictures are ever late. The stream is read
-    /// throughout, so the Host never sees a reader that fell behind.
+    /// frame waits for as long as `hold` says, and newer frames replace it.
+    /// Any other record ends the wait, so the order is unchanged and only
+    /// pictures are ever late. The stream is read throughout, so the Host
+    /// never sees a reader that fell behind.
     pub fn read_held_delivery_record(
         &mut self,
-        frame_due: impl Fn() -> Instant,
+        hold: &impl FrameHold,
     ) -> Result<ConnectionRecord, ClientError> {
-        self.read_delivery(Some(&frame_due))
+        self.read_delivery(Some(hold))
     }
 
     fn read_delivery(
         &mut self,
-        frame_due: Option<&dyn Fn() -> Instant>,
+        hold: Option<&dyn FrameHold>,
     ) -> Result<ConnectionRecord, ClientError> {
         self.select_read_mode(TerminalSurfaceReadMode::Delivery)?;
-        self.collapse_unemitted_viewport(frame_due)?;
+        self.collapse_unemitted_viewport(hold)?;
         if let Some(record) = self.pop_staged_delivery_record() {
             return Ok(record);
         }
@@ -855,7 +870,7 @@ impl TerminalSurfaceAttachment {
         }
 
         self.stage_next_delivery_blocking()?;
-        self.collapse_unemitted_viewport(frame_due)?;
+        self.collapse_unemitted_viewport(hold)?;
         self.pop_staged_delivery_record().ok_or_else(|| {
             ClientError::transport(
                 "hmux_terminal_surface_delivery_missing",
@@ -869,18 +884,18 @@ impl TerminalSurfaceAttachment {
     /// it is due.
     fn collapse_unemitted_viewport(
         &mut self,
-        frame_due: Option<&dyn Fn() -> Instant>,
+        hold: Option<&dyn FrameHold>,
     ) -> Result<(), ClientError> {
         if !self.front_is_unemitted_replaceable_viewport() || self.deferred_delivery_error.is_some()
         {
             return Ok(());
         }
         self.collapse_complete_buffered_viewports(|_| true)?;
-        let Some(frame_due) = frame_due else {
+        let Some(hold) = hold else {
             return Ok(());
         };
-        let due = frame_due();
-        while self.holds_only_a_replaceable_viewport() {
+        let due = hold.due();
+        while self.holds_only_a_replaceable_viewport() && !hold.is_over() {
             let step = self.connection.read_record_step(Some(due));
             if self.absorb_step(step)?.is_none() {
                 break;
@@ -2272,7 +2287,8 @@ fn open_exact_local_managed(
 }
 
 /// Whether the runtime state names `attention_id` as a pending approval that
-/// offers `choice`.
+/// offers `choice`, with its dialog on the terminal
+/// (`AgentApprovalRequest::offered_choices`).
 fn approval_offered(
     runtime: Option<&crate::AgentRuntimeStateDescriptor>,
     attention_id: &str,
@@ -2283,7 +2299,7 @@ fn approval_offered(
             && runtime
                 .approval_request
                 .as_ref()
-                .is_some_and(|request| request.choices.contains(&choice))
+                .is_some_and(|request| request.offered_choices().contains(&choice))
     })
 }
 
@@ -2529,6 +2545,9 @@ mod tests {
                 tool_name: "Bash".into(),
                 summary: "ls".into(),
                 choices: vec![AgentApprovalChoice::Approve, AgentApprovalChoice::Deny],
+                dialog: None,
+                dialog_name: Some("approve Bash: ls".into()),
+                whole: true,
             })),
             held_prompts: None,
             turn_failure: None,
@@ -2550,6 +2569,11 @@ mod tests {
             "attention-3",
             AgentApprovalChoice::Approve
         ));
+        // A Host that does not say the request's dialog is on the terminal.
+        pending.approval_request.as_mut().unwrap().dialog_name = None;
+        for choice in [AgentApprovalChoice::Approve, AgentApprovalChoice::Deny] {
+            assert!(!approval_offered(Some(&pending), "attention-4", choice));
+        }
         pending.approval_request = None;
         assert!(!approval_offered(
             Some(&pending),

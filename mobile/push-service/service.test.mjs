@@ -229,7 +229,7 @@ test("HTTP/2 APNs alert has a valid ES256 provider token and carries the agent's
     answerable.event.approval = { attentionId: "attention-3", terminalEpoch: "7" };
     assert.deepEqual(await sender.send(answerable, fingerprint), { status: "accepted" });
     assert.deepEqual(bodies[2], {
-      aps: { alert: { title: "Dure", body: en["notifications.push.approvalBody"] }, sound: "default", category: "dure.approval", "mutable-content": 1 },
+      aps: { alert: { title: "Dure", body: en["notifications.push.approvalBody"] }, sound: "default", category: "dure.request", "mutable-content": 1 },
       dure: {
         session: "managed_0123456789abcdef",
         kind: "approval",
@@ -493,7 +493,7 @@ test("v2: the challenge and alerts reach APNs as fixed text and identifiers, nev
     assert.equal(delivered.length, 2);
     // The same shape as a v1 alert: no grant, key, claims or nonce.
     assert.deepEqual(delivered[1].body, {
-      aps: { alert: { title: "Dure", body: ko["notifications.push.approvalBody"] }, sound: "default", category: "dure.approval", "mutable-content": 1 },
+      aps: { alert: { title: "Dure", body: ko["notifications.push.approvalBody"] }, sound: "default", category: "dure.request", "mutable-content": 1 },
       dure: { session: "managed_1", kind: "approval", hub: hubA.hub, approval: { attentionId: "attention-3", terminalEpoch: "7" } },
     });
     assert.equal(en["notifications.push.setupBody"], "Dure alerts are on for this iPhone.");

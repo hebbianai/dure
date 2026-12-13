@@ -5,6 +5,7 @@ import {
 	AgentConversationHistoryControl,
 } from "@/components/agents/AgentConversationHistoryControl";
 import { AgentStatusCard } from "@/components/agents/AgentStatusCard";
+import { ChatStatusCardMessage } from "@/components/agents/chat/ChatStatusCardMessage";
 import { useAgentChatSession } from "@/components/agents/chat/useAgentChatSession";
 import { useApprovedPlanPermissionSelection } from "@/components/agents/chat/useApprovedPlanPermissionSelection";
 import { useChatPaneActions } from "@/components/agents/chat/useChatPaneActions";
@@ -15,6 +16,7 @@ import type { RecoveryObservation } from "@/lib/agents/accountRecoveryContract";
 import { agentRuntimeTransitionBackendProfileId } from "@/lib/agents/agentRuntimeProfileSwitch";
 import { structuredAgentPaneMoves } from "@/lib/agents/chat/structuredAgentPaneSurface";
 import { useAgentPaneAttentionAck } from "@/components/agents/useAgentPaneAttentionAck";
+import { useAgentAccountName } from "@/components/agents/useAgentRowFacts";
 import {
 	useRuntimeOwnedRequest,
 	useRuntimeOwnedValue,
@@ -373,10 +375,11 @@ export function StructuredAgentPanel({
 		agentRuntimeTransitionBackendProfileId(agent, project),
 		recoveryReadRevision(pageRecovery),
 	);
+	const accountName = useAgentAccountName(agent);
 	const held = recoveryRead?.held
 		? {
 				reason: recoveryRead.held,
-				account: currentAccount?.name ?? t("common.default"),
+				account: accountName ?? t("common.default"),
 			}
 		: undefined;
 	const { view: handoffView, requestHandoff } = useUsageLimitHandoff({
@@ -604,7 +607,18 @@ export function StructuredAgentPanel({
 		// The pane menu's history entry opens the pane's own hidden control,
 		// so it moves into the card with the pane's status.
 		return (
-			<AgentStatusCard agent={agent} paneId={paneId} view="conversation">
+			<AgentStatusCard
+				agent={agent}
+				paneId={paneId}
+				view="conversation"
+				message={(usual) => (
+					<ChatStatusCardMessage
+						session={session}
+						locked={chatInputLocked || launchSelection.switching}
+						fallback={usual}
+					/>
+				)}
+			>
 				{paneStatus}
 				<AgentConversationHistoryControl
 					{...history}

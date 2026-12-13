@@ -235,6 +235,7 @@ describe("NextUpChip", () => {
 						toolName: "Bash",
 						summary: "rm -rf build",
 						choices: ["approve", "deny"],
+						dialogName: "approve Bash: rm -rf build",
 					},
 				}),
 			},

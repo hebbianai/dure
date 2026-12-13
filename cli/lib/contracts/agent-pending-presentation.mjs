@@ -11,7 +11,18 @@ export function parsePendingPermissionPresentation(payload) {
   return {
     ...(title ? { title } : {}), ...(description ? { description } : {}),
     ...(blockedPath ? { blockedPath } : {}), ...(decisionReason ? { decisionReason } : {}),
+    ...(presentation?.whole === true ? { whole: true } : {}),
+    ...(presentation?.allowScope === "turn" ? { allowScope: "turn" } : {}),
   };
+}
+
+/** The provider tool whose permission request is a plan-mode exit (Claude). */
+const PLAN_APPROVAL_TOOLS = new Set(["ExitPlanMode"]);
+
+/** Whether a permission request asks to leave plan mode and start working. */
+export function isPendingPlanApproval(payload) {
+  const request = record(payload);
+  return typeof request?.toolName === "string" && PLAN_APPROVAL_TOOLS.has(request.toolName);
 }
 
 /** Project provider-normalized questions at each presentation boundary. The

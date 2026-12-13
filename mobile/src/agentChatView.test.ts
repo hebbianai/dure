@@ -6,6 +6,7 @@ import {
   renderAgentChatScreen,
 } from "./agentChatView";
 import { t } from "./i18n";
+import { NEW_CARD_HOLD_MS } from "./requestPress";
 import type { AgentChatActionAnswer, AgentChatTimeline, AgentChatTimelineAnswer, WatchNotice } from "./ipc";
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
@@ -208,7 +209,7 @@ describe("the chat of a chat-owned agent", () => {
     expect(options.act).toHaveBeenCalledWith({ kind: "interrupt", actionId: "press-1", turnId: "turn-7" });
   });
 
-  it("approves or denies a permission request by the tool's name only", async () => {
+  it("denies a permission request it knows by name only, and says where it is allowed", async () => {
     const { container, options } = open({
       fetch: vi.fn(async () =>
         answer(timeline({ pending: [{ request_id: "request-1", kind: "permission", tool_name: "Bash", display_name: null }] })),
@@ -218,17 +219,56 @@ describe("the chat of a chat-owned agent", () => {
     await flush();
     const card = container.querySelector(".agent-chat__card");
     expect(card?.textContent).toContain(t("agentChat.permission.named", { tool: "Bash" }));
-    const allow = [...(card?.querySelectorAll("button") ?? [])].find(
-      (button) => button.textContent === t("agentChat.permission.allow"),
-    );
-    allow?.click();
+    expect(card?.textContent).toContain(t("agentChat.permission.hint"));
+    const buttons = [...(card?.querySelectorAll("button") ?? [])];
+    expect(buttons.map((button) => button.textContent)).toEqual([t("agentChat.permission.deny")]);
+    const [deny] = buttons;
+    deny?.click();
+    expect(options.act).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(deny?.disabled).toBe(false), { timeout: 2 * NEW_CARD_HOLD_MS });
+    deny?.click();
     await flush();
     expect(options.act).toHaveBeenCalledWith({
       kind: "answer",
       actionId: "press-1",
       requestId: "request-1",
-      answer: { kind: "permission", allow: true },
+      answer: { kind: "permission", allow: false },
     });
+  });
+
+  it("takes no press meant for the request that stood above", async () => {
+    vi.useFakeTimers();
+    try {
+      const request = (id: string) =>
+        ({ request_id: id, kind: "permission", tool_name: "Bash", display_name: null }) as const;
+      let pending = [request("request-1"), request("request-2")];
+      const { container, options } = open({
+        fetch: vi.fn(async () => answer(timeline({ pending }))),
+        act: vi.fn(async (): Promise<AgentChatActionAnswer> => {
+          pending = [request("request-2")];
+          return { state: "done" };
+        }),
+      });
+      await vi.advanceTimersByTimeAsync(NEW_CARD_HOLD_MS);
+      const press = () => {
+        const deny = [...container.querySelectorAll<HTMLButtonElement>(".agent-chat__card button")].find(
+          (button) => button.textContent === t("agentChat.permission.deny"),
+        );
+        deny?.dispatchEvent(new Event("pointerdown"));
+        deny?.dispatchEvent(new MouseEvent("click", { detail: 1 }));
+      };
+      press();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(container.querySelectorAll(".agent-chat__card")).toHaveLength(1);
+      press();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(options.act).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(NEW_CARD_HOLD_MS);
+      press();
+      expect(options.act).toHaveBeenLastCalledWith(expect.objectContaining({ requestId: "request-2" }));
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("answers a question once every question has an answer", async () => {
@@ -246,7 +286,7 @@ describe("the chat of a chat-owned agent", () => {
                     question: "Which database?",
                     options: [{ label: "SQLite" }, { label: "Postgres" }],
                     multi_select: false,
-                    allow_other: false,
+                    allow_other: true,
                     is_secret: false,
                   },
                 ],
@@ -265,9 +305,21 @@ describe("the chat of a chat-owned agent", () => {
     const option = [...container.querySelectorAll<HTMLButtonElement>(".agent-chat__option")].find(
       (button) => button.textContent === "Postgres",
     );
+    const other = container.querySelector<HTMLInputElement>(".agent-chat__other")!;
+    const type = (text: string) => {
+      other.value = text;
+      other.dispatchEvent(new Event("input"));
+    };
+    // The card is still new: it takes text, but no choice and no Submit.
+    option?.click();
+    expect(option?.getAttribute("aria-pressed")).toBe("false");
+    type("Mongo");
+    expect(submit?.disabled).toBe(true);
+    await vi.waitFor(() => expect(submit?.disabled).toBe(false), { timeout: 2 * NEW_CARD_HOLD_MS });
+    type("");
+    expect(submit?.disabled).toBe(true);
     option?.click();
     expect(option?.getAttribute("aria-pressed")).toBe("true");
-    expect(submit?.disabled).toBe(false);
     submit?.click();
     await flush();
     expect(options.act).toHaveBeenCalledWith({

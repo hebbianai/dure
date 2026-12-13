@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
+import { useStructuredTerminalPresentationPace } from "./useStructuredTerminalPresentationPace";
 import { useStructuredTerminalWriterRetirement } from "./useStructuredTerminalWriterRetirement";
 import {
 	useWorkspaceRuntimeActive,
@@ -9,7 +10,6 @@ import { observeStructuredPaneClose } from "@/lib/terminal/structuredPaneCloseLi
 import { managedLocalRuntimeLiveness } from "@/lib/terminal/hmuxManagedAttachConcurrency";
 import type { StructuredAgentRuntimeAttachmentFence } from "@/lib/agents/structuredAgentRuntimeProjection";
 import { hmux, type HmuxStructuredTerminalAccess } from "@/lib/ipc";
-import { createTerminalPresentationQueue } from "@/lib/terminal/presentation/terminalPresentationQueue";
 import {
 	type InstalledTerminalViewportFrame,
 	primeStructuredTerminalViewport,
@@ -218,13 +218,11 @@ export function useStructuredTerminalViewportTransport({
 		}
 		return { state: "reconnecting", sessionId: binding.sessionId };
 	}, [attachmentToken, attachmentKey, binding.sessionId, connectionFailed, failure]);
-	const [presentationQueue] = useState(() =>
-		createTerminalPresentationQueue<
-			StructuredTerminalAttachmentIdentity,
-			TerminalViewportFrameReplica<InstalledTerminalViewportFrame>
-		>({
-			readRole: () => presentationRoleRef.current,
-			isCurrent: (attachment) => isCurrentAttachment(attachment, true),
+	const { queue: presentationQueue, publishPace } =
+		useStructuredTerminalPresentationPace({
+			presentationRole,
+			attachedObserverRef,
+			isCurrentAttachment,
 			commit: (attachment, candidate) => {
 				lastGoodPresentationRef.current = {
 					attachmentKey: attachment.attachmentKey,
@@ -234,14 +232,10 @@ export function useStructuredTerminalViewportTransport({
 				presentedAttachmentTokenRef.current = attachment.attachmentToken;
 				setReplica(candidate);
 			},
-		}),
-	);
+		});
 	const cancelPendingPresentation = presentationQueue.cancel;
 	const commitPresentation = presentationQueue.commit;
 	const schedulePresentation = presentationQueue.schedule;
-	useEffect(() => {
-		presentationQueue.refreshRole();
-	}, [presentationQueue, presentationRole]);
 	const recoverAttachment = useStructuredTerminalRecoverAttachment({
 		isCurrentAttachment,
 		cancelPendingPresentation,
@@ -819,6 +813,7 @@ export function useStructuredTerminalViewportTransport({
 					setReplica(replicaRef.current);
 				}
 				onAttachedRef.current(observerId);
+				publishPace();
 				retireSettledWriter();
 				await runTerminalRecordDelivery({
 					read: () => attachedSurface.readRecord(),
@@ -868,6 +863,7 @@ export function useStructuredTerminalViewportTransport({
 		handleAttachFailure,
 		reportAttachmentFailure,
 		reportRecoverableFailure,
+		publishPace,
 		recoveryAdmission,
 		resolveFailureWithCompleteFrame,
 		retireSettledWriter,

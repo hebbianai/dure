@@ -727,7 +727,15 @@ describe("Pro conversation view", () => {
 	});
 
 	it("shows a pending approval with its command and answers it from the card", async () => {
-		const asking = (attentionId: string) =>
+		const answerOnceItStood = async (answer: "allow" | "deny") => {
+			const button = () =>
+				screen.getByRole("button", { name: t(`agents.chat.${answer}`) });
+			await waitFor(() =>
+				expect(button().getAttribute("aria-disabled")).toBeNull(),
+			);
+			fireEvent.click(button());
+		};
+		const asking = (attentionId: string, answerable = true) =>
 			act(() => {
 				useAgentAttention.setState({
 					displayStates: { [agent.id]: "blocked" },
@@ -746,7 +754,12 @@ describe("Pro conversation view", () => {
 							approvalRequest: {
 								toolName: "Bash",
 								summary: "cargo test -p dure",
-								choices: ["approve", "approve_always", "deny"],
+								...(answerable
+									? {
+											choices: ["approve", "deny"],
+											dialogName: "approve Bash: cargo test -p dure",
+										}
+									: { choices: [] }),
 							},
 							turnCompletedCount: "1",
 						},
@@ -767,9 +780,7 @@ describe("Pro conversation view", () => {
 			screen.getByText(t("agents.nativeChat.reason.approval")),
 		).toBeTruthy();
 
-		fireEvent.click(
-			screen.getByRole("button", { name: t("agents.chat.allowAlways") }),
-		);
+		await answerOnceItStood("deny");
 		const alert = await screen.findByRole("alert");
 		expect(alert.textContent).toContain(
 			t("agents.nativeChat.approval.error.changed"),
@@ -780,8 +791,34 @@ describe("Pro conversation view", () => {
 				expectedTerminalEpoch: "epoch-one",
 			}),
 			"attention-7",
-			"approve_always",
+			"deny",
 		);
+
+		// Once its dialog is not on the terminal, the card only leads there.
+		asking("attention-8", false);
+		await screen.findByText(t("agents.nativeChat.approval.inTerminal"));
+		// Said once: the composer neither repeats it nor offers the way again.
+		for (const repeated of [
+			"agents.nativeChat.reason.attention",
+			"agents.finalResponse.continueInTerminal",
+			"agents.chat.requestDetails",
+		]) {
+			expect(screen.queryByText(t(repeated))).toBeNull();
+		}
+		expect(screen.queryByRole("alert")).toBeNull();
+		expect(screen.getByText("cargo test -p dure")).toBeTruthy();
+		for (const name of ["deny", "allow", "allowAlways"]) {
+			expect(
+				screen.queryByRole("button", { name: t(`agents.chat.${name}`) }),
+			).toBeNull();
+		}
+		fireEvent.click(
+			screen.getByRole("button", {
+				name: t("agents.nativeChat.approval.openTerminal"),
+			}),
+		);
+		await screen.findByRole("textbox", { name: "Native prompt" });
+		showConversation();
 
 		// The next approval is answered and leaves the chat once it landed.
 		mocks.answer.mockResolvedValueOnce({
@@ -790,9 +827,7 @@ describe("Pro conversation view", () => {
 		});
 		asking("attention-9");
 		await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
-		fireEvent.click(
-			screen.getByRole("button", { name: t("agents.chat.allow") }),
-		);
+		await answerOnceItStood("allow");
 		await waitFor(() =>
 			expect(
 				screen.queryByText(

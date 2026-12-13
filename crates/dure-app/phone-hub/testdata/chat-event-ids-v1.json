@@ -1,0 +1,94 @@
+{
+  "chatEventIdsVersion": 1,
+  "about": "The event id of what a chat agent's state is due to tell (#1246 S3, PR 3), from the state as its backend's feed sends it (AgentActivityV1). The desktop and the backend's own watch must name it alike: a phone is told an event id once. Read by crates/dure-app/control-plane/src/phone_hub/chat_watch_tests.rs and src/lib/agents/chatEventIds.test.ts. desktopSessionId is the session id the desktop has for the agent.",
+  "cases": [
+    {
+      "name": "a permission request",
+      "desktopSessionId": "agent-1",
+      "activity": {
+        "agentId": "agent-1",
+        "interactionSessionId": "interaction-1",
+        "lifecycle": "running",
+        "activity": "waiting",
+        "attention": "approval_required",
+        "timelineEpoch": "timeline-1",
+        "turnCompletedSequence": "0",
+        "attentionId": "permission-1"
+      },
+      "eventId": "hmux:agent-1:interaction-1:timeline-1:attention:permission-1"
+    },
+    {
+      "name": "a question",
+      "desktopSessionId": "agent-1",
+      "activity": {
+        "agentId": "agent-1",
+        "interactionSessionId": "interaction-1",
+        "lifecycle": "running",
+        "activity": "waiting",
+        "attention": "input_required",
+        "timelineEpoch": "timeline-1",
+        "turnCompletedSequence": "0",
+        "attentionId": "question:2"
+      },
+      "eventId": "hmux:agent-1:interaction-1:timeline-1:attention:question:2"
+    },
+    {
+      "name": "a failed turn",
+      "desktopSessionId": "agent-1",
+      "activity": {
+        "agentId": "agent-1",
+        "interactionSessionId": "interaction-1",
+        "lifecycle": "running",
+        "activity": "waiting",
+        "attention": "error",
+        "timelineEpoch": "timeline-1",
+        "turnCompletedSequence": "0",
+        "attentionId": "item-9"
+      },
+      "eventId": "hmux:agent-1:interaction-1:timeline-1:attention:item-9"
+    },
+    {
+      "name": "a finished turn, by its row",
+      "desktopSessionId": "agent-1",
+      "activity": {
+        "agentId": "agent-1",
+        "interactionSessionId": "interaction-1",
+        "lifecycle": "running",
+        "activity": "waiting",
+        "attention": "none",
+        "timelineEpoch": "timeline-1",
+        "turnCompletedSequence": "57"
+      },
+      "eventId": "hmux:agent-1:interaction-1:timeline-1:turn:57"
+    },
+    {
+      "name": "an agent switched from a terminal keeps its old session id on the desktop",
+      "desktopSessionId": "managed_0123456789abcdef",
+      "activity": {
+        "agentId": "agent-2",
+        "interactionSessionId": "interaction-7",
+        "lifecycle": "running",
+        "activity": "waiting",
+        "attention": "approval_required",
+        "timelineEpoch": "timeline-3",
+        "turnCompletedSequence": "0",
+        "attentionId": "permission-4"
+      },
+      "eventId": "hmux:agent-2:interaction-7:timeline-3:attention:permission-4"
+    },
+    {
+      "name": "nothing to tell",
+      "desktopSessionId": "agent-1",
+      "activity": {
+        "agentId": "agent-1",
+        "interactionSessionId": "interaction-1",
+        "lifecycle": "running",
+        "activity": "working",
+        "attention": "none",
+        "timelineEpoch": "timeline-1",
+        "turnCompletedSequence": "0"
+      },
+      "eventId": null
+    }
+  ]
+}

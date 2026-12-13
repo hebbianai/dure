@@ -233,6 +233,41 @@ pub(crate) async fn possible_chat_agents(
     rows.into_iter().map(agent_from_row).collect()
 }
 
+/// What names one row of a timeline.
+#[derive(Clone, Copy, Debug)]
+pub enum AgentTimelineRowKey<'a> {
+    Sequence(i64),
+    Item(&'a str),
+}
+
+pub(crate) async fn row_time(
+    pool: &SqlitePool,
+    interaction_session_id: &AgentInteractionSessionIdV1,
+    timeline_epoch: &AgentTimelineEpochV1,
+    row: AgentTimelineRowKey<'_>,
+) -> Result<Option<i64>, DomainStoreErrorV1> {
+    let (sequence, item_id) = match row {
+        AgentTimelineRowKey::Sequence(sequence) => (Some(sequence), None),
+        AgentTimelineRowKey::Item(item_id) => (None, Some(item_id)),
+    };
+    sqlx::query_scalar(
+        r#"
+        SELECT created_at_ms
+        FROM agent_timeline_rows
+        WHERE interaction_session_id = ?1
+          AND timeline_epoch = ?2
+          AND (sequence = ?3 OR item_id = ?4)
+        "#,
+    )
+    .bind(interaction_session_id.as_str())
+    .bind(timeline_epoch.as_str())
+    .bind(sequence)
+    .bind(item_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|error| map_sqlx("read_agent_timeline_row_time", error))
+}
+
 /// Reads backwards from the newest row of the current timeline, so it costs
 /// the rows since the last finished turn.
 pub(crate) async fn latest_turn_completed(

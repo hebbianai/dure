@@ -164,7 +164,7 @@ export function episodeNotificationBody(kind: AttentionEpisodeKind): string {
 
 /**
  * The approval a phone alert may answer with Allow once and Deny: the Host's
- * pending request, by its identity, when it offers both answers. Anything
+ * pending request, by its identity, when both can be given now. Anything
  * else is answered where the person can read it.
  */
 function alertApproval(

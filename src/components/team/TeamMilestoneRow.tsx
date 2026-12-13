@@ -54,7 +54,8 @@ export function TeamMilestoneRow({ milestone }: { milestone: TeamMilestone }) {
 		>
 			<Glyph aria-hidden="true" className={cn("size-3.5 justify-self-center", TONES[shown.tone])} />
 			<span className="flex min-w-0 items-center gap-1.5">
-				<span className="shrink-0">
+				{/* Room for the time stays, whatever the words. */}
+				<span className="max-w-[calc(100%-4.5rem)] shrink-0 wrap-anywhere">
 					<span className="font-medium text-foreground/80">
 						{principalName(snapshot.directory, milestone.agent)}
 					</span>{" "}
@@ -64,7 +65,7 @@ export function TeamMilestoneRow({ milestone }: { milestone: TeamMilestone }) {
 					{shown.failureKey && <> · {t(shown.failureKey)}</>}
 				</span>
 				{shown.url && (
-					<TeamExternalLink href={shown.url} className="min-w-0 no-underline">
+					<TeamExternalLink href={shown.url} className="min-w-0 shrink no-underline">
 						<span className="truncate">{shown.url.replace(/^https:\/\/[^/]+\//, "")}</span>
 					</TeamExternalLink>
 				)}
