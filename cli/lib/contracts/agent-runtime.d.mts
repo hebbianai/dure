@@ -191,6 +191,10 @@ export function agentRuntimeChatBinding(
   readonly runtime: Record<string, unknown>;
 }) | undefined;
 
+export function agentRuntimeTerminalSession(
+  value: unknown,
+): { readonly sessionId: string; readonly workspaceId: string } | undefined;
+
 export function agentRuntimeSourceUnavailableReason(value: unknown): string;
 export function agentConversationResumeArgs(
   conversationId: unknown,

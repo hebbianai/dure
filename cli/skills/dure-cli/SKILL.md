@@ -16,7 +16,8 @@ driving and waiting on a session. Parse `--json` — `dure.sessions/v1`,
 
 - **Agent name** (`worker`, or `project/worker` when ambiguous) — `read`,
   `send`, `send-keys`, `wait`, `logs`, `enter`, `stop`. Resolved through the client
-  registry, so only for an agent a client has seen. A name agents in several
+  registry, so only for an agent a client has seen; `send` also finds a Run's
+  name on its backend when no client lists it. A name agents in several
   projects share selects your own project's agent (not for `stop`); a name
   that still matches several is refused with exit 1 and nothing is sent.
 - **Agent id** (`agent-…`) — every command that takes an Agent name also takes
@@ -316,7 +317,8 @@ restart for continues that operation. Then use `open` to place the recovered
 Run. On an SSH backend, wake, restart and Chat recover run from the client; a
 native rehost runs on the backend's host.
 For headless input/output, use the Session/workspace pair from `show` with
-`read`, local `send`, and `send-keys`; an Agent name requires client registration. Direct Session
+`read`, local `send`, and `send-keys`; an Agent name requires client registration, except
+that `send` also finds it in the backend's Run records. Direct Session
 input verifies the current Host generation without requiring an app registry.
 It does not support `--backend`, `--window-label`, or broker idempotency keys.
 For a lookup failure, check the selected channel with `dure diagnostics --json`.
@@ -364,10 +366,11 @@ agent such as Codex draws nothing while its pane is very short, so a blank read
 is not proof that it is idle.
 
 A `send` receipt proves bytes reached the PTY, not that the provider accepted
-them; a chat receipt (sent, steered or queued) is the conversation's own. A Chat
+them; a chat receipt (sent, steered or queued) is the conversation's own. An
 agent the app does not list, such as one on a backend without the app, takes
-`dure send AGENT_ID` (or its chat runtime's Session) through its conversation,
-never through a terminal. `--no-enter` differs by surface: structured chat leaves an unsubmitted
+`dure send NAME` or `dure send AGENT_ID` from its backend's records: a terminal
+agent in the Session it runs in now, a Chat agent (also by its chat runtime's
+Session) through its conversation, never through a terminal. `--no-enter` differs by surface: structured chat leaves an unsubmitted
 draft for a human to Send, while a native PTY agent gets the bytes at once — so
 there a following `read` should change, and an unchanged screen means the send
 did not land. `send-keys` needs a local managed terminal, not SSH or chat.

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { collectAgentRuntimeCommand } from "./agent-runtime-command.mjs";
 import { agentDisplayName, agentMayRunOn, agentSelector, matchingAgents } from "./client-registry.mjs";
+import { callerClaim } from "./contracts/caller-agent-environment.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
 
@@ -64,21 +65,52 @@ async function launchedRunMatches(matches, runtime) {
   return launched.length ? launched : matches;
 }
 
-/** Exact IDs win over name collisions. A partial page cannot establish
- * uniqueness, so each candidate carries its exact `retry(agentId)` command.
- * Returns `{ run: undefined }` when no Run record matches. */
-export async function selectRunRecord({ page, selector, retry, backend, requestBackend }) {
+/** Exact IDs win over name collisions. `narrow(runs)`, when given, picks
+ * among the Runs a name selects on a complete page; it may label each with
+ * its runtime `state`. A partial page cannot establish uniqueness, so each
+ * candidate carries its exact `retry(agentId)` command. Returns
+ * `{ run: undefined }` when no Run record matches. */
+export async function selectRunRecord({ page, selector, retry, backend, requestBackend, narrow }) {
   const exact = page.runs.filter((entry) => entry.agentId === selector || entry.operationId === selector);
-  const matches = exact.length ? exact : page.runs.length > 1 && page.nextCursor === null
+  let matches = exact.length ? exact : page.runs.length > 1 && page.nextCursor === null
     ? await launchedRunMatches(page.runs, { backend, requestBackend }) : page.runs;
+  if (!exact.length && matches.length > 1 && page.nextCursor === null && narrow) matches = await narrow(matches);
   if (matches.length > 1 || (matches.length === 1 && page.nextCursor !== null)) {
     return { error: { code: "run_selector_ambiguous",
       message: `${page.nextCursor === null ? matches.length : "More than " + matches.length} Runs match ${selector}. Retry with one of them:`,
       candidates: matches.map((entry) => ({ agentId: entry.agentId, name: entry.name, projectId: entry.projectId,
         providerId: entry.providerId, operationId: entry.operationId, launchState: entry.launchState,
-        retry: retry(entry.agentId) })) } };
+        ...(entry.state ? { state: entry.state } : {}), retry: retry(entry.agentId) })) } };
   }
   return { run: matches[0] };
+}
+
+/** Runtime states of an Agent that exists now; a closed or never-started
+ * Agent is gone from the app's Agent list. */
+const LIVE_STATES = new Set(["stable", "transitioning"]);
+
+/** A `narrow` (selectRunRecord) that picks among the Runs a name shares as
+ * the app's Agent list does: it holds only Agents that exist now, and a name
+ * several of them share selects the one in the caller's own project when
+ * exactly one there has it. Projects come from each Agent's runtime view,
+ * which follows a move; a Run record keeps the project it launched in. When
+ * no Agent with the name exists now, or too many share it to read, or one of
+ * their runtimes cannot be read (it may be the one meant), every Run stays a
+ * candidate, each labelled with its runtime state. */
+export function liveAgentsInCallerProject({ backend, requestBackend, environment }) {
+  const scope = { backend, requestBackend };
+  return async (runs) => {
+    if (runs.length > MAX_INSPECTED_CANDIDATES) return runs;
+    const observed = await Promise.all(runs.map(async (entry) => {
+      const { observation } = await inspectAgentRuntime(scope, entry.agentId);
+      return { entry: { ...entry, state: runtimeStateLabel(observation) }, observation };
+    }));
+    const live = observed.filter(({ observation }) => LIVE_STATES.has(observation?.state));
+    if (live.length === 0 || observed.some(({ observation }) => !observation)) return observed.map(({ entry }) => entry);
+    const projectId = live.length > 1 ? await callerProjectId({ ...scope, environment }) : null;
+    const own = live.filter(({ observation }) => projectId && observation.projectionContext?.project?.projectId === projectId);
+    return (own.length === 1 ? own : live).map(({ entry }) => entry);
+  };
 }
 
 /** A runtime label for choosing between candidates, not proof of liveness. */
@@ -132,8 +164,9 @@ function outsideWorkspace(selector, backend, workspaceId) {
  * list comes before the Runs that used its name earlier, because every
  * project reuses the same names. `retry(agentId)` is the command, as
  * arguments, that repeats the caller's request for one exact candidate. With
- * `workspaceId`, only an Agent in that workspace is selected. */
-export async function resolveRunAgent({ selector, retry, registry, backend, requestBackend, workspaceId }) {
+ * `workspaceId`, only an Agent in that workspace is selected. `narrow` picks
+ * among Runs that share a name (selectRunRecord). */
+export async function resolveRunAgent({ selector, retry, registry, backend, requestBackend, workspaceId, narrow }) {
   const projected = clientAgentCandidates(registry, selector, backend);
   // Only an ID or a Run name can select a record; a listed Agent has its ID.
   const recordSelector = projected.length === 1 ? projected[0].agentId : selector;
@@ -143,7 +176,7 @@ export async function resolveRunAgent({ selector, retry, registry, backend, requ
     const runs = listed.page.runs.filter((entry) => workspaceId === undefined || entry.workspaceId === workspaceId);
     if (runs.length === 0 && listed.page.runs.length > 0) return outsideWorkspace(selector, backend, workspaceId);
     const selection = await selectRunRecord({ page: { ...listed.page, runs }, selector: recordSelector, retry,
-      backend, requestBackend });
+      backend, requestBackend, narrow });
     if (selection.error) return { error: selection.error };
     if (selection.run) return { run: withSelector(registry, selection.run) };
   }
@@ -184,6 +217,24 @@ export async function sessionAgentIds({ sessionId, backend, requestBackend }) {
     throw Object.assign(new Error("The backend returned an invalid Session lookup."), { code: "runs_response_invalid" });
   }
   return response.result.agents.map((owner) => owner.agentId);
+}
+
+/** The project the Agent this process runs for is in now (callerClaim; a
+ * Session names the one Agent the backend binds to it), or null when there
+ * is none or the backend cannot say. */
+async function callerProjectId({ environment, backend, requestBackend }) {
+  const claim = callerClaim(environment);
+  if (!claim) return null;
+  try {
+    const owners = claim.agentId ? [claim.agentId]
+      : await sessionAgentIds({ sessionId: claim.session.sessionId, backend, requestBackend }) ?? [];
+    if (owners.length !== 1) return null;
+    const { observation } = await inspectAgentRuntime({ backend, requestBackend }, owners[0]);
+    const projectId = observation?.projectionContext?.project?.projectId;
+    return isDureDomainIdV1(projectId) ? projectId : null;
+  } catch {
+    return null;
+  }
 }
 
 async function sessionAgentCandidates({ selector, backend, requestBackend }) {
