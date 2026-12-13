@@ -222,6 +222,14 @@ impl SessionHost {
         Ok(replay.ingest_output(bytes)?)
     }
 
+    /// The runtime applies no more output for this provider epoch
+    /// (`TerminalReplay::stop_reading_output`).
+    pub fn stop_reading_output(&mut self) {
+        if let ProviderEpoch::Running { replay, .. } = &mut self.current {
+            replay.stop_reading_output();
+        }
+    }
+
     #[cfg(feature = "ghostty-core")]
     pub fn encode_structured_input(
         &mut self,
@@ -408,7 +416,8 @@ impl SessionHost {
             current.terminal_epoch == expected.terminal_epoch
                 && current.revision == expected.runtime_revision
                 && replay.current_output_seq() == expected.observed_through_output_seq
-                && replay.is_stop_boundary()
+                && (replay.is_stop_boundary()
+                    || (expected.ends_scheduled_work && replay.is_scheduled_work_stop_boundary()))
         }))
     }
 
@@ -1288,6 +1297,7 @@ mod tests {
             working_ttl_ms: None,
             expected_observation: None,
             background_work: false,
+            scheduled_only: false,
             startup_gate: None,
             turn_failure: None,
             resolved_startup_gate: None,

@@ -69,6 +69,7 @@ mod hub_run_record;
 mod installation_identity;
 mod interaction_wake;
 mod json_rpc_socket_client;
+mod listed_sign_ins;
 pub mod managed_claude_hook;
 pub mod managed_conversation_identity;
 #[cfg(test)]
@@ -88,6 +89,7 @@ mod orchestration_event_batch;
 mod orchestration_event_inspection;
 mod orchestration_invoke;
 mod orchestration_session_observation;
+mod orchestration_wake_inspection;
 mod owner_write_access;
 mod phone_hub;
 pub mod pi_connection_driver;
@@ -109,6 +111,7 @@ use provider_executable::resolve_provider_executable;
 mod provider_model_catalog;
 mod provider_permission;
 mod provider_timeline_journal;
+mod provider_turn_boundary;
 mod provider_turn_settings;
 mod pull_requests;
 mod request_execution;
@@ -117,12 +120,15 @@ mod schedule_runtime;
 mod workflow_graph;
 use orchestration_invoke::invoke_orchestration;
 mod service_lifecycle;
+mod session_chat_runtime;
 mod storage_api;
 mod storage_pressure;
 mod storage_warning;
 mod structured_provider_composition;
 mod structured_provider_runtime;
 mod team;
+#[cfg(test)]
+mod timeline_bridge_test_support;
 mod work_claim;
 mod workspace_git;
 
@@ -1966,10 +1972,12 @@ async fn list_sessions(state: &ServiceState, body: SessionsListBody) -> Result<V
     {
         return Err("hmux_session_payload_invalid".into());
     }
+    let mut sessions = catalog.sessions;
+    session_chat_runtime::attach(state, &mut sessions).await;
     let mut response = json!({
         "schemaVersion": 1,
         "complete": true,
-        "sessions": catalog.sessions,
+        "sessions": sessions,
     });
     if catalog.truncation.items {
         response["truncation"] = json!({
@@ -1994,7 +2002,7 @@ async fn show_session(state: &ServiceState, body: SessionsShowBody) -> Result<Va
     if let Some(workspace_id) = &body.workspace_id {
         arguments.extend(["--workspace".into(), workspace_id.clone()]);
     }
-    let session = query_hmux_sessions(&state.hmux_identity, &arguments).await?;
+    let mut session = query_hmux_sessions(&state.hmux_identity, &arguments).await?;
     if !session.is_object()
         || session["session_id"] != body.session_id
         || body
@@ -2004,6 +2012,7 @@ async fn show_session(state: &ServiceState, body: SessionsShowBody) -> Result<Va
     {
         return Err("dure_session_query_identity_mismatch".into());
     }
+    session_chat_runtime::attach(state, std::slice::from_mut(&mut session)).await;
     Ok(json!({ "schemaVersion": 1, "session": session }))
 }
 
@@ -3087,7 +3096,12 @@ async fn run_authority_error(
     if !matches!(error, DomainStoreErrorV1::IdentityConflict { .. }) {
         return orchestration_store_error(error);
     }
-    if state.structured_runtimes.hosts_session(session).await {
+    if state
+        .structured_runtimes
+        .hosted_binding(session)
+        .await
+        .is_some()
+    {
         return BackendDispatchError {
             code: ORCHESTRATION_INTERACTION_PROFILE_UNSUPPORTED.into(),
             message: "orchestration reaches an agent that runs a native CLI; this agent runs on its Chat runtime".into(),
@@ -4015,6 +4029,7 @@ async fn dispatch_authorized(
         "provider_launch_defaults.get"
         | "provider_launch_defaults.put"
         | "provider_credential_profile.register"
+        | "provider_credential_profile.select"
         | "provider_catalog.read" => {
             boxed_operation(|| provider_commands::dispatch(state, request)).await
         }

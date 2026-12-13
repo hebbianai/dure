@@ -40,6 +40,7 @@ jobs:
     permissions:
       actions: read
       contents: read
+      pull-requests: read
     uses: ./.github/workflows/hosted-macos-turn.yml
 
   build:
@@ -94,7 +95,7 @@ jobs:
       - name: Install the Ghostty VT proof toolchain
         run: rustup toolchain install 1.85.0 --profile minimal
       - name: Enable the pinned package manager
-        run: corepack enable
+        run: node scripts/ci-prepare-pnpm.mjs
       - name: Install the pinned sccache
         if: inputs.compile_cache == 'sccache'
         run: |

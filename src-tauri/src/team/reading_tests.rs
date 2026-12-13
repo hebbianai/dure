@@ -359,17 +359,66 @@ fn a_root_served_at_another_number_is_what_the_window_draws_the_replies_under() 
     ));
 }
 
+/// A window is told where the newest message is missing that the check let
+/// nothing of show. One past what a page holds is missing nowhere: it is
+/// still there to read.
 #[test]
-fn a_listing_that_changes_a_place_this_app_holds_is_a_conflict() {
+fn the_newest_message_left_out_is_named_by_its_number() {
+    let organization = Organization::new();
+    let general = conversation(ConversationKind::Channel);
+    let (host, client) = listed(&organization, &general);
+    let kept = &organization.member.kept;
+    let at = |seq, as_signed: bool| {
+        let mut message = signed(
+            &organization,
+            &general,
+            organization.head(),
+            seq,
+            "yes",
+            None,
+        );
+        if !as_signed {
+            message.body = "no".into();
+        }
+        message
+    };
+    let read = |hello, served: Vec<Message>, limit| {
+        host.then(opens(hello, messages_page(served)));
+        let read = client
+            .timeline(kept, &general.id, Range::Latest, limit)
+            .unwrap();
+        let checked = read.document.checked;
+        (checked.shown.len(), checked.dropped, checked.missing)
+    };
+    let served = vec![at(4, true), at(5, false), at(6, false), at(7, true)];
+    assert_eq!(read(3, served, 50), (2, 2, Some(6)));
+    assert_eq!(read(4, vec![at(4, true), at(7, true)], 1), (1, 1, None));
+}
+
+/// A host that lists the open channel as a private conversation does not make
+/// it one in the window: the person would write there what is meant for one.
+#[test]
+fn a_place_this_app_holds_is_listed_as_held_whatever_the_host_lists() {
     let organization = Organization::new();
     let general = conversation(ConversationKind::Channel);
     let (host, client) = listed(&organization, &general);
     let kept = &organization.member.kept;
     let mut now_a_dm = conversation(ConversationKind::Dm);
     now_a_dm.id = general.id.clone();
-    host.then(opens(3, listing(&[&now_a_dm])));
+    now_a_dm.last_seq = general.last_seq + 9;
+    let mut design = conversation(ConversationKind::Channel);
+    design.id = ResourceId::new("design").unwrap();
+    host.then(opens(3, listing(&[&now_a_dm, &design])));
     let read = client.conversations(kept, None, 50).unwrap().document;
-    assert!(read.conflict);
+    assert_eq!(read.conflicting, [told_as(&now_a_dm)]);
+    // How far its messages go is the host's to say of any conversation: what
+    // is marked read there reaches the newest.
+    let as_held = Conversation {
+        last_seq: now_a_dm.last_seq,
+        ..general.clone()
+    };
+    let places: Vec<_> = read.items.iter().map(|item| &item.conversation).collect();
+    assert_eq!(places, [&as_held, &design]);
     // What it held stays.
     assert_eq!(
         client.kept_conversation(kept, &general.id).unwrap().kind,
@@ -447,6 +496,14 @@ fn a_watch_page_shows_its_checked_messages_and_its_other_events_in_order() {
         )
         .unwrap();
     assert_eq!(shown.dropped, 1);
+    assert_eq!(
+        shown.missing,
+        [Missing {
+            conversation: general.id.clone(),
+            thread: None,
+            seq: 7,
+        }]
+    );
     assert!(matches!(
         shown.events.as_slice(),
         [

@@ -14,8 +14,14 @@ import type { TreeFold } from "@/lib/agents/relations/endedFold";
 import type { SpacesViewOptions } from "@/lib/spaces/spacesViewOptions";
 import iconList from "./assets/icon-list.svg";
 import { loadHomeViewOptions } from "./homeViewPreferences";
-import { projectHome, type FinishedCard, type HomeRow, type NeedsYouCard } from "./homeProjection";
-import { renderHomeSessionRow } from "./homeSessionRow";
+import {
+  projectHome,
+  silentComputers,
+  type FinishedCard,
+  type HomeRow,
+  type NeedsYouCard,
+} from "./homeProjection";
+import { renderHomeSessionRow, renderSilentComputerNotice } from "./homeSessionRow";
 import { renderHomeViewMenu, type HomeMenuSection } from "./homeViewMenu";
 import { renderNeedsYou } from "./homeNeedsYou";
 import { renderRecentlyFinished } from "./homeFinished";
@@ -78,6 +84,8 @@ export interface CensusActions {
   readonly changeView?: (value: SpacesViewOptions) => void;
   readonly viewMenu?: (section: HomeMenuSection | undefined) => void;
   readonly open: (source: UnifiedSource) => void;
+  /** Opens the agent on its terminal, also when it would open on its chat. */
+  readonly openTerminal?: (source: UnifiedSource) => void;
   readonly selectDesktop: (label: string) => void;
   readonly pair: () => void;
   readonly settings: () => void;
@@ -244,6 +252,10 @@ export function renderHomeScreen(model: CensusModel, actions: CensusActions): HT
   // cut, and the foot fades while there is more (`fadeWhileScrollable`).
   fadeWhileScrollable(body, { start: "scroll-fade--start", end: "scroll-fade--end" }, "y");
   body.append(pullStrip(model, actions));
+  // Under the tabs, above the tab's agents, folds included: a computer that
+  // sends no agent's state is said once here, and its rows keep their mark.
+  const tabRows = selected ? [...selected.rows, ...selected.folds.flatMap((fold) => fold.rows)] : [];
+  for (const computer of silentComputers(tabRows)) body.append(renderSilentComputerNotice(computer, "p"));
   // Above the groups and outside them: a wait in another Space, or behind a
   // filter, still waits, so the section reads every row (`needsYou`).
   const waiting = renderNeedsYou(projected.needsYou, model.approvalAnswers ?? {}, actions);

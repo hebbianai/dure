@@ -900,6 +900,55 @@ async fn a_turn_after_the_answer_supersedes_the_continuation_uses_real_hmux() {
     }
 }
 
+/// A person who typed right after the switch continued the conversation, even
+/// when their turn ends while the runtime could still be starting. A turn
+/// nobody saw begin is the provider's own, and the continuation still goes out.
+#[tokio::test]
+#[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-native-account-recovery"]
+async fn a_turn_seen_running_after_a_move_supersedes_the_continuation_uses_real_hmux() {
+    for (key, seen, prompts) in [("native-typed", true, 0), ("native-own-turn", false, 1)] {
+        let recovery = native_recovery(key).await;
+        let NativeRecovery {
+            hmux,
+            state,
+            agent_id,
+            source,
+            ..
+        } = &recovery;
+        state_reporter::report_turn_failure(hmux, source, Some(AgentTurnFailure::RateLimit));
+        assert!(advance(state, agent_id).await);
+        let target = current_generation(state, agent_id).await;
+        let report = |activity, completed| {
+            state_reporter::report_conversation(
+                hmux,
+                &target,
+                activity,
+                AgentRuntimeAttention::None,
+                completed,
+                Some(CONVERSATION),
+            );
+        };
+        report(AgentRuntimeActivity::Working, false);
+        if seen {
+            assert!(advance(state, agent_id).await, "{key}");
+        }
+        report(AgentRuntimeActivity::Waiting, true);
+        advance(state, agent_id).await;
+        assert_eq!(recovery.prompts.requests().len(), prompts, "{key}");
+        assert_eq!(recovery_rows(state, agent_id).await, 0, "{key}");
+        agent_runtime_close_apply::apply(
+            state,
+            &format!("close-{key}-fixture"),
+            agent_runtime_close_apply::AgentRuntimeStopBodyV1 {
+                schema_version: 1,
+                agent_id: agent_id.clone(),
+            },
+        )
+        .await
+        .unwrap();
+    }
+}
+
 async fn a_person_who_resumed_first_supersedes_the_attempt() {
     let NativeRecovery {
         hmux,
@@ -1347,6 +1396,92 @@ async fn native_preserve_switch_admits_a_settled_turn_failure_uses_real_hmux() {
     agent_runtime_close_apply::apply(
         &state,
         "close-failed-turn-fixture",
+        agent_runtime_close_apply::AgentRuntimeStopBodyV1 {
+            schema_version: 1,
+            agent_id,
+        },
+    )
+    .await
+    .unwrap();
+}
+
+/// A provider that only holds prompts scheduled to run later is switched on
+/// request, and the new session's first argument after its conversation says
+/// to check them. While anything runs, the same switch is refused.
+#[tokio::test]
+#[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-native-account-recovery"]
+async fn native_preserve_switch_goes_ahead_over_scheduled_prompts_uses_real_hmux() {
+    let (root, mut state, _, _) = fixture(Vec::new()).await;
+    let arguments = root.path().join("provider-arguments");
+    write_fixture_executable(
+        root.path().join("codex-fixture"),
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{0}.new'\nmv '{0}.new' '{0}'\nexec sleep 60\n",
+            arguments.display()
+        ),
+    );
+    let hmux = RealHmux::install(root, &mut state);
+    let agent_id = AgentIdV1::new("scheduled-native-agent").unwrap();
+    let source = launch(&state, &hmux, "scheduled-native-source").await;
+    bind_source(&state, &agent_id, &source).await;
+    let body = agent_runtime_transition_apply::AgentRuntimeTransitionApplyBodyV1 {
+        schema_version: 1,
+        agent_id: agent_id.clone(),
+        target_interaction_profile: AgentInteractionProfileV1::NativeCli,
+        expected_source_revision: Some(1),
+        expected_operation_id: None,
+        source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
+        target_execution_profile: None,
+        target_launch_selection: Some(dure_app::AgentRuntimeLaunchSelectionV1 {
+            model: Some(dure_app::AgentSpawnModelSelectionV1::parse("gpt-6-astra").unwrap()),
+            effort: None,
+            permission_mode: None,
+        }),
+    };
+    state_reporter::report_conversation(
+        &hmux,
+        &source,
+        AgentRuntimeActivity::Working,
+        AgentRuntimeAttention::None,
+        false,
+        Some(CONVERSATION),
+    );
+    state_reporter::report_background_work(&hmux, &source, AgentRuntimeActivity::Waiting);
+    let error = agent_runtime_transition_apply::apply(&state, "running-work-switch", body.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "agent_runtime_source_busy", "{error:?}");
+    assert_eq!(hmux.requests().len(), 1);
+
+    state_reporter::report_only_scheduled_work(&hmux, &source);
+    let original = hmux.session(&source);
+    let receipt = agent_runtime_transition_apply::apply(&state, "scheduled-work-switch", body)
+        .await
+        .unwrap();
+    let receipt = serde_json::to_value(&receipt).unwrap();
+    assert_eq!(receipt["selectionRevision"], 2, "{receipt}");
+    assert_eq!(receipt["providerConversationRef"], CONVERSATION);
+    assert_eq!(receipt["scheduledBeforeRestart"], json!([]), "{receipt}");
+    RealHmux::assert_exited(&original).await;
+    assert_eq!(hmux.requests().len(), 2);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let launched = loop {
+        let launched = fs::read_to_string(&arguments).unwrap_or_default();
+        if launched.contains("gpt-6-astra") || std::time::Instant::now() > deadline {
+            break launched;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    };
+    assert!(launched.contains(CONVERSATION), "{launched}");
+    assert!(
+        launched
+            .trim_end()
+            .ends_with("set it again if you still need it."),
+        "{launched}"
+    );
+    agent_runtime_close_apply::apply(
+        &state,
+        "close-scheduled-fixture",
         agent_runtime_close_apply::AgentRuntimeStopBodyV1 {
             schema_version: 1,
             agent_id,

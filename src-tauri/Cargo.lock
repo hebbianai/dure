@@ -1411,7 +1411,7 @@ checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
 
 [[package]]
 name = "dure"
-version = "0.2.114"
+version = "0.2.120"
 dependencies = [
  "base64 0.23.1",
  "block2",
@@ -1445,6 +1445,7 @@ dependencies = [
  "libc",
  "mac-notification-sys",
  "memchr",
+ "nix 0.31.3",
  "objc2",
  "objc2-app-kit",
  "objc2-foundation",
@@ -1481,6 +1482,7 @@ dependencies = [
  "toml 1.2.3+spec-1.1.0",
  "unicode-normalization",
  "unicode-security",
+ "webkit2gtk",
  "windows 0.62.2",
  "zeroize",
 ]
@@ -1586,6 +1588,7 @@ dependencies = [
  "dure-provider-profile",
  "fs2",
  "getrandom 0.4.3",
+ "hebbian-bounded-process",
  "hmux-client",
  "hmux-runtime-contract",
  "hmux-session-protocol",
@@ -2632,7 +2635,7 @@ dependencies = [
 
 [[package]]
 name = "hmux-client"
-version = "0.2.114"
+version = "0.2.120"
 dependencies = [
  "dirs",
  "fs2",
@@ -2653,7 +2656,7 @@ dependencies = [
 
 [[package]]
 name = "hmux-host"
-version = "0.2.114"
+version = "0.2.120"
 dependencies = [
  "fs2",
  "hmux-local-platform",
@@ -2666,7 +2669,7 @@ dependencies = [
 
 [[package]]
 name = "hmux-local-platform"
-version = "0.2.114"
+version = "0.2.120"
 dependencies = [
  "hmux-session-protocol",
  "libc",
@@ -2675,7 +2678,7 @@ dependencies = [
 
 [[package]]
 name = "hmux-runtime-contract"
-version = "0.2.114"
+version = "0.2.120"
 dependencies = [
  "hmux-session-protocol",
  "serde",
@@ -2684,7 +2687,7 @@ dependencies = [
 
 [[package]]
 name = "hmux-session-protocol"
-version = "0.2.114"
+version = "0.2.120"
 dependencies = [
  "base64 0.23.1",
  "hebbian-agent-provider",
@@ -2694,8 +2697,9 @@ dependencies = [
 
 [[package]]
 name = "hmux-ssh-transport"
-version = "0.2.114"
+version = "0.2.120"
 dependencies = [
+ "base64 0.23.1",
  "hmux-client",
  "hmux-runtime-contract",
  "hmux-session-protocol",
@@ -2703,6 +2707,8 @@ dependencies = [
  "russh",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
  "tokio",
 ]
 
@@ -3662,6 +3668,7 @@ dependencies = [
  "cfg-if",
  "cfg_aliases 0.2.2",
  "libc",
+ "memoffset",
 ]
 
 [[package]]
@@ -6665,7 +6672,7 @@ dependencies = [
 
 [[package]]
 name = "terminal-state-protocol"
-version = "0.2.114"
+version = "0.2.120"
 dependencies = [
  "prost",
 ]

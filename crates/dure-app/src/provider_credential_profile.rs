@@ -4,14 +4,19 @@
 //! profile directory locator and filesystem identity remain private to the
 //! backend that launches the provider process.
 
+use std::collections::BTreeMap;
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{AgentExecutionProfileV1, DomainStoreErrorV1, DomainStoreFuture, ProviderIdV1};
+use crate::{
+    AgentExecutionProfileV1, DomainStoreErrorV1, DomainStoreFuture, ProviderIdV1,
+    is_app_channel_name_v1,
+};
 
 pub const PROVIDER_CREDENTIAL_PROFILE_SCHEMA_VERSION_V1: u16 = 1;
 const MAX_PROFILE_DIRECTORY_NAME_BYTES: usize = 255;
+const MAX_SELECTED_PROVIDERS: usize = 64;
 
 const CODEX_STATE_ROOTS: &[&str] = &["CODEX_HOME", "CODEX_SQLITE_HOME"];
 const CODEX_SELECTED_ENVIRONMENT_REMOVALS: &[&str] = &[
@@ -171,6 +176,62 @@ impl ProviderCredentialProfileV1 {
         }
         .validate()
     }
+
+    /// Whether an Agent on `login` runs on this account: by its account ID,
+    /// or by another ID registered for the same login. The provider's own
+    /// login is never a registered account.
+    #[must_use]
+    pub fn is_login(&self, login: &AgentExecutionProfileV1) -> bool {
+        match login {
+            AgentExecutionProfileV1::CredentialReference {
+                reference_id,
+                credential_generation,
+            } => {
+                reference_id == &self.reference_id
+                    || credential_generation.as_ref() == Some(&self.credential_generation)
+            }
+            AgentExecutionProfileV1::ProviderDefault => false,
+        }
+    }
+}
+
+/// The accounts one desktop app's new Runs use, by provider, as that app
+/// publishes them: references only. A provider without one uses its default
+/// login. Apps of different channels share a backend but not their accounts,
+/// so each channel has its own selection.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AppSelectedAccountsV1 {
+    pub schema_version: u16,
+    pub app_channel: String,
+    pub accounts: BTreeMap<ProviderIdV1, String>,
+}
+
+impl AppSelectedAccountsV1 {
+    pub fn validate(&self) -> Result<(), DomainStoreErrorV1> {
+        validate_schema(self.schema_version)?;
+        if !is_app_channel_name_v1(&self.app_channel) {
+            return invalid("appChannel", "must be one app channel name");
+        }
+        if self.accounts.len() > MAX_SELECTED_PROVIDERS {
+            return invalid("accounts", "contains too many providers");
+        }
+        self.accounts.values().try_for_each(|reference_id| {
+            AgentExecutionProfileV1::CredentialReference {
+                reference_id: reference_id.clone(),
+                credential_generation: None,
+            }
+            .validate()
+        })
+    }
+}
+
+/// The account one app channel selected for one provider.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppSelectedAccountV1 {
+    pub app_channel: String,
+    pub reference_id: String,
 }
 
 /// Private durable registration used only inside the backend.

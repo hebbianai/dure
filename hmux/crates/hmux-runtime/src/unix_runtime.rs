@@ -158,7 +158,7 @@ use hmux_runtime_contract::{
 use host::{
     HOST_PACKET_SCHEMA, HostLaunchPacket, HostSpawnFailure,
     INTERNAL_HOST_SUBCOMMAND, READY_POLL, READY_TIMEOUT, fault_inject_host_spawn_before_start_for_test,
-    inject_managed_create_fault, spawn_host_after_preflight,
+    inject_managed_create_fault, pending_host_is_gone, spawn_host_after_preflight,
 };
 use host_resource_budget::{
     ConnectionClass, ConnectionPermit, ConnectionRejection, HostResourceBudget, HostResourceLimits,
@@ -383,6 +383,7 @@ fn managed_host_capabilities() -> Vec<String> {
         MANAGED_PROVIDER_QUIESCENT_STOP_CAPABILITY,
         MANAGED_PROVIDER_SEMANTIC_QUIESCENT_STOP_CAPABILITY,
         hmux_host::local_protocol::MANAGED_PROVIDER_SETTLED_ERROR_STOP_CAPABILITY,
+        hmux_host::local_protocol::MANAGED_PROVIDER_SCHEDULED_WORK_STOP_CAPABILITY,
         hmux_host::local_protocol::AGENT_RUNTIME_SIGN_IN_GATE_CAPABILITY,
         hmux_host::local_protocol::SEMANTIC_IDLE_OBSERVATION_CAPABILITY,
         MANAGED_PROVIDER_CONVERSATION_FENCED_STOP_CAPABILITY,
@@ -911,7 +912,7 @@ fn reusable_managed_session(
                 return Ok(false);
             }
             let deadline = Instant::now() + READY_TIMEOUT;
-            while Instant::now() < deadline {
+            while Instant::now() < deadline && !pending_host_is_gone(&common.host_process) {
                 thread::sleep(READY_POLL);
                 if let Ok(found) =
                     root.find_current_manifest_by_session(
@@ -6508,6 +6509,7 @@ mod tests {
             turn_completed_count: 0,
             program_status: None,
             background_work: false,
+            scheduled_only: false,
             held_prompts: None,
             turn_failure: None,
             startup_gate: None,
@@ -6560,6 +6562,7 @@ mod tests {
                 turn_completed_count: 0,
                 program_status: None,
                 background_work: false,
+                scheduled_only: false,
                 held_prompts: None,
                 turn_failure: None,
                 startup_gate: None,

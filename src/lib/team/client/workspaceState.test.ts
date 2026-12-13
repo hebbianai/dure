@@ -161,7 +161,7 @@ describe("applyWatched", () => {
 		const state = applyWatched(workspace(), watched([reply]));
 		expect(seqs(state)).toEqual([1, 2]);
 		expect(state.timelines.get("c")?.messages[0].replies).toBe(1);
-		expect(followUps(state, [reply])).toEqual({ conversations: false, roots: [{ conversation: "c", seq: 1 }] });
+		expect(followUps(state, [reply])).toEqual({ conversations: false, people: false, roots: [{ conversation: "c", seq: 1 }] });
 		const thread = withAnswer(state, { answer: "messages", messages: [message(3, { threadRoot: 1 })], more: false }, { read: "thread", conversation: "c", root: 1, range: "latest" });
 		const again = applyWatched(thread, watched([reply]));
 		expect(again.threads.get(threadKey("c", 1))?.messages).toHaveLength(1);
@@ -215,6 +215,35 @@ describe("applyWatched", () => {
 		expect(whole.moreMembers.has("c")).toBe(false);
 		// Another answer to the members read changes nothing.
 		expect(withAnswer(paged, { answer: "granted", actions: [] }, asked)).toBe(paged);
+	});
+
+	it("adds a further page of members to the list it goes on from, naming nobody twice", () => {
+		const first = { read: "channel_members", conversation: "c" } as const;
+		const paged = withAnswer(workspace(), { answer: "channel_members", members: ["mina"], next: "mina" }, first);
+		// Someone of a later page entered before that page was read.
+		const entered = applyWatched(paged, watched([{ event: "entered", conversation: "c", principal: "ray" }]));
+		const page = { answer: "channel_members", members: ["ray", "theo"], next: "theo" } as const;
+		const more = withAnswer(entered, page, { ...first, after: "mina" });
+		expect(more.members.get("c")).toEqual(["mina", "ray", "theo"]);
+		expect(more.moreMembers.get("c")).toBe("theo");
+		const whole = withAnswer(more, { answer: "channel_members", members: ["zoe"] }, { ...first, after: "theo" });
+		expect(whole.members.get("c")).toEqual(["mina", "ray", "theo", "zoe"]);
+		expect(whole.moreMembers.has("c")).toBe(false);
+	});
+
+	it("passes over a further page the list no longer goes on from", () => {
+		const first = { read: "channel_members", conversation: "c" } as const;
+		const paged = withAnswer(workspace(), { answer: "channel_members", members: ["mina"], next: "mina" }, first);
+		const page = { answer: "channel_members", members: ["zoe"] } as const;
+		expect(withAnswer(paged, page, { ...first, after: "ray" })).toBe(paged);
+		const whole = withAnswer(workspace(), { answer: "channel_members", members: ["mina", "ray"] }, first);
+		expect(withAnswer(whole, page, { ...first, after: "mina" })).toBe(whole);
+	});
+
+	it("asks for the people again when who is in the organization changed, and changes nothing by itself", () => {
+		const held = workspace();
+		expect(replayEvents(held, [{ event: "members" }])).toBe(held);
+		expect(followUps(held, [{ event: "members" }, { event: "members" }])).toEqual({ conversations: false, people: true, roots: [] });
 	});
 
 	it("asks for the list again when the person enters or leaves, passes over what it does not know, and marks a gap stale", () => {
@@ -277,6 +306,83 @@ describe("applyWatched", () => {
 		const again = applyWatched(twice, watched([posted, { event: "purged", conversation: "c", through: 1 }]));
 		expect(again).toEqual(twice);
 		expect(again.listed.get("c")).toMatchObject({ unread: 1, mentions: 1 });
+	});
+});
+
+describe("who is in, where the host shows another member log", () => {
+	const people = (state: WorkspaceState, ids: string[], membershipConflict?: boolean) =>
+		withAnswer(
+			state,
+			{
+				answer: "people",
+				people: ids.map((id) => ({ kind: "person", id, name: id, handle: id })),
+				...(membershipConflict === undefined ? {} : { checked: { membershipConflict } }),
+			},
+			{ read: "people" },
+		);
+
+	it("keeps who it names, and says it until the log is read through without that", () => {
+		let state = people(workspace(), ["mina", "ray"], false);
+		state = people(state, [], true);
+		expect([...state.people.keys()]).toEqual(["mina", "ray"]);
+		expect(state.membershipConflict).toBe(true);
+		// A reading that stopped short shows neither.
+		state = people(state, ["mina"]);
+		expect(state.membershipConflict).toBe(true);
+		expect(people(state, ["mina"], false).membershipConflict).toBe(false);
+	});
+});
+
+describe("messages that could not be checked", () => {
+	const missing = (state: WorkspaceState) => state.timelines.get("c")?.missing;
+	const read = (state: WorkspaceState, range: "latest" | { before: number }, at?: number) =>
+		withAnswer(
+			state,
+			{ answer: "messages", messages: [message(5)], more: false, ...(at === undefined ? {} : { missing: at }) },
+			{ read: "timeline", conversation: "c", range },
+		);
+
+	it("are told by the newest one, until the newest page is read without any", () => {
+		const held = read(workspace(), "latest", 4);
+		expect(missing(held)).toBe(4);
+		expect(missing(read(held, { before: 5 }, 2))).toBe(4);
+		expect(missing(read(held, { before: 5 }))).toBe(4);
+		expect(missing(read(held, "latest"))).toBeUndefined();
+	});
+
+	it("are told by the watch only in the window they would have joined", () => {
+		const told = (state: WorkspaceState, thread?: number) =>
+			applyWatched(state, { gap: false, events: [], missing: [{ conversation: "c", seq: 9, ...(thread ? { thread } : {}) }] });
+		expect(missing(told(workspace()))).toBe(9);
+		const thread = withAnswer(
+			workspace(),
+			{ answer: "messages", messages: [], more: false },
+			{ read: "thread", conversation: "c", root: 1, range: "latest" },
+		);
+		// One that does not reach the newest message: a later read brings what
+		// is missing there, at its place.
+		const older = withAnswer(
+			workspace(),
+			{ answer: "messages", messages: [message(3)], more: true },
+			{ read: "timeline", conversation: "c", range: { after: 2 } },
+		);
+		expect(missing(told(older))).toBeUndefined();
+		// One before those held: what is above them is still to be read.
+		const before = read(workspace(), "latest");
+		expect(
+			missing(applyWatched(before, { gap: false, events: [], missing: [{ conversation: "c", seq: 4 }] })),
+		).toBeUndefined();
+		const inThread = told(thread, 1);
+		expect(inThread.threads.get(threadKey("c", 1))?.missing).toBe(9);
+		expect(missing(inThread)).toBeUndefined();
+	});
+
+	it("are gone once the host removed everything up to there", () => {
+		const held = read(workspace(), "latest", 4);
+		const purged = (through: number) =>
+			missing(applyWatched(held, watched([{ event: "purged", conversation: "c", through }])));
+		expect(purged(3)).toBe(4);
+		expect(purged(4)).toBeUndefined();
 	});
 });
 

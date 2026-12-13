@@ -10,7 +10,9 @@ import {
 	AgentChatVirtualTimeline,
 	type ChatTimelineContent,
 } from "@/components/agents/chat/AgentChatVirtualTimeline";
+import { ChatConversationSummary } from "@/components/agents/chat/ChatConversationSummary";
 import { ChatDisclosure } from "@/components/agents/chat/ChatDisclosure";
+import { ChatInboxWake } from "@/components/agents/chat/ChatInboxWake";
 import { ChatMessageFiles } from "@/components/agents/chat/ChatAttachments";
 import { ChatMessageImages } from "@/components/agents/chat/ChatMessageImages";
 import { ChatMarkdown } from "@/components/agents/chat/ChatMarkdown";
@@ -27,6 +29,7 @@ import {
 } from "@/components/agents/chat/ChatTurnFailureActions";
 import { ErrorText } from "@/components/ui/error-text";
 import { IconButton } from "@/components/ui/icon-button";
+import { TextShimmer } from "@/components/ui/text-shimmer";
 import { useWorkspaceRuntimeActive } from "@/components/workspace/WorkspaceRuntimeContext";
 import {
 	type DureSendHeader,
@@ -128,19 +131,23 @@ const QUIET_WORDS =
 	"opacity-60 transition-opacity duration-150 group-hover/bubble:opacity-100";
 
 /** A person's message. A queued one is the same shape, quieter, and says it
- * waits for the agent to take it up. The images it holds show as thumbnails
- * above its text, and the other files it references as chips under them
- * (`presentUserMessage`); the typed text keeps its exact whitespace. */
+ * waits for the agent to take it up; the first of a run of them says so for
+ * all, and the others only to a screen reader. The images it holds show as
+ * thumbnails above its text, and the other files it references as chips under
+ * them (`presentUserMessage`); the typed text keeps its exact whitespace. */
 function UserBubble({
 	markdown,
 	images,
 	dimmed = false,
 	queued = false,
+	followsQueued = false,
 }: {
 	markdown: string;
 	images?: readonly MessageImageV1[];
 	dimmed?: boolean;
 	queued?: boolean;
+	/** The message above it is queued too. */
+	followsQueued?: boolean;
 }) {
 	const { sent, message } = useMemo(() => {
 		const sent = splitDureSendHeader(markdown);
@@ -167,7 +174,13 @@ function UserBubble({
 			className={`group/bubble ml-auto w-fit max-w-[85%] break-words whitespace-pre-wrap transition-colors duration-150 ${shape} ${quiet ? quietFill : fill}`}
 		>
 			{queued && (
-				<span className="mb-1 block text-[0.85em] text-muted-foreground">
+				<span
+					className={
+						followsQueued
+							? "sr-only"
+							: "mb-1 block text-[0.85em] text-muted-foreground"
+					}
+				>
 					{t("agents.chat.queuedInput")}
 				</span>
 			)}
@@ -384,6 +397,22 @@ function TimelineRow({
 					</p>
 				</ChatDisclosure>
 			);
+		case "inbox_wake":
+			return (
+				<ChatInboxWake
+					agentId={body.agentId}
+					wake={body}
+					rowKey={projected.key}
+				/>
+			);
+		case "conversation_summary":
+			return (
+				<ChatConversationSummary
+					summary={body}
+					recordedAtMs={projected.timeline.item.createdAtMs}
+					rowKey={projected.key}
+				/>
+			);
 		case "queued_input":
 			// One whose text is known waits after the conversation
 			// (`splitWaitingInputs`); a Chat session's queue is the composer's.
@@ -501,9 +530,9 @@ function TimelineRow({
 }
 
 /** The transcript's vertical rhythm, the same on every surface that shows
- * one: the rows of a turn sit a row apart, and a turn, or a block outside
- * any turn, ends with the turn separation (`agentChatTimelineItems` says
- * which). */
+ * one: the rows of a turn, and a run of queued messages, sit a row apart, and
+ * a turn, or a block outside any turn, ends with the turn separation
+ * (`agentChatTimelineItems` says which). */
 const TRANSCRIPT_GAP = {
 	row: "pb-2 @2xl/chat:pb-2.5",
 	turn: "pb-chat-turn",
@@ -817,25 +846,31 @@ export const TranscriptContents = memo(function TranscriptContents({
 					{shimmerTurn &&
 						activeTurnRunningTool === null &&
 						!heldPrompts.has(shimmerTurn.clientMessageId) && (
-							<span className="chat-shimmer">{t("agents.chat.streaming")}</span>
+							<TextShimmer>{t("agents.chat.streaming")}</TextShimmer>
 						)}
 					{lastUserAtMs !== null && <LiveElapsed startedAtMs={lastUserAtMs} />}
 				</div>
 			),
 		});
 	}
-	for (const input of waiting) {
+	for (const [index, input] of waiting.entries()) {
+		const gap = index < waiting.length - 1 ? "row" : "turn";
 		items.push({
 			key: `waiting:${input.key}`,
 			content: (
-				<div className={`w-full ${TRANSCRIPT_GAP.turn}`}>
-					<UserBubble markdown={input.markdown} queued />
+				<div className={`w-full ${TRANSCRIPT_GAP[gap]}`}>
+					<UserBubble
+						markdown={input.markdown}
+						queued
+						followsQueued={index > 0}
+					/>
 				</div>
 			),
 		});
 	}
 	// Pending cards and the active indicator have stable keys after incoming
-	// messages. Advance the end marker so append following sees that growth.
+	// messages. Advance the end marker so the timeline, which follows its last
+	// row, sees that change.
 	items.push({
 		key: `end:${page.finalCursor.sequence}:${items.length}`,
 		content: null,

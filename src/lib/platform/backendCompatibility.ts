@@ -30,6 +30,10 @@ export const BACKEND_FEATURES = {
   hmuxRemoteManagedRehost: "hmux.remote-managed-rehost-v1",
   hmuxRemoteManagedStop: "hmux.remote-managed-stop-v1",
   sshCredentialOverlay: "ssh.credential-overlay-v1",
+  /** SSH connections follow a config alias's ProxyJump/ProxyCommand route. */
+  sshConfigAliasRoute: "ssh.config-alias-route-v1",
+  /** The parts of a refused host key, for the app to word. */
+  sshHostRefusal: "ssh.host-refusal-v1",
   remoteGitCheckoutHelper: "git.remote-checkout-helper-v1",
 } as const;
 

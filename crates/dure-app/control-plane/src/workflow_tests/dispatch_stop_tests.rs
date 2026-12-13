@@ -959,6 +959,7 @@ async fn dispatch_stop_cancels_an_admitted_replacement_before_stopping_the_sourc
             target_launch_selection: None,
             workspace_move: None,
             requested_at_ms: 120,
+            pending_scheduled_prompts: None,
         })
         .await
         .unwrap();
@@ -1048,6 +1049,7 @@ async fn dispatch_stop_terminalizes_a_source_stopped_transition_without_starting
             target_launch_selection: None,
             workspace_move: None,
             requested_at_ms: 120,
+            pending_scheduled_prompts: None,
         })
         .await
         .unwrap();
@@ -1202,6 +1204,7 @@ async fn dispatch_stop_closes_an_exact_repair_required_transition() {
             target_launch_selection: None,
             workspace_move: None,
             requested_at_ms: 120,
+            pending_scheduled_prompts: None,
         })
         .await
         .unwrap();
@@ -2233,10 +2236,9 @@ async fn restart_recovery_drives_the_authorized_parent_before_its_child_projecti
     let recovery = tokio::spawn(agent_runtime_recovery::run(Arc::clone(&reopened)));
     let observation_started = std::time::Instant::now();
     let mut last_parent = None;
-    // The deadline bounds a hang, not latency. Removing the owned checkout
-    // runs about 60 Git processes in one recovery pass; under parallel test
-    // load that took 2-4 s with no retry, while the window was 2 s (#257).
-    let recovered = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+    // Removing the owned checkout runs about 60 Git processes in one recovery
+    // pass; under parallel test load that took 2-4 s with no retry (#257).
+    let recovered = tokio::time::timeout(HANG_DEADLINE, async {
         loop {
             let stop = reopened
                 .store
@@ -2355,7 +2357,7 @@ async fn restart_recovery_finalizes_preserve_without_git_observation() {
     make_fixture_mutation_authority(&mut reopened);
     let reopened = Arc::new(reopened);
     let recovery = tokio::spawn(agent_runtime_recovery::run(Arc::clone(&reopened)));
-    let recovered = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+    let recovered = tokio::time::timeout(HANG_DEADLINE, async {
         loop {
             let stop = reopened
                 .store

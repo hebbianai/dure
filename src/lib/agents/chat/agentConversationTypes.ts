@@ -97,6 +97,26 @@ export type AgentTimelineItemBodyV1 =
 	  }
 	| { type: "goal_continuation"; objective: string; goalRevision: number }
 	| {
+			/** Dure's own prompt telling a terminal agent to read its inbox. The
+			 * client holds it: it comes from the provider transcript the rows
+			 * were read from, and who wrote what from the agent's backend. */
+			type: "inbox_wake";
+			agentId: string;
+			reference: string;
+			messages: number;
+	  }
+	| {
+			/** The provider compacted the conversation here, and this is the
+			 * summary the agent goes on from: empty when the provider recorded
+			 * none. `trigger` and `command` are its origin's
+			 * (`ConversationSummaryOriginV1`). The client holds it, like
+			 * `inbox_wake`. */
+			type: "conversation_summary";
+			markdown: string;
+			trigger?: "manual" | "auto";
+			command?: string;
+	  }
+	| {
 			type: "queued_input";
 			state: AgentQueuedTurnStateV1;
 			/** The queued text, where the client holds it: a terminal agent's

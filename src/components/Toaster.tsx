@@ -11,6 +11,7 @@ import {
   useLowDiskOffer,
 } from "@/components/scm/LowDiskSpaceNotice";
 import { useOnboardingPending } from "@/components/panels/useOnboardingPanelState";
+import { SshRefusalStepsDialog } from "@/components/ssh/SshRefusalStepsDialog";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { t } from "@/lib/i18n";
@@ -101,7 +102,8 @@ export function BriefToasts({
               // viewport: a pane's column is as wide as that pane, and 80vw
               // let a report grow past a narrow pane and be clipped on both
               // sides (owner report 2026-09-13).
-              "max-w-[min(100%,24rem)] animate-in duration-[160ms] ease-out fade-in slide-in-from-bottom-2",
+              // A command in a report stands on a line of its own.
+              "max-w-[min(100%,24rem)] whitespace-pre-line animate-in duration-[160ms] ease-out fade-in slide-in-from-bottom-2",
               // A failure stays until it is closed, so it takes the
               // pointer: the close control, and text one can select.
               failure && "pointer-events-auto select-text",
@@ -148,6 +150,7 @@ export function Toaster({ brief = true }: { brief?: boolean } = {}) {
   return (
     <>
       <RestartPreparationNotice />
+      <SshRefusalStepsDialog />
       {visibleNotice ? (
         <div
           aria-live="polite"

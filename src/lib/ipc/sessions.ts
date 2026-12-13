@@ -6,6 +6,11 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import {
+	type ShownConversation,
+	withReadableTitles,
+	withReadableTurns,
+} from "@/lib/agents/conversationTitle";
+import {
 	isManagedCreateChainStopReceiptV2,
 	type ManagedCreateReconcileIdentityV1,
 } from "@/lib/hmux/managed/managedCreateChainStopReceipt";
@@ -38,6 +43,7 @@ import {
 	type SshCommandSource,
 	sshCommandExecution,
 } from "@/lib/ssh/sshCommandExecution";
+import { sshConfigRoute } from "@/lib/ssh/sshConfigRegistration";
 import { sshHostSecretId } from "@/lib/ssh/sshCredentialClaim";
 import type { TrustedSshTargetV1 } from "@/lib/ssh/trustedSshTarget";
 import type {
@@ -94,6 +100,10 @@ export interface SshConnectOpts {
 	password?: string;
 	keyPath?: string;
 	hostKeyFingerprints?: readonly string[];
+	/** The SSH config alias whose route the connection follows. */
+	sshConfigAlias?: string;
+	/** The known_hosts name of the machine it led to when the Host was saved. */
+	knownHostsName?: string;
 	passphrase?: string;
 	/** 원격 hebbian-session 데몬 경로(있으면 지속). 없으면 생 셸. */
 	sessionBin?: string;
@@ -113,6 +123,7 @@ export function hostToOpts(h: SshHostConfig): SshConnectOpts {
 		secretId: sshHostSecretId(h),
 		password: h.password,
 		keyPath: h.keyPath,
+		...sshConfigRoute(h),
 	};
 }
 
@@ -122,14 +133,16 @@ export async function prepareTrustedSshTarget(
 ): Promise<TrustedSshTargetV1> {
 	const host = hosts.find((candidate) => candidate.id === hostId);
 	if (!host) throw new Error("trusted_ssh_host_not_registered");
-	const trust = await remoteHmuxKnownHostTrust(host.id, host.host, host.port);
+	const trust = await remoteHmuxKnownHostTrust(host);
 	return planRemoteHmuxCatalogTarget(hosts, host.id, trust);
 }
 
 export type { TrustedSshTargetV1 } from "@/lib/ssh/trustedSshTarget";
 
-export const listProviderConversationRecords = <T>() =>
-	invoke<T[]>("list_provider_conversations");
+export const listProviderConversationRecords = <T extends ShownConversation>() =>
+	invoke<T[]>("list_provider_conversations")
+		.then(withReadableTitles<T>)
+		.then(withReadableTurns<T>);
 
 export const getProviderConversationDetails = <T>(
 	provider: string,
@@ -153,10 +166,13 @@ export const getRemoteProviderConversationDetails = <T>(
 		conversationId,
 	});
 
-export const listRemoteProviderConversationRecords = <T>(
+export const listRemoteProviderConversationRecords = <T extends ShownConversation>(
 	hostId: string,
 	opts: SshConnectOpts,
-) => invoke<T[]>("list_remote_provider_conversations", { hostId, opts });
+) =>
+	invoke<T[]>("list_remote_provider_conversations", { hostId, opts })
+		.then(withReadableTitles<T>)
+		.then(withReadableTurns<T>);
 
 export const sshSecretSet = (id: string, value: string) =>
 	invoke<void>("ssh_secret_set", { id, value });
@@ -469,21 +485,38 @@ export async function remoteHmuxAbandonUnpresented(input: {
 	return requirePaneDepartureReceipt(receipt);
 }
 
+/** The keys a Host's endpoint must offer: those known_hosts holds under the
+ *  name OpenSSH looks the Host up by, through its SSH config alias when it
+ *  was registered from one. */
 export async function remoteHmuxKnownHostTrust(
-	hostId: string,
-	host: string,
-	port: number,
+	host: Pick<
+		SshHostConfig,
+		| "id"
+		| "host"
+		| "port"
+		| "user"
+		| "auth"
+		| "sshConfigAlias"
+		| "followsSshConfig"
+		| "knownHostsName"
+	>,
 ): Promise<RemoteHmuxHostTrustV1> {
 	if (!(await backendSupports(BACKEND_FEATURES.hmuxRemoteKnownHostTrust))) {
 		throw new Error("remote_hmux_known_host_trust_backend_unavailable");
 	}
 	const fingerprints = await invoke<unknown>(
 		"remote_hmux_known_host_fingerprints",
-		{ host, port },
+		{
+			host: host.host,
+			port: host.port,
+			user: host.user,
+			auth: host.auth,
+			...sshConfigRoute(host),
+		},
 	);
 	const trust = {
 		schemaVersion: 1,
-		hostId,
+		hostId: host.id,
 		hostKeyFingerprints: fingerprints,
 	};
 	if (
@@ -667,6 +700,76 @@ export async function sshPrepareAccountOverlay(
 /** `~/.ssh/config`(+Include)에서 호스트를 읽는다 — 설정 파일별로 묶여서 온다.
  *  읽기 전용이라 실패해도 등록된 호스트 목록에는 영향이 없다. */
 export const sshConfigHosts = () => invoke<SshConfigScan>("ssh_config_hosts");
+
+/** Where a connection to an SSH config alias goes, as `ssh -G` resolves it:
+ *  the address, port and account, the proxy it goes through, and why this
+ *  platform refuses it, if it does. For the Host `saved`, `accepted` says
+ *  whether connections go there, and `lost` tells about an alias the config no
+ *  longer defines. */
+export const sshConfigAliasRoute = (
+	alias: string,
+	saved?: Pick<
+		SshHostConfig,
+		"host" | "port" | "user" | "auth" | "knownHostsName"
+	>,
+) =>
+	invoke<{
+		host: string;
+		port: number;
+		user: string;
+		knownHostsName: string;
+		accepted: boolean;
+		lost: string | null;
+		route: string | null;
+		refusal: string | null;
+	}>("ssh_config_alias_route", {
+		alias,
+		...(saved && {
+			saved: {
+				host: saved.host,
+				port: saved.port,
+				user: saved.user,
+				auth: saved.auth,
+				knownHostsName: saved.knownHostsName,
+			},
+		}),
+	});
+
+/** Why Dure did not log in to a Host, in the parts its English text was made
+ *  of. `connect` is a complete command for this computer's shell. */
+export type SshHostRefusal = { name: string; jumpHost: boolean } & (
+	| {
+			reason:
+				| "unknown"
+				| "certificateAuthority"
+				| "knownHostsCommand"
+				| "notKept";
+			connect: string;
+	  }
+	| { reason: "revoked" }
+	/** The key the server showed is, whatever else is on file. */
+	| { reason: "shownRevoked" }
+	| { reason: "unreadable"; detail: string }
+	| {
+			reason: "anotherType";
+			/** Such as `ED25519`; null where the type shown is not known. */
+			shown: string | null;
+			known: string[];
+			connect: string;
+	  }
+	| {
+			reason: "changed";
+			/** `forget` removes the old key there, and is null for a file the
+			 *  computer's administrator keeps. */
+			onFile: { file: string; lines: number[]; forget: string | null }[];
+			connect: string;
+	  }
+);
+
+/** The refusal whose text is in `text`, or null for one this backend process
+ *  did not word. */
+export const sshHostRefusal = (text: string) =>
+	invoke<SshHostRefusal | null>("ssh_host_refusal", { text });
 
 /** 로컬 계정의 자격증명 파일만 원격 계정 디렉터리로 복사한다. 복사된 파일명을 반환. */
 export const sshCopyAccount = async (

@@ -125,6 +125,10 @@ pub(super) async fn corrected_successor_intent(
         target_execution_profile,
         target_launch_selection,
         workspace_move: None,
+        // The source is stopped and its target did not take over: a Terminal
+        // successor is told, and the receipt says so for a Chat one, whose
+        // launch takes no prompt.
+        pending_scheduled_prompts: current.intent.pending_scheduled_prompts.clone(),
         requested_at_ms,
     };
     intent.validate_after_stopped_source().map_err(|_| {

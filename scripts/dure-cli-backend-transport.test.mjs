@@ -674,6 +674,40 @@ describe("Dure backend profile transport", () => {
     );
   });
 
+  it("names the capability a refusal is about in its text, as its report does", async () => {
+    const profile = localProfile();
+    const response = responseFor(profile, "request-capability-named", {
+      backend: { capabilities: ["agent_checkpoint.read"] },
+    });
+    const missing = await expectErrorCode(() => Promise.resolve(
+      parseBackendTransportResponse(Buffer.from(JSON.stringify(response)), {
+        nowMs: 1_000, profile, requestId: "request-capability-named",
+      }),
+    ), "backend_transport_capability_missing");
+    expect(missing.message).toBe(
+      "the backend does not provide a required capability (agent_checkpoint.write)",
+    );
+    expect(backendTransportErrorReport(missing, profile).error).toEqual({
+      code: "backend_transport_capability_missing",
+      message: missing.message,
+      capability: "agent_checkpoint.write",
+    });
+
+    const undeclared = await expectErrorCode(() => Promise.resolve(
+      createBackendTransportRequest(profile, {
+        body: {}, operation: "sessions.list", requiredCapabilities: ["sessions.list"],
+      }),
+    ), "backend_transport_profile_capability_missing");
+    expect(undeclared.message).toBe(
+      "the selected backend profile does not declare a required capability (sessions.list)",
+    );
+
+    // Only a capability token is ever named.
+    expect(new BackendTransportError("backend_transport_capability_missing", {
+      details: { capability: "private /Users/name/path" },
+    }).message).toBe("the backend does not provide a required capability");
+  });
+
   it("rejects banner corruption, invalid UTF-8, and oversized responses", async () => {
     const profile = localProfile();
     const options = {
@@ -854,6 +888,11 @@ describe("Dure backend profile transport", () => {
       scheduled: [{ id: "e5a8992b", schedule: "41 * * * * [0m", recurring: true, createdUnixMs: 7 }],
     });
     expect(JSON.stringify(scheduledOnly)).not.toContain("must-not-escape");
+    // The session Host's own word on whether anything else holds it.
+    for (const [sent, kept] of [[true, true], [false, false], ["yes", undefined]]) {
+      expect(refusal({ items: [], counts: none, truncated: false, scheduled: [cron], scheduledOnly: sent })
+        .backgroundWork.scheduledOnly).toBe(kept);
+    }
     for (const scheduled of [
       [{ ...cron, id: "../x" }],
       [{ ...cron, recurring: "yes" }],

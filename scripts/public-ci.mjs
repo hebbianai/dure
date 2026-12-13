@@ -2,9 +2,10 @@
 // Public CI has a documentation-only fast path. Every push, including a
 // maintainer's push to main, every pull request and every merge queue entry is
 // planned from its complete change; any code scope retains all existing public
-// suites, and the Rust workspace jobs (Hmux, app core, the desktop app and the
-// relay) run when a scope their gate verifies changes. This adapter does not
-// invent a second path classifier.
+// suites, and the Rust workspace jobs (Hmux, app core, the desktop app, the
+// relay and the shared protocol) run when a scope their gate verifies changes.
+// A change that selects no job on a hosted macOS runner does not wait for one.
+// This adapter does not invent a second path classifier.
 //
 // Pushes to main share one concurrency group: one push run runs, one waits, and
 // a newer push replaces the waiting run. Push and dispatch runs therefore check
@@ -18,12 +19,29 @@
 // queue must require every entry to pass (grouping strategy ALLGREEN): an entry
 // that passes says nothing about a failed one below it (#1598).
 //
+// For the same reason a queue run counts as a check of its commit on main only
+// on top of a checked commit. From the newest checked one, the base moves up
+// through the commits whose queue run compared with exactly their parent. When
+// that reaches the pushed commit, the push run repeats no code check; a commit
+// that skipped the queue stops it there, and the push run checks the rest.
+//
+// A pull request leaves the checks that need a hosted macOS runner to its merge
+// queue entry, unless it touches what only a Mac can check or somebody asks for
+// them (lib/pull-request-macos-checks.mjs). Only pull requests do: their runs are
+// evidence for no commit of main, and every other event runs all it selects.
+// Linux formats and lints the same code on the pull request (runLinuxLints), and in
+// every other run, so that a commit is never released past a lint nobody ran.
+//
 // The plan also names the commit it verifiably compared against, so checks
 // relative to a base (the god-file growth check) measure the same change. A
 // run that could not compare has no base and runs those checks without one.
 import { execFileSync } from "node:child_process";
 import { appendFileSync } from "node:fs";
 import { withoutLocalGitOverrides } from "./lib/git-environment.mjs";
+import { readGhosttyProofCacheStale } from "./lib/ghostty-proof-cache.mjs";
+import { gitHubApi } from "./lib/github-api.mjs";
+import { mergeQueueEntryBase } from "./lib/main-merge-queue.mjs";
+import { macosRequest, onlyMacCanCheck } from "./lib/pull-request-macos-checks.mjs";
 import {
   classifyChangedPaths,
   gitDiffNameOnlyArgs,
@@ -36,7 +54,8 @@ const COMPARED_EVENTS = Object.freeze(["push", "pull_request", "merge_group"]);
 const WORKFLOW_FILE = "public-repository.yml";
 // Both events check whitespace from the push base, and a dispatch runs every
 // code check, so a successful run of either on main is evidence for its head
-// commit. The lookup reads the newest successful runs of each event.
+// commit. The lookup reads the newest successful runs of each event, and of the
+// merge queue.
 const CHECKED_MAIN_EVENTS = Object.freeze(["push", "workflow_dispatch"]);
 const CHECKED_RUNS_PER_EVENT = 100;
 // How many commits before head the first-parent history is searched for one of
@@ -51,8 +70,30 @@ export const RUST_JOB_SCOPES = Object.freeze({
   runDesktopChecks: Object.freeze(["desktop"]),
   // The separately deployed relay and the shared protocol it routes.
   runRelayChecks: Object.freeze(["relay"]),
+  // The wire format the desktop and the phone share, its client and the team
+  // scenarios that speak it: one job on Linux, Windows and macOS.
+  runSharedProtocolChecks: Object.freeze(["hub-client", "hub-protocol", "team-qa"]),
 });
-const PLAN_KEYS = Object.freeze(["runCodeChecks", ...Object.keys(RUST_JOB_SCOPES)]);
+// The jobs above that use a hosted macOS runner. Their turn is asked for only
+// when one of them is selected: a change that needs none would otherwise wait
+// behind main and release runs for nothing (#1598).
+export const HOSTED_MACOS_JOBS = Object.freeze([
+  "runHmuxChecks",
+  "runDesktopChecks",
+  "runSharedProtocolChecks",
+]);
+// The one of them that also runs on Linux and Windows. Without a turn it leaves
+// out only its macOS part.
+export const PARTLY_MACOS_JOBS = Object.freeze(["runSharedProtocolChecks"]);
+// The ones whose code the linux-lints job checks on Linux.
+export const LINUX_LINTED_JOBS = Object.freeze(["runHmuxChecks", "runDesktopChecks"]);
+const PLAN_KEYS = Object.freeze([
+  "runCodeChecks",
+  ...Object.keys(RUST_JOB_SCOPES),
+  "runMacosTurn",
+  "macosInQueue",
+  "runLinuxLints",
+]);
 // Every plan output: the job selections, then the commit the plan compared
 // against (empty when it could not compare).
 const PLAN_OUTPUT_KEYS = Object.freeze([...PLAN_KEYS, "comparisonBase"]);
@@ -62,13 +103,14 @@ const planOutputName = (key) => key.replace(/[A-Z]/g, (letter) => `_${letter.toL
 const CODE_RESULTS = Object.freeze({
   FRONTEND_RESULT: "RUN_CODE_CHECKS",
   SCRIPTS_VITEST_RESULT: "RUN_CODE_CHECKS",
-  SCRIPTS_NODE_RESULT: "RUN_CODE_CHECKS",
-  SCRIPTS_DEADLINE_RESULT: "RUN_CODE_CHECKS",
-  SCRIPTS_PROCESS_RESULT: "RUN_CODE_CHECKS",
+  SCRIPTS_GROUPED_RESULT: "RUN_CODE_CHECKS",
   MOBILE_WEB_RESULT: "RUN_CODE_CHECKS",
   // Holds the hosted macOS jobs of a pull request; on other events it does nothing.
-  MACOS_TURN_RESULT: "RUN_CODE_CHECKS",
-  SHARED_PROTOCOL_RESULT: "RUN_CODE_CHECKS",
+  MACOS_TURN_RESULT: "RUN_MACOS_TURN",
+  // Only says on the pull request's page where those jobs run.
+  MACOS_IN_QUEUE_RESULT: "MACOS_IN_QUEUE",
+  LINUX_LINTS_RESULT: "RUN_LINUX_LINTS",
+  SHARED_PROTOCOL_RESULT: "RUN_SHARED_PROTOCOL_CHECKS",
   DEPENDENCY_ADVISORIES_RESULT: "RUN_CODE_CHECKS",
   HMUX_RESULT: "RUN_HMUX_CHECKS",
   APP_RESULT: "RUN_APP_CHECKS",
@@ -84,40 +126,55 @@ const gitIn = (cwd, environment) => (args) =>
     stdio: ["ignore", "pipe", "pipe"],
   });
 
-/** Head commits of this workflow's successful push or dispatch runs on main. */
-export function checkedMainCommits(listing) {
+function successfulRuns(listing) {
   const runs = listing?.workflow_runs;
   if (!Array.isArray(runs)) throw new Error("workflow run listing is incomplete");
+  return runs.filter(
+    (run) =>
+      run?.status === "completed" && run.conclusion === "success" && COMMIT_SHA.test(run.head_sha ?? ""),
+  );
+}
+
+/** Head commits of this workflow's successful push or dispatch runs on main. */
+export function checkedMainCommits(listing) {
   return new Set(
-    runs
-      .filter(
-        (run) =>
-          run?.head_branch === "main" &&
-          CHECKED_MAIN_EVENTS.includes(run.event) &&
-          run.status === "completed" &&
-          run.conclusion === "success" &&
-          COMMIT_SHA.test(run.head_sha ?? ""),
-      )
+    successfulRuns(listing)
+      .filter((run) => run.head_branch === "main" && CHECKED_MAIN_EVENTS.includes(run.event))
       .map((run) => run.head_sha.toLowerCase()),
   );
 }
 
 /**
+ * The commits main's merge queue checked successfully, each with the commit it
+ * was put on top of. The run checked the change between the two, nothing below.
+ */
+export function checkedQueueEntries(listing) {
+  return new Map(
+    successfulRuns(listing)
+      .filter((run) => run.event === "merge_group" && mergeQueueEntryBase(run.head_branch))
+      .map((run) => [run.head_sha.toLowerCase(), mergeQueueEntryBase(run.head_branch)]),
+  );
+}
+
+/**
  * Where a main run's range starts: the newest strict first-parent ancestor of
- * head with a successful run (checked: true). Without one in the searched
- * window it is the oldest commit searched (checked: false), and the run plans
- * every check. A run never starts from its own commit, so rerunning a green run
- * checks its code again instead of erasing its release evidence.
+ * head with a successful push or dispatch run, moved up through the commits
+ * above it that the merge queue checked on top of their parent (checked: true).
+ * That can be head itself. Without such an ancestor in the searched window it is
+ * the oldest commit searched (checked: false), and the run plans every check.
+ * A run never starts from its own commit's push or dispatch run, so rerunning a
+ * green run checks its code again instead of erasing its release evidence.
  */
 export function findPushBase({
   head,
   checkedCommits,
+  queueEntries = new Map(),
   cwd = process.cwd(),
   environment = process.env,
   depth = PUSH_BASE_SEARCH_DEPTH,
 }) {
   if (!COMMIT_SHA.test(head ?? "")) throw new Error("push base lookup needs the full head commit");
-  const ancestors = gitIn(cwd, environment)([
+  const history = gitIn(cwd, environment)([
     "rev-list",
     "--first-parent",
     `--max-count=${depth + 1}`,
@@ -125,46 +182,46 @@ export function findPushBase({
   ])
     .toString()
     .trim()
-    .split("\n")
-    .slice(1);
-  const base = ancestors.find((commit) => checkedCommits.has(commit));
-  return base ? { base, checked: true } : { base: ancestors.at(-1) ?? null, checked: false };
+    .split("\n");
+  let at = history.findIndex((commit, index) => index > 0 && checkedCommits.has(commit));
+  if (at === -1) return { base: history.slice(1).at(-1) ?? null, checked: false };
+  while (at > 0 && queueEntries.get(history[at - 1]) === history[at]) at -= 1;
+  return { base: history[at], checked: true };
 }
 
-function listSuccessfulMainRuns(environment) {
-  const listings = CHECKED_MAIN_EVENTS.map((event) =>
-    JSON.parse(
-      execFileSync(
-        "gh",
-        [
-          "api",
-          `repos/${environment.GITHUB_REPOSITORY}/actions/workflows/${WORKFLOW_FILE}/runs` +
-            `?branch=main&event=${event}&status=success&per_page=${CHECKED_RUNS_PER_EVENT}`,
-        ],
-        {
-          env: environment,
-          encoding: "utf8",
-          maxBuffer: 32 * 1024 * 1024,
-          stdio: ["ignore", "pipe", "pipe"],
-        },
-      ),
+function listSuccessfulRuns(environment, event, branch) {
+  return JSON.parse(
+    execFileSync(
+      "gh",
+      [
+        "api",
+        `repos/${environment.GITHUB_REPOSITORY}/actions/workflows/${WORKFLOW_FILE}/runs` +
+          `?event=${event}&status=success&per_page=${CHECKED_RUNS_PER_EVENT}${branch ? `&branch=${branch}` : ""}`,
+      ],
+      {
+        env: environment,
+        encoding: "utf8",
+        maxBuffer: 32 * 1024 * 1024,
+        stdio: ["ignore", "pipe", "pipe"],
+      },
     ),
   );
-  if (!listings.every((listing) => Array.isArray(listing?.workflow_runs))) {
-    throw new Error("workflow run listing is incomplete");
-  }
-  return { workflow_runs: listings.flatMap((listing) => listing.workflow_runs) };
 }
 
 export function planPublicCi({
   eventName,
   base,
   head,
+  // Why somebody wants the macOS checks on this pull request (macosRequest).
+  macosRequested = null,
+  // Whether main has no Ghostty proof cache for the current inputs (lib/ghostty-proof-cache.mjs).
+  ghosttyProofCacheStale = false,
   cwd = process.cwd(),
   environment = process.env,
 }) {
   const full = (reason) => ({
     ...Object.fromEntries(PLAN_KEYS.map((key) => [key, true])),
+    macosInQueue: false,
     comparisonBase: null,
     reason,
   });
@@ -190,12 +247,37 @@ export function planPublicCi({
     git(["merge-base", "--is-ancestor", base, head]);
     const paths = parseNullDelimitedGitPaths(git(gitDiffNameOnlyArgs(base, head)));
     const scopes = classifyChangedPaths(paths);
-    const selects = (job) => RUST_JOB_SCOPES[job].some((scope) => scopes.includes(scope));
+    const checkedByQueue = base.toLowerCase() === head.toLowerCase();
+    const rustJobs = Object.fromEntries(
+      Object.entries(RUST_JOB_SCOPES).map(([job, consumed]) => [job, consumed.some((scope) => scopes.includes(scope))]),
+    );
+    // main's Ghostty proof cache is saved only by main's runs of the Hmux job: a
+    // push whose cache key has no cache yet runs it once more (#1598).
+    const refill = eventName === "push" && ghosttyProofCacheStale && !rustJobs.runHmuxChecks;
+    if (refill) rustJobs.runHmuxChecks = true;
+    const needsMacos = HOSTED_MACOS_JOBS.some((job) => rustJobs[job]);
+    const onlyMac = paths.find(onlyMacCanCheck);
+    const macosHere = macosRequested ?? (onlyMac ? `it changes ${onlyMac}, which only a Mac can check` : null);
+    const macosInQueue = eventName === "pull_request" && needsMacos && !macosHere;
+    const runLinuxLints = LINUX_LINTED_JOBS.some((job) => rustJobs[job]);
+    if (macosInQueue) {
+      for (const job of HOSTED_MACOS_JOBS) if (!PARTLY_MACOS_JOBS.includes(job)) rustJobs[job] = false;
+    }
     return {
       runCodeChecks: scopes.length > 0,
-      ...Object.fromEntries(Object.keys(RUST_JOB_SCOPES).map((job) => [job, selects(job)])),
+      ...rustJobs,
+      runMacosTurn: needsMacos && !macosInQueue,
+      macosInQueue,
+      runLinuxLints,
+      ...(eventName === "pull_request" && needsMacos && macosHere ? { macosHere } : {}),
       comparisonBase: base.toLowerCase(),
-      reason: scopes.length > 0 ? "code-or-shared-inputs" : "documentation-only",
+      reason: refill && (checkedByQueue || scopes.length === 0)
+        ? "ghostty-proof-cache-refill"
+        : checkedByQueue
+        ? "checked-in-merge-queue"
+        : scopes.length > 0
+          ? "code-or-shared-inputs"
+          : "documentation-only",
       changedPathCount: paths.length,
       scopes,
     };
@@ -231,6 +313,8 @@ function main() {
       eventName: process.env.CI_EVENT_NAME,
       base: process.env.CI_BASE_SHA,
       head: process.env.CI_HEAD_SHA,
+      macosRequested: process.env.CI_MACOS_REQUEST || null,
+      ghosttyProofCacheStale: process.env.CI_GHOSTTY_CACHE_STALE === "true",
     });
     if (!process.env.GITHUB_OUTPUT) throw new Error("GITHUB_OUTPUT is required");
     appendFileSync(
@@ -238,21 +322,46 @@ function main() {
       PLAN_OUTPUT_KEYS.map((key) => `${planOutputName(key)}=${plan[key] ?? ""}\n`).join(""),
     );
     console.log(JSON.stringify(plan));
+  } else if (command === "macos-request") {
+    const { GITHUB_OUTPUT, GITHUB_REPOSITORY: repository, PULL_REQUEST: pullRequest } = process.env;
+    if (!GITHUB_OUTPUT) throw new Error("GITHUB_OUTPUT is required");
+    const request = macosRequest({ api: gitHubApi, repository, pullRequest });
+    appendFileSync(GITHUB_OUTPUT, `reason=${(request ?? "").replaceAll(/\s+/g, " ")}\n`);
+    console.log(request ? `This pull request runs its macOS checks itself: ${request}.` : "No label asks for the macOS checks here.");
   } else if (command === "push-base") {
     // Any lookup error fails closed: the run fails and the base stays put.
     if (!process.env.GITHUB_OUTPUT) throw new Error("GITHUB_OUTPUT is required");
     const head = process.env.CI_HEAD_SHA;
     const { base, checked } = findPushBase({
       head,
-      checkedCommits: checkedMainCommits(listSuccessfulMainRuns(process.env)),
+      checkedCommits: new Set(
+        CHECKED_MAIN_EVENTS.flatMap((event) => [
+          ...checkedMainCommits(listSuccessfulRuns(process.env, event, "main")),
+        ]),
+      ),
+      queueEntries: checkedQueueEntries(listSuccessfulRuns(process.env, "merge_group")),
     });
     appendFileSync(process.env.GITHUB_OUTPUT, `sha=${base ?? ""}\nchecked=${checked}\n`);
     console.log(JSON.stringify({ head, base, checked }));
+  } else if (command === "ghostty-cache") {
+    // Only an optimization: when it can't tell, the Hmux job stays as planned.
+    if (!process.env.GITHUB_OUTPUT) throw new Error("GITHUB_OUTPUT is required");
+    let stale = false;
+    try {
+      const found = readGhosttyProofCacheStale({
+        cwd: process.cwd(), head: process.env.CI_HEAD_SHA, repository: process.env.GITHUB_REPOSITORY, api: gitHubApi,
+      });
+      stale = found.stale;
+      console.log(JSON.stringify(found));
+    } catch (error) {
+      console.log(`Could not tell whether main's Ghostty proof cache is current: ${error.message}`);
+    }
+    appendFileSync(process.env.GITHUB_OUTPUT, `stale=${stale}\n`);
   } else if (command === "check") {
     requirePublicCiSuccess(process.env);
     console.log("Every selected public repository check succeeded.");
   } else {
-    throw new Error("Usage: node scripts/public-ci.mjs <plan|push-base|check>");
+    throw new Error("Usage: node scripts/public-ci.mjs <macos-request|plan|push-base|ghostty-cache|check>");
   }
 }
 

@@ -272,6 +272,7 @@ export function toProbeSession(hub: DemoHub, session: DemoSession, now: number):
       hostId: hub.box.id,
       hostLabel: hub.box.label,
       detail: session.detail,
+      detailSource: "activity",
       activityAt: now - session.agoMinutes * MINUTE,
       displayState: session.display,
       ...(session.git ? { git: session.git } : {}),

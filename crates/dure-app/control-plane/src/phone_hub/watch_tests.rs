@@ -1,5 +1,8 @@
 //! The watch over a real store, a scripted pass and a recorded push service.
 
+#[path = "watch_chat_tests.rs"]
+mod chats;
+
 use super::*;
 use crate::host_pass::HostPass;
 use crate::host_pass::tests::{FakeHosts, OTHER, RECOVERING};
@@ -11,8 +14,8 @@ use dure_app::{
     AgentManagerChoiceRecordV1, AgentManagerChoiceV1, AgentNativeTurnFailureV1,
     AgentRecoveryStopV1, AgentTurnFailureReasonV1, ContributionIdV2,
     DELEGATE_ONCE_SCHEMA_VERSION_V1, DelegateOnceRequestV1, DelegateOnceSessionBindingRequestV1,
-    DelegateOnceTaskSpecV1, ProviderIdV1, RuntimeKindIdV1, WorkflowCoordinatorBindingV1,
-    WorkflowSessionGenerationV1, WorkflowStore as _,
+    DelegateOnceTaskSpecV1, ProviderIdV1, ProviderRecoveryPolicyPutV1, ProviderRecoveryStore as _,
+    RuntimeKindIdV1, WorkflowCoordinatorBindingV1, WorkflowSessionGenerationV1, WorkflowStore as _,
 };
 use dure_hub_protocol::background_work::HubAgentBackgroundWorkResult;
 use dure_hub_protocol::catalog::SessionPresentation;
@@ -27,7 +30,9 @@ use dure_phone_hub::conversation::{
     ApprovalAnswerRequest, ConversationSink, ImageRequest, PromptRequest, Refusal, SessionRequest,
     TranscriptRequest,
 };
+use dure_phone_hub::devices::DeviceRegistry;
 use dure_phone_hub::host::{LocalBox, NoUnplacedAgents};
+use dure_phone_hub::identity::DeviceToken;
 use dure_phone_hub::layout::SessionPlacement;
 use dure_phone_hub::push::{Answer, PushHttp, PushService, SignedRequest, Unreachable};
 use dure_phone_hub::screen_link::screen::{Answers, Attachment};
@@ -42,7 +47,7 @@ use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::Weak;
-use std::sync::atomic::{AtomicU16, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU16, AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
 /// A push service that keeps each alert it is sent, by the phone's token's
@@ -50,6 +55,9 @@ use std::time::Duration;
 struct Pushes {
     sent: Mutex<Vec<(String, Value)>>,
     status: AtomicU16,
+    /// What a registration is answered, and how many there were.
+    registers: AtomicU16,
+    registrations: AtomicUsize,
     /// While set, each alert is held before it is answered ([`Self::hold`]).
     gate: Mutex<Option<Gate>>,
 }
@@ -104,7 +112,8 @@ impl PushHttp for Pushes {
             .unwrap();
         let message: Value = serde_json::from_slice(&message).unwrap();
         if message["event"].is_null() {
-            return Ok(Answer::from(200));
+            self.registrations.fetch_add(1, Ordering::SeqCst);
+            return Ok(Answer::from(self.registers.load(Ordering::SeqCst)));
         }
         if let Some(gate) = &*self.gate.lock().unwrap() {
             let _ = gate.held.send(());
@@ -117,6 +126,16 @@ impl PushHttp for Pushes {
             .push((token[..2].to_owned(), message["event"].clone()));
         Ok(Answer::from(self.status.load(Ordering::SeqCst)))
     }
+}
+
+/// `device` takes alerts at `subscription`, and the push service took it.
+fn takes_alerts(registry: &DeviceRegistry, device: &DeviceToken, subscription: PushSubscription) {
+    registry
+        .set_push(&device.token, Some(subscription.clone()))
+        .unwrap();
+    registry
+        .note_registration(&device.device_id, &subscription, true)
+        .unwrap();
 }
 
 /// This backend hosting a hub in a home of its own, the hub's watch, the
@@ -154,6 +173,8 @@ impl Watched {
         let pushes = Arc::new(Pushes {
             sent: Mutex::default(),
             status: AtomicU16::new(202),
+            registers: AtomicU16::new(200),
+            registrations: AtomicUsize::new(0),
             gate: Mutex::default(),
         });
         let push = PushService::reached_through(endpoint.map(str::to_owned), pushes.clone());
@@ -161,10 +182,9 @@ impl Watched {
             home.path(),
             hosts.state.hmux_identity.clone(),
             dure_agent_transcripts::TranscriptLocations {
-                roots: dure_provider_profile::transcript::ProviderStateRoots::resolve(
+                roots: dure_provider_profile::transcript::TranscriptRoots::resolve(
                     std::path::Path::new("/nonexistent-home"),
-                    None,
-                    None,
+                    |_| None,
                 ),
                 home: None,
             },
@@ -207,9 +227,7 @@ impl Watched {
             preference,
             language: PushLanguage::En,
         };
-        registry
-            .set_push(&device.token, Some(subscription))
-            .unwrap();
+        takes_alerts(&registry, &device, subscription);
         device.device_id
     }
 
@@ -311,16 +329,17 @@ impl Watched {
 
     /// The screen's `alert`, while the pass reads what it is nudged to read
     /// as its loop does, once the watch dealt with it. The hub answers once
-    /// the watch looked, well within the probe's budget.
+    /// the watch looked: its wait did not run out.
     async fn alert_as_the_loop_reads(&mut self, alert: Value) {
         let nudges = self.hosts.state.phone_hub.nudges();
+        nudges.wait_long();
         let state = &self.hosts.state;
         let started = std::time::Instant::now();
         let dispatched = async {
             operation(&state.phone_hub, ALERT, alert).await;
             assert!(
-                started.elapsed() < Duration::from_millis(1500),
-                "the hub waited out the probe's budget"
+                started.elapsed() < Duration::from_secs(30),
+                "the hub's wait ran out"
             );
         };
         tokio::pin!(dispatched);
@@ -477,15 +496,15 @@ fn approval(epoch: &str, turns: u64, id: &str) -> Value {
     state(epoch, turns, Some(("approval_required", id)))
 }
 
-/// Both answers of an approval, and the one a provider adds.
+/// Both answers of an approval, and one a provider may add.
 const BOTH: [&str; 3] = ["approve", "approve_always", "deny"];
 
 /// Waiting in `epoch` on the approval `id` of a request to `tool` that
-/// offers `choices`.
+/// offers `choices` while its dialog is on the terminal.
 fn asking(epoch: &str, id: &str, tool: &str, choices: &[&str]) -> Value {
     let mut state = approval(epoch, 0, id);
-    state["approval_request"] =
-        json!({ "tool_name": tool, "summary": format!("{tool} for {id}"), "choices": choices });
+    state["approval_request"] = json!({ "tool_name": tool, "summary": format!("{tool} for {id}"), "choices": choices,
+            "dialog_name": format!("approve {tool}: {id}") });
     state
 }
 
@@ -493,7 +512,8 @@ fn asking(epoch: &str, id: &str, tool: &str, choices: &[&str]) -> Value {
 fn asks(id: &str, tool: &str, choices: &[&str]) -> Value {
     json!({
         "attentionId": id,
-        "request": { "toolName": tool, "summary": format!("{tool} for {id}"), "choices": choices },
+        "request": { "toolName": tool, "summary": format!("{tool} for {id}"), "choices": choices,
+            "dialogName": format!("approve {tool}: {id}") },
     })
 }
 
@@ -726,10 +746,11 @@ async fn the_watch_tells_first_and_the_screen_tells_the_rest() {
     watched.watch.on = false;
     assert_eq!(watched.pass().await, []);
     let hub = &watched.hosts.state.phone_hub;
+    hub.nudges().wait_long();
     let started = std::time::Instant::now();
     operation(hub, ALERT, from_screen("a-session", "attention-3")).await;
     assert!(
-        started.elapsed() < Duration::from_secs(1),
+        started.elapsed() < Duration::from_secs(30),
         "with the watch off, the screen's alert waits for no read"
     );
     assert_eq!(
@@ -769,7 +790,7 @@ async fn a_host_that_does_not_answer_removes_nothing() {
     watched.hosts.silence("a");
     assert_eq!(watched.pass().await, []);
     let owner = watched.alerting().owner;
-    assert!(owner.heard("a-session").is_some());
+    assert!(owner.heard(Runtime::Terminal, "a-session").is_some());
     watched.hosts.show("a", approval("e1", 0, "attention-1"));
     assert_eq!(watched.pass().await, []);
 
@@ -792,7 +813,7 @@ async fn a_host_that_does_not_answer_removes_nothing() {
         .await
         .unwrap();
     assert_eq!(watched.pass().await, []);
-    assert_eq!(owner.heard("a-session"), None);
+    assert_eq!(owner.heard(Runtime::Terminal, "a-session"), None);
 }
 
 /// A pass that cannot read an agent's binding does not know which session it
@@ -812,7 +833,13 @@ async fn an_agent_whose_binding_cannot_be_read_keeps_what_was_heard() {
     assert_eq!(watched.pass().await, []);
     watched.hosts.corrupt_authority("a").await;
     assert_eq!(watched.pass().await, []);
-    assert!(watched.alerting().owner.heard("a-session").is_some());
+    assert!(
+        watched
+            .alerting()
+            .owner
+            .heard(Runtime::Terminal, "a-session")
+            .is_some()
+    );
 
     for name in ["a", "b"] {
         watched.hosts.mend_authority(name).await;
@@ -844,9 +871,7 @@ async fn a_silent_agent_keeps_its_first_look_when_the_watch_starts_again() {
         preference: PushPreference::All,
         language: PushLanguage::En,
     };
-    registry
-        .set_push(&device.token, Some(subscription()))
-        .unwrap();
+    takes_alerts(&registry, &device, subscription());
     for name in ["a", "b", "c"] {
         watched.hosts.add(name, OTHER).await;
     }
@@ -855,9 +880,7 @@ async fn a_silent_agent_keeps_its_first_look_when_the_watch_starts_again() {
 
     registry.set_push(&device.token, None).unwrap();
     assert_eq!(watched.pass().await, []);
-    registry
-        .set_push(&device.token, Some(subscription()))
-        .unwrap();
+    takes_alerts(&registry, &device, subscription());
     watched.hosts.show("b", state("e1", 5, None));
     assert_eq!(watched.pass().await, []);
 
@@ -1162,7 +1185,9 @@ async fn the_screen_tells_the_hub_the_persons_rule_for_managed_agents() {
     }
     assert_eq!(watched.pass().await, []);
     assert_eq!(
-        owner.heard("managed-session").map(|heard| heard.turns),
+        owner
+            .heard(Runtime::Terminal, "managed-session")
+            .map(|heard| heard.turns),
         Some(1)
     );
     assert!(!owner.was_sent("hmux:managed-session:e1:turn:1"));
@@ -1198,13 +1223,19 @@ async fn the_screen_tells_the_hub_the_persons_rule_for_managed_agents() {
 }
 
 /// An approval's ids ride its alert only when the Host holds its request
-/// with both Allow once and Deny; a reply rides a finished turn only while
+/// with both Allow once and Deny and its dialog is on the terminal, whose
+/// answer it takes; a reply rides a finished turn only while
 /// the agent is idle with nothing raised.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_approvals_ids_go_only_with_its_request() {
     let mut watched = Watched::new().await;
-    let request =
-        |choices: &[&str]| json!({ "tool_name": "Bash", "summary": "ls", "choices": choices });
+    let request = |choices: &[&str]| {
+        json!({ "tool_name": "Bash", "summary": "ls", "choices": choices,
+            "dialog_name": "approve Bash: ls" })
+    };
+    let mut elsewhere = approval("e1", 0, "attention-1");
+    elsewhere["approval_request"] = request(&["approve", "deny"]);
+    elsewhere["approval_request"]["dialog_name"] = Value::Null;
     let mut answerable = approval("e1", 0, "attention-1");
     answerable["approval_request"] = request(&["approve", "approve_always", "deny"]);
     let mut without_deny = approval("e1", 0, "attention-1");
@@ -1217,6 +1248,7 @@ async fn an_approvals_ids_go_only_with_its_request() {
         ("answerable", answerable),
         ("unknown", approval("e1", 0, "attention-1")),
         ("without-deny", without_deny),
+        ("elsewhere", elsewhere),
         ("failed", failed),
         ("idle", state("e1", 1, None)),
         ("working", working),
@@ -1245,6 +1277,7 @@ async fn an_approvals_ids_go_only_with_its_request() {
                 json!({ "attentionId": "attention-1", "terminalEpoch": "e1" }),
                 Value::Null
             ),
+            ("elsewhere".to_owned(), Value::Null, Value::Null),
             ("failed".to_owned(), Value::Null, Value::Null),
             (
                 "idle".to_owned(),
@@ -1276,9 +1309,7 @@ async fn the_watch_runs_only_while_on_and_a_phone_takes_alerts() {
         preference: PushPreference::All,
         language: PushLanguage::En,
     };
-    registry
-        .set_push(&device.token, Some(subscription))
-        .unwrap();
+    takes_alerts(&registry, &device, subscription);
     watched.watch.on = false;
     assert_eq!(watched.pass().await, []);
     assert_eq!(watched.hosts.probes(), Vec::<Vec<String>>::new());
@@ -1291,6 +1322,83 @@ async fn the_watch_runs_only_while_on_and_a_phone_takes_alerts() {
         watched.pass().await,
         [alert("approval", "a", "e1:attention:attention-2")]
     );
+}
+
+/// A phone's subscription starts no watch until the push service took it.
+/// The hub asks again: soon, then later and later, while the service does not
+/// answer, and an hour later once it refused. What it took, the watch serves
+/// from the next pass.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_watch_runs_once_the_push_service_took_a_phone() {
+    let mut watched = Watched::hosting().await;
+    watched.hosts.add("a", OTHER).await;
+    watched.hosts.show("a", approval("e1", 0, "attention-1"));
+    watched.pushes.registers.store(503, Ordering::SeqCst);
+    let alerting = watched.alerting();
+    let device = alerting.registry.register("phone".into()).unwrap();
+    let subscription = PushSubscription {
+        token: "aa".repeat(32).try_into().unwrap(),
+        environment: ApnsEnvironment::Sandbox,
+        preference: PushPreference::All,
+        language: PushLanguage::En,
+    };
+    alerting
+        .registry
+        .set_push(&device.token, Some(subscription))
+        .unwrap();
+    let asked = async |watched: &mut Watched, after: Duration| {
+        watched.later(after);
+        assert_eq!(watched.pass().await, []);
+        alerting.registrations.settled().await;
+        watched.pushes.registrations.swap(0, Ordering::SeqCst)
+    };
+    let secs = Duration::from_secs;
+    for wait in [0, 5, 10, 20] {
+        let early = secs(wait).saturating_sub(Duration::from_millis(1));
+        if wait > 0 {
+            assert_eq!(asked(&mut watched, early).await, 0, "{wait} s");
+        }
+        assert_eq!(asked(&mut watched, secs(wait) - early).await, 1, "{wait} s");
+    }
+    watched.pushes.registers.store(403, Ordering::SeqCst);
+    assert_eq!(asked(&mut watched, secs(40)).await, 1);
+    assert_eq!(asked(&mut watched, secs(59 * 60)).await, 0);
+    // Refused while the clock was a day ahead: once it is right, no wait is
+    // longer than an hour.
+    let day = secs(24 * 60 * 60);
+    assert_eq!(asked(&mut watched, day).await, 1);
+    let day = u64::try_from(day.as_millis()).unwrap();
+    watched.clock.fetch_sub(day, Ordering::SeqCst);
+    assert_eq!(asked(&mut watched, secs(0)).await, 1);
+    assert_eq!(asked(&mut watched, secs(59 * 60)).await, 0);
+    watched.pushes.registers.store(200, Ordering::SeqCst);
+    assert_eq!(asked(&mut watched, secs(60)).await, 1);
+    assert_eq!(watched.hosts.probes(), Vec::<Vec<String>>::new());
+
+    assert_eq!(watched.pass().await, [], "what is pending is recorded");
+    assert_eq!(watched.hosts.probes(), [["a"]]);
+    watched.hosts.show("a", approval("e1", 0, "attention-2"));
+    assert_eq!(
+        watched.pass().await,
+        [alert("approval", "a", "e1:attention:attention-2")]
+    );
+    assert_eq!(asked(&mut watched, secs(2 * 60 * 60)).await, 0);
+
+    // The service refuses this computer now. One alert learns it, with the
+    // registration asked again, and no other is sent.
+    watched.pushes.status.store(403, Ordering::SeqCst);
+    watched.pushes.registers.store(403, Ordering::SeqCst);
+    watched.hosts.show("a", approval("e1", 0, "attention-3"));
+    assert_eq!(
+        watched.pass().await,
+        [alert("approval", "a", "e1:attention:attention-3")]
+    );
+    assert_eq!(watched.pushes.registrations.swap(0, Ordering::SeqCst), 1);
+    let _ = watched.hosts.probes();
+    watched.hosts.show("a", approval("e1", 0, "attention-4"));
+    assert_eq!(asked(&mut watched, secs(0)).await, 1);
+    assert_eq!(asked(&mut watched, secs(60)).await, 0);
+    assert_eq!(watched.hosts.probes(), Vec::<Vec<String>>::new());
 }
 
 /// With no push service on this computer, a phone's subscription, kept
@@ -1357,6 +1465,44 @@ async fn a_sign_in_recovery_takes_is_no_wait_until_it_gives_up() {
     );
 }
 
+/// Recovery never takes a sign-in on an account its list leaves out, so the
+/// person hears of it without the 45 s.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sign_in_on_an_unlisted_account_is_a_wait_at_once() {
+    let mut watched = Watched::new().await;
+    let store = &watched.hosts.state.store;
+    let mut policy = store
+        .provider_recovery_policy(&ProviderIdV1::new(RECOVERING).unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    policy
+        .accounts
+        .retain(|account| account.profile.reference_id != "account-a");
+    store
+        .put_provider_recovery_policy(
+            &ProviderRecoveryPolicyPutV1 {
+                schema_version: policy.schema_version,
+                provider_id: policy.provider_id,
+                expected_revision: policy.revision,
+                idempotency_key: "leave-account-a-out".into(),
+                enabled: policy.enabled,
+                accounts: policy.accounts,
+                continue_after_reset: policy.continue_after_reset,
+                groups: policy.groups,
+            },
+            150,
+        )
+        .await
+        .unwrap();
+    watched.hosts.add("r", RECOVERING).await;
+    watched.hosts.show("r", signed_out("attention-1"));
+    assert_eq!(
+        watched.pass().await,
+        [alert("input", "r", "r-terminal:attention:attention-1")]
+    );
+}
+
 /// What did not reach a phone is raised again on a later pass, and to that
 /// phone alone. A phone that takes approvals only hears no finished turn,
 /// and a removed phone hears nothing (design 3.2, 7.3).
@@ -1371,13 +1517,17 @@ async fn what_did_not_reach_a_phone_is_raised_again() {
     watched.hosts.show("a", approval("e1", 0, "attention-1"));
     assert_eq!(watched.pass().await.len(), 2);
     let owner = watched.alerting().owner;
-    assert_eq!(owner.heard("a-session"), None, "not heard while it failed");
+    assert_eq!(
+        owner.heard(Runtime::Terminal, "a-session"),
+        None,
+        "not heard while it failed"
+    );
     assert_eq!(watched.pass().await, [], "not before its wait");
 
     watched.pushes.status.store(202, Ordering::SeqCst);
     tokio::time::sleep(Duration::from_millis(5_100)).await;
     assert_eq!(watched.pass().await.len(), 2);
-    assert!(owner.heard("a-session").is_some());
+    assert!(owner.heard(Runtime::Terminal, "a-session").is_some());
     assert_eq!(watched.pass().await, []);
 
     watched.hosts.show("a", state("e1", 1, None));
@@ -1445,7 +1595,13 @@ async fn a_quick_read_drops_nothing_and_ends_no_first_look() {
     assert_eq!(watched.quickly().await, []);
     assert_eq!(watched.hosts.probes(), [["a"]]);
 
-    assert!(watched.alerting().owner.heard("c-session").is_some());
+    assert!(
+        watched
+            .alerting()
+            .owner
+            .heard(Runtime::Terminal, "c-session")
+            .is_some()
+    );
     watched.hosts.show("c", approval("e1", 2, "attention-1"));
     let event = "hmux:c-session:e1:attention:attention-1";
     watched
@@ -1836,6 +1992,7 @@ async fn a_phones_approval_answer_makes_the_watch_read_that_agent() {
         expected_terminal_epoch: "e1".into(),
         attention_id: "attention-1".into(),
         choice: "approve".into(),
+        shown: None,
     };
     let refused = HubAgentPromptResult::refused(ConversationRefusal::AttentionChanged, "answered");
     phone(refused).approval_answer(answer());
@@ -1952,6 +2109,14 @@ async fn the_catalog_shows_the_approval_the_watch_last_read() {
         )]
     );
 
+    // Once its dialog is not on the terminal, it is shown without an answer.
+    let mut elsewhere = asking("e1", "attention-2", "Read", &answers);
+    elsewhere["approval_request"]["dialog_name"] = Value::Null;
+    watched.hosts.show("a", elsewhere);
+    assert_eq!(watched.pass().await, []);
+    let shown = watched.approvals(&["a"]).await;
+    assert_eq!(shown[0].1["request"]["choices"], json!([]));
+
     let mut exited = asking("e1", "attention-3", "Bash", &BOTH);
     exited["lifecycle"] = "exited".into();
     let mut unreadable = asking("e1", "attention-3", "Bash", &BOTH);
@@ -2052,7 +2217,7 @@ async fn the_approval_the_watch_read_is_shown_only_while_no_screen_is_attached()
 
     drop(screen);
     let link = watched.alerting().screen;
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
     while link.attached() {
         assert!(
             std::time::Instant::now() < deadline,

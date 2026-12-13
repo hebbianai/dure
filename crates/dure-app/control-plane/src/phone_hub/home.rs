@@ -30,9 +30,9 @@
 //!
 //! Opening the home fails closed: a missing file is reported, never
 //! re-minted, since a new identity is a hub no paired phone can pin. The
-//! record ([`HostRecord`]) names the device and inode of the directory it was
-//! written in, so a copied or restored `DURE_HOME` does not take the relay
-//! route on its own.
+//! record ([`HostRecord`]) names the directory it was written in, so a copied
+//! or restored `DURE_HOME` does not take the relay route on its own
+//! ([`HomeIdentity::is`]).
 
 use crate::{ControlPlaneError, ensure_owner_subdirectory, owner_file, private_record};
 use dure_phone_hub::app_host::app_data::MOVED_SUFFIX;
@@ -94,14 +94,29 @@ pub(crate) struct HostRecord {
     /// The app channel whose identity this is, the one that may later attach
     /// to the hub as its screen.
     pub(crate) owner_channel: String,
-    /// The device and inode of the directory this record was written in.
+    /// The directory this record was written in.
     pub(crate) home: HomeIdentity,
 }
 
+/// A directory, as a record names the one it was written in.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub(crate) struct HomeIdentity {
+    /// Written for the backends that compare it, and compared by none since:
+    /// a volume gets its device number when it is mounted, and macOS may give
+    /// the same one another number at the next boot.
     pub(crate) device: u64,
     pub(crate) inode: u64,
+}
+
+impl HomeIdentity {
+    /// Whether this names `directory`: by its inode alone, which a restart
+    /// does not change. A copy on the same volume never gets it, and one
+    /// elsewhere hardly ever. A disk cloned block by block, or a snapshot of
+    /// the volume, keeps it: two hubs then share one identity, which the
+    /// redial waits are for (`relay_dial::redial`, #1428).
+    pub(super) fn is(self, directory: HomeIdentity) -> bool {
+        self.inode == directory.inode
+    }
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -166,19 +181,39 @@ impl HubHome {
         self.dure_home.join(DIRECTORY)
     }
 
-    /// Wait until no other process hosts this identity, then hold it.
-    pub(crate) fn lock_host(&self) -> Result<HostLock, ControlPlaneError> {
+    /// Hold this identity, unless another process hosts it: then None.
+    ///
+    /// It never waits for the other process. A wait would sit in a thread no
+    /// task can cancel, and a backend whose hub waits there could not exit
+    /// (#1750): the caller tries again at its own pace instead.
+    pub(crate) fn try_lock_host(&self) -> Result<Option<HostLock>, ControlPlaneError> {
         let file = owner_file(&self.dure_home.join(LOCK_FILE))?;
         loop {
             // SAFETY: flock takes the descriptor this function owns.
-            if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } == 0 {
-                return Ok(HostLock { _file: file });
+            if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+                return Ok(Some(HostLock { _file: file }));
             }
             let error = io::Error::last_os_error();
-            if error.kind() != io::ErrorKind::Interrupted {
-                return Err(error.into());
+            match error.kind() {
+                io::ErrorKind::Interrupted => {}
+                io::ErrorKind::WouldBlock => return Ok(None),
+                _ => return Err(error.into()),
             }
         }
+    }
+
+    /// Hold this identity, in a test in which no other backend hosts it. A
+    /// process another test forks holds the lock's descriptor until it
+    /// executes, so the lock may be taken for a moment: this tries for a while.
+    #[cfg(test)]
+    pub(crate) fn lock_host_in_test(&self) -> HostLock {
+        for _ in 0..400 {
+            if let Some(lock) = self.try_lock_host().expect("the host lock opens") {
+                return lock;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        panic!("another process hosts the phone hub");
     }
 
     /// What the home holds now.
@@ -446,7 +481,7 @@ fn open(directory: &Path) -> Result<HostedIdentity, String> {
         Err(error) => return Err(error.to_string()),
     };
     let here = home_identity(directory).map_err(|error| error.to_string())?;
-    let copied = record.as_ref().is_some_and(|record| record.home != here);
+    let copied = record.as_ref().is_some_and(|record| !record.home.is(here));
     Ok(HostedIdentity {
         directory: directory.to_path_buf(),
         certificate: Arc::new(certificate),
@@ -485,11 +520,11 @@ fn installed_fingerprint(directory: &Path) -> Option<String> {
         && !after.file_type().is_symlink()
         && before.dev() == after.dev()
         && before.ino() == after.ino()
-        && record.home == here)
-        .then(|| identity::fingerprint_of_der(&der))
+        && record.home.is(here))
+    .then(|| identity::fingerprint_of_der(&der))
 }
 
-fn home_identity(directory: &Path) -> Result<HomeIdentity, ControlPlaneError> {
+pub(super) fn home_identity(directory: &Path) -> Result<HomeIdentity, ControlPlaneError> {
     let metadata = fs::metadata(directory)?;
     Ok(HomeIdentity {
         device: metadata.dev(),

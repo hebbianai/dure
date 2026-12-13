@@ -40,10 +40,16 @@ export function isClosedManagedSourceLineage(error: unknown): boolean {
 /** Start the exact conversation on a new runtime root through the backend's
  * own hibernate→wake transition, or wake its already dormant source, then
  * project the committed selection. CLI and desktop share the same workflow.
+ *
+ * Only `failedSessionId`, the Session whose Resume failed, is put to sleep.
+ * The backend may run another one for this Agent by now: a second window
+ * resumed it, or an earlier try went through after its answer was lost. That
+ * one is shown instead, and one in another conversation is left alone.
  * Returns undefined when this Agent has no backend runtime route. */
 export async function wakeClosedManagedLineage(
 	agentId: string,
 	conversationId: string,
+	failedSessionId: string | undefined,
 	dependencies: ManagedClosedLineageWakeDependencies = defaultDependencies,
 ): Promise<StableRuntime | undefined> {
 	const snapshot = dependencies.snapshot();
@@ -55,6 +61,19 @@ export async function wakeClosedManagedLineage(
 	if (!route) return undefined;
 	const client = dependencies.client(route.backendProfileId);
 	const source = await client.inspect(agentId);
+	if (source.state === "stable") {
+		const observed = source.providerConversationRef;
+		if (observed !== null && observed !== conversationId) {
+			throw new Error("client_agent_runtime_transition_conflict");
+		}
+		if (
+			source.interactionProfile !== "native_cli" ||
+			source.sessionId !== failedSessionId
+		) {
+			dependencies.project(agentId, source);
+			return source;
+		}
+	}
 	const woken =
 		await wakeManagedRuntime<DureAgentRuntimeProjectionInspectResultV1>(
 			source,

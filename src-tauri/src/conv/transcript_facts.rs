@@ -10,14 +10,18 @@
 use super::{
     claude_branch, claude_metadata, claude_session_settings, claude_turn, codex_branch,
     codex_interaction_kind, codex_is_subagent, codex_session_meta, codex_session_settings,
-    codex_subagent_reference, codex_turn, latest_claude_title, latest_codex_title,
-    recent_turns_from_bounded_windows, record, remote_prefix_with_size, remote_record,
+    codex_subagent_reference, codex_turn, recent_turns_from_bounded_windows, record,
+    remote_prefix_with_size, remote_record,
     remote_suffix_with_size, Candidate, CodexSubagentReference, ConversationInteractionKind,
     ConversationTurnPreview, RemoteLocations, RemoteRecord, MAX_REMOTE_PREFIX_BYTES,
     MAX_REMOTE_SUFFIX_BYTES, MAX_SESSION_BYTES,
 };
 use crate::{
-    conv::{claude_session_title::named_title, stamped_cache::StampedCache},
+    conv::{
+        claude_session_title::named_title,
+        message_title::{claude_message, last_message_title_from_windows},
+        stamped_cache::StampedCache,
+    },
     usage_cache::FileStamp,
 };
 use dure_provider_profile::transcript::{
@@ -66,8 +70,7 @@ impl TranscriptOutcome {
             return Self::Skip;
         };
         let title = named_title(prefix, suffix, id)
-            .or_else(|| suffix.and_then(latest_claude_title))
-            .or_else(|| latest_claude_title(prefix));
+            .or_else(|| last_message_title_from_windows(Some(prefix), suffix, claude_message));
         let (model, effort) = claude_session_settings(prefix, suffix);
         Self::Conversation(Arc::new(TranscriptFacts {
             provider: "claude",
@@ -103,9 +106,7 @@ impl TranscriptOutcome {
         let (Some(id), Some(cwd)) = (header("/payload/id"), header("/payload/cwd")) else {
             return Self::Skip;
         };
-        let title = suffix
-            .and_then(latest_codex_title)
-            .or_else(|| latest_codex_title(prefix));
+        let title = last_message_title_from_windows(Some(prefix), suffix, codex_turn);
         let (model, effort) = codex_session_settings(prefix, suffix);
         Self::Conversation(Arc::new(TranscriptFacts {
             provider: "codex",
@@ -129,8 +130,7 @@ impl TranscriptOutcome {
 }
 
 impl TranscriptFacts {
-    /// The conversation's record on this computer, placed where its working
-    /// directory is now.
+    /// The conversation's record on this computer.
     pub(super) fn local_candidate(&self, mtime: u64) -> Option<Candidate> {
         record(
             self.provider,

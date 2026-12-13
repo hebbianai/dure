@@ -358,6 +358,9 @@ export function createClaudeQueryInteractionBroker({ activeTurn, emit, identity 
 					title: boundedString(options.title, "interaction_presentation_invalid", {
 						nullable: true,
 					}),
+					// The input is passed on whole or not at all. Only a plan may be
+					// left to a file it names.
+					whole: !planApproval || (typeof input.plan === "string" && input.plan.trim() !== ""),
 				}),
 				requestId,
 				suggestions,

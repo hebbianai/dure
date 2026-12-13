@@ -7,6 +7,7 @@ use serde::Serialize;
 use serde_json::Value;
 use std::{
     collections::VecDeque,
+    ffi::OsString,
     fs,
     io::{BufRead, Read},
     path::{Path, PathBuf},
@@ -17,25 +18,32 @@ mod backend_page;
 mod claude_local_command;
 mod claude_pasted_content;
 mod claude_project;
+mod conversation_summary;
 #[cfg(feature = "hub")]
 pub mod hub;
 mod image_size;
 mod images;
+pub mod inbox_wake;
 mod pi;
 mod tools;
 mod transcript_file;
 pub use accounts::{
-    ProviderStateRoots, account_profile_directories, newest_conversation_file, read_newest,
+    MAX_ACCOUNT_PROFILES, MAX_ACCOUNT_ROOT_ENTRIES, account_profile_directories,
+    newest_conversation_file, read_newest,
 };
 pub use backend_page::{BackendActivityPage, ConversationRecord, Prepended};
-use claude_local_command::{ClaudeLocalCommand, claude_local_command};
-use claude_pasted_content::claude_pasted_text;
+pub use claude_local_command::CLAUDE_OUTPUT_TAGS;
+use claude_local_command::{ClaudeLocalCommand, claude_cut_command, claude_local_command};
+use claude_pasted_content::{claude_cut_pasted_text, claude_pasted_text};
 pub use claude_project::claude_project_key;
+pub use conversation_summary::CompactionTrigger;
+use conversation_summary::{CLAUDE_SUMMARY_FLAG, CompactionReader, take_command};
 pub use images::{
     MAX_MESSAGE_IMAGES, MAX_RECORD_IMAGE_BYTES, MAX_TRANSCRIPT_IMAGE_BYTES,
     ProviderTranscriptAttachment, TranscriptImage, TranscriptImageReference,
     transcript_record_images, transcript_record_images_within,
 };
+use inbox_wake::InboxWake;
 pub use pi::{find_pi_conversation, pi_turn};
 pub use tools::{
     ActivitySize, MAX_TOOL_CALLS, MAX_TOOL_INPUT_BYTES, MAX_TOOL_OUTPUT_BYTES, NewerCursor,
@@ -81,12 +89,116 @@ pub struct ProviderTranscriptEntry {
     /// reads a message's images with [`transcript_record_images`].
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<ProviderTranscriptAttachment>,
+    /// What the entry is when neither the person nor the agent said it;
+    /// absent for what they did.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub origin: Option<TranscriptEntryOrigin>,
+}
+
+/// What an entry is that neither the person nor the agent said.
+#[derive(Serialize, Clone, Debug, Eq, PartialEq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum TranscriptEntryOrigin {
+    /// Dure woke the agent to read its inbox (see [`inbox_wake`]).
+    InboxWake { reference: String, messages: u64 },
+    /// The provider compacted the conversation and wrote this summary of the
+    /// messages before it (see [`conversation_summary`]).
+    ConversationSummary {
+        /// When, as the provider recorded it.
+        #[serde(rename = "recordedAt", skip_serializing_if = "Option::is_none")]
+        recorded_at: Option<String>,
+        /// What had it do so, when the provider says.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        trigger: Option<CompactionTrigger>,
+        /// The command the person typed for it, which is no entry of its own.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        command: Option<String>,
+    },
 }
 
 impl ProviderTranscriptEntry {
+    /// A message of `role`, with its origin read from what it says.
+    #[must_use]
+    pub fn new(
+        role: ConversationTurnRole,
+        text: String,
+        attachments: Vec<ProviderTranscriptAttachment>,
+    ) -> Self {
+        let origin = (role == ConversationTurnRole::User)
+            .then(|| InboxWake::read(&text))
+            .flatten()
+            .map(
+                |InboxWake {
+                     reference,
+                     messages,
+                 }| TranscriptEntryOrigin::InboxWake {
+                    reference,
+                    messages,
+                },
+            );
+        Self {
+            role,
+            text,
+            attachments,
+            origin,
+        }
+    }
+
+    /// The entry for a user message a reader kept as the provider recorded
+    /// it, whole or cut short: it reads as it was sent, a paste included.
+    #[must_use]
+    pub fn recorded_prompt(recorded: String) -> Self {
+        Self::new(
+            ConversationTurnRole::User,
+            claude_cut_pasted_text(recorded),
+            Vec::new(),
+        )
+    }
+
+    /// [`Self::recorded_prompt`] for a list of what an agent was asked: a
+    /// command reads as the person typed it, and what Claude Code wrote
+    /// itself ([`claude_written_text`]) is none.
+    #[must_use]
+    pub fn asked(recorded: String) -> Option<Self> {
+        if claude_written_text(&recorded) {
+            return None;
+        }
+        Some(match claude_cut_command(&recorded) {
+            Some(ClaudeLocalCommand::Input(line)) => Self::recorded_prompt(line),
+            _ => Self::recorded_prompt(recorded),
+        })
+    }
+
+    /// The entry for a summary the provider wrote. The agent's model wrote
+    /// it, so a client that does not know its origin shows the agent's text
+    /// and never a message from the person.
+    pub(crate) fn conversation_summary(
+        text: String,
+        recorded_at: Option<String>,
+        trigger: Option<CompactionTrigger>,
+    ) -> Self {
+        Self {
+            role: ConversationTurnRole::Agent,
+            text,
+            attachments: Vec::new(),
+            origin: Some(TranscriptEntryOrigin::ConversationSummary {
+                recorded_at,
+                trigger,
+                command: None,
+            }),
+        }
+    }
+
     /// What the entry costs a read's output bound.
     pub(crate) fn output_bytes(&self) -> usize {
-        self.text.len() + self.attachments.len() * images::ATTACHMENT_REFERENCE_BYTES
+        let command = match &self.origin {
+            Some(TranscriptEntryOrigin::ConversationSummary {
+                command: Some(command),
+                ..
+            }) => command.len(),
+            _ => 0,
+        };
+        self.text.len() + command + self.attachments.len() * images::ATTACHMENT_REFERENCE_BYTES
     }
 }
 
@@ -157,6 +269,9 @@ pub fn text_content(value: &Value) -> Option<String> {
     }
 }
 
+/// The content part types whose text a Codex message carries.
+pub const CODEX_TEXT_PART_TYPES: &[&str] = &["input_text", "output_text", "text"];
+
 pub fn codex_content_text(value: &Value) -> Option<String> {
     match value {
         Value::String(text) if !text.trim().is_empty() => Some(text.clone()),
@@ -164,10 +279,9 @@ pub fn codex_content_text(value: &Value) -> Option<String> {
             let text = parts
                 .iter()
                 .filter(|part| {
-                    matches!(
-                        part.get("type").and_then(Value::as_str),
-                        Some("input_text" | "output_text" | "text")
-                    )
+                    part.get("type")
+                        .and_then(Value::as_str)
+                        .is_some_and(|kind| CODEX_TEXT_PART_TYPES.contains(&kind))
                 })
                 .filter_map(|part| part.get("text").and_then(Value::as_str))
                 .collect::<String>();
@@ -177,36 +291,115 @@ pub fn codex_content_text(value: &Value) -> Option<String> {
     }
 }
 
-pub fn provider_context_injection(text: &str) -> bool {
+/// The text of a Codex user-role record, the person's message or context
+/// Codex wrote itself ([`provider_context_injection`] tells them apart).
+pub fn codex_user_text(value: &Value) -> Option<String> {
+    let payload = value.get("payload").unwrap_or(value);
+    match payload.get("type").and_then(Value::as_str) {
+        Some("user_message") => payload
+            .get("message")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        Some("message") if payload.get("role").and_then(Value::as_str) == Some("user") => {
+            payload.get("content").and_then(codex_content_text)
+        }
+        _ => None,
+    }
+}
+
+/// How the user-role records a provider writes itself start: its
+/// instructions, environment and reminders, never the person's message.
+const CONTEXT_INJECTION_PREFIXES: &[&str] = &[
+    "# AGENTS.md instructions for ",
+    "<system-reminder>",
+    "<environment_context>",
+    "<INSTRUCTIONS>",
+    "<permissions instructions>",
+    "<collaboration_mode>",
+    "<apps_instructions>",
+    "<plugins_instructions>",
+    "<skills_instructions>",
+];
+
+/// The note Claude Code writes above a local command's output.
+const CLAUDE_COMMAND_CAVEAT: &str = "Caveat:";
+
+/// How a [`claude_command_caveat`] starts, in older versions and since.
+pub const CLAUDE_COMMAND_CAVEATS: &[&str] = &[CLAUDE_COMMAND_CAVEAT, "<local-command-caveat>"];
+
+/// How a user-role record that `provider` wrote itself starts. The readers
+/// that run where a transcript lives (the desktop's remote scripts) are
+/// given this same list, so they tell the person's messages apart alike.
+pub fn context_injection_prefixes(provider: &str) -> impl Iterator<Item = &'static str> {
+    let caveat = (provider == "claude").then_some(CLAUDE_COMMAND_CAVEAT);
+    CONTEXT_INJECTION_PREFIXES.iter().copied().chain(caveat)
+}
+
+fn starts_with_any<'a>(text: &str, mut prefixes: impl Iterator<Item = &'a str>) -> bool {
     let text = text.trim_start();
-    [
-        "# AGENTS.md instructions for ",
-        "<system-reminder>",
-        "<environment_context>",
-        "<INSTRUCTIONS>",
-        "<permissions instructions>",
-        "<collaboration_mode>",
-        "<apps_instructions>",
-        "<plugins_instructions>",
-        "<skills_instructions>",
-    ]
-    .iter()
-    .any(|prefix| text.starts_with(prefix))
+    prefixes.any(|prefix| text.starts_with(prefix))
+}
+
+pub fn provider_context_injection(text: &str) -> bool {
+    starts_with_any(text, CONTEXT_INJECTION_PREFIXES.iter().copied())
 }
 
 pub fn claude_context_injection(text: &str) -> bool {
-    provider_context_injection(text) || text.trim_start().starts_with("Caveat:")
+    starts_with_any(text, context_injection_prefixes("claude"))
 }
 
-/// A user record Claude Code wrote itself, which is not the person's message:
-/// what its own view leaves out (`isMeta`, such as a scheduled prompt, a
-/// skill's instructions or hook feedback), a background task's notification,
-/// and the marker where the person interrupted a turn. Chat's seeded history
-/// (`agent-sdk-history.mjs`) follows the same rule.
-fn claude_written_record(value: &Value, text: &str) -> bool {
-    value.get("isMeta").and_then(Value::as_bool) == Some(true)
-        || value.pointer("/origin/kind").and_then(Value::as_str) == Some("task-notification")
-        || claude_interrupt_marker(text)
+/// The flags Claude Code sets on a user record it wrote itself: what its own
+/// view leaves out (`isMeta`, such as a scheduled prompt, a skill's
+/// instructions or hook feedback), and its summary of a compacted
+/// conversation.
+pub const CLAUDE_WRITTEN_FLAGS: &[&str] = &["isMeta", CLAUDE_SUMMARY_FLAG];
+
+/// The origins Claude Code names on a user record it wrote itself: a
+/// background task's notification.
+pub const CLAUDE_WRITTEN_ORIGINS: &[&str] = &["task-notification"];
+
+/// Whether Claude Code marks `value` as a user record it wrote itself, which
+/// is not the person's message. The readers that run where a transcript lives
+/// are given the same two lists. Chat's seeded history
+/// (`agent-sdk-history.mjs`) follows the same rule, but for the summary,
+/// which it still seeds as a message.
+#[must_use]
+pub fn claude_written_record(value: &Value) -> bool {
+    CLAUDE_WRITTEN_FLAGS
+        .iter()
+        .any(|flag| value.get(flag) == Some(&Value::Bool(true)))
+        || value
+            .pointer("/origin/kind")
+            .and_then(Value::as_str)
+            .is_some_and(|origin| CLAUDE_WRITTEN_ORIGINS.contains(&origin))
+}
+
+/// Whether Claude Code wrote `text`, the whole text of a user record, though
+/// the record does not mark it: what a command printed, or the marker where
+/// the person interrupted a turn.
+#[must_use]
+pub fn claude_written_text(text: &str) -> bool {
+    claude_interrupt_marker(text) || claude_local_command(text) == Some(ClaudeLocalCommand::Output)
+}
+
+/// Whether `value` is the note Claude Code records right before a command
+/// the person ran in it that asks the agent for nothing, such as `/compact`
+/// or `/model`. A command that starts a turn has none before it: `/review`,
+/// the person's own, `/goal` and `/plan` with a task, or shell input.
+#[must_use]
+pub fn claude_command_caveat(value: &Value) -> bool {
+    value.get("isMeta") == Some(&Value::Bool(true))
+        && value
+            .pointer("/message/content")
+            .and_then(text_content)
+            .is_some_and(|text| starts_with_any(&text, CLAUDE_COMMAND_CAVEATS.iter().copied()))
+}
+
+/// Whether `text` is a command the person ran in Claude Code, perhaps cut
+/// short: what a [`claude_command_caveat`] speaks of.
+#[must_use]
+pub fn claude_ran_command(text: &str) -> bool {
+    matches!(claude_cut_command(text), Some(ClaudeLocalCommand::Input(_)))
 }
 
 /// `[Request interrupted by user]`, or its `… for tool use]` form.
@@ -249,7 +442,10 @@ pub fn claude_turn(value: &Value) -> Option<(ConversationTurnRole, String)> {
     if role == ConversationTurnRole::Agent {
         return Some((role, text));
     }
-    if claude_context_injection(&text) || claude_written_record(value, &text) {
+    if claude_written_record(value)
+        || claude_context_injection(&text)
+        || claude_interrupt_marker(&text)
+    {
         return None;
     }
     match claude_local_command(&text) {
@@ -263,27 +459,17 @@ pub fn claude_turn(value: &Value) -> Option<(ConversationTurnRole, String)> {
 }
 
 pub fn codex_turn(value: &Value) -> Option<(ConversationTurnRole, String)> {
+    if let Some(text) = codex_user_text(value) {
+        return (!provider_context_injection(&text)).then_some((ConversationTurnRole::User, text));
+    }
     let payload = value.get("payload").unwrap_or(value);
-    if payload.get("type").and_then(Value::as_str) == Some("user_message") {
-        let text = payload.get("message").and_then(Value::as_str)?.to_string();
-        if provider_context_injection(&text) {
-            return None;
-        }
-        return Some((ConversationTurnRole::User, text));
-    }
-    if payload.get("type").and_then(Value::as_str) != Some("message") {
+    if payload.get("type").and_then(Value::as_str) != Some("message")
+        || payload.get("role").and_then(Value::as_str) != Some("assistant")
+    {
         return None;
     }
-    let role = match payload.get("role").and_then(Value::as_str) {
-        Some("user") => ConversationTurnRole::User,
-        Some("assistant") => ConversationTurnRole::Agent,
-        _ => return None,
-    };
     let text = payload.get("content").and_then(codex_content_text)?;
-    if role == ConversationTurnRole::User && provider_context_injection(&text) {
-        return None;
-    }
-    Some((role, text))
+    Some((ConversationTurnRole::Agent, text))
 }
 
 pub fn find_claude_conversation(root: &Path, conversation_id: &str) -> Option<(PathBuf, PathBuf)> {
@@ -527,6 +713,8 @@ fn activity_window(
     })
 }
 
+/// Reads the turn a record holds: what the person or the agent said. What a
+/// provider wrote itself is none.
 pub type TurnParser = fn(&Value) -> Option<(ConversationTurnRole, String)>;
 
 fn provider_parsers(provider: &str) -> Result<(TurnParser, ToolEventParser), String> {
@@ -724,6 +912,7 @@ fn read_window(
     let mut lossless = !branch.as_ref().is_some_and(|branch| branch.broken);
     let mut final_response = None;
     let mut records = VecDeque::<WindowRecord>::new();
+    let mut compactions = CompactionReader::default();
     let (mut output_bytes, mut entry_count) = (0usize, 0usize);
     let (mut tool_bytes, mut tool_calls) = (0usize, 0usize);
     // Records left out at the front stay for an older page, which starts
@@ -772,44 +961,50 @@ fn read_window(
             final_response = Some(text);
         }
         let mut entry = None;
+        let mut taken = false;
         if let Some((role, text)) = parse(&value) {
             if role == ConversationTurnRole::User {
-                final_response = None;
+                let before = records.back_mut().and_then(|record| record.entry.as_mut());
+                taken = before.is_some_and(|entry| take_command(entry, &text));
+                if taken {
+                    output_bytes += text.len();
+                } else {
+                    final_response = None;
+                }
             }
-            if !text.trim().is_empty() {
+            if !taken && !text.trim().is_empty() {
                 let attachments = if role == ConversationTurnRole::User {
                     images::attachments(provider, &value, record_offset)
                 } else {
                     Vec::new()
                 };
-                entry = Some(ProviderTranscriptEntry {
-                    role,
-                    text,
-                    attachments,
-                });
+                entry = Some(ProviderTranscriptEntry::new(role, text, attachments));
             }
+        } else {
+            entry = compactions.entry(provider, &value);
         }
         let events = tool_events.map_or_else(Vec::new, |tool_events| tool_events(&value));
-        if entry.is_none() && events.is_empty() {
+        if entry.is_some() || !events.is_empty() {
+            let record = WindowRecord {
+                offset: record_offset,
+                tool_bytes: events.iter().map(tools::event_bytes).sum(),
+                tool_calls: events
+                    .iter()
+                    .filter(|event| matches!(event, ToolEvent::Call { .. }))
+                    .count(),
+                entry,
+                tool_events: events,
+            };
+            if let Some(entry) = &record.entry {
+                output_bytes += entry.output_bytes();
+                entry_count += 1;
+            }
+            tool_bytes += record.tool_bytes;
+            tool_calls += record.tool_calls;
+            records.push_back(record);
+        } else if !taken {
             continue;
         }
-        let record = WindowRecord {
-            offset: record_offset,
-            tool_bytes: events.iter().map(tools::event_bytes).sum(),
-            tool_calls: events
-                .iter()
-                .filter(|event| matches!(event, ToolEvent::Call { .. }))
-                .count(),
-            entry,
-            tool_events: events,
-        };
-        if let Some(entry) = &record.entry {
-            output_bytes += entry.output_bytes();
-            entry_count += 1;
-        }
-        tool_bytes += record.tool_bytes;
-        tool_calls += record.tool_calls;
-        records.push_back(record);
         while output_bytes > output_limit
             || entry_count > entry_limit
             || tool_bytes > tool_byte_limit
@@ -989,6 +1184,30 @@ pub struct TranscriptRoots {
 }
 
 impl TranscriptRoots {
+    /// The roots the providers themselves use for one user, given how its
+    /// environment names them (`var`): `CLAUDE_CONFIG_DIR` or `~/.claude`,
+    /// `CODEX_HOME` or `~/.codex`, and `PI_CODING_AGENT_SESSION_DIR`, or the
+    /// `sessions` of `PI_CODING_AGENT_DIR` or `~/.pi/agent`. An empty value
+    /// names nothing, as for the providers.
+    #[must_use]
+    pub fn resolve(home: &Path, var: impl Fn(&str) -> Option<OsString>) -> Self {
+        let named = |name: &str| {
+            var(name)
+                .filter(|value| !value.is_empty())
+                .map(PathBuf::from)
+        };
+        let state = |name: &str, default: &str| named(name).unwrap_or_else(|| home.join(default));
+        Self {
+            claude_projects: state("CLAUDE_CONFIG_DIR", ".claude").join("projects"),
+            codex_sessions: state("CODEX_HOME", ".codex").join("sessions"),
+            pi_sessions: named("PI_CODING_AGENT_SESSION_DIR").unwrap_or_else(|| {
+                named("PI_CODING_AGENT_DIR")
+                    .unwrap_or_else(|| home.join(".pi").join("agent"))
+                    .join("sessions")
+            }),
+        }
+    }
+
     /// The roots under one provider state directory, the one a backend names
     /// a provider's state with: a credential profile's directory (Claude's
     /// `CLAUDE_CONFIG_DIR`, Codex's `CODEX_HOME`) or the provider's default,

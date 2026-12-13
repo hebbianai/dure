@@ -162,6 +162,34 @@ describe("remote Hmux shell request", () => {
 		).toBeUndefined();
 	});
 
+	it("selects a Host that follows an alias by its name or alias, never by its address", () => {
+		const following = {
+			...rts,
+			name: "Build box",
+			sshConfigAlias: "rts",
+			followsSshConfig: true as const,
+		};
+		// `ssh <address>` does not take the alias's route.
+		for (const destination of [
+			{ host: rts.host },
+			{ host: rts.host, user: rts.user, port: 22 },
+		]) {
+			expect(matchRemoteHmuxHost([following], destination)).toBeUndefined();
+			expect(matchRemoteHmuxHost([following, rts], destination)).toEqual(rts);
+		}
+		expect(matchRemoteHmuxHost([following], { host: "rts" })).toEqual(
+			following,
+		);
+		expect(
+			matchRemoteHmuxHost([following], { host: "rts", user: "other" }),
+		).toBeUndefined();
+		// One that only records where it was imported from is dialled directly.
+		const imported = { ...following, followsSshConfig: undefined };
+		expect(matchRemoteHmuxHost([imported], { host: rts.host })).toEqual(
+			imported,
+		);
+	});
+
 	it("does not reinterpret a literal address as a saved non-default port", () => {
 		const nonDefault = { ...rts, port: 2222 };
 		expect(

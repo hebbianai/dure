@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+	publishDureSelectedAccounts,
 	registerDureProviderCredentialProfile,
 	supportsDureProviderCredentialSpawn,
 } from "@/lib/ipc/dureProviderCredentialProfile";
@@ -127,5 +128,30 @@ describe("registerDureProviderCredentialProfile", () => {
 			code: "provider_credential_profile_response_invalid",
 		});
 		expect(invoke).not.toHaveBeenCalled();
+	});
+});
+
+describe("publishDureSelectedAccounts", () => {
+	it("sends only account references to this computer's backend", async () => {
+		const invoke = vi.fn().mockResolvedValue({
+			...envelope({}),
+			result: { schemaVersion: 1 },
+		});
+		await publishDureSelectedAccounts(
+			{ appChannel: "stable", accounts: { claude: "acc-work" } },
+			invoke,
+		);
+		expect(invoke).toHaveBeenCalledWith(
+			"dure_backend_request",
+			expect.objectContaining({
+				route: expect.objectContaining({ profileId: "local" }),
+				operation: "provider_credential_profile.select",
+				body: {
+					schemaVersion: 1,
+					appChannel: "stable",
+					accounts: { claude: "acc-work" },
+				},
+			}),
+		);
 	});
 });

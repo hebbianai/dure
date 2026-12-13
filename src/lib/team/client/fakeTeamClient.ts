@@ -140,6 +140,11 @@ export interface FakeTeamHost {
 	/** Puts `principal` in a conversation, as another member's
 	 * `add_member` would. */
 	enter(organization: OrganizationId, conversation: ConversationId, principal: PrincipalId): void;
+	/** Lets `person` into the organization, as an owner's app would: whoever
+	 * watches is told that the membership changed, and not how. */
+	admit(organization: OrganizationId, person: TeamPrincipal): void;
+	/** Takes `principal` out of a conversation. */
+	leave(organization: OrganizationId, conversation: ConversationId, principal: PrincipalId): void;
 	/** Holds every answer to a query until `release` runs, to put events
 	 * between a read and its answer. */
 	holdQueries(): () => void;
@@ -381,7 +386,12 @@ export function createFakeTeamHost(seed: readonly FakeOrganization[]): FakeTeamH
 		if (isRefused(document)) return handed(document);
 		if (query.read === "people") {
 			const { with: body } = document as { with: unknown };
-			return { answer: "people", people: body as readonly TeamPrincipal[] };
+			// The log is read to its end for it, and holds.
+			return {
+				answer: "people",
+				people: body as readonly TeamPrincipal[],
+				checked: { membershipConflict: false },
+			};
 		}
 		const read = document as { answer: string; with: { messages?: unknown[] } };
 		if (read.answer === "messages" && read.with.messages) {
@@ -408,11 +418,11 @@ export function createFakeTeamHost(seed: readonly FakeOrganization[]): FakeTeamH
 			const reply = structuredClone(run(org, org.workspace.principal, sentAgain(kept)));
 			return isRefused(reply) ? handed(reply) : readReplied({ reply, keyUse: "own" });
 		},
-		tryAllAgain: async (organization) => {
+		tryAllAgain: async (organization, except) => {
 			const org = held(organization);
 			if (!org) return handed(refused("not_in_organization"));
-			const all = org.unsent ?? [];
-			org.unsent = [];
+			const all = (org.unsent ?? []).filter((each) => !except.includes(each.conversation));
+			org.unsent = org.unsent?.filter((each) => except.includes(each.conversation)) ?? [];
 			let refusedHere = 0;
 			for (const kept of all) {
 				if (isRefused(run(org, org.workspace.principal, sentAgain(kept)))) refusedHere += 1;
@@ -478,6 +488,19 @@ export function createFakeTeamHost(seed: readonly FakeOrganization[]): FakeTeamH
 			if (!org || !where || where.members.includes(principal)) return;
 			where.members.push(principal);
 			append(org, { event: "entered", conversation, principal });
+		},
+		admit: (organization, person) => {
+			const org = held(organization);
+			if (!org) return;
+			org.people = [...org.people.filter((each) => each.id !== person.id), person];
+			append(org, { event: "members" });
+		},
+		leave: (organization, conversation, principal) => {
+			const org = held(organization);
+			const where = org && find(org, conversation);
+			if (!org || !where?.members.includes(principal)) return;
+			where.members = where.members.filter((each) => each !== principal);
+			append(org, { event: "left", conversation, principal });
 		},
 		holdQueries: () => {
 			let release = () => {};

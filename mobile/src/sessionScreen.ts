@@ -556,6 +556,8 @@ export function renderSessionScreen(
   };
   const inputEnabled = model.attached.role === "controller" && model.unavailable === undefined;
   const screen = element("section", "session");
+  // Whose terminal the keys and commands on this screen go to (`homeScroll.ts`).
+  screen.dataset.opened = JSON.stringify([model.session.session_id, model.session.terminal_epoch]);
   screen.append(header(model, actions));
 
   if (model.view !== undefined && actions.chat && actions.switchView) {

@@ -14,7 +14,7 @@ import {
 } from "@/components/ui/dialog";
 import { RefreshButton } from "@/components/ui/refresh-button";
 import { t } from "@/lib/i18n";
-import type { DureBackendProfileSummary } from "@/lib/ipc/dureBackendProfiles";
+import type { DureBackendProfileChoice } from "@/lib/ipc/dureBackendProfiles";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
 import type { SlackConnectorClient } from "@/lib/ipc/slackConnector";
 import { slackConnectionError } from "@/lib/plugins/slackConnection";
@@ -34,7 +34,7 @@ export function SlackTasksDialog({
 	client: SlackConnectorClient;
 	authority: DureBackendRouteAuthorityV1;
 	teamId: string;
-	profiles: DureBackendProfileSummary[];
+	profiles: DureBackendProfileChoice[];
 	onClose: () => void;
 }) {
 	const [tasks, setTasks] = useState<SlackTask[]>();

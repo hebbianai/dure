@@ -1823,6 +1823,34 @@ html[data-scan="on"] .view {
   padding-bottom: calc(24px + env(safe-area-inset-bottom));
 }
 
+/* A computer that sends no agent's state (#1750, `renderSilentComputerNotice`),
+   said once above its rows: its grey mark stands on the rows' mark column
+   (the row's 8px press margin) and its words where their titles start,
+   after the 16px mark slot and 8px gap. On home it stands outside the list,
+   so it takes the list's 12px gutter too. */
+.silent-computer {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 4px 12px 4px 8px;
+  color: var(--muted-foreground);
+  font: 400 13px/18px var(--font-ui);
+  list-style: none;
+}
+
+.home__body > .silent-computer {
+  margin: 0 12px;
+}
+
+.silent-computer__mark {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 18px;
+}
+
 /* ── Nothing to list (3096:86335) ───────────────────────────────────────────
  *
  * The mark, the sentence, and what to do about it, centred in whatever is left
@@ -2096,26 +2124,29 @@ html[data-scan="on"] .view {
 .session-row__provider { flex: none; width: 16px; height: 16px; object-fit: contain; }
 img.session-row__provider { filter: grayscale(1); border-radius: 3px; }
 
-.session-row__mono {
+/* A name or a message in the UI font, a branch or a path in mono
+   (`rowInfoLine.ts`). */
+.session-row__text {
   min-width: 0;
   overflow: hidden;
   /* The desktop's info line is foreground at 70% (559:31535), not muted:
      the words stand ahead of the 16px mark beside them. */
   color: color-mix(in srgb, var(--foreground) 70%, transparent);
-  font-family: var(--font-mono);
+  font-family: var(--font-ui);
   /* 11 in a 15px line, 3356:85222's info text. */
   font-size: 11px;
   line-height: 15px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.session-row__text--mono { font-family: var(--font-mono); }
 .home__list { flex: none; gap: 2px; padding: 0 12px; }
 .session-row__field { display: flex; align-items: center; gap: 4px; min-width: 0; flex-shrink: 0; max-width: 100%; }
 .session-row__field:last-child { flex-shrink: 1; }
 /* The detail is one element wearing both classes, and text-overflow needs a
    block to draw its ellipsis in — a flex container clips the text flat
    (2026-09-15 승연: "folderBrow" cut without a mark). */
-.session-row__field.session-row__mono { display: block; }
+.session-row__field.session-row__text { display: block; }
 .session-row__field + .session-row__field::before { content: "·"; margin: 0 3px; color: var(--muted-foreground); }
 .session-row__meta { overflow: hidden; color: var(--muted-foreground); }
 /* A setting's 12px sign in muted-foreground: the desktop's bell-off 2px

@@ -5,6 +5,7 @@ import {
 	type CensusActions,
 	type CensusModel,
 } from "../src/censusView";
+import { needsYouKey } from "../src/homeNeedsYou";
 import { nextHomeRests } from "../src/homeProjection";
 import { saveHomeViewOptions } from "../src/homeViewPreferences";
 import { preserveHomeScroll } from "../src/homeScroll";
@@ -16,6 +17,7 @@ import iconKey from "../src/assets/icon-key.svg";
 import { t } from "../src/i18n";
 import { renderSessionRowMenu, type RowMenuItem } from "../src/sessionRowMenu";
 import {
+	asServed,
 	createCatchtypeFixture,
 	createHomeFixture,
 	type EndedScenario,
@@ -32,11 +34,14 @@ import { applyQaLanguage } from "./language";
 // `&open` opens every fold of the first group and `&open=idle` one of them;
 // `&at=fold`, `&at=end` or `&at=<session id>` scrolls there for a capture, and
 // `&menu=<session id>` opens that row's long-press menu over it. `&lang=en|ko`
-// sets the phone's language first.
+// sets the phone's language first. `&screen=none` serves it from a hub with no
+// screen attached, which keeps no row's state, and `&agents=<n>` keeps the
+// first n rows.
 const query = new URLSearchParams(location.search);
 applyQaLanguage(query);
 const idle = (query.get("idle") ?? "none") as IdleScenario;
-const listing =
+const agents = query.get("agents");
+const listing = asServed(
 	idle === "many"
 		? createCatchtypeFixture()
 		: createHomeFixture(
@@ -44,7 +49,10 @@ const listing =
 				idle,
 				(query.get("held") ?? "none") as HeldScenario,
 				(query.get("recovery") ?? "none") as RecoveryScenario,
-			);
+			),
+	query.get("screen") !== "none",
+	agents === null ? undefined : Number(agents),
+);
 const group = listing.layout.desktop_order[0];
 const opened = query.get("open");
 let model: CensusModel = {
@@ -91,7 +99,7 @@ const actions: CensusActions = {
 			...model,
 			approvalAnswers: {
 				...model.approvalAnswers,
-				[attentionId]: { attentionId, state: "sent" },
+				[needsYouKey(card)]: { attentionId, state: "sent" },
 			},
 		};
 		preserveHomeScroll(root, draw);

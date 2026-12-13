@@ -1,3 +1,4 @@
+import { CircleSlash } from "lucide-react";
 import { useMemo } from "react";
 import {
 	AgentChatVirtualTimeline,
@@ -7,6 +8,7 @@ import { TeamMessageRow } from "@/components/team/TeamMessageRow";
 import { TeamMilestoneRow } from "@/components/team/TeamMilestoneRow";
 import { useLocalDayTick } from "@/components/spaces/useNowTick";
 import { t } from "@/lib/i18n";
+import type { ConversationKey } from "@/lib/team/teamModel";
 import { dayLabel } from "@/lib/team/teamTime";
 import type { TimelineRow } from "@/lib/team/timelineRows";
 
@@ -41,12 +43,14 @@ function RuleLine({ label, tone }: { label: string; tone: "quiet" | "unread" }) 
  * conversation uses: windowed, following the newest row, keeping its place
  * when older rows arrive above, and saying whether the newest is on screen. */
 export function TeamTimeline({
+	conversation,
 	rows,
 	granted,
 	inThread,
 	onOpenThread,
 	onLatestShown,
 }: {
+	conversation: ConversationKey;
 	rows: readonly TimelineRow[];
 	granted: readonly string[];
 	inThread: boolean;
@@ -85,6 +89,21 @@ export function TeamTimeline({
 					content: <RuleLine tone="unread" label={t("team.timeline.new")} />,
 				};
 			}
+			if (row.kind === "missing") {
+				return {
+					key: row.key,
+					content: (
+						<p
+							role="status"
+							data-slot="team-messages-missing"
+							className="m-0 grid grid-cols-[1.5rem_minmax(0,1fr)] items-start gap-x-2.5 py-1 text-meta text-muted-foreground"
+						>
+							<CircleSlash aria-hidden="true" className="mt-px size-3.5 justify-self-center" />
+							{t("team.messages.missing")}
+						</p>
+					),
+				};
+			}
 			if (row.kind === "milestone") {
 				return { key: row.key, content: <TeamMilestoneRow milestone={row.milestone} /> };
 			}
@@ -94,6 +113,7 @@ export function TeamTimeline({
 				keepMounted: row.message.question !== undefined && !row.message.question.answer,
 				content: (
 					<TeamMessageRow
+						conversation={conversation}
 						message={row.message}
 						grouped={row.grouped}
 						thread={row.thread}
@@ -104,6 +124,6 @@ export function TeamTimeline({
 				),
 			};
 		});
-	}, [rows, granted, inThread, onOpenThread, dayStart]);
+	}, [conversation, rows, granted, inThread, onOpenThread, dayStart]);
 	return <AgentChatVirtualTimeline items={items} layout="start" onAtEndChange={onLatestShown} />;
 }

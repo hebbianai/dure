@@ -28,8 +28,11 @@
 //! 그래도 로그에 남기지 않는다는 것은 코드로 지킨다 — 아래 어디에도 페이로드를
 //! `eprintln!`이나 `log`로 흘리는 곳이 없다.
 
+use nix::ifaddrs::{getifaddrs, InterfaceAddress};
+use nix::net::if_::InterfaceFlags;
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader};
+use std::net::Ipv4Addr;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use tauri::{Emitter as _, Manager as _};
@@ -100,7 +103,13 @@ pub struct PairingStartRequest {
 /// 이전 것을 먼저 죽인다.
 #[derive(Default)]
 pub struct PairingProcess {
-    child: Arc<Mutex<Option<Child>>>,
+    running: Arc<Mutex<Option<Running>>>,
+}
+
+struct Running {
+    child: Child,
+    /// The device whose keys it records ([`PairingStartRequest::device_id`]).
+    device_id: Option<String>,
 }
 
 impl PairingProcess {
@@ -110,19 +119,33 @@ impl PairingProcess {
     /// 우리가 원하던 상태다. 살아 있는데 죽지 않는 경우는 다음 `wait`에서
     /// 드러난다.
     pub fn stop(&self) {
-        let mut guard = self.child.lock().unwrap_or_else(|error| error.into_inner());
-        if let Some(mut child) = guard.take() {
-            let _ = child.kill();
-            let _ = child.wait();
+        self.stop_if(|_| true);
+    }
+
+    /// Stop the pairing started for `device_id`, and no other. Whether it was
+    /// the one running.
+    pub(crate) fn stop_for(&self, device_id: &str) -> bool {
+        self.stop_if(|running| running.device_id.as_deref() == Some(device_id))
+    }
+
+    fn stop_if(&self, which: impl FnOnce(&Running) -> bool) -> bool {
+        let mut guard = self.running.lock().unwrap_or_else(|error| error.into_inner());
+        if !guard.as_ref().is_some_and(which) {
+            return false;
         }
+        if let Some(mut running) = guard.take() {
+            let _ = running.child.kill();
+            let _ = running.child.wait();
+        }
+        true
     }
 }
 
-fn wait_for_child(child: &Arc<Mutex<Option<Child>>>) -> Option<std::process::ExitStatus> {
+fn wait_for_child(running: &Arc<Mutex<Option<Running>>>) -> Option<std::process::ExitStatus> {
     loop {
-        let mut guard = child.lock().unwrap_or_else(|error| error.into_inner());
-        let running = guard.as_mut()?;
-        match running.try_wait() {
+        let mut guard = running.lock().unwrap_or_else(|error| error.into_inner());
+        let child = &mut guard.as_mut()?.child;
+        match child.try_wait() {
             Ok(Some(status)) => {
                 guard.take();
                 return Some(status);
@@ -218,55 +241,47 @@ pub struct NetworkChoice {
 /// `tailscale0`) 사용자가 바꿀 수도 있다. 대역은 Tailscale이 문서에 못박은
 /// 값이라 더 안정적이다. 다만 이건 힌트일 뿐이라 틀려도 주소는 그대로 쓸 수
 /// 있다 — 화면의 문구 하나가 달라질 뿐이다.
-pub fn looks_tailnet(address: &str) -> bool {
-    let mut parts = address.split('.');
-    let (Some(first), Some(second)) = (parts.next(), parts.next()) else {
-        return false;
-    };
-    let (Ok(first), Ok(second)) = (first.parse::<u8>(), second.parse::<u8>()) else {
-        return false;
-    };
+fn looks_tailnet(address: Ipv4Addr) -> bool {
+    let [first, second, ..] = address.octets();
     first == 100 && (64..=127).contains(&second)
 }
 
-/// 이 기계가 광고할 수 있는 IPv4 주소들.
+/// The IPv4 addresses this computer can offer a phone, tailnet addresses first.
 ///
-/// 루프백은 뺀다 — 폰이 `127.0.0.1`로 올 수는 없고, 목록에 있으면 고를 수 있는
-/// 것처럼 보인다. IPv6도 지금은 뺀다: QR 페이로드가 점 표기 주소를 이스케이프
-/// 없이 싣도록 되어 있어(`qr.rs`의 주석), 콜론이 든 주소는 형식을 바꿔야 한다.
-pub fn network_choices() -> Vec<NetworkChoice> {
-    let mut found = Vec::new();
-    let Ok(output) = Command::new("/sbin/ifconfig").output() else {
-        return found;
-    };
-    let text = String::from_utf8_lossy(&output.stdout);
-    let mut interface = String::new();
-    for line in text.lines() {
-        if !line.starts_with(char::is_whitespace) {
-            if let Some((name, _)) = line.split_once(':') {
-                interface = name.trim().to_string();
-            }
-        }
-        let trimmed = line.trim_start();
-        let Some(rest) = trimmed.strip_prefix("inet ") else {
-            continue;
-        };
-        let Some(address) = rest.split_whitespace().next() else {
-            continue;
-        };
-        if address == "127.0.0.1" || interface.is_empty() {
-            continue;
-        }
-        found.push(NetworkChoice {
-            address: address.to_string(),
-            interface: interface.clone(),
-            tailnet: looks_tailnet(address),
-        });
-    }
+/// Fails when the OS cannot list them, which is not the same as having none.
+pub fn network_choices() -> Result<Vec<NetworkChoice>, String> {
+    getifaddrs()
+        .map(choices_from)
+        .map_err(|error| format!("Could not read this computer's network addresses: {error}"))
+}
+
+/// The interface addresses a phone could reach. Apart from the tailnet ones they
+/// keep the OS's order, because callers take the first that suits them.
+///
+/// Loopback is left out: a phone cannot come in there, and listing it would
+/// suggest it can. The interface decides that, not the address, because WSL also
+/// gives `lo` an address outside 127.0.0.0/8. IPv6 is left out for now: the QR
+/// payload carries a dotted address unescaped (see `qr.rs`), so an address with
+/// colons needs a new format.
+fn choices_from(addresses: impl Iterator<Item = InterfaceAddress>) -> Vec<NetworkChoice> {
+    let mut choices: Vec<NetworkChoice> = addresses
+        .filter(|entry| {
+            entry.flags.contains(InterfaceFlags::IFF_UP)
+                && !entry.flags.contains(InterfaceFlags::IFF_LOOPBACK)
+        })
+        .filter_map(|entry| {
+            let address = entry.address?.as_sockaddr_in()?.ip();
+            Some(NetworkChoice {
+                address: address.to_string(),
+                interface: entry.interface_name,
+                tailnet: looks_tailnet(address),
+            })
+        })
+        .collect();
     // 테일넷 주소를 위로. 이 목록을 여는 사람은 보통 "다른 망에서도 닿는 주소"를
     // 찾고 있고, 그게 이 화면이 존재하는 이유다.
-    found.sort_by_key(|choice| !choice.tailnet);
-    found
+    choices.sort_by_key(|choice| !choice.tailnet);
+    choices
 }
 
 /// `hmux pair start` 에 넘길 인자.
@@ -318,7 +333,10 @@ fn pairing_arguments(request: &PairingStartRequest) -> Vec<String> {
 ///
 /// 프로세스는 계속 살아 있다 — 폰이 오기를 기다리는 중이다. 결과는
 /// `mobile-pairing-finished` 이벤트로 나중에 온다.
-#[tauri::command]
+///
+/// Not a command: its payload lets a phone into the person's servers, and no
+/// window asks for one alone: `hub_pairing_offer` starts it, for full windows
+/// (`full_window.rs`).
 pub async fn mobile_pairing_start(
     app: tauri::AppHandle,
     request: PairingStartRequest,
@@ -390,9 +408,12 @@ pub async fn mobile_pairing_start(
 
     let stderr = child.stderr.take();
     *app.state::<PairingProcess>()
-        .child
+        .running
         .lock()
-        .unwrap_or_else(|error| error.into_inner()) = Some(child);
+        .unwrap_or_else(|error| error.into_inner()) = Some(Running {
+        child,
+        device_id: request.device_id,
+    });
 
     // 끝날 때를 지켜보다 화면에 알린다. 이 스레드가 없으면 페어링이 성공해도
     // 화면은 QR을 계속 띄운 채 남는다.
@@ -401,7 +422,7 @@ pub async fn mobile_pairing_start(
     // `stop()`이 막히고, 화면을 닫아도 프로세스가 안 죽는다.
     let watcher = handle;
     std::thread::spawn(move || {
-        let Some(status) = wait_for_child(&watcher.state::<PairingProcess>().child) else {
+        let Some(status) = wait_for_child(&watcher.state::<PairingProcess>().running) else {
             return;
         };
         let mut detail = String::new();
@@ -462,15 +483,9 @@ pub fn mobile_pairing_qr(payload: String) -> Result<QrMatrix, String> {
     Ok(QrMatrix { size, modules })
 }
 
-/// 돌고 있는 페어링을 멈춘다. 화면을 닫거나 코드를 다시 만들 때.
-#[tauri::command]
-pub fn mobile_pairing_stop(app: tauri::AppHandle) {
-    app.state::<PairingProcess>().stop();
-}
-
 /// 광고할 수 있는 주소 목록.
 #[tauri::command]
-pub fn mobile_pairing_networks() -> Vec<NetworkChoice> {
+pub fn mobile_pairing_networks() -> Result<Vec<NetworkChoice>, String> {
     network_choices()
 }
 
@@ -488,11 +503,61 @@ pub(crate) fn revoke_ssh_pairing(
     forget_unreachable: bool,
 ) -> Result<Vec<PairingRevokeFailure>, String> {
     let binary = resolve_hmux(app)?;
-    let listing = Command::new(&binary)
-        .arg("pair")
-        .arg("list")
-        .arg("--json")
-        .output()
+    let _one_at_a_time = one_removal_at_a_time();
+    remove_ssh_keys(&binary, device_id, KeysOf::ThePhone, forget_unreachable)
+}
+
+/// Take back the invite drawn for `device_id`: stop it if it still waits, and
+/// remove the keys it gave. The same phone's other pairings stay.
+pub(crate) fn take_back_ssh_invite(
+    app: &tauri::AppHandle,
+    device_id: &str,
+    forget_unreachable: bool,
+) -> Result<Vec<PairingRevokeFailure>, String> {
+    let binary = resolve_hmux(app)?;
+    let _one_at_a_time = one_removal_at_a_time();
+    remove_keys_and_invite(
+        || remove_ssh_keys(&binary, device_id, KeysOf::ThisPairing, forget_unreachable),
+        || app.state::<PairingProcess>().stop_for(device_id),
+    )
+}
+
+/// A removal lists the records first. Of two that list the same one, the
+/// second would fail to find it once the first is done.
+fn one_removal_at_a_time() -> std::sync::MutexGuard<'static, ()> {
+    static REMOVALS: Mutex<()> = Mutex::new(());
+    REMOVALS.lock().unwrap_or_else(|error| error.into_inner())
+}
+
+/// Which keys go with a device.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum KeysOf {
+    /// Those of every pairing of the same phone: the person removed it.
+    ThePhone,
+    /// Those this one pairing gave. The same phone may be paired under another
+    /// device.
+    ThisPairing,
+}
+
+/// The keys first: `hmux pair revoke` waits for an installation that is under
+/// way. Stopped halfway, its key could still land after the removal. One that
+/// began between the two left its record first, so the second look finds it.
+fn remove_keys_and_invite<T>(remove: impl Fn() -> T, stop: impl FnOnce() -> bool) -> T {
+    let removed = remove();
+    if stop() {
+        remove()
+    } else {
+        removed
+    }
+}
+
+fn remove_ssh_keys(
+    binary: &std::path::Path,
+    device_id: &str,
+    reach: KeysOf,
+    forget_unreachable: bool,
+) -> Result<Vec<PairingRevokeFailure>, String> {
+    let listing = list_pairings(binary)
         .map_err(|error| format!("Could not read the paired device list: {error}"))?;
     if !listing.status.success() {
         // 물어보지도 못한 채 허브 토큰만 지우면, 서버의 키는 남고 그것을 부를
@@ -502,7 +567,8 @@ pub(crate) fn revoke_ssh_pairing(
             String::from_utf8_lossy(&listing.stderr).trim()
         ));
     }
-    let pairings = ssh_pairings_of_device(&String::from_utf8_lossy(&listing.stdout), device_id)?;
+    let pairings =
+        ssh_pairings_of_device(&String::from_utf8_lossy(&listing.stdout), device_id, reach)?;
     if pairings.is_empty() {
         return Ok(Vec::new());
     }
@@ -513,7 +579,7 @@ pub(crate) fn revoke_ssh_pairing(
     let inventory = inventory.is_file().then_some(inventory);
     let mut all_failures = Vec::new();
     for id in pairings {
-        let mut command = Command::new(&binary);
+        let mut command = Command::new(binary);
         command.arg("pair").arg("revoke").arg(&id).arg("--json");
         if let Some(inventory) = &inventory {
             command.arg("--inventory").arg(inventory);
@@ -542,6 +608,27 @@ pub(crate) fn revoke_ssh_pairing(
         }
     }
     Ok(all_failures)
+}
+
+/// `hmux pair list --json`. Only the ids are read here, so the servers' keys
+/// are not checked, which would ask OpenSSH about each one. An installed hmux
+/// from before `--no-key-check` refuses it and is asked again without it.
+fn list_pairings(binary: &std::path::Path) -> std::io::Result<std::process::Output> {
+    let list = |skip_key_check: bool| {
+        let mut command = Command::new(binary);
+        command.arg("pair").arg("list");
+        if skip_key_check {
+            command.arg("--no-key-check");
+        }
+        command.arg("--json").output()
+    };
+    let listing = list(true)?;
+    if !listing.status.success()
+        && String::from_utf8_lossy(&listing.stderr).contains("--no-key-check")
+    {
+        return list(false);
+    }
+    Ok(listing)
 }
 
 fn pairing_revoke_failures(report: &str) -> Result<Vec<PairingRevokeFailure>, String> {
@@ -573,7 +660,11 @@ fn pairing_revoke_failures(report: &str) -> Result<Vec<PairingRevokeFailure>, St
 ///
 /// 목록에 없는 id 는 빈 결과다: 허브에만 등록된 기기와, 이 화면이 생기기 전에
 /// 짝지은 기기가 그렇다. 지울 것이 없다는 뜻이지 실패가 아니다.
-fn ssh_pairings_of_device(listing: &str, device_id: &str) -> Result<Vec<String>, String> {
+fn ssh_pairings_of_device(
+    listing: &str,
+    device_id: &str,
+    reach: KeysOf,
+) -> Result<Vec<String>, String> {
     let listing = serde_json::from_str::<serde_json::Value>(listing)
         .map_err(|error| format!("Could not parse the paired device list: {error}"))?;
     let devices = listing
@@ -594,7 +685,8 @@ fn ssh_pairings_of_device(listing: &str, device_id: &str) -> Result<Vec<String>,
     };
     // 지문이 비어 있는 기록은 자기 자신하고만 묶는다. 빈 값끼리 같다고 보면
     // 서로 무관한 폰들을 한꺼번에 지우게 된다.
-    let fingerprint = field(target, "fingerprint").filter(|value| !value.is_empty());
+    let fingerprint = field(target, "fingerprint")
+        .filter(|value| !value.is_empty() && reach == KeysOf::ThePhone);
     Ok(devices
         .iter()
         .filter(|device| match (&fingerprint, field(device, "fingerprint")) {
@@ -710,15 +802,77 @@ mod tests {
         }"#;
 
         assert_eq!(
-            ssh_pairings_of_device(listing, "device_2f9c81aa").unwrap(),
+            ssh_pairings_of_device(listing, "device_2f9c81aa", KeysOf::ThePhone).unwrap(),
             vec!["device_2f9c81aa", "4ef42451-154d-43ba"]
         );
         // 다른 폰은 건드리지 않는다. 기기 하나를 지우는 일이 온 집안의 폰을
         // 끊는 일이 되면 아무도 그 버튼을 못 누른다.
         assert_eq!(
-            ssh_pairings_of_device(listing, "device_00000000").unwrap(),
+            ssh_pairings_of_device(listing, "device_00000000", KeysOf::ThePhone).unwrap(),
             vec!["device_00000000"]
         );
+    }
+
+    /// A code taken back unused: the phone that used only its invite may be
+    /// paired under another device, and stays so.
+    #[test]
+    fn taking_a_code_back_collects_that_pairing_alone() {
+        let listing = r#"{
+            "devices": [
+                { "device_id": "device_2f9c81aa", "fingerprint": "SHA256:phone" },
+                { "device_id": "device_00000000", "fingerprint": "SHA256:phone" }
+            ]
+        }"#;
+
+        assert_eq!(
+            ssh_pairings_of_device(listing, "device_00000000", KeysOf::ThisPairing).unwrap(),
+            vec!["device_00000000"]
+        );
+        assert!(
+            ssh_pairings_of_device(listing, "device_11111111", KeysOf::ThisPairing)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn the_keys_go_before_the_invite_and_again_after_one_that_was_waiting() {
+        for (waiting, expected) in [(false, "keys stop"), (true, "keys stop keys")] {
+            let log = std::cell::RefCell::new(Vec::new());
+            remove_keys_and_invite(
+                || log.borrow_mut().push("keys"),
+                || {
+                    log.borrow_mut().push("stop");
+                    waiting
+                },
+            );
+            assert_eq!(log.borrow().join(" "), expected);
+        }
+    }
+
+    /// An hmux from before `--no-key-check` refuses it the way clap does.
+    #[cfg(unix)]
+    #[test]
+    fn an_older_hmux_is_listed_again_without_the_key_check_flag() {
+        let directory = tempfile::tempdir().unwrap();
+        let hmux = directory.path().join("hmux");
+        let script = "#!/bin/sh\nfor argument in \"$@\"; do\n  if [ \"$argument\" = --no-key-check ]; \
+                      then\n    echo \"error: unexpected argument '--no-key-check' found\" >&2\n    \
+                      exit 2\n  fi\ndone\nprintf '%s' '{\"devices\":[]}'\n";
+        // Written by a process of its own, so no fork of this test binary
+        // holds it open for writing when it runs.
+        let status = Command::new("/bin/sh")
+            .args(["-c", r#"printf '%s' "$1" > "$2" && chmod 700 "$2""#, "writer"])
+            .arg(script)
+            .arg(&hmux)
+            .status()
+            .unwrap();
+        assert!(status.success());
+
+        let listing = list_pairings(&hmux).unwrap();
+
+        assert!(listing.status.success());
+        assert_eq!(String::from_utf8_lossy(&listing.stdout), "{\"devices\":[]}");
     }
 
     /// 목록에 없는 id 는 지울 것이 없다는 뜻이다: 허브에만 등록된 기기와, 이
@@ -728,16 +882,16 @@ mod tests {
         let listing = r#"{"devices": [{ "device_id": "device_2f9c81aa" }]}"#;
 
         assert!(
-            ssh_pairings_of_device(listing, "device_00000000")
+            ssh_pairings_of_device(listing, "device_00000000", KeysOf::ThePhone)
                 .unwrap()
                 .is_empty()
         );
         assert!(
-            ssh_pairings_of_device(r#"{"devices": []}"#, "device_2f9c81aa")
+            ssh_pairings_of_device(r#"{"devices": []}"#, "device_2f9c81aa", KeysOf::ThePhone)
                 .unwrap()
                 .is_empty()
         );
-        assert!(ssh_pairings_of_device("사람이 읽는 문장", "device_2f9c81aa").is_err());
+        assert!(ssh_pairings_of_device("사람이 읽는 문장", "device_2f9c81aa", KeysOf::ThePhone).is_err());
     }
 
     /// 지문을 아직 적지 않던 판의 기록은 자기 자신하고만 묶인다. 빈 값끼리
@@ -752,7 +906,7 @@ mod tests {
         }"#;
 
         assert_eq!(
-            ssh_pairings_of_device(listing, "device_a").unwrap(),
+            ssh_pairings_of_device(listing, "device_a", KeysOf::ThePhone).unwrap(),
             vec!["device_a"]
         );
     }
@@ -782,19 +936,34 @@ mod tests {
 
     #[test]
     fn the_watcher_keeps_the_running_pairing_stoppable() {
-        let process = PairingProcess::default();
-        let child = Command::new("sleep").arg("30").spawn().unwrap();
-        *process
-            .child
-            .lock()
-            .unwrap_or_else(|error| error.into_inner()) = Some(child);
-        let watched = process.child.clone();
+        let process = waiting_for(None);
+        let watched = process.running.clone();
         let watcher = std::thread::spawn(move || wait_for_child(&watched));
 
         process.stop();
 
         assert!(watcher.join().unwrap().is_none());
-        assert!(process.child.lock().unwrap().is_none());
+        assert!(process.running.lock().unwrap().is_none());
+    }
+
+    fn waiting_for(device_id: Option<&str>) -> PairingProcess {
+        let process = PairingProcess::default();
+        *process.running.lock().unwrap() = Some(Running {
+            child: Command::new("sleep").arg("30").spawn().unwrap(),
+            device_id: device_id.map(str::to_string),
+        });
+        process
+    }
+
+    /// The code before may be taken back after the next one's invite started.
+    #[test]
+    fn only_the_invite_of_that_device_is_stopped() {
+        let process = waiting_for(Some("device_new"));
+        assert!(!process.stop_for("device_old"));
+        assert!(process.running.lock().unwrap().is_some());
+        assert!(process.stop_for("device_new"));
+        assert!(process.running.lock().unwrap().is_none());
+        assert!(!process.stop_for("device_new"));
     }
 
     #[test]
@@ -877,32 +1046,96 @@ mod tests {
     /// 틀린 말을 한다.
     #[test]
     fn the_tailnet_range_is_recognised_at_both_edges() {
-        assert!(looks_tailnet("100.64.0.1"));
-        assert!(looks_tailnet("100.127.255.254"));
-        // 대역 안의 임의 값. 이 기계의 실제 테일넷 주소를 쓰면 사적 값이
-        // 저장소에 남고, 검사하려는 성질(100.64/10 판별)과는 무관하다.
-        assert!(looks_tailnet("100.90.1.2"));
+        assert!(looks_tailnet(Ipv4Addr::new(100, 64, 0, 1)));
+        assert!(looks_tailnet(Ipv4Addr::new(100, 127, 255, 254)));
 
-        assert!(!looks_tailnet("100.63.255.255"));
-        assert!(!looks_tailnet("100.128.0.1"));
-        assert!(!looks_tailnet("192.168.1.10"));
-        assert!(!looks_tailnet("10.0.0.1"));
+        assert!(!looks_tailnet(Ipv4Addr::new(100, 63, 255, 255)));
+        assert!(!looks_tailnet(Ipv4Addr::new(100, 128, 0, 1)));
+        assert!(!looks_tailnet(Ipv4Addr::new(192, 168, 1, 10)));
+        assert!(!looks_tailnet(Ipv4Addr::new(10, 0, 0, 1)));
     }
 
-    #[test]
-    fn nonsense_is_not_a_tailnet_address() {
-        for address in ["", "not-an-address", "100", "100.", "999.999.0.1", "::1"] {
-            assert!(!looks_tailnet(address), "{address:?}");
+    /// One entry as the OS reports it for an interface that is up.
+    fn entry(interface: &str, address: &str) -> InterfaceAddress {
+        let address: std::net::IpAddr = address.parse().unwrap();
+        InterfaceAddress {
+            interface_name: interface.to_string(),
+            flags: InterfaceFlags::IFF_UP,
+            address: Some(std::net::SocketAddr::new(address, 0).into()),
+            netmask: None,
+            broadcast: None,
+            destination: None,
         }
     }
 
-    /// 루프백은 폰이 올 수 없는 주소다. 목록에 있으면 고를 수 있는 것처럼
-    /// 보이고, 고르면 QR이 닿지 않는 주소를 광고한다.
+    fn offered(entries: Vec<InterfaceAddress>) -> Vec<String> {
+        choices_from(entries.into_iter())
+            .iter()
+            .map(|choice| format!("{} {}", choice.interface, choice.address))
+            .collect()
+    }
+
+    /// Whoever opens this list usually wants an address that also works from
+    /// another network. The rest keep the OS's order.
     #[test]
-    fn the_loopback_address_is_never_offered() {
-        for choice in network_choices() {
-            assert_ne!(choice.address, "127.0.0.1");
+    fn tailnet_addresses_are_offered_first() {
+        assert_eq!(
+            offered(vec![
+                entry("wlan0", "192.168.0.5"),
+                entry("docker0", "172.17.0.1"),
+                entry("tailscale0", "100.90.1.2"),
+            ]),
+            [
+                "tailscale0 100.90.1.2",
+                "wlan0 192.168.0.5",
+                "docker0 172.17.0.1",
+            ]
+        );
+    }
+
+    /// Choosing one of these would put an address in the QR that the phone
+    /// cannot reach.
+    #[test]
+    fn addresses_a_phone_cannot_use_are_not_offered() {
+        let loopback = |address| InterfaceAddress {
+            flags: InterfaceFlags::IFF_UP | InterfaceFlags::IFF_LOOPBACK,
+            ..entry("lo", address)
+        };
+        assert_eq!(
+            offered(vec![
+                loopback("127.0.0.1"),
+                loopback("10.255.255.254"),
+                InterfaceAddress {
+                    flags: InterfaceFlags::empty(),
+                    ..entry("eth1", "192.168.1.9")
+                },
+                InterfaceAddress {
+                    address: None,
+                    ..entry("eth0", "192.168.0.5")
+                },
+                entry("eth0", "fe80::1"),
+                entry("eth0", "192.168.0.5"),
+            ]),
+            ["eth0 192.168.0.5"]
+        );
+    }
+
+    /// The address this computer sends from is one a phone on the same network
+    /// can reach, so it must be offered whatever programs are installed (#1360).
+    #[test]
+    fn the_address_this_computer_sends_from_is_offered() {
+        // Connecting a UDP socket only picks a route; nothing is sent.
+        let socket = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();
+        if socket.connect("192.0.2.1:9").is_err() {
+            return; // No network here, so no address to offer.
         }
+        let address = socket.local_addr().unwrap().ip().to_string();
+
+        let choices = network_choices().unwrap();
+        assert!(
+            choices.iter().any(|choice| choice.address == address),
+            "{address} is not in {choices:?}"
+        );
     }
 
     #[test]
@@ -954,17 +1187,6 @@ mod tests {
                     assert!(at(top + row, left + column), "{top},{left} 가운데");
                 }
             }
-        }
-    }
-
-    /// 이 목록을 여는 사람은 보통 "다른 망에서도 닿는 주소"를 찾고 있다.
-    #[test]
-    fn tailnet_addresses_are_offered_first() {
-        let choices = network_choices();
-        let first_plain = choices.iter().position(|choice| !choice.tailnet);
-        let last_tailnet = choices.iter().rposition(|choice| choice.tailnet);
-        if let (Some(plain), Some(tailnet)) = (first_plain, last_tailnet) {
-            assert!(tailnet < plain, "{choices:?}");
         }
     }
 }

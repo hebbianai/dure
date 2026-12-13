@@ -150,7 +150,7 @@ pub use session_liveness::{
 };
 #[cfg(feature = "terminal-state-stream")]
 pub use terminal_surface::{
-    TerminalAgentPromptError, TerminalAgentPromptReceipt, TerminalCommandInputError,
+    FrameHold, TerminalAgentPromptError, TerminalAgentPromptReceipt, TerminalCommandInputError,
     TerminalCommandInputReceipt, TerminalIntentReceipt, TerminalSurfaceAccess,
     TerminalSurfaceAttachment, TerminalSurfaceEvent, TerminalSurfaceFrame,
     agent_prompt_receipt_margin,
@@ -223,7 +223,8 @@ pub use hmux_session_protocol::{
     PROVIDER_CONVERSATION_IDENTITY_ONLY_REPORT_CAPABILITY,
 };
 pub use hmux_session_protocol::{
-    AGENT_STATE_REPORT_APPROVAL_REQUEST_CAPABILITY, AgentApprovalChoice, AgentApprovalRequest,
+    AGENT_STATE_REPORT_APPROVAL_REQUEST_CAPABILITY, AgentApprovalChoice, AgentApprovalDialog,
+    AgentApprovalDialogDrawing, AgentApprovalRequest,
 };
 pub use hmux_session_protocol::{AGENT_STATE_REPORT_STARTUP_GATE_CAPABILITY, AgentStartupGate};
 pub use hmux_session_protocol::{AGENT_STATE_REPORT_TURN_FAILURE_CAPABILITY, AgentTurnFailure};

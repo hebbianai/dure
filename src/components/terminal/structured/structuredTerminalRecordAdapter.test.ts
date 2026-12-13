@@ -341,12 +341,10 @@ describe("structured terminal record carrier", () => {
 		).toBe(false);
 	});
 
-	it("carries the Host's background work fact only beside working activity", async () => {
-		const runtimeState = (
-			revision: string,
-			activity: string,
-			backgroundWork: unknown,
-		) =>
+	it("reads an absent attention id as either null or omitted", async () => {
+		// Every desktop adapter (src-tauri hmux/wire) sends the explicit null;
+		// the omitted shape is what Windows builds before it sent.
+		const runtimeState = (revision: string, attentionId?: null) =>
 			new TextEncoder().encode(
 				JSON.stringify({
 					kind: "agent_runtime_state",
@@ -355,24 +353,20 @@ describe("structured terminal record carrier", () => {
 						revision,
 						observedThroughOutputSeq: "1",
 						lifecycle: "running",
-						activity,
+						activity: "waiting",
 						attention: "none",
+						...(attentionId === undefined ? {} : { attentionId }),
 						source: "provider_event",
 						turnCompletedCount: "0",
-						backgroundWork,
 					},
 				}),
 			);
 		mocks.attachLocal.mockImplementation(
 			(request: { onRecord(record: ArrayBuffer): void }) => {
-				for (const record of [
-					runtimeState("7", "working", true),
-					runtimeState("8", "waiting", true),
-					runtimeState("9", "working", "yes"),
-				]) {
+				for (const record of [runtimeState("7", null), runtimeState("8")]) {
 					request.onRecord(record.buffer as ArrayBuffer);
 				}
-				return Promise.resolve({ ...receipt, initialDeliveryRecordCount: 3 });
+				return Promise.resolve({ ...receipt, initialDeliveryRecordCount: 2 });
 			},
 		);
 
@@ -391,11 +385,81 @@ describe("structured terminal record carrier", () => {
 					? delivered.record.state
 					: undefined,
 			);
-		expect(states.map((state) => state?.revision)).toEqual(["7", "8", "9"]);
-		expect(states.map((state) => state?.backgroundWork)).toEqual([
+		expect(states.map((state) => state?.revision)).toEqual(["7", "8"]);
+		expect(states.every((state) => state && !("attentionId" in state))).toBe(
 			true,
-			undefined,
-			undefined,
+		);
+	});
+
+	it("carries the Host's background work fact only beside working activity", async () => {
+		const runtimeState = (
+			revision: string,
+			activity: string,
+			backgroundWork: unknown,
+			scheduledOnly?: unknown,
+		) =>
+			new TextEncoder().encode(
+				JSON.stringify({
+					kind: "agent_runtime_state",
+					state: {
+						terminalEpoch: "terminal-1",
+						revision,
+						observedThroughOutputSeq: "1",
+						lifecycle: "running",
+						activity,
+						attention: "none",
+						source: "provider_event",
+						turnCompletedCount: "0",
+						backgroundWork,
+						scheduledOnly,
+					},
+				}),
+			);
+		mocks.attachLocal.mockImplementation(
+			(request: { onRecord(record: ArrayBuffer): void }) => {
+				for (const record of [
+					runtimeState("7", "working", true),
+					runtimeState("8", "waiting", true),
+					runtimeState("9", "working", "yes"),
+					runtimeState("10", "working", true, true),
+					runtimeState("11", "waiting", true, true),
+				]) {
+					request.onRecord(record.buffer as ArrayBuffer);
+				}
+				return Promise.resolve({ ...receipt, initialDeliveryRecordCount: 5 });
+			},
+		);
+
+		const attached = await attachStructuredTerminalRecords({
+			observerId: "observer-a",
+			surfaceId: "surface-a",
+			binding: hmuxStandaloneBinding("session-a", "workspace-a"),
+			sshHosts: [],
+		});
+
+		const states = attached
+			.startDelivery()
+			.map((delivered) =>
+				delivered.kind === "adapter" &&
+				delivered.record.kind === "agent_runtime_state"
+					? delivered.record.state
+					: undefined,
+			);
+		expect(states.map((state) => state?.revision)).toEqual([
+			"7",
+			"8",
+			"9",
+			"10",
+			"11",
+		]);
+		expect(
+			states.map((state) => [state?.backgroundWork, state?.scheduledOnly]),
+		).toEqual([
+			[true, undefined],
+			[undefined, undefined],
+			[undefined, undefined],
+			[true, true],
+			[undefined, undefined],
 		]);
 	});
 

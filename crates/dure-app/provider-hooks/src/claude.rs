@@ -72,9 +72,11 @@ enum HookState {
     /// A turn runs. `background` work is a subagent's, which starts no turn
     /// of the provider's own.
     Working { background: bool },
-    /// The provider's turn ended while background work it started still
-    /// runs, so its prompt accepts input.
-    TurnEndedWithBackgroundWork,
+    /// The provider's turn ended while background work it started is still
+    /// pending, so its prompt accepts input. `scheduled_only` when the
+    /// provider lists nothing in flight, so only prompts it submits later can
+    /// be pending.
+    TurnEndedWithBackgroundWork { scheduled_only: bool },
     /// The turn ended and nothing else runs.
     Done,
     /// At a prompt a person answers.
@@ -163,6 +165,7 @@ pub fn claude_hook_report(
         conversation_identity,
         expected_observation: None,
         background_work: false,
+        scheduled_only: false,
         startup_gate: None,
         approval_request: None,
         turn_failure: None,
@@ -179,9 +182,10 @@ pub fn claude_hook_report(
             report.working_ttl_ms = Some(AGENT_STATE_REPORT_MAX_WORKING_TTL_MS);
             report.background_work = background;
         }
-        HookState::TurnEndedWithBackgroundWork => {
+        HookState::TurnEndedWithBackgroundWork { scheduled_only } => {
             report.working_ttl_ms = Some(AGENT_STATE_REPORT_MAX_WORKING_TTL_MS);
             report.background_work = true;
+            report.scheduled_only = scheduled_only;
         }
         HookState::Done => {
             report.turn_completed = true;
@@ -251,14 +255,17 @@ fn hook_state(
         // quiescence. Missing or malformed fields are unknown, never an empty
         // snapshot.
         "Stop" => {
-            let registries_empty = ["background_tasks", "session_crons"].iter().all(|field| {
+            let empty = |registry| {
                 object
-                    .get(*field)
+                    .get(registry)
                     .and_then(Value::as_array)
                     .is_some_and(Vec::is_empty)
-            });
-            if !registries_empty {
-                HookState::TurnEndedWithBackgroundWork
+            };
+            let nothing_runs = empty("background_tasks");
+            if !nothing_runs || !empty("session_crons") {
+                HookState::TurnEndedWithBackgroundWork {
+                    scheduled_only: nothing_runs,
+                }
             } else if stop_may_complete {
                 HookState::Done
             } else {
@@ -316,16 +323,10 @@ fn permission_request(object: &Map<String, Value>) -> HookState {
         .map(|prompt| AgentApprovalRequest {
             tool_name: prompt.tool_name,
             summary: prompt.summary,
-            choices: [
-                Some(AgentApprovalChoice::Approve),
-                prompt
-                    .approve_always
-                    .then_some(AgentApprovalChoice::ApproveAlways),
-                Some(AgentApprovalChoice::Deny),
-            ]
-            .into_iter()
-            .flatten()
-            .collect(),
+            choices: vec![AgentApprovalChoice::Approve, AgentApprovalChoice::Deny],
+            whole: prompt.whole,
+            dialog: prompt.dialog,
+            dialog_name: None,
         })
         .filter(AgentApprovalRequest::is_valid);
     HookState::Blocked {

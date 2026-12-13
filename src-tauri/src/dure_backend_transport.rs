@@ -5,13 +5,14 @@
 //! client, while the daemonless CLI keeps its independent one-shot transport.
 
 mod operation_capability;
+mod profile_fit;
 mod route_authority;
 mod ssh_references;
 pub(crate) mod subscription;
 
 #[cfg(test)]
-use operation_capability::operation_capability;
-use operation_capability::operation_body_capability;
+pub(crate) use operation_capability::operation_capability;
+use operation_capability::{operation_body_capability, window_operation_capability};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::OpenOptions;
@@ -842,7 +843,10 @@ fn required_capabilities(
     selected: &SelectedProfile,
     operation_capability: &'static str,
 ) -> Result<Vec<&'static str>, DureBackendTransportError> {
-    let mut required = vec![operation_capability, PERSISTENT_CAPABILITY];
+    let mut required = vec![operation_capability];
+    if operation_capability != PERSISTENT_CAPABILITY {
+        required.push(PERSISTENT_CAPABILITY);
+    }
     if matches!(
         &selected.profile.transport,
         ProfileTransport::Ssh {
@@ -1741,25 +1745,60 @@ pub(super) fn app_root() -> Result<PathBuf, DureBackendTransportError> {
         })
 }
 
-/// Saved connection names only; credentials and socket paths stay native.
+/// Saved connection names, and what each profile's backend lacks of what this
+/// app asks for; credentials and socket paths stay native.
 #[tauri::command]
 pub fn dure_backend_profiles() -> Result<Value, DureBackendTransportError> {
     let root = app_root()?;
     let catalog = read_catalog(&root)?;
-    Ok(json!({ "schemaVersion": 1, "profiles": catalog.profiles.iter().map(|profile| {
-        json!({ "id": profile.id, "default": profile.default, "kind": match &profile.transport {
-            ProfileTransport::Local { .. } => "local", ProfileTransport::Ssh { .. } => "ssh"
-        } })
-    }).collect::<Vec<_>>() }))
+    Ok(json!({
+        "schemaVersion": 1,
+        "profiles": catalog.profiles.iter().map(ProfileSummary::of).collect::<Vec<_>>(),
+    }))
 }
 
-/// Whether no window may send `operation` through [`dure_backend_request`]:
-/// the phone hub's, team hosting among them, which the app carries natively
-/// (`hub/backend_hub.rs`). Any window could reach this generic command, with
-/// an operation and a body of its choosing. A window that needs one of
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ProfileSummary<'a> {
+    id: &'a str,
+    default: bool,
+    kind: &'static str,
+    #[serde(flatten)]
+    fit: profile_fit::ProfileFit,
+}
+
+impl<'a> ProfileSummary<'a> {
+    fn of(profile: &'a BackendProfile) -> Self {
+        Self {
+            id: &profile.id,
+            default: profile.default,
+            kind: match &profile.transport {
+                ProfileTransport::Local { .. } => "local",
+                ProfileTransport::Ssh { .. } => "ssh",
+            },
+            fit: profile_fit::profile_fit(&profile.expected),
+        }
+    }
+}
+
+/// A window may send only what `operations.json` lists for windows
+/// (`operation_capability.rs`). The phone hub's operations, team hosting among
+/// them, are the app's own (`hub/backend_hub.rs`): a window that needs one of
 /// these gets a typed command of its own, which checks who calls.
-fn native_only(operation: &str) -> bool {
-    operation.starts_with("phone_hub.")
+fn sent_by_windows(operation: &str) -> Result<(), DureBackendTransportError> {
+    if window_operation_capability(operation, cfg!(debug_assertions)).is_some() {
+        return Ok(());
+    }
+    // The name is the page's: kept short, and on one line.
+    let named: String = operation.chars().take(80).collect();
+    eprintln!(
+        "[backend] Refused {named:?} from a window: operations.json does not \
+         list it for windows of this build"
+    );
+    Err(DureBackendTransportError::new(
+        "backend_transport_operation_not_listed",
+        "this version of the app does not send this operation",
+    ))
 }
 
 #[tauri::command]
@@ -1769,12 +1808,7 @@ pub async fn dure_backend_request(
     operation: String,
     body: Value,
 ) -> Result<DureBackendTransportResult, DureBackendTransportError> {
-    if native_only(&operation) {
-        return Err(DureBackendTransportError::new(
-            "backend_transport_operation_native_only",
-            "this operation is the app's own, and no window sends it",
-        ));
-    }
+    sent_by_windows(&operation)?;
     let root = app_root()?;
     state
         .request(&root, &route, &operation, body)
@@ -1797,16 +1831,17 @@ mod tests {
 
     use super::*;
 
-    /// Every operation of the phone hub, team hosting included, is the app's
-    /// own: no window sends one through the generic request (lead review of
-    /// #1514). Other operations still go through it.
+    /// The phone hub's operations, team hosting included, are the app's own
+    /// (lead review of #1514), and so is anything else the list leaves out.
     #[test]
-    fn no_window_sends_a_phone_hub_operation() {
+    fn a_window_sends_only_what_the_list_names() {
         for operation in [
             "phone_hub.status",
             "phone_hub.enable",
             "phone_hub.disable",
             "phone_hub.pair",
+            "phone_hub.draw_code",
+            "phone_hub.withdraw_code",
             "phone_hub.devices",
             "phone_hub.revoke",
             "phone_hub.alert",
@@ -1818,13 +1853,52 @@ mod tests {
             "phone_hub.team_unfreeze",
             "phone_hub.team_delete",
             "phone_hub.later_one",
+            "agent_runtime.conversation_account.inspect",
+            "schedule.delete",
+            "backend.shutdown",
+            "",
         ] {
-            assert!(native_only(operation), "{operation}");
-        }
-        for operation in ["agent_spawn.preview", "schedule.occurrences", "phone_hubs.x"] {
-            assert!(!native_only(operation), "{operation}");
+            let refused = sent_by_windows(operation).unwrap_err();
+            assert_eq!(refused.code(), "backend_transport_operation_not_listed", "{operation}");
         }
     }
+
+    /// The profile list names each profile's kind and what its backend lacks
+    /// of what the app asks for, from the profile alone (#1751).
+    #[test]
+    fn a_profile_summary_says_what_its_backend_lacks() {
+        let selected = ssh_selected(ProfileEndpoint::Tcp {
+            host: "127.0.0.1".into(),
+            port: 4681,
+        });
+        let summary = serde_json::to_value(ProfileSummary::of(&selected.profile)).unwrap();
+        assert_eq!(summary["id"], "remote-build");
+        assert_eq!(summary["default"], true);
+        assert_eq!(summary["kind"], "ssh");
+        assert_eq!(summary["protocolSupported"], true);
+        let missing = summary["missingCapabilities"].as_array().unwrap();
+        assert!(missing.contains(&json!("backend.release.v1")));
+        assert!(!missing.contains(&json!(PERSISTENT_CAPABILITY)));
+        assert_eq!(summary.as_object().unwrap().len(), 5);
+    }
+
+    /// `backend.ping` needs nothing beyond the connection itself, so a profile
+    /// from before the release report can still be asked whether its backend
+    /// answers, and the request names that capability once.
+    #[test]
+    fn a_ping_needs_only_the_persistent_connection() {
+        let selected = ssh_selected(ProfileEndpoint::Tcp {
+            host: "127.0.0.1".into(),
+            port: 4681,
+        });
+        let capability = operation_capability("backend.ping").unwrap();
+        assert_eq!(capability, PERSISTENT_CAPABILITY);
+        assert_eq!(
+            required_capabilities(&selected, capability).unwrap(),
+            vec![PERSISTENT_CAPABILITY]
+        );
+    }
+
     use std::io::Write as _;
     use std::os::unix::fs::{FileExt as _, PermissionsExt as _};
 
@@ -1928,15 +2002,17 @@ mod tests {
     #[test]
     fn agent_runtime_lifecycle_uses_its_exact_negotiated_capabilities() {
         for operation in [
-            "agent_runtime.inspect",
             "agent_runtime.native_rehost.reconcile",
             "agent_runtime.native_resume.publish",
             "agent_runtime.projection.inspect",
-            "agent_runtime.repair",
             "agent_runtime.repair_intent.inspect.v1",
             "agent_runtime.stop",
             "agent_runtime.remove",
             "agent_runtime.transition",
+            // Resume after a failed Resume, and the resource monitor's cleanup.
+            "agent_runtime.hibernate",
+            "agent_runtime.wake",
+            "agent_runtime.idle.inspect",
         ] {
             assert_eq!(operation_capability(operation), Some(operation));
         }
@@ -2023,18 +2099,15 @@ mod tests {
 
     #[test]
     fn workflow_delegation_uses_its_exact_negotiated_capabilities() {
-        for operation in [
-            "workflow.delegate_once",
-            "workflow.delegate_once.complete",
-            "workflow.delegate_once.show",
-        ] {
-            assert_eq!(operation_capability(operation), Some(operation));
-        }
+        assert_eq!(
+            operation_capability("workflow.delegate_once"),
+            Some("workflow.delegate_once")
+        );
     }
 
     #[test]
     fn project_operations_use_their_exact_negotiated_capabilities() {
-        for operation in ["projects.list", "projects.register", "projects.show"] {
+        for operation in ["projects.list", "projects.register"] {
             assert_eq!(operation_capability(operation), Some(operation));
         }
         assert_eq!(operation_capability("projects.delete"), None);
@@ -2066,6 +2139,10 @@ mod tests {
         ] {
             assert_eq!(operation_capability(operation), Some(operation));
         }
+        assert_eq!(
+            operation_capability("provider_credential_profile.select"),
+            Some("provider_credential_profile.register")
+        );
         assert_eq!(
             operation_capability("agent_conversation.read"),
             Some("agent_conversation.read.v7")

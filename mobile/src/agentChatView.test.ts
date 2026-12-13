@@ -6,6 +6,7 @@ import {
   renderAgentChatScreen,
 } from "./agentChatView";
 import { t } from "./i18n";
+import { NEW_CARD_HOLD_MS } from "./requestPress";
 import type { AgentChatActionAnswer, AgentChatTimeline, AgentChatTimelineAnswer, WatchNotice } from "./ipc";
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
@@ -203,12 +204,18 @@ describe("the chat of a chat-owned agent", () => {
     const stop = container.querySelector<HTMLButtonElement>(".agent-chat__stop");
     expect(stop?.hidden).toBe(false);
     expect(container.querySelector(".agent-chat__live")?.textContent).toContain("Looking");
+    // In the field beside Send, and a press on it keeps the keyboard up.
+    const field = [...(container.querySelector(".chat__field")?.children ?? [])];
+    expect(field.map((node) => node.className)).toEqual(["chat__input", "agent-chat__stop", "chat__send"]);
+    const press = new Event("pointerdown", { bubbles: true, cancelable: true });
+    stop?.dispatchEvent(press);
+    expect(press.defaultPrevented).toBe(true);
     stop?.click();
     await flush();
     expect(options.act).toHaveBeenCalledWith({ kind: "interrupt", actionId: "press-1", turnId: "turn-7" });
   });
 
-  it("approves or denies a permission request by the tool's name only", async () => {
+  it("denies a permission request it knows by name only, and says where it is allowed", async () => {
     const { container, options } = open({
       fetch: vi.fn(async () =>
         answer(timeline({ pending: [{ request_id: "request-1", kind: "permission", tool_name: "Bash", display_name: null }] })),
@@ -216,19 +223,129 @@ describe("the chat of a chat-owned agent", () => {
       act: vi.fn(async (): Promise<AgentChatActionAnswer> => ({ state: "done" })),
     });
     await flush();
-    const card = container.querySelector(".agent-chat__card");
+    const card = container.querySelector<HTMLElement>(".agent-chat__card");
+    expect(card?.dataset.request).toBe("request-1");
     expect(card?.textContent).toContain(t("agentChat.permission.named", { tool: "Bash" }));
-    const allow = [...(card?.querySelectorAll("button") ?? [])].find(
-      (button) => button.textContent === t("agentChat.permission.allow"),
-    );
-    allow?.click();
+    expect(card?.textContent).toContain(t("agentChat.permission.hint"));
+    const buttons = [...(card?.querySelectorAll("button") ?? [])];
+    expect(buttons.map((button) => button.textContent)).toEqual([t("agentChat.permission.deny")]);
+    const [deny] = buttons;
+    deny?.click();
+    expect(options.act).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(deny?.disabled).toBe(false), { timeout: 2 * NEW_CARD_HOLD_MS });
+    deny?.click();
     await flush();
     expect(options.act).toHaveBeenCalledWith({
       kind: "answer",
       actionId: "press-1",
       requestId: "request-1",
-      answer: { kind: "permission", allow: true },
+      answer: { kind: "permission", allow: false },
     });
+  });
+
+  it("offers Allow only for a request its computer sent whole, under the name of how long it holds", async () => {
+    const deny = t("agentChat.permission.deny");
+    const once = t("agentChat.permission.allow");
+    const hidden = String.fromCodePoint(0x200b);
+    for (const [request, buttons] of [
+      [{ summary: "npm test\nnpm run lint", whole: true }, [deny, once]],
+      [{ summary: "npm test", whole: true, allow_scope: "turn" }, [deny, t("agentChat.permission.allowForTurn")]],
+      [{ summary: "npm test", whole: true, allow_scope: "week" }, [deny]],
+      [{ summary: "npm test", whole: false }, [deny]],
+      [{ summary: "npm test" }, [deny]],
+      [{ whole: true }, [deny]],
+      // What the phone has to take out, or cannot read, is not whole here.
+      [{ summary: `npm${hidden} test`, whole: true }, [deny]],
+      [{ summary: "x".repeat(3000), whole: true }, [deny]],
+    ] as const) {
+      const pending = [{ request_id: "r", kind: "permission", tool_name: "Bash", display_name: "Run", ...request } as const];
+      const { container } = open({ fetch: vi.fn(async () => answer(timeline({ pending }))) });
+      await flush();
+      const card = container.querySelector(".agent-chat__card");
+      const shown = [...(card?.querySelectorAll("button") ?? [])].map((button) => button.textContent);
+      expect(shown, JSON.stringify(request).slice(0, 80)).toEqual(buttons);
+      expect(card?.textContent).toContain(t("agentChat.permission.named", { tool: "Bash" }));
+      expect(card?.textContent?.includes(t("agentChat.permission.hint"))).toBe(buttons.length === 1);
+      if (buttons.length > 1) expect(card?.querySelector("pre")?.textContent).toBe(request.summary);
+      controller?.dispose();
+      document.body.replaceChildren();
+    }
+  });
+
+  it("allows the request it shows, under the scope its card names", async () => {
+    vi.useFakeTimers();
+    try {
+      const request = (id: string, allow_scope?: string) =>
+        ({ request_id: id, kind: "permission", tool_name: "Bash", display_name: null, summary: id, whole: true, allow_scope }) as const;
+      let pending = [request("request-1"), request("request-2", "turn")];
+      const { container, options } = open({
+        fetch: vi.fn(async () => answer(timeline({ pending }))),
+        act: vi.fn(async (): Promise<AgentChatActionAnswer> => {
+          pending = pending.slice(1);
+          return { state: "done" };
+        }),
+      });
+      const press = async (label: string) => {
+        await vi.advanceTimersByTimeAsync(NEW_CARD_HOLD_MS);
+        const button = [...container.querySelectorAll("button")].find((each) => each.textContent === label);
+        button?.dispatchEvent(new Event("pointerdown"));
+        button?.dispatchEvent(new MouseEvent("click", { detail: 1 }));
+        await vi.advanceTimersByTimeAsync(100);
+      };
+      const cards = () => [...container.querySelectorAll<HTMLElement>(".agent-chat__card")];
+      await vi.advanceTimersByTimeAsync(0);
+      // The cards' place is kept by request (`requestCardsScroll.ts`).
+      expect(cards().map((card) => card.dataset.request)).toEqual(["request-1", "request-2"]);
+      await press(t("agentChat.permission.allow"));
+      expect(options.act).toHaveBeenCalledWith({
+        kind: "answer",
+        actionId: "press-1",
+        requestId: "request-1",
+        answer: { kind: "permission", allow: true, shown: { scope: "once" } },
+      });
+      expect(cards().map((card) => card.dataset.request)).toEqual(["request-2"]);
+      await press(t("agentChat.permission.allowForTurn"));
+      expect(options.act).toHaveBeenLastCalledWith(
+        expect.objectContaining({ requestId: "request-2", answer: { kind: "permission", allow: true, shown: { scope: "turn" } } }),
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("takes no press meant for the request that stood above", async () => {
+    vi.useFakeTimers();
+    try {
+      const request = (id: string) =>
+        ({ request_id: id, kind: "permission", tool_name: "Bash", display_name: null }) as const;
+      let pending = [request("request-1"), request("request-2")];
+      const { container, options } = open({
+        fetch: vi.fn(async () => answer(timeline({ pending }))),
+        act: vi.fn(async (): Promise<AgentChatActionAnswer> => {
+          pending = [request("request-2")];
+          return { state: "done" };
+        }),
+      });
+      await vi.advanceTimersByTimeAsync(NEW_CARD_HOLD_MS);
+      const press = () => {
+        const deny = [...container.querySelectorAll<HTMLButtonElement>(".agent-chat__card button")].find(
+          (button) => button.textContent === t("agentChat.permission.deny"),
+        );
+        deny?.dispatchEvent(new Event("pointerdown"));
+        deny?.dispatchEvent(new MouseEvent("click", { detail: 1 }));
+      };
+      press();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(container.querySelectorAll(".agent-chat__card")).toHaveLength(1);
+      press();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(options.act).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(NEW_CARD_HOLD_MS);
+      press();
+      expect(options.act).toHaveBeenLastCalledWith(expect.objectContaining({ requestId: "request-2" }));
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("answers a question once every question has an answer", async () => {
@@ -246,7 +363,7 @@ describe("the chat of a chat-owned agent", () => {
                     question: "Which database?",
                     options: [{ label: "SQLite" }, { label: "Postgres" }],
                     multi_select: false,
-                    allow_other: false,
+                    allow_other: true,
                     is_secret: false,
                   },
                 ],
@@ -258,6 +375,7 @@ describe("the chat of a chat-owned agent", () => {
       act: vi.fn(async (): Promise<AgentChatActionAnswer> => ({ state: "done" })),
     });
     await flush();
+    expect(container.querySelector(".agent-chat__card[data-request]")).not.toBeNull();
     const submit = [...container.querySelectorAll<HTMLButtonElement>(".agent-chat__card button")].find(
       (button) => button.textContent === t("agentChat.question.submit"),
     );
@@ -265,9 +383,21 @@ describe("the chat of a chat-owned agent", () => {
     const option = [...container.querySelectorAll<HTMLButtonElement>(".agent-chat__option")].find(
       (button) => button.textContent === "Postgres",
     );
+    const other = container.querySelector<HTMLInputElement>(".agent-chat__other")!;
+    const type = (text: string) => {
+      other.value = text;
+      other.dispatchEvent(new Event("input"));
+    };
+    // The card is still new: it takes text, but no choice and no Submit.
+    option?.click();
+    expect(option?.getAttribute("aria-pressed")).toBe("false");
+    type("Mongo");
+    expect(submit?.disabled).toBe(true);
+    await vi.waitFor(() => expect(submit?.disabled).toBe(false), { timeout: 2 * NEW_CARD_HOLD_MS });
+    type("");
+    expect(submit?.disabled).toBe(true);
     option?.click();
     expect(option?.getAttribute("aria-pressed")).toBe("true");
-    expect(submit?.disabled).toBe(false);
     submit?.click();
     await flush();
     expect(options.act).toHaveBeenCalledWith({

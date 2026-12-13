@@ -30,7 +30,8 @@ const INTERRUPT_MARKER = /^\[Request interrupted by user[^\]\n]*\]$/u;
  * skill's instructions or hook feedback) and a background task's
  * notification. The SDK passes on neither mark, so it is read from the
  * transcript record. The shared transcript reader (`dure-provider-transcript`,
- * `claude_turn`) follows the same rule. */
+ * `claude_written_record`) follows the same rule, and counts the summary of a
+ * compacted conversation too, which is still a message here. */
 function writtenRecord(entry) {
 	return (
 		entry.type === "user" &&
@@ -96,8 +97,8 @@ const PASTED_BLOCK =
  * message it writes a blank line pair, and after one that ends it a newline.
  * A prompt Dure writes to a native agent arrives as such a paste. Anything
  * else stays as written. The shared transcript reader
- * (`dure-provider-transcript`, `claude_pasted_content`) and the desktop's
- * `claudePastedText` follow the same rule, from one table
+ * (`dure-provider-transcript`, `claude_pasted_content`) follows the same
+ * rule, from one table
  * (`crates/dure-app/provider-transcript/testdata/claude-pasted-content-v1.json`). */
 export function claudePastedText(text) {
 	return text.replace(PASTED_BLOCK, (_block, _before, _id, body) => body);

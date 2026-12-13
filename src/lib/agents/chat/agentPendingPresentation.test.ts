@@ -5,6 +5,7 @@ import {
 	PENDING_REQUEST_DISPLAY_STATE,
 	parsePendingPermissionPresentation,
 	parsePendingQuestions,
+	permissionSaysMore,
 } from "@/lib/agents/chat/agentPendingPresentation";
 
 describe("agent pending-request presentation", () => {
@@ -33,6 +34,17 @@ describe("agent pending-request presentation", () => {
 			description: "Claude will read one file",
 			title: "Read file",
 		});
+	});
+
+	it("says that a request is whole, and how long Allow holds, only when the backend does", () => {
+		const parse = (presentation: unknown) =>
+			parsePendingPermissionPresentation({ presentation });
+		expect(parse({ whole: true, allowScope: "turn" })).toEqual({
+			whole: true,
+			allowScope: "turn",
+		});
+		expect(parse({ whole: "yes", allowScope: "session" })).toEqual({});
+		expect(parse({})).toEqual({});
 	});
 
 	it("preserves AskUserQuestion controls without leaking them into the common contract", () => {
@@ -154,6 +166,29 @@ describe("agent pending-request presentation", () => {
 		expect(
 			buildPendingQuestionAnswers(questions, {}, { 0: "A", 1: "B" }),
 		).toEqual({ first: "A", second: "B" });
+	});
+
+	it("tells a request that says more than its card from one that does not", () => {
+		const presentation = { title: "Allow Bash?", description: "cargo test" };
+		const asks = (payload: object) =>
+			permissionSaysMore({ ...payload, presentation }, "Allow Bash?", [
+				"cargo test",
+				undefined,
+			]);
+		expect(asks({ toolName: "Bash" })).toBe(false);
+		expect(asks({ toolName: "Bash", input: { summary: "cargo test" } })).toBe(
+			false,
+		);
+		for (const more of [
+			{ toolName: "Read" },
+			{ toolName: "Bash", input: { command: "cargo" } },
+			{ toolName: "Bash", input: { summary: "cargo test", timeout: 5 } },
+			{ toolName: "Bash", input: { summary: "cargo test", nested: ["x"] } },
+			{ toolName: "Bash", suggestions: [{ type: "addRules" }] },
+		]) {
+			expect(asks(more)).toBe(true);
+		}
+		expect(permissionSaysMore("opaque", undefined, [])).toBe(true);
 	});
 
 	it("refuses malformed opaque question payloads", () => {

@@ -5,6 +5,7 @@ import { IMAGE_RETRY_DELAYS_MS } from "./chatImages";
 import { loadChatEntry, queueKey } from "./chatQueue";
 import { type ChatController, type ChatViewOptions, createChatView } from "./chatView";
 import { t } from "./i18n";
+import { NEW_CARD_HOLD_MS } from "./requestPress";
 import type {
   AgentPromptAnswer,
   ConversationImage,
@@ -119,6 +120,7 @@ beforeEach(() => {
 afterEach(() => {
   controller?.dispose();
   controller = undefined;
+  vi.useRealTimers();
 });
 
 describe("images in the person's messages", () => {
@@ -455,6 +457,60 @@ describe("the chat view", () => {
       expect(composer(container).placeholder).toBe(t("chat.composer.placeholder"));
     });
 
+    /** #1749: the wait belongs to the state, not to the placeholder. */
+    it("says over the field that a message would wait, only while it would", async () => {
+      const hint = (container: HTMLElement) => {
+        const line = container.querySelector<HTMLElement>(".chat__hint");
+        return line && !line.hidden ? line.textContent : undefined;
+      };
+      const { container } = open();
+      controller?.observe(runtime());
+      expect(hint(container)).toBeUndefined();
+
+      controller?.observe(working());
+      expect(hint(container)).toBe(t("chat.composer.waits"));
+      // The field names it for a screen reader.
+      const described = composer(container).getAttribute("aria-describedby");
+      expect(described && document.getElementById(described)?.textContent).toBe(t("chat.composer.waits"));
+
+      // A queued message says it in its own caption.
+      type(container, "Now lint");
+      await flush();
+      expect(hint(container)).toBeUndefined();
+      container.querySelector<HTMLButtonElement>(".chat__row--queued .chat__meta-link:last-child")?.click();
+      expect(container.querySelector(".chat__row--queued")).toBeNull();
+      expect(hint(container)).toBe(t("chat.composer.waits"));
+
+      // Feedback on a send takes the place over the field while it shows.
+      type(container, "\u0007");
+      expect(container.querySelector(".chat__note")?.textContent).toBe(t("chat.problem.control"));
+      expect(hint(container)).toBeUndefined();
+    });
+
+    it("says nothing over the field where the computer takes a message during the turn", () => {
+      const { container } = open({ promptWhileWorking: true });
+      controller?.observe(working());
+      expect(container.querySelector<HTMLElement>(".chat__hint")?.hidden).toBe(true);
+      expect(composer(container).getAttribute("aria-describedby")).not.toBeNull();
+      const described = composer(container).getAttribute("aria-describedby") ?? "";
+      expect(document.getElementById(described)?.textContent).toBe("");
+    });
+
+    /** The next message waits on the phone until the agent takes up the first. */
+    it("says a message would wait once one sent during the turn is not in the transcript yet", async () => {
+      const { options, container } = open({ promptWhileWorking: true });
+      controller?.setVisible(true);
+      await flush();
+      controller?.observe(working());
+      type(container, "Also lint");
+      await flush();
+      expect(options.send).toHaveBeenCalledTimes(1);
+      expect(sendLabel(container)).toBe(t("chat.composer.queue"));
+      const hint = container.querySelector<HTMLElement>(".chat__hint");
+      expect(hint?.hidden).toBe(false);
+      expect(hint?.textContent).toBe(t("chat.composer.waits"));
+    });
+
     /** The Host admits during a turn only on the program's own word that it works. */
     it("holds a prompt until the program reports it works", async () => {
       const { options, container } = open({ promptWhileWorking: true });
@@ -586,6 +642,7 @@ describe("the chat view", () => {
   });
 
   it("shows a pending approval with what it asks, and answers it once", async () => {
+    vi.useFakeTimers();
     const answers: ((answer: AgentPromptAnswer | undefined) => void)[] = [];
     const answerApproval = vi.fn<NonNullable<ChatViewOptions["answerApproval"]>>(
       () => new Promise((resolve) => answers.push(resolve)),
@@ -594,26 +651,132 @@ describe("the chat view", () => {
     const asking = runtime({
       attention: "approval_required",
       attentionId: "attention-3",
-      approvalRequest: { toolName: "Bash", summary: "cargo test", choices: ["approve", "approve_always", "deny"] },
+      approvalRequest: {
+        toolName: "Bash",
+        summary: "cargo test",
+        choices: ["approve", "deny"],
+        dialogName: "approve Bash: cargo test",
+      },
     });
     controller?.observe(asking);
     const card = container.querySelector<HTMLElement>(".chat__approval");
-    expect(card?.hidden).toBe(false);
+    expect([card?.hidden, card?.dataset.request]).toEqual([false, expect.stringContaining("attention-3")]);
     expect(card?.querySelector(".chat__approval-summary")?.textContent).toBe("cargo test");
     expect(container.querySelector<HTMLElement>(".chat__attention")?.hidden).toBe(true);
     const labels = [...(card?.querySelectorAll(".chat__approval-action") ?? [])].map((button) => button.textContent);
-    expect(labels).toEqual([t("chat.approval.deny"), t("chat.approval.approve_always"), t("chat.approval.approve")]);
+    expect(labels).toEqual([t("chat.approval.deny"), t("chat.approval.approve")]);
+    expect(card?.querySelector<HTMLElement>(".chat__approval-elsewhere")?.hidden).toBe(true);
 
+    vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
     card?.querySelector<HTMLButtonElement>(".chat__approval-action--primary")?.click();
     card?.querySelector<HTMLButtonElement>(".chat__approval-action--primary")?.click();
     expect(answerApproval).toHaveBeenCalledTimes(1);
-    expect(answerApproval).toHaveBeenCalledWith("attention-3", "approve", "terminal-1");
+    expect(answerApproval).toHaveBeenCalledWith("attention-3", "approve", "terminal-1", { scope: "once", partial: true });
     answers.shift()?.({ state: "written_to_pty", record_id: "r-9" });
-    await flush();
+    await vi.advanceTimersByTimeAsync(0);
     expect(container.querySelector<HTMLElement>(".chat__approval")?.hidden).toBe(true);
   });
 
+  it("reads another request from its first line, and keeps the place in one", () => {
+    const { container } = open({ answerApproval: vi.fn() });
+    const ask = (attentionId: string) =>
+      controller?.observe(
+        runtime({
+          attention: "approval_required",
+          attentionId,
+          approvalRequest: { toolName: "Bash", choices: ["approve", "deny"], dialogName: "approve Bash: ls" },
+        }),
+      );
+    const card = container.querySelector<HTMLElement>(".chat__approval")!;
+    ask("attention-3");
+    card.scrollTop = 80;
+    ask("attention-3");
+    expect(card.scrollTop).toBe(80);
+    ask("attention-4");
+    expect(card.scrollTop).toBe(0);
+  });
+
+  it("takes no press meant for the request that stood there before", async () => {
+    vi.useFakeTimers();
+    const answerApproval = vi.fn<NonNullable<ChatViewOptions["answerApproval"]>>(async () => ({
+      state: "written_to_pty",
+      record_id: "r-9",
+    }));
+    let terminal = "terminal-2";
+    const fetch = vi.fn(async () => ({ ...TRANSCRIPT, cursor: { ...CURSOR, terminal_epoch: terminal } }));
+    const { container } = open({ answerApproval, fetch });
+    await vi.advanceTimersByTimeAsync(0);
+    const ask = (attentionId: string) =>
+      controller?.observe(
+        runtime({
+          attention: "approval_required",
+          attentionId,
+          approvalRequest: { toolName: "Bash", choices: ["approve", "deny"], dialogName: "approve Bash: ls" },
+        }),
+      );
+    const allow = () => container.querySelector<HTMLButtonElement>(".chat__approval-action--primary")!;
+    const pointer = (type: string, detail = 0) =>
+      allow().dispatchEvent(new MouseEvent(type, { bubbles: true, detail }));
+
+    // The finger goes down on one request and up on the next.
+    ask("attention-3");
+    vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
+    pointer("pointerdown");
+    ask("attention-4");
+    vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
+    pointer("click", 1);
+    expect(answerApproval).not.toHaveBeenCalled();
+
+    // A double press: the first answer lands before the second press.
+    pointer("pointerdown");
+    pointer("click", 1);
+    await vi.advanceTimersByTimeAsync(0);
+    ask("attention-5");
+    expect(allow().disabled).toBe(true);
+    pointer("pointerdown");
+    pointer("click", 1);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(answerApproval.mock.calls.map(([attentionId]) => attentionId)).toEqual(["attention-4"]);
+
+    // The next terminal counts its ids anew: that request is another one.
+    const again = { attention: "approval_required", attentionId: "attention-4" } as const;
+    const approvalRequest = { toolName: "Bash", choices: ["approve", "deny"], dialogName: "approve Bash: ls" } as const;
+    controller?.observe(runtime({ ...again, approvalRequest }));
+    expect(container.querySelector<HTMLElement>(".chat__approval")?.hidden).toBe(true);
+    terminal = "terminal-3";
+    controller?.setVisible(false);
+    controller?.setVisible(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(container.querySelector<HTMLElement>(".chat__approval")?.hidden).toBe(false);
+    expect(allow().disabled).toBe(true);
+  });
+
+  it("shows a request that is answered in the terminal without answers", () => {
+    const answerApproval = vi.fn<NonNullable<ChatViewOptions["answerApproval"]>>();
+    const { options, container } = open({ answerApproval });
+    controller?.observe(
+      runtime({
+        attention: "approval_required",
+        attentionId: "attention-3",
+        approvalRequest: { toolName: "Bash", summary: "cargo test", choices: [] },
+      }),
+    );
+    const card = container.querySelector<HTMLElement>(".chat__approval");
+    expect(card?.hidden).toBe(false);
+    expect(card?.querySelector(".chat__approval-summary")?.textContent).toBe("cargo test");
+    const elsewhere = card?.querySelector<HTMLElement>(".chat__approval-elsewhere");
+    expect(elsewhere?.hidden).toBe(false);
+    expect(elsewhere?.textContent).toBe(t("chat.approval.inTerminal"));
+    expect([...(card?.querySelectorAll("button") ?? [])].map((button) => button.textContent)).toEqual([
+      t("chat.openTerminal"),
+    ]);
+    card?.querySelector<HTMLButtonElement>("button")?.click();
+    expect(options.openTerminal).toHaveBeenCalled();
+    expect(answerApproval).not.toHaveBeenCalled();
+  });
+
   it("says why an answer did not land and keeps the terminal one tap away", async () => {
+    vi.useFakeTimers();
     const answerApproval = vi.fn<NonNullable<ChatViewOptions["answerApproval"]>>(async () => ({
       state: "refused",
       code: "attention_changed",
@@ -623,15 +786,16 @@ describe("the chat view", () => {
       runtime({
         attention: "approval_required",
         attentionId: "attention-3",
-        approvalRequest: { toolName: "Bash", choices: ["approve", "deny"] },
+        approvalRequest: { toolName: "Bash", choices: ["approve", "deny"], dialogName: "approve Bash: ls" },
       }),
     );
+    vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
     container.querySelector<HTMLButtonElement>(".chat__approval-action")?.click();
-    await flush();
+    await vi.advanceTimersByTimeAsync(0);
     const problem = container.querySelector<HTMLElement>(".chat__approval-problem");
     expect(problem?.hidden).toBe(false);
     expect(problem?.textContent).toBe(t("chat.approval.changed"));
-    container.querySelector<HTMLButtonElement>(".chat__approval-terminal")?.click();
+    container.querySelector<HTMLButtonElement>(".approval-unshown")?.click();
     expect(options.openTerminal).toHaveBeenCalled();
   });
 
@@ -641,7 +805,7 @@ describe("the chat view", () => {
       runtime({
         attention: "approval_required",
         attentionId: "attention-3",
-        approvalRequest: { toolName: "Bash", choices: ["approve", "deny"] },
+        approvalRequest: { toolName: "Bash", choices: ["approve", "deny"], dialogName: "approve Bash: ls" },
       }),
     );
     expect(container.querySelector<HTMLElement>(".chat__approval")?.hidden).toBe(true);

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+	absentSettingsPages,
 	basicFoldedSettingsPages,
 	settingsNavigationGroups,
 } from "@/components/settings/settingsNav";
@@ -17,6 +18,7 @@ describe("settings navigation basic-mode folding", () => {
 			"general",
 			"workspaces",
 			"environments",
+			"backends",
 			"appearance",
 			"notifications",
 			"usage",
@@ -31,5 +33,22 @@ describe("settings navigation basic-mode folding", () => {
 		expect(ids).toContain("providers");
 		expect(ids).toContain("macos");
 		expect(ids).toContain("mobile");
+	});
+});
+
+describe("settings pages whose subject is absent", () => {
+	it("folds Workspaces without the team's source and Backends without an SSH backend", () => {
+		expect([
+			...absentSettingsPages({ teamMounted: true, sshBackends: true }),
+		]).toEqual([]);
+		expect([
+			...absentSettingsPages({ teamMounted: false, sshBackends: false }),
+		]).toEqual(["workspaces", "backends"]);
+		const ids = settingsNavigationGroups(
+			true,
+			absentSettingsPages({ teamMounted: true, sshBackends: false }),
+		).flatMap((group) => group.items.map((item) => item.id));
+		expect(ids).toContain("workspaces");
+		expect(ids).not.toContain("backends");
 	});
 });

@@ -1,4 +1,5 @@
 import { en } from "@/locales/en";
+import { LANGUAGES } from "@/locales/languages";
 import { messageLanguage } from "@/lib/ui/messageLanguage";
 
 /** 다국어 처리 — 두 키 클래스가 각자 하나의 결정적 체인을 가진다.
@@ -38,8 +39,14 @@ import { messageLanguage } from "@/lib/ui/messageLanguage";
  *  legacy chain. i18nCoverage classifies catalog keys with this same test. */
 export const SEMANTIC_ID = /^[a-z][a-zA-Z0-9]*(\.[a-z][a-zA-Z0-9_]*)+$/;
 
-export type Lang = "ko" | "en" | "zh" | "ja" | "es" | "fr" | "pt";
+export type Lang = (typeof LANGUAGES)[number]["id"];
 export type LangSetting = "system" | Lang;
+
+/** The language choice in a value from outside the types (saved state, a
+ *  select). Anything that is no language of the app means nothing was chosen. */
+export function langSettingFrom(value: unknown): LangSetting {
+  return LANGUAGES.find(({ id }) => id === value)?.id ?? "system";
+}
 
 let current: Lang = "ko";
 
@@ -99,4 +106,25 @@ export function t(key: string, vars?: Record<string, string | number>): string {
     for (const [k, v] of Object.entries(vars)) s = s.split(`{${k}}`).join(String(v));
   }
   return s;
+}
+
+/** A catalog message held for a later draw: what `t()` takes, not what it
+ *  returned. */
+interface Message {
+  readonly key: string;
+  readonly vars?: Readonly<Record<string, string | number>>;
+}
+
+/** Copy a store keeps for views to draw later. The root remounts on a
+ *  language switch, but a string translated earlier stays in the language it
+ *  was made in, so a store holds messages instead and the view resolves them
+ *  each time it draws. A plain string is drawn as it is (a version, a path,
+ *  release notes); a list is its parts drawn in order. */
+export type DeferredText = string | Message | readonly DeferredText[];
+
+/** `text` in the language this window is in now. */
+export function resolveText(text: DeferredText): string {
+  if (typeof text === "string") return text;
+  if ("key" in text) return t(text.key, text.vars);
+  return text.map(resolveText).join("");
 }

@@ -49,6 +49,8 @@ pub enum NotificationSender {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
+// Only macOS says how a notification is presented.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub enum NotificationPresentation {
     Temporary,
     Persistent,
@@ -68,6 +70,7 @@ impl NativeNotificationSettings {
         presentation: NotificationPresentation::Unknown,
     };
 
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     const fn with_authorization(authorization: NotificationAuthorization) -> Self {
         Self {
             authorization,
@@ -507,6 +510,7 @@ pub async fn notification_dispatch(
 }
 
 #[tauri::command]
+#[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
 pub fn notification_activation_take(
     window: tauri::WebviewWindow,
 ) -> Option<NotificationActivation> {

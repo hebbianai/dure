@@ -83,6 +83,10 @@ pub struct SshAccess {
     pub auth: String,
     pub secret_id: Option<String>,
     pub key_path: Option<String>,
+    /// The SSH config alias whose route reaches the Host, when it came from one.
+    pub ssh_config_alias: Option<String>,
+    /// The known_hosts name of the machine it led to when the Host was saved.
+    pub known_hosts_name: Option<String>,
 }
 
 /// A chat-owned agent the sidebar shows (#562).
@@ -302,6 +306,7 @@ fn kept_presentation(presentation: &SessionPresentation) -> SessionPresentation 
         activity_at: _,
         display_state: _,
         detail: _,
+        detail_source: _,
         git: _,
         account: _,
         approval: _,
@@ -384,6 +389,7 @@ mod tests {
         let sent = serde_json::json!({
             "id": "box-1", "name": "Box", "host": "box.example", "port": 2222,
             "user": "me", "auth": "key", "secret_id": null, "key_path": "/keys/box",
+            "ssh_config_alias": "box", "known_hosts_name": "box-trust",
         });
         let host: RemoteHost = serde_json::from_value(sent.clone()).unwrap();
         assert_eq!(
@@ -395,6 +401,8 @@ mod tests {
                 auth: "key".into(),
                 secret_id: None,
                 key_path: Some("/keys/box".into()),
+                ssh_config_alias: Some("box".into()),
+                known_hosts_name: Some("box-trust".into()),
             })
         );
         assert_eq!(serde_json::to_value(&host).unwrap(), sent);
@@ -414,7 +422,7 @@ mod tests {
                 "pinned": true, "activityAt": 1_700_000_000_000_u64, "displayState": "working",
                 "projectId": "project-1", "projectName": "dure", "cwd": "/work/dure",
                 "kind": "agent", "hostId": "box-1", "hostLabel": "Box", "provider": "claude",
-                "detail": "Running the tests",
+                "detail": "Running the tests", "detailSource": "activity",
                 "git": { "ahead": 1, "behind": 0, "committed": 2, "worktree": 3 },
                 "account": { "label": "Work" },
                 "approval": {
@@ -444,6 +452,8 @@ mod tests {
                     auth: "key".into(),
                     secret_id: Some("secret-1".into()),
                     key_path: Some("/keys/box".into()),
+                    ssh_config_alias: Some("box".into()),
+                    known_hosts_name: Some("box-trust".into()),
                 }),
             }],
             chat_agents: vec![ChatAgent {

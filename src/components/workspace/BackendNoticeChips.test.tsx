@@ -3,22 +3,22 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
-import { openExternalUrl } from "@/lib/platform/externalOpen";
+import { openSettingsPage } from "@/lib/settings/settingsBus";
 import { BackendNoticeChips } from "./BackendNoticeChips";
 
 vi.mock("@/lib/i18n", () => ({
 	currentLang: () => "en",
 	t: (message: string) => message,
 }));
-vi.mock("@/lib/platform/externalOpen", () => ({
-	openExternalUrl: vi.fn(async () => {}),
+vi.mock("@/lib/settings/settingsBus", () => ({
+	openSettingsPage: vi.fn(),
 }));
 
 afterEach(() => {
 	cleanup();
 	useBackendCompatibilityStore.setState({
 		compatibility: null,
-		olderBackends: [],
+		backends: [],
 	});
 });
 
@@ -57,21 +57,25 @@ describe("BackendNoticeChips", () => {
 		expect(container.childElementCount).toBe(0);
 	});
 
-	it("opens the update steps from an older backend's chip", () => {
+	it("opens Settings → Backends from an outdated backend's chip", () => {
 		useBackendCompatibilityStore.setState({
-			olderBackends: [
-				{ profileId: "build-vm", version: "0.2.63", appVersion: "0.2.86" },
+			backends: [
+				{
+					profileId: "build-vm",
+					remote: { host: "build.example.test", port: 22, user: "dure" },
+					kind: "outdated",
+					reason: "features",
+					version: "0.2.63",
+				},
 			],
 		});
 
 		const chip = render(<BackendNoticeChips />).getByRole("button", {
-			name: "workspace.backendRelease.app workspace.backendRelease.version workspace.backendRelease.action",
+			name: "workspace.backendRelease.lacksFeatures workspace.backendRelease.action",
 		});
 		expect(chip.textContent).toBe("workspace.backendSkew.outdated");
 		fireEvent.click(chip);
 
-		expect(openExternalUrl).toHaveBeenCalledWith(
-			"https://docs.dureai.dev/en/cli-and-automation#update-a-backend",
-		);
+		expect(openSettingsPage).toHaveBeenCalledWith("backends");
 	});
 });

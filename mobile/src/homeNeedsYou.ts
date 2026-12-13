@@ -15,11 +15,13 @@ import {
 } from "@/lib/agents/approvalRequest";
 import type { UnifiedRow, UnifiedSource } from "./allSessions";
 import { needsPersonText } from "./agentRowText";
+import { approvalUnshownLine } from "./approvalUnshown";
 import type { ApprovalAnswer } from "./chat";
 import { element, withMessageLang } from "./dom";
 import { homeCardHead, homeCardSection } from "./homeCard";
 import type { NeedsYouCard } from "./homeProjection";
 import { t } from "./i18n";
+import { createRequestPresses } from "./requestPress";
 import "./homeNeedsYou.css";
 
 /** The card's answers, least committal first: Deny, then Allow once. */
@@ -27,6 +29,7 @@ const CARD_CHOICES: readonly AgentApprovalChoice[] = ["deny", "approve"];
 
 export interface NeedsYouActions {
 	readonly open: (source: UnifiedSource) => void;
+	readonly openTerminal?: (source: UnifiedSource) => void;
 	/**
 	 * Show what the phone knows about a session without attaching: an agent
 	 * that exited cannot be opened, so its card leads here. Without it the
@@ -52,8 +55,24 @@ function shownNeedsYou(
 	return cards.filter(
 		(card) =>
 			!card.approval ||
-			approvalShown(card.approval, answers[card.approval.attentionId]),
+			approvalShown(card.approval, answers[needsYouKey(card)]),
 	);
+}
+
+/** The presses on the section's cards. It is drawn anew with the rest of home,
+ * so they outlive its elements. */
+const presses = createRequestPresses();
+
+/** The request or wait a card stands for. A Host counts its attention ids from
+ * the start of each terminal, so one alone names no request. */
+export function needsYouKey({ view: { row }, approval }: NeedsYouCard): string {
+	const { source } = row;
+	return JSON.stringify([
+		source.kind === "hub" ? source.hubId : source.serverId,
+		row.sessionId,
+		source.session.terminal_epoch,
+		approval?.attentionId,
+	]);
 }
 
 /** The section, or nothing when no agent waits. */
@@ -63,6 +82,7 @@ export function renderNeedsYou(
 	actions: NeedsYouActions,
 ): HTMLElement | undefined {
 	const shown = shownNeedsYou(cards, answers);
+	presses.place(shown.map(needsYouKey));
 	if (shown.length === 0) return undefined;
 	return homeCardSection(
 		"needs-you",
@@ -88,30 +108,35 @@ function terminalWaitText(card: NeedsYouCard): string | undefined {
 
 /**
  * The way from the card to the agent. A running agent opens, on Reply for a
- * question. An agent that exited has no session to attach to, so its card
- * shows the session's details, which say where it ran.
+ * question, and on its terminal for an approval that is answered there. An
+ * agent that exited has no session to attach to, so its card shows the
+ * session's details, which say where it ran.
  */
 function cardAction(
 	card: NeedsYouCard,
 	actions: NeedsYouActions,
+	answeredInTerminal: boolean,
 ): HTMLButtonElement | undefined {
 	const row = card.view.row;
 	const { info } = actions;
+	const open = (answeredInTerminal && actions.openTerminal) || actions.open;
 	const exited =
 		card.status.kind === "unexpected_exit" ||
 		card.status.kind === "sign_in_exit";
 	const run = exited
 		? info && (() => info(row))
-		: () => actions.open(row.source);
+		: () => open(row.source);
 	if (!run) return undefined;
 	const button = element(
 		"button",
 		"needs-you__action",
 		exited
 			? t("sessionInfo.action")
-			: card.status.kind === "input" && !terminalWaitText(card)
-				? t("home.needsYou.reply")
-				: t("home.needsYou.open"),
+			: answeredInTerminal
+				? t("chat.openTerminal")
+				: card.status.kind === "input" && !terminalWaitText(card)
+					? t("home.needsYou.reply")
+					: t("home.needsYou.open"),
 	);
 	button.type = "button";
 	button.addEventListener("click", run);
@@ -131,6 +156,7 @@ function renderCard(
 	// Not `data-session-id`: that names the list row's button, which focus and
 	// tests find by it.
 	item.dataset.needsYou = row.sessionId;
+	item.dataset.request = needsYouKey(card);
 
 	item.append(homeCardHead(view));
 
@@ -138,7 +164,11 @@ function renderCard(
 	ask.textContent = approval
 		? t("chat.approval.title", { tool: approval.request.toolName })
 		: (terminalWaitText(card) ?? needsPersonText(card.status));
-	const open = cardAction(card, actions);
+	const choices = CARD_CHOICES.filter((choice) =>
+		approval?.request.choices.includes(choice),
+	);
+	const answeredInTerminal = approval !== undefined && choices.length === 0;
+	const open = cardAction(card, actions, answeredInTerminal);
 
 	// A card the person answers elsewhere is one line: what it waits for, and
 	// the way to the agent. Many waiting agents must not push the list away.
@@ -158,16 +188,29 @@ function renderCard(
 				approval.request.summary,
 			),
 		);
-	const answer = answers[approval.attentionId];
+	const answer = answers[needsYouKey(card)];
 	if (answer?.problem) {
 		const problem = element("p", "needs-you__problem", t(answer.problem));
 		problem.setAttribute("role", "alert");
 		item.append(problem);
 	}
+	if (answeredInTerminal)
+		item.append(
+			element("p", "needs-you__elsewhere", t("chat.approval.inTerminal")),
+		);
 	const buttons = element("div", "needs-you__actions");
-	open.classList.add("needs-you__action--aside");
+	// What the card leaves to the terminal, read on the way to the answers.
+	const unshown = approvalUnshownLine(approval.request, () =>
+		(actions.openTerminal ?? actions.open)(row.source),
+	);
+	if (unshown) buttons.append(unshown);
+	open.classList.add(
+		answeredInTerminal
+			? "needs-you__action--primary"
+			: "needs-you__action--aside",
+	);
 	buttons.append(open);
-	for (const choice of CARD_CHOICES) {
+	for (const choice of choices) {
 		const button = element(
 			"button",
 			choice === "approve"
@@ -176,8 +219,12 @@ function renderCard(
 			t(`home.needsYou.${choice}`),
 		);
 		button.type = "button";
-		button.disabled = answer?.state === "sending";
-		button.addEventListener("click", () => answerApproval(card, choice));
+		presses.wire(
+			button,
+			needsYouKey(card),
+			() => answer?.state === "sending",
+			() => answerApproval(card, choice),
+		);
 		buttons.append(button);
 	}
 	item.append(buttons);

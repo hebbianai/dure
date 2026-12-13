@@ -1185,6 +1185,60 @@ async fn a_delegate_once_worker_is_found_by_its_session() {
     }
 }
 
+/// An Agent that left the Session its Dispatch launched, as one switched to
+/// chat did, is still that Dispatch's worker.
+#[tokio::test]
+async fn a_delegate_once_worker_is_found_by_its_agent_after_it_moved() {
+    let root = tempdir().unwrap();
+    let store = SqliteDomainStore::open(root.path().join("domain.sqlite"))
+        .await
+        .unwrap();
+    let created = store.create_delegate_once(&request()).await.unwrap();
+    for row in [
+        "INSERT INTO projects VALUES ('project-1', '/work', 'Work', 1, 1)",
+        "INSERT INTO workspaces VALUES ('workspace-1', 'project-1', '/work', NULL, 1, 1)",
+    ] {
+        sqlx::query(row).execute(&store.pool).await.unwrap();
+    }
+    let agents = [
+        ("worker", "workflow-session-1", "workspace-1"),
+        ("elsewhere", "workflow-session-1", "workspace-2"),
+        ("other", "workflow-session-2", "workspace-1"),
+    ];
+    for (agent, session, workspace) in agents {
+        sqlx::query(
+            "INSERT INTO agents (agent_id, workspace_id, provider_id, display_name, created_at_ms, updated_at_ms) \
+             VALUES (?1, 'workspace-1', 'claude', ?1, 1, 1)",
+        )
+        .bind(agent)
+        .execute(&store.pool)
+        .await
+        .unwrap();
+        for (session, at) in [(session, 1), (&*format!("{agent}-later"), 2)] {
+            sqlx::query("INSERT INTO agent_runtime_session_history VALUES (?1, ?2, ?3, ?4)")
+                .bind(session)
+                .bind(workspace)
+                .bind(agent)
+                .bind(at)
+                .execute(&store.pool)
+                .await
+                .unwrap();
+        }
+    }
+    let worker = async |agent: &str| {
+        let agent = dure_app::AgentIdV1::new(agent).unwrap();
+        store.delegate_once_worker_agent(&agent).await.unwrap()
+    };
+    assert!(!worker("worker").await, "before the launch bound it");
+    store
+        .bind_delegate_once_session(&binding(&created))
+        .await
+        .unwrap();
+    assert!(worker("worker").await);
+    assert!(!worker("elsewhere").await);
+    assert!(!worker("other").await);
+}
+
 #[tokio::test]
 async fn exact_dispatch_receipt_reads_the_active_generation_without_mutation() {
     let root = tempdir().unwrap();

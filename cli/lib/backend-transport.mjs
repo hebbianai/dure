@@ -64,11 +64,18 @@ const MESSAGES = Object.freeze({
 
 export class BackendTransportError extends Error {
   constructor(code, options = {}) {
-    super(MESSAGES[code] ?? "backend transport operation failed", options);
+    super(transportErrorMessage(code, options.details), options);
     this.code = code;
     this.details = options.details;
     this.name = "BackendTransportError";
   }
+}
+
+/** A refusal over one capability names it, so text output says what JSON
+ * output does. Only a capability token is named, never other detail. */
+function transportErrorMessage(code, details) {
+  const message = MESSAGES[code] ?? "backend transport operation failed";
+  return validToken(details?.capability) ? `${message} (${details.capability})` : message;
 }
 
 function fail(code, options) {

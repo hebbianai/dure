@@ -32,7 +32,7 @@ const TEXT_REFUSALS: Readonly<Record<AgentNoticeTextRefusal, string>> = {
 	control_character:
 		"The message contains a control character; only line breaks are allowed.",
 	format_character:
-		"The message contains an invisible character that reorders or hides text.",
+		"The message contains an invisible character or one that reorders text.",
 };
 
 export type AgentNotifyResult =

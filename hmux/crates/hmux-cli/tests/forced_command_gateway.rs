@@ -253,6 +253,11 @@ impl SshdLab {
     }
 
     fn start_with_first_port(first_port: Option<u16>) -> Self {
+        Self::start_with_extra(first_port, "")
+    }
+
+    /// [`Self::start`] with `extra` lines in its sshd_config.
+    fn start_with_extra(first_port: Option<u16>, extra: &str) -> Self {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path();
         // sshd refuses a world-readable key directory even with StrictModes off
@@ -281,7 +286,7 @@ impl SshdLab {
                  StrictModes no\n\
                  PrintMotd no\n\
                  PermitUserEnvironment yes\n\
-                 LogLevel VERBOSE\n",
+                 LogLevel VERBOSE\n{extra}",
                 host_key = path.join("host_key").display(),
                 authorized_keys = path.join("authorized_keys").display(),
             ),
@@ -1218,45 +1223,116 @@ fn redeem_pairing(child: &mut Child, public_key: &str) -> serde_json::Value {
     answer
 }
 
-#[test]
-fn pairing_and_revoke_follow_the_same_proxyjump_alias_and_pin_the_target() {
-    let jump = SshdLab::start();
-    let target = SshdLab::start();
-    let substitute = SshdLab::start();
-    jump.authorize_line(&jump.public_key());
-    target.authorize_line(&target.public_key());
-    substitute.authorize_line(&substitute.public_key());
+/// The account names under which the labs' host keys are trusted, so a test can
+/// point the alias at any of them without ever accepting an unknown key.
+const TARGET_TRUST: &str = "target-trust-name";
+const SUBSTITUTE_TRUST: &str = "substitute-trust-name";
 
-    let laptop = tempfile::tempdir().unwrap();
-    let laptop_home = laptop.path();
-    let ssh_directory = laptop_home.join(".ssh");
-    std::fs::create_dir_all(&ssh_directory).unwrap();
-    std::fs::set_permissions(
-        &ssh_directory,
-        std::os::unix::fs::PermissionsExt::from_mode(0o700),
-    )
-    .unwrap();
-    let known_hosts = ssh_directory.join("known_hosts");
-    std::fs::write(
-        &known_hosts,
-        format!(
-            "jump-trust-name {}\ntarget-trust-name {}\nsubstitute-trust-name {}\n",
-            std::fs::read_to_string(jump.path("host_key.pub"))
+/// A laptop whose `~/.ssh/config` reaches a lab through `jump` by the alias
+/// `target-via-jump`, with every lab's host key already trusted, and the
+/// pairing state that goes with it.
+///
+/// Every lab runs as this account, and the remote `hmux` is started with one
+/// `HOME`, so whichever lab the alias reaches writes the same
+/// `authorized_keys`. That file says whether anything was installed anywhere.
+struct AliasLaptop {
+    home: tempfile::TempDir,
+    config: PathBuf,
+    known_hosts: PathBuf,
+    jump_port: u16,
+    jump_key: PathBuf,
+    ssh_wrapper: PathBuf,
+    remote_home: PathBuf,
+    remote_hmux: String,
+    devices: PathBuf,
+}
+
+impl AliasLaptop {
+    fn new(jump: &SshdLab, target: &SshdLab, substitute: &SshdLab) -> Self {
+        let home = tempfile::tempdir().unwrap();
+        let ssh_directory = home.path().join(".ssh");
+        std::fs::create_dir_all(&ssh_directory).unwrap();
+        std::fs::set_permissions(
+            &ssh_directory,
+            std::os::unix::fs::PermissionsExt::from_mode(0o700),
+        )
+        .unwrap();
+        let known_hosts = ssh_directory.join("known_hosts");
+        let trusted = |lab: &SshdLab| {
+            std::fs::read_to_string(lab.path("host_key.pub"))
                 .unwrap()
-                .trim(),
-            std::fs::read_to_string(target.path("host_key.pub"))
-                .unwrap()
-                .trim(),
-            std::fs::read_to_string(substitute.path("host_key.pub"))
-                .unwrap()
-                .trim(),
-        ),
-    )
-    .unwrap();
-    let config = ssh_directory.join("config");
-    let write_config = |destination: &SshdLab, trust_name: &str| {
+                .trim()
+                .to_string()
+        };
         std::fs::write(
-            &config,
+            &known_hosts,
+            format!(
+                "jump-trust-name {}\n{TARGET_TRUST} {}\n{SUBSTITUTE_TRUST} {}\n",
+                trusted(jump),
+                trusted(target),
+                trusted(substitute),
+            ),
+        )
+        .unwrap();
+        let config = ssh_directory.join("config");
+        let ssh_wrapper = home.path().join("ssh-with-fixture-config");
+        std::fs::write(
+            &ssh_wrapper,
+            format!(
+                "#!/bin/sh\nexec /usr/bin/ssh -F {} \"$@\"\n",
+                shell_word(&config)
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(
+            &ssh_wrapper,
+            std::os::unix::fs::PermissionsExt::from_mode(0o700),
+        )
+        .unwrap();
+        let remote_home = home.path().join("remote-home");
+        std::fs::create_dir_all(&remote_home).unwrap();
+        let remote_hmux = format!(
+            "env HOME={} {}",
+            shell_word(&remote_home),
+            shell_word(&hmux())
+        );
+        let devices = home.path().join("paired-devices.json");
+        keygen(&home.path().join("qr-metadata-key"), "remote-only-metadata");
+        Self {
+            config,
+            known_hosts,
+            jump_port: jump.port,
+            jump_key: jump.path("client_key"),
+            ssh_wrapper,
+            remote_home,
+            remote_hmux,
+            devices,
+            home,
+        }
+    }
+
+    /// Points `target-via-jump` at `destination`, whose key is trusted under
+    /// `trust_name`.
+    fn point_alias_at(&self, destination: &SshdLab, trust_name: &str) {
+        self.reach_target(
+            destination,
+            &format!(
+                "ProxyJump jump-for-target\n\
+                 HostKeyAlias {trust_name}\n\
+                 StrictHostKeyChecking yes\n\
+                 RemoteCommand false\n\
+                 SessionType none\n\
+                 StdinNull yes\n\
+                 ForkAfterAuthentication yes\n"
+            ),
+        );
+    }
+
+    /// Writes the SSH config: the jump host, and `target-via-jump` reaching
+    /// `destination` with `options` besides its address, account and key.
+    fn reach_target(&self, destination: &SshdLab, options: &str) {
+        std::fs::write(
+            &self.config,
             format!(
                 "Host jump-for-target\n\
              HostName 127.0.0.1\n\
@@ -1273,102 +1349,577 @@ fn pairing_and_revoke_follow_the_same_proxyjump_alias_and_pin_the_target() {
              User {user}\n\
              IdentityFile \"{target_key}\"\n\
              IdentitiesOnly yes\n\
-             ProxyJump jump-for-target\n\
-             HostKeyAlias {trust_name}\n\
              UserKnownHostsFile \"{known_hosts}\"\n\
-             StrictHostKeyChecking yes\n\
-             RemoteCommand false\n\
-             SessionType none\n\
-             StdinNull yes\n\
-             ForkAfterAuthentication yes\n",
-                jump_port = jump.port,
+             {options}",
+                jump_port = self.jump_port,
                 target_port = destination.port,
                 user = current_username(),
-                jump_key = jump.path("client_key").display(),
+                jump_key = self.jump_key.display(),
                 target_key = destination.path("client_key").display(),
-                known_hosts = known_hosts.display(),
+                known_hosts = self.known_hosts.display(),
             ),
         )
         .unwrap();
-    };
-    write_config(&target, "target-trust-name");
-    std::fs::set_permissions(&config, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
-
-    let ssh_wrapper = laptop_home.join("ssh-with-fixture-config");
-    std::fs::write(
-        &ssh_wrapper,
-        format!(
-            "#!/bin/sh\nexec /usr/bin/ssh -F {} \"$@\"\n",
-            shell_word(&config)
-        ),
-    )
-    .unwrap();
-    std::fs::set_permissions(
-        &ssh_wrapper,
-        std::os::unix::fs::PermissionsExt::from_mode(0o700),
-    )
-    .unwrap();
-
-    let inventory = laptop_home.join("inventory.json");
-    std::fs::write(
-        &inventory,
-        serde_json::to_vec(&serde_json::json!({
-            "version": 3,
-            "agents": [],
-            "projects": [],
-            "sshHosts": [{
-                "id": "target",
-                "name": "target through jump",
-                "sshConfigAlias": "target-via-jump",
-                // These are the phone's direct endpoint coordinates. The
-                // laptop install route is the opaque alias above.
-                "host": "127.0.0.1",
-                "port": target.port,
-                "user": current_username(),
-                "auth": "key",
-                "keyPath": "/decoy/must-not-reach-argv"
-            }]
-        }))
-        .unwrap(),
-    )
-    .unwrap();
-    let remote_home = laptop_home.join("remote-home");
-    std::fs::create_dir_all(&remote_home).unwrap();
-    let qr_metadata_key = laptop_home.join("qr-metadata-key");
-    keygen(&qr_metadata_key, "remote-only-metadata");
-    let remote_hmux = format!(
-        "env HOME={} {}",
-        shell_word(&remote_home),
-        shell_word(&hmux())
-    );
-    let devices = laptop_home.join("paired-devices.json");
-    let mut child = Command::new(hmux())
-        .env("HOME", laptop_home)
-        .env("HMUX_PAIRING_INVENTORY", &inventory)
-        .env("HMUX_PAIRING_DEVICES", &devices)
-        .env("HMUX_PAIRING_SSH", &ssh_wrapper)
-        .args([
-            "pair",
-            "start",
-            "--remote-only",
-            "--address",
-            "127.0.0.1",
-            "--print-payload",
-            "--port",
-            "0",
-            "--ttl-seconds",
-            "60",
-            "--host-key",
-        ])
-        .arg(qr_metadata_key.with_extension("pub"))
-        .arg("--remote-hmux")
-        .arg(&remote_hmux)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
+        std::fs::set_permissions(
+            &self.config,
+            std::os::unix::fs::PermissionsExt::from_mode(0o600),
+        )
         .unwrap();
+    }
 
-    let answer = redeem_pairing(&mut child, &target.public_key());
+    /// Trusts `lab`'s host key under `name`, as accepting it would.
+    fn trust(&self, name: &str, lab: &SshdLab) {
+        self.trust_key(name, &lab.path("host_key.pub"));
+    }
+
+    /// Trusts the public key in `file` under `name`.
+    fn trust_key(&self, name: &str, file: &Path) {
+        let key = std::fs::read_to_string(file).unwrap();
+        let mut known_hosts = std::fs::read_to_string(&self.known_hosts).unwrap();
+        known_hosts.push_str(&format!("{name} {}\n", key.trim()));
+        std::fs::write(&self.known_hosts, known_hosts).unwrap();
+    }
+
+    /// Pairs `phone_key` with the one Host the app saved as `target-via-jump`
+    /// at `saved`'s address, its key filed under [`TARGET_TRUST`], and returns
+    /// the phone's answer.
+    fn pair(&self, saved: &SshdLab, phone_key: &str) -> serde_json::Value {
+        self.pair_known_as(saved, TARGET_TRUST, phone_key)
+    }
+
+    /// [`Self::pair`] for a Host saved with its key filed under `known_as`.
+    fn pair_known_as(&self, saved: &SshdLab, known_as: &str, phone_key: &str) -> serde_json::Value {
+        let laptop_home = self.home.path();
+        let inventory = laptop_home.join("inventory.json");
+        std::fs::write(
+            &inventory,
+            serde_json::to_vec(&serde_json::json!({
+                "version": 3,
+                "agents": [],
+                "projects": [],
+                "sshHosts": [{
+                    "id": "target",
+                    "name": "target through jump",
+                    "sshConfigAlias": "target-via-jump",
+                    "knownHostsName": known_as,
+                    // The coordinates the phone is given. The laptop installs
+                    // through the alias above, which must lead here.
+                    "host": "127.0.0.1",
+                    "port": saved.port,
+                    "user": current_username(),
+                    "auth": "key",
+                    "keyPath": "/decoy/must-not-reach-argv"
+                }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let mut child = Command::new(hmux())
+            .env("HOME", laptop_home)
+            .env("HMUX_PAIRING_INVENTORY", &inventory)
+            .env("HMUX_PAIRING_DEVICES", &self.devices)
+            .env("HMUX_PAIRING_SSH", &self.ssh_wrapper)
+            .args([
+                "pair",
+                "start",
+                "--remote-only",
+                "--address",
+                "127.0.0.1",
+                "--print-payload",
+                "--port",
+                "0",
+                "--ttl-seconds",
+                "60",
+                "--host-key",
+            ])
+            .arg(self.qr_metadata_public_key())
+            .arg("--remote-hmux")
+            .arg(&self.remote_hmux)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        redeem_pairing(&mut child, phone_key)
+    }
+
+    fn qr_metadata_public_key(&self) -> PathBuf {
+        self.home.path().join("qr-metadata-key.pub")
+    }
+
+    fn revoke(&self, device_id: &str) -> std::process::ExitStatus {
+        self.revoke_saying(device_id).0
+    }
+
+    /// `hmux pair revoke`, with what it printed on either stream.
+    fn revoke_saying(&self, device_id: &str) -> (std::process::ExitStatus, String) {
+        let output = Command::new(hmux())
+            .env("HOME", self.home.path())
+            .env("HMUX_PAIRING_DEVICES", &self.devices)
+            .env("HMUX_PAIRING_SSH", &self.ssh_wrapper)
+            .args(["pair", "revoke", device_id, "--remote-hmux"])
+            .arg(&self.remote_hmux)
+            .output()
+            .unwrap();
+        let said = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        print!("{said}");
+        (output.status, said)
+    }
+
+    /// The `authorized_keys` every lab writes, empty when none was written.
+    fn installed_keys(&self) -> String {
+        std::fs::read_to_string(self.remote_home.join(".ssh/authorized_keys")).unwrap_or_default()
+    }
+
+    fn registry(&self) -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(&self.devices).unwrap()).unwrap()
+    }
+
+    /// `command` as a person runs it from a refusal, with this laptop's `ssh`.
+    fn as_run_here(&self, command: &str) -> String {
+        command.strip_prefix("ssh ").map_or_else(
+            || command.to_owned(),
+            |rest| format!("{} {rest}", shell_word(&self.ssh_wrapper)),
+        )
+    }
+
+    /// Runs `command` from a refusal to its end, with no terminal and `input`
+    /// on its standard input, and returns what it wrote.
+    fn run_as_told(&self, command: &str, input: &str) -> String {
+        let mut child = Command::new("/bin/sh")
+            .arg("-c")
+            .arg(self.as_run_here(command))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        let deadline = Instant::now() + FRAME_TIMEOUT;
+        while child.try_wait().unwrap().is_none() {
+            if Instant::now() > deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("`{command}` did not finish");
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        let output = child.wait_with_output().unwrap();
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        )
+    }
+
+    /// Runs `command` from a refusal in a terminal and answers `yes` once it
+    /// asks about the key, until known_hosts has changed.
+    fn accept_as_told(&self, command: &str) -> String {
+        let before = std::fs::read_to_string(&self.known_hosts).unwrap();
+        let mut terminal = Terminal::run(&self.as_run_here(command));
+        let shown = terminal.wait_for("(yes/no");
+        terminal.type_line("yes");
+        let deadline = Instant::now() + FRAME_TIMEOUT;
+        while std::fs::read_to_string(&self.known_hosts).unwrap() == before {
+            assert!(
+                Instant::now() < deadline,
+                "no key was accepted: {}",
+                terminal.shown()
+            );
+            thread::sleep(Duration::from_millis(50));
+        }
+        shown
+    }
+}
+
+/// A command in a pseudo-terminal of its own, where `ssh` asks its questions.
+/// The child is stopped through its own handle only.
+struct Terminal {
+    child: Child,
+    input: std::fs::File,
+    shown: std::sync::Arc<Mutex<Vec<u8>>>,
+}
+
+impl Terminal {
+    fn run(command: &str) -> Self {
+        use std::os::fd::FromRawFd as _;
+        use std::os::unix::fs::OpenOptionsExt as _;
+        use std::os::unix::process::CommandExt as _;
+        // `ptsname` answers in one static buffer.
+        static NAMING: Mutex<()> = Mutex::new(());
+        let (input, name) = {
+            let _naming = NAMING.lock().unwrap();
+            // SAFETY: each call is checked, and the name is copied while the
+            // lock keeps any other `ptsname` call from rewriting it.
+            unsafe {
+                let master = libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY);
+                assert!(master >= 0, "{}", std::io::Error::last_os_error());
+                let input = std::fs::File::from_raw_fd(master);
+                // Children other tests start meanwhile must not hold it open.
+                assert_eq!(libc::fcntl(master, libc::F_SETFD, libc::FD_CLOEXEC), 0);
+                assert_eq!(libc::grantpt(master), 0);
+                assert_eq!(libc::unlockpt(master), 0);
+                let name = libc::ptsname(master);
+                assert!(!name.is_null());
+                let name = std::ffi::CStr::from_ptr(name).to_str().unwrap().to_owned();
+                (input, name)
+            }
+        };
+        let terminal = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .custom_flags(libc::O_NOCTTY)
+            .open(name)
+            .unwrap();
+        let mut child = Command::new("/bin/sh");
+        child
+            .arg("-c")
+            .arg(command)
+            .stdin(terminal.try_clone().unwrap())
+            .stdout(terminal.try_clone().unwrap())
+            .stderr(terminal);
+        // SAFETY: only async-signal-safe calls between fork and exec.
+        unsafe {
+            child.pre_exec(|| {
+                if libc::setsid() < 0 || libc::ioctl(0, libc::TIOCSCTTY as _, 0) < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let child = child.spawn().unwrap();
+        let shown = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let mut output = input.try_clone().unwrap();
+        let sink = shown.clone();
+        thread::spawn(move || {
+            let mut buffer = [0u8; 4096];
+            // Ends when the last process on the terminal is gone.
+            while let Ok(read) = output.read(&mut buffer) {
+                if read == 0 {
+                    break;
+                }
+                sink.lock().unwrap().extend_from_slice(&buffer[..read]);
+            }
+        });
+        Self {
+            child,
+            input,
+            shown,
+        }
+    }
+
+    fn shown(&self) -> String {
+        String::from_utf8_lossy(&self.shown.lock().unwrap()).into_owned()
+    }
+
+    fn wait_for(&self, text: &str) -> String {
+        let deadline = Instant::now() + FRAME_TIMEOUT;
+        loop {
+            let shown = self.shown();
+            if shown.contains(text) {
+                return shown;
+            }
+            assert!(Instant::now() < deadline, "never shown {text:?}: {shown}");
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn type_line(&mut self, line: &str) {
+        self.input
+            .write_all(format!("{line}\n").as_bytes())
+            .unwrap();
+    }
+}
+
+impl Drop for Terminal {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// The text between `after` and the next backquote in `text`.
+fn quoted_after<'a>(text: &'a str, after: &str) -> &'a str {
+    text.split_once(after)
+        .and_then(|(_, rest)| rest.split_once('`'))
+        .map(|(quoted, _)| quoted)
+        .unwrap_or_else(|| panic!("no `{after}` in: {text}"))
+}
+
+/// Pairs with `target`, whose RSA key only is in known_hosts while it also has
+/// an ED25519 one, then follows the refusal's advice and pairs again.
+#[test]
+fn pairing_says_how_to_add_the_key_types_known_hosts_lacks() {
+    let keys = tempfile::tempdir().unwrap();
+    let rsa = keys.path().join("host_rsa");
+    let status = Command::new("ssh-keygen")
+        .args([
+            "-q", "-t", "rsa", "-b", "2048", "-N", "", "-C", "lab-rsa", "-f",
+        ])
+        .arg(&rsa)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let jump = SshdLab::start();
+    let substitute = SshdLab::start();
+    // A server none of whose keys are on file under any name yet: `ssh`
+    // adds no key it already has under another one.
+    let target = SshdLab::start_with_extra(None, &format!("HostKey {}\n", rsa.display()));
+    target.authorize_line(&target.public_key());
+    let laptop = AliasLaptop::new(&jump, &substitute, &substitute);
+    laptop.reach_target(&target, "");
+    let known_as = format!("[127.0.0.1]:{}", target.port);
+    laptop.trust_key(&known_as, &rsa.with_extension("pub"));
+
+    let answer = laptop.pair_known_as(&target, &known_as, &target.public_key());
+    assert_eq!(answer["hosts"][0]["installed"], false, "{answer}");
+    let failure = answer["hosts"][0]["failure"].as_str().unwrap();
+    assert!(
+        failure.starts_with(&format!(
+            "{known_as} showed an ED25519 host key, but only its RSA key is on file. Connect \
+             once with `ssh "
+        )),
+        "{failure}"
+    );
+    let adding = quoted_after(failure, "Connect once with `");
+    assert!(adding.contains("-o UpdateHostKeys=yes"), "{adding}");
+    // Logged in fully: the session lasts until ssh has had the other keys
+    // proved and added them.
+    let ran = laptop.run_as_told(adding, "sleep 2\n");
+    let target_key = std::fs::read_to_string(target.path("host_key.pub")).unwrap();
+    let target_blob = target_key.split_whitespace().nth(1).unwrap();
+    assert!(
+        std::fs::read_to_string(&laptop.known_hosts)
+            .unwrap()
+            .lines()
+            .any(|line| line.starts_with(&known_as) && line.contains(target_blob)),
+        "the command added the ED25519 key under {known_as}: {ran}"
+    );
+
+    let answer = laptop.pair_known_as(&target, &known_as, &target.public_key());
+    assert_eq!(answer["hosts"][0]["installed"], true, "{answer}");
+    assert_eq!(
+        answer["hosts"][0]["host_key_fingerprint"],
+        public_key_fingerprint(&target.path("host_key.pub")),
+        "{answer}"
+    );
+}
+
+/// Like [`pairing_says_how_to_add_the_key_types_known_hosts_lacks`], with the
+/// target's ED25519 key already on file under another name, in a hashed
+/// known_hosts file: `ssh` adds nothing, the refusal comes back, and its last
+/// advice is followed.
+#[test]
+fn pairing_says_how_to_reuse_a_key_on_file_under_another_name() {
+    let keys = tempfile::tempdir().unwrap();
+    let rsa = keys.path().join("host_rsa");
+    let status = Command::new("ssh-keygen")
+        .args([
+            "-q", "-t", "rsa", "-b", "2048", "-N", "", "-C", "lab-rsa", "-f",
+        ])
+        .arg(&rsa)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let jump = SshdLab::start();
+    let substitute = SshdLab::start();
+    let target = SshdLab::start_with_extra(None, &format!("HostKey {}\n", rsa.display()));
+    target.authorize_line(&target.public_key());
+    // Files the target's ED25519 key under `target-trust-name`.
+    let laptop = AliasLaptop::new(&jump, &target, &substitute);
+    laptop.reach_target(&target, "");
+    let known_as = format!("[127.0.0.1]:{}", target.port);
+    laptop.trust_key(&known_as, &rsa.with_extension("pub"));
+    let status = Command::new("ssh-keygen")
+        .arg("-q")
+        .arg("-H")
+        .arg("-f")
+        .arg(&laptop.known_hosts)
+        .status()
+        .unwrap();
+    assert!(status.success());
+
+    let refused = laptop.pair_known_as(&target, &known_as, &target.public_key());
+    let failure = refused["hosts"][0]["failure"].as_str().unwrap().to_owned();
+    assert!(
+        failure.contains(&format!(
+            "If this message comes back after a full login, that key may be on file under \
+             another name, and ssh does not add it twice: copy its line in known_hosts and put \
+             {known_as} in place of the name it starts with."
+        )),
+        "{failure}"
+    );
+    laptop.run_as_told(quoted_after(&failure, "Connect once with `"), "sleep 2\n");
+    let again = laptop.pair_known_as(&target, &known_as, &target.public_key());
+    assert_eq!(
+        again["hosts"][0]["failure"].as_str(),
+        Some(failure.as_str())
+    );
+
+    // The person copies the line with the server's ED25519 key and puts its
+    // name first.
+    let target_key = std::fs::read_to_string(target.path("host_key.pub")).unwrap();
+    let target_blob = target_key.split_whitespace().nth(1).unwrap();
+    let mut known_hosts = std::fs::read_to_string(&laptop.known_hosts).unwrap();
+    let copied = known_hosts
+        .lines()
+        .find(|line| line.split_whitespace().nth(2) == Some(target_blob))
+        .map(|line| {
+            let (_, rest) = line.split_once(' ').unwrap();
+            format!("{known_as} {rest}\n")
+        })
+        .expect("the key is on file under another name");
+    known_hosts.push_str(&copied);
+    std::fs::write(&laptop.known_hosts, known_hosts).unwrap();
+
+    let answer = laptop.pair_known_as(&target, &known_as, &target.public_key());
+    assert_eq!(answer["hosts"][0]["installed"], true, "{answer}");
+}
+
+/// Pairs with `target` while known_hosts holds only another server's key, filed
+/// under the machine's name without a port, then accepts the target's own beside
+/// it.
+#[test]
+fn pairing_leaves_the_key_of_the_server_on_port_22_alone() {
+    let jump = SshdLab::start();
+    let target = SshdLab::start();
+    let substitute = SshdLab::start();
+    target.authorize_line(&target.public_key());
+    let laptop = AliasLaptop::new(&jump, &target, &substitute);
+    laptop.reach_target(&target, "");
+    let known_as = format!("[127.0.0.1]:{}", target.port);
+    laptop.trust("127.0.0.1", &substitute);
+
+    let answer = laptop.pair_known_as(&target, &known_as, &target.public_key());
+    assert_eq!(answer["hosts"][0]["installed"], false, "{answer}");
+    let failure = answer["hosts"][0]["failure"].as_str().unwrap();
+    assert!(
+        failure.starts_with(&format!("{known_as} has no enrolled known_hosts key. "))
+            && failure.ends_with("then try again. Nothing was installed")
+            && !failure.contains("ssh-keygen"),
+        "{failure}"
+    );
+    laptop.accept_as_told(quoted_after(failure, "Connect once with `"));
+    let kept = std::fs::read_to_string(substitute.path("host_key.pub")).unwrap();
+    let known_hosts = std::fs::read_to_string(&laptop.known_hosts).unwrap();
+    assert!(
+        known_hosts.contains(&format!("127.0.0.1 {}", kept.trim())),
+        "{known_hosts}"
+    );
+
+    let answer = laptop.pair_known_as(&target, &known_as, &target.public_key());
+    assert_eq!(answer["hosts"][0]["installed"], true, "{answer}");
+}
+
+/// The key on file is not the one to replace where the server shows a key that
+/// is marked as revoked, in known_hosts or in a list of either format.
+#[test]
+fn pairing_names_no_command_for_a_server_that_shows_a_revoked_key() {
+    let jump = SshdLab::start();
+    let target = SshdLab::start();
+    let substitute = SshdLab::start();
+    target.authorize_line(&target.public_key());
+    let known_as = format!("[127.0.0.1]:{}", target.port);
+    let host_key = target.path("host_key.pub");
+    let binary = target.path("revoked_krl");
+    let status = Command::new("ssh-keygen")
+        .args(["-q", "-k", "-f"])
+        .args([&binary, &host_key])
+        .status()
+        .unwrap();
+    assert!(status.success());
+    for list in [None, Some(&host_key), Some(&binary)] {
+        let laptop = AliasLaptop::new(&jump, &target, &substitute);
+        laptop.reach_target(
+            &target,
+            &list.map_or_else(String::new, |list| {
+                format!("RevokedHostKeys \"{}\"\n", list.display())
+            }),
+        );
+        laptop.trust(&known_as, &substitute);
+        if list.is_none() {
+            laptop.trust(&format!("@revoked {known_as}"), &target);
+        }
+        let answer = laptop.pair_known_as(&target, &known_as, &target.public_key());
+        assert_eq!(answer["hosts"][0]["installed"], false, "{list:?}: {answer}");
+        assert_eq!(
+            answer["hosts"][0]["failure"],
+            format!(
+                "{known_as} showed a host key that is marked as revoked on this computer. Ask \
+                 whoever runs the server for its new key. Nothing was installed"
+            ),
+            "{list:?}"
+        );
+    }
+}
+
+/// Pairs with `target` while known_hosts holds another machine's key under
+/// its name, then follows the refusal's advice for a replaced key.
+#[test]
+fn pairing_says_how_to_replace_a_key_known_hosts_holds() {
+    let jump = SshdLab::start();
+    let target = SshdLab::start();
+    let substitute = SshdLab::start();
+    target.authorize_line(&target.public_key());
+    let laptop = AliasLaptop::new(&jump, &target, &substitute);
+    laptop.reach_target(&target, "");
+    let known_as = format!("[127.0.0.1]:{}", target.port);
+    // Three trust lines come first; this is the fourth.
+    laptop.trust(&known_as, &substitute);
+
+    let answer = laptop.pair_known_as(&target, &known_as, &target.public_key());
+    assert_eq!(answer["hosts"][0]["installed"], false, "{answer}");
+    let failure = answer["hosts"][0]["failure"].as_str().unwrap();
+    assert!(
+        failure.starts_with(&format!(
+            "{known_as} showed a different host key than the one on file. Ask whoever runs the \
+             server whether it was changed. Only if they confirm it, remove the old key ({}, \
+             line 4) with `ssh-keygen -R ",
+            laptop.known_hosts.display()
+        )),
+        "{failure}"
+    );
+    let forget = quoted_after(failure, "line 4) with `");
+    laptop.run_as_told(forget, "");
+    let substitute_key = std::fs::read_to_string(substitute.path("host_key.pub")).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&laptop.known_hosts)
+            .unwrap()
+            .matches(substitute_key.split_whitespace().nth(1).unwrap())
+            .count(),
+        1,
+        "only the line under that name is gone"
+    );
+    let shown = laptop.accept_as_told(quoted_after(failure, "then connect once with `"));
+    assert!(
+        shown.contains(&public_key_fingerprint(&target.path("host_key.pub"))),
+        "{shown}"
+    );
+
+    let answer = laptop.pair_known_as(&target, &known_as, &target.public_key());
+    assert_eq!(answer["hosts"][0]["installed"], true, "{answer}");
+}
+
+#[test]
+fn pairing_and_revoke_follow_the_same_proxyjump_alias_and_pin_the_target() {
+    let jump = SshdLab::start();
+    let target = SshdLab::start();
+    let substitute = SshdLab::start();
+    jump.authorize_line(&jump.public_key());
+    target.authorize_line(&target.public_key());
+    substitute.authorize_line(&substitute.public_key());
+    let laptop = AliasLaptop::new(&jump, &target, &substitute);
+    laptop.point_alias_at(&target, TARGET_TRUST);
+
+    let answer = laptop.pair(&target, &target.public_key());
     assert_eq!(answer["status"], "paired", "{answer}");
     assert_eq!(answer["hosts"][0]["installed"], true, "{answer}");
     assert_eq!(
@@ -1382,13 +1933,12 @@ fn pairing_and_revoke_follow_the_same_proxyjump_alias_and_pin_the_target() {
     );
     assert_ne!(
         answer["hosts"][0]["host_key_fingerprint"],
-        public_key_fingerprint(&qr_metadata_key.with_extension("pub")),
+        public_key_fingerprint(&laptop.qr_metadata_public_key()),
         "the remote-only QR compatibility key is not a remote receipt authority"
     );
-    let installed = std::fs::read_to_string(remote_home.join(".ssh/authorized_keys")).unwrap();
+    let installed = laptop.installed_keys();
     assert!(installed.contains("hmux-pairing:"), "{installed}");
-    let registry: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&devices).unwrap()).unwrap();
+    let registry = laptop.registry();
     assert_eq!(
         registry["devices"][0]["hosts"][0]["ssh_config_alias"], "target-via-jump",
         "revocation must retain the exact OpenSSH route: {registry}"
@@ -1400,38 +1950,157 @@ fn pairing_and_revoke_follow_the_same_proxyjump_alias_and_pin_the_target() {
     );
 
     let device_id = answer["device_id"].as_str().unwrap();
-    let revoke = || {
-        Command::new(hmux())
-            .env("HOME", laptop_home)
-            .env("HMUX_PAIRING_DEVICES", &devices)
-            .env("HMUX_PAIRING_SSH", &ssh_wrapper)
-            .args(["pair", "revoke", device_id, "--remote-hmux"])
-            .arg(&remote_hmux)
-            .status()
-            .unwrap()
-    };
-
-    write_config(&substitute, "substitute-trust-name");
-    let mismatch = revoke();
+    laptop.point_alias_at(&substitute, SUBSTITUTE_TRUST);
+    let mismatch = laptop.revoke(device_id);
     assert!(
         !mismatch.success(),
         "an alias redirected to another SSH identity must be refused before mutation"
     );
-    let after_mismatch = std::fs::read_to_string(remote_home.join(".ssh/authorized_keys")).unwrap();
+    let after_mismatch = laptop.installed_keys();
     assert!(after_mismatch.contains("hmux-pairing:"), "{after_mismatch}");
-    let retained: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&devices).unwrap()).unwrap();
-    assert_eq!(retained["devices"].as_array().unwrap().len(), 1);
+    assert_eq!(laptop.registry()["devices"].as_array().unwrap().len(), 1);
 
-    write_config(&target, "target-trust-name");
-    let status = revoke();
+    laptop.point_alias_at(&target, TARGET_TRUST);
+    let status = laptop.revoke(device_id);
     assert!(
         status.success(),
         "revoke must reuse the stored config alias"
     );
-    let after_revoke =
-        std::fs::read_to_string(remote_home.join(".ssh/authorized_keys")).unwrap_or_default();
+    let after_revoke = laptop.installed_keys();
     assert!(!after_revoke.contains("hmux-pairing:"), "{after_revoke}");
+}
+
+#[test]
+fn pairing_refuses_a_host_whose_alias_now_leads_to_another_machine() {
+    let jump = SshdLab::start();
+    let target = SshdLab::start();
+    let substitute = SshdLab::start();
+    jump.authorize_line(&jump.public_key());
+    substitute.authorize_line(&substitute.public_key());
+    let laptop = AliasLaptop::new(&jump, &target, &substitute);
+    // The Host was saved at the target's address, and the alias has moved on
+    // to another machine this laptop also trusts and can log in to.
+    laptop.point_alias_at(&substitute, SUBSTITUTE_TRUST);
+
+    let answer = laptop.pair(&target, &target.public_key());
+
+    assert_eq!(answer["status"], "paired", "{answer}");
+    let host = &answer["hosts"][0];
+    assert_eq!(host["installed"], false, "{answer}");
+    assert_eq!(
+        host["port"], target.port,
+        "the phone is still given the saved address"
+    );
+    let failure = host["failure"].as_str().unwrap();
+    assert!(
+        failure.contains(&format!("127.0.0.1, port {}", substitute.port))
+            && failure.contains(&format!("127.0.0.1, port {}", target.port)),
+        "the refusal names where the alias leads and where the Host was saved: {failure}"
+    );
+    assert_eq!(
+        host["host_key_fingerprint"],
+        serde_json::Value::Null,
+        "{answer}"
+    );
+
+    // The saved address and port, but the key filed under another name: the
+    // same address can be another machine behind another jump host.
+    laptop.point_alias_at(&target, SUBSTITUTE_TRUST);
+    let answer = laptop.pair(&target, &target.public_key());
+    let failure = answer["hosts"][0]["failure"].as_str().unwrap();
+    assert!(
+        failure.contains(&format!("known as {SUBSTITUTE_TRUST}"))
+            && failure.contains(&format!("known as {TARGET_TRUST}")),
+        "{answer}"
+    );
+
+    let installed = laptop.installed_keys();
+    assert!(
+        !installed.contains("hmux-pairing:"),
+        "nothing may be installed on the machine the alias leads to now: {installed}"
+    );
+}
+
+#[test]
+fn pairing_and_revoke_check_the_key_where_the_ssh_config_would_not() {
+    let jump = SshdLab::start();
+    let target = SshdLab::start();
+    let substitute = SshdLab::start();
+    target.authorize_line(&target.public_key());
+    let laptop = AliasLaptop::new(&jump, &target, &substitute);
+    laptop.reach_target(&target, "NoHostAuthenticationForLocalhost yes\n");
+    let known_as = format!("[127.0.0.1]:{}", target.port);
+
+    let answer = laptop.pair_known_as(&target, &known_as, &target.public_key());
+    let failure = answer["hosts"][0]["failure"].as_str().unwrap();
+    assert!(
+        failure.starts_with(&format!(
+            "{known_as} has no enrolled known_hosts key. Connect once"
+        )),
+        "{answer}"
+    );
+    assert_eq!(answer["hosts"][0]["installed"], false, "{answer}");
+    assert!(!laptop.installed_keys().contains("hmux-pairing:"));
+
+    laptop.trust(&known_as, &target);
+    let answer = laptop.pair_known_as(&target, &known_as, &target.public_key());
+    assert_eq!(answer["hosts"][0]["installed"], true, "{answer}");
+    assert_eq!(
+        answer["hosts"][0]["host_key_fingerprint"],
+        public_key_fingerprint(&target.path("host_key.pub")),
+        "{answer}"
+    );
+    assert!(laptop.installed_keys().contains("hmux-pairing:"));
+
+    let device_id = answer["device_id"].as_str().unwrap();
+    assert!(laptop.revoke(device_id).success());
+    assert!(!laptop.installed_keys().contains("hmux-pairing:"));
+}
+
+#[test]
+fn pairing_and_revoke_take_the_key_the_server_proves_it_holds() {
+    let jump = SshdLab::start();
+    let target = SshdLab::start();
+    let substitute = SshdLab::start();
+    jump.authorize_line(&jump.public_key());
+    target.authorize_line(&target.public_key());
+    substitute.authorize_line(&substitute.public_key());
+    let laptop = AliasLaptop::new(&jump, &target, &substitute);
+    // Two machines' keys of one type under the target's name, as for a pool.
+    laptop.trust(TARGET_TRUST, &substitute);
+    laptop.point_alias_at(&target, TARGET_TRUST);
+    let target_key = public_key_fingerprint(&target.path("host_key.pub"));
+
+    let answer = laptop.pair(&target, &target.public_key());
+    assert_eq!(answer["hosts"][0]["installed"], true, "{answer}");
+    assert_eq!(
+        answer["hosts"][0]["host_key_fingerprint"], target_key,
+        "{answer}"
+    );
+    let device_id = answer["device_id"].as_str().unwrap();
+
+    // The other machine of the pool cannot prove the target's key.
+    laptop.point_alias_at(&substitute, TARGET_TRUST);
+    let (revoked, said) = laptop.revoke_saying(device_id);
+    assert!(!revoked.success());
+    assert!(
+        said.contains(&format!(
+            "before it ran the remote command: Host key verification failed. Nothing was \
+             removed there. If that server no longer has the key recorded for it \
+             ({target_key}), remove the line ending `hmux-pairing:{device_id}` from its \
+             authorized_keys by hand"
+        )),
+        "{said}"
+    );
+    assert!(
+        laptop.installed_keys().contains("hmux-pairing:"),
+        "nothing is removed through a server that did not prove the recorded key"
+    );
+    assert_eq!(laptop.registry()["devices"].as_array().unwrap().len(), 1);
+
+    laptop.point_alias_at(&target, TARGET_TRUST);
+    assert!(laptop.revoke(device_id).success());
+    assert!(!laptop.installed_keys().contains("hmux-pairing:"));
 }
 
 fn public_key_fingerprint(path: &Path) -> String {

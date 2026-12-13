@@ -2,7 +2,7 @@ import type { MouseEvent, ReactNode } from "react";
 import { AgentDiffBadge } from "@/components/agents/AgentDiffBadge";
 import { ActivityDot, activityLabel } from "@/components/agents/StatusBits";
 import { useNowTick } from "@/components/spaces/useNowTick";
-import { continuationTimeLabel } from "@/lib/agents/chat/turnFailureReason";
+import type { RecoveryHold } from "@/lib/agents/accountRecoveryContract";
 import type {
 	AgentRecoveryNote,
 	AgentRowActivity,
@@ -12,6 +12,7 @@ import type {
 	TerminalWaitReason,
 } from "@/lib/agents/agentRowModel";
 import { currentLang, t } from "@/lib/i18n";
+import { clockTimeLabel } from "@/lib/ui/clockTime";
 import { formatRelativeAge } from "@/lib/ui/relativeAge";
 import { type PickedRun, pickedRowSurface } from "@/lib/ui/rowPicks";
 import { cn } from "@/lib/utils";
@@ -48,18 +49,23 @@ export function agentRecoveryText(
 ): string | undefined {
 	if (note.switchingAccount) return t("agents.row.switchingAccount");
 	if (note.continuesAtMs === undefined) return undefined;
-	const time = continuationTimeLabel(note.continuesAtMs, currentLang(), nowMs);
+	const time = clockTimeLabel(note.continuesAtMs, currentLang(), nowMs);
 	// The time leads and the reason comes last, so a narrow row cuts the
 	// reason, never the time, whatever the account's name.
 	return note.heldReason
-		? t(
-				note.heldReason === "pinned"
-					? "agents.row.heldPinned"
-					: "agents.row.heldOtherOrganization",
-				{ account: note.heldAccount ?? t("common.default"), time },
-			)
+		? t(HELD_ROW_TEXT[note.heldReason], {
+				account: note.heldAccount ?? t("common.default"),
+				time,
+			})
 		: t("agents.row.continuesAt", { time });
 }
+
+/** Why recovery keeps a waiting agent on its account, in a row's words. */
+const HELD_ROW_TEXT: Readonly<Record<RecoveryHold, string>> = {
+	pinned: "agents.row.heldPinned",
+	unlisted: "agents.row.heldUnlisted",
+	other_organization: "agents.row.heldOtherOrganization",
+};
 
 /** What a program waits on in its terminal, in Dure's words, by the name
  * its report reads by when it gives one. */

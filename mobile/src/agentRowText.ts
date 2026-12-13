@@ -12,7 +12,7 @@ import type {
 	AgentRowManagedSummary,
 	AgentRowStatus,
 } from "@/lib/agents/agentRowModel";
-import { continuationTimeLabel } from "@/lib/agents/chat/turnFailureReason";
+import { clockTimeLabel } from "@/lib/ui/clockTime";
 import { currentLanguage, t } from "./i18n";
 
 /** Why only a person can move the agent forward. "result" is not a wait. */
@@ -65,6 +65,7 @@ const HELD_TEXT: Readonly<
 	Record<NonNullable<AgentRecoveryNote["heldReason"]>, string>
 > = {
 	pinned: "home.row.heldPinned",
+	unlisted: "home.row.heldUnlisted",
 	other_organization: "home.row.heldOtherOrganization",
 };
 
@@ -81,7 +82,7 @@ export function recoveryText(
 ): string | undefined {
 	if (note.switchingAccount) return t("home.row.switchingAccount");
 	if (note.continuesAtMs === undefined) return undefined;
-	const time = continuationTimeLabel(
+	const time = clockTimeLabel(
 		note.continuesAtMs,
 		currentLanguage(),
 		nowMs,

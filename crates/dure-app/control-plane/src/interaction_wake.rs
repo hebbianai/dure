@@ -1,6 +1,6 @@
 use agent_orchestration::contract::{
     DeliveryReceipt, DeliveryWakeState, DeliveryWakeTransition, DispatchContextReceipt,
-    InboxBacklog, TransitionDeliveryWakeReceipt, TransitionDeliveryWakeRequest,
+    InboxBacklog, TransitionDeliveryWakeReceipt, TransitionDeliveryWakeRequest, UNREAD_WAKE_REASON,
 };
 use agent_orchestration::domain::{CapabilityRef, SenderSelector, WakeEffectRef, WakeReasonCode};
 use dure_app::{
@@ -9,6 +9,7 @@ use dure_app::{
     WorkflowSessionGenerationV1,
 };
 use dure_app_sqlite::QueuedOrchestrationWakeV1;
+use dure_provider_profile::transcript::inbox_wake::InboxWake;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -18,21 +19,7 @@ use super::{BackendDispatchError, ServiceState, now_ms, orchestration_service_er
 use crate::hmux_session_inspection::HmuxSessionInspection;
 
 mod digest;
-
-/// Every wake prompt starts with this and the reference of the delivery it
-/// names (`wake_reference`).
-const WAKE_PREFIX: &str = "Dure inbox message: ";
-const INBOX_WAKE_HANDOFF: &str =
-    "Read and acknowledge it with the installed dure-orchestration tools.";
-
-/// The delivery reference a wake prompt written here names: its one message,
-/// or the delivery a digest names for its backlog. Any other text, a
-/// person's included, names nothing.
-pub(crate) fn named_reference(text: &str) -> Option<&str> {
-    let (first, rest) = text.split_once('\n')?;
-    let reference = first.strip_prefix(WAKE_PREFIX)?;
-    (rest == INBOX_WAKE_HANDOFF || digest::stands_for_backlog(rest)).then_some(reference)
-}
+mod unread;
 
 pub(super) async fn wake_exact_session_delivery(
     state: &ServiceState,
@@ -88,8 +75,10 @@ fn addressed_to(delivery: &DeliveryReceipt, context: &DispatchContextReceipt) ->
 
 /// Claims a pending or queued wake and types the inbox handoff once the exact
 /// Session admits a prompt: one naming the message, or one digest of a
-/// backlog (`digest`). A refusal that proves nothing was written queues the
-/// wake again; an uncertain write stays uncertain and is never retried.
+/// backlog (`digest`). A wake whose message an earlier unread wake's read
+/// will return is queued behind it instead (`unread`). A refusal that proves
+/// nothing was written queues the wake again; an uncertain write stays
+/// uncertain and is never retried.
 async fn claim_and_deliver(
     state: &ServiceState,
     session: &WorkflowSessionGenerationV1,
@@ -116,6 +105,21 @@ async fn claim_and_deliver(
     if !claim.applied {
         return Ok(claim.delivery);
     }
+    if claim
+        .backlog
+        .as_ref()
+        .is_some_and(|backlog| unread::waits_for_earlier_read(backlog, claimed_at_ms))
+    {
+        return record_queued_wake(
+            state,
+            context,
+            &claim.delivery,
+            wake_capability,
+            UNREAD_WAKE_REASON,
+            claimed_at_ms,
+        )
+        .await;
+    }
 
     let backlog = claim
         .backlog
@@ -123,10 +127,7 @@ async fn claim_and_deliver(
         .filter(|backlog| backlog.messages >= digest::DIGEST_WAKE_MIN_MESSAGES);
     let handoff = match backlog {
         Some(backlog) => digest::handoff(backlog, digest::reads_by_selection(context)),
-        None => format!(
-            "{WAKE_PREFIX}{}\n{INBOX_WAKE_HANDOFF}",
-            wake_reference(claim.delivery.receipt_id.as_str())
-        ),
+        None => InboxWake::for_message(wake_reference(claim.delivery.receipt_id.as_str())),
     };
     let held_messages = claim.backlog.as_ref().and_then(held_messages);
     let request =
@@ -373,12 +374,35 @@ async fn observe_session(
     .filter(|observed| observed.provider_id == session.provider_id.as_str())
 }
 
+/// A delivery's receipt ID: this prefix and a SHA-256 in lowercase hex.
+const RECEIPT_PREFIX: &str = "delivery-";
+/// How many characters of that digest a wake prompt names.
+const WAKE_REFERENCE_LEN: usize = 12;
+
 /// The short delivery reference a wake prompt names. Agents read the inbox
-/// itself; only Codex progress echoes this back, and `dure wait --message`
-/// matches it to the delivery's receipt.
+/// itself; Codex progress echoes this back, `dure wait --message` matches it
+/// to the delivery's receipt, and a view reads the wake's messages by it.
 fn wake_reference(receipt_id: &str) -> &str {
-    let digest = receipt_id.strip_prefix("delivery-").unwrap_or(receipt_id);
-    digest.get(..12).unwrap_or(digest)
+    let digest = receipt_id
+        .strip_prefix(RECEIPT_PREFIX)
+        .unwrap_or(receipt_id);
+    digest.get(..WAKE_REFERENCE_LEN).unwrap_or(digest)
+}
+
+/// Whether `reference` is one a wake prompt names: what `wake_reference`
+/// writes, or the whole receipt ID that wakes from older builds named.
+/// Nothing shorter names one delivery.
+pub(crate) fn names_one_delivery(reference: &str) -> bool {
+    let lower_hex = |text: &str, len: usize| {
+        text.len() == len
+            && text
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    };
+    lower_hex(reference, WAKE_REFERENCE_LEN)
+        || reference
+            .strip_prefix(RECEIPT_PREFIX)
+            .is_some_and(|digest| lower_hex(digest, 64))
 }
 
 fn wake_effect_ref<'a>(
@@ -443,9 +467,11 @@ const SIGNED_OUT_WAKE_REASON: &str = "provider_wake_signed_out";
 /// its terminal since.
 const HELD_AT_LIMIT_WAKE_REASON: &str = "hmux_input_held_at_limit";
 
-/// Refusals that prove nothing was written because the exact Session was not
-/// ready for a prompt yet. Other reasons cannot change by waiting.
+/// Reasons a wake was queued with nothing written that waiting can end: the
+/// exact Session was not ready for a prompt yet, or an earlier wake to its
+/// inbox was not read yet. Other reasons cannot change by waiting.
 const RETRYABLE_WAKE_REASONS: &[&str] = &[
+    UNREAD_WAKE_REASON,
     "hmux_agent_prompt_runtime_changed",
     "hmux_input_draft_pending",
     HELD_AT_LIMIT_WAKE_REASON,
@@ -573,6 +599,7 @@ mod tests {
                 .map(|(sender, messages)| SenderBacklog { sender, messages })
                 .collect(),
             held_answers: 0,
+            unread_wake_at_ms: None,
         }
     }
 
@@ -591,6 +618,23 @@ mod tests {
             label: label.map(str::to_owned),
             decision_answer,
             messages,
+        }
+    }
+
+    #[test]
+    fn a_wake_reference_is_what_a_prompt_names_and_nothing_shorter() {
+        let receipt = format!("delivery-{}", "0a".repeat(32));
+        assert!(names_one_delivery(wake_reference(&receipt)));
+        assert!(names_one_delivery(&receipt));
+        for other in [
+            "a",
+            "0a0a0a0a0a0",
+            "0A0A0A0A0A0A",
+            "0a0a0a0a0a0g",
+            "0a0a0a0a0a0a0",
+            "delivery-0a0a0a0a0a0a",
+        ] {
+            assert!(!names_one_delivery(other), "{other}");
         }
     }
 

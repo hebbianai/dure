@@ -17,8 +17,11 @@ mod e2e_tests;
 pub(crate) mod hosting;
 mod join;
 mod join_record;
+mod kept_log;
 mod keys;
 mod keystore;
+#[cfg(test)]
+mod log_host;
 mod management;
 mod membership;
 mod membership_changes;
@@ -32,6 +35,7 @@ mod seal;
 #[cfg(test)]
 mod test_host;
 mod watch;
+mod went_back;
 
 pub use client::{Answered, ClientError, DeviceClient};
 pub use command::Attested;

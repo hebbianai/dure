@@ -27,6 +27,11 @@ driving and waiting on a session. Parse `--json` — `dure.sessions/v1`,
   registry-free pair. `attach` requires both; `wait`, local `send`, `send-keys`, and `read` accept them in
   place of a name, and `read` demands them once `--backend` or
   `DURE_BACKEND_PROFILE` selects a backend. `inspect` needs only the session id.
+- **App SSH host id** (`host-…`) — the `--host` of `backend install`,
+  `profiles add`, `client project add` and `client pane create`.
+  `dure client host add` adds a server and prints it as `registration.host.id`.
+  It is not a backend profile id: `--backend` takes the profile that
+  `profiles add` or `backend install` made.
 - **Space/pane id** (`desk-…`, `pane-…`) and **project id** — consumed by
   `dure run --space`, `dure run --project` and `dure client`, all in the `dure` skill.
   The id of a pane that shows an agent also selects that agent for `read`,
@@ -137,26 +142,30 @@ It runs nothing, and prompts sent to it (inbox wakes, scheduled prompts) wait;
 `dure send` says the target is signed out. With account recovery on for the
 provider, Dure moves the conversation to the next allowed, signed-in account
 and sends it one prompt to continue; the login it left reads `signed out` in
-`dure recovery get` until a newer usage reading shows it signed in again.
-Without another account, someone signs it in with `/login` in the session.
+`dure recovery get` until someone signs it in again, and recovery moves agents
+to it again once a newer usage reading shows that.
+Without another account, or when `dure runs recovery NAME` says recovery keeps
+the agent on its account, someone signs it in with `/login` in the session.
 
 ## Choose a Run account
 
-A current connected app supplies the selected account for the requested provider,
-including headless Runs. Use `dure run --account ACCOUNT_ID ...` to pin an exact
-app account, or `--account default` for the provider default. A CLI without a
-connected app supporting account selection uses the provider default when the
-option is omitted; an explicit unavailable account fails before launch.
-When the app cannot be reached, an account registered on the backend (`dure
-recovery get PROVIDER` lists them) still starts the Run; an omitted `--account`
-fails before launch, because the app's selected account is unknown.
+Without `--account` a Run, headless or not, uses the provider account selected in
+the app. While the app is closed it uses the account the app last selected, or the
+provider's default login when the app selected none or never ran on this computer.
+A last-selected account that is signed out or no longer on the backend is refused
+by name before anything starts; the Run never moves to another login.
+Use `dure run --account ACCOUNT_ID ...` to pin an exact app account or one
+registered on the backend (`dure recovery get PROVIDER` lists them), also while the
+app is closed, or `--account default` for the provider's default login. An explicit
+unavailable account fails before launch.
 The Run receipt's `plan.request.executionProfile` records the non-secret account
 reference and credential generation. Human output includes `account`; `dure ls`
 shows the account from a current client projection, or `unknown` when unavailable.
 Automatic account recovery moves an agent only within its account's organization,
 between personal plans, or within a recovery group (`dure recovery --help`). Add
 `--no-recovery` to keep the Run on its account even then; at its limit it waits
-instead. `dure runs recovery NAME on|off` changes that later.
+instead. An agent on a registered account that is not on the recovery list also
+stays there. `dure runs recovery NAME on|off` changes either later.
 
 ## Switch an existing Agent's account
 
@@ -208,8 +217,12 @@ workflows its records show still running (kind, id and description; at most
 16, with complete counts), and `error.backgroundWork.scheduled` the session
 cron jobs still pending (id, schedule and `recurring`). Wait for that work,
 then run the same retry command; never force-stop a source to change accounts.
-A recurring cron job never finishes: delete it inside the session (CronDelete
-with its id) instead of waiting.
+Cron jobs and wakeups alone do not hold a Terminal session's switch, so do not
+delete them first. Claude Code usually brings cron jobs back when it resumes; a
+pending ScheduleWakeup does not come back. The resumed conversation is told the
+jobs' ids and schedules: check CronList and create only what is missing. Where a
+refusal lists only cron jobs (a Chat session, or an older session Host), delete
+them inside the session (CronDelete with the id) and create them again after.
 In a Terminal session, exiting Claude Code stops background tasks, and "Move to
 background and exit" keeps the conversation running without a pane on the old
 account.
@@ -351,7 +364,10 @@ agent such as Codex draws nothing while its pane is very short, so a blank read
 is not proof that it is idle.
 
 A `send` receipt proves bytes reached the PTY, not that the provider accepted
-them. `--no-enter` differs by surface: structured chat leaves an unsubmitted
+them; a chat receipt (sent, steered or queued) is the conversation's own. A Chat
+agent the app does not list, such as one on a backend without the app, takes
+`dure send AGENT_ID` (or its chat runtime's Session) through its conversation,
+never through a terminal. `--no-enter` differs by surface: structured chat leaves an unsubmitted
 draft for a human to Send, while a native PTY agent gets the bytes at once — so
 there a following `read` should change, and an unchanged screen means the send
 did not land. `send-keys` needs a local managed terminal, not SSH or chat.

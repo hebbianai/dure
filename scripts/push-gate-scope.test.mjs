@@ -2,6 +2,7 @@ import fs from "node:fs";
 import nodePath from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { moduleImportClosure } from "./lib/module-import-closure.mjs";
 import {
   PUSH_GATE_SCOPES,
   classifyChangedPaths,
@@ -67,6 +68,7 @@ describe("push-gate-scope", () => {
       "hmux/crates/terminal-state-protocol/src/generated.rs",
     ]) {
       expect(classifyChangedPaths([path]), path).toEqual([
+        "app-core",
         "desktop",
         "hmux-core",
         "hmux-mobile-compat",
@@ -131,21 +133,20 @@ describe("push-gate-scope", () => {
       ]);
     }
     expect(classifyChangedPaths(["crates/hebbian-bounded-process/src/lib.rs"])).toEqual([
+      "app-core",
       "desktop",
       "hmux-core",
       "process",
       "sampler",
     ]);
-    expect(classifyChangedPaths(["crates/hebbian-process-sampler/src/lib.rs"])).toEqual([
-      "desktop",
-      "hmux-core",
-      "sampler",
-    ]);
-    // hmux-session-protocol re-exports the provider identity, and
-    // crates/dure-app links that protocol.
-    expect(
-      classifyChangedPaths(["crates/hebbian-process-sampler/agent-provider/src/lib.rs"]),
-    ).toEqual(["app-core", "desktop", "hmux-core", "sampler"]);
+    // The control plane links the sampler, and hmux-session-protocol re-exports
+    // its provider identity.
+    for (const path of [
+      "crates/hebbian-process-sampler/src/lib.rs",
+      "crates/hebbian-process-sampler/agent-provider/src/lib.rs",
+    ]) {
+      expect(classifyChangedPaths([path]), path).toEqual(["app-core", "desktop", "hmux-core", "sampler"]);
+    }
     // The sampler and the frontend provider catalog read one executable vector.
     expect(
       classifyChangedPaths(["crates/hebbian-process-sampler/testdata/agent-executables-v1.json"]),
@@ -156,9 +157,11 @@ describe("push-gate-scope", () => {
   // own tests would let a field-order change land green and fail on a desk, with
   // a phone in hand — which is the failure this crate exists to prevent.
   it("gates the hub protocol through both the phone and the laptop that link it", () => {
+    // `hmux mobile-gateway` speaks it over SSH, so Hmux links it as well.
     expect(classifyChangedPaths(["crates/dure-hub-protocol/src/offer.rs"])).toEqual([
       "app-core",
       "desktop",
+      "hmux-core",
       "hub-client",
       "hub-protocol",
       "mobile-rust",
@@ -169,13 +172,13 @@ describe("push-gate-scope", () => {
 
   it("gates the hub client through its own suite and those that test with it", () => {
     for (const path of ["crates/dure-hub-client/src/lib.rs", "crates/dure-hub-client/Cargo.lock"]) {
-      expect(classifyChangedPaths([path])).toEqual(["app-core", "hub-client", "team-qa"]);
+      expect(classifyChangedPaths([path])).toEqual(["app-core", "desktop", "hub-client", "team-qa"]);
     }
   });
 
-  it("gates the team scenarios through their own verification only", () => {
+  it("gates the team scenarios through their own suite and the backend they run against", () => {
     for (const path of ["crates/dure-team-qa/src/fake.rs", "crates/dure-team-qa/Cargo.lock"]) {
-      expect(classifyChangedPaths([path])).toEqual(["team-qa"]);
+      expect(classifyChangedPaths([path])).toEqual(["app-core", "team-qa"]);
     }
   });
 
@@ -210,12 +213,16 @@ describe("push-gate-scope", () => {
     ).toEqual(["feedback"]);
   });
 
-  // It depends on nothing from the hmux workspace, deliberately: a phone build
-  // links it, and hmux carries the local-runtime world.
-  it("does not pull hmux gates into a hub protocol change", () => {
-    expect(classifyChangedPaths(["crates/dure-hub-protocol/Cargo.toml"])).not.toContain(
-      "hmux-core",
-    );
+  it("gates files that a Rust job's tests read from another folder", () => {
+    expect(classifyChangedPaths(["src-tauri/resources/managed-claude-hook.py"])).toEqual(["desktop", "hmux-core"]);
+    expect(classifyChangedPaths(["scripts/qa/fixtures/claude-background-work.json"])).toEqual([
+      "app-core",
+      "qa-tooling",
+    ]);
+    expect(classifyChangedPaths(["src-tauri/src/plugin_bundled_package/slack.rs"])).toEqual([
+      "app-core",
+      "desktop",
+    ]);
   });
 
   it("gates the generated Dure app contract only through its exact consumers", () => {
@@ -375,7 +382,10 @@ describe("push-gate-scope", () => {
     for (const path of [
       "hmux/crates/hmux-client/src/connection.rs",
       "hmux/crates/hmux-host/src/local_protocol/wire_frame.rs",
+      "hmux/crates/hmux-local-platform/src/lib.rs",
       "hmux/crates/hmux-runtime-contract/src/lib.rs",
+      "hmux/crates/hmux-session-protocol/src/lib.rs",
+      "hmux/protocol/standalone-create-operation-v1.json",
     ]) {
       // crates/dure-app links these crates, so app core is gated too.
       expect(classifyChangedPaths([path])).toEqual([
@@ -444,7 +454,7 @@ describe("push-gate-scope", () => {
 
   it("includes the native signed-request consumer when the push service changes", () => {
     for (const path of ["mobile/push-service/service.mjs", "mobile/push-service/apns.mjs", "mobile/push-service/Dockerfile"]) {
-      expect(classifyChangedPaths([path]), path).toEqual(["desktop", "mobile-web"]);
+      expect(classifyChangedPaths([path]), path).toEqual(["app-core", "desktop", "mobile-web"]);
     }
   });
 
@@ -583,13 +593,13 @@ describe("push-gate-scope", () => {
     }
   });
 
-  it("runs known Dure CLI modules through runtime-free script contracts", () => {
+  it("runs known Dure CLI modules through script contracts and the app core tests that run the CLI", () => {
+    for (const path of ["cli/dure.mjs", "cli/lib/orchestration-command.mjs", "cli/lib/control-plane-contract.mjs"]) {
+      expect(classifyChangedPaths([path]), path).toEqual(["app-core", "script-tests"]);
+    }
+    // No Rust test runs the CLI's own tests.
     expect(
-      classifyChangedPaths([
-        "cli/dure.mjs",
-        "cli/lib/orchestration-command.mjs",
-        "scripts/dure-cli-orchestration.test.mjs",
-      ]),
+      classifyChangedPaths(["cli/lib/provider-launch-selection.test.mjs", "scripts/dure-cli-orchestration.test.mjs"]),
     ).toEqual(["script-tests"]);
     expect(classifyChangedPaths(["cli/install.sh"])).toEqual(
       PUSH_GATE_SCOPES,
@@ -599,6 +609,74 @@ describe("push-gate-scope", () => {
     );
     expect(classifyChangedPaths(["cli/lib/generated-contract.json"])).toEqual(
       PUSH_GATE_SCOPES,
+    );
+  });
+
+  // Hmux's tests run one CLI command against the real `hmux` and compare the two
+  // answers. Selecting the 25-minute macOS job for everything the CLI loads would
+  // run it for most CLI changes, so only the command's module and its imports do.
+  // How cli/dure.mjs reads the options and starts `hmux` is checked on Linux
+  // (dure-cli-hmux-rehost-status.test.mjs).
+  const REHOST_STATUS = "cli/lib/managed-rehost-status.mjs";
+  const root = fileURLToPath(new URL("..", import.meta.url));
+  const filesUnder = (folder) =>
+    fs
+      .readdirSync(nodePath.join(root, folder), { recursive: true, withFileTypes: true })
+      .filter((entry) => entry.isFile())
+      .map((entry) => nodePath.relative(root, nodePath.join(entry.parentPath, entry.name)).split(nodePath.sep).join("/"));
+
+  it("gates the CLI command Hmux's tests run, with everything its module imports", () => {
+    const { importers, missing } = moduleImportClosure(root, [REHOST_STATUS]);
+    expect(missing).toEqual([]);
+    expect(importers.size).toBeGreaterThan(1);
+    for (const path of importers.keys()) {
+      expect(classifyChangedPaths([path]), path).toEqual(expect.arrayContaining(["app-core", "hmux-core", "script-tests"]));
+    }
+    // And no other CLI module.
+    const selecting = filesUnder("cli").filter(
+      (path) => path.endsWith(".mjs") && classifyChangedPaths([path]).includes("hmux-core"),
+    );
+    expect(selecting.filter((path) => !importers.has(path))).toEqual([]);
+  });
+
+  it("knows every Hmux source that starts the CLI, and that only one does in CI", () => {
+    const OBSERVATION = "hmux/crates/hmux-cli/tests/managed_rehost_observation.rs";
+    const SMOKE = "hmux/crates/hmux-runtime/tests/managed_smoke.rs";
+    const IGNORED = [
+      "hmux/crates/hmux-runtime/tests/managed_smoke/progress_cli.rs",
+      "hmux/crates/hmux-runtime/tests/managed_smoke/rehost_cli.rs",
+      "hmux/crates/hmux-runtime/tests/managed_smoke/rehost_cli/named.rs",
+    ];
+    const code = (path) => fs.readFileSync(nodePath.join(root, path), "utf8").replace(/^\s*\/\/.*$/gm, "");
+    const count = (path, pattern) => [...code(path).matchAll(pattern)].length;
+    const CLI_PATH = /\/cli["/]|"cli\/|join\("cli"\)/g;
+    // A file that names cli/dure.mjs, a CLI module or the cli folder. A new one
+    // here starts the CLI in the Hmux job unless its tests are ignored. If they
+    // are not, select Hmux for the module behind the command, as above.
+    const users = filesUnder("hmux/crates").filter(
+      (path) => path.endsWith(".rs") && count(path, /dure\.mjs/g) + count(path, CLI_PATH) > 0,
+    );
+    expect(users.sort()).toEqual([OBSERVATION, SMOKE, ...IGNORED].sort());
+
+    for (const path of IGNORED) {
+      expect(count(path, /#\[test\]/g), path).toBeGreaterThan(0);
+      expect(count(path, /#\[ignore\b/g), path).toBe(count(path, /#\[test\]/g));
+    }
+    for (const path of [SMOKE, OBSERVATION]) {
+      expect(count(path, /dure\.mjs/g), path).toBe(1);
+      expect(count(path, CLI_PATH), path).toBe(1);
+    }
+    // The smoke's fixture starts the CLI only when it is asked to, by one ignored test.
+    expect(code(SMOKE)).toMatch(
+      /#\[ignore\b[^\]]*\]\s*fn dure_wait_observes_host_completion_without_an_app_server\(\) \{\s*codex_completion_fixture\(true\);\s*\}/,
+    );
+    expect(count(SMOKE, /codex_completion_fixture\(/g)).toBe(3);
+    expect(count(SMOKE, /codex_completion_fixture\(false\)/g)).toBe(1);
+    // These run in CI, and run the one command above.
+    expect(count(OBSERVATION, /Command::new\("node"\)/g)).toBe(1);
+    expect(code(OBSERVATION)).toMatch(/\.args\(\[\s*"hmux",\s*"rehost",\s*"status",?\s*\]\)/);
+    expect(code("cli/dure.mjs")).toContain(
+      `const { runManagedRehostStatus } = await import("./lib/${nodePath.basename(REHOST_STATUS)}");`,
     );
   });
 
@@ -824,6 +902,7 @@ describe("push-gate-scope", () => {
       "src/contracts/generated/unknown-contract.ts",
       ".cargo/config.toml",
       ".githooks/pre-push",
+      "scripts/lib/main-merge-queue.mjs",
       "scripts/lib/package-manifest-script-impact.mjs",
       "scripts/lib/script-test-projects.mjs",
       "scripts/lib/script-test-graph-paths.mjs",

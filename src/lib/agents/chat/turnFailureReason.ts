@@ -1,5 +1,5 @@
 /** The shared turn-failure vocabulary (dure_app::AgentTurnFailureReasonV1),
- * carried by both provider bridges as the `turn_failed` lifecycle detail.
+ * carried by every provider bridge as the `turn_failed` lifecycle detail.
  * Parsed once here; every surface keys copy and recovery on the parsed
  * reason and never on prose or on a generic failure token — the composer
  * once inferred "sign in again" from provider_failed and was removed twice
@@ -155,21 +155,4 @@ export interface AgentTimelineFailureV1 {
 	readonly createdAtMs: number;
 	readonly reason: TurnFailureReason;
 	readonly userInput: string | null;
-}
-
-/** When a turn continues after its limit resets, as the person reads a
- * clock: the time alone today, with the weekday on any other day. */
-export function continuationTimeLabel(
-	atMs: number,
-	language: string,
-	nowMs: number = Date.now(),
-): string {
-	const at = new Date(atMs);
-	const time = new Intl.DateTimeFormat(language, {
-		hour: "numeric",
-		minute: "2-digit",
-	}).format(at);
-	if (at.toDateString() === new Date(nowMs).toDateString()) return time;
-	const weekday = new Intl.DateTimeFormat(language, { weekday: "short" }).format(at);
-	return `${weekday} ${time}`;
 }

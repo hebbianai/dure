@@ -16,13 +16,14 @@ const opened = testDureBackendRouteAuthority("team", "process-0", "team");
 function fakeClient() {
 	const recovery = {
 		pin: vi.fn<RecoveryPinClient["pin"]>(async (agentId) => ({
-			pin: { agentId, pinned: false, pinnedAtMs: null },
+			pin: { agentId, pinned: false, pinnedAtMs: null, kept: false },
 			routeAuthority: served,
 		})),
 		setPin: vi.fn<RecoveryPinClient["setPin"]>(async (agentId, pinned) => ({
 			agentId,
 			pinned,
 			pinnedAtMs: pinned ? 10 : null,
+			kept: pinned,
 		})),
 	};
 	const client = vi.fn((_backendProfileId: string) => recovery);
@@ -36,7 +37,12 @@ it("writes on the generation that served the pin, then reads its backend again",
 
 	await expect(
 		writeAgentRecoveryPin("team", "agent-1", true, { client }),
-	).resolves.toEqual({ agentId: "agent-1", pinned: true, pinnedAtMs: 10 });
+	).resolves.toEqual({
+		agentId: "agent-1",
+		pinned: true,
+		pinnedAtMs: 10,
+		kept: true,
+	});
 
 	expect(client).toHaveBeenCalledWith("team");
 	expect(recovery.pin).toHaveBeenCalledWith("agent-1");

@@ -21,9 +21,10 @@ import { createInterface } from "node:readline/promises";
 import { randomUUID } from "node:crypto";
 import { parseOpts } from "./lib/cli-options.mjs";
 import { isDureSlugV1 } from "./lib/contracts/protocol-identity.mjs";
+import { RUN_ACCOUNT_HELP } from "./lib/run-account-help.mjs";
 import { CHILD_RESULT_NOTIFY_MODES } from "./lib/run-child-results.mjs";
 import { assertNoConversationProjectOptions } from "./lib/conversation-project-options.mjs";
-import { appControlDirectory, appRootDirectory, loadAppControlDescriptor } from "./lib/app-control-location.mjs";
+import { APP_BACKEND_ID, appControlDirectory, appRootDirectory, loadAppControlDescriptor } from "./lib/app-control-location.mjs";
 import { agentDisplayName, agentsInSession, ambiguousAgentsMessage, loadSessionClientProjection, matchingAgents } from "./lib/client-registry.mjs";
 import { isSessionExited, sessionExitedError } from "./lib/send-target-exited.mjs";
 import {
@@ -81,6 +82,7 @@ import {
 import {
   requestAppControl as requestAppControlRequest,
 } from "./lib/app-control-client.mjs";
+import { APP_SSH_HOST_ID_SOURCE, SERVER_SETUP_HELP } from "./lib/app-ssh-hosts.mjs";
 import { loopbackFetch } from "./lib/loopback-fetch.mjs";
 import { runPerformanceCommand } from "./lib/performance-report.mjs";
 import { bindBundledDureRuntime } from "./lib/dure-cli-bundled-runtime.mjs";
@@ -496,8 +498,8 @@ async function cmdOrchestrationTool(opts) {
 }
 
 async function cmdBackend(subcommand, opts) {
-  if (subcommand === "install") return await cmdBackendSetup("runBackendInstallCommand", opts);
-  if (subcommand === "prepare") return await cmdBackendSetup("runBackendPrepareCommand", opts);
+  const setup = { install: "runBackendInstallCommand", prepare: "runBackendPrepareCommand", "team-trial": "runBackendTeamTrialCommand" };
+  if (Object.hasOwn(setup, subcommand ?? "")) return await cmdBackendSetup(setup[subcommand], opts);
   if (subcommand === "reconcile" || subcommand === "activate") {
     if (
       opts.rest.length !== 1 ||
@@ -1419,17 +1421,6 @@ async function cmdRead(query, opts) {
   if (interruption.interrupted()) process.stdout.write("\n");
 }
 
-function matchingTranscriptAgents(reg, query, workspaceId = undefined) {
-  const matches = matchingAgents(reg, query);
-  if (workspaceId !== undefined) {
-    return matches.filter((agent) => {
-      const binding = agent.runtimeBinding;
-      return binding?.workspaceId === workspaceId;
-    });
-  }
-  return matches;
-}
-
 async function writeNativeTranscript(agent, opts) {
   if (opts.backendSpecified) {
     fail("--backend does not apply to a local native CLI transcript.");
@@ -1495,41 +1486,19 @@ async function cmdTranscript(query, opts) {
       "Usage: dure transcript <agent-or-id> [-n N | --all] [--workspace ID] [--backend ID] [--json]",
     );
   }
-  const registry = loadRegistryOptional() ?? { agents: [] };
-  const matches = matchingTranscriptAgents(registry, query, opts.workspace);
-  if (matches.length === 0 && opts.workspace) {
-    const allMatches = matchingTranscriptAgents(registry, query);
-    if (allMatches.length > 0) {
-      fail(
-        `No agent '${query}' found in workspace '${opts.workspace}'.\n` +
-          `Found ${allMatches.length} agent(s) with that name in other workspaces:\n` +
-          allMatches
-            .map(
-              (agent) => {
-                const workspace = agent.runtimeBinding?.workspaceId;
-                const workspaceInfo = workspace ? ` workspace=${workspace}` : "";
-                return `  ${agent.project}/${agentDisplayName(agent)} (${agent.id}${workspaceInfo})`;
-              },
-            )
-            .join("\n"),
-      );
-    }
-  }
-  if (matches.length > 1) {
-    fail(
-      `'${query}' matches multiple Agents; use project/name, an Agent ID, or --workspace ID:\n` +
-        matches
-          .map(
-            (agent) => {
-              const workspace = agent.runtimeBinding?.workspaceId;
-              const workspaceInfo = workspace ? ` workspace=${workspace}` : "";
-              return `  ${agent.project}/${agentDisplayName(agent)} (${agent.id}${workspaceInfo})`;
-            },
-          )
-          .join("\n"),
-    );
-  }
-  const agent = matches[0];
+  const {
+    collectBackendAgentTranscript,
+    formatBackendAgentTranscript,
+    listedTranscriptAgent,
+  } = await import("./lib/agent-transcript-command.mjs");
+  // --backend says where the Agent runs, so a same-named Agent the app places
+  // elsewhere is not the one it names.
+  const { agent, error } = listedTranscriptAgent(
+    loadRegistryOptional() ?? { agents: [] },
+    query,
+    { workspaceId: opts.workspace, backendId: opts.backendSpecified ? opts.backend : undefined },
+  );
+  if (error) fail(error);
   const profile =
     agent?.interactionProfile?.kind === "structured_protocol"
       ? agent.interactionProfile
@@ -1538,37 +1507,23 @@ async function cmdTranscript(query, opts) {
     await writeNativeTranscript(agent, opts);
     return;
   }
-  if (
-    profile &&
-    opts.backendSpecified &&
-    opts.backend !== profile.backendProfileId
-  ) {
-    fail(
-      `This Agent belongs to backend profile '${profile.backendProfileId}', not '${opts.backend}'.`,
-    );
-  }
   const backend = await backendProfileQueryContext(
-    profile
-      ? {
-          ...opts,
-          backendSpecified: true,
-          backend: profile.backendProfileId,
-        }
-      : opts,
+    profile ? { backendSpecified: true, backend: profile.backendProfileId } : opts,
   );
   const interruption = captureInterruption();
   try {
-    const {
-      collectBackendAgentTranscript,
-      formatBackendAgentTranscript,
-    } = await import("./lib/agent-transcript-command.mjs");
     const transcript = await collectBackendAgentTranscript({
-      agentId: agent?.id ?? query,
+      // An Agent the app's list does not hold is looked up on the backend.
+      ...(agent
+        ? {
+            agentId: agent.id,
+            expectedInteractionSessionId: profile.interactionSessionId,
+          }
+        : { selector: query, registry: loadClientProjection(), workspaceId: opts.workspace }),
       backend,
       deadlineMs:
         opts.deadlineMs === undefined ? undefined : Number(opts.deadlineMs),
       entryLimit: opts.all ? null : opts.lines || 20,
-      expectedInteractionSessionId: profile?.interactionSessionId,
       signal: interruption.signal,
     });
     process.stdout.write(
@@ -1683,6 +1638,11 @@ async function backendProfileQueryContext(opts) {
   } catch (error) {
     return { error };
   }
+}
+
+/** The backend the app on this computer publishes to. */
+function appBackendContext() {
+  return backendProfileQueryContext({ backendSpecified: true, backend: APP_BACKEND_ID });
 }
 
 async function sessionQueryContext(opts, loadSessionClientProjection) {
@@ -2154,13 +2114,7 @@ dure send to it becomes a tracked message, options that only terminal input has 
 and nothing falls back to terminal input. The Run records the choice, and neither the agent nor a
 prompt can change it; the person keeps typing in the terminal. An inbox needs a terminal session,
 so it starts one (it cannot be combined with --runtime chat). summary.sendDelivery reports it.
-A connected current app supplies its selected provider account, including headless Runs. --account
-selects an exact account ID; --account default uses the provider default. It accepts app account IDs and
-the IDs registered on the backend, the same IDs runs switch-account accepts; dure recovery get PROVIDER
-lists registered IDs. --no-recovery keeps the Agent on that account: automatic account recovery never
-moves it (dure runs recovery NAME on|off changes that later). Without account-selection support, omitted
---account uses the provider default. A registered ID starts the Run even when the app cannot be reached;
-an omitted --account then fails before launch, because the app's selected account is unknown.
+${RUN_ACCOUNT_HELP}
 The Run receipt executionProfile identifies the credential reference and generation.
 With --json the receipt starts with summary: agentId, sessionId, workspaceId, panelId,
 spaceId, state (the Run receipt state), presentation (the pane outcome),
@@ -2482,7 +2436,7 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
   let runInterface;
   let executionProfile;
   try {
-    executionProfile = await resolveAgentRunAccount({ descriptor: loadServer(), providerId, backendProfileId: backend.profile?.id ?? "local", account: opts.account, backend });
+    executionProfile = await resolveAgentRunAccount({ descriptor: loadServer(), providerId, backendProfileId: backend.profile?.id ?? "local", account: opts.account, backend, resolveAppBackend: appBackendContext });
     runInterface = await resolveAgentRunInterface({
       // An inbox lives in a terminal Session, so a send delivery pins one.
       runtime: opts.sendDelivery === undefined ? opts.runtime : "terminal",
@@ -3160,13 +3114,12 @@ async function cmdTui(opts) {
     runSessionTui,
   } = await import("./lib/session-tui.mjs");
   const { loadSessionClientProjection } = await import("./lib/client-registry.mjs");
+  const { recordedLocalBackend } = await import("./lib/session-query-collector.mjs");
   // Across backends, as with dure ls, DURE_BACKEND_PROFILE does not narrow the list.
   const allBackends = opts.allBackends === true;
   const backendRequested = !allBackends &&
     (opts.backendSpecified || Boolean(process.env.DURE_BACKEND_PROFILE?.trim()));
-  const backend = backendRequested
-    ? await backendProfileQueryContext(opts)
-    : null;
+  const backend = backendRequested ? await backendProfileQueryContext(opts) : null;
   const resolveBackend = allBackends
     ? rememberBackendContexts((id) =>
         backendProfileQueryContext({ backendSpecified: true, backend: id }),
@@ -3182,10 +3135,10 @@ async function cmdTui(opts) {
       collect: collectManagedAgents({
         allBackends,
         backend,
+        localBackend: backend ? null : recordedLocalBackend(),
         hmuxCommand: hmuxCommand(),
         resolveBackend,
-        loadRegistry: () =>
-          loadSessionClientProjection({ registryPath: REG, clientId }),
+        loadRegistry: () => loadSessionClientProjection({ registryPath: REG, clientId }),
       }),
     });
   } catch (error) {
@@ -4253,11 +4206,6 @@ Usage:
                                       Present a local image, video, document or report in one large window in front
   dure client pane close --space-id ID --exited [--yes] [--json]
                                       List a Space's panes whose session exited; --yes closes them
-  dure client project add [PATH] [--space ID_OR_NAME | --space-id ID] [--host ID]
-                                      Add a shared app working location; no pane or worktree creation
-  dure client host add <SSH_CONFIG_ALIAS> [--name NAME] [--json]
-  dure client host add --hostname HOST --user USER [--port PORT] [--identity-file PATH]
-                                      Register an SSH host in the app; returns its ID for --host
   dure client workspace open <pane-id> --space-id ID [--target TARGET]
                                       Open the exact local workspace in an external app
   dure perf report [--projection terminal-input] [--json]
@@ -4304,8 +4252,6 @@ Usage:
                                       Connect to a compatible owner; recover an unavailable local service
   dure backend activate [--backend ID] [--json]
                                       Activate this verified bundle through the managed replacement transaction
-  dure backend install <ID> --host <APP_SSH_HOST_ID> [--allow-downgrade] [--json]
-                                      Install this release's backend on a registered Linux SSH host and add its profile
   dure backend prepare [--json]      Download the Claude chat runtime this host's agents need now
   dure server <status|health> ...  Compatibility alias for backend
   dure orch status [--json] [--repo PATH] [--backend ID] [--timeout-ms N] [--cache-ms N]
@@ -4317,8 +4263,8 @@ Usage:
                                       Live backend/session health requires the reported read-only checks
   dure profiles <list|show|resolve|test> [ID] [--backend ID] [--json]
                                       Inspect, select and test backend profiles independently of the app
-  dure profiles add <ID> --host <APP_SSH_HOST_ID> [--json]
-                                      Pin a Dure backend already running on a registered app SSH host
+
+${SERVER_SETUP_HELP}
 
 <name> is an agent name, project/name to disambiguate, an Agent ID, a session ID, or an agent pane's ID.
 Deprecated compatibility aliases: hebbian-ade, hebbian-ide (same executable)
@@ -4424,7 +4370,7 @@ async function cmdDoctor(opts) {
   }
 }
 
-const PROFILES_USAGE = "dure profiles <list|show|resolve|test> [ID] [--backend ID] [--json]\n       dure profiles add <ID> --host <APP_SSH_HOST_ID> [--json]";
+const PROFILES_USAGE = `dure profiles <list|show|resolve|test> [ID] [--backend ID] [--json]\n       dure profiles add <ID> --host <APP_SSH_HOST_ID> [--json]\n${APP_SSH_HOST_ID_SOURCE}`;
 
 /** Backend setup: `profiles add` and `backend install` read the host from the connected app. */
 async function cmdBackendSetup(command, opts) {
@@ -4703,7 +4649,7 @@ async function main() {
     }
     const { resolveRunPresentationTarget } = await import("./lib/run-presentation.mjs");
     const report = await collectRunsCommand({ opts,
-      resolveBackend: () => backendProfileQueryContext(opts), descriptor: loadServer, command: hmuxCommand(),
+      resolveBackend: () => backendProfileQueryContext(opts), resolveAppBackend: appBackendContext, descriptor: loadServer, command: hmuxCommand(),
       resolveTarget: (spaceSelector) => resolveRunPresentationTarget({ spaceSelector, registry: loadClientProjection() }),
       loadRegistry: loadClientProjection,
     });
@@ -4774,12 +4720,12 @@ async function main() {
       process.exitCode = await runWaitCommand(cmd === "help" ? ["--help"] : rest, {
         hmuxCommand: hmuxCommand(), signal: interruption.signal,
         resolveContext: async (options) => {
-          if (options.subject === "response") return sessionQueryContext(options, loadSessionClientProjection);
-          if (options.subject !== "children") return { backend: await backendProfileQueryContext(options) };
-          // Children are listed from the backend's Run records; their Sessions
-          // are read the way a single response wait reads one.
+          if (options.subject !== "response" && options.subject !== "children") return { backend: await backendProfileQueryContext(options) };
+          // Run records (children, an agent with no Session in the app's list)
+          // come from the selected backend or else the default one, resolved
+          // only when a wait reads them.
           const context = await sessionQueryContext(options, loadSessionClientProjection);
-          return { ...context, sessionBackend: context.backend, backend: context.backend ?? await backendProfileQueryContext(options) };
+          return { ...context, runBackend: async () => context.backend ?? await backendProfileQueryContext(options) };
         },
       });
     } finally {
@@ -4800,6 +4746,7 @@ async function main() {
       resolveAgent: resolveReadTarget,
       send: sendText,
       sendExactSession,
+      targetBackend: sendTargetBackend,
       findSuccessor: findAgentSessionSuccessor,
       sendTracked: async (agent, text, opts) => {
         const { sendTrackedMessage } = await import("./lib/tracked-message.mjs");
@@ -4807,12 +4754,8 @@ async function main() {
         const backend = await sendTargetBackend(agent);
         return sendTrackedMessage({ sessionId: typeof agent === "string" ? agent : binding?.sessionId, workspaceId: opts.workspace ?? binding?.workspaceId }, text, { backend, hmuxCommand: hmuxCommand(), title: opts.messageTitle, sender: opts.messageSender });
       },
-      sendDelivery: async (agent) => {
-        const [{ sendTargetDelivery }, { performBackendProfileRequest }] = await Promise.all([
-          import("./lib/send-delivery.mjs"), import("./lib/backend-transport.mjs")]);
-        return sendTargetDelivery({ target: agent, backend: await sendTargetBackend(agent),
-          requestBackend: performBackendProfileRequest });
-      },
+      sendDelivery: async (agent) => (await import("./lib/send-delivery.mjs"))
+        .sendTargetDelivery({ target: agent, backend: await sendTargetBackend(agent) }),
       fail,
     });
   }

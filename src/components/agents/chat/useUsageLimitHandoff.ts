@@ -38,6 +38,14 @@ const CREDENTIAL_REASONS: ReadonlySet<TurnFailureReason> = new Set([
 	"authentication_failed",
 ]);
 
+/** Why recovery kept the conversation on its account, as the handoff's error
+ * says it. */
+const HELD_HANDOFF_TEXT: Readonly<Record<RecoveryHold, string>> = {
+	pinned: "agents.recovery.heldPinned",
+	unlisted: "agents.recovery.heldUnlisted",
+	other_organization: "agents.recovery.heldOtherOrganization",
+};
+
 /** Accounts the provider itself reported at their limit, keyed
  * `<provider>:<credentialId>`, valued by when. Outranks an older poll so a
  * pane never hops back onto the account it just left. */
@@ -246,12 +254,7 @@ export function useUsageLimitHandoff({
 					decision,
 					error:
 						recovery.stopped?.kind === "exhausted" && held
-							? t(
-									held.reason === "pinned"
-										? "agents.recovery.heldPinned"
-										: "agents.recovery.heldOtherOrganization",
-									{ account: held.account },
-								)
+							? t(HELD_HANDOFF_TEXT[held.reason], { account: held.account })
 							: t(
 									recovery.stopped?.kind === "exhausted"
 										? "agents.recovery.exhausted"

@@ -14,14 +14,17 @@
 //!
 //! # When it hosts
 //!
-//! Only the backend that is the mutation authority hosts, and only once it
-//! holds the host lock ([`home::HubHome::lock_host`]). A replacement starts
-//! staged while the backend it replaces still serves, so it waits for
-//! authority and then for the lock, which the old backend lets go only after
-//! its relay link has stopped and been joined ([`PhoneHubService::shutdown`]).
-//! The team organizations this backend hosts ([`crate::team`]) are open
-//! exactly while it holds the lock: opened when it begins and closed before
-//! the lock goes.
+//! Only the backend that is the mutation authority hosts, and only while it
+//! is and holds the host lock ([`home::HubHome::try_lock_host`]). A
+//! replacement starts staged while the backend it replaces still serves, so
+//! it waits for authority and then for the lock. The old backend lets go of
+//! the hub as soon as it is no longer the authority, also when its process
+//! goes on running, and only after its relay link has stopped and been
+//! joined ([`PhoneHubService::shutdown`]). Otherwise a replaced backend that
+//! did not exit would keep the phones, with no screen to show them what the
+//! agents do (#1750). The team organizations this backend hosts
+//! ([`crate::team`]) are open exactly while it holds the lock: opened when it
+//! begins and closed before the lock goes.
 //!
 //! # What it serves
 //!
@@ -51,19 +54,22 @@
 //! started while the app was closed.
 
 mod alerts;
+mod chat_watch;
 mod chats;
 mod home;
 mod kept_layout;
 mod local_box;
+mod registrations;
 mod screen;
 mod team_ops;
+mod team_switch;
 #[cfg(test)]
 pub(crate) mod test_support;
 mod unplaced;
 mod watch;
 
 use crate::backend_runtime_root::BackendRuntimeRoot;
-use crate::host_pass::{Nudges, PROBE_BUDGET};
+use crate::host_pass::Nudges;
 use crate::team::{self, TeamHome, TeamHost};
 use crate::{BackendDispatchError, HmuxToolchainIdentity, ServiceState};
 use alerts::AlertOwner;
@@ -74,6 +80,7 @@ use dure_phone_hub::conversation::LocalConversations;
 use dure_phone_hub::devices::DeviceRegistry;
 use dure_phone_hub::host::{ChatAgents, LocalBox, THIS_BOX_ID, UnplacedAgents, this_box_label};
 use dure_phone_hub::layout::LayoutState;
+use dure_phone_hub::pairing_codes::{self, PairingCodes};
 use dure_phone_hub::push::{PushEvent, PushService};
 use dure_phone_hub::relay_dial::{self, RelayLink, RelayStatus};
 use dure_phone_hub::roundtrip::ROUND_TRIP_DEADLINE;
@@ -86,6 +93,7 @@ pub(crate) use home::HostLock;
 use home::{Adoption, HomeState, HostedIdentity, HubHome};
 use kept_layout::KeptLayout;
 use local_box::NudgedConversations;
+use registrations::Registrations;
 use screen::ScreenHost;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -93,22 +101,11 @@ use sha2::Digest as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, PoisonError, Weak};
 use std::time::Duration;
+use team_switch::{Offers, SwitchHome, TeamSwitch, Unsaved};
 use tokio::sync::Mutex;
 pub(crate) use watch::AlertWatch;
 #[cfg(test)]
 pub(crate) use watch::managed_by_an_agent;
-
-/// What turns the team organizations' link on, in a debug build only.
-const TEAM_LINK_OPT_IN: &str = "DURE_QA_TEAM_LINK";
-
-/// Whether the hub registers the team organizations' link with the relay.
-/// Not until the gate's own budgets are in (lane H4), except in a debug
-/// build whose runner asked for it: a stranger who learned the team id could
-/// otherwise take every place the link serves at a time (#1405 port note,
-/// lead ruling on #1452).
-fn starts_team_link() -> bool {
-    cfg!(debug_assertions) && std::env::var_os(TEAM_LINK_OPT_IN).is_some_and(|set| set == "1")
-}
 
 /// The phone hub's one control-plane capability, advertised when this backend
 /// hosts the phone hub.
@@ -124,12 +121,19 @@ pub(crate) const CAPABILITY: &str = "phone_hub.v1";
 ///   alert about one of them waits for the watch to look and goes out once
 ///   by its event id, and the hub takes the person's rule in `alert_rules`
 ///   (#1246 S3).
-pub(crate) const FEATURES: [&str; 3] = ["host.v1", "screen.v1", "alerts.v1"];
+/// - `one_time_codes.v1`: it draws codes that register the phone that redeems
+///   them, and takes back one nobody redeemed ([`DRAW_CODE`],
+///   [`WITHDRAW_CODE`], #1407).
+pub(crate) const FEATURES: [&str; 4] = ["host.v1", "screen.v1", "alerts.v1", "one_time_codes.v1"];
 
-/// Listed beside [`FEATURES`] while the team organizations' link may start
-/// here ([`starts_team_link`]). The app shows the team space, and the ways
-/// into it, only then: one switch, so nothing shows that cannot work yet,
-/// and turning the link on brings everything in at once.
+/// Listed beside [`FEATURES`] where the person may turn team chat on or off
+/// ([`team_switch`]): the app shows the switch only then.
+pub(crate) const TEAM_LINK_CHOICE: &str = "team_link_choice.v1";
+
+/// Listed beside [`FEATURES`] while the switch is on ([`TeamSwitch::on`]), so
+/// the team organizations' link may start here. The app shows the team space,
+/// and the ways into it, only then: one switch, so nothing shows that cannot
+/// work, and turning it on brings everything in at once.
 pub(crate) const TEAM_LINK: &str = "team_link.v1";
 
 /// Listed with [`TEAM_LINK`]: this backend hosts team organizations, with the
@@ -138,13 +142,12 @@ pub(crate) const TEAM_LINK: &str = "team_link.v1";
 pub(crate) const TEAM_HOST: &str = "team_host.v1";
 
 /// What `phone_hub.status` lists now.
-fn features() -> Vec<&'static str> {
-    features_with(starts_team_link())
-}
-
-fn features_with(team_link: bool) -> Vec<&'static str> {
+fn features(switch: TeamSwitch) -> Vec<&'static str> {
     let mut features = FEATURES.to_vec();
-    if team_link {
+    if switch.offered.is_some() {
+        features.push(TEAM_LINK_CHOICE);
+    }
+    if switch.on() {
         features.extend([TEAM_LINK, TEAM_HOST]);
     }
     features
@@ -153,22 +156,35 @@ fn features_with(team_link: bool) -> Vec<&'static str> {
 const STATUS: &str = "phone_hub.status";
 const ENABLE: &str = "phone_hub.enable";
 const DISABLE: &str = "phone_hub.disable";
+/// Registers a phone before any has the code, for phone apps that cannot
+/// redeem one. It goes once those are gone (#1407).
 const PAIR: &str = "phone_hub.pair";
+const DRAW_CODE: &str = "phone_hub.draw_code";
+const WITHDRAW_CODE: &str = "phone_hub.withdraw_code";
 const DEVICES: &str = "phone_hub.devices";
 const REVOKE: &str = "phone_hub.revoke";
 const ALERT: &str = "phone_hub.alert";
 const START_OVER: &str = "phone_hub.start_over";
+/// The person turns team chat on or off for this computer (`team_switch`).
+const TEAM_LINK_SET: &str = "phone_hub.team_link";
+/// A maintainer offers this computer the switch for an internal trial, takes
+/// the offer back, or asks how it stands.
+const TEAM_TRIAL: &str = "phone_hub.team_trial";
 
 /// The operations this service answers.
-pub(crate) const OPERATIONS: [&str; 14] = [
+pub(crate) const OPERATIONS: [&str; 18] = [
     STATUS,
     ENABLE,
     DISABLE,
     PAIR,
+    DRAW_CODE,
+    WITHDRAW_CODE,
     DEVICES,
     REVOKE,
     ALERT,
     START_OVER,
+    TEAM_LINK_SET,
+    TEAM_TRIAL,
     team_ops::CREATE,
     team_ops::SEAL,
     team_ops::LIST,
@@ -177,9 +193,19 @@ pub(crate) const OPERATIONS: [&str; 14] = [
     team_ops::DELETE,
 ];
 
-/// The waits between tries to host: the first, and the longest they grow to.
+/// The waits between tries to host that failed: the first, and the longest
+/// they grow to.
 const FIRST_REST: Duration = Duration::from_secs(1);
 const LONGEST_REST: Duration = Duration::from_secs(30);
+
+/// How often the hub looks whether this backend is still the authority, and
+/// tries the host lock while another process holds it. A replaced backend
+/// lets go of the phones within this, and the next one takes them within
+/// this after that.
+const FOLLOW_PACE: Duration = Duration::from_secs(2);
+
+/// How often a stop that could not be saved is tried again.
+const SAVED_AGAIN: Duration = Duration::from_secs(30);
 
 /// Whether this build hosts the phone hub.
 pub(crate) fn hosts() -> bool {
@@ -190,6 +216,7 @@ pub(crate) fn hosts() -> bool {
 
 pub(crate) struct PhoneHubService {
     home: HubHome,
+    switch: SwitchHome,
     team: TeamHome,
     hmux: HmuxToolchainIdentity,
     /// Where this user's agents keep their transcripts.
@@ -208,6 +235,11 @@ pub(crate) struct PhoneHubService {
     /// the screen alerted about, or one a phone wrote to through this hub.
     /// Made with the hub, which may nudge before the pass starts.
     nudges: Nudges,
+    /// Told when something was stopped and could not be saved.
+    stopped_unsaved: tokio::sync::Notify,
+    /// Set as the backend ends: hosting stops, and does not begin again
+    /// ([`PhoneHubService::host_while`]).
+    closing: tokio::sync::watch::Sender<bool>,
 }
 
 /// What the hub's own watch raises alerts through, while this backend hosts
@@ -223,6 +255,8 @@ struct Alerting {
     screen: Arc<HubLink>,
     /// The approvals the watch read, which the hub's catalog serves.
     approvals: Arc<WatchedApprovals>,
+    /// The phones the push service has not taken yet.
+    registrations: Arc<Registrations>,
 }
 
 /// While this backend holds the host lock.
@@ -230,10 +264,17 @@ struct Hosting {
     /// Declared before the lock, so that however hosting ends, the stores
     /// are told to let go of their files before the lock goes.
     team: Arc<TeamHost>,
+    /// Whether members may reach the team organizations here.
+    switch: TeamSwitch,
+    /// What turned it off and is not kept yet: tried again at each request, by
+    /// itself (`save_what_was_stopped`), and as this backend ends.
+    unsaved: Unsaved,
     /// The team organizations' own link to the relay, and the route it was
     /// started with, while it runs.
     team_link: Arc<RelayLink>,
     team_route: Option<dure_team::host::Route>,
+    /// Who the link's connections are let in by, while it runs.
+    team_gate: Option<Arc<team::Gate>>,
     /// The organizations whose stores failed to judge a member's hello, for
     /// as long as this hosting lasts.
     team_faults: Arc<dure_phone_hub::team_gate::TeamFaults>,
@@ -249,9 +290,13 @@ struct Hosting {
     /// What the watch read of the approvals the agents wait on, in memory
     /// only.
     approvals: Arc<WatchedApprovals>,
+    /// When the push service is asked again about a phone it has not taken.
+    registrations: Arc<Registrations>,
     /// Whether this backend was given a push service it can use.
     push_configured: bool,
     screen: ScreenHost,
+    /// The one-time codes drawn while this backend hosts.
+    codes: Arc<PairingCodes>,
     /// The service this hub answers for.
     backend: Weak<ServiceState>,
 }
@@ -280,6 +325,22 @@ impl Hosting {
     async fn stop_link(&self) {
         let _held = self.screen.link.hold();
         stop_link(&self.link).await;
+    }
+
+    /// Stop the team organizations' link and wait for it: its connections are
+    /// closed first, so that a watch woken then finds its own gone.
+    async fn stop_team_link(&mut self) {
+        self.team.set_closer(None);
+        self.team_route = None;
+        let (link, gate) = (Arc::clone(&self.team_link), self.team_gate.take());
+        let _ = tokio::task::spawn_blocking(move || {
+            link.stop();
+            if let Some(gate) = gate {
+                gate.end();
+            }
+            link.join();
+        })
+        .await;
     }
 
     /// This box's sessions as a phone lists them, counted by `local`.
@@ -313,6 +374,7 @@ impl PhoneHubService {
     ) -> Self {
         Self {
             home: HubHome::in_dure_home(dure_home),
+            switch: SwitchHome::new(dure_home.to_path_buf(), Offers::of_this_build()),
             team: TeamHome::in_dure_home(dure_home),
             hmux,
             transcripts,
@@ -323,7 +385,16 @@ impl PhoneHubService {
             hosting: Mutex::new(None),
             alerting: std::sync::Mutex::new(None),
             nudges: Nudges::default(),
+            stopped_unsaved: tokio::sync::Notify::new(),
+            closing: tokio::sync::watch::Sender::new(false),
         }
+    }
+
+    /// As a build with `offers` would be.
+    #[cfg(test)]
+    fn offering(mut self, offers: Offers) -> Self {
+        self.switch.offers = offers;
+        self
     }
 
     /// What the Host pass reads between two passes for the watch.
@@ -350,6 +421,7 @@ impl PhoneHubService {
                 layout: hosting.kept.layout(),
                 screen: Arc::clone(&hosting.screen.link),
                 approvals: Arc::clone(&hosting.approvals),
+                registrations: Arc::clone(&hosting.registrations),
             }),
             _ => None,
         });
@@ -387,11 +459,16 @@ impl PhoneHubService {
         }
         let mut hosting = self.hosting.lock().await;
         let hosting = hosting.as_mut().ok_or_else(not_hosted)?;
+        self.switch
+            .keep_stopped(&hosting.lock, &mut hosting.unsaved);
         let answer = if team_ops::OPERATIONS.contains(&operation) {
             team_ops::dispatch(hosting, operation, body).await
         } else {
             self.hub_operation(hosting, operation, body).await
         };
+        if hosting.unsaved.any() {
+            self.stopped_unsaved.notify_one();
+        }
         // What changed the hub changes how members reach this host.
         self.refresh_team(hosting).await;
         self.hold_alerting(Some(hosting));
@@ -416,7 +493,7 @@ impl PhoneHubService {
         }
         let key = subject.key.as_str();
         let looked = owner.await_look(key);
-        let _ = tokio::time::timeout(PROBE_BUDGET, async {
+        let _ = tokio::time::timeout(self.nudges.budget(), async {
             if self.nudges.here(key).await == Some(true) {
                 let _ = looked.await;
             }
@@ -428,17 +505,18 @@ impl PhoneHubService {
     /// Hosts the team organizations by the route the hub now gives, and
     /// keeps their own link to the relay registered under it while there is
     /// one, organizations or not: with none, the gate admits nobody, after
-    /// the same work as for anyone else (#1452 review).
+    /// the same work as for anyone else (#1452 review). Only while the switch
+    /// is on: off, the link is gone and members find this computer offline,
+    /// as when it sleeps, not a host that does not know them (the lead's
+    /// addendum to D0 3.4, #1286).
     async fn refresh_team(&self, hosting: &mut Hosting) {
         let route = team_ops::route(&hosting.state);
         hosting.team.set_route(route.clone()).await;
-        let serving = route.filter(|_| starts_team_link());
+        let serving = route.filter(|_| hosting.switch.on());
         if serving == hosting.team_route && hosting.team_link.status().running {
             return;
         }
-        hosting.team.set_closer(None);
-        stop_link(&hosting.team_link).await;
-        hosting.team_route = None;
+        hosting.stop_team_link().await;
         let (Some(route), HomeState::Hosted(identity)) = (serving, &hosting.state) else {
             return;
         };
@@ -448,18 +526,19 @@ impl PhoneHubService {
         };
         let digest = sha2::Sha256::digest(&identity.certificate.der);
         let fingerprint = dure_team::identity::HostFingerprint::new(digest.into());
-        let gate = team::Gate::new(
+        let gate = Arc::new(team::Gate::new(
             Arc::clone(&hosting.team),
             fingerprint,
             tokio::runtime::Handle::current(),
-        );
+        ));
+        hosting.team_gate = Some(Arc::clone(&gate));
         dure_phone_hub::team_gate::start(
             &hosting.team_link,
             route.relay.clone(),
             route.server_id.clone(),
             Arc::clone(&identity.certificate),
             tls,
-            Arc::new(gate),
+            gate,
             Arc::clone(&hosting.team_faults),
         );
         // A removed device's connections end once the store has the removal
@@ -523,6 +602,49 @@ impl PhoneHubService {
                 begun.map_err(storage_failure)?;
                 Ok(status(hosting))
             }
+            TEAM_LINK_SET => {
+                let request: TeamLinkRequest = parse(body)?;
+                // Off is never refused, and stops the link also where it can't
+                // be kept: the caller is told, since a backend that starts
+                // before it could be reads what was kept before. On is what
+                // the file says after.
+                if request.on && hosting.switch.offered.is_none() {
+                    return Err(BackendDispatchError::from("team_link_not_offered"));
+                }
+                // Kept before the link follows it (`dispatch`), so that a
+                // stop in between comes back as it was chosen.
+                let kept = self.switch.choose(&hosting.lock, request.on);
+                hosting.switch.chosen = request.on && self.switch.read(&hosting.lock).chosen;
+                hosting.unsaved.choice = !request.on && kept.is_err();
+                kept.map_err(switch_not_kept)?;
+                Ok(status(hosting))
+            }
+            TEAM_TRIAL => {
+                let request: TeamTrialRequest = parse(body)?;
+                if let Some(offer) = request.offer {
+                    if offer && !self.switch.offers.trial {
+                        return Err(BackendDispatchError::from("team_trial_unavailable"));
+                    }
+                    let kept = self.switch.offer_trial(&hosting.lock, offer);
+                    // As for the choice: taken back, it ends here anyway.
+                    hosting.switch.offered = if offer {
+                        self.switch.read(&hosting.lock).offered
+                    } else {
+                        self.switch.offered(false)
+                    };
+                    hosting.unsaved.trial = !offer && kept.is_err();
+                    kept.map_err(switch_not_kept)?;
+                }
+                Ok(json!({
+                    "schemaVersion": 1,
+                    "offeredBy": hosting.switch.offered,
+                    "chosen": hosting.switch.chosen,
+                    "on": hosting.switch.on(),
+                    // Until it is saved, what was stopped comes back with the
+                    // next backend.
+                    "unsaved": hosting.unsaved.any(),
+                }))
+            }
             PAIR => {
                 let request: PairRequest = parse(body)?;
                 let identity = hosted(hosting)?;
@@ -530,15 +652,33 @@ impl PhoneHubService {
                     .registry
                     .register(request.label)
                     .map_err(|error| BackendDispatchError::from(error.to_string()))?;
-                Ok(json!({
-                    "schemaVersion": 1,
-                    "deviceId": device.device_id,
-                    "token": device.token,
-                    "serverId": identity.server_id,
-                    "fingerprint": identity.certificate.fingerprint(),
-                    "relayEndpoint": hosting.link.status().endpoint,
-                    "boxLabel": this_box_label(),
-                }))
+                let mut answer = computer(hosting, identity);
+                answer["deviceId"] = json!(device.device_id);
+                answer["token"] = json!(device.token);
+                Ok(answer)
+            }
+            DRAW_CODE => {
+                let request: PairRequest = parse(body)?;
+                let identity = hosted(hosting)?;
+                let code = hosting
+                    .codes
+                    .draw(request.label)
+                    .map_err(|error| BackendDispatchError::from(error.to_string()))?;
+                let mut answer = computer(hosting, identity);
+                answer["deviceId"] = json!(code.device_id);
+                answer["secret"] = json!(code.secret);
+                answer["redeemableForMs"] = json!(
+                    u64::try_from(pairing_codes::CODE_LIFETIME.as_millis()).unwrap_or(u64::MAX)
+                );
+                Ok(answer)
+            }
+            WITHDRAW_CODE => {
+                let request: RevokeRequest = parse(body)?;
+                let withdrawal = hosting
+                    .codes
+                    .withdraw(&hosted(hosting)?.registry, &request.device_id)
+                    .map_err(|error| BackendDispatchError::from(error.to_string()))?;
+                Ok(json!({ "schemaVersion": 1, "withdrawal": withdrawal }))
             }
             DEVICES => {
                 expect_schema(body)?;
@@ -550,9 +690,9 @@ impl PhoneHubService {
             }
             REVOKE => {
                 let request: RevokeRequest = parse(body)?;
-                let revoked = hosted(hosting)?
-                    .registry
-                    .revoke(&request.device_id)
+                let revoked = hosting
+                    .codes
+                    .revoke(&hosted(hosting)?.registry, &request.device_id)
                     .map_err(|error| BackendDispatchError::from(error.to_string()))?;
                 hosting.link.disconnect_device(&request.device_id);
                 Ok(json!({ "schemaVersion": 1, "revoked": revoked }))
@@ -581,26 +721,120 @@ impl PhoneHubService {
         Ok((Arc::clone(&identity.registry), Arc::clone(&hosting.alerts)))
     }
 
-    /// Host for `backend`, trying again until it does.
-    async fn host_until_hosting(&self, backend: Weak<ServiceState>) {
+    /// Host for `backend` while `current` says it is the mutation authority,
+    /// until [`Self::close`]: take the host lock once another process lets go
+    /// of it, and let go once another backend is the authority, each within a
+    /// pace or two ([`FOLLOW_PACE`]). Returns once it has let go after `close`.
+    ///
+    /// Every change of hosting is made here, one at a time, and runs to its
+    /// end: `close` is seen between two of them. So a hand-over that has
+    /// begun is never cut off with its relay link still running.
+    ///
+    /// It lets go only when two looks in a row say this backend is not the
+    /// authority: one may be a descriptor that could not be read, such as
+    /// with no file descriptor left, and letting go drops every phone.
+    pub(crate) async fn host_while(&self, backend: Weak<ServiceState>, current: impl Fn() -> bool) {
+        let mut closing = self.closing.subscribe();
         let mut rest = FIRST_REST;
-        while let Err(error) = self.host(Weak::clone(&backend)).await {
-            eprintln!("[phone-hub] Could not host the phone hub yet: {error}");
-            tokio::time::sleep(rest).await;
-            rest = (rest * 2).min(LONGEST_REST);
+        let mut was_current = false;
+        while !*closing.borrow_and_update() {
+            let is_current = current();
+            let replaced = !is_current && !was_current;
+            was_current = is_current;
+            let wait = match self.follow(&backend, is_current, replaced).await {
+                Ok(()) => {
+                    rest = FIRST_REST;
+                    FOLLOW_PACE
+                }
+                Err(error) => {
+                    eprintln!("[phone-hub] Could not host the phone hub yet: {error}");
+                    let wait = rest;
+                    rest = (rest * 2).min(LONGEST_REST);
+                    wait
+                }
+            };
+            tokio::select! {
+                () = tokio::time::sleep(wait) => {}
+                _ = closing.changed() => {}
+            }
+        }
+        self.shutdown().await;
+    }
+
+    /// One step toward hosting while this backend is the authority: take
+    /// the hub when it is `current`, let go of it once it was `replaced`.
+    async fn follow(
+        &self,
+        backend: &Weak<ServiceState>,
+        current: bool,
+        replaced: bool,
+    ) -> Result<(), String> {
+        let hosting = self.hosting.lock().await.is_some();
+        if current && !hosting {
+            self.try_host(backend).await?;
+        } else if replaced && hosting {
+            eprintln!(
+                "[phone-hub] Another backend is the current one: letting go of the phone hub"
+            );
+            self.shutdown().await;
+        }
+        Ok(())
+    }
+
+    /// Stop hosting, and never begin again: the backend ends. Hosting stops
+    /// in [`Self::host_while`], which returns once it has.
+    pub(crate) fn close(&self) {
+        self.closing.send_replace(true);
+    }
+
+    /// Saves what was stopped here and could not be saved, `every` so often
+    /// until it is, also while nobody asks the hub for anything: a computer
+    /// that restarts gives this backend no time to. Never returns.
+    async fn save_what_was_stopped(&self, every: Duration) {
+        loop {
+            self.stopped_unsaved.notified().await;
+            loop {
+                tokio::time::sleep(every).await;
+                let mut hosting = self.hosting.lock().await;
+                let Some(hosting) = hosting.as_mut() else {
+                    break;
+                };
+                self.switch
+                    .keep_stopped(&hosting.lock, &mut hosting.unsaved);
+                if !hosting.unsaved.any() {
+                    break;
+                }
+            }
         }
     }
 
-    /// Take the host lock, waiting while another process holds it, then
-    /// host for `backend`: open the home and restore what it records.
-    pub(crate) async fn host(&self, backend: Weak<ServiceState>) -> Result<(), String> {
-        let home = self.home.clone();
-        let lock = tokio::task::spawn_blocking(move || home.lock_host())
-            .await
+    /// Host for `backend` unless another process holds the host lock: open
+    /// the home and restore what it records. Whether it hosts now.
+    async fn try_host(&self, backend: &Weak<ServiceState>) -> Result<bool, String> {
+        let Some(lock) = self
+            .home
+            .try_lock_host()
             .map_err(|error| error.to_string())?
-            .map_err(|error| error.to_string())?;
-        self.begin(lock, backend).await;
-        Ok(())
+        else {
+            return Ok(false);
+        };
+        self.begin(lock, Weak::clone(backend)).await;
+        Ok(true)
+    }
+
+    /// Host for `backend`, as [`Self::host_while`] does once it holds the
+    /// lock, for tests in which no other backend holds it. A process another
+    /// test forks holds the lock's descriptor until it executes, so the lock
+    /// may be taken for a moment: this tries for a while.
+    #[cfg(test)]
+    pub(crate) async fn host(&self, backend: Weak<ServiceState>) -> Result<(), String> {
+        for _ in 0..400 {
+            if self.try_host(&backend).await? {
+                return Ok(());
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        Err("another process hosts the phone hub".to_string())
     }
 
     async fn begin(&self, lock: HostLock, backend: Weak<ServiceState>) {
@@ -627,8 +861,11 @@ impl PhoneHubService {
         let approvals = Arc::new(WatchedApprovals::new(Arc::clone(&screen.link)));
         let mut hosting = Hosting {
             team,
+            switch: self.switch.read(&lock),
+            unsaved: Unsaved::default(),
             team_link: Arc::new(RelayLink::default()),
             team_route: None,
+            team_gate: None,
             team_faults: Arc::default(),
             lock,
             state: HomeState::Absent,
@@ -638,7 +875,9 @@ impl PhoneHubService {
             kept,
             alerts,
             approvals,
+            registrations: Arc::default(),
             push_configured: self.push.configured(),
+            codes: Arc::default(),
             backend,
         };
         self.open_home(&mut hosting);
@@ -756,6 +995,7 @@ impl PhoneHubService {
         }))
         .observing_terminal_widths(Arc::clone(&screen.widths))
         .asking_screen(&screen.link, Arc::clone(&screen.published.launch))
+        .redeeming(Arc::clone(&hosting.codes))
         .registering_push_with(Arc::clone(&self.push));
         match user_home() {
             Some(home) => services.browsing_folders_in(home),
@@ -776,14 +1016,15 @@ impl PhoneHubService {
         self.hold_alerting(None);
         hosting.screen.close();
         stop_link(&hosting.link).await;
-        hosting.team.set_closer(None);
-        stop_link(&hosting.team_link).await;
+        hosting.stop_team_link().await;
         hosting.team.close().await;
         let own_home = matches!(&hosting.state, HomeState::Hosted(identity) if !identity.copied);
         let alerts = Arc::clone(&hosting.alerts);
         let _ = tokio::task::spawn_blocking(move || alerts.close(own_home)).await;
         let kept = Arc::clone(&hosting.kept);
         let _ = tokio::task::spawn_blocking(move || kept.close()).await;
+        self.switch
+            .keep_stopped(&hosting.lock, &mut hosting.unsaved);
         drop(hosting.lock);
     }
 
@@ -806,15 +1047,19 @@ impl PhoneHubService {
     }
 }
 
-/// Host the phone hub once this backend is the mutation authority and holds
-/// the host lock, then restore what the home records.
+/// Host the phone hub while this backend is the mutation authority and holds
+/// the host lock, and save what was stopped here while it does, until
+/// [`PhoneHubService::close`]. The backend tells it to close rather than
+/// aborting it, and waits for it to return.
 pub(crate) async fn host_when_active(state: Arc<ServiceState>) {
     if !hosts() {
         return;
     }
-    state.wait_for_mutation_authority().await;
-    let backend = Arc::downgrade(&state);
-    state.phone_hub.host_until_hosting(backend).await;
+    let hub = &state.phone_hub;
+    tokio::select! {
+        () = hub.host_while(Arc::downgrade(&state), || state.is_mutation_authority()) => {}
+        () = hub.save_what_was_stopped(SAVED_AGAIN) => {}
+    }
 }
 
 async fn stop_link(link: &Arc<RelayLink>) {
@@ -840,7 +1085,7 @@ fn status(hosting: &Hosting) -> Value {
     };
     json!({
         "schemaVersion": 1,
-        "features": features(),
+        "features": features(hosting.switch),
         "home": home,
         "detail": detail,
         "fingerprint": identity.map(|identity| identity.certificate.fingerprint()),
@@ -853,6 +1098,17 @@ fn status(hosting: &Hosting) -> Value {
         "devices": identity.and_then(|identity| identity.registry.list().ok()).map(|devices| devices.len()),
         "relay": relay,
         "pushService": if hosting.push_configured { "configured" } else { "none" },
+    })
+}
+
+/// What a pairing code says about the computer that drew it.
+fn computer(hosting: &Hosting, identity: &HostedIdentity) -> Value {
+    json!({
+        "schemaVersion": 1,
+        "serverId": identity.server_id,
+        "fingerprint": identity.certificate.fingerprint(),
+        "relayEndpoint": hosting.link.status().endpoint,
+        "boxLabel": this_box_label(),
     })
 }
 
@@ -874,6 +1130,11 @@ fn user_home() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+fn switch_not_kept(error: crate::ControlPlaneError) -> BackendDispatchError {
+    eprintln!("[phone-hub] Could not keep whether team chat is on: {error}");
+    BackendDispatchError::from("team_switch_not_kept")
+}
+
 fn storage_failure(error: crate::ControlPlaneError) -> BackendDispatchError {
     BackendDispatchError::from(format!("phone_hub_storage_failed: {error}"))
 }
@@ -893,6 +1154,22 @@ struct EnableRequest {
     #[serde(default)]
     app_data: Option<String>,
     owner_channel: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct TeamLinkRequest {
+    schema_version: u16,
+    on: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct TeamTrialRequest {
+    schema_version: u16,
+    /// Absent, it only asks.
+    #[serde(default)]
+    offer: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -940,6 +1217,8 @@ versioned!(
     SchemaOnly,
     EnableRequest,
     StartOverRequest,
+    TeamLinkRequest,
+    TeamTrialRequest,
     PairRequest,
     RevokeRequest,
     AlertRequest

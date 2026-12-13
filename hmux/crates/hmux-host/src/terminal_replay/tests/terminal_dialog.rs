@@ -339,7 +339,7 @@ fn a_raised_dialog_takes_no_attention_response() {
     let (mut replay, _) = provider_ready_for_agent_prompt();
     let (raised, _) = raise_dialog(&mut replay);
     assert!(
-        !replay.attention_response_admitted(raised.attention_id.as_deref().unwrap()),
+        !admits(&replay, raised.attention_id.as_deref().unwrap(), "1"),
         "nothing reported an answer the Host could write"
     );
 }

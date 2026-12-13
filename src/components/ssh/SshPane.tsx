@@ -25,6 +25,7 @@ import {
   serializeSshHostDraft,
   sshConfigHostDraft,
 } from "@/lib/ssh/sshConfigRegistration";
+import { errorMessage } from "@/lib/payloadGuards";
 import { registerSshConfigHostDurably } from "@/lib/ssh/sshConfigRouteLifecycle";
 import { openTerminalPanel } from "@/lib/workspace/dock/terminalOpen";
 import { AddSshHostDialog, AddRemoteProjectDialog } from "@/components/ssh/SshHostDialogs";
@@ -223,7 +224,7 @@ export function SshPane() {
     try {
       return (await registerSshConfigHostDurably(draft)).host;
     } catch (error) {
-      await messageDialog(String(error), { kind: "error" });
+      await messageDialog(errorMessage(error), { kind: "error" });
       return undefined;
     }
   };
@@ -635,7 +636,11 @@ export function SshPane() {
       {editing && <AddSshHostDialog existing={editing} onClose={() => setEditing(null)} />}
       {prefill && <AddSshHostDialog prefill={prefill} onClose={() => setPrefill(null)} />}
       {projectHost && (
-        <AddRemoteProjectDialog hostId={projectHost} onClose={() => setProjectHost(null)} />
+        <AddRemoteProjectDialog
+          hostId={projectHost}
+          onClose={() => setProjectHost(null)}
+          onLeave={() => setProjectHost(null)}
+        />
       )}
     </div>
   );

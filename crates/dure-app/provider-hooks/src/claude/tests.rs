@@ -1,6 +1,6 @@
 use super::*;
 use AgentRuntimeActivity::{Waiting, Working};
-use hmux_session_protocol::AgentApprovalChoice::{Approve, ApproveAlways, Deny};
+use hmux_session_protocol::AgentApprovalChoice::{Approve, Deny};
 
 fn decided(event: Value, source_sequence: Option<u64>) -> Option<ClaudeHookReport> {
     claude_hook_report(&event, source_sequence).unwrap()
@@ -332,6 +332,11 @@ fn background_work_snapshot_controls_completion() {
         );
         assert_eq!(report.background_work, background, "{label}");
         assert_eq!(
+            report.scheduled_only,
+            case["scheduledOnly"].as_bool().unwrap_or(false),
+            "{label}",
+        );
+        assert_eq!(
             report.attention == AgentRuntimeAttention::ApprovalRequired,
             case["attention"] == "approval_required",
             "{label}",
@@ -382,9 +387,15 @@ fn a_permission_prompt_carries_its_command_and_offered_answers() {
     let request = report.approval_request.expect("the prompt's content");
     assert_eq!(request.tool_name, "Bash");
     assert_eq!(request.summary, "cargo test -p dure");
-    assert_eq!(request.choices, vec![Approve, ApproveAlways, Deny]);
+    assert!(request.whole);
+    // What Claude would stop asking about is wider than this request.
+    assert_eq!(request.choices, vec![Approve, Deny]);
+    assert_eq!(
+        request.dialog.unwrap().name,
+        "approve Bash: cargo test -p dure"
+    );
+    assert_eq!(request.dialog_name, None, "the Host names what is open");
 
-    // Without suggestions Claude offers no "don't ask again".
     let request = permission_report(serde_json::json!({
         "tool_name": "Write",
         "tool_input": { "file_path": "/tmp/fixture.txt", "content": "secret body" },
@@ -392,6 +403,7 @@ fn a_permission_prompt_carries_its_command_and_offered_answers() {
     .approval_request
     .unwrap();
     assert_eq!(request.summary, "/tmp/fixture.txt");
+    assert!(!request.whole);
     assert_eq!(request.choices, vec![Approve, Deny]);
 }
 

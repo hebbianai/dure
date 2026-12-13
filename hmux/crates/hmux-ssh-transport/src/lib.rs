@@ -52,6 +52,7 @@ mod inbound;
 mod managed_broker;
 mod outbound;
 mod pump;
+mod route;
 mod session;
 mod shared;
 mod standalone_create;
@@ -87,8 +88,14 @@ pub use managed_broker::{
     RemoteManagedRehostError, RemoteManagedStopError, reconcile_managed_rehost_over_ssh,
     reconcile_managed_stop_over_ssh, rehost_managed_over_ssh, stop_managed_over_ssh,
 };
+pub use route::{
+    ConnectCommand, Destination, HostKey, JumpHost, KnownHost, OnFile, OpenSsh, OtherHostKey,
+    Place, PrintedConfig, ProxyStream, RejectedKey, RouteProcess, SavedHost, ShownKey, SshRoute,
+    Untrusted, keys_of_one_machine, trusted_fingerprints, trusted_keys, types_of,
+};
 pub use session::{
     DEFAULT_GATEWAY_COMMAND, HostKeyPolicy, SshAuthentication, SshEndpoint, SshExecConfig,
+    ask_for_known_types_first, host_key_algorithms_for, host_key_type_rank,
     openssh_host_key_algorithms,
 };
 pub use standalone_create::{RetainedRemoteStandaloneCreation, create_standalone_durably_over_ssh};

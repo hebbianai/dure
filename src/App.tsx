@@ -43,6 +43,7 @@ import { codeEditorModule } from "@/components/editor/codeEditorModule";
 import { scheduleIdlePrefetch } from "@/lib/editor/editorChunkPrefetch";
 import { installPaneShortcuts } from "@/lib/workspace/pane/paneShortcuts";
 import { startFocusCtxBroadcast } from "@/lib/scm/focusCtxBroadcast";
+import { startSelectedAccountPublication } from "@/lib/agents/selectedAccountPublication";
 import { startGitStatusPoller } from "@/lib/scm/status/gitStatusPoller";
 import { returnPopoutPanels } from "@/lib/workspace/window/popout";
 import { installHmuxControlPlaneCensusRuntime } from "@/lib/hmux/identity/hmuxControlPlaneCensusRuntime";
@@ -80,7 +81,7 @@ import {
   useNativeShellGlass,
   useNativeTrafficLightDrop,
 } from "@/lib/workspace/window/windows";
-import { withdrawAgentRuntimeFromWindows } from "@/lib/workspace/window/agentRuntimeWindowMirror";
+import { withdrawMainWindowFacts } from "@/lib/workspace/window/mainWindowMirror";
 import { useStore } from "@/store";
 import { useCatalogShortcuts } from "@/lib/settings/catalogShortcuts";
 import { useHubSessionFile } from "@/components/hub/useHubSessionFile";
@@ -117,6 +118,11 @@ function useHmuxControlPlaneCensus() {
  *  and hook reports, which land in sessionAgentRuntimeState. */
 function useAgentTracker() {
   useEffect(() => installAgentTracker(), []);
+}
+
+/** Runs started while this app is closed use the accounts selected here. */
+function useSelectedAccountPublication() {
+  useEffect(() => (isMainWindow() ? startSelectedAccountPublication() : undefined), []);
 }
 
 /** Source-control hints run one worktree at a time, outside presentation work. */
@@ -171,6 +177,7 @@ export default function App() {
   useAgentTracker();
   useBackendCompatibility();
   useProviderLaunchDefaultsProjection();
+  useSelectedAccountPublication();
   // 사이드바 묶음을 허브에게 알린다. 사이드바 컴포넌트가 아니라 여기 거는 이유는
   // 접어 둔 채로 세션을 옮긴 사람의 폰이 옛 묶음을 계속 보게 되기 때문이다.
   useHubSidebarLayout(hubSetSidebarLayout);
@@ -215,12 +222,12 @@ export default function App() {
     return startFocusCtxBroadcast();
   }, []);
   // Every state-owning window drains its origin-wide writer transaction before
-  // native close. The main window first withdraws the Host states it vouches
-  // for in the other windows. Legacy desktop popouts first return their panes;
+  // native close. The main window first withdraws what it vouches for in the
+  // other windows. Legacy desktop popouts first return their panes;
   // a failed return still leaves the durable desktop recoverable from Spaces.
   useDurableWindowClose({
     prepare: async () => {
-      await withdrawAgentRuntimeFromWindows();
+      await withdrawMainWindowFacts();
       const id = initialDesktopId();
       if (
         id &&

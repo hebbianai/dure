@@ -10,7 +10,10 @@ mod app_instance;
 mod app_run_record;
 mod worktree_release;
 mod app_home;
+#[cfg(test)]
+mod test_environment;
 mod app_state_snapshot;
+mod backdrop_blur;
 mod account_usage_collector;
 mod claude_collector;
 mod claude_usage_reader;
@@ -57,6 +60,8 @@ mod hmux_diagnostics;
 mod pane_recovery_diagnostics;
 mod webview_diagnostics;
 mod conversation_account;
+#[cfg(test)]
+mod disposable_launch_home;
 mod launch_environment;
 mod login_shell;
 mod login_identity;
@@ -133,9 +138,13 @@ mod usage;
 mod usage_cache;
 mod usage_cache_runtime;
 mod usage_recent_runtime;
+mod volume_identity;
 mod working_directory;
 #[cfg(test)]
 mod windows_managed_provider_launch;
+
+#[cfg(test)]
+mod capabilities_tests;
 
 use conversation_commands::{
     follow_provider_conversation_transcript, list_conversations, list_provider_conversations,
@@ -178,6 +187,11 @@ const APP_FEATURES: &[&str] = &[
     "hmux.remote-managed-stop-v1",
     "provider-history.remote-v1",
     "ssh.credential-overlay-v1",
+    // SSH targets name the config alias they were registered from, and the
+    // connection goes where OpenSSH resolves it, through its ProxyJump or
+    // ProxyCommand route.
+    "ssh.config-alias-route-v1",
+    "ssh.host-refusal-v1",
     "git.remote-checkout-helper-v1",
     "git.existing-worktree-v1",
 ];
@@ -510,20 +524,11 @@ async fn hmux_cleanup_stale_sessions(
 async fn hmux_execute_recovery(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
-    mut request: hmux::RecoveryExecutionRequest,
+    request: hmux::RecoveryExecutionRequest,
 ) -> Result<hmux::RecoveryExecutionReceipt, String> {
     let hmux = Arc::clone(&state.hmux);
-    if let Some(resumed) = request.resumed_conversation() {
-        let moved = conversation_account::moved(
-            &app,
-            resumed.recovery_id,
-            resumed.provider_id,
-            resumed.conversation_id,
-        )
-        .await;
-        request.set_account_moved(moved);
-    }
-    tauri::async_runtime::spawn_blocking(move || hmux.execute_recovery(&app, request))
+    let recovery = hmux::LocalRecovery::of(&app, request).await;
+    tauri::async_runtime::spawn_blocking(move || hmux.execute_recovery(&app, recovery))
         .await
         .map_err(|error| format!("Hmux recovery execution task failed: {error}"))?
 }
@@ -681,8 +686,8 @@ fn prepare_local_managed_create_launch(
 }
 
 #[tauri::command]
-async fn hmux_managed_create_advance_v1(
-    app: tauri::AppHandle,
+async fn hmux_managed_create_advance_v1<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     state: State<'_, AppState>,
     request: managed_create_resolution::ManagedCreateCommandPayload,
     broker_timing: Option<bool>,
@@ -1706,49 +1711,16 @@ mod tests {
     #[cfg(target_os = "macos")]
     use super::macos_permissions;
 
-    struct ScopedAccountHome {
-        home: Option<std::ffi::OsString>,
-        dure_home: Option<std::ffi::OsString>,
-        _guard: std::sync::MutexGuard<'static, ()>,
-    }
-
-    impl ScopedAccountHome {
-        fn set(home: &std::path::Path, dure_home: &std::path::Path) -> Self {
-            let guard = crate::app_home::ENVIRONMENT_TEST_LOCK
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let previous_home = std::env::var_os("HOME");
-            let previous_dure_home = std::env::var_os("DURE_HOME");
-            std::env::set_var("HOME", home);
-            std::env::set_var("DURE_HOME", dure_home);
-            Self {
-                home: previous_home,
-                dure_home: previous_dure_home,
-                _guard: guard,
-            }
-        }
-    }
-
-    impl Drop for ScopedAccountHome {
-        fn drop(&mut self) {
-            match self.home.take() {
-                Some(previous) => std::env::set_var("HOME", previous),
-                None => std::env::remove_var("HOME"),
-            }
-            match self.dure_home.take() {
-                Some(previous) => std::env::set_var("DURE_HOME", previous),
-                None => std::env::remove_var("DURE_HOME"),
-            }
-        }
-    }
-
     #[test]
     fn account_profile_creation_honors_dure_home_override() {
         let temporary = tempfile::tempdir().unwrap();
         let home = temporary.path().join("home");
         let dure_home = temporary.path().join("portable-dure");
         std::fs::create_dir(&home).unwrap();
-        let _environment = ScopedAccountHome::set(&home, &dure_home);
+        let _environment = crate::test_environment::TestEnvironment::set([
+            ("HOME", &home),
+            ("DURE_HOME", &dure_home),
+        ]);
 
         let profile = create_account_dir("codex".into(), "work".into()).unwrap();
 
@@ -1821,6 +1793,8 @@ mod tests {
         assert!(caps.features.contains(&"hmux.managed-create-advance-v1"));
         assert!(caps.features.contains(&"hmux.managed-launch-prompt-v1"));
         assert!(caps.features.contains(&"hmux.managed-create-chain-stop-v2"));
+        assert!(caps.features.contains(&"ssh.config-alias-route-v1"));
+        assert!(caps.features.contains(&"ssh.host-refusal-v1"));
     }
 
     #[test]
@@ -2209,7 +2183,7 @@ pub fn run() {
             }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler(full_window::for_listed_windows(tauri::generate_handler![
             mobile_simulator::live::mobile_simulator_live_start,
             mobile_simulator::live::mobile_simulator_live_frame,
             mobile_simulator::live::mobile_simulator_live_stop,
@@ -2220,8 +2194,6 @@ pub fn run() {
             mobile_simulator::mobile_simulator_act,
             #[cfg(target_os = "macos")]
             durable_window_exit::set_app_quit_confirmation_copy,
-            mobile_pairing::mobile_pairing_start,
-            mobile_pairing::mobile_pairing_stop,
             mobile_pairing::mobile_pairing_networks,
             mobile_pairing::mobile_pairing_qr,
             hub::commands::hub_resume,
@@ -2236,6 +2208,7 @@ pub fn run() {
             hub::team_commands::hub_team_forgettable,
             hub::team_commands::hub_team_forget,
             hub::commands::hub_device_revoke,
+            hub::commands::hub_code_withdraw,
             hub::commands::hub_push_agent_notification,
             hub::commands::hub_pairing_offer,
             hub::host_state::hub_host_state,
@@ -2246,7 +2219,6 @@ pub fn run() {
             hub::commands::hub_session_file_result,
             hub::commands::hub_remote_file_diff,
             remote_login::remote_login_posture,
-            remote_login::open_sharing_settings,
             server::cli_request_claim,
             server::cli_request_begin_decision,
             server::cli_request_complete,
@@ -2300,6 +2272,7 @@ pub fn run() {
             hmux::structured_terminal::hmux_structured_terminal_next,
             hmux::structured_terminal::hmux_structured_terminal_detach,
             hmux::structured_terminal::hmux_structured_terminal_upstream,
+            hmux::structured_terminal::hmux_structured_terminal_set_background,
             hmux::command_input::hmux_command_input,
             hmux::command_input::hmux_initial_agent_prompt,
             hmux_standalone_create,
@@ -2342,6 +2315,8 @@ pub fn run() {
             ssh_directory_commands::ssh_project_directory,
             ssh_prepare_account_overlay,
             sshconfig::ssh_config_hosts,
+            ssh::route::ssh_config_alias_route,
+            ssh::refusal::ssh_host_refusal,
             git_status,
             git_availability::git_availability,
             git_repository::local_repository_status,
@@ -2407,6 +2382,7 @@ pub fn run() {
             native_title_bar::set_native_title_bar_colors,
             shell_corner::set_shell_glass,
             shell_corner::native_window_corner_radius,
+            backdrop_blur::webview_draws_backdrop_blur,
             traffic_lights::set_traffic_light_drop,
             window_resize::toggle_window_maximize_atomic,
             window_resize::observe_current_window_live_resize,
@@ -2494,7 +2470,7 @@ pub fn run() {
             plugin_issue_tracker::dure_issue_tracker_query,
             plugin_issue_tracker::dure_issue_tracker_watch_subscribe,
             plugin_issue_tracker::dure_issue_tracker_watch_unsubscribe,
-        ])
+        ]))
         .build(context)
         .expect("error while building tauri application");
     let mut durable_exit = durable_window_exit::DurableWindowExitCoordinator::default();
@@ -2503,6 +2479,7 @@ pub fn run() {
         // blocks no UI and the worker cannot keep the process alive.
         if matches!(event, tauri::RunEvent::Exit) {
             app_run.end(durable_exit.exit_cause());
+            hub::commands::stop_open_invites(app);
             app.state::<telemetry::TelemetryRuntime>().shutdown();
         }
         #[cfg(target_os = "macos")]

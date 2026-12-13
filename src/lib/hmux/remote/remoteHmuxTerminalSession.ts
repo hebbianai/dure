@@ -49,7 +49,7 @@ import {
 	type RemoteHmuxStandalonePaneBindingV1,
 	remoteHmuxStandaloneBinding,
 } from "@/lib/terminal/terminalBinding";
-import { showErrorToast } from "@/lib/toast";
+import { showSshFailureToast } from "@/lib/ssh/sshFailureToast";
 import { dockPanelReference } from "@/lib/workspace/dock/dockPanelParameters";
 import {
 	getDockview,
@@ -138,7 +138,7 @@ export async function openRemoteHmuxTerminal(
 				getDockview(input.desktopId)?.getPanel(expected.id)?.api === expected,
 		};
 	}
-	const trust = await remoteHmuxKnownHostTrust(host.id, host.host, host.port);
+	const trust = await remoteHmuxKnownHostTrust(host);
 	const target: RemoteHmuxCatalogTargetV1 = planRemoteHmuxCatalogTarget(
 		hosts,
 		host.id,
@@ -314,13 +314,14 @@ export function openRemoteHmuxTerminalDetached(
 ): Promise<void> {
 	return openRemoteHmuxTerminal(input)
 		.then(() => undefined)
-		.catch((error: unknown) => {
-			const detail = error instanceof Error ? error.message : String(error);
-			showErrorToast(
-				t("hmux.remote.openFailed", {
-					host: input.hostName || input.hostId,
-					detail,
-				}),
-			);
-		});
+		.catch((error: unknown) =>
+			showSshFailureToast(error, (detail, refused) =>
+				refused
+					? detail
+					: t("hmux.remote.openFailed", {
+							host: input.hostName || input.hostId,
+							detail,
+						}),
+			),
+		);
 }

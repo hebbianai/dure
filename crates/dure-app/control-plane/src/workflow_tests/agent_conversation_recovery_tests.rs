@@ -343,6 +343,7 @@ async fn exact_recovery_queued_behind_a_credential_switch_has_zero_provider_effe
             target_launch_selection: None,
             workspace_move: None,
             requested_at_ms: 20,
+            pending_scheduled_prompts: None,
         })
         .await
         .unwrap();
@@ -537,14 +538,9 @@ async fn headless_chat_fixture(
     let state = Arc::new(state);
     let loops = spawn_conversation_loops(&state);
     // Startup recovery finds the provider live and keeps it.
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
-    while runtime.kept_live.load(Ordering::SeqCst) == 0 {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "startup recovery never looked at the runtime"
-        );
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-    }
+    eventually(async || runtime.kept_live.load(Ordering::SeqCst) > 0)
+        .await
+        .expect("startup recovery never looked at the runtime");
     (root, state, binding, runtime, loops)
 }
 
@@ -582,8 +578,8 @@ fn spawn_conversation_loops(state: &Arc<ServiceState>) -> Vec<tokio::task::JoinH
 }
 
 /// What the Claude host does when a Query ends by itself: its commands leave
-/// the registry. Then input is queued for the Agent, as `dure send` or a
-/// child's result does.
+/// the registry. Then input is given to the Agent, as a child's result is:
+/// with no turn running, it is queued.
 async fn provider_ends_then_input_is_queued(
     state: &ServiceState,
     binding: &AgentInteractionBindingV1,
@@ -599,7 +595,7 @@ async fn provider_ends_then_input_is_queued(
 async fn queue_input(state: &ServiceState, binding: &AgentInteractionBindingV1, input: &str) {
     state
         .agent_conversations
-        .enqueue_turn_intent(&dure_app::AgentStartTurnIntentV1 {
+        .deliver_input(&dure_app::AgentStartTurnIntentV1 {
             schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
             interaction_session_id: binding.interaction_session_id.clone(),
             runtime: binding.runtime.clone(),
@@ -612,27 +608,15 @@ async fn queue_input(state: &ServiceState, binding: &AgentInteractionBindingV1, 
         .unwrap();
 }
 
-/// Polls until `condition` holds; `what` names the wait that timed out.
-async fn eventually(within: std::time::Duration, what: &str, condition: impl Fn() -> bool) {
-    let deadline = tokio::time::Instant::now() + within;
-    while !condition() {
-        assert!(tokio::time::Instant::now() < deadline, "{what}");
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-    }
-}
-
 #[tokio::test]
 async fn queued_input_relaunches_a_headless_chat_whose_provider_ended() {
     let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
 
     provider_ends_then_input_is_queued(&state, &binding, "continue the work").await;
 
-    eventually(
-        std::time::Duration::from_secs(5),
-        "the queued input never reached a relaunched provider",
-        || !runtime.commands.inputs.lock().unwrap().is_empty(),
-    )
-    .await;
+    eventually(async || !runtime.commands.inputs.lock().unwrap().is_empty())
+        .await
+        .expect("the queued input never reached a relaunched provider");
     assert_eq!(
         *runtime.commands.inputs.lock().unwrap(),
         ["continue the work"]
@@ -663,12 +647,9 @@ async fn relaunch_is_refused_while_input_waits(
     runtime: &RelaunchingRuntime,
 ) {
     provider_ends_then_input_is_queued(state, binding, "continue the work").await;
-    eventually(
-        std::time::Duration::from_secs(5),
-        "the queued input never asked for a relaunch",
-        || runtime.relaunch_attempts.load(Ordering::SeqCst) > 0,
-    )
-    .await;
+    eventually(async || runtime.relaunch_attempts.load(Ordering::SeqCst) > 0)
+        .await
+        .expect("the queued input never asked for a relaunch");
     tokio::time::sleep(std::time::Duration::from_secs(1)).await;
     state.goal_wakeup.notify_one();
     state.agent_runtime_recovery_wake.notify_one();
@@ -687,12 +668,9 @@ async fn a_refused_relaunch_is_asked_again_once_its_hold_ends() {
 
     // The account is signed in again; nothing else happens.
     runtime.sign_in();
-    eventually(
-        crate::agent_runtime_recovery::UNRECOVERED_RUNTIME_HOLD * 3,
-        "the waiting input was never asked for again after the hold",
-        || !runtime.commands.inputs.lock().unwrap().is_empty(),
-    )
-    .await;
+    eventually(async || !runtime.commands.inputs.lock().unwrap().is_empty())
+        .await
+        .expect("the waiting input was never asked for again after the hold");
     assert_eq!(
         *runtime.commands.inputs.lock().unwrap(),
         ["continue the work"]
@@ -711,18 +689,23 @@ async fn a_client_recover_starts_the_input_that_waited_for_the_runtime() {
     let (_root, state, binding, runtime, loops) = headless_chat_fixture(true).await;
     relaunch_is_refused_while_input_waits(&state, &binding, &runtime).await;
 
+    let kept_live = runtime.kept_live.load(Ordering::SeqCst);
     runtime.sign_in();
     dispatch(&state, &recovery_request(&state, &binding))
         .await
         .unwrap();
     assert_eq!(runtime.relaunch_attempts.load(Ordering::SeqCst), 2);
 
-    eventually(
-        std::time::Duration::from_secs(1),
-        "the input did not start when the client recovered its runtime",
-        || !runtime.commands.inputs.lock().unwrap().is_empty(),
-    )
-    .await;
+    eventually(async || !runtime.commands.inputs.lock().unwrap().is_empty())
+        .await
+        .expect("the input did not start when the client recovered its runtime");
+    // The end of the hold would start it too, after recovery looked at the
+    // relaunched provider.
+    assert_eq!(
+        runtime.kept_live.load(Ordering::SeqCst),
+        kept_live,
+        "the input waited for the hold on the refused relaunch to end"
+    );
     assert_eq!(
         *runtime.commands.inputs.lock().unwrap(),
         ["continue the work"]
@@ -749,12 +732,9 @@ async fn input_queued_while_a_terminal_switches_to_chat_starts_on_the_new_chat()
     let state = Arc::new(state);
     let loops = spawn_conversation_loops(&state);
 
-    eventually(
-        std::time::Duration::from_secs(5),
-        "the input never reached the chat the Agent switched to",
-        || !runtime.commands.inputs.lock().unwrap().is_empty(),
-    )
-    .await;
+    eventually(async || !runtime.commands.inputs.lock().unwrap().is_empty())
+        .await
+        .expect("the input never reached the chat the Agent switched to");
     assert_eq!(
         *runtime.commands.inputs.lock().unwrap(),
         ["are you in chat yet?"]
@@ -831,6 +811,7 @@ async fn stop_terminal_for_chat(
             target_launch_selection: None,
             workspace_move: None,
             requested_at_ms: 20,
+            pending_scheduled_prompts: None,
         })
         .await
         .unwrap();

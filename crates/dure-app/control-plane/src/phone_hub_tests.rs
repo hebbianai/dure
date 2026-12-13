@@ -1,6 +1,7 @@
 use super::test_support::{Phone, Socket, attach_as, operation, relay, turn_on, wait_registered};
 use super::*;
-use dure_hub_protocol::hello::HubRequest;
+use dure_hub_protocol::frame::FrameError;
+use dure_hub_protocol::hello::{HelloError, HubRequest};
 use dure_hub_protocol::push::{
     ApnsEnvironment, PushLanguage, PushPreference, PushSubscription, PushSubscriptionResult,
 };
@@ -18,6 +19,9 @@ use dure_phone_hub::screen_link::{
 use dure_phone_hub::terminal_width::Snapshot;
 use std::sync::mpsc;
 use std::time::Duration;
+
+#[path = "phone_hub/who_hosts_tests.rs"]
+mod who_hosts;
 
 /// A toolchain nobody runs: these tests never reach a Host.
 fn toolchain(root: &Path) -> HmuxToolchainIdentity {
@@ -43,16 +47,15 @@ fn toolchain(root: &Path) -> HmuxToolchainIdentity {
 /// Transcript roots no test writes to.
 fn nowhere() -> TranscriptLocations {
     TranscriptLocations {
-        roots: dure_provider_profile::transcript::ProviderStateRoots::resolve(
+        roots: dure_provider_profile::transcript::TranscriptRoots::resolve(
             Path::new("/nonexistent-home"),
-            None,
-            None,
+            |_| None,
         ),
         home: None,
     }
 }
 
-/// This service, holding the host lock, as `host_when_active` leaves it.
+/// This service, hosting as `host_while` does once it holds the host lock.
 async fn hosting(dure_home: &Path) -> PhoneHubService {
     hosting_with(dure_home, PushService::new(None)).await
 }
@@ -90,19 +93,6 @@ async fn a_backend_that_does_not_host_answers_nothing() {
     }
 }
 
-/// The status lists the team link beside what the hub hosts only while the
-/// link may start, and never in a release build.
-#[test]
-fn the_team_link_is_listed_only_while_it_may_start() {
-    assert_eq!(features_with(false), FEATURES);
-    let both = [TEAM_LINK, TEAM_HOST];
-    assert_eq!(features_with(true), [&FEATURES[..], &both].concat());
-    assert!(both.iter().all(|feature| !FEATURES.contains(feature)));
-    if !cfg!(debug_assertions) {
-        assert!(!starts_team_link());
-    }
-}
-
 /// Turning the hub on with no identity anywhere mints one, registers with
 /// the relay, and pairs, lists and revokes phones as their one writer.
 #[tokio::test]
@@ -113,7 +103,7 @@ async fn turning_the_hub_on_registers_and_pairs_phones() {
     let status = operation(&service, STATUS, json!({ "schemaVersion": 1 })).await;
     assert_eq!(
         status["features"],
-        json!(["host.v1", "screen.v1", "alerts.v1"])
+        json!(["host.v1", "screen.v1", "alerts.v1", "one_time_codes.v1"])
     );
     assert_eq!(status["home"], "absent");
     assert_eq!(status["ownerChannel"], Value::Null);
@@ -149,34 +139,76 @@ async fn turning_the_hub_on_registers_and_pairs_phones() {
     service.shutdown().await;
 }
 
-/// A replacement backend waits for the host lock, which the first lets go
-/// only after its relay link has stopped and been joined. It then restores
-/// the relay from the home's record and takes the route.
-#[tokio::test]
-async fn a_replacement_takes_the_relay_route_when_the_first_lets_go() {
+/// Drawing a code registers nothing. The phone that redeems it through the
+/// relay is registered under the id the code reserved, also after the relay
+/// link was started again, and no second phone is.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_drawn_code_registers_the_one_phone_that_redeems_it() {
     let dure_home = tempfile::tempdir().unwrap();
-    let first = hosting(dure_home.path()).await;
-    let registered = turn_on(&first, &relay()).await;
+    let relay = relay();
+    let service = hosting(dure_home.path()).await;
+    let status = turn_on(&service, &relay).await;
+    let devices = async || {
+        let listed = operation(&service, DEVICES, json!({ "schemaVersion": 1 })).await;
+        listed["devices"].as_array().unwrap().clone()
+    };
+    let draw = || {
+        operation(
+            &service,
+            DRAW_CODE,
+            json!({ "schemaVersion": 1, "label": "My phone" }),
+        )
+    };
 
-    let next = tokio::spawn({
-        let dure_home = dure_home.path().to_path_buf();
-        async move { hosting(&dure_home).await }
-    });
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert!(
-        !next.is_finished(),
-        "two backends hosted one identity at once"
-    );
+    let code = draw().await;
+    assert_eq!(code["serverId"], status["serverId"]);
+    assert_eq!(code["fingerprint"], status["fingerprint"]);
+    assert_eq!(code["relayEndpoint"], relay);
+    assert_eq!(code["token"], Value::Null);
+    assert!(devices().await.is_empty());
 
-    first.shutdown().await;
-    let next = tokio::time::timeout(Duration::from_secs(10), next)
-        .await
-        .expect("the replacement never got the host lock")
-        .unwrap();
-    let status = wait_registered(&next).await;
-    assert_eq!(status["serverId"], registered["serverId"]);
-    assert_eq!(status["fingerprint"], registered["fingerprint"]);
-    next.shutdown().await;
+    assert!(code["redeemableForMs"].as_u64().unwrap() > 0);
+    turn_on(&service, &relay).await;
+    let phone = Phone::redeeming(&code, "First phone").await.unwrap();
+    // A refusal reaches the phone through the relay as the hub's clean close.
+    assert!(matches!(
+        Phone::redeeming(&code, "Second phone").await.err(),
+        Some(HelloError::Frame(FrameError::Closed))
+    ));
+    let listed = devices().await;
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0]["device_id"], code["deviceId"]);
+    assert_eq!(listed[0]["label"], "First phone");
+    assert_eq!(listed[0]["redeemed"]["connected"], false);
+
+    phone.catalog().await;
+    assert_eq!(devices().await[0]["redeemed"]["connected"], true);
+
+    let withdraw = |code: &Value| {
+        operation(
+            &service,
+            WITHDRAW_CODE,
+            json!({ "schemaVersion": 1, "deviceId": code["deviceId"] }),
+        )
+    };
+    assert_eq!(withdraw(&code).await["withdrawal"], "redeemed");
+    let withdrawn = draw().await;
+    assert_eq!(withdraw(&withdrawn).await["withdrawal"], "withdrawn");
+    assert!(matches!(
+        Phone::redeeming(&withdrawn, "Late phone").await.err(),
+        Some(HelloError::Frame(FrameError::Closed))
+    ));
+    let revoked = draw().await;
+    let answer = operation(
+        &service,
+        REVOKE,
+        json!({ "schemaVersion": 1, "deviceId": revoked["deviceId"] }),
+    )
+    .await;
+    assert_eq!(answer["revoked"], true);
+    assert!(Phone::redeeming(&revoked, "Late phone").await.is_err());
+    assert_eq!(devices().await.len(), 1);
+    service.shutdown().await;
 }
 
 /// A backend that restarts while the app is closed still sends the sidebar
@@ -225,58 +257,25 @@ async fn a_restarted_backend_still_sends_the_kept_sidebar() {
     next.shutdown().await;
 }
 
-/// The team organizations are held by whichever backend holds the host
-/// lock: the first closes them before it lets the lock go, and the
-/// replacement opens them as it takes it.
+/// The backend that starts after a reboot registers its phones' hub again,
+/// also where macOS gave the volume another device number meanwhile.
 #[tokio::test]
-async fn a_replacement_holds_the_team_organizations_the_first_let_go() {
-    use dure_team::host::{FEATURES, Route};
-    use dure_team::memory::{NoKeys, PlainCursors};
-    use dure_team_sqlite::{Ports, StoreError, TeamStore};
-
+async fn phones_reach_the_hub_again_after_a_reboot_renumbers_the_volume() {
     let dure_home = tempfile::tempdir().unwrap();
-    let relay = relay();
-    let first = hosting(dure_home.path()).await;
-    turn_on(&first, &relay).await;
-    let created = operation(&first, team_ops::CREATE, create_request("c-harbor")).await;
-    let organization = created["organizationId"].as_str().unwrap();
-    let organization = dure_team::id::OrgId::new(organization).unwrap();
-    let directory = dure_home
-        .path()
-        .join("team/hosted")
-        .join(organization.as_str());
-    let try_open = || {
-        let ports = Ports {
-            stored: Box::new(|_| {}),
-            keys: Box::new(NoKeys),
-            cursors: Box::new(PlainCursors),
-            route: Route {
-                server_id: "test".to_string(),
-                relay: relay.clone(),
-            },
-            features: FEATURES,
-            test_keys: false,
-        };
-        TeamStore::open(&directory, organization.clone(), ports)
-    };
-    assert!(matches!(try_open().await, Err(StoreError::InUse)));
+    let service = hosting(dure_home.path()).await;
+    let before = turn_on(&service, &relay()).await;
+    service.shutdown().await;
+    let file = dure_home.path().join("phone-hub/hub-autostart.json");
+    let mut record: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    let device = record["home"]["device"].as_u64().unwrap();
+    record["home"]["device"] = json!(device.wrapping_add(1));
+    crate::private_record::write(&file, &record).unwrap();
 
-    let next = tokio::spawn({
-        let dure_home = dure_home.path().to_path_buf();
-        async move { hosting(&dure_home).await }
-    });
-    first.shutdown().await;
-    let next = tokio::time::timeout(Duration::from_secs(10), next)
-        .await
-        .expect("the replacement never got the host lock")
-        .unwrap();
-    assert!(
-        matches!(try_open().await, Err(StoreError::InUse)),
-        "the replacement does not hold the organization"
-    );
-
+    let next = hosting(dure_home.path()).await;
+    let after = wait_registered(&next).await;
+    assert_eq!(after["home"], "hosted");
+    assert_eq!(after["serverId"], before["serverId"]);
     next.shutdown().await;
-    try_open().await.unwrap().close().await.unwrap();
 }
 
 /// What Mina's app sends to found a team organization.
@@ -490,7 +489,11 @@ async fn a_push_service_that_fails_keeps_every_subscription() {
             "{failing:?}: {}",
             failed.code
         );
-        assert_eq!(push.take(), [alerted("aa", &failed_episode)], "{failing:?}");
+        // After a 403 the service is also asked whether it still takes the
+        // phone, and here it does.
+        let mut sent = push.take();
+        sent.retain(|sent| sent.event.is_some());
+        assert_eq!(sent, [alerted("aa", &failed_episode)], "{failing:?}");
         *answer.lock().unwrap() = Ok(202);
         operation(&service, ALERT, done(&next_episode)).await;
         assert_eq!(
@@ -1277,29 +1280,6 @@ async fn starting_over_ends_the_link_of_the_old_identity() {
     service.shutdown().await;
 }
 
-/// A backend that cannot host at first keeps trying: the app has nothing to
-/// attach to until it does.
-#[tokio::test]
-async fn a_backend_that_cannot_host_yet_tries_again() {
-    let dure_home = tempfile::tempdir().unwrap();
-    let in_the_way = dure_home.path().join("phone-hub.lock");
-    std::fs::create_dir(&in_the_way).unwrap();
-    let service = Arc::new(unhosted(dure_home.path(), PushService::new(None)));
-    let hosting = tokio::spawn({
-        let service = Arc::clone(&service);
-        async move { service.host_until_hosting(Weak::new()).await }
-    });
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert!(!hosting.is_finished());
-    std::fs::remove_dir(&in_the_way).unwrap();
-    tokio::time::timeout(Duration::from_secs(10), hosting)
-        .await
-        .expect("it gave up")
-        .unwrap();
-    operation(&service, STATUS, json!({ "schemaVersion": 1 })).await;
-    service.shutdown().await;
-}
-
 /// A screen that answers the change list, and says so.
 struct ChangeLists(std::sync::Mutex<mpsc::Sender<Value>>);
 
@@ -1389,7 +1369,7 @@ async fn the_phone_asks_the_owners_screen_what_only_it_answers() {
 #[tokio::test]
 async fn the_home_owner_founds_lists_freezes_and_deletes_a_team_organization() {
     let dure_home = tempfile::tempdir().unwrap();
-    let service = hosting(dure_home.path()).await;
+    let service = hosting_teams(dure_home.path()).await;
     let refused = service
         .dispatch(team_ops::CREATE, &create_request("c-early"))
         .await
@@ -1476,15 +1456,482 @@ async fn the_home_owner_founds_lists_freezes_and_deletes_a_team_organization() {
     service.shutdown().await;
 }
 
-/// A client offers to host a workspace only where its members can reach it:
-/// `team_host.v1` is listed where the team link may start, and only there.
-#[test]
-fn team_hosting_is_offered_only_where_the_team_link_may_start() {
-    assert!(!super::features_with(false).contains(&"team_host.v1"));
-    assert!(super::features_with(true).contains(&"team_host.v1"));
-    for operation in [team_ops::FREEZE, team_ops::UNFREEZE] {
-        assert!(super::OPERATIONS.contains(&operation), "{operation}");
+/// What a build that offers the switch to everyone would say, and one that
+/// only takes a maintainer's offer, as a macOS release does today.
+const OFFERED: Offers = Offers {
+    build: true,
+    trial: false,
+    chosen_at_first: false,
+};
+const TRIAL_ONLY: Offers = Offers {
+    build: false,
+    trial: true,
+    chosen_at_first: false,
+};
+
+async fn hosting_offering(dure_home: &Path, offers: Offers) -> PhoneHubService {
+    let service = unhosted(dure_home, PushService::new(None)).offering(offers);
+    service.host(Weak::new()).await.unwrap();
+    service
+}
+
+/// A hub whose person turned team chat on.
+async fn hosting_teams(dure_home: &Path) -> PhoneHubService {
+    let service = hosting_offering(dure_home, OFFERED).await;
+    switch(&service, true).await;
+    service
+}
+
+async fn switch(service: &PhoneHubService, on: bool) -> Value {
+    let body = json!({ "schemaVersion": 1, "on": on });
+    operation(service, TEAM_LINK_SET, body).await
+}
+
+async fn listed(service: &PhoneHubService) -> Value {
+    operation(service, STATUS, json!({ "schemaVersion": 1 })).await["features"].clone()
+}
+
+/// Puts `said` where the switch keeps its choice or a trial offer, readable
+/// by its owner alone as this backend writes it.
+fn say(dure_home: &Path, name: &str, said: &str) {
+    crate::private_record::write_bytes(&dure_home.join(name), said.as_bytes()).unwrap();
+}
+
+/// A yes of this version for `home`, with `more` fields, from before its
+/// volume got the device number it has now: a restart may change that.
+fn yes_for(home: &Path, version: u16, more: &str) -> String {
+    use std::os::unix::fs::MetadataExt as _;
+    let here = std::fs::metadata(home).unwrap();
+    format!(
+        r#"{{"team_switch_version":{version},"on":true,"home":{{"device":{},"inode":{}}}{more}}}"#,
+        here.dev().wrapping_add(1),
+        here.ino()
+    )
+}
+
+fn with_features(more: &[&str]) -> Value {
+    json!([&FEATURES[..], more].concat())
+}
+
+/// A build that offers nothing shows no switch and takes no "on", also where
+/// the person chose it under one that did.
+#[tokio::test]
+async fn where_team_chat_is_not_offered_nothing_turns_it_on() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let offered = hosting_offering(dure_home.path(), OFFERED).await;
+    switch(&offered, true).await;
+    offered.shutdown().await;
+
+    let service = hosting_offering(dure_home.path(), Offers::default()).await;
+    assert_eq!(listed(&service).await, with_features(&[]));
+    let on = json!({ "schemaVersion": 1, "on": true });
+    let refused = service.dispatch(TEAM_LINK_SET, &on).await.unwrap_err();
+    assert_eq!(refused.code, "team_link_not_offered");
+    let create = create_request("c-harbor");
+    let refused = service.dispatch(team_ops::CREATE, &create).await;
+    assert_eq!(refused.unwrap_err().code, "team_link_off");
+    // Off is never refused.
+    switch(&service, false).await;
+    service.shutdown().await;
+}
+
+/// The person's choice: off until made, kept for the next backend, and the
+/// team space listed only while it is on.
+#[tokio::test]
+async fn team_chat_is_off_until_the_person_turns_it_on_and_stays_as_chosen() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let service = hosting_offering(dure_home.path(), OFFERED).await;
+    let off = with_features(&["team_link_choice.v1"]);
+    let on = with_features(&["team_link_choice.v1", "team_link.v1", "team_host.v1"]);
+    assert_eq!(listed(&service).await, off);
+    assert_eq!(switch(&service, true).await["features"], on);
+    service.shutdown().await;
+
+    let next = hosting_offering(dure_home.path(), OFFERED).await;
+    assert_eq!(listed(&next).await, on);
+    assert_eq!(switch(&next, false).await["features"], off);
+    next.shutdown().await;
+
+    let last = hosting_offering(dure_home.path(), OFFERED).await;
+    assert_eq!(listed(&last).await, off);
+    last.shutdown().await;
+}
+
+/// Only a plain yes of this version, written for this very folder and
+/// readable by its owner alone, is on; over anything else the person can
+/// choose again.
+#[tokio::test]
+async fn a_choice_that_is_no_plain_yes_is_off_and_can_be_made_again() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let dure_home = tempfile::tempdir().unwrap();
+    let home = dure_home.path();
+    const CHOICE: &str = "phone-hub-team.json";
+    // Also where a debug run would start with it on.
+    let offers = Offers {
+        chosen_at_first: true,
+        ..OFFERED
+    };
+    let off = with_features(&["team_link_choice.v1"]);
+    let on = with_features(&["team_link_choice.v1", "team_link.v1", "team_host.v1"]);
+
+    say(home, CHOICE, &yes_for(home, 1, ""));
+    let service = hosting_offering(home, offers).await;
+    assert_eq!(listed(&service).await, on, "the plain yes itself");
+    service.shutdown().await;
+
+    let elsewhere = tempfile::tempdir().unwrap();
+    for said in [
+        String::new(),
+        "yes".to_string(),
+        yes_for(home, 2, ""),
+        yes_for(home, 1, r#","until":5"#),
+        r#"{"team_switch_version":1,"on":true}"#.to_string(),
+        yes_for(elsewhere.path(), 1, ""),
+    ] {
+        say(home, CHOICE, &said);
+        let service = hosting_offering(home, offers).await;
+        assert_eq!(listed(&service).await, off, "{said}");
+        assert_eq!(switch(&service, true).await["features"], on);
+        service.shutdown().await;
     }
+
+    // One another account could read or write says nothing.
+    say(home, CHOICE, &yes_for(home, 1, ""));
+    let open = std::fs::Permissions::from_mode(0o644);
+    std::fs::set_permissions(home.join(CHOICE), open).unwrap();
+    let service = hosting_offering(home, offers).await;
+    assert_eq!(listed(&service).await, off);
+    service.shutdown().await;
+}
+
+/// A Dure folder copied to another computer, or put back from a copy, carries
+/// neither the offer nor the choice: that computer was offered nothing, and
+/// turning its phone connection on starts no team link.
+#[tokio::test]
+async fn a_copied_folder_carries_neither_the_offer_nor_the_choice() {
+    let first = tempfile::tempdir().unwrap();
+    let endpoint = relay();
+    let service = hosting_offering(first.path(), TRIAL_ONLY).await;
+    let offer = json!({ "schemaVersion": 1, "offer": true });
+    operation(&service, TEAM_TRIAL, offer.clone()).await;
+    switch(&service, true).await;
+    turn_on(&service, &endpoint).await;
+    operation(&service, team_ops::CREATE, create_request("c-harbor")).await;
+    service.shutdown().await;
+
+    let copy = tempfile::tempdir().unwrap();
+    let copied = std::process::Command::new("cp")
+        .arg("-Rp")
+        .arg(format!("{}/.", first.path().display()))
+        .arg(copy.path())
+        .status()
+        .unwrap();
+    assert!(copied.success());
+    let service = hosting_offering(copy.path(), TRIAL_ONLY).await;
+    assert_eq!(listed(&service).await, with_features(&[]));
+    // "Turn on phone connection here?", which speaks only of phones.
+    turn_on(&service, &endpoint).await;
+    assert_eq!(listed(&service).await, with_features(&[]));
+    assert!(!team_link_runs(&service).await);
+    // Offered here, it is still this computer's person who chooses.
+    operation(&service, TEAM_TRIAL, offer).await;
+    assert_eq!(
+        listed(&service).await,
+        with_features(&["team_link_choice.v1"])
+    );
+    assert!(!team_link_runs(&service).await);
+    service.shutdown().await;
+}
+
+async fn team_link_runs(service: &PhoneHubService) -> bool {
+    let hosting = service.hosting.lock().await;
+    hosting.as_ref().unwrap().team_link.status().running
+}
+
+/// Turning it off, and taking the trial offer back, stop the link also where
+/// that can't be kept: the caller is told, since it may come back with the
+/// next backend. It is kept as soon as it can be: at the next request, and at
+/// the latest as this backend ends. Turning it on, or offering it, then
+/// changes nothing: what was on stays on.
+#[tokio::test]
+async fn what_cannot_be_kept_still_stops_the_team_link() {
+    let off = (
+        TEAM_LINK_SET,
+        json!({ "schemaVersion": 1, "on": false }),
+        with_features(&["team_link_choice.v1"]),
+    );
+    let withdrawn = (
+        TEAM_TRIAL,
+        json!({ "schemaVersion": 1, "offer": false }),
+        with_features(&[]),
+    );
+    for (asked_again, (name, body, features)) in [
+        (true, off.clone()),
+        (false, off),
+        (true, withdrawn.clone()),
+        (false, withdrawn),
+    ] {
+        let dure_home = tempfile::tempdir().unwrap();
+        let service = hosting_offering(dure_home.path(), TRIAL_ONLY).await;
+        let offer = json!({ "schemaVersion": 1, "offer": true });
+        operation(&service, TEAM_TRIAL, offer).await;
+        switch(&service, true).await;
+        turn_on(&service, &relay()).await;
+        operation(&service, team_ops::CREATE, create_request("c-harbor")).await;
+        assert!(team_link_runs(&service).await);
+
+        let mut again = body.clone();
+        again[if name == TEAM_LINK_SET { "on" } else { "offer" }] = json!(true);
+        let refused = read_only(dure_home.path(), service.dispatch(name, &again)).await;
+        assert_eq!(refused.unwrap_err().code, "team_switch_not_kept", "{name}");
+        assert!(team_link_runs(&service).await, "{name}");
+
+        let refused = read_only(dure_home.path(), service.dispatch(name, &body)).await;
+        assert_eq!(refused.unwrap_err().code, "team_switch_not_kept", "{name}");
+        assert!(!team_link_runs(&service).await, "{name}");
+        if asked_again {
+            assert_eq!(listed(&service).await, features);
+            assert!(!saved_on(&service, dure_home.path()).await, "{name}");
+        }
+        service.shutdown().await;
+        let next = hosting_offering(dure_home.path(), TRIAL_ONLY).await;
+        assert_eq!(listed(&next).await, features, "the next backend, {name}");
+        next.shutdown().await;
+    }
+
+    let dure_home = tempfile::tempdir().unwrap();
+    let service = hosting_offering(dure_home.path(), OFFERED).await;
+    let on = json!({ "schemaVersion": 1, "on": true });
+    let refused = read_only(dure_home.path(), service.dispatch(TEAM_LINK_SET, &on)).await;
+    assert_eq!(refused.unwrap_err().code, "team_switch_not_kept");
+    assert_eq!(
+        listed(&service).await,
+        with_features(&["team_link_choice.v1"])
+    );
+    service.shutdown().await;
+}
+
+/// A computer that restarts gives its backend no time to save anything, so an
+/// off that could not be saved is saved as soon as it can be, also while
+/// nobody asks the hub for anything.
+#[tokio::test]
+async fn an_off_that_could_not_be_saved_is_saved_by_itself() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let service = hosting_teams(dure_home.path()).await;
+    let off = json!({ "schemaVersion": 1, "on": false });
+    let refused = read_only(dure_home.path(), service.dispatch(TEAM_LINK_SET, &off)).await;
+    assert_eq!(refused.unwrap_err().code, "team_switch_not_kept");
+    assert!(saved_on(&service, dure_home.path()).await);
+    let saved = async {
+        while saved_on(&service, dure_home.path()).await {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    tokio::select! {
+        () = service.save_what_was_stopped(Duration::from_millis(5)) => unreachable!(),
+        saved = tokio::time::timeout(Duration::from_secs(10), saved) => saved.unwrap(),
+    }
+    service.shutdown().await;
+}
+
+/// The person's last word counts: an off that could not be saved is never
+/// saved over a later on, though that could not be saved either.
+#[tokio::test]
+async fn an_unsaved_off_is_never_saved_over_a_later_on() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let service = hosting_teams(dure_home.path()).await;
+    read_only(dure_home.path(), async {
+        for on in [false, true] {
+            let body = json!({ "schemaVersion": 1, "on": on });
+            let refused = service.dispatch(TEAM_LINK_SET, &body).await;
+            assert_eq!(refused.unwrap_err().code, "team_switch_not_kept");
+        }
+    })
+    .await;
+    let on = with_features(&["team_link_choice.v1", "team_link.v1", "team_host.v1"]);
+    assert_eq!(listed(&service).await, on);
+    assert!(saved_on(&service, dure_home.path()).await);
+    service.shutdown().await;
+}
+
+/// What the next backend would read, were this one to end without a word.
+async fn saved_on(service: &PhoneHubService, dure_home: &Path) -> bool {
+    let next = SwitchHome::new(dure_home.to_path_buf(), service.switch.offers);
+    let hosting = service.hosting.lock().await;
+    next.read(&hosting.as_ref().unwrap().lock).on()
+}
+
+/// Off, members find this computer offline, as when it sleeps, while its
+/// phones are not touched; on again, they reach it at the same address.
+#[tokio::test(flavor = "multi_thread")]
+async fn turning_team_chat_off_takes_only_the_team_link_from_the_relay() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let relay = relay();
+    let service = hosting_teams(dure_home.path()).await;
+    turn_on(&service, &relay).await;
+    let created = operation(&service, team_ops::CREATE, create_request("c-harbor")).await;
+    let teams = created["host"]["serverId"].as_str().unwrap().to_string();
+    let phones = operation(&service, STATUS, json!({ "schemaVersion": 1 })).await["serverId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let reached = |server: String| {
+        let relay = relay.clone();
+        async move {
+            tokio::task::spawn_blocking(move || {
+                dure_phone_hub::test_phone::through_relay(&relay, &server).map(|_| ())
+            })
+            .await
+            .unwrap()
+        }
+    };
+    let reachable = || async {
+        for _ in 0..200 {
+            if reached(teams.clone()).await.is_ok() {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        false
+    };
+    assert!(reachable().await, "members never reached the host");
+    // A phone and a member, each on the line as it is turned off.
+    let on_the_line = |server: String| {
+        let relay = relay.clone();
+        async move {
+            let dial = move || dure_phone_hub::test_phone::through_relay(&relay, &server);
+            tokio::task::spawn_blocking(dial).await.unwrap().unwrap()
+        }
+    };
+    let cut_off = |mut line: std::net::TcpStream| async move {
+        tokio::task::spawn_blocking(move || {
+            use std::io::Read as _;
+            line.set_read_timeout(Some(Duration::from_millis(500)))
+                .unwrap();
+            let waiting = [std::io::ErrorKind::WouldBlock, std::io::ErrorKind::TimedOut];
+            let read = line.read(&mut [0; 1]);
+            !matches!(read, Err(error) if waiting.contains(&error.kind()))
+        })
+        .await
+        .unwrap()
+    };
+    let (phone, member) = (
+        on_the_line(phones.clone()).await,
+        on_the_line(teams.clone()).await,
+    );
+
+    let gate = {
+        let hosting = service.hosting.lock().await;
+        Arc::clone(hosting.as_ref().unwrap().team_gate.as_ref().unwrap())
+    };
+    assert!(!gate.has_ended());
+
+    switch(&service, false).await;
+    // So an idle watch ends now, and not once its wait is up.
+    assert!(gate.has_ended());
+    let offline = reached(teams.clone()).await.unwrap_err();
+    assert!(offline.contains("Offline"), "{offline}");
+    assert!(cut_off(member).await, "a member stayed on the line");
+    assert!(!cut_off(phone).await, "a phone was cut off");
+    reached(phones).await.expect("the phones' link stays");
+
+    switch(&service, true).await;
+    assert!(reachable().await, "members never came back");
+    service.shutdown().await;
+}
+
+/// While it is off nothing is founded, sealed or unfrozen, and what is hosted
+/// can still be listed, frozen and deleted: an incident is never blocked
+/// (D0 6).
+#[tokio::test]
+async fn while_team_chat_is_off_only_what_takes_away_works() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let service = hosting_teams(dure_home.path()).await;
+    turn_on(&service, &relay()).await;
+    let created = operation(&service, team_ops::CREATE, create_request("c-harbor")).await;
+    let named = json!({ "schemaVersion": 1, "organizationId": created["organizationId"] });
+    switch(&service, false).await;
+
+    for (gives, body) in [
+        (team_ops::CREATE, create_request("c-other")),
+        (team_ops::SEAL, named.clone()),
+        (team_ops::UNFREEZE, named.clone()),
+    ] {
+        let refused = service.dispatch(gives, &body).await.unwrap_err();
+        assert_eq!(refused.code, "team_link_off", "{gives}");
+    }
+    let listed = || operation(&service, team_ops::LIST, json!({ "schemaVersion": 1 }));
+    assert_eq!(listed().await["organizations"].as_array().unwrap().len(), 1);
+    operation(&service, team_ops::FREEZE, named.clone()).await;
+    assert_eq!(listed().await["organizations"][0]["state"], "frozen");
+    operation(&service, team_ops::DELETE, named).await;
+    assert_eq!(listed().await["organizations"], json!([]));
+    service.shutdown().await;
+}
+
+/// A maintainer's offer lets this one computer choose, and chooses nothing.
+/// Taking it back turns the link off and keeps what was chosen.
+#[tokio::test]
+async fn a_trial_offer_lets_one_computer_choose_until_it_is_taken_back() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let service = hosting_offering(dure_home.path(), TRIAL_ONLY).await;
+    let trial = |offer: Option<bool>| {
+        let mut body = json!({ "schemaVersion": 1 });
+        if let Some(offer) = offer {
+            body["offer"] = json!(offer);
+        }
+        let service = &service;
+        async move { operation(service, TEAM_TRIAL, body).await }
+    };
+    let stands = |by: Value, chosen: bool, on: bool| json!({ "schemaVersion": 1, "offeredBy": by, "chosen": chosen, "on": on, "unsaved": false });
+
+    assert_eq!(trial(None).await, stands(Value::Null, false, false));
+    assert_eq!(listed(&service).await, with_features(&[]));
+
+    assert_eq!(
+        trial(Some(true)).await,
+        stands(json!("trial"), false, false)
+    );
+    assert_eq!(
+        listed(&service).await,
+        with_features(&["team_link_choice.v1"])
+    );
+    switch(&service, true).await;
+    assert_eq!(trial(None).await, stands(json!("trial"), true, true));
+
+    assert_eq!(trial(Some(false)).await, stands(Value::Null, true, false));
+    assert_eq!(listed(&service).await, with_features(&[]));
+    service.shutdown().await;
+}
+
+/// The offer is this build's to take: one that does not take any refuses it,
+/// and passes over a file that says yes. An offer that can't be read is none.
+#[tokio::test]
+async fn a_build_without_a_trial_takes_no_offer() {
+    let dure_home = tempfile::tempdir().unwrap();
+    const TRIAL: &str = "phone-hub-team-trial.json";
+    let yes = yes_for(dure_home.path(), 1, "");
+    say(dure_home.path(), TRIAL, &yes);
+    let service = hosting_offering(dure_home.path(), TRIAL_ONLY).await;
+    assert_eq!(
+        listed(&service).await,
+        with_features(&["team_link_choice.v1"]),
+        "the offer itself"
+    );
+    service.shutdown().await;
+
+    let service = hosting(dure_home.path()).await;
+    assert_eq!(listed(&service).await, with_features(&[]));
+    let offer = json!({ "schemaVersion": 1, "offer": true });
+    let refused = service.dispatch(TEAM_TRIAL, &offer).await.unwrap_err();
+    assert_eq!(refused.code, "team_trial_unavailable");
+    service.shutdown().await;
+
+    say(dure_home.path(), TRIAL, &yes_for(dure_home.path(), 2, ""));
+    let service = hosting_offering(dure_home.path(), TRIAL_ONLY).await;
+    assert_eq!(listed(&service).await, with_features(&[]));
+    service.shutdown().await;
 }
 
 /// An incident is answered with the hub off: the home owner freezes an
@@ -1493,7 +1940,7 @@ fn team_hosting_is_offered_only_where_the_team_link_may_start() {
 #[tokio::test]
 async fn the_home_owner_freezes_with_the_hub_off() {
     let dure_home = tempfile::tempdir().unwrap();
-    let service = hosting(dure_home.path()).await;
+    let service = hosting_teams(dure_home.path()).await;
     let relay = relay();
     turn_on(&service, &relay).await;
     let created = operation(&service, team_ops::CREATE, create_request("c-harbor")).await;

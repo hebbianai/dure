@@ -40,6 +40,8 @@ export interface ProviderConversationTranscriptV1 {
     text: string;
     /** What the person attached to their message; absent when nothing. */
     attachments?: ProviderTranscriptAttachmentV1[];
+    /** What the entry is when neither the person nor the agent said it. */
+    origin?: TranscriptEntryOriginV1;
   }>;
 }
 
@@ -79,6 +81,33 @@ export type NativeAgentTranscriptSourceResolution =
   | NativeAgentTranscriptSource
   | { kind: "remote" | "identity_unavailable" | "unsupported" };
 
+/** Dure's own prompt telling the agent to read its inbox, which the provider
+ * records as the user's message. */
+export interface InboxWakeOriginV1 {
+  kind: "inbox_wake";
+  /** The delivery the prompt names, which the backend finds its messages by. */
+  reference: string;
+  /** How many messages it stands for: one, or a digest's whole backlog. */
+  messages: number;
+}
+
+/** The summary the provider wrote when it compacted the conversation. */
+export interface ConversationSummaryOriginV1 {
+  kind: "conversation_summary";
+  /** When, as the provider recorded it; absent when it recorded no time. */
+  recordedAt?: string;
+  /** What had it do so: the person, with a command, or the provider itself.
+   * Absent when neither is known. */
+  trigger?: "manual" | "auto";
+  /** The command the person typed for it, with what they told it to keep;
+   * it is no entry of its own. */
+  command?: string;
+}
+
+export type TranscriptEntryOriginV1 =
+  | InboxWakeOriginV1
+  | ConversationSummaryOriginV1;
+
 export type AgentTranscriptEntryV1 =
   | {
       id: string;
@@ -88,6 +117,8 @@ export type AgentTranscriptEntryV1 =
       text: string;
       /** A provider transcript's references to what the person attached. */
       attachments?: ProviderTranscriptAttachmentV1[];
+      /** What the entry is when neither the person nor the agent said it. */
+      origin?: TranscriptEntryOriginV1;
       /** A person's message its agent received but has not taken up yet
        * (`waitingPrompts`); absent otherwise. */
       held?: true;
@@ -164,3 +195,8 @@ export function formatAgentTranscript(
   transcript: AgentTranscriptV1,
   options?: { json?: boolean },
 ): string;
+
+/** A command the person typed, when they told it more than its name. */
+export function commandWithInstructions(
+  command: string | undefined,
+): string | undefined;

@@ -25,6 +25,7 @@ import { fileMediaSource } from "@/lib/files/presentedMedia";
 import { useFileViewerPanelState } from "@/components/files/useFileViewerPanelState";
 import { completeFileReveal, useFileReveal } from "@/lib/files/fileReveal";
 import { PanelStatus } from "@/components/common/PanelStatus";
+import { SshFailure } from "@/components/ssh/SshRefusalNotice";
 import { Button } from "@/components/ui/button";
 import { IconButton } from "@/components/ui/icon-button";
 import { RefreshButton } from "@/components/ui/refresh-button";
@@ -146,21 +147,23 @@ export function FileViewerPanel(props: IDockviewPanelProps<FileViewerParams>) {
         ) : error ? (
           <PanelStatus>
             <FileWarning className="size-6" />
-            {/* 원문 오류("No such file... (os error 2)")를 그대로 던지지 않는다 —
-                터미널에 찍힌 경로를 클릭했을 때 가장 흔한 원인은 그 사이 파일이
-                지워진 것이다(QA 산출물은 검증 직후 정리하는 규칙). 사람이 다음
-                행동을 고를 수 있는 문장을 먼저 두고, 원문은 근거로 남긴다. */}
-            {/No such file|os error 2/i.test(error) ? (
-              <p className="max-w-md px-4 text-center">
-                {t("panels.fileViewer.fileGone")}
+            <SshFailure error={error} onRetry={() => void document.load(activePath)} className="px-4">
+              {/* 원문 오류("No such file... (os error 2)")를 그대로 던지지 않는다 —
+                  터미널에 찍힌 경로를 클릭했을 때 가장 흔한 원인은 그 사이 파일이
+                  지워진 것이다(QA 산출물은 검증 직후 정리하는 규칙). 사람이 다음
+                  행동을 고를 수 있는 문장을 먼저 두고, 원문은 근거로 남긴다. */}
+              {/No such file|os error 2/i.test(error) ? (
+                <p className="max-w-md px-4 text-center">
+                  {t("panels.fileViewer.fileGone")}
+                </p>
+              ) : null}
+              <p
+                className="max-w-md break-all px-4 text-center text-xs opacity-70"
+                data-selectable
+              >
+                {error}
               </p>
-            ) : null}
-            <p
-              className="max-w-md break-all px-4 text-center text-xs opacity-70"
-              data-selectable
-            >
-              {error}
-            </p>
+            </SshFailure>
           </PanelStatus>
         ) : loading || !file ? (
           <div className="p-4 text-sm text-muted-foreground">{t("common.loading")}</div>

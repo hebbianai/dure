@@ -126,6 +126,20 @@ pub struct ProviderRecoveryPolicyV1 {
 }
 
 impl ProviderRecoveryPolicyV1 {
+    /// Whether recovery may move Agents off `login` onto the listed
+    /// accounts: the list names the accounts that share Agents both ways,
+    /// and the provider's own login, which no list can name, shares them
+    /// too. An Agent on a registered account the list leaves out stays on
+    /// it unless a person turned recovery on for that Agent.
+    #[must_use]
+    pub fn shares(&self, login: &AgentExecutionProfileV1) -> bool {
+        matches!(login, AgentExecutionProfileV1::ProviderDefault)
+            || self
+                .accounts
+                .iter()
+                .any(|account| account.profile.is_login(login))
+    }
+
     /// Whether recovery may move an agent from `source` to `target`: both
     /// logins in one organization their provider reported, both on personal
     /// plans (one implicit group, since no company owns either), or both
@@ -439,5 +453,68 @@ mod tests {
         ] {
             assert!(put(invalid.clone()).validate().is_err(), "{invalid:?}");
         }
+    }
+
+    /// The list names the accounts that share Agents both ways: an Agent on
+    /// a listed account, by any ID registered for its login, or on the
+    /// provider's own login may move; one on a registered account the list
+    /// leaves out stays, unless a person chose otherwise (#1490).
+    #[test]
+    fn only_listed_accounts_and_the_providers_own_login_share_agents() {
+        use crate::{AgentRecoveryHoldV1, AgentRecoveryPinV1};
+        let mut listed = policy(Vec::new());
+        listed.accounts = vec![ProviderRecoveryAccountV1 {
+            profile: ProviderCredentialProfileV1 {
+                schema_version: 1,
+                provider_id: listed.provider_id.clone(),
+                reference_id: "listed".into(),
+                credential_generation: "generation-listed".into(),
+            },
+            name: "Work".into(),
+        }];
+        let alias = AgentExecutionProfileV1::CredentialReference {
+            reference_id: "listed-alias".into(),
+            credential_generation: Some("generation-listed".into()),
+        };
+        let default = AgentExecutionProfileV1::ProviderDefault;
+        let unlisted = login("unlisted");
+        for (source, shares) in [
+            (login("listed"), true),
+            (alias, true),
+            (default, true),
+            (unlisted.clone(), false),
+        ] {
+            assert_eq!(listed.shares(&source), shares, "{source:?}");
+        }
+        let pin = |pinned| AgentRecoveryPinV1 {
+            pinned,
+            chosen_at_ms: 1,
+        };
+        let kept = |pin: Option<&AgentRecoveryPinV1>, policy: Option<&ProviderRecoveryPolicyV1>| {
+            AgentRecoveryHoldV1::kept(pin, policy, &unlisted)
+        };
+        assert_eq!(
+            kept(None, Some(&listed)),
+            Some(AgentRecoveryHoldV1::Unlisted)
+        );
+        assert_eq!(kept(Some(&pin(false)), Some(&listed)), None);
+        assert_eq!(
+            kept(Some(&pin(true)), Some(&listed)),
+            Some(AgentRecoveryHoldV1::Pinned)
+        );
+        assert_eq!(kept(None, None), None, "no policy keeps nobody");
+        let switching_off = ProviderRecoveryPolicyV1 {
+            enabled: false,
+            ..listed.clone()
+        };
+        assert_eq!(
+            kept(None, Some(&switching_off)),
+            None,
+            "a policy that switches no account keeps nobody"
+        );
+        assert_eq!(
+            AgentRecoveryHoldV1::kept(None, Some(&listed), &login("listed")),
+            None
+        );
     }
 }

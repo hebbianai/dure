@@ -4,76 +4,44 @@
 #[allow(dead_code)]
 #[path = "../src/fixture_executable.rs"]
 mod fixture_executable;
-use fixture_executable::write_fixture_executable;
+#[path = "support/served_hub.rs"]
+mod served_hub;
 
 use std::fs;
-use std::io::{Read, Write};
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::UnixStream;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use serde_json::{Value, json};
+use serde_json::Value;
+use served_hub::descriptor;
 
-fn descriptor(root: &Path) -> Option<Value> {
-    serde_json::from_slice(&fs::read(root.join("backend/control-plane.json")).ok()?).ok()
-}
-
-fn start_hub(root: &Path, generation: Option<&str>, reason: &str) -> Child {
-    start_hub_with(root, generation, reason, false)
-}
-
-fn start_hub_with(
-    root: &Path,
-    generation: Option<&str>,
-    reason: &str,
-    ignore_hangup: bool,
-) -> Child {
-    let hmux = root.join("hmux");
-    let mut command = Command::new(env!("CARGO_BIN_EXE_dure-control-plane"));
-    command
-        .args(["serve", "--home"])
-        .arg(root)
-        .arg("--hmux-bin")
-        .arg(&hmux)
-        .arg("--hmux-runtime-bin")
-        .arg(&hmux)
-        .arg("--hmux-discovery-root")
-        .arg(root.join("hmux-discovery"))
-        .env("DURE_HUB_LAUNCH_REASON", reason)
-        .stdout(Stdio::null())
-        .stderr(Stdio::inherit());
+fn serve_command(root: &Path, generation: Option<&str>, reason: &str) -> Command {
+    let mut command = served_hub::serve_command(root);
+    command.env("DURE_HUB_LAUNCH_REASON", reason);
     if let Some(generation) = generation {
         command.args(["--expected-generation", generation]);
     }
-    if ignore_hangup {
-        unsafe {
-            command.pre_exec(|| {
-                if libc::signal(libc::SIGHUP, libc::SIG_IGN) == libc::SIG_ERR {
-                    return Err(std::io::Error::last_os_error());
-                }
-                Ok(())
-            });
-        }
+    command
+}
+
+fn start_hub(root: &Path, generation: Option<&str>, reason: &str) -> Child {
+    served_hub::start(root, &mut serve_command(root, generation, reason))
+}
+
+fn start_hub_ignoring_hangup(root: &Path, generation: Option<&str>, reason: &str) -> Child {
+    let mut command = serve_command(root, generation, reason);
+    unsafe {
+        command.pre_exec(|| {
+            if libc::signal(libc::SIGHUP, libc::SIG_IGN) == libc::SIG_ERR {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
     }
-    let mut child = command.spawn().unwrap();
-    let deadline = Instant::now() + Duration::from_secs(20);
-    loop {
-        if descriptor(root).is_some_and(|descriptor| descriptor["processId"] == child.id()) {
-            return child;
-        }
-        if let Some(status) = child.try_wait().unwrap() {
-            panic!("hub exited before it was ready: {status}");
-        }
-        assert!(
-            Instant::now() < deadline,
-            "hub did not publish its descriptor"
-        );
-        thread::sleep(Duration::from_millis(20));
-    }
+    served_hub::start(root, &mut command)
 }
 
 fn run_records(root: &Path) -> Vec<(PathBuf, Value)> {
@@ -109,48 +77,10 @@ fn kill(child: &Child, signal: libc::c_int) {
     assert_eq!(unsafe { libc::kill(child.id() as libc::pid_t, signal) }, 0);
 }
 
-fn request_shutdown(descriptor: &Value) {
-    let mut stream = UnixStream::connect(descriptor["socketPath"].as_str().unwrap()).unwrap();
-    let request = json!({
-        "schemaVersion": 1,
-        "apiVersion": "dure.backend-transport/v1",
-        "kind": "dure.backend.request",
-        "requestId": "hub-run-record-shutdown",
-        "operation": "backend.shutdown",
-        "expected": {
-            "backendId": descriptor["backendId"],
-            "generation": descriptor["generation"],
-            "protocol": {
-                "minimum": { "major": 1, "minor": 0 },
-                "maximum": { "major": 1, "minor": 0 }
-            },
-            "requiredCapabilities": []
-        },
-        "body": { "schemaVersion": 2, "mode": "stop" }
-    });
-    stream.write_all(format!("{request}\n").as_bytes()).unwrap();
-    let mut response = String::new();
-    stream.read_to_string(&mut response).unwrap();
-    let response: Value = serde_json::from_str(&response).unwrap();
-    assert_eq!(response["result"]["status"], "stopping", "{response}");
-}
-
 #[test]
 fn hub_runs_record_signal_unrecorded_and_shutdown_endings() {
-    let temporary = tempfile::Builder::new()
-        .prefix("dure-hub-runs-")
-        .tempdir_in("/tmp")
-        .unwrap();
-    fs::set_permissions(temporary.path(), fs::Permissions::from_mode(0o700)).unwrap();
-    let root = temporary.path();
-    write_fixture_executable(root.join("hmux"), b"#!/bin/sh\nexit 1\n");
-    // The managed runtime accepts only an owner-only discovery root.
-    fs::create_dir(root.join("hmux-discovery")).unwrap();
-    fs::set_permissions(
-        root.join("hmux-discovery"),
-        fs::Permissions::from_mode(0o700),
-    )
-    .unwrap();
+    let home = served_hub::home("dure-hub-runs-");
+    let root = home.path();
 
     // A first start records why it was launched and by whom.
     let mut first = start_hub(root, None, "first_start");
@@ -185,7 +115,7 @@ fn hub_runs_record_signal_unrecorded_and_shutdown_endings() {
     assert!(record_for(root, killed.id()).get("exit").is_none());
 
     // A signal the hub inherited as ignored stays ignored.
-    let mut successor = start_hub_with(root, Some(&generation), "restart_unreachable", true);
+    let mut successor = start_hub_ignoring_hangup(root, Some(&generation), "restart_unreachable");
     kill(&successor, libc::SIGHUP);
     thread::sleep(Duration::from_millis(300));
     assert!(
@@ -203,8 +133,7 @@ fn hub_runs_record_signal_unrecorded_and_shutdown_endings() {
     assert_eq!(record_for(root, first.id())["exit"]["cause"], "signal");
 
     // A requested shutdown is a clean ending.
-    request_shutdown(&descriptor(root).unwrap());
-    assert!(successor.wait().unwrap().success());
+    served_hub::stop(root, &mut successor);
     let stopped = record_for(root, successor.id());
     assert_eq!(stopped["exit"]["cause"], "shutdown", "{stopped}");
     assert!(stopped.get("lastPanic").is_none());

@@ -281,27 +281,42 @@
   font: 400 13px/18px var(--font-ui);
 }
 
-/* The agent's running background work: a count, and a row each when open. */
+/* The agent's running background work: a small chip with its counts, and a
+   row each when opened. A chip, not a bar the width of the field, so it never
+   reads as a second input above the composer. Open, it becomes the panel its
+   rows need. */
 .chat__background {
   flex: none;
-  margin: 0 12px 8px;
-  padding: 6px 10px;
-  border-radius: 12px;
+  align-self: flex-start;
+  max-width: calc(100% - 24px);
+  margin: 0 12px 4px;
+  border-radius: 9999px;
   background: var(--glass-chip);
   color: var(--muted-foreground);
   font: 400 12px/16px var(--font-ui);
 }
 
+.chat__background[open] {
+  align-self: stretch;
+  max-width: none;
+  padding-bottom: 6px;
+  border-radius: 12px;
+}
+
+/* As tall as the chat's other small presses (a queued message's Edit and
+   Cancel, Retry), so the chip is pressed where it is drawn. */
 .chat__background-summary {
   display: flex;
   align-items: center;
   gap: 8px;
+  min-height: 32px;
+  padding: 0 12px 0 8px;
   cursor: pointer;
   list-style: none;
 }
 
 .chat__background-chevron {
-  transition: transform 150ms ease;
+  transition: transform var(--motion-fast) ease;
 }
 
 .chat__background[open] .chat__background-chevron {
@@ -320,14 +335,14 @@
 }
 
 .chat__background-rows {
-  /* The open line takes at most about 40% of what the screen shows (the
-     keyboard's share left out): its own summary line, padding and this
-     margin are the 34px. More rows scroll here, so the conversation's
+  /* The open panel takes at most about 40% of what the screen shows (the
+     keyboard's share left out): its summary line, this margin and the
+     panel's foot are the 44px. More rows scroll here, so the conversation's
      latest line stays in view above it. */
-  max-height: calc(var(--app-viewport-height, 100dvh) * 0.4 - 34px);
+  max-height: calc(var(--app-viewport-height, 100dvh) * 0.4 - 44px);
   overflow-y: auto;
   margin: 6px 0 0;
-  padding: 0;
+  padding: 0 12px 0 8px;
   list-style: none;
   font-variant-numeric: tabular-nums;
 }
@@ -374,6 +389,7 @@
 .chat__background[hidden],
 .chat__attention[hidden],
 .chat__note[hidden],
+.chat__hint[hidden],
 .chat__status[hidden],
 .chat__older[hidden] {
   display: none;
@@ -395,21 +411,29 @@
   font: 500 13px/18px var(--font-ui);
 }
 
-.chat__note {
+/* The composer's two lines over the field, its text's start under the
+   placeholder's: feedback on the last send (`.chat__note`), or what happens
+   to a message sent now (`.chat__hint`), never both. */
+.chat__note,
+.chat__hint {
   flex: none;
-  margin: 0 16px 6px;
+  margin: 0 28px 4px;
   color: var(--muted-foreground);
+}
+
+.chat__note {
   font: 400 13px/18px var(--font-ui);
 }
 
+.chat__hint {
+  font: 400 12px/16px var(--font-ui);
+}
+
+/* No bar and no outline: the field stands on the chat's own surface, filled
+   like the terminal's pill, so the session's two tabs end the same way. */
 .chat__composer {
   flex: none;
-  display: flex;
-  align-items: flex-end;
-  gap: 8px;
   padding: 8px 12px calc(8px + env(safe-area-inset-bottom));
-  border-top: 1px solid var(--glass-hairline-soft);
-  background: var(--glass-shell);
 }
 
 /* The keys already cover the home indicator. */
@@ -417,16 +441,36 @@ html[data-keyboard="on"] .chat__composer {
   padding-bottom: 8px;
 }
 
+/* One field holds the text and, at its right end, the controls and Send.
+   They sit on its last line as it grows, under the thumb. */
+.chat__field {
+  display: flex;
+  align-items: flex-end;
+  gap: 4px;
+  min-width: 0;
+  padding-right: 6px;
+  border-radius: 22px;
+  background: var(--glass-tray-pill);
+  box-shadow: inset 0 1px 0 0 var(--glass-edge);
+  cursor: text;
+}
+
+.chat__field:focus-within {
+  box-shadow: inset 0 0 0 1px var(--glass-edge);
+}
+
 .chat__input {
   flex: 1;
   min-width: 0;
-  min-height: 40px;
-  max-height: 160px;
-  padding: 9px 14px;
+  /* One 20px line between 12px above and below: a 44px field, the
+     platform's tap floor. About six lines, then the text scrolls. */
+  min-height: 44px;
+  max-height: calc(6 * 20px + 24px);
+  margin: 0;
+  padding: 12px 4px 12px 16px;
   resize: none;
-  border: 1px solid var(--input);
-  border-radius: 20px;
-  background: var(--glass-pane);
+  border: 0;
+  background: none;
   color: var(--foreground);
   /* 16px keeps iOS from zooming the page when the field takes focus. */
   font: 400 16px/20px var(--font-ui);
@@ -434,40 +478,54 @@ html[data-keyboard="on"] .chat__composer {
 
 /* A placeholder never wraps into a line the one-row field would cut off. */
 .chat__input::placeholder {
+  color: var(--muted-foreground);
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
 
+/* The field shows focus; its text area has none of its own. */
 .chat__input:focus {
   outline: none;
-  border-color: var(--muted-foreground);
 }
 
+/* Strong only with something to send: an empty field's arrow is a quiet
+   mark, a filled one's the one solid thing in the composer. */
 .chat__send {
   flex: none;
   display: grid;
   place-items: center;
-  width: 40px;
-  height: 40px;
+  width: 32px;
+  height: 32px;
+  margin-bottom: 6px;
   padding: 0;
   border: 0;
   border-radius: 9999px;
   background: var(--primary);
   color: var(--primary-foreground);
+  -webkit-tap-highlight-color: transparent;
+  transition:
+    background-color var(--motion-fast) ease,
+    color var(--motion-fast) ease;
 }
 
 .chat__send:disabled {
-  opacity: 0.4;
+  background: none;
+  color: var(--muted-foreground);
 }
 
 .chat__pull {
   margin: -12px -16px 0;
 }
 
-/* The approval the agent waits on, answered here: what it asks, then the answers. */
+/* The approval the agent waits on: what it asks, then the answers that can be
+ * given here, or where it is answered. A long request scrolls together with
+ * its answers, so they come after its last line. */
 .chat__approval {
   flex: none;
+  max-height: 60%;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   margin: 0 12px 8px;
   padding: 10px 12px;
   border-radius: 12px;
@@ -478,7 +536,8 @@ html[data-keyboard="on"] .chat__composer {
 
 .chat__approval[hidden],
 .chat__approval-summary[hidden],
-.chat__approval-problem[hidden] {
+.chat__approval-problem[hidden],
+.chat__approval-elsewhere[hidden] {
   display: none;
 }
 
@@ -488,8 +547,6 @@ html[data-keyboard="on"] .chat__composer {
 }
 
 .chat__approval-summary {
-  max-height: 120px;
-  overflow: auto;
   margin: 6px 0 0;
   padding: 6px 8px;
   border-radius: 8px;
@@ -500,7 +557,8 @@ html[data-keyboard="on"] .chat__composer {
   overflow-wrap: anywhere;
 }
 
-.chat__approval-problem {
+.chat__approval-problem,
+.chat__approval-elsewhere {
   margin: 6px 0 0;
 }
 
@@ -528,6 +586,7 @@ html[data-keyboard="on"] .chat__composer {
 }
 
 .chat__approval-action--primary {
+  margin-right: 0;
   background: var(--primary);
   color: var(--primary-foreground);
 }

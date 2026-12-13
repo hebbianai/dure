@@ -2,8 +2,10 @@ import { backendReleaseCurrency, observeBackendRelease } from "./backend-release
 import { recordedManagedLocalProfile } from "./local-backend.mjs";
 import { readRecoveryWaits } from "./recovery-waits.mjs";
 import { asksBackendForAgents, readBackendProjection } from "./session-backend-projection.mjs";
+import { attachChatRuntimes } from "./session-chat-runtime.mjs";
 import { collectAliveSessionQuery, collectLiveFirstSessionQuery } from "./session-census.mjs";
-import { DEFAULT_SESSION_QUERY_DEADLINE_MS, namingProjection } from "./session-query.mjs";
+import { namingProjection } from "./session-naming.mjs";
+import { DEFAULT_SESSION_QUERY_DEADLINE_MS } from "./session-query.mjs";
 
 // What `dure ls` and `dure inspect` collect: the session census, plus what the
 // backend that owns a listing reports beside it, each read once for the whole
@@ -15,18 +17,28 @@ import { DEFAULT_SESSION_QUERY_DEADLINE_MS, namingProjection } from "./session-q
  * managed local backend as its catalog records it, so listing still never
  * starts a service. */
 export function sessionQueryCollector({ alive = false, backend = null, clientVersion }) {
-  const localProfile = backend ? null : recordedManagedLocalProfile();
-  const localBackend = localProfile && { profile: localProfile, transportOptions: {} };
+  const localBackend = backend ? null : recordedLocalBackend();
   return withBackendRelease(
     withRecoveryWaits(
       withBackendProjections(
-        alive ? collectAliveSessionQuery : collectLiveFirstSessionQuery,
+        withChatRuntimes(
+          alive ? collectAliveSessionQuery : collectLiveFirstSessionQuery,
+          { localBackend },
+        ),
         { localBackend },
       ),
       { localBackend },
     ),
     { clientVersion, localBackend },
   );
+}
+
+/** The managed local backend as this machine's catalog records it, or null:
+ * a Hmux listing of this machine reads its backend facts there, and never
+ * starts the service to do so. */
+export function recordedLocalBackend() {
+  const profile = recordedManagedLocalProfile();
+  return profile && { profile, transportOptions: {} };
 }
 
 /** Each row's Agents whose recovery continues them by itself after a usage
@@ -91,6 +103,33 @@ export function withBackendProjections(collect, {
     }
     return report.kind === "dure.sessions.show"
       ? { ...report, session: await attach(report.session) }
+      : report;
+  };
+}
+
+/** Each row a Chat runtime runs in says so (`chatRuntime`): its Agent, the
+ * account it runs on and what its conversation says it is doing (#1791). A
+ * listing through a backend carries it on each row; a Hmux listing of this
+ * machine asks the managed local backend once, after the census, within its
+ * deadline. */
+export function withChatRuntimes(collect, {
+  localBackend = null,
+  attach = attachChatRuntimes,
+} = {}) {
+  return async (query) => {
+    const report = await collect(query);
+    if (query.backend || !localBackend || report.source?.kind !== "local_hmux") return report;
+    const options = {
+      deadlineMs: query.deadlineMs,
+      probeBudgetMs: query.probeBudgetMs,
+      requestBackend: query.requestBackend,
+      signal: query.signal,
+    };
+    if (report.kind === "dure.sessions.list") {
+      return { ...report, sessions: await attach(report.sessions, localBackend, options) };
+    }
+    return report.kind === "dure.sessions.show"
+      ? { ...report, session: (await attach([report.session], localBackend, options))[0] }
       : report;
   };
 }

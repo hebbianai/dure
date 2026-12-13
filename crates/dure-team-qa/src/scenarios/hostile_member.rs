@@ -17,8 +17,7 @@ use dure_hub_protocol::hello::HubRequest;
 pub const SCENARIO: &str = "a hostile member";
 
 pub const TEAM_KINDS_SERVED: &str = "a member's team query is answered";
-pub const EXISTING_KINDS_REFUSED: &str =
-    "a member's credential on any kind but the team's gets the host's silence";
+pub const EXISTING_KINDS_CUT: &str = "a member's credential on any kind but the team's gets nothing, and no close_notify that a phone would delete its pairing on";
 pub const STRANGERS_SILENCED: &str =
     "a token that proves no member gets the host's silence, ended with close_notify";
 pub const OLD_TLS_SILENCED: &str = "a member's hello over TLS 1.2 gets the host's silence";
@@ -45,9 +44,10 @@ pub fn run(host: &dyn HostUnderTest) -> Report {
     report.check(TEAM_KINDS_SERVED, answered(&ask_hello(host, &member)));
 
     report.check(
-        EXISTING_KINDS_REFUSED,
-        // The credential is signed over the organization a team kind names,
-        // and another kind names none: nothing verifies (contract 3.2, 3.4).
+        EXISTING_KINDS_CUT,
+        // Nobody is judged here. A relay can bring a phone's dial to the team id,
+        // whose certificate the phone pins too, and a phone takes a close in
+        // order as this computer's word that it was removed.
         existing_kinds().iter().try_for_each(|request| {
             let transcript = team.call(
                 member.credential.as_ref(),
@@ -56,7 +56,11 @@ pub fn run(host: &dyn HostUnderTest) -> Report {
                 &[],
                 wait,
             );
-            silent(&transcript).map_err(|seen| format!("{request:?}: {seen}"))
+            if transcript.is_cut() {
+                Ok(())
+            } else {
+                Err(format!("{request:?}: {}", transcript.summary()))
+            }
         }),
     );
 

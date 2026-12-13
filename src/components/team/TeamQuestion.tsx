@@ -4,12 +4,13 @@ import { useTeamChannels } from "@/components/team/TeamChannelsContext";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { t } from "@/lib/i18n";
-import { principalNames } from "@/lib/team/principalLine";
+import { nameInWords, principalNames } from "@/lib/team/principalLine";
 import {
 	answerFitsResponse,
 	type DecisionAnswerProjection,
 } from "@/lib/interactions/interactionProjection";
 import {
+	type ConversationKey,
 	principalName,
 	type TeamMessage,
 	type TeamNotice,
@@ -17,6 +18,7 @@ import {
 } from "@/lib/team/teamModel";
 import { settle } from "@/lib/team/teamNotices";
 import { TeamInlineNotice } from "@/components/team/TeamNotice";
+import { usePlaceNotice } from "@/components/team/useChannelsSelection";
 import { cn } from "@/lib/utils";
 
 function mayAnswer(question: Question, viewer: string, members: readonly string[]) {
@@ -29,21 +31,24 @@ function mayAnswer(question: Question, viewer: string, members: readonly string[
  * choices, one click for a single choice; who may answer when the reader
  * may not; and, once answered, the answer and who gave it. An answer is
  * information for the agent, never a permission. */
-export function TeamQuestion({ message }: { message: TeamMessage }) {
+export function TeamQuestion({ conversation, message }: { conversation: ConversationKey; message: TeamMessage }) {
 	const { snapshot, actions } = useTeamChannels();
 	const question = message.question;
 	const [picked, setPicked] = useState<ReadonlySet<string>>(new Set());
 	const [text, setText] = useState("");
 	const [busy, setBusy] = useState(false);
 	const [notice, setNotice] = useState<TeamNotice>();
+	const closed = usePlaceNotice(conversation) === "closed";
 	if (!question) return null;
-	const members = snapshot.members.get(message.conversation) ?? [];
+	const members = snapshot.members.get(conversation) ?? [];
 	const allowed =
 		!question.answer && mayAnswer(question, snapshot.viewer, members);
+	// An answer goes to the same readers as a message written there.
+	const off = busy || closed;
 	const send = async (value: DecisionAnswerProjection) => {
 		setBusy(true);
 		const outcome = await settle(() =>
-			actions.answer(message.conversation, message.seq, value),
+			actions.answer(conversation, message.seq, value),
 		);
 		setBusy(false);
 		setNotice(outcome.notice);
@@ -54,7 +59,7 @@ export function TeamQuestion({ message }: { message: TeamMessage }) {
 		text.trim() !== "" && answerFitsResponse({ kind: "text", value: text }, response);
 	const chosen =
 		answer?.value.kind === "select" ? new Set(answer.value.optionIds) : picked;
-	const by = answer && principalName(snapshot.directory, answer.by);
+	const by = answer && nameInWords(principalName(snapshot.directory, answer.by));
 	const note = answer
 		? answer.value.kind === "text"
 			? t("team.question.answeredText", { name: by ?? "", answer: answer.value.value })
@@ -85,12 +90,12 @@ export function TeamQuestion({ message }: { message: TeamMessage }) {
 								size="xs"
 								variant="outline"
 								aria-pressed={on}
-								disabled={!allowed || busy}
+								disabled={!allowed || off}
 								title={option.descriptionMarkdown}
 								className={cn(
 									"max-w-full font-normal disabled:opacity-100",
 									on && "border-foreground/40 bg-glass-tint-selected text-foreground",
-									!on && !allowed && "text-muted-foreground",
+									!on && (!allowed || closed) && "text-muted-foreground",
 								)}
 								onClick={() => {
 									if (single) {
@@ -113,7 +118,7 @@ export function TeamQuestion({ message }: { message: TeamMessage }) {
 							type="button"
 							size="xs"
 							disabled={
-								busy ||
+								off ||
 								!answerFitsResponse({ kind: "select", optionIds: [...picked] }, response)
 							}
 							onClick={() => void send({ kind: "select", optionIds: [...picked] })}
@@ -127,7 +132,7 @@ export function TeamQuestion({ message }: { message: TeamMessage }) {
 					className="flex max-w-md gap-1.5"
 					onSubmit={(event) => {
 						event.preventDefault();
-						if (textFits) void send({ kind: "text", value: text });
+						if (textFits && !off) void send({ kind: "text", value: text });
 					}}
 				>
 					<Input
@@ -136,7 +141,7 @@ export function TeamQuestion({ message }: { message: TeamMessage }) {
 						aria-label={t("team.question.answerLabel")}
 						onChange={(event) => setText(event.target.value)}
 					/>
-					<Button type="submit" size="sm" disabled={busy || !textFits}>
+					<Button type="submit" size="sm" disabled={off || !textFits}>
 						{t("team.question.send")}
 					</Button>
 				</form>

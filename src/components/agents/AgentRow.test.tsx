@@ -5,8 +5,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { AgentRow, agentRecoveryText } from "@/components/agents/AgentRow";
 import { activityLabel } from "@/components/agents/StatusBits";
 import { agentRowModel } from "@/lib/agents/agentRowModel";
-import { continuationTimeLabel } from "@/lib/agents/chat/turnFailureReason";
 import { currentLang, t } from "@/lib/i18n";
+import { clockTimeLabel } from "@/lib/ui/clockTime";
 import { takeHeldDraftReview } from "@/lib/workspace/pane/paneHeldDraft";
 
 afterEach(cleanup);
@@ -158,7 +158,7 @@ describe("AgentRow", () => {
 
 	it("names the account a held agent waits for, and why, after its time", () => {
 		const atMs = Date.now() + 60 * 60_000;
-		const time = continuationTimeLabel(atMs, currentLang());
+		const time = clockTimeLabel(atMs, currentLang());
 		expect(
 			agentRecoveryText({
 				continuesAtMs: atMs,
@@ -168,6 +168,13 @@ describe("AgentRow", () => {
 		).toBe(
 			t("agents.row.heldOtherOrganization", { account: "Work", time }),
 		);
+		expect(
+			agentRecoveryText({
+				continuesAtMs: atMs,
+				heldReason: "unlisted",
+				heldAccount: "Work",
+			}),
+		).toBe(t("agents.row.heldUnlisted", { account: "Work", time }));
 		// The provider's own login, kept there by a person.
 		expect(
 			agentRecoveryText({ continuesAtMs: atMs, heldReason: "pinned" }),

@@ -51,8 +51,9 @@ pub use session_identity::{
 };
 pub use terminal_default_colors::{InvalidRgbColor, TerminalDefaultColors};
 pub use terminal_frames::{
-    AGENT_APPROVAL_REQUEST_MAX_SUMMARY_BYTES, AGENT_APPROVAL_REQUEST_MAX_TOOL_NAME_BYTES,
-    AGENT_STATE_REPORT_MAX_WORKING_TTL_MS, AgentApprovalChoice, AgentApprovalRequest,
+    AGENT_APPROVAL_REQUEST_MAX_DIALOG_NAME_BYTES, AGENT_APPROVAL_REQUEST_MAX_SUMMARY_BYTES,
+    AGENT_APPROVAL_REQUEST_MAX_TOOL_NAME_BYTES, AGENT_STATE_REPORT_MAX_WORKING_TTL_MS,
+    AgentApprovalChoice, AgentApprovalDialog, AgentApprovalDialogDrawing, AgentApprovalRequest,
     AgentIdentityProjection, AgentIdentitySource, AgentInputReason, AgentProvider,
     AgentRuntimeActivity, AgentRuntimeAttention, AgentRuntimeLifecycle,
     AgentRuntimeStateProjection, AgentRuntimeStateSource, AgentStartupGate, AgentStateReport,
@@ -197,6 +198,13 @@ pub const MANAGED_PROVIDER_SEMANTIC_QUIESCENT_STOP_CAPABILITY: &str =
 /// failure typed under `agent_state_report_turn_failure_v1`.
 pub const MANAGED_PROVIDER_SETTLED_ERROR_STOP_CAPABILITY: &str =
     "managed_provider_settled_error_stop_v1";
+/// Extends the quiescence-fenced stop to a turn that ended with nothing
+/// running and only prompts the provider scheduled to run later pending
+/// (`scheduled_only`), when the fence says its caller accepts ending the
+/// provider that holds them (`ends_scheduled_work`). Work that runs is never
+/// ended this way, and a fence without the flag is refused, as by older Hosts.
+pub const MANAGED_PROVIDER_SCHEDULED_WORK_STOP_CAPABILITY: &str =
+    "managed_provider_scheduled_work_stop_v1";
 /// Publishes current semantic idle age from the live Host's monotonic clock.
 /// Observer/backend restarts do not reset it; a replacement Host never inherits it.
 pub const SEMANTIC_IDLE_OBSERVATION_CAPABILITY: &str = "semantic_idle_observation_v1";

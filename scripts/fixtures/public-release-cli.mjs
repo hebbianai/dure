@@ -13,7 +13,7 @@ import {
 } from "../lib/release-candidate.mjs";
 
 // Jobs of a full public-repository.yml run. The frontend and script suites
-// run as matrix jobs whose names carry a shard or test-file suffix.
+// run as matrix jobs whose names carry a shard or test group suffix.
 export const PUBLIC_CI_JOB_NAMES = Object.freeze([
   "Select public checks",
   "Documentation checks",
@@ -21,9 +21,9 @@ export const PUBLIC_CI_JOB_NAMES = Object.freeze([
   "Frontend checks (shard 2)",
   "Frontend checks (shard 3)",
   "Script checks (vitest)",
-  "Script checks (node cli/lib/provider-launch-selection.test.mjs)",
-  "Script checks (deadline scripts/dure-cli-wait.test.mjs)",
-  "Script checks (process scripts/run-dev-app.test.mjs)",
+  "Script checks (frontend authority)",
+  "Script checks (launch and processes)",
+  "Script checks (deadlines)",
   "Mobile web checks",
   "Shared protocol (ubuntu-24.04)",
   "Hmux checks",
@@ -41,6 +41,7 @@ const save=()=>fs.writeFileSync(stateFile,JSON.stringify(state));
 const answer=value=>{save();console.log(JSON.stringify(value));};
 const fail=(status,message='fixture API refusal')=>{save();console.log(JSON.stringify({status:String(status),message}));console.error('HTTP '+status);process.exit(1);};
 fs.appendFileSync(process.env.RELEASE_TEST_CALLS,JSON.stringify(argv)+'\n');
+if(process.env.RELEASE_TAG_KEY)fs.appendFileSync(process.env.RELEASE_TEST_LEAKS,JSON.stringify(['gh',...argv.slice(0,2)])+'\n');
 const arg=name=>argv[argv.indexOf(name)+1];
 const timeout=key=>{if(!(state.flakyDownloads?.[key]>0))return;state.flakyDownloads[key]--;fs.writeFileSync(path.join(arg('--dir'),'partial-download'),'');save();console.error('read tcp 10.0.0.2:50000->140.82.112.6:443: read: operation timed out');process.exit(1);};
 const sha=bytes=>crypto.createHash('sha1').update('blob '+bytes.length+'\0').update(bytes).digest('hex');
@@ -56,6 +57,8 @@ const ciRuns=commit=>(state.ciRuns?.[commit]??[{}]).map((run,index)=>{
 });
 if(argv[0]==='api'){
   const route=argv[1];
+  // Exact answers a test sets for a route; a number is an HTTP refusal.
+  if(state.routes&&Object.hasOwn(state.routes,route)){const value=state.routes[route];if(typeof value==='number')fail(value);answer(value);process.exit(0);}
   if(route==='user'){
     answer({login:state.operator??'release-admin'});
   }else if(route.includes('/compare/')){
@@ -109,7 +112,9 @@ if(argv[0]==='api'){
 }else if(argv[0]==='run'&&argv[1]==='list'){
   if(arg('--workflow')!=='public-repository.yml')fail(404,'wrong workflow');
   const commit=arg('--commit');
-  answer(ciRuns(commit).map(run=>({databaseId:run.id,headSha:commit,event:run.event,headBranch:run.headBranch,status:'completed',conclusion:run.conclusion})));
+  // Like gh, only the fields that were asked for.
+  const fields=arg('--json').split(',');
+  answer(ciRuns(commit).map(run=>({databaseId:run.id,headSha:commit,event:run.event,headBranch:run.headBranch,status:'completed',conclusion:run.conclusion})).map(run=>Object.fromEntries(fields.map(field=>[field,run[field]]))));
 }else if(argv[0]==='run'&&argv[1]==='download'){
   timeout(arg('--name'));
   if(state.expiredArtifacts){save();console.error('no valid artifacts found to download');process.exit(1);}
@@ -175,7 +180,19 @@ else{
 
 const fakeGit = `#!/usr/bin/env node
 const cp=require('node:child_process');
-const argv=process.argv.slice(2).map(arg=>arg==='https://github.com/hebbianai/dure.git'?process.env.RELEASE_TEST_BARE:arg);
+const fs=require('node:fs');
+// Both of the repository's URLs reach the fixture's bare remote. A push records
+// which credential it carried, and whether the deploy key was on disk then.
+const remotes=['https://github.com/hebbianai/dure.git','git@github.com:hebbianai/dure.git'];
+const given=process.argv.slice(2);
+// Records any git child that received the tag deploy key in its environment.
+if(process.env.RELEASE_TAG_KEY)fs.appendFileSync(process.env.RELEASE_TEST_LEAKS,JSON.stringify(['git',...given.slice(0,2)])+'\\n');
+if(given.includes('push')&&process.env.RELEASE_TEST_PUSH_REFUSAL){process.stderr.write(process.env.RELEASE_TEST_PUSH_REFUSAL+'\\n');process.exit(1);}
+if(given.includes('push')&&process.env.RELEASE_TEST_PUSHES){
+  const identity=(process.env.GIT_SSH_COMMAND??'').match(/-i '([^']+)'/)?.[1]??null;
+  fs.appendFileSync(process.env.RELEASE_TEST_PUSHES,JSON.stringify({target:given.find(arg=>remotes.includes(arg))??null,identity,keyOnDisk:identity!==null&&fs.existsSync(identity),token:Boolean(process.env.GIT_CONFIG_VALUE_0)})+'\\n');
+}
+const argv=given.map(arg=>remotes.includes(arg)?process.env.RELEASE_TEST_BARE:arg);
 const result=cp.spawnSync('/usr/bin/git',argv,{env:process.env,stdio:'inherit'});
 process.exit(result.status??1);
 `;
@@ -247,25 +264,26 @@ export function createPublicReleaseFixture({ remoteVersion = true, linux = false
   git("clone", "--bare", repo, bare);
   git("remote", "add", "origin", bare);
   const candidate = path.join(root, "candidate");
+  const updateLocks = (directory, current, next) => {
+    for (const workspace of RELEASE_CARGO_WORKSPACES) {
+      const file = path.join(directory, workspace.lockPath);
+      fs.writeFileSync(
+        file,
+        replaceReleaseCargoLock(
+          fs.readFileSync(file, "utf8"),
+          workspace,
+          current,
+          next,
+        ),
+      );
+    }
+  };
   prepareReleaseCandidate({
     root: repo,
     baseSha: sourceSha,
     bumpKind: "patch",
     outputDirectory: candidate,
-    updateLocks(directory, current, next) {
-      for (const workspace of RELEASE_CARGO_WORKSPACES) {
-        const file = path.join(directory, workspace.lockPath);
-        fs.writeFileSync(
-          file,
-          replaceReleaseCargoLock(
-            fs.readFileSync(file, "utf8"),
-            workspace,
-            current,
-            next,
-          ),
-        );
-      }
-    },
+    updateLocks,
   });
   git("add", ".");
   git("-c", "commit.gpgsign=false", "commit", "-m", "release: v0.2.29");
@@ -376,6 +394,8 @@ export function createPublicReleaseFixture({ remoteVersion = true, linux = false
     PATH: `${bin}${path.delimiter}${env.PATH}`,
     RELEASE_TEST_STATE: statePath,
     RELEASE_TEST_CALLS: calls,
+    RELEASE_TEST_PUSHES: path.join(root, "pushes.jsonl"),
+    RELEASE_TEST_LEAKS: path.join(root, "leaks.jsonl"),
     RELEASE_TEST_CURL: path.join(root, "curl.jsonl"),
     RELEASE_TEST_BARE: bare,
     GITHUB_REPOSITORY: "hebbianai/dure",
@@ -413,6 +433,21 @@ export function createPublicReleaseFixture({ remoteVersion = true, linux = false
     env: childEnv,
     state,
     change,
+    // Another candidate of the same source, as the release's candidate job makes it
+    // when a published release is newer than the source's versions (#1598).
+    prepareCandidate(outputDirectory, publishedVersion) {
+      git("switch", "--detach", sourceSha);
+      const manifest = prepareReleaseCandidate({
+        root: repo,
+        baseSha: sourceSha,
+        bumpKind: "patch",
+        outputDirectory,
+        publishedVersion,
+        updateLocks,
+      });
+      git("reset", "--quiet", "--hard", sourceSha);
+      return manifest;
+    },
     calls: () =>
       fs
         .readFileSync(calls, "utf8")

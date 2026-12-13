@@ -85,9 +85,18 @@ mod tests {
         (root, command)
     }
 
+    /// Another process writes the file: a child that another test starts would
+    /// inherit it open from this one, and Linux does not run a file that is open
+    /// for writing (`ETXTBSY`).
     fn install(root: &std::path::Path, body: &str) {
         let git = root.join("git");
-        std::fs::write(&git, format!("#!/bin/sh\n{body}\n")).unwrap();
+        let written = std::process::Command::new("/bin/sh")
+            .args(["-c", r#"printf '%s\n' '#!/bin/sh' "$2" > "$1""#, "sh"])
+            .arg(&git)
+            .arg(body)
+            .status()
+            .unwrap();
+        assert!(written.success());
         std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o700)).unwrap();
     }
 
@@ -128,7 +137,12 @@ mod tests {
         let result = git_availability(Some(crate::ssh::SshOptions {
             host: "127.0.0.1".into(), port: Some(port), user: "fixture".into(),
             auth: Some("key".into()), key_path: Some("/no-fixture-key".into()),
-            secret_id: None, password: None, passphrase: None, host_key_fingerprints: vec![],
+            secret_id: None, password: None, passphrase: None,
+            // A pinned key, so the connection is dialled and meets the
+            // fixture rather than stopping at the known_hosts lookup.
+            host_key_fingerprints: vec!["SHA256:fixture-pin-that-no-server-offers".into()],
+            ssh_config_alias: None,
+            known_hosts_name: None,
         }));
         server.join().unwrap();
         assert!(matches!(result, GitAvailability::Unknown { .. }));

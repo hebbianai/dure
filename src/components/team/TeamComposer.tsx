@@ -1,12 +1,14 @@
 import { AtSign, Paperclip } from "lucide-react";
+import { TeamComposerClosed, TeamPlaceLine } from "@/components/team/TeamHostNotice";
 import { TeamUnsentPosts } from "@/components/team/TeamUnsent";
-import { useChannelsSelection } from "@/components/team/useChannelsSelection";
+import { useChannelsSelection, usePlaceNotice } from "@/components/team/useChannelsSelection";
 import { Button } from "@/components/ui/button";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ChatAlert } from "@/components/agents/chat/ChatAlert";
 import { ChatComposerAttachments } from "@/components/agents/chat/ChatAttachments";
 import { ChatComposerPalette } from "@/components/agents/chat/ChatComposerPalette";
 import {
+	CHAT_COMPOSER_INSET,
 	ChatComposerSendButton,
 	ChatComposerShell,
 } from "@/components/agents/chat/ChatComposerShell";
@@ -23,9 +25,9 @@ import {
 	matchMentionCandidates,
 	mentionQueryAt,
 } from "@/lib/team/mentionQuery";
-import { teamPrincipalLine } from "@/lib/team/principalLine";
+import { nameInWords, teamPrincipalLine } from "@/lib/team/principalLine";
 import {
-	type ConversationId,
+	type ConversationKey,
 	principalName,
 	type TeamNotice,
 	type TeamDraftFile,
@@ -45,7 +47,7 @@ export function TeamComposer({
 	threadRoot,
 	placeholder,
 }: {
-	conversation: ConversationId;
+	conversation: ConversationKey;
 	granted: readonly string[];
 	threadRoot?: number;
 	placeholder: string;
@@ -58,6 +60,7 @@ export function TeamComposer({
 	const [files, setFiles] = useState<TeamDraftFile[]>([]);
 	const [notice, setNotice] = useState<TeamNotice>();
 	const { organization } = useChannelsSelection();
+	const place = usePlaceNotice(conversation);
 	// The person's posts here the host has not answered yet.
 	const keptPosts = (snapshot.unsent?.get(conversation) ?? []).filter(
 		(kept) => kept.change === "post" && kept.thread === threadRoot,
@@ -74,6 +77,14 @@ export function TeamComposer({
 		inputRef.current.setSelectionRange(at, at);
 		setCaret(at);
 	});
+
+	// The button the person pressed is gone: they go on in the field.
+	const opened = useRef(false);
+	useLayoutEffect(() => {
+		if (place === "closed" || !opened.current) return;
+		opened.current = false;
+		inputRef.current?.focus();
+	}, [place]);
 
 	const candidates = useMemo(
 		() =>
@@ -128,12 +139,28 @@ export function TeamComposer({
 		);
 	}
 
+	// The same component as the composer, so a draft stays behind it.
+	if (place === "closed") {
+		return (
+			<div className={CHAT_COMPOSER_INSET}>
+				<TeamUnsentPosts conversation={conversation} kept={keptPosts} />
+				<TeamComposerClosed
+					onWriteAnyway={() => {
+						opened.current = true;
+						actions.writeAnyway(conversation);
+					}}
+				/>
+			</div>
+		);
+	}
+
 	return (
 		<ChatComposerShell
 			layout="start"
 			onSubmit={() => void submit()}
 			notices={
 				<>
+					{place === "told" && <TeamPlaceLine />}
 					<TeamUnsentPosts conversation={conversation} kept={keptPosts} />
 					{notice && (
 						<ChatAlert
@@ -168,7 +195,7 @@ export function TeamComposer({
 						>
 							{warnings.map((warning) => (
 								<li key={warning.agent} data-slot="team-draft-warning">
-									{t(warning.key, { agent: principalName(snapshot.directory, warning.agent) })}
+									{t(warning.key, { agent: nameInWords(principalName(snapshot.directory, warning.agent)) })}
 								</li>
 							))}
 						</ul>

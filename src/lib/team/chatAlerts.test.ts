@@ -35,7 +35,7 @@ const message = (
 	...extra,
 });
 
-type Listed = Omit<TeamListedConversation, "granted">;
+type Listed = Omit<TeamListedConversation, "granted" | "key">;
 
 const design: Listed = {
 	conversation: {

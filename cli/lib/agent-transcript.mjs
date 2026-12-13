@@ -475,6 +475,54 @@ function providerAttachments(value) {
   );
 }
 
+/** What a transcript entry is when neither the person nor the agent said it,
+ * by its origin's kind: how a printed transcript heads it (`heading`) and
+ * what it prints above the text (`lead`), and the origin as this client keeps
+ * it, or undefined when it is malformed (`read`). */
+const ENTRY_ORIGINS = new Map([
+  [
+    "inbox_wake",
+    {
+      heading: () => "Inbox wake",
+      read: ({ kind, reference, messages }) =>
+        token(reference) && Number.isSafeInteger(messages) && messages > 0
+          ? { kind, reference, messages }
+          : undefined,
+    },
+  ],
+  [
+    "conversation_summary",
+    {
+      heading: ({ trigger, command }) =>
+        `Conversation summary${
+          command ? ` (${command.trim().split(/\s/u, 1)[0]})` : trigger === "auto" ? " (automatic)" : ""
+        }`,
+      lead: ({ command }) => commandWithInstructions(command),
+      read: ({ kind, recordedAt, trigger, command }) => ({
+        kind,
+        ...(typeof recordedAt === "string" && Date.parse(recordedAt) > 0
+          ? { recordedAt }
+          : {}),
+        ...(trigger === "manual" || trigger === "auto" ? { trigger } : {}),
+        ...(typeof command === "string" && command ? { command } : {}),
+      }),
+    },
+  ],
+]);
+
+/** `command` when the person told it more than its name, which says it all
+ * otherwise. */
+export function commandWithInstructions(command) {
+  return /\S\s+\S/u.test(command ?? "") ? command.trim() : undefined;
+}
+
+/** The origin the reader names for an entry. The field is additive like the
+ * attachments, so an origin this client does not know leaves the message as
+ * it was. */
+function providerEntryOrigin(value) {
+  return record(value) ? ENTRY_ORIGINS.get(value.kind)?.read(value) : undefined;
+}
+
 /** Converts a provider-owned transcript into the shared model: a native CLI
  * transcript this module reads, or a page of a provider's history in the same
  * shape that the backend owning a Chat session read for it, as it does for a
@@ -516,6 +564,7 @@ export function agentTranscriptFromProvider({
       );
     }
     const attachments = providerAttachments(entry.attachments);
+    const origin = providerEntryOrigin(entry.origin);
     return {
       id: `provider:${index + 1}`,
       createdAtMs: index,
@@ -523,6 +572,7 @@ export function agentTranscriptFromProvider({
       role: entry.role === "user" ? "user" : "assistant",
       text: entry.text,
       ...(attachments.length > 0 ? { attachments } : {}),
+      ...(origin ? { origin } : {}),
     };
   });
   return transcriptResult(
@@ -642,12 +692,27 @@ function indentedJson(value) {
     .join("\n");
 }
 
+/** Whose message it is: the assistant's, the person's, or what an entry
+ * neither of them said is. */
+function messageAuthor(entry) {
+  return (
+    ENTRY_ORIGINS.get(entry.origin?.kind)?.heading(entry.origin) ??
+    (entry.role === "user" ? "User" : "Assistant")
+  );
+}
+
 function formatEntry(entry) {
   switch (entry.kind) {
     case "message":
-      return `## ${entry.role === "user" ? "User" : "Assistant"}${
-        entry.held ? " (queued: the agent has not taken it up yet)" : ""
-      }\n\n${entry.text}`;
+      return [
+        `## ${messageAuthor(entry)}${
+          entry.held ? " (queued: the agent has not taken it up yet)" : ""
+        }`,
+        ENTRY_ORIGINS.get(entry.origin?.kind)?.lead?.(entry.origin),
+        entry.text,
+      ]
+        .filter((part) => part !== undefined)
+        .join("\n\n");
     case "goal_continuation":
       return `## Goal continuation\n\n${entry.text}`;
     case "pending_answer":

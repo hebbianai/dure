@@ -1,0 +1,185 @@
+import { createHash, randomUUID } from "node:crypto";
+import { BackendTransportError, performBackendProfileRequest } from "./backend-transport.mjs";
+import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
+import { record } from "./contracts/wire-validation.mjs";
+
+// Input to a Chat agent through the backend that owns its conversation, for a
+// sender the app does not carry: a backend with no app, or an Agent the app
+// does not list. It follows the conversation's own rules, as the phone hub
+// does: a new turn while none runs, the running turn otherwise, and the
+// conversation's queue when its provider cannot take input mid-turn or has
+// exited (queued input makes the backend start it again). Only a receipt the
+// backend returns counts as delivered; a Chat runtime's terminal never does.
+
+const INSPECT = "agent_conversation.inspect";
+const INSPECT_INPUT = "agent_conversation.inspect_input";
+const READ = "agent_conversation.read";
+const READ_CAPABILITY = "agent_conversation.read.v7";
+const START_TURN = "agent_conversation.start_turn";
+const STEER_TURN = "agent_conversation.steer_turn";
+const ENQUEUE_TURN = "agent_conversation.enqueue_turn";
+const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
+
+/** Refusals after which the conversation queues the input instead: the
+ * provider has no mid-turn channel, or it exited and the backend starts it
+ * again for queued input. The backend did nothing before refusing. */
+const QUEUE_AFTER = new Set(["agent_conversation_steer_unsupported", "agent_conversation_runtime_unavailable"]);
+
+/** The backend's own refusals of a write: it did nothing, so the same send
+ * may be repeated. Any other failure of a write may have delivered it. */
+const REFUSALS = new Set([...QUEUE_AFTER, "agent_conversation_not_found", "agent_conversation_request_invalid",
+  "agent_conversation_provider_failed", "recovering", "backend_busy"]);
+
+export class ChatInputError extends Error {
+  constructor(code, message) {
+    super(message);
+    this.name = "ChatInputError";
+    this.code = code;
+  }
+}
+
+function remoteCode(error) {
+  return error instanceof BackendTransportError && error.code === "backend_transport_remote_error"
+    ? error.details?.code
+    : undefined;
+}
+
+/** The input's IDs, the same for every send with the same idempotency key, so
+ * a repeated send finds the first one instead of sending it again. A message
+ * the conversation queues because its provider would not take it now has IDs
+ * of its own: the refused attempt keeps the first ones. */
+function inputIds(idempotencyKey) {
+  const key = createHash("sha256").update(idempotencyKey).digest("hex").slice(0, 32);
+  return {
+    direct: { messageId: `dure-send-${key}`, turnId: `dure-send-turn-${key}` },
+    queued: { messageId: `dure-send-queued-${key}`, turnId: `dure-send-queued-turn-${key}` },
+  };
+}
+
+/** Whether the conversation queues the message instead: the provider has no
+ * mid-turn channel, now or when an earlier send with the same key tried, or
+ * it has exited. */
+function queuesInstead(outcome) {
+  return QUEUE_AFTER.has(outcome.refused) ||
+    (outcome.failed === true && outcome.providerReceipt?.errorCode === "steer_unsupported");
+}
+
+function validBinding(binding, agentId) {
+  return record(binding) && binding.schemaVersion === 1 && binding.agentId === agentId &&
+    isDureDomainIdV1(binding.interactionSessionId) && record(binding.runtime) &&
+    isDureDomainIdV1(binding.runtime.runtimeGeneration) && isDureDomainIdV1(binding.runtime.providerEpoch);
+}
+
+/** What the backend's receipt for one input says became of it. A turn the
+ * provider has not confirmed is not reported as sent. */
+function delivery(input, { messageId, turnId }) {
+  const receipt = input?.receipt;
+  if (receipt?.intent?.clientMessageId !== messageId) return { uncertain: true };
+  if (input.kind === "queued") {
+    return ["queued", "dispatched"].includes(receipt.state) ? { delivery: "queued" } : { uncertain: true };
+  }
+  if (receipt.state === "failed") return { failed: true, providerReceipt: receipt.providerReceipt };
+  if (receipt.state !== "accepted") return { uncertain: true };
+  return { delivery: receipt.intent.turnId === turnId ? "sent" : "steered" };
+}
+
+function providerFailure(providerReceipt) {
+  const code = typeof providerReceipt?.errorCode === "string" ? providerReceipt.errorCode : null;
+  const detail = typeof providerReceipt?.errorDetail === "string" ? providerReceipt.errorDetail : null;
+  return [code, detail].filter(Boolean).join(": ") || "no reason given";
+}
+
+/**
+ * Sends `text` as one submitted message to `agentId`'s conversation on
+ * `backend`. Returns the input as `dure send` reports it, with a
+ * `structured_chat` receipt whose delivery is sent, steered or queued.
+ * Throws only ChatInputError, when nothing was sent or the outcome is
+ * unknown; the message says which, and a send with the same idempotency key
+ * is never delivered twice.
+ */
+export async function sendChatInput({
+  agentId, text, idempotencyKey, backend, requestBackend = performBackendProfileRequest, now = Date.now,
+}) {
+  const call = async (operation, body, capability = operation) => (await requestBackend(backend.profile, {
+    requestId: randomUUID(), operation, requiredCapabilities: [capability], body,
+  }, { ...backend.transportOptions, maxResponseBytes: MAX_RESPONSE_BYTES })).result;
+  // Reads come before any write, so a failed one sent nothing.
+  const read = async (operation, body, capability) => {
+    try {
+      return await call(operation, body, capability);
+    } catch (error) {
+      throw new ChatInputError("chat_conversation_unreadable",
+        `Could not read the conversation of ${agentId} (${remoteCode(error) ?? error?.code ?? "request_failed"}). ` +
+        "Nothing was sent.");
+    }
+  };
+  const binding = (await read(INSPECT, { schemaVersion: 1, agentId }))?.binding;
+  if (!validBinding(binding, agentId)) {
+    throw new ChatInputError("chat_conversation_unavailable",
+      `${agentId} has no chat conversation on this backend. Nothing was sent.`);
+  }
+  const { interactionSessionId } = binding;
+  const ids = inputIds(idempotencyKey);
+  const input = (outcome) => {
+    if (outcome.refused !== undefined) {
+      throw new ChatInputError("chat_input_refused",
+        `The backend refused the message to ${agentId} (${outcome.refused}). Nothing was sent.`);
+    }
+    if (outcome.failed) {
+      throw new ChatInputError("chat_input_failed",
+        `${agentId} did not take the message (${providerFailure(outcome.providerReceipt)}).`);
+    }
+    if (outcome.uncertain) {
+      throw new ChatInputError("chat_input_uncertain",
+        `The backend has not confirmed that ${agentId} took the message; delivery is uncertain and was not retried. ` +
+        `Read it with dure transcript ${agentId} before sending again with --idempotency-key ${idempotencyKey}.`);
+    }
+    return {
+      agentId, sessionId: interactionSessionId, enter: true, byteLength: Buffer.byteLength(text, "utf8") + 1,
+      receipt: { kind: "structured_chat", delivery: outcome.delivery },
+    };
+  };
+
+  /** What became of an earlier send with the same key, or null. */
+  const earlier = async (messageIds) => {
+    const found = (await read(INSPECT_INPUT, {
+      schemaVersion: 1, interactionSessionId, clientMessageId: messageIds.messageId,
+    }))?.input;
+    return found ? delivery(found, messageIds) : null;
+  };
+  const queuedEarlier = await earlier(ids.queued);
+  if (queuedEarlier) return input(queuedEarlier);
+
+  const write = async (operation, turnId, messageIds, kind) => {
+    const intent = {
+      schemaVersion: 1, interactionSessionId, runtime: binding.runtime, turnId,
+      clientMessageId: messageIds.messageId, input: text, requestedAtMs: now(),
+    };
+    try {
+      return delivery({ kind, receipt: (await call(operation, intent))?.receipt }, messageIds);
+    } catch (error) {
+      const code = remoteCode(error);
+      if (REFUSALS.has(code)) return { refused: code };
+      throw new ChatInputError("chat_input_uncertain",
+        `Dure could not confirm the message to ${agentId} (${code ?? error?.code ?? "request_failed"}); ` +
+        `delivery is uncertain and was not retried. Read it with dure transcript ${agentId} before sending ` +
+        `again with --idempotency-key ${idempotencyKey}.`);
+    }
+  };
+  let outcome = await earlier(ids.direct);
+  if (!outcome) {
+    const tail = (await read(READ, {
+      schemaVersion: 1, interactionSessionId, direction: "tail", limit: 1,
+    }, READ_CAPABILITY))?.read;
+    if (tail?.type !== "page" || !record(tail.page)) {
+      throw new ChatInputError("chat_conversation_unavailable",
+        `The conversation of ${agentId} changed while it was read. Nothing was sent; send again.`);
+    }
+    const activeTurnId = tail.page.activeTurn?.turnId;
+    outcome = isDureDomainIdV1(activeTurnId)
+      ? await write(STEER_TURN, activeTurnId, ids.direct, "turn")
+      : await write(START_TURN, ids.direct.turnId, ids.direct, "turn");
+  }
+  if (queuesInstead(outcome)) outcome = await write(ENQUEUE_TURN, ids.queued.turnId, ids.queued, "queued");
+  return input(outcome);
+}

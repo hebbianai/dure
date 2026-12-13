@@ -480,11 +480,7 @@ export function recoverRemoteManagedAgentCleanupCompensations(): Promise<
 			if (!host) continue;
 			const hostSnapshot = JSON.stringify(host);
 			try {
-				const trust = await remoteHmuxKnownHostTrust(
-					host.id,
-					host.host,
-					host.port,
-				);
+				const trust = await remoteHmuxKnownHostTrust(host);
 				const latestHost = useStore
 					.getState()
 					.sshHosts.find((entry) => entry.id === hostId);

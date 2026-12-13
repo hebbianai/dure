@@ -350,20 +350,6 @@ export interface NetworkChoice {
 	tailnet: boolean;
 }
 
-/** 페어링이 시작됐고 QR을 그릴 수 있다. 프로세스는 폰을 기다리며 살아 있다. */
-export interface PairingStarted {
-	payload: string;
-	address: string;
-	port: number;
-	ttl_seconds: number;
-}
-
-/** 페어링이 끝났다. `detail`은 CLI가 남긴 문장 그대로다. */
-export interface PairingFinished {
-	ok: boolean;
-	detail: string;
-}
-
 /** QR 한 장. 그리는 것은 화면이 한다 — 크기와 여백을 테마가 정하게. */
 export interface QrMatrix {
 	size: number;
@@ -373,24 +359,6 @@ export interface QrMatrix {
 
 export const mobilePairingNetworks = () =>
 	invoke<NetworkChoice[]>("mobile_pairing_networks");
-
-export const mobilePairingStart = (
-	address: string,
-	port: number,
-	ttlSeconds: number,
-	inventory?: string,
-) =>
-	invoke<PairingStarted>("mobile_pairing_start", {
-		request: {
-			address,
-			port,
-			ttlSeconds,
-			inventory: inventory ?? null,
-			remoteOnly: false,
-		},
-	});
-
-export const mobilePairingStop = () => invoke<void>("mobile_pairing_stop");
 
 export const mobilePairingQr = (payload: string) =>
 	invoke<QrMatrix>("mobile_pairing_qr", { payload });
@@ -473,9 +441,6 @@ export interface RemoteLoginPosture {
 export const remoteLoginPosture = () =>
 	invoke<RemoteLoginPosture>("remote_login_posture");
 
-/** 시스템 설정의 공유 창을 연다. 앱이 켜 주지는 않는다. */
-export const openSharingSettings = () => invoke<void>("open_sharing_settings");
-
 // ── 폰 허브 ────────────────────────────────────────────────────────────
 //
 // SSH 페어링(위)과 다른 경로다. 이쪽은 앱이 직접 리스너를 띄우므로 사용자가
@@ -485,6 +450,9 @@ export const openSharingSettings = () => invoke<void>("open_sharing_settings");
 export interface PairedDevice {
 	device_id: string;
 	label: string;
+	/** Set on a phone that redeemed a one-time code: when, and whether it has
+	 *  connected since. */
+	redeemed?: { at_ms: number; connected: boolean };
 }
 
 export interface HubDeviceRevokeFailure {
@@ -508,26 +476,48 @@ export const hubDevices = () => invoke<PairedDevice[]>("hub_devices");
 export const hubDeviceRevoke = (deviceId: string, forgetUnreachable = false) =>
 	invoke<HubDeviceRevokeOutcome>("hub_device_revoke", { deviceId, forgetUnreachable });
 
+export interface CodeWithdrawal {
+	/** `redeemed`: a phone used the code, and it stays paired. */
+	outcome: "withdrawn" | "redeemed" | "gone";
+	/** Servers that may still hold a key from the code's SSH invite. The app
+	 *  keeps trying them; asking again does so now. */
+	failures: HubDeviceRevokeFailure[];
+}
+
+/** Take back the one-time code drawn for `deviceId`, unless a phone has used
+ *  it, with the server keys its SSH invite gave. */
+export const hubCodeWithdraw = (deviceId: string, forgetUnreachable = false) =>
+	invoke<CodeWithdrawal>("hub_code_withdraw", { deviceId, forgetUnreachable });
+
 export interface PairingOffer {
-	/** QR로 그릴 문자열. `dure-hub:3?o=…` */
+	/** QR로 그릴 문자열. `dure-hub:4?o=…`, or `dure-hub:3?o=…` for older phone
+	 *  apps. */
 	payload: string;
+	/** The phone's device. {@link hubDeviceRevoke} removes it, or takes back a
+	 *  one-time code nobody has redeemed. */
 	device_id: string;
+	/** How long a one-time code is good for, and null for the other kind. */
+	redeemable_for_ms: number | null;
 }
 
 /**
- * 기기를 하나 등록하고 그 기기 전용 QR 페이로드를 받는다.
+ * Draw the pairing code of one phone.
  *
- * 부를 때마다 **새 기기가 등록된다.** 폰 하나에 하나씩이고, 취소도 기기 단위다.
+ * A one-time code registers the phone that redeems it. Without `oneTime`, and
+ * on a backend that cannot draw one, the device is registered **on each
+ * call**, before any phone has the code.
  */
 export const hubPairingOffer = (
 	deviceLabel: string,
 	advertisedAddress: string,
 	relayEndpoint: string,
+	oneTime: boolean,
 ) =>
 	invoke<PairingOffer>("hub_pairing_offer", {
 		deviceLabel,
 		advertisedAddress,
 		relayEndpoint,
+		oneTime,
 	});
 
 /** Where this app's phone connection lives, as the host task last published it. */
@@ -706,6 +696,11 @@ export const setShellGlass = (radius: number, dark: boolean) =>
 /** macOS가 이 창을 깎는 모서리 반경(pt). macOS가 아니거나 알 수 없으면 null. */
 export const nativeWindowCornerRadius = () =>
 	invoke<number | null>("native_window_corner_radius");
+
+/** Whether this window's WebView draws a CSS backdrop blur; `CSS.supports`
+ *  is true in either case. Only a Linux page needs to ask. */
+export const webviewDrawsBackdropBlur = () =>
+	invoke<boolean>("webview_draws_backdrop_blur");
 
 /** macOS 신호등 중심을 창 위에서 `center`px, 왼쪽에서 `left`px 지점에 놓는다
  *  (각각 0 이하면 그 축은 손대지 않음). */

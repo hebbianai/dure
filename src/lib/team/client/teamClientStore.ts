@@ -5,6 +5,7 @@
 // It holds no React: a component subscribes to it.
 import type {
 	TeamAnswer,
+	TeamChecked,
 	TeamCommand,
 	TeamEvent,
 	TeamQuery,
@@ -12,16 +13,24 @@ import type {
 	TeamReply,
 	TeamWatched,
 } from "@/lib/team/client/contract";
+import { createMemberReads, MEMBERS_PAGE } from "@/lib/team/client/memberReads";
+import { inTurn, MAX_RETRY_MS, type Retries, retries, spread } from "@/lib/team/client/pacing";
+import { createPeopleReads } from "@/lib/team/client/peopleReads";
+import { type AskHost, UNREACHABLE, unread } from "@/lib/team/client/reads";
+import { closedPlaces, type FoundPlaceConflict } from "@/lib/team/client/placeConflicts";
 import { createReadMarks, documentVisibility, type PageVisibility } from "@/lib/team/client/readMarks";
 import type { TeamClient, TeamShownMessage } from "@/lib/team/client/teamClient";
 import {
+	noteChecked,
 	applyWatched,
 	emptyWorkspace,
+	type FollowUps,
 	followUps,
 	replayEvents,
 	threadKey,
 	withAnswer,
 	withMemoryReset,
+	withWritingAnyway,
 	withReadMark,
 	type WorkspaceState,
 } from "@/lib/team/client/workspaceState";
@@ -38,9 +47,6 @@ const PAGE = 50;
 /** How many conversations one list page asks for, and the most pages read. */
 const LIST_PAGE = 100;
 const LIST_PAGES = 64;
-/** How many members one read asks for: the most a host lists on a page
- * (`MAX_PAGE_ITEMS`). Past them the view says more follow. */
-const MEMBERS_PAGE = 50;
 /** How many pages of members past those held a search for someone to
  * write to reads in all, keeping none. */
 const MEMBERS_SEARCHED = 20;
@@ -56,27 +62,8 @@ const READS_AT_ONCE = 4;
 const BUSY_TRIES = 4;
 const BUSY_WAIT_MS = 150;
 /** A host too busy is waited for once where its wait is this short; past
- * it the re-read waits. No wait a host names is longer than an hour. */
+ * it the re-read waits. */
 const BRIEF_BUSY_MS = 5_000;
-const MAX_BUSY_MS = 3_600_000;
-
-/** Runs `reads` with at most `limit` under way at once, in order. */
-async function inTurn<T>(reads: readonly (() => Promise<T>)[], limit: number): Promise<T[]> {
-	const done: T[] = [];
-	let next = 0;
-	const reader = async () => {
-		while (next < reads.length) {
-			const at = next++;
-			done[at] = await reads[at]();
-		}
-	};
-	await Promise.all(Array.from({ length: Math.min(limit, reads.length) }, reader));
-	return done;
-}
-
-/** `ms`, and up to half again: two windows that wait alike do not meet
- * again, and neither tries sooner. */
-const spread = (ms: number) => ms * (1 + Math.random() / 2);
 
 /** How many recent events are kept to replay after a read: the core's own
  * bound on how far behind a watcher may be (`watch::MAX_BEHIND`). */
@@ -95,22 +82,29 @@ interface Watching {
 	 * log position stays with the device client), to replay over a read's
 	 * answer. */
 	recent: { at: number; event: TeamEvent }[];
-	/** How many events were received. */
+	/** What this app's check found on the batches lately received, numbered
+	 * with the events: an older read's answer does not take it back. */
+	found: { at: number; checked: TeamChecked }[];
+	/** How many events, batches with something found and resets there were. */
 	received: number;
+	/** When this app's record was last reset, counted with the events: what
+	 * was read before says nothing of the record kept since. */
+	reset: number;
 	/** Counts the gaps: a read asked before the latest gap has nothing to
 	 * replay over it, since what is shown is read again. */
 	epoch: number;
-	/** Roots whose reply count to read again, and whether the list is due. */
-	due: { roots: Map<string, { conversation: ConversationId; seq: number }>; list: boolean };
+	/** Roots whose reply count to read again, and whether the list and the
+	 * people are due. */
+	due: { roots: Map<string, { conversation: ConversationId; seq: number }>; list: boolean; people: boolean };
 	flushing: boolean;
-	/** A re-read after a gap is under way. */
-	rereading: boolean;
+	/** The whole re-read under way, with its waits, and whether something
+	 * since it last began (a gap, a reset) asks for another. */
+	rereading?: { tries: Retries; again: boolean };
 }
 
 /** How long to wait before reading again after a host that could not be
  * reached, doubling up to the longest. */
 const RETRY_MS = 1_000;
-const MAX_RETRY_MS = 30_000;
 
 /** One watch batch as the store applied it to a workspace. */
 export interface AppliedWatch {
@@ -126,8 +120,6 @@ export interface TeamClientState {
 	/** The device listed them: until then, none is known to be missing. */
 	read: boolean;
 }
-
-const UNREACHABLE: TeamRefused = { refused: { reason: "unavailable" } };
 
 export function createTeamClientStore(
 	client: TeamClient,
@@ -234,19 +226,26 @@ export function createTeamClientStore(
 			// gap, everything since that gap (all the watch keeps), so it
 			// never undoes what came since. The re-read the gap started
 			// follows it all the same.
-			const since = !watch
-				? []
-				: (watch.epoch === epoch ? watch.recent.filter((entry) => entry.at > at) : watch.recent).map(
-						(entry) => entry.event,
-					);
+			const later = <Entry extends { at: number }>(entries: readonly Entry[]) =>
+				watch?.epoch === epoch ? entries.filter((entry) => entry.at > at) : entries;
+			const since = watch ? later(watch.recent).map((entry) => entry.event) : [];
+			const found = watch ? later(watch.found).map((entry) => entry.checked) : [];
 			// The watch asked for the list when those events came; a read from
 			// before the gap asks for it only if it is the list.
 			const acrossGap = !!watch && watch.epoch !== epoch;
-			let due: ReturnType<typeof followUps> | undefined;
+			let due: FollowUps | undefined;
 			update(organization, (held) => {
-				const taken = withAnswer(held, answer, asked);
+				const noted = found.reduce(noteChecked, withAnswer(held, answer, asked));
+				// Of the record as it was before the person reset it.
+				const taken = watch && at < watch.reset ? { ...noted, memoryBroken: held.memoryBroken } : noted;
 				const owed = followUps(taken, since);
-				due = acrossGap && asked.read !== "conversations" ? { ...owed, conversations: false } : owed;
+				due = {
+					...owed,
+					conversations: owed.conversations && !(acrossGap && asked.read !== "conversations"),
+					// Asked for when the event came, and no older answer is
+					// taken over that one (`peopleReads`).
+					people: false,
+				};
 				// A place read here that the answer has not caught up with stays.
 				return marks
 					.shown(organization)
@@ -270,6 +269,16 @@ export function createTeamClientStore(
 		const mine = ++order.began;
 		const items: Extract<TeamAnswer, { answer: "conversations" }>["items"][number][] = [];
 		let memoryBroken = false;
+		const placeConflicts: FoundPlaceConflict[] = [];
+		const found = (): { checked?: TeamChecked } =>
+			memoryBroken || placeConflicts.length
+				? {
+						checked: {
+							...(memoryBroken ? { memoryBroken } : {}),
+							...(placeConflicts.length ? { placeConflicts } : {}),
+						},
+					}
+				: {};
 		let after: ConversationId | undefined;
 		for (let page = 0; page < LIST_PAGES; page += 1) {
 			const answer = await ask(organization, {
@@ -281,11 +290,12 @@ export function createTeamClientStore(
 				return answered(organization, answer, { read: "conversations", replace: true }, when);
 			items.push(...answer.items);
 			memoryBroken ||= answer.checked?.memoryBroken === true;
+			placeConflicts.push(...(answer.checked?.placeConflicts ?? []));
 			if (answer.next === undefined) {
 				const whole: TeamAnswer = {
 					answer: "conversations",
 					items,
-					...(memoryBroken ? { checked: { memoryBroken: true } } : {}),
+					...found(),
 				};
 				if (mine < order.applied) return whole;
 				order.applied = mine;
@@ -300,7 +310,7 @@ export function createTeamClientStore(
 		const partial: TeamAnswer = {
 			answer: "conversations",
 			items,
-			...(memoryBroken ? { checked: { memoryBroken: true } } : {}),
+			...found(),
 		};
 		if (mine < order.applied) return partial;
 		order.applied = mine;
@@ -315,8 +325,6 @@ export function createTeamClientStore(
 			},
 			{ read: "granted", conversation },
 		);
-	const readPeople = (organization: OrganizationId) =>
-		read(organization, { read: "people" }, { read: "people" });
 	const readTimeline = (organization: OrganizationId, conversation: ConversationId) =>
 		read(
 			organization,
@@ -329,12 +337,14 @@ export function createTeamClientStore(
 			{ read: "thread", conversation, root, range: "latest", limit: PAGE },
 			{ read: "thread", conversation, root, range: "latest" },
 		);
-	const readMembers = (organization: OrganizationId, conversation: ConversationId) =>
-		read(
-			organization,
-			{ read: "channel_members", conversation, limit: MEMBERS_PAGE },
-			{ read: "channel_members", conversation },
-		);
+	const askHost: AskHost = async (organization, query, asked) => {
+		const when = askedAt(organization);
+		return { answer: await ask(organization, query), take: (answer) => answered(organization, answer, asked, when) };
+	};
+	const members = createMemberReads(askHost, (organization, conversation) =>
+		state.workspaces.get(organization)?.moreMembers.get(conversation),
+	);
+	const people = createPeopleReads(askHost, retryMs);
 	/** Everything the workspace shows, read from the start: on joining it,
 	 * and after a watch gap. Not reached when the host could not be
 	 * reached, or was too busy, for some of it; then how long it asked to be
@@ -343,7 +353,7 @@ export function createTeamClientStore(
 		const first = await Promise.all([
 			readConversations(organization),
 			readUnsent(organization),
-			readPeople(organization),
+			people.read(organization),
 			read(
 				organization,
 				{
@@ -364,66 +374,72 @@ export function createTeamClientStore(
 					const [conversation, root] = key.split("\u0000");
 					return readThread(organization, conversation, Number(root));
 				}),
-				...[...(held?.members.keys() ?? [])].map((conversation) => () => readMembers(organization, conversation)),
+				// Also of one shown whose members could not be read so far.
+				...[...new Set([...view.conversations, ...(held?.members.keys() ?? [])])].map(
+					(conversation) => () => members.read(organization, conversation),
+				),
 				...[...(held?.listed.keys() ?? [])].map((conversation) => () => readGrants(organization, conversation)),
 			],
 			READS_AT_ONCE,
 		);
-		// Not reached, or too busy to read: read again later.
-		const unread = [...first, ...second].flatMap((answer) =>
-			typeof answer === "object" &&
-			answer !== null &&
-			"refused" in answer &&
-			[UNREACHABLE.refused.reason, "busy"].includes((answer as TeamRefused).refused.reason)
-				? [(answer as TeamRefused).refused]
-				: [],
-		);
-		// Read again no sooner than a busy host asked, and within the hour.
-		return unread.length === 0
-			? { reached: true, waitMs: 0 }
-			: {
-					reached: false,
-					waitMs: Math.min(MAX_BUSY_MS, Math.max(0, ...unread.map((notice) => notice.retryAfterMs ?? 0))),
-				};
+		const waiting = [...first, ...second].flatMap((answer) => (unread(answer) ? [answer.refused] : []));
+		return {
+			reached: waiting.length === 0,
+			waitMs: Math.max(0, ...waiting.map((notice) => notice.retryAfterMs ?? 0)),
+		};
 	};
 
-	/** Reads everything again after a gap until one whole read finishes with
-	 * the host reached and no new gap meanwhile; only then is the workspace
-	 * current again. */
-	const reread = async (organization: OrganizationId, watch: Watching, mine: number) => {
-		if (watch.rereading) return;
-		watch.rereading = true;
-		let wait = retryMs;
+	/** Reads everything again until one whole read finishes with the host
+	 * reached and nothing meanwhile asked for another; only then is the
+	 * workspace current again. After a whole read that missed some, `missed`
+	 * is how long the host asked to be left. */
+	const reread = async (organization: OrganizationId, watch: Watching, mine: number, missed?: number) => {
+		if (watch.rereading) {
+			// A gap or a reset: the host is there, so it is read at once.
+			watch.rereading.again = true;
+			watch.rereading.tries.wake();
+			return;
+		}
+		const tries = retries(retryMs);
+		const rereading = { tries, again: false };
+		watch.rereading = rereading;
 		// A watch stopped meanwhile (its workspace gone, or watched anew)
 		// reads no more.
 		const gone = () => mine !== generation || watch.stopped;
 		try {
+			if (missed !== undefined) await tries.wait(missed);
 			for (;;) {
 				if (gone()) return;
-				const epoch = watch.epoch;
+				rereading.again = false;
 				const { reached, waitMs } = await readAll(organization);
 				if (gone()) return;
-				if (reached && epoch === watch.epoch) {
+				if (reached && !rereading.again) {
 					update(organization, (current) => ({ ...current, stale: false }));
 					return;
 				}
-				if (!reached) {
-					// Spread below the hour, so it is never the same for two windows.
-					const pause = spread(Math.min(Math.max(wait, waitMs), MAX_BUSY_MS / 1.5));
-					await new Promise((resume) => setTimeout(resume, pause));
-					wait = Math.min(wait * 2, MAX_RETRY_MS);
-				}
+				if (!reached) await tries.wait(waitMs);
 			}
 		} finally {
-			watch.rereading = false;
+			watch.rereading = undefined;
 		}
+	};
+	/** The first whole read of a workspace. A watch that opens tells a gap,
+	 * and everything is read again; one another window runs already does not,
+	 * so what was missed here is read again without. */
+	const readFirst = async (organization: OrganizationId, mine: number) => {
+		const watch = watching.get(organization);
+		const epoch = watch?.epoch;
+		const { reached, waitMs } = await readAll(organization);
+		if (reached || !watch || watch.stopped || mine !== generation) return;
+		if (watch.epoch === epoch && !watch.rereading) void reread(organization, watch, mine, waitMs);
 	};
 
 	/** Notes the reads a batch of events left due, and asks for them. */
-	const enqueue = (organization: OrganizationId, due: ReturnType<typeof followUps>) => {
+	const enqueue = (organization: OrganizationId, due: FollowUps) => {
 		const watch = watching.get(organization);
-		if (!watch || (!due.conversations && due.roots.length === 0)) return;
+		if (!watch || (!due.conversations && !due.people && due.roots.length === 0)) return;
 		watch.due.list ||= due.conversations;
+		watch.due.people ||= due.people;
 		for (const root of due.roots) watch.due.roots.set(threadKey(root.conversation, root.seq), root);
 		flush(organization, watch);
 	};
@@ -434,9 +450,13 @@ export function createTeamClientStore(
 		watch.flushing = true;
 		queueMicrotask(() => {
 			watch.flushing = false;
-			const { roots, list } = watch.due;
-			watch.due = { roots: new Map(), list: false };
+			const { roots, list, people: changed } = watch.due;
+			watch.due = { roots: new Map(), list: false, people: false };
 			if (list) void readConversations(organization);
+			if (changed) {
+				const mine = generation;
+				void people.changed(organization, () => mine === generation && !watch.stopped);
+			}
 			for (const { conversation, seq } of roots.values()) {
 				void read(
 					organization,
@@ -455,11 +475,12 @@ export function createTeamClientStore(
 			stop: () => {},
 			stopped: false,
 			recent: [],
+			found: [],
 			received: 0,
+			reset: 0,
 			epoch: 0,
-			due: { roots: new Map(), list: false },
+			due: { roots: new Map(), list: false, people: false },
 			flushing: false,
-			rereading: false,
 		};
 		watching.set(organization, watch);
 		const unwatch = client.watch(organization, (watched) => {
@@ -473,12 +494,17 @@ export function createTeamClientStore(
 			if (watched.gap) {
 				watch.epoch += 1;
 				watch.recent = [];
+				watch.found = [];
 			}
 			const numbered = watched.events.map((event) => {
 				watch.received += 1;
 				return { at: watch.received, event };
 			});
 			watch.recent = [...watch.recent, ...numbered].slice(-RECENT);
+			if (watched.checked) {
+				watch.received += 1;
+				watch.found = [...watch.found, { at: watch.received, checked: watched.checked }].slice(-RECENT);
+			}
 			const before = state.workspaces.get(organization);
 			update(organization, (held) => applyWatched(held, watched));
 			const after = state.workspaces.get(organization);
@@ -567,7 +593,7 @@ export function createTeamClientStore(
 		show: (organization, conversation, seq) =>
 			update(organization, (held) => withReadMark(held, conversation, seq)),
 		// What shows read may not be: the list says again.
-		refused: (organization) => enqueue(organization, { conversations: true, roots: [] }),
+		refused: (organization) => enqueue(organization, { conversations: true, people: false, roots: [] }),
 		visibility: options.visibility ?? documentVisibility,
 		intervalMs: options.readMarkMs ?? READ_MARK_MS,
 		maxRetryMs: MAX_RETRY_MS,
@@ -588,7 +614,7 @@ export function createTeamClientStore(
 			};
 		},
 		/** Reads who is in the organization again. */
-		readPeople,
+		readPeople: people.read,
 		/** Reads every joined workspace and starts watching each. */
 		async start() {
 			running = true;
@@ -614,7 +640,7 @@ export function createTeamClientStore(
 			for (const workspace of joined) {
 				if (workspace.name === undefined) void named(workspace.id, mine);
 			}
-			await Promise.all(joined.map((workspace) => readAll(workspace.id)));
+			await Promise.all(joined.map((workspace) => readFirst(workspace.id, mine)));
 		},
 		stop() {
 			running = false;
@@ -645,6 +671,7 @@ export function createTeamClientStore(
 				watching.get(gone)?.stop();
 				watching.delete(gone);
 				shown.delete(gone);
+				members.forget(gone);
 			}
 			set({
 				workspaces: new Map(
@@ -667,7 +694,7 @@ export function createTeamClientStore(
 			const again =
 				organization && listed.has(organization) && !added.some((each) => each.id === organization)
 					? [
-							readPeople(organization),
+							people.read(organization),
 							read(
 								organization,
 								{
@@ -678,7 +705,7 @@ export function createTeamClientStore(
 							),
 						]
 					: [];
-			await Promise.all([...added.map((workspace) => readAll(workspace.id)), ...again]);
+			await Promise.all([...added.map((workspace) => readFirst(workspace.id, mine)), ...again]);
 		},
 		/** The view shows this conversation, or one of its threads: read it if
 		 * it has not been, and keep it current from then on. */
@@ -689,7 +716,7 @@ export function createTeamClientStore(
 				view.conversations.add(conversation);
 				const reads: Promise<unknown>[] = [];
 				if (!held?.timelines.has(conversation)) reads.push(readTimeline(organization, conversation));
-				if (!held?.members.has(conversation)) reads.push(readMembers(organization, conversation));
+				if (!held?.members.has(conversation)) reads.push(members.read(organization, conversation));
 				if (!held?.conversationGrants.has(conversation)) reads.push(readGrants(organization, conversation));
 				await Promise.all(reads);
 			} else {
@@ -697,6 +724,8 @@ export function createTeamClientStore(
 				if (!held?.threads.has(threadKey(conversation, root))) await readThread(organization, conversation, root);
 			}
 		},
+		/** Lists a page more of a conversation's members (`memberReads`). */
+		showMoreMembers: members.showMore,
 		/** Resets this app's record of what it checked in `organization`, which
 		 * does not hold. Once taken, everything shown is read again through
 		 * what this app checks. */
@@ -710,8 +739,32 @@ export function createTeamClientStore(
 			if ("refused" in reply) return { taken: false, notice: reply.refused };
 			update(organization, withMemoryReset);
 			const watch = watching.get(organization);
-			if (watch) void reread(organization, watch, generation);
+			if (watch) {
+				watch.received += 1;
+				watch.reset = watch.received;
+				void reread(organization, watch, generation);
+			}
 			return { taken: true };
+		},
+
+		/** The person writes in `conversation` though its host tells of it as
+		 * another place: this window's to remember, and no one else's. */
+		writeAnyway(organization: OrganizationId, conversation: ConversationId) {
+			update(organization, (held) => withWritingAnyway(held, conversation));
+		},
+
+		/** Whether a deletion of the person's message `message` would send an
+		 * edit kept for it first, into a conversation that is closed: asked of
+		 * the device, since another window may have made it. */
+		async sendsKeptEdit(organization: OrganizationId, conversation: ConversationId, message: string) {
+			const closed = () => {
+				const held = state.workspaces.get(organization);
+				return !!held && closedPlaces(held.placeConflicts, held.listed).includes(conversation);
+			};
+			if (!closed()) return false;
+			await readUnsent(organization);
+			const unsent = state.workspaces.get(organization)?.unsent ?? [];
+			return closed() && unsent.some((kept) => kept.change === "edit" && kept.message === message);
 		},
 
 		/** Sends the change kept for the person's message `message` again. */
@@ -726,11 +779,13 @@ export function createTeamClientStore(
 			return reply !== null && "refused" in reply ? { taken: false, notice: reply.refused } : { taken: true };
 		},
 		/** Sends every kept change again, in order, until one gets no answer:
-		 * the ones left say how many. */
+		 * the ones left say how many. Those of a closed conversation stay
+		 * until the person writes there anyway. */
 		async tryAllAgain(organization: OrganizationId): Promise<TeamOutcome> {
+			const held = state.workspaces.get(organization);
 			let again: Awaited<ReturnType<TeamClient["tryAllAgain"]>>;
 			try {
-				again = await client.tryAllAgain(organization);
+				again = await client.tryAllAgain(organization, held ? closedPlaces(held.placeConflicts, held.listed) : []);
 			} catch {
 				again = UNREACHABLE;
 			}
@@ -766,7 +821,7 @@ export function createTeamClientStore(
 					if (shares(conversation)) return conversation;
 					continue;
 				}
-				const answer = await readMembers(organization, conversation);
+				const answer = await members.read(organization, conversation);
 				if ("refused" in answer) {
 					if (whole(answer)) return known() ?? answer;
 					refused ??= answer;

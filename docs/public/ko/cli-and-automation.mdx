@@ -13,6 +13,8 @@ dure run --provider codex --worktree docs-review "코드와 README를 대조해 
 
 전용 worktree로 작업 파일을 분리합니다. 실행 호스트에 설치되고 로그인된 제공자를 선택하세요. `--project`나 `--path`를 생략하면 백엔드가 현재 작업 폴더를 해석합니다.
 
+`--account`를 생략하면 앱에서 선택한 제공자 계정을 사용합니다. 앱이 닫혀 있으면 앱에서 마지막으로 선택한 계정을, 선택한 적이 없으면 제공자의 기본 로그인을 사용합니다. 그 계정이 로그아웃되었거나 더 이상 사용할 수 없으면 계정 이름을 알려 주고 아무것도 시작하지 않습니다. 이때는 `--account`로 다른 계정을 고르거나 `--account default`로 제공자의 기본 로그인을 사용하세요.
+
 Dure의 pane으로 식별된 터미널 안에서 `--space`를 생략하면 현재 Space에 새 pane이 생깁니다. 해당 맥락이 없는 일반 터미널이나 CI에서는 화면 없이 실행됩니다. 화면 없이 실행되는 작업은 실행 호스트에 제공자의 채팅 런타임이 있으면 그 런타임을 사용하므로, 해당 호스트에 Dure 앱이 없어도 됩니다. 작업이 출력한 `agentId`로 `dure transcript <agent-id>`를 실행해 읽으세요. 같은 머신에서 연결된 앱이 작업을 넘겨받으면 터미널 세션으로 유지됩니다. 목적지를 지정하려면 연결된 Space의 정확한 이름이나 ID를 `--space`로 전달하세요.
 
 ## 추가 입력 전에 작업 확인
@@ -145,7 +147,7 @@ dure schedule runs daily-review
 
 SSH로 접속하는 다른 컴퓨터에서 에이전트를 실행하려면 그 컴퓨터에서 Dure 백엔드를 시작하고 내 컴퓨터에서 프로필로 고정하세요.
 
-1. 앱에서 그 컴퓨터를 [SSH 호스트로 추가](/ko/remote-and-ssh)하세요. 키 파일이나 SSH 에이전트로 인증해야 하며, 비밀번호로 인증하는 호스트는 백엔드가 될 수 없습니다. 앱이 그 호스트에 Hmux를 설치합니다.
+1. 앱에서 그 컴퓨터를 [SSH 호스트로 추가](/ko/remote-and-ssh)하세요. 키 파일이나 SSH 에이전트로 인증해야 하며, 비밀번호로 인증하는 호스트는 백엔드가 될 수 없습니다. 앱이 그 호스트에 Hmux를 설치합니다. 명령줄에서는 앱이 실행 중일 때 `dure client host add <ssh-config-alias>`(또는 `--hostname <host> --user <user>`)로 똑같이 추가할 수 있으며, 호스트 ID를 출력합니다.
 2. 그 호스트에서 백엔드를 시작하세요. Linux 호스트라면 아래 설명처럼 내 컴퓨터에서 `dure backend install <ID> --host <HOST>`를 실행하세요. 3단계도 함께 처리합니다. Mac이면 그곳에 Dure 앱을 설치하고 여세요. 다른 호스트나 `dure backend install`이 거부한 Linux 호스트에서는 내 CLI와 같은 소스로 그곳에서 Dure CLI를 빌드합니다. 내 컴퓨터에서 `dure version --json`을 실행해 `sourceRevision`을 확인하세요(없으면 릴리스 태그 `v<packageVersion>`을 쓰세요). 호스트에서 그 커밋으로 [개발 설치](https://github.com/hebbianai/dure/blob/main/CONTRIBUTING.md#development-installation)를 준비한 뒤 `pnpm dure:install`과 `dure backend activate`를 실행하세요.
 3. 내 컴퓨터에서 앱의 SSH 호스트 ID로 `dure profiles add <ID> --host <HOST>`를 실행하고 `dure profiles test <ID>`로 확인하세요.
 4. 그 백엔드에서 쓸 프로젝트마다 `dure projects register <project-id> --path <호스트의 절대 경로> --backend <ID>`로 등록하세요.
@@ -159,6 +161,8 @@ SSH 실행에는 설정된 백엔드 ID를 `--backend`로 전달하세요. 해�
 ## 백엔드 업데이트
 
 백엔드가 지금 쓰는 CLI보다 오래된 Dure 릴리스로 실행 중이면 `dure ls`와 `dure doctor`가 두 버전을 함께 알려 줍니다. 백엔드는 자기 호스트에서 따로 업데이트합니다. 그전까지는 그 백엔드를 쓰는 컴퓨터의 버전과 관계없이 오래된 릴리스대로 동작합니다.
+
+앱에서는 **Settings → Backends**가 SSH 백엔드마다 릴리스를 보여 주고, 최신인지, 업데이트가 있는지, 구버전인지, 연결할 수 없는지 알려 줍니다. 제목 표시줄의 **Backend outdated**는 백엔드에 이 앱이 쓰는 기능이나 앱에 필요한 수정이 없을 때만 나타나고, 누르면 그 페이지가 열립니다.
 
 1. 백엔드 호스트에서 Dure를 업데이트하세요. Mac에서는 [앱을 업데이트](/ko/install#기존-설치-업데이트)한 뒤 여세요. 앱은 시작할 때 그 호스트의 백엔드를 앱의 릴리스로 바꿉니다. 앱이 없는 Linux 호스트라면 새 Dure가 있는 컴퓨터에서 `dure backend install <ID> --host <HOST>`를 다시 실행하세요. 그 컴퓨터의 릴리스를 설치하고 활성화한 뒤 그 컴퓨터의 프로필도 새로 고치므로, 2단계는 다른 컴퓨터에서만 하면 됩니다. 앱이 없는 다른 호스트에서는 새 Dure CLI를 그곳에 설치한 다음, 그 호스트에서 `dure backend activate`를 실행하세요. CLI만 설치하면 실행 중인 백엔드는 이전 릴리스로 남습니다.
 2. SSH 프로필로 이 백엔드를 쓰는 다른 컴퓨터마다 같은 프로필 ID와 SSH 호스트로 `dure profiles add <ID> --host <HOST>`를 다시 실행하세요. 업데이트된 백엔드는 새 인스턴스라서, 업데이트 전에 추가한 프로필은 다시 추가할 때까지 거부됩니다.

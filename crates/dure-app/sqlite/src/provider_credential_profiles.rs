@@ -1,5 +1,7 @@
+use std::collections::HashMap;
+
 use dure_app::{
-    DomainStoreErrorV1, ProviderCredentialProfileDirectoryNameV1,
+    AgentExecutionProfileV1, DomainStoreErrorV1, ProviderCredentialProfileDirectoryNameV1,
     ProviderCredentialProfileRegistrationV1, ProviderCredentialProfileV1, ProviderIdV1,
 };
 use sqlx::{AssertSqlSafe, Row, SqliteConnection, SqlitePool};
@@ -303,6 +305,65 @@ pub(crate) async fn profile_for_launch_reference(
         ));
     }
     rows.into_iter().next().map(decode).transpose()
+}
+
+/// The login a stored execution profile names, with the credential generation
+/// its registered account has now. A terminal Agent's selection can carry the
+/// account ID alone, and the IDs of one login share only its generation, so
+/// what compares or records an Agent's login takes this, never the stored
+/// profile.
+pub(crate) struct RegisteredLogin(AgentExecutionProfileV1);
+
+impl RegisteredLogin {
+    /// For one Agent; a reader of many asks one `RegisteredAccounts`.
+    pub(crate) async fn read_on(
+        connection: &mut SqliteConnection,
+        provider_id: &ProviderIdV1,
+        stored: &AgentExecutionProfileV1,
+    ) -> Result<Self, DomainStoreErrorV1> {
+        Ok(RegisteredAccounts::read_on(connection, provider_id)
+            .await?
+            .login(stored))
+    }
+
+    pub(crate) fn profile(&self) -> &AgentExecutionProfileV1 {
+        &self.0
+    }
+}
+
+/// The credential generation of each account ID registered for a provider,
+/// read once for every login asked about.
+#[derive(Default)]
+pub(crate) struct RegisteredAccounts(HashMap<String, String>);
+
+impl RegisteredAccounts {
+    pub(crate) async fn read_on(
+        connection: &mut SqliteConnection,
+        provider_id: &ProviderIdV1,
+    ) -> Result<Self, DomainStoreErrorV1> {
+        let generations = sqlx::query_as::<_, (String, String)>(AssertSqlSafe(format!(
+            "SELECT reference_id, credential_generation FROM ({PROFILE_REFERENCES}) \
+             WHERE provider_id = ?1"
+        )))
+        .bind(provider_id.as_str())
+        .fetch_all(&mut *connection)
+        .await
+        .map_err(|error| map_sqlx("read_registered_accounts", error))?;
+        Ok(Self(generations.into_iter().collect()))
+    }
+
+    /// A generation `stored` names stays: its account may have another now.
+    pub(crate) fn login(&self, stored: &AgentExecutionProfileV1) -> RegisteredLogin {
+        let mut login = stored.clone();
+        if let AgentExecutionProfileV1::CredentialReference {
+            reference_id,
+            credential_generation: generation @ None,
+        } = &mut login
+        {
+            *generation = self.0.get(reference_id).cloned();
+        }
+        RegisteredLogin(login)
+    }
 }
 
 async fn profile_on(

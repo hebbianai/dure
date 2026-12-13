@@ -669,6 +669,9 @@ fn validate_agent_runtime_state_projection(
     {
         return Err(inconsistent("agent_runtime_state.background_work"));
     }
+    if projection.scheduled_only && !projection.background_work {
+        return Err(inconsistent("agent_runtime_state.scheduled_only"));
+    }
     if projection.approval_request.as_ref().is_some_and(|request| {
         projection.attention != AgentRuntimeAttention::ApprovalRequired || !request.is_valid()
     }) {
@@ -748,6 +751,11 @@ fn validate_agent_state_report(
             || frame.attention != AgentRuntimeAttention::None)
     {
         return Err(inconsistent("agent_state_report.background_work"));
+    }
+    if frame.scheduled_only
+        && (!frame.background_work || frame.activity != AgentRuntimeActivity::Waiting)
+    {
+        return Err(inconsistent("agent_state_report.scheduled_only"));
     }
     if frame.startup_gate.is_some()
         && (frame.identity_only
@@ -1980,6 +1988,7 @@ mod tests {
             turn_completed_count: 1,
             program_status: None,
             background_work: false,
+            scheduled_only: false,
             held_prompts: Some(crate::HeldAgentPromptsProjection {
                 count,
                 since_unix_ms: 1_000,
@@ -2079,6 +2088,7 @@ mod tests {
             turn_completed_count: 1,
             program_status: None,
             background_work: false,
+            scheduled_only: false,
             held_prompts: Some(crate::HeldAgentPromptsProjection {
                 count: 6,
                 since_unix_ms: 1_000,
@@ -2149,6 +2159,7 @@ mod tests {
             turn_completed_count: 0,
             program_status: None,
             background_work: false,
+            scheduled_only: false,
             held_prompts: None,
             turn_failure: None,
             startup_gate: None,
@@ -2178,6 +2189,9 @@ mod tests {
                     crate::AgentApprovalChoice::Approve,
                     crate::AgentApprovalChoice::Deny,
                 ],
+                whole: false,
+                dialog: None,
+                dialog_name: None,
             })),
             ..valid.clone()
         };
@@ -2312,6 +2326,7 @@ mod tests {
                 turn_completed_count: 1,
                 program_status: None,
                 background_work: false,
+                scheduled_only: false,
                 held_prompts: None,
                 turn_failure: None,
                 startup_gate: None,
@@ -2386,6 +2401,7 @@ mod tests {
             working_ttl_ms: None,
             expected_observation: None,
             background_work: false,
+            scheduled_only: false,
             startup_gate: None,
             conversation_identity: Some(crate::ProviderConversationIdentityReport {
                 provider_id: "claude".into(),
@@ -2449,6 +2465,7 @@ mod tests {
             conversation_identity: None,
             expected_observation: None,
             background_work: true,
+            scheduled_only: false,
             startup_gate: None,
             turn_failure: None,
             resolved_startup_gate: None,
@@ -2470,8 +2487,28 @@ mod tests {
                 })
             );
         }
+        // Only the end of a turn says that nothing but scheduled work is left.
+        for (activity, background_work, valid) in [
+            (AgentRuntimeActivity::Waiting, true, true),
+            (AgentRuntimeActivity::Working, true, false),
+            (AgentRuntimeActivity::Waiting, false, false),
+        ] {
+            let scheduled = crate::AgentStateReport {
+                activity,
+                background_work,
+                scheduled_only: true,
+                ..report.clone()
+            };
+            assert_eq!(
+                frame(FrameBody::AgentStateReport(scheduled))
+                    .validate(&FrameLimits::default())
+                    .is_ok(),
+                valid
+            );
+        }
         let plain = crate::AgentStateReport {
             background_work: false,
+            scheduled_only: false,
             ..report
         };
         assert!(
@@ -2495,6 +2532,7 @@ mod tests {
             turn_completed_count: 0,
             program_status: None,
             background_work: true,
+            scheduled_only: false,
             held_prompts: None,
             turn_failure: None,
             startup_gate: None,
@@ -2506,6 +2544,49 @@ mod tests {
                 .is_ok()
         );
         assert!(!busy.is_semantically_quiescent());
+        // Work that runs is never a boundary a stop may end; prompts that are
+        // only scheduled are, for a stop that accepts it.
+        assert!(!busy.is_settled_with_scheduled_work());
+        assert!(
+            serde_json::to_value(&busy)
+                .unwrap()
+                .get("scheduled_only")
+                .is_none()
+        );
+        let scheduled = AgentRuntimeStateProjection {
+            scheduled_only: true,
+            ..busy.clone()
+        };
+        assert!(scheduled.is_settled_with_scheduled_work());
+        assert!(!scheduled.is_semantically_quiescent());
+        assert!(
+            frame(FrameBody::AgentRuntimeState(scheduled.clone()))
+                .validate(&FrameLimits::default())
+                .is_ok()
+        );
+        for other in [
+            AgentRuntimeStateProjection {
+                attention: AgentRuntimeAttention::ApprovalRequired,
+                attention_id: Some("approval-1".into()),
+                ..scheduled.clone()
+            },
+            AgentRuntimeStateProjection {
+                source: AgentRuntimeStateSource::ControllerInput,
+                ..scheduled.clone()
+            },
+        ] {
+            assert!(!other.is_settled_with_scheduled_work());
+        }
+        assert_eq!(
+            frame(FrameBody::AgentRuntimeState(AgentRuntimeStateProjection {
+                background_work: false,
+                ..scheduled
+            }))
+            .validate(&FrameLimits::default()),
+            Err(FrameValidationError::Inconsistent {
+                field: "agent_runtime_state.scheduled_only",
+            })
+        );
         // Decoders that predate the field keep reading a working session.
         let encoded = serde_json::to_value(&busy).unwrap();
         assert_eq!(encoded["activity"], "working");
@@ -2522,6 +2603,7 @@ mod tests {
         );
         let plain = AgentRuntimeStateProjection {
             background_work: false,
+            scheduled_only: false,
             ..idle
         };
         assert!(
@@ -2553,6 +2635,7 @@ mod tests {
             conversation_identity: None,
             expected_observation: None,
             background_work: false,
+            scheduled_only: false,
             startup_gate: Some(AgentStartupGate::Login),
             turn_failure: None,
             resolved_startup_gate: None,
@@ -2615,6 +2698,7 @@ mod tests {
             conversation_identity: None,
             expected_observation: None,
             background_work: false,
+            scheduled_only: false,
             startup_gate: None,
             turn_failure: Some(AgentTurnFailure::RateLimit),
             resolved_startup_gate: None,
@@ -2661,6 +2745,7 @@ mod tests {
             },
             AgentStateReport {
                 background_work: true,
+                scheduled_only: false,
                 ..valid.clone()
             },
         ] {
@@ -2696,6 +2781,7 @@ mod tests {
             turn_completed_count: 0,
             program_status: None,
             background_work: false,
+            scheduled_only: false,
             held_prompts: None,
             turn_failure: Some(AgentTurnFailure::UsageLimit),
             startup_gate: None,
@@ -2784,6 +2870,7 @@ mod tests {
             conversation_identity: None,
             expected_observation: None,
             background_work: false,
+            scheduled_only: false,
             startup_gate: None,
             approval_request: None,
             turn_failure: None,
@@ -2859,6 +2946,7 @@ mod tests {
             turn_completed_count: 4,
             program_status: None,
             background_work: false,
+            scheduled_only: false,
             held_prompts: None,
             turn_failure: None,
             input_reason: None,
@@ -2946,6 +3034,7 @@ mod tests {
             turn_completed_count: 1,
             program_status: None,
             background_work: false,
+            scheduled_only: false,
             held_prompts: None,
             turn_failure: None,
             startup_gate: None,
@@ -3035,6 +3124,7 @@ mod tests {
             turn_completed_count: 1,
             program_status: None,
             background_work: false,
+            scheduled_only: false,
             held_prompts: Some(HeldAgentPromptsProjection {
                 count: 3,
                 since_unix_ms: 1_000,
@@ -3077,8 +3167,8 @@ mod tests {
     #[test]
     fn an_approval_request_rides_only_with_a_valid_pending_approval() {
         use crate::{
-            AgentApprovalChoice, AgentApprovalRequest, AgentRuntimeActivity, AgentRuntimeAttention,
-            AgentStateReport,
+            AgentApprovalChoice, AgentApprovalDialog, AgentApprovalDialogDrawing,
+            AgentApprovalRequest, AgentRuntimeActivity, AgentRuntimeAttention, AgentStateReport,
         };
 
         let request = AgentApprovalRequest {
@@ -3089,7 +3179,31 @@ mod tests {
                 AgentApprovalChoice::ApproveAlways,
                 AgentApprovalChoice::Deny,
             ],
+            whole: true,
+            dialog: Some(AgentApprovalDialog {
+                name: "approve Bash: cargo test --all".into(),
+                drawing: Some(Box::new(AgentApprovalDialogDrawing {
+                    titles: vec!["Bash command".into()],
+                    subjects: vec![],
+                    lines: vec!["cargo test".into(), "  --all".into()],
+                    more_lines: false,
+                    questions: vec!["Do you want to proceed?".into()],
+                    first_option: "1. Yes".into(),
+                    hint: "esc to cancel".into(),
+                    keys: vec!["1".into(), "Escape".into()],
+                })),
+            }),
+            dialog_name: Some("approve Bash: cargo test --all".into()),
         };
+        // A peer that predates the dialog and `whole` sends neither and ignores
+        // both, and one that cannot say the request is whole says nothing of it.
+        let older = serde_json::from_str::<AgentApprovalRequest>(
+            r#"{"tool_name":"Bash","choices":["approve","deny"],"later":1}"#,
+        )
+        .unwrap();
+        assert!(!older.whole);
+        assert!(!serde_json::to_string(&older).unwrap().contains("whole"));
+        assert_eq!((older.dialog, older.dialog_name), (None, None));
         let codec = FrameCodec::new(FrameLimits::default());
         let valid = AgentStateReport {
             approval_request: Some(request.clone()),
@@ -3105,6 +3219,7 @@ mod tests {
             conversation_identity: None,
             expected_observation: None,
             background_work: false,
+            scheduled_only: false,
             startup_gate: None,
             turn_failure: None,
             resolved_startup_gate: None,
@@ -3113,6 +3228,14 @@ mod tests {
         let encoded = codec.encode(&wire).unwrap();
         assert!(String::from_utf8_lossy(&encoded).contains(r#""approve_always""#));
         assert_eq!(codec.decode(&encoded).unwrap(), wire);
+        let mut undrawn = valid.clone();
+        let request_of = undrawn.approval_request.as_mut().unwrap();
+        request_of.dialog.as_mut().unwrap().drawing = None;
+        assert!(
+            frame(FrameBody::AgentStateReport(undrawn))
+                .validate(&FrameLimits::default())
+                .is_ok()
+        );
         // Diagnostics never print the command.
         assert!(!format!("{request:?}").contains("cargo test"));
 
@@ -3123,6 +3246,13 @@ mod tests {
                 approval_request: Some(request),
                 ..valid.clone()
             }
+        };
+        let invalid_dialog = |change: fn(&mut AgentApprovalDialogDrawing)| {
+            let mut report = valid.clone();
+            let request = report.approval_request.as_mut().unwrap();
+            let dialog = request.dialog.as_mut().unwrap();
+            change(dialog.drawing.as_mut().unwrap());
+            report
         };
         for invalid in [
             AgentStateReport {
@@ -3141,6 +3271,24 @@ mod tests {
             }),
             invalid_request(|request| request.choices = vec![AgentApprovalChoice::Approve]),
             invalid_request(|request| request.choices.push(AgentApprovalChoice::Deny)),
+            invalid_request(|request| request.dialog_name = Some(String::new())),
+            invalid_request(|request| request.dialog_name = Some("two\nlines".into())),
+            invalid_request(|request| {
+                request.dialog_name =
+                    Some("x".repeat(crate::AGENT_APPROVAL_REQUEST_MAX_DIALOG_NAME_BYTES + 1));
+            }),
+            invalid_request(|request| request.dialog.as_mut().unwrap().name.clear()),
+            invalid_dialog(|dialog| dialog.keys.clear()),
+            invalid_dialog(|dialog| dialog.titles.clear()),
+            invalid_dialog(|dialog| dialog.questions = vec![" ".into()]),
+            invalid_dialog(|dialog| dialog.first_option = "1.\nYes".into()),
+            invalid_dialog(|dialog| dialog.keys.push(String::new())),
+            invalid_dialog(|dialog| dialog.hint = "\u{1b}".into()),
+            // Nothing in it says what it asks.
+            invalid_dialog(|dialog| dialog.lines.clear()),
+            invalid_dialog(|dialog| dialog.lines = vec!["x".repeat(4097)]),
+            invalid_dialog(|dialog| dialog.lines = vec!["x".repeat(2048); 3]),
+            invalid_dialog(|dialog| dialog.lines = vec!["x".into(); 257]),
         ] {
             let result =
                 frame(FrameBody::AgentStateReport(invalid)).validate(&FrameLimits::default());
@@ -3178,6 +3326,7 @@ mod tests {
             conversation_identity: None,
             expected_observation: None,
             background_work: false,
+            scheduled_only: false,
             startup_gate: None,
             turn_failure: None,
             resolved_startup_gate: None,
@@ -3207,6 +3356,7 @@ mod tests {
                     output_sequence: 0,
                 }),
                 background_work: false,
+                scheduled_only: false,
                 ..valid.clone()
             },
         ] {
@@ -3289,6 +3439,7 @@ mod tests {
                         output_sequence: 0,
                     }),
                     background_work: false,
+                    scheduled_only: false,
                     ..valid.clone()
                 },
                 "agent_state_report.expected_observation.runtime_revision",
@@ -3308,6 +3459,7 @@ mod tests {
                         output_sequence: 0,
                     }),
                     background_work: false,
+                    scheduled_only: false,
                     ..valid.clone()
                 },
                 "agent_state_report.identity_only_expected_observation",
@@ -3326,6 +3478,7 @@ mod tests {
                         output_sequence: 0,
                     }),
                     background_work: false,
+                    scheduled_only: false,
                     ..valid.clone()
                 },
                 "agent_state_report.expected_observation_conversation_identity",

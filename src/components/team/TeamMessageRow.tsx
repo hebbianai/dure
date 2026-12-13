@@ -10,6 +10,7 @@ import {
 	Reactions,
 	ThreadLine,
 } from "@/components/team/TeamMessageParts";
+import { TeamName } from "@/components/team/TeamName";
 import { TeamInlineNotice } from "@/components/team/TeamNotice";
 import { TeamQuestion } from "@/components/team/TeamQuestion";
 import { TeamUnsentChangeLine } from "@/components/team/TeamUnsent";
@@ -18,9 +19,9 @@ import { InlineConfirmRow } from "@/components/ui/inline-confirm";
 import { t } from "@/lib/i18n";
 import { messageControls } from "@/lib/team/grantedControls";
 import { principalNames, teamPrincipalLine } from "@/lib/team/principalLine";
-import type { TeamMessage, TeamNotice, TeamOutcome } from "@/lib/team/teamModel";
+import type { ConversationKey, TeamMessage, TeamNotice, TeamOutcome } from "@/lib/team/teamModel";
 import { settle } from "@/lib/team/teamNotices";
-import { clockTime } from "@/lib/team/teamTime";
+import { clockTime } from "@/lib/ui/moment";
 import type { ThreadSummary } from "@/lib/team/timelineRows";
 import { ITALIC_CLASS } from "@/lib/ui/uprightItalic";
 import { cn } from "@/lib/utils";
@@ -67,6 +68,7 @@ function removedRow(rowRef: React.RefObject<HTMLElement | null>) {
  * the host refuses is said under the message, and a refused edit keeps its
  * text. One the host says was removed is a muted line in its place. */
 export function TeamMessageRow({
+	conversation,
 	message,
 	grouped,
 	thread,
@@ -74,6 +76,9 @@ export function TeamMessageRow({
 	inThread,
 	onOpenThread,
 }: {
+	/** The conversation shown: what the message says of its own is only an
+	 * id of its host's. */
+	conversation: ConversationKey;
 	message: TeamMessage;
 	grouped: boolean;
 	thread?: ThreadSummary;
@@ -99,10 +104,21 @@ export function TeamMessageRow({
 	modeNow.current = mode;
 	const author = directory.get(message.author);
 	const { organization, listed } = useChannelsSelection();
-	const place = listed.find((each) => each.conversation.id === message.conversation)?.conversation;
+	const here = listed.find((each) => each.key === conversation);
+	const place = here?.conversation;
+	const closed = here?.placeNotice === "closed";
+	// An edit or deletion of one's own message the host has not answered.
+	const unsentChange =
+		message.author === viewer
+			? snapshot.unsent
+					?.get(conversation)
+					?.find((kept) => kept.change !== "post" && kept.message === message.clientId)
+			: undefined;
 	const controls = messageControls(granted, message, viewer, inThread, {
 		channel: place?.kind === "channel",
 		organizationGranted: organization?.granted ?? [],
+		closed,
+		keptEdit: unsentChange?.change === "edit",
 	});
 	// The confirm names the author and the place as the system's prompt
 	// does, so an owner is asked about one message only once in words.
@@ -125,13 +141,6 @@ export function TeamMessageRow({
 		[message.mentions, directory],
 	);
 	const deleted = message.deletedAtMs !== undefined;
-	// An edit or deletion of one's own message the host has not answered.
-	const unsentChange =
-		message.author === viewer
-			? snapshot.unsent
-					?.get(message.conversation)
-					?.find((kept) => kept.change !== "post" && kept.message === message.clientId)
-			: undefined;
 	const line = author && teamPrincipalLine(snapshot, author);
 
 	useEffect(() => {
@@ -148,6 +157,16 @@ export function TeamMessageRow({
 		focusReturn.current = to;
 		setMode("read");
 	};
+	// What it asked to confirm is offered no more: the row is as it was.
+	const withdrawn = mode === "confirmDelete" && !controls.remove;
+	useEffect(() => {
+		if (!withdrawn) return;
+		// Its confirm had the focus, and took it along: the row has it now. A
+		// person who went on elsewhere is left there.
+		const { activeElement } = document;
+		if (!activeElement || activeElement === document.body) focusReturn.current = "row";
+		setMode("read");
+	}, [withdrawn]);
 	/** Sends one request and says what the host answered; true when taken. */
 	const request = async (send: () => Promise<TeamOutcome>) => {
 		setBusy(true);
@@ -156,7 +175,7 @@ export function TeamMessageRow({
 		setNotice(outcome.notice);
 		return outcome.taken;
 	};
-	const { conversation, seq } = message;
+	const { seq } = message;
 
 	if (message.shownAs === "removed") return removedRow(rowRef);
 	return (
@@ -175,7 +194,7 @@ export function TeamMessageRow({
 			{!grouped && (
 				<header className="col-start-2 flex h-6 min-w-0 items-baseline gap-1.5 pt-0.5">
 					<span className="truncate text-xs font-medium text-foreground">
-						{author?.name ?? message.author}
+						<TeamName name={author?.name} />
 					</span>
 					{line && <span className="shrink-0 truncate text-meta text-muted-foreground">{line}</span>}
 					{message.onBehalfOf && message.onBehalfOf.length > 0 && (
@@ -203,6 +222,7 @@ export function TeamMessageRow({
 					<EditBody
 						body={message.body}
 						busy={busy}
+						closed={closed}
 						onCancel={() => {
 							setNotice(undefined);
 							finish("edit");
@@ -222,8 +242,8 @@ export function TeamMessageRow({
 						className="max-w-[75ch]"
 					/>
 				)}
-				{!deleted && <TeamAttachments message={message} />}
-				{!deleted && message.question && <TeamQuestion message={message} />}
+				{!deleted && <TeamAttachments conversation={conversation} message={message} />}
+				{!deleted && message.question && <TeamQuestion conversation={conversation} message={message} />}
 				{!deleted && (
 					<Reactions
 						message={message}
@@ -236,7 +256,7 @@ export function TeamMessageRow({
 				)}
 				{thread && <ThreadLine thread={thread} onOpen={(opener) => onOpenThread(seq, opener)} />}
 				<NotDeliveredLines message={message} />
-				{mode === "confirmDelete" && (
+				{mode === "confirmDelete" && controls.remove && (
 					<InlineConfirmRow
 						question={t("team.message.deleteQuestion")}
 						confirmLabel={t("team.message.delete")}
@@ -250,7 +270,7 @@ export function TeamMessageRow({
 						}
 					/>
 				)}
-				{unsentChange && <TeamUnsentChangeLine conversation={message.conversation} kept={unsentChange} />}
+				{unsentChange && <TeamUnsentChangeLine conversation={conversation} kept={unsentChange} />}
 				{mode === "confirmTakeDown" && takeDownQuestion && (
 					<InlineConfirmRow
 						question={takeDownQuestion}

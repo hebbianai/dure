@@ -76,7 +76,7 @@ describe("useHubSidebarLayout — mobile presentation", () => {
 		useAgentAttention.setState({
 			recoveryWaits: {},
 			recoveryHeld: {},
-			recoveryPinned: {},
+			recoveryKept: {},
 			displayStates: {},
 			switchingAccount: {},
 		});
@@ -98,6 +98,17 @@ describe("useHubSidebarLayout — mobile presentation", () => {
 		expect(presentation()).toMatchObject({ pinned: true });
 		act(() => useStore.setState({ pinnedPanes: {} }));
 		expect(presentation()).toMatchObject({ pinned: false });
+	});
+
+	it("tells the phone an agent's last prompt is a message, not a path", () => {
+		useStore.setState({ sessionActivity: { [agent.sessionId]: { text: "Fix the retry" } } });
+		const send = vi.fn();
+		renderHook(() => useHubSidebarLayout(send));
+		expect(lastSent(send).placements["hmux-1"].presentation).toMatchObject({
+			detail: "Fix the retry",
+			detailSource: "activity",
+		});
+		useStore.setState({ sessionActivity: {} });
 	});
 
 	it("publishes changing Git observations without moving the session's placement", () => {
@@ -153,7 +164,7 @@ describe("useHubSidebarLayout — mobile presentation", () => {
 			terminalEpoch: "terminal-1", revision: "4", observedThroughOutputSeq: "9",
 			lifecycle: "running", activity: "waiting", attention: "approval_required",
 			attentionId: "attention-7", source: "provider_event",
-			approvalRequest: { toolName: "Bash", summary: "cargo test", choices: ["approve", "deny"] },
+			approvalRequest: { toolName: "Bash", summary: "cargo test", choices: ["approve", "deny"], dialogName: "approve Bash: cargo test" },
 		} as const;
 		useStore.setState({ sessionAgentRuntimeState: { [agent.sessionId]: waiting } });
 		const send = vi.fn();
@@ -161,7 +172,7 @@ describe("useHubSidebarLayout — mobile presentation", () => {
 		const approval = () => lastSent(send).placements["hmux-1"].presentation?.approval;
 		expect(approval()).toEqual({
 			attentionId: "attention-7",
-			request: { toolName: "Bash", summary: "cargo test", choices: ["approve", "deny"] },
+			request: { toolName: "Bash", summary: "cargo test", choices: ["approve", "deny"], dialogName: "approve Bash: cargo test" },
 		});
 		act(() => useStore.setState({
 			sessionAgentRuntimeState: {
@@ -293,7 +304,7 @@ describe("useHubSidebarLayout — mobile presentation", () => {
 				signedOutSwitches: {},
 				unknown: {},
 				held: { [agent.id]: "pinned" },
-				pinned: { [agent.id]: true },
+				kept: { [agent.id]: true },
 			}),
 		);
 		expect(presentation("hmux-1")).toMatchObject({
@@ -320,7 +331,7 @@ describe("useHubSidebarLayout — mobile presentation", () => {
 				waits: {},
 				signedOutSwitches: {},
 				unknown: {},
-				pinned: { [agent.id]: false },
+				kept: { [agent.id]: false },
 			}),
 		);
 		expect(presentation("hmux-1")?.agentSettings).toEqual([

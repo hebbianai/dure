@@ -6,16 +6,18 @@
 //! shape `isFullDesktopWindowLabel` reads in the frontend). Capabilities grant
 //! commands by label pattern, and a page that may create windows can give one
 //! any label, `main` included once main is closed, so a command meant only for
-//! full windows checks [`FullWindows::admits`] as well.
+//! full windows is in [`FULL_WINDOW_COMMANDS`], or asks [`caller`] itself.
 
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use tauri::ipc::Invoke;
 use tauri::utils::config::{Config, WindowConfig};
 use tauri::{
-    AppHandle, Manager, Runtime, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent,
+    AppHandle, Manager, Runtime, Url, Webview, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
+    WindowEvent,
 };
 
 /// Tauri's label for the window `tauri.conf.json` declares without one.
@@ -94,6 +96,121 @@ pub(crate) fn main_rebuilt_by<R: Runtime>(app: &AppHandle<R>, reopen: impl FnOnc
     reopen();
     if absent {
         main_opened(app);
+    }
+}
+
+/// The window whose page calls, when it is a full window Rust opened and shows
+/// the app's own page.
+pub(crate) fn caller<R: Runtime>(webview: &Webview<R>) -> Option<String> {
+    let label = webview.label();
+    let full_window = webview
+        .try_state::<FullWindows>()
+        .is_some_and(|windows| windows.admits(label));
+    (full_window && shows_own_page(webview)).then(|| label.to_owned())
+}
+
+/// Whether `webview` shows agents' panes: a full window, a popout, or a session
+/// window, which shows one agent large. The last two are known by their label
+/// alone. Only these windows may create a window, so no other page can give
+/// itself such a label (`capabilities/window-creation.json`).
+fn holds_panes<R: Runtime>(webview: &Webview<R>) -> bool {
+    let labelled = ["win-popout-", "win-session-"]
+        .iter()
+        .any(|prefix| webview.label().starts_with(prefix));
+    caller(webview).is_some() || (labelled && shows_own_page(webview))
+}
+
+fn shows_own_page<R: Runtime>(webview: &Webview<R>) -> bool {
+    // Where this build's development server is (`pnpm app:dev` gives each
+    // checkout its own port). A release build has no pages there.
+    let config = webview.app_handle().config();
+    let development = config.build.dev_url.as_ref().filter(|_| cfg!(debug_assertions));
+    webview.url().is_ok_and(|url| own_page(&url, development))
+}
+
+/// The app's own page: never a site a window was led to.
+fn own_page(url: &Url, development: Option<&Url>) -> bool {
+    match (url.scheme(), url.host_str()) {
+        ("tauri", Some("localhost")) => true,
+        ("http" | "https", Some("tauri.localhost")) => true,
+        _ => development.is_some_and(|server| server.origin() == url.origin()),
+    }
+}
+
+/// The app's commands that answer full windows alone ([`for_listed_windows`]).
+/// Only their screens send these. One that a popout or a session window sends
+/// too belongs in [`PANE_WINDOW_COMMANDS`].
+pub(crate) const FULL_WINDOW_COMMANDS: &[&str] = &[
+    // The phone connection: pairing, removing, and where it lives.
+    "hub_pairing_offer",
+    "hub_code_withdraw",
+    "hub_device_revoke",
+    "hub_host_act",
+    "hub_resume",
+    // What the app shows its phones, and its answers to them.
+    "hub_set_sidebar_layout",
+    "hub_publish_launch_offer",
+    "hub_publish_alert_rules",
+    "hub_start_agent_result",
+    "hub_session_account_result",
+    "hub_agent_setting_result",
+    "hub_git_status_result",
+    "hub_file_diff_result",
+    "hub_session_file_result",
+    "hub_push_agent_notification",
+    // Plugins: their settings, permissions and the issue tracker.
+    "dure_plugin_settings_update",
+    "dure_plugin_permission_decide",
+    "dure_plugin_permission_enable",
+    "dure_plugin_permission_disable",
+    "dure_issue_tracker_activate",
+    // Settings: what they install and share, and what macOS allows the app.
+    "claude_collector_install",
+    "telemetry_set_choice",
+    "notification_request_authorization",
+    "notification_open_settings",
+    "open_privacy_pane",
+    "request_privacy_prompt",
+];
+
+/// The app's commands that answer every window that holds panes, and no other:
+/// an agent's pane signs in, switches its account and starts agents wherever it
+/// is shown. A diff, source control or presentation window has no such pane.
+/// The Windows app has a handler of its own without these lists (#1470).
+pub(crate) const PANE_WINDOW_COMMANDS: &[&str] = &[
+    // SSH logins the app keeps, and which Hosts use them.
+    "ssh_secret_set",
+    "ssh_secret_copy",
+    "ssh_credential_claim_stage",
+    "ssh_credential_claim_activate",
+    "ssh_credential_claim_retire",
+    "ssh_credential_claim_reconcile",
+    // Accounts, here and on an SSH Host.
+    "create_account_dir",
+    "account_usage_profiles_sync",
+    "ssh_copy_account",
+    "ssh_prepare_account_overlay",
+    // A folder that becomes a project is trusted in Codex.
+    "codex_trust_workspace",
+];
+
+/// `handler`, with the listed commands answered only to the windows their list
+/// is for.
+pub(crate) fn for_listed_windows<R: Runtime>(
+    handler: impl Fn(Invoke<R>) -> bool + Send + Sync + 'static,
+) -> impl Fn(Invoke<R>) -> bool + Send + Sync + 'static {
+    move |invoke| {
+        let command = invoke.message.command();
+        let webview = invoke.message.webview_ref();
+        let refusal = if FULL_WINDOW_COMMANDS.contains(&command) && caller(webview).is_none() {
+            "full_window_required"
+        } else if PANE_WINDOW_COMMANDS.contains(&command) && !holds_panes(webview) {
+            "pane_window_required"
+        } else {
+            return handler(invoke);
+        };
+        invoke.resolver.reject(refusal);
+        true
     }
 }
 

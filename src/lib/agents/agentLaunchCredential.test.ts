@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { addAgent, adoptAgent } from "@/lib/agents/agentRegistration";
 import {
 	AgentLaunchCredentialUnavailableError,
+	agentAccountName,
 	agentCredentialReferenceId,
 	initialAgentLaunchAccountId,
 	resolveAgentLaunchCredential,
@@ -69,6 +70,30 @@ describe("agent runtime credential authority", () => {
 				},
 			}),
 		).toBe(codexWork.id);
+	});
+});
+
+describe("agentAccountName", () => {
+	const accounts = [{ id: "acc-work", name: "Work" }];
+	const on = (reference_id: string) =>
+		agentAccountName(
+			{
+				executionProfile: {
+					kind: "credential_reference",
+					reference_id,
+					credential_generation: null,
+				},
+			},
+			accounts,
+		);
+
+	it("names a listed account, and one this app does not list by its ID", () => {
+		expect(on("acc-work")).toBe("Work");
+		// Never the provider's own login, which is another account.
+		expect(on("claude-team")).toBe("claude-team");
+		expect(
+			agentAccountName({ executionProfile: { kind: "provider_default" } }, accounts),
+		).toBeUndefined();
 	});
 });
 

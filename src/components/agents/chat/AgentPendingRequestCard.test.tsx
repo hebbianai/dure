@@ -1,13 +1,14 @@
 // @vitest-environment jsdom
 
 import {
+	act,
 	cleanup,
 	fireEvent,
 	render,
 	screen,
 	waitFor,
 } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentPendingRequestCard } from "@/components/agents/chat/AgentPendingRequestCard";
 import type { AgentPendingRequestV1 } from "@/lib/agents/chat/agentConversationContract";
 import { t } from "@/lib/i18n";
@@ -60,8 +61,16 @@ function questionPayload(question = "Which database should we use?") {
 	};
 }
 
+/** Lets a drawn card stand until it takes an answer. */
+const letItStand = () => act(() => vi.advanceTimersByTime(500));
+
+beforeEach(() => vi.useFakeTimers({ shouldAdvanceTime: true }));
+
 describe("AgentPendingRequestCard", () => {
-	afterEach(cleanup);
+	afterEach(() => {
+		cleanup();
+		vi.useRealTimers();
+	});
 
 	it.each(["permission", "question"] as const)(
 		"defers a collapsed %s payload across 20 updates and shows current JSON when expanded",
@@ -151,6 +160,7 @@ describe("AgentPendingRequestCard", () => {
 				onAnswer={onAnswer}
 			/>,
 		);
+		letItStand();
 
 		expect(screen.getByText("Run pwd")).toBeTruthy();
 		expect(
@@ -160,6 +170,292 @@ describe("AgentPendingRequestCard", () => {
 			screen.getByRole("button", { name: t("agents.chat.allow") }),
 		);
 		expect(onAnswer).toHaveBeenCalledWith({ decision: "allow" });
+	});
+
+	it("shows a command's lines and blanks as they are", () => {
+		const command = "echo start # build the docs\nls    -la";
+		render(
+			<AgentPendingRequestCard
+				pending={pending("permission", {
+					toolName: "Bash",
+					presentation: { description: command },
+				})}
+				busy={false}
+				onAnswer={vi.fn()}
+			/>,
+		);
+		const shown = screen.getByText(
+			(_, node) => node?.textContent === command && node.tagName === "P",
+		);
+		expect(shown.className).toContain("whitespace-pre-wrap");
+	});
+
+	describe("a press meant for another card", () => {
+		const onAnswer = vi.fn();
+		const asks = (requestId: string, stack?: string[]) => (
+			<AgentPendingRequestCard
+				pending={pending("permission", { toolName: "Bash" }, requestId)}
+				busy={false}
+				onAnswer={(answer) => onAnswer(requestId, answer)}
+				stack={stack}
+			/>
+		);
+		const allow = () =>
+			screen.getByRole("button", { name: t("agents.chat.allow") });
+		const held = () => allow().getAttribute("aria-disabled") === "true";
+		const press = (button: HTMLElement) => {
+			fireEvent.pointerDown(button);
+			fireEvent.click(button, { detail: 1 });
+		};
+		beforeEach(() => onAnswer.mockClear());
+
+		it("answers no request it did not begin on", () => {
+			const card = render(asks("request-a"));
+			letItStand();
+			const first = allow();
+			fireEvent.pointerDown(first);
+			card.rerender(asks("request-b"));
+			letItStand();
+			expect(allow()).not.toBe(first);
+			fireEvent.click(allow(), { detail: 1 });
+			expect(onAnswer).not.toHaveBeenCalled();
+			press(allow());
+			expect(onAnswer.mock.calls).toEqual([
+				["request-b", { decision: "allow" }],
+			]);
+		});
+
+		it("answers once when pressed twice, though the next card follows", () => {
+			const card = render(asks("request-a"));
+			letItStand();
+			press(allow());
+			// Its card goes, and the next request's comes up in its place.
+			card.rerender(<div />);
+			card.rerender(asks("request-b"));
+			expect(held()).toBe(true);
+			press(allow());
+			expect(onAnswer.mock.calls.map(([request]) => request)).toEqual([
+				"request-a",
+			]);
+			letItStand();
+			press(allow());
+			expect(onAnswer).toHaveBeenLastCalledWith("request-b", {
+				decision: "allow",
+			});
+		});
+
+		it("answers nothing for a card that just moved up", () => {
+			const card = render(asks("request-b", ["request-a", "request-b"]));
+			letItStand();
+			expect(held()).toBe(false);
+			card.rerender(asks("request-b", ["request-b"]));
+			expect(held()).toBe(true);
+			press(allow());
+			expect(onAnswer).not.toHaveBeenCalled();
+			letItStand();
+			press(allow());
+			expect(onAnswer).toHaveBeenCalledOnce();
+		});
+
+		it("answers nothing for a press that began while it was held", () => {
+			render(asks("request-a"));
+			act(() => vi.advanceTimersByTime(450));
+			fireEvent.pointerDown(allow());
+			act(() => vi.advanceTimersByTime(100));
+			expect(held()).toBe(false);
+			fireEvent.click(allow(), { detail: 1 });
+			expect(onAnswer).not.toHaveBeenCalled();
+			press(allow());
+			expect(onAnswer).toHaveBeenCalledOnce();
+		});
+
+		it("holds again when the cards change and change back at once", () => {
+			const both = ["request-a", "request-b"];
+			const card = render(asks("request-b", both));
+			letItStand();
+			card.rerender(asks("request-b", ["request-b"]));
+			card.rerender(asks("request-b", both));
+			press(allow());
+			expect(onAnswer).not.toHaveBeenCalled();
+		});
+
+		it("keeps the focus and what is typed while the cards change", () => {
+			const question = (stack: string[]) => (
+				<AgentPendingRequestCard
+					pending={pending(
+						"question",
+						{
+							input: {
+								questions: [
+									{ id: "q", isOther: true, options: [], question: "Which?" },
+								],
+							},
+						},
+						"request-a",
+					)}
+					busy={false}
+					onAnswer={onAnswer}
+					stack={stack}
+				/>
+			);
+			const card = render(question(["request-a"]));
+			letItStand();
+			const other = screen.getByRole("textbox");
+			other.focus();
+			fireEvent.change(other, { target: { value: "half a" } });
+			card.rerender(question(["request-a", "request-b"]));
+			expect((other as HTMLInputElement).disabled).toBe(false);
+			expect(document.activeElement).toBe(other);
+			fireEvent.change(other, { target: { value: "half a sentence" } });
+			fireEvent.submit(other.closest("form") as HTMLFormElement);
+			expect(onAnswer).not.toHaveBeenCalled();
+			letItStand();
+			fireEvent.submit(other.closest("form") as HTMLFormElement);
+			expect(onAnswer).toHaveBeenCalledOnce();
+
+			cleanup();
+			const permission = render(asks("request-b", ["request-b"]));
+			allow().focus();
+			permission.rerender(asks("request-b", ["request-b", "request-c"]));
+			expect(document.activeElement).toBe(allow());
+		});
+
+		it("forgets typing, a scroll and a press that came to nothing", () => {
+			const card = render(asks("request-a", ["request-a"]));
+			const clickOfATool = () => fireEvent.click(allow(), { detail: 0 });
+			// Both began while the card was held.
+			fireEvent.pointerDown(allow());
+			fireEvent.pointerCancel(allow());
+			letItStand();
+			clickOfATool();
+			expect(onAnswer).toHaveBeenCalledTimes(1);
+			card.rerender(asks("request-a", ["request-a", "request-b"]));
+			fireEvent.pointerDown(allow());
+			act(() => vi.advanceTimersByTime(5_000));
+			clickOfATool();
+			expect(onAnswer).toHaveBeenCalledTimes(2);
+			cleanup();
+
+			render(
+				<AgentPendingRequestCard
+					pending={pending("question", questionPayload())}
+					busy={false}
+					onAnswer={onAnswer}
+				/>,
+			);
+			const option = screen.getByRole("radio", { name: "SQLite" });
+			expect(option.closest(".pointer-events-none")).not.toBeNull();
+			fireEvent.keyDown(option, { key: " " });
+			letItStand();
+			expect(option.closest(".pointer-events-none")).toBeNull();
+			fireEvent.click(
+				screen.getByRole("button", { name: t("agents.chat.declineQuestion") }),
+				{ detail: 0 },
+			);
+			expect(onAnswer).toHaveBeenCalledTimes(3);
+		});
+
+		it("takes Enter in a field after a click there during the hold, once", () => {
+			render(
+				<AgentPendingRequestCard
+					pending={pending("question", {
+						input: {
+							questions: [
+								{ id: "q", isOther: true, options: [], question: "Which?" },
+							],
+						},
+					})}
+					busy={false}
+					onAnswer={onAnswer}
+				/>,
+			);
+			const field = screen.getByRole("textbox");
+			const enter = (repeat = false) => {
+				// What a browser does with Enter in a form's field.
+				if (fireEvent.keyDown(field, { key: "Enter", repeat }))
+					fireEvent.submit(field.closest("form") as HTMLFormElement);
+			};
+			fireEvent.pointerDown(field);
+			fireEvent.change(field, { target: { value: "yes" } });
+			enter();
+			expect(onAnswer).not.toHaveBeenCalled();
+			letItStand();
+			enter(true);
+			expect(onAnswer).not.toHaveBeenCalled();
+			enter();
+			expect(onAnswer).toHaveBeenCalledOnce();
+			enter(true);
+			enter(true);
+			expect(onAnswer).toHaveBeenCalledOnce();
+		});
+
+		it("chooses no option for a touch that began during the hold", () => {
+			render(
+				<AgentPendingRequestCard
+					pending={pending("question", questionPayload())}
+					busy={false}
+					onAnswer={onAnswer}
+				/>,
+			);
+			const option = () =>
+				screen.getByRole("radio", { name: "SQLite" }) as HTMLInputElement;
+			const label = () => option().closest("label") as HTMLElement;
+			fireEvent.pointerDown(label());
+			letItStand();
+			fireEvent.click(label(), { detail: 1 });
+			expect(option().checked).toBe(false);
+			fireEvent.click(option(), { detail: 1 });
+			expect(option().checked).toBe(false);
+			fireEvent.pointerDown(label());
+			fireEvent.click(label(), { detail: 1 });
+			expect(option().checked).toBe(true);
+		});
+
+		it("is another card in another terminal", () => {
+			const inTerminal = (runtimeGeneration: string) => {
+				const asked = pending(
+					"permission",
+					{ toolName: "Bash" },
+					"attention-7",
+				);
+				return (
+					<AgentPendingRequestCard
+						pending={{
+							...asked,
+							runtime: { ...asked.runtime, runtimeGeneration },
+						}}
+						busy={false}
+						onAnswer={onAnswer}
+					/>
+				);
+			};
+			const card = render(inTerminal("epoch-1"));
+			letItStand();
+			const before = allow();
+			fireEvent.pointerDown(before);
+			card.rerender(inTerminal("epoch-2"));
+			expect(allow()).not.toBe(before);
+			letItStand();
+			fireEvent.click(allow(), { detail: 1 });
+			expect(onAnswer).not.toHaveBeenCalled();
+		});
+
+		it("takes a key, and a held one only once", () => {
+			const card = render(asks("request-a"));
+			fireEvent.click(allow());
+			expect(onAnswer).not.toHaveBeenCalled();
+			letItStand();
+			fireEvent.click(allow());
+			expect(onAnswer).toHaveBeenCalledOnce();
+			expect(fireEvent.keyDown(allow(), { key: "Enter" })).toBe(true);
+			expect(fireEvent.keyDown(allow(), { key: "Enter", repeat: true })).toBe(
+				false,
+			);
+			// The key's focus goes with the answered card.
+			allow().focus();
+			card.rerender(asks("request-b"));
+			expect(document.activeElement).toBe(document.body);
+		});
 	});
 
 	it.each([
@@ -196,6 +492,7 @@ describe("AgentPendingRequestCard", () => {
 				onAnswer={onAnswer}
 			/>,
 		);
+		letItStand();
 		const sqlite = screen.getByRole("radio", {
 			name: "SQLite",
 		}) as HTMLInputElement;
@@ -239,6 +536,7 @@ describe("AgentPendingRequestCard", () => {
 				onAnswer={onAnswer}
 			/>,
 		);
+		letItStand();
 
 		fireEvent.click(screen.getByRole("checkbox", { name: "Read" }));
 		fireEvent.click(screen.getByRole("checkbox", { name: "Test" }));
@@ -271,6 +569,7 @@ describe("AgentPendingRequestCard", () => {
 				onAnswer={onAnswer}
 			/>,
 		);
+		letItStand();
 
 		fireEvent.click(
 			screen.getByRole("button", { name: t("agents.chat.declineQuestion") }),
@@ -318,6 +617,7 @@ describe("AgentPendingRequestCard", () => {
 				onAnswer={onAnswer}
 			/>,
 		);
+		letItStand();
 
 		expect(document.querySelector("input, textarea")).toBeNull();
 		expect(
@@ -407,6 +707,70 @@ describe("AgentPendingRequestCard", () => {
 		}).parentElement;
 		expect(actions?.className).toContain("flex-wrap");
 	});
+
+	it("says an aside on the way to the answers, which stay together, and is as before without one", () => {
+		const aside = "Only the file is shown. The change is in the terminal.";
+		const card = (props: { aside?: string; permissionDecisions?: [] }) => (
+			<AgentPendingRequestCard
+				pending={pending("permission", {
+					toolName: "Write",
+					presentation: { title: "Allow Write?", description: "/tmp/a.ts" },
+				})}
+				busy={false}
+				onAnswer={vi.fn()}
+				{...props}
+			/>
+		);
+		const answer = (name: "allow" | "deny") =>
+			screen.getByRole("button", { name: t(`agents.chat.${name}`) });
+		const view = render(card({}));
+		const plain = answer("allow").parentElement as HTMLElement;
+		expect(plain.className).toBe("mt-3 flex flex-wrap justify-end gap-2");
+		expect(plain.querySelector("p")).toBeNull();
+
+		view.rerender(card({ aside }));
+		const line = screen.getByText(aside);
+		expect(line.tagName).toBe("P");
+		// Read before either answer, and wrapped apart from them as one group.
+		for (const name of ["deny", "allow"] as const) {
+			expect(
+				line.compareDocumentPosition(answer(name)) &
+					Node.DOCUMENT_POSITION_FOLLOWING,
+			).toBeTruthy();
+		}
+		const answers = answer("allow").parentElement as HTMLElement;
+		expect(answer("deny").parentElement).toBe(answers);
+		expect(answers.className).toBe("flex flex-wrap justify-end gap-2");
+		expect(line.nextElementSibling).toBe(answers);
+		expect(line.parentElement?.className).toContain("flex-wrap");
+
+		// It stands beside answers: a card without any says where it is answered.
+		view.rerender(card({ aside, permissionDecisions: [] }));
+		expect(screen.queryByText(aside)).toBeNull();
+	});
+});
+
+describe("how long Allow holds", () => {
+	afterEach(() => cleanup());
+
+	it.each([
+		[undefined, "agents.chat.allow"],
+		["turn", "agents.chat.allowForTurn"],
+	] as const)("with the scope %s the answer is called %s", (allowScope, key) => {
+		const onAnswer = vi.fn();
+		render(
+			<AgentPendingRequestCard
+				pending={pending("permission", {
+					presentation: { description: "Needs the network", allowScope },
+				})}
+				busy={false}
+				onAnswer={onAnswer}
+			/>,
+		);
+		letItStand();
+		fireEvent.click(screen.getByRole("button", { name: t(key) }));
+		expect(onAnswer).toHaveBeenLastCalledWith({ decision: "allow" });
+	});
 });
 
 describe("plan approval", () => {
@@ -428,18 +792,23 @@ describe("plan approval", () => {
 				onAnswer={onAnswer}
 			/>,
 		);
+		letItStand();
 		expect(
 			screen.getByRole("heading", { name: t("agents.chat.planApprovalTitle") }),
 		).toBeTruthy();
 		expect(screen.getByText("Add the parser")).toBeTruthy();
 		expect(screen.getByText("/workspace/.claude/plans/plan.md")).toBeTruthy();
-		expect(screen.queryByRole("button", { name: t("agents.chat.allow") })).toBeNull();
+		expect(
+			screen.queryByRole("button", { name: t("agents.chat.allow") }),
+		).toBeNull();
 
 		fireEvent.click(
 			screen.getByRole("button", { name: t("agents.chat.planKeepPlanning") }),
 		);
 		expect(onAnswer).toHaveBeenLastCalledWith({ decision: "deny" });
-		fireEvent.click(screen.getByRole("button", { name: t("agents.chat.planApprove") }));
+		fireEvent.click(
+			screen.getByRole("button", { name: t("agents.chat.planApprove") }),
+		);
 		expect(onAnswer).toHaveBeenLastCalledWith({ decision: "allow" });
 	});
 });

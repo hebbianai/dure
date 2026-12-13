@@ -1,25 +1,154 @@
 use hmux_client::{
-    ClientError, ConnectionRecord, TerminalSurfaceAccess, TerminalSurfaceAttachment,
+    ClientError, ConnectionRecord, FrameHold, TerminalSurfaceAccess, TerminalSurfaceAttachment,
 };
 use serde::Deserialize;
-use std::sync::LazyLock;
+use std::collections::{BTreeSet, HashMap};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 /// How often a pane nobody can see gets a new picture.
 const HIDDEN_FRAME_INTERVAL: Duration = Duration::from_secs(1);
 
-/// The clock all hidden panes share, so their frames reach the WebView
-/// together once per interval instead of once per pane.
-static HIDDEN_FRAME_CLOCK: LazyLock<Instant> = LazyLock::new(Instant::now);
+/// How often one of the panes on screen that nobody works in does. The
+/// WebView paints one such pane every 200 ms at most (frameBudgetScheduler.ts):
+/// frames that come a little slower always find that slot free.
+const BACKGROUND_TURN: Duration = Duration::from_millis(225);
 
-/// Time left from `elapsed` on the shared clock to its next tick.
-fn until_next_hidden_frame(elapsed: Duration) -> Duration {
-    let into_tick = elapsed.as_nanos() % HIDDEN_FRAME_INTERVAL.as_nanos();
-    HIDDEN_FRAME_INTERVAL - Duration::from_nanos(into_tick as u64)
+/// How long after a pane sends something its frames go at once again: they
+/// answer it, as the first picture at a new size answers a resize.
+const ANSWER_WINDOW: Duration = Duration::from_secs(1);
+
+/// The clock every pace counts on. Hidden panes share its ticks, so their
+/// frames reach the WebView together instead of once per pane.
+static FRAME_CLOCK: LazyLock<Instant> = LazyLock::new(Instant::now);
+
+/// The turns of one WebView's background panes. It paints them one at a time,
+/// so one frame per turn is all it can show, whoever it comes from. Holds the
+/// turns that are taken and not over.
+#[derive(Debug, Default)]
+struct BackgroundTurns(Mutex<BTreeSet<Duration>>);
+
+impl BackgroundTurns {
+    /// The turns of the WebView `webview`, for as long as a pane has them.
+    fn of(webview: &str) -> Arc<Self> {
+        static WEBVIEWS: LazyLock<Mutex<HashMap<String, Weak<BackgroundTurns>>>> =
+            LazyLock::new(Mutex::default);
+        let mut webviews = WEBVIEWS.lock().unwrap_or_else(PoisonError::into_inner);
+        webviews.retain(|_, turns| turns.strong_count() > 0);
+        if let Some(turns) = webviews.get(webview).and_then(Weak::upgrade) {
+            return turns;
+        }
+        let turns = Arc::new(Self::default());
+        webviews.insert(webview.to_string(), Arc::downgrade(&turns));
+        turns
+    }
+
+    /// Takes the next free turn at or after `elapsed`.
+    fn take(&self, elapsed: Duration) -> Duration {
+        let mut taken = self.taken();
+        taken.retain(|other| *other + BACKGROUND_TURN > elapsed);
+        let mut turn = elapsed;
+        for other in taken.iter() {
+            if turn + BACKGROUND_TURN <= *other {
+                break;
+            }
+            turn = *other + BACKGROUND_TURN;
+        }
+        taken.insert(turn);
+        turn
+    }
+
+    fn give_back(&self, turn: Duration) {
+        self.taken().remove(&turn);
+    }
+
+    fn taken(&self) -> MutexGuard<'_, BTreeSet<Duration>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
-fn next_hidden_frame_due() -> Instant {
-    Instant::now() + until_next_hidden_frame(HIDDEN_FRAME_CLOCK.elapsed())
+/// When a pane's frames may cross IPC. A hidden pane's go with the ticks of
+/// the shared clock. The panes on screen that nobody works in take turns:
+/// output after a pause takes the next free one, which is at once unless other
+/// panes keep drawing. The client drops the frames in between, so nothing is
+/// decoded that no one would see.
+#[derive(Debug)]
+pub(crate) struct FramePace {
+    /// Not on screen for as long as the attachment lasts.
+    hidden: bool,
+    turns: Arc<BackgroundTurns>,
+    state: Mutex<FramePaceState>,
+}
+
+#[derive(Debug, Default)]
+struct FramePaceState {
+    /// On screen, while the person works in another pane.
+    background: bool,
+    /// The last turn this pane took. Until it comes, it is still the pane's.
+    turn: Option<Duration>,
+    /// On the shared clock, the end of the last answer window.
+    answers_until: Duration,
+}
+
+impl FramePaceState {
+    fn is_paced(&self, elapsed: Duration) -> bool {
+        self.background && elapsed >= self.answers_until
+    }
+}
+
+impl FramePace {
+    fn new(hidden: bool, turns: Arc<BackgroundTurns>) -> Arc<Self> {
+        Arc::new(Self {
+            hidden,
+            turns,
+            state: Mutex::default(),
+        })
+    }
+
+    fn state(&self) -> MutexGuard<'_, FramePaceState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// When a frame whose wait begins at `elapsed` may go, both on the shared
+    /// clock.
+    fn due_at(&self, elapsed: Duration) -> Duration {
+        if self.hidden {
+            let into_tick = elapsed.as_nanos() % HIDDEN_FRAME_INTERVAL.as_nanos();
+            return elapsed + HIDDEN_FRAME_INTERVAL - Duration::from_nanos(into_tick as u64);
+        }
+        let mut state = self.state();
+        if !state.is_paced(elapsed) {
+            return elapsed;
+        }
+        // Another record can end a wait early. The turn is then still to come.
+        let turn = state
+            .turn
+            .filter(|turn| *turn > elapsed)
+            .unwrap_or_else(|| self.turns.take(elapsed));
+        state.turn = Some(turn);
+        turn
+    }
+}
+
+/// A pane that detaches leaves no gap behind: the others would wait through
+/// the turns of every pane that went with a Space.
+impl Drop for FramePace {
+    fn drop(&mut self) {
+        if let Some(turn) = self.state().turn {
+            self.turns.give_back(turn);
+        }
+    }
+}
+
+impl FrameHold for FramePace {
+    fn due(&self) -> Instant {
+        *FRAME_CLOCK + self.due_at(FRAME_CLOCK.elapsed())
+    }
+
+    /// The person came to the pane, or it just sent something.
+    fn is_over(&self) -> bool {
+        !self.hidden && !self.state().is_paced(FRAME_CLOCK.elapsed())
+    }
 }
 
 /// Parses the UI's requested terminal authority once at the IPC boundary.
@@ -44,24 +173,25 @@ impl RequestedTerminalSurfaceAccess {
         }
     }
 
-    pub(crate) fn delivery(self) -> StructuredTerminalDelivery {
+    /// What reaches the WebView named `webview` through this access.
+    pub(crate) fn delivery(self, webview: &str) -> StructuredTerminalDelivery {
         match self {
             Self::Semantic => StructuredTerminalDelivery::Control,
-            Self::Hidden => StructuredTerminalDelivery::HeldViewport,
-            Self::ReadOnly | Self::Writer => StructuredTerminalDelivery::Viewport,
+            Self::Hidden | Self::ReadOnly | Self::Writer => StructuredTerminalDelivery::Viewport(
+                FramePace::new(self == Self::Hidden, BackgroundTurns::of(webview)),
+            ),
         }
     }
 }
 
-/// Which of a structured attachment's records reach its WebView. Every
-/// platform adapter reads through this, so the rule has one owner.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// Which of a structured attachment's records reach its WebView, and when.
+/// Every platform adapter reads through this, so the rule has one owner.
+/// Clones share their pace.
+#[derive(Clone, Debug)]
 pub(crate) enum StructuredTerminalDelivery {
     /// Terminal and control records, for a pane that presents the viewport.
-    Viewport,
-    /// The same records, but a frame waits for the shared hidden tick and
-    /// newer frames replace it. No other record waits.
-    HeldViewport,
+    /// Only its frames are paced: no other record ever waits.
+    Viewport(Arc<FramePace>),
     /// Control records only. Terminal records are still applied by the
     /// client, which keeps semantic state ordered, but never cross IPC.
     Control,
@@ -69,24 +199,37 @@ pub(crate) enum StructuredTerminalDelivery {
 
 impl StructuredTerminalDelivery {
     /// The attach-time terminal records this delivery forwards.
-    pub(crate) fn initial_terminal_records(
-        self,
-        surface: &TerminalSurfaceAttachment,
-    ) -> &[Vec<u8>] {
+    pub(crate) fn initial_terminal_records<'a>(
+        &self,
+        surface: &'a TerminalSurfaceAttachment,
+    ) -> &'a [Vec<u8>] {
         match self {
-            Self::Viewport | Self::HeldViewport => surface.initial_delivery_records(),
+            Self::Viewport(_) => surface.initial_delivery_records(),
             Self::Control => &[],
+        }
+    }
+
+    /// The person works in another pane, or is back in this one.
+    pub(crate) fn set_background(&self, background: bool) {
+        if let Self::Viewport(pace) = self {
+            pace.state().background = background;
+        }
+    }
+
+    /// The pane sent the Host something.
+    pub(crate) fn expect_answer(&self) {
+        if let Self::Viewport(pace) = self {
+            pace.state().answers_until = FRAME_CLOCK.elapsed() + ANSWER_WINDOW;
         }
     }
 
     /// Blocks for the next record this delivery forwards.
     pub(crate) fn read(
-        self,
+        &self,
         surface: &mut TerminalSurfaceAttachment,
     ) -> Result<ConnectionRecord, ClientError> {
         match self {
-            Self::Viewport => surface.read_delivery_record(),
-            Self::HeldViewport => surface.read_held_delivery_record(next_hidden_frame_due),
+            Self::Viewport(pace) => surface.read_held_delivery_record(&**pace),
             Self::Control => surface.read_control_record().map(ConnectionRecord::Control),
         }
     }
@@ -96,46 +239,136 @@ impl StructuredTerminalDelivery {
 mod tests {
     use super::*;
 
+    const fn ms(value: u64) -> Duration {
+        Duration::from_millis(value)
+    }
+
+    fn background_pane(turns: &Arc<BackgroundTurns>) -> Arc<FramePace> {
+        let pace = FramePace::new(false, Arc::clone(turns));
+        pace.state().background = true;
+        pace
+    }
+
     #[test]
     fn parses_exact_surface_authority_at_the_ipc_boundary() {
         let parse = |value: &str| serde_json::from_str::<RequestedTerminalSurfaceAccess>(value);
         let cases = [
-            (
-                "\"semantic\"",
-                TerminalSurfaceAccess::ReadOnly,
-                StructuredTerminalDelivery::Control,
-            ),
-            (
-                "\"hidden\"",
-                TerminalSurfaceAccess::ReadOnly,
-                StructuredTerminalDelivery::HeldViewport,
-            ),
+            ("\"semantic\"", TerminalSurfaceAccess::ReadOnly, None),
+            ("\"hidden\"", TerminalSurfaceAccess::ReadOnly, Some(true)),
             (
                 "\"read_only\"",
                 TerminalSurfaceAccess::ReadOnly,
-                StructuredTerminalDelivery::Viewport,
+                Some(false),
             ),
-            (
-                "\"writer\"",
-                TerminalSurfaceAccess::Writer,
-                StructuredTerminalDelivery::Viewport,
-            ),
+            ("\"writer\"", TerminalSurfaceAccess::Writer, Some(false)),
         ];
-        for (wire, access, delivery) in cases {
+        for (wire, access, hidden) in cases {
             let requested = parse(wire).expect("a known access must parse");
             assert_eq!(requested.surface_access(), access, "{wire}");
-            assert_eq!(requested.delivery(), delivery, "{wire}");
+            let delivered = match requested.delivery("webview") {
+                StructuredTerminalDelivery::Viewport(pace) => Some(pace.hidden),
+                StructuredTerminalDelivery::Control => None,
+            };
+            assert_eq!(delivered, hidden, "{wire}");
         }
         assert!(parse("\"observer\"").is_err());
     }
 
     #[test]
-    fn hidden_panes_wait_for_the_same_tick() {
-        let ms = Duration::from_millis;
-        for elapsed in [ms(3_001), ms(3_400), ms(3_999)] {
-            assert_eq!(elapsed + until_next_hidden_frame(elapsed), ms(4_000));
+    fn a_pane_the_person_works_in_never_waits() {
+        let turns = Arc::default();
+        let pace = FramePace::new(false, Arc::clone(&turns));
+        let other = background_pane(&turns);
+        other.due_at(ms(3_999));
+        for elapsed in [ms(4_000), ms(4_001), ms(4_002)] {
+            assert_eq!(pace.due_at(elapsed), elapsed);
+        }
+    }
+
+    #[test]
+    fn a_background_pane_alone_shows_output_after_a_pause_at_once() {
+        let pace = background_pane(&Arc::default());
+        assert_eq!(pace.due_at(ms(1_000)), ms(1_000));
+        assert_eq!(pace.due_at(ms(1_030)), ms(1_225), "steady output waits");
+        // Another record ended that wait early: the turn is still to come.
+        assert_eq!(pace.due_at(ms(1_040)), ms(1_225));
+        assert_eq!(pace.due_at(ms(1_230)), ms(1_450));
+        assert_eq!(pace.due_at(ms(2_000)), ms(2_000), "a pause again");
+    }
+
+    #[test]
+    fn background_panes_of_one_webview_take_turns() {
+        let turns = Arc::default();
+        let panes = [(); 3].map(|()| background_pane(&turns));
+        let drawn = |elapsed| panes.each_ref().map(|pane| pane.due_at(ms(elapsed)));
+        assert_eq!(drawn(1_000), [ms(1_000), ms(1_225), ms(1_450)]);
+        // The first pane drew on; the others still have their turns.
+        assert_eq!(drawn(1_010), [ms(1_675), ms(1_225), ms(1_450)]);
+        assert_eq!(panes[1].due_at(ms(1_230)), ms(1_900));
+    }
+
+    #[test]
+    fn a_pane_that_detaches_gives_its_turn_back() {
+        let turns = Arc::default();
+        let [first, gone, last, next] = [(); 4].map(|()| background_pane(&turns));
+        for pane in [&first, &gone, &last] {
+            pane.due_at(ms(1_000));
+        }
+        drop(gone);
+        assert_eq!(next.due_at(ms(1_010)), ms(1_225), "the turn it had");
+        assert_eq!(last.due_at(ms(1_010)), ms(1_450));
+        assert_eq!(first.due_at(ms(1_010)), ms(1_675));
+    }
+
+    #[test]
+    fn webviews_have_turns_of_their_own_while_they_have_panes() {
+        let first = BackgroundTurns::of("turns-a");
+        assert!(Arc::ptr_eq(&first, &BackgroundTurns::of("turns-a")));
+        assert!(!Arc::ptr_eq(&first, &BackgroundTurns::of("turns-b")));
+        first.take(ms(5_000));
+        drop(first);
+        assert_eq!(BackgroundTurns::of("turns-a").take(ms(1)), ms(1));
+    }
+
+    #[test]
+    fn hidden_panes_share_the_ticks_whatever_the_window_says() {
+        for start in [ms(3_001), ms(3_400), ms(3_999)] {
+            let pace = FramePace::new(true, Arc::default());
+            StructuredTerminalDelivery::Viewport(Arc::clone(&pace)).set_background(false);
+            assert_eq!(pace.due_at(start), ms(4_000));
+            assert!(!pace.is_over());
         }
         // A frame that arrives on a tick waits for the next one.
-        assert_eq!(until_next_hidden_frame(ms(4_000)), HIDDEN_FRAME_INTERVAL);
+        let pace = FramePace::new(true, Arc::default());
+        assert_eq!(pace.due_at(ms(4_000)), ms(5_000));
+    }
+
+    #[test]
+    fn frames_that_answer_the_pane_go_at_once() {
+        let pace = background_pane(&Arc::default());
+        pace.due_at(ms(2_000));
+        pace.state().answers_until = ms(2_100);
+        for elapsed in [ms(2_010), ms(2_020), ms(2_099)] {
+            assert_eq!(pace.due_at(elapsed), elapsed);
+        }
+        assert_eq!(pace.due_at(ms(2_100)), ms(2_225));
+    }
+
+    #[test]
+    fn the_reader_follows_what_the_window_and_the_upstream_say() {
+        let delivery = RequestedTerminalSurfaceAccess::Writer.delivery("webview");
+        let reader = delivery.clone();
+        let StructuredTerminalDelivery::Viewport(pace) = &reader else {
+            panic!("a writer presents the viewport");
+        };
+        assert!(pace.is_over());
+        delivery.set_background(true);
+        assert!(!pace.is_over());
+        delivery.expect_answer();
+        assert!(pace.is_over());
+        pace.state().answers_until = Duration::ZERO;
+        assert!(!pace.is_over());
+        delivery.set_background(false);
+        assert!(pace.is_over());
     }
 }

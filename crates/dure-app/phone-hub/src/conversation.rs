@@ -26,6 +26,8 @@
 //! - **An approval answer** is admitted by the Hmux Host too, as an attention
 //!   response: it writes the provider's keys only while that exact approval
 //!   is pending and no one has typed into the terminal since it was raised.
+//!   This module takes an Allow only when the phone showed what it allows
+//!   (`allow::takes_allow`).
 //! - **An image** a transcript answer named is read from the conversation the
 //!   Host observes now, and only when it is the one the answer was from: the
 //!   provider transcript reader returns only the images of the person's own
@@ -35,13 +37,16 @@
 //! Sessions on remote hosts are refused `remote_unsupported` for now: their
 //! transcript lives on the remote machine.
 
+use super::allow::{Asked, takes_allow};
 use super::host::LocalBox;
 use super::record_images::{RecordImages, RecordKey};
 use super::watch::Changes;
+use super::watched_approvals;
 use dure_agent_transcripts::TranscriptLocations;
 use dure_hub_conversation::{
     ObservedAgent, health_refusal, serves_conversation, transcript_answer,
 };
+use dure_hub_protocol::allow::{ALLOW_ONCE, AllowShown};
 use dure_hub_protocol::background_work::{
     HubAgentBackgroundWorkResult, HubBackgroundWorkCounts, HubBackgroundWorkEnd,
     HubBackgroundWorkEndOutcome, HubBackgroundWorkItem, HubBackgroundWorkKind,
@@ -58,10 +63,11 @@ use dure_provider_profile::background_work::{
 };
 use dure_provider_profile::transcript::hub;
 use hmux_client::{
-    ClientError, LocalSessionCatalog, ProviderConversationIdentitySeed, SessionClass,
-    SessionDescriptor, SessionFence, SessionHealth, SessionLifecycle, SessionSelector,
-    TerminalSurfaceAttachment,
+    AgentApprovalChoice, ClientError, LocalSessionCatalog, ProviderConversationIdentitySeed,
+    SessionClass, SessionDescriptor, SessionFence, SessionHealth, SessionLifecycle,
+    SessionSelector, TerminalSurfaceAttachment,
 };
+use hmux_session_protocol::AgentApprovalRequest;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -199,6 +205,8 @@ pub struct ApprovalAnswerRequest {
     pub expected_terminal_epoch: String,
     pub attention_id: String,
     pub choice: String,
+    /// What the phone's card said beside its Allow.
+    pub shown: Option<AllowShown>,
 }
 
 /// The side that reads and writes this desktop's agent sessions.
@@ -239,7 +247,7 @@ pub fn answer_approval(
     };
     if !bounded_identifier(&request.expected_terminal_epoch)
         || !bounded_identifier(&request.attention_id)
-        || hmux_client::AgentApprovalChoice::parse(&request.choice).is_none()
+        || AgentApprovalChoice::parse(&request.choice).is_none()
     {
         return HubAgentPromptResult::refused(
             ConversationRefusal::InvalidRequest,
@@ -655,12 +663,49 @@ fn attach_refusal(error: &ClientError) -> HubAgentPromptResult {
     }
 }
 
+/// Whether `request`'s answer may be given to the approval `pending` that it
+/// names: a Deny always, and an Allow when the phone showed all it allows or
+/// said that it did not (`takes_allow`). What counts as all is what this
+/// computer shows of it (`watched_approvals::approval`).
+///
+/// Without `shown` an Allow is taken as one for this once, for the whole
+/// request. A card that predates `shown` had the request's text and no word
+/// about a missing part, and an alert offers Allow once only beside the whole
+/// request. (Released alerts that predate that rule have no actions for the
+/// category an alert has now, `PUSH_APPROVAL_CATEGORY`.)
+fn may_answer(
+    request: &ApprovalAnswerRequest,
+    choice: AgentApprovalChoice,
+    pending: &AgentApprovalRequest,
+) -> bool {
+    let scope = match choice {
+        AgentApprovalChoice::Deny => return true,
+        AgentApprovalChoice::Approve => ALLOW_ONCE,
+        AgentApprovalChoice::ApproveAlways => "always",
+    };
+    let asked = Asked {
+        whole: watched_approvals::approval(&request.attention_id, pending)
+            .request
+            .whole,
+        scope,
+    };
+    let without = AllowShown {
+        scope: ALLOW_ONCE.to_owned(),
+        partial: false,
+    };
+    takes_allow(&asked, Some(request.shown.as_ref().unwrap_or(&without)))
+}
+
 /// Name what an answer that did not land says about the approval; any other
 /// failure is named as for any attach (`attach_refusal`). Only an outcome
 /// the Host could not report may have reached the terminal.
 fn approval_answer_refusal(code: &str) -> Option<HubAgentPromptResult> {
     match code {
         "hmux_attention_response_changed" => Some(attention_changed()),
+        "hmux_attention_response_not_admitted" => Some(HubAgentPromptResult::refused(
+            ConversationRefusal::UnsupportedRuntime,
+            "This phone did not show the whole request. Answer it in the terminal",
+        )),
         "hmux_attention_response_unavailable" | "hmux_attention_response_requires_managed" => {
             Some(HubAgentPromptResult::refused(
                 ConversationRefusal::UnsupportedRuntime,
@@ -874,7 +919,7 @@ impl ConversationSink for LocalConversations {
             Ok(found) => found,
             Err(refusal) => return refusal,
         };
-        let Some(choice) = hmux_client::AgentApprovalChoice::parse(&request.choice) else {
+        let Some(choice) = AgentApprovalChoice::parse(&request.choice) else {
             return HubAgentPromptResult::refused(
                 ConversationRefusal::InvalidRequest,
                 "The answer does not name a valid choice",
@@ -896,6 +941,7 @@ impl ConversationSink for LocalConversations {
             choice,
             keys,
             PROMPT_TIMEOUT,
+            |pending| may_answer(&request, choice, pending),
         ) {
             Ok(receipt) => HubAgentPromptResult::written(
                 fence.terminal_epoch,
@@ -1084,6 +1130,53 @@ mod tests {
             expected_terminal_epoch: "terminal-1".into(),
             attention_id: "attention-4".into(),
             choice: choice.into(),
+            shown: None,
+        }
+    }
+
+    #[test]
+    fn an_allow_is_taken_only_for_what_the_phone_showed() {
+        let waits = |tool_name: &str, summary: &str, whole| AgentApprovalRequest {
+            tool_name: tool_name.into(),
+            summary: summary.into(),
+            choices: vec![AgentApprovalChoice::Approve, AgentApprovalChoice::Deny],
+            whole,
+            dialog: None,
+            dialog_name: Some("approve".into()),
+        };
+        let shown = |partial| {
+            Some(AllowShown {
+                scope: ALLOW_ONCE.into(),
+                partial,
+            })
+        };
+        let command = waits("Bash", "npm test", true);
+        let write = waits("Write", "/tmp/a", false);
+        // The computer takes a character out before it shows the command.
+        let altered = waits("Bash", "ls\u{200b}", true);
+        for (pending, choice, shown, taken) in [
+            // An older phone's card, or an alert.
+            (&command, "approve", None, true),
+            (&write, "approve", None, false),
+            (&altered, "approve", None, false),
+            // A card, without and with its line that something is not shown.
+            (&command, "approve", shown(false), true),
+            (&write, "approve", shown(false), false),
+            (&write, "approve", shown(true), true),
+            // An Allow that holds longer than the card said.
+            (&command, "approve_always", None, false),
+            (&write, "deny", None, true),
+        ] {
+            let request = ApprovalAnswerRequest {
+                shown: shown.clone(),
+                ..answer_request(choice)
+            };
+            let choice = AgentApprovalChoice::parse(choice).unwrap();
+            assert_eq!(
+                may_answer(&request, choice, pending),
+                taken,
+                "{pending:?} {choice:?} {shown:?}"
+            );
         }
     }
 
@@ -1107,6 +1200,8 @@ mod tests {
     fn an_answer_the_terminal_already_gave_is_named_as_such() {
         let changed = approval_answer_refusal("hmux_attention_response_changed").unwrap();
         assert_eq!(changed.code, Some(ConversationRefusal::AttentionChanged));
+        let unshown = approval_answer_refusal("hmux_attention_response_not_admitted").unwrap();
+        assert_eq!(unshown.code, Some(ConversationRefusal::UnsupportedRuntime));
         let lost = approval_answer_refusal("hmux_terminal_input_outcome_unknown").unwrap();
         assert_eq!(lost.state, AgentPromptState::Unknown);
         // Anything else is an attach failure, named as for a prompt.
@@ -1284,6 +1379,7 @@ mod tests {
             turn_completed_count: "3".into(),
             program_status: None,
             background_work: false,
+            scheduled_only: false,
             approval_request: None,
             held_prompts: None,
             turn_failure: None,
