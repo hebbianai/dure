@@ -17,9 +17,9 @@ describe("chat input through the backend's conversation", () => {
   it("starts a turn when none runs, and only an accepted receipt counts as sent", async () => {
     const f = chatBackend();
     const input = await send(f);
-    expect(input).toEqual({ agentId: "agent-chat", sessionId: "claude-chat-conversation", enter: true,
-      byteLength: 6, receipt: { kind: "structured_chat", delivery: "sent" } });
     const [start] = f.writes();
+    expect(input).toEqual({ agentId: "agent-chat", sessionId: "claude-chat-conversation", enter: true,
+      byteLength: 6, receipt: { kind: "structured_chat", delivery: "sent", inputId: start.body.clientMessageId } });
     expect(start).toMatchObject({ operation: "agent_conversation.start_turn",
       requiredCapabilities: ["agent_conversation.start_turn"],
       body: { schemaVersion: 1, interactionSessionId: "claude-chat-conversation", runtime: binding.runtime,
@@ -40,8 +40,10 @@ describe("chat input through the backend's conversation", () => {
     ["a provider that exited", { "agent_conversation.start_turn": refusal("agent_conversation_runtime_unavailable") }],
   ])("queues the message for %s, under IDs of its own", async (_case, answers) => {
     const f = chatBackend(answers);
-    expect((await send(f)).receipt.delivery).toBe("queued");
+    const { receipt } = await send(f);
+    expect(receipt.delivery).toBe("queued");
     const [first, queued] = f.writes();
+    expect(receipt.inputId).toBe(queued.body.clientMessageId);
     expect(queued.operation).toBe("agent_conversation.enqueue_turn");
     expect(queued.body.clientMessageId).toMatch(/^dure-send-queued-[0-9a-f]{32}$/);
     expect(queued.body.turnId).toMatch(/^dure-send-queued-turn-[0-9a-f]{32}$/);

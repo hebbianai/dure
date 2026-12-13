@@ -512,6 +512,13 @@ tracking file, and can be sent again once the cause is fixed. Only
 `message_submission_unknown` means the outcome could not be settled: read its state
 with `dure wait --message <receiptPath> --timeout 0 --json` and do not resend.
 
+A Chat agent that its backend names, as on a backend without the app, has no
+inbox: `--track` sends it the same conversation input as a plain send, and the
+receipt adds the input's `inputId` and `receiptPath`. `dure wait --message` on it
+completes once a turn takes the input up. Until then `diagnostic` says it is
+queued behind the current turn or held by the provider; it fails with
+`wait_message_dropped` when the queue or the provider dropped it.
+
 `dure wait --message <receiptPath> --timeout 0 --json` reads the receipt once and
 returns: stored (`observation.acceptedAtMs`), wake queued or held (`diagnostic`),
 or read (`observation.observed`, exit 0). Without `--timeout 0` it waits, up to

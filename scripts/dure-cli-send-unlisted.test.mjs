@@ -1,11 +1,26 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
+import { readMessageTracking } from "../cli/lib/tracked-message.mjs";
 import { parseOpts } from "../cli/lib/cli-options.mjs";
 import { runSendCommand } from "../cli/lib/send-command.mjs";
 import { findUnlistedTarget, sendToUnlistedTarget } from "../cli/lib/send-unlisted-target.mjs";
 import { SHOW, refusal, runOf, runtimeOf, sendBackend, sessionRow } from "./fixtures/send-backend.mjs";
 
-afterEach(() => vi.restoreAllMocks());
+const homes = [];
+afterEach(() => {
+  vi.restoreAllMocks();
+  for (const home of homes.splice(0)) fs.rmSync(home, { recursive: true, force: true });
+});
+
+/** A DURE_HOME of its own, where a tracked send keeps its tracking file. */
+function scratchHome() {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "dure-send-track-"));
+  homes.push(home);
+  return { DURE_HOME: home };
+}
 
 const terminal = (name, projectId = "qa") => ({ interactionProfile: "native_cli", projectId,
   sessionId: `session-${name}`, workspaceId: `workspace-${name}` });
@@ -51,7 +66,8 @@ describe("dure send to an Agent that only its backend names", () => {
     "sends to a Chat agent named by %s through its conversation", async (_case, target) => {
       const { agent, input, sendExactSession, f } = await unlisted(target);
       expect(agent).toEqual({ id: "agent-chat", name: "chatty", chat: true });
-      expect(input.receipt).toEqual({ kind: "structured_chat", delivery: "sent" });
+      expect(input.receipt).toEqual({ kind: "structured_chat", delivery: "sent",
+        inputId: f.writes()[0].body.clientMessageId });
       expect(sendExactSession).not.toHaveBeenCalled();
       expect(f.writes()).toHaveLength(1);
     });
@@ -170,8 +186,7 @@ describe("a name that Runs in several projects share", () => {
 describe("dure send to a Session that the app's Agent list does not name", () => {
   it("never writes into a Chat runtime's Session; its Agent's conversation takes the text", async () => {
     const { agent, input, sendExactSession, f } = await unlisted("claude-chat-relay", ["--workspace", "workspace-chat"]);
-    expect(agent).toEqual({ id: "agent-chat", name: "agent-chat", chat: true,
-      runtimeBinding: { sessionId: "claude-chat-relay", workspaceId: "workspace-chat" } });
+    expect(agent).toEqual({ id: "agent-chat", name: "agent-chat", chat: true });
     expect(input.receipt.kind).toBe("structured_chat");
     expect(sendExactSession).not.toHaveBeenCalled();
     expect(f.requests.find((request) => request.operation === SHOW).body)
@@ -234,13 +249,13 @@ describe("what dure send refuses before anything is written", () => {
 
 describe("dure send to an Agent its backend found", () => {
   /** runSendCommand with no app list, so every target is looked up on `f`. */
-  async function command(args, { f = headless(), delivery = null } = {}) {
+  async function command(args, { f = headless(), delivery = null, environment = {} } = {}) {
     const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
     vi.spyOn(process.stderr, "write").mockImplementation(() => true);
     const failures = [];
     const c = {
       parseOptions: parseOpts, loadRegistry: () => ({ agents: [] }), resolveAgent: (_registry, query) => query,
-      sendDelivery: vi.fn(async () => delivery), fail: (message) => failures.push(message), environment: {},
+      sendDelivery: vi.fn(async () => delivery), fail: (message) => failures.push(message), environment,
       sendExactSession: vi.fn(async (sessionId, _text, opts) =>
         ({ sessionId, workspaceId: opts.workspace, receipt: { atomic: true } })),
       sendTracked: vi.fn(async (_agent, _text, opts) => ({ sessionId: "session-term", workspaceId: "workspace-term",
@@ -278,7 +293,7 @@ describe("dure send to an Agent its backend found", () => {
     const c = await command(["agent-chat", "--json", "hello"], { f: sendBackend() });
     expect(JSON.parse(c.printed)).toEqual({ apiVersion: "dure.send/v1", ok: true,
       target: { agentId: "agent-chat", sessionId: "claude-chat-conversation" },
-      receipt: { kind: "structured_chat", delivery: "sent" } });
+      receipt: { kind: "structured_chat", delivery: "sent", inputId: c.f.writes()[0].body.clientMessageId } });
   });
 
   it("reads the send delivery its Run chose for the Agent a name selects, and keeps to the inbox", async () => {
@@ -291,12 +306,62 @@ describe("dure send to an Agent its backend found", () => {
     expect(c.sendExactSession).not.toHaveBeenCalled();
   });
 
-  it("opens a tracked message to a Chat agent named by its runtime's Session in that Session", async () => {
-    const c = await command(["claude-chat-relay", "--track", "hello"], { f: sendBackend() });
+  it.each([["its Run name", "chatty"], ["its Agent ID", "agent-chat"], ["its runtime's Session", "claude-chat-relay"]])(
+    "takes a tracked message to a Chat agent named by %s in its conversation, and keeps its tracking file",
+    async (_case, target) => {
+      const environment = scratchHome();
+      const c = await command([target, "--track", "--json", "hello"], { environment });
+      expect(c.failures).toEqual([]);
+      expect(c.sendTracked).not.toHaveBeenCalled();
+      const [start] = c.f.writes();
+      expect(start).toMatchObject({ operation: "agent_conversation.start_turn",
+        body: { input: "[dure send · unregistered] hello" } });
+      const { receipt } = JSON.parse(c.printed);
+      expect(receipt).toEqual({ kind: "structured_chat", delivery: "sent", inputId: start.body.clientMessageId,
+        receiptPath: path.join(environment.DURE_HOME, "message-receipts", `${start.body.clientMessageId}.json`) });
+      expect(fs.statSync(receipt.receiptPath).mode & 0o077).toBe(0);
+      expect(fs.readFileSync(receipt.receiptPath, "utf8")).not.toContain("hello");
+      expect(readMessageTracking(receipt.receiptPath)).toMatchObject({ apiVersion: "dure.chat-input-tracking/v1",
+        backendId: "local", agentId: "agent-chat", interactionSessionId: "claude-chat-conversation",
+        messageIds: { direct: start.body.clientMessageId }, cursor: { epoch: "timeline-1", sequence: 0 } });
+    });
+
+  it("names the tracking file to wait on after a Chat agent's receipt", async () => {
+    const c = await command(["chatty", "--track", "hello"], { environment: scratchHome() });
+    expect(c.printed).toMatch(/chatty chat · sent\nTrack: dure wait --message ".*message-receipts.*\.json" --json\n$/);
+  });
+
+  it("sends a Run's inbox delivery to a Chat agent through its conversation, tracked", async () => {
+    const c = await command(["chatty", "hello"], { delivery: "inbox", environment: scratchHome() });
     expect(c.failures).toEqual([]);
-    expect(c.sendTracked).toHaveBeenCalledWith(expect.objectContaining({ id: "agent-chat", chat: true,
-      runtimeBinding: { sessionId: "claude-chat-relay", workspaceId: undefined } }), "hello", expect.anything());
+    expect(c.sendTracked).not.toHaveBeenCalled();
+    expect(c.printed).toContain("Track: dure wait --message");
+  });
+
+  it("refuses --replaces for a Chat agent, whose conversation keeps every message", async () => {
+    const c = await command(["chatty", "--track", "--replaces", "status", "hello"], { environment: scratchHome() });
+    expect(c.failures).toEqual(["--replaces applies only to a message that waits in an inbox; chatty takes a " +
+      "tracked message in its conversation, which keeps every message. Nothing was sent."]);
     expect(c.f.writes()).toEqual([]);
+  });
+
+  it("keeps no tracking file for a tracked message the backend refused", async () => {
+    const environment = scratchHome();
+    const c = await command(["chatty", "--track", "hello"], { environment,
+      f: headless({ answers: { "agent_conversation.start_turn": refusal("agent_conversation_not_found") } }) });
+    expect(c.failures).toEqual(["The backend refused the message to agent-chat (agent_conversation_not_found). " +
+      "Nothing was sent."]);
+    expect(fs.readdirSync(path.join(environment.DURE_HOME, "message-receipts"))).toEqual([]);
+  });
+
+  it("keeps the tracking file of a tracked message whose outcome is unknown, and says to read it there", async () => {
+    const environment = scratchHome();
+    const c = await command(["chatty", "--track", "hello"], { environment,
+      f: headless({ answers: { "agent_conversation.start_turn": new BackendTransportError("backend_transport_timeout") } }) });
+    const [kept] = fs.readdirSync(path.join(environment.DURE_HOME, "message-receipts"));
+    expect(c.failures).toEqual([expect.stringContaining("delivery is uncertain and was not retried. Read what became " +
+      `of it with dure wait --message ${JSON.stringify(path.join(environment.DURE_HOME, "message-receipts", kept))} ` +
+      "--timeout 0 --json, and do not resend.")]);
   });
 
   it("refuses --workspace that is not the one the Agent runs in", async () => {

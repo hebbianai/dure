@@ -25,7 +25,8 @@ Options:
   --draft-wait SECONDS   Wait up to SECONDS (0-60, default 30) for unsubmitted user input to clear
   --ignore-draft         Write even while the terminal holds unsubmitted user input or an
                          open question, approval prompt or dialog (the text answers it)
-  --track                Send through the durable inbox; retain a private message tracking file
+  --track                Send through the durable inbox, or a Chat agent's conversation; retain
+                         a private message tracking file
   --from NAME            Add a self-chosen label to the dure send header (up to 64 characters)
   --replaces KEY         Let this tracked message replace your older unread one with the same
                          KEY (up to 64 characters), such as a status you keep updating
@@ -88,7 +89,11 @@ chat composer reads it) is sent exactly as written, without the header, and cann
 The header marks input that an agent or script sent through dure send. It is not a
 security control: a missing header does not prove that a person typed the text. Approvals
 for money, limits or credentials must come from the person in the app, not relayed text.
-Tracked messages require a managed Session and support 'dure wait --message <receiptPath>'.
+Tracked messages require a managed Session, or a Chat agent that its backend names, and
+support 'dure wait --message <receiptPath>'. A tracked message to a Chat agent is its
+conversation input, sent and headed as without --track; its receipt names the input
+(inputId) and the tracking file, and 'dure wait --message' follows it until a turn takes it
+up, or reports that it was dropped. What follows about the inbox applies to the others.
 A current backend also records who sent a tracked message: the Agent the backend resolves
 from the Session the CLI runs in, and the --from label apart from it. Like the header,
 neither is an authenticated identity. When that
@@ -278,7 +283,9 @@ export function formatDelivery(agent, input, opts) {
     return `Message accepted: ${input.receipt.interactionId}\n${deferred ? `${deferred.message}\n` : ""}Track: dure wait --message ${JSON.stringify(input.receipt.receiptPath)} --json\n`;
   }
   if (input?.receipt?.kind === "structured_chat") {
-    return `\x1b[32m✓\x1b[0m ${qualifiedAgentName(agent)} chat · ${input.receipt.delivery}\n`;
+    const track = input.receipt.receiptPath
+      ? `Track: dure wait --message ${JSON.stringify(input.receipt.receiptPath)} --json\n` : "";
+    return `\x1b[32m✓\x1b[0m ${qualifiedAgentName(agent)} chat · ${input.receipt.delivery}\n${track}`;
   }
   const recordId = input?.receipt?.submit?.recordId ?? input?.receipt?.text?.recordId;
   const receipt = recordId ? ` · receipt ${recordId}` : "";
@@ -415,9 +422,15 @@ export async function runSendCommand(
   });
   const route = await deliveryRoute({ track, agent, text, terminalOnly, sendDelivery });
   if (route.refusal) return fail(route.refusal);
-  const { inbox } = route;
+  // A tracked message to a Chat agent its backend found is its conversation
+  // input, tracked there (chat-input-tracking.mjs); it has no inbox.
+  const chatTracked = route.inbox && found !== null && agent.chat === true;
+  const inbox = route.inbox && !chatTracked;
   if (replaceKey !== undefined && !inbox) {
-    return fail("--replaces applies only to a tracked message, which waits in the inbox; send with --track. Nothing was sent.");
+    return fail(chatTracked
+      ? `--replaces applies only to a message that waits in an inbox; ${agentDisplayName(agent)} takes a tracked ` +
+        "message in its conversation, which keeps every message. Nothing was sent."
+      : "--replaces applies only to a tracked message, which waits in the inbox; send with --track. Nothing was sent.");
   }
   // A provider command must start the input, as the chat composer reads it.
   const command = !inbox && Boolean(parseSlashCommandDraft(text)?.name);
@@ -454,8 +467,8 @@ export async function runSendCommand(
     return fail("Input text with its dure send header exceeds 64 KiB. Nothing was sent.");
   }
   if (found) {
-    const sent = await sendToUnlistedTarget(agent, text, opts, {
-      backend: await targetBackend(agent), requestBackend, sendExactSession,
+    const sent = await sendToUnlistedTarget(agent, text, { ...opts, track: chatTracked }, {
+      backend: await targetBackend(agent), requestBackend, sendExactSession, environment,
     });
     if (sent.refusal) return fail(sent.refusal);
     printDelivery(sent.agent, sent.input, opts);
