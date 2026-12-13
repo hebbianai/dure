@@ -70,11 +70,12 @@ export function TeamComposer({
 	useEffect(() => () => leave(here), [leave, here]);
 	const [caret, setCaret] = useState(0);
 	// A field that came back starts at its first letter: the person goes on
-	// where the words end. A click says where itself, after this.
-	const entered = useRef(false);
+	// where the words end. A click says where itself, after this. Each field
+	// once: another one stands here after the composer was closed.
+	const entered = useRef<HTMLTextAreaElement>(null);
 	const enter = (input: HTMLTextAreaElement) => {
-		if (entered.current) return;
-		entered.current = true;
+		if (entered.current === input) return;
+		entered.current = input;
 		const end = input.value.length;
 		input.setSelectionRange(end, end);
 		setCaret(end);
@@ -230,8 +231,9 @@ export function TeamComposer({
 											// Fewer are left than before: there is room for this one.
 											const room = (said?.count ?? 0) < (notice.count ?? 0);
 											const next = said?.reason !== NOT_SENT ? said : room ? undefined : notice;
-											// Closed or left behind meanwhile, it stays gone.
-											change(here, (now) => (now.notice ? { notice: next } : {}));
+											// Closed or left behind meanwhile, it stays gone; and what
+											// was said since stands.
+											change(here, (now) => (now.notice === notice ? { notice: next } : {}));
 										}}
 									>
 										{t("team.unsent.tryAllAgain")}

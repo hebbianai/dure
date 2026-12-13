@@ -3,13 +3,11 @@
 // goes whenever another conversation or tab shows. In memory only: nobody's
 // unsent words are written to disk.
 import { create } from "zustand";
-import {
-	type ConversationKey,
-	conversationOf,
-	type OrganizationId,
-	type TeamDraftFile,
-	type TeamNotice,
-	type TeamPrincipal,
+import type {
+	ConversationKey,
+	TeamDraftFile,
+	TeamNotice,
+	TeamPrincipal,
 } from "@/lib/team/teamModel";
 
 export interface ComposerDraft {
@@ -30,24 +28,16 @@ const EMPTY: ComposerDraft = { body: "", chosen: [], files: [], sending: false }
 const isEmpty = (draft: ComposerDraft) =>
 	!draft.body && draft.chosen.length === 0 && draft.files.length === 0 && !draft.sending && !draft.notice;
 
-/** Where something is written, from `draftPlace` alone. */
 export type DraftPlace = string;
 
-export function draftPlace(key: ConversationKey, threadRoot?: number): DraftPlace {
-	const { organization, conversation } = conversationOf(key);
-	return JSON.stringify([organization, conversation, threadRoot ?? null]);
-}
-
-const organizationOf = (place: DraftPlace) => (JSON.parse(place) as [OrganizationId])[0];
+export const draftPlace = (conversation: ConversationKey, threadRoot?: number): DraftPlace =>
+	`${conversation}:${threadRoot ?? ""}`;
 
 interface ComposerDrafts {
 	drafts: ReadonlyMap<DraftPlace, ComposerDraft>;
 	change(place: DraftPlace, change: (draft: ComposerDraft) => Partial<ComposerDraft>): void;
 	/** Its field goes. A notice with nothing written beside it goes too. */
 	leave(place: DraftPlace): void;
-	/** This device is in these workspaces now: what was written in another
-	 * can't be reached any more, and goes. */
-	joined(organizations: Pick<ReadonlyMap<OrganizationId, unknown>, "has">): void;
 }
 
 export const useComposerDrafts = create<ComposerDrafts>((set) => {
@@ -68,11 +58,6 @@ export const useComposerDrafts = create<ComposerDrafts>((set) => {
 			hold(place, (draft) =>
 				draft.body || draft.files.length > 0 || draft.sending ? draft : EMPTY,
 			),
-		joined: (organizations) =>
-			set((state) => {
-				const drafts = [...state.drafts].filter(([place]) => organizations.has(organizationOf(place)));
-				return drafts.length === state.drafts.size ? state : { drafts: new Map(drafts) };
-			}),
 	};
 });
 
