@@ -816,6 +816,7 @@ test("managed memory settings reach the SDK without changing credential or permi
 	const observed = observations(prepared);
 	const controller = await createController(prepared, observed, scriptedQuery(observed));
 	assert.deepEqual(observed.queryOptions[0].settings, { autoMemoryDirectory: prepared.autoMemoryDirectory });
+	assert.equal(observed.queryOptions[0].settingsDelivery, "initialize");
 	assert.equal(observed.queryOptions[0].env.CLAUDE_CONFIG_DIR, prepared.env.CLAUDE_CONFIG_DIR);
 	assert.equal(observed.queryOptions[0].permissionMode, "default");
 	assert.deepEqual(observed.queryOptions[0].settingSources, ["user", "project", "local"]);
@@ -2009,7 +2010,12 @@ test("a planned close names no host failure to the relay", async () => {
 	assert.deepEqual(observed.children[0].hostFailures, []);
 });
 
-test("the pinned SDK consumes a persistent fake stream-json CLI without network access", async () => {
+// Once without settings, once with the managed memory folder, which goes
+// to Claude in the initialize request and must be confirmed there.
+for (const [name, autoMemoryDirectory] of [
+	["", undefined],
+	[" with its settings over stdin", "/private/tmp/dure-fake-agent-sdk-memory"],
+]) test(`the pinned SDK consumes a persistent fake stream-json CLI without network access${name}`, async () => {
 	const runtime = await loadPinnedClaudeSdkRuntime();
 	const executable = path.resolve(
 		path.dirname(fileURLToPath(import.meta.url)),
@@ -2017,6 +2023,7 @@ test("the pinned SDK consumes a persistent fake stream-json CLI without network 
 	);
 	const prepared = Object.freeze({
 		...binding(6, null),
+		...(autoMemoryDirectory ? { autoMemoryDirectory } : {}),
 		cwd: process.cwd(),
 		env: Object.freeze({
 			CLAUDE_CONFIG_DIR: "/private/tmp/dure-fake-agent-sdk-config",
