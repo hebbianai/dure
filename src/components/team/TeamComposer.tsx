@@ -1,6 +1,7 @@
 import { AtSign, Paperclip } from "lucide-react";
+import { broughtFiles } from "@/components/team/broughtFiles";
 import { TeamComposerClosed, TeamPlaceLine } from "@/components/team/TeamHostNotice";
-import { TeamUnsentPosts } from "@/components/team/TeamUnsent";
+import { TeamUnsettledPosts } from "@/components/team/TeamUnsent";
 import { useChannelsSelection, usePlaceNotice } from "@/components/team/useChannelsSelection";
 import { Button } from "@/components/ui/button";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -32,8 +33,12 @@ import {
 	type TeamNotice,
 	type TeamDraftFile,
 	type TeamPrincipal,
+	type TeamRefusedChange,
 } from "@/lib/team/teamModel";
 import { draftWarnings, settle } from "@/lib/team/teamNotices";
+
+/** A post this device keeps until the host answers it. */
+const NOT_SENT = "not_sent";
 
 /** The composer of a conversation or a thread, on the floating glass box
  * every Dure chat shares. `@` lists the conversation's people and agents
@@ -61,10 +66,6 @@ export function TeamComposer({
 	const [notice, setNotice] = useState<TeamNotice>();
 	const { organization } = useChannelsSelection();
 	const place = usePlaceNotice(conversation);
-	// The person's posts here the host has not answered yet.
-	const keptPosts = (snapshot.unsent?.get(conversation) ?? []).filter(
-		(kept) => kept.change === "post" && kept.thread === threadRoot,
-	);
 	const [sending, setSending] = useState(false);
 	const inputRef = useRef<HTMLTextAreaElement>(null);
 	const fileRef = useRef<HTMLInputElement>(null);
@@ -121,21 +122,54 @@ export function TeamComposer({
 			actions.post(conversation, { body: draft, mentions, files }, threadRoot),
 		);
 		setSending(false);
-		setNotice(outcome.notice);
+		// One this device keeps is above, with why: nothing more is said here.
+		const kept = !outcome.taken && outcome.notice.reason === NOT_SENT;
+		setNotice(kept ? undefined : outcome.notice);
 		// A refused post keeps its draft; one that went out, limited or not,
-		// clears it.
-		if (outcome.taken) {
+		// clears it. So does one that is kept: Enter here would send the same
+		// words as another message.
+		if (outcome.taken || kept) {
 			setDraft("");
 			setChosen([]);
-			setFiles([]);
 		}
+		if (outcome.taken) setFiles([]);
 	};
-
+	const pick = (picked: readonly File[]) => {
+		if (!controls.upload) {
+			setNotice({ reason: "files" });
+			return;
+		}
+		const drafts = picked.map((file) => ({ fileName: file.name, mediaType: file.type, bytes: file.size }));
+		setFiles((list) => [...list, ...drafts]);
+	};
+	const takeBack = (refused: TeamRefusedChange) => {
+		const words = refused.body ?? "";
+		// After what the person wrote since, never over it.
+		setDraft(draft.trim() ? `${draft}\n\n${words}` : words);
+		const mentioned = (refused.mentions ?? []).flatMap((id) => snapshot.directory.get(id) ?? []);
+		setChosen((list) => [...list, ...mentioned.filter((principal) => !list.includes(principal))]);
+		setNotice(undefined);
+		actions.closeRefused(conversation, refused.id);
+		inputRef.current?.focus();
+	};
+	const unsettled = (editable: boolean) => (
+		<TeamUnsettledPosts
+			conversation={conversation}
+			threadRoot={threadRoot}
+			// What is under way clears the field as it goes out.
+			busy={sending}
+			onEdit={editable ? takeBack : undefined}
+			onGone={() => inputRef.current?.focus()}
+		/>
+	);
 	if (!controls.write) {
 		return (
-			<p className="px-4 pb-3 text-center text-meta text-muted-foreground">
-				{t("team.composer.readOnly")}
-			</p>
+			<div className={CHAT_COMPOSER_INSET}>
+				{unsettled(false)}
+				<p className="m-0 pb-3 text-center text-meta text-muted-foreground">
+					{t("team.composer.readOnly")}
+				</p>
+			</div>
 		);
 	}
 
@@ -143,7 +177,7 @@ export function TeamComposer({
 	if (place === "closed") {
 		return (
 			<div className={CHAT_COMPOSER_INSET}>
-				<TeamUnsentPosts conversation={conversation} kept={keptPosts} />
+				{unsettled(false)}
 				<TeamComposerClosed
 					onWriteAnyway={() => {
 						opened.current = true;
@@ -161,7 +195,7 @@ export function TeamComposer({
 			notices={
 				<>
 					{place === "told" && <TeamPlaceLine />}
-					<TeamUnsentPosts conversation={conversation} kept={keptPosts} />
+					{unsettled(true)}
 					{notice && (
 						<ChatAlert
 							tone="warn"
@@ -177,7 +211,10 @@ export function TeamComposer({
 										variant="attention"
 										onClick={async () => {
 											const outcome = await settle(() => actions.tryAllAgain(organization.id));
-											setNotice(outcome.taken ? undefined : outcome.notice);
+											if (outcome.taken) setNotice(undefined);
+											else if (outcome.notice.reason !== NOT_SENT) setNotice(outcome.notice);
+											// Fewer are left than before: there is room for this one.
+											else setNotice((outcome.notice.count ?? 0) < (notice.count ?? 0) ? undefined : notice);
 										}}
 									>
 										{t("team.unsent.tryAllAgain")}
@@ -246,6 +283,7 @@ export function TeamComposer({
 				},
 				onSelect: (event) => setCaret(event.currentTarget.selectionStart),
 				onKeyDown: palette.onKeyDown,
+				...broughtFiles<HTMLTextAreaElement>(pick),
 				...palette.inputAria,
 			}}
 			controls={
@@ -264,12 +302,7 @@ export function TeamComposer({
 								multiple
 								hidden
 								onChange={(event) => {
-									const picked = [...(event.currentTarget.files ?? [])].map((file) => ({
-										fileName: file.name,
-										mediaType: file.type,
-										bytes: file.size,
-									}));
-									setFiles((list) => [...list, ...picked]);
+									pick([...(event.currentTarget.files ?? [])]);
 									event.currentTarget.value = "";
 								}}
 							/>

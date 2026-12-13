@@ -208,6 +208,7 @@ dure run --worktree fix-12 "fix #12"
 dure run --worktree fix-13 "fix #13"
 dure wait --children all --timeout 900 --json   # every child settled
 dure wait --children any --json                 # first child settled
+dure wait --children next --after CURSOR --json # next child to settle anew
 ```
 
 A child settles when it finished a turn and is idle, needs input or approval,
@@ -218,12 +219,19 @@ child with `state` (`turn_completed`, `attention_required`, `exited`,
 `dialog_open`, `held_prompts`, `approval_required` or `error`). A backend with
 `agent_spawn.children.v1` lists the children and says where each stands, by the
 same rule as the result Messages below; on an older backend `dure wait` reads
-each child itself.
-Exit 0 met, 1 met but a settled child needs action, 2 unknown (no linked
+each child itself. A backend that names each outcome adds `outcomeId`, which
+changes exactly when the child reaches another one.
+Exit 0 met, 1 met but a child it returns for needs action, 2 unknown (no linked
 children, or the rest can't be observed), 124 deadline. An idle child that has
-finished a turn counts as settled, so after you send a child more work, wait on
-that child with `dure wait AGENT_ID` instead; it follows a child on either
-runtime and, without the app, finds it by its Run record. A chat-runtime child
+finished a turn stays settled, so `any` returns at once while one is. `next`
+returns only when a child reaches an outcome the wait hasn't seen (a finished
+turn, question, approval, error or exit). Every result carries
+`observation.cursor`; pass it as `--after` so the next wait starts from that
+result and a child that settled in between counts. Without `outcomeId`, a
+child counts again once the wait saw it working, and a second question or
+approval in the same turn counts only then. To follow one child,
+`dure wait AGENT_ID` follows it on either runtime and, without the app, finds it
+by its Run record. A chat-runtime child
 is read through its committed conversation: a finished turn is named by
 `turnCompletedSequence`, its position in the conversation, where a terminal
 child reports `turnCompletedCount`. A backend without
@@ -362,6 +370,25 @@ dure spawn --reuse --project Project --name agent-name --agent codex \
 This action requires a running Dure client. It reuses one exact existing Agent
 or its durable successor and never falls back to a new Agent/provider launch.
 Missing, ambiguous, incomplete, or changed lifecycle evidence fails closed.
+
+### Runs on another backend
+
+A Run started with `dure run --backend ID` runs on that backend and doesn't
+record the agent that started it as its parent, so neither child result
+Messages nor `dure wait --children` follow it.
+From the computer that started it, follow it by its Agent ID:
+
+```sh
+dure wait AGENT_ID --backend ID --timeout 900   # its next finished turn
+dure runs response AGENT_ID --backend ID        # its whole last answer
+dure transcript AGENT_ID --backend ID           # a chat agent's conversation
+```
+
+`dure send` reaches it once the app lists it. The other direction doesn't work
+yet: `dure send` on a backend reaches only that backend's own agents, so an
+agent there can't start a conversation with an agent on the computer that
+started it. If you run there, put what the agent that started you needs in
+your answer; it reads it with `dure runs response`.
 
 ## Choose a Run account
 

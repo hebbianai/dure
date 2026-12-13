@@ -158,6 +158,18 @@ To set up a backend on a Linux computer (x86_64 or ARM64 with a 64-bit userland 
 
 Use `--backend` with a configured backend ID for SSH execution. The selected backend resolves the project path and needs its own provider setup. Check `dure run --help` for explicit permission overrides; keep them appropriate to the task.
 
+## Follow an agent on a remote backend
+
+A Run started with `dure run --backend <ID>` doesn't record the agent that started it as its parent, so child result messages and `dure wait --children` don't follow it. Follow it from your computer by its Agent ID:
+
+```sh
+dure wait <agent-id> --backend <ID>             # its next finished turn
+dure runs response <agent-id> --backend <ID>    # its whole last answer
+dure transcript <agent-id> --backend <ID>       # a chat agent's conversation
+```
+
+`dure send` reaches it once the app lists it. The other direction doesn't work yet: `dure send` on the remote backend reaches only that backend's own agents, so an agent there can't start a conversation with an agent on your computer. Have it put what you need in its answer.
+
 ## Update a backend
 
 `dure ls` and `dure doctor` tell you when a backend runs an older Dure release than the CLI you run them from, and name both versions. A backend is updated on its own host. Until then it behaves like its older release, whatever version the computers that use it run.

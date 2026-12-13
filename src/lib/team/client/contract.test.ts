@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
+	readAgain,
 	readNews,
 	readPeople,
 	readReplied,
 	readShown,
 	readTeamError,
+	readUnsent,
 } from "@/lib/team/client/contract";
 
 // Documents as the core writes them (`crates/dure-app/team/testdata/wire-v1.json`),
@@ -265,5 +267,26 @@ describe("readPeople", () => {
 		expect(said(true)).toEqual({ membershipConflict: true });
 		expect(said(false)).toEqual({ membershipConflict: false });
 		expect(said()).toBeUndefined();
+	});
+});
+
+describe("the changes this device kept", () => {
+	// As `pending_tests.rs` and `commands_tests.rs` write them.
+	it("reads a kept post with its words and whom it mentions", () => {
+		const kept = { conversation: "general", change: "post", message: "c-a", body: "hello @ada", mentions: ["prn-ada"] };
+		expect(readUnsent([{ ...kept, revision: 0 }, { change: "post" }])).toEqual([kept]);
+	});
+
+	it("reads each refusal of those sent again by its message", () => {
+		const refused = [
+			{ message: "c-1", code: "team_refused", refusal: { refused: "invalid_body", why: "too_long" } },
+			{ code: "team_refused" },
+		];
+		expect(readAgain({ answered: 1, refused, unsent: 0 })).toEqual({
+			answered: 1,
+			refused: [{ message: "c-1", notice: { reason: "invalid_body.too_long" } }],
+			unsent: 0,
+		});
+		expect(readAgain({ answered: 1, refused: 1, unsent: 0 })).toEqual({ refused: expect.anything() });
 	});
 });
