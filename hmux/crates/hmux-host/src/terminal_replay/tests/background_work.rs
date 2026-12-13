@@ -357,7 +357,7 @@ fn only_the_followed_turns_own_stop_proves_that_only_scheduled_work_is_left() {
 
 /// A message submitted over the turn may still wait unread behind its end,
 /// however often the turn stops (a Stop hook can make it go on) and whatever
-/// its background work reports. The provider's next own step shows it was read.
+/// its background work reports. A turn that begins after it shows it was read.
 #[test]
 fn a_prompt_over_the_turn_outlives_every_stop_and_background_report() {
     let stop = |sequence| only_scheduled(sequence, "parent-turn");
@@ -368,8 +368,16 @@ fn a_prompt_over_the_turn_outlives_every_stop_and_background_report() {
     assert!(!proves_after(true, vec![shell_left(2), stop(3)]));
     assert!(!proves_after(true, vec![subagent(2), stop(3)]));
     assert!(!proves_after(true, vec![subagent(2), stop(3), stop(4)]));
+    // A step of the same turn may be the provider queueing the message under
+    // it (#1607). A turn that begins after it runs the message.
     let own_step = report(2, AgentRuntimeActivity::Working, false);
-    assert!(proves_after(true, vec![own_step, stop(3)]));
+    assert!(!proves_after(true, vec![own_step, stop(3)]));
+    let mut next_turn = report(2, AgentRuntimeActivity::Working, false);
+    next_turn.causality.as_mut().unwrap().work_id = Some("next-turn".into());
+    assert!(proves_after(
+        true,
+        vec![next_turn, only_scheduled(3, "next-turn")]
+    ));
 }
 
 /// Remembering the unread prompt is the scheduled-work proof's alone. A turn

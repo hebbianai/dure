@@ -582,9 +582,9 @@ pub struct TerminalReplay {
     report_causality: Option<crate::local_protocol::AgentStateReportCausality>,
     /// See `submitted_over_completed_turn`.
     submitted_over_turn: Option<causal_reports::SubmittedOverTurn>,
-    /// A prompt was submitted and the provider reported no step of its own
-    /// since. A turn's end acknowledges a submit for prompt admission, but does
-    /// not show that the provider read it; see `proves_only_scheduled_work`.
+    /// A prompt was submitted and no turn began since that would run it. A
+    /// turn's end acknowledges a submit for prompt admission, but does not
+    /// show that the provider read it; see `proves_only_scheduled_work`.
     prompt_unread: bool,
     /// The turns a report began; see `completes_unannounced_turn`.
     begun_turns: causal_reports::RecentTurns,
