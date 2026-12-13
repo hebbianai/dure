@@ -636,7 +636,7 @@ fn a_window_is_told_whether_the_host_shows_another_membership() {
     );
     // It can't say now: nothing is told, and the window asks again.
     gone.set(true);
-    assert_eq!(asked(&[none.clone()]), Err(TeamError::unreachable()));
+    assert_eq!(asked(std::slice::from_ref(&none)), Err(TeamError::unreachable()));
     gone.set(false);
     // It has the entry again.
     assert_eq!(asked(&[none, third.clone()]), Ok((3, Some(false))));

@@ -21,7 +21,7 @@ use dure_team::identity::{
 use super::client::{Answered, ClientError, DeviceClient, Failed};
 use super::held::{Page, Remembered, Span};
 use super::lock;
-use super::membership::{Followed, Reading, Why};
+use super::membership::{Followed, Reading};
 use super::reading::{heard, told_too, RootShown};
 use super::record::{Joined, Kept};
 
