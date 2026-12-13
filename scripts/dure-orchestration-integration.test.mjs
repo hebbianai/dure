@@ -1870,7 +1870,7 @@ with open(lock_path, "a+") as lock:
     const root = fixture();
     const remote = sshWorkerFixture(root);
     const installed = idleWorkerCliFixture(root);
-    fs.appendFileSync(path.join(path.dirname(installed.cli), "lib/client-presentation-command.mjs"), `\n/*${"x".repeat(512 * 1024)}*/\n`);
+    fs.appendFileSync(path.join(path.dirname(installed.cli), "lib/client-presentation-command.mjs"), `\n/*${"x".repeat(1024 * 1024)}*/\n`);
     const versionRoot = path.dirname(path.dirname(installed.cli));
     const metadataPath = path.join(versionRoot, "install.json");
     const metadata = JSON.parse(fs.readFileSync(metadataPath, "utf8"));

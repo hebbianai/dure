@@ -17,7 +17,9 @@ import { isOrchestrationIntegrationReceipt } from "./orchestration-integration.m
 
 const MAX_DELIVERY_BYTES = 256 * 1024;
 const MAX_DELIVERY_RESPONSE_BYTES = 256 * 1024;
-const MAX_DELIVERY_ARCHIVE_BYTES = 512 * 1024;
+// The decoded archive is the base64 payload, a third larger than its files.
+// It only bounds the worker's gunzip; MAX_DELIVERY_BYTES bounds the transfer.
+const MAX_DELIVERY_ARCHIVE_BYTES = 1024 * 1024;
 const MAX_REMOTE_SCRIPT_BYTES = 512 * 1024;
 const DELIVERY_KIND = "dure.orchestration.integration_delivery";
 const DELIVERY_ERROR_KIND = "dure.orchestration.integration_delivery_error";
