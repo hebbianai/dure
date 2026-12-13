@@ -158,7 +158,7 @@ async fn provision_with_binding(
         .upsert_agent(&AgentRecordV1 {
             agent_id: AgentIdV1::new("agent-1").unwrap(),
             workspace_id: WorkspaceIdV1::new("workspace-1").unwrap(),
-            provider_id: ProviderIdV1::new("provider.fake").unwrap(),
+            provider_id: binding.provider_id.clone(),
             display_name: "Fake".into(),
             created_at_ms: 3,
             updated_at_ms: 3,

@@ -45,7 +45,7 @@ afterEach(() => {
 });
 
 describe("isolated script test user", () => {
-  test.each([["prepare"], ["run", "true"]])(
+  test.each([["prepare"], ["run", "true"], ["run-fresh", "true"], ["settle"]])(
     "refuses %s outside GitHub Actions without calling sudo",
     (action, ...command) => {
       const result = runHelper([action, ...command]);
@@ -60,8 +60,10 @@ describe("isolated script test user", () => {
 
   test.each([
     [["run"], "run needs a command"],
+    [["run-fresh"], "run-fresh needs a command"],
     [["prepare", "extra"], "prepare takes no arguments"],
-    [[], "usage: ci-script-test-user.sh prepare | run COMMAND [ARGUMENT...]"],
+    [["settle", "extra"], "settle takes no arguments"],
+    [[], "usage: ci-script-test-user.sh prepare | run COMMAND [ARGUMENT...] | run-fresh COMMAND [ARGUMENT...] | settle"],
   ])("refuses %j without calling sudo", (args, message) => {
     const result = runHelper(args, { GITHUB_ACTIONS: "true" });
 
@@ -70,7 +72,7 @@ describe("isolated script test user", () => {
     expect(result.sudoCalls).toEqual([]);
   });
 
-  test.each(["provision-as-user", "run-as-user"])(
+  test.each(["provision-as-user", "run-as-user", "run-fresh-as-user"])(
     "refuses %s as any user but the isolated one",
     (action) => {
       const result = runHelper([action, "true"]);
@@ -82,9 +84,9 @@ describe("isolated script test user", () => {
     },
   );
 
-  test("hands the command and its arguments unchanged to the user's copy", () => {
+  test.each(["run", "run-fresh"])("hands the command of %s and its arguments unchanged to the user's copy", (action) => {
     const result = runHelper(
-      ["run", "corepack", "pnpm", "exec", "vitest", "run", "a file.test.mjs"],
+      [action, "corepack", "pnpm", "exec", "vitest", "run", "a file.test.mjs"],
       { GITHUB_ACTIONS: "true" },
     );
 
@@ -98,7 +100,7 @@ describe("isolated script test user", () => {
       "CI=true",
       "sh",
       "/home/dure-source-checks/source/scripts/ci-script-test-user.sh",
-      "run-as-user",
+      `${action}-as-user`,
       "corepack",
       "pnpm",
       "exec",
@@ -106,5 +108,63 @@ describe("isolated script test user", () => {
       "run",
       "a file.test.mjs",
     ]);
+  });
+
+  // The helper's own lines, with stand-ins for the system commands and with a
+  // folder of this test as the user's repository copy.
+  function runAsUser(args, { ps = "exit 1", sudo = "exit 0" } = {}) {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), "ci-script-test-user-"));
+    temporaryDirectories.push(directory);
+    const home = path.join(directory, "home");
+    const repository = path.join(directory, "source");
+    for (const folder of [home, repository]) fs.mkdirSync(folder);
+    const source = fs.readFileSync(helper, "utf8");
+    const copy = source.replace("repository=/home/$user/source", `repository='${repository}'`);
+    expect(copy).not.toBe(source);
+    fs.writeFileSync(path.join(directory, "helper.sh"), copy);
+    const command = (name, body) => fs.writeFileSync(path.join(directory, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+    command("id", "echo dure-source-checks");
+    command("rustup", "echo '1.97.1-x86_64-unknown-linux-gnu (overridden)'");
+    command("ps", ps);
+    command("sudo", `echo "$@" >> '${directory}/sudo-calls'\n${sudo}`);
+    command("sleep", "exit 0");
+    const result = spawnSync("sh", [path.join(directory, "helper.sh"), ...args], {
+      encoding: "utf8",
+      env: { PATH: `${directory}${path.delimiter}${process.env.PATH}`, HOME: home, GITHUB_ACTIONS: "true" },
+    });
+    const calls = path.join(directory, "sudo-calls");
+    return { ...result, home, directory, repository, sudoCalls: fs.existsSync(calls) ? fs.readFileSync(calls, "utf8").trim().split("\n") : [] };
+  }
+
+  test("gives every fresh run an empty home and empty temporary files, and keeps the tools", () => {
+    const print = 'echo "$HOME|$TMPDIR|$CARGO_HOME|$RUSTUP_HOME|$COREPACK_HOME|$RUSTUP_TOOLCHAIN|$(pwd)"; ls -A "$HOME" "$TMPDIR" | grep -v ":$" | grep -c . || true';
+    const result = runAsUser(["run-fresh-as-user", "sh", "-c", print]);
+    expect(result.status, result.stderr).toBe(0);
+    const [line, entries] = result.stdout.trim().split("\n");
+    const [home, temporary, cargo, rustup, corepack, toolchain, where] = line.split("|");
+    temporaryDirectories.push(temporary);
+    expect(home.startsWith(`${result.home}/home.`)).toBe(true);
+    // Sockets below it have at most 107 characters in all.
+    expect(temporary).toMatch(/^\/tmp\/t\.\w{6}$/);
+    expect([cargo, rustup, corepack]).toEqual([".cargo", ".rustup", ".cache/node/corepack"].map((name) => path.join(result.home, name)));
+    expect(toolchain).toBe("1.97.1-x86_64-unknown-linux-gnu");
+    expect(fs.realpathSync(where)).toBe(fs.realpathSync(result.repository));
+    expect(entries).toBe("0");
+  });
+
+  test("ends nothing when nothing is left", () => {
+    expect(runAsUser(["settle"])).toMatchObject({ status: 0, stdout: "", sudoCalls: [] });
+  });
+
+  test("names and ends what is left, and fails when it stays", () => {
+    const gone = runAsUser(["settle"], {
+      ps: 'test ! -e "$(dirname "$0")/ended" || exit 1\necho "  42 node leaked.mjs"',
+      sudo: 'touch "$(dirname "$0")/ended"',
+    });
+    expect(gone).toMatchObject({ status: 0, stdout: "Ended what the test left running:\n  42 node leaked.mjs\n" });
+    expect(gone.sudoCalls).toEqual(["pkill -KILL -u dure-source-checks"]);
+    const stays = runAsUser(["settle"], { ps: 'echo "  42 node leaked.mjs"' });
+    expect(stays).toMatchObject({ status: 1, stderr: "ci script test user: could not end it\n" });
+    expect(stays.sudoCalls).toHaveLength(10);
   });
 });

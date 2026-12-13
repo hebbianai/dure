@@ -378,7 +378,8 @@ shows the account from a current client projection, or `unknown` when unavailabl
 Automatic account recovery moves an agent only within its account's organization,
 between personal plans, or within a recovery group (`dure recovery --help`). Add
 `--no-recovery` to keep the Run on its account even then; at its limit it waits
-instead. `dure runs recovery NAME on|off` changes that later.
+instead. An agent on a registered account that is not on the recovery list also
+stays there. `dure runs recovery NAME on|off` changes either later.
 
 ## Switch an existing Agent's account
 

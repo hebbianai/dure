@@ -188,6 +188,7 @@ fn ensure_qa_identity(app: &AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn is_bundled_app_executable(executable: &Path) -> bool {
     let components: Vec<_> = executable.components().collect();
     components.len() >= 4

@@ -56,4 +56,24 @@ describe("inbox wake reads", () => {
 		expect(readWake).toHaveBeenCalledTimes(3);
 		expect(reads.known("local", digest)?.total).toBe(4);
 	});
+
+	it("names the last wake of every agent in a list without flooding the backend", async () => {
+		// As the control plane admits requests: at most 16, and no queue.
+		let active = 0;
+		const readWake = vi.fn(async () => {
+			if (active >= 16) throw new Error("backend_busy");
+			active += 1;
+			await new Promise((resolve) => setTimeout(resolve, 0));
+			active -= 1;
+			return receipt(1);
+		});
+		const reads = new InboxWakeReads(readWake);
+		const answers = await Promise.all(
+			Array.from({ length: 100 }, (_, index) =>
+				reads.read("local", { reference: `wake-${index}`, messages: 1 }),
+			),
+		);
+		expect(answers.filter((answer) => answer?.total === 1)).toHaveLength(100);
+		expect(readWake).toHaveBeenCalledTimes(100);
+	});
 });

@@ -3,6 +3,7 @@ import { useCallback, useSyncExternalStore } from "react";
 import { RetiredLegacyPane } from "@/components/terminal/RetiredLegacyPane";
 import type { TerminalViewProps } from "@/components/terminal/TerminalViewProps";
 import { useHmuxPaneHealthLifetime } from "@/components/terminal/useHmuxPaneHealthLifetime";
+import { SessionRegion } from "@/components/terminal/SessionRegion";
 import { VisibilityRetainedStructuredTerminal } from "@/components/terminal/VisibilityRetainedStructuredTerminal";
 import {
 	AgentLargeViewSourceProxy,
@@ -100,5 +101,9 @@ export function TerminalView(props: TerminalViewProps) {
 	);
 	useHmuxPaneHealthLifetime(paneHealthId, binding, largeView !== undefined);
 	if (largeView) return <AgentLargeViewSourceProxy {...largeView} />;
-	return <VisibleTerminalPresentation {...props} paneHealthId={paneHealthId} />;
+	return (
+		<SessionRegion>
+			<VisibleTerminalPresentation {...props} paneHealthId={paneHealthId} />
+		</SessionRegion>
+	);
 }

@@ -139,7 +139,8 @@ provider, Dure moves the conversation to the next allowed, signed-in account
 and sends it one prompt to continue; the login it left reads `signed out` in
 `dure recovery get` until someone signs it in again, and recovery moves agents
 to it again once a newer usage reading shows that.
-Without another account, someone signs it in with `/login` in the session.
+Without another account, or when `dure runs recovery NAME` says recovery keeps
+the agent on its account, someone signs it in with `/login` in the session.
 
 ## Choose a Run account
 
@@ -158,7 +159,8 @@ shows the account from a current client projection, or `unknown` when unavailabl
 Automatic account recovery moves an agent only within its account's organization,
 between personal plans, or within a recovery group (`dure recovery --help`). Add
 `--no-recovery` to keep the Run on its account even then; at its limit it waits
-instead. `dure runs recovery NAME on|off` changes that later.
+instead. An agent on a registered account that is not on the recovery list also
+stays there. `dure runs recovery NAME on|off` changes either later.
 
 ## Switch an existing Agent's account
 
