@@ -663,7 +663,7 @@ jobs:
           node-version-file: .node-version
           package-manager-cache: false
       - name: Install the pinned cargo-audit
-        uses: taiki-e/install-action@b4a0145386adfac90a0e85917a881f5755a52721 # v2.90.15
+        uses: taiki-e/install-action@ddbdb3c12fbe943b2930a6348dda5ca57d70454f # v2.90.18
         with:
           tool: cargo-audit@0.22.2
       - name: Audit the shipped Cargo lockfiles
