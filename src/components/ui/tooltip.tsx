@@ -227,7 +227,7 @@ function TooltipContent({
         // (owner report 2026-09-15, the rail's Sessions hint).
         // No shadow, as the comp (17103:809) draws none; the tail keeps the
         // bubble's shape.
-        "z-[100] w-fit max-w-96 origin-(--radix-tooltip-content-transform-origin) border border-primary-foreground/10 bg-primary/92 backdrop-blur-[15px] font-normal text-balance text-primary-foreground duration-100 animate-in fade-in-0 zoom-in-95 data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 motion-reduce:animate-none",
+        "z-[100] w-fit max-w-96 origin-(--radix-tooltip-content-transform-origin) border border-primary-foreground/10 bg-primary/(--glass-tooltip-alpha) backdrop-blur-[15px] font-normal text-balance text-primary-foreground duration-100 animate-in fade-in-0 zoom-in-95 data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 motion-reduce:animate-none",
         size === "sm"
           ? "rounded-sm px-2.5 py-1 text-meta leading-[18px]"
           : "rounded-md px-3 py-1.5 text-xs leading-[18px]",
@@ -258,9 +258,9 @@ function TooltipContent({
         // past the edge is this triangle: 14×7 and 11×6.
         width={size === "sm" ? 11 : 14}
         height={size === "sm" ? 6 : 7}
-        // The tail cannot blur; the same 80% of the inverse tone reads as
-        // the bubble continuing at 7px.
-        className="fill-primary/92"
+        // The tail cannot blur; the bubble's own alpha of the inverse tone
+        // reads as the bubble continuing at 7px.
+        className="fill-primary/(--glass-tooltip-alpha)"
       />
     </TooltipPrimitive.Content>
   );

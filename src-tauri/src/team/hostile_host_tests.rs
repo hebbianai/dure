@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use dure_team::conversation::{ConversationKind, Message, Range, Visibility};
+use dure_team::conversation::{Conversation, ConversationKind, Message, Range, Visibility};
 use dure_team::host::{Command, HostFacts as _, Listed};
 use dure_team::id::{Handle, OrgId, PrincipalId, ResourceId, RoleName};
 use dure_team::identity::{
@@ -27,7 +27,7 @@ use super::membership::{Reading, Why};
 use super::messages::{Shown, Target};
 use super::now_ms;
 use super::pending::fresh_client_id;
-use super::reading::MessagesRead;
+use super::reading::{Conflicting, MessagesRead};
 use super::record::{Kept, Organizations};
 use super::test_flows::{channel, chatting, current, files_under, join_harbor, post, reply, Chat};
 
@@ -244,7 +244,11 @@ fn a_direct_message_served_as_a_channel_line_is_not_shown() {
 /// How `listed` says a conversation is: its kind, its visibility, and how many
 /// it is between.
 fn place(listed: &Listed) -> (ConversationKind, Visibility, Option<usize>) {
-    let conversation = &listed.conversation;
+    kind_of(&listed.conversation)
+}
+
+/// A conversation's kind, its visibility, and how many it is between.
+fn kind_of(conversation: &Conversation) -> (ConversationKind, Visibility, Option<usize>) {
     let parties = conversation.parties.as_ref().map(|parties| parties.len());
     (conversation.kind, conversation.visibility, parties)
 }
@@ -261,7 +265,14 @@ fn a_channel_listed_as_a_private_conversation_is_still_a_channel() {
         let read = harbor.zoe.client.conversations(&kept, None, 50).unwrap();
         let of_plans = |listed: &&Listed| listed.conversation.id == harbor.plans;
         let plans = read.document.items.iter().find(of_plans).map(place);
-        (plans, read.document.conflicting)
+        let conflicting = read.document.conflicting.iter();
+        let told = |conflicting: &Conflicting| {
+            (
+                conflicting.id.clone(),
+                conflicting.told.as_ref().map(kind_of),
+            )
+        };
+        (plans, conflicting.map(told).collect::<Vec<_>>())
     };
     let channel = (ConversationKind::Channel, Visibility::Open, None);
     assert_eq!(listing(), (Some(channel), Vec::new()));
@@ -279,8 +290,13 @@ fn a_channel_listed_as_a_private_conversation_is_still_a_channel() {
         }
         vec![frame]
     });
-    let named = vec![harbor.plans.clone()];
-    assert_eq!(listing(), (Some(channel), named), "and the app says which");
+    let private = (ConversationKind::Dm, Visibility::Private, Some(2));
+    let named = vec![(harbor.plans.clone(), Some(private))];
+    assert_eq!(
+        listing(),
+        (Some(channel), named),
+        "and the app says which, and what the host told"
+    );
 }
 
 /// Two open channels that the host says are between Zoe and Ada alone: one her

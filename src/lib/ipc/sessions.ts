@@ -6,6 +6,11 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import {
+	type ShownConversation,
+	withReadableTitles,
+	withReadableTurns,
+} from "@/lib/agents/conversationTitle";
+import {
 	isManagedCreateChainStopReceiptV2,
 	type ManagedCreateReconcileIdentityV1,
 } from "@/lib/hmux/managed/managedCreateChainStopReceipt";
@@ -134,8 +139,10 @@ export async function prepareTrustedSshTarget(
 
 export type { TrustedSshTargetV1 } from "@/lib/ssh/trustedSshTarget";
 
-export const listProviderConversationRecords = <T>() =>
-	invoke<T[]>("list_provider_conversations");
+export const listProviderConversationRecords = <T extends ShownConversation>() =>
+	invoke<T[]>("list_provider_conversations")
+		.then(withReadableTitles<T>)
+		.then(withReadableTurns<T>);
 
 export const getProviderConversationDetails = <T>(
 	provider: string,
@@ -159,10 +166,13 @@ export const getRemoteProviderConversationDetails = <T>(
 		conversationId,
 	});
 
-export const listRemoteProviderConversationRecords = <T>(
+export const listRemoteProviderConversationRecords = <T extends ShownConversation>(
 	hostId: string,
 	opts: SshConnectOpts,
-) => invoke<T[]>("list_remote_provider_conversations", { hostId, opts });
+) =>
+	invoke<T[]>("list_remote_provider_conversations", { hostId, opts })
+		.then(withReadableTitles<T>)
+		.then(withReadableTurns<T>);
 
 export const sshSecretSet = (id: string, value: string) =>
 	invoke<void>("ssh_secret_set", { id, value });
@@ -737,7 +747,23 @@ export type SshHostRefusal = { name: string; jumpHost: boolean } & (
 			connect: string;
 	  }
 	| { reason: "revoked" }
+	/** The key the server showed is, whatever else is on file. */
+	| { reason: "shownRevoked" }
 	| { reason: "unreadable"; detail: string }
+	| {
+			reason: "anotherType";
+			/** Such as `ED25519`; null where the type shown is not known. */
+			shown: string | null;
+			known: string[];
+			connect: string;
+	  }
+	| {
+			reason: "changed";
+			/** `forget` removes the old key there, and is null for a file the
+			 *  computer's administrator keeps. */
+			onFile: { file: string; lines: number[]; forget: string | null }[];
+			connect: string;
+	  }
 );
 
 /** The refusal whose text is in `text`, or null for one this backend process

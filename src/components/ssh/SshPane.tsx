@@ -636,7 +636,11 @@ export function SshPane() {
       {editing && <AddSshHostDialog existing={editing} onClose={() => setEditing(null)} />}
       {prefill && <AddSshHostDialog prefill={prefill} onClose={() => setPrefill(null)} />}
       {projectHost && (
-        <AddRemoteProjectDialog hostId={projectHost} onClose={() => setProjectHost(null)} />
+        <AddRemoteProjectDialog
+          hostId={projectHost}
+          onClose={() => setProjectHost(null)}
+          onLeave={() => setProjectHost(null)}
+        />
       )}
     </div>
   );

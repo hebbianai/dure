@@ -1,3 +1,4 @@
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import {
 	type AgentRunParentRefV1,
 	parseRequestedAgentRunParent,
@@ -24,6 +25,7 @@ import {
 } from "@/lib/ipc/dureProtocolIdentity";
 import { isRecord } from "@/lib/payloadGuards";
 import type { Provider } from "@/types";
+import { holdsPanes } from "@/lib/workspace/window/windowLabel";
 
 const CLI_REQUEST_KEYS = new Set([
 	"schemaVersion",
@@ -229,12 +231,14 @@ interface CliStructuredRunPresentationDependencies {
 		>,
 	): Promise<unknown>;
 	presentBackground: typeof presentStructuredRunInBackground;
+	windowLabel(): string;
 }
 
 const defaultDependencies: CliStructuredRunPresentationDependencies = {
 	claim: claimCliRequest,
 	present: presentStructuredRun,
 	presentBackground: presentStructuredRunInBackground,
+	windowLabel: () => getCurrentWebviewWindow().label,
 };
 
 function errorPayload(error: unknown) {
@@ -266,6 +270,14 @@ export async function handleCliStructuredRunPresentation(
 	};
 	try {
 		const request = parseCliStructuredRunPresentationRequest(params);
+		// Every window hears of the Run. One without panes can't prepare a project
+		// it would add for it (Codex's trust), so it leaves the Run to another.
+		if (
+			request.target.presentation === "background" &&
+			!holdsPanes(dependencies.windowLabel())
+		) {
+			return null;
+		}
 		if (!(await claim())) return null;
 		if (request.target.presentation === "background") {
 			const agent = await dependencies.presentBackground(

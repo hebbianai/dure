@@ -6,7 +6,6 @@
 //! closed channel. A phone that can only say "could not connect" sends its user
 //! to the wrong fix.
 
-use crate::route::ConnectCommand;
 use hmux_client::ClientError;
 use std::fmt;
 use std::io;
@@ -33,11 +32,12 @@ pub enum SshTransportError {
     /// The host presented a key that was not pinned. Reported with the host
     /// and the fingerprint it actually offered, because the legitimate reason
     /// to see this — a rebuilt box — is only actionable if you can see what to
-    /// re-pin, and with how the person pins it where the client knows.
+    /// re-pin, and with what the person does about it where the client knows
+    /// what is on file.
     HostKeyRejected {
         target: String,
         fingerprint: String,
-        connect: Option<ConnectCommand>,
+        advice: Option<String>,
     },
     /// The supplied private key could not be decoded (or needs a passphrase).
     PrivateKey { detail: String },
@@ -90,19 +90,14 @@ impl fmt::Display for SshTransportError {
             Self::HostKeyRejected {
                 target,
                 fingerprint,
-                connect,
+                advice,
             } => {
                 write!(
                     formatter,
                     "{target} offered an SSH host key that is not trusted for it ({fingerprint})"
                 )?;
-                match connect {
-                    Some(connect) => write!(
-                        formatter,
-                        ". If its key changed on purpose, run `{connect}`: OpenSSH names the \
-                         known_hosts line to remove, and running it again lets you check and \
-                         accept the new key"
-                    ),
+                match advice {
+                    Some(advice) => write!(formatter, ". {advice}"),
                     None => Ok(()),
                 }
             }

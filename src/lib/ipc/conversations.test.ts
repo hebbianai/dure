@@ -7,6 +7,10 @@ import {
 	readProviderConversationTranscript,
 	sshListConversations,
 } from "./conversations";
+import {
+	listProviderConversationRecords,
+	listRemoteProviderConversationRecords,
+} from "@/lib/ipc/sessions";
 
 vi.mock("@tauri-apps/api/core", () => ({
 	invoke: vi.fn(),
@@ -152,6 +156,43 @@ describe("conversation credential profile IPC", () => {
 		);
 		request.onMessage.onmessage({ kind: "changed" });
 		expect(onMessage).toHaveBeenCalledTimes(2);
+	});
+
+	it("titles an unnamed conversation by its message, without the dure send header", async () => {
+		invokeMock.mockResolvedValue([
+			{ id: "one", title: "[dure send · from lead] Check the links.", mtime: 1 },
+		]);
+		const titled = [{ id: "one", title: "Check the links.", mtime: 1 }];
+		expect(await listConversations("/workspace", "codex")).toEqual(titled);
+		expect(
+			await sshListConversations({ cwd: "/workspace", provider: "claude" }),
+		).toEqual(titled);
+		expect(await listProviderConversationRecords()).toEqual(titled);
+		expect(
+			await listRemoteProviderConversationRecords("host-1", {
+				host: "remote.test",
+				user: "agent",
+				port: 22,
+			}),
+		).toEqual(titled);
+	});
+
+	it("shows the turns of both discovery reads in the sender's own words", async () => {
+		const read = (text: string) => [
+			{ id: "one", title: "Links", recentTurns: [{ role: "user", text }] },
+		];
+		invokeMock.mockResolvedValue(
+			read("[dure send · from lead] Check the links.\n\nThen the images."),
+		);
+		const shown = read("Check the links.\n\nThen the images.");
+		expect(await listProviderConversationRecords()).toEqual(shown);
+		expect(
+			await listRemoteProviderConversationRecords("host-1", {
+				host: "remote.test",
+				user: "agent",
+				port: 22,
+			}),
+		).toEqual(shown);
 	});
 
 	it("passes the selected local profile as one typed value", async () => {

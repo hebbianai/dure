@@ -3,9 +3,10 @@ import type {
 	DureAgentRuntimeProjectionInspectResultV1,
 } from "@/lib/ipc/dureAgentRuntimeTypes";
 import type {
-	createDureBackendRequester,
+	DureBackendOperation,
 	DureBackendRequestRouteV1,
 	DureBackendResponse,
+	DureBackendRequester,
 } from "@/lib/ipc/dureBackend";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
 import { isDureDomainIdV1 } from "@/lib/ipc/dureProtocolIdentity";
@@ -42,7 +43,7 @@ export function createRuntimeObservationClient({
 	normalizeError,
 }: {
 	profileId: string;
-	request: ReturnType<typeof createDureBackendRequester>;
+	request: DureBackendRequester;
 	parse(
 		response: DureBackendResponse,
 		agentId: string,
@@ -51,7 +52,7 @@ export function createRuntimeObservationClient({
 	normalizeError(error: unknown): unknown;
 }): DureAgentRuntimeObservationClient {
 	async function observe(
-		operation: string,
+		operation: DureBackendOperation,
 		body: Record<string, unknown> & { schemaVersion: 1; agentId: string },
 		route: DureBackendRequestRouteV1,
 	) {

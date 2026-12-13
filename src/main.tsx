@@ -9,6 +9,7 @@ import "./index.css";
 import { startCliServer } from "@/lib/cli/cliServer";
 import { removeRetiredInteractionInboxProjection } from "@/lib/persistence/persistStorage";
 import { autoReloadForStaleModule } from "@/lib/platform/staleModuleReload";
+import { markMissingBackdropBlur } from "@/lib/theme/backdropBlur";
 import { installWindowPerformanceReporter } from "@/lib/workspace/performance/windowPerformanceReporter";
 import { installAppRestartParticipant } from "@/lib/workspace/window/appRestart";
 import { currentWindowRole } from "@/lib/workspace/window/windowRole";
@@ -16,6 +17,7 @@ import { installQa } from "./qa";
 import { TeamSpaceRoot } from "@/components/team/TeamSpaceRoot";
 
 removeRetiredInteractionInboxProjection();
+void markMissingBackdropBlur();
 installQa();
 const restartParticipant = installAppRestartParticipant().catch((error) => {
 	console.error("[app-restart] window preparation unavailable", error);

@@ -8,7 +8,9 @@ const mocks = vi.hoisted(() => ({
 	invoke: vi.fn(),
 	ensure: vi.fn(),
 	host: undefined as SshHostConfig | undefined,
+	typed: vi.fn(),
 }));
+vi.mock("@/lib/workspace/dock/typedCommandTerminal", () => ({ typedCommandTerminal: mocks.typed }));
 vi.mock("@tauri-apps/api/core", () => ({
 	invoke: mocks.invoke,
 	Channel: class {},
@@ -25,6 +27,7 @@ import { GitFailureNote } from "@/components/scm/GitFailureNote";
 import { AddRemoteProjectDialog } from "@/components/ssh/SshHostDialogs";
 import { setLang } from "@/lib/i18n";
 import { actionError } from "@/lib/scm/desktopGit";
+import * as toasts from "@/lib/toast";
 import { useStore } from "@/store";
 import type { SshHostConfig } from "@/types";
 
@@ -42,6 +45,7 @@ beforeEach(() => {
 	browsed = [];
 	dialled = [];
 	mocks.host = undefined;
+	mocks.typed.mockReset();
 	useStore.setState({ sshHosts: [HOST] });
 	mocks.ensure.mockReset().mockResolvedValue({ id: "p" });
 	mocks.invoke.mockReset().mockImplementation(async (command: string, args: Record<string, unknown>) => {
@@ -119,4 +123,33 @@ it("the folder browser asks the Host as it is now", async () => {
 	rerender(<AddRemoteProjectDialog hostId="h" onClose={vi.fn()} />);
 	fireEvent.click(screen.getByRole("button", { name: "Try again" }));
 	await waitFor(() => expect(dialled).toEqual(["h.test", "moved.test"]));
+});
+
+it("the folder browser leaves for a terminal only where nothing is lost", async () => {
+	const open = vi.fn();
+	mocks.typed.mockReturnValue(open);
+	const onLeave = vi.fn();
+	const { unmount } = render(
+		<AddRemoteProjectDialog hostId="h" onClose={vi.fn()} onLeave={onLeave} />,
+	);
+	await expectNotice();
+	fireEvent.click(screen.getByRole("button", { name: "Open in terminal" }));
+	expect(onLeave).toHaveBeenCalledOnce();
+	expect(open).toHaveBeenCalledOnce();
+	unmount();
+	// Over a form, as the new-agent dialog opens it.
+	render(<AddRemoteProjectDialog hostId="h" onClose={vi.fn()} />);
+	await expectNotice();
+	expect(screen.queryByRole("button", { name: "Open in terminal" })).toBeNull();
+});
+
+it("a file dropped on the Files sidebar", async () => {
+	const toast = vi.spyOn(toasts, "showErrorToast").mockReturnValue(1);
+	const { container } = render(<FileTree cwd="/srv" source="ssh" hostId="h" onOpenFile={vi.fn()} />);
+	await expectNotice();
+	fireEvent.drop(container.querySelector('[data-slot="scroll-area"]') as HTMLElement, {
+		dataTransfer: { files: [new File([new Uint8Array([9])], "a.txt")], types: ["Files"] },
+	});
+	await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.stringContaining(REASON), undefined));
+	toast.mockRestore();
 });

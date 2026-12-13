@@ -6,9 +6,11 @@ import {
 } from "@/lib/agents/chat/imagePresentation";
 import { splitDureSendHeader } from "@/lib/agents/dureSendHeader";
 import { t } from "@/lib/i18n";
-import type { InboxWakeV1 } from "@/lib/interactions/inboxWakeReads";
-import type { ProviderRecordedPrompt } from "@/lib/ipc/conversations";
 import { sanitizeSessionTitle } from "@/lib/sessions/sessionTitle";
+import type {
+	InboxWakeOriginV1,
+	ProviderConversationTranscriptV1,
+} from "../../../cli/lib/agent-transcript.mjs";
 
 const MAX_LINE_LENGTH = 200;
 
@@ -19,7 +21,7 @@ const MAX_LINE_LENGTH = 200;
  * Code writes one only for an image it attached, so every token leaves. A
  * prompt that was only images says how many; one of only other files names
  * them. */
-function promptWords(prompt: string): string {
+export function promptWords(prompt: string): string {
 	const { body, attachments } = splitPromptAttachments(
 		splitDureSendHeader(prompt)?.body ?? prompt,
 	);
@@ -48,11 +50,11 @@ export function promptLine(prompt: string): string {
  * typed, whose words are in the message it names (`inboxWakeLine`). */
 export type LastPrompt =
 	| { readonly kind: "line"; readonly line: string }
-	| { readonly kind: "inbox_wake"; readonly wake: InboxWakeV1 };
+	| { readonly kind: "inbox_wake"; readonly wake: InboxWakeOriginV1 };
 
 /** The newest of `prompts`, oldest first, that says something. */
 export function lastPrompt(
-	prompts: readonly ProviderRecordedPrompt[],
+	prompts: ProviderConversationTranscriptV1["entries"],
 ): LastPrompt | undefined {
 	for (const { text, origin } of [...prompts].reverse()) {
 		if (origin) return { kind: origin.kind, wake: origin };

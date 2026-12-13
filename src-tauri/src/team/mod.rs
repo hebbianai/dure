@@ -23,6 +23,7 @@ mod hostile_host_tests;
 mod hostile_join_tests;
 mod join;
 mod join_record;
+mod kept_log;
 mod keys;
 mod keystore;
 mod management;

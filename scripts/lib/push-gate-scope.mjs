@@ -84,6 +84,7 @@ const APP_CORE_TEST_FIXTURES_IN_QA = new Set([
   "scripts/qa/fixtures/claude-background-work.json",
 ]);
 const APP_CORE_TEST_SOURCES_IN_DESKTOP = new Set([
+  "src-tauri/src/dure_backend_transport/operations.json",
   "src-tauri/src/plugin_bundled_package/slack.rs",
 ]);
 // The desktop ships this hook, and the Hmux runtime's tests run it.

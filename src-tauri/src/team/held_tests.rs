@@ -996,7 +996,7 @@ fn after_a_restart_a_listing_that_changed_a_place_is_neither_kept_nor_signed_in(
     assert!(again.kept_conversation(kept, &general.id).is_none());
     host.then(opens(3, listing(&[&private])));
     let read = again.conversations(kept, None, 50).unwrap().document;
-    assert_eq!(read.conflicting, std::slice::from_ref(&general.id));
+    assert_eq!(read.conflicting, [told_as(&private)]);
     assert!(read.items.is_empty(), "{read:?}");
     // It may be all a page has, and the next one is asked for all the same.
     let next = dure_team::id::ResourceId::new("general").unwrap();
@@ -1031,7 +1031,7 @@ fn a_place_the_memory_holds_otherwise_is_not_listed_as_this_process_holds_it() {
 
     host.then(opens(3, listing(&[&general])));
     let read = client.conversations(kept, None, 50).unwrap().document;
-    assert_eq!(read.conflicting, std::slice::from_ref(&general.id));
+    assert_eq!(read.conflicting, [told_as(&general)]);
     assert!(read.items.is_empty(), "{read:?}");
 }
 
@@ -1690,12 +1690,13 @@ fn a_watch_page_says_when_the_memory_does_not_hold_and_drops_a_place_it_holds_ot
     let shown = client
         .check_events(
             kept,
-            vec![Event::Conversation(private)],
+            vec![Event::Conversation(private.clone())],
             &WatchStop::default(),
         )
         .unwrap();
     assert!(shown.events.is_empty());
-    assert!(shown.place_conflict && !shown.memory_broken);
+    assert_eq!(shown.conflicting, [told_as(&private)]);
+    assert!(!shown.memory_broken);
     // The memory taken away: nothing signed, and the person is told.
     let (_, journal) = files(&organization);
     std::fs::remove_file(&journal).unwrap();
@@ -1705,6 +1706,8 @@ fn a_watch_page_says_when_the_memory_does_not_hold_and_drops_a_place_it_holds_ot
         .unwrap();
     assert!(shown.events.is_empty());
     assert!(shown.memory_broken);
+    // That says why nothing signed shows: no message is told missing.
+    assert_eq!((shown.dropped, shown.missing.len()), (1, 0));
 }
 
 #[test]
@@ -2230,8 +2233,10 @@ fn a_first_reading_waits_for_a_log_read_that_reached_the_hosts_end() {
         .unwrap();
     assert!(!read(&organization).unwrap().0.gone_known);
     // A reading that reaches the host's end: Mina, who had gone, is noted
-    // with no marks.
-    host.then(opens(2, super::super::test_host::page(&[])));
+    // with no marks. Until one did, a reading begins with the newest entry
+    // the app holds, which the host still has.
+    let newest = &organization.log[organization.log.len() - 1..];
+    host.then(opens(2, super::super::test_host::page(newest)));
     client.follow(kept).unwrap();
     client
         .remembered(kept, vec![page(&general, vec![])])

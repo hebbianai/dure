@@ -93,15 +93,29 @@ pub(crate) fn main_rebuilt_by<R: Runtime>(app: &AppHandle<R>, reopen: impl FnOnc
 /// the app's own page.
 pub(crate) fn caller<R: Runtime>(webview: &Webview<R>) -> Option<String> {
     let label = webview.label();
-    let url = webview.url().ok()?;
     let full_window = webview
         .try_state::<FullWindows>()
         .is_some_and(|windows| windows.admits(label));
+    (full_window && shows_own_page(webview)).then(|| label.to_owned())
+}
+
+/// Whether `webview` shows agents' panes: a full window, a popout, or a session
+/// window, which shows one agent large. The last two are known by their label
+/// alone. Only these windows may create a window, so no other page can give
+/// itself such a label (`capabilities/window-creation.json`).
+fn holds_panes<R: Runtime>(webview: &Webview<R>) -> bool {
+    let labelled = ["win-popout-", "win-session-"]
+        .iter()
+        .any(|prefix| webview.label().starts_with(prefix));
+    caller(webview).is_some() || (labelled && shows_own_page(webview))
+}
+
+fn shows_own_page<R: Runtime>(webview: &Webview<R>) -> bool {
     // Where this build's development server is (`pnpm app:dev` gives each
     // checkout its own port). A release build has no pages there.
     let config = webview.app_handle().config();
     let development = config.build.dev_url.as_ref().filter(|_| cfg!(debug_assertions));
-    (full_window && own_page(&url, development)).then(|| label.to_owned())
+    webview.url().is_ok_and(|url| own_page(&url, development))
 }
 
 /// The app's own page: never a site a window was led to.
@@ -113,9 +127,9 @@ fn own_page(url: &Url, development: Option<&Url>) -> bool {
     }
 }
 
-/// The app's commands that answer full windows alone ([`for_full_windows`]).
-/// Only their screens send these. A command that a popout or a session window
-/// sends too does not belong here.
+/// The app's commands that answer full windows alone ([`for_listed_windows`]).
+/// Only their screens send these. One that a popout or a session window sends
+/// too belongs in [`PANE_WINDOW_COMMANDS`].
 pub(crate) const FULL_WINDOW_COMMANDS: &[&str] = &[
     // The phone connection: pairing, removing, and where it lives.
     "hub_pairing_offer",
@@ -140,26 +154,53 @@ pub(crate) const FULL_WINDOW_COMMANDS: &[&str] = &[
     "dure_plugin_permission_enable",
     "dure_plugin_permission_disable",
     "dure_issue_tracker_activate",
-    // Settings: what they install, and what macOS allows the app.
+    // Settings: what they install and share, and what macOS allows the app.
     "claude_collector_install",
+    "telemetry_set_choice",
     "notification_request_authorization",
     "notification_open_settings",
     "open_privacy_pane",
     "request_privacy_prompt",
 ];
 
-/// `handler`, with [`FULL_WINDOW_COMMANDS`] answered to full windows alone.
-pub(crate) fn for_full_windows<R: Runtime>(
+/// The app's commands that answer every window that holds panes, and no other:
+/// an agent's pane signs in, switches its account and starts agents wherever it
+/// is shown. A diff, source control or presentation window has no such pane.
+/// The Windows app has a handler of its own without these lists (#1470).
+pub(crate) const PANE_WINDOW_COMMANDS: &[&str] = &[
+    // SSH logins the app keeps, and which Hosts use them.
+    "ssh_secret_set",
+    "ssh_secret_copy",
+    "ssh_credential_claim_stage",
+    "ssh_credential_claim_activate",
+    "ssh_credential_claim_retire",
+    "ssh_credential_claim_reconcile",
+    // Accounts, here and on an SSH Host.
+    "create_account_dir",
+    "account_usage_profiles_sync",
+    "ssh_copy_account",
+    "ssh_prepare_account_overlay",
+    // A folder that becomes a project is trusted in Codex.
+    "codex_trust_workspace",
+];
+
+/// `handler`, with the listed commands answered only to the windows their list
+/// is for.
+pub(crate) fn for_listed_windows<R: Runtime>(
     handler: impl Fn(Invoke<R>) -> bool + Send + Sync + 'static,
 ) -> impl Fn(Invoke<R>) -> bool + Send + Sync + 'static {
     move |invoke| {
-        if FULL_WINDOW_COMMANDS.contains(&invoke.message.command())
-            && caller(invoke.message.webview_ref()).is_none()
-        {
-            invoke.resolver.reject("full_window_required");
-            return true;
-        }
-        handler(invoke)
+        let command = invoke.message.command();
+        let webview = invoke.message.webview_ref();
+        let refusal = if FULL_WINDOW_COMMANDS.contains(&command) && caller(webview).is_none() {
+            "full_window_required"
+        } else if PANE_WINDOW_COMMANDS.contains(&command) && !holds_panes(webview) {
+            "pane_window_required"
+        } else {
+            return handler(invoke);
+        };
+        invoke.resolver.reject(refusal);
+        true
     }
 }
 

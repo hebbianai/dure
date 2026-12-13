@@ -99,7 +99,7 @@ export function ImageViewerBody({ src, name }: { src: string; name: string }) {
 					}
 				/>
 			</div>
-			<div className="absolute right-2 bottom-2 flex items-center gap-0.5 rounded-md border border-glass-pane-border bg-glass-pane/90 px-1 py-0.5 shadow-pane-light backdrop-blur">
+			<div className="absolute right-2 bottom-2 flex items-center gap-0.5 rounded-md border border-glass-pane-border bg-glass-pane/(--glass-toolbar-alpha) px-1 py-0.5 shadow-pane-light backdrop-blur">
 				<ToolbarButton
 					label={t("panels.imageViewer.zoomOut")}
 					onClick={() => setZoom(stepZoom(currentScale(), -1))}

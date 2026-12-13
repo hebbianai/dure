@@ -1,4 +1,5 @@
 import { AGENT_STATUS_MARK } from "@/lib/agents/agentStatusMark";
+import { isMonoRowDetail, isMonoRowField } from "@/lib/spaces/rowInfoLine";
 import { visibleSpacesRowMetadata } from "@/lib/spaces/spacesViewProjection";
 import type { SpacesViewOptions } from "@/lib/spaces/spacesViewOptions";
 import { agentPathText, managedText, recoveryText } from "./agentRowText";
@@ -6,7 +7,7 @@ import iconBellOff from "./assets/icon-bell-off.svg";
 import iconLock from "./assets/icon-lock.svg";
 import { agentDot, element, glyph, loader } from "./dom";
 import type { CensusActions } from "./censusView";
-import { type HomeRow, homeRowDisplayState } from "./homeProjection";
+import { type HomeRow, type HubComputer, homeRowDisplayState } from "./homeProjection";
 import { environmentLabel } from "./homeViewLabels";
 import { t } from "./i18n";
 import { relativeTime } from "./relativeTime";
@@ -37,17 +38,44 @@ function mutedMarker(): HTMLElement {
 	return settingSign(iconBellOff, t("agentSetting.notifications.mutedMarker"), "session-row__muted");
 }
 
+/** One of the info line's texts: mono for a value a person could paste. */
+function infoText(text: string, mono = false, className = ""): HTMLElement {
+	return element(
+		"span",
+		["session-row__text", mono && "session-row__text--mono", className]
+			.filter(Boolean)
+			.join(" "),
+		text,
+	);
+}
+
 /** What the agent's recovery does on its own, in the same quiet type as the
  * other fields. An agent kept on its account wears the menu's lock before
  * the words: "(kept on this account)" would always be cut on a phone. */
 function recoveryField(text: string, pinned: boolean): HTMLElement {
-	if (!pinned) return element("span", "session-row__field session-row__mono", text);
+	if (!pinned) return infoText(text, false, "session-row__field");
 	const field = element("span", "session-row__field");
 	field.append(
 		settingSign(iconLock, t("agentSetting.recoveryPin.marker"), "session-row__pinned"),
-		element("span", "session-row__mono", text),
+		infoText(text),
 	);
 	return field;
+}
+
+/**
+ * A computer that sends no agent's state, said once above its rows with the
+ * grey mark they wear and what brings their state back (#1750). `tag` fits
+ * where it stands: a list item inside a list.
+ */
+export function renderSilentComputerNotice(computer: HubComputer, tag: "p" | "li"): HTMLElement {
+	const notice = element(tag, "silent-computer");
+	const mark = element("span", "silent-computer__mark");
+	mark.append(agentDot("unknown", { decorative: true }));
+	notice.append(
+		mark,
+		element("span", undefined, t("home.silentComputer", { computer: computer.label })),
+	);
+	return notice;
 }
 
 export function renderHomeSessionRow(
@@ -75,11 +103,22 @@ export function renderHomeSessionRow(
 			? loader(12)
 			: providerGlyph(view.provider ?? row.source.session.provider_id),
 	);
+	// A session that cannot be attached yet — starting, restoring, degraded —
+	// leads with its lifecycle word, not a sentence (2026-09-15 승연, 안 3):
+	// it is why the row does not open, so a long line never cuts it off. An
+	// ended one needs no word: its hollow mark and the Ended fold say it.
+	const lifecycleWord = !current && isUnattachable(view) && state !== "exited";
+	// An agent whose state is not known leads with the words its mark is
+	// named by, since a phone shows no mark's name. When its whole computer
+	// reports no state, home says that once above the rows and the row keeps
+	// only its mark (#1750).
+	const stateWords = !lifecycleWord && state === "unknown" && !view.computerSilent;
 	// The state rides on the mark's corner, as on the desktop's glyph
 	// (AgentActivityGlyph): the same table says which states do. While the
-	// loader answers a tap it is the slot's one motion, so no badge.
+	// loader answers a tap it is the slot's one motion, so no badge. Where
+	// the row's words name the state, the mark is not named again.
 	if (!opening && AGENT_STATUS_MARK[state].onGlyph) {
-		const badge = agentDot(state);
+		const badge = agentDot(state, { decorative: stateWords });
 		badge.classList.add("session-row__badge");
 		lead.append(badge);
 	}
@@ -94,13 +133,13 @@ export function renderHomeSessionRow(
 	const metadata = element("span", "session-row__meta");
 	// The mute sign stands before every word, as on the desktop's info line.
 	if (view.notificationsMuted) metadata.append(mutedMarker());
-	// A session that cannot be attached yet — starting, restoring, degraded —
-	// leads with its lifecycle word, not a sentence (2026-09-15 승연, 안 3):
-	// it is why the row does not open, so a long line never cuts it off. An
-	// ended one needs no word: its hollow mark and the Ended fold say it.
-	if (!current && isUnattachable(view) && state !== "exited")
+	if (lifecycleWord)
 		metadata.append(
-			element("span", "session-row__field session-row__mono", row.source.session.lifecycle),
+			infoText(row.source.session.lifecycle, false, "session-row__field"),
+		);
+	if (stateWords)
+		metadata.append(
+			infoText(t(AGENT_STATUS_MARK.unknown.labelKey), false, "session-row__field"),
 		);
 	// What the agent's recovery does on its own leads the words whatever the
 	// visible fields, in the same quiet type as they, as on the desktop's row.
@@ -117,19 +156,18 @@ export function renderHomeSessionRow(
 		// (2026-09-15 승연: "웹에서는 이런 구조라 모바일에서도 비슷하게").
 		const part = element("span", "session-row__field");
 		part.append(
-			element(
-				"span",
-				"session-row__mono",
+			infoText(
 				field.field === "environment"
 					? environmentLabel(field.value)
 					: field.value,
+				isMonoRowField(field.field),
 			),
 		);
 		metadata.append(part);
 	}
 	if (options.visibleFields.includes("details") && view.detail)
 		metadata.append(
-			element("span", "session-row__field session-row__mono", view.detail),
+			infoText(view.detail, isMonoRowDetail(view.detailSource), "session-row__field"),
 		);
 	if (metadata.childElementCount) body.append(metadata);
 	const managed = view.agent?.managed;

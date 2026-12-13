@@ -21,7 +21,10 @@ mod session_title_tests;
 #[path = "transcript_facts.rs"]
 mod transcript_facts;
 use super::codex_thread_index::state_database_path as codex_state_database_path;
-use super::{clip, gemini_user_title, latest_codex_title};
+use super::{
+    clip, gemini_user_title,
+    message_title::{claude_message, last_message_title_from_windows, spoken_turns},
+};
 use serde_json::Value;
 use sqlx::{
     sqlite::{SqliteConnectOptions, SqlitePoolOptions},
@@ -782,12 +785,15 @@ fn bounded_full(path: &Path, max_bytes: u64) -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
-fn turn_preview_text(text: String) -> Option<String> {
-    let normalized = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if normalized.is_empty() {
-        return None;
-    }
-    Some(normalized.chars().take(MAX_TURN_PREVIEW_CHARS).collect())
+/// A turn as it was written, its lines kept. A message gets a title's room:
+/// the app takes off what stands around its own words (`promptWords`), such
+/// as the files below them, and needs that whole.
+fn turn_preview_text(role: ConversationTurnRole, text: &str) -> Option<String> {
+    let text = match role {
+        ConversationTurnRole::User => clip(text),
+        ConversationTurnRole::Agent => text.trim().chars().take(MAX_TURN_PREVIEW_CHARS).collect(),
+    };
+    (!text.is_empty()).then_some(text)
 }
 
 fn bounded_label(value: &str, max_chars: usize) -> Option<String> {
@@ -803,14 +809,8 @@ fn latest_recent_turns(
     parse: fn(&Value) -> Option<(ConversationTurnRole, String)>,
 ) -> Vec<ConversationTurnPreview> {
     let mut turns = Vec::with_capacity(MAX_RECENT_TURNS);
-    for value in content
-        .lines()
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-    {
-        let Some((role, text)) = parse(&value) else {
-            continue;
-        };
-        let Some(text) = turn_preview_text(text) else {
+    for (role, text) in spoken_turns(content, parse) {
+        let Some(text) = turn_preview_text(role, &text) else {
             continue;
         };
         let preview = ConversationTurnPreview { role, text };
@@ -922,19 +922,6 @@ fn claude_session_settings(
     let prefix = latest_claude_settings(prefix);
     let suffix = suffix.map(latest_claude_settings).unwrap_or_default();
     (suffix.0.or(prefix.0), suffix.1.or(prefix.1))
-}
-
-fn latest_claude_title(content: &str) -> Option<String> {
-    content
-        .lines()
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .filter_map(|value| claude_user_text(&value))
-        .filter(|text| {
-            let text = text.trim();
-            !text.is_empty() && !text.starts_with('<') && !text.starts_with("Caveat:")
-        })
-        .map(|text| clip(&text))
-        .next_back()
 }
 
 fn claude_subagent_id(path: &Path) -> Option<&str> {
@@ -1391,8 +1378,7 @@ fn claude_subagent_preview(
         .and_then(Value::as_str)
         .and_then(|value| bounded_label(value, 96))
         .or_else(|| parent.and_then(|fact| fact.title.clone()))
-        .or_else(|| suffix.and_then(latest_claude_title))
-        .or_else(|| prefix.and_then(latest_claude_title))
+        .or_else(|| last_message_title_from_windows(prefix, suffix, claude_message))
         .unwrap_or_else(|| id.clone());
     let kind = metadata
         .and_then(|value| value.get("agentType"))
@@ -1499,9 +1485,7 @@ fn codex_subagent_preview(
     suffix: Option<&str>,
 ) -> ConversationSubagentPreview {
     let spawn = metadata.pointer("/payload/source/subagent/thread_spawn");
-    let title = suffix
-        .and_then(latest_codex_title)
-        .or_else(|| latest_codex_title(prefix))
+    let title = last_message_title_from_windows(Some(prefix), suffix, codex_turn)
         .or_else(|| {
             spawn
                 .and_then(|value| value.get("agent_nickname"))

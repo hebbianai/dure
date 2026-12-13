@@ -428,10 +428,14 @@ export function AddSshHostDialog({
 export function AddRemoteProjectDialog({
   hostId,
   onClose,
+  onLeave,
   onResolved,
 }: {
   hostId: string;
   onClose: () => void;
+  /** Closes every dialog, to show a terminal opened from here. Omit it where a
+   *  form underneath would lose what was filled in. */
+  onLeave?: () => void;
   /** 지정 시 선택한 폴더로 프로젝트를 확보(재사용/등록)해 넘긴다 — 원격
    *  디렉토리 브라우저를 다른 흐름(워크트리 에이전트)에서 재사용하는 경로. */
   onResolved?: (project: Project) => void;
@@ -657,6 +661,7 @@ export function AddRemoteProjectDialog({
             <SshFailure
               error={error.message}
               onRetry={asked && (() => void browse(asked.target, asked.syncInput))}
+              leaveDialog={onLeave}
               className="max-w-none"
             >
               <ErrorText className="break-all">{error.message}</ErrorText>

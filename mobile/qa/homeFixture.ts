@@ -38,6 +38,7 @@ const sessions: HubProbeSession[] = Array.from({ length: 40 }, (_, index) => ({
 			index % 2
 				? "worktree/fix-uiux"
 				: "현재 저장소의 아키텍처를 확인하고 있어요",
+		detailSource: index % 2 ? "location" : "activity",
 		activityAt: Date.now() - (index + 1) * 180_000,
 		displayState:
 			index < 3 ? "waiting" : index % 5 === 0 ? "blocked" : "working",
@@ -363,5 +364,64 @@ export function createCatchtypeFixture(): CensusModel {
 			),
 		},
 		viewOptions: loadHomeViewOptions(),
+	};
+}
+
+type Presentation = NonNullable<HubProbeSession["presentation"]>;
+
+/** What a hub keeps of a row's presentation with no screen attached, as
+ * `kept_presentation` in `crates/dure-app/phone-hub/src/layout.rs` keeps it:
+ * no state, time, prompt line or change counts (#1750). */
+function keptPresentation({
+	pinned,
+	projectId,
+	projectName,
+	cwd,
+	kind,
+	hostId,
+	hostLabel,
+	provider,
+	notificationsMuted,
+	agentId,
+	managerAgentId,
+	managerSessionId,
+}: Presentation): Presentation {
+	const kept = {
+		pinned,
+		projectId,
+		projectName,
+		cwd,
+		kind,
+		hostId,
+		hostLabel,
+		provider,
+		notificationsMuted,
+		agentId,
+		managerAgentId,
+		managerSessionId,
+	};
+	// As on the wire, where the hub leaves an absent field out: a key set to
+	// undefined would hide what the phone fills in for it.
+	return Object.fromEntries(
+		Object.entries(kept).filter(([, value]) => value !== undefined),
+	) as Presentation;
+}
+
+/**
+ * `model` as its phone reads it, at most `agents` rows of it, from a hub
+ * whose desktop is attached as its screen or, with `screen` false, not: then
+ * each row has only what the hub keeps without one.
+ */
+export function asServed(model: CensusModel, screen: boolean, agents?: number): CensusModel {
+	return {
+		...model,
+		hubs: model.hubs.map((hub) => ({
+			...hub,
+			sessions: hub.sessions.slice(0, agents).map((row) =>
+				screen || !row.presentation
+					? row
+					: { ...row, presentation: keptPresentation(row.presentation) },
+			),
+		})),
 	};
 }

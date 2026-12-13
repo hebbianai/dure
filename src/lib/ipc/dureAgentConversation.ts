@@ -32,6 +32,7 @@ import {
 	type DureBackendIdentity,
 	type DureBackendInvoke,
 	DureBackendRequestError,
+	type DureBackendOperation,
 	dureBackendCapabilityMissing,
 	dureBackendInvokeFailure,
 	parseDureBackendEnvelope,
@@ -511,7 +512,7 @@ export function createDureAgentConversationClient(options?: {
 		(() => `chat-subscription-${crypto.randomUUID()}`);
 
 	const requestEffect = async (
-		operation: string,
+		operation: DureBackendOperation,
 		body: Record<string, unknown>,
 		routeAuthority: DureBackendRouteAuthorityV1,
 	) =>

@@ -1,4 +1,4 @@
-import type { createDureBackendRequester } from "@/lib/ipc/dureBackend";
+import type { DureBackendRequester } from "@/lib/ipc/dureBackend";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
 import { asRecord } from "@/lib/payloadGuards";
 
@@ -8,7 +8,7 @@ export interface DureProjectOption {
 }
 
 export async function readDureProjects(
-	request: ReturnType<typeof createDureBackendRequester>,
+	request: DureBackendRequester,
 	authority: DureBackendRouteAuthorityV1,
 	invalid: () => never,
 ): Promise<{ projects: DureProjectOption[]; complete: boolean }> {

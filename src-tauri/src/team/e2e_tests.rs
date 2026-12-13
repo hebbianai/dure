@@ -853,12 +853,12 @@ fn two_devices_go_on_through_host_restarts() {
             }
             // 2: what Zoe's app kept goes once.
             let again: Again = until("Zoe's app sends what it kept", || {
-                let again = joiner.send_all_again(&zoe).ok()?;
+                let again = joiner.send_all_again(&zoe, &[]).ok()?;
                 (again.answered == 1).then_some(again)
             });
             assert_eq!(again.refused + again.unsent, 0, "{again:?}");
             assert!(joiner.all_unsent(&zoe).unwrap().is_empty());
-            assert_eq!(joiner.send_all_again(&zoe).unwrap(), Again::default());
+            assert_eq!(joiner.send_all_again(&zoe, &[]).unwrap(), Again::default());
             until("Ada's watch tells of Zoe's post", || {
                 adas.posted_since(served).then_some(())
             });
@@ -885,8 +885,8 @@ use dure_phone_hub::app_host::{self, AppFacts, BackendStatus, Decision, Home};
 
 /// macOS may give the volume of `DURE_HOME` another device number when the
 /// computer starts again. The backend that starts then has its phones back at
-/// the relay by itself, and this app attaches to it: the folder is the one it
-/// was, and nobody has to open Settings.
+/// the relay with nobody opening Settings, and this app decides to attach to
+/// it: the folder is the one it was.
 #[test]
 #[ignore = "needs a debug dure-control-plane, Hmux and a disposable root"]
 fn phones_are_reached_again_after_a_restart_renumbers_the_volume() {
