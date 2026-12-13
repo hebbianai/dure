@@ -50,6 +50,9 @@ jobs:
     outputs:
       tag: ${{ steps.admission.outputs.tag }}
       source_sha: ${{ steps.admission.outputs.sourceSha }}
+      # The newest published release; the next version follows it even while
+      # main's version lines are still behind it (#1598).
+      published_version: ${{ steps.admission.outputs.published }}
       source_ref: ${{ steps.admission.outputs.sourceRef }}
       macos_runner: ${{ steps.runner.outputs.labels }}
       linux_signing_runner: ${{ steps.runner.outputs.linux_signing_labels }}
@@ -105,6 +108,7 @@ jobs:
         working-directory: source
     env:
       RELEASE_SOURCE_SHA: ${{ needs.source.outputs.source_sha }}
+      RELEASE_PUBLISHED_VERSION: ${{ needs.source.outputs.published_version }}
     steps:
       # The orchestration helpers always come from protected main, not the selected ref.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

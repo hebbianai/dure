@@ -566,6 +566,129 @@ test("independently reconstructs a version-only commit and atomically pushes onl
   expect(value.git("rev-parse", "refs/tags/v0.2.29")).toBe(sha);
 });
 
+describe("the next version follows the newest published release (#1598)", () => {
+  const proof = (version) => ({
+    runId: "4242",
+    sourceRef: "main",
+    sourceSha: "b".repeat(40),
+    tagSha: (version === "0.2.29" ? "c" : "e").repeat(40),
+    verification: "full",
+    workflowSha: "d".repeat(40),
+  });
+  const release = (version, { draft = false } = {}) => ({
+    id: 70,
+    tag_name: `v${version}`,
+    draft,
+    prerelease: true,
+    body: `notes\n\n<!-- dure-release-v2 ${JSON.stringify(proof(version))} -->`,
+  });
+  // GitHub's answers for a release the release workflow made from main.
+  const made = (value, version) => ({
+    "repos/hebbianai/dure/actions/runs/4242": {
+      repository: { full_name: "hebbianai/dure" },
+      path: ".github/workflows/release.yml",
+      event: "workflow_dispatch",
+      head_branch: "main",
+      head_sha: proof(version).workflowSha,
+    },
+    [`repos/hebbianai/dure/git/ref/tags/v${version}`]: {
+      object: { type: "commit", sha: proof(version).tagSha },
+    },
+    [`repos/hebbianai/dure/commits/${proof(version).tagSha}`]: { parents: [{ sha: proof(version).sourceSha }] },
+    [`repos/hebbianai/dure/contents/package.json?ref=${proof(version).tagSha}`]: {
+      content: Buffer.from(`{"version":"${version}"}\n`).toString("base64"),
+    },
+    [`repos/hebbianai/dure/compare/${"b".repeat(40)}...${value.sourceSha}`]: { status: "ahead" },
+  });
+  // The record the release run's source job wrote for that tag.
+  const selection = (version) => ({
+    schemaVersion: 1,
+    runId: "4242",
+    sourceRef: "main",
+    workflowSha: proof(version).workflowSha,
+    sourceSha: proof(version).sourceSha,
+    tag: `v${version}`,
+    verification: "full",
+  });
+  const preflight = (value) => {
+    const result = value.run(script, "preflight");
+    success(result);
+    return { ...JSON.parse(result.stdout), log: result.stderr };
+  };
+
+  test("preflight steps from main's versions or from a newer verified release", () => {
+    const value = fixture({ remoteVersion: false });
+    // Main reconciled: its versions name the newest published release.
+    value.change({ extraReleases: [release("0.2.28")], routes: made(value, "0.2.28"), selection: selection("0.2.28") });
+    expect(preflight(value)).toMatchObject({ tag: "v0.2.29", published: "0.2.28" });
+    // Main one release behind: v0.2.29's bookkeeping has not landed yet.
+    value.change({
+      extraReleases: [release("0.2.28"), release("0.2.29")],
+      routes: made(value, "0.2.29"),
+      selection: selection("0.2.29"),
+    });
+    expect(preflight(value)).toMatchObject({ tag: "v0.2.30", published: "0.2.29" });
+    // A draft is not published, and nothing published leaves main's versions.
+    value.change({ extraReleases: [release("0.2.29", { draft: true })], routes: {} });
+    expect(preflight(value)).toMatchObject({ tag: "v0.2.29", published: "" });
+    expect(writes(value)).toEqual([]);
+  });
+
+  test("preflight falls back to main's versions as before, and says why, when a check fails or GitHub can't be read", () => {
+    const value = fixture({ remoteVersion: false });
+    const routes = made(value, "0.2.29");
+    routes["repos/hebbianai/dure/git/ref/tags/v0.2.29"] = { object: { type: "commit", sha: "f".repeat(40) } };
+    value.change({ extraReleases: [release("0.2.29")], routes, selection: selection("0.2.29") });
+    // As before this change: main's 0.2.28 + 1 is the version just published, so the
+    // release stops until the bookkeeping lands, and never takes an unverified version.
+    let result = value.run(script, "preflight");
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain(
+      "not following the newest published release v0.2.29: its tag commit is not the one its provenance names",
+    );
+    expect(result.stderr).toContain("release_version_already_reserved: hebbianai/dure/v0.2.29");
+    value.change({ routes: made(value, "0.2.29"), releaseListError: 502 });
+    result = value.run(script, "preflight");
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("GitHub could not be read");
+    expect(result.stderr).toContain("release_version_already_reserved: hebbianai/dure/v0.2.29");
+    expect(writes(value)).toEqual([]);
+  });
+
+  test("the version step checks the release itself, and refuses a candidate that followed one it refuses", () => {
+    const value = fixture({ remoteVersion: false });
+    value.change({ extraReleases: [release("0.2.29")], routes: made(value, "0.2.29"), selection: selection("0.2.29") });
+    value.git("switch", "--detach", value.sourceSha);
+    const candidate = path.join(value.root, "candidate-after-v0.2.29");
+    value.prepareCandidate(candidate, "0.2.29");
+    // Preflight followed v0.2.29; by the version step its record no longer names it.
+    value.change({ selection: selection("0.2.28") });
+    const result = value.run(script, "version", candidate);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("not following the newest published release v0.2.29: its run was not made for this tag");
+    expect(result.stderr).toContain("release_candidate_version_mismatch: the candidate has 0.2.30, this step 0.2.29");
+    expect(writes(value)).toEqual([]);
+  });
+
+  test("the version step accepts only a candidate that followed the same release", () => {
+    const value = fixture({ remoteVersion: false });
+    value.change({ extraReleases: [release("0.2.29")], routes: made(value, "0.2.29"), selection: selection("0.2.29") });
+    value.git("switch", "--detach", value.sourceSha);
+    // Made from main's versions alone, it names the version already published.
+    expect(value.run(script, "version", value.candidate).status).toBe(1);
+    expect(writes(value)).toEqual([]);
+    const candidate = path.join(value.root, "candidate-after-v0.2.29");
+    expect(value.prepareCandidate(candidate, "0.2.29")).toMatchObject({
+      currentVersion: "0.2.28",
+      version: "0.2.30",
+    });
+    success(value.run(script, "version", candidate));
+    expect(value.git("show", "-s", "--format=%P", "HEAD")).toBe(value.sourceSha);
+    expect(JSON.parse(value.git("show", "HEAD:package.json")).version).toBe("0.2.30");
+    expect(value.git("ls-remote", "--refs", "origin", "refs/tags/v0.2.30")).toContain("refs/tags/v0.2.30");
+  });
+});
+
 test("preflight requires an unused next version and exact public source CI", () => {
   const value = fixture({ remoteVersion: false });
   success(value.run(script, "preflight"));

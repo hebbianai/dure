@@ -64,6 +64,15 @@ function reservedTagSha(root, remote, tag) {
 	return sha;
 }
 
+/** The canonical repository's version tags; a local or forked tag is none of them. */
+function remoteReleaseTags(root, remote) {
+	return git(root, "ls-remote", "--refs", remote, "refs/tags/v*")
+		.split("\n")
+		.map((line) => line.split("\t")[1] ?? "")
+		.filter((name) => name.startsWith("refs/tags/"))
+		.map((name) => name.slice("refs/tags/".length));
+}
+
 function changedLines(before, after) {
 	const left = before.split("\n");
 	const right = after.split("\n");
@@ -93,6 +102,7 @@ export function runReleaseBookkeeping(
 		root,
 		tag,
 		tagSha: reservedTagSha(root, remote, tag),
+		releaseTags: remoteReleaseTags(root, remote),
 	});
 	const description = describeReleaseBookkeeping(plan);
 	if (plan.files.length === 0) {
