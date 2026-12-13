@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { basename } from "node:path";
 import {
-  backendProfileAddCommand, backendProfileForSshHost, loadBackendProfiles, selectBackendProfile,
+  backendProfileAddCommand, backendProfilesForSshHost, loadBackendProfiles, selectBackendProfile,
 } from "./backend-profiles.mjs";
 import { resolveBackendSshReferencesFromEnvironment } from "./backend-ssh-references.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
@@ -17,15 +17,15 @@ const REQUEST_OPTIONS = Object.freeze({ deadlineMs: 2500, maxResponseBytes: 16 *
 
 /** What `dure client project add` does with the backend, for its help. */
 export const CLIENT_PROJECT_BACKEND_HELP = `The receipt includes the canonical backend project ID or a projects register command.
-A local folder uses the local backend. An SSH folder uses the backend profile that reaches
+A local folder uses the local backend. An SSH folder uses the one backend profile that reaches
 that host (same host, port and user, as profiles add or backend install pin it), from here.
 --register-backend also registers an unregistered folder on that backend in the same step
 (projects.register under a path-derived ID), so dure run --path works right away.
 It is opt-in because it writes a durable backend project; without it the app registration
 leaves the backend untouched and the receipt prints the register command. When requested
 but not performed, backendProject.registration is "failed" with a reason and the exit code is 1.
-For an SSH project with no such profile, run the printed registration command on the owning
-host, or run the printed dure profiles add command to use a Dure backend already running there.`;
+For an SSH project with no such profile, or several, run the printed registration command on
+the owning host, or run the printed dure profiles add command to use a Dure backend running there.`;
 
 /** A display name the backend's `projects.register` accepts: non-empty,
  *  at most 256 UTF-8 bytes, no control characters. Anything else is `null`
@@ -64,15 +64,26 @@ function localBackendProfile(loadProfiles, environment) {
   return profile;
 }
 
-/** The backend profile that reaches an app SSH host from here, or `undefined`
- * when there is none or the app cannot say where that host is. */
-async function sshHostBackendProfile(hostId, { environment, loadProfiles, lookupHost }) {
+/** The backend profiles that reach an app SSH host from here; none when the
+ * app cannot say where that host is or there is no profile catalog. */
+async function sshHostBackendProfiles(hostId, { environment, loadProfiles, lookupHost }) {
   try {
     const host = await lookupHost(hostId);
-    return host ? backendProfileForSshHost(loadProfiles({ environment }), host) : undefined;
+    return host ? backendProfilesForSshHost(loadProfiles({ environment }), host) : [];
   } catch {
-    return undefined;
+    return [];
   }
+}
+
+/** Why an SSH folder's commands run on its owning host: no profile reaches it
+ * (the receipt offers the command that creates one), or several do, so none
+ * is chosen (the receipt names them). */
+function owningHostGuidance(hostId, reaching) {
+  if (reaching.length > 1) {
+    return { reason: "ssh_host_backend_profiles_ambiguous", matchingProfileIds: reaching.map(({ id }) => id) };
+  }
+  const profileAddCommand = backendProfileAddCommand(hostId);
+  return { reason: "run_registration_on_owning_ssh_host", ...(profileAddCommand === undefined ? {} : { profileAddCommand }) };
 }
 
 /** Backend discovery after the app's registration owner succeeds, and —
@@ -81,9 +92,9 @@ async function sshHostBackendProfile(hostId, { environment, loadProfiles, lookup
  * a path-derived ID. Without the request this is read-only. It never
  * activates or replaces a backend and never interprets app IDs as backend
  * IDs. A local folder uses this computer's `local` backend. A folder on an
- * app SSH host uses the backend profile that reaches that host's SSH
- * destination (`lookupHost` reads it from the app); with none, the receipt
- * gives a command for the owning host instead of registering.
+ * app SSH host uses the one backend profile that reaches that host's SSH
+ * destination (`lookupHost` reads it from the app); with none, or several,
+ * the receipt gives a command for the owning host instead of registering.
  *
  * `registration` says what happened to the backend project:
  * - `existing`: already registered; nothing was written.
@@ -103,20 +114,15 @@ export async function clientProjectBackendGuidance(registration, {
   const pending = registerBackend ? "failed" : "not_requested";
   if (!validProjectPath(project?.path)) return { state: "unavailable", reason: "project_path_invalid", registration: pending };
   const suggestedId = `project-${createHash("sha256").update(project.path).digest("hex").slice(0, 12)}`;
-  const sshProfile = hostId === "local" ? undefined : await sshHostBackendProfile(hostId, { environment, loadProfiles, lookupHost });
+  const reaching = hostId === "local" ? [] : await sshHostBackendProfiles(hostId, { environment, loadProfiles, lookupHost });
+  const sshProfile = reaching.length === 1 ? reaching[0] : undefined;
   const backendProfileId = sshProfile?.id ?? "local";
   const guidance = {
     state: "unavailable", backendProfileId,
     registerCommand: `dure projects register ${suggestedId} --path ${shellWord(project.path)} --backend ${backendProfileId}`,
     executionHost: hostId === "local" || sshProfile ? "local" : hostId, registration: pending,
   };
-  if (guidance.executionHost !== "local") {
-    const profileAddCommand = backendProfileAddCommand(hostId);
-    return {
-      ...guidance, reason: "run_registration_on_owning_ssh_host",
-      ...(profileAddCommand === undefined ? {} : { profileAddCommand }),
-    };
-  }
+  if (guidance.executionHost !== "local") return { ...guidance, ...owningHostGuidance(hostId, reaching) };
   const transportOptions = {
     ...REQUEST_OPTIONS,
     resolveSshReferences: (references) => resolveBackendSshReferencesFromEnvironment(references, environment),
@@ -166,8 +172,10 @@ export function formatClientProjectBackendGuidance(backend) {
   const hint = backend.registration === "not_requested" && backend.state === "unregistered"
     ? "\nOr rerun client project add with --register-backend to do both in one step."
     : "";
-  const profile = backend.profileAddCommand
-    ? `\nTo use this SSH host as a backend from here, create its backend profile:\n  ${backend.profileAddCommand}`
-    : "";
+  const profile = backend.matchingProfileIds
+    ? `\nBackend profiles ${backend.matchingProfileIds.join(", ")} all reach this SSH host, so none was used; check them with dure profiles test ID, then register from here with --backend ID.`
+    : backend.profileAddCommand
+      ? `\nTo use this SSH host as a backend from here, create its backend profile:\n  ${backend.profileAddCommand}`
+      : "";
   return `\n${status}\nOn ${location}, register the folder for dure run and schedules:\n  ${backend.registerCommand}${hint}\nUse the returned backend project ID with dure run --project ID ${backendFlag} or dure schedule create --project ID ${backendFlag} on ${location}.${profile}`;
 }

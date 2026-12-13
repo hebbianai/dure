@@ -589,11 +589,12 @@ export function reachesSshDestination(transport, { host, port, user }) {
   );
 }
 
-/** The first profile that reaches an app SSH host, as `dure profiles add` and
- * `dure backend install` pin it, or `undefined`. Profiles that reach one
- * destination reach the same host user's backend. */
-export function backendProfileForSshHost(catalog, host) {
-  return catalog.profiles.find((profile) =>
+/** The profiles that reach an app SSH host, as `dure profiles add` and
+ * `dure backend install` pin it. Like the app's route owner, a caller treats
+ * the host as served only when exactly one does: an older profile for the
+ * same host can name a backend generation that has since been replaced. */
+export function backendProfilesForSshHost(catalog, host) {
+  return catalog.profiles.filter((profile) =>
     reachesSshDestination(profile.transport, host),
   );
 }

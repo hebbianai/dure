@@ -103,6 +103,25 @@ describe("client project backend guidance", () => {
       expect(text).not.toContain("--backend local");
     });
 
+    it("uses none of several profiles that reach the host, and names them instead of offering another", async () => {
+      const requestBackend = vi.fn();
+      const stale = { id: "old", transport: buildbox.transport };
+      const result = await clientProjectBackendGuidance(sshRegistration, {
+        loadProfiles: () => ({ profiles: [local, stale, buildbox] }), lookupHost, requestBackend, registerBackend: true,
+      });
+      expect(requestBackend).not.toHaveBeenCalled();
+      expect(result).toMatchObject({
+        state: "unavailable", registration: "failed", reason: "ssh_host_backend_profiles_ambiguous",
+        matchingProfileIds: ["old", "buildbox"], backendProfileId: "local", executionHost: "ssh-AppID",
+      });
+      expect(result).not.toHaveProperty("profileAddCommand");
+      expect(result.registerCommand).toMatch(/ --backend local$/);
+      const text = formatClientProjectBackendGuidance(result);
+      expect(text).toContain("On SSH host ssh-AppID, register the folder");
+      expect(text).toContain("Backend profiles old, buildbox all reach this SSH host, so none was used");
+      expect(text).not.toContain("dure profiles add");
+    });
+
     it.each([
       ["no profile reaches the host's port", { lookupHost: async () => ({ ...appHost, port: 2200 }) }],
       ["no profile reaches the host's user", { lookupHost: async () => ({ ...appHost, user: "other" }) }],
