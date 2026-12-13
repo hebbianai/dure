@@ -316,10 +316,11 @@ pub use primary_checkout_guidance::{
     primary_checkout_session_context_v1, session_start_additional_context_output_v1,
 };
 pub use provider_credential_profile::{
-    PROVIDER_CREDENTIAL_PROFILE_SCHEMA_VERSION_V1, ProviderCredentialEnvironmentPolicyV1,
-    ProviderCredentialProfileDirectoryNameV1, ProviderCredentialProfileRegistrationV1,
-    ProviderCredentialProfileStore, ProviderCredentialProfileV1,
-    provider_credential_environment_policy_v1, provider_credential_state_roots_v1,
+    AppSelectedAccountV1, AppSelectedAccountsV1, PROVIDER_CREDENTIAL_PROFILE_SCHEMA_VERSION_V1,
+    ProviderCredentialEnvironmentPolicyV1, ProviderCredentialProfileDirectoryNameV1,
+    ProviderCredentialProfileRegistrationV1, ProviderCredentialProfileStore,
+    ProviderCredentialProfileV1, provider_credential_environment_policy_v1,
+    provider_credential_state_roots_v1,
 };
 pub use provider_execution::ProviderPermissionModeV1;
 pub use provider_launch_defaults::{
@@ -333,7 +334,7 @@ pub use provider_recovery::*;
 pub use provider_runtime_integration::{
     PROVIDER_RUNTIME_INTEGRATIONS_FILE_V1, PROVIDER_RUNTIME_INTEGRATIONS_SCHEMA_VERSION_V1,
     ProviderRuntimeIntegrationContractErrorV1, ProviderRuntimeIntegrationV1,
-    ProviderRuntimeIntegrationsV1, codex_lifecycle_hook_arguments_v1,
+    ProviderRuntimeIntegrationsV1, codex_lifecycle_hook_arguments_v1, is_app_channel_name_v1,
 };
 pub use pull_request::*;
 pub use registry::{

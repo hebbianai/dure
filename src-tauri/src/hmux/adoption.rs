@@ -9,6 +9,7 @@ use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
+#[cfg(target_os = "macos")]
 use std::time::{Duration, Instant};
 
 mod provider_sample_retry;

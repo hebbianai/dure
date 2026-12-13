@@ -147,10 +147,11 @@ Recovery shows, or with on or off sets, whether automatic account recovery may m
 the Agent to another account. off keeps it on its account, as dure run --no-recovery
 does at launch: at its usage limit it stays there, waiting for the limit to reset when
 the provider's recovery policy continues after a reset, and dure recovery status says it
-is held there. It applies from the Agent's next limit, and also to a recovery that has
-not moved the Agent yet. Recovery never moves any Agent to an account of another
-organization unless both are on personal plans or a recovery group names both; see
-dure recovery --help.
+is held there. An Agent on a registered account the recovery list leaves out is
+held the same way until on lets recovery move it. It applies from the Agent's next
+limit, and off also to a recovery that has not moved the Agent yet. Recovery never
+moves any Agent to an account of another organization unless both are on personal
+plans or a recovery group names both; see dure recovery --help.
 Response prints an Agent's newest finished answer in full: a terminal Agent's from its
 provider's history, a chat Agent's from its conversation, also after it stopped. The
 Message a parent gets quotes only the answer's first paragraph and names this command.
@@ -207,7 +208,7 @@ const SWITCH_VALUES = Object.freeze({ notify: CHILD_RESULT_NOTIFY_MODES, recover
 const SELECTOR = /^[^\u0000-\u001f\u007f]{1,512}$/u;
 
 export async function collectRunsCommand({
-  opts, resolveBackend, resolveTarget, descriptor, command,
+  opts, resolveBackend, resolveAppBackend, resolveTarget, descriptor, command,
   requestBackend = performBackendProfileRequest, run, settle, present = presentAgentRunRuntime,
   presentRuntime = presentAgentRuntime, loadRegistry = () => ({ state: "absent", agents: [] }),
   currentDirectory = process.cwd,
@@ -218,7 +219,8 @@ export async function collectRunsCommand({
   const asked = { selector, ...(opts.backendSpecified ? { backendProfileId: opts.backend } : {}) };
   const failure = (error, details = {}) => ({ ...base, ok: false, ...details, error });
   if (opts.conversation !== undefined) {
-    return collectConversationResume({ opts, base, failure, resolveBackend, descriptor, requestBackend, currentDirectory });
+    return collectConversationResume({ opts, base, failure, resolveBackend, resolveAppBackend, descriptor,
+      requestBackend, currentDirectory });
   }
   if (action === "parent") {
     const selectors = opts.rest.slice(1);
@@ -343,7 +345,8 @@ export async function collectRunsCommand({
   }
 }
 
-async function collectConversationResume({ opts, base, failure, resolveBackend, descriptor, requestBackend, currentDirectory }) {
+async function collectConversationResume({ opts, base, failure, resolveBackend, resolveAppBackend, descriptor,
+  requestBackend, currentDirectory }) {
   if (opts.rest.length !== 1 || opts.rest[0] !== "resume" || !isDureDomainIdV1(opts.provider) ||
       (opts.project !== undefined && (opts.path !== undefined || !isDureDomainIdV1(opts.project))) ||
       (opts.path !== undefined && !opts.path) || (opts.account !== undefined && !isDureDomainIdV1(opts.account)) ||
@@ -367,7 +370,7 @@ async function collectConversationResume({ opts, base, failure, resolveBackend, 
     const conversationResume = await collectRunConversationResume({
       conversationId: opts.conversation, providerId: opts.provider, projectId: opts.project, projectPath, worktreePath,
       agentName: opts.name, account: opts.account, idempotencyKey: opts.idempotencyKey,
-      confirmRestart: opts.confirmRestart, backend, requestBackend,
+      confirmRestart: opts.confirmRestart, backend, resolveAppBackend, requestBackend,
       descriptor: typeof descriptor === "function" ? descriptor() : descriptor,
     });
     return { ...base, ok: conversationResume.ok, conversationResume,

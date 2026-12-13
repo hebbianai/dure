@@ -40,10 +40,10 @@ export interface WorkspaceState {
 	/** What the host grants in each conversation shown so far. */
 	conversationGrants: ReadonlyMap<ConversationId, readonly string[]>;
 	/** Who is in each conversation shown so far: the first page the host
-	 * lists. */
+	 * lists, and the further ones asked for. */
 	members: ReadonlyMap<ConversationId, readonly PrincipalId[]>;
-	/** Conversations with more members than their page lists, by where
-	 * the next page goes on from. */
+	/** Conversations with more members than those read, by where the next
+	 * page goes on from. */
 	moreMembers: ReadonlyMap<ConversationId, PrincipalId>;
 	timelines: ReadonlyMap<ConversationId, MessageWindow>;
 	/** Keyed by `threadKey`. */
@@ -164,7 +164,8 @@ function answerOnto(
 		| { read: "conversations"; replace: boolean }
 		| { read: "granted"; conversation?: ConversationId }
 		| { read: "people" }
-		| { read: "channel_members"; conversation: ConversationId }
+		/** Without `after`, the list from its start; with it, a further page. */
+		| { read: "channel_members"; conversation: ConversationId; after?: PrincipalId }
 		| { read: "timeline"; conversation: ConversationId; range: TeamRange }
 		/** One held message read again (its reply count): replaced in place,
 		 * the window's bounds untouched. */
@@ -189,10 +190,19 @@ function answerOnto(
 				: state;
 		case "channel_members": {
 			if (answer.answer !== "channel_members") return state;
+			const { conversation, after } = asked;
+			// A further page joins the list it goes on from: one read from its
+			// start meanwhile has its own end.
+			if (after !== undefined && after !== state.moreMembers.get(conversation)) return state;
+			// Someone who entered since may be on a page read later.
+			const members =
+				after === undefined
+					? answer.members
+					: [...new Set([...(state.members.get(conversation) ?? []), ...answer.members])];
 			const moreMembers = new Map(state.moreMembers);
-			if (answer.next === undefined) moreMembers.delete(asked.conversation);
-			else moreMembers.set(asked.conversation, answer.next);
-			return { ...state, members: withEntry(state.members, asked.conversation, answer.members), moreMembers };
+			if (answer.next === undefined) moreMembers.delete(conversation);
+			else moreMembers.set(conversation, answer.next);
+			return { ...state, members: withEntry(state.members, conversation, members), moreMembers };
 		}
 		case "timeline":
 			return answer.answer === "messages"

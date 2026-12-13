@@ -5,7 +5,7 @@ use super::Watcher;
 use crate::device::Ending;
 use crate::line::End;
 use crate::report::Report;
-use crate::under_test::HostUnderTest;
+use crate::under_test::{HostUnderTest, Member};
 use std::time::Instant;
 
 pub const SCENARIO: &str = "a watch idle past the relay's cut";
@@ -19,11 +19,26 @@ pub const SILENT_CLIENT_ENDED: &str =
 pub fn run(host: &dyn HostUnderTest) -> Report {
     let mut report = Report::new(SCENARIO);
     let member = host.admit();
-    let clocks = host.clocks();
+    pinging(host, &member, &mut report);
+    never_pinging(host, &member, &mut report);
+    report
+}
 
+/// The rules about a watch whose client pings, without the wait for the host
+/// to end one that never does. On the contract's clocks that wait alone is
+/// five minutes.
+#[must_use]
+pub fn run_pinging(host: &dyn HostUnderTest) -> Report {
+    let mut report = Report::new(SCENARIO);
+    pinging(host, &host.admit(), &mut report);
+    report
+}
+
+fn pinging(host: &dyn HostUnderTest, member: &Member, report: &mut Report) {
+    let clocks = host.clocks();
     // Past the relay's cut by a quarter of it.
     let idle = clocks.relay_idle + clocks.relay_idle / 4;
-    let held = Watcher::open(host, &member).map(|mut watcher| {
+    let held = Watcher::open(host, member).map(|mut watcher| {
         let until = Instant::now() + idle;
         watcher.hold(clocks.ping, || Instant::now() < until)
     });
@@ -49,9 +64,12 @@ pub fn run(host: &dyn HostUnderTest) -> Report {
             Err(seen) => Err(seen.clone()),
         },
     );
+}
 
+fn never_pinging(host: &dyn HostUnderTest, member: &Member, report: &mut Report) {
+    let clocks = host.clocks();
     report.check(SILENT_CLIENT_ENDED, {
-        let silent = Watcher::open(host, &member);
+        let silent = Watcher::open(host, member);
         silent.and_then(|mut watcher| {
             let opened = Instant::now();
             let (_, ending) = watcher.until_end(clocks.ping_timeout + clocks.frame);
@@ -62,5 +80,4 @@ pub fn run(host: &dyn HostUnderTest) -> Report {
             }
         })
     });
-    report
 }

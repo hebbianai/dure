@@ -309,28 +309,25 @@ pub struct ManagedRecoveryLaunchRequest {
     account_moved: bool,
 }
 
-/// The launch a managed recovery makes, as [`crate::conversation_account`]
-/// asks about it.
-pub(crate) struct ResumedConversation<'a> {
-    pub(crate) recovery_id: &'a str,
-    pub(crate) provider_id: &'a str,
-    pub(crate) conversation_id: Option<&'a str>,
-}
+/// A recovery whose launch knows whether Dure moved its conversation to
+/// another account. [`HmuxManager::execute_recovery`] takes no other.
+pub struct LocalRecovery(RecoveryExecutionRequest);
 
-impl RecoveryExecutionRequest {
-    pub(crate) fn resumed_conversation(&self) -> Option<ResumedConversation<'_>> {
-        let launch = self.managed_launch.as_ref()?;
-        Some(ResumedConversation {
-            recovery_id: &self.recovery_id,
-            provider_id: &launch.provider_id,
-            conversation_id: self.conversation_id.as_deref(),
-        })
-    }
-
-    pub(crate) fn set_account_moved(&mut self, moved: bool) {
-        if let Some(launch) = &mut self.managed_launch {
-            launch.account_moved = moved;
+impl LocalRecovery {
+    pub(crate) async fn of<R: tauri::Runtime>(
+        app: &AppHandle<R>,
+        mut request: RecoveryExecutionRequest,
+    ) -> Self {
+        if let Some(launch) = &mut request.managed_launch {
+            launch.account_moved = crate::conversation_account::moved(
+                app,
+                &request.recovery_id,
+                &launch.provider_id,
+                request.conversation_id.as_deref(),
+            )
+            .await;
         }
+        Self(request)
     }
 }
 
@@ -804,7 +801,7 @@ impl HmuxManager {
     pub fn execute_recovery<R: tauri::Runtime>(
         &self,
         app: &AppHandle<R>,
-        request: RecoveryExecutionRequest,
+        LocalRecovery(request): LocalRecovery,
     ) -> Result<RecoveryExecutionReceipt, String> {
         validate_identifier("recovery id", &request.recovery_id)?;
         validate_identifier("session id", &request.session_id)?;

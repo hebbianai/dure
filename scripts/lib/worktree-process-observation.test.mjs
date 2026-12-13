@@ -263,7 +263,7 @@ from unittest.mock import patch
 
 observe = runpy.run_path(sys.argv[1])["observe_points"]
 scope = observe.__globals__
-identity = dict(state="R", parent=1, group=42, session=42, start_ticks="50")
+identity = dict(state="R", parent=1, group=42, session=42, exiting=False, start_ticks="50")
 scope.update(read_boot_id=lambda: "fixture-boot", read_boot_time_seconds=lambda: 100,
              read_clock_ticks_per_second=lambda: 100)
 path = "/worktree/space 한글\nline\ttab "

@@ -75,6 +75,7 @@ export const team: Record<string, string> = {
 	"team.members.show": "成员: {count}",
 	"team.members.people": "人员",
 	"team.members.agents": "代理",
+	"team.members.showMore": "显示更多",
 	"team.members.more": "还有更多成员未在此列出。",
 	"team.members.you": "你",
 	"team.members.outside": "由 {manager} 管理，在此树之外",

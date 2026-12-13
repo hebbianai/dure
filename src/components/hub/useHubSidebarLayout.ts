@@ -68,10 +68,11 @@ import {
 	subscribeConversationPresentation,
 } from "@/lib/agents/chat/conversationPresentationState";
 import { managedConversationId } from "@/lib/sessions/managed/managedConversationIdentity";
-import { agentRowActivityAt } from "@/lib/spaces/unopenedAgentPresentation";
 import { paneHmuxSessionId } from "@/lib/spaces/hmuxSessionIdentity";
 import { selectUnopenedAgents } from "@/lib/workspace/layout/agentPaneLocations";
 import {
+	agentRowActivityAt,
+	agentRowPrompt,
 	indexUnopenedAgentConversations,
 	resolveUnopenedAgentPresentation,
 	unopenedAgentConversation,
@@ -125,7 +126,7 @@ export function useHubSidebarLayout(send: LayoutSink): void {
 	// Why recovery keeps a waiting agent on its account, and each agent's
 	// pin where its backend lists them: the phone's rows and switch.
 	const recoveryHeld = useAgentAttention((state) => state.recoveryHeld);
-	const recoveryPinned = useAgentAttention((state) => state.recoveryPinned);
+	const recoveryKept = useAgentAttention((state) => state.recoveryKept);
 	const activity = useStore((state) => state.agentActivity);
 	// The Host's runtime state, for the approval a row waits on: the phone's
 	// home answers it beside the row's `displayState`.
@@ -176,9 +177,9 @@ export function useHubSidebarLayout(send: LayoutSink): void {
 			switchingAccount: switchingAccount[agent.id],
 			heldReason: recoveryHeld[agent.id],
 			heldAccount: agentAccountName(agent, accounts),
-			recoveryPinned: recoveryPinned[agent.id],
+			recoveryPinned: recoveryKept[agent.id],
 		}),
-		[recoveryWaits, switchingAccount, recoveryHeld, recoveryPinned, accounts],
+		[recoveryWaits, switchingAccount, recoveryHeld, recoveryKept, accounts],
 	);
 
 	const unopened = useMemo(() => {
@@ -209,7 +210,7 @@ export function useHubSidebarLayout(send: LayoutSink): void {
 					hostLabel: sshHosts.find(host => host.id === project?.sshHostId)?.name,
 					displayState: presentedAgentDisplayState(displayStates[agent.id], activity[agent.id]),
 					activityAt: agentRowActivityAt(sessionActivity[agent.sessionId], conversationActivityAt(agent.id, managedConversationId(agent))),
-					detail: sessionActivity[agent.sessionId]?.text || conversationPrompt(agent.id, managedConversationId(agent)),
+					detail: agentRowPrompt(sessionActivity[agent.sessionId], conversationPrompt(agent.id, managedConversationId(agent))),
 					approval: pendingApproval(runtimeStates[agent.sessionId]),
 					notificationsMuted: agentNotificationsMuted(agent),
 					...recoveryOf(agent),

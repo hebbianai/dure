@@ -253,7 +253,7 @@ function WorkAgentDetail({
 									? [
 											{
 												icon: Expand,
-												labelKey: "work.detail.openLargeWindow",
+												labelKey: "terminal.largeView.open",
 												run: openLargeWindow,
 											},
 										]

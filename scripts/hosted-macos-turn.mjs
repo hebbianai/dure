@@ -15,6 +15,7 @@ import { appendFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import { formatDuration, latestRunJobs } from "./lib/ci-queue-wait.mjs";
 import { gitHubApi } from "./lib/github-api.mjs";
+import { openPullRequestLabels, repositoryHasLabel } from "./lib/github-labels.mjs";
 import { decideTurn, lastMove, releaseNeed } from "./lib/hosted-macos-line.mjs";
 import { MERGE_QUEUE_BRANCH_PREFIX } from "./lib/main-merge-queue.mjs";
 import { isReleaseTag } from "./lib/public-release-contract.mjs";
@@ -89,21 +90,12 @@ export function workflowPath(workflowRef) {
  */
 export function isUrgent({ api, repository, workflow, pullRequest }) {
   if (workflow !== PUBLIC_WORKFLOW || !pullRequest) return false;
-  const { state, labels } = api(`repos/${repository}/issues/${pullRequest}`);
-  return state === "open" && labels.some((label) => label.name === URGENT_LABEL);
+  return openPullRequestLabels({ api, repository, pullRequest }).includes(URGENT_LABEL);
 }
 
 /** Whether the rule of the line is switched off now. */
 export function isSwitchedOff({ api, repository }) {
-  try {
-    // GitHub finds a label in any letter case.
-    api(`repos/${repository}/labels/${encodeURIComponent(SWITCH_LABEL)}`);
-    return true;
-  } catch (error) {
-    // gh reports a missing label like this. Anything else is not an answer.
-    if (/HTTP 404/.test(`${error?.stderr ?? ""}${messageOf(error)}`)) return false;
-    throw error;
-  }
+  return repositoryHasLabel({ api, repository, name: SWITCH_LABEL });
 }
 
 /** The line a run joins that is neither main nor release work. */

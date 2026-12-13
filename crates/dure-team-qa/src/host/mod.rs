@@ -13,6 +13,7 @@ pub use identity::HostIdentity;
 
 use crate::credential::EXPORTER_LABEL;
 use crate::line::{Cutter, End, Line};
+use crate::socket::Socket;
 use dure_hub_client::HubAddress;
 use dure_hub_protocol::frame::MAX_HELLO_BYTES;
 use dure_hub_protocol::hello::{self, HubHello};
@@ -62,7 +63,7 @@ impl Paired {
         socket.set_write_timeout(Some(wait))?;
         let mut tls = StreamOwned::new(
             ServerConnection::new(config).map_err(io::Error::other)?,
-            socket,
+            Socket(socket),
         );
         while tls.conn.is_handshaking() {
             tls.conn.complete_io(&mut tls.sock)?;
