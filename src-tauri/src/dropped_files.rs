@@ -1,11 +1,10 @@
 use crate::shell_words;
 use base64::Engine;
 use dure_private_files::{
-    MAX_BYTES as MAX_DROPPED_BYTES, MAX_FILE_NAME_BYTES, MAX_FILES as MAX_DROPPED_FILES,
-    PrivateFiles, create_unique_directory,
+    check_file_names, create_unique_directory, PrivateFiles, MAX_BYTES as MAX_DROPPED_BYTES,
+    MAX_FILE_NAME_BYTES, MAX_FILES as MAX_DROPPED_FILES,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -104,21 +103,7 @@ fn save_local_files(files: Vec<DecodedDroppedFile>) -> Result<Vec<String>, Strin
 }
 
 fn validate_publish_file_names(files: &[DecodedDroppedFile]) -> Result<(), String> {
-    let mut names = HashSet::with_capacity(files.len());
-    for file in files {
-        let name = file.file_name.as_str();
-        if name == "."
-            || name == ".."
-            || name.contains('/')
-            || name.chars().any(|character| character.is_control())
-        {
-            return Err(format!("dropped_file_name_invalid: {name:?}"));
-        }
-        if !names.insert(name) {
-            return Err(format!("dropped_file_name_duplicate: {name}"));
-        }
-    }
-    Ok(())
+    check_file_names(files.iter().map(|file| file.file_name.as_str()))
 }
 
 #[cfg(unix)]
@@ -558,9 +543,7 @@ pub(crate) fn save_quick_dispatch_attachments(
         return Err("quick_dispatch_intent_id_invalid".to_string());
     }
     let (root, _) = crate::app_home::app_root_resolution()?;
-    let dir = root.join("quick-dispatch").join(&intent_id);
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    save_files_to_existing_directory(&dir, decode_payloads(files)?)
+    save_attachments(&root.join(QUICK_DISPATCH_FOLDER).join(&intent_id), files)
 }
 
 /// Persists chat-composer attachments under
@@ -578,9 +561,67 @@ pub(crate) fn save_chat_attachments(
         return Err("chat_attachment_session_id_invalid".to_string());
     }
     let (root, _) = crate::app_home::app_root_resolution()?;
-    let dir = root.join("chat-attachments").join(&interaction_session_id);
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    save_files_to_existing_directory(&dir, decode_payloads(files)?)
+    save_attachments(&root.join(CHAT_ATTACHMENTS_FOLDER).join(&interaction_session_id), files)
+}
+
+/// Where the app keeps the files a person attaches to a message: a composer's
+/// (and the phone's pictures) and Quick dispatch's, under the app root.
+const CHAT_ATTACHMENTS_FOLDER: &str = "chat-attachments";
+const QUICK_DISPATCH_FOLDER: &str = "quick-dispatch";
+
+/// Save a message's files in `folder`, a conversation's or a task's, private
+/// to this account and under the person's own names: the delivered text
+/// names them by path, and the conversation reads its thumbnails back from
+/// there (`read_chat_attachment`).
+fn save_attachments(folder: &Path, files: Vec<DroppedFilePayload>) -> Result<Vec<String>, String> {
+    let files = decode_payloads(files)?;
+    let paths = PrivateFiles::in_folder(folder)?.write_all(
+        files
+            .iter()
+            .map(|file| (file.file_name.as_str(), file.data.as_slice())),
+    )?;
+    Ok(paths
+        .into_iter()
+        .map(|path| path.to_string_lossy().into_owned())
+        .collect())
+}
+
+/// Keep the app's attachment folders private at each start, off the main
+/// thread: the group and other bits of each folder and file this account
+/// owns are cleared, walking by descriptor and never through a link
+/// (`dure_private_files::tighten`), and partial files a stopped writer left
+/// are removed. Says what it changed, and nothing when there was nothing to
+/// change. A folder that is a link is left to its target, and said so.
+#[cfg(unix)]
+pub(crate) fn keep_attachment_folders_private() {
+    let Ok((root, _)) = crate::app_home::app_root_resolution() else {
+        return;
+    };
+    let spawned = std::thread::Builder::new()
+        .name("attachment-modes".into())
+        .spawn(move || {
+            for folder in [CHAT_ATTACHMENTS_FOLDER, QUICK_DISPATCH_FOLDER] {
+                let path = root.join(folder);
+                if fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_symlink()) {
+                    eprintln!("[attachments] {folder} is a link; its target keeps its own modes");
+                    continue;
+                }
+                let tightened = dure_private_files::tighten(&path);
+                if tightened != dure_private_files::Tightened::default() {
+                    eprintln!(
+                        "[attachments] {folder}: made {} folders and {} files private; left {} files that have other links; removed {} partial files; {} could not be changed",
+                        tightened.folders,
+                        tightened.files,
+                        tightened.linked_files,
+                        tightened.reaped,
+                        tightened.failed
+                    );
+                }
+            }
+        });
+    if let Err(error) = spawned {
+        eprintln!("[attachments] could not start the attachment mode check: {error}");
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -869,13 +910,59 @@ mod tests {
         // matching `app_root_resolution`'s `AppRootSource::EnvOverride` branch.
         // Canonicalize the expected prefix too: on macOS the tempdir root lives
         // under a `/var` -> `/private/var` symlink, and the destination path
-        // returned by `save_files_to_existing_directory` is already canonical.
+        // returned by `save_attachments` is already canonical.
         let expected_prefix = fs::canonicalize(temporary.path())
             .unwrap()
             .join("quick-dispatch")
             .join("qd_test-intent");
         assert!(saved.starts_with(&expected_prefix));
         assert_eq!(fs::read(saved).unwrap(), b"hello attachment");
+    }
+
+    /// A conversation's attachments keep its folder and the person's names,
+    /// private to this account; a name already there is never replaced, and
+    /// the next file of that name gets a free one.
+    #[test]
+    fn chat_attachments_are_private_and_never_replace_one_another() {
+        let temporary = tempfile::tempdir().unwrap();
+        let _environment = TestEnvironment::set([("DURE_HOME", temporary.path())]);
+
+        let first = save_chat_attachments(
+            "conversation-1".to_string(),
+            vec![payload("shot 1.png", b"one")],
+        )
+        .unwrap();
+        let second = save_chat_attachments(
+            "conversation-1".to_string(),
+            vec![payload("notes.txt", b"two")],
+        )
+        .unwrap();
+        let folder = fs::canonicalize(temporary.path())
+            .unwrap()
+            .join("chat-attachments")
+            .join("conversation-1");
+        assert_eq!(first, [folder.join("shot 1.png").to_string_lossy()]);
+        assert_eq!(second, [folder.join("notes.txt").to_string_lossy()]);
+        let third = save_chat_attachments(
+            "conversation-1".to_string(),
+            vec![payload("shot 1.png", b"three")],
+        )
+        .unwrap();
+        assert_eq!(third, [folder.join("shot 1-2.png").to_string_lossy()]);
+        assert_eq!(fs::read(folder.join("shot 1.png")).unwrap(), b"one");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode(folder.parent().unwrap()), 0o700);
+            assert_eq!(mode(&folder), 0o700);
+            assert_eq!(mode(&folder.join("notes.txt")), 0o600);
+        }
+        // The conversation reads its thumbnails back from there.
+        let image = read_chat_attachment_under(folder.parent().unwrap(), &folder.join("shot 1.png"))
+            .unwrap();
+        assert_eq!(image.mime, "image/png");
     }
 
     #[test]
