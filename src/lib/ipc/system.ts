@@ -707,6 +707,11 @@ export const setShellGlass = (radius: number, dark: boolean) =>
 export const nativeWindowCornerRadius = () =>
 	invoke<number | null>("native_window_corner_radius");
 
+/** Whether this window's WebView draws a CSS backdrop blur; `CSS.supports`
+ *  is true in either case. Only a Linux page needs to ask. */
+export const webviewDrawsBackdropBlur = () =>
+	invoke<boolean>("webview_draws_backdrop_blur");
+
 /** macOS 신호등 중심을 창 위에서 `center`px, 왼쪽에서 `left`px 지점에 놓는다
  *  (각각 0 이하면 그 축은 손대지 않음). */
 export const setTrafficLightDrop = (center: number, left: number) =>

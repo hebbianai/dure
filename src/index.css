@@ -290,7 +290,14 @@
        남는다), CSS 알파 하나로는 이 기울기를 못 낸다. 평균값 0.67로 맞추면
        채널당 오차는 2 이내다. saturate()로 흉내내지 말 것 — 셸에서 이미
        걷어낸 길이다(App.tsx). */
-    --glass-menu: #fafafa; /* alpha lives at the consumer (MENU_SURFACE_CLASS /67) */
+    --glass-menu: #fafafa;
+    /* How much of its own colour a floating surface paints: menus and notices
+       (MENU_GLASS_FILL_CLASS), dialogs, tooltips. Its backdrop blur covers
+       the rest, so a WebView without that blur gets 100% for all three
+       (data-backdrop-blur, below). */
+    --glass-menu-alpha: 67%;
+    --glass-dialog-alpha: 92%;
+    --glass-tooltip-alpha: 92%;
     --glass-menu-hairline: #09090b17; /* #09090B 9% */
     --glass-shadow-menu: /* Glass/Menu */
         0 10px 28px 0 #09090b38,
@@ -653,7 +660,9 @@
        붙는다"며 #3A3A40을 정당화했다. 네이티브 메뉴도 검정 위에서는 #1d1d1d로
        내려앉는다 — 그 자리에서 패널을 떼어내는 건 틴트 밝기가 아니라
        hairline과 그림자다. 밝기로 떼어내지 말 것. */
-    --glass-menu: #272727; /* alpha lives at the consumer (MENU_SURFACE_CLASS /75) */
+    --glass-menu: #272727;
+    --glass-menu-alpha: 75%;
+    --glass-dialog-alpha: 88%;
     --glass-menu-hairline: #ffffff1a; /* #FFFFFF 10% */
     /* 드롭 그림자는 두 테마가 같다(near-black). 라이트의 위 모서리 광택
        (흰색 70%)은 빼는데, 다크에서는 hairline(흰색 10%)이 이미 그 모서리를
@@ -791,6 +800,14 @@
        the day before: the bottom had nothing left but the drop shadow (owner
        report). The window shell made the same move earlier — see
        --glass-shadow-shell. */
+}
+
+/* This WebView draws no backdrop blur (lib/theme/backdropBlur). Without it the
+   text behind a floating surface reads straight through, so none is see-through. */
+:root[data-backdrop-blur="none"] {
+    --glass-menu-alpha: 100%;
+    --glass-dialog-alpha: 100%;
+    --glass-tooltip-alpha: 100%;
 }
 
 @layer base {

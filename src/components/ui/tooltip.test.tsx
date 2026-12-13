@@ -264,7 +264,7 @@ describe("Tooltip", () => {
     expect(classes).toContain("rounded-md");
     // Frosted glass in the inverse tone — light on dark, like the system
     // tooltip — with the menus' blur and a hairline instead of a shadow.
-    expect(classes).toContain("bg-primary/92");
+    expect(classes).toContain("bg-primary/(--glass-tooltip-alpha)");
     expect(classes).toContain("text-primary-foreground");
     expect(classes).toContain("backdrop-blur-[15px]");
     expect(classes).toContain("border-primary-foreground/10");

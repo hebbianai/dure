@@ -1481,6 +1481,7 @@ dependencies = [
  "toml 1.2.3+spec-1.1.0",
  "unicode-normalization",
  "unicode-security",
+ "webkit2gtk",
  "windows 0.62.2",
  "zeroize",
 ]
