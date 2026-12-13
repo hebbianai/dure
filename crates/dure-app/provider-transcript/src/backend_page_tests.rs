@@ -4,11 +4,7 @@ use serde_json::json;
 
 fn said(role: ConversationTurnRole, text: &str) -> ConversationRecord {
     ConversationRecord {
-        entry: Some(ProviderTranscriptEntry {
-            role,
-            text: text.into(),
-            attachments: Vec::new(),
-        }),
+        entry: Some(ProviderTranscriptEntry::new(role, text.into(), Vec::new())),
         tool_events: Vec::new(),
     }
 }

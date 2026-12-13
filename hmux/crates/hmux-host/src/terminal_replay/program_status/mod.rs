@@ -4,27 +4,34 @@
 //! once answered, reports its own state. The Host answers and keeps the
 //! records the program wrote. They are presentation from the program about
 //! itself, as trustworthy as the screen it draws: they never change the
-//! provider's lifecycle, activity or completed turns, end its attention in
-//! one case only (the last item below), and are published only beside a
-//! running agent. The Host reads them in five places:
+//! provider's lifecycle, activity or completed turns, end its attention only
+//! as the last item below says, and are published only beside a running
+//! agent. The Host reads them in five places:
 //! - while the program reports `blocked`, nothing admitted for a sender
 //!   answers its dialog: a prompt to a running conversation refuses, and a
 //!   fresh brief and draft-guarded input wait
 //!   (`TerminalReplay::terminal_dialog_open`);
 //! - during a turn it admits a prompt only while the program says `working`;
 //! - the person's bare Enter while the program reports `blocked` answers that
-//!   dialog, and the program reporting itself at rest afterwards ends that
-//!   Enter's wait (`TerminalReplay::program_status_changed`);
+//!   dialog, as does a key the dialog surely took
+//!   (`TerminalReplay::dialog_awaits_its_answer`), and the program reporting
+//!   itself at rest afterwards ends that answer's wait
+//!   (`TerminalReplay::program_status_changed`);
 //! - a dialog the program reports open that nothing else reports is
 //!   published as a wait on the person, over the provider's state rather
 //!   than folded into it (see `terminal_dialog`);
-//! - a dialog the program closes after key input reached the question or
-//!   approval the provider reported leaves that prompt, and the program
-//!   then being `idle` ends its attention (see `provider_prompt`).
+//! - a question or approval the provider reported is left when the program
+//!   closes its dialog after key input reached it, and the program then
+//!   being `idle` ends its attention. Where the provider is reported through
+//!   ordered events, key input that interrupted the program leaves it too,
+//!   and one reported just after that is never raised. The end of its turn
+//!   ends it as well, unless the program still reports a dialog open (see
+//!   `provider_prompt`).
 //!
 //! When the Host sees an agent start, it keeps only the records that agent
 //! can call its own (see `attribution`).
 mod attribution;
+mod interrupt;
 mod records;
 mod report;
 
@@ -35,6 +42,7 @@ use crate::local_protocol::{
     AgentRuntimeLifecycle, AgentRuntimeStateProjection, ProgramStatusBlockedKind,
     ProgramStatusProjection, ProgramStatusState,
 };
+use interrupt::Interrupt;
 use records::ProgramStatusRecords;
 use report::ProgramStatusCommand;
 use std::time::Instant;
@@ -63,13 +71,18 @@ pub(super) struct ProgramStatus {
     records: ProgramStatusRecords,
     /// The dialog the root record reports open, while it does.
     open_dialog: Option<OpenDialog>,
+    interrupt: Interrupt,
 }
 
-/// One dialog the program reports open: of which kind, and since when.
+/// One dialog the program reports open: of which kind, since when, and
+/// whether a key that may have answered or dismissed it reached the terminal
+/// since the program reported it, so the program may have closed it before
+/// the Host read so.
 #[derive(Clone, Copy, Debug)]
 struct OpenDialog {
     kind: Option<ProgramStatusBlockedKind>,
     since: Instant,
+    answered: bool,
 }
 
 impl Default for ProgramStatus {
@@ -78,6 +91,7 @@ impl Default for ProgramStatus {
             scanner: OscScanner::new(FILTERS),
             records: ProgramStatusRecords::default(),
             open_dialog: None,
+            interrupt: Interrupt::default(),
         }
     }
 }
@@ -99,6 +113,7 @@ impl ProgramStatus {
             scanner,
             records,
             open_dialog,
+            interrupt,
         } = self;
         let mut ingest = ProgramStatusIngest::default();
         // Each change is followed on its own, so a dialog that closes and
@@ -107,7 +122,9 @@ impl ProgramStatus {
         let mut changed = |records: &ProgramStatusRecords, changed: bool| {
             if changed {
                 ingest.records_changed = true;
-                ingest.dialog_closed |= follow_blocked(records, open_dialog, now);
+                let closed = follow_blocked(records, open_dialog, now);
+                ingest.dialog_closed |= closed.is_some();
+                interrupt.follow(records.root_state(), closed.map(|dialog| dialog.since), now);
             }
         };
         let mut probe_reply_owed = None;
@@ -191,6 +208,7 @@ impl ProgramStatus {
         // A dialog that closes here was an earlier command's, not one the
         // agent closed.
         let _ = follow_blocked(&self.records, &mut self.open_dialog, now);
+        self.interrupt = Interrupt::default();
         removed
     }
 
@@ -202,40 +220,72 @@ impl ProgramStatus {
         self.open_dialog.map(|dialog| dialog.since)
     }
 
-    /// The person submitted or pressed Escape while the program reported a
-    /// dialog open. That may have answered it, and the program may already
-    /// show the next one under the same report, so the dialog still reported
-    /// is dated from now.
+    /// The person submitted, pressed Escape or typed a key the dialog took
+    /// as its answer while the program reported a dialog open. That may have
+    /// answered it, and the program may already show the next one under the
+    /// same report, so the dialog still reported is dated from now.
     pub(super) fn restart_dialog(&mut self, now: Instant) {
         if let Some(dialog) = &mut self.open_dialog {
             dialog.since = now;
         }
+        self.dialog_may_be_answered();
+    }
+
+    /// A key that may answer or dismiss a dialog reached the terminal: a
+    /// submit, Escape, or a key such as Ctrl+C or the Host's own answer to
+    /// an approval. No key is surely the open dialog's until the program
+    /// reports again.
+    pub(super) fn dialog_may_be_answered(&mut self) {
+        if let Some(dialog) = &mut self.open_dialog {
+            dialog.answered = true;
+        }
+    }
+
+    /// Whether the program reports a dialog open that no key may have
+    /// answered or dismissed since it reported it.
+    pub(super) fn dialog_unanswered(&self) -> bool {
+        self.open_dialog.is_some_and(|dialog| !dialog.answered)
+    }
+
+    /// Key input reached the terminal at `now`.
+    pub(super) fn key_reached_terminal(&mut self, now: Instant) {
+        self.interrupt.key_reached(self.records.root_state(), now);
+    }
+
+    /// Since when the program is `idle` because key input interrupted it.
+    pub(super) fn interrupted_since(&self) -> Option<Instant> {
+        self.interrupt.since()
     }
 
     /// The agent exited and took its status along. Returns whether any
     /// record was removed.
     pub(super) fn clear(&mut self) -> bool {
         self.open_dialog = None;
+        self.interrupt = Interrupt::default();
         self.records.clear_all()
     }
 }
 
 /// Follows the root record after one change: the dialog it reports open,
-/// dated from its first report and from any change of kind. Returns whether
-/// the change closed it.
+/// dated from its first report and from any change of kind. Returns the
+/// dialog the change closed.
 fn follow_blocked(
     records: &ProgramStatusRecords,
     open_dialog: &mut Option<OpenDialog>,
     now: Instant,
-) -> bool {
+) -> Option<OpenDialog> {
     let kind = records
         .root()
         .filter(|root| root.state == ProgramStatusState::Blocked)
         .map(|root| root.blocked_kind);
-    let closed = open_dialog.is_some() && kind.is_none();
+    let closed = open_dialog.filter(|_| kind.is_none());
     *open_dialog = kind.map(|kind| match *open_dialog {
         Some(open) if open.kind == kind => open,
-        _ => OpenDialog { kind, since: now },
+        _ => OpenDialog {
+            kind,
+            since: now,
+            answered: false,
+        },
     });
     closed
 }
@@ -267,8 +317,8 @@ impl TerminalReplay {
     /// cleared or unchanged record says nothing, so neither settles it; such
     /// work also ends a confirmation of a sign-in the person answered.
     /// Nothing the provider reported changes, so semantic idle age stays put,
-    /// unless the program left the provider's own question or approval to
-    /// key input and is `idle` now, which ends its episode
+    /// unless key input ended the provider's own question or approval and the
+    /// program is `idle` now, which ends its episode
     /// (`follow_provider_prompt`).
     pub(super) fn program_status_changed(
         &mut self,
@@ -468,6 +518,32 @@ mod tests {
             later,
         );
         assert_eq!(status.blocked_since(), Some(later));
+    }
+
+    /// A key that may answer or dismiss the dialog leaves it answered until
+    /// the program reports a dialog anew: the same one reported again stays
+    /// answered, another kind or one after rest is new.
+    #[test]
+    fn a_dialog_stays_answered_until_the_program_reports_a_new_one() {
+        let mut status = ProgramStatus::default();
+        assert!(!status.dialog_unanswered(), "no dialog");
+        status.dialog_may_be_answered();
+        status.ingest(b"\x1b]7501;state=blocked\x07", at());
+        assert!(status.dialog_unanswered(), "a key before it opened");
+
+        status.restart_dialog(at());
+        assert!(!status.dialog_unanswered(), "a submit or Escape");
+        status.ingest(b"\x1b]7501;state=blocked:msg=YWdhaW4=\x07", at());
+        assert!(!status.dialog_unanswered(), "the same dialog again");
+        status.ingest(b"\x1b]7501;state=blocked:kind=permission\x07", at());
+        assert!(status.dialog_unanswered(), "a dialog of another kind");
+
+        status.dialog_may_be_answered();
+        assert!(!status.dialog_unanswered(), "Ctrl+C or the Host's answer");
+        status.ingest(b"\x1b]7501;state=working\x07", at());
+        assert!(!status.dialog_unanswered(), "no dialog");
+        status.ingest(b"\x1b]7501;state=blocked:kind=permission\x07", at());
+        assert!(status.dialog_unanswered(), "a new dialog after work");
     }
 
     /// A dialog closes when the program reports anything but `blocked` for

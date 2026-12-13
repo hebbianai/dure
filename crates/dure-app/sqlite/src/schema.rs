@@ -2193,6 +2193,7 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::pull_request_events::CREATE_PULL_REQUEST_EVENTS,
     crate::pull_request_events::CREATE_PULL_REQUEST_EVENTS_RUN_INDEX,
     crate::pull_request_events::CREATE_AGENT_SPAWN_RECEIPTS_UPDATED_INDEX,
+    crate::app_selected_accounts::CREATE_APP_SELECTED_ACCOUNTS,
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -3361,6 +3362,20 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                         crate::pull_request_events::CREATE_AGENT_SPAWN_RECEIPTS_UPDATED_INDEX,
                     ],
                     "migrate_v64_to_v65",
+                )
+                .await?;
+            }
+            65 => {
+                // The backend records the account each app selected per
+                // provider, for Runs started while that app is closed.
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    65,
+                    66,
+                    &[crate::app_selected_accounts::CREATE_APP_SELECTED_ACCOUNTS],
+                    "migrate_v65_to_v66",
                 )
                 .await?;
             }

@@ -50,6 +50,7 @@ pub(super) fn operation_capability(operation: &str) -> Option<&'static str> {
         "agent_runtime.native.input" => Some("agent_runtime.native.input"),
         "agent_runtime.native.answer" => Some("agent_runtime.native.answer"),
         "backend.scope" => Some("backend.scope.v1"),
+        "backend.release" => Some("backend.release.v1"),
         "workspace_environment.invoke" => Some("workspace_environment.v1"),
         "agent_goal.get" | "agent_goal.put" => Some("agent_goal.v1"),
         "agent_manager.links" | "agent_manager.choose" => Some("agent_manager.v1"),
@@ -113,7 +114,11 @@ pub(super) fn operation_capability(operation: &str) -> Option<&'static str> {
         "provider_catalog.read" => Some("provider_catalog.read"),
         "provider_launch_defaults.get" => Some("provider_launch_defaults.get"),
         "provider_launch_defaults.put" => Some("provider_launch_defaults.put"),
-        "provider_credential_profile.register" => Some("provider_credential_profile.register"),
+        // A backend that predates the selection record refuses the operation,
+        // which costs only Runs started while the app is closed.
+        "provider_credential_profile.register" | "provider_credential_profile.select" => {
+            Some("provider_credential_profile.register")
+        }
         "schedule.list" => Some("schedule.list"),
         "schedule.show" => Some("schedule.show"),
         "schedule.put" => Some("schedule.put"),

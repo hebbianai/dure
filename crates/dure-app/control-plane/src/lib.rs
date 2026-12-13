@@ -88,6 +88,7 @@ mod orchestration_event_batch;
 mod orchestration_event_inspection;
 mod orchestration_invoke;
 mod orchestration_session_observation;
+mod orchestration_wake_inspection;
 mod owner_write_access;
 mod phone_hub;
 pub mod pi_connection_driver;
@@ -4015,6 +4016,7 @@ async fn dispatch_authorized(
         "provider_launch_defaults.get"
         | "provider_launch_defaults.put"
         | "provider_credential_profile.register"
+        | "provider_credential_profile.select"
         | "provider_catalog.read" => {
             boxed_operation(|| provider_commands::dispatch(state, request)).await
         }

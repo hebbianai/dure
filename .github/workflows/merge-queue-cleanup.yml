@@ -1,0 +1,41 @@
+name: Merge queue cleanup
+
+# When an entry of main's merge queue fails, or main moves outside the queue,
+# GitHub rebuilds the entries behind it and starts new runs, but leaves the old
+# runs going with the hosted macOS runners they hold (#1598). Each new entry
+# cancels those; see scripts/merge-queue-cleanup.mjs. The queue does not wait for
+# this workflow.
+on:
+  merge_group:
+
+permissions:
+  contents: read
+
+# One cleanup at a time. A newer entry's replaces the one waiting and looks at
+# the queue later, so it finds what that one would have.
+concurrency:
+  group: merge-queue-cleanup
+  cancel-in-progress: false
+
+jobs:
+  cancel:
+    name: Cancel runs of replaced entries
+    if: github.repository == 'hebbianai/dure'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write # cancel the replaced runs
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Cancel runs of replaced entries
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/merge-queue-cleanup.mjs
