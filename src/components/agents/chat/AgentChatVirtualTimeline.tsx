@@ -77,10 +77,14 @@ export function AgentChatVirtualTimeline({
 	items,
 	header,
 	layout = "centered",
+	onAtEndChange,
 }: {
 	items: readonly ChatTimelineContent[];
 	header?: ReactNode;
 	layout?: ChatColumnLayout;
+	/** Told whether the newest row is on screen, the same test that hides
+	 * the scroll-to-latest button, whenever that changes. */
+	onAtEndChange?: (atEnd: boolean) => void;
 }) {
 	const [disclosures] = useState(() => new Map<string, Map<string, boolean>>());
 	const [toolViewports] = useState(
@@ -277,6 +281,9 @@ export function AgentChatVirtualTimeline({
 			virtualizer.scrollToEnd();
 	}, [tailKey, virtualizer, endFollow]);
 
+	const atEnd = virtualizer.isAtEnd();
+	useEffect(() => onAtEndChange?.(atEnd), [atEnd, onAtEndChange]);
+
 	return (
 		<div
 			data-selectable
@@ -332,7 +339,7 @@ export function AgentChatVirtualTimeline({
 			<div className={`pointer-events-none flex h-0 items-end ${COLUMN[layout].latest}`}>
 				<div className="-translate-y-2">
 					<ScrollToLatestButton
-						visible={!virtualizer.isAtEnd()}
+						visible={!atEnd}
 						label={t("agents.chat.scrollToLatest")}
 						onClick={() => {
 							deviation.release();

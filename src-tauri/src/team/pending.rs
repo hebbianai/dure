@@ -125,10 +125,12 @@ pub(super) struct Unsent {
 }
 
 /// What became of the changes kept unsent, sent again together.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct Again {
     pub(super) answered: usize,
-    pub(super) refused: usize,
+    /// Each message whose change the host judged and refused, which is kept
+    /// no longer, with its refusal.
+    pub(super) refused: Vec<(ClientId, Value)>,
     /// Still not sent: the first with no answer stops the rest, which stay
     /// kept as they are.
     pub(super) unsent: usize,
@@ -755,9 +757,11 @@ impl DeviceClient {
             match self.send_again(kept, &message, &now) {
                 Ok(_) => again.answered += 1,
                 Err(Failed {
-                    error: ClientError::Refused(ref document),
+                    error: ClientError::Refused(document),
                     ..
-                }) if bearing(document) == Refused::Judged => again.refused += 1,
+                }) if bearing(&document) == Refused::Judged => {
+                    again.refused.push((unsent.message.clone(), document));
+                }
                 Err(Failed {
                     error: ClientError::NotSent(_),
                     ..

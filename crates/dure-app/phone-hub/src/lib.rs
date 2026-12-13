@@ -39,6 +39,7 @@ pub mod open_files;
 pub mod pairing;
 pub mod pairing_codes;
 mod places;
+mod prompt_images;
 pub mod push;
 mod record_images;
 pub mod relay_dial;

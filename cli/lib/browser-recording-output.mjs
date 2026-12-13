@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { lstat, mkdir, open } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
+import { ensureAppRoot } from "./app-control-location.mjs";
 import { resolveBackendProfilesPath } from "./backend-profiles.mjs";
 
 // This retains only the user's local destination intent. Recording state and
@@ -9,8 +10,12 @@ import { resolveBackendProfilesPath } from "./backend-profiles.mjs";
 export async function recordingOutput(profile, resource, operation, output, environment, cwd) {
   if (!Number.isInteger(constants.O_NOFOLLOW)) throw new Error("browser_recording_output_unsafe");
   const key = createHash("sha256").update(JSON.stringify([profile.id, profile.expected, profile.endpoint, resource, operation])).digest("hex");
-  const root = join(dirname(resolveBackendProfilesPath({ environment })), "browser-recording-outputs");
-  if (output !== undefined) await mkdir(root, { recursive: true, mode: 0o700 });
+  const appRoot = dirname(resolveBackendProfilesPath({ environment }));
+  const root = join(appRoot, "browser-recording-outputs");
+  if (output !== undefined) {
+    ensureAppRoot(appRoot);
+    await mkdir(root, { recursive: true, mode: 0o700 });
+  }
   let directory;
   try { directory = await lstat(root); } catch (error) { if (output === undefined && error.code === "ENOENT") return; throw error; }
   if (!directory.isDirectory() || directory.isSymbolicLink() || (directory.mode & 0o077) || (process.getuid && directory.uid !== process.getuid())) throw new Error("browser_recording_output_unsafe");

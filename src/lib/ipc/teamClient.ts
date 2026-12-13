@@ -121,10 +121,12 @@ export function createTauriTeamClient(): TeamClient {
 						onWatched(news.watched);
 					}
 					// A watch that ended may have passed something over: read
-					// again, and watch anew unless this device was removed.
+					// again, and watch anew unless this device was removed or
+					// left. Then the workspace is gone, in every window.
 					if (news.news === "ended") {
 						token = undefined;
-						if (news.code === "team_removed") onWatched({ gap: true, events: [], removed: true });
+						if (news.code === "team_removed" || news.code === "team_left")
+							onWatched({ gap: true, events: [], removed: true });
 						else {
 							onWatched({ gap: true, events: [] });
 							later();

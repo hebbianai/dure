@@ -124,6 +124,15 @@ export interface TeamConversation {
 	purgedThrough?: number;
 }
 
+/** What the reader chose to be alerted by in one conversation, as the host
+ * keeps it (`notify::NotificationPref`). A level this build has no word for
+ * reads as `unknown`. */
+export interface TeamNotificationPref {
+	level: "all" | "mentions" | "none" | "unknown";
+	/** Nothing alerts the reader there before this time. */
+	mutedUntilMs?: number;
+}
+
 /** A conversation as its reader lists it (`host::read::Listed`), with the
  * actions the host grants the reader there (`Query::Granted`): a client
  * shows the controls this lists and no others. */
@@ -134,6 +143,8 @@ export interface TeamListedConversation {
 	unread: number;
 	/** Counted up to `MAX_MENTIONS_COUNTED`; that many means "or more". */
 	mentions: number;
+	/** What the reader chose here, when they chose. */
+	notifications?: TeamNotificationPref;
 	granted: readonly string[];
 	/** The host tells of it as another place than this app holds it as: its
 	 * kind, who may read it or who it is between. It shows as held. */
@@ -252,6 +263,8 @@ export interface TeamChannelsSnapshot {
 	/** The person's changes the host has not answered, by conversation:
 	 * each is sent again exactly as it went, never discarded. */
 	unsent?: ReadonlyMap<ConversationKey, readonly TeamUnsent[]>;
+	/** The person's changes the host refused after they were kept. */
+	refused?: ReadonlyMap<ConversationKey, readonly TeamRefusedChange[]>;
 }
 
 /** Messages that could not be checked, and so are not shown. */
@@ -271,6 +284,17 @@ export interface TeamUnsent {
 	thread?: number;
 	/** A post's or edit's body. */
 	body?: string;
+	/** Whom a post mentions. */
+	mentions?: readonly PrincipalId[];
+}
+
+/** A change this device kept until the host answered it, and the host then
+ * refused: it is kept no longer, so its words stay here until the person
+ * takes them back or closes it. */
+export interface TeamRefusedChange extends TeamUnsent {
+	/** This refusal: one message can have several. */
+	id: string;
+	notice: TeamNotice;
 }
 
 /** A file the composer holds until the message is posted. */
@@ -370,6 +394,9 @@ export interface TeamChannelsActions {
 	/** Sends every change the person made in `organization` that the host has
 	 * not answered again, in order. */
 	tryAllAgain(organization: OrganizationId): Promise<TeamOutcome>;
+	/** Closes the refusal `id`: the person took its words back, or needs them
+	 * no more. */
+	closeRefused(conversation: ConversationKey, id: string): void;
 	/** Resets this app's record of what it checked in `organization`, which
 	 * no longer holds: what it remembered goes, and it checks everything
 	 * again. Changes not sent yet stay. */

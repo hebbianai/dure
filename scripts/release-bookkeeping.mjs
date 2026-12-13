@@ -14,6 +14,8 @@ import {
 	RELEASE_CANDIDATE_FILES,
 	RELEASE_CARGO_WORKSPACES,
 } from "./lib/release-candidate.mjs";
+import { compareVersions } from "./lib/release-version.mjs";
+import { releaseSelectionReader, reservedTagRefusal } from "./lib/release-version-floor.mjs";
 
 const USAGE = "usage: release-bookkeeping.mjs vX.Y.Z [--apply]";
 const environment = withoutLocalGitOverrides();
@@ -64,11 +66,34 @@ function reservedTagSha(root, remote, tag) {
 	return sha;
 }
 
-/** A release between counts only when the canonical repository has its tag
- * and its release is published: one that failed or is a draft never was. */
-function publishedBetween(remoteTags, publishedTags) {
+/** The canonical repository's version tags between `prior` and `next` that a
+ * release stepped from: a published release, or a tag a verified release run
+ * reserved and failed after, which burned that version (#1598). */
+function releasesBetween({ remoteTags, publishedTags, prior, next, check }) {
 	const published = new Set(publishedTags);
-	return remoteTags.filter((tag) => published.has(tag));
+	return remoteTags.filter((tag) => {
+		const version = tag.slice(1);
+		if (!/^\d+\.\d+\.\d+$/.test(version)) return false;
+		if (compareVersions(prior, version) >= 0 || compareVersions(version, next) >= 0) return false;
+		return published.has(tag) || check(tag) === null;
+	});
+}
+
+/** Why `tag` is no version a verified release run reserved, read with gh. */
+function readReservedTagRefusal({ root, remote, tag, sourceSha, records }) {
+	const api = (route) => {
+		try {
+			return JSON.parse(execFileSync("gh", ["api", route], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }));
+		} catch (error) {
+			if (/HTTP 404/.test(String(error.stderr ?? ""))) return null;
+			throw error;
+		}
+	};
+	const readSelection = releaseSelectionReader((runId, directory) =>
+		execFileSync("gh", ["run", "download", runId, "--repo", RELEASE_REPOSITORY, "--name", "release-selection", "--dir", directory], { stdio: "ignore" }),
+	);
+	const workflowSha = git(root, "ls-remote", "--refs", remote, "refs/heads/main").split("\t")[0];
+	return reservedTagRefusal({ tag, api, readSelection, repository: RELEASE_REPOSITORY, sourceSha, workflowSha, records });
 }
 
 function readPublishedReleaseTags() {
@@ -110,6 +135,8 @@ export function runReleaseBookkeeping(
 		regenerateLocks = regenerateCargoLocks,
 		// The tags of the canonical repository's published (non-draft) releases.
 		publishedReleaseTags = readPublishedReleaseTags,
+		// Why a tag between is no version a verified release run reserved, or null.
+		reservedTagCheck = readReservedTagRefusal,
 		log = console.log,
 	} = {},
 ) {
@@ -123,11 +150,22 @@ export function runReleaseBookkeeping(
 		throw new Error(USAGE);
 	const [tag] = tags;
 	const root = git(cwd, "rev-parse", "--show-toplevel");
+	const tagSha = reservedTagSha(root, remote, tag);
+	const sourceSha = git(root, "rev-parse", `${tagSha}^`).trim();
+	const prior = JSON.parse(git(root, "show", `${sourceSha}:package.json`)).version;
+	// The checks of the tags between read many of the same runs' records.
+	const records = new Map();
 	const plan = planReleaseBookkeeping({
 		root,
 		tag,
-		tagSha: reservedTagSha(root, remote, tag),
-		releaseTags: publishedBetween(remoteReleaseTags(root, remote), publishedReleaseTags()),
+		tagSha,
+		releaseTags: releasesBetween({
+			remoteTags: remoteReleaseTags(root, remote),
+			publishedTags: publishedReleaseTags(),
+			prior,
+			next: tag.slice(1),
+			check: (between) => reservedTagCheck({ root, remote, tag: between, sourceSha, records }),
+		}),
 	});
 	const description = describeReleaseBookkeeping(plan);
 	if (plan.files.length === 0) {

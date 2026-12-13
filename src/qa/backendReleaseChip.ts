@@ -1,29 +1,84 @@
 import { t } from "@/lib/i18n";
 import { homeDir, readFile } from "@/lib/ipc";
-import { resolveSelectedDureBackendRouteAuthority } from "@/lib/ipc/dureBackend";
-import { observeDureBackendRelease } from "@/lib/ipc/dureBackendRelease";
+import { listDureBackendProfiles } from "@/lib/ipc/dureBackendProfiles";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
-import type { OlderBackendRelease } from "@/lib/platform/backendReleaseWatch";
+import type { BackendStatus } from "@/lib/platform/backendStatus";
 import { qaLog } from "@/lib/qa/qaLog";
+import { openSettingsPage } from "@/lib/settings/settingsBus";
 import { useStore } from "@/store";
 
-/** Inside the real App in WKWebView: the title bar's notice for configured
- * backends on an older Dure release than the app (#1136). The client adds
- * profiles to the disposable catalog between stages; they are pinned
- * without `backend.release.v1`, as a profile added from a backend before the
- * release report is, so the app's own watch finds them through the real
- * transport. Stages: none older, one older, four older, and (seeded into the
- * store, as no released backend reports an older version yet) backends that
- * name their versions. */
-type Stage = "empty" | "few" | "many" | "versions";
+/** Inside the real App: how the title bar and Settings → Backends show the
+ * configured SSH backends (#1136, #1751). The client writes the disposable
+ * catalog between stages. Stages:
+ *
+ * - `empty`: no SSH backend. No notice, and Settings has no Backends page.
+ * - `unreachable`: SSH profiles pinned to a closed port, read through the
+ *   real transport and the app's profile facts. Each can't be reached and
+ *   none raises the notice, although one lacks a capability.
+ * - `few` and `many`: statuses seeded into the store, as no released
+ *   backend can be outdated or behind this build on demand.
+ *
+ * Each stage is shown in light and dark, with the title bar's notice open,
+ * then with Settings open on Backends. */
+type Stage = "empty" | "unreachable" | "few" | "many";
+type View = "titlebar" | "settings";
 
-const STAGES: readonly Stage[] = ["empty", "few", "many", "versions"];
+const STAGES: readonly Stage[] = ["empty", "unreachable", "few", "many"];
 const THEMES = ["light", "dark"] as const;
-const OLDER_PROFILES: Record<Exclude<Stage, "versions">, number> = {
-	empty: 0,
-	few: 1,
-	many: 4,
-};
+const VIEWS: readonly View[] = ["titlebar", "settings"];
+/** The SSH profiles the client pins for `unreachable`, in catalog order. */
+const UNREACHABLE = ["build-vm", "gpu-box"];
+
+function remote(host: string, port = 22) {
+	return { host, port, user: "dure" };
+}
+
+function seeded(stage: Stage, appVersion: string): BackendStatus[] | null {
+	const few: BackendStatus[] = [
+		{
+			profileId: "build-vm",
+			remote: remote("build-vm.internal"),
+			kind: "outdated",
+			reason: "features",
+			version: "0.2.90",
+		},
+		{
+			profileId: "gpu-box",
+			remote: remote("10.0.4.12", 2222),
+			kind: "behind",
+			version: "0.2.110",
+		},
+	];
+	if (stage === "few") return few;
+	if (stage !== "many") return null;
+	return [
+		...few,
+		{
+			profileId: "old-box",
+			remote: remote("old-box.lan"),
+			kind: "outdated",
+			reason: "fix",
+			version: "0.2.94",
+		},
+		{
+			profileId: "staging",
+			remote: remote("staging.internal"),
+			kind: "unreachable",
+		},
+		{
+			profileId: "ci-runner",
+			remote: remote("ci.internal"),
+			kind: "current",
+			version: appVersion,
+		},
+		{
+			profileId: "lab-mac",
+			remote: remote("lab-mac.local"),
+			kind: "behind",
+			version: "0.2.116",
+		},
+	];
+}
 
 function check(condition: unknown, message: string): asserts condition {
 	if (!condition) throw new Error(message);
@@ -65,6 +120,12 @@ const releaseChip = () =>
 	);
 const tooltip = () =>
 	document.querySelector<HTMLElement>('[data-slot="tooltip-content"]');
+const settingsDialog = () =>
+	document.querySelector<HTMLElement>(
+		'[data-slot="settings-dialog-scroll-page"]',
+	);
+const backendRows = () =>
+	Array.from(document.querySelectorAll<HTMLElement>("[data-backend-row]"));
 
 /** Tab moves focus to the chip, which opens its tooltip. The QA window takes
  * no focus of its own, so when focus() fires no focus event the probe
@@ -82,15 +143,44 @@ function openTooltip(chip: HTMLElement) {
 	key("keyup");
 }
 
+function closeSettings() {
+	settingsDialog()
+		?.closest('[role="dialog"]')
+		?.dispatchEvent(
+			new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+		);
+}
+
 /** Ask the app's watch for a pass now instead of at its next minute. */
 const requestPass = () => document.dispatchEvent(new Event("visibilitychange"));
 
-function seededVersions(appVersion: string): OlderBackendRelease[] {
-	return [
-		{ profileId: "build-vm", version: "0.2.63", appVersion },
-		{ profileId: "gpu-box", version: "0.2.80", appVersion },
-		{ profileId: "staging", version: null, appVersion },
-	];
+function facts(view: View) {
+	const chip = releaseChip();
+	return {
+		dark: document.documentElement.classList.contains("dark"),
+		backends: useBackendCompatibilityStore.getState().backends,
+		chip: chip
+			? {
+					tag: chip.tagName,
+					label: chip.textContent,
+					name: chip.getAttribute("aria-label"),
+				}
+			: null,
+		tooltip:
+			view === "titlebar"
+				? Array.from(
+						tooltip()?.querySelectorAll("span > span") ?? [],
+						(line) => line.textContent,
+					)
+				: [],
+		backendsInNavigation:
+			document.getElementById("settings-nav-backends") !== null,
+		rows: backendRows().map((row) => ({
+			profileId: row.dataset.backendRow,
+			status: row.querySelector('[role="status"]')?.textContent,
+			text: row.textContent,
+		})),
+	};
 }
 
 async function run(report: (phase: string, facts?: object) => void) {
@@ -108,10 +198,7 @@ async function run(report: (phase: string, facts?: object) => void) {
 	);
 	const appVersion = useBackendCompatibilityStore.getState().compatibility
 		?.backend?.packageVersion as string;
-	const local = await observeDureBackendRelease(
-		await resolveSelectedDureBackendRouteAuthority("local"),
-	);
-	report("started", { appVersion, local });
+	report("started", { appVersion });
 
 	for (const stage of STAGES) {
 		await waitFor(
@@ -119,79 +206,80 @@ async function run(report: (phase: string, facts?: object) => void) {
 			async () => (await marker(`${home}/backend-release-stage`)) === stage,
 			300_000,
 		);
-		const seeded = stage === "versions" ? seededVersions(appVersion) : null;
-		const expected = seeded?.length ?? OLDER_PROFILES[stage as "empty"];
+		const seed = seeded(stage, appVersion);
+		const expected =
+			seed?.length ?? (stage === "unreachable" ? UNREACHABLE.length : 0);
 		// The app's own pass would replace the seed; put it back before React
 		// renders the replacement.
-		const keepSeed = seeded
+		const keepSeed = seed
 			? useBackendCompatibilityStore.subscribe((state) => {
-					if (state.olderBackends !== seeded)
-						useBackendCompatibilityStore.setState({ olderBackends: seeded });
+					if (state.backends !== seed)
+						useBackendCompatibilityStore.setState({ backends: seed });
 				})
 			: undefined;
-		if (seeded)
-			useBackendCompatibilityStore.setState({ olderBackends: seeded });
-		const hold = () => {
-			dismissNotices();
-			const chip = releaseChip();
-			if (chip) openTooltip(chip);
-		};
+		if (seed) useBackendCompatibilityStore.setState({ backends: seed });
+		const profiles =
+			stage === "unreachable" ? await listDureBackendProfiles() : [];
 		for (const theme of THEMES) {
-			const phase = `${stage}-${theme}`;
-			let steady = 0;
-			let last = {};
-			let polls = 0;
-			await waitFor(
-				() => `${phase} did not hold: ${JSON.stringify(last)}`,
-				() => {
-					if (useStore.getState().uiPrefs?.theme !== theme)
-						useStore.getState().setUiPrefs({ theme });
-					if (!seeded && polls++ % 50 === 0) requestPass();
-					hold();
-					const older = useBackendCompatibilityStore.getState().olderBackends;
-					const shown =
-						document.documentElement.classList.contains("dark") ===
-						(theme === "dark");
-					const chip = releaseChip();
-					const settled =
-						older.length === expected &&
-						(expected === 0 ? chip === null : tooltip() !== null);
-					last = { shown, older: older.length, chip: chip !== null };
-					steady = shown && settled ? steady + 1 : 0;
-					return steady >= 10;
-				},
-			);
-			await new Promise((done) =>
-				requestAnimationFrame(() => requestAnimationFrame(done)),
-			);
-			const chip = releaseChip();
-			report(phase, {
-				dark: document.documentElement.classList.contains("dark"),
-				appVersion,
-				older: useBackendCompatibilityStore.getState().olderBackends,
-				chip: chip
-					? {
-							tag: chip.tagName,
-							label: chip.textContent,
-							name: chip.getAttribute("aria-label"),
+			for (const view of VIEWS) {
+				const phase = `${stage}-${theme}-${view}`;
+				let steady = 0;
+				let last = {};
+				let polls = 0;
+				await waitFor(
+					() => `${phase} did not hold: ${JSON.stringify(last)}`,
+					() => {
+						if (useStore.getState().uiPrefs?.theme !== theme)
+							useStore.getState().setUiPrefs({ theme });
+						if (!seed && polls++ % 50 === 0) requestPass();
+						dismissNotices();
+						const backends = useBackendCompatibilityStore.getState().backends;
+						const listed =
+							backends.length === expected &&
+							(stage !== "unreachable" ||
+								backends.every((backend) => backend.kind === "unreachable"));
+						const chip = releaseChip();
+						if (view === "titlebar") {
+							if (settingsDialog()) closeSettings();
+							if (chip) openTooltip(chip);
+						} else if (!settingsDialog()) {
+							openSettingsPage("backends");
 						}
-					: null,
-				tooltip: Array.from(
-					tooltip()?.querySelectorAll("span > span") ?? [],
-					(line) => line.textContent,
-				),
-			});
-			await waitFor(
-				`The client did not capture ${phase}`,
-				async () => {
-					hold();
-					return (
-						(await marker(`${home}/backend-release-captured-${phase}`)) !== null
-					);
-				},
-				180_000,
-			);
+						const shown =
+							document.documentElement.classList.contains("dark") ===
+							(theme === "dark");
+						const settled =
+							view === "titlebar"
+								? !settingsDialog() && (chip === null || tooltip() !== null)
+								: settingsDialog() !== null &&
+									backendRows().length === expected;
+						last = { shown, listed, settled, backends: backends.length };
+						steady = shown && listed && settled ? steady + 1 : 0;
+						return steady >= 10;
+					},
+				);
+				await new Promise((done) =>
+					requestAnimationFrame(() => requestAnimationFrame(done)),
+				);
+				report(phase, {
+					appVersion,
+					...facts(view),
+					...(stage === "unreachable" ? { profiles } : {}),
+				});
+				await waitFor(
+					`The client did not capture ${phase}`,
+					async () => {
+						dismissNotices();
+						return (
+							(await marker(`${home}/backend-release-captured-${phase}`)) !==
+							null
+						);
+					},
+					180_000,
+				);
+			}
 		}
+		closeSettings();
 		keepSeed?.();
 	}
 	report("done");

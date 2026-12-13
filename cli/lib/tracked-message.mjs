@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
+import { ensureAppRoot } from "./app-control-location.mjs";
 import { resolveBackendProfilesPath } from "./backend-profiles.mjs";
 import { BackendTransportError, backendTransportErrorReport, performBackendProfileRequest } from "./backend-transport.mjs";
 import { createOrchestrationRequest, isOrchestrationResponse } from "./contracts/orchestration-envelope.mjs";
@@ -107,7 +108,9 @@ export async function sendTrackedMessage(target, text, { backend, hmuxCommand, t
   const query = { schemaVersion: 1, authority: context.target.authority, interactionId,
     participant: context.coordinatorGrant.participant, readCapability: context.interactionCapability };
   if (!query.readCapability || !context.endpointFence?.endpointRef) throw new Error("Exact message context unavailable. Nothing was sent.");
-  const directory = path.join(path.dirname(resolveBackendProfilesPath({ environment })), "message-receipts");
+  const root = path.dirname(resolveBackendProfilesPath({ environment }));
+  ensureAppRoot(root);
+  const directory = path.join(root, "message-receipts");
   fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
   const receiptPath = path.join(directory, `${interactionId}.json`);
   fs.writeFileSync(receiptPath, JSON.stringify({ apiVersion: "dure.message-tracking/v1", backendId: backend.profile.id, session, query }), { flag: "wx", mode: 0o600 });

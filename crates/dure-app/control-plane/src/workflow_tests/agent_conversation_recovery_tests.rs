@@ -578,8 +578,8 @@ fn spawn_conversation_loops(state: &Arc<ServiceState>) -> Vec<tokio::task::JoinH
 }
 
 /// What the Claude host does when a Query ends by itself: its commands leave
-/// the registry. Then input is queued for the Agent, as `dure send` or a
-/// child's result does.
+/// the registry. Then input is given to the Agent, as a child's result is:
+/// with no turn running, it is queued.
 async fn provider_ends_then_input_is_queued(
     state: &ServiceState,
     binding: &AgentInteractionBindingV1,
@@ -595,7 +595,7 @@ async fn provider_ends_then_input_is_queued(
 async fn queue_input(state: &ServiceState, binding: &AgentInteractionBindingV1, input: &str) {
     state
         .agent_conversations
-        .enqueue_turn_intent(&dure_app::AgentStartTurnIntentV1 {
+        .deliver_input(&dure_app::AgentStartTurnIntentV1 {
             schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
             interaction_session_id: binding.interaction_session_id.clone(),
             runtime: binding.runtime.clone(),

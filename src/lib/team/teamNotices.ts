@@ -36,6 +36,7 @@ const NOTICE: ReadonlyMap<string, string> = new Map([
 	["denied", "team.notice.denied"],
 	["invalid_body.too_long", "team.notice.tooLong"],
 	["too_many_mentions", "team.notice.tooManyMentions"],
+	["files", "team.notice.noFiles"],
 	["mention_outside", "team.notice.mentionOutside"],
 	["member.mentions", "team.notice.memberMentions"],
 	["conversation.posts", "team.notice.posting"],

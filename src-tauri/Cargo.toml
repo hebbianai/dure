@@ -107,6 +107,10 @@ tauri-plugin-updater = { version = "2.14.1", default-features = false, features 
 tauri-plugin-process = "2.3.1"
 memchr = "2.8.2"
 
+# The one writer of a message's files, shared with the phone hubs; the
+# Windows app saves pastes and drops with it too.
+dure-private-files = { path = "../crates/dure-app/private-files" }
+
 [target.'cfg(unix)'.dependencies]
 # The phone hub this app hosts (`src/hub`), and the transcript reads and
 # follows its conversation views and the hub share (`src/conv`). The app

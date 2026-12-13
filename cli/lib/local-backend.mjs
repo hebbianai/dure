@@ -38,6 +38,7 @@ import {
   resolveBackendProfilesPath,
   selectBackendProfile,
 } from "./backend-profiles.mjs";
+import { ensureAppRoot } from "./app-control-location.mjs";
 import {
   BackendTransportError,
   performBackendProfileRequest,
@@ -178,8 +179,8 @@ function assertOwnerDirectory(path, failureCode = "local_backend_root_unsafe") {
 
 function ensureHome(environment) {
   const root = appHome(environment);
-  mkdirSync(root, { recursive: true, mode: 0o700 });
-  assertOwnerDirectory(root);
+  try { ensureAppRoot(root); } catch (error) { fail("local_backend_root_unsafe", { cause: error }); }
+  assertOwnerDirectory(root); // the backend's own admission on top: no link, owner-only
   return root;
 }
 
@@ -682,12 +683,10 @@ export function resolveHmuxToolchainIdentity(environment) {
     fail("local_backend_hmux_discovery_root_invalid");
   }
   if (explicitRoot === undefined) {
+    try { ensureAppRoot(appHome(environment)); } catch (error) { fail("local_backend_root_unsafe", { cause: error }); }
     try {
       mkdirSync(requestedRoot, { recursive: true, mode: 0o700 });
-      assertOwnerDirectory(
-        requestedRoot,
-        "local_backend_hmux_discovery_root_invalid",
-      );
+      assertOwnerDirectory(requestedRoot, "local_backend_hmux_discovery_root_invalid");
     } catch (error) {
       if (error instanceof LocalBackendError) throw error;
       fail("local_backend_hmux_discovery_root_invalid", { cause: error });

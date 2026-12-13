@@ -24,7 +24,7 @@ import { formatJoinCode } from "@/lib/team/flows/workspaceFlows";
 import { useChannelsView } from "@/lib/team/channelsViewStore";
 import type { TeamNotice } from "@/lib/team/teamModel";
 import { settle } from "@/lib/team/teamNotices";
-import { momentLabel } from "@/lib/team/teamTime";
+import { momentLabel } from "@/lib/ui/moment";
 
 /** What the person must know before they join: the host is trusted with
  * what is said, and with nothing else (D0 section 12, the join screen). */

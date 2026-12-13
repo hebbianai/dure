@@ -2,9 +2,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { APP_ROOT_REFUSALS, appRootDirectory, ensureAppRoot } from "./app-control-location.mjs";
 import { BackendTransportError } from "./backend-transport.mjs";
 import { runEntryPoint } from "./process-exit.mjs";
 import {
+  checkpointCursor,
   createOrchestrationRequest,
   defaultOrchestrationEndpoint,
   loadCursor,
@@ -92,16 +94,44 @@ function exactSession(environment, providerId) {
   return session;
 }
 
-function defaultCheckpointPath(environment, endpointRef) {
-  const root = environment.DURE_HOME || path.join(os.homedir(), ".dure");
-  return path.join(root, "orchestration", "cursors", `${endpointRef}.json`);
+/**
+ * The checkpoint in the Dure app root, which is kept private to this account
+ * first (`ensureAppRoot`). A root this account cannot keep private (another
+ * account's, a link to one, or in a folder others can change) holds no
+ * checkpoint: it is not read, and writing one fails with the refusal's code
+ * (`checkpointedCursor`, `writeCheckpoint`). Any other failure never stops a
+ * hook; writing the checkpoint then fails on its own.
+ */
+function defaultCheckpoint(environment, endpointRef) {
+  const root = appRootDirectory(environment, os.homedir());
+  const checkpointPath = path.join(root, "orchestration", "cursors", `${endpointRef}.json`);
+  try {
+    ensureAppRoot(root);
+  } catch (error) {
+    if (APP_ROOT_REFUSALS.has(error?.code)) return { path: checkpointPath, refused: error.code };
+  }
+  return { path: checkpointPath };
 }
 
-export function currentOrchestrationCheckpointPath(environment, endpointRef) {
+/** Where this session's cursor checkpoint is: `{ path }`, and `refused` with a code where none may be kept. */
+export function currentOrchestrationCheckpoint(environment, endpointRef) {
   const configured = environment.DURE_ORCHESTRATION_CHECKPOINT;
   return typeof configured === "string" && configured.length > 0
-    ? path.resolve(configured)
-    : defaultCheckpointPath(environment, endpointRef);
+    ? { path: path.resolve(configured) }
+    : defaultCheckpoint(environment, endpointRef);
+}
+
+/** The last cursor `checkpoint` acknowledged: none from a refused one. */
+export function checkpointedCursor(checkpoint) {
+  return checkpoint.refused ? 0 : loadCursor(checkpoint.path);
+}
+
+/** Keep `cursor` in `checkpoint`; a refused one fails with its code. */
+export function writeCheckpoint(checkpoint, cursor, receipt) {
+  if (checkpoint.refused) {
+    throw Object.assign(new Error(`${checkpoint.refused}: ${checkpoint.path}`), { code: checkpoint.refused });
+  }
+  checkpointCursor(checkpoint.path, cursor, receipt);
 }
 
 function canCreateCurrentSessionRun(error) {
@@ -275,18 +305,16 @@ export async function resolveLifecycleHookPayload(
   if (!EVENTS.has(event)) throw new Error(`unsupported orchestration lifecycle event: ${event}`);
   const context = await resolveCurrentDispatchContext(environment, options);
   if (!context) return {};
-  const checkpointPath = currentOrchestrationCheckpointPath(
-    environment,
-    context?.endpointFence?.endpointRef,
-  );
+  const checkpoint = currentOrchestrationCheckpoint(environment, context?.endpointFence?.endpointRef);
+  const checkpointPath = checkpoint.path;
   const resolved = {
     event,
     participant: context?.participant,
     endpointRef: context?.endpointFence?.endpointRef,
     sessionIdentity: context?.endpointFence?.sessionIdentity,
     generation: context?.endpointFence?.generation,
-    lastAcknowledgedCursor: loadCursor(checkpointPath),
-    checkpointPresent: fs.existsSync(checkpointPath),
+    lastAcknowledgedCursor: checkpointedCursor(checkpoint),
+    checkpointPresent: !checkpoint.refused && fs.existsSync(checkpointPath),
   };
   if (
     typeof resolved.participant !== "string" ||

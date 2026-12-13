@@ -17,6 +17,7 @@ use hmux_client::{
 };
 use hmux_host::local_discovery::DiscoveryRoot;
 
+pub mod application_home;
 mod error;
 pub use error::SessionCheckoutError;
 mod agent_registration;

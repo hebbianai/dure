@@ -14,8 +14,8 @@ use dure_team::conversation::{Conversation, ConversationKind, Message, Range};
 use dure_team::host::{Command, Query, SignedDelete, SignedEdit, SignedPost};
 use dure_team::id::{DeviceId, PrincipalId};
 use dure_team::identity::{
-    Content, LogHead, Membership, MessageName, NotSigned, PersonRef, Place, RootName, Trust, Use,
-    Version, Written,
+    Content, LogHead, Membership, MessageName, NotSigned, PersonRef, Place, RootName, Trust,
+    Unverified, Use, Version, Written,
 };
 
 use super::client::{Answered, ClientError, DeviceClient, Failed};
@@ -354,7 +354,22 @@ impl DeviceClient {
                     message
                         .written(&name, place, root.as_ref())
                         .and_then(|(written, signature)| {
-                            trust.message(followed.devices(), &written, signature).ok()
+                            let devices = followed.devices();
+                            match trust.message(devices, &written, signature) {
+                                // Signed on a history the host keeps beside its
+                                // log (D0 4.1 rule 5): judged on that history.
+                                Err(Unverified::OtherHistory | Unverified::AheadOfLog) => {
+                                    let history = followed.log.history(written.head)?;
+                                    let trust = Trust {
+                                        organization: trust.organization,
+                                        root_key: trust.root_key,
+                                        log: &history,
+                                        keys: trust.keys,
+                                    };
+                                    trust.message(devices, &written, signature).ok()
+                                }
+                                judged => judged.ok(),
+                            }
                         })
                 });
             verdicts.push(match signed_by {

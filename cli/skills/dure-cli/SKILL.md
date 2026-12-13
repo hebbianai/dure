@@ -27,6 +27,11 @@ driving and waiting on a session. Parse `--json` — `dure.sessions/v1`,
   registry-free pair. `attach` requires both; `wait`, local `send`, `send-keys`, and `read` accept them in
   place of a name, and `read` demands them once `--backend` or
   `DURE_BACKEND_PROFILE` selects a backend. `inspect` needs only the session id.
+- **App SSH host id** (`host-…`) — the `--host` of `backend install`,
+  `profiles add`, `client project add` and `client pane create`.
+  `dure client host add` adds a server and prints it as `registration.host.id`.
+  It is not a backend profile id: `--backend` takes the profile that
+  `profiles add` or `backend install` made.
 - **Space/pane id** (`desk-…`, `pane-…`) and **project id** — consumed by
   `dure run --space`, `dure run --project` and `dure client`, all in the `dure` skill.
   The id of a pane that shows an agent also selects that agent for `read`,
@@ -466,7 +471,9 @@ deadline, 130 interrupted; the last two stop only you.
 `--children all|any` waits for the Runs started from this agent's terminal
 (`dure run` records the caller as their parent) until every child, or the first,
 finished a turn and is idle, needs input or approval, exited, or failed to
-launch. Name another parent with `dure wait --children all <agent>` or
+launch. A settled child stays settled, so `--children next --after CURSOR`,
+with `observation.cursor` from the last result, waits for the next child to
+settle anew instead. Name another parent with `dure wait --children all <agent>` or
 `<session> --workspace ID`. The `dure` skill covers the states and exit codes.
 The parent does not have to wait: each finished turn, request for input or
 approval, error, exit or stop of a child also arrives in its inbox as one short

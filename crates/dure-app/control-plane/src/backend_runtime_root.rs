@@ -169,6 +169,9 @@ pub(crate) fn ensure(home: &Path) -> Result<BackendRuntimeRoot, ControlPlaneErro
     if !home.is_absolute() {
         return Err(ControlPlaneError::Invalid("DURE_HOME must be absolute"));
     }
+    // The Dure home is private to this account before anything is put in it.
+    dure_session_runtime::application_home::ensure_application_home(home)
+        .map_err(io::Error::from)?;
     let durable = home.join("backend");
     match fs::create_dir(&durable) {
         Ok(()) => fs::set_permissions(&durable, fs::Permissions::from_mode(0o700))?,
@@ -222,6 +225,25 @@ mod tests {
         assert!(alias.symlink_metadata().unwrap().file_type().is_symlink());
         assert_eq!(fs::read_link(&alias).unwrap(), root.durable());
         assert!(address.starts_with(&alias));
+    }
+
+    /// The Dure home is private to this account before the backend puts
+    /// anything in it, whoever created it.
+    #[test]
+    fn keeps_the_dure_home_owner_only() {
+        let parent = tempfile::tempdir().unwrap();
+        let open = parent.path().join("open");
+        fs::create_dir(&open).unwrap();
+        fs::set_permissions(&open, fs::Permissions::from_mode(0o755)).unwrap();
+        let missing = parent.path().join("missing").join("dure");
+        for home in [&open, &missing] {
+            ensure(home).unwrap();
+            assert_eq!(
+                fs::metadata(home).unwrap().mode() & 0o777,
+                0o700,
+                "{home:?}"
+            );
+        }
     }
 
     #[test]
