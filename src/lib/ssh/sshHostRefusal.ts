@@ -19,16 +19,29 @@ interface SshRefusalStep {
 export interface SshRefusalView {
 	readonly message: string;
 	readonly steps: readonly SshRefusalStep[];
+	/** What to know beside the steps. */
+	readonly notes?: readonly string[];
 }
 
 /** How the backend's text for a refused host key starts. A caller may have put
  *  its own context before it. */
-const REFUSED = /remote_hmux_host_untrusted: /;
+const REFUSED =
+	/remote_hmux_host_untrusted: |offered an SSH host key that is not trusted for it/;
 
 /** Whether `error` reports a refused host key, for a screen to wait for the
  *  refusal instead of showing the backend's text first. */
 export const isSshRefusal = (error: unknown) =>
 	REFUSED.test(errorMessage(error));
+
+const shownKey = (text: string) => /\((SHA256:[^)]+)\)/.exec(text)?.[1];
+
+/** Refusals the person has tried again after. */
+const retried = new Set<string>();
+
+/** Notes that the person tries again, so a refusal that comes back can say more. */
+export function noteSshRetry(error: unknown): void {
+	if (isSshRefusal(error)) retried.add(errorMessage(error));
+}
 
 /** The refusal that `error` reports, or null for any other failure.
  *
@@ -43,7 +56,7 @@ export async function sshRefusalOf(
 	try {
 		if (!(await backendSupports(BACKEND_FEATURES.sshHostRefusal))) return null;
 		const refusal = await sshHostRefusal(text);
-		return refusal && sshRefusalView(refusal);
+		return refusal && sshRefusalView(refusal, retried.has(text) ? shownKey(text) : undefined);
 	} catch (failure) {
 		// The caller still has the backend's own sentence to show.
 		console.warn("[ssh host refusal]", failure);
@@ -61,7 +74,7 @@ export async function sshFailureText(error: unknown): Promise<string> {
 /** The refusal as plain text. With `opened`, a button beside it opens the
  *  command in a terminal, so the text says that and leaves the command out. */
 export const sshRefusalText = (
-	{ message, steps }: SshRefusalView,
+	{ message, steps, notes = [] }: SshRefusalView,
 	{ opened = false }: { opened?: boolean } = {},
 ) =>
 	[
@@ -69,7 +82,12 @@ export const sshRefusalText = (
 		...steps.flatMap(({ text, command, textToOpen }) =>
 			opened ? [textToOpen ?? text] : command ? [text, command] : [text],
 		),
+		...notes,
 	].join("\n");
+
+/** What happened and the first thing to do, for a report with no room for all. */
+export const sshRefusalStart = ({ message, steps }: SshRefusalView) =>
+	[message, ...steps.slice(0, 1).map(({ text }) => text)].join("\n");
 
 const accept = (command: string): SshRefusalStep => ({
 	text: t("ssh.refusal.accept"),
@@ -77,7 +95,17 @@ const accept = (command: string): SshRefusalStep => ({
 	command,
 });
 
-export function sshRefusalView(refusal: SshHostRefusal): SshRefusalView {
+const linesText = (lines: readonly number[]) =>
+	t(lines.length === 1 ? "ssh.refusal.line" : "ssh.refusal.lines", {
+		lines: lines.join(", "),
+	});
+
+/** `cameBack` is the fingerprint the server showed, for a refusal that a retry
+ *  brought back. */
+export function sshRefusalView(
+	refusal: SshHostRefusal,
+	cameBack?: string,
+): SshRefusalView {
 	const name = refusal.jumpHost
 		? t("ssh.refusal.jumpHost", { name: refusal.name })
 		: t("ssh.refusal.host", { name: refusal.name });
@@ -102,10 +130,55 @@ export function sshRefusalView(refusal: SshHostRefusal): SshRefusalView {
 				message: t("ssh.refusal.revoked", { name }),
 				steps: [{ text: t("ssh.refusal.askForNewKey") }],
 			};
+		case "shownRevoked":
+			return {
+				message: t("ssh.refusal.shownRevoked", { name }),
+				steps: [{ text: t("ssh.refusal.askForNewKey") }],
+			};
 		case "unreadable":
 			return {
 				message: t("ssh.refusal.unreadable", { name }),
 				steps: [{ text: refusal.detail }],
+			};
+		case "anotherType":
+			return {
+				message: refusal.shown
+					? t("ssh.refusal.anotherType", {
+							name,
+							shown: refusal.shown,
+							known: refusal.known.join(", "),
+						})
+					: t("ssh.refusal.anotherTypeUnread", {
+							name,
+							known: refusal.known.join(", "),
+						}),
+				steps: [
+					{
+						text: t("ssh.refusal.addOtherKeys"),
+						textToOpen: t("ssh.refusal.addOtherKeysInTerminal"),
+						command: refusal.connect,
+					},
+				],
+				notes: [
+					t("ssh.refusal.ifChanged"),
+					...(cameBack
+						? [t("ssh.refusal.underAnotherName", { name: refusal.name, key: cameBack })]
+						: []),
+				],
+			};
+		case "changed":
+			return {
+				message: t("ssh.refusal.changed", { name }),
+				steps: [
+					{ text: t("ssh.refusal.askWhetherChanged") },
+					...refusal.onFile.map(({ file, lines, forget }) => {
+						const place = { file, lines: linesText(lines) };
+						return forget
+							? { text: t("ssh.refusal.removeOld", place), command: forget }
+							: { text: t("ssh.refusal.managedFile", place) };
+					}),
+					{ text: t("ssh.refusal.acceptNew"), command: refusal.connect },
+				],
 			};
 	}
 }

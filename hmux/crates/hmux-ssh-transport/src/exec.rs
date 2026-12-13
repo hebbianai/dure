@@ -42,6 +42,8 @@ pub fn execute_bounded_over_ssh(
         )
         .await
     });
+    // Reading known_hosts for a rejected key may still go on.
+    runtime.shutdown_timeout(Duration::ZERO);
     match outcome {
         Err(_) => Err(SshTransportError::Timeout {
             phase: "the bounded remote command",
