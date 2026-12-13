@@ -132,8 +132,8 @@ pub(crate) struct ConversationOutcome {
     /// The failed turn the conversation last ended on.
     pub(crate) latest_failure: Option<AgentTimelineItemIdV1>,
     /// The `SessionExited` row of a provider that ended and has not started
-    /// again ([`provider_exit`]). Nothing runs the conversation until input
-    /// or a resume starts it, whatever its other facts say.
+    /// again ([`provider_exit`]). Nothing runs the conversation until a
+    /// relaunch starts it, whatever its other facts say.
     pub(crate) provider_exit: Option<AgentTimelineItemIdV1>,
 }
 

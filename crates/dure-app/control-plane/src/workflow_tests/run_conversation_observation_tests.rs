@@ -109,9 +109,9 @@ async fn a_runs_status_tells_a_watcher_what_its_chat_agent_is_doing() {
         .unwrap();
     assert!(next > first.parse::<i64>().unwrap());
 
-    // A provider whose session ended runs nothing until input starts it
-    // again; a watcher reads that as waiting on an error, and a relaunched
-    // provider ends it.
+    // A provider whose session ended runs nothing until it is relaunched; a
+    // watcher reads that as waiting on an error, and the relaunched
+    // provider's start ends it.
     chat.commit(
         &state,
         vec![

@@ -786,8 +786,8 @@ async fn a_chat_child_reports_each_outcome_once_after_moving_from_a_terminal() {
 }
 
 /// A chat child whose provider session ended outside a stop is not resting:
-/// its parent hears so once per ending, and still hears from it once input
-/// started the provider again.
+/// its parent hears so once per ending, and still hears from it once a
+/// resume started the provider again.
 #[tokio::test]
 async fn a_chat_child_whose_session_ended_is_reported_once_and_keeps_reporting() {
     let (_root, state, _launcher, prompt_deliverer) = fixture_with_delivery(
@@ -863,13 +863,13 @@ async fn a_chat_child_whose_session_ended_is_reported_once_and_keeps_reporting()
     let body = ended["common"]["descriptionMarkdown"].as_str().unwrap();
     assert!(body.contains("Final response:\n\n> Tests run in the background.\n"));
     assert!(body.contains(&format!(
-        "`dure transcript {agent}`. Its next input starts it again: `dure send fix-12 <text>`, or `dure runs resume {agent} --confirm-restart` to start it without one."
+        "`dure transcript {agent}`. Start it again with `dure runs resume {agent} --confirm-restart`, then send it work with `dure send fix-12 <text>`."
     )));
     assert!(body.contains("outcome `exited`"));
     assert_eq!(prompt_deliverer.requests().len(), 2);
 
-    // The Run goes on: input started the provider again, and its next turn
-    // reaches the parent.
+    // The Run goes on: a resume started the provider again, and its next
+    // turn reaches the parent.
     chat.commit(
         &state,
         vec![

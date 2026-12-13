@@ -238,8 +238,8 @@ Message on the parent's Session and wakes it, as `dure send --track` does
 (`agent_spawn.child_result_delivery.v1`). Its title says what happened (`fix-12
 finished a turn`, `fix-12 needs approval`, `fix-12 exited`). A chat child whose
 session ended is `fix-12's session ended`, and `exited` in `dure wait
---children`, until its next input or `dure runs resume AGENT_ID
---confirm-restart` starts it again; it reports as before after that. A finished
+--children`, until `dure runs resume AGENT_ID --confirm-restart` starts it
+again; it reports as before after that. A finished
 turn or exit lists any GitHub pull request links in the child's answer and
 quotes the answer's first paragraph (about 500 bytes). When there is more,
 `dure runs response AGENT_ID` prints the whole answer

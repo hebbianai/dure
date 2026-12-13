@@ -259,8 +259,9 @@ pub(crate) enum ChildOutcome {
     Error,
     Exited,
     /// A chat child's provider ended outside a stop. Its runtime stays, and
-    /// its next input starts the provider again, so the Run goes on. Clients
-    /// read it as `exited`, as they read a terminal whose provider exited.
+    /// a resume starts the provider again on the same conversation, so the
+    /// Run goes on. Clients read it as `exited`, as they read a terminal
+    /// whose provider exited.
     SessionEnded,
     Stopped,
 }
@@ -771,10 +772,10 @@ pub(crate) fn result_message(
         ChildOutcome::Exited | ChildOutcome::Stopped => {
             format!("Read its {record} with `{command} {target}`.")
         }
-        // Its runtime stays: input relaunches the provider, and a resume
-        // starts it without any.
+        // Its runtime stays. Input to an ended provider is refused, so a
+        // resume starts it again first.
         ChildOutcome::SessionEnded => format!(
-            "Read why in its {record} with `{command} {target}`. Its next input starts it again: `dure send {name} <text>`, or `dure runs resume {} --confirm-restart` to start it without one.",
+            "Read why in its {record} with `{command} {target}`. Start it again with `dure runs resume {} --confirm-restart`, then send it work with `dure send {name} <text>`.",
             agent_id.as_str()
         ),
         // Guarded input waits while the dialog is open; only an explicit
@@ -1464,8 +1465,8 @@ mod tests {
             assert_eq!(outcome.marker, "exited:interaction-1:exited-4");
             assert_eq!(outcome.result.is_some(), answered);
         }
-        // Clients read it as an exit, but it does not end the Run: the next
-        // input starts the provider again.
+        // Clients read it as an exit, but it does not end the Run: a resume
+        // starts the provider again.
         assert_eq!(ChildOutcome::SessionEnded.code(), "exited");
         assert!(!ChildOutcome::SessionEnded.ends_run());
         assert!(ChildOutcome::SessionEnded.reported_under(ChildResultNotifyV1::Attention));
@@ -1488,7 +1489,7 @@ mod tests {
             body,
             "Your child Run **fix-12** is not running: its session ended.\n\
              \nFinal response:\n\n> Tests run in the background.\n\
-             \nRead why in its conversation with `dure transcript agent-1`. Its next input starts it again: `dure send fix-12 <text>`, or `dure runs resume agent-1 --confirm-restart` to start it without one.\n\
+             \nRead why in its conversation with `dure transcript agent-1`. Start it again with `dure runs resume agent-1 --confirm-restart`, then send it work with `dure send fix-12 <text>`.\n\
              Agent `agent-1` · Run `operation-1` · outcome `exited`.\n"
         );
     }
