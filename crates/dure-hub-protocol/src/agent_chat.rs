@@ -19,12 +19,14 @@
 //! # What does not cross
 //!
 //! The privacy ruling of #359: tool inputs and outputs stay on the desktop.
-//! A tool row carries its name and state only ([`AgentChatItem::Tool`]); a
-//! permission request carries the tool's name and the provider's short display
-//! name, not its title or description, which quote the input
-//! ([`AgentChatPendingKind::Permission`]). A question the agent asks the
-//! person crosses with its choices: it is addressed to them and cannot be
-//! answered unseen. Reasoning, plans and provider evidence stay too.
+//! A tool row carries its name and state only ([`AgentChatItem::Tool`]).
+//! Reasoning, plans and provider evidence stay too.
+//!
+//! What the person is asked crosses while it waits, because it cannot be
+//! answered unseen: a question with its choices, and a permission request with
+//! what it asks to run ([`AgentChatPendingKind::Permission`]), bounded, as a
+//! terminal agent's does. Neither goes into a push payload or a log, and
+//! nothing of it stays once it is answered.
 //!
 //! # Being told of a change
 //!
@@ -54,6 +56,7 @@ use crate::frame::{self, FrameError};
 use crate::watch::{MAX_WATCH_EVENT_BYTES, WatchSignal};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::fmt;
 use std::io::Read;
 
 /// The version this build speaks.
@@ -249,15 +252,28 @@ pub struct AgentChatQuestion {
     pub is_secret: bool,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AgentChatPendingKind {
-    /// The agent asks to run a tool. Only its names cross (see the module).
+    /// The agent asks to run a tool.
     Permission {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tool_name: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         display_name: Option<String>,
+        /// What it asks to run, bounded.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        summary: Option<String>,
+        /// The names and the summary say everything the person would allow, as
+        /// the provider gave it. It cannot be seen in the text itself, so a
+        /// phone offers Allow only with it. A computer that predates it never
+        /// says it.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        whole: bool,
+        /// How long Allow holds, such as `turn`. Without it, for this once. A
+        /// phone offers no Allow for a scope it does not know.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        allow_scope: Option<String>,
     },
     Question {
         questions: Vec<AgentChatQuestion>,
@@ -265,6 +281,33 @@ pub enum AgentChatPendingKind {
     /// A kind of request a later build sends. Answer it on the desktop.
     #[serde(other)]
     Unknown,
+}
+
+impl fmt::Debug for AgentChatPendingKind {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            // A command can carry secrets; diagnostics name only its size.
+            Self::Permission {
+                tool_name,
+                display_name,
+                summary,
+                whole,
+                allow_scope,
+            } => formatter
+                .debug_struct("Permission")
+                .field("tool_name", tool_name)
+                .field("display_name", display_name)
+                .field("summary_len", &summary.as_ref().map(String::len))
+                .field("whole", whole)
+                .field("allow_scope", allow_scope)
+                .finish(),
+            Self::Question { questions } => formatter
+                .debug_struct("Question")
+                .field("questions", questions)
+                .finish(),
+            Self::Unknown => formatter.write_str("Unknown"),
+        }
+    }
 }
 
 /// A request waiting for the person.
@@ -676,6 +719,9 @@ mod tests {
                     kind: AgentChatPendingKind::Permission {
                         tool_name: Some("Bash".to_string()),
                         display_name: Some("Run command".to_string()),
+                        summary: Some("npm test".to_string()),
+                        whole: true,
+                        allow_scope: None,
                     },
                 },
                 AgentChatPending {
@@ -730,7 +776,8 @@ mod tests {
         assert_eq!(
             value,
             serde_json::json!([
-                {"request_id": "request-1", "kind": "permission", "tool_name": "Bash", "display_name": "Run command"},
+                {"request_id": "request-1", "kind": "permission", "tool_name": "Bash", "display_name": "Run command",
+                 "summary": "npm test", "whole": true},
                 {"request_id": "request-2", "kind": "question", "questions": [{
                     "id": "db", "question": "Which database?",
                     "options": [{"label": "SQLite"}],
@@ -738,6 +785,33 @@ mod tests {
                 }]},
             ])
         );
+    }
+
+    /// A computer that predates the request's text never says that it is whole,
+    /// and a diagnostic line never quotes the text.
+    #[test]
+    fn a_request_is_whole_only_when_its_computer_says_so() {
+        let named: AgentChatPending = serde_json::from_value(
+            serde_json::json!({"request_id": "r", "kind": "permission", "tool_name": "Bash"}),
+        )
+        .expect("reads");
+        assert_eq!(
+            named.kind,
+            AgentChatPendingKind::Permission {
+                tool_name: Some("Bash".to_string()),
+                display_name: None,
+                summary: None,
+                whole: false,
+                allow_scope: None,
+            }
+        );
+        assert_eq!(
+            serde_json::to_value(&named).expect("to value"),
+            serde_json::json!({"request_id": "r", "kind": "permission", "tool_name": "Bash"})
+        );
+        let logged = format!("{:?}", timeline(Vec::new()).pending);
+        assert!(!logged.contains("npm test"), "{logged}");
+        assert!(logged.contains("summary_len: Some(8)"), "{logged}");
     }
 
     /// A row or request kind a later build adds does not break the answer.

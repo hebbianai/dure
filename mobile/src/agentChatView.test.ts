@@ -236,6 +236,72 @@ describe("the chat of a chat-owned agent", () => {
     });
   });
 
+  it("offers Allow only for a request its computer sent whole, under the name of how long it holds", async () => {
+    const deny = t("agentChat.permission.deny");
+    const once = t("agentChat.permission.allow");
+    const hidden = String.fromCodePoint(0x200b);
+    for (const [request, buttons] of [
+      [{ summary: "npm test\nnpm run lint", whole: true }, [deny, once]],
+      [{ summary: "npm test", whole: true, allow_scope: "turn" }, [deny, t("agentChat.permission.allowForTurn")]],
+      [{ summary: "npm test", whole: true, allow_scope: "week" }, [deny]],
+      [{ summary: "npm test", whole: false }, [deny]],
+      [{ summary: "npm test" }, [deny]],
+      [{ whole: true }, [deny]],
+      // What the phone has to take out, or cannot read, is not whole here.
+      [{ summary: `npm${hidden} test`, whole: true }, [deny]],
+      [{ summary: "x".repeat(3000), whole: true }, [deny]],
+    ] as const) {
+      const pending = [{ request_id: "r", kind: "permission", tool_name: "Bash", display_name: "Run", ...request } as const];
+      const { container } = open({ fetch: vi.fn(async () => answer(timeline({ pending }))) });
+      await flush();
+      const card = container.querySelector(".agent-chat__card");
+      const shown = [...(card?.querySelectorAll("button") ?? [])].map((button) => button.textContent);
+      expect(shown, JSON.stringify(request).slice(0, 80)).toEqual(buttons);
+      expect(card?.textContent).toContain(t("agentChat.permission.named", { tool: "Bash" }));
+      expect(card?.textContent?.includes(t("agentChat.permission.hint"))).toBe(buttons.length === 1);
+      if (buttons.length > 1) expect(card?.querySelector("pre")?.textContent).toBe(request.summary);
+      controller?.dispose();
+      document.body.replaceChildren();
+    }
+  });
+
+  it("allows the request it shows, and reads the next one from its first line", async () => {
+    vi.useFakeTimers();
+    try {
+      const request = (id: string) =>
+        ({ request_id: id, kind: "permission", tool_name: "Bash", display_name: null, summary: id, whole: true }) as const;
+      let pending = [request("request-1"), request("request-2")];
+      const { container, options } = open({
+        fetch: vi.fn(async () => answer(timeline({ pending }))),
+        act: vi.fn(async (): Promise<AgentChatActionAnswer> => {
+          pending = [request("request-2")];
+          return { state: "done" };
+        }),
+      });
+      await vi.advanceTimersByTimeAsync(NEW_CARD_HOLD_MS);
+      const cards = container.querySelector<HTMLElement>(".agent-chat__cards")!;
+      cards.scrollTop = 90;
+      const allow = [...cards.querySelectorAll("button")].find(
+        (button) => button.textContent === t("agentChat.permission.allow"),
+      );
+      allow?.dispatchEvent(new Event("pointerdown"));
+      allow?.dispatchEvent(new MouseEvent("click", { detail: 1 }));
+      // The card drawn again while its answer is on the way keeps its place.
+      expect(cards.scrollTop).toBe(90);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(options.act).toHaveBeenCalledWith({
+        kind: "answer",
+        actionId: "press-1",
+        requestId: "request-1",
+        answer: { kind: "permission", allow: true },
+      });
+      expect(cards.querySelectorAll(".agent-chat__card")).toHaveLength(1);
+      expect(cards.scrollTop).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("takes no press meant for the request that stood above", async () => {
     vi.useFakeTimers();
     try {

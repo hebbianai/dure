@@ -42,6 +42,7 @@ import {
   timelineFailure,
   toolStateKey,
 } from "./agentChat";
+import { parseAgentApprovalRequest } from "@/lib/agents/approvalRequest";
 import iconChevronLeft from "./assets/icon-chevron-left.svg";
 import type { CopyText } from "./chatCodeBlock";
 import { createChatFrame, type LogRow } from "./chatFrame";
@@ -145,6 +146,12 @@ function itemRow(item: AgentChatItem, copyText: CopyText): LogRow | undefined {
 function noticeText(notice: AgentChatNotice): string {
   return t(notice.key, notice.values);
 }
+
+/** What allowing a request is called, by how long it holds. */
+const ALLOW_LABELS: ReadonlyMap<string, string> = new Map([
+  ["once", "agentChat.permission.allow"],
+  ["turn", "agentChat.permission.allowForTurn"],
+]);
 
 export function createAgentChatView(options: AgentChatViewOptions): AgentChatController {
   const activeMs = options.activePollMs ?? AGENT_CHAT_ACTIVE_POLL_MS;
@@ -285,27 +292,42 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
 
   const permissionCard = (pending: AgentChatPending & { kind: "permission" }) => {
     const card = element("div", "agent-chat__card");
-    const name = pending.display_name?.trim() || pending.tool_name?.trim();
+    const name = pending.tool_name?.trim() || pending.display_name?.trim();
+    // Read as a terminal agent's request is: what it can't show is not whole.
+    const request = parseAgentApprovalRequest({
+      toolName: name || t("agentChat.permission.unnamed"),
+      summary: pending.summary ?? undefined,
+      choices: [],
+      whole: pending.whole,
+    });
+    const scope = pending.allow_scope ?? "once";
+    const allowLabel = ALLOW_LABELS.get(scope);
+    const allowable = request?.whole === true && request.summary !== undefined && allowLabel !== undefined;
     card.append(
       element(
         "p",
         "agent-chat__card-title",
-        name ? t("agentChat.permission.named", { tool: name }) : t("agentChat.permission.unnamed"),
+        name ? t("agentChat.permission.named", { tool: request?.toolName ?? name }) : t("agentChat.permission.unnamed"),
       ),
-      element("p", "agent-chat__card-hint", t("agentChat.permission.hint")),
     );
+    if (request?.summary) card.append(element("pre", "chat__approval-summary", request.summary));
+    if (!allowable) card.append(element("p", "agent-chat__card-hint", t("agentChat.permission.hint")));
     const actions = element("div", "agent-chat__card-actions");
-    const deny = element("button", "pair-button pair-button--outline", t("agentChat.permission.deny"));
-    deny.type = "button";
-    presses.wire(deny, pending.request_id, () => answering !== undefined, () => {
-      void answer(pending, {
-        kind: "answer",
-        actionId: actionId(),
-        requestId: pending.request_id,
-        answer: { kind: "permission", allow: false },
+    const choose = (allow: boolean, className: string, label: string) => {
+      const button = element("button", `pair-button ${className}`, label);
+      button.type = "button";
+      presses.wire(button, pending.request_id, () => answering !== undefined, () => {
+        void answer(pending, {
+          kind: "answer",
+          actionId: actionId(),
+          requestId: pending.request_id,
+          answer: { kind: "permission", allow },
+        });
       });
-    });
-    actions.append(deny);
+      actions.append(button);
+    };
+    choose(false, "pair-button--outline", t("agentChat.permission.deny"));
+    if (allowable) choose(true, "pair-button--solid", t(allowLabel));
     card.append(actions);
     return card;
   };
@@ -377,12 +399,16 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
 
   const presses = createRequestPresses();
   let cardsDrawn = "";
+  let firstDrawn: string | undefined;
   const paintCards = () => {
     const pending = fallback ? [] : (timeline?.pending ?? []);
     const drawn = JSON.stringify([pending, answering]);
     if (drawn === cardsDrawn) return;
     cardsDrawn = drawn;
     presses.place(pending.map((request) => request.request_id));
+    const first = pending[0]?.request_id;
+    const place = first === firstDrawn ? cards.scrollTop : 0;
+    firstDrawn = first;
     cards.replaceChildren(
       ...pending.map((request) => {
         if (request.kind === "permission") return permissionCard(request);
@@ -393,6 +419,8 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
       }),
     );
     cards.hidden = pending.length === 0;
+    // Another request is read from its first line.
+    cards.scrollTop = place;
     for (const id of drafts.keys()) {
       if (!pending.some((request) => request.request_id === id)) drafts.delete(id);
     }

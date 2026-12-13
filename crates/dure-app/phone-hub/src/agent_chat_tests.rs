@@ -142,6 +142,7 @@ fn permission() -> Value {
                     "displayName": "Run command",
                     "description": SECRET,
                     "blockedPath": "/home/someone/secret",
+                    "whole": true,
                 },
             },
             "createdAtMs": 1,
@@ -455,19 +456,25 @@ fn the_timeline_crosses_as_messages_and_tool_names() {
     assert_eq!(read["interactionSessionId"], "interaction-1");
 }
 
-/// The privacy ruling of #359: tool inputs and outputs, a permission's title
-/// and description (which quote the input) and reasoning stay on the desktop.
+/// The privacy ruling of #359: tool inputs and outputs and reasoning stay on
+/// the desktop. What a permission asks to run crosses only while it waits, and
+/// only with the request.
 #[test]
 fn tool_inputs_and_reasoning_never_cross() {
     let backend = backend(true, |_, _| unreachable!());
     let result = read(&chats(&backend), "agent-1", None, None);
-    let encoded = String::from_utf8(serde_json::to_vec(&result).unwrap()).unwrap();
+    assert!(!format!("{result:?}").contains(SECRET));
+    let encoded = serde_json::to_value(&result).unwrap();
+    assert!(
+        !encoded["timeline"]["items"].to_string().contains(SECRET),
+        "{encoded}"
+    );
+    let encoded = encoded.to_string();
+    assert_eq!(encoded.matches(SECRET).count(), 1, "{encoded}");
     for private in [
-        SECRET,
         "secret output",
         "private thoughts",
         "Claude wants to run",
-        "/home/someone",
     ] {
         assert!(!encoded.contains(private), "{private} crossed: {encoded}");
     }
@@ -480,6 +487,9 @@ fn tool_inputs_and_reasoning_never_cross() {
                 kind: AgentChatPendingKind::Permission {
                     tool_name: Some("Bash".to_string()),
                     display_name: Some("Run command".to_string()),
+                    summary: Some(SECRET.to_string()),
+                    whole: true,
+                    allow_scope: None,
                 },
             },
             AgentChatPending {

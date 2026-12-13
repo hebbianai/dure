@@ -303,9 +303,20 @@ export interface AgentChatQuestion {
   is_secret: boolean;
 }
 
-/** A request waiting for the person. A permission carries only the tool's names. */
+/** A request waiting for the person. */
 export type AgentChatPending =
-  | { request_id: string; kind: "permission"; tool_name?: string | null; display_name?: string | null }
+  | {
+      request_id: string;
+      kind: "permission";
+      tool_name?: string | null;
+      display_name?: string | null;
+      /** What it asks to run, bounded. Absent from an older computer. */
+      summary?: string | null;
+      /** The names and the summary say everything the person would allow. */
+      whole?: boolean;
+      /** How long Allow holds, such as `turn`. Without it, for this once. */
+      allow_scope?: string | null;
+    }
   | { request_id: string; kind: "question"; questions: AgentChatQuestion[] }
   | { request_id: string; kind: "unknown" };
 

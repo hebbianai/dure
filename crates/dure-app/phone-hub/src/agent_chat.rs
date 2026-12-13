@@ -863,7 +863,7 @@ fn project(
         pending: page
             .pending_requests
             .iter()
-            .map(pending_for_phone)
+            .map(|pending| pending_for_phone(binding.provider_id.as_str(), pending))
             .collect(),
         queued: page
             .queued_inputs
@@ -885,22 +885,21 @@ fn tool_state(state: &AgentTimelineToolStateV1) -> AgentChatToolState {
     }
 }
 
-fn text_field(value: Option<&Value>) -> Option<String> {
+pub(super) fn text_field(value: Option<&Value>) -> Option<String> {
     value
         .and_then(Value::as_str)
         .filter(|text| !text.trim().is_empty())
         .map(str::to_string)
 }
 
-/// A pending request with only what may cross: a permission's names, or a
-/// question and its choices.
-fn pending_for_phone(pending: &AgentPendingRequestV1) -> AgentChatPending {
+/// A pending request with what the person is asked: a permission and what it
+/// asks to run, or a question and its choices.
+fn pending_for_phone(provider_id: &str, pending: &AgentPendingRequestV1) -> AgentChatPending {
     let payload = &pending.request.payload;
     let kind = match pending.request.kind {
-        AgentPendingRequestKindV1::Permission => AgentChatPendingKind::Permission {
-            tool_name: text_field(payload.get("toolName")),
-            display_name: text_field(payload.pointer("/presentation/displayName")),
-        },
+        AgentPendingRequestKindV1::Permission => {
+            super::agent_chat_request::permission_for_phone(provider_id, payload)
+        }
         AgentPendingRequestKindV1::Question => match questions(payload) {
             Some(questions) => AgentChatPendingKind::Question { questions },
             None => AgentChatPendingKind::Unknown,
