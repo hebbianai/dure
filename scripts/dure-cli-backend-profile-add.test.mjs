@@ -648,7 +648,7 @@ describe("finding the commands that set up a server", () => {
   it.each([
     [["profiles", "add"], "dure profiles add <ID> --host <APP_SSH_HOST_ID>"],
     [["backend", "install"], "dure backend install <ID> --host <APP_SSH_HOST_ID>"],
-  ])("%j --help says where the host ID comes from", (command, usage) => {
+  ])("%j --help says where the host ID comes from and what comes next", (command, usage) => {
     const result = runCli([...command, "--help"], { DURE_HOME: seededHome() });
 
     expect(result.status).toBe(0);
@@ -656,6 +656,7 @@ describe("finding the commands that set up a server", () => {
     expect(result.stdout).toContain(
       "<APP_SSH_HOST_ID> is the host.id that dure client host add <SSH_CONFIG_ALIAS>",
     );
+    expect(result.stdout).toContain("sign a provider in on the host and register it: dure accounts help");
   });
 
   it("lists them under one heading in dure --help", () => {
