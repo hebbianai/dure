@@ -18,9 +18,10 @@ import { isOrchestrationIntegrationReceipt } from "./orchestration-integration.m
 const MAX_DELIVERY_RESPONSE_BYTES = 256 * 1024;
 // What one delivery may spend of each part of its script. The decoded archive
 // (the base64 payload, a third larger than its files) also bounds the
-// worker's gunzip; the compressed archive is what crosses the wire. Every
-// bound is checked here and inside the script sent with each delivery, never
-// by Dure installed on the worker, so an older worker accepts a newer bound.
+// worker's gunzip; the compressed archive is what crosses the wire. All are
+// checked here, and the decoded one again inside the script sent with each
+// delivery. Dure installed on the worker checks none, so an older worker
+// accepts a newer bound.
 const DELIVERY_BUDGETS = Object.freeze({
   decodedArchive: 1024 * 1024,
   compressedArchive: 256 * 1024,
