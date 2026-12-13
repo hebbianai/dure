@@ -78,10 +78,10 @@ function defaultCacheRoot(environment, platform) {
   );
 }
 
-function receiptMatches(directory, target) {
+function readReceipt(directory) {
   const receipt = path.join(directory, RECEIPT_NAME);
-  if (!fs.existsSync(receipt)) return false;
-  const fields = new Map(
+  if (!fs.existsSync(receipt)) return undefined;
+  return new Map(
     fs
       .readFileSync(receipt, "utf8")
       .split("\n")
@@ -93,7 +93,11 @@ function receiptMatches(directory, target) {
           : [line.slice(0, separator), line.slice(separator + 1)];
       }),
   );
-  if (fields.get("target") !== target) return false;
+}
+
+function receiptMatches(directory, target) {
+  const fields = readReceipt(directory);
+  if (fields?.get("target") !== target) return false;
   if (target !== "x86_64-pc-windows-msvc") return true;
   return (
     fields.get("schema") === WINDOWS_RECEIPT_SCHEMA &&
@@ -103,11 +107,37 @@ function receiptMatches(directory, target) {
   );
 }
 
+// The files of an artifact, as its receipt names them, each with its hash: a
+// field with a relative path, and its name with _sha256. The source archive's
+// hash is the one field with a name of its own.
+function receiptFiles(directory) {
+  const fields = readReceipt(directory);
+  return [...fields].flatMap(([name, file]) => {
+    const sha256 = fields.get(name === "ghostty_source_archive" ? "ghostty_source_sha256" : `${name}_sha256`);
+    // The headers are a directory, which Cargo checks.
+    return sha256 && name !== "headers" ? [{ file: path.join(directory, file), sha256 }] : [];
+  });
+}
+
+// A finished artifact is reused only when every file is the one its receipt
+// names. Cargo checks the same before it links one (ghostty_proof_receipt.rs), but
+// could only fail. The builder never replaces an artifact, so a damaged one has to
+// go before it is built again.
+function reusable(directory, target) {
+  if (!receiptMatches(directory, target)) return false;
+  if (receiptFiles(directory).every(({ file, sha256 }) => isHashedFile(file, sha256))) return true;
+  console.error(`The Ghostty VT proof in ${directory} is damaged and is built again.`);
+  const aside = `${directory}.damaged-${process.pid}`;
+  fs.renameSync(directory, aside);
+  fs.rmSync(aside, { force: true, recursive: true });
+  return false;
+}
+
 function cachedArtifact(cacheRoot, target) {
   const pointer = path.join(cacheRoot, "targets", `${target}.txt`);
   if (fs.existsSync(pointer)) {
     const candidate = fs.readFileSync(pointer, "utf8").trim();
-    if (path.isAbsolute(candidate) && receiptMatches(candidate, target)) {
+    if (path.isAbsolute(candidate) && reusable(candidate, target)) {
       return candidate;
     }
   }
@@ -116,7 +146,7 @@ function cachedArtifact(cacheRoot, target) {
     for (const entry of fs.readdirSync(cacheRoot, { withFileTypes: true })) {
       if (entry.isDirectory()) {
         const candidate = path.join(cacheRoot, entry.name);
-        if (receiptMatches(candidate, target)) return candidate;
+        if (reusable(candidate, target)) return candidate;
       }
     }
   }
@@ -132,7 +162,7 @@ function cachedArtifact(cacheRoot, target) {
     })) {
       if (!artifact.isDirectory()) continue;
       const candidate = path.join(targetRoot, artifact.name);
-      if (receiptMatches(candidate, target)) return candidate;
+      if (reusable(candidate, target)) return candidate;
     }
   }
   return undefined;
