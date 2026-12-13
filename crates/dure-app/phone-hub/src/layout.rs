@@ -306,6 +306,7 @@ fn kept_presentation(presentation: &SessionPresentation) -> SessionPresentation 
         activity_at: _,
         display_state: _,
         detail: _,
+        detail_source: _,
         git: _,
         account: _,
         approval: _,
@@ -421,7 +422,7 @@ mod tests {
                 "pinned": true, "activityAt": 1_700_000_000_000_u64, "displayState": "working",
                 "projectId": "project-1", "projectName": "dure", "cwd": "/work/dure",
                 "kind": "agent", "hostId": "box-1", "hostLabel": "Box", "provider": "claude",
-                "detail": "Running the tests",
+                "detail": "Running the tests", "detailSource": "activity",
                 "git": { "ahead": 1, "behind": 0, "committed": 2, "worktree": 3 },
                 "account": { "label": "Work" },
                 "approval": {
