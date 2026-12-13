@@ -54,6 +54,31 @@ describe("AgentRow", () => {
 		}
 	});
 
+	it("says what a pending question asks: its first question, and how many more", () => {
+		for (const [questions, said] of [
+			[["Which database?"], t("agents.row.asks", { question: "Which database?" })],
+			[
+				["Which database?", "Which checks?"],
+				t("agents.row.asksMore", { question: "Which database?", n: 1 }),
+			],
+		] as const) {
+			render(
+				<AgentRow
+					row={agentRowModel({
+						agentId: "worker",
+						title: "Plan the service",
+						state: "input",
+						needsPerson: { reason: "input" },
+						questions,
+					})}
+					variant="list"
+				/>,
+			);
+			expect(agentRow().textContent).toContain(said);
+			cleanup();
+		}
+	});
+
 	it("fits on one line inside another agent's conversation", () => {
 		render(<AgentRow row={row} variant="line" />);
 		const element = agentRow();

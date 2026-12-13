@@ -1,6 +1,5 @@
 import type { parsePendingQuestions } from "@/lib/agents/chat/agentPendingPresentation";
 import { messageLang, t } from "@/lib/i18n";
-import { cn } from "@/lib/utils";
 
 type PendingQuestion = NonNullable<ReturnType<typeof parsePendingQuestions>>[number];
 
@@ -20,24 +19,21 @@ export function PendingQuestionHeading({ question }: { question: PendingQuestion
 	);
 }
 
-/** Where an option stands: a dot for one of them, a box where any number may
- * be picked, the shapes of the answers a question form takes. */
-function OptionMark({ multiSelect }: { multiSelect: boolean }) {
+/** An option's number, as the terminal numbers it: the key that picks it
+ * there. */
+function OptionNumber({ n }: { n: number }) {
 	return (
-		<span
-			aria-hidden
-			className={cn(
-				"mt-[3px] size-2.5 shrink-0 border border-muted-foreground/60",
-				multiSelect ? "rounded-[2px]" : "rounded-full",
-			)}
-		/>
+		<span className="w-4 shrink-0 text-right text-xs text-muted-foreground tabular-nums">
+			{n}.
+		</span>
 	);
 }
 
 /** Questions answered elsewhere, such as in the agent's terminal: what each
- * asks and every answer it offers, without a way to give one here. As tall as
- * a plan the card shows, so the conversation stays in view; the keyboard can
- * reach and scroll the rest, though nothing in it takes an answer. */
+ * asks and every answer it offers, numbered as the terminal numbers them and
+ * with nothing that looks like an answer to give here. As tall as a plan the
+ * card shows, so the conversation stays in view; the keyboard can reach and
+ * scroll the rest. */
 export function PendingQuestionSummary({
 	questions,
 	labelledBy,
@@ -64,10 +60,10 @@ export function PendingQuestionSummary({
 							{t("agents.chat.questionSelectAny")}
 						</p>
 					)}
-					<ul className="space-y-1.5">
-						{question.options.map((option) => (
-							<li key={option.label} className="flex items-start gap-2.5">
-								<OptionMark multiSelect={question.multiSelect} />
+					<ol className="space-y-1.5">
+						{question.options.map((option, index) => (
+							<li key={option.label} className="flex items-start gap-1.5">
+								<OptionNumber n={index + 1} />
 								<span className="min-w-0">
 									<span
 										lang={messageLang(option.label)}
@@ -87,12 +83,12 @@ export function PendingQuestionSummary({
 							</li>
 						))}
 						{question.allowOther && question.options.length > 0 && (
-							<li className="flex items-start gap-2.5 text-xs text-muted-foreground">
-								<OptionMark multiSelect={question.multiSelect} />
+							<li className="flex items-start gap-1.5 text-xs text-muted-foreground">
+								<OptionNumber n={question.options.length + 1} />
 								{t("agents.chat.questionOtherOption")}
 							</li>
 						)}
-					</ul>
+					</ol>
 				</section>
 			))}
 		</div>

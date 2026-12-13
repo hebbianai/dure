@@ -48,6 +48,8 @@ export const agents: Record<string, string> = {
 	"agents.row.unexpectedExit": "意外退出",
 	"agents.row.signInExit": "请重新登录",
 	"agents.row.asked": "请求：{prompt}",
+	"agents.row.asks": "提问：{question}",
+	"agents.row.asksMore": "提问：{question}（另有 {n} 个）",
 	"agents.row.approval": "允许 {tool}？",
 	"agents.row.approvalWithSummary": "允许 {tool}？{summary}",
 	"agents.row.programMessageFromApp": "代理终端中的 {app}：{message}",

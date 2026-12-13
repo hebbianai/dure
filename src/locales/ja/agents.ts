@@ -48,6 +48,8 @@ export const agents: Record<string, string> = {
 	"agents.row.unexpectedExit": "予期せず終了しました",
 	"agents.row.signInExit": "もう一度サインイン",
 	"agents.row.asked": "依頼: {prompt}",
+	"agents.row.asks": "質問: {question}",
+	"agents.row.asksMore": "質問: {question} ほか{n}件",
 	"agents.row.approval": "{tool} を許可しますか？",
 	"agents.row.approvalWithSummary": "{tool} を許可しますか？ {summary}",
 	"agents.row.programMessageFromApp": "エージェントのターミナルの {app}: {message}",

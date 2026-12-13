@@ -108,6 +108,16 @@ function activityText(activity: AgentRowActivity): {
 						})
 					: t("agents.row.approval", { tool: activity.toolName }),
 			};
+		case "question":
+			return {
+				text:
+					activity.more > 0
+						? t("agents.row.asksMore", {
+								question: activity.question,
+								n: activity.more,
+							})
+						: t("agents.row.asks", { question: activity.question }),
+			};
 		case "terminal_wait": {
 			const copy = TERMINAL_WAIT_TEXT[activity.reason];
 			return {

@@ -48,6 +48,8 @@ export const agents: Record<string, string> = {
 	"agents.row.unexpectedExit": "예기치 않게 종료됨",
 	"agents.row.signInExit": "다시 로그인하세요",
 	"agents.row.asked": "요청: {prompt}",
+	"agents.row.asks": "질문: {question}",
+	"agents.row.asksMore": "질문: {question} 외 {n}개",
 	"agents.row.approval": "{tool} 사용을 허용할까요?",
 	"agents.row.approvalWithSummary": "{tool} 사용을 허용할까요? {summary}",
 	"agents.row.programMessageFromApp": "에이전트 터미널의 {app}: {message}",

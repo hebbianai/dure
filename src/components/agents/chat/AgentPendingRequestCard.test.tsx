@@ -849,8 +849,17 @@ describe("plan approval", () => {
 		]) {
 			expect(screen.getByText(shown)).toBeTruthy();
 		}
-		// Each question offers the person's own words, as the terminal does.
+		// Each question offers the person's own words, as the terminal does,
+		// and every option has the number that picks it there.
 		expect(screen.getAllByText(t("agents.chat.questionOtherOption"))).toHaveLength(2);
+		expect(
+			screen.getAllByRole("list").map((list) =>
+				Array.from(list.children, (item) => item.textContent),
+			),
+		).toEqual([
+			["1.SQLiteUse the local database", "2.PostgresUse the server database", `3.${t("agents.chat.questionOtherOption")}`],
+			["1.LintStyle and static checks", "2.Tests", `3.${t("agents.chat.questionOtherOption")}`],
+		]);
 		// Only the one that takes several answers says so.
 		expect(screen.getAllByText(t("agents.chat.questionSelectAny"))).toHaveLength(1);
 		expect(screen.getAllByRole("heading", { level: 4 }).map((h) => h.textContent)).toEqual([

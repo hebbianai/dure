@@ -22,6 +22,7 @@ import {
 } from "@/lib/agents/chat/conversationPresentationState";
 import { programStatusNotice } from "@/lib/agents/programStatus";
 import { programStatusAppLabel } from "@/lib/agents/providerCatalog";
+import { pendingQuestion } from "@/lib/agents/questionRequest";
 import { shellRelationNodeIndexOf } from "@/lib/agents/relations/shellRelationNodes";
 import { managedConversationId } from "@/lib/sessions/managed/managedConversationIdentity";
 import { shellPaneSession, shellPaneTitle } from "@/lib/spaces/shellRow";
@@ -153,6 +154,12 @@ export function useAgentRowFacts(
 		placement.needsPerson?.reason === "approval"
 			? pendingApproval(runtime)?.request
 			: undefined;
+	const questions =
+		placement.needsPerson?.reason === "input"
+			? pendingQuestion(runtime)?.request.questions.map(
+					(asked) => asked.question,
+				)
+			: undefined;
 	return {
 		...placement,
 		agentId: agent.id,
@@ -170,6 +177,7 @@ export function useAgentRowFacts(
 					},
 				}
 			: {}),
+		...(questions ? { questions } : {}),
 		...(prompt ? { prompt } : {}),
 		...(continuesAtMs === undefined ? {} : { continuesAtMs }),
 		...(heldReason ? { heldReason } : {}),

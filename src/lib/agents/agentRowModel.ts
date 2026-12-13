@@ -51,12 +51,14 @@ export function agentRowManagedState(
 export type TerminalWaitReason = "dialog" | "permission" | "question" | "auth";
 
 /** The row's activity. It comes only from structured facts: a pending
- * approval the Host projected, a program reporting that it waits on its person (with its own words when
- * they read as words) or that it failed, or the last prompt from hooks or
- * the Chat timeline. Never terminal text. `app` is the name the program's
- * report reads by. */
+ * approval or question the Host projected, a program reporting that it waits
+ * on its person (with its own words when they read as words) or that it
+ * failed, or the last prompt from hooks or the Chat timeline. Never terminal
+ * text. `app` is the name the program's report reads by. A question is its
+ * first one, on one line, and how many more it asks. */
 export type AgentRowActivity =
 	| { readonly kind: "approval"; readonly toolName: string; readonly summary?: string }
+	| { readonly kind: "question"; readonly question: string; readonly more: number }
 	| {
 			readonly kind: "terminal_wait";
 			readonly reason: TerminalWaitReason;
@@ -120,6 +122,9 @@ export interface AgentRowFacts extends AgentRecoveryNote {
 	readonly managed?: AgentRowManagedSummary;
 	/** What the pending approval asks, as the Host projected it. */
 	readonly approval?: { readonly toolName: string; readonly summary?: string };
+	/** What the pending question asks, as the Host projected it: the
+	 * questions' texts, in order. */
+	readonly questions?: readonly string[];
 	/** The program's own report that it waits on its person or failed, for
 	 * a row the needs-person authority put here. `app` is the name the
 	 * report reads by: its provider's, else the program's own token. */
@@ -236,6 +241,10 @@ function agentRowActivity(
 			...(facts.approval.summary ? { summary: facts.approval.summary } : {}),
 		};
 	}
+	const [question, ...more] = facts.questions ?? [];
+	if (status?.kind === "input" && question) {
+		return { kind: "question", question: oneLine(question), more: more.length };
+	}
 	const hostWait = facts.needsPerson ? facts.hostWait : undefined;
 	// A program's report only ever adds to a wait the authority already
 	// found; on a result it is history. A wait reads in Dure's words with the
@@ -259,7 +268,11 @@ function agentRowActivity(
 			...message,
 		};
 	}
-	// One line: a multi-line prompt reads as its words, not its layout.
-	const prompt = facts.prompt?.replace(/\s+/g, " ").trim();
+	const prompt = facts.prompt && oneLine(facts.prompt);
 	return prompt ? { kind: "asked", text: prompt } : undefined;
+}
+
+/** One line: a multi-line text reads as its words, not its layout. */
+function oneLine(text: string): string {
+	return text.replace(/\s+/g, " ").trim();
 }
