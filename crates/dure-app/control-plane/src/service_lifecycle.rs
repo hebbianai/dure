@@ -331,7 +331,10 @@ impl PreparedControlPlane {
         background_tasks.spawn(crate::agent_conversation::continuation::run(Arc::clone(
             &state,
         )));
-        background_tasks.spawn(crate::phone_hub::host_when_active(Arc::clone(&state)));
+        // Not among the background tasks: it is told to close and runs to its
+        // end, so a hand-over it has begun is never cut off.
+        let mut phone_hub = JoinSet::new();
+        phone_hub.spawn(crate::phone_hub::host_when_active(Arc::clone(&state)));
         let mut connections = JoinSet::new();
         let mut listener_error = None;
         loop {
@@ -368,7 +371,10 @@ impl PreparedControlPlane {
         background_tasks.abort_all();
         while background_tasks.join_next().await.is_some() {}
         // The relay link stops and is joined before the host lock goes, so a
-        // replacement's registration is the relay's route.
+        // replacement's registration is the relay's route. The shutdown after
+        // it finds nothing hosted, unless the task ended without letting go.
+        state.phone_hub.close();
+        while phone_hub.join_next().await.is_some() {}
         state.phone_hub.shutdown().await;
         let slack_retirement = state.slack.shutdown().await;
         let browser_retirement = state.browser.shutdown().await;
