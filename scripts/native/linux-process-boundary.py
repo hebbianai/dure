@@ -13,6 +13,9 @@ import time
 
 PR_SET_CHILD_SUBREAPER = 36
 PR_GET_CHILD_SUBREAPER = 37
+# The kernel sets this task flag when a process starts to exit, and never
+# clears it.
+PF_EXITING = 0x4
 
 
 def fail(message, status=5):
@@ -103,11 +106,17 @@ def read_process_identity_from_directory(
     if fields is None:
         return None
     try:
+        group = int(fields[2], 10)
+        # While the kernel releases an ended process, its stat can still be read
+        # for a moment, without a group or session: it is gone.
+        if group < 0:
+            return None
         return {
             "state": fields[0],
             "parent": int(fields[1], 10),
-            "group": int(fields[2], 10),
+            "group": group,
             "session": int(fields[3], 10),
+            "exiting": bool(int(fields[6], 10) & PF_EXITING),
             "start_ticks": fields[19],
         }
     except ValueError:
@@ -259,11 +268,14 @@ def observe_points(arguments, include_cwd=False):
                             continue
                         if identity["start_ticks"] != after["start_ticks"]:
                             fail("process identity changed during cwd observation")
-                        # Exit withdraws cwd before the parent reaps the zombie.
-                        # A live process with an unreadable cwd stays unknown.
-                        if after["state"] != "Z":
+                        # Exit closes a process's files, then withdraws its cwd,
+                        # and only then makes it a zombie. From the withdrawal on
+                        # it holds as little as one. A live process with an
+                        # unreadable cwd stays unknown.
+                        withdrawn = after["exiting"] and error.errno == errno.ENOENT
+                        if after["state"] != "Z" and not withdrawn:
                             fail(f"process cwd unavailable errno={error.errno}")
-                        identity = after
+                        identity = {**after, "state": "Z"}
                         cwd = "-"
                     else:
                         after = read_process_identity_from_directory(proc_directory)
