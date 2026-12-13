@@ -561,9 +561,12 @@ fn remove_ssh_keys(
     reach: KeysOf,
     forget_unreachable: bool,
 ) -> Result<Vec<PairingRevokeFailure>, String> {
+    // Only the ids are read here; checking every server's key would ask
+    // OpenSSH about each one.
     let listing = Command::new(binary)
         .arg("pair")
         .arg("list")
+        .arg("--no-key-check")
         .arg("--json")
         .output()
         .map_err(|error| format!("Could not read the paired device list: {error}"))?;

@@ -103,9 +103,20 @@ impl ConnectCommand {
     }
 
     pub(super) fn to(destination: &str, port: Option<&str>, user: Option<&str>) -> Self {
-        let mut options = ["-o", "StrictHostKeyChecking=ask", "-o", "BatchMode=no"]
-            .map(String::from)
-            .to_vec();
+        // A shared connection and a DNS record would each spare the key the
+        // question.
+        let mut options = [
+            "-o",
+            "StrictHostKeyChecking=ask",
+            "-o",
+            "BatchMode=no",
+            "-o",
+            "ControlPath=none",
+            "-o",
+            "VerifyHostKeyDNS=no",
+        ]
+        .map(String::from)
+        .to_vec();
         if let Some(port) = port {
             options.extend(["-p".into(), port.into()]);
         }
@@ -143,7 +154,9 @@ impl ConnectCommand {
     }
 
     pub(super) fn with_option(mut self, option: String) -> Self {
-        self.options.extend(["-o".into(), option]);
+        if !self.options.contains(&option) {
+            self.options.extend(["-o".into(), option]);
+        }
         self
     }
 
@@ -233,7 +246,8 @@ mod tests {
 
     #[test]
     fn the_connect_command_always_asks_and_never_reads_the_host_as_an_option() {
-        const ASKING: &str = "ssh -o StrictHostKeyChecking=ask -o BatchMode=no";
+        const ASKING: &str = "ssh -o StrictHostKeyChecking=ask -o BatchMode=no -o ControlPath=none \
+                              -o VerifyHostKeyDNS=no";
         assert_eq!(
             address("10.0.0.5", 2222, "ops"),
             format!("{ASKING} -p 2222 -l ops -- 10.0.0.5")
@@ -259,7 +273,8 @@ mod tests {
             .with_option("HostKeyAlgorithms=ssh-ed25519,rsa-sha2-512".into());
         assert_eq!(
             command.in_shell(Shell::Windows),
-            "ssh -o StrictHostKeyChecking=ask -o BatchMode=no -l \"CORP\\dev\" \
+            "ssh -o StrictHostKeyChecking=ask -o BatchMode=no -o ControlPath=none \
+             -o VerifyHostKeyDNS=no -l \"CORP\\dev\" \
              -o \"HostKeyAlgorithms=ssh-ed25519,rsa-sha2-512\" -- \"x&calc\""
         );
         let plain = ConnectCommand::to_alias("db.corp");

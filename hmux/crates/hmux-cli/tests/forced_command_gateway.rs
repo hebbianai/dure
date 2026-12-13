@@ -1606,6 +1606,42 @@ fn pairing_and_revoke_check_the_key_where_the_ssh_config_would_not() {
     assert!(!laptop.installed_keys().contains("hmux-pairing:"));
 }
 
+#[test]
+fn pairing_and_revoke_take_the_key_the_server_proves_it_holds() {
+    let jump = SshdLab::start();
+    let target = SshdLab::start();
+    let substitute = SshdLab::start();
+    jump.authorize_line(&jump.public_key());
+    target.authorize_line(&target.public_key());
+    substitute.authorize_line(&substitute.public_key());
+    let laptop = AliasLaptop::new(&jump, &target, &substitute);
+    // Two machines' keys of one type under the target's name, as for a pool.
+    laptop.trust(TARGET_TRUST, &substitute);
+    laptop.point_alias_at(&target, TARGET_TRUST);
+    let target_key = public_key_fingerprint(&target.path("host_key.pub"));
+
+    let answer = laptop.pair(&target, &target.public_key());
+    assert_eq!(answer["hosts"][0]["installed"], true, "{answer}");
+    assert_eq!(
+        answer["hosts"][0]["host_key_fingerprint"], target_key,
+        "{answer}"
+    );
+    let device_id = answer["device_id"].as_str().unwrap();
+
+    // The other machine of the pool cannot prove the target's key.
+    laptop.point_alias_at(&substitute, TARGET_TRUST);
+    assert!(!laptop.revoke(device_id).success());
+    assert!(
+        laptop.installed_keys().contains("hmux-pairing:"),
+        "nothing is removed through a server that did not prove the recorded key"
+    );
+    assert_eq!(laptop.registry()["devices"].as_array().unwrap().len(), 1);
+
+    laptop.point_alias_at(&target, TARGET_TRUST);
+    assert!(laptop.revoke(device_id).success());
+    assert!(!laptop.installed_keys().contains("hmux-pairing:"));
+}
+
 fn public_key_fingerprint(path: &Path) -> String {
     let public_key = std::fs::read_to_string(path).unwrap();
     let encoded = public_key.split_ascii_whitespace().nth(1).unwrap();

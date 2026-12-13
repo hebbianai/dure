@@ -185,7 +185,8 @@ impl Fixture {
     /// Stands in for `ssh`: reachable for `build.example`, timed out for
     /// `unreachable.example`, and it prints a login banner first so the receipt
     /// parser is exercised the way a real login shell exercises it. Asked with
-    /// `-G`, it names the fixture's known_hosts file.
+    /// `-G`, it names the fixture's known_hosts file. Like `ssh`, it goes on
+    /// only when the known_hosts file it is given holds the remote's key.
     fn write_ssh_stub(&self) {
         let stub = self.path("ssh-stub.sh");
         std::fs::write(
@@ -210,6 +211,12 @@ for argument in "$@"; do
   esac
   previous="$argument"
 done
+known_hosts=""
+for argument in "$@"; do
+  case "$argument" in UserKnownHostsFile=*) known_hosts="${argument#UserKnownHostsFile=}" ;; esac
+done
+known_hosts="${known_hosts#\"}"
+known_hosts="${known_hosts%\"}"
 if [ "$1" = "-G" ]; then
   printf 'user %s\nhostname %s\nport 22\nuserknownhostsfile %s\nglobalknownhostsfile none\n' \
     "${destination%@*}" "${destination#*@}" "$FAKE_KNOWN_HOSTS"
@@ -225,6 +232,10 @@ case "$destination" in
     exit 255
     ;;
 esac
+if [ -n "$known_hosts" ] && ! grep -q " $FAKE_REMOTE_KEY\$" "$known_hosts"; then
+  echo "Host key verification failed." >> "$debug_log"
+  exit 255
+fi
 if [ -n "$debug_log" ]; then
   printf 'debug1: Server host key: ssh-ed25519 %s\nAuthenticated to build.example using publickey.\ndebug1: Sending command: hmux pair %s\n' \
     "$FAKE_REMOTE_HOST_KEY_FINGERPRINT" "$mode" >> "$debug_log"
@@ -247,6 +258,13 @@ exec "$HMUX_UNDER_TEST" pair "$mode"
             .env("HMUX_PAIRING_SSH", self.path("ssh-stub.sh"))
             .env("FAKE_REMOTE_HOME", self.remote_home())
             .env("FAKE_KNOWN_HOSTS", self.known_hosts())
+            .env(
+                "FAKE_REMOTE_KEY",
+                sample_public_key(REMOTE_WIRE_PUBLIC_KEY_SEED)
+                    .split_whitespace()
+                    .nth(1)
+                    .unwrap(),
+            )
             .env(
                 "FAKE_REMOTE_HOST_KEY_FINGERPRINT",
                 self.remote_wire_fingerprint(),
@@ -564,7 +582,7 @@ fn a_stand_in_phone_pairs_once_and_the_window_then_stops_accepting() {
 }
 
 #[test]
-fn a_server_whose_key_known_hosts_does_not_hold_is_not_paired() {
+fn a_server_that_proves_no_key_known_hosts_holds_for_it_is_not_paired() {
     let fixture = Fixture::new();
     // known_hosts holds another key for both names than the one ssh reports.
     let other_key = sample_public_key(REMOTE_WIRE_PUBLIC_KEY_SEED + 1);
@@ -592,10 +610,7 @@ fn a_server_whose_key_known_hosts_does_not_hold_is_not_paired() {
     );
     let failure = build["failure"].as_str().unwrap();
     assert!(
-        failure.contains(&format!(
-            "ssh reported the key {} for build.example, which is not one known_hosts holds for it",
-            fixture.remote_wire_fingerprint()
-        )),
+        failure.contains("before it ran the remote command: Host key verification failed."),
         "{failure}"
     );
     assert!(
@@ -683,11 +698,13 @@ fn revoking_a_device_removes_its_exact_line_from_every_recorded_host() {
         .output()
         .unwrap();
     let report = String::from_utf8(revoked.stdout).unwrap();
-    assert!(report.contains("unreachable.example"), "{report}");
+    // The archive server was offline while pairing, so it was never sent the
+    // key: it is absent without being asked, and nothing is left to retry.
     assert!(
-        !revoked.status.success(),
-        "a revocation that could not reach every host must not report success"
+        report.contains("Absent   kattpish@unreachable.example:22"),
+        "{report}"
     );
+    assert!(revoked.status.success(), "{report}");
 
     // The key is gone from the hosts that answered, and every other line is
     // exactly where it was.
@@ -699,21 +716,6 @@ fn revoking_a_device_removes_its_exact_line_from_every_recorded_host() {
         String::from_utf8(read(&fixture.remote_authorized_keys())).unwrap(),
         teammate
     );
-
-    // The record is kept so the unreachable server can be retried, and dropped
-    // only when the owner says so.
-    let still_listed = fixture.command().args(["pair", "list"]).output().unwrap();
-    assert!(
-        String::from_utf8(still_listed.stdout)
-            .unwrap()
-            .contains(&device_id)
-    );
-    let forgotten = fixture
-        .command()
-        .args(["pair", "revoke", &device_id, "--forget-unreachable"])
-        .output()
-        .unwrap();
-    assert!(forgotten.status.success());
     let after = fixture.command().args(["pair", "list"]).output().unwrap();
     assert!(
         !String::from_utf8(after.stdout)
@@ -783,8 +785,9 @@ fn a_recorded_key_known_hosts_no_longer_holds_is_listed_and_left_to_remove_by_ha
     let report = String::from_utf8(revoked.stdout).unwrap();
     assert!(
         report.contains(&format!(
-            "{unchecked}. Nothing was removed there. If that server holds this device's key, \
-             remove the line ending `hmux-pairing:{device_id}` from its authorized_keys by hand"
+            "{unchecked}. Nothing was removed there. If that server still has the key recorded \
+             for it, trust that key and revoke again; otherwise remove the line ending \
+             `hmux-pairing:{device_id}` from its authorized_keys by hand"
         )),
         "{report}"
     );
@@ -798,6 +801,44 @@ fn a_recorded_key_known_hosts_no_longer_holds_is_listed_and_left_to_remove_by_ha
         String::from_utf8(still_listed.stdout)
             .unwrap()
             .contains(&device_id)
+    );
+}
+
+#[test]
+fn an_installed_server_with_no_recorded_key_is_left_to_remove_by_hand() {
+    let fixture = Fixture::new();
+    let pairing = fixture.start_pairing();
+    let answer = pairing.request(&pairing.signed_request("lost phone", &sample_public_key(4)));
+    let device_id = answer["device_id"].as_str().unwrap().to_string();
+    pairing.finish();
+    // A record that says the key was installed, without the server's key.
+    let mut registry: serde_json::Value =
+        serde_json::from_slice(&read(&fixture.devices())).unwrap();
+    for host in registry["devices"][0]["hosts"].as_array_mut().unwrap() {
+        if host["id"] == "build" {
+            host.as_object_mut().unwrap().remove("host_key_fingerprint");
+        }
+    }
+    std::fs::write(fixture.devices(), serde_json::to_vec(&registry).unwrap()).unwrap();
+
+    let revoked = fixture
+        .command()
+        .args(["pair", "revoke", &device_id])
+        .output()
+        .unwrap();
+    assert!(!revoked.status.success());
+    let report = String::from_utf8(revoked.stdout).unwrap();
+    assert!(
+        report.contains(&format!(
+            "no host key was recorded for build box. Nothing was removed there. If that server \
+             holds this device's key, remove the line ending `hmux-pairing:{device_id}` from its \
+             authorized_keys by hand"
+        )),
+        "{report}"
+    );
+    assert!(
+        String::from_utf8_lossy(&read(&fixture.remote_authorized_keys()))
+            .contains(&format!("hmux-pairing:{device_id}"))
     );
 }
 

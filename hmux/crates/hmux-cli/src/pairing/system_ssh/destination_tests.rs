@@ -32,7 +32,7 @@ printf 'user dev\nhostname db.example\nport 2222\ncanonicalizehostname false\n'"
     check(&ssh, &alias()).unwrap();
 
     let asked = std::fs::read_to_string(directory.path().join("argv")).unwrap();
-    let pairing = ssh.command(&alias(), &PAIRING, None, &[]).unwrap();
+    let pairing = ssh.command(&alias(), &PAIRING, None, None).unwrap();
     let expected: Vec<String> = std::iter::once("-G".to_owned())
         .chain(
             pairing
@@ -217,7 +217,8 @@ printf 'user dev\nhostname db.example\nport 2222\nuserknownhostsfile /k/known_ho
     assert_eq!(known_host.user_files, [PathBuf::from("/k/known_hosts")]);
     assert_eq!(
         known_host.connect.to_string(),
-        "ssh -F none -o StrictHostKeyChecking=ask -o BatchMode=no -p 2222 -l dev -- db.example"
+        "ssh -F none -o StrictHostKeyChecking=ask -o BatchMode=no -o ControlPath=none \
+         -o VerifyHostKeyDNS=no -p 2222 -l dev -- db.example"
     );
     let asked = std::fs::read_to_string(directory.path().join("argv")).unwrap();
     assert_eq!(

@@ -5,6 +5,7 @@
 
 use std::io::{self, Read};
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -38,35 +39,45 @@ pub(super) fn output_within(command: Command, limit: Duration) -> Result<String,
 }
 
 /// What a child that ran to completion wrote, each output trimmed.
+#[derive(Debug)]
 pub(super) struct Finished {
     pub(super) status: ExitStatus,
     pub(super) stdout: String,
     pub(super) stderr: String,
 }
 
-/// Runs `command` to completion within `limit`, keeping at most the last
-/// `max_output` bytes of each output, whatever its exit status.
+/// Runs `command` to completion within `limit`, whatever its exit status. An
+/// output longer than `max_output` bytes, or one that is still open when the
+/// time is up, is an error rather than part of an answer.
 pub(super) fn run_within(
     mut command: Command,
     limit: Duration,
     max_output: usize,
 ) -> Result<Finished, String> {
+    let program = command.get_program().to_string_lossy().into_owned();
     isolate(&mut command)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut child = command.spawn().map_err(|error| error.to_string())?;
+    let mut child = command.spawn().map_err(|error| {
+        if error.kind() == io::ErrorKind::NotFound {
+            not_found(&program)
+        } else {
+            error.to_string()
+        }
+    })?;
     let stdout = Arc::new(Mutex::new(Vec::new()));
     let stderr = Arc::new(Mutex::new(Vec::new()));
+    let overflow = Arc::new(AtomicBool::new(false));
     let readers = [
         child
             .stdout
             .take()
-            .and_then(|pipe| read_in_background(pipe, &stdout, max_output)),
+            .and_then(|pipe| read_whole(pipe, &stdout, max_output, &overflow)),
         child
             .stderr
             .take()
-            .and_then(|pipe| read_in_background(pipe, &stderr, max_output)),
+            .and_then(|pipe| read_whole(pipe, &stderr, max_output, &overflow)),
     ];
     let Some(readers) = readers.into_iter().collect::<Option<Vec<_>>>() else {
         end(&mut child);
@@ -92,6 +103,12 @@ pub(super) fn run_within(
     while readers.iter().any(|reader| !reader.is_finished()) && Instant::now() < deadline {
         thread::sleep(POLL_INTERVAL);
     }
+    if readers.iter().any(|reader| !reader.is_finished()) {
+        return Err(format!("its output was still open after {limit:?}"));
+    }
+    if overflow.load(Ordering::Relaxed) {
+        return Err(format!("it wrote more than {max_output} bytes"));
+    }
     let text = |buffer: &Mutex<Vec<u8>>| {
         String::from_utf8_lossy(&buffer.lock().unwrap_or_else(PoisonError::into_inner))
             .trim()
@@ -102,6 +119,45 @@ pub(super) fn run_within(
         stdout: text(&stdout),
         stderr: text(&stderr),
     })
+}
+
+/// Why `program` could not be run, where it is not installed.
+pub(super) fn not_found(program: &str) -> String {
+    format!("{program} was not found")
+}
+
+/// Reads `pipe` to its end on a thread of its own, into `buffer` while it
+/// holds at most `limit` bytes, and marks `overflow` past that.
+fn read_whole(
+    pipe: impl Read + Send + 'static,
+    buffer: &Arc<Mutex<Vec<u8>>>,
+    limit: usize,
+    overflow: &Arc<AtomicBool>,
+) -> Option<JoinHandle<()>> {
+    let buffer = Arc::clone(buffer);
+    let overflow = Arc::clone(overflow);
+    thread::Builder::new()
+        .name("hmux-ssh-route-output".to_string())
+        .spawn(move || {
+            let mut source = pipe;
+            let mut chunk = [0_u8; 4096];
+            loop {
+                match source.read(&mut chunk) {
+                    Ok(0) => return,
+                    Ok(read) => {
+                        let mut buffer = buffer.lock().unwrap_or_else(PoisonError::into_inner);
+                        if buffer.len() + read > limit {
+                            overflow.store(true, Ordering::Relaxed);
+                        } else {
+                            buffer.extend_from_slice(&chunk[..read]);
+                        }
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                    Err(_) => return,
+                }
+            }
+        })
+        .ok()
 }
 
 /// Ends a child that has not been reaped, with everything in its group.
@@ -118,6 +174,7 @@ pub(super) fn end(child: &mut Child) {
 }
 
 /// Reads `pipe` to its end on a thread of its own, into `buffer`.
+#[cfg(unix)]
 pub(super) fn read_in_background(
     pipe: impl Read + Send + 'static,
     buffer: &Arc<Mutex<Vec<u8>>>,
@@ -131,6 +188,7 @@ pub(super) fn read_in_background(
 }
 
 /// Reads `source` to its end, keeping at most the last `limit` bytes.
+#[cfg(unix)]
 fn keep_tail(mut source: impl Read, buffer: &Mutex<Vec<u8>>, limit: usize) {
     let mut chunk = [0_u8; 4096];
     loop {
@@ -184,6 +242,31 @@ mod tests {
         let hung = output_within(shell("sleep 30"), Duration::from_millis(200)).unwrap_err();
         assert!(hung.contains("no answer"), "{hung}");
         assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn an_answer_past_its_limit_or_still_open_is_an_error() {
+        let long = run_within(
+            shell("head -c 5000 /dev/zero"),
+            Duration::from_secs(5),
+            4096,
+        )
+        .unwrap_err();
+        assert!(long.contains("more than 4096 bytes"), "{long}");
+        let held = run_within(
+            shell("(sleep 2 &); echo started"),
+            Duration::from_millis(300),
+            4096,
+        )
+        .unwrap_err();
+        assert!(held.contains("still open"), "{held}");
+        let missing = run_within(
+            Command::new("/nonexistent/ssh-keygen"),
+            Duration::from_secs(1),
+            4096,
+        )
+        .unwrap_err();
+        assert_eq!(missing, "/nonexistent/ssh-keygen was not found");
     }
 
     #[test]

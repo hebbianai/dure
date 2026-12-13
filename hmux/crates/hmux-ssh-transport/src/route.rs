@@ -55,7 +55,9 @@ use proxy::PendingProxy;
 #[cfg(unix)]
 pub use proxy::{ProxyStream, RouteProcess};
 pub use resolve::{JumpHost, PrintedConfig};
-pub use trusted::{Untrusted, keys_of_one_machine, trusted_fingerprints, types_of};
+pub use trusted::{
+    HostKey, Untrusted, keys_of_one_machine, trusted_fingerprints, trusted_keys, types_of,
+};
 #[cfg(not(unix))]
 use unsupported::PendingProxy;
 #[cfg(not(unix))]

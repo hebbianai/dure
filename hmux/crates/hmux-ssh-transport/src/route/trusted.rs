@@ -31,12 +31,13 @@ const MAX_KEYGEN_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
 
 /// One public key as known_hosts writes it.
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
-struct HostKey {
+pub struct HostKey {
     /// Such as `ssh-ed25519`.
-    key_type: String,
+    pub key_type: String,
     /// The key itself, in base64.
-    blob: String,
-    fingerprint: String,
+    pub blob: String,
+    /// `SHA256:` and the key's digest in unpadded base64.
+    pub fingerprint: String,
 }
 
 impl HostKey {
@@ -145,7 +146,7 @@ impl Untrusted {
 }
 
 /// The keys OpenSSH would accept for `known_host` without asking.
-fn trusted_keys(known_host: &KnownHost) -> Result<BTreeSet<HostKey>, Untrusted> {
+fn accepted_keys(known_host: &KnownHost) -> Result<BTreeSet<HostKey>, Untrusted> {
     let mut entries = Entries::of(&known_host.entry, known_host)?;
     if entries.keys.is_empty() {
         // Filed before its port was, or for every port of the machine.
@@ -188,7 +189,7 @@ pub fn keys_of_one_machine(name: &str, now: &KnownHost) -> Vec<String> {
         entry_without_port: None,
         ..now.clone()
     };
-    let keys = trusted_keys(&named).unwrap_or_default();
+    let keys = accepted_keys(&named).unwrap_or_default();
     let types = keys
         .iter()
         .map(|key| &key.key_type)
@@ -202,7 +203,13 @@ pub fn keys_of_one_machine(name: &str, now: &KnownHost) -> Vec<String> {
 /// The SHA-256 pins of the keys OpenSSH accepts for `known_host` without
 /// asking, or why there are none.
 pub fn trusted_fingerprints(known_host: &KnownHost) -> Result<Vec<String>, Untrusted> {
-    trusted_keys(known_host).map(|keys| keys.into_iter().map(|key| key.fingerprint).collect())
+    accepted_keys(known_host).map(|keys| keys.into_iter().map(|key| key.fingerprint).collect())
+}
+
+/// The keys OpenSSH accepts for `known_host` without asking, or why there are
+/// none.
+pub fn trusted_keys(known_host: &KnownHost) -> Result<Vec<HostKey>, Untrusted> {
+    accepted_keys(known_host).map(|keys| keys.into_iter().collect())
 }
 
 impl Entries {
@@ -222,8 +229,13 @@ impl Entries {
 }
 
 fn keygen(command: Command) -> Result<process::Finished, String> {
-    process::run_within(command, KEYGEN_TIMEOUT, MAX_KEYGEN_OUTPUT_BYTES)
-        .map_err(|failure| format!("ssh-keygen could not read it ({failure})"))
+    process::run_within(command, KEYGEN_TIMEOUT, MAX_KEYGEN_OUTPUT_BYTES).map_err(|failure| {
+        if failure == process::not_found("ssh-keygen") {
+            failure
+        } else {
+            format!("ssh-keygen could not read it ({failure})")
+        }
+    })
 }
 
 /// The `keys` that `RevokedHostKeys` lists. OpenSSH refuses every host while

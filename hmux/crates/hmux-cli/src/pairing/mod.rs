@@ -89,7 +89,7 @@ pub(crate) enum PairCommand {
     Start(PairStartArgs),
 
     /// List paired devices and where their keys were installed.
-    List,
+    List(PairListArgs),
 
     /// Pair with no network between the phone and this laptop.
     ///
@@ -124,7 +124,7 @@ pub(crate) fn execute(command: PairCommand, json: bool) -> CommandResult {
     match command {
         PairCommand::Start(args) => start(args, json),
         PairCommand::Offline(args) => offline::run(args, json),
-        PairCommand::List => list(json),
+        PairCommand::List(args) => list(&args, json),
         PairCommand::Revoke(args) => revoke(args, json),
         PairCommand::ApplyAuthorizedKey => apply_authorized_key_stdio(false),
         PairCommand::RemoveAuthorizedKey => apply_authorized_key_stdio(true),
@@ -251,6 +251,15 @@ pub(crate) struct PairStartArgs {
     /// captured it. On screen inside a QR it is gone when the terminal clears.
     #[arg(long)]
     pub(crate) print_payload: bool,
+}
+
+/// `hmux pair list`.
+#[derive(Debug, clap::Args)]
+pub(crate) struct PairListArgs {
+    /// Leave out the check of each server's recorded key against known_hosts,
+    /// which asks OpenSSH about every server.
+    #[arg(long)]
+    pub(crate) no_key_check: bool,
 }
 
 #[derive(Debug, clap::Args)]
@@ -875,22 +884,27 @@ fn report_answer(answer: &PairedAnswer, json: bool) -> CommandResult {
 
 /// Lists paired devices and where their keys were installed, and says where
 /// a server's recorded key is not one known_hosts holds for it now.
-pub(crate) fn list(json: bool) -> CommandResult {
+pub(crate) fn list(args: &PairListArgs, json: bool) -> CommandResult {
     let registry = DeviceRegistry::load(DeviceRegistry::default_path()?)?;
-    let home = dirs::home_dir().ok_or_else(|| {
-        CliError("listing could not resolve this account's home directory".into())
-    })?;
-    let installer = SshExecInstaller::new(home, installer::DEFAULT_REMOTE_HMUX.into(), None);
-    // Why a server's recorded key cannot be checked now, for each installed one.
+    // Listing reads no file of this account's own through the installer.
+    let installer = SshExecInstaller::new(
+        dirs::home_dir().unwrap_or_default(),
+        installer::DEFAULT_REMOTE_HMUX.into(),
+        None,
+    );
+    // Why a server's recorded key cannot be checked now, for each one that
+    // may hold the device's key.
     let unchecked = |host: &PairedHostRecord| {
-        (host.installed && !host.this_laptop)
+        let may_hold_the_key = host.installed || host.host_key_fingerprint.is_some();
+        (!args.no_key_check && may_hold_the_key && !host.this_laptop)
             .then(|| {
                 installer
-                    .recorded_pin_route(
+                    .recorded_key(
                         &revocation_host(host, None),
                         host.host_key_fingerprint.as_deref(),
                     )
                     .err()
+                    .map(|unchecked| unchecked.reason)
             })
             .flatten()
     };
@@ -976,6 +990,12 @@ pub(crate) fn revoke(args: PairRevokeArgs, json: bool) -> CommandResult {
     let mut results = Vec::new();
     let mut unreachable = 0usize;
     for record in &device.hosts {
+        // The pin is recorded before anything is sent, so a server that
+        // failed without one was never sent the key.
+        if !record.this_laptop && !record.installed && record.host_key_fingerprint.is_none() {
+            results.push((record, Ok(false)));
+            continue;
+        }
         let host = revocation_host(record, current_hosts.as_deref());
         // Every recorded host is attempted, including ones whose install
         // failed: "the install failed" and "the install succeeded and the

@@ -10,7 +10,8 @@ use super::inventory::{HostTarget, InventoryHost, SshInvocation};
 use base64::Engine as _;
 use hmux_client::online_pairing::pairing_time_remaining;
 use hmux_ssh_transport::{
-    ConnectCommand, KnownHost, PrintedConfig, SavedHost, SshEndpoint, openssh_host_key_algorithms,
+    ConnectCommand, HostKey, KnownHost, PrintedConfig, SavedHost, SshEndpoint,
+    host_key_algorithms_for, openssh_host_key_algorithms,
 };
 #[cfg(test)]
 use std::ffi::OsStr;
@@ -91,6 +92,87 @@ impl KeyRoute {
     }
 }
 
+/// The name the one key a connection accepts is filed under, in a known_hosts
+/// file of its own.
+const PINNED_KEY_NAME: &str = "hmux-pairing-pinned-key";
+
+/// What lets `ssh` accept one key and no other, so that the connection proves
+/// the server holds it: a known_hosts file holding only that key under a fixed
+/// [`PINNED_KEY_NAME`], no other file, no DNS record and no command vouching
+/// for a key, and only the algorithms of that key's type.
+pub(crate) struct Proof {
+    _known_hosts: tempfile::NamedTempFile,
+    host_key_algorithms: String,
+    options: Vec<String>,
+}
+
+impl Proof {
+    fn new(route: &KeyRoute, key: &HostKey) -> Result<Self, String> {
+        let algorithms = host_key_algorithms_for(&key.key_type);
+        if algorithms.is_empty() {
+            return Err(format!(
+                "pairing does not ask a server for {} host keys",
+                key.key_type
+            ));
+        }
+        let mut known_hosts = tempfile::NamedTempFile::new()
+            .map_err(|error| format!("could not create a known_hosts file: {error}"))?;
+        writeln!(
+            known_hosts,
+            "{PINNED_KEY_NAME} {} {}",
+            key.key_type, key.blob
+        )
+        .and_then(|()| known_hosts.flush())
+        .map_err(|error| format!("could not write a known_hosts file: {error}"))?;
+        let mut options = vec![
+            format!("HostKeyAlias={PINNED_KEY_NAME}"),
+            format!("UserKnownHostsFile=\"{}\"", option_path(known_hosts.path())),
+            format!("GlobalKnownHostsFile={NO_FILE}"),
+            "VerifyHostKeyDNS=no".to_owned(),
+            "CheckHostIP=no".to_owned(),
+        ];
+        if route.known_host.known_hosts_command {
+            options.push("KnownHostsCommand=none".to_owned());
+        }
+        options.extend(route.checks.iter().map(|option| (*option).to_owned()));
+        Ok(Self {
+            _known_hosts: known_hosts,
+            host_key_algorithms: algorithms.join(","),
+            options,
+        })
+    }
+}
+
+/// `path` as an OpenSSH option value reads it, in double quotes: OpenSSH reads
+/// a backslash there as an escape, so a Windows path is given with slashes.
+fn option_path(path: &Path) -> String {
+    let path = path.display().to_string();
+    if cfg!(windows) {
+        path.replace('\\', "/")
+    } else {
+        path
+    }
+}
+
+/// A file name OpenSSH reads as no file.
+const NO_FILE: &str = if cfg!(windows) { "none" } else { "/dev/null" };
+
+/// The keys a connection may be proved with, one per attempt, and the route
+/// they are known for.
+#[derive(Clone, Copy)]
+pub(crate) struct Candidates<'a> {
+    pub(crate) route: &'a KeyRoute,
+    pub(crate) keys: &'a [HostKey],
+}
+
+/// How waiting for the remote command ended without it.
+enum Waited {
+    /// `ssh` exited first: the server could not be reached, or did not prove
+    /// the key.
+    Ended(String),
+    Failed(String),
+}
+
 impl SystemSsh {
     pub(crate) fn from_environment(connect_timeout_seconds: u32) -> Self {
         Self {
@@ -99,45 +181,60 @@ impl SystemSsh {
         }
     }
 
-    /// Runs a mutation after authorizing the key negotiated by this connection.
+    /// Runs a mutation on the server a route reaches once `ssh` itself has
+    /// proved that server holds one of the `candidates`, tried in their order.
     ///
-    /// Input is deliberately withheld until OpenSSH has authenticated and sent
-    /// the remote command, then `authorize` runs while that process is blocked
-    /// on stdin. A rejected or unrecordable identity terminates this exact child
-    /// without mutating authorized_keys. `key_checks` are `-o` options that
-    /// make `ssh` check the server's key where the SSH config would skip that
-    /// ([`KeyRoute::checks`]).
+    /// Each attempt lets `ssh` accept that one key and no other: a known_hosts
+    /// file of its own holding only that key, under a fixed name ([`Proof`]).
+    /// The key whose attempt reaches the remote command is the pin `authorize`
+    /// is given; an attempt that ends before it tries the next key.
+    ///
+    /// Input is withheld until OpenSSH has authenticated and sent the remote
+    /// command, then `authorize` runs while that process is blocked on stdin.
+    /// A rejected or unrecordable identity terminates this exact child without
+    /// mutating authorized_keys.
     pub(crate) fn run_authenticated<F>(
         &self,
         host: &InventoryHost,
         remote_arguments: &[&str],
         input: &str,
         deadline: Option<Instant>,
-        key_checks: &[&str],
+        candidates: Candidates<'_>,
         authorize: F,
     ) -> Result<String, String>
     where
         F: FnOnce(&HostKeyPin) -> Result<(), String>,
     {
         let deadline = self.bounded(deadline);
-        pairing_time_remaining(deadline).map_err(str::to_owned)?;
-        let debug_log = tempfile::NamedTempFile::new()
-            .map_err(|error| format!("could not create the private OpenSSH debug log: {error}"))?;
-        let mut child = self.spawn(host, remote_arguments, Some(debug_log.path()), key_checks)?;
-        let pin = match self.wait_for_command_host_key(&mut child, debug_log.path(), host, deadline)
-        {
-            Ok(pin) => pin,
-            Err(error) => {
+        let Candidates { route, keys } = candidates;
+        let mut ended = None;
+        for key in keys {
+            pairing_time_remaining(deadline).map_err(str::to_owned)?;
+            let pin = HostKeyPin::parse(&key.fingerprint)?;
+            let proof = Proof::new(route, key)?;
+            let debug_log = tempfile::NamedTempFile::new().map_err(|error| {
+                format!("could not create the private OpenSSH debug log: {error}")
+            })?;
+            let mut child =
+                self.spawn(host, remote_arguments, Some(debug_log.path()), Some(&proof))?;
+            match self.wait_for_command(&mut child, debug_log.path(), host, deadline) {
+                Ok(()) => {}
+                Err(Waited::Ended(error)) => {
+                    ended = Some(error);
+                    continue;
+                }
+                Err(Waited::Failed(error)) => {
+                    terminate(&mut child);
+                    return Err(error);
+                }
+            }
+            if let Err(error) = authorize(&pin) {
                 terminate(&mut child);
                 return Err(error);
             }
-        };
-        if let Err(error) = authorize(&pin) {
-            terminate(&mut child);
-            return Err(error);
+            return self.send_and_finish(child, host, input, deadline);
         }
-        let stdout = self.send_and_finish(child, host, input, deadline)?;
-        Ok(stdout)
+        Err(ended.unwrap_or_else(|| format!("there is no key to check {} with", host.name)))
     }
 
     /// Where OpenSSH looks up the key of the server pairing's command
@@ -250,7 +347,7 @@ impl SystemSsh {
         deadline: Instant,
     ) -> Result<PrintedConfig, String> {
         pairing_time_remaining(deadline).map_err(str::to_owned)?;
-        let invocation = self.command(host, remote_arguments, None, &[])?;
+        let invocation = self.command(host, remote_arguments, None, None)?;
         let mut child = Command::new(invocation.get_program())
             .arg("-G")
             .args(options)
@@ -294,9 +391,9 @@ impl SystemSsh {
         host: &InventoryHost,
         remote_arguments: &[&str],
         debug_log: Option<&Path>,
-        key_checks: &[&str],
+        proof: Option<&Proof>,
     ) -> Result<Child, String> {
-        let mut command = self.command(host, remote_arguments, debug_log, key_checks)?;
+        let mut command = self.command(host, remote_arguments, debug_log, proof)?;
         command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -310,7 +407,7 @@ impl SystemSsh {
         host: &InventoryHost,
         remote_arguments: &[&str],
         debug_log: Option<&Path>,
-        key_checks: &[&str],
+        proof: Option<&Proof>,
     ) -> Result<Command, String> {
         let invocation = match &host.target {
             HostTarget::Remote(invocation) => invocation,
@@ -356,7 +453,9 @@ impl SystemSsh {
             .arg("-o")
             .arg(format!(
                 "HostKeyAlgorithms={}",
-                openssh_host_key_algorithms()
+                proof.map_or_else(openssh_host_key_algorithms, |proof| proof
+                    .host_key_algorithms
+                    .clone())
             ))
             // SSH config owns routing and authentication, not the byte
             // protocol this command must run after authentication.
@@ -374,7 +473,7 @@ impl SystemSsh {
                 "RemoteCommand={}",
                 remote_command(remote_arguments)
             ));
-        for option in key_checks {
+        for option in proof.iter().flat_map(|proof| &proof.options) {
             command.arg("-o").arg(option);
         }
         if let Some(path) = debug_log {
@@ -411,28 +510,32 @@ impl SystemSsh {
         Ok(command)
     }
 
-    fn wait_for_command_host_key(
+    /// Waits until `ssh` has authenticated and sent the remote command, as
+    /// the line it writes then says.
+    fn wait_for_command(
         &self,
         child: &mut Child,
         debug_log: &Path,
         host: &InventoryHost,
         deadline: Instant,
-    ) -> Result<HostKeyPin, String> {
+    ) -> Result<(), Waited> {
         loop {
-            pairing_time_remaining(deadline).map_err(str::to_owned)?;
-            let log = read_bounded_debug_log(debug_log)?;
-            if let Some(pin) = command_host_key(&log)? {
-                return Ok(pin);
+            pairing_time_remaining(deadline).map_err(|error| Waited::Failed(error.to_owned()))?;
+            let log = read_bounded_debug_log(debug_log).map_err(Waited::Failed)?;
+            if command_sent(&log) {
+                return Ok(());
             }
-            if let Some(status) = child
-                .try_wait()
-                .map_err(|error| format!("could not observe ssh to {}: {error}", host.host))?
-            {
-                return Err(format!(
-                    "ssh to {} ended ({status}) before an authenticated remote command exposed its host key: {}",
+            let ended = child.try_wait().map_err(|error| {
+                Waited::Failed(format!("could not observe ssh to {}: {error}", host.host))
+            })?;
+            if let Some(status) = ended {
+                // What ssh wrote just before it exited.
+                let log = read_bounded_debug_log(debug_log).map_err(Waited::Failed)?;
+                return Err(Waited::Ended(format!(
+                    "ssh to {} ended ({status}) before it ran the remote command: {}",
                     host.host,
                     last_line(&log)
-                ));
+                )));
             }
             thread::sleep(DEBUG_LOG_POLL);
         }
@@ -504,34 +607,13 @@ impl SystemSsh {
     }
 }
 
-fn command_host_key(log: &str) -> Result<Option<HostKeyPin>, String> {
-    let Some(last_newline) = log.rfind('\n') else {
-        return Ok(None);
-    };
-    let mut latest = None;
-    for line in log[..=last_newline].lines() {
-        // ssh starts each line it writes with the level it logs it at, and
-        // only those lines are read.
-        let body = line
-            .strip_prefix("debug1: Server host key: ")
-            .or_else(|| line.strip_prefix("debug1: Server host certificate: "));
-        if let Some(body) = body {
-            let pin = body
-                .split_ascii_whitespace()
-                .nth(1)
-                .ok_or_else(|| format!("OpenSSH reported an incomplete host-key line: {line}"))?;
-            latest = Some(HostKeyPin::parse(pin)?);
-        }
-        // This marker belongs to the outer connection that is about to run
-        // hmux. A ProxyJump process can authenticate earlier, so returning at
-        // the first \"Authenticated to\" line could pin the jump host instead.
-        if line.starts_with("debug1: Sending command: ") {
-            return latest.map(Some).ok_or_else(|| {
-                "OpenSSH sent the remote command without reporting a host key".into()
-            });
-        }
-    }
-    Ok(None)
+/// Whether `ssh` has sent the remote command. It writes that line itself; a
+/// line still being written does not count.
+fn command_sent(log: &str) -> bool {
+    let complete = log.rfind('\n').map_or("", |end| &log[..=end]);
+    complete
+        .lines()
+        .any(|line| line.starts_with("debug1: Sending command: "))
 }
 
 fn remote_command(arguments: &[&str]) -> String {
@@ -745,13 +827,9 @@ mod tests {
                 &remote(SshInvocation::ConfigAlias("build-via-bastion".into())),
                 &["hmux", "pair", "apply-authorized-key"],
                 None,
-                &["NoHostAuthenticationForLocalhost=no"],
+                None,
             )
             .unwrap(),
-        );
-        assert!(
-            args.windows(2)
-                .any(|pair| pair == ["-o", "NoHostAuthenticationForLocalhost=no"])
         );
 
         assert!(
@@ -781,7 +859,7 @@ mod tests {
                 &remote(SshInvocation::Explicit),
                 &["hmux", "pair", "apply-authorized-key"],
                 None,
-                &[],
+                None,
             )
             .unwrap(),
         );
@@ -803,32 +881,16 @@ mod tests {
     }
 
     #[test]
-    fn the_target_key_is_the_last_one_before_the_outer_command() {
-        let log = "\
-debug1: Server host key: ssh-ed25519 SHA256:iyf7zP84DbFOsPg+ZVHGJ+P4mZm20wy24p1qye5pnjk\n\
-Authenticated to jump.example using publickey.\n\
-debug1: Server host key: ssh-ed25519 SHA256:NFcLH9/wH3EK7sALDPE/VAZ2QF7R6V+zAL2UWC6DAqQ\n\
-Authenticated to target.example using publickey.\n\
-debug1: Sending command: hmux pair apply-authorized-key\n";
-
-        assert_eq!(
-            command_host_key(log).unwrap().unwrap().as_str(),
-            "SHA256:NFcLH9/wH3EK7sALDPE/VAZ2QF7R6V+zAL2UWC6DAqQ"
-        );
-    }
-
-    #[test]
-    fn the_key_and_the_command_are_read_from_lines_ssh_starts_itself() {
-        let log = "\
-debug1: a message that quotes \"Server host key: ssh-ed25519 \
-SHA256:iyf7zP84DbFOsPg+ZVHGJ+P4mZm20wy24p1qye5pnjk\" and \"Sending command: x\"\n\
-debug1: Server host key: ssh-ed25519 SHA256:NFcLH9/wH3EK7sALDPE/VAZ2QF7R6V+zAL2UWC6DAqQ\n\
-debug1: Sending command: hmux pair apply-authorized-key\n";
-
-        assert_eq!(
-            command_host_key(log).unwrap().unwrap().as_str(),
-            "SHA256:NFcLH9/wH3EK7sALDPE/VAZ2QF7R6V+zAL2UWC6DAqQ"
-        );
+    fn the_remote_command_is_sent_once_ssh_writes_that_line_itself() {
+        assert!(command_sent(
+            "debug1: Server host key: ssh-ed25519 SHA256:x\n\
+             debug1: Sending command: hmux pair apply-authorized-key\n"
+        ));
+        assert!(!command_sent(
+            "debug1: a message that quotes \"debug1: Sending command: x\"\n"
+        ));
+        // A line still being written does not count.
+        assert!(!command_sent("debug1: Sending command: hmux pair"));
     }
 
     #[test]
@@ -837,19 +899,6 @@ debug1: Sending command: hmux pair apply-authorized-key\n";
             remote_command(&["/tmp/100%/hmux", "pair"]),
             "/tmp/100%%/hmux pair"
         );
-    }
-
-    #[test]
-    fn a_key_is_not_authoritative_before_the_remote_command_starts() {
-        let log = "debug1: Server host key: ssh-ed25519 \
-                   SHA256:iyf7zP84DbFOsPg+ZVHGJ+P4mZm20wy24p1qye5pnjk\n";
-        assert_eq!(command_host_key(log).unwrap(), None);
-    }
-
-    #[test]
-    fn a_partially_appended_debug_line_waits_for_its_newline() {
-        let partial = "debug1: Server host key: ssh-ed25519 SHA256:not-finished";
-        assert_eq!(command_host_key(partial).unwrap(), None);
     }
 
     #[test]
@@ -870,3 +919,5 @@ mod deadline_tests;
 mod destination_tests;
 #[cfg(all(test, unix))]
 mod fixture;
+#[cfg(all(test, unix))]
+mod proof_tests;
