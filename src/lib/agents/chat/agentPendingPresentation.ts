@@ -19,6 +19,32 @@ export const PENDING_REQUEST_DISPLAY_STATE: Readonly<
 	question: "input",
 };
 
+/** Whether a permission request's payload says more than its card: anything
+ * but the tool the `title` names and the texts the card shows whole. */
+export function permissionSaysMore(
+	payload: unknown,
+	title: string | null | undefined,
+	texts: readonly (string | null | undefined)[],
+): boolean {
+	if (typeof payload !== "object" || payload === null) return true;
+	return Object.entries(payload).some(([field, value]) => {
+		if (field === "presentation") return false;
+		if (field === "toolName" && typeof value === "string") {
+			return !title?.includes(value);
+		}
+		return saysMore(value, texts);
+	});
+}
+
+function saysMore(
+	value: unknown,
+	texts: readonly (string | null | undefined)[],
+): boolean {
+	if (value === null || value === undefined) return false;
+	if (typeof value !== "object") return !texts.includes(String(value));
+	return Object.values(value).some((item) => saysMore(item, texts));
+}
+
 /** The provider tool whose permission request is a plan-mode exit (Claude). */
 const PLAN_APPROVAL_TOOLS = new Set(["ExitPlanMode"]);
 

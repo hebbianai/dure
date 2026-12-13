@@ -4,6 +4,7 @@
 use super::catalog::{HUB_CATALOG_VERSION, HubCatalog};
 use super::devices::DeviceRegistry;
 use super::identity::{self, DeviceToken};
+use super::pairing_codes::PairingCodes;
 use super::server::{CatalogSource, GatewayProcess, HubServer, HubServices};
 use dure_hub_protocol::hello::{self, HubRequest};
 use hmux_client::SessionDescriptor;
@@ -41,6 +42,8 @@ pub struct TestHub {
     registry: Arc<DeviceRegistry>,
     phone: DeviceToken,
     certificate: Vec<u8>,
+    /// The codes this hub redeems.
+    pub codes: Arc<PairingCodes>,
     root: tempfile::TempDir,
 }
 
@@ -52,14 +55,18 @@ impl TestHub {
         let certificate = identity::load_or_create_certificate(root.path()).unwrap();
         let registry = Arc::new(DeviceRegistry::new(root.path()));
         let phone = registry.register("test phone".into()).unwrap();
-        let services = serve(HubServices::with_gateway(
-            Arc::new(NoSessions),
-            GatewayProcess::new(
-                BOX_ID.to_string(),
-                std::path::PathBuf::new(),
-                root.path().to_path_buf(),
-            ),
-        ));
+        let codes = Arc::new(PairingCodes::default());
+        let services = serve(
+            HubServices::with_gateway(
+                Arc::new(NoSessions),
+                GatewayProcess::new(
+                    BOX_ID.to_string(),
+                    std::path::PathBuf::new(),
+                    root.path().to_path_buf(),
+                ),
+            )
+            .redeeming(Arc::clone(&codes)),
+        );
         let server = HubServer::default();
         let port = server
             .start_with_gateway(
@@ -78,8 +85,14 @@ impl TestHub {
             registry,
             phone,
             certificate: certificate.der,
+            codes,
             root,
         }
+    }
+
+    /// The hub's device list.
+    pub fn registry(&self) -> &DeviceRegistry {
+        &self.registry
     }
 
     /// The paired phone's device token.
@@ -103,7 +116,7 @@ impl TestHub {
 
     /// The labels of the devices registered now.
     pub fn devices(&self) -> Vec<String> {
-        DeviceRegistry::new(self.root.path())
+        self.registry()
             .list()
             .unwrap()
             .into_iter()
@@ -119,6 +132,14 @@ impl TestHub {
             .unwrap();
         tls.flush().unwrap();
         hello::read_ack(&mut tls).unwrap();
+        tls
+    }
+
+    /// Send `greeting` over TLS, whatever it holds. The hub's answer is unread.
+    pub fn send(&self, greeting: &[u8]) -> PhoneStream {
+        let mut tls = self.connect();
+        tls.write_all(greeting).unwrap();
+        tls.flush().unwrap();
         tls
     }
 

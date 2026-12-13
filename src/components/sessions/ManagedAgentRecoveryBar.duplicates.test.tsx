@@ -32,6 +32,7 @@ vi.mock("@/lib/sessions/managed/managedAgentFreshStart", () => ({
 }));
 
 import { AgentExitedSessionSurface } from "@/components/agents/AgentExitedSessionSurface";
+import { useManagedRecoveryRequest } from "@/components/agents/useManagedRecoveryRequest";
 
 const source = managedRehostAgentFixture(0);
 const peer = {
@@ -46,10 +47,16 @@ function Harness() {
 	const agent = useStore((state) =>
 		state.agents.find((item) => item.id === source.id),
 	);
+	const panelId = `agent:${source.id}`;
+	const recoveryRequest = useManagedRecoveryRequest(
+		panelId,
+		agent?.runtimeBinding,
+	);
 	return (
 		<AgentExitedSessionSurface
 			agentId={source.id}
-			panelId={`agent:${source.id}`}
+			panelId={panelId}
+			recoveryRequest={recoveryRequest}
 			binding={agent?.runtimeBinding}
 			activity="working"
 			authoritativeExit={false}
