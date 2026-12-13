@@ -17,9 +17,10 @@ import { createMemberReads, MEMBERS_PAGE } from "@/lib/team/client/memberReads";
 import { inTurn, MAX_RETRY_MS, type Retries, retries, spread } from "@/lib/team/client/pacing";
 import { createPeopleReads } from "@/lib/team/client/peopleReads";
 import { type AskHost, UNREACHABLE, unread } from "@/lib/team/client/reads";
-import { closedPlaces, type FoundPlaceConflict } from "@/lib/team/client/placeConflicts";
+import type { FoundPlaceConflict } from "@/lib/team/client/placeConflicts";
 import { createReadMarks, documentVisibility, type PageVisibility } from "@/lib/team/client/readMarks";
 import type { TeamClient, TeamShownMessage } from "@/lib/team/client/teamClient";
+import { createUnsentChanges } from "@/lib/team/client/unsentChanges";
 import {
 	noteChecked,
 	applyWatched,
@@ -352,7 +353,7 @@ export function createTeamClientStore(
 	const readAll = async (organization: OrganizationId): Promise<{ reached: boolean; waitMs: number }> => {
 		const first = await Promise.all([
 			readConversations(organization),
-			readUnsent(organization),
+			unsent.read(organization),
 			people.read(organization),
 			read(
 				organization,
@@ -547,26 +548,13 @@ export function createTeamClientStore(
 	};
 	/** A command's outcome, as the view takes it. Read marks go through
 	 * `markRead`, gathered. */
-	/** The person's changes the host has not answered, as the device keeps
-	 * them now. */
-	const readUnsent = async (organization: OrganizationId) => {
-		let unsent: Awaited<ReturnType<TeamClient["unsent"]>>;
-		try {
-			unsent = await client.unsent(organization);
-		} catch {
-			return;
-		}
-		if (!("refused" in unsent)) update(organization, (held) => ({ ...held, unsent }));
-	};
+	const unsent = createUnsentChanges(client, (organization) => state.workspaces.get(organization), update);
 	const send = async (
 		organization: OrganizationId,
 		change: Exclude<TeamCommand, { do: "mark_read" }>,
 	): Promise<TeamOutcome<{ conversation?: ConversationId; notDelivered?: readonly TeamNotDelivered[] }>> => {
 		const reply = await command(organization, change);
-		// A change not taken may be kept to send again, and one taken may
-		// have settled one kept: what is kept is read again.
-		if (reply === undefined || "refused" in reply || state.workspaces.get(organization)?.unsent.length)
-			void readUnsent(organization);
+		await unsent.after(organization, change, reply);
 		return outcomeOf(reply);
 	};
 	/** A take-down's outcome, as the view takes it. */
@@ -631,7 +619,13 @@ export function createTeamClientStore(
 			// Stopped, or started again, while the list was on its way.
 			if (mine !== generation) return;
 			set({
-				workspaces: new Map(joined.map((workspace) => [workspace.id, emptyWorkspace(workspace)])),
+				workspaces: new Map(
+					joined.map((workspace) => {
+						// Everything is read anew but what nothing else keeps.
+						const refused = state.workspaces.get(workspace.id)?.refused ?? [];
+						return [workspace.id, { ...emptyWorkspace(workspace), refused }];
+					}),
+				),
 				read: true,
 			});
 			for (const workspace of joined) watch(workspace.id, mine);
@@ -753,49 +747,10 @@ export function createTeamClientStore(
 			update(organization, (held) => withWritingAnyway(held, conversation));
 		},
 
-		/** Whether a deletion of the person's message `message` would send an
-		 * edit kept for it first, into a conversation that is closed: asked of
-		 * the device, since another window may have made it. */
-		async sendsKeptEdit(organization: OrganizationId, conversation: ConversationId, message: string) {
-			const closed = () => {
-				const held = state.workspaces.get(organization);
-				return !!held && closedPlaces(held.placeConflicts, held.listed).includes(conversation);
-			};
-			if (!closed()) return false;
-			await readUnsent(organization);
-			const unsent = state.workspaces.get(organization)?.unsent ?? [];
-			return closed() && unsent.some((kept) => kept.change === "edit" && kept.message === message);
-		},
-
-		/** Sends the change kept for the person's message `message` again. */
-		async tryAgain(organization: OrganizationId, message: string): Promise<TeamOutcome> {
-			let reply: Awaited<ReturnType<TeamClient["tryAgain"]>>;
-			try {
-				reply = await client.tryAgain(organization, message);
-			} catch {
-				reply = UNREACHABLE;
-			}
-			await readUnsent(organization);
-			return reply !== null && "refused" in reply ? { taken: false, notice: reply.refused } : { taken: true };
-		},
-		/** Sends every kept change again, in order, until one gets no answer:
-		 * the ones left say how many. Those of a closed conversation stay
-		 * until the person writes there anyway. */
-		async tryAllAgain(organization: OrganizationId): Promise<TeamOutcome> {
-			const held = state.workspaces.get(organization);
-			let again: Awaited<ReturnType<TeamClient["tryAllAgain"]>>;
-			try {
-				again = await client.tryAllAgain(organization, held ? closedPlaces(held.placeConflicts, held.listed) : []);
-			} catch {
-				again = UNREACHABLE;
-			}
-			await readUnsent(organization);
-			// A result counts its refusals too: an answer is what has `answered`.
-			if (!("answered" in again)) return { taken: false, notice: again.refused };
-			return again.unsent > 0
-				? { taken: false, notice: { reason: "not_sent", count: again.unsent } }
-				: { taken: true };
-		},
+		sendsKeptEdit: unsent.sendsKeptEdit,
+		tryAgain: unsent.tryAgain,
+		tryAllAgain: unsent.tryAllAgain,
+		closeRefused: unsent.close,
 		/** A conversation both the person and `principal` read, for opening
 		 * a direct conversation (`open_dm` names one): among the members
 		 * already read, then the first page of each other channel's, then

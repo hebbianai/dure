@@ -92,6 +92,13 @@ pub struct HubCatalogEntry {
     /// turn to a desktop whose answer would only be `not_idle`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub prompt_while_working: bool,
+    /// This desktop answers `AgentPromptV2` for this session: a prompt may
+    /// carry pictures, which the desktop saves where the session's program
+    /// reads them (#1749). Its own flag, so a phone never sends pictures to a
+    /// desktop that predates it, which would close without a word, and offers
+    /// no way to attach one there.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub prompt_images: bool,
     /// What the Host recorded when this session's provider exited on its
     /// own, copied from the session descriptor in `entry_from`. It is an
     /// Hmux fact, so it reaches the phone whether or not the desktop's
@@ -681,13 +688,14 @@ mod tests {
     #[test]
     fn the_request_flags_are_optional_both_ways() {
         type Flag = fn(&mut HubCatalogEntry) -> &mut bool;
-        let flags: [(&str, Flag); 4] = [
+        let flags: [(&str, Flag); 5] = [
             ("background_work", |entry| &mut entry.background_work),
             ("approval_answer", |entry| &mut entry.approval_answer),
             ("conversation_watch", |entry| &mut entry.conversation_watch),
             ("prompt_while_working", |entry| {
                 &mut entry.prompt_while_working
             }),
+            ("prompt_images", |entry| &mut entry.prompt_images),
         ];
         for (name, flag) in flags {
             let mut served = catalog();
@@ -999,6 +1007,7 @@ mod tests {
             approval_answer: false,
             conversation_watch: false,
             prompt_while_working: false,
+            prompt_images: false,
             failure: None,
             box_id: "box-1".to_string(),
             box_label: "노트북".to_string(),

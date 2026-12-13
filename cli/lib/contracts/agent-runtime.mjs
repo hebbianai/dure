@@ -202,6 +202,20 @@ export function agentRuntimeChatBinding(value) {
     : undefined;
 }
 
+/** A stable Terminal selection names the Hmux Session its provider runs in,
+ * and that Session's workspace. Selection is not liveness: the Session may
+ * have exited since, which a lookup of that Session says. */
+export function agentRuntimeTerminalSession(value) {
+  const authority = value?.receipt?.authority;
+  const source = authority?.authority;
+  return record(value) && value.schemaVersion === 1 && value.state === "stable" &&
+    record(authority) && authority.interactionProfile === "native_cli" && record(source) &&
+    record(source.binding) && source.binding.agentId === value.receipt.agentId &&
+    isDureDomainIdV1(source.binding.sessionId) && isDureDomainIdV1(source.runtimeWorkspaceId)
+    ? { sessionId: source.binding.sessionId, workspaceId: source.runtimeWorkspaceId }
+    : undefined;
+}
+
 /** Whether two provider runtime fences name the same launch. A recover
  * receipt whose fence differs from the one it was asked about relaunched
  * the provider; the same fence means nothing was started. */

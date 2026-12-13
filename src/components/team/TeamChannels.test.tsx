@@ -139,6 +139,7 @@ function actions(): TeamChannelsActions {
 		resetMemory: vi.fn(async () => TAKEN),
 		tryAgain: vi.fn(async () => TAKEN),
 		tryAllAgain: vi.fn(async () => TAKEN),
+		closeRefused: vi.fn(),
 		showMoreMembers: vi.fn(async () => TAKEN),
 		writeAnyway: vi.fn(),
 		takeDown: vi.fn(async () => TAKEN),
@@ -307,6 +308,28 @@ describe("TeamComposer", () => {
 			fireEvent.click(screen.getByRole("button", { name: t("team.unsent.tryAllAgain") }));
 		});
 		expect(given.tryAllAgain).toHaveBeenCalledWith("o");
+		expect(screen.queryByRole("status")).toBeNull();
+	});
+
+	it("after a try of them all says only what is true of this draft, which was never kept", async () => {
+		for (const [left, says] of [[256, true], [12, false]] as const) {
+			const given = actions();
+			given.post = vi.fn(async () => ({ taken: false as const, notice: { reason: "too_many_unsent", count: 256 } }));
+			given.tryAllAgain = vi.fn(async () => ({ taken: false as const, notice: { reason: "not_sent", count: left } }));
+			withSource(<TeamComposer conversation={C} granted={ALL} placeholder="Message #design" />, given);
+			const input = screen.getByRole("textbox", { name: "Message #design" }) as HTMLTextAreaElement;
+			fireEvent.change(input, { target: { value: "one more" } });
+			await act(async () => {
+				fireEvent.keyDown(input, { key: "Enter" });
+			});
+			await act(async () => {
+				fireEvent.click(screen.getByRole("button", { name: t("team.unsent.tryAllAgain") }));
+			});
+			expect(screen.queryByText(t("team.notice.notSent"))).toBeNull();
+			expect(!!screen.queryByText(t("team.notice.tooManyUnsent", { count: 256 })), String(left)).toBe(says);
+			expect(input.value).toBe("one more");
+			cleanup();
+		}
 	});
 
 	it("says the conversation is read-only when writing is not granted", () => {

@@ -158,6 +158,18 @@ dure schedule runs daily-review
 
 SSH 执行使用 `--backend` 指定已配置的后端 ID。选定后端解析项目路径，并需要自己的提供商配置。显式权限覆盖选项见 `dure run --help`，请按任务选择。
 
+## 跟踪远程后端上的智能体
+
+用 `dure run --backend <ID>` 启动的 Run 不会把启动它的智能体记录为父级，因此子级结果消息和 `dure wait --children` 都不会跟踪它。请在你的计算机上按智能体 ID 跟踪：
+
+```sh
+dure wait <agent-id> --backend <ID>             # 它下一个完成的回合
+dure runs response <agent-id> --backend <ID>    # 它最后一次回答的全文
+dure transcript <agent-id> --backend <ID>       # 聊天智能体的对话
+```
+
+应用列出它之后，就可以用 `dure send` 发送给它。反方向暂时不行：远程后端上的 `dure send` 只能送达该后端自己的智能体，所以那里的智能体无法主动联系你计算机上的智能体。请让它把你需要的内容写进回答里。
+
 ## 更新后端
 
 当后端运行的 Dure 版本比你所用的 CLI 旧时，`dure ls` 和 `dure doctor` 会提示并列出两个版本。后端在它自己的主机上更新；在此之前，无论使用它的计算机是什么版本，它都按旧版本运行。
