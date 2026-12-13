@@ -1,9 +1,9 @@
 //! Where a Message the backend writes reaches the Agent or Session that
 //! started a Run. A terminal Session receives one durable Message through the
 //! same path as `dure send --track` and is woken to read it. A Chat Agent
-//! receives it as input in its conversation, headed as Dure's notice
-//! ([`notice_input`]): a running turn takes it at the provider's next step,
-//! and otherwise it starts the next turn. A running turn is never interrupted.
+//! receives the text as input in its conversation: a running turn takes it at
+//! the provider's next step, and otherwise it starts the next turn. A running
+//! turn is never interrupted.
 //!
 //! Each Message carries IDs its sender derives from what it reports, which
 //! are also its idempotency keys: a restarted control plane that sends the
@@ -92,7 +92,7 @@ impl AgentInbox {
     }
 
     /// Sends one Message: `title` and `markdown` to a Session's inbox, or
-    /// both as one notice into a conversation.
+    /// `markdown` alone as a conversation's input.
     pub(crate) async fn deliver(
         self,
         state: &ServiceState,
@@ -105,8 +105,7 @@ impl AgentInbox {
                 open_message(state, session, ids.interaction_id, title, markdown).await
             }
             Self::Conversation(binding) => {
-                let input = notice_input(&title, &markdown);
-                deliver_input(state, &binding, ids.input_id, input).await
+                deliver_input(state, &binding, ids.input_id, markdown).await
             }
         }
     }
@@ -196,23 +195,7 @@ async fn open_message(
     }
 }
 
-/// A Message as input to a conversation: one header line that says Dure
-/// wrote it and gives its title, `[dure · TITLE]`, then a blank line and
-/// the Message. The title is made one line. A client shows such input as
-/// Dure's notice rather than the person's message; the header is no proof of
-/// who wrote it. The reader is `src/lib/agents/dureNotice.ts`, and both
-/// follow `testdata/dure-notice-v1.json`.
-fn notice_input(title: &str, markdown: &str) -> String {
-    let title = title
-        .split(|c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
-        .filter(|part| !part.trim().is_empty())
-        .map(str::trim)
-        .collect::<Vec<_>>()
-        .join(" ");
-    format!("[dure · {title}]\n\n{markdown}")
-}
-
-/// Gives the conversation one notice, which its agent hears at its next
+/// Gives the conversation's agent one Message, which it hears at its next
 /// step ([`crate::agent_conversation_api::AgentConversationApi::deliver_input`]).
 async fn deliver_input(
     state: &ServiceState,
@@ -249,28 +232,4 @@ fn already_opened(error: &BackendDispatchError) -> bool {
                 .as_ref()
                 .and_then(|details| details.get("reasonCode"))
                 .is_some_and(|code| code == "interaction_id_exists"))
-}
-
-#[cfg(test)]
-mod tests {
-    use serde_json::Value;
-
-    /// The desktop reads the header with the same table
-    /// (`src/lib/agents/dureNotice.test.ts`).
-    #[test]
-    fn a_notice_is_headed_as_the_shared_table_says() {
-        let vectors: Value =
-            serde_json::from_str(include_str!("../testdata/dure-notice-v1.json")).unwrap();
-        assert_eq!(vectors["schemaVersion"], 1);
-        let notices = vectors["notices"].as_array().unwrap();
-        assert!(!notices.is_empty());
-        for notice in notices {
-            let text = |key: &str| notice[key].as_str().unwrap();
-            assert_eq!(
-                super::notice_input(text("title"), text("markdown")),
-                text("input"),
-                "{notice}"
-            );
-        }
-    }
 }

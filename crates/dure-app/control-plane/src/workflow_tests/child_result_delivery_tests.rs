@@ -1055,8 +1055,7 @@ async fn a_busy_chat_parent_hears_each_child_outcome_once_at_its_next_step() {
 
     // A finished turn reaches the running turn, which the provider takes up
     // at its next step: it does not wait in the queue for the turn to end.
-    // It is Dure's notice, not the person's message. No terminal inbox is
-    // involved.
+    // No terminal inbox is involved.
     report_child(
         &state,
         &busy.authority,
@@ -1071,9 +1070,11 @@ async fn a_busy_chat_parent_hears_each_child_outcome_once_at_its_next_step() {
     let finished = busy.input_id(format!("turn_completed:{epoch}:1"));
     let steers = busy.provider.steered();
     assert_eq!(steers.len(), 1);
-    assert!(steers[0].starts_with(
-        "[dure · fix-12 finished a turn]\n\nYour child Run **fix-12** finished a turn and is waiting for more work.\n"
-    ));
+    assert!(
+        steers[0].starts_with(
+            "Your child Run **fix-12** finished a turn and is waiting for more work.\n"
+        )
+    );
     assert!(steers[0].contains(busy.child.operation_id.as_str()));
     assert!(steers[0].contains("`dure send fix-12 <text>`"));
     assert_eq!(
@@ -1116,9 +1117,7 @@ async fn a_busy_chat_parent_hears_each_child_outcome_once_at_its_next_step() {
         .unwrap();
     let steers = busy.provider.steered();
     assert_eq!(steers.len(), 2);
-    assert!(steers[1].starts_with(
-        "[dure · fix-12 needs approval]\n\nYour child Run **fix-12** is waiting for an approval."
-    ));
+    assert!(steers[1].starts_with("Your child Run **fix-12** is waiting for an approval."));
 
     // With no turn running, the next outcome starts the coordinator's next
     // turn through its queue.
@@ -1144,7 +1143,7 @@ async fn a_busy_chat_parent_hears_each_child_outcome_once_at_its_next_step() {
         .unwrap();
     let inputs = busy.provider.inputs();
     assert_eq!(inputs.len(), 1);
-    assert!(inputs[0].starts_with("[dure · fix-12 finished a turn]\n\n"));
+    assert!(inputs[0].starts_with("Your child Run **fix-12** finished a turn"));
     assert_eq!(
         held(&state, &conversation, &next).await,
         Some(Held::Queued(AgentQueuedTurnStateV1::Dispatched))
@@ -1221,7 +1220,7 @@ async fn a_chat_parent_whose_provider_takes_no_input_mid_turn_gets_the_outcome_a
     assert!(
         queue[0]
             .preview
-            .starts_with("[dure · fix-12 finished a turn]")
+            .starts_with("Your child Run **fix-12** finished a turn")
     );
 
     // The running turn is not interrupted: the queue holds the result until
@@ -1236,7 +1235,7 @@ async fn a_chat_parent_whose_provider_takes_no_input_mid_turn_gets_the_outcome_a
         .unwrap();
     let inputs = busy.provider.inputs();
     assert_eq!(inputs.len(), 1);
-    assert!(inputs[0].starts_with("[dure · fix-12 finished a turn]\n\nYour child Run **fix-12**"));
+    assert!(inputs[0].starts_with("Your child Run **fix-12** finished a turn"));
     let rows = message_rows(&state, &conversation, &finished).await;
     assert_eq!(rows.len(), 1);
     assert_ne!(rows[0].0.as_deref(), Some("child-turn"));

@@ -517,38 +517,6 @@ describe("native conversation timeline", () => {
 		]);
 	});
 
-	it("shows Dure's notice from the agent's Chat days as its own row, not as the person's message", () => {
-		const page = nativeAgentChatPage({
-			source,
-			transcript: transcript([
-				{ role: "user", text: "Start" },
-				{
-					role: "user",
-					text: "[dure · work-6 finished a turn]\n\nYour child Run **work-6** finished a turn.",
-				},
-				{ role: "agent", text: "Reviewing it." },
-			]),
-			terminalEpoch: "epoch-1",
-			working: false,
-		});
-		expect(
-			page.rows.flatMap(({ item }) =>
-				item.body.type === "dure_notice" ? [item.body] : [],
-			),
-		).toEqual([
-			{
-				type: "dure_notice",
-				title: "work-6 finished a turn",
-				markdown: "Your child Run **work-6** finished a turn.",
-			},
-		]);
-		expect(
-			page.rows.filter(
-				({ item }) => item.body.type === "message" && item.body.role === "user",
-			),
-		).toHaveLength(1);
-	});
-
 	it("refuses a transcript for another conversation or provider", () => {
 		for (const mismatched of [
 			transcript([], { conversationId: "conversation-two" }),

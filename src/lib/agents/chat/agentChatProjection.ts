@@ -161,10 +161,8 @@ export interface AgentChatTranscriptTailFacts {
 		clientMessageId: string;
 		toolKey: string;
 	} | null;
-	/** When the newest input the agent was given landed (the person's
-	 * message, Dure's notice or a goal continuation) — the live turn's
-	 * elapsed-time base, same durable timestamp workedMs uses after
-	 * completion. */
+	/** When the newest user message landed — the live turn's elapsed-time
+	 * base, same durable timestamp workedMs uses after completion. */
 	lastUserAtMs: number | null;
 }
 
@@ -190,13 +188,8 @@ export function transcriptTailFacts(
 		const rows = block.kind === "turn" ? block.rows : [block.row];
 		for (const row of rows) {
 			const { body } = row.timeline.item;
-			const personSaid = body.type === "message" && body.role === "user";
-			if (personSaid) lastUserKey = row.key;
-			if (
-				personSaid ||
-				body.type === "dure_notice" ||
-				body.type === "goal_continuation"
-			) {
+			if (body.type === "message" && body.role === "user") {
+				lastUserKey = row.key;
 				// A provider transcript records no time (0): nothing to count.
 				lastUserAtMs = row.timeline.item.createdAtMs || null;
 			}
@@ -410,7 +403,6 @@ function isTurnContent(row: AgentTimelineRowV1): boolean {
 		case "message":
 		case "goal_continuation":
 		case "inbox_wake":
-		case "dure_notice":
 		case "pending_answer":
 		case "reasoning":
 		case "tool":

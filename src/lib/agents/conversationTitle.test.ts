@@ -62,19 +62,15 @@ describe("withReadableTurns", () => {
 		});
 	});
 
-	it("leaves out a message that says nothing to a person or that Dure wrote, and only that", () => {
+	it("leaves out a message that says nothing to a person, and only that", () => {
 		const said = { role: "user" as const, text: "Check the links." };
 		const finished = {
 			role: "user" as const,
 			text: "<task-notification>\n<task-id>a1</task-id>\n</task-notification>",
 		};
-		const notice = {
-			role: "user" as const,
-			text: "[dure · work-6 finished a turn]\n\nYour child Run **work-6** finished a turn.",
-		};
-		expect(
-			withReadableTurns([{ recentTurns: [said, finished, notice] }]),
-		).toEqual([{ recentTurns: [said] }]);
+		expect(withReadableTurns([{ recentTurns: [said, finished] }])).toEqual([
+			{ recentTurns: [said] },
+		]);
 		const none: { id: string; recentTurns?: (typeof said)[] } = { id: "two" };
 		expect(withReadableTurns([none])).toEqual([none]);
 	});

@@ -4,7 +4,6 @@ import {
 	isShownImageFile,
 	withoutImageTokens,
 } from "@/lib/agents/chat/imagePresentation";
-import { splitDureNotice } from "@/lib/agents/dureNotice";
 import { splitDureSendHeader } from "@/lib/agents/dureSendHeader";
 import { t } from "@/lib/i18n";
 import { sanitizeSessionTitle } from "@/lib/sessions/sessionTitle";
@@ -21,10 +20,8 @@ const MAX_LINE_LENGTH = 200;
  * tokens). A line has no image record to check a token against, and Claude
  * Code writes one only for an image it attached, so every token leaves. A
  * prompt that was only images says how many; one of only other files names
- * them. Dure's notice, such as a child Run's result, is its title. */
+ * them. */
 export function promptWords(prompt: string): string {
-	const notice = splitDureNotice(prompt);
-	if (notice) return notice.title;
 	const { body, attachments } = splitPromptAttachments(
 		splitDureSendHeader(prompt)?.body ?? prompt,
 	);
@@ -55,14 +52,12 @@ export type LastPrompt =
 	| { readonly kind: "line"; readonly line: string }
 	| { readonly kind: "inbox_wake"; readonly wake: InboxWakeOriginV1 };
 
-/** The newest of `prompts`, oldest first, that says something. Dure's
- * notice is no prompt anybody gave. */
+/** The newest of `prompts`, oldest first, that says something. */
 export function lastPrompt(
 	prompts: ProviderConversationTranscriptV1["entries"],
 ): LastPrompt | undefined {
 	for (const { text, origin } of [...prompts].reverse()) {
 		if (origin) return { kind: origin.kind, wake: origin };
-		if (splitDureNotice(text)) continue;
 		const line = promptLine(text);
 		if (line) return { kind: "line", line };
 	}

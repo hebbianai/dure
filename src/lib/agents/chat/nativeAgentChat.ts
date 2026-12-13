@@ -5,7 +5,6 @@ import type {
 	AgentTimelineRowV1,
 } from "@/lib/agents/chat/agentConversationContract";
 import { transcriptMessageImages } from "@/lib/agents/chat/messageImages";
-import { dureNoticeRow } from "@/lib/agents/dureNotice";
 import { isCanonicalDecimalString } from "@/lib/decimalString";
 import { t } from "@/lib/i18n";
 import type {
@@ -646,9 +645,8 @@ function joinedTranscriptReads(
 	};
 }
 
-/** What one message of a provider transcript shows as: Dure's inbox wake and
- * its notices (given while the agent ran in Chat) are their own kinds of
- * row, never the person's message. */
+/** What one message of a provider transcript shows as: Dure's inbox wake is
+ * its own kind of row, never the person's message. */
 function messageBody(
 	source: ProviderTranscriptSource,
 	entry: Extract<AgentTranscriptEntryV1, { kind: "message" }>,
@@ -662,8 +660,6 @@ function messageBody(
 			messages: entry.origin.messages,
 		};
 	}
-	const notice = dureNoticeRow(entry.role, entry.text);
-	if (notice) return notice;
 	const images = readHere
 		? transcriptMessageImages(source, entry.attachments)
 		: [];

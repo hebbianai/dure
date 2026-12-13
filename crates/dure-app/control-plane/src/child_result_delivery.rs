@@ -2,9 +2,9 @@
 //! finishes a turn and waits, needs input or approval, exits or is stopped,
 //! its parent hears once. A terminal parent's exact Session receives one
 //! durable Message through the same path as `dure send --track`, and is woken
-//! to read it. A Chat parent receives the same text as Dure's notice in its
-//! conversation: a running turn takes it at the provider's next step, and
-//! otherwise it starts the parent's next turn ([`crate::agent_inbox`]).
+//! to read it. A Chat parent receives the same text in its conversation: a
+//! running turn takes it at the provider's next step, and otherwise it starts
+//! the parent's next turn ([`crate::agent_inbox`]).
 //!
 //! The parent link is the Run's recorded request: the exact Session that
 //! started it, or the Agent, which is reached on the runtime it runs on now.

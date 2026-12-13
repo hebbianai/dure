@@ -568,36 +568,6 @@ describe("ChatComposer queueing", () => {
 			"park me",
 		);
 	});
-
-	it("shows Dure's queued notice by its title, to dismiss but never to edit", async () => {
-		const value = session("claude");
-		value.activeTurn = { turnId: "turn-1", clientMessageId: "message-1" };
-		value.queuedMessages = [
-			{
-				clientMessageId: "child-result-1",
-				sequence: 1,
-				preview:
-					"[dure · work-6 finished a turn]\n\nYour child Run **work-6** finished a turn.",
-			},
-			{ clientMessageId: "queue-2", sequence: 2, preview: "park me" },
-		];
-		const { container } = render(
-			<ChatComposer session={value} disabled={false} />,
-		);
-		const notice = container.querySelector("[data-dure-notice]");
-		expect(notice?.textContent).toContain("work-6 finished a turn");
-		expect(screen.queryByText(/\*\*work-6\*\*/)).toBeNull();
-		expect(
-			screen.getAllByRole("button", { name: t("agents.chat.queuedEdit") }),
-		).toHaveLength(1);
-		const [dismiss] = screen.getAllByRole("button", {
-			name: t("agents.chat.queuedRemove"),
-		});
-		await act(async () => {
-			fireEvent.click(dismiss!);
-		});
-		expect(value.dequeueMessage).toHaveBeenCalledWith("child-result-1");
-	});
 });
 
 describe("ChatComposer uncertain send recovery", () => {

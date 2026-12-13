@@ -279,7 +279,6 @@ export const agents: Record<string, string> = {
 	"agents.chat.answer.allowed": "요청 허용됨",
 	"agents.chat.answer.declined": "요청 거절됨",
 	"agents.chat.goal.continuing": "목표 이어서 진행",
-	"agents.chat.notice.label": "Dure 알림",
 	"agents.chat.inbox.label": "수신함",
 	"agents.chat.inbox.message": "수신함 메시지",
 	"agents.chat.inbox.digest": "수신함 · 메시지 {n}개",

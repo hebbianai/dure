@@ -13,10 +13,7 @@ import { TranscriptContents } from "@/components/agents/chat/AgentChatTimelineRo
 import { WorkspaceRuntimeProvider } from "@/components/workspace/WorkspaceRuntimeContext";
 import { buildPromptWithAttachments } from "@/lib/agents/attachmentPrompt";
 import { projectAgentChatTranscript } from "@/lib/agents/chat/agentChatProjection";
-import type {
-	AgentTimelinePageV1,
-	AgentTimelineRowV1,
-} from "@/lib/agents/chat/agentConversationContract";
+import type { AgentTimelinePageV1 } from "@/lib/agents/chat/agentConversationContract";
 import { opaqueJsonText } from "@/lib/agents/chat/chatFormat";
 import { t } from "@/lib/i18n";
 import { TerminalPresentationRoleStore } from "@/lib/terminal/presentation/terminalPresentationRoleStore";
@@ -883,60 +880,6 @@ describe("TranscriptContents", () => {
 		expect(view.queryByText(/\[dure send/)).toBeNull();
 		const typed = view.getByText("approve the spend");
 		expect(typed.closest("article")?.querySelector("[data-dure-send]")).toBeNull();
-	});
-
-	it("shows Dure's notice as its own line that opens onto its words, never as the person's message", () => {
-		const source = page();
-		const row = (
-			itemId: string,
-			body: AgentTimelineRowV1["item"]["body"],
-			sequence: number,
-		) => ({
-			cursor: { epoch: "timeline-1", sequence },
-			item: {
-				itemId,
-				turnId: "turn-1",
-				clientMessageId: null,
-				providerMessageId: null,
-				body,
-				createdAtMs: sequence,
-			},
-		});
-		source.rows = [
-			row("typed", { type: "message", role: "user", markdown: "Fix #12 with a worker" }, 1),
-			row(
-				"notice",
-				{
-					type: "dure_notice",
-					title: "work-6 finished a turn",
-					markdown: "Your child Run **work-6** finished a turn.",
-				},
-				2,
-			),
-		];
-		const view = render(
-			<TranscriptContents
-				page={source}
-				loadingOlder={false}
-				onLoadOlder={async () => {}}
-			/>,
-		);
-		const notice = view.container.querySelector("[data-dure-notice]");
-		expect(notice?.closest("article")).toBeNull();
-		expect(notice?.textContent).toContain("work-6 finished a turn");
-		expect(notice?.textContent).toContain(t("agents.chat.notice.label"));
-		expect(view.queryByText(/\*\*work-6\*\*/)).toBeNull();
-		// jsdom opens a disclosure without telling it. Its markdown is
-		// rendered once opened.
-		const details = notice?.querySelector("details");
-		act(() => {
-			details!.open = true;
-			fireEvent(details!, new Event("toggle"));
-		});
-		expect(mocks.renderMarkdown).toHaveBeenCalledWith(
-			"Your child Run **work-6** finished a turn.",
-		);
-		expect(view.getByText("Fix #12 with a worker").closest("article")).toBeTruthy();
 	});
 
 	it("releases attachment data with the mounted transcript", async () => {

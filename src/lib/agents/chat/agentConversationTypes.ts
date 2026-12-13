@@ -106,14 +106,6 @@ export type AgentTimelineItemBodyV1 =
 			messages: number;
 	  }
 	| {
-			/** Dure's own notice to the agent, such as a child Run's result. The
-			 * client holds it: it is read from the user message that carried it
-			 * (`splitDureNotice`). */
-			type: "dure_notice";
-			title: string;
-			markdown: string;
-	  }
-	| {
 			type: "queued_input";
 			state: AgentQueuedTurnStateV1;
 			/** The queued text, where the client holds it: a terminal agent's
