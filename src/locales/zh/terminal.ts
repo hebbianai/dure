@@ -42,6 +42,7 @@ export const terminal: Record<string, string> = {
 	"terminal.retiredPane.body": "legacy PTY 运行时已被 hmux 会话取代，此会话无法再连接。请关闭此 pane 并打开新的终端。",
 	"terminal.commandPane.openFailed": "无法打开命令 pane：{detail}",
 	"terminal.chrome.kill": "终止",
+	"terminal.largeView.open": "在大窗口中打开",
 	"terminal.largeView.bringToFront": "将大窗口移到前面",
 	"terminal.largeView.openNotice": "已在大窗口中打开",
 	"terminal.bell.rang": "终端响铃",

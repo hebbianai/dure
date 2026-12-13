@@ -49,9 +49,10 @@ pub struct ObserverAgentRuntimeState {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub background_work: bool,
     /// What the pending approval asks, when its provider reported it. Only
-    /// beside `approval_required`; omitted otherwise and by older Hosts.
+    /// beside `approval_required`; omitted otherwise and by older Hosts. Boxed:
+    /// few records carry one, and every stream record is this size.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub approval_request: Option<ObserverApprovalRequest>,
+    pub approval_request: Option<Box<ObserverApprovalRequest>>,
     /// How many agent prompts, such as inbox messages, the person's unsent
     /// input holds back, and since when. Omitted while it holds none and by
     /// older Hosts.
@@ -211,14 +212,14 @@ pub(crate) fn project_agent_runtime_state(
         turn_completed_count: state.turn_completed_count,
         program_status: state.program_status,
         background_work: state.background_work,
-        approval_request: state
-            .approval_request
-            .map(|request| ObserverApprovalRequest {
+        approval_request: state.approval_request.map(|request| {
+            Box::new(ObserverApprovalRequest {
                 tool_name: request.tool_name,
                 summary: request.summary,
                 choices: request.choices,
-            dialog_name: request.dialog_name,
-            }),
+                dialog_name: request.dialog_name,
+            })
+        }),
         held_prompts: state.held_prompts.map(|held| ObserverHeldPrompts {
             count: held.count,
             since_unix_ms: held.since_unix_ms,

@@ -11,6 +11,7 @@
 use crate::credential::{Credential, EXPORTER_LABEL, SessionFacts};
 use crate::frames::Frame;
 use crate::line::{End, Line};
+use crate::socket::Socket;
 use dure_hub_client::HubAddress;
 use dure_hub_protocol::fingerprint;
 use dure_hub_protocol::frame::{self, MAX_HELLO_BYTES};
@@ -78,7 +79,7 @@ impl Device {
         let socket = dial_relay(&self.address.relay_endpoint, &self.address.server_id, wait)?;
         let connection = ClientConnection::new(self.tls(), placeholder_name())
             .map_err(|error| Ending::Unreachable(error.to_string()))?;
-        let mut tls = StreamOwned::new(connection, socket);
+        let mut tls = StreamOwned::new(connection, Socket(socket));
         while tls.conn.is_handshaking() {
             if let Err(error) = tls.conn.complete_io(&mut tls.sock) {
                 return Err(if error.kind() == io::ErrorKind::InvalidData {
