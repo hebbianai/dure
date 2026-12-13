@@ -26,3 +26,52 @@ describe("Button glass variant", () => {
     expect(css).toMatch(/:root\s*\{[\s\S]*?--glass-tray:\s*#ffffff;/);
   });
 });
+
+describe("Button wrap", () => {
+  afterEach(cleanup);
+
+  it.each(["xs", "sm", "default", "lg"] as const)(
+    "lets a %s label wrap and is at least as high as the size",
+    (size) => {
+      render(
+        <>
+          <Button size={size}>Plain</Button>
+          <Button size={size} wrap>
+            Wrapping
+          </Button>
+        </>,
+      );
+      const [plain, wrapping] = screen
+        .getAllByRole("button")
+        .map((button) => button.className.split(" "));
+      const height = plain.find((name) => /^h-\d/.test(name));
+
+      expect(plain).toContain("whitespace-nowrap");
+      expect(wrapping).not.toContain("whitespace-nowrap");
+      expect(wrapping).toEqual(
+        expect.arrayContaining([
+          "whitespace-normal",
+          "wrap-anywhere",
+          "max-w-full",
+          "shrink",
+        ]),
+      );
+      expect(wrapping).not.toContain(height);
+      expect(wrapping).toContain(`min-${height}`);
+    },
+  );
+
+  it("gives the label the room of its icon where the place is narrowest", () => {
+    render(
+      <div className="@container">
+        <Button wrap>
+          <svg aria-hidden="true" />
+          Wrapping
+        </Button>
+      </div>,
+    );
+    expect(screen.getByRole("button").className.split(" ")).toContain(
+      "@max-[120px]:[&>svg]:hidden",
+    );
+  });
+});

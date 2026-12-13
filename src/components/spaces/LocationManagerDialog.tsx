@@ -417,6 +417,7 @@ export function LocationManagerDialog({
 						setRemoteHostId(null);
 						onOpenChange(true);
 					}}
+					onLeave={() => setRemoteHostId(null)}
 				/>
 			)}
 		</>

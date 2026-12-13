@@ -438,7 +438,7 @@ describe("session row", () => {
       noActions,
     );
 
-    expect(screen.querySelector(".session-row__mono")?.textContent).toBe(
+    expect(screen.querySelector(".session-row__text--mono")?.textContent).toBe(
       "worktree/card-tokens",
     );
   });

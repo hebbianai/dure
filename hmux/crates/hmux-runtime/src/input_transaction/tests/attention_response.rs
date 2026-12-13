@@ -55,6 +55,7 @@ fn awaiting_approval() -> (SessionHost, String) {
                     tool_name: "Bash".into(),
                     summary: "cargo test".into(),
                     choices: vec![AgentApprovalChoice::Approve, AgentApprovalChoice::Deny],
+                    whole: true,
                     dialog: Some(AgentApprovalDialog {
                         name: "approve Bash: cargo test".into(),
                         drawing: Some(Box::new(AgentApprovalDialogDrawing {

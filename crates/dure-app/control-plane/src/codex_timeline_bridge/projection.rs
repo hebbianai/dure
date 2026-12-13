@@ -409,20 +409,12 @@ pub(super) fn codex_error_reason(error: &Value) -> Option<AgentTurnFailureReason
         }),
         // Transport variants ({httpConnectionFailed: {httpStatusCode}}, ...)
         // only classify through the upstream HTTP status they forward.
-        Value::Object(info) => Some(
-            match info
-                .values()
+        Value::Object(info) => Some(AgentTurnFailureReasonV1::from_http_status(
+            info.values()
                 .next()
                 .and_then(|detail| detail.get("httpStatusCode"))
-                .and_then(Value::as_u64)
-            {
-                // Only 401 says the sign-in is gone. A 403 can be a policy,
-                // plan or region refusal that signing in again cannot fix.
-                Some(401) => AgentTurnFailureReasonV1::AuthenticationFailed,
-                Some(429) => AgentTurnFailureReasonV1::RateLimit,
-                _ => AgentTurnFailureReasonV1::ProviderError,
-            },
-        ),
+                .and_then(Value::as_u64),
+        )),
         _ => None,
     }
 }

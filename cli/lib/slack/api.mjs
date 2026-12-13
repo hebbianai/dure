@@ -1,5 +1,8 @@
 import { setTimeout as delay } from "node:timers/promises";
 
+/** The longest `text` that Slack takes when a message is updated. */
+const MAX_TEXT = 4000;
+
 const QUERY_METHODS = new Set(["conversations.history", "conversations.replies", "files.info", "files.getUploadURLExternal"]);
 
 export class SlackApi {
@@ -61,7 +64,10 @@ export class SlackApi {
         if (wait > 0) await delay(wait, undefined, { signal: this.signal });
       }
       const escaped = text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
-      const common = { channel: thread.channelId, text: escaped, parse: "none",
+      // The blocks show the message. This is what a notification says of it.
+      const summary = escaped.length <= MAX_TEXT ? escaped :
+        `${escaped.slice(0, MAX_TEXT - 1).replace(/(?:&[a-z]*|[\ud800-\udbff])$/, "")}…`;
+      const common = { channel: thread.channelId, text: summary, parse: "none",
         // Markdown blocks own Markdown parsing, including tables and code.
         // Escape only Slack control tokens here; HTML-escaping code would
         // display the entities literally inside the Markdown code spans.

@@ -39,6 +39,9 @@ export function useStructuredTerminalQuickCommands(options: {
 	sendUserInput: (
 		encode: Parameters<StructuredTerminalViewportTransport["sendInput"]>[0],
 	) => bigint | undefined;
+	/** Sends the pane's first size if it hasn't gone out yet. Later sizes keep
+	 * to the resize transaction, such as a splitter drag. */
+	sendFirstSize: () => void;
 	focus: () => void;
 }) {
 	const latest = useRef(options);
@@ -72,10 +75,14 @@ export function useStructuredTerminalQuickCommands(options: {
 			canPasteMultiline: () =>
 				latest.current.readLatestCompleteFrame()?.frame.inputModes
 					?.bracketedPaste === true,
-			paste: (text) =>
-				latest.current.sendUserInput((recordId, fence) =>
+			paste: (text) => {
+				// The size goes first on the same stream. A shell redraws a line
+				// that was typed before it, which shows the line twice.
+				latest.current.sendFirstSize();
+				return latest.current.sendUserInput((recordId, fence) =>
 					encodeTerminalPasteIntent(recordId, fence, text),
-				),
+				);
+			},
 			enter: () =>
 				latest.current.sendUserInput((recordId, fence) =>
 					encodeTerminalKeyIntent(recordId, fence, {
@@ -111,8 +118,8 @@ export function useStructuredTerminalQuickCommands(options: {
 			surfaceId,
 			draftResolution.resolve,
 		);
-		const unregister = registerPaneQuickCommandTarget(surfaceId, (command) => {
-			latest.current.focus();
+		const unregister = registerPaneQuickCommandTarget(surfaceId, (command, options) => {
+			if (!options?.keepFocus) latest.current.focus();
 			return controller.run(command);
 		});
 		const unregisterAction = paneId

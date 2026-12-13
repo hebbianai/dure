@@ -1,8 +1,8 @@
 // Whether the team space shows at all, from one switch the backend reports:
-// its phone hub lists `team_link.v1` while the team organizations' link may
-// start here (today a debug build run with DURE_QA_TEAM_LINK=1). A release
-// shows nothing that cannot work yet, and turning the link on brings the
-// tab and the ways in at once. Never a flag of the window's own.
+// its phone hub lists `team_link.v1` while team chat is both offered to this
+// computer and chosen by its person (`team_switch.rs`; no release offers it
+// yet). Nothing shows that cannot work, and turning it on brings the tab and
+// the ways in at once. Never a flag of the window's own.
 import { hubTeamSpace } from "@/lib/ipc/teamClient";
 
 /** What the phone hub says of the team space on this computer. */

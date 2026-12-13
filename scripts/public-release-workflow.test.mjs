@@ -314,7 +314,13 @@ test("only a hosted build imports the certificate, from the protected helper, an
     // Tauri's beforeBuildCommand and the push gates call a bare `pnpm`.
     const jobSteps = workflow.jobs[name].steps;
     const corepack = jobSteps.find((step) => step.name === "Enable the pinned package manager");
-    expect(corepack, name).toMatchObject({ if: HOSTED_ONLY, run: "corepack enable" });
+    expect(corepack, name).toMatchObject({
+      if: HOSTED_ONLY,
+      // The build has the workflow's own commit beside the release's source.
+      run: name === "build"
+        ? "node ../scripts/ci-prepare-pnpm.mjs"
+        : "node scripts/ci-prepare-pnpm.mjs || corepack enable",
+    });
     expect(jobSteps.indexOf(corepack), name).toBeLessThan(
       jobSteps.findIndex((step) =>
         step.name === "Build signed and notarized beta" || step.run === "corepack pnpm verify:release",

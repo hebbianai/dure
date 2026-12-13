@@ -912,10 +912,16 @@ async fn recovery_get_serves_each_login_observation_when_asked() {
 
 /// An Agent's report that a login is signed out stands only until the login
 /// is signed in again, which an observation shows before recovery next reads
-/// the login's usage: a credential written, or a usage reading, since.
+/// the login's usage: a credential written, or a usage reading, since. The
+/// provider confirms the login throughout, so a list may show what it learned
+/// a moment ago, but that never hides a new sign-in.
 #[tokio::test]
 async fn recovery_get_drops_a_signed_out_report_the_login_has_outlived() {
-    let (_root, state, _, _) = recovery_pool_fixture(&["work"], &[], |_, _| false).await;
+    let (_root, state, _, _) = recovery_pool_fixture(&["work"], &[], |state, home| {
+        logins_signed_in(state, home);
+        false
+    })
+    .await;
     let home = state.descriptor.database_path.parent().unwrap();
     let reported_at_s = now_ms().unwrap() / 1000 - 100;
     let pool = sqlx::SqlitePool::connect_with(
@@ -948,14 +954,7 @@ async fn recovery_get_drops_a_signed_out_report_the_login_has_outlived() {
         .await;
         read["result"]["signedOut"].as_array().unwrap().len()
     };
-    // Seconds after the report that the credential was written and the
-    // login's usage was read.
-    for (written, read, standing) in [
-        (-10, None, 1),
-        (-10, Some(-10), 1),
-        (10, None, 0),
-        (-10, Some(10), 0),
-    ] {
+    let write_credential = |written: i64| {
         fs::File::options()
             .write(true)
             .open(home.join("accounts/codex-work/auth.json"))
@@ -965,6 +964,16 @@ async fn recovery_get_drops_a_signed_out_report_the_login_has_outlived() {
                     + std::time::Duration::from_secs((reported_at_s + written) as u64),
             )
             .unwrap();
+    };
+    // Seconds after the report that the credential was written and the
+    // login's usage was read.
+    for (written, read, standing) in [
+        (-10, None, 1),
+        (-10, Some(-10), 1),
+        (10, None, 0),
+        (-10, Some(10), 0),
+    ] {
+        write_credential(written);
         let snapshots: Vec<Value> = read
             .map(|read: i64| {
                 json!({"credentialId": "work", "capturedAt": reported_at_s + read,
@@ -978,8 +987,8 @@ async fn recovery_get_drops_a_signed_out_report_the_login_has_outlived() {
         )
         .unwrap();
         for observation in [
-            json!({"observeLogin": "work"}),
             json!({"observeLogins": true}),
+            json!({"observeLogin": "work"}),
         ] {
             assert_eq!(
                 reported(observation.clone()).await,
@@ -990,6 +999,13 @@ async fn recovery_get_drops_a_signed_out_report_the_login_has_outlived() {
         // Without an observation the store's own record is all there is.
         assert_eq!(reported(json!({})).await, 1);
     }
+    // What a list learned a moment ago is nothing to launch on.
+    fs::remove_file(home.join("codex-usage-snapshots.json")).unwrap();
+    write_credential(10);
+    assert_eq!(reported(json!({"observeLogins": true})).await, 0);
+    write_credential(-10);
+    assert_eq!(reported(json!({"observeLogins": true})).await, 0);
+    assert_eq!(reported(json!({"observeLogin": "work"})).await, 1);
 }
 
 /// The account IDs `provider_recovery.get` names as logins an Agent ran on.
@@ -1188,6 +1204,20 @@ impl provider_credential_profile::ProviderCredentialProfileLaunchPreparer for Si
     ) -> crate::provider_login_observation::ProviderLoginObservationV1 {
         self.delegate
             .observe_login(provider_id, directory, reference_ids, observed_at_ms)
+    }
+
+    fn stored_login<'a>(
+        &'a self,
+        provider_id: &'a ProviderIdV1,
+        environment: &'a ProviderStateEnvironment,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = crate::provider_login_observation::StoredLoginV1>
+                + Send
+                + 'a,
+        >,
+    > {
+        self.delegate.stored_login(provider_id, environment)
     }
 
     fn login_signed_in<'a>(
@@ -1744,8 +1774,8 @@ async fn a_switch_with_every_login_set_aside_waits_for_the_reset_instead() {
     assert!(runtime.commands.inputs.lock().unwrap().is_empty());
 }
 
-/// Every login answers signed in without running Claude Code.
-fn claude_logins_signed_in(state: &mut ServiceState, home: &Path) {
+/// Every login answers signed in without running its provider.
+fn logins_signed_in(state: &mut ServiceState, home: &Path) {
     state.credential_profiles = Arc::new(
         provider_credential_profile::ProviderCredentialProfileRegistry::with_launch_preparer(
             home.to_path_buf(),
@@ -1838,7 +1868,7 @@ async fn recovery_moves_an_agent_only_within_its_organizations_boundary() {
             &["other"],
             &[],
             |state, home| {
-                claude_logins_signed_in(state, home);
+                logins_signed_in(state, home);
                 for (directory, login) in [(None, case.source), (Some("claude-other"), case.target)]
                 {
                     match login {

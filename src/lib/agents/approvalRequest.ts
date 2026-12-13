@@ -16,6 +16,10 @@ export interface AgentApprovalRequest {
 	readonly toolName: string;
 	readonly summary?: string;
 	readonly choices: readonly AgentApprovalChoice[];
+	/** The tool name and the summary say the whole request, as the provider
+	 * gave it: its reporter says so, and this reading took nothing out. Neither
+	 * can be seen in the text itself. */
+	readonly whole?: true;
 	/** The dialog the choices answer, present exactly when there are any. */
 	readonly dialogName?: string;
 }
@@ -58,17 +62,17 @@ function isChoices(value: unknown): value is AgentApprovalChoice[] {
 	);
 }
 
-/** What a pending approval asks, from its `toolName`, `summary`, `choices` and
- * `dialogName`. Optional presentation from newer Hosts must never invalidate
- * the Host's semantic state: anything malformed is simply absent, and the
- * approval is answered in the terminal as before. A request whose Host does
- * not name the dialog on the terminal, as older ones cannot, has no answer to
- * give from here. */
+/** What a pending approval asks, from its `toolName`, `summary`, `choices`,
+ * `dialogName` and `whole`. Optional presentation from newer Hosts must never
+ * invalidate the Host's semantic state: anything malformed is simply absent,
+ * and the approval is answered in the terminal as before. A request whose Host
+ * does not name the dialog on the terminal, as older ones cannot, has no
+ * answer to give from here. */
 export function parseAgentApprovalRequest(
 	value: unknown,
 ): AgentApprovalRequest | undefined {
 	if (!record(value)) return undefined;
-	const { toolName, summary, choices, dialogName } = value;
+	const { toolName, summary, choices, dialogName, whole } = value;
 	if (
 		typeof toolName !== "string" ||
 		!toolName ||
@@ -82,8 +86,9 @@ export function parseAgentApprovalRequest(
 	) {
 		return undefined;
 	}
-	const shown =
-		typeof summary === "string" ? summary.replace(FORMATTING, "") : "";
+	const asked = typeof summary === "string" ? summary : "";
+	const shown = asked.replace(FORMATTING, "");
+	const tool = toolName.replace(FORMATTING, "");
 	const onTheTerminal =
 		choices.length > 0 &&
 		typeof dialogName === "string" &&
@@ -91,10 +96,41 @@ export function parseAgentApprovalRequest(
 		bytes(dialogName) <= DIALOG_NAME_MAX_BYTES &&
 		!hasControl(dialogName, false);
 	return {
-		toolName: toolName.replace(FORMATTING, ""),
+		toolName: tool,
 		...(shown ? { summary: shown } : {}),
 		...(onTheTerminal ? { choices, dialogName } : { choices: [] }),
+		...(whole === true && tool === toolName && shown === asked
+			? { whole: true as const }
+			: {}),
 	};
+}
+
+/** The tools that change a file. Their summary is the file's path, and the
+ * change itself is not in it. */
+const FILE_CHANGING_TOOLS: ReadonlySet<string> = new Set([
+	"Edit",
+	"MultiEdit",
+	"NotebookEdit",
+	"Write",
+]);
+
+/** What a card that takes answers does not show of its request: the change to
+ * the file it names, or something else, such as what a fetched page is read
+ * for. */
+export type ApprovalUnshown = "file_change" | "other";
+
+/** What the card of `request` leaves to the terminal, which every surface
+ * says in one line so that a part is never shown as the whole request.
+ * Nothing for a whole request, and for one answered in the terminal, whose
+ * card leads there already. */
+export function approvalUnshown(
+	request: AgentApprovalRequest,
+): ApprovalUnshown | undefined {
+	if (request.whole || request.choices.length === 0) return undefined;
+	return request.summary !== undefined &&
+		FILE_CHANGING_TOOLS.has(request.toolName)
+		? "file_change"
+		: "other";
 }
 
 /** An approval a chat can show, and answer while it offers choices. */

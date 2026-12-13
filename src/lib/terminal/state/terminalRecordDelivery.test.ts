@@ -111,9 +111,14 @@ describe("ordered terminal delivery independent of painting", () => {
 		async (count) => {
 			const f = fixture();
 			const paint = vi.fn();
-			f.scheduler.schedule("catchup", paint, "background paint", {
-				completion: "deferred",
-			});
+			const schedulePaint = (run: () => void) =>
+				f.scheduler.schedule("catchup", run, "background paint", {
+					completion: "deferred",
+				});
+			// A slice that just ran keeps the next paint waiting.
+			schedulePaint(() => {});
+			await vi.advanceTimersByTimeAsync(0);
+			schedulePaint(paint);
 			const consumers = Array.from({ length: count }, () =>
 				vi.fn((record) => record !== f.terminal),
 			);

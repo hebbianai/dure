@@ -285,6 +285,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
 
   const permissionCard = (pending: AgentChatPending & { kind: "permission" }) => {
     const card = element("div", "agent-chat__card");
+    card.dataset.request = pending.request_id;
     const name = pending.display_name?.trim() || pending.tool_name?.trim();
     card.append(
       element(
@@ -295,21 +296,17 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
       element("p", "agent-chat__card-hint", t("agentChat.permission.hint")),
     );
     const actions = element("div", "agent-chat__card-actions");
-    const decide = (allow: boolean) => {
+    const deny = element("button", "pair-button pair-button--outline", t("agentChat.permission.deny"));
+    deny.type = "button";
+    presses.wire(deny, pending.request_id, () => answering !== undefined, () => {
       void answer(pending, {
         kind: "answer",
         actionId: actionId(),
         requestId: pending.request_id,
-        answer: { kind: "permission", allow },
+        answer: { kind: "permission", allow: false },
       });
-    };
-    const deny = element("button", "pair-button pair-button--outline", t("agentChat.permission.deny"));
-    deny.type = "button";
-    presses.wire(deny, pending.request_id, () => answering !== undefined, () => decide(false));
-    const allow = element("button", "pair-button pair-button--solid", t("agentChat.permission.allow"));
-    allow.type = "button";
-    presses.wire(allow, pending.request_id, () => answering !== undefined, () => decide(true));
-    actions.append(deny, allow);
+    });
+    actions.append(deny);
     card.append(actions);
     return card;
   };
@@ -321,6 +318,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
     };
     drafts.set(pending.request_id, draft);
     const card = element("div", "agent-chat__card");
+    card.dataset.request = pending.request_id;
     const submit = element("button", "pair-button pair-button--solid", t("agentChat.question.submit"));
     submit.type = "button";
     const ready = () => questionAnswers(pending.questions, draft.selections, draft.others);
