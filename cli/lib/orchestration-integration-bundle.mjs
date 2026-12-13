@@ -66,6 +66,7 @@ export const ORCHESTRATION_PAYLOAD_NAMES = Object.freeze([
   "contracts/caller-session.mjs",
   "orchestration-sender-claim.mjs",
   "backend-capability-accept-limit.json",
+  "backend-ssh-options.mjs",
 ]);
 
 // A remote delivery also carries the installer its runner imports.

@@ -1,3 +1,4 @@
+import { PROFILE_SSH_OPTIONS } from "./backend-ssh-options.mjs";
 import { exchangeSshStdio } from "./backend-ssh-stdio.mjs";
 import { MAX_ACCEPTED_BACKEND_CAPABILITIES_V1 } from "./backend-capabilities.mjs";
 import { normalizeBackgroundWork } from "./background-work-summary.mjs";
@@ -508,44 +509,7 @@ function buildSshTransportArgv(
     "-F",
     "/dev/null",
     "-T",
-    "-o",
-    "BatchMode=yes",
-    "-o",
-    "StrictHostKeyChecking=yes",
-    "-o",
-    "GlobalKnownHostsFile=/dev/null",
-    // Only the profile's own file vouches for the host key, and nothing is
-    // written to it: no DNS record, no address check, no keys the server
-    // offers later. With `-F /dev/null` no KnownHostsCommand or GSSAPI key
-    // exchange can be configured either.
-    "-o",
-    "VerifyHostKeyDNS=no",
-    "-o",
-    "CheckHostIP=no",
-    "-o",
-    "UpdateHostKeys=no",
-    "-o",
-    "PasswordAuthentication=no",
-    "-o",
-    "KbdInteractiveAuthentication=no",
-    "-o",
-    "GSSAPIAuthentication=no",
-    "-o",
-    "HostbasedAuthentication=no",
-    "-o",
-    "PreferredAuthentications=publickey",
-    "-o",
-    "PubkeyAuthentication=yes",
-    "-o",
-    "NumberOfPasswordPrompts=0",
-    "-o",
-    "ConnectionAttempts=1",
-    "-o",
-    "ClearAllForwardings=yes",
-    "-o",
-    "PermitLocalCommand=no",
-    "-o",
-    "LogLevel=ERROR",
+    ...PROFILE_SSH_OPTIONS.flatMap((option) => ["-o", option]),
     "-o",
     `ConnectTimeout=${Math.max(
       1,
