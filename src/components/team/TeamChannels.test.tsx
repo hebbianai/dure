@@ -7,6 +7,7 @@ import { TeamChannelsProvider } from "@/components/team/TeamChannelsContext";
 import { TeamChannelsMain } from "@/components/team/TeamChannelsMain";
 import { TeamChannelsPane } from "@/components/team/TeamChannelsPane";
 import { TeamComposer } from "@/components/team/TeamComposer";
+import { useComposerDrafts } from "@/lib/team/composerDrafts";
 import { TeamMessageContent } from "@/components/team/TeamMessageContent";
 import { TeamMessageRow } from "@/components/team/TeamMessageRow";
 import { t } from "@/lib/i18n";
@@ -56,6 +57,7 @@ vi.mock("@/lib/workspace/window/currentWindowFocus", () => ({
 afterEach(() => {
 	cleanup();
 	vi.clearAllMocks();
+	useComposerDrafts.setState(useComposerDrafts.getInitialState(), true);
 });
 
 const MINA: TeamPrincipal = { kind: "person", id: "mina", name: "Mina", handle: "mina" };
@@ -971,6 +973,7 @@ describe("the Channels view", () => {
 		const { rerender } = render(shown());
 		const typed = composer();
 		if (!typed) throw new Error("no composer");
+		act(() => typed.focus());
 		fireEvent.change(typed, { target: { value: "half a thought" } });
 		expect(screen.getByRole("button", { name: t("team.unsent.tryAgain") })).toBeTruthy();
 
@@ -981,7 +984,11 @@ describe("the Channels view", () => {
 		expect(screen.queryByRole("button", { name: t("team.unsent.tryAgain") })).toBeNull();
 
 		rerender(shown());
-		expect((composer() as HTMLTextAreaElement).value).toBe("half a thought");
+		const back = composer() as HTMLTextAreaElement;
+		expect(back.value).toBe("half a thought");
+		// Another field now: the person goes on where the words end.
+		act(() => back.focus());
+		expect(back.selectionStart).toBe("half a thought".length);
 	});
 
 	it("sends no answer and no edit from a closed conversation, and keeps the edit", () => {
