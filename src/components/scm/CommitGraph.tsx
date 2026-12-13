@@ -23,12 +23,14 @@ import {
   type GitCommit,
 } from "@/lib/scm/history/git";
 import {
+  actionError,
   actionFailure,
   checkoutBranch,
   syncBranch,
+  unansweredFailure,
   type GitActionFailure,
 } from "@/lib/scm/desktopGit";
-import { GitFailureNote } from "@/components/scm/GitFailureNote";
+import { GitFailureNote, GitFailureScreen } from "@/components/scm/GitFailureNote";
 import { computeGraph, LANE_COLORS, type GraphRow } from "@/lib/scm/history/gitGraph";
 import { groupGitRefBadges } from "@/lib/scm/history/gitRefs";
 import {
@@ -176,6 +178,8 @@ export function CommitGraph({
   const [commits, setCommits] = useState<GitCommit[] | null>(null);
   const [loading, setLoading] = useState(false);
   const [actionErr, setActionErr] = useState<GitActionFailure | null>(null);
+  /** Why the graph couldn't be read, such as a Host that can't be reached. */
+  const [loadErr, setLoadErr] = useState<GitActionFailure | null>(null);
 
   const [branches, setBranches] = useState<GitBranches | null>(null);
 
@@ -185,6 +189,9 @@ export function CommitGraph({
       const [log, br] = await Promise.all([gitLog(project, 200), gitBranches(project)]);
       setCommits(log);
       setBranches(br);
+      setLoadErr(null);
+    } catch (error) {
+      setLoadErr(unansweredFailure(error));
     } finally {
       setLoading(false);
     }
@@ -231,11 +238,16 @@ export function CommitGraph({
 
   /** 브랜치 체크아웃 (원격이면 로컬 트래킹 브랜치로) */
   const checkout = async (name: string) => {
-    setActionErr(actionFailure("checkout", await checkoutBranch(project, name)));
+    setActionErr(
+      await checkoutBranch(project, name).then(
+        (result) => actionFailure("checkout", result),
+        (error: unknown) => actionError("checkout", error),
+      ),
+    );
     await load();
   };
   const sync = async () => {
-    setActionErr(await syncBranch(project));
+    setActionErr(await syncBranch(project).catch((error: unknown) => actionError("sync", error)));
     await load();
   };
   /** HEAD(그래프 최상단) 커밋으로 스크롤 */
@@ -426,84 +438,88 @@ export function CommitGraph({
         </div>
       </div>
 
-      {/* viewportClassName px-1.5: 행의 hover 알약이 패널 양 끝에 닿지 않게
-          6px을 비운다. 행이 자기 padding에서 그만큼 덜어가므로 글리프·제목의
-          가로 위치는 그대로다 — 레인 선이 행마다 어긋나면 안 된다.
-          [&>div]:block!: Radix's content wrapper is display:table, which grows
-          to the longest subject, so every row got that wide and the author
-          column sat past the right edge. As a block it keeps the viewport's
-          width and the subject truncates. */}
-      <SidebarScrollArea edgeFade className="min-h-0 flex-1"
-        viewportClassName="snap-y snap-proximity px-1.5 [&>div]:block! [&>div]:min-w-0">
-        {commits === null && (
-          <div className="px-4 py-2 text-xs text-muted-foreground">{t("common.loading")}</div>
-        )}
-        {commits?.length === 0 && (
-          <div className="px-4 py-2 text-xs text-muted-foreground">{t("scm.graph.noCommits")}</div>
-        )}
-        {rows.map((row, i) => {
-          const refs = groupGitRefBadges(row.commit.refs);
-          // Badges on glass drop their fill and stay as text (Glass v2 §1),
-          // joined into one line by a middle dot: `origin/main · +3`.
-          const refsText = [
-            ...refs.visible,
-            ...(refs.hidden.length > 0 ? [`+${refs.hidden.length}`] : []),
-          ].join(" · ");
-          // Only HEAD's node is lifted to foreground. Row order is no guide:
-          // under `--all --topo-order` row 0 is merely the newest commit across
-          // every branch, so HEAD is matched through the current branch instead.
-          const headRef = branches?.current;
-          const isHead = headRef ? row.commit.refs.includes(headRef) : i === 0;
-          return (
-            <div
-              key={row.commit.hash}
-              {...(i === 0 ? { "data-graph-head": "" } : {})}
-              className={cn(
-                // hover는 전폭 띠가 아니라 둥근 알약이다 — FileTree·SpacesRows와
-                // 같은 규칙이다. 전폭이면 목록 행이 아니라 화면 한 줄이 통째로
-                // 반응하는 것처럼 읽힌다(사용자 지적 2026-09-04).
-                "flex h-8 snap-start items-center gap-1.5 overflow-hidden rounded-sm pr-1.5 pl-1",
-                onSelectCommit && "cursor-pointer hover:bg-glass-tint-hover",
-              )}
-              onClick={() => onSelectCommit?.(project, row.commit.hash)}
-            >
-              <GraphCell
-                row={row}
-                isHead={isHead}
-                trunkColorIdx={trunkColorIdx}
-                sideLaneColor={sideLaneColor}
-                laneW={laneW}
-              />
-              {/* The yielding order (subject → author → refs) is the owner
-                  decision recorded in the comment below, left as it stands.
-                  What changed is the floor: with min-w-0 a row carrying three
-                  or four refs squeezed the subject to 0px and it vanished
-                  outright (reported). Comp 2391:45978 shows the subject
-                  *truncated* to `fix(live…`, not absent — 4.5rem is the width
-                  that keeps it in that state. Refs only begin to shrink once
-                  the subject has reached it. */}
-              <OverflowRevealText text={row.commit.subject}
-                className="min-w-[4.5rem] flex-1 text-xs leading-4 text-sidebar-foreground" />
-              {refsText && (
-                // Dropping the pill also dropped its icons (Cloud, GitBranch).
-                // They distinguished remote from local while a chip carried
-                // them; on a text-only line the `origin/` prefix says it.
-                <OverflowRevealText className="on-glass min-w-0 shrink font-mono text-2xs font-normal text-muted-foreground"
-                  title={[...refs.visible, ...refs.hidden].join("\n")} text={refsText} />
-              )}
-              {row.commit.author && (
-                // 작성자는 행의 오른쪽 끝에 고정이고 양보하지 않는다(소유자
-                // 결정 2026-09-04). 커밋 목록에서 "누가"는 항상 같은 자리에
-                // 있어야 세로로 훑을 수 있다 — 폭에 따라 사라지거나 위치가
-                // 밀리면 그 열이 열로 안 읽힌다. 그래서 양보 순서는
-                // 제목(min-w-0 flex-1) → ref → 작성자다.
-                <OverflowRevealText text={row.commit.author}
-                  className="on-glass ml-auto max-w-[52px] shrink-0 font-mono text-2xs font-normal text-muted-foreground" />
-              )}
-            </div>
-          );
-        })}
-      </SidebarScrollArea>
+      {loadErr ? (
+        <GitFailureScreen failure={loadErr} onRefresh={() => void load()} busy={loading} />
+      ) : (
+        // viewportClassName px-1.5: 행의 hover 알약이 패널 양 끝에 닿지 않게
+        // 6px을 비운다. 행이 자기 padding에서 그만큼 덜어가므로 글리프·제목의
+        // 가로 위치는 그대로다 — 레인 선이 행마다 어긋나면 안 된다.
+        // [&>div]:block!: Radix's content wrapper is display:table, which grows
+        // to the longest subject, so every row got that wide and the author
+        // column sat past the right edge. As a block it keeps the viewport's
+        // width and the subject truncates.
+        <SidebarScrollArea edgeFade className="min-h-0 flex-1"
+          viewportClassName="snap-y snap-proximity px-1.5 [&>div]:block! [&>div]:min-w-0">
+          {commits === null && (
+            <div className="px-4 py-2 text-xs text-muted-foreground">{t("common.loading")}</div>
+          )}
+          {commits?.length === 0 && (
+            <div className="px-4 py-2 text-xs text-muted-foreground">{t("scm.graph.noCommits")}</div>
+          )}
+          {rows.map((row, i) => {
+            const refs = groupGitRefBadges(row.commit.refs);
+            // Badges on glass drop their fill and stay as text (Glass v2 §1),
+            // joined into one line by a middle dot: `origin/main · +3`.
+            const refsText = [
+              ...refs.visible,
+              ...(refs.hidden.length > 0 ? [`+${refs.hidden.length}`] : []),
+            ].join(" · ");
+            // Only HEAD's node is lifted to foreground. Row order is no guide:
+            // under `--all --topo-order` row 0 is merely the newest commit across
+            // every branch, so HEAD is matched through the current branch instead.
+            const headRef = branches?.current;
+            const isHead = headRef ? row.commit.refs.includes(headRef) : i === 0;
+            return (
+              <div
+                key={row.commit.hash}
+                {...(i === 0 ? { "data-graph-head": "" } : {})}
+                className={cn(
+                  // hover는 전폭 띠가 아니라 둥근 알약이다 — FileTree·SpacesRows와
+                  // 같은 규칙이다. 전폭이면 목록 행이 아니라 화면 한 줄이 통째로
+                  // 반응하는 것처럼 읽힌다(사용자 지적 2026-09-04).
+                  "flex h-8 snap-start items-center gap-1.5 overflow-hidden rounded-sm pr-1.5 pl-1",
+                  onSelectCommit && "cursor-pointer hover:bg-glass-tint-hover",
+                )}
+                onClick={() => onSelectCommit?.(project, row.commit.hash)}
+              >
+                <GraphCell
+                  row={row}
+                  isHead={isHead}
+                  trunkColorIdx={trunkColorIdx}
+                  sideLaneColor={sideLaneColor}
+                  laneW={laneW}
+                />
+                {/* The yielding order (subject → author → refs) is the owner
+                    decision recorded in the comment below, left as it stands.
+                    What changed is the floor: with min-w-0 a row carrying three
+                    or four refs squeezed the subject to 0px and it vanished
+                    outright (reported). Comp 2391:45978 shows the subject
+                    *truncated* to `fix(live…`, not absent — 4.5rem is the width
+                    that keeps it in that state. Refs only begin to shrink once
+                    the subject has reached it. */}
+                <OverflowRevealText text={row.commit.subject}
+                  className="min-w-[4.5rem] flex-1 text-xs leading-4 text-sidebar-foreground" />
+                {refsText && (
+                  // Dropping the pill also dropped its icons (Cloud, GitBranch).
+                  // They distinguished remote from local while a chip carried
+                  // them; on a text-only line the `origin/` prefix says it.
+                  <OverflowRevealText className="on-glass min-w-0 shrink font-mono text-2xs font-normal text-muted-foreground"
+                    title={[...refs.visible, ...refs.hidden].join("\n")} text={refsText} />
+                )}
+                {row.commit.author && (
+                  // 작성자는 행의 오른쪽 끝에 고정이고 양보하지 않는다(소유자
+                  // 결정 2026-09-04). 커밋 목록에서 "누가"는 항상 같은 자리에
+                  // 있어야 세로로 훑을 수 있다 — 폭에 따라 사라지거나 위치가
+                  // 밀리면 그 열이 열로 안 읽힌다. 그래서 양보 순서는
+                  // 제목(min-w-0 flex-1) → ref → 작성자다.
+                  <OverflowRevealText text={row.commit.author}
+                    className="on-glass ml-auto max-w-[52px] shrink-0 font-mono text-2xs font-normal text-muted-foreground" />
+                )}
+              </div>
+            );
+          })}
+        </SidebarScrollArea>
+      )}
     </div>
   );
 }

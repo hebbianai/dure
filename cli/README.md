@@ -258,6 +258,12 @@ is reported as unchecked. SSH guidance is executed on the owning SSH host, since
 app host IDs are not backend profile IDs. Keep registration and schedule commands
 on the same backend; app project IDs alone do not register backend projects.
 
+`dure client host add ALIAS` (an SSH config alias) or `dure client host add --hostname
+HOST --user USER [--port PORT] [--identity-file PATH]` adds an SSH host to the app, as
+its SSH hosts screen does, and prints its `registration.host.id`: the `APP_SSH_HOST_ID`
+below. It needs the app running on this machine, which keeps the host list, and it
+connects to nothing; the first connection checks the host key.
+
 To use a Dure backend already running on a registered SSH host from this machine,
 run the printed `dure profiles add ID --host APP_SSH_HOST_ID`. It connects with the
 key already trusted in `~/.ssh/known_hosts`, under the alias's `HostKeyAlias` for a

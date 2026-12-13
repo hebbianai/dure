@@ -27,6 +27,11 @@ driving and waiting on a session. Parse `--json` — `dure.sessions/v1`,
   registry-free pair. `attach` requires both; `wait`, local `send`, `send-keys`, and `read` accept them in
   place of a name, and `read` demands them once `--backend` or
   `DURE_BACKEND_PROFILE` selects a backend. `inspect` needs only the session id.
+- **App SSH host id** (`host-…`) — the `--host` of `backend install`,
+  `profiles add`, `client project add` and `client pane create`.
+  `dure client host add` adds a server and prints it as `registration.host.id`.
+  It is not a backend profile id: `--backend` takes the profile that
+  `profiles add` or `backend install` made.
 - **Space/pane id** (`desk-…`, `pane-…`) and **project id** — consumed by
   `dure run --space`, `dure run --project` and `dure client`, all in the `dure` skill.
   The id of a pane that shows an agent also selects that agent for `read`,
