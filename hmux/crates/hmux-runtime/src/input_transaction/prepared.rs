@@ -78,7 +78,7 @@ impl<'a> PreparedInput<'a> {
         if self.written == 0 {
             if let Some(reason) = self
                 .admission
-                .refusal_before_first_byte(host, fence)
+                .refusal_before_first_byte(host, fence, read, scanner.is_in_paste())
                 .map_err(InputTransactionFailure::before_write)?
             {
                 return Ok(InputStep::Complete(InputTransaction {
