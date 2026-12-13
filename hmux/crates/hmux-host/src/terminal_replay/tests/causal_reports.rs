@@ -386,6 +386,194 @@ fn a_submit_only_preserves_the_turn_it_landed_in_and_only_once() {
     assert_eq!(replay.agent_runtime_state().cloned(), settled);
 }
 
+/// The reports and Enters of one Claude Code session in the order their hooks
+/// started, with what the Host makes of them.
+struct Session {
+    replay: TerminalReplay,
+    now: Instant,
+    sequence: u64,
+}
+
+impl Session {
+    fn new() -> Self {
+        Self {
+            replay: replay_with_limits(TerminalReplayLimits::default()),
+            now: Instant::now(),
+            sequence: 0,
+        }
+    }
+
+    /// UserPromptSubmit or a tool call of `turn`.
+    fn works(&mut self, turn: &str) -> &mut Self {
+        self.report(causal(0, turn, false))
+    }
+
+    /// A subagent's tool call, which names the parent's `turn`.
+    fn subagent_works(&mut self, turn: &str) -> &mut Self {
+        let mut report = causal(0, turn, false);
+        report.background_work = true;
+        self.report(report)
+    }
+
+    /// Stop of `turn`, and the time a completion takes to settle.
+    fn stops(&mut self, turn: &str) -> &mut Self {
+        self.report(causal(0, turn, true));
+        self.now += Duration::from_secs(1);
+        self.replay.expire_agent_runtime_state(self.now).unwrap();
+        self
+    }
+
+    fn report(&mut self, mut report: AgentStateReportObservation) -> &mut Self {
+        self.sequence += 1;
+        report.causality.as_mut().unwrap().sequence = self.sequence;
+        self.now += Duration::from_millis(300);
+        self.replay
+            .apply_agent_state_report_at(report, self.now)
+            .unwrap();
+        self
+    }
+
+    /// Dure writes a prompt, or the person presses Enter.
+    fn enter(&mut self, write: SubmitWrite) -> &mut Self {
+        self.replay
+            .record_controller_submit(write, ProgramStatusRead::Settled)
+            .unwrap();
+        self
+    }
+
+    /// A prompt sent while `turn` runs. Claude Code runs UserPromptSubmit
+    /// with that turn's identity the moment it queues it.
+    fn queues_into(&mut self, turn: &str) -> &mut Self {
+        self.enter(SubmitWrite::Admitted).works(turn)
+    }
+
+    fn assert_at_rest_after(&self, turns: u64) {
+        let state = self.replay.agent_runtime_state().unwrap();
+        assert_eq!(state.activity, AgentRuntimeActivity::Waiting);
+        assert_eq!(state.turn_completed_count, turns);
+        assert!(self.replay.is_semantically_quiescent());
+    }
+}
+
+/// Prompts no tool step took up run as a turn of their own, which Claude Code
+/// reports no begin for: its Stop is the first to name it.
+#[test]
+fn the_end_of_a_turn_that_runs_queued_prompts_counts() {
+    for prompts in [1, 3] {
+        let mut session = Session::new();
+        session.works("turn");
+        for _ in 0..prompts {
+            session.queues_into("turn");
+            assert!(!session.replay.has_pending_controller_input());
+        }
+        session.stops("turn").assert_at_rest_after(1);
+        session.stops("queued").assert_at_rest_after(2);
+        // Delivered again, it is the same end.
+        session.stops("queued").assert_at_rest_after(2);
+    }
+}
+
+/// Every order real Claude Code reported a prompt queued around the end of
+/// a turn in, each followed by the turn that runs it.
+#[test]
+fn a_prompt_queued_around_the_end_of_a_turn_leaves_the_agent_at_rest() {
+    // Queued while the turn's Stop hooks run: the report follows the end.
+    let mut session = Session::new();
+    session.works("a").stops("a").queues_into("a").stops("b");
+    session.assert_at_rest_after(2);
+
+    // The same during the Stop hooks of a turn no report began.
+    let mut session = Session::new();
+    session.works("a").queues_into("a").stops("a").stops("b");
+    session.queues_into("b").stops("c").assert_at_rest_after(3);
+
+    // Enter just before the end, its report just after. That end cannot
+    // count: the prompt could still have a turn of its own.
+    let mut session = Session::new();
+    session.works("a").enter(SubmitWrite::Admitted).stops("a");
+    session.works("a").stops("b").assert_at_rest_after(1);
+
+    // One prompt into each turn, which its report is the first to name.
+    let mut session = Session::new();
+    session.works("a").queues_into("a").stops("a");
+    session.queues_into("b").stops("b");
+    session.queues_into("c").stops("c");
+    session.stops("d").assert_at_rest_after(4);
+
+    // A subagent's report between the Enter and the prompt's own.
+    let mut session = Session::new();
+    session.works("a").enter(SubmitWrite::Admitted);
+    session.subagent_works("a").works("a").stops("a").stops("b");
+    session.assert_at_rest_after(2);
+}
+
+/// A Stop hook can refuse the stop: the turn goes on under its identity and
+/// ends again, whether or not a report began it.
+#[test]
+fn a_turn_that_goes_on_after_its_end_ends_again() {
+    let mut session = Session::new();
+    session.works("turn").stops("turn").assert_at_rest_after(1);
+    session.works("turn").stops("turn").assert_at_rest_after(2);
+
+    let mut session = Session::new();
+    session.works("turn").queues_into("turn").stops("turn");
+    session.stops("queued").works("queued").stops("queued");
+    session.assert_at_rest_after(3);
+
+    // It goes on before its first end settled, which then was none.
+    let mut session = Session::new();
+    session.works("turn").report(causal(0, "turn", true));
+    session.now -= Duration::from_millis(200);
+    session.works("turn").stops("turn").assert_at_rest_after(1);
+}
+
+/// Escape ends a turn without a report, and Claude Code runs the prompts
+/// queued into it at once, without one either.
+#[test]
+fn the_end_of_the_queued_turn_ends_the_turn_escape_interrupted() {
+    let mut session = Session::new();
+    session.works("turn").queues_into("turn");
+    session
+        .replay
+        .record_controller_interrupt_request()
+        .unwrap();
+    session.stops("queued").assert_at_rest_after(1);
+}
+
+/// A turn the Host saw begin and another one supersede is over: its late end
+/// says nothing of the turn that runs now.
+#[test]
+fn the_late_end_of_a_superseded_turn_stays_obsolete() {
+    let mut session = Session::new();
+    session.works("old").works("turn").stops("old");
+    let state = session.replay.agent_runtime_state().unwrap();
+    assert_eq!(state.activity, AgentRuntimeActivity::Working);
+    assert_eq!(state.turn_completed_count, 0);
+    session.stops("turn").assert_at_rest_after(1);
+}
+
+/// The end of a turn the Host saw no begin for acknowledges no input: nothing
+/// says the provider read what was submitted before it. A subagent's report,
+/// which names the ended turn, changes nothing of that.
+#[test]
+fn the_end_of_an_unannounced_turn_acknowledges_no_input() {
+    for subagent in [false, true] {
+        let mut session = Session::new();
+        session.works("turn").queues_into("turn").stops("turn");
+        session.enter(SubmitWrite::OrdinaryEnter);
+        if subagent {
+            session.subagent_works("turn");
+        }
+        session.stops("queued");
+        let state = session.replay.agent_runtime_state().unwrap();
+        assert_eq!(state.turn_completed_count, 2, "subagent: {subagent}");
+        assert!(session.replay.has_pending_controller_input());
+        assert!(!session.replay.is_semantically_quiescent());
+        // Its own report does.
+        session.works("next").stops("next").assert_at_rest_after(3);
+    }
+}
+
 #[test]
 fn stale_causal_report_cannot_change_conversation_identity() {
     let mut replay = replay_with_limits(TerminalReplayLimits::default());

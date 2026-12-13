@@ -29,6 +29,8 @@ const UNSHOWN = {
 function asking(approvalRequest: AgentApprovalRequest) {
 	const chat = {
 		ownerKey: "owner",
+		pending: [],
+		livePending: [],
 		setPending: vi.fn(),
 		setSendError: vi.fn(),
 		sending: false,
