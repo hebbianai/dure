@@ -54,19 +54,23 @@ function restoreReading(
 }
 
 /** What a press on `button` is about, which its look does not say: the request
- * or the finished work of its card, and the chat or the list it stands in. */
+ * or the finished work of its card, and the chat, the open session or the list
+ * it stands in. */
 function aboutOf(button: Element) {
 	const card = button.closest<HTMLElement>("[data-request], [data-finished]");
 	return {
 		card: card?.dataset.request ?? card?.dataset.finished,
-		within: button.closest(".chat") ?? button.closest(".home") !== null,
+		within:
+			button.closest(".chat") ??
+			button.closest<HTMLElement>("[data-opened]")?.dataset.opened ??
+			button.closest(".home") !== null,
 	};
 }
 
 /** Finds the button that stands for `was` after a render: itself where the
  * render kept it, as it keeps a chat, or else the one that looks the same and is
- * about the same. None when there is none, or more than one, such as an agent
- * that two computers list: the next key press must not act on something else. */
+ * about the same. None when there is none, or more than one, such as the same
+ * answer to two questions: the next key press must not act on something else. */
 function sameButton(was: HTMLElement): (root: ParentNode) => HTMLElement | undefined {
 	const { sessionId } = was.dataset;
 	const about = aboutOf(was);
@@ -113,6 +117,7 @@ export function preserveHomeScroll(
 			(button) =>
 				button.getAttribute("aria-label") ===
 					focused?.getAttribute("aria-label") &&
+				button.getAttribute("role") === focused?.getAttribute("role") &&
 				button.textContent === focused?.textContent,
 		);
 		(replacement ?? buttons[0])?.focus({ preventScroll: true });

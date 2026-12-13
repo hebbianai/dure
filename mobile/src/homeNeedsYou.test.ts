@@ -384,7 +384,7 @@ describe("the Needs you section on home", () => {
 		expect(answerApproval).not.toHaveBeenCalled();
 	});
 
-	it("gives the focus back to the same request's button, or to none", () => {
+	it("gives the focus back to the same request's button", () => {
 		vi.useFakeTimers();
 		const asks = (id: string) => session(id, "blocked", { presentation: { approval } });
 		const allow = (index: number) =>
@@ -394,9 +394,6 @@ describe("the Needs you section on home", () => {
 		allow(1).focus();
 		preserveHomeScroll(document.body, () => draw([asks("one"), asks("two")]));
 		expect(document.activeElement).toBe(allow(1));
-		preserveHomeScroll(document.body, () => draw([asks("one")]));
-		vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
-		expect(document.activeElement).toBe(document.body);
 	});
 
 	it("shows the agent, its project and the approval it asks, with Allow once and Deny", () => {

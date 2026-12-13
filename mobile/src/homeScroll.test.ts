@@ -244,15 +244,70 @@ describe("the focus across a render", () => {
 		expect(next.allow().isConnected).toBe(true);
 	});
 
-	it("goes back to a row by its session, and to none that two computers list", () => {
+	it("goes back to a row by its session, in the list it was in", () => {
 		const { root } = chat("a");
-		const row = (index: number) =>
-			document.querySelectorAll<HTMLElement>("[data-session-id]")[index];
+		const rows = () =>
+			[...document.querySelectorAll<HTMLElement>("[data-session-id]")];
 		draw(root, ["one", "two"]);
-		row(1).focus();
+		rows()[1].focus();
 		render(() => draw(root, ["two", "one"]));
-		expect(document.activeElement).toBe(row(0));
-		render(() => draw(root, ["two", "two"]));
+		expect(document.activeElement).toBe(rows()[0]);
+		// The same agent in the list and, after it, in the open session's switcher.
+		const switcher = () => {
+			const open = document.createElement("section");
+			open.innerHTML = '<button data-session-id="two">two</button>';
+			return open;
+		};
+		draw(switcher(), ["one", "two"]);
+		rows()[2].focus();
+		render(() => draw(switcher(), ["one", "two"]));
+		expect(document.activeElement).toBe(rows()[2]);
+	});
+
+	it("goes to a key of the same session's terminal only", () => {
+		const keys = (session: string) => {
+			const open = document.createElement("section");
+			open.dataset.opened = session;
+			open.innerHTML = "<button>Esc</button>";
+			return open;
+		};
+		const key = () => document.querySelector("[data-opened] button");
+		draw(keys("one"));
+		(key() as HTMLElement).focus();
+		render(() => draw(keys("one")));
+		expect(document.activeElement).toBe(key());
+		render(() => draw(keys("two")));
 		expect(document.activeElement).toBe(document.body);
+	});
+
+	it("goes back to the finished card it was on, and to neither of two that look the same", () => {
+		const cards = (...finished: string[]) => {
+			const open = document.createElement("section");
+			open.innerHTML = finished
+				.map((id) => `<div data-finished="${id}"><button>Done.</button></div>`)
+				.join("");
+			return open;
+		};
+		const card = (index: number) =>
+			document.querySelectorAll<HTMLElement>("[data-finished] button")[index];
+		draw(cards("one", "two"));
+		card(1).focus();
+		render(() => draw(cards("one", "two")));
+		expect(document.activeElement).toBe(card(1));
+		render(() => draw(cards("two", "two")));
+		expect(document.activeElement).toBe(document.body);
+	});
+
+	it("stays on the option in home's menu, not on the row that says the same", () => {
+		const menu = () => {
+			document.body.innerHTML =
+				'<div class="home" data-group="all"><div class="home-menu"><button>Environment</button>' +
+				'<button role="menuitemcheckbox">Environment</button></div></div>';
+		};
+		const option = () => document.querySelector<HTMLElement>("[role]");
+		menu();
+		option()?.focus();
+		render(menu);
+		expect(document.activeElement).toBe(option());
 	});
 });
