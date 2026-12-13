@@ -1007,8 +1007,9 @@ flag is opt-in because it writes a durable backend project.
 An unavailable/older backend is reported as unchecked, not unregistered. For an
 SSH app project, run the printed command on its owning host, or run the printed
 `dure profiles add ID --host APP_SSH_HOST_ID` to use a Dure backend already running
-there as `--backend ID`; it installs nothing and stops if none answers. On a Linux
-host, `dure backend install ID --host APP_SSH_HOST_ID` installs this CLI's release
+there as `--backend ID`; it installs nothing and stops if none answers. It connects
+with the keys the app trusts for that Host, found as the app's own connections find
+them. On a Linux host, `dure backend install ID --host APP_SSH_HOST_ID` installs this CLI's release
 there first, then pins the same profile and lists what the host still misses. It also
 starts the backend when the host boots, or says what to run there for that. An app host
 ID is not a backend profile ID. The app project ID is never a schedule project selector.
@@ -1176,6 +1177,11 @@ A plain send's receipt proves only the write to the terminal. An agent stopped
 at a usage limit or signed out leaves that text unread, and nothing reports it.
 When you need to know a message was read, send it with `--track` and wait on its
 receipt, rather than asking for a "received" reply or sending twice.
+
+A Chat agent has no terminal to write to. One the app does not list, such as
+an agent on a backend without the app, takes `dure send <agent-id>` (or the
+Session its chat runtime runs in) through its conversation: the receipt says
+sent, steered or queued only once its backend confirms it.
 
 Every `dure send` starts terminal and chat input with a header the CLI builds
 from the Session it runs in: `[dure send · from AGENT]` inside a registered

@@ -109,6 +109,9 @@ export interface ChatFixtureOptions {
 	readonly held?: number;
 	/** The agent's own work beside the turn, listed while it runs. */
 	readonly work?: "none" | "few" | "many";
+	/** The computer takes a message during the turn (`prompt_while_working`);
+	 * without it a message sent then waits on the phone. */
+	readonly whileWorking?: boolean;
 }
 
 export interface ChatFixture {
@@ -126,6 +129,7 @@ export function createChatFixture({
 	end = "done",
 	held = 0,
 	work = "none",
+	whileWorking = true,
 }: ChatFixtureOptions = {}): ChatFixture {
 	const entries: ConversationEntry[] = Array.from({ length: history }, (_, index): ConversationEntry[] => [
 		{ role: "user", text: `Check step ${index + 1} of the release checklist` },
@@ -207,7 +211,7 @@ export function createChatFixture({
 				typed.push(text);
 				return { state: "written_to_pty" };
 			},
-			promptWhileWorking: true,
+			promptWhileWorking: whileWorking,
 			...(work === "none" ? {} : { backgroundWork: async () => backgroundWork(work) }),
 			watch: async (onNotice) => {
 				listener = onNotice;

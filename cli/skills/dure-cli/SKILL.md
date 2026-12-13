@@ -360,7 +360,10 @@ agent such as Codex draws nothing while its pane is very short, so a blank read
 is not proof that it is idle.
 
 A `send` receipt proves bytes reached the PTY, not that the provider accepted
-them. `--no-enter` differs by surface: structured chat leaves an unsubmitted
+them; a chat receipt (sent, steered or queued) is the conversation's own. A Chat
+agent the app does not list, such as one on a backend without the app, takes
+`dure send AGENT_ID` (or its chat runtime's Session) through its conversation,
+never through a terminal. `--no-enter` differs by surface: structured chat leaves an unsubmitted
 draft for a human to Send, while a native PTY agent gets the bytes at once — so
 there a following `read` should change, and an unchanged screen means the send
 did not land. `send-keys` needs a local managed terminal, not SSH or chat.

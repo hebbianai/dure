@@ -1,4 +1,5 @@
 use super::{Path, PathBuf, WorkspaceFailure, is_exact_directory};
+use hebbian_bounded_process::launch_umask;
 
 const WORKTREE_ROOT: &str = ".worktrees";
 
@@ -35,7 +36,7 @@ fn prepare_destination(target: &Path) -> Result<PathBuf, WorkspaceFailure> {
     let parent = target
         .parent()
         .ok_or_else(|| WorkspaceFailure::new("workspace_path_invalid"))?;
-    std::fs::create_dir_all(parent)
+    launch_umask::create_dir_all(parent)
         .map_err(|_| WorkspaceFailure::new("workspace_root_create_failed"))?;
     canonical_destination(target)
 }
@@ -60,7 +61,7 @@ pub(super) fn ensure_worktree_root(project_root: &Path) -> Result<(), WorkspaceF
         Ok(_) if is_exact_directory(&root) => Ok(()),
         Ok(_) => Err(WorkspaceFailure::new("workspace_root_unsafe")),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            std::fs::create_dir(&root)
+            launch_umask::create_dir(&root)
                 .map_err(|_| WorkspaceFailure::new("workspace_root_create_failed"))?;
             let metadata = std::fs::symlink_metadata(&root)
                 .map_err(|_| WorkspaceFailure::new("workspace_root_create_failed"))?;
