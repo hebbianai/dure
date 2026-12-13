@@ -13,7 +13,7 @@ import {
 } from "../lib/release-candidate.mjs";
 
 // Jobs of a full public-repository.yml run. The frontend and script suites
-// run as matrix jobs whose names carry a shard or test-file suffix.
+// run as matrix jobs whose names carry a shard or test group suffix.
 export const PUBLIC_CI_JOB_NAMES = Object.freeze([
   "Select public checks",
   "Documentation checks",
@@ -21,9 +21,9 @@ export const PUBLIC_CI_JOB_NAMES = Object.freeze([
   "Frontend checks (shard 2)",
   "Frontend checks (shard 3)",
   "Script checks (vitest)",
-  "Script checks (node cli/lib/provider-launch-selection.test.mjs)",
-  "Script checks (deadline scripts/dure-cli-wait.test.mjs)",
-  "Script checks (process scripts/run-dev-app.test.mjs)",
+  "Script checks (frontend authority)",
+  "Script checks (launch and processes)",
+  "Script checks (deadlines)",
   "Mobile web checks",
   "Shared protocol (ubuntu-24.04)",
   "Hmux checks",

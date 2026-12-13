@@ -391,21 +391,23 @@ frontend tests and builds the web UI; CI splits the frontend tests across three
 shards. The architecture baseline only shrinks: when a change removes debt it
 lists, run `pnpm architecture:ratchet` to drop the unused allowance, and CI also
 rejects growth of a file over 900 lines relative to the change's base.
-`test:scripts` parses every script module and runs the script and CLI
-fixture suites with the repository's existing project boundaries; CI runs the
-same projects as separate jobs, one job per file where a project requires its
-own invocation. `verify:push:hmux-core` formats, tests and lints the Hmux workspace,
-including the exact-pin Ghostty terminal core, and lints the core-free
-`hmux-host` build that the desktop app and the CLI link. It also lints the
-Windows Hmux runtime for `x86_64-pc-windows-msvc`, without the Ghostty core,
-whose C shim needs the Windows SDK. `app:verify` checks the
-generated extension contracts and formats, tests and lints the `crates/dure-app`
-workspace and its provider driver. `verify:push:desktop` stages the Hmux runtime
-sidecar, then tests and lints the desktop crate in `src-tauri`. None of these commands proves a native app or
-live provider workflow works. For Rust, terminal or process-lifecycle changes,
-also include the relevant crate checks and native smoke evidence. Runtime QA
-must use disposable HOME, DURE_HOME and a unique HMUX_DISCOVERY_ROOT through the
-existing QA runners. A separate app channel alone does not isolate runtime data.
+`test:scripts` parses every script module and runs the script and CLI fixture
+suites with the repository's existing project boundaries; CI runs them in one
+job, and the files whose project requires an invocation of their own in a few
+more: there each file runs by itself, one after the other, in an empty home, and
+the job's summary names the files and tests that failed. `verify:push:hmux-core`
+formats, tests and lints the Hmux workspace, including the exact-pin Ghostty
+terminal core, and lints the core-free `hmux-host` build that the desktop app
+and the CLI link. It also lints the Windows Hmux runtime for
+`x86_64-pc-windows-msvc`, without the Ghostty core, whose C shim needs the
+Windows SDK. `app:verify` checks the generated extension contracts and formats,
+tests and lints the `crates/dure-app` workspace and its provider driver.
+`verify:push:desktop` stages the Hmux runtime sidecar, then tests and lints the
+desktop crate in `src-tauri`. None of these commands proves a native app or live
+provider workflow works. For Rust, terminal or process-lifecycle changes, also
+include the relevant crate checks and native smoke evidence. Runtime QA must use
+disposable HOME, DURE_HOME and a unique HMUX_DISCOVERY_ROOT through the existing
+QA runners. A separate app channel alone does not isolate runtime data.
 
 Behavior changes need tests that exercise the actual behavior. For a visible UI
 change, include before/after images or a short video and describe the interaction

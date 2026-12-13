@@ -97,9 +97,7 @@ const planOutputName = (key) => key.replace(/[A-Z]/g, (letter) => `_${letter.toL
 const CODE_RESULTS = Object.freeze({
   FRONTEND_RESULT: "RUN_CODE_CHECKS",
   SCRIPTS_VITEST_RESULT: "RUN_CODE_CHECKS",
-  SCRIPTS_NODE_RESULT: "RUN_CODE_CHECKS",
-  SCRIPTS_DEADLINE_RESULT: "RUN_CODE_CHECKS",
-  SCRIPTS_PROCESS_RESULT: "RUN_CODE_CHECKS",
+  SCRIPTS_GROUPED_RESULT: "RUN_CODE_CHECKS",
   MOBILE_WEB_RESULT: "RUN_CODE_CHECKS",
   // Holds the hosted macOS jobs of a pull request; on other events it does nothing.
   MACOS_TURN_RESULT: "RUN_MACOS_TURN",
