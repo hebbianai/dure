@@ -59,6 +59,7 @@ import type {
   WatchNotice,
 } from "./ipc";
 import { newActionId } from "./launch";
+import { createRequestPresses } from "./requestPress";
 
 export interface AgentChatViewOptions {
   /** Read the newest rows, or those before `before`. */
@@ -294,23 +295,17 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
       element("p", "agent-chat__card-hint", t("agentChat.permission.hint")),
     );
     const actions = element("div", "agent-chat__card-actions");
-    const decide = (allow: boolean) => {
+    const deny = element("button", "pair-button pair-button--outline", t("agentChat.permission.deny"));
+    deny.type = "button";
+    presses.wire(deny, pending.request_id, () => answering !== undefined, () => {
       void answer(pending, {
         kind: "answer",
         actionId: actionId(),
         requestId: pending.request_id,
-        answer: { kind: "permission", allow },
+        answer: { kind: "permission", allow: false },
       });
-    };
-    const deny = element("button", "pair-button pair-button--outline", t("agentChat.permission.deny"));
-    deny.type = "button";
-    deny.disabled = answering !== undefined;
-    deny.addEventListener("click", () => decide(false));
-    const allow = element("button", "pair-button pair-button--solid", t("agentChat.permission.allow"));
-    allow.type = "button";
-    allow.disabled = answering !== undefined;
-    allow.addEventListener("click", () => decide(true));
-    actions.append(deny, allow);
+    });
+    actions.append(deny);
     card.append(actions);
     return card;
   };
@@ -325,9 +320,21 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
     const submit = element("button", "pair-button pair-button--solid", t("agentChat.question.submit"));
     submit.type = "button";
     const ready = () => questionAnswers(pending.questions, draft.selections, draft.others);
-    const refreshSubmit = () => {
-      submit.disabled = answering !== undefined || ready() === undefined;
-    };
+    const refreshSubmit = presses.wire(
+      submit,
+      pending.request_id,
+      () => answering !== undefined || ready() === undefined,
+      () => {
+        const answers = ready();
+        if (!answers) return;
+        void answer(pending, {
+          kind: "answer",
+          actionId: actionId(),
+          requestId: pending.request_id,
+          answer: { kind: "question", answers },
+        });
+      },
+    );
     pending.questions.forEach((question, index) => {
       if (question.header) card.append(element("p", "agent-chat__card-hint", question.header));
       card.append(
@@ -340,7 +347,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
         const selected = draft.selections[index]?.has(optionIndex) === true;
         button.setAttribute("aria-pressed", String(selected));
         if (option.description) button.title = option.description;
-        button.addEventListener("click", () => {
+        presses.wire(button, pending.request_id, () => false, () => {
           draft.selections[index] = choose(draft.selections[index], optionIndex, question.multi_select);
           for (const [other, node] of [...options.children].entries()) {
             node.setAttribute("aria-pressed", String(draft.selections[index]?.has(other) === true));
@@ -362,29 +369,20 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
         card.append(other);
       }
     });
-    submit.addEventListener("click", () => {
-      const answers = ready();
-      if (!answers) return;
-      void answer(pending, {
-        kind: "answer",
-        actionId: actionId(),
-        requestId: pending.request_id,
-        answer: { kind: "question", answers },
-      });
-    });
-    refreshSubmit();
     const actions = element("div", "agent-chat__card-actions");
     actions.append(submit);
     card.append(actions);
     return card;
   };
 
+  const presses = createRequestPresses();
   let cardsDrawn = "";
   const paintCards = () => {
     const pending = fallback ? [] : (timeline?.pending ?? []);
     const drawn = JSON.stringify([pending, answering]);
     if (drawn === cardsDrawn) return;
     cardsDrawn = drawn;
+    presses.place(pending.map((request) => request.request_id));
     cards.replaceChildren(
       ...pending.map((request) => {
         if (request.kind === "permission") return permissionCard(request);

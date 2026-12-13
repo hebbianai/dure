@@ -8,7 +8,7 @@ import { confirm as confirmDialog, message as messageDialog } from "@tauri-apps/
 import { t } from "@/lib/i18n";
 import type { Project } from "@/types";
 import { gitFailure, runGitVerb, type GitVerb } from "@/lib/scm/desktopGit";
-import { errorMessage } from "@/lib/payloadGuards";
+import { sshFailureText } from "@/lib/ssh/sshHostRefusal";
 import { showToast } from "@/lib/toast";
 import {
   DropdownMenuContent,
@@ -44,7 +44,7 @@ export function GitActionsMenu({
     try {
       // git의 실패는 결과로 오지만, IPC 자체가 거부되면 reject다 — 둘 다
       // 다이얼로그로 모아 무음 실패 경로를 남기지 않는다.
-      const e = await runGitVerb(project, verb).then(gitFailure, errorMessage);
+      const e = await runGitVerb(project, verb).then(gitFailure, sshFailureText);
       if (e) {
         await messageDialog(t("scm.actions.failed", { action: label, error: e }), {
           title: t("Git"),

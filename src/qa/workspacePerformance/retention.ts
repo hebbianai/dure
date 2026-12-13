@@ -93,7 +93,8 @@ async function waitFor(description: string, ready: () => boolean) {
 	}
 }
 
-async function visit(fixture: RetentionFixture, desktopId: string) {
+/** Shows one Space and waits until each of its terminals has painted. */
+export async function visitSpace(fixture: RetentionFixture, desktopId: string) {
 	await waitFor(`Space tab ${desktopId} did not mount`, () =>
 		Boolean(document.getElementById(`desktop-tab-${desktopId}`)),
 	);
@@ -127,8 +128,8 @@ async function visit(fixture: RetentionFixture, desktopId: string) {
 
 /** Visits every Space as a person would and returns to the fixture's own. */
 export async function tourSpaces(fixture: RetentionFixture) {
-	for (const space of fixture.spaces) await visit(fixture, space.id);
-	await visit(fixture, fixture.activeSpaceId);
+	for (const space of fixture.spaces) await visitSpace(fixture, space.id);
+	await visitSpace(fixture, fixture.activeSpaceId);
 }
 
 async function contentHashes(fixture: RetentionFixture) {

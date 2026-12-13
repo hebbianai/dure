@@ -23,6 +23,7 @@ mod codex_thread_index;
 #[cfg(all(test, unix))]
 mod picker_parity_tests;
 pub(crate) mod presentation_metadata;
+mod recent_prompts;
 mod recent_sessions;
 pub(crate) mod remote_presentation_metadata;
 mod remote_provider_rules;

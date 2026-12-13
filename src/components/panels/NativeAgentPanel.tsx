@@ -1,5 +1,5 @@
 import { NativeAgentResponseView } from "@/components/agents/NativeAgentResponseView";
-import { useEffect, useState } from "react";
+import { type ComponentProps, useEffect, useState } from "react";
 import { Alert } from "@/components/ui/alert";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { t } from "@/lib/i18n";
@@ -9,6 +9,7 @@ import {
   useChatHandoverInFlight,
 } from "@/lib/agents/chatHandoverRuntime";
 import { RetiredLegacyPane } from "@/components/terminal/RetiredLegacyPane";
+import { SessionRegion } from "@/components/terminal/SessionRegion";
 import { TerminalView } from "@/components/terminal/TerminalView";
 import { useDetachedTerminalPane } from "@/components/terminal/useDetachedTerminalPane";
 import { useHmuxPaneHealthLifetime } from "@/components/terminal/useHmuxPaneHealthLifetime";
@@ -19,6 +20,7 @@ import type { AgentConversationHistoryActionLease } from "@/components/agents/Ag
 import { AgentExitedSessionSurface } from "@/components/agents/AgentExitedSessionSurface";
 import { AgentStatusCard } from "@/components/agents/AgentStatusCard";
 import { AgentConversationHistoryControl } from "@/components/agents/AgentConversationHistoryControl";
+import { useManagedRecoveryRequest } from "@/components/agents/useManagedRecoveryRequest";
 import { useManagedAgentTerminalFallback } from "@/components/agents/useManagedAgentTerminalFallback";
 import {
   useRuntimeOwnedRequest,
@@ -207,6 +209,7 @@ export function NativeAgentPanel({
     busy: runtimeTransitioning || !!agent.pendingCredentialSwitch,
   });
   useAgentSessionLaunchSelectionPublication(paneId, launchControls);
+  const recoveryRequest = useManagedRecoveryRequest(paneId, binding);
   const [conversationFailure, setConversationFailure] =
     useRuntimeOwnedValue<string>(runtimeOwnerKey);
   const reportConversationError = (error: unknown) => {
@@ -517,7 +520,26 @@ export function NativeAgentPanel({
     </>
   );
 
-  // The recovery cover's account choice opens the toolbar's account menu, so
+  // What this pane says about a session that is gone: docked below the
+  // terminal, or as the status card's own message.
+  const exitedSession = {
+    agentId: agent.id,
+    panelId: props.api.id,
+    binding,
+    activity,
+    authoritativeExit: terminalFallback.authoritativeExit,
+    attachRecovery,
+    onOpenShell: terminalFallback.onOpenShell,
+    resuming: runtimeTransitioning,
+    structuredAttachRecoveryVisible,
+    signInRequired: exitedAtSignIn,
+    recoveryRequest,
+    onTransitioningChange: setResuming,
+    onRecoveryAvailabilityChange: (_available, deadInput) =>
+      setStaleManagedRecoveryVisible(deadInput),
+  } satisfies ComponentProps<typeof AgentExitedSessionSurface>;
+
+  // The recovery message's account choice opens the toolbar's account menu, so
   // a card brings the toolbar back for as long as that menu is open. The
   // pane's own controls live in whichever of the two is shown.
   const toolbarShown = !statusCard || accountMenuOpen;
@@ -561,91 +583,89 @@ export function NativeAgentPanel({
       )}
 
       <div
-        className="relative min-h-0 flex-1"
+        className="min-h-0 flex-1"
         onKeyDownCapture={terminalFallback.onTerminalKeyDown}
       >
-        {statusCard ? (
-          <AgentStatusCard agent={agent} paneId={paneId} view="terminal">
-            {!toolbarShown && (
-              <>
-                {paneStatus}
-                <AgentConversationHistoryControl
-                  {...history}
-                  agent={agent}
-                  binding={binding}
+        <SessionRegion>
+          {statusCard ? (
+            <AgentStatusCard
+              agent={agent}
+              paneId={paneId}
+              view="terminal"
+              message={(usual) => (
+                <AgentExitedSessionSurface
+                  {...exitedSession}
+                  placement="card"
+                  fallback={usual}
                 />
-              </>
-            )}
-          </AgentStatusCard>
-        ) : (
-          <NativeAgentResponseView
-            agent={agent}
-            disabled={responseViewDisabled}
-            shown={paneVisible}
-            paneId={paneId}
-            setView={viewPort.setView}
-          >
-            <TerminalView
-              sessionId={agent.sessionId}
-              providerHint={agent.provider}
-              attachRecovery={attachRecovery}
-              largeView={{
-                agentId: agent.id,
-                sourceWindowLabel: getCurrentWebviewWindow().label,
+              )}
+            >
+              {!toolbarShown && (
+                <>
+                  {paneStatus}
+                  <AgentConversationHistoryControl
+                    {...history}
+                    agent={agent}
+                    binding={binding}
+                  />
+                </>
+              )}
+            </AgentStatusCard>
+          ) : (
+            <NativeAgentResponseView
+              agent={agent}
+              disabled={responseViewDisabled}
+              shown={paneVisible}
+              paneId={paneId}
+              setView={viewPort.setView}
+            >
+              <TerminalView
+                sessionId={agent.sessionId}
+                providerHint={agent.provider}
+                attachRecovery={attachRecovery}
+                largeView={{
+                  agentId: agent.id,
+                  sourceWindowLabel: getCurrentWebviewWindow().label,
+                }}
+                kind={terminalKind}
+                binding={binding}
+                inputDisabled={runtimeTransitioning || activity === "exited"}
+                onFirstPaint={() => workspacePerformance.markPaneReady(paneId)}
+                runtimeWorkingDirectory={agent.worktreePath}
+                paneApi={props.api}
+                onHmuxSessionExit={terminalFallback.onHmuxSessionExit}
+                onAttachRecoveryPresentationChange={setStructuredAttachRecoveryVisible}
+                onSplit={(direction) =>
+                  openSplitLauncherOn(
+                    props.containerApi,
+                    paneSplitTargetForPanel(props.api, props.params),
+                    { referencePanel: props.api.id, direction },
+                  )
+                }
+                {...paneViewCloseMenu({
+                  panelId: props.api.id,
+                  desktopId: paneDesktopId ?? undefined,
+                  title: props.api.title,
+                  params: props.params,
+                  close: () => props.api.close(),
+                })}
+              />
+            </NativeAgentResponseView>
+          )}
+          {conversationFailure && (
+            <Alert
+              surface="dock"
+              className="absolute inset-x-2 top-2 z-20"
+              dismiss={{
+                label: t("common.close"),
+                onClick: () => setConversationFailure(undefined),
               }}
-              kind={terminalKind}
-              binding={binding}
-              inputDisabled={runtimeTransitioning || activity === "exited"}
-              onFirstPaint={() => workspacePerformance.markPaneReady(paneId)}
-              runtimeWorkingDirectory={agent.worktreePath}
-              paneApi={props.api}
-              onHmuxSessionExit={terminalFallback.onHmuxSessionExit}
-              onAttachRecoveryPresentationChange={setStructuredAttachRecoveryVisible}
-              onSplit={(direction) =>
-                openSplitLauncherOn(
-                  props.containerApi,
-                  paneSplitTargetForPanel(props.api, props.params),
-                  { referencePanel: props.api.id, direction },
-                )
-              }
-              {...paneViewCloseMenu({
-                panelId: props.api.id,
-                desktopId: paneDesktopId ?? undefined,
-                title: props.api.title,
-                params: props.params,
-                close: () => props.api.close(),
-              })}
-            />
-          </NativeAgentResponseView>
-        )}
-        {conversationFailure && (
-          <Alert
-            surface="dock"
-            className="absolute inset-x-2 top-2 z-20"
-            dismiss={{
-              label: t("common.close"),
-              onClick: () => setConversationFailure(undefined),
-            }}
-          >
-            <span className="min-w-0 flex-1">{conversationFailure}</span>
-          </Alert>
-        )}
-        <AgentExitedSessionSurface
-          agentId={agent.id}
-          panelId={props.api.id}
-          binding={binding}
-          activity={activity}
-          authoritativeExit={terminalFallback.authoritativeExit}
-          attachRecovery={attachRecovery}
-          onOpenShell={terminalFallback.onOpenShell}
-          resuming={runtimeTransitioning}
-          structuredAttachRecoveryVisible={structuredAttachRecoveryVisible}
-          signInRequired={exitedAtSignIn}
-          onTransitioningChange={setResuming}
-          onRecoveryAvailabilityChange={(_available, deadInput) =>
-            setStaleManagedRecoveryVisible(deadInput)
-          }
-        />
+            >
+              <span className="min-w-0 flex-1">{conversationFailure}</span>
+            </Alert>
+          )}
+          {!statusCard && <AgentExitedSessionSurface {...exitedSession} />}
+        </SessionRegion>
       </div>
     </div>
   );

@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { t } from "@/lib/i18n";
-import { presentInboxWake } from "@/lib/interactions/inboxWakePresentation";
+import {
+	inboxWakeLine,
+	presentInboxWake,
+} from "@/lib/interactions/inboxWakePresentation";
 import type { InboxWakeMessageV1 } from "@/lib/ipc/inboxWakeReceipt";
 
 const one = { reference: "aaaaaaaaaaaa", messages: 1 };
@@ -100,5 +103,56 @@ describe("an inbox wake's row", () => {
 			count: 1,
 			messages: [],
 		});
+	});
+});
+
+describe("an inbox wake on one line", () => {
+	const message: InboxWakeMessageV1 = {
+		interactionId: "message.1",
+		kind: "message",
+		agentId: "agent-lead",
+		title: "[dure send · from lead]",
+		text: "## Review the plan\n\nIt is in the issue.",
+		recordedAtMs: 1,
+	};
+
+	it("is its message's own title", () => {
+		expect(inboxWakeLine(one, { messages: [message], total: 1 })).toBe(
+			"Review the plan",
+		);
+	});
+
+	it("is the answer to the agent's own question, not that question", () => {
+		const answer: InboxWakeMessageV1 = {
+			...message,
+			kind: "answer",
+			title: "Which branch should I ship?",
+			text: "Ship main\nand tag it",
+		};
+		expect(inboxWakeLine(one, { messages: [answer], total: 1 })).toBe(
+			"Ship main and tag it",
+		);
+	});
+
+	it("says a message came when its title says nothing to a person", () => {
+		const hidden = { ...message, text: "<system-reminder>\nnot theirs" };
+		expect(inboxWakeLine(one, { messages: [hidden], total: 1 })).toBe(
+			t("agents.chat.inbox.message"),
+		);
+	});
+
+	it("says a message came, or how many, when no single one can be named", () => {
+		expect(inboxWakeLine(one)).toBe(
+			t("agents.chat.inbox.message"),
+		);
+		expect(inboxWakeLine(one, { messages: [], total: 0 })).toBe(
+			t("agents.chat.inbox.message"),
+		);
+		expect(
+			inboxWakeLine(
+				{ ...one, messages: 5 },
+				{ messages: [message], total: 1 },
+			),
+		).toBe(t("agents.chat.inbox.digest", { n: 5 }));
 	});
 });

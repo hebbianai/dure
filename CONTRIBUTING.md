@@ -391,21 +391,23 @@ frontend tests and builds the web UI; CI splits the frontend tests across three
 shards. The architecture baseline only shrinks: when a change removes debt it
 lists, run `pnpm architecture:ratchet` to drop the unused allowance, and CI also
 rejects growth of a file over 900 lines relative to the change's base.
-`test:scripts` parses every script module and runs the script and CLI
-fixture suites with the repository's existing project boundaries; CI runs the
-same projects as separate jobs, one job per file where a project requires its
-own invocation. `verify:push:hmux-core` formats, tests and lints the Hmux workspace,
-including the exact-pin Ghostty terminal core, and lints the core-free
-`hmux-host` build that the desktop app and the CLI link. It also lints the
-Windows Hmux runtime for `x86_64-pc-windows-msvc`, without the Ghostty core,
-whose C shim needs the Windows SDK. `app:verify` checks the
-generated extension contracts and formats, tests and lints the `crates/dure-app`
-workspace and its provider driver. `verify:push:desktop` stages the Hmux runtime
-sidecar, then tests and lints the desktop crate in `src-tauri`. None of these commands proves a native app or
-live provider workflow works. For Rust, terminal or process-lifecycle changes,
-also include the relevant crate checks and native smoke evidence. Runtime QA
-must use disposable HOME, DURE_HOME and a unique HMUX_DISCOVERY_ROOT through the
-existing QA runners. A separate app channel alone does not isolate runtime data.
+`test:scripts` parses every script module and runs the script and CLI fixture
+suites with the repository's existing project boundaries; CI runs them in one
+job, and the files whose project requires an invocation of their own in a few
+more: there each file runs by itself, one after the other, in an empty home, and
+the job's summary names the files and tests that failed. `verify:push:hmux-core`
+formats, tests and lints the Hmux workspace, including the exact-pin Ghostty
+terminal core, and lints the core-free `hmux-host` build that the desktop app
+and the CLI link. It also lints the Windows Hmux runtime for
+`x86_64-pc-windows-msvc`, without the Ghostty core, whose C shim needs the
+Windows SDK. `app:verify` checks the generated extension contracts and formats,
+tests and lints the `crates/dure-app` workspace and its provider driver.
+`verify:push:desktop` stages the Hmux runtime sidecar, then tests and lints the
+desktop crate in `src-tauri`. None of these commands proves a native app or live
+provider workflow works. For Rust, terminal or process-lifecycle changes, also
+include the relevant crate checks and native smoke evidence. Runtime QA must use
+disposable HOME, DURE_HOME and a unique HMUX_DISCOVERY_ROOT through the existing
+QA runners. A separate app channel alone does not isolate runtime data.
 
 Behavior changes need tests that exercise the actual behavior. For a visible UI
 change, include before/after images or a short video and describe the interaction
@@ -442,13 +444,18 @@ crate of this repository, give that crate's path the job's scope there.
 A pull request leaves its macOS checks to the merge queue: the Hmux and desktop
 jobs and the macOS part of the shared-protocol job run on its queue entry, on
 the commit the queue then puts on `main`. Its page then shows the check
-`macOS checks run in the merge queue`. A pull request runs them itself when it
-changes [what only a Mac can check](scripts/lib/pull-request-macos-checks.mjs):
-Rust files with a module that exists only in a macOS build, native sources,
-entitlements, signing and release files, and the pinned Ghostty core. This
-decides only where the selected macOS checks run; a change that selects none
-still runs none. To ask for the macOS checks otherwise, set the label
-`ci: macos` before the next push, or run
+`macOS checks run in the merge queue`. The job `Rust lints on Linux` runs their
+formatting check and lints without a Mac, except for code that only macOS builds
+and what links the Ghostty core. It also reports what only Linux sees: mark code
+that only macOS uses with
+`#[cfg_attr(not(target_os = "macos"), allow(dead_code))]`, and an import for it
+with `#[cfg(target_os = "macos")]`. A pull request runs its macOS checks itself
+when it changes [what only a Mac can
+check](scripts/lib/pull-request-macos-checks.mjs): Rust files with a module that
+exists only in a macOS build, native sources, entitlements, signing and release
+files, and the pinned Ghostty core. This decides only where the selected macOS
+checks run; a change that selects none still runs none. To ask for the macOS
+checks otherwise, set the label `ci: macos` before the next push, or run
 `gh workflow run public-repository.yml --ref <branch>`, which runs every check
 on the branch. Every other event runs all the checks it selects, and only those
 runs count as evidence for a commit of `main`. Maintainers can [switch this
@@ -540,7 +547,9 @@ rule, not a permission: contributors and agents who work on a pull request ask
 for it and don't set it themselves. The public checks of a labelled pull request
 don't wait in the line and only let a release get the runners for its builds
 first. If they already stand in the line, they start again from the beginning.
-The label goes away when the pull request closes.
+The label goes away when the pull request closes. In [a few
+cases](docs/maintainers/ci-switches.md#the-label-for-urgent-pull-requests), such
+as a fork or a conflict, a maintainer does both by hand.
 
 Dependabot pull requests skip the Windows desktop installer when they open or
 update, so a batch of dependency bumps does not crowd those runners during the

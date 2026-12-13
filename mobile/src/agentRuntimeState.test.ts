@@ -52,12 +52,25 @@ describe("parseAgentRuntimeRecord", () => {
   });
 
   it("reads what a pending approval asks, and leaves malformed content out", () => {
-    const request = { tool_name: "Bash", summary: "cargo test\n  --all", choices: ["approve", "approve_always", "deny"] };
+    const request = {
+      tool_name: "Bash",
+      summary: "cargo test\n  --all",
+      choices: ["approve", "approve_always", "deny"],
+      dialog_name: "approve Bash: cargo test --all",
+      whole: true,
+    };
     expect(parseAgentRuntimeRecord(runtimeRecord({ ...FULL_PAYLOAD, approval_request: request }))?.approvalRequest).toEqual({
       toolName: "Bash",
       summary: "cargo test\n  --all",
       choices: ["approve", "approve_always", "deny"],
+      dialogName: "approve Bash: cargo test --all",
+      whole: true,
     });
+    // A Host that names no dialog leaves the answer to the terminal.
+    const { dialog_name: _name, ...older } = request;
+    expect(
+      parseAgentRuntimeRecord(runtimeRecord({ ...FULL_PAYLOAD, approval_request: older }))?.approvalRequest?.choices,
+    ).toEqual([]);
     for (const malformed of [
       "Bash",
       { ...request, tool_name: "" },

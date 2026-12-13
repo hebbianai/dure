@@ -725,6 +725,26 @@ export const sshConfigAliasRoute = (
 		}),
 	});
 
+/** Why Dure did not log in to a Host, in the parts its English text was made
+ *  of. `connect` is a complete command for this computer's shell. */
+export type SshHostRefusal = { name: string; jumpHost: boolean } & (
+	| {
+			reason:
+				| "unknown"
+				| "certificateAuthority"
+				| "knownHostsCommand"
+				| "notKept";
+			connect: string;
+	  }
+	| { reason: "revoked" }
+	| { reason: "unreadable"; detail: string }
+);
+
+/** The refusal whose text is in `text`, or null for one this backend process
+ *  did not word. */
+export const sshHostRefusal = (text: string) =>
+	invoke<SshHostRefusal | null>("ssh_host_refusal", { text });
+
 /** 로컬 계정의 자격증명 파일만 원격 계정 디렉터리로 복사한다. 복사된 파일명을 반환. */
 export const sshCopyAccount = async (
 	opts: SshConnectOpts,

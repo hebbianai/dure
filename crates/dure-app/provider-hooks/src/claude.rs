@@ -316,16 +316,10 @@ fn permission_request(object: &Map<String, Value>) -> HookState {
         .map(|prompt| AgentApprovalRequest {
             tool_name: prompt.tool_name,
             summary: prompt.summary,
-            choices: [
-                Some(AgentApprovalChoice::Approve),
-                prompt
-                    .approve_always
-                    .then_some(AgentApprovalChoice::ApproveAlways),
-                Some(AgentApprovalChoice::Deny),
-            ]
-            .into_iter()
-            .flatten()
-            .collect(),
+            choices: vec![AgentApprovalChoice::Approve, AgentApprovalChoice::Deny],
+            whole: prompt.whole,
+            dialog: prompt.dialog,
+            dialog_name: None,
         })
         .filter(AgentApprovalRequest::is_valid);
     HookState::Blocked {

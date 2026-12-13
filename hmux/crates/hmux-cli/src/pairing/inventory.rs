@@ -11,11 +11,13 @@
 //! operator is expected to maintain.
 //!
 //! What the mirror deliberately does not carry: secrets. `secretId` and the
-//! legacy `password` field stay in the store and the OS credential store. This
+//! legacy `password` field stay in the store and the OS credential store.
 //! Manually entered rows export the coordinates and key path system ssh needs.
 //! Imported rows additionally export their opaque config alias; their direct
 //! fields are the endpoint projection the phone stores, while OpenSSH alone
-//! resolves routing and authentication from the alias.
+//! resolves routing and authentication from the alias. A key is installed
+//! through the alias only while OpenSSH says it still leads to those fields
+//! and to the machine filed under the saved known_hosts name.
 //!
 //! A missing or pre-`sshHosts` mirror is an error, not an empty list. Reporting
 //! zero configured servers when the truth is "we could not read them" would
@@ -52,7 +54,9 @@ pub(crate) enum SshInvocation {
     /// A host entered manually. Its stored user/address/port/key are explicit.
     Explicit,
     /// A host imported from SSH config. OpenSSH owns all routing and auth
-    /// semantics behind this opaque destination, including ProxyJump/Match.
+    /// semantics behind this opaque destination, including ProxyJump/Match,
+    /// and must say it leads to the saved address before a key is installed
+    /// through it.
     ConfigAlias(String),
 }
 
@@ -66,6 +70,9 @@ pub(crate) struct InventoryHost {
     /// `auto` | `password` | `key`, as the desktop app records it.
     pub(crate) auth: String,
     pub(crate) key_path: Option<String>,
+    /// The known_hosts name the Host's key was filed under when it was saved,
+    /// for Hosts saved since the app records it.
+    pub(crate) known_hosts_name: Option<String>,
     pub(crate) target: HostTarget,
 }
 
@@ -91,6 +98,8 @@ struct ExportedHost {
     auth: Option<String>,
     #[serde(default)]
     key_path: Option<String>,
+    #[serde(default)]
+    known_hosts_name: Option<String>,
 }
 
 /// Resolves the desktop app export path.
@@ -225,6 +234,7 @@ pub(crate) fn load_configured_hosts(path: &Path) -> Result<Vec<InventoryHost>, C
                 user: host.user,
                 auth: host.auth.unwrap_or_else(|| "auto".into()),
                 key_path: host.key_path.filter(|path| !path.trim().is_empty()),
+                known_hosts_name: host.known_hosts_name.filter(|name| !name.trim().is_empty()),
                 target: HostTarget::Remote(invocation),
             })
         })
@@ -242,6 +252,7 @@ pub(crate) fn this_laptop(address: &str, port: u16, user: String) -> InventoryHo
         user,
         auth: "auto".into(),
         key_path: None,
+        known_hosts_name: None,
         target: HostTarget::ThisLaptop,
     }
 }
@@ -331,12 +342,13 @@ mod tests {
             r#"{"version":3,"agents":[],"sshHosts":[
                 {"id":"a","name":"build box","host":"10.0.0.4","port":2222,
                  "user":"kattpish","auth":"key","keyPath":"~/.ssh/id_ed25519",
-                 "sshConfigAlias":"  build-via-bastion  "}]}"#,
+                 "sshConfigAlias":"  build-via-bastion  ","knownHostsName":"build-trust"}]}"#,
         );
         let hosts = load_configured_hosts(&path).unwrap();
         assert_eq!(hosts.len(), 1);
         assert_eq!(hosts[0].port, 2222);
         assert_eq!(hosts[0].key_path.as_deref(), Some("~/.ssh/id_ed25519"));
+        assert_eq!(hosts[0].known_hosts_name.as_deref(), Some("build-trust"));
         assert_eq!(
             hosts[0].target,
             HostTarget::Remote(SshInvocation::ConfigAlias("build-via-bastion".into()))

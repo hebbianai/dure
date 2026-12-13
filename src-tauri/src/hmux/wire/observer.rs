@@ -49,9 +49,10 @@ pub struct ObserverAgentRuntimeState {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub background_work: bool,
     /// What the pending approval asks, when its provider reported it. Only
-    /// beside `approval_required`; omitted otherwise and by older Hosts.
+    /// beside `approval_required`; omitted otherwise and by older Hosts. Boxed:
+    /// few records carry one, and every stream record is this size.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub approval_request: Option<ObserverApprovalRequest>,
+    pub approval_request: Option<Box<ObserverApprovalRequest>>,
     /// How many agent prompts, such as inbox messages, the person's unsent
     /// input holds back, and since when. Omitted while it holds none and by
     /// older Hosts.
@@ -108,6 +109,11 @@ pub struct ObserverApprovalRequest {
     #[serde(skip_serializing_if = "String::is_empty")]
     pub summary: String,
     pub choices: Vec<hmux_client::AgentApprovalChoice>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dialog_name: Option<String>,
+    /// The tool name and the summary say the whole request.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub whole: bool,
 }
 
 impl fmt::Debug for ObserverApprovalRequest {
@@ -118,6 +124,7 @@ impl fmt::Debug for ObserverApprovalRequest {
             .field("tool_name", &self.tool_name)
             .field("summary_len", &self.summary.len())
             .field("choices", &self.choices)
+            .field("dialog_named", &self.dialog_name.is_some())
             .finish()
     }
 }
@@ -208,13 +215,15 @@ pub(crate) fn project_agent_runtime_state(
         turn_completed_count: state.turn_completed_count,
         program_status: state.program_status,
         background_work: state.background_work,
-        approval_request: state
-            .approval_request
-            .map(|request| ObserverApprovalRequest {
+        approval_request: state.approval_request.map(|request| {
+            Box::new(ObserverApprovalRequest {
                 tool_name: request.tool_name,
                 summary: request.summary,
                 choices: request.choices,
-            }),
+                dialog_name: request.dialog_name,
+                whole: request.whole,
+            })
+        }),
         held_prompts: state.held_prompts.map(|held| ObserverHeldPrompts {
             count: held.count,
             since_unix_ms: held.since_unix_ms,

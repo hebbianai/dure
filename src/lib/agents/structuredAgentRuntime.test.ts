@@ -167,6 +167,7 @@ describe("a chat Agent's finished turns", () => {
 	const source = (patch: Partial<DureAgentActivityV1>): AgentAttentionSource => ({
 		agentId: "agent-1",
 		sessionId: "session-1",
+		seatKey: "agent-1",
 		tiers: {
 			heuristic: "exited",
 			...structuredAgentTierInputs(

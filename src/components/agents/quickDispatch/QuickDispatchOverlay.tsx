@@ -37,6 +37,7 @@ import {
 	DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { SelectField, SelectOption } from "@/components/ui/select-field";
+import { SshFailure } from "@/components/ssh/SshRefusalNotice";
 import { ErrorText } from "@/components/ui/error-text";
 import { IconButton } from "@/components/ui/icon-button";
 import { Kbd } from "@/components/ui/kbd";
@@ -526,7 +527,9 @@ export function QuickDispatchOverlay({
 									<p>{t("agents.quickDispatch.attachmentHint")}</p>
 									<span className="flex items-center gap-1.5"><Kbd size="sm">⇧⏎</Kbd>{t("agents.quickDispatch.newlineHint")}</span>
 								</div>
-								<ErrorText>{inlineError}</ErrorText>
+								<SshFailure error={inlineError}>
+									<ErrorText>{inlineError}</ErrorText>
+								</SshFailure>
 							</div>
 
 							<div className="flex flex-col gap-2 border-t border-glass-hairline bg-muted/20 px-4 pt-3 pb-4">

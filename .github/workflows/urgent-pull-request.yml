@@ -8,10 +8,14 @@ name: Urgent pull request
 # the label; this starts it again. The label goes away when the pull request
 # closes.
 #
-# This runs the code of the base branch, never the pull request's: it must not
-# check out or run anything from it, because its token can write.
+# It acts only for branches of this repository, because a fork's jobs get no token
+# that can write, and leaves alone what Dependabot does itself. GitHub also starts
+# no pull_request workflow while a pull request has conflicts. Those cases are done
+# by hand (docs/maintainers/ci-switches.md). The event that would cover them,
+# pull_request_target, is blocked on public repositories by default, and that stays
+# so. The script comes from the default branch, not from the pull request.
 on:
-  pull_request_target:
+  pull_request:
     types: [labeled, closed]
 
 permissions:
@@ -21,10 +25,15 @@ jobs:
   restart:
     name: Take its checks out of the line
     if: >-
-      github.repository == 'hebbianai/dure' && github.event.action == 'labeled' &&
+      github.repository == 'hebbianai/dure' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.actor != 'dependabot[bot]' &&
+      github.event.action == 'labeled' &&
       github.event.label.name == 'ci: urgent' && github.event.pull_request.state == 'open'
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    # Longer than both waits of the script: ending between the cancellation and the
+    # new start would leave the checks cancelled.
+    timeout-minutes: 15
     permissions:
       actions: write # cancel the waiting run and start it again
       contents: read
@@ -47,7 +56,10 @@ jobs:
   unlabel:
     name: Remove the label
     if: >-
-      github.repository == 'hebbianai/dure' && github.event.action == 'closed' &&
+      github.repository == 'hebbianai/dure' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.actor != 'dependabot[bot]' &&
+      github.event.action == 'closed' &&
       contains(github.event.pull_request.labels.*.name, 'ci: urgent')
     runs-on: ubuntu-24.04
     timeout-minutes: 5

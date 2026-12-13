@@ -1,4 +1,7 @@
 #![cfg(unix)]
+// The types of `stat` fields and mode constants differ between platforms; on Linux
+// these casts change nothing.
+#![cfg_attr(target_os = "linux", allow(clippy::unnecessary_cast))]
 
 use std::{
     collections::{BTreeMap, BTreeSet},

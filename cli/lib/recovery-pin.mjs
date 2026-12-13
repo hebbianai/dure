@@ -2,6 +2,8 @@
 // pin: `dure run --no-recovery` sets it before the Run starts and
 // `dure runs recovery` changes it later. A pinned Agent stays on its account;
 // at its limit it waits for the reset when the policy continues after one.
+// Turning recovery on lets it move even off an account the recovery list
+// leaves out, where it otherwise stays the same way.
 import { randomUUID } from "node:crypto";
 import { backendCapabilityUnsupported } from "./backend-request-failure.mjs";
 
@@ -17,9 +19,14 @@ export const recoveryPinUnsupported = (backend) =>
   backendCapabilityUnsupported(backend, RECOVERY_BOUNDARY_CAPABILITY,
     "keep an Agent on its account during automatic recovery");
 
+// `kept` says why recovery would keep the Agent on its account at its next
+// limit: "pinned", or "unlisted" for a registered account the recovery list
+// leaves out. Absent when recovery may move it, and from older backends; a
+// reason a newer backend adds still reads as kept.
 function validPin(value, agentId) {
   return value?.schemaVersion === 1 && value.agentId === agentId && typeof value.pinned === "boolean" &&
-    (value.pinned ? Number.isSafeInteger(value.pinnedAtMs) && value.pinnedAtMs >= 0 : value.pinnedAtMs === null);
+    (value.pinned ? Number.isSafeInteger(value.pinnedAtMs) && value.pinnedAtMs >= 0 : value.pinnedAtMs === null) &&
+    (value.kept === undefined || (typeof value.kept === "string" && value.kept !== ""));
 }
 
 /** The Agent's pin; with `pinned`, records it first. */
@@ -40,7 +47,9 @@ export async function requestRecoveryPin({ backend, requestBackend, agentId, pin
 }
 
 export function formatRecoveryPin(pin, name) {
-  return `${name}: automatic account recovery ${pin.pinned
-    ? `off (kept on its account since ${new Date(pin.pinnedAtMs).toISOString()})`
-    : "on"}`;
+  const state = pin.pinned ? `off (kept on its account since ${new Date(pin.pinnedAtMs).toISOString()})`
+    : pin.kept === "unlisted" ? "off (its account is not on the recovery list; on lets recovery move it)"
+    : pin.kept ? "off (kept on its account)"
+    : "on";
+  return `${name}: automatic account recovery ${state}`;
 }

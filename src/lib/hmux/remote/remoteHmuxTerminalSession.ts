@@ -49,6 +49,7 @@ import {
 	type RemoteHmuxStandalonePaneBindingV1,
 	remoteHmuxStandaloneBinding,
 } from "@/lib/terminal/terminalBinding";
+import { sshFailureText } from "@/lib/ssh/sshHostRefusal";
 import { showErrorToast } from "@/lib/toast";
 import { dockPanelReference } from "@/lib/workspace/dock/dockPanelParameters";
 import {
@@ -314,8 +315,8 @@ export function openRemoteHmuxTerminalDetached(
 ): Promise<void> {
 	return openRemoteHmuxTerminal(input)
 		.then(() => undefined)
-		.catch((error: unknown) => {
-			const detail = error instanceof Error ? error.message : String(error);
+		.catch(async (error: unknown) => {
+			const detail = await sshFailureText(error);
 			showErrorToast(
 				t("hmux.remote.openFailed", {
 					host: input.hostName || input.hostId,

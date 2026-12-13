@@ -1,4 +1,5 @@
 import { PanelStatus } from "@/components/common/PanelStatus";
+import { SshFailure } from "@/components/ssh/SshRefusalNotice";
 import { Button } from "@/components/ui/button";
 import type { GitActionFailure } from "@/lib/scm/desktopGit";
 import { t } from "@/lib/i18n";
@@ -15,19 +16,22 @@ export function GitFailureNote({
   className?: string;
 }) {
   return (
-    <div role="alert" className={cn("break-words", className)}>
-      <p className="text-meta text-destructive">{failure.message}</p>
-      <p className="mt-0.5 font-mono text-[10px] leading-[14px] whitespace-pre-line text-muted-foreground">
-        {failure.detail}
-      </p>
-    </div>
+    <SshFailure error={failure.detail} className={className}>
+      <div role="alert" className={cn("break-words", className)}>
+        <p className="text-meta text-destructive">{failure.message}</p>
+        <p className="mt-0.5 font-mono text-[10px] leading-[14px] whitespace-pre-line text-muted-foreground">
+          {failure.detail}
+        </p>
+      </div>
+    </SshFailure>
   );
 }
 
 /** A pane with nothing to show because git could not read its repository:
  *  the sentence centred, git's own words muted under it when there are any,
  *  and Refresh to read again. Every Git pane that cannot read its checkout
- *  shows this, so those failures look alike. */
+ *  shows this, so those failures look alike. A Host that refused its key
+ *  shows the refusal notice with its command instead. */
 export function GitFailureScreen({
   failure,
   onRefresh,
@@ -39,15 +43,17 @@ export function GitFailureScreen({
 }) {
   return (
     <PanelStatus role="alert" size="xs" className="min-h-0 flex-1 px-6 text-center">
-      <p className="max-w-sm">{failure.message}</p>
-      {failure.detail && (
-        <p className="max-w-md font-mono text-[11px] break-words whitespace-pre-wrap text-muted-foreground/70">
-          {failure.detail}
-        </p>
-      )}
-      <Button type="button" size="xs" variant="outline" onClick={onRefresh} disabled={busy}>
-        {t("common.refresh")}
-      </Button>
+      <SshFailure error={failure.detail} onRetry={onRefresh}>
+        <p className="max-w-sm">{failure.message}</p>
+        {failure.detail && (
+          <p className="max-w-md font-mono text-[11px] break-words whitespace-pre-wrap text-muted-foreground/70">
+            {failure.detail}
+          </p>
+        )}
+        <Button type="button" size="xs" variant="outline" onClick={onRefresh} disabled={busy}>
+          {t("common.refresh")}
+        </Button>
+      </SshFailure>
     </PanelStatus>
   );
 }

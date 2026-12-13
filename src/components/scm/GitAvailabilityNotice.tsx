@@ -1,3 +1,4 @@
+import { SshFailure } from "@/components/ssh/SshRefusalNotice";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { t } from "@/lib/i18n";
@@ -21,7 +22,7 @@ export function GitAvailabilityNotice({
 			</p>
 		);
 	}
-	return (
+	const notice = (
 		<Alert
 			tone="warn"
 			role="status"
@@ -58,5 +59,12 @@ export function GitAvailabilityNotice({
 				</div>
 			</div>
 		</Alert>
+	);
+	return state.status === "unknown" ? (
+		<SshFailure error={state.detail} onRetry={recheck}>
+			{notice}
+		</SshFailure>
+	) : (
+		notice
 	);
 }

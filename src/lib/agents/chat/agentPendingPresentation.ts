@@ -5,6 +5,7 @@ export {
 	presentPendingAnswer,
 } from "../../../../cli/lib/contracts/agent-pending-presentation.mjs";
 
+import { isPendingPlanApproval } from "../../../../cli/lib/contracts/agent-pending-presentation.mjs";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import type { AgentPendingRequestV1 } from "@/lib/agents/chat/agentConversationContract";
 
@@ -19,8 +20,31 @@ export const PENDING_REQUEST_DISPLAY_STATE: Readonly<
 	question: "input",
 };
 
-/** The provider tool whose permission request is a plan-mode exit (Claude). */
-const PLAN_APPROVAL_TOOLS = new Set(["ExitPlanMode"]);
+/** Whether a permission request's payload says more than its card: anything
+ * but the tool the `title` names and the texts the card shows whole. */
+export function permissionSaysMore(
+	payload: unknown,
+	title: string | null | undefined,
+	texts: readonly (string | null | undefined)[],
+): boolean {
+	if (typeof payload !== "object" || payload === null) return true;
+	return Object.entries(payload).some(([field, value]) => {
+		if (field === "presentation") return false;
+		if (field === "toolName" && typeof value === "string") {
+			return !title?.includes(value);
+		}
+		return saysMore(value, texts);
+	});
+}
+
+function saysMore(
+	value: unknown,
+	texts: readonly (string | null | undefined)[],
+): boolean {
+	if (value === null || value === undefined) return false;
+	if (typeof value !== "object") return !texts.includes(String(value));
+	return Object.values(value).some((item) => saysMore(item, texts));
+}
 
 export interface PendingPlanApproval {
 	readonly plan: string | null;
@@ -37,13 +61,8 @@ function nonEmptyText(value: unknown): string | null {
 export function parsePendingPlanApproval(
 	payload: unknown,
 ): PendingPlanApproval | undefined {
-	if (typeof payload !== "object" || payload === null || Array.isArray(payload)) {
-		return undefined;
-	}
+	if (!isPendingPlanApproval(payload)) return undefined;
 	const request = payload as Record<string, unknown>;
-	if (typeof request.toolName !== "string" || !PLAN_APPROVAL_TOOLS.has(request.toolName)) {
-		return undefined;
-	}
 	const input =
 		typeof request.input === "object" && request.input !== null && !Array.isArray(request.input)
 			? (request.input as Record<string, unknown>)

@@ -14,6 +14,7 @@ import { inspectLocalProject } from "@/lib/spaces/projectAdd";
 import type { Agent, Project, Provider } from "@/types";
 import { AddAgentBody } from "@/components/agents/addAgent/AddAgentBody";
 import { AddRemoteProjectDialog, AddSshHostDialog } from "@/components/ssh/SshHostDialogs";
+import { SshFailure } from "@/components/ssh/SshRefusalNotice";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { IconButton } from "@/components/ui/icon-button";
 
@@ -139,7 +140,9 @@ export function WorktreeAgentDialog({
             </IconButton>
           </div>
           {error && (
-            <p className="px-6 pt-2 text-meta break-all text-destructive">{error}</p>
+            <SshFailure error={error} className="max-w-none px-6 pt-2">
+              <p className="px-6 pt-2 text-meta break-all text-destructive">{error}</p>
+            </SshFailure>
           )}
           <AddAgentBody
             desktopId={desktopId}

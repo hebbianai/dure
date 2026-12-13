@@ -33,14 +33,9 @@ pub struct KnownHost {
 
 impl KnownHost {
     pub(super) fn new(resolution: &Resolution, mut connect: ConnectCommand) -> Self {
-        let host = resolution.host_name.to_ascii_lowercase();
-        let (entry, entry_without_port) = match &resolution.host_key_alias {
-            Some(alias) => (alias.clone(), None),
-            None => (
-                name_of(&host, resolution.port),
-                (resolution.port != 22).then_some(host),
-            ),
-        };
+        let entry = entry_of(resolution);
+        let entry_without_port = (resolution.host_key_alias.is_none() && resolution.port != 22)
+            .then(|| resolution.host_name.to_ascii_lowercase());
         for option in &resolution.checks_again_with {
             connect = connect.with_option((*option).into());
         }
@@ -63,6 +58,14 @@ impl KnownHost {
             .first()
             .is_some_and(|file| file != Path::new("/dev/null"))
     }
+}
+
+/// The name OpenSSH files the key of the machine `resolution` reaches under.
+pub(super) fn entry_of(resolution: &Resolution) -> String {
+    resolution
+        .host_key_alias
+        .clone()
+        .unwrap_or_else(|| name_of(&resolution.host_name, resolution.port))
 }
 
 /// The name OpenSSH files the key of an address under, in lower case.

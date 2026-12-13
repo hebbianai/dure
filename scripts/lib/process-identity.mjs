@@ -866,16 +866,6 @@ export async function observeProcessIdentity(pid, options) {
     : null;
 }
 
-export async function observeProcessGroupId(pid, options) {
-  const observation = await observeProcessMembers(
-    { kind: "point", pids: [pid] },
-    options,
-  );
-  return observation.status === "complete"
-    ? observation.members[0]?.groupId ?? null
-    : null;
-}
-
 export function processMemberFromObservation(pid, observation) {
   if (
     !Number.isSafeInteger(pid) ||

@@ -10,6 +10,7 @@ const request: AgentApprovalRequest = {
 	toolName: "Bash",
 	summary: "cargo test",
 	choices: ["approve", "approve_always", "deny"],
+	dialogName: "approve Bash: cargo test",
 };
 
 const asking = {
@@ -21,23 +22,42 @@ const asking = {
 
 describe("parseAgentApprovalRequest", () => {
 	it("reads the tool, its input summary and the offered answers", () => {
-		expect(
-			parseAgentApprovalRequest({
+		for (const asked of [
+			{
 				toolName: "Bash",
 				summary: "cargo test\n  --all",
 				choices: ["approve", "approve_always", "deny"],
-			}),
-		).toEqual({
-			toolName: "Bash",
-			summary: "cargo test\n  --all",
-			choices: ["approve", "approve_always", "deny"],
-		});
-		expect(
-			parseAgentApprovalRequest({
+				dialogName: "approve Bash: cargo test --all",
+				whole: true,
+			},
+			{
 				toolName: "Read",
 				choices: ["approve", "deny"],
-			}),
-		).toEqual({ toolName: "Read", choices: ["approve", "deny"] });
+				dialogName: "approve Read: a",
+			},
+		]) {
+			expect(parseAgentApprovalRequest(asked)).toEqual(asked);
+		}
+	});
+
+	it("offers no answer while the Host names no dialog on the terminal", () => {
+		const asked = { toolName: "Bash", summary: "ls" };
+		for (const said of [
+			// A Host that predates the name, or reads another dialog.
+			{ choices: ["approve", "deny"] },
+			{ choices: ["approve", "deny"], dialogName: null },
+			{ choices: ["approve", "deny"], dialogName: "" },
+			{ choices: ["approve", "deny"], dialogName: "two\nlines" },
+			{ choices: ["approve", "deny"], dialogName: "x".repeat(2049) },
+			// The phone's hub, which leaves the choices out itself.
+			{ choices: [] },
+			{ choices: [], dialogName: "approve Bash: ls" },
+		]) {
+			expect(parseAgentApprovalRequest({ ...asked, ...said })).toEqual({
+				...asked,
+				choices: [],
+			});
+		}
 	});
 
 	it("drops formatting characters that could reorder what is approved", () => {
@@ -48,6 +68,26 @@ describe("parseAgentApprovalRequest", () => {
 				choices: ["approve", "deny"],
 			})?.summary,
 		).toBe("rm fdp.txt");
+	});
+
+	it("is the whole request only when its reporter says so and nothing was taken out", () => {
+		for (const [toolName, summary, whole] of [
+			["Write", "/tmp/a", undefined],
+			["Write", "/tmp/a", false],
+			["Write", "/tmp/a", "yes"],
+			["Bash", "rm \u202efdp.txt", true],
+			["Bash", "\u200b", true],
+			["Ba\u200bsh", "ls", true],
+		]) {
+			expect(
+				parseAgentApprovalRequest({
+					toolName,
+					summary,
+					choices: ["approve", "deny"],
+					whole,
+				}),
+			).not.toHaveProperty("whole");
+		}
 	});
 
 	it("leaves anything malformed absent instead of failing the state", () => {
@@ -63,7 +103,6 @@ describe("parseAgentApprovalRequest", () => {
 				summary: "x".repeat(2049),
 				choices: ["approve", "deny"],
 			},
-			{ toolName: "Bash", choices: [] },
 			{ toolName: "Bash", choices: ["approve"] },
 			{ toolName: "Bash", choices: ["approve", "deny", "deny"] },
 			{ toolName: "Bash", choices: ["approve", "maybe", "deny"] },
