@@ -9,11 +9,16 @@ mod fixture_executable;
 mod served_hub;
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 
 use fixture_executable::write_fixture_executable;
 use serde_json::json;
+
+/// A read-only query, which the hub launches with its own umask.
+const HMUX: &str = r#"#!/bin/sh
+umask > "$HOME/hmux-umask"
+exit 1
+"#;
 
 /// A provider whose model list is one model, and which notes its umask.
 const PROVIDER: &str = r#"#!/bin/sh
@@ -28,6 +33,7 @@ fn a_launched_program_gets_the_umask_the_hub_was_started_with() {
     let programs = root.join("programs");
     fs::create_dir(&programs).unwrap();
     write_fixture_executable(programs.join("opencode"), PROVIDER);
+    write_fixture_executable(root.join("hmux"), HMUX);
 
     let mut command = served_hub::serve_command(root);
     command
@@ -41,6 +47,12 @@ fn a_launched_program_gets_the_umask_the_hub_was_started_with() {
         });
     }
     let mut hub = served_hub::start(root, &mut command);
+    let noted = |name: &str| {
+        fs::read_to_string(root.join(name))
+            .unwrap()
+            .trim()
+            .to_owned()
+    };
 
     let models = served_hub::request(
         root,
@@ -51,15 +63,14 @@ fn a_launched_program_gets_the_umask_the_hub_was_started_with() {
         models["result"]["models"][0]["value"], "fixture/model",
         "{models}"
     );
-    let provider_umask = fs::read_to_string(root.join("provider-umask")).unwrap();
-    assert_eq!(provider_umask.trim(), "0027");
+    assert_eq!(noted("provider-umask"), "0027");
 
-    for file in ["control-plane.json", "application-state.sqlite3"] {
-        let mode = fs::metadata(root.join("backend").join(file))
-            .unwrap()
-            .permissions()
-            .mode();
-        assert_eq!(mode & 0o077, 0, "{file} is owner-only");
-    }
+    let sessions = served_hub::request(
+        root,
+        "sessions.list",
+        json!({ "schemaVersion": 1, "maxItems": 128, "probeBudgetMs": 100 }),
+    );
+    assert!(sessions["result"].is_null(), "{sessions}");
+    assert_eq!(noted("hmux-umask"), "0077", "the hub's own umask");
     served_hub::stop(root, &mut hub);
 }

@@ -3,6 +3,7 @@
 
 use hebbian_bounded_process::{CommandSpec, launch_umask, run};
 use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
@@ -21,10 +22,31 @@ fn umask_of_restored_command() -> String {
     String::from_utf8(output.stdout).unwrap().trim().to_owned()
 }
 
-fn mode_of_new_file(directory: &std::path::Path, name: &str) -> u32 {
+fn mode(path: &Path) -> u32 {
+    path.metadata().unwrap().permissions().mode() & 0o7777
+}
+
+fn mode_of_new_file(directory: &Path, name: &str) -> u32 {
     let path = directory.join(name);
     std::fs::write(&path, b"own").unwrap();
-    path.metadata().unwrap().permissions().mode() & 0o777
+    mode(&path)
+}
+
+fn modes_of_new_folders(directory: &Path, name: &str) -> [u32; 2] {
+    let outer = directory.join(name);
+    let inner = outer.join("inner");
+    launch_umask::create_dir_all(&inner).unwrap();
+    [mode(&outer), mode(&inner)]
+}
+
+/// Linux hands a folder's setgid bit on to the folders made in it, which keeps
+/// a shared project in its group.
+#[cfg(target_os = "linux")]
+fn assert_shared_group_is_kept(directory: &Path) {
+    let shared = directory.join("shared");
+    std::fs::create_dir(&shared).unwrap();
+    std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o2770)).unwrap();
+    assert_eq!(modes_of_new_folders(&shared, "folders"), [0o2750, 0o2750]);
 }
 
 #[test]
@@ -37,6 +59,10 @@ fn launched_programs_keep_the_first_umask_while_own_files_stay_private() {
     assert_eq!(umask_of_bounded_command(), "0027");
     assert_eq!(umask_of_restored_command(), "0027");
     assert_eq!(mode_of_new_file(directory.path(), "before"), 0o640);
+    assert_eq!(
+        modes_of_new_folders(directory.path(), "folders before"),
+        [0o750, 0o750]
+    );
 
     // Asking again must not record the private umask as the launch umask.
     for _ in 0..2 {
@@ -45,4 +71,19 @@ fn launched_programs_keep_the_first_umask_while_own_files_stay_private() {
         assert_eq!(umask_of_restored_command(), "0027");
     }
     assert_eq!(mode_of_new_file(directory.path(), "after"), 0o600);
+
+    assert_eq!(
+        modes_of_new_folders(directory.path(), "folders after"),
+        [0o750, 0o750]
+    );
+    #[cfg(target_os = "linux")]
+    assert_shared_group_is_kept(directory.path());
+
+    let existing = directory.path().join("existing");
+    std::fs::create_dir(&existing).unwrap();
+    assert_eq!(mode(&existing), 0o700);
+    launch_umask::create_dir_all(&existing).unwrap();
+    assert_eq!(mode(&existing), 0o700);
+    let taken = launch_umask::create_dir(&existing).unwrap_err();
+    assert_eq!(taken.kind(), std::io::ErrorKind::AlreadyExists);
 }
