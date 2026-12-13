@@ -147,7 +147,7 @@ export function createTeamSpaceSource(calls: TeamSpaceCalls): TeamSpaceSource {
 			// to, where only the answer was lost. One that stands but wasn't
 			// saved says so.
 			// News of it may start a newer reading meanwhile: that one tells.
-			for (let waited; waited !== landing; ) {
+			for (let waited: typeof landing | undefined; waited !== landing; ) {
 				waited = landing;
 				await waited;
 			}
