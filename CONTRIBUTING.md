@@ -341,7 +341,7 @@ independently, and every reader refuses a list longer than its own limit.
 - A build advertises only what the oldest reader still in use accepts. Readers
   accept as many capabilities as `cli/lib/backend-capability-accept-limit.json`
   allows. Builds list at most `cli/lib/backend-capability-limit.json`, which
-  stays at what the oldest reader in use accepts. Raising it is a staged change:
+  stays within what the oldest reader in use accepts. Raising it is a staged change:
   readers learn the larger limit first, and builds advertise more only once those
   readers are in use. The pull request that raises it names the oldest release
   that breaks.
