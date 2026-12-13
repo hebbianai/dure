@@ -191,7 +191,7 @@ jobs:
           node-version-file: .node-version
           package-manager-cache: false
       - name: Enable the pinned package manager
-        run: node scripts/ci-prepare-pnpm.mjs
+        run: corepack enable
       # Only this job's login-shell fixtures start zsh, so the split script jobs
       # below never wait on the apt mirror. Its packages come from the cache;
       # only a run that refills it downloads them.
@@ -250,7 +250,7 @@ jobs:
           node-version-file: .node-version
           package-manager-cache: false
       - name: Enable the pinned package manager
-        run: node scripts/ci-prepare-pnpm.mjs
+        run: corepack enable
       - name: Prepare isolated script test user
         run: sh scripts/ci-script-test-user.sh prepare
       - name: Run node test (${{ matrix.file }})
@@ -291,7 +291,7 @@ jobs:
           node-version-file: .node-version
           package-manager-cache: false
       - name: Enable the pinned package manager
-        run: node scripts/ci-prepare-pnpm.mjs
+        run: corepack enable
       - name: Prepare isolated script test user
         timeout-minutes: 10
         run: sh scripts/ci-script-test-user.sh prepare
@@ -334,7 +334,7 @@ jobs:
           node-version-file: .node-version
           package-manager-cache: false
       - name: Enable the pinned package manager
-        run: node scripts/ci-prepare-pnpm.mjs
+        run: corepack enable
       - name: Prepare isolated script test user
         run: sh scripts/ci-script-test-user.sh prepare
       - name: Run process fixture script test (${{ matrix.file }})

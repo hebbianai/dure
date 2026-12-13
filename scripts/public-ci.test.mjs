@@ -711,16 +711,46 @@ describe("public CI workflow wiring", () => {
 });
 
 describe("the pinned pnpm in CI", () => {
-  it("is downloaded with retries wherever a workflow or its scripts enable corepack", () => {
-    const sources = execFileSync(
-      "git",
-      ["grep", "-lE", "corepack (enable|prepare|install)", "--", ".github", "scripts/ci-*"],
-      { cwd: repositoryRoot, encoding: "utf8", env: withoutLocalGitOverrides() },
+  const directory = resolve(repositoryRoot, ".github/workflows");
+  const jobs = readdirSync(directory)
+    .filter((file) => file.endsWith(".yml"))
+    .flatMap((file) =>
+      Object.entries(parse(readFileSync(resolve(directory, file), "utf8")).jobs ?? {}).map(
+        ([name, job]) => ({ job, label: `${file} ${name}` }),
+      ),
     );
-    expect(sources.trim().split("\n").sort()).toEqual([
-      "scripts/ci-prepare-pnpm.mjs",
-      "scripts/ci-prepare-pnpm.test.mjs",
-    ]);
+  const runs = (job) => (job.steps ?? []).map((step) => step.run ?? "");
+  // The script test user prepares pnpm in its own home.
+  const ownPnpm = (run) =>
+    run
+      .split("\n")
+      .filter((line) => !line.includes("ci-script-test-user.sh"))
+      .some((line) => /(?:^|\s)pnpm\s/.test(line));
+
+  it("is downloaded with retries before the first step of a job that runs it", () => {
+    const users = jobs.filter(({ job }) => runs(job).some(ownPnpm));
+    expect(users.map(({ label }) => label)).toEqual(
+      expect.arrayContaining(["public-repository.yml frontend", "release.yml linux-sign"]),
+    );
+    for (const { job, label } of users) {
+      const prepared = runs(job).findIndex((run) => run.includes("ci-prepare-pnpm.mjs"));
+      expect(prepared, label).toBeGreaterThan(-1);
+      expect(prepared, label).toBeLessThanOrEqual(runs(job).findIndex(ownPnpm));
+    }
+    expect(
+      readFileSync(resolve(repositoryRoot, "scripts/ci-script-test-user.sh"), "utf8"),
+    ).toMatch(/node scripts\/ci-prepare-pnpm\.mjs\n\s+pnpm install/);
+  });
+
+  it("does not need the script in a commit that a release or a maintainer names", () => {
+    for (const { job, label } of jobs) {
+      const prepare = runs(job).find((run) => run.includes("ci-prepare-pnpm.mjs"));
+      const checkout = job.steps?.find(
+        (step) => step.uses?.startsWith("actions/checkout@") && !step.with?.path,
+      );
+      if (!prepare || [undefined, "${{ github.sha }}"].includes(checkout.with?.ref)) continue;
+      expect(prepare, label).toContain("ci-prepare-pnpm.mjs || corepack enable");
+    }
   });
 });
 

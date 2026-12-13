@@ -10,9 +10,7 @@
 // leaves one out is refused. Advisories below high are listed and never fail
 // the check.
 import { spawnSync } from "node:child_process";
-import { resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { pathToFileURL } from "node:url";
 
 const BLOCKING_SEVERITIES = new Set(["high", "critical"]);
 // The registry retires the endpoint that the repository's pnpm 10 asks. Only
@@ -140,7 +138,7 @@ async function main() {
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+if (import.meta.main) {
   await main().catch((error) => {
     console.error(`npm audit: ${error.message}`);
     process.exitCode = 1;

@@ -301,7 +301,10 @@ test("only a hosted build imports the certificate, from the protected helper, an
     const corepack = jobSteps.find((step) => step.name === "Enable the pinned package manager");
     expect(corepack, name).toMatchObject({
       if: HOSTED_ONLY,
-      run: "node scripts/ci-prepare-pnpm.mjs",
+      // The build has the workflow's own commit beside the release's source.
+      run: name === "build"
+        ? "node ../scripts/ci-prepare-pnpm.mjs"
+        : "node scripts/ci-prepare-pnpm.mjs || corepack enable",
     });
     expect(jobSteps.indexOf(corepack), name).toBeLessThan(
       jobSteps.findIndex((step) =>

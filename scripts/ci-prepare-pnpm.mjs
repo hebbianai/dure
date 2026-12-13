@@ -8,22 +8,19 @@
 // first. This downloads it before any step needs it, and asks again after a
 // pause.
 import { spawnSync } from "node:child_process";
-import { resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { pathToFileURL } from "node:url";
 
 const PAUSES_MS = [5_000, 20_000, 60_000];
-const DOWNLOAD_TIMEOUT_MS = 90_000;
+const DOWNLOAD_TIMEOUT_MS = 60_000;
 
 /** Null once corepack did what `subcommand` says, otherwise why it did not. */
 function corepack(subcommand) {
-  const result = spawnSync("corepack", [subcommand], {
-    // Windows runs corepack through its command file, which needs a shell. The
-    // subcommands are this script's own words.
-    shell: process.platform === "win32",
-    stdio: "inherit",
-    timeout: DOWNLOAD_TIMEOUT_MS,
-  });
+  const options = { stdio: "inherit", timeout: DOWNLOAD_TIMEOUT_MS };
+  // Windows runs corepack through its command file, which needs a shell. The
+  // subcommands are this script's own words.
+  const result = process.platform === "win32"
+    ? spawnSync(`corepack ${subcommand}`, { ...options, shell: true })
+    : spawnSync("corepack", [subcommand], options);
   if (result.error) return result.error.message;
   return result.status === 0 ? null : `exit ${result.status ?? result.signal}`;
 }
@@ -43,7 +40,7 @@ export async function preparePnpm({ run = corepack, sleep = delay, log = console
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+if (import.meta.main) {
   await preparePnpm().catch((error) => {
     console.error(`prepare pnpm: ${error.message}`);
     process.exitCode = 1;
