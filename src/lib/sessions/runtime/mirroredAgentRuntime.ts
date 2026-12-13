@@ -90,12 +90,9 @@ export interface MirroredAgentRuntimeObservations {
 export function createMirroredAgentRuntimeObservations(options: {
 	begin(sessionId: string): SessionAgentRuntimeObservation;
 	recordExit(agentId: string): void;
-	/** How long the latest publication vouches for what it holds. */
-	freshnessMs: number;
 }): MirroredAgentRuntimeObservations {
 	const observations = createSampledSessionAgentRuntimeObservations({
 		begin: options.begin,
-		freshnessMs: options.freshnessMs,
 	});
 	let recordedExits: ReadonlySet<string> = new Set();
 	return {

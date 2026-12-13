@@ -1002,7 +1002,11 @@ pub(crate) fn caller<R: Runtime>(webview: &Webview<R>) -> Result<String, TeamErr
     let full_window = webview
         .try_state::<FullWindows>()
         .is_some_and(|windows| windows.admits(label));
-    if full_window && local_page(&url) {
+    // Where this build's development server is (`pnpm app:dev` gives each
+    // checkout its own port). A release build has no pages there.
+    let config = webview.app_handle().config();
+    let development = config.build.dev_url.as_ref().filter(|_| cfg!(debug_assertions));
+    if full_window && local_page(&url, development) {
         Ok(label.to_owned())
     } else {
         Err(TeamError::code(NOT_ALLOWED))
@@ -1010,13 +1014,11 @@ pub(crate) fn caller<R: Runtime>(webview: &Webview<R>) -> Result<String, TeamErr
 }
 
 /// The app's own page: never a site a window was led to.
-fn local_page(url: &Url) -> bool {
+fn local_page(url: &Url, development: Option<&Url>) -> bool {
     match (url.scheme(), url.host_str()) {
         ("tauri", Some("localhost")) => true,
         ("http" | "https", Some("tauri.localhost")) => true,
-        // The development server of `tauri.conf.json`, in a development build.
-        ("http", Some("localhost")) => cfg!(debug_assertions) && url.port() == Some(1420),
-        _ => false,
+        _ => development.is_some_and(|server| server.origin() == url.origin()),
     }
 }
 

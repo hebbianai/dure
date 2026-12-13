@@ -12,6 +12,7 @@ import { createDockview } from "dockview-react";
 import type { ComponentProps, ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useStore } from "@/store";
+import type { ManagedRecoveryRequest } from "@/components/agents/useManagedRecoveryRequest";
 import type { AgentPanelDockProps } from "@/components/panels/agentPanelContract";
 import { NativeAgentPanel as NativeAgentPanelImpl } from "@/components/panels/NativeAgentPanel";
 import { StructuredTerminalRecoveryStatus } from "@/components/terminal/structured/StructuredTerminalRecoveryStatus";
@@ -25,6 +26,7 @@ import { beginHmuxPaneRecovery, getHmuxPaneHealth } from "@/lib/terminal/hmuxPan
 import type { TerminalAttachRecovery } from "@/lib/terminal/terminalAttachRecovery";
 import { hmuxPaneHealthId } from "@/lib/terminal/terminalHealth";
 import { invokePaneAction, paneActionSnapshot, registerPaneActions } from "@/lib/workspace/pane/paneActionRegistry";
+import { requestManagedRecovery } from "@/lib/workspace/pane/paneMenuSignals";
 import { agentFixture, managedBindingFixture } from "@/test/agentFixtures";
 import type { Agent, SshHostConfig } from "@/types";
 import { publishConversationTitle } from "@/lib/agents/chat/conversationPresentationState";
@@ -303,12 +305,15 @@ vi.mock("@/components/agents/DelegateTaskControl", () => ({
 vi.mock("@/components/agents/AgentStatusCard", () => ({
 	AgentStatusCard: ({
 		view,
+		message,
 		children,
 	}: {
 		view: string;
+		message: (usual: ReactNode) => ReactNode;
 		children?: ReactNode;
 	}) => (
 		<div data-testid="agent-status-card" data-view={view}>
+			{message(<span data-testid="usual-line" />)}
 			{children}
 		</div>
 	),
@@ -1436,18 +1441,50 @@ describe("NativeAgentPanel mount", () => {
 		// longer sizes the PTY for the large window or the phone.
 		expect(screen.queryByTestId("terminal-view")).toBeNull();
 		expect(screen.queryByTestId("credential-switch")).toBeNull();
-		// Exit recovery stays a panel concern, and the pane menu's history
-		// entry still has its control to open.
-		expect(screen.getByTestId("agent-exited-recovery")).toBeTruthy();
+		// Exit recovery stays a panel concern, but a card has one message: it
+		// is the card's own, in place of its usual line, and never a cover.
+		expect(screen.getAllByTestId("agent-exited-recovery")).toHaveLength(1);
+		expect(
+			screen
+				.getByTestId("agent-status-card")
+				.contains(screen.getByTestId("agent-exited-recovery")),
+		).toBe(true);
+		expect(mocks.exitedProps).toMatchObject({ placement: "card" });
+		expect(mocks.exitedProps?.fallback).toBeTruthy();
+		// The pane menu's history entry still has its control to open.
 		expect(mocks.historyProps?.panelId).toBe(`agent:${agent.id}`);
 		// A card paints no terminal, so it never opens a pane-open sample.
 		expect(workspacePerformance.beginPaneOpen).not.toHaveBeenCalled();
 
 		view.rerender(<NativeAgentPanel {...props} statusCard={false} />);
 		expect(screen.queryByTestId("agent-status-card")).toBeNull();
+		expect(screen.getAllByTestId("agent-exited-recovery")).toHaveLength(1);
+		expect(mocks.exitedProps?.placement).toBeUndefined();
 		expect(screen.getByTestId("terminal-view")).toBeTruthy();
 		expect(screen.getByTestId("credential-switch")).toBeTruthy();
 		expect(workspacePerformance.beginPaneOpen).toHaveBeenCalledOnce();
+	});
+
+	it("keeps a request to choose the conversation while the pane turns from its card to its terminal", () => {
+		const agent = mountedAgent(0);
+		const props = {
+			agent,
+			backendManaged: true,
+			panelProps: panelProps(agent.id),
+			launchSelection: launchSelection(),
+			switchCredential: vi.fn(),
+			switchToStructuredChat: vi.fn(),
+		};
+		const request = () =>
+			mocks.exitedProps?.recoveryRequest as ManagedRecoveryRequest;
+		const view = render(<NativeAgentPanel {...props} statusCard />);
+		expect(request().requested).toBe(false);
+		act(() => requestManagedRecovery(`agent:${agent.id}`));
+		expect(request().requested).toBe(true);
+		view.rerender(<NativeAgentPanel {...props} statusCard={false} />);
+		expect(request().requested).toBe(true);
+		act(() => request().clear());
+		expect(request().requested).toBe(false);
 	});
 
 	it("drops what its health said about a session the card no longer presents", () => {
@@ -1472,6 +1509,43 @@ describe("NativeAgentPanel mount", () => {
 		// The person resumed it: a card attaches no terminal that would say so.
 		view.rerender(card(managedBindingFixture({ sessionId: "resumed" })));
 		expect(getHmuxPaneHealth(healthId)).toBeUndefined();
+	});
+
+	it("goes on saying a recovery is under way until the card presents its session", () => {
+		const agent = mountedAgent(0);
+		const healthId = hmuxPaneHealthId(undefined, `agent:${agent.id}`);
+		const card = (runtimeBinding: Agent["runtimeBinding"], small = true) => (
+			<NativeAgentPanel
+				agent={{ ...agent, runtimeBinding }}
+				backendManaged
+				panelProps={panelProps(agent.id)}
+				launchSelection={launchSelection()}
+				statusCard={small}
+				switchCredential={vi.fn()}
+				switchToStructuredChat={vi.fn()}
+			/>
+		);
+		const says = () => getHmuxPaneHealth(healthId)?.state;
+		const view = render(card(agent.runtimeBinding));
+		act(() =>
+			beginHmuxPaneRecovery(healthId, "reboot").restoredElsewhere(60_000),
+		);
+		view.rerender(card(agent.runtimeBinding && { ...agent.runtimeBinding }));
+		expect(says()).toBe("recovering");
+		// Someone enlarges the pane to look, and makes it small again.
+		view.rerender(card(agent.runtimeBinding, false));
+		expect(says()).toBe("recovering");
+		view.rerender(card(agent.runtimeBinding));
+		expect(says()).toBe("recovering");
+		view.rerender(card(managedBindingFixture({ sessionId: "recovered" })));
+		expect(says()).toBeUndefined();
+
+		// The card may present it before it hears that the recovery is over.
+		const next = beginHmuxPaneRecovery(healthId, "reboot");
+		view.rerender(card(managedBindingFixture({ sessionId: "recovered-again" })));
+		expect(says()).toBe("recovering");
+		act(() => next.restoredElsewhere(60_000));
+		expect(says()).toBeUndefined();
 	});
 
 	it("keeps a running recovery while the pane turns from its card to its terminal", () => {
@@ -1554,7 +1628,7 @@ describe("NativeAgentPanel mount", () => {
 		expect(paneActionSnapshot(paneId)).toBeUndefined();
 	});
 
-	it("brings the toolbar back over a card while the recovery cover's account menu is open", () => {
+	it("brings the toolbar back over a card while its message's account menu is open", () => {
 		useStore.setState((state) => ({
 			uiPrefs: { ...state.uiPrefs, interfaceMode: "basic" as const },
 		}));

@@ -120,6 +120,9 @@ export function usePaneChromeState({
 			: undefined,
 	);
 	const hmuxHealth = useHmuxPaneHealthPresentation(paneRuntimeId);
+	const agentExited = useStore((s) =>
+		agent ? s.agentActivity[agent.id] === "exited" : false,
+	);
 	const getHmuxHealthSnapshot = () => getHmuxPaneHealth(paneRuntimeId);
 	const pinned = useStore((s) => s.pinnedPanes[pinKey] === true);
 	const togglePanePin = useStore((s) => s.togglePanePin);
@@ -149,6 +152,7 @@ export function usePaneChromeState({
 		agentSshHost,
 		hmuxSessionMetadata,
 		hmuxHealth,
+		agentExited,
 		getHmuxHealthSnapshot,
 		pinned,
 		togglePanePin,

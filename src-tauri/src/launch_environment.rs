@@ -65,6 +65,7 @@ where
 
 /// Remove the terminal-scoped variables this process inherited. Call first in
 /// the app's entry point, before any thread reads the environment.
+#[expect(clippy::disallowed_methods, reason = "no other thread runs yet")]
 pub(crate) fn remove_terminal_scoped_variables() {
     let keys =
         terminal_scoped_keys(std::env::vars_os().filter_map(|(key, _)| key.into_string().ok()));

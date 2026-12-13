@@ -1,6 +1,11 @@
 import { Play, RefreshCw, SquareTerminal, X } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 import { useManagedAgentRecoveryBarState } from "@/components/sessions/useManagedAgentRecoveryBarState";
+import { DockedSessionMessage } from "@/components/terminal/SessionRegion";
+import {
+	SessionMessage,
+	type SessionMessagePlacement,
+} from "@/components/terminal/structured/SessionRecoveryMessage";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { IconButton } from "@/components/ui/icon-button";
@@ -46,6 +51,8 @@ export function ManagedAgentRecoveryBar({
 	onAvailabilityChange,
 	forceConversationSelection = false,
 	onDismissSelection,
+	placement = "pane",
+	suspended = false,
 	fallback = null,
 }: {
 	agentId: string;
@@ -60,8 +67,13 @@ export function ManagedAgentRecoveryBar({
 	/** A person asked to choose this pane's conversation, so the actions show
 	 *  even over a healthy session. */
 	forceConversationSelection?: boolean;
-	/** Withdraws that request, the only reason the panel covers a live pane. */
+	/** Withdraws that request, the only reason to ask over a live session. */
 	onDismissSelection?(): void;
+	placement?: SessionMessagePlacement;
+	/** Something else replaces the runtime: show nothing and keep what a person
+	 *  chose here, in case it fails. */
+	suspended?: boolean;
+	/** What shows while this has nothing to offer. */
 	fallback?: ReactNode;
 }) {
 	const { agent, metadata, paneHealth, activity, accounts, conversationPeers } =
@@ -237,8 +249,8 @@ export function ManagedAgentRecoveryBar({
 		});
 	};
 
-	if (rehosting) return null;
 	if (!agent || !binding || !visible) return fallback;
+	if (suspended) return null;
 	const conversationId =
 		selectedConversationId ||
 		storedConversationId ||
@@ -253,35 +265,36 @@ export function ManagedAgentRecoveryBar({
 		</div>
 	) : null;
 
-	return (
-		// A fixed element on the opaque pane, not an overlay above it — the
-		// pane's own face plus a hairline, no blur.
-		<div className="@container/managed-recovery absolute inset-x-0 bottom-0 z-20 max-h-[50%] overflow-y-auto border-t border-glass-hairline bg-glass-pane px-3 py-2">
+	if (reconnectingNotice) {
+		return (
+			<SessionMessage
+				placement={placement}
+				text={t("sessions.recovery.reconnecting")}
+				actions={
+					<Button
+						size="xs"
+						variant="outline"
+						title={
+							refreshConversationId
+								? t("workspace.refresh.description")
+								: t("workspace.refresh.identityUnavailable")
+						}
+						disabled={actionDisabled || !refreshConversationId}
+						onClick={() => void refreshHost()}
+					>
+						<RefreshCw className="size-3" /> {t("common.refresh")}
+					</Button>
+				}
+			>
+				{failureNotice}
+			</SessionMessage>
+		);
+	}
+
+	const choice = (
+		<div className="@container/managed-recovery">
 			<div className="flex flex-col gap-2">
-				{reconnectingNotice && (
-					<div className="flex flex-col gap-1 text-xs">
-						<div className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1">
-							<span role="status" className="min-w-0 flex-1 text-muted-foreground">
-								{t("sessions.recovery.reconnecting")}
-							</span>
-							<Button
-								size="xs"
-								variant="outline"
-								title={
-									refreshConversationId
-										? t("workspace.refresh.description")
-										: t("workspace.refresh.identityUnavailable")
-								}
-								disabled={actionDisabled || !refreshConversationId}
-								onClick={() => void refreshHost()}
-							>
-								<RefreshCw className="size-3" /> {t("common.refresh")}
-							</Button>
-						</div>
-						{failureNotice}
-					</div>
-				)}
-				{actionsVisible && !recoveryNeeded && (
+				{!recoveryNeeded && (
 					// First, so a short pane shows the way out without scrolling.
 					<div className="flex items-start gap-2">
 						<p className="min-w-0 flex-1 text-xs text-muted-foreground">
@@ -299,111 +312,112 @@ export function ManagedAgentRecoveryBar({
 						)}
 					</div>
 				)}
-				{actionsVisible && conversationPeers.length > 0 && (
+				{conversationPeers.length > 0 && (
 					<Alert tone="warn">
 						{t("sessions.duplicates.notice", {
 							names: conversationPeers.map(agentDisplayName).join(", "),
 						})}
 					</Alert>
 				)}
-				{actionsVisible && (
-					<>
-						<div className="min-w-0 flex-1 space-y-1 text-xs">
-							<div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-muted-foreground">
-								<strong className="text-sidebar-foreground">
-									{t("common.provider")}: {agent.provider}
-								</strong>
-								<span className="max-w-72 truncate">
-									{t("sessions.exactResume.workingDirectory")}:{" "}
-									{agent.worktreePath}
-								</span>
-								<span className="max-w-64 truncate">
-									{t("common.conversationId")}: {conversationId}
-								</span>
+				<div className="min-w-0 flex-1 space-y-1 text-xs">
+					<div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-muted-foreground">
+						<strong className="text-sidebar-foreground">
+							{t("common.provider")}: {agent.provider}
+						</strong>
+						<span className="max-w-72 truncate">
+							{t("sessions.exactResume.workingDirectory")}:{" "}
+							{agent.worktreePath}
+						</span>
+						<span className="max-w-64 truncate">
+							{t("common.conversationId")}: {conversationId}
+						</span>
+					</div>
+					{candidates !== null && candidates.length > 0 && (
+						<div className="flex min-w-0 items-center gap-2 @max-[360px]/managed-recovery:flex-col @max-[360px]/managed-recovery:items-stretch">
+							{/* Allow long conversation labels to shrink within the row. */}
+							<div className="min-w-0 flex-1">
+							<SelectField
+								aria-label={t("sessions.exactResume.conversationPickerLabel")}
+								disabled={actionDisabled}
+								value={selectedConversationId}
+								onValueChange={(nextValue) => setSelectedConversationId(nextValue)}
+							>
+								<SelectOption value="">
+									{t("sessions.exactResume.selectConversation")}
+								</SelectOption>
+								{candidates.map((candidate) => (
+									<SelectOption key={candidate.id} value={candidate.id}>
+										{candidate.title || candidate.id} · {candidate.id}
+									</SelectOption>
+								))}
+							</SelectField>
 							</div>
-							{candidates !== null && candidates.length > 0 && (
-								<div className="flex min-w-0 items-center gap-2 @max-[360px]/managed-recovery:flex-col @max-[360px]/managed-recovery:items-stretch">
-									{/* Allow long conversation labels to shrink within the row. */}
-									<div className="min-w-0 flex-1">
-									<SelectField
-										aria-label={t("sessions.exactResume.conversationPickerLabel")}
-										disabled={actionDisabled}
-										value={selectedConversationId}
-										onValueChange={(nextValue) => setSelectedConversationId(nextValue)}
-									>
-										<SelectOption value="">
-											{t("sessions.exactResume.selectConversation")}
-										</SelectOption>
-										{candidates.map((candidate) => (
-											<SelectOption key={candidate.id} value={candidate.id}>
-												{candidate.title || candidate.id} · {candidate.id}
-											</SelectOption>
-										))}
-									</SelectField>
-									</div>
-									<Button
-										size="sm"
-										className="@max-[360px]/managed-recovery:self-end"
-										disabled={actionDisabled || !selectedConversationId}
-										onClick={() =>
-											void recoverConversation(selectedConversationId)
-										}
-									>
-										<Play className="size-3.5" />{" "}
-										{t("sessions.recovery.resumeExactConversation")}
-									</Button>
-								</div>
-							)}
-							{candidates?.length === 0 && (
-								<div className="flex items-center gap-2">
-									<p className="text-muted-foreground">
-										{t("sessions.exactResume.noRecoverableConversations")}
-									</p>
-								</div>
-							)}
-							{failureNotice}
-						</div>
-						{/* Exact resume keeps primary weight when it is available; otherwise
-				    fresh start becomes the primary escape route. */}
-						<div className="flex flex-wrap items-center justify-end gap-2">
-							{onOpenShell && (
-								<Button
-									size="sm"
-									variant="ghost"
-									disabled={actionDisabled}
-									onClick={() => {
-										if (actionDisabled) return;
-										void onOpenShell().catch((error) => {
-											setFailure(recoveryFailure(error));
-										});
-									}}
-								>
-									<SquareTerminal className="size-3.5" />{" "}
-									{t("common.openShell")}
-								</Button>
-							)}
 							<Button
 								size="sm"
-								variant={hasExactConversationOption ? "secondary" : "default"}
-								disabled={actionDisabled}
-								onClick={() => void startFreshConversation()}
+								className="@max-[360px]/managed-recovery:self-end"
+								disabled={actionDisabled || !selectedConversationId}
+								onClick={() =>
+									void recoverConversation(selectedConversationId)
+								}
 							>
-								<Play className="size-3.5" /> {t("common.newConversation")}
+								<Play className="size-3.5" />{" "}
+								{t("sessions.recovery.resumeExactConversation")}
 							</Button>
-							{storedConversationId && (
-								<Button
-									size="sm"
-									disabled={actionDisabled}
-									onClick={() => void recoverConversation(storedConversationId)}
-								>
-									<Play className="size-3.5" />{" "}
-									{t("sessions.recovery.resumeExactConversation")}
-								</Button>
-							)}
 						</div>
-					</>
-				)}
+					)}
+					{candidates?.length === 0 && (
+						<div className="flex items-center gap-2">
+							<p className="text-muted-foreground">
+								{t("sessions.exactResume.noRecoverableConversations")}
+							</p>
+						</div>
+					)}
+					{failureNotice}
+				</div>
+				{/* Exact resume keeps primary weight when it is available; otherwise
+		    fresh start becomes the primary escape route. */}
+				<div className="flex flex-wrap items-center justify-end gap-2">
+					{onOpenShell && (
+						<Button
+							size="sm"
+							variant="ghost"
+							disabled={actionDisabled}
+							onClick={() => {
+								if (actionDisabled) return;
+								void onOpenShell().catch((error) => {
+									setFailure(recoveryFailure(error));
+								});
+							}}
+						>
+							<SquareTerminal className="size-3.5" />{" "}
+							{t("common.openShell")}
+						</Button>
+					)}
+					<Button
+						size="sm"
+						variant={hasExactConversationOption ? "secondary" : "default"}
+						disabled={actionDisabled}
+						onClick={() => void startFreshConversation()}
+					>
+						<Play className="size-3.5" /> {t("common.newConversation")}
+					</Button>
+					{storedConversationId && (
+						<Button
+							size="sm"
+							disabled={actionDisabled}
+							onClick={() => void recoverConversation(storedConversationId)}
+						>
+							<Play className="size-3.5" />{" "}
+							{t("sessions.recovery.resumeExactConversation")}
+						</Button>
+					)}
+				</div>
 			</div>
 		</div>
+	);
+	return placement === "card" ? (
+		<div className="px-3">{choice}</div>
+	) : (
+		<DockedSessionMessage>{choice}</DockedSessionMessage>
 	);
 }
