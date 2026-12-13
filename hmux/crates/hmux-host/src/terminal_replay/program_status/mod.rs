@@ -20,9 +20,9 @@
 //! - a dialog the program reports open that nothing else reports is
 //!   published as a wait on the person, over the provider's state rather
 //!   than folded into it (see `terminal_dialog`);
-//! - an Enter after which the program reported itself neither working nor
-//!   blocked, and is back at its empty prompt, started no turn
-//!   (`turnless_submit`);
+//! - an Enter that arrived while the program rested, after which it reported
+//!   itself neither working nor blocked and is back at its empty prompt,
+//!   started no turn (`turnless_submit`);
 //! - where the provider is reported through ordered events, the question or
 //!   approval it reported is raised once the program shows a dialog and ends
 //!   when that dialog closes. Elsewhere a dialog that closes after key input
