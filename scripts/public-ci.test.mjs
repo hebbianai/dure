@@ -710,6 +710,20 @@ describe("public CI workflow wiring", () => {
   });
 });
 
+describe("the pinned pnpm in CI", () => {
+  it("is downloaded with retries wherever a workflow or its scripts enable corepack", () => {
+    const sources = execFileSync(
+      "git",
+      ["grep", "-lE", "corepack (enable|prepare|install)", "--", ".github", "scripts/ci-*"],
+      { cwd: repositoryRoot, encoding: "utf8", env: withoutLocalGitOverrides() },
+    );
+    expect(sources.trim().split("\n").sort()).toEqual([
+      "scripts/ci-prepare-pnpm.mjs",
+      "scripts/ci-prepare-pnpm.test.mjs",
+    ]);
+  });
+});
+
 describe("public CI dependency advisories", () => {
   const job = workflow.jobs["dependency-advisories"];
   const dependabot = parse(readFileSync(resolve(repositoryRoot, ".github/dependabot.yml"), "utf8"));

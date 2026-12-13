@@ -133,7 +133,7 @@ jobs:
           node-version-file: .node-version
           package-manager-cache: false
       - name: Enable the pinned package manager
-        run: corepack enable
+        run: node scripts/ci-prepare-pnpm.mjs
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
       - name: Run dependency checks
@@ -191,7 +191,7 @@ jobs:
           node-version-file: .node-version
           package-manager-cache: false
       - name: Enable the pinned package manager
-        run: corepack enable
+        run: node scripts/ci-prepare-pnpm.mjs
       # Only this job's login-shell fixtures start zsh, so the split script jobs
       # below never wait on the apt mirror. Its packages come from the cache;
       # only a run that refills it downloads them.
@@ -250,7 +250,7 @@ jobs:
           node-version-file: .node-version
           package-manager-cache: false
       - name: Enable the pinned package manager
-        run: corepack enable
+        run: node scripts/ci-prepare-pnpm.mjs
       - name: Prepare isolated script test user
         run: sh scripts/ci-script-test-user.sh prepare
       - name: Run node test (${{ matrix.file }})
@@ -291,7 +291,7 @@ jobs:
           node-version-file: .node-version
           package-manager-cache: false
       - name: Enable the pinned package manager
-        run: corepack enable
+        run: node scripts/ci-prepare-pnpm.mjs
       - name: Prepare isolated script test user
         timeout-minutes: 10
         run: sh scripts/ci-script-test-user.sh prepare
@@ -334,7 +334,7 @@ jobs:
           node-version-file: .node-version
           package-manager-cache: false
       - name: Enable the pinned package manager
-        run: corepack enable
+        run: node scripts/ci-prepare-pnpm.mjs
       - name: Prepare isolated script test user
         run: sh scripts/ci-script-test-user.sh prepare
       - name: Run process fixture script test (${{ matrix.file }})
@@ -355,7 +355,7 @@ jobs:
           node-version-file: .node-version
           package-manager-cache: false
       - name: Enable the pinned package manager
-        run: corepack enable
+        run: node scripts/ci-prepare-pnpm.mjs
       - name: Install root dependencies
         run: pnpm install --frozen-lockfile
       - name: Verify mobile web source
@@ -449,7 +449,7 @@ jobs:
           node-version-file: .node-version
           package-manager-cache: false
       - name: Enable the pinned package manager
-        run: corepack enable
+        run: node scripts/ci-prepare-pnpm.mjs
       - name: Restore the pinned Ghostty VT build inputs
         # The proof script hash-checks these inputs on every run; the cache only
         # saves the anonymous release download, which times out under load.
@@ -491,7 +491,7 @@ jobs:
           node-version-file: .node-version
           package-manager-cache: false
       - name: Enable the pinned package manager
-        run: corepack enable
+        run: node scripts/ci-prepare-pnpm.mjs
       - name: Verify app core
         run: pnpm app:verify
 
@@ -520,7 +520,7 @@ jobs:
           node-version-file: .node-version
           package-manager-cache: false
       - name: Enable the pinned package manager
-        run: corepack enable
+        run: node scripts/ci-prepare-pnpm.mjs
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
       - name: Restore the pinned Ghostty VT build inputs
@@ -567,7 +567,7 @@ jobs:
           node-version-file: .node-version
           package-manager-cache: false
       - name: Enable the pinned package manager
-        run: corepack enable
+        run: node scripts/ci-prepare-pnpm.mjs
       - name: Verify the relay
         run: pnpm relay:verify
 
@@ -585,8 +585,6 @@ jobs:
         with:
           node-version-file: .node-version
           package-manager-cache: false
-      - name: Enable the pinned package manager
-        run: corepack enable
       - name: Install the pinned cargo-audit
         uses: taiki-e/install-action@b4a0145386adfac90a0e85917a881f5755a52721 # v2.90.15
         with:
