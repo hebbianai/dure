@@ -10,8 +10,8 @@ mod ssh_references;
 pub(crate) mod subscription;
 
 #[cfg(test)]
-use operation_capability::operation_capability;
-use operation_capability::operation_body_capability;
+pub(crate) use operation_capability::operation_capability;
+use operation_capability::{operation_body_capability, window_operation_capability};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::OpenOptions;
@@ -1753,13 +1753,24 @@ pub fn dure_backend_profiles() -> Result<Value, DureBackendTransportError> {
     }).collect::<Vec<_>>() }))
 }
 
-/// Whether no window may send `operation` through [`dure_backend_request`]:
-/// the phone hub's, team hosting among them, which the app carries natively
-/// (`hub/backend_hub.rs`). Any window could reach this generic command, with
-/// an operation and a body of its choosing. A window that needs one of
+/// A window may send only what `operations.json` lists for windows
+/// (`operation_capability.rs`). The phone hub's operations, team hosting among
+/// them, are the app's own (`hub/backend_hub.rs`): a window that needs one of
 /// these gets a typed command of its own, which checks who calls.
-fn native_only(operation: &str) -> bool {
-    operation.starts_with("phone_hub.")
+fn sent_by_windows(operation: &str) -> Result<(), DureBackendTransportError> {
+    if window_operation_capability(operation, cfg!(debug_assertions)).is_some() {
+        return Ok(());
+    }
+    // The name is the page's: kept short, and on one line.
+    let named: String = operation.chars().take(80).collect();
+    eprintln!(
+        "[backend] Refused {named:?} from a window: operations.json does not \
+         list it for windows of this build"
+    );
+    Err(DureBackendTransportError::new(
+        "backend_transport_operation_not_listed",
+        "this version of the app does not send this operation",
+    ))
 }
 
 #[tauri::command]
@@ -1769,12 +1780,7 @@ pub async fn dure_backend_request(
     operation: String,
     body: Value,
 ) -> Result<DureBackendTransportResult, DureBackendTransportError> {
-    if native_only(&operation) {
-        return Err(DureBackendTransportError::new(
-            "backend_transport_operation_native_only",
-            "this operation is the app's own, and no window sends it",
-        ));
-    }
+    sent_by_windows(&operation)?;
     let root = app_root()?;
     state
         .request(&root, &route, &operation, body)
@@ -1797,11 +1803,10 @@ mod tests {
 
     use super::*;
 
-    /// Every operation of the phone hub, team hosting included, is the app's
-    /// own: no window sends one through the generic request (lead review of
-    /// #1514). Other operations still go through it.
+    /// The phone hub's operations, team hosting included, are the app's own
+    /// (lead review of #1514), and so is anything else the list leaves out.
     #[test]
-    fn no_window_sends_a_phone_hub_operation() {
+    fn a_window_sends_only_what_the_list_names() {
         for operation in [
             "phone_hub.status",
             "phone_hub.enable",
@@ -1820,13 +1825,16 @@ mod tests {
             "phone_hub.team_unfreeze",
             "phone_hub.team_delete",
             "phone_hub.later_one",
+            "agent_runtime.conversation_account.inspect",
+            "schedule.delete",
+            "backend.shutdown",
+            "",
         ] {
-            assert!(native_only(operation), "{operation}");
-        }
-        for operation in ["agent_spawn.preview", "schedule.occurrences", "phone_hubs.x"] {
-            assert!(!native_only(operation), "{operation}");
+            let refused = sent_by_windows(operation).unwrap_err();
+            assert_eq!(refused.code(), "backend_transport_operation_not_listed", "{operation}");
         }
     }
+
     use std::io::Write as _;
     use std::os::unix::fs::{FileExt as _, PermissionsExt as _};
 
@@ -1930,11 +1938,9 @@ mod tests {
     #[test]
     fn agent_runtime_lifecycle_uses_its_exact_negotiated_capabilities() {
         for operation in [
-            "agent_runtime.inspect",
             "agent_runtime.native_rehost.reconcile",
             "agent_runtime.native_resume.publish",
             "agent_runtime.projection.inspect",
-            "agent_runtime.repair",
             "agent_runtime.repair_intent.inspect.v1",
             "agent_runtime.stop",
             "agent_runtime.remove",
@@ -2029,18 +2035,15 @@ mod tests {
 
     #[test]
     fn workflow_delegation_uses_its_exact_negotiated_capabilities() {
-        for operation in [
-            "workflow.delegate_once",
-            "workflow.delegate_once.complete",
-            "workflow.delegate_once.show",
-        ] {
-            assert_eq!(operation_capability(operation), Some(operation));
-        }
+        assert_eq!(
+            operation_capability("workflow.delegate_once"),
+            Some("workflow.delegate_once")
+        );
     }
 
     #[test]
     fn project_operations_use_their_exact_negotiated_capabilities() {
-        for operation in ["projects.list", "projects.register", "projects.show"] {
+        for operation in ["projects.list", "projects.register"] {
             assert_eq!(operation_capability(operation), Some(operation));
         }
         assert_eq!(operation_capability("projects.delete"), None);

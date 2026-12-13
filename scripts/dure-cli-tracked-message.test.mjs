@@ -75,12 +75,12 @@ test("a tracked send gives the backend its profile's deadline, and a wait read i
 test("tracked send refuses a backend that cannot be used before looking up the Session", async () => {
   const options = fixture();
   const request = vi.fn();
-  const error = new BackendTransportError("backend_transport_capability_missing");
+  const error = new BackendTransportError("backend_transport_capability_missing", { details: { capability: "phone_hub.v1" } });
   await expect(sendTrackedMessage({ sessionId: "session", workspaceId: "workspace" }, "hello",
     { ...options, backend: { error }, request })).rejects.toMatchObject({
     code: "dure_send_backend_unavailable", cause: error,
     message: "The backend cannot be used (backend_transport_capability_missing): the backend does not provide a " +
-      "required capability. Nothing was sent.",
+      "required capability (phone_hub.v1). Nothing was sent.",
   });
   expect(options.querySession).not.toHaveBeenCalled();
   expect(request).not.toHaveBeenCalled();
