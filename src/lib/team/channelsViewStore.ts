@@ -21,6 +21,11 @@ export interface ChannelsChoice {
 	conversation?: ConversationKey;
 }
 
+/** The new-channel field as it was opened once. */
+export interface NewChannelOpened {
+	organization: OrganizationId;
+}
+
 /** How long a choice waits to be listed. One its host lists later, or
  * never, moves no one: by then they do something else. */
 export const CHOICE_WAITS_MS = 30_000;
@@ -38,8 +43,9 @@ interface ChannelsViewState {
 	 * several the last one counts (`unmoved`). */
 	choices: number;
 	panel: ChannelsPanel;
-	/** Where the new-channel field is open in the sidebar. */
-	creatingChannel: OrganizationId | null;
+	/** Where the new-channel field is open in the sidebar: another one each
+	 * time it is opened. */
+	creatingChannel: NewChannelOpened | null;
 	selectOrganization(organization: OrganizationId): void;
 	selectConversation(conversation: ConversationKey): void;
 	/** The person asks a host for something to open: what they chose before
@@ -47,6 +53,9 @@ interface ChannelsViewState {
 	ask(): void;
 	openPanel(panel: ChannelsPanel): void;
 	setCreatingChannel(organization: OrganizationId | null): void;
+	/** The channel asked for in `field` is made: it closes, and not one
+	 * opened since. */
+	channelMade(field: NewChannelOpened | null): void;
 	/** Holds on to what the view shows, also where nobody chose it: a
 	 * workspace or a conversation that comes to be listed first takes no
 	 * one's place. What was open elsewhere stays behind. */
@@ -76,7 +85,8 @@ export const useChannelsView = create<ChannelsViewState>((set) => {
 			choose({ organization: conversationOf(conversation).organization, conversation }),
 		ask: () => set((state) => ({ awaited: null, choices: state.choices + 1 })),
 		openPanel: (panel) => set({ panel }),
-		setCreatingChannel: (creatingChannel) => set({ creatingChannel }),
+		setCreatingChannel: (organization) => set({ creatingChannel: organization === null ? null : { organization } }),
+		channelMade: (field) => set((state) => (state.creatingChannel === field ? { creatingChannel: null } : state)),
 		stay: (organization, conversation) =>
 			set((state) => {
 				const { awaited, conversations } = state;
@@ -94,7 +104,7 @@ export const useChannelsView = create<ChannelsViewState>((set) => {
 							: new Map(conversations).set(organization, conversation),
 					awaited: there || gone ? null : awaited,
 					panel: state.panel?.conversation === conversation ? state.panel : null,
-					creatingChannel: state.creatingChannel === organization ? organization : null,
+					creatingChannel: state.creatingChannel?.organization === organization ? state.creatingChannel : null,
 				};
 				const same = Object.entries(next).every(([key, value]) => state[key as keyof typeof next] === value);
 				return same ? state : next;

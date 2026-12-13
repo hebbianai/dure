@@ -35,7 +35,7 @@ export function useChannelsSelection() {
 		selectOrganization: view.selectOrganization,
 		select: view.selectConversation,
 		openPanel: view.openPanel,
-		creatingChannel: organization !== undefined && view.creatingChannel === organization.id,
+		creatingChannel: organization !== undefined && view.creatingChannel?.organization === organization.id,
 		setCreatingChannel: (creating: boolean) =>
 			view.setCreatingChannel(creating && organization ? organization.id : null),
 	};

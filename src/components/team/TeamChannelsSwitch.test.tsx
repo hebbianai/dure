@@ -113,9 +113,9 @@ async function view(first: readonly string[], { late: lateList }: { late?: strin
 			rerender(app(true));
 			await settle();
 		},
-		/** The whole view closed, and opened when told. */
-		close: () => {
-			rerender(app(false, false));
+		/** The whole view closed, or its sidebar alone, and opened when told. */
+		close: (what: "view" | "sidebar" = "view") => {
+			rerender(app(false, what === "sidebar"));
 			return async () => {
 				rerender(app(true));
 				await settle();
@@ -636,6 +636,18 @@ describe("an answer that comes after the person went to another workspace", () =
 		}
 	});
 
+	it("closes the field it was asked in also where the sidebar was closed meanwhile", async () => {
+		const { hold, close } = await view(["org-a"]);
+		for (const away of ["sidebar", "view"] as const) {
+			const arrive = hold("create_channel");
+			await create("plans");
+			const reopen = close(away);
+			await act(async () => arrive[0]({ reply: "conversation", id: "general" }));
+			await reopen();
+			expect(channelName(), away).toBeNull();
+		}
+	});
+
 	it("closes no field opened anew in the same workspace since", async () => {
 		const { hold } = await view(["org-a"]);
 		const arrive = hold("create_channel");
@@ -694,6 +706,23 @@ describe("an answer that comes after the person went to another workspace", () =
 		expect(told()).toBeTruthy();
 		choose("org-b");
 		expect(told()).toBeTruthy();
+		// One that opens there takes back harbor's own, and no other.
+		choose("org-a");
+		await startDm("harbor");
+		await act(async () => arrive[3]({ reply: "conversation", id: "general" }));
+		expect(told()).toBeNull();
+		choose("org-b");
+		expect(told()).toBeTruthy();
+	});
+
+	it("takes back no refusal where it opens nothing", async () => {
+		const { hold } = await view(["org-a"]);
+		const arrive = hold("open_dm");
+		await startDm("harbor");
+		await startDm("harbor");
+		await act(async () => arrive[1]({ refused: { reason: "denied" } }));
+		await act(async () => arrive[0]({ reply: "conversation", id: "general" }));
+		expect(screen.queryByText(t("team.notice.denied"))).toBeTruthy();
 	});
 
 	it("shows a refusal only in the workspace that refused", async () => {

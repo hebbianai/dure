@@ -1,5 +1,5 @@
 import { Check, ChevronsUpDown, Hash, Lock, Plus } from "lucide-react";
-import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
+import { type ReactNode, useId, useMemo, useState } from "react";
 import { SidebarScrollArea } from "@/components/ui/scroll-area";
 import { useTeamChannels } from "@/components/team/TeamChannelsContext";
 import { TeamAvatar } from "@/components/team/TeamAvatar";
@@ -22,7 +22,7 @@ import {
 	type TeamListedConversation,
 	type TeamNotice,
 } from "@/lib/team/teamModel";
-import { unmoved } from "@/lib/team/channelsViewStore";
+import { unmoved, useChannelsView } from "@/lib/team/channelsViewStore";
 import { organizationControls } from "@/lib/team/grantedControls";
 import { teamPrincipalLine } from "@/lib/team/principalLine";
 import { settle } from "@/lib/team/teamNotices";
@@ -200,18 +200,11 @@ function NewChannelField({
 	const [clientId] = useState(() => crypto.randomUUID());
 	const [busy, setBusy] = useState(false);
 	const [notice, setNotice] = useState<TeamNotice>();
-	// Closed meanwhile, another field may be open in its place: that one stays.
-	const open = useRef(false);
-	useEffect(() => {
-		open.current = true;
-		return () => {
-			open.current = false;
-		};
-	}, []);
 	const create = async () => {
 		const trimmed = name.trim();
 		if (!trimmed || busy) return;
 		setBusy(true);
+		const { creatingChannel, channelMade } = useChannelsView.getState();
 		const here = unmoved();
 		const outcome = await settle(() =>
 			actions.createChannel(organization, {
@@ -222,7 +215,7 @@ function NewChannelField({
 		);
 		setBusy(false);
 		if (!outcome.taken) return setNotice(outcome.notice);
-		if (open.current) onClose();
+		channelMade(creatingChannel);
 		onCreated(outcome.conversation, here());
 	};
 	return (
@@ -391,8 +384,9 @@ export function TeamChannelsPane({
 										organization={organization.id}
 										onRefused={(notice) => setDmNotice(organization.id, notice)}
 										onOpened={(conversation, here) => {
+											if (!here) return;
 											setDmNotice(organization.id, undefined);
-											if (here) select(conversation);
+											select(conversation);
 										}}
 									/>
 								)
