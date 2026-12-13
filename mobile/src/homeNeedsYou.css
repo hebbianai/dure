@@ -36,7 +36,7 @@
   min-height: 32px;
 }
 
-/* The whole request, however long: its answers stand below its last line. */
+/* All of the request's text, however long: its answers stand below the last line. */
 .needs-you__summary {
   margin: 6px 0 0;
   padding: 6px 8px;

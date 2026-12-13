@@ -21,7 +21,12 @@ export class SlackPendingRequests {
         presentation: pendingPresentation(request) };
       return this.journal.data.pending[key];
     };
-    for (const pending of page.pendingRequests ?? []) active.add(remember(pending).key);
+    for (const pending of page.pendingRequests ?? []) {
+      const entry = remember(pending);
+      // An entry of an older connector or backend may say less of it.
+      entry.presentation = pendingPresentation(pending.request);
+      active.add(entry.key);
+    }
     for (const { item } of page.rows ?? []) {
       if (item.body.type !== "pending_answer") continue;
       const { request, answer, idempotency_key: idempotencyKey } = item.body;

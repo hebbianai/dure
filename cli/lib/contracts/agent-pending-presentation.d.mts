@@ -24,6 +24,7 @@ export type PendingQuestionSelections = Record<number, ReadonlySet<number>>;
 export type PendingQuestionOtherAnswers = Record<number, string>;
 
 export function parsePendingPermissionPresentation(payload: unknown): PendingPermissionPresentation;
+export function isPendingPlanApproval(payload: unknown): boolean;
 export function parsePendingQuestions(payload: unknown): PendingQuestionPresentation[] | undefined;
 export function buildPendingQuestionAnswers(
   questions: readonly PendingQuestionPresentation[],

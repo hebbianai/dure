@@ -89,6 +89,10 @@ pub(super) fn normalized_pending_payload(method: &str, id: &Value, params: &Valu
         // Move arguments into the common presentation without growing the bounded payload.
         payload["input"] = input;
     }
+    if mcp_tool_approval && let Some(tool) = params.pointer("/_meta/tool_name") {
+        // Its message may name only the app the tool belongs to.
+        payload["presentation"]["toolName"] = tool.clone();
+    }
     if let Some(input) = asked(method, params) {
         if method == COMMAND_APPROVAL
             && let Some(route) = payload
@@ -145,31 +149,41 @@ pub(super) fn pending_payload(
     if let Some(changes) = file_changes {
         payload["input"] = changes.clone();
     }
-    if payload.get("input").is_some() && says_everything(method, params) {
+    if says_everything(method, params, payload.get("input")) {
         payload["presentation"]["whole"] = json!(true);
     }
     payload
 }
 
-fn says_everything(method: &str, params: &Value) -> bool {
+fn says_everything(method: &str, params: &Value, input: Option<&Value>) -> bool {
     let set = |field: &str| params.get(field).filter(|value| !value.is_null());
+    let says = |value: Option<&Value>| {
+        value
+            .and_then(Value::as_str)
+            .is_some_and(|text| !text.trim().is_empty())
+    };
     match method {
         // Input for a terminal that runs already is no command of its own.
-        COMMAND_APPROVAL => set("kind").is_none_or(|kind| kind == "command"),
-        PERMISSIONS_APPROVAL => true,
-        // Such as a root, which Codex would keep open after this change.
-        FILE_APPROVAL => params.as_object().is_some_and(|fields| {
-            fields
-                .iter()
-                .all(|(field, value)| value.is_null() || NOT_ASKED.contains(&field.as_str()))
-        }),
+        COMMAND_APPROVAL => input.is_some() && set("kind").is_none_or(|kind| kind == "command"),
+        PERMISSIONS_APPROVAL => input.is_some(),
+        // A large change reaches the timeline without its changes. Any other
+        // field is one the card does not say, such as a root that Codex would
+        // keep open after this change.
+        FILE_APPROVAL => {
+            input
+                .and_then(|input| input.get("changes"))
+                .is_some_and(Value::is_array)
+                && params.as_object().is_some_and(|fields| {
+                    fields.iter().all(|(field, value)| {
+                        value.is_null() || NOT_ASKED.contains(&field.as_str())
+                    })
+                })
+        }
+        // A tool without arguments is asked for without `tool_params`.
         "mcpServer/elicitation/request" => {
-            let message = set("message").and_then(Value::as_str).unwrap_or_default();
-            !message.is_empty()
-                && params
-                    .pointer("/_meta/tool_name")
-                    .and_then(Value::as_str)
-                    .is_none_or(|tool| message.contains(tool))
+            is_mcp_tool_approval(params)
+                && says(params.get("message"))
+                && says(params.pointer("/_meta/tool_name"))
         }
         _ => false,
     }
@@ -268,20 +282,40 @@ mod tests {
                 Some(&changes),
                 false,
             ),
-            (PERMISSIONS_APPROVAL, json!({ "cwd": "/qa" }), None, false),
+            // What the timeline keeps of a change over its bound.
             (
-                MCP,
-                tool("Run the tool \"remove\"?", arguments.clone()),
+                FILE_APPROVAL,
+                json!({ "reason": "r" }),
+                Some(&json!({ "truncated": true })),
+                false,
+            ),
+            // The form of a request for the network alone.
+            (
+                COMMAND_APPROVAL,
+                json!({ "networkApprovalContext": { "host": "example.test", "protocol": "https" } }),
                 None,
                 true,
             ),
-            (MCP, tool("Go on?", arguments), None, false),
+            (PERMISSIONS_APPROVAL, json!({ "cwd": "/qa" }), None, false),
             (
                 MCP,
-                tool("Run \"remove\"?", json!({ "tool_name": "remove" })),
+                tool("Allow Files to remove a file?", arguments),
+                None,
+                true,
+            ),
+            (
+                MCP,
+                tool("Allow Files to list?", json!({ "tool_name": "list" })),
+                None,
+                true,
+            ),
+            (
+                MCP,
+                tool("Go on?", json!({ "tool_params": { "id": 7 } })),
                 None,
                 false,
             ),
+            (MCP, tool(" ", json!({ "tool_name": "list" })), None, false),
         ] {
             assert_eq!(
                 payload(method, params.clone(), file_changes)
@@ -291,5 +325,18 @@ mod tests {
                 "{method} {params}"
             );
         }
+    }
+
+    #[test]
+    fn names_the_tool_a_message_may_not_name() {
+        let params = json!({
+            "message": "Allow Files to remove a file?",
+            "_meta": {
+                "codex_approval_kind": "mcp_tool_call", "tool_name": "remove_file", "tool_params": { "id": 7 },
+            },
+        });
+        let shown = payload(MCP, params, None);
+        assert_eq!(shown["presentation"]["toolName"], "remove_file");
+        assert_eq!(shown["input"], json!({ "id": 7 }));
     }
 }

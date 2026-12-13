@@ -172,11 +172,15 @@ const answersOffered = (f) => f.calls.writes.at(-1).blocks.flatMap((block) => bl
 
 test("only a request that the message shows whole can be allowed from it", async (t) => {
   const command = { toolName: "Bash", input: { command: "ls" } };
+  const frame = `Permission requested\n\n${JSON.stringify({ command: "" }, null, 2)}`.length;
   for (const [payload, offered] of [
     [{ ...command, presentation: { whole: true } }, ["Deny", "Allow once"]],
     [{ input: { permissions: { network: { enabled: true } } }, presentation: { whole: true, allowScope: "turn" } }, ["Deny", "Allow for this turn"]],
     // A backend that doesn't say so, a provider that leaves something out, and a request longer than the message.
     [command, ["Deny"]],
+    [{ toolName: "ExitPlanMode", input: { plan: "# Plan" }, presentation: { whole: true } }, ["Keep planning", "Approve plan"]],
+    [{ input: { command: "x".repeat(12_000 - frame) }, presentation: { whole: true } }, ["Deny", "Allow once"]],
+    [{ input: { command: "x".repeat(12_001 - frame) }, presentation: { whole: true } }, ["Deny"]],
     [{ presentation: { title: "bash", description: "[\"ls\"]" } }, ["Deny"]],
     [{ ...command, input: { command: "x".repeat(13_000) }, presentation: { whole: true } }, ["Deny"]],
   ]) {
@@ -184,6 +188,7 @@ test("only a request that the message shows whole can be allowed from it", async
     assert.deepEqual(answersOffered(f), offered);
     const canAllow = offered.length > 1;
     assert.equal(/may not be the whole request/.test(f.calls.writes[0].text), !canAllow);
+    assert.equal(f.calls.writes[0].text.includes("…"), JSON.stringify(payload).length > 12_000 && !canAllow);
     f.bridge.interact(f.action("allow"));
     await f.bridge.tick((error) => { throw error; });
     assert.equal(f.calls.backend.filter((call) => call.operation === "agent_conversation.answer_pending").length, canAllow ? 1 : 0);
@@ -196,6 +201,35 @@ test("a request names its tool and writes characters that are not drawn as their
   const { text } = f.calls.writes[0];
   assert.ok(text.startsWith("Tidy up\n\nmcp__files__remove\n\n"));
   assert.ok(text.includes("a\\u{200b}b\\u{a0}c ⚠\ufe0f"));
+});
+
+test("a request says its reason, its place and its description, and a command once", async (t) => {
+  const presentation = { title: "Run it?", description: "Runs the tests", blockedPath: "/qa", decisionReason: "Not allowed yet", toolName: "run_tests", whole: true };
+  const one = await fixture(t, permission({ input: { command: "npm test" }, presentation }));
+  assert.equal(one.calls.writes[0].text,
+    ["Run it?", "run_tests", "Runs the tests", "/qa", "Not allowed yet", '{\n  "command": "npm test"\n}'].join("\n\n"));
+  const other = await fixture(t, permission({ input: { command: "npm test" }, presentation: { description: "npm test", whole: true } }));
+  assert.equal(other.calls.writes[0].text.split("npm test").length, 2);
+});
+
+test("characters that are not drawn are written as codes, and emoji stay", async (t) => {
+  const code = (point) => String.fromCodePoint(point);
+  const hidden = [0x7, 0x9, 0xad, 0xa0, 0x61c, 0x200b, 0x200d, 0x2028, 0x202e, 0x2066, 0x2800, 0x3000, 0x3164, 0xfe0f, 0xfeff, 0xfffc, 0xe0041];
+  const emoji = `${code(0x26a0)}${code(0xfe0f)} ${code(0x1f469)}${code(0x200d)}${code(0x1f4bb)} ${code(0x1f44d)}${code(0x1f3fd)}`;
+  const f = await fixture(t, permission({ presentation: { title: `a${hidden.map(code).join("b")}c ${emoji}`, whole: true } }));
+  const { text } = f.calls.writes[0];
+  assert.ok(text.startsWith(`a${hidden.map((point) => `\\u{${point.toString(16)}}`).join("b")}c ${emoji}`), text);
+});
+
+test("an open request is drawn from what the backend says of it now, and a settled one is not folded out", async (t) => {
+  const f = await fixture(t, permission({ toolName: "Bash", input: { command: "ls" } }));
+  assert.deepEqual(answersOffered(f), ["Deny"]);
+  f.state.pending[0].request.payload.presentation = { whole: true };
+  await f.bridge.tick((error) => { throw error; });
+  assert.deepEqual(answersOffered(f), ["Deny", "Allow once"]);
+  f.state.pending = [];
+  await f.bridge.tick((error) => { throw error; });
+  assert.ok(f.calls.writes.at(-1).blocks.every((block) => block.type === "section" && !("expand" in block)));
 });
 
 test("a request of the chat has no answers once the agent works in its terminal", async (t) => {

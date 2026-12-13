@@ -384,10 +384,16 @@ pub(super) fn pending_draft(
     let id = field(request, "id")?;
     let method = field(request, "method")?;
     let (kind, payload) = if method == "confirm" {
+        let says_something = ["title", "message"].iter().any(|text| {
+            request
+                .get(text)
+                .and_then(Value::as_str)
+                .is_some_and(|text| !text.trim().is_empty())
+        });
         (
             AgentPendingRequestKindV1::Permission,
             // The question is all that Pi asks.
-            json!({"presentation":{"title":request.get("title"),"description":request.get("message"),"whole":true},"providerRequest":request}),
+            json!({"presentation":{"title":request.get("title"),"description":request.get("message"),"whole":says_something},"providerRequest":request}),
         )
     } else {
         let options = match method {
@@ -541,6 +547,14 @@ mod tests {
         assert_eq!(
             pending.payload.pointer("/presentation/whole"),
             Some(&json!(true))
+        );
+        let unsaid = json!({"id":"confirm","method":"confirm","title":" "});
+        assert_eq!(
+            pending_draft(&unsaid, None)
+                .unwrap()
+                .payload
+                .pointer("/presentation/whole"),
+            Some(&json!(false))
         );
         assert_eq!(
             pending_answer(&confirm, &json!({"decision":"allow"})).unwrap(),

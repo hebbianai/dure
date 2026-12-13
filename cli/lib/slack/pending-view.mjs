@@ -1,12 +1,12 @@
-import { buildPendingQuestionAnswers, parsePendingPermissionPresentation, parsePendingQuestions } from "../contracts/agent-pending-presentation.mjs";
+import { buildPendingQuestionAnswers, isPendingPlanApproval, parsePendingPermissionPresentation, parsePendingQuestions } from "../contracts/agent-pending-presentation.mjs";
 
 const plain = (text, limit) => ({ type: "plain_text", text: limit ? Array.from(text).slice(0, limit).join("") : text });
-const sections = (text) => {
+const sections = (text, expand = false) => {
   const characters = Array.from(text);
   const blocks = [];
   for (let offset = 0; offset < characters.length; offset += 3000) {
     // Without `expand` Slack may fold a long text behind "See more".
-    blocks.push({ type: "section", expand: true, text: plain(characters.slice(offset, offset + 3000).join("")) });
+    blocks.push({ type: "section", ...(expand ? { expand } : {}), text: plain(characters.slice(offset, offset + 3000).join("")) });
   }
   return blocks;
 };
@@ -14,15 +14,17 @@ const button = (action, label, key) => ({ type: "button", action_id: `dure.pendi
 
 /** The longest request that a message shows whole, in characters. */
 const MAX_REQUEST_CHARACTERS = 12_000;
-const EMOJI = String.raw`\p{Extended_Pictographic}(?:️|\p{Emoji_Modifier})?`;
+const EMOJI = String.raw`(?:\p{Emoji_Presentation}(?:\ufe0f|\p{Emoji_Modifier})?|\p{Extended_Pictographic}(?:\ufe0f|\p{Emoji_Modifier}))`;
 // Controls, formats, blanks but the ordinary one, and what a font leaves out.
 // Such a character inside an emoji is part of what is drawn.
-const NOT_DRAWN = new RegExp(String.raw`(${EMOJI}(?:‍${EMOJI})*|[0-9#*]️⃣)|(?![ \n])[\p{C}\p{Z}\p{Default_Ignorable_Code_Point}⠀￼]`, "gu");
+const NOT_DRAWN = new RegExp(String.raw`(${EMOJI}(?:\u200d${EMOJI})*|[0-9#*]\ufe0f\u20e3)|(?![ \n])[\p{C}\p{Z}\p{Default_Ignorable_Code_Point}\u2800\ufffc]`, "gu");
 /** Writes a character that Slack would not draw as its code. */
 const drawn = (text) => text.replace(NOT_DRAWN, (found, emoji) => emoji ?? `\\u{${found.codePointAt(0).toString(16)}}`);
 
-function permissionText({ permission, toolName, input }) {
-  return drawn([permission.title ?? "Permission requested", permission.title?.includes(toolName) ? undefined : toolName,
+function permissionText({ permission, toolName, input, plan }) {
+  const title = permission.title ?? (plan ? "Plan ready for review" : "Permission requested");
+  return drawn([title, plan || title === toolName ? undefined : toolName,
+    plan ? "Approve the plan to let the agent start working." : undefined,
     permission.description, permission.blockedPath, permission.decisionReason,
     input === undefined ? undefined : JSON.stringify(input, null, 2)].filter(Boolean).join("\n\n"));
 }
@@ -32,11 +34,20 @@ export function canAllow(presentation) {
   return presentation.permission?.whole === true && Array.from(permissionText(presentation)).length <= MAX_REQUEST_CHARACTERS;
 }
 
+function allowLabel({ permission, plan }) {
+  if (plan) return "Approve plan";
+  return permission.allowScope === "turn" ? "Allow for this turn" : "Allow once";
+}
+
 export function pendingPresentation(request) {
   if (request.kind === "question") return { kind: request.kind, questions: parsePendingQuestions(request.payload) };
+  const { input, presentation } = request.payload ?? {};
   const permission = parsePendingPermissionPresentation(request.payload);
-  const toolName = request.payload?.toolName;
-  return { kind: request.kind, permission, ...(typeof toolName === "string" ? { toolName } : {}), input: request.payload?.input };
+  // The input says it already.
+  if (permission.description !== undefined && permission.description === input?.command) delete permission.description;
+  const toolName = request.payload?.toolName ?? presentation?.toolName;
+  return { kind: request.kind, permission, input, ...(typeof toolName === "string" ? { toolName } : {}),
+    ...(isPendingPlanApproval(request.payload) ? { plan: true } : {}) };
 }
 
 export function canAnswerQuestions(presentation) {
@@ -80,11 +91,11 @@ export function pendingMessage(entry, attempts) {
   const open = !entry.resolved && !delivered && !entry.completion;
   if (open && isPermission && !canAllow(presentation)) status.push("This may not be the whole request. To allow it, answer in Dure.");
   const text = [body, ...status, !entry.resolved && !delivered && !isPermission && questions?.some((question) => question.isSecret) ? "Sensitive answers cannot be collected here. You can decline this request." : undefined].filter(Boolean).join("\n\n");
-  const blocks = sections(text);
+  const blocks = sections(text, open);
   if (open) {
-    const elements = [button("deny", isPermission ? "Deny" : "Decline", key)];
+    const elements = [button("deny", presentation.plan ? "Keep planning" : isPermission ? "Deny" : "Decline", key)];
     if (isPermission) {
-      if (canAllow(presentation)) elements.push(button("allow", permission.allowScope === "turn" ? "Allow for this turn" : "Allow once", key));
+      if (canAllow(presentation)) elements.push(button("allow", allowLabel(presentation), key));
     }
     else if (canAnswerQuestions(presentation)) elements.push(button("open", "Answer", key));
     blocks.push({ type: "actions", elements });
