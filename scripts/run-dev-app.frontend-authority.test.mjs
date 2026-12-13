@@ -1083,7 +1083,10 @@ it("fails closed on an unrelated port owner and converges after it leaves", asyn
     } catch (error) {
       failure = error;
     }
-    expect(failure).toMatchObject({ destructiveBoundaryCrossed: false });
+    expect(failure).toMatchObject({
+      destructiveBoundaryCrossed: false,
+      message: expect.stringContaining("could not claim its strict port"),
+    });
     expect(listener.listening).toBe(true);
     expect(processIdentity(fixture.initialDescriptor.launch.pid)).toBe(
       fixture.initialDescriptor.launch.processIdentity,
@@ -1104,13 +1107,7 @@ it("fails closed on an unrelated port owner and converges after it leaves", asyn
 
 it("prepares a crashed frontend for ordinary parent reload and then reuses it", async () => {
   const fixture = await createRunningFixture("frontend-recover");
-  const incumbentPid = fixture.initialDescriptor.frontend.pid;
-  process.kill(incumbentPid, "SIGTERM");
-  await waitFor(() => {
-    if (processIdentity(incumbentPid) !== null) return false;
-    const descriptor = JSON.parse(readFileSync(fixture.descriptorPath, "utf8"));
-    return descriptor.state === "preparing" ? descriptor : null;
-  });
+  await endIncumbentFrontend(fixture);
 
   await expect(
     prepareDevLaunchCheckout({
