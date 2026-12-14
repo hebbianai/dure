@@ -1,16 +1,21 @@
 import { TriangleAlert } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { FlatRow } from "@/components/settings/FlatRow";
 import { PageTitle } from "@/components/settings/PageTitle";
 import { TeamAvatar } from "@/components/team/TeamAvatar";
 import { TeamInlineNotice } from "@/components/team/TeamNotice";
+import { useTeamSpace } from "@/components/team/TeamSpaceRoot";
 import {
 	useFlowRequest,
+	useOptionalTeamFlows,
 	useTeamFlows,
 } from "@/components/team/flows/TeamFlowsContext";
-import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
+import { Button, ConfirmationButton } from "@/components/ui/button";
 import { InlineConfirmRow } from "@/components/ui/inline-confirm";
-import { t } from "@/lib/i18n";
-import type { TeamMember } from "@/lib/team/flows/flowsModel";
+import { Switch } from "@/components/ui/switch";
+import { listOf, t } from "@/lib/i18n";
+import type { TeamHostedWorkspace, TeamMember } from "@/lib/team/flows/flowsModel";
 import { useTeamFlowsView } from "@/lib/team/flows/flowsViewStore";
 import {
 	WORKSPACE_ACTIONS,
@@ -22,6 +27,7 @@ import {
 	workspaceControls,
 	workspaceSettingsRows,
 } from "@/lib/team/flows/workspaceFlows";
+import { teamSpace } from "@/lib/team/teamSpace";
 import type { TeamOutcome } from "@/lib/team/teamModel";
 import { dayLabel } from "@/lib/team/teamTime";
 import { cn } from "@/lib/utils";
@@ -85,10 +91,13 @@ function MemberRow({
 function WorkspaceSection({
 	row,
 	first,
+	paused,
 	onInviteOwner,
 }: {
 	row: WorkspaceSettingsRow;
 	first: boolean;
+	/** Team chat is off here: nobody's role or people are read. */
+	paused: boolean;
 	onInviteOwner(): void;
 }) {
 	const { actions } = useTeamFlows();
@@ -108,8 +117,10 @@ function WorkspaceSection({
 		(action) => controls[action.control],
 	);
 	const facts = [
+		paused && t("team.space.paused"),
 		row.joined
-			? t(inviteRoleLabel(row.joined.role))
+			? // Not before the people were read: this person is among them.
+				!paused && row.joined.members.length > 0 && t(inviteRoleLabel(row.joined.role))
 			: t("team.flows.settings.notIn"),
 		row.hosted && t("team.flows.settings.hostedHere"),
 		row.hosted?.state === "frozen" && t("team.flows.settings.frozen"),
@@ -172,7 +183,7 @@ function WorkspaceSection({
 					{t("team.flows.settings.readOnly")}
 				</p>
 			)}
-			{row.joined && (
+			{row.joined && !paused && (
 				<ul
 					aria-label={t("team.flows.settings.members")}
 					className="m-0 flex list-none flex-col gap-0.5 p-0"
@@ -241,10 +252,154 @@ function WorkspaceSection({
 	);
 }
 
-/** Settings → Workspaces: every workspace this app is in and every one this
- * computer hosts, with their members, leaving, removing, and the host's
- * freeze, unfreeze and delete. */
+/** Team chat's switch for this computer. Turning it off asks only where
+ * this computer hosts a workspace: its members lose their way in. The row
+ * stays as it is and asks in its description's place. */
+function TeamChatSwitch({
+	on,
+	any,
+	hosted,
+	unlisted,
+}: {
+	on: boolean;
+	any: boolean;
+	hosted: readonly TeamHostedWorkspace[];
+	/** This computer hosts some, and which ones wasn't read. */
+	unlisted: boolean;
+}) {
+	const { busy, notice: refusal, run } = useFlowRequest();
+	// A refusal tells of the switch as it stood when it came: turned since, by
+	// another window, it is settled.
+	const [told, setTold] = useState({ refusal, on, settled: false });
+	if (told.refusal !== refusal || told.on !== on)
+		setTold({ refusal, on, settled: told.refusal === refusal });
+	const notice = told.settled ? undefined : refusal;
+	const [pressed, setPressed] = useState(false);
+	/** What was asked for last. */
+	const [wanted, setWanted] = useState(on);
+	const toggle = useRef<HTMLButtonElement>(null);
+	const confirm = useRef<HTMLButtonElement>(null);
+	const again = useRef<HTMLButtonElement>(null);
+	const reached = hosted.filter((workspace) => workspace.state !== "unavailable");
+	const asks = reached.length > 0 || unlisted;
+	const asking = pressed && on && asks;
+	// Turned off elsewhere, the question is settled, and never comes back by
+	// itself.
+	useEffect(() => {
+		if (!on) setPressed(false);
+	}, [on]);
+	// Enter confirms, as in every question asked in place; the switch takes
+	// the focus back when it returns and can be pressed, unless the person
+	// went on elsewhere meanwhile. So it does from "Try again", which goes as
+	// it is pressed; where that is offered (still), it takes the focus itself:
+	// the switch shows off, and Enter there would turn team chat on.
+	const away = useRef(false);
+	useEffect(() => {
+		if (asking === away.current || (!asking && busy)) return;
+		away.current = asking;
+		const next = asking ? confirm.current : (again.current ?? toggle.current);
+		if (asking || document.activeElement?.contains(next)) next?.focus();
+	}, [asking, busy]);
+	const turn = (next: boolean) => {
+		setWanted(next);
+		void run(() => teamSpace.turn(next), () => setPressed(false));
+	};
+	const title = t("team.space.title");
+	const question =
+		reached.length > 0
+			? t("team.space.offQuestion", { names: listOf(reached.map((workspace) => workspace.name)) })
+			: t("team.space.offQuestionUnnamed");
+	return (
+		<div
+			className="flex flex-col gap-3 pt-2"
+			{...(asking
+				? {
+						role: "alertdialog",
+						// Its Escape is the question's, not the dialog's around it.
+						"data-slot": "inline-confirm",
+						"aria-label": question,
+						onKeyDown: (event) => {
+							if (event.key !== "Escape") return;
+							event.stopPropagation();
+							setPressed(false);
+						},
+					}
+				: {})}
+		>
+			<FlatRow
+				title={title}
+				badge={<Badge size="sm" variant="secondary">{t("team.space.beta")}</Badge>}
+				desc={asking ? question : any ? t("team.space.description") : t("team.space.descriptionNone")}
+			>
+				{asking ? (
+					<div className="flex gap-2">
+						<ConfirmationButton type="button" size="xs" variant="glass" disabled={busy} onClick={() => setPressed(false)}>
+							{t("common.cancel")}
+						</ConfirmationButton>
+						<ConfirmationButton ref={confirm} type="button" size="xs" disabled={busy} onClick={() => turn(false)}>
+							{t("team.space.turnOff")}
+						</ConfirmationButton>
+					</div>
+				) : (
+					<Switch
+						ref={toggle}
+						checked={on}
+						disabled={busy}
+						aria-label={title}
+						onCheckedChange={(next) => (!next && asks ? setPressed(true) : turn(next))}
+					/>
+				)}
+			</FlatRow>
+			{notice && <TeamInlineNotice notice={notice} />}
+			{/* Refused, and the switch shows off already: pressing it would turn
+			    it on. */}
+			{!on && !wanted && notice && (
+				<Button
+					ref={again}
+					type="button"
+					size="xs"
+					variant="outline"
+					className="self-start"
+					disabled={busy}
+					onClick={() => {
+						away.current = true;
+						turn(false);
+					}}
+				>
+					{t("common.retry")}
+				</Button>
+			)}
+		</div>
+	);
+}
+
+/** Settings → Workspaces: team chat's switch where it is offered, then every
+ * workspace this app is in and every one this computer hosts, with their
+ * members, leaving, removing, and the host's freeze, unfreeze and delete.
+ * While it is off, what is left to do with them needs no host. */
 export function TeamWorkspacesSettings({ onClose }: { onClose(): void }) {
+	const flows = useOptionalTeamFlows();
+	const space = useTeamSpace();
+	return (
+		<>
+			<PageTitle
+				title={t("team.flows.settings.title")}
+				desc={t("team.flows.settings.description")}
+			/>
+			{space?.offered && (
+				<TeamChatSwitch
+					on={space.link}
+					any={space.hosted > 0 || !!flows?.snapshot.workspaces.length || !!flows?.snapshot.hosted.length}
+					hosted={flows?.snapshot.hosted ?? []}
+					unlisted={space.hosted > 0 && flows?.snapshot.hostedRead === false}
+				/>
+			)}
+			{flows && <Workspaces paused={space?.offered === true && !space.link} onClose={onClose} />}
+		</>
+	);
+}
+
+function Workspaces({ paused, onClose }: { paused: boolean; onClose(): void }) {
 	const { snapshot, actions } = useTeamFlows();
 	const openFlow = useTeamFlowsView((view) => view.open);
 	// What the hub says changes on its own (a host silent for a week): read
@@ -253,73 +408,63 @@ export function TeamWorkspacesSettings({ onClose }: { onClose(): void }) {
 		void actions.readHosting();
 	}, [actions]);
 	const rows = workspaceSettingsRows(snapshot.workspaces, snapshot.hosted);
-	// Not listed yet: nothing says there is none.
-	if (rows.length === 0 && snapshot.ready === false) {
+	if (rows.length === 0) {
+		// Not listed yet, nothing says there is none; and off, there is no way
+		// in to offer.
+		if (snapshot.ready === false || paused) return null;
+		// The only way in before there is a workspace: the Channels tab shows
+		// once there is one. Settings closes first; each flow is a dialog of
+		// its own.
 		return (
-			<PageTitle
-				title={t("team.flows.settings.title")}
-				desc={t("team.flows.settings.description")}
-			/>
+			<div className="flex flex-col items-start gap-3 pt-2">
+				<p className="m-0 text-sm text-muted-foreground">
+					{t("team.flows.settings.empty")}
+				</p>
+				<div className="flex gap-2">
+					<Button
+						type="button"
+						size="sm"
+						onClick={() => {
+							onClose();
+							openFlow({ kind: "create" });
+						}}
+					>
+						{t("team.flows.start.create")}
+					</Button>
+					<Button
+						type="button"
+						size="sm"
+						variant="outline"
+						onClick={() => {
+							onClose();
+							openFlow({ kind: "join" });
+						}}
+					>
+						{t("team.flows.start.join")}
+					</Button>
+				</div>
+			</div>
 		);
 	}
 	return (
-		<>
-			<PageTitle
-				title={t("team.flows.settings.title")}
-				desc={t("team.flows.settings.description")}
-			/>
-			{rows.length === 0 ? (
-				// The only way in before there is a workspace: the Channels tab
-				// shows once there is one. Settings closes first; each flow is a
-				// dialog of its own.
-				<div className="flex flex-col items-start gap-3 pt-2">
-					<p className="m-0 text-sm text-muted-foreground">
-						{t("team.flows.settings.empty")}
-					</p>
-					<div className="flex gap-2">
-						<Button
-							type="button"
-							size="sm"
-							onClick={() => {
-								onClose();
-								openFlow({ kind: "create" });
-							}}
-						>
-							{t("team.flows.start.create")}
-						</Button>
-						<Button
-							type="button"
-							size="sm"
-							variant="outline"
-							onClick={() => {
-								onClose();
-								openFlow({ kind: "join" });
-							}}
-						>
-							{t("team.flows.start.join")}
-						</Button>
-					</div>
-				</div>
-			) : (
-				<div className="flex w-full flex-col">
-					{rows.map((row, index) => (
-						<WorkspaceSection
-							key={row.id}
-							row={row}
-							first={index === 0}
-							// Settings closes first: the invite is a dialog of its own.
-							onInviteOwner={() => {
-								onClose();
-								openFlow({
-									kind: "invite",
-									organization: row.id,
-									role: "owner",
-								});
-							}}
-						/>
-					))}
-				</div>
-			)}
-		</>
+		<div className="flex w-full flex-col">
+			{rows.map((row, index) => (
+				<WorkspaceSection
+					key={row.id}
+					row={row}
+					first={index === 0}
+					paused={paused}
+					// Settings closes first: the invite is a dialog of its own.
+					onInviteOwner={() => {
+						onClose();
+						openFlow({
+							kind: "invite",
+							organization: row.id,
+							role: "owner",
+						});
+					}}
+				/>
+			))}
+		</div>
 	);
 }
