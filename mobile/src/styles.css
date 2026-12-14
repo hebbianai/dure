@@ -4755,15 +4755,20 @@ html[data-text-size="accessibility"] .settings__switch,
   grid-row: 1 / span 2;
 }
 
-/* A row's title is the only name its setting has, so from AX1 it and the
-   detail under it take two lines before they ellipsize, as home card and
-   session row titles do (#1749). */
+/* A row's title is the only name its control has, and Settings has few rows,
+   so from AX1 it and the detail under it wrap in full: no clamp and no
+   ellipsis, unlike the denser home card and session row titles (#1749). A
+   word wider than the column is hyphenated in the page's language, and only
+   broken bare where no hyphenation applies. */
 html[data-text-size="accessibility"] .settings__row-title,
 html[data-text-size="accessibility"] .settings__row-detail {
-  display: -webkit-box;
   white-space: normal;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
+  overflow-wrap: break-word;
+  -webkit-hyphens: auto;
+  hyphens: auto;
+  /* At least three letters either side of a hyphen. */
+  -webkit-hyphenate-limit-before: 3;
+  -webkit-hyphenate-limit-after: 3;
 }
 
 /*
