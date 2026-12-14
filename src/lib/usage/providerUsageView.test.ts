@@ -6,6 +6,7 @@ import type {
 	CodexUsageSnapshot,
 	UsageRecentReport,
 } from "@/lib/ipc";
+import { momentLabelIn } from "@/lib/ui/clockMoment";
 import { claudeUsageView, codexUsageView } from "./providerUsageView";
 import type { ClaudeAccountRateLimit, CodexAccountUsage } from "./usageAccounts";
 import type { ProviderUsage } from "./usageMeter";
@@ -101,11 +102,51 @@ describe("claudeUsageView notices", () => {
 		[
 			"the last check failed and its reading is kept",
 			report({
-				claudeAccountSnapshots: [claudeCheck({ error: "claude_usage_login_expired" })],
+				claudeAccountSnapshots: [claudeCheck({ error: "claude_usage_rate_limited" })],
 			}),
 			"installed",
 			[
 				t("usage.source.accountCheckFailedKeepLast", { ago: "2m" }),
+				sharedTokens,
+			],
+		],
+		[
+			"the check waits for the account's next use to renew its login",
+			report({
+				claudeAccountSnapshots: [claudeCheck({ error: "claude_usage_login_expired" })],
+			}),
+			"installed",
+			[
+				t("usage.account.notCheckedSince", {
+					time: momentLabelIn("en", (NOW - 120) * 1000, NOW * 1000),
+				}),
+				t("usage.account.notCheckedHint"),
+				sharedTokens,
+			],
+		],
+		[
+			"the login expired before the check ever read the account",
+			report({
+				claude: usage({ usedPercent: 30 }),
+				claudeAccountSnapshots: [
+					claudeCheck({ capturedAt: null, error: "claude_usage_login_expired" }),
+				],
+			}),
+			"installed",
+			[t("usage.account.notCheckedYet"), t("usage.account.notCheckedHint"), sharedTokens],
+		],
+		[
+			"the statusLine read the account after the check's expired-login attempt",
+			report({
+				claude: usage({ usedPercent: 30, usedPercentCapturedAt: NOW - 10 }),
+				claudeAccountSnapshots: [
+					claudeCheck({ error: "claude_usage_login_expired" }),
+				],
+			}),
+			"installed",
+			[
+				t("usage.source.statusLineCapturedDetail", { ago: "1m" }),
+				t("usage.status.checkFailed"),
 				sharedTokens,
 			],
 		],
@@ -242,6 +283,76 @@ describe("claudeUsageView limits and metrics", () => {
 				reached: false,
 				reset: t("usage.reset.standalone", { reset: "1d 2h" }),
 			},
+		]);
+	});
+
+	it("says when each window of an expired login's reading reset, never a share", () => {
+		const at = (sec: number) => momentLabelIn("en", sec * 1000, NOW * 1000);
+		const window = (
+			id: string,
+			kind: ClaudeUsageSnapshot["windows"][number]["kind"],
+			usedPercent: number,
+			resetsAt: number,
+			model: string | null = null,
+		) => ({ id, kind, model, usedPercent, resetsAt });
+		const view = claude(
+			report({
+				claudeAccountSnapshots: [
+					claudeCheck({
+						capturedAt: NOW - 4 * 86400,
+						error: "claude_usage_login_expired",
+						windows: [
+							window("five_hour", "fiveHour", 40, NOW - 4 * 86400 + 3600),
+							window("seven_day", "weekly", 88, NOW - 3600),
+							window("seven_day_fable_5_1", "modelWeekly", 100, NOW - 3600, "Fable 5.1"),
+							window("seven_day_opus", "modelWeekly", 0, NOW - 3600, "Opus"),
+						],
+					}),
+				],
+			}),
+		);
+		expect(view.pct).toBeNull();
+		// Once the weekly window reset too, it alone stands for both.
+		expect(view.limits).toEqual([
+			{
+				id: "claude-reset-seven_day",
+				kind: "general",
+				label: t("usage.window.weeklyAllModels"),
+				value: null,
+				pct: null,
+				reached: false,
+				reset: t("usage.reset.passedStandalone", { time: at(NOW - 3600) }),
+			},
+			{
+				id: "claude-reset-seven_day_fable_5_1",
+				kind: "model",
+				label: `${t("usage.window.weekly")} · Fable 5.1`,
+				value: null,
+				pct: null,
+				reached: false,
+				reset: t("usage.reset.passedStandalone", { time: at(NOW - 3600) }),
+			},
+		]);
+		// A newer reading of the general windows describes them instead: the
+		// check's older 5-hour reset is not shown beside it.
+		const current = claude(
+			report({
+				claude: usage({ usedPercentWeekly: 12, weeklyResetsAt: NOW + 86400, usedPercentCapturedAt: NOW - 60 }),
+				claudeAccountSnapshots: [
+					claudeCheck({
+						capturedAt: NOW - 4 * 86400,
+						attemptedAt: NOW - 120,
+						error: "claude_usage_login_expired",
+						windows: [
+							window("five_hour", "fiveHour", 40, NOW - 4 * 86400 + 3600),
+							window("seven_day", "weekly", 88, NOW - 3600),
+						],
+					}),
+				],
+			}),
+		);
+		expect(current.limits.map(({ id, value }) => ({ id, value }))).toEqual([
+			{ id: "claude-weekly", value: "12%" },
 		]);
 	});
 

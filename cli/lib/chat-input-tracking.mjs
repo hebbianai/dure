@@ -32,9 +32,11 @@ const TURN_ENDS = new Set(["turn_completed", "turn_failed", "turn_canceled"]);
  * keeping its tracking file. Returns the input with the file as the
  * receipt's receiptPath. A message that was not sent leaves no file; one
  * whose outcome is unknown keeps it, and the error says to read it there.
+ * `expectedInteractionSessionId` fences the conversation as sendChatInput's does.
  */
 export async function sendTrackedChatInput({
   agentId, text, backend, requestBackend = performBackendProfileRequest, environment = process.env, now = Date.now,
+  expectedInteractionSessionId,
 }) {
   const idempotencyKey = randomUUID();
   const ids = chatInputIds(idempotencyKey);
@@ -62,7 +64,7 @@ export async function sendTrackedChatInput({
     `Read what became of it with dure wait --message ${JSON.stringify(receiptPath)} --timeout 0 --json, and do not resend.`;
   try {
     const input = await sendChatInput({ agentId, text, idempotencyKey, backend, requestBackend, now, beforeWrite,
-      uncertainNext });
+      uncertainNext, expectedInteractionSessionId });
     return { ...input, receipt: { ...input.receipt, receiptPath } };
   } catch (error) {
     if (receiptPath && error?.code !== "chat_input_uncertain") fs.rmSync(receiptPath, { force: true });

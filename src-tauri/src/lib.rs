@@ -2331,6 +2331,7 @@ pub fn run() {
             git_exec_bounded,
             dure_cli_install::dure_cli_install_status,
             dure_cli_install::install_dure_cli,
+            dure_cli_install::backend_update::dure_backend_update,
             run_shell,
             provision_worktree,
             provision_worktree_command,

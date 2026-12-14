@@ -24,9 +24,9 @@ import { isDureSlugV1 } from "./lib/contracts/protocol-identity.mjs";
 import { RUN_ACCOUNT_HELP } from "./lib/run-account-help.mjs";
 import { CHILD_RESULT_NOTIFY_MODES } from "./lib/run-child-results.mjs";
 import { assertNoConversationProjectOptions } from "./lib/conversation-project-options.mjs";
-import { appControlDirectory, appRootDirectory, loadAppControlDescriptor } from "./lib/app-control-location.mjs";
+import { APP_BACKEND_ID, appControlDirectory, appRootDirectory, loadAppControlDescriptor } from "./lib/app-control-location.mjs";
 import { appBackendContext, backendProfileQueryContext } from "./lib/backend-query-context.mjs";
-import { agentDisplayName, agentsInSession, ambiguousAgentsMessage, loadSessionClientProjection, matchingAgents } from "./lib/client-registry.mjs";
+import { agentDisplayName, agentPlacement, agentsInSession, ambiguousAgentsMessage, loadSessionClientProjection, matchingAgents } from "./lib/client-registry.mjs";
 import { isSessionExited, sessionExitedError } from "./lib/send-target-exited.mjs";
 import { runOrchestrationIntegrationAction } from "./lib/orchestration-integration.mjs";
 import { runRemoteOrchestrationIntegration } from "./lib/orchestration-integration-remote.mjs";
@@ -1276,11 +1276,11 @@ function writeScreenRead({ text, notice }) {
   if (notice) process.stderr.write(`${notice}\n`);
 }
 
-/** The backend that owns a `dure send` target: an SSH Agent's host, or the
- * local backend for a local Agent or an exact local Session. */
+/** The backend that owns a `dure send` target: where the app's Agent list places
+ * it (an SSH Agent's host, a Chat agent's profile), else the local backend. */
 function sendTargetBackend(agent) {
-  const binding = typeof agent === "string" ? null : agent?.runtimeBinding;
-  return backendProfileQueryContext({ backendSpecified: true, backend: binding?.source === "ssh" ? binding.hostId : "local" });
+  const placed = agent && typeof agent === "object" ? agentPlacement(agent) : undefined;
+  return backendProfileQueryContext({ backendSpecified: true, backend: placed ?? APP_BACKEND_ID });
 }
 
 /** The Session the backend now binds to a registry Agent, when the app's

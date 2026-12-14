@@ -7,7 +7,9 @@ import {
 } from "../cli/lib/chat-input-tracking.mjs";
 import { readMessageTracking } from "../cli/lib/tracked-message.mjs";
 import { collectWait, parseWaitArguments } from "../cli/lib/wait-command.mjs";
-import { STEER_REFUSED, sendBackend } from "./fixtures/send-backend.mjs";
+import {
+  STEER_REFUSED, appendTimelineRow as append, promptState, sendBackend, turnEnded,
+} from "./fixtures/send-backend.mjs";
 
 const homes = [];
 afterEach(() => {
@@ -22,19 +24,6 @@ function conversation({ answers, running } = {}) {
   const clock = { now: 1_000 };
   return { f, clock, environment: { DURE_HOME: home }, now: () => clock.now };
 }
-
-/** Appends a timeline row, as the backend records it. */
-function append(f, item) {
-  const sequence = f.timeline.rows.length + 1;
-  f.timeline.rows.push({ cursor: { epoch: "timeline-1", sequence },
-    item: { itemId: `item-${sequence}`, providerMessageId: null, createdAtMs: sequence, ...item } });
-}
-
-const promptState = (clientMessageId, turnId, state) => ({ turnId, clientMessageId,
-  body: { type: "provider_evidence", namespace: "provider.claude", kind: "prompt_state", value: { state } } });
-/** A turn's end as a provider's bridge records it: named by the turn's own
- * prompt, without a turn ID. */
-const turnEnded = (prompt, state) => ({ turnId: null, clientMessageId: prompt, body: { type: "lifecycle", state, detail: null } });
 
 /** `dure send --track` to agent-chat, then the tracking its file keeps. */
 async function trackedSend(c) {

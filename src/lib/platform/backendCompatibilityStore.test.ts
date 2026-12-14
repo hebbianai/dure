@@ -2,10 +2,22 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/lib/ipc", () => ({ appCompatibility: vi.fn() }));
+const bridge = vi.hoisted(() => ({
+  emitTo: vi.fn(async () => {}),
+  handlers: new Map<string, () => void>(),
+}));
+vi.mock("@tauri-apps/api/event", () => ({ emitTo: bridge.emitTo }));
+vi.mock("@/lib/platform/tauriBridge", () => ({
+  listenWhenReady: vi.fn(async (event: string, handler: () => void) => {
+    bridge.handlers.set(event, handler);
+    return () => bridge.handlers.delete(event);
+  }),
+}));
 
 import { appCompatibility } from "@/lib/ipc";
 import { resetFrameBudgetSchedulerForTest } from "@/lib/scheduling/frameBudgetScheduler";
 import {
+  recheckBackends,
   startBackendCompatibilityWatch,
   useBackendCompatibilityStore,
 } from "@/lib/platform/backendCompatibilityStore";
@@ -71,6 +83,40 @@ describe("backend compatibility watch", () => {
     await vi.advanceTimersByTimeAsync(60_000 + 300);
     expect(useBackendCompatibilityStore.getState().compatibility?.mode).toBe("version-skew");
     stop();
+  });
+
+  it("checks the backends at once when asked, and not after cleanup", async () => {
+    vi.mocked(appCompatibility).mockResolvedValue(compat("current", "b", "0.2.121") as never);
+    const observe = vi.fn(async (): Promise<readonly ObservedBackend[]> => []);
+    const stop = startBackendCompatibilityWatch(60_000, observe);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(observe).toHaveBeenCalledTimes(1);
+    recheckBackends();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(observe).toHaveBeenCalledTimes(2);
+    stop();
+    recheckBackends();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(observe).toHaveBeenCalledTimes(2);
+  });
+
+  it("asks the main window's watch from another window", async () => {
+    recheckBackends();
+    expect(bridge.emitTo).toHaveBeenCalledWith(
+      { kind: "WebviewWindow", label: "main" },
+      "dure://backend/recheck",
+    );
+
+    vi.mocked(appCompatibility).mockResolvedValue(compat("current", "b", "0.2.121") as never);
+    const observe = vi.fn(async (): Promise<readonly ObservedBackend[]> => []);
+    const stop = startBackendCompatibilityWatch(60_000, observe);
+    await vi.advanceTimersByTimeAsync(0);
+    bridge.handlers.get("dure://backend/recheck")?.();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(observe).toHaveBeenCalledTimes(2);
+    stop();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(bridge.handlers.has("dure://backend/recheck")).toBe(false);
   });
 
   it("stops probing after cleanup", async () => {

@@ -1,4 +1,6 @@
-import { agentDisplayName, agentsInSession, qualifiedAgentName } from "./client-registry.mjs";
+import {
+  INVALID_STRUCTURED_PROJECTION, agentDisplayName, agentsInSession, listedChatConversation, qualifiedAgentName,
+} from "./client-registry.mjs";
 import { formatDureSendHeader } from "./contracts/dure-send-header.mjs";
 import { parseSlashCommandDraft } from "./contracts/slash-command.mjs";
 import { MAX_TEXT_INPUT_BYTES, readUtf8Input, readUtf8Stdin } from "./text-input.mjs";
@@ -11,7 +13,7 @@ import { callerClaim } from "./contracts/caller-agent-environment.mjs";
 import { callerRunName } from "./run-agent-selection.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { extractToClient, formatToClient, sendToClient as sendToClientOutbox } from "./client-outbox-send.mjs";
-import { findUnlistedTarget, sendToUnlistedTarget } from "./send-unlisted-target.mjs";
+import { findUnlistedTarget, sendThroughBackend } from "./send-unlisted-target.mjs";
 
 const SEND_HELP = `dure send — Send text to an agent
 
@@ -99,9 +101,11 @@ chat composer reads it) is sent exactly as written, without the header, and cann
 The header marks input that an agent or script sent through dure send. It is not a
 security control: a missing header does not prove that a person typed the text. Approvals
 for money, limits or credentials must come from the person in the app, not relayed text.
-Tracked messages require a managed Session, or a Chat agent that its backend names, and
-support 'dure wait --message <receiptPath>'. A tracked message to a Chat agent is its
-conversation input, sent and headed as without --track; its receipt names the input
+Tracked messages require a managed Session or a Chat agent, and support
+'dure wait --message <receiptPath>'. A tracked message to a Chat agent is its conversation
+input, headed as without --track and sent through the backend it runs on, which the app's
+list names for an Agent it lists; nothing is sent when that backend cannot be reached or
+the conversation there is not the one the list shows. Its receipt names the input
 (inputId) and the tracking file, and 'dure wait --message' follows it until a turn takes it
 up, or reports that it was dropped. What follows about the inbox applies to the others.
 A current backend also records who sent a tracked message: the Agent the backend resolves
@@ -322,9 +326,8 @@ function printDelivery(agent, input, opts) {
  * target whose Run chose inbox delivery when it started (send-delivery.mjs).
  * That choice never falls back to terminal input: what has no inbox form is
  * refused, and so is a send whose target's choice cannot be read. A Chat agent
- * its backend found has no inbox: what needs one is refused, tracked or not, and
- * otherwise --track sends it conversation input, tracked there
- * (chat-input-tracking.mjs). */
+ * has no inbox: what needs one is refused, tracked or not, and otherwise
+ * --track sends it conversation input, tracked there (chat-input-tracking.mjs). */
 async function deliveryRoute({ track, replaces, agent, text, terminalOnly, sendDelivery }) {
   const name = typeof agent === "string" ? agent : agentDisplayName(agent);
   const chat = typeof agent !== "string" && agent.chat === true;
@@ -353,6 +356,17 @@ async function deliveryRoute({ track, replaces, agent, text, terminalOnly, sendD
   }
   process.stderr.write(`${name} takes dure send only through its durable inbox; sending a tracked message.\n`);
   return { inbox: true };
+}
+
+/** The Agent the app's list names, as dure send reaches it: `{ agent }`, or
+ * `{ refusal }`. One the list carries with an interaction profile is a Chat
+ * agent here (`chat: true`), as one its backend found is
+ * (send-unlisted-target.mjs); a profile that is not a whole Chat profile
+ * reaches nothing, tracked or not. */
+function listedSendTarget(listed) {
+  if (typeof listed === "string" || listed.interactionProfile == null) return { agent: listed };
+  return listedChatConversation(listed) ? { agent: { ...listed, chat: true } }
+    : { refusal: `${INVALID_STRUCTURED_PROJECTION} Nothing was sent.` };
 }
 
 /** After a restart or account switch the app-written registry can still name
@@ -474,9 +488,12 @@ export async function runSendCommand(
   const found = typeof listed === "string"
     ? await findUnlistedTarget(listed, opts, { backend: await targetBackend(listed), requestBackend, environment })
     : null;
-  if (found?.refusal) return fail(found.refusal);
-  const agent = found ? found.agent : listed;
-  if (typeof agent !== "string" && !agent.chat && opts.workspace &&
+  const selected = found ?? listedSendTarget(listed);
+  if (selected.refusal) return fail(selected.refusal);
+  const { agent } = selected;
+  // A Chat agent its backend found was looked up with --workspace, if given;
+  // any other Agent must run its Session there.
+  if (typeof agent !== "string" && !found?.agent.chat && opts.workspace &&
       opts.workspace !== agent.runtimeBinding?.workspaceId) {
     return fail("--workspace does not match the selected Agent session");
   }
@@ -528,8 +545,10 @@ export async function runSendCommand(
   if (Buffer.byteLength(text, "utf8") > MAX_TEXT_INPUT_BYTES) {
     return fail("Input text with its dure send header exceeds 64 KiB. Nothing was sent.");
   }
-  if (found) {
-    const sent = await sendToUnlistedTarget(agent, text, { ...opts, track: chatTracked }, {
+  // A target its backend found takes the text there, and so does a tracked
+  // message to any Chat agent; the app carries the rest.
+  if (found || chatTracked) {
+    const sent = await sendThroughBackend(agent, text, { ...opts, track: chatTracked }, {
       backend: await targetBackend(agent), requestBackend, sendExactSession, environment,
     });
     if (sent.refusal) return fail(sent.refusal);

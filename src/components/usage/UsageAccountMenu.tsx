@@ -86,11 +86,15 @@ export function UsageAccountMenu({
 	title,
 	activeLabel,
 	accountLimit,
+	menuBoundary,
 }: {
 	provider: Provider;
 	title: string;
 	activeLabel: string;
 	accountLimit?: (profile: UsagePopoverAccount) => UsageAccountLimit | null;
+	/** The area the menu stays inside, scrolling when its accounts do not
+	 * fit; the window without one. */
+	menuBoundary?: Element | null;
 }) {
 	const accounts = useStore((state) => state.accounts);
 	const activeId = useStore((state) => state.activeAccounts[provider]);
@@ -143,6 +147,7 @@ export function UsageAccountMenu({
 				side="bottom"
 				align="start"
 				collisionPadding={8}
+				collisionBoundary={menuBoundary ?? undefined}
 				className="w-(--radix-dropdown-menu-trigger-width) max-w-(--radix-dropdown-menu-content-available-width)"
 			>
 				<DropdownMenuRadioGroup

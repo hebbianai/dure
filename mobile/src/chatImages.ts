@@ -42,6 +42,9 @@ export function presentImages(
  * of these is unavailable without a question.
  */
 export function askable(image: ConversationImage): boolean {
+  // A picture attached as a file is the computer's to judge: its answer
+  // named no size or type.
+  if (image.attached) return true;
   const size = image.byte_size ?? 0;
   return size > 0 && size <= MAX_CHAT_IMAGE_BYTES && SHOWN_TYPES.has(image.media_type ?? "");
 }
@@ -121,6 +124,9 @@ const refusal = (record: readonly ConversationImageAnswer[]) =>
 export function askByRecord(read: AskRecordImages, { keptMs = 10_000 } = {}): AskImage {
   const reads = new Map<string, Promise<readonly ConversationImageAnswer[]>>();
   return (conversationId, image) => {
+    // Its record's images are the inline ones: a picture attached as a file
+    // is not among them, and keeps its place as its chip.
+    if (image.attached) return Promise.resolve(NOT_THERE);
     const key = JSON.stringify([conversationId, image.record]);
     let answers = reads.get(key);
     if (!answers) {
@@ -158,7 +164,7 @@ export function createImageReads(
   let disposed = false;
 
   const keyOf = (conversationId: string, image: ConversationImage) =>
-    JSON.stringify([conversationId, image.record, image.index]);
+    JSON.stringify([conversationId, image.record, image.index, image.attached === true]);
   const sizeOf = (read: ImageRead) => (read.kind === "image" ? read.url.length : 0);
 
   const keep = (key: string, read: ImageRead) => {

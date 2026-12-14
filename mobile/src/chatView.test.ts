@@ -166,7 +166,7 @@ describe("images in the person's messages", () => {
     expect(bubble.firstElementChild?.classList.contains("chat__images")).toBe(true);
   });
 
-  it("says once how many images could not be shown, never a broken picture", async () => {
+  it("keeps an image it cannot show in its place as its chip, never a broken picture", async () => {
     const readImage = vi.fn(async (_: string, image: ConversationImage) =>
       image.index === 0 ? PNG : ({ outcome: "unavailable" } as const),
     );
@@ -178,12 +178,58 @@ describe("images in the person's messages", () => {
       ]),
       readImage,
     );
-    expect(bubble.querySelectorAll(".chat__image")).toHaveLength(1);
-    const note = bubble.querySelector<HTMLElement>(".chat__images-unavailable");
-    expect(note?.hidden).toBe(false);
-    expect(note?.textContent).toBe(t("chat.image.unavailableCount", { count: 2 }));
+    // The row keeps every place: the one shown, then the two chips, in order.
+    const places = [...bubble.querySelectorAll<HTMLElement>(".chat__images-row > *")];
+    expect(places.map((place) => place.className)).toEqual(["chat__image", "chat__file", "chat__file"]);
+    expect(places.slice(1).map((chip) => chip.textContent)).toEqual([
+      t("chat.image.pasted", { number: 2 }),
+      t("chat.image.pasted", { number: 3 }),
+    ]);
+    expect(places[1]?.title).toBe(t("chat.image.unavailable"));
     // An image held elsewhere is not asked for.
     expect(readImage).toHaveBeenCalledTimes(2);
+  });
+
+  it("shows the pictures a message attached as files, read when asked, and the other files by name", async () => {
+    const text = buildPromptWithAttachments("which chart?", [
+      "/home/a/.dure/chat-attachments/native-1/0-before.png",
+      "/home/a/.dure/chat-attachments/native-1/1-build.log",
+      "/home/a/.dure/chat-attachments/native-1/2-after.png",
+    ]);
+    const readImage = vi.fn(async () => PNG);
+    const answer: ConversationTranscriptAnswer = {
+      ...TRANSCRIPT,
+      entries: [
+        {
+          role: "user",
+          text,
+          attachments: [
+            { record: 8_192, index: 0 },
+            { record: 8_192, index: 2 },
+          ],
+        },
+        TRANSCRIPT.entries[1],
+      ],
+    };
+    const { bubble } = await shown(answer, readImage);
+    const thumbs = bubble.querySelectorAll<HTMLButtonElement>(".chat__image");
+    expect(thumbs).toHaveLength(2);
+    // Each by its own name, in the viewer too.
+    expect(thumbs[1].querySelector("img")?.alt).toBe("after.png");
+    expect(readImage).toHaveBeenCalledWith("conversation-1", {
+      record: 8_192,
+      index: 0,
+      attached: true,
+      label: "before.png",
+    });
+    expect(readImage).toHaveBeenCalledWith("conversation-1", {
+      record: 8_192,
+      index: 2,
+      attached: true,
+      label: "after.png",
+    });
+    expect([...bubble.querySelectorAll(".chat__files li")].map((item) => item.textContent)).toEqual(["build.log"]);
+    expect(bubble.querySelector(".chat__p")?.textContent).toBe("which chart?");
   });
 
   it("shows a message of only images without the bubble's fill", async () => {
@@ -260,9 +306,9 @@ describe("images in the person's messages", () => {
       await vi.advanceTimersByTimeAsync(0);
       await vi.advanceTimersByTimeAsync(0);
       const thumb = () => opened.container.querySelector<HTMLButtonElement>(".chat__image");
-      // No answer is not "unavailable": the box stays and nothing says so.
+      // No answer is not "unavailable": the box stays, not a chip.
       expect(thumb()?.getAttribute("aria-busy")).toBe("true");
-      expect(opened.container.querySelector<HTMLElement>(".chat__images-unavailable")?.hidden).toBe(true);
+      expect(opened.container.querySelector(".chat__images-row > .chat__file")).toBeNull();
       expect(readImage).toHaveBeenCalledTimes(1);
       for (const delay of IMAGE_RETRY_DELAYS_MS) await vi.advanceTimersByTimeAsync(delay);
       expect(readImage).toHaveBeenCalledTimes(1 + IMAGE_RETRY_DELAYS_MS.length);

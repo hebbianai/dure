@@ -1,3 +1,4 @@
+pub(crate) mod backend_update;
 mod commands;
 
 pub(crate) use commands::resolve_channel_dure_payload;
@@ -219,7 +220,9 @@ pub(crate) fn reconcile_backend_from_current_channel(
     })?;
     let cli = required_channel_cli(channel, &home)
         .map_err(|message| fail("backend_reconcile_cli_unavailable", message))?;
-    let command = backend_reconcile_command(&cli, channel, profile_id)?;
+    let (app_root, _) = crate::app_home::app_root_resolution()
+        .map_err(|message| fail("backend_reconcile_home_unavailable", message))?;
+    let command = backend_reconcile_command(&cli, channel, &app_root, profile_id)?;
     let output = hebbian_bounded_process::run(
         &command,
         BACKEND_RECONCILE_TIMEOUT,
@@ -265,9 +268,21 @@ pub(crate) fn reconcile_backend_from_current_channel(
     })
 }
 
+/// The CLI reads its profile catalog from `DURE_ORCHESTRATION_HOME` before
+/// `DURE_HOME`, and the app reads only `DURE_HOME`, else `~/.dure`. A CLI the
+/// app runs for one of its profiles gets the app's own root and an empty
+/// `DURE_ORCHESTRATION_HOME`, which the CLI reads as unset. So it acts on the
+/// catalog the app shows, whatever the app's own environment holds (#1751).
+fn use_app_catalog(command: &mut CommandSpec, app_root: &Path) {
+    command
+        .env("DURE_HOME", app_root)
+        .env("DURE_ORCHESTRATION_HOME", "");
+}
+
 fn backend_reconcile_command(
     cli: &Path,
     channel: &str,
+    app_root: &Path,
     profile_id: Option<&str>,
 ) -> Result<CommandSpec, BackendReconcileError> {
     let mut command = CommandSpec::new(cli);
@@ -290,6 +305,7 @@ fn backend_reconcile_command(
     }
     command.arg("--json");
     command.env(crate::app_channel::APP_CHANNEL_ENV, channel);
+    use_app_catalog(&mut command, app_root);
     Ok(command)
 }
 
@@ -474,6 +490,35 @@ fn valid_digest(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The catalog variables `command` sets, in order.
+    pub(super) fn app_catalog_environment(command: &CommandSpec) -> Vec<(&str, &str)> {
+        command
+            .environment()
+            .iter()
+            .filter_map(|(key, value)| Some((key.to_str()?, value.to_str()?)))
+            .filter(|(key, _)| matches!(*key, "DURE_HOME" | "DURE_ORCHESTRATION_HOME"))
+            .collect()
+    }
+
+    #[test]
+    fn backend_reconcile_reads_the_catalog_the_app_shows() {
+        for profile_id in [None, Some("local")] {
+            let command = backend_reconcile_command(
+                Path::new("/bin/dure"),
+                "stable",
+                Path::new("/app/.dure"),
+                profile_id,
+            )
+            .unwrap();
+
+            assert_eq!(
+                app_catalog_environment(&command),
+                [("DURE_HOME", "/app/.dure"), ("DURE_ORCHESTRATION_HOME", "")],
+                "{profile_id:?}"
+            );
+        }
+    }
 
     fn identity(version: &str, digest: &str) -> DureCliIdentity {
         DureCliIdentity {
