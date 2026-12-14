@@ -142,6 +142,10 @@ describe("readDiffReview on an SSH Host", () => {
 		]);
 		expect(captures()).toBe(1);
 		expect(mocks.createDiffReviewTarget).not.toHaveBeenCalled();
+		// Every review read asks for the local reader's size and time ceilings.
+		for (const call of mocks.sshExecOnce.mock.calls) {
+			expect(call[2]).toBe("git_read");
+		}
 	});
 
 	it("shares one capture between overlapping first reads", async () => {

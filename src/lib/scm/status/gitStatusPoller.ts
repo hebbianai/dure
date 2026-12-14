@@ -1,13 +1,8 @@
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { t } from "@/lib/i18n";
-import {
-	type AgentDiffStat,
-	agentDiffStat,
-	gitStatus,
-	hostToOpts,
-	sshExecOnce,
-} from "@/lib/ipc";
+import { type AgentDiffStat, agentDiffStat, gitStatus } from "@/lib/ipc";
 import { shellQuote } from "@/lib/platform/shell";
+import { sshHostRead } from "@/lib/scm/history/git";
 import { badgeFromStat, type DiffBadge } from "@/lib/scm/status/diffBadges";
 import { useDiffBadges } from "@/lib/scm/status/diffBadgesStore";
 import {
@@ -245,21 +240,6 @@ export function startGitStatusPoller(): () => void {
 		await pollDiffBadge(target, now, () => agentDiffStat(target.path));
 	};
 
-	const remoteExec = async (
-		host: SshHostConfig,
-		command: string,
-		label: string,
-	) => {
-		const result = await sshExecOnce(hostToOpts(host), command);
-		if (result.code !== 0) {
-			throw new Error(
-				(result.stderr || result.stdout).trim() ||
-					`${label} exit ${result.code}`,
-			);
-		}
-		return result.stdout;
-	};
-
 	const pollRemote = async (target: RemotePollTarget, now: number) => {
 		const host = target.host;
 		if (!host) {
@@ -267,10 +247,9 @@ export function startGitStatusPoller(): () => void {
 			return;
 		}
 		try {
-			const stdout = await remoteExec(
-				host,
+			const stdout = await sshHostRead(
+				host.id,
 				`git --no-optional-locks -C ${shellQuote(target.path)} status --porcelain=v2 --branch`,
-				"git status",
 			);
 			updateStatus(target, parsePorcelain(stdout));
 		} catch (error) {
@@ -281,7 +260,7 @@ export function startGitStatusPoller(): () => void {
 		}
 		await pollDiffBadge(target, now, async () =>
 			parseRemoteDiffStat(
-				await remoteExec(host, remoteDiffStatCommand(target.path), "git diff"),
+				await sshHostRead(host.id, remoteDiffStatCommand(target.path)),
 			),
 		);
 	};

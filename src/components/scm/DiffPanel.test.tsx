@@ -388,6 +388,7 @@ describe("DiffPanel on an SSH agent", () => {
     expect(sshExecOnce).toHaveBeenCalledWith(
       expect.anything(),
       expect.stringContaining(" dure-diff-review '/srv/work/feature' "),
+      "git_read",
     );
 
     fireEvent.change(screen.getByRole("textbox"), { target: { value: "Keep the old name" } });

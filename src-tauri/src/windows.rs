@@ -221,8 +221,13 @@ fn ssh_exec_once(
     opts: crate::ssh::SshOptions,
     cmd: String,
     stdin: Option<String>,
+    budget: Option<crate::ssh::ExecBudgetName>,
 ) -> Result<crate::ssh::ExecResult, String> {
-    crate::ssh::exec_once_with_stdin(&opts, &cmd, stdin.as_deref())
+    let budget = budget.map_or(
+        crate::ssh::ExecBudget::DEFAULT,
+        crate::ssh::ExecBudgetName::budget,
+    );
+    crate::ssh::exec_once_within(&opts, &cmd, stdin.as_deref(), budget)
 }
 
 #[tauri::command(async)]

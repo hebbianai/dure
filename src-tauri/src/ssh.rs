@@ -32,6 +32,49 @@ const MAX_EXEC_COMMAND_BYTES: usize = 65_536;
 const MAX_EXEC_STDIN_BYTES: usize = 8_470_528;
 const MAX_EXEC_COMBINED_OUTPUT_BYTES: usize = 8 * 1024 * 1024;
 const EXEC_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// How long one command may take and how much it may print, stdout and
+/// stderr together.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct ExecBudget {
+    pub(crate) timeout: Duration,
+    pub(crate) output_limit: usize,
+}
+
+impl ExecBudget {
+    /// Every command whose caller names no other budget.
+    pub(crate) const DEFAULT: Self = Self {
+        timeout: EXEC_TIMEOUT,
+        output_limit: MAX_EXEC_COMBINED_OUTPUT_BYTES,
+    };
+
+    fn lasting(timeout: Duration) -> Self {
+        Self {
+            timeout,
+            ..Self::DEFAULT
+        }
+    }
+}
+
+/// A budget a frontend request may ask for by name; the values stay here.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum ExecBudgetName {
+    /// A diff review read on the Host, as large and as long as one on this
+    /// computer.
+    GitRead,
+}
+
+impl ExecBudgetName {
+    pub(crate) fn budget(self) -> ExecBudget {
+        match self {
+            Self::GitRead => ExecBudget {
+                timeout: crate::review_budget::REVIEW_READ_TIMEOUT,
+                output_limit: crate::review_budget::REVIEW_READ_OUTPUT_LIMIT,
+            },
+        }
+    }
+}
 /// How long an authenticated session may sit unused before it is closed
 /// rather than reused. Long enough to cover a poller cadence, short enough
 /// that a box which silently went away is not trusted for long.
@@ -603,7 +646,7 @@ fn drive_exec_channel(
     sess: &Session,
     channel: ssh2::Channel,
     stdin: Option<&[u8]>,
-    timeout: Duration,
+    budget: ExecBudget,
 ) -> Result<ExecResult, String> {
     let output = {
         let _blocking = SessionBlockingGuard::nonblocking(sess);
@@ -611,8 +654,8 @@ fn drive_exec_channel(
         exec::execute(
             &mut channel,
             stdin.unwrap_or_default(),
-            MAX_EXEC_COMBINED_OUTPUT_BYTES,
-            Instant::now() + timeout,
+            budget.output_limit,
+            Instant::now() + budget.timeout,
         )
     }?;
     Ok(ExecResult {
@@ -626,10 +669,10 @@ fn exec_on_with_stdin(
     sess: &Session,
     cmd: &str,
     stdin: Option<&[u8]>,
-    timeout: Duration,
+    budget: ExecBudget,
 ) -> Result<ExecResult, String> {
     let result = open_exec_channel(sess, cmd)
-        .and_then(|channel| drive_exec_channel(sess, channel, stdin, timeout));
+        .and_then(|channel| drive_exec_channel(sess, channel, stdin, budget));
     if result.is_err() {
         // The caller only has `&Session`; a failed exchange (timeout,
         // socket, an unclosed channel left behind in non-blocking mode) must
@@ -645,14 +688,14 @@ fn exec_attempt(
     sess: &Session,
     cmd: &str,
     stdin: Option<&[u8]>,
-    timeout: Duration,
+    budget: ExecBudget,
 ) -> Result<ExecResult, Attempt> {
     let channel = open_exec_channel(sess, cmd).map_err(Attempt::NotStarted)?;
-    drive_exec_channel(sess, channel, stdin, timeout).map_err(Attempt::Started)
+    drive_exec_channel(sess, channel, stdin, budget).map_err(Attempt::Started)
 }
 
 pub(crate) fn exec_on(sess: &Session, cmd: &str) -> Result<ExecResult, String> {
-    exec_on_with_stdin(sess, cmd, None, EXEC_TIMEOUT)
+    exec_on_with_stdin(sess, cmd, None, ExecBudget::DEFAULT)
 }
 
 pub(crate) fn upload_on(sess: &Session, path: &str, data: &[u8]) -> Result<String, String> {
@@ -681,7 +724,7 @@ fn upload_attempt(sess: &Session, path: &str, data: &[u8]) -> Result<String, Att
 /// Run a single command on a pooled connection (project browsing, remote git
 /// status, worktree creation). The connection outlives the call.
 pub fn exec_once(opts: &SshOptions, cmd: &str) -> Result<ExecResult, String> {
-    exec_once_with_timeout(opts, cmd, EXEC_TIMEOUT)
+    exec_once_within(opts, cmd, None, ExecBudget::DEFAULT)
 }
 
 pub(crate) fn exec_once_with_timeout(
@@ -689,8 +732,7 @@ pub(crate) fn exec_once_with_timeout(
     cmd: &str,
     timeout: Duration,
 ) -> Result<ExecResult, String> {
-    validate_exec_payload(cmd, None)?;
-    with_session(opts, |sess| exec_attempt(sess, cmd, None, timeout))
+    exec_once_within(opts, cmd, None, ExecBudget::lasting(timeout))
 }
 
 pub fn exec_once_with_stdin(
@@ -698,8 +740,18 @@ pub fn exec_once_with_stdin(
     cmd: &str,
     stdin: Option<&str>,
 ) -> Result<ExecResult, String> {
+    exec_once_within(opts, cmd, stdin, ExecBudget::DEFAULT)
+}
+
+/// One command on a pooled connection, within `budget`.
+pub(crate) fn exec_once_within(
+    opts: &SshOptions,
+    cmd: &str,
+    stdin: Option<&str>,
+    budget: ExecBudget,
+) -> Result<ExecResult, String> {
     let stdin = validate_exec_payload(cmd, stdin)?;
-    with_session(opts, |sess| exec_attempt(sess, cmd, stdin, EXEC_TIMEOUT))
+    with_session(opts, |sess| exec_attempt(sess, cmd, stdin, budget))
 }
 
 pub(crate) fn exec_on_with_stdin_timeout(
@@ -709,7 +761,7 @@ pub(crate) fn exec_on_with_stdin_timeout(
     timeout: Duration,
 ) -> Result<ExecResult, String> {
     let stdin = validate_exec_payload(cmd, stdin)?;
-    exec_on_with_stdin(sess, cmd, stdin, timeout)
+    exec_on_with_stdin(sess, cmd, stdin, ExecBudget::lasting(timeout))
 }
 
 /// Upload one file (scp) on a pooled connection. path는 원격 홈 기준 상대경로.
@@ -721,6 +773,23 @@ pub fn upload_once(opts: &SshOptions, path: &str, data: Vec<u8>) -> Result<Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A frontend names a budget; it never sends one. The review read gets
+    /// exactly the local reader's pair, and an unknown name is refused rather
+    /// than read as the default.
+    #[test]
+    fn a_named_exec_budget_is_the_review_reads_own() {
+        let named: ExecBudgetName = serde_json::from_value(serde_json::json!("git_read")).unwrap();
+        assert_eq!(
+            named.budget(),
+            ExecBudget {
+                timeout: crate::review_budget::REVIEW_READ_TIMEOUT,
+                output_limit: crate::review_budget::REVIEW_READ_OUTPUT_LIMIT,
+            }
+        );
+        assert!(named.budget().output_limit > ExecBudget::DEFAULT.output_limit);
+        assert!(serde_json::from_value::<ExecBudgetName>(serde_json::json!("unbounded")).is_err());
+    }
 
     /// A parked session belongs to one machine, also where two share an
     /// address behind their own jump hosts.

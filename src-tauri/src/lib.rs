@@ -27,6 +27,7 @@ mod screen_capture;
 mod webview_storage;
 mod desktop_notification;
 mod diff;
+mod review_budget;
 mod forge;
 mod diff_review_store;
 mod discover;
@@ -948,8 +949,10 @@ fn ssh_exec_once(
     opts: ssh::SshOptions,
     cmd: String,
     stdin: Option<String>,
+    budget: Option<ssh::ExecBudgetName>,
 ) -> Result<ssh::ExecResult, String> {
-    ssh::exec_once_with_stdin(&opts, &cmd, stdin.as_deref())
+    let budget = budget.map_or(ssh::ExecBudget::DEFAULT, ssh::ExecBudgetName::budget);
+    ssh::exec_once_within(&opts, &cmd, stdin.as_deref(), budget)
 }
 
 // ---------- git / fs ----------

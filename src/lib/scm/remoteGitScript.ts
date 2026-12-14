@@ -64,8 +64,10 @@ fi
  * intent-to-add, so a diff shows them without the real index being written,
  * and defines `section <name> <diff arguments>`. A section prints one
  * NUL-delimited diff answer as `@<name> <token count>` followed by that many
- * NUL-terminated tokens, so no sentinel can collide with a path. The diff
- * keeps the local diff's patch-header shape whatever the owner configured.
+ * NUL-terminated tokens, so no sentinel can collide with a path; the count is
+ * taken in the C locale, where a path that is not valid UTF-8 is still bytes.
+ * The diff keeps the local diff's patch-header shape whatever the owner
+ * configured.
  */
 export const REMOTE_GIT_PRIVATE_INDEX = `tmp=$(mktemp) || exit 6
 out=$(mktemp) || exit 6
@@ -82,7 +84,7 @@ section() {
   name=$1
   shift
   d "$@" > "$out" || return 1
-  printf '@%s %s\\n' "$name" "$(tr -cd '\\000' < "$out" | wc -c)"
+  printf '@%s %s\\n' "$name" "$(LC_ALL=C tr -cd '\\000' < "$out" | wc -c)"
   cat "$out"
 }
 `;

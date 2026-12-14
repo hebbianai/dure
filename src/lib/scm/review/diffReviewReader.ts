@@ -15,7 +15,7 @@ import {
 	remoteReviewTargetCommand,
 } from "@/lib/scm/diff/remoteDiffReview";
 import { unansweredFailure } from "@/lib/scm/desktopGit";
-import { GitHostUnreachable, sshHostExec } from "@/lib/scm/history/git";
+import { GitHostUnreachable, sshHostRead } from "@/lib/scm/history/git";
 import { syncCurrentDiffReviewTargets } from "@/lib/scm/review/diffReviewRetention";
 
 /** What a Diff pane asks to review. */
@@ -31,16 +31,10 @@ interface DiffReviewRequest {
 const MAX_REMOTE_TARGETS = 128;
 const remoteTargets = new Map<string, Promise<ReviewTargetRecordV1>>();
 
-async function readOnHost(sshHostId: string, command: string): Promise<string> {
-	const result = await sshHostExec(sshHostId, command);
-	if (result.code !== 0) {
-		throw new Error(
-			(result.stderr || result.stdout).trim() ||
-				`git exited with status ${result.code}`,
-		);
-	}
-	return result.stdout;
-}
+/** A review read on the Host, with the local reader's own size and time
+ *  ceilings. */
+const readOnHost = (sshHostId: string, command: string) =>
+	sshHostRead(sshHostId, command, "git_read");
 
 async function captureRemoteTarget(
 	sshHostId: string,
