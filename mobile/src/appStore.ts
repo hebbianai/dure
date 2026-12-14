@@ -233,7 +233,7 @@ async function learnInstallSource({
 }
 
 /**
- * Learns where this copy came from, then reads the store now and each time
+ * Learns where this copy came from, then reads the store, now and each time
  * the app comes to the front, as often as `readAppStore` allows, and tells
  * `changed` when either moved.
  * Only Home and Settings show it, so `changed` need redraw no other screen:
@@ -242,16 +242,14 @@ async function learnInstallSource({
  */
 export function watchAppStore(changed: () => void, read: StoreRead = {}): () => void {
 	let stopped = false;
-	// Asked once a run, and before the first read: it decides whether there is a store to read.
-	let learning: Promise<boolean> | undefined = learnInstallSource(read);
 	// One read at a time: the app can come to the front again before an answer.
 	let reading = false;
 	const check = () => {
 		if (reading || document.visibilityState !== "visible") return;
 		reading = true;
-		const learned = learning ?? Promise.resolve(false);
-		learning = undefined;
-		void learned
+		// Asked before every read, not once a run: it decides whether there is a
+		// store to read, and Reset device clears what was kept without a reload.
+		void learnInstallSource(read)
 			.then(async (sourceMoved) => (await readAppStore(read)) || sourceMoved)
 			.then((moved) => {
 				reading = false;

@@ -248,6 +248,32 @@ describe("a build from TestFlight", () => {
 		expect(storage.getItem("dure.appStore.v1")).toContain('"installedFrom":"app_store"');
 	});
 
+	it("learns it again after Reset device wiped what was kept, before any read", async () => {
+		const values = new Map<string, string>();
+		const storage = {
+			getItem: (key: string) => values.get(key) ?? null,
+			setItem: (key: string, value: string) => {
+				values.set(key, value);
+			},
+		};
+		const fetch = lookup("0.1.13");
+		const stop = watchAppStore(() => {}, {
+			fetch,
+			storage,
+			now: 0,
+			userAgent: IPHONE,
+			installedFrom: async () => "testflight",
+		});
+		await settle();
+		values.clear();
+		document.dispatchEvent(new Event("visibilitychange"));
+		await settle();
+		stop();
+
+		expect(fetch).not.toHaveBeenCalled();
+		expect(phoneUpdateSource({ userAgent: IPHONE, installed: "0.1.12", storage })).toEqual({ page: TESTFLIGHT_URL });
+	});
+
 	it("keeps what it knew when the phone cannot say where it came from", async () => {
 		const storage = memoryStorage();
 		const fetch = lookup("0.1.13");
