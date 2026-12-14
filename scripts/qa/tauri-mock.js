@@ -1,12 +1,18 @@
-// Injected via page.addInitScript BEFORE any app code runs. It stands up a
-// minimal window.__TAURI_INTERNALS__ so the frontend boots in a plain browser
+// Runs BEFORE any app code: through page.addInitScript in the performance
+// harnesses, and as the first script of every page `pnpm dev:frontend` and
+// `pnpm ui:capture` serve (scripts/lib/vite-tauri-stand-in.mjs). It stands up
+// a minimal window.__TAURI_INTERNALS__ so the frontend boots in a plain browser
 // (no Tauri backend). The DOM/CodeMirror/dockview rendering is 100% real — only
-// the backend *data* is canned. That isolation is exactly what we want for
-// measuring frontend render/reflow cost.
+// the backend *data* is canned. A page that already has the bridge (a real
+// Tauri window) keeps it.
 (() => {
+  if (window.__TAURI_INTERNALS__) return;
   let cbId = 0;
   const callbacks = new Map();
-  const fixture = window.__DURE_FRONTEND_PERF_FIXTURE__ ?? {};
+  // The page's own frontend build, when the server that injected this script
+  // names it: the canned backend then reads as the app's own, not outdated.
+  const buildId =
+    globalThis.document?.currentScript?.dataset.buildId ?? "perf-mock-build";
   // Encoded with viewportFrameRecord({ terminalEpoch: "perf-terminal-1",
   // texts: ["$ "], appliedIntentSeq: 0n }). A fresh attach must not acknowledge
   // an input intent that this frontend replica never issued.
@@ -53,9 +59,7 @@
   }
 
   function attachStructuredTerminal(observerId) {
-    const records = (
-      fixture.structuredTerminalRecords ?? defaultStructuredTerminalRecords
-    ).map(decodeTerminalRecord);
+    const records = defaultStructuredTerminalRecords.map(decodeTerminalRecord);
     structuredTerminalRecords.set(observerId, records);
     return {
       terminalEpoch: hmuxSession.terminalEpoch,
@@ -89,10 +93,9 @@
   }
 
   function applyStructuredTerminalResize(observerId) {
-    for (const record of (
-      fixture.structuredTerminalResizeRecords ??
-      defaultStructuredTerminalResizeRecords
-    ).map(decodeTerminalRecord)) {
+    for (const record of defaultStructuredTerminalResizeRecords.map(
+      decodeTerminalRecord,
+    )) {
       enqueueStructuredTerminalRecord(observerId, record);
     }
     return "1";
@@ -108,7 +111,7 @@
           name: "dure-perf-mock",
           packageVersion: "0.1.4",
           protocolVersion: 1,
-          buildId: "perf-mock-build",
+          buildId,
           runtimeFingerprint: null,
           features: [
             "hmux.managed-create-advance-v1",
@@ -117,7 +120,7 @@
           ],
         };
       case "home_dir":
-        return "/Users/jwan";
+        return "/Users/dure";
       case "control_plane_census":
         return { sessions: [], observers: [] };
       case "usage_recent":

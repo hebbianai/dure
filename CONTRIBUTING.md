@@ -104,7 +104,38 @@ in [building a local app](#build-and-install-a-local-app).
 
 On an Apple Silicon Mac, continue with [running the development app](#run-the-development-app).
 For a standalone `.app`, follow [building and installing a local app](#build-and-install-a-local-app).
-Windows/Linux and mobile setup are described in their platform sections.
+Windows/Linux and mobile setup are described in their platform sections. UI and
+copy changes need none of them: see [the frontend in a browser](#frontend-in-a-browser).
+
+### Frontend in a browser
+
+On macOS, Windows or Linux, after the shared setup above:
+
+```sh
+pnpm dev:frontend
+```
+
+It serves the app at the address it prints (port 5173, or the next free one),
+with canned answers in place of the desktop app's native side: no projects,
+agents or terminals run, and your edits show as you save them. Unlike
+`pnpm dev` and `pnpm app:dev`, it builds no native components.
+
+For the images a visible change needs, install the browser once, then capture:
+
+```sh
+pnpm exec playwright install chromium
+pnpm ui:capture app --before
+```
+
+`pnpm ui:capture <fixture>` renders the app, or one of the pages
+`pnpm ui:capture --list` names, in English, light and dark. `--before` also
+renders it from the commit where your branch left `main` (or from
+`--before <ref>`) in a temporary checkout, so the images show the change before
+and after. They are written to `output/playwright/ui-capture/`. To show a
+component the empty app does not reach, add a fixture page beside the others in
+[scripts/qa/](scripts/qa/) and an entry for it in
+[ui-capture-plan.mjs](scripts/qa/lib/ui-capture-plan.mjs); a page new on your
+branch has no before, so capture it without `--before`.
 
 ## Repository map
 
@@ -247,8 +278,9 @@ The launcher prepares the development Hmux runtime and Dure CLI, starts the
 frontend and native app, and prints its log path after readiness. The first
 launch compiles native components and can take longer than later launches.
 There is no separate global Hmux or Dure CLI installation step for this workflow.
-Use the full launcher for desktop development; `pnpm dev` starts the frontend
-preparation/server and does not launch the native app by itself.
+Use the full launcher for desktop development. `pnpm dev` builds the
+development Hmux runtime and CLI, then serves the frontend without launching the
+native app; for frontend work alone, use [`pnpm dev:frontend`](#frontend-in-a-browser).
 
 Each checkout gets a development app channel. The supervisor continues running
 independently of the launching terminal, so closing that terminal does not stop
@@ -304,28 +336,53 @@ verified. [Official downloads](https://www.dureai.dev/download/mac/) are availab
 for users who want the distributed build.
 
 The build checks free disk space and concurrent reservations before it starts.
-A fresh local full build needs 110 GiB free (a 60 GiB floor plus a 50 GiB
-budget), plus other active build reservations. A rebuild requests its budget
-minus the warm output a completed cargo build already left in its own target
-directories, and never less than 8 GiB; the admission line and any refusal name
-the warm output counted. Follow the actual refusal message and inspect
-`pnpm disk:status` instead of bypassing admission. The build budgets are
-defined in [disk-space.mjs](scripts/lib/disk-space.mjs). Refusals and `pnpm disk:status`
-show up to eight reservation holders, including PID, worktree, build class,
-reserved size, elapsed age and observed liveness. `pnpm disk:status --json`
-provides the same bounded snapshot. Status inspection does not delete caches.
-Older reservations may identify only the main checkout or an unknown class.
-Age is not a completion estimate: live reservations remain held until their
-owner releases them or exits; an unknown process observation is not proof of
-exit. Coordinate with the listed build owner and retry after capacity or
-reservations change, rather than repeatedly rerunning the refused command.
+It asks for a floor that stays free plus a budget for what the build can write.
+On a personal machine the floor is 10 GiB, or 5 GiB for a frontend build, so a
+fresh checkout needs this much free space, plus what other running builds have
+reserved:
 
-To preserve generated caches, set `DURE_BUILD_PRESERVE_CACHES=1` in the build's
-environment. The shared admission check then refuses insufficient capacity
-before automatic reclamation, while retaining the same floor, build budget and
-peer reservations. The setting is inherited by child build commands. For example,
-on macOS/Linux: `DURE_BUILD_PRESERVE_CACHES=1 pnpm build:app`. This does not change
-explicit `pnpm disk:gc` operations; do not run those when preserving caches.
+| Command | Free space needed |
+| --- | --- |
+| `pnpm verify:frontend`, `pnpm build:frontend` | 15 GiB |
+| `pnpm app:dev` | 30 GiB |
+| `pnpm build:app` | 60 GiB |
+
+A rebuild requests its budget minus the warm output a completed cargo build
+already left in its own target directories, and never less than 8 GiB; the
+admission line and any refusal name the warm output counted. To use another
+floor, set `DURE_BUILD_FLOOR_GIB` to a whole number of GiB. The floors and
+budgets are defined in [disk-space.mjs](scripts/lib/disk-space.mjs). Follow the
+actual refusal message instead of bypassing admission.
+
+On a personal machine, admission never removes anything. A refusal names the
+shortfall and the `pnpm disk:gc` command that would remove the build outputs of
+your other landed, clean, idle worktrees; run it without `--apply` first to see
+what it would remove. `pnpm disk:status` shows free space and what could be
+reclaimed without deleting anything. Refusals and `pnpm disk:status` show up to
+eight reservation holders, including PID, worktree, build class, reserved size,
+elapsed age and observed liveness. `pnpm disk:status --json` provides the same
+bounded snapshot. Older reservations may identify only the main checkout or an
+unknown class. Age is not a completion estimate: live reservations remain held
+until their owner releases them or exits; an unknown process observation is not
+proof of exit. Wait for a listed build to finish, or stop one you no longer
+need, then retry, rather than repeatedly rerunning the refused command.
+
+A machine where many worktrees build at the same time can opt in as a shared
+build host: set `DURE_SHARED_BUILD_HOST=1` in the build's environment, or write
+`{"host": "shared"}` to `~/.dure/build-storage-host.json` for every build of
+that account. The variable reaches only the builds that inherit it; the file
+also covers builds that a background process starts. A shared build host keeps a 60 GiB floor for every build, so a
+fresh `pnpm build:app` there needs 110 GiB. When a build is short, admission
+first removes the build outputs of landed, clean, idle worktrees, then checks
+again. `DURE_SHARED_BUILD_HOST=0` treats the machine as personal for one build.
+
+To preserve generated caches on a shared build host, set
+`DURE_BUILD_PRESERVE_CACHES=1` in the build's environment. Admission then
+refuses insufficient capacity before automatic reclamation, while retaining the
+same floor, build budget and peer reservations. The setting is inherited by
+child build commands. For example, on macOS/Linux:
+`DURE_BUILD_PRESERVE_CACHES=1 pnpm build:app`. This does not change explicit
+`pnpm disk:gc` operations; do not run those when preserving caches.
 
 A source tree that is not a git checkout, such as an exported release archive,
 is admitted against its own volume with the same floor, budget and reservations.
@@ -396,7 +453,8 @@ same unsigned packages for any commit from the
 [Linux package workflow](.github/workflows/linux-desktop.yml) instead.
 
 The source entrypoints do not yet constitute a verified standalone Windows/Linux
-bootstrap; report missing prerequisites with the target and commit. Use the
+bootstrap; report missing prerequisites with the target and commit. Use
+[the frontend in a browser](#frontend-in-a-browser) and the
 [public source checks](#checks-and-review) for frontend and shared-code contributions
 that do not require a native desktop build.
 
@@ -626,7 +684,9 @@ QA runners. A separate app channel alone does not isolate runtime data.
 
 Behavior changes need tests that exercise the actual behavior. For a visible UI
 change, include before/after images or a short video and describe the interaction
-checks. Cosmetic text or styling changes do not need a new regression test.
+checks. Light and dark captures from [`pnpm ui:capture`](#frontend-in-a-browser)
+are accepted; maintainers take native app captures when a change needs them.
+Cosmetic text or styling changes do not need a new regression test.
 
 CI also checks whitespace and local documentation links. To run the link check with
 [lychee](https://github.com/lycheeverse/lychee), use:
@@ -665,16 +725,17 @@ and what links the Ghostty core; `pnpm verify:push:rust-linux` runs the same
 script in a checkout. It also reports what only Linux sees: mark code
 that only macOS uses with
 `#[cfg_attr(not(target_os = "macos"), allow(dead_code))]`, and an import for it
-with `#[cfg(target_os = "macos")]`. A pull request runs its macOS checks itself
-when it changes [what only a Mac can
-check](scripts/lib/pull-request-macos-checks.mjs): Rust files with a module that
-exists only in a macOS build, native sources, entitlements, signing and release
-files, and the pinned Ghostty core. This decides only where the selected macOS
-checks run; a change that selects none still runs none. To ask for the macOS
-checks otherwise, set the label `ci: macos` before the next push, or run
-`gh workflow run public-repository.yml --ref <branch>`, which runs every check
-on the branch. Every other event runs all the checks it selects, and only those
-runs count as evidence for a commit of `main`. Maintainers can [switch this
+with `#[cfg(target_os = "macos")]`. Every pull request leaves its macOS checks
+to the queue, also one that changes code only macOS builds: its queue entry
+runs them before it reaches `main`, so they run once instead of on the pull
+request and again in the queue. When a change is particular to macOS and you
+need that signal before queueing, set the label `ci: macos` before the next
+push, or run `gh workflow run public-repository.yml --ref <branch>`, which runs
+every check on the branch. Either waits for a free Mac behind the merge queue.
+In these checks the label decides only where the selected macOS checks run; a
+change that selects none still runs none there. It also builds the Windows
+installer on the pull request (below). Every other event runs all the checks it
+selects, and only those runs count as evidence for a commit of `main`. Maintainers can [switch this
 off](docs/maintainers/ci-switches.md) without a merge.
 
 **Run the local gate on a Mac before a change in `src-tauri` or `hmux` is
@@ -687,8 +748,9 @@ nice -n 10 pnpm verify:push:hmux-core  # hmux
 ```
 
 Say in the pull request's text which of them passed, and on which commit.
-Without a Mac, run `pnpm verify:push:rust-linux` on Linux instead and say so; a
-maintainer then sets the label `ci: macos`.
+Without a Mac, run `pnpm verify:push:rust-linux` on Linux instead and say so:
+its queue entry runs the Mac checks, and a maintainer sets the label `ci: macos`
+when the change is particular to macOS.
 
 The required `Public repository checks` result runs for every pull request, merge
 queue entry, push and manual dispatch. It requires successful classification and documentation

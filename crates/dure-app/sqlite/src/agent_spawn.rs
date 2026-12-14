@@ -1,11 +1,11 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use dure_app::{
     AgentIdV1, AgentSpawnJournalEventBodyV1, AgentSpawnJournalEventV1, AgentSpawnJournalReceiptV1,
     AgentSpawnJournalStateV1, AgentSpawnParentV1, AgentSpawnPlanIntentDraftV1,
     AgentSpawnPlanTokenV1, AgentSpawnPlanV1, DomainStoreErrorV1, OperationEventIdV1, OperationIdV1,
-    create_agent_spawn_plan_from_defaults_v1, fold_agent_spawn_journal_v1,
-    validate_agent_spawn_plan_intent_v1,
+    ProviderLaunchFeatureIdV1, create_agent_spawn_plan_from_defaults_v1,
+    fold_agent_spawn_journal_v1, validate_agent_spawn_plan_intent_v1,
 };
 use sqlx::sqlite::SqliteRow;
 use sqlx::{Row, SqliteConnection, SqlitePool};
@@ -14,6 +14,14 @@ use crate::SqliteDomainStore;
 use crate::error::{corrupt_identifier, corrupt_row, map_sqlx, serialization, storage};
 use crate::schema::{begin_immediate, finish_transaction};
 use crate::session_checkout::commit_or_rollback;
+
+/// The launch features a Run's plan resolved from the provider launch
+/// defaults, as its permission mode is, on the Run's own planned event: they
+/// leave with the Run's record. They sit beside the plan rather than in it, so
+/// every reader of the plan's contract reads it unchanged, and the Run's apply
+/// launches with them however often it is retried.
+pub(crate) const ADD_LAUNCH_FEATURES: &str =
+    "ALTER TABLE agent_spawn_events ADD COLUMN launch_features_json TEXT";
 
 /// Plans a Run. Like every journal append, it waits out a write lock held past
 /// the busy timeout on the store's retry schedule; only the start is retried,
@@ -62,6 +70,8 @@ where
                 field: "agentSpawnPlan",
                 reason: error.to_string(),
             })?;
+        let operation_id = plan.operation_id.clone();
+        let features = defaults.launch_features(&plan.request.provider_id).clone();
         let event = AgentSpawnJournalEventV1 {
             event_id,
             operation_id: plan.operation_id.clone(),
@@ -72,10 +82,44 @@ where
             },
             recorded_at_ms,
         };
-        append_event_on(&mut transaction, &event).await
+        let receipt = append_event_on(&mut transaction, &event).await?;
+        if !features.is_empty() {
+            let features_json = serde_json::to_string(&features)
+                .map_err(|error| serialization("agent_spawn_launch_features", error))?;
+            sqlx::query(
+                "UPDATE agent_spawn_events SET launch_features_json = ?2 WHERE operation_id = ?1 AND sequence = 1",
+            )
+            .bind(operation_id.as_str())
+            .bind(features_json)
+            .execute(&mut *transaction)
+            .await
+            .map_err(|error| map_sqlx("preview_agent_spawn", error))?;
+        }
+        Ok(receipt)
     }
     .await;
     commit_or_rollback(transaction, "preview_agent_spawn", result).await
+}
+
+/// The launch features the plan of Run `operation_id` resolved; none for a Run
+/// planned while none was on, or before launch features existed.
+pub(crate) async fn launch_features(
+    pool: &SqlitePool,
+    operation_id: &OperationIdV1,
+) -> Result<BTreeSet<ProviderLaunchFeatureIdV1>, DomainStoreErrorV1> {
+    let features: Option<String> = sqlx::query_scalar(
+        "SELECT launch_features_json FROM agent_spawn_events WHERE operation_id = ?1 AND sequence = 1",
+    )
+    .bind(operation_id.as_str())
+    .fetch_optional(pool)
+    .await
+    .map_err(|error| map_sqlx("read_agent_spawn_launch_features", error))?
+    .flatten();
+    features
+        .map(|json| serde_json::from_str(&json))
+        .transpose()
+        .map_err(|error| serialization("agent_spawn_launch_features", error))
+        .map(Option::unwrap_or_default)
 }
 
 /// Records one step of a Run. Each stage of an apply commits through here, so
