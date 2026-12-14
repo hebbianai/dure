@@ -228,6 +228,7 @@ describe("exited managed Agent cleanup compensation", () => {
 			sessionKind: "ssh",
 			started: false,
 			runtimeBinding: remoteBinding,
+			launchFeatures: ["experimental_code_mode"],
 		};
 		expect(
 			stageExitedManagedAgentCleanupCompensation({
@@ -259,6 +260,8 @@ describe("exited managed Agent cleanup compensation", () => {
 		});
 		expect(replacement).toMatchObject({
 			id: remoteAgent.id,
+			// Its create sent again keeps the features its Host started with.
+			launchFeatures: ["experimental_code_mode"],
 			started: true,
 			runtimeBinding: {
 				source: "ssh",

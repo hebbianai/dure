@@ -171,6 +171,8 @@ export function buildInitialAgentRegistration(input: {
 	credential: AgentLaunchCredentialSelection;
 	/** 권한 확인 건너뛰기 — undefined면 전역 설정을 따른다 */
 	skipPermissions?: boolean;
+	/** An SSH Agent's launch features (`sshAgentLaunchFeatures`). */
+	launchFeatures?: readonly string[];
 }): Agent {
 	const credential = input.credential.credentialId
 		? { credentialId: input.credential.credentialId }
@@ -192,6 +194,9 @@ export function buildInitialAgentRegistration(input: {
 		}),
 		started: false,
 		terminalEnv: input.terminalEnv,
+		...(input.launchFeatures?.length
+			? { launchFeatures: input.launchFeatures }
+			: {}),
 		...(input.credential.accountId !== undefined
 			? { accountId: input.credential.accountId }
 			: {}),

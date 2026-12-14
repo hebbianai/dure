@@ -470,6 +470,11 @@ pub(crate) struct RemoteHmuxManagedCreateCommand {
     credential_id: Option<String>,
     #[serde(default)]
     credential_profile_directory: Option<String>,
+    /// The Agent's launch features, frozen when it was registered, so a
+    /// create sent again matches the request its Host started with. Absent
+    /// for Agents registered before, whose launches turn none on.
+    #[serde(default)]
+    launch_features: crate::launch_features::LaunchFeatures,
 }
 
 #[derive(Deserialize)]
@@ -496,6 +501,9 @@ pub(crate) struct RemoteHmuxManagedRehostCommand {
     #[serde(default)]
     target_credential_profile_directory: Option<String>,
     bridge_nonce: String,
+    /// The Agent's launch features (`RemoteHmuxManagedCreateCommand`).
+    #[serde(default)]
+    launch_features: crate::launch_features::LaunchFeatures,
 }
 
 #[derive(Deserialize)]
@@ -1207,6 +1215,8 @@ struct PreparedRemoteManagedCreate {
     account_ssh: ssh::SshOptions,
     request: RemoteHmuxManagedCreateCommand,
     launch_plan: AgentProviderLaunchPlanV1,
+    /// The provider features the Agent's launches turn on.
+    launch_features: crate::launch_features::LaunchFeatures,
     expected: RemoteManagedCreateProjection,
 }
 
@@ -1215,6 +1225,22 @@ struct ReadyRemoteManagedCreate {
     catalog_target: RemoteHmuxTargetRequest,
     create: ManagedCreateRequest,
     expected: RemoteManagedCreateProjection,
+}
+
+/// Set the settings `launch_features` turn on for `provider_id` over a
+/// launch's `settings`, which join the remote integration's one settings
+/// document.
+fn merge_launch_feature_settings(
+    settings: &mut serde_json::Map<String, serde_json::Value>,
+    provider_id: &str,
+    launch_features: &crate::launch_features::LaunchFeatures,
+) -> Result<(), String> {
+    let provider = dure_app::ProviderIdV1::new(provider_id).map_err(|error| error.to_string())?;
+    dure_provider_adapter::merge_native_provider_launch_settings(
+        settings,
+        dure_provider_adapter::native_provider_launch_feature_settings(&provider, launch_features),
+    );
+    Ok(())
 }
 
 fn prepare_remote_managed_create(
@@ -1272,6 +1298,7 @@ fn prepare_remote_managed_create(
     Ok(PreparedRemoteManagedCreate {
         catalog_target,
         account_ssh,
+        launch_features: request.launch_features.clone(),
         request,
         launch_plan,
         expected,
@@ -1287,6 +1314,7 @@ fn ready_remote_managed_create<R: tauri::Runtime>(
         account_ssh,
         request,
         launch_plan,
+        launch_features,
         mut expected,
     } = prepared;
     let provisioned = crate::remote_hmux_install::ensure(app, &account_ssh)?;
@@ -1296,10 +1324,11 @@ fn ready_remote_managed_create<R: tauri::Runtime>(
         request.credential_id.as_deref(),
         request.credential_profile_directory.as_deref(),
     )?;
-    let launch_settings = match &request.launch_options {
+    let mut launch_settings = match &request.launch_options {
         Some(options) => options.launch_settings(&request.provider_id)?,
         None => serde_json::Map::new(),
     };
+    merge_launch_feature_settings(&mut launch_settings, &request.provider_id, &launch_features)?;
     let integration = crate::remote_provider_runtime::ensure(
         &account_ssh,
         &request.provider_id,
@@ -1608,6 +1637,7 @@ pub(crate) async fn remote_hmux_managed_rehost(
     let target_credential_id = request.target_credential_id;
     let target_credential_profile_directory = request.target_credential_profile_directory;
     let bridge_nonce = request.bridge_nonce;
+    let launch_features = request.launch_features;
     tauri::async_runtime::spawn_blocking(move || {
         let reconcile = ManagedRehostReconcileRequest::by_operation_identity(
             &operation_id,
@@ -1640,14 +1670,21 @@ pub(crate) async fn remote_hmux_managed_rehost(
                     target_credential_id.as_deref(),
                     target_credential_profile_directory.as_deref(),
                 )?;
-                // A rehost replays the reviewed plan without launch options.
+                // A rehost replays the reviewed plan without launch options,
+                // with the Agent's launch features.
+                let mut launch_settings = serde_json::Map::new();
+                merge_launch_feature_settings(
+                    &mut launch_settings,
+                    &provider_id,
+                    &launch_features,
+                )?;
                 let integration = crate::remote_provider_runtime::ensure(
                     &account_ssh,
                     &provider_id,
                     provisioned.runtime(),
                     &cwd,
                     &provider_state_environment,
-                    serde_json::Map::new(),
+                    launch_settings,
                 )?;
                 let github_directory = crate::remote_github::prepare(
                     &account_ssh, provisioned.runtime().home(), &cwd,
@@ -2316,6 +2353,60 @@ mod tests {
         let identity = create.conversation_identity().unwrap();
         assert_eq!(identity.provider_id(), "codex");
         assert_eq!(identity.conversation_id(), "conversation-1");
+    }
+
+    #[test]
+    fn code_mode_turned_on_here_joins_an_ssh_launchs_settings() {
+        let claude = dure_app::ProviderIdV1::new("claude").unwrap();
+        let ultracode = dure_app::AgentSpawnEffortSelectionV1::parse("ultracode").unwrap();
+        let code_mode = crate::launch_features::LaunchFeatures::from([
+            dure_app::ProviderLaunchFeatureIdV1::new("experimental_code_mode").unwrap(),
+        ]);
+        let mut settings =
+            dure_provider_adapter::native_provider_launch_settings(&claude, Some(&ultracode));
+        merge_launch_feature_settings(&mut settings, "claude", &code_mode).unwrap();
+        assert_eq!(
+            serde_json::Value::Object(settings),
+            serde_json::json!({
+                "ultracode": true,
+                "env": { "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE": "1" },
+            })
+        );
+        let mut settings = serde_json::Map::new();
+        merge_launch_feature_settings(&mut settings, "codex", &code_mode).unwrap();
+        assert!(
+            settings.is_empty(),
+            "a provider that doesn't offer a feature sets nothing for it"
+        );
+        merge_launch_feature_settings(&mut settings, "claude", &Default::default()).unwrap();
+        assert!(settings.is_empty());
+    }
+
+    #[test]
+    fn an_ssh_create_sends_the_features_its_agent_keeps() {
+        let older =
+            prepare_remote_managed_create(serde_json::from_value(managed_create_json()).unwrap())
+                .unwrap();
+        assert!(
+            older.launch_features.is_empty(),
+            "an Agent registered before turns none on, as its Host started"
+        );
+        let mut value = managed_create_json();
+        value["providerId"] = serde_json::json!("claude");
+        value["launchFeatures"] = serde_json::json!(["experimental_code_mode"]);
+        let kept =
+            prepare_remote_managed_create(serde_json::from_value(value.clone()).unwrap()).unwrap();
+        assert_eq!(
+            kept.launch_features,
+            crate::launch_features::LaunchFeatures::from([
+                dure_app::ProviderLaunchFeatureIdV1::new("experimental_code_mode").unwrap(),
+            ])
+        );
+        value["launchFeatures"] = serde_json::json!(["Not A Feature"]);
+        assert!(
+            serde_json::from_value::<RemoteHmuxManagedCreateCommand>(value).is_err(),
+            "a malformed feature name is refused at the boundary"
+        );
     }
 
     #[test]
