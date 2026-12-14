@@ -149,7 +149,7 @@ dure run --space Build "investigate the failing test"
 
 # Start the provider on a model and reasoning effort other than the ones its
 # own configuration selects, as dure schedule create --model/--effort does.
-dure run --provider codex --model gpt-6-sol --effort high --name migration-review "review the migration"
+dure run --provider codex --model MODEL --effort EFFORT --name migration-review "review the migration"
 
 # Lead a team toward one goal: the prompt is the goal and the CLI prepends
 # the bundled lead brief (dure skills get dure-lead).
