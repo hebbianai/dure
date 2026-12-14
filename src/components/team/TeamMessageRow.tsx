@@ -23,6 +23,7 @@ import type { ConversationKey, TeamMessage, TeamNotice, TeamOutcome } from "@/li
 import { settle } from "@/lib/team/teamNotices";
 import { clockTime } from "@/lib/ui/moment";
 import type { ThreadSummary } from "@/lib/team/timelineRows";
+import { workspaceLabel } from "@/lib/team/workspaceLabel";
 import { ITALIC_CLASS } from "@/lib/ui/uprightItalic";
 import { cn } from "@/lib/utils";
 
@@ -133,11 +134,11 @@ export function TeamMessageRow({
 						person: author.name,
 						handle: author.handle,
 						channel: place.name,
-						workspace: organization.name ?? organization.id,
+						workspace: workspaceLabel(organization),
 					})
 				: t("team.message.takeDownAgent", {
 						channel: place.name,
-						workspace: organization.name ?? organization.id,
+						workspace: workspaceLabel(organization),
 					})
 			: undefined;
 	const mentioned = useMemo(
