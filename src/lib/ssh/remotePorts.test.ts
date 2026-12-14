@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+	failureWords,
 	forwardedAddress,
 	forwardedUrl,
 	parseRemotePortForward,
@@ -106,6 +107,15 @@ describe("a Host's Ports rows", () => {
 	it("opens a forward at its port on this computer", () => {
 		expect(forwardedAddress(forward(3000, 3001))).toBe("localhost:3001");
 		expect(forwardedUrl(forward(3000, 3001))).toBe("http://localhost:3001/");
+	});
+
+	it("shows a failure's words without the code in front", () => {
+		expect(
+			failureWords(
+				"hmux_ssh_unreachable: could not reach 192.0.2.1:22 over SSH",
+			),
+		).toBe("could not reach 192.0.2.1:22 over SSH");
+		expect(failureWords("Error: no route")).toBe("Error: no route");
 	});
 
 	it("words the refusals it knows and shows the app's words for the rest", () => {

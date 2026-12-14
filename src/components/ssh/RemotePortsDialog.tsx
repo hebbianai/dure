@@ -17,6 +17,7 @@ import { RefreshButton } from "@/components/ui/refresh-button";
 import { t } from "@/lib/i18n";
 import { openExternalUrl } from "@/lib/platform/externalOpen";
 import {
+	failureWords,
 	forwardedAddress,
 	forwardedUrl,
 	type RemotePortRow,
@@ -63,7 +64,9 @@ export function RemotePortsDialog({
 						className="max-w-none"
 					>
 						<ErrorText className="break-words">
-							{t("ssh.ports.listFailed", { message: listing.error })}
+							{t("ssh.ports.listFailed", {
+								message: failureWords(listing.error),
+							})}
 						</ErrorText>
 					</SshFailure>
 				)}
@@ -73,7 +76,7 @@ export function RemotePortsDialog({
 					</p>
 				)}
 				{ports.rows.length > 0 && (
-					<ul className="-mx-2 max-h-80 overflow-y-auto px-2">
+					<ul className="-mx-2 max-h-[60vh] overflow-y-auto px-2">
 						{ports.rows.map((row) => (
 							<PortRow
 								key={row.port}
@@ -124,7 +127,7 @@ function PortRow({
 						<Button
 							variant="ghost"
 							size="xs"
-							className="font-mono"
+							className="font-mono font-normal"
 							title={t("ssh.ports.open", {
 								address: forwardedAddress(forward),
 							})}
@@ -157,7 +160,9 @@ function PortRow({
 			</div>
 			<ErrorText className="pl-15 text-[11px] break-words">
 				{actionError
-					? t(actionError.key, { message: actionError.message })
+					? t(actionError.key, {
+							message: failureWords(actionError.message),
+						})
 					: failure &&
 						t(remotePortFailureKey(failure.code), {
 							port: row.port,

@@ -173,6 +173,11 @@ export const forwardedAddress = (forward: RemotePortForwardV1) =>
 export const forwardedUrl = (forward: RemotePortForwardV1) =>
 	`http://${forwardedAddress(forward)}/`;
 
+/** The app's words in a failure, without the code its commands put first
+ *  (`hmux_ssh_unreachable: could not reach …`). */
+export const failureWords = (error: string) =>
+	error.replace(/^[a-z][a-z0-9_]*: /, "");
+
 /** Why the last connection through a forward failed, as a translation key;
  *  `ssh.ports.failure.other` shows the app's own words. */
 export function remotePortFailureKey(code: string): string {

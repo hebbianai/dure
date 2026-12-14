@@ -152,12 +152,8 @@ impl fmt::Display for SshTransportError {
                 formatter,
                 "the remote command exceeded the {stream} limit of {maximum_bytes} bytes"
             ),
-            Self::PortsUnlisted { detail } => {
-                write!(
-                    formatter,
-                    "the Host's listening ports could not be read: {detail}"
-                )
-            }
+            // The code says what failed; the detail says why.
+            Self::PortsUnlisted { detail } => formatter.write_str(detail),
             Self::ForwardRefused { to, refusal } => match refusal {
                 ForwardRefusal::Prohibited => write!(
                     formatter,
