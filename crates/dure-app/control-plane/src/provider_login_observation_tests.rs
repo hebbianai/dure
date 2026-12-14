@@ -388,11 +388,50 @@ fn an_expired_logins_windows_that_reset_are_served_as_when_they_reset() {
         used.limit_reading(),
         Some((Some(5.0), (NOW_S - 120) * 1000))
     );
+    // Once that newer reading's own windows reset too, it says when; the
+    // login never reads as nothing known.
+    let line_captured = NOW_S - 2 * 86_400;
+    write(
+        &application_home
+            .join(CLAUDE_USAGE_CACHE)
+            .join("claude-idle.json"),
+        &json!({"captured_at": line_captured, "rate_limits": {
+            "five_hour": {"used_percentage": 30.0, "resets_at": line_captured + 3600},
+            "seven_day": {"used_percentage": 60.0, "resets_at": NOW_S - 600}}}),
+    );
+    let lapsed = observe_now();
+    assert_eq!(lapsed.usage.five_hour, None);
+    assert_eq!(lapsed.usage.weekly, None);
+    assert_eq!(
+        lapsed.usage.reset_windows[..2],
+        [
+            ResetUsageWindowV1 {
+                kind: ResetWindowKindV1::FiveHour,
+                name: None,
+                reset_at_ms: (line_captured + 3600) * 1000,
+                captured_at_ms: line_captured * 1000,
+            },
+            ResetUsageWindowV1 {
+                kind: ResetWindowKindV1::Weekly,
+                name: None,
+                reset_at_ms: (NOW_S - 600) * 1000,
+                captured_at_ms: line_captured * 1000,
+            },
+        ]
+    );
+    assert_eq!(
+        lapsed.usage.reset_windows[2..]
+            .iter()
+            .map(|reset| reset.kind)
+            .collect::<Vec<_>>(),
+        [ResetWindowKindV1::ModelWeekly, ResetWindowKindV1::Other]
+    );
+    assert!(!lapsed.usage.is_unknown());
 }
 
 /// The server's `session` and `weekly_all` rows are its meter kinds for the
-/// 5-hour and weekly windows over every model: read as those windows, never
-/// as windows Dure does not know.
+/// 5-hour and weekly windows over every model: read as those windows, once,
+/// never as windows Dure does not know.
 #[test]
 fn the_servers_general_meter_rows_are_the_windows_over_every_model() {
     let root = tempfile::tempdir().unwrap();
@@ -426,9 +465,10 @@ fn the_servers_general_meter_rows_are_the_windows_over_every_model() {
         usage.five_hour,
         Some(window(21.0, Some(NOW_S + 6000), NOW_S - 60))
     );
+    // The response's own report of a window wins over the row repeating it.
     assert_eq!(
         usage.weekly,
-        Some(window(41.0, Some(NOW_S + 6000), NOW_S - 60))
+        Some(window(40.0, Some(NOW_S + 6000), NOW_S - 60))
     );
     assert_eq!(
         usage

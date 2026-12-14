@@ -438,6 +438,32 @@ test("an expired login says when its windows reset and how long its usage has no
   ]);
 });
 
+test("a backend that predates the server's meter kinds never shows them as raw names", async () => {
+  const { home, environment } = localAccountsFixture({
+    profiles: { "claude-old": "credential-v2-old", "claude-rows": "credential-v2-rows" },
+  });
+  const result = { schemaVersion: 1, policy: null, profiles: [
+    claudeProfile("acc-old", "credential-v2-old"), claudeProfile("acc-rows", "credential-v2-rows"),
+  ], logins: [
+    // The response's own 5h report wins over the session row repeating it.
+    { credentialGeneration: "credential-v2-old", signedIn: true, usage: servedUsage({
+      capturedAtMs: NOW, fiveHour: served(21, NOW + HOUR, NOW),
+      otherWindows: [{ name: "session", ...served(22, NOW + HOUR, NOW) },
+        { name: "weekly_all", ...served(41, NOW + 2 * DAY, NOW) },
+        { name: "seven_day_lantern", ...served(3, NOW + 2 * HOUR, NOW) }] }) },
+    // Alone, the rows are the windows over every model.
+    { credentialGeneration: "credential-v2-rows", signedIn: true, usage: servedUsage({
+      capturedAtMs: NOW, otherWindows: [{ name: "weekly_all", ...served(41, NOW + 2 * DAY, NOW) }] }) },
+  ] };
+  const human = accountsCommand({ result, home, environment });
+  assert.equal(await human.run(), true);
+  const rows = human.output.join("\n").split("\n").slice(1, 3);
+  assert.equal(rows[0], "  acc-old   claude-old   5h 21% (resets in 1h, 5.3%/h) · weekly 41% (resets in 2d, 8.2%/day) · " +
+    "seven_day_lantern 3% (resets in 2h) · observed <1m ago");
+  assert.equal(rows[1], "  acc-rows  claude-rows  weekly 41% (resets in 2d, 8.2%/day) · observed <1m ago");
+  assert.ok(!rows.join("").includes("weekly_all") && !rows.join("").includes("session"));
+});
+
 test("get shows how fast each window fills and when it fills before it resets", async () => {
   const { home, environment } = localAccountsFixture({
     profiles: { "claude-busy": "credential-v2-busy", "claude-stale": "credential-v2-stale" },

@@ -111,6 +111,22 @@ function namedWindows(windows, kind, key) {
 
 const RESET_KINDS = new Set(["fiveHour", "weekly", "modelWeekly", "other"]);
 
+/** The server's meter kinds for the 5-hour and weekly windows over every
+ * model. A backend that predates reading them serves such a row as a window
+ * Dure does not know. */
+const GENERAL_METER_KINDS = new Map([["session", "fiveHour"], ["weekly_all", "weekly"]]);
+
+/** The 5-hour and weekly windows, each once: the response's own report of a
+ * window wins over a row repeating it. */
+function generalWindows(usage) {
+  const general = { fiveHour: pacedWindow("fiveHour", usage.fiveHour), weekly: pacedWindow("weekly", usage.weekly) };
+  for (const window of Array.isArray(usage.otherWindows) ? usage.otherWindows : []) {
+    const kind = GENERAL_METER_KINDS.get(window?.name);
+    if (kind && !general[kind]) general[kind] = pacedWindow(kind, window);
+  }
+  return general;
+}
+
 /** The windows of the last reading that reset since with nothing newer read,
  * each `{kind, name, resetAtMs}`: when it reset, never a share used. `name`
  * is a model's or an unknown window's, null for the 5h and weekly windows. A
@@ -133,10 +149,10 @@ function usageSummary(usage) {
   if (!usage || typeof usage !== "object") return null;
   const { credits, lastCheck } = usage;
   return {
-    fiveHour: pacedWindow("fiveHour", usage.fiveHour),
-    weekly: pacedWindow("weekly", usage.weekly),
+    ...generalWindows(usage),
     modelWeekly: namedWindows(usage.modelWeekly, "modelWeekly", "model"),
-    otherWindows: namedWindows(usage.otherWindows, "other", "name"),
+    otherWindows: namedWindows(usage.otherWindows, "other", "name")
+      .filter(({ name }) => !GENERAL_METER_KINDS.has(name)),
     resetWindows: resetWindows(usage.resetWindows),
     observedAtMs: safeInteger(usage.capturedAtMs),
     // An account past its window keeps working on purchased credits, so the

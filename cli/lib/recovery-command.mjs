@@ -48,9 +48,11 @@ recent work, and a Codex account past its window can keep working while it
 has credits. A Claude check reads the account's stored login and never renews
 it: past the login's expiry the check fails until Claude Code next uses that
 account on the backend's host, and the last reading stays. Its row then says
-how long the usage has not been checked, and a window of it that has reset
-since says when it reset ("weekly reset 2h ago"), never a share, since another
-device may have used the account.
+how long the usage has not been checked, and the windows of the latest reading
+that have reset since say when ("weekly limits reset 2h ago"), never a share,
+since another device may have used the account: the weekly window alone once
+the 5h one reset too, and a model's own window only if it was in use. A
+backend that predates this reports no reset times.
 "No agent has run on this account through Dure yet" marks a login no agent on
 the backend ran on, as its records show: the provider may open there on a
 one-time notice (a new default or an offer) that waits for a person.
