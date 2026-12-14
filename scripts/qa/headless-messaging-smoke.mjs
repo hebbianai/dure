@@ -255,24 +255,23 @@ try {
   if (!agents.worker.agentId || !agents.chatty.agentId) throw new Error("an agent did not start");
   await sleep(6000);
 
-  /** How often `word` reached `name` after `header`, or after any dure send
-   * header: as a line submitted to its terminal, or as a user message its
-   * conversation's turn took up (a message still held for a turn does not
-   * count). */
-  const arrivals = (name, word, header) => {
+  /** What reached `name`: each line submitted to its terminal, or each user
+   * message its conversation's turn took up (a message still held for a turn
+   * does not count). */
+  const received = (name) => {
     const agent = agents[name];
-    const sent = (text) => typeof text === "string" && (header ? text === `${header} ${word}`
-      : text.startsWith("[dure send · ") && text.endsWith(` ${word}`));
     if (agent.sessionId) {
       const inputs = path.join(capture, "provider-inputs", agent.sessionId);
       return (fs.existsSync(inputs) ? fs.readdirSync(inputs) : [])
         .filter((file) => /^\d{6}\.input$/.test(file))
-        .filter((file) => sent(fs.readFileSync(path.join(inputs, file), "utf8"))).length;
+        .map((file) => fs.readFileSync(path.join(inputs, file), "utf8"));
     }
     const entries = json(dure(["transcript", agent.agentId, "--all", "--json"]))?.entries ?? [];
-    return entries.filter((item) => item.kind === "message" && item.role === "user" && !item.held && sent(item.text))
-      .length;
+    return entries.filter((item) => item.kind === "message" && item.role === "user" && !item.held &&
+      typeof item.text === "string").map((item) => item.text);
   };
+  /** The texts among `texts` that carry `word` after any dure send header. */
+  const carrying = (texts, word) => texts.filter((text) => text.startsWith("[dure send · ") && text.endsWith(` ${word}`));
   // Who sends: no agent, or one agent's environment as its terminal or a
   // Chat agent's tool shell gives it, and the header that names it.
   const senders = {
@@ -308,14 +307,14 @@ try {
     sends.push({ from: "worker's terminal", to: "chatty", by: "name, tracked", word: trackedWord });
   }
   await sleep(3000);
+  const reached = { worker: received("worker"), chatty: received("chatty") };
   for (const send of sends) {
     const { header } = senders[send.from];
-    const count = arrivals(send.to, send.word, header);
-    const any = arrivals(send.to, send.word);
-    const elsewhere = arrivals(send.to === "worker" ? "chatty" : "worker", send.word);
+    const arrived = carrying(reached[send.to], send.word);
+    const elsewhere = carrying(reached[send.to === "worker" ? "chatty" : "worker"], send.word);
     check(`from ${send.from} to ${send.to} by ${send.by}: arrived once as ${header}, and only there`,
-      count === 1 && any === 1 && elsewhere === 0,
-      `seen ${count} with that header, ${any} with any, at the other agent ${elsewhere}`);
+      arrived.length === 1 && arrived[0] === `${header} ${send.word}` && elsewhere.length === 0,
+      `arrived as ${JSON.stringify(arrived)}, at the other agent ${JSON.stringify(elsewhere)}`);
   }
 } catch (error) {
   check("the smoke ran to its end", false, error instanceof Error ? error.message : String(error));
