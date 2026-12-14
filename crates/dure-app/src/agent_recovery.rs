@@ -126,6 +126,11 @@ pub struct AgentNativeTurnFailureV1 {
     /// stored shape.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit_resets_at_ms: Option<i64>,
+    /// The generation of the login the failed process was started on, when
+    /// the Agent's selection names its account ID alone and the host proved
+    /// it. Kept here because the process is gone once a target failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_credential_generation: Option<String>,
 }
 
 /// Where the one continuation prompt of a native recovery stands. It is
@@ -244,6 +249,18 @@ impl AgentRecoveryAttemptV1 {
             Self::Conversation(record) => &record.source.execution_profile,
             Self::Native(record) => &record.source_execution_profile,
         }
+    }
+
+    /// The login the failed process was started on: `source_execution_profile`
+    /// with the generation its failure proved, when it names none itself.
+    /// Ownership compares the stored profile; a decision about the login reads
+    /// this.
+    #[must_use]
+    pub fn source_login(&self) -> AgentExecutionProfileV1 {
+        self.source_execution_profile().claiming(|_| match self {
+            Self::Conversation(_) => None,
+            Self::Native(record) => record.native_failure.source_credential_generation.clone(),
+        })
     }
 
     #[must_use]

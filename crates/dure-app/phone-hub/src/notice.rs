@@ -85,7 +85,7 @@ impl Budget {
             return;
         }
         let elapsed = now.saturating_duration_since(self.refill_from);
-        let earned = elapsed.as_millis() / pace.refill.as_millis();
+        let earned = elapsed.as_millis() / pace.refill.as_millis().max(1);
         if earned == 0 {
             return;
         }

@@ -53,18 +53,13 @@ fn is_right_to_left(character: char) -> bool {
     )
 }
 
-/// A character an alert can show: no control, and none of the characters a
-/// notice may not hold either, which nobody sees or which reorder text
-/// (`dure_hub_protocol::notice`). The variation selectors stay: the look of an
-/// emoji or a kanji depends on them.
-fn shown(character: char) -> bool {
-    !character.is_control() && !is_unseen_character(character)
-}
-
 /// The first line with text in it, its whitespace collapsed, cut to
-/// [`MAX_DETAIL_CHARS`]. The unseen characters go before the words are split,
-/// so the line and paragraph separators join their neighbours as every other
-/// one does.
+/// [`MAX_DETAIL_CHARS`]. It leaves out controls, and the characters a notice
+/// may not hold either, which nobody sees or which reorder text
+/// (`dure_hub_protocol::notice`); the variation selectors stay, since the look
+/// of an emoji or a kanji depends on them. The unseen characters go before the
+/// words are split, so the line and paragraph separators join their
+/// neighbours as every other one does.
 pub(crate) fn first_line(text: &str) -> Option<String> {
     text.lines().find_map(|line| {
         let seen: String = line
@@ -73,7 +68,11 @@ pub(crate) fn first_line(text: &str) -> Option<String> {
             .collect();
         let words: Vec<String> = seen
             .split_whitespace()
-            .map(|word| word.chars().filter(|&character| shown(character)).collect())
+            .map(|word| {
+                word.chars()
+                    .filter(|character| !character.is_control())
+                    .collect()
+            })
             .filter(|word: &String| !word.is_empty())
             .collect();
         (!words.is_empty()).then(|| clip(&words.join(" ")))
