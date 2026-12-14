@@ -3420,12 +3420,17 @@ fn persistent_framing_and_stdio_gateway_reuse_one_fenced_backend() {
         .unwrap();
     assert!(gateway_error.is_empty());
 
+    // A generation that no longer runs there was replaced: its own status
+    // tells the client to pin the backend again. Every other refusal is 1.
     let wrong_generation = Command::new(env!("CARGO_BIN_EXE_dure-control-plane"))
         .args(["gateway", "--socket-hex", &encoded_socket])
         .args(["--expected-generation", "local-v1-other-generation"])
         .output()
         .unwrap();
-    assert!(!wrong_generation.status.success());
+    assert_eq!(
+        wrong_generation.status.code(),
+        Some(dure_app_protocol::BACKEND_GATEWAY_REPLACED_EXIT_STATUS_V1)
+    );
     assert!(wrong_generation.stdout.is_empty());
     let wrong_generation_error = String::from_utf8_lossy(&wrong_generation.stderr);
     assert!(
@@ -3438,7 +3443,7 @@ fn persistent_framing_and_stdio_gateway_reuse_one_fenced_backend() {
         .args(["--expected-generation", "invalid/generation"])
         .output()
         .unwrap();
-    assert!(!rejected.status.success());
+    assert_eq!(rejected.status.code(), Some(1));
     assert!(rejected.stdout.is_empty());
     let rejected_error = String::from_utf8_lossy(&rejected.stderr);
     assert!(
@@ -3452,7 +3457,7 @@ fn persistent_framing_and_stdio_gateway_reuse_one_fenced_backend() {
         .args(["--expected-generation", &descriptor.generation])
         .output()
         .unwrap();
-    assert!(!unsafe_socket.status.success());
+    assert_eq!(unsafe_socket.status.code(), Some(1));
     assert!(unsafe_socket.stdout.is_empty());
     assert!(String::from_utf8_lossy(&unsafe_socket.stderr).contains("owner-only"));
     fs::set_permissions(&descriptor.socket_path, fs::Permissions::from_mode(0o600)).unwrap();
@@ -3464,7 +3469,7 @@ fn persistent_framing_and_stdio_gateway_reuse_one_fenced_backend() {
         .args(["--expected-generation", &descriptor.generation])
         .output()
         .unwrap();
-    assert!(!unsafe_directory.status.success());
+    assert_eq!(unsafe_directory.status.code(), Some(1));
     assert!(unsafe_directory.stdout.is_empty());
     assert!(String::from_utf8_lossy(&unsafe_directory.stderr).contains("owner-only"));
     fs::set_permissions(backend_directory, fs::Permissions::from_mode(0o700)).unwrap();

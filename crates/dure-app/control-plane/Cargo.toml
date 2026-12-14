@@ -15,6 +15,7 @@ chrono = { version = "0.4.42", default-features = false, features = ["std"] }
 chrono-tz = "0.10.4"
 dure-agent-transcripts = { path = "../agent-transcripts" }
 dure-app = { path = ".." }
+dure-app-protocol = { path = "../protocol" }
 dure-git-checkout = { path = "../git-checkout" }
 dure-hub-protocol = { path = "../../dure-hub-protocol" }
 dure-provider-adapter = { path = "../provider-adapter" }

@@ -707,6 +707,7 @@ dependencies = [
  "chrono-tz",
  "dure-agent-transcripts",
  "dure-app",
+ "dure-app-protocol",
  "dure-app-sqlite",
  "dure-git-checkout",
  "dure-hub-client",

@@ -2086,7 +2086,7 @@ with open(lock_path, "a+") as lock:
     );
     expect(result.status).not.toBe(0);
     expect(result.stderr).toContain(
-      "backend generation does not match the selected profile",
+      "the backend this profile pins was replaced on its host. Run `dure backend repin ssh-worker`",
     );
     expect(fs.existsSync(remote.remoteLog)).toBe(false);
     expect(fs.existsSync(path.join(remote.remoteHome, ".codex"))).toBe(false);

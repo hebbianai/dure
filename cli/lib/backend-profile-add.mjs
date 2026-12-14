@@ -498,7 +498,9 @@ export async function withRegisteredSshHost(
  * is read, and of the SSH config only the HostName and Port of the alias the
  * profile may follow. No trust material is written:
  * `host.pin()` verifies the backend now running there and rewrites only that
- * profile's backend identity.
+ * profile's backend identity. `host.pinned` is the identity it pins until
+ * then; `host.pin({ backendId })` refuses a backend with another ID before
+ * writing anything.
  */
 export async function withPinnedProfileHost(
   { profileId },
@@ -523,8 +525,14 @@ export async function withPinnedProfileHost(
   return step({
     run,
     destination: describeSshDestination(profile.transport),
-    pin: async () => {
+    pinned: { backendId: profile.expected.backendId, generation: profile.expected.generation },
+    pin: async ({ backendId } = {}) => {
       const verified = await probeBackendIdentity(profile, material, run, sshExchange);
+      if (backendId !== undefined && verified.expected.backendId !== backendId) {
+        fail("backend_profiles_repin_other_backend", {
+          detail: `it runs ${verified.expected.backendId}, not ${backendId}, and nothing was written`,
+        });
+      }
       const { profile: written, replaced } = writeProfile(catalogPath, verified);
       return {
         schemaVersion: 1,
@@ -544,6 +552,27 @@ export function addSshBackendProfile(request, dependencies) {
   return withRegisteredSshHost(request, dependencies, (host) => host.pin());
 }
 
+/**
+ * Pin profile `profileId` to the backend now running on its host, after that
+ * backend was replaced there, for example by an update from another computer
+ * (#1932). It connects as `dure backend update` does, with only the profile's
+ * own host key and credential, and installs nothing. A host that now runs a
+ * backend with another ID is refused.
+ */
+export function repinSshBackendProfile(request, dependencies) {
+  return withPinnedProfileHost(request, dependencies, async (host) => {
+    const { profile } = await host.pin({ backendId: host.pinned.backendId });
+    return {
+      schemaVersion: 1,
+      apiVersion: API_VERSION,
+      kind: "dure.backend_profiles.repin",
+      destination: host.destination,
+      previousGeneration: host.pinned.generation,
+      profile,
+    };
+  });
+}
+
 /** A refusal from the app or from the SSH transport keeps its own code, such
  * as an SSH config alias that names no address. */
 export function backendProfileAddErrorReport(error) {
@@ -557,6 +586,18 @@ export function backendProfileAddErrorReport(error) {
     };
   }
   return backendProfilesErrorReport(error);
+}
+
+export function formatBackendProfileRepinReport(report) {
+  const { id, expected } = report.profile;
+  return [
+    report.previousGeneration === expected.generation
+      ? `Backend profile ${id} already pins the backend running on ${report.destination}`
+      : `Pinned backend profile ${id} to the backend now running on ${report.destination}`,
+    `  backend: ${expected.backendId}@${expected.generation}`,
+    `  capabilities: ${expected.capabilities.length}`,
+    `Use it with --backend ${id}, for example: dure runs list --backend ${id}`,
+  ].join("\n");
 }
 
 export function formatBackendProfileAddReport(report) {
