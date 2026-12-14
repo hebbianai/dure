@@ -519,6 +519,31 @@ describe("createChatAlertNotifier", () => {
 		const first = applied(workspace(), posted(message(1)));
 		notifier.observe(first);
 		notifier.observe(applied(unlisted(), posted(message(2))));
+		const lab = withAnswer(
+			emptyWorkspace({ id: "lab", principal: "mina" }),
+			{
+				answer: "conversations",
+				items: [
+					{
+						conversation: {
+							id: "dm-ray",
+							kind: "dm",
+							visibility: "private",
+							parties: ["mina", "ray"],
+							lastSeq: 0,
+						},
+						lastReadSeq: 0,
+						unread: 0,
+						mentions: 0,
+					},
+				],
+			},
+			{ read: "conversations", replace: true },
+		);
+		notifier.observe({
+			...applied(lab, posted(message(7))),
+			organization: "lab",
+		});
 		const gap = { gap: true, events: [] };
 		notifier.observe({
 			organization: "studio",
@@ -530,7 +555,55 @@ describe("createChatAlertNotifier", () => {
 		states.set("studio", listing(2));
 		notifier.recheck();
 		await vi.advanceTimersByTimeAsync(MAX_GATHER_MS);
+		// Another workspace's alert still goes.
+		expect(sent.map((notice) => notice.eventId)).toEqual([
+			'team:["lab","dm-ray",7]',
+		]);
+	});
+
+	it("takes a message in once also past the most it remembers, while it still waits", async () => {
+		const { notifier, sent, states } = harness();
+		const chatter = Array.from({ length: 1_001 }, (_, index) =>
+			message(index + 2, { conversation: "design" }),
+		);
+		const first = applied(unlisted(), posted(message(1), ...chatter));
+		notifier.observe(first);
+		notifier.observe(applied(first.after, posted(message(1))));
+		states.set("studio", listing(1_002));
+		notifier.recheck();
+		await vi.advanceTimersByTimeAsync(MAX_GATHER_MS);
+		expect(sent.map((notice) => notice.eventId)).toEqual([
+			'team:["studio","dm-ray",1]',
+		]);
+	});
+
+	it("asks for the people again for an author whose alert was let go", async () => {
+		let wanted = true;
+		const { notifier, ports, names } = harness({ wanted: () => wanted });
+		names.clear();
+		const first = applied(workspace(), posted(message(1)));
+		notifier.observe(first);
+		expect(ports.readPeople).toHaveBeenCalledTimes(1);
+		wanted = false;
+		notifier.observe(applied(first.after, posted(message(2))));
+		wanted = true;
+		notifier.observe(applied(first.after, posted(message(3))));
+		expect(ports.readPeople).toHaveBeenCalledTimes(2);
+	});
+
+	it("sends nothing when it cannot tell whether this window sends, and goes on after", async () => {
+		const sends = vi
+			.fn<() => Promise<boolean>>()
+			.mockRejectedValueOnce(new Error("no window"))
+			.mockResolvedValue(true);
+		const { notifier, sent } = harness({ sends });
+		const first = applied(workspace(), posted(message(1)));
+		notifier.observe(first);
+		await vi.advanceTimersByTimeAsync(GATHER_MS);
 		expect(sent).toEqual([]);
+		notifier.observe(applied(first.after, posted(message(2))));
+		await vi.advanceTimersByTimeAsync(GATHER_MS);
+		expect(sent.map((notice) => notice.body)).toEqual(["message 2"]);
 	});
 
 	it("lets an alert go when its author is not named in time: an id is never shown", async () => {

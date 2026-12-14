@@ -101,6 +101,33 @@ export function createChatAlertNotifier(
 		return true;
 	};
 
+	/** Whether a message of `organization` already waits here. */
+	const waits = (
+		organization: OrganizationId,
+		{ conversation, seq }: Pick<ChatAlertCandidate, "conversation" | "seq">,
+	) =>
+		unlisted.some(
+			(entry) =>
+				entry.organization === organization &&
+				entry.message.conversation === conversation &&
+				entry.message.seq === seq,
+		) ||
+		[
+			...unnamed.map((entry) => entry.candidate),
+			...named,
+			...[...leaving].flatMap((each) => each.alerts),
+		].some(
+			(alert) =>
+				alert.organization === organization &&
+				alert.conversation === conversation &&
+				alert.seq === seq,
+		);
+	/** New here: neither taken lately nor still waiting. */
+	const fresh = (
+		organization: OrganizationId,
+		place: Pick<ChatAlertCandidate, "conversation" | "seq">,
+	) => take(organization, place) && !waits(organization, place);
+
 	/** Lets go what waits, of one workspace or of all. */
 	const forget = (organization?: OrganizationId) => {
 		const kept = (of: OrganizationId) =>
@@ -109,8 +136,16 @@ export function createChatAlertNotifier(
 		unnamed = unnamed.filter((entry) => kept(entry.candidate.organization));
 		named = named.filter((alert) => kept(alert.organization));
 		gatheredCount = Math.min(gatheredCount, named.length);
+		if (named.length === 0) {
+			clearTimeout(gathering);
+			gathering = undefined;
+			gatheredSince = undefined;
+		}
 		for (const each of leaving)
 			each.alerts = each.alerts.filter((alert) => kept(alert.organization));
+		// An author asked for again comes again: the people are read anew.
+		for (const key of asked)
+			if (!kept(key.slice(0, key.indexOf("\u0000")))) asked.delete(key);
 	};
 
 	const send = async () => {
@@ -125,8 +160,14 @@ export function createChatAlertNotifier(
 		if (unseen.length === 0) return;
 		const going = { alerts: unseen };
 		leaving.add(going);
-		const sends = await ports.sends();
-		leaving.delete(going);
+		let sends = false;
+		try {
+			sends = await ports.sends();
+		} catch {
+			// Not known to send: as a window that does not.
+		} finally {
+			leaving.delete(going);
+		}
 		if (!sends || stopped || going.alerts.length === 0) return;
 		for (const notice of chatAlertNotices(going.alerts))
 			void ports.notify(notice).catch(() => {});
@@ -222,7 +263,7 @@ export function createChatAlertNotifier(
 			});
 			const organization = batch.after.workspace.id;
 			for (const message of unlistedMessages(batch.watched, batch.after))
-				if (take(organization, message))
+				if (fresh(organization, message))
 					unlisted.push({ organization, message, until: at + nameWaitMs });
 			for (const candidate of chatAlertCandidates(
 				batch.before,
@@ -230,7 +271,7 @@ export function createChatAlertNotifier(
 				batch.after,
 				at,
 			)) {
-				if (take(organization, candidate) && !ports.inView(candidate))
+				if (fresh(organization, candidate) && !ports.inView(candidate))
 					unnamed.push({ candidate, until: at + nameWaitMs });
 			}
 			if (unnamed.length > 0 || unlisted.length > 0) settle();
