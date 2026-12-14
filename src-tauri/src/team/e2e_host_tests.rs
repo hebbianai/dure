@@ -410,3 +410,114 @@ fn copied(from: &Path, to: &Path) {
         std::fs::set_permissions(to, std::fs::Permissions::from_mode(0o700)).unwrap();
     }
 }
+
+/// PR 4 of #1402, end to end: the host is restored from a copy made before
+/// Ada admitted Kai, and Zoe, who never saw Kai, leaves on it, so the host
+/// took another history than Ada's app followed. Ada's app tells Ada that
+/// Kai's admission is Ada's to sign again; signed again, at Ada's press, Kai
+/// is in once more for every app.
+#[test]
+#[ignore = "needs a debug dure-control-plane, Hmux and a disposable root"]
+fn an_owner_signs_again_what_a_restored_host_lost() {
+    use super::super::membership::Reading;
+    use super::super::sign_again::SignedAgain;
+    use super::super::went_back::OwnAgain;
+
+    let roots = Roots::checked();
+    let mut chat = chatting(&roots);
+    let copy = chat.backend.store_copied(&roots, &chat.organization);
+    let kai = device(&roots, "kai");
+    join_harbor(&chat.owner, &kai, "Kai", &chat.organization, Vec::new());
+    // Who is in, by a reading to the host's end first.
+    let in_for = |client: &DeviceClient, kept: &Kept| {
+        client.follow(kept).ok()?;
+        client
+            .people(kept)
+            .ok()?
+            .iter()
+            .any(|person| person.member.display_name == "Kai" && !person.gone)
+            .then_some(())
+    };
+    let adas = current(&chat.owner, &chat.organization);
+    until("Ada's app has Kai in", || in_for(&chat.owner, &adas));
+
+    chat.backend.put_back(&roots, copy);
+    // Zoe's app never read Kai's admission: it reads the restored host to its
+    // end, and her leave is that log's next entry.
+    let zoes = current(&chat.joiner, &chat.organization);
+    until("Zoe's app reads the restored host", || {
+        matches!(chat.joiner.follow(&zoes), Ok(Reading::Read { .. })).then_some(())
+    });
+    chat.joiner
+        .leave(&zoes, now_ms(), &fresh_client_id().unwrap())
+        .unwrap();
+
+    let adas = current(&chat.owner, &chat.organization);
+    let told = until("Ada's app tells what is Ada's to sign again", || {
+        chat.owner.follow(&adas).ok()?;
+        match chat.owner.restored(&adas).ok()??.own? {
+            OwnAgain::Sign { changes, .. } => Some(changes),
+            _ => None,
+        }
+    });
+    eprintln!("qa: Ada's app asks Ada to sign again: {told:?}");
+    assert!(told.iter().any(|change| change.person.name == "Kai"), "{told:?}");
+
+    let mut fresh = || fresh_client_id().map_err(Failed::from);
+    let signed = chat.owner.sign_again(&adas, &mut fresh).unwrap();
+    assert_eq!(signed, SignedAgain::Done { signed: told.len() });
+    until("Ada's app has Kai in again", || {
+        chat.owner.follow(&adas).ok()?;
+        in_for(&chat.owner, &adas)
+    });
+    let kais = current(&kai, &chat.organization);
+    until("Kai's app reads itself in", || {
+        matches!(kai.follow(&kais), Ok(Reading::Read { .. })).then_some(())
+    });
+    // Nothing is left to sign.
+    assert_eq!(
+        chat.owner.sign_again(&adas, &mut fresh).unwrap(),
+        SignedAgain::Done { signed: 0 }
+    );
+}
+
+/// PR 3a and 4 of #1402: a host restored from a copy that only lacks the
+/// end of Ada's log gets it back from Ada's app as it was, signed by whoever
+/// signed it; nothing is Ada's to sign again, and Kai is in again.
+#[test]
+#[ignore = "needs a debug dure-control-plane, Hmux and a disposable root"]
+fn a_restored_host_gets_back_what_it_lost_without_signing_again() {
+    use super::super::membership::Reading;
+    use super::super::sign_again::SignedAgain;
+    use super::super::went_back::SendBack;
+
+    let roots = Roots::checked();
+    let mut chat = chatting(&roots);
+    let copy = chat.backend.store_copied(&roots, &chat.organization);
+    let kai = device(&roots, "kai");
+    join_harbor(&chat.owner, &kai, "Kai", &chat.organization, Vec::new());
+    let adas = current(&chat.owner, &chat.organization);
+    chat.owner.follow(&adas).unwrap();
+
+    chat.backend.put_back(&roots, copy);
+    until("Ada's app finds the host behind", || {
+        matches!(chat.owner.follow(&adas), Ok(Reading::Broken { .. })).then_some(())
+    });
+    // As the app's sender does, once its start is due.
+    let later = Instant::now() + Duration::from_secs(60);
+    until("Ada's app gives the host back what it lost", || {
+        let turn = chat.owner.send_back(&adas, later).ok()?;
+        chat.owner.follow(&adas).ok()?;
+        (turn == SendBack::Done).then_some(())
+    });
+    assert!(matches!(chat.owner.follow(&adas), Ok(Reading::Read { .. })));
+    let mut fresh = || fresh_client_id().map_err(Failed::from);
+    assert_eq!(
+        chat.owner.sign_again(&adas, &mut fresh).unwrap(),
+        SignedAgain::Done { signed: 0 }
+    );
+    let kais = current(&kai, &chat.organization);
+    until("Kai's app reads itself in", || {
+        matches!(kai.follow(&kais), Ok(Reading::Read { .. })).then_some(())
+    });
+}
