@@ -164,17 +164,17 @@ describe("public CI main pushes", () => {
   it("gives the planner no actor identity, ref or credentials to exempt a push with", () => {
     const plan = workflow.jobs.plan.steps.find((step) => step.id === "plan");
     expect(Object.keys(plan.env).sort()).toEqual([
-      "CI_BASE_SHA", "CI_EVENT_NAME", "CI_GHOSTTY_CACHE_STALE", "CI_HEAD_SHA", "CI_MACOS_REQUEST",
+      "CI_BASE_SHA", "CI_EVENT_NAME", "CI_HEAD_SHA", "CI_MACOS_REQUEST", "CI_STALE_MAIN_CACHES",
     ]);
     // Only a pull request run can have it, and it only adds checks.
     expect(plan.env.CI_MACOS_REQUEST).toBe("${{ steps.macos.outputs.reason }}");
-    // Only a push to main can have it, and it only adds the Hmux job (#1598).
-    expect(plan.env.CI_GHOSTTY_CACHE_STALE).toBe("${{ steps.ghostty-cache.outputs.stale }}");
+    // Only a push to main can have it, and it only adds jobs that refill main's caches (#1598).
+    expect(plan.env.CI_STALE_MAIN_CACHES).toBe("${{ steps.main-caches.outputs.stale }}");
     expect(JSON.stringify(plan)).not.toMatch(/github\.(?:actor|token)|secrets\./);
     expect(JSON.stringify(workflow.jobs.plan)).not.toMatch(/github\.actor|secrets\./);
   });
 
-  it("reads GitHub only in the push base step, on pull requests for the labels, and on pushes to main for the proof cache", () => {
+  it("reads GitHub only in the push base step, on pull requests for the labels, and on pushes to main for main's caches", () => {
     const lookup = workflow.jobs.plan.steps.find((step) => step.id === "push-base");
     expect(lookup.run).toBe("node scripts/public-ci.mjs push-base");
     expect(lookup.env).toEqual({ GH_TOKEN: "${{ github.token }}", CI_HEAD_SHA: "${{ github.sha }}" });
@@ -182,9 +182,9 @@ describe("public CI main pushes", () => {
     expect(labels.run).toBe("node scripts/public-ci.mjs macos-request");
     expect(labels.if).toBe("github.event_name == 'pull_request'");
     expect(labels.env).toEqual({ GH_TOKEN: "${{ github.token }}", PULL_REQUEST: "${{ github.event.pull_request.number }}" });
-    // It reads only main's caches, and can only add the Hmux job (#1598).
-    const cache = workflow.jobs.plan.steps.find((step) => step.id === "ghostty-cache");
-    expect(cache.run).toBe("node scripts/public-ci.mjs ghostty-cache");
+    // It reads only main's caches, and can only add the jobs that refill them (#1598).
+    const cache = workflow.jobs.plan.steps.find((step) => step.id === "main-caches");
+    expect(cache.run).toBe("node scripts/public-ci.mjs main-caches");
     expect(cache.if).toBe("github.event_name == 'push' && github.ref == 'refs/heads/main'");
     expect(cache.env).toEqual({ GH_TOKEN: "${{ github.token }}", CI_HEAD_SHA: "${{ github.sha }}" });
     expect(workflow.jobs.plan.permissions).toEqual({ contents: "read", actions: "read", "pull-requests": "read" });
@@ -239,32 +239,40 @@ describe("public CI main pushes", () => {
     expect(JSON.stringify(workflow)).not.toContain("github.event.before");
   });
 
-  it("runs the Hmux job on a push to main whose Ghostty proof cache is missing (#1598)", () => {
+  it("runs the job that refills each of main's caches on a push to main whose cache is older than its inputs (#1598)", () => {
     const fixture = repositoryFixture();
     fixture.write("src/app.ts");
     const head = fixture.commit();
-    // Checked by the merge queue: a push plans nothing, unless main's cache is stale.
+    // Checked by the merge queue: a push plans nothing, unless one of main's caches is stale.
     const checked = { cwd: fixture.cwd, eventName: "push", base: head, head };
-    expect(planPublicCi(checked)).toMatchObject({ runHmuxChecks: false, runMacosTurn: false, reason: "checked-in-merge-queue" });
-    expect(planPublicCi({ ...checked, ghosttyProofCacheStale: true })).toMatchObject({
-      runHmuxChecks: true,
-      runMacosTurn: true,
-      runDesktopChecks: false,
-      macosInQueue: false,
-      reason: "ghostty-proof-cache-refill",
+    const refilled = ["runHmuxChecks", "runDesktopChecks", "runSharedProtocolChecks"];
+    expect(planPublicCi(checked)).toMatchObject({
+      ...Object.fromEntries(refilled.map((job) => [job, false])),
+      runMacosTurn: false,
+      reason: "checked-in-merge-queue",
     });
-    // Pull requests and merge queue entries never fill main's cache.
+    for (const job of refilled) {
+      expect(planPublicCi({ ...checked, staleMainCacheJobs: [job] }), job).toMatchObject({
+        ...Object.fromEntries(refilled.map((other) => [other, other === job])),
+        runMacosTurn: true,
+        macosInQueue: false,
+        reason: "main-cache-refill",
+      });
+    }
+    // An unknown name adds nothing.
+    expect(planPublicCi({ ...checked, staleMainCacheJobs: ["runCodeChecks", "nope"] })).toMatchObject({ reason: "checked-in-merge-queue" });
+    // Pull requests and merge queue entries never fill main's caches.
     for (const eventName of ["pull_request", "merge_group"])
-      expect(planPublicCi({ ...checked, eventName, base: fixture.base, ghosttyProofCacheStale: true }).runHmuxChecks).toBe(false);
+      expect(planPublicCi({ ...checked, eventName, base: fixture.base, staleMainCacheJobs: refilled }).runHmuxChecks).toBe(false);
   });
 
-  it("looks for main's Ghostty proof cache only on a push to main, and plans with what it found", () => {
+  it("looks for main's caches only on a push to main, and plans with what it found", () => {
     const steps = workflow.jobs.plan.steps;
-    const look = steps.find((step) => step.id === "ghostty-cache");
+    const look = steps.find((step) => step.id === "main-caches");
     expect(look.if).toBe("github.event_name == 'push' && github.ref == 'refs/heads/main'");
-    expect(look.run).toBe("node scripts/public-ci.mjs ghostty-cache");
+    expect(look.run).toBe("node scripts/public-ci.mjs main-caches");
     expect(look.env.GH_TOKEN).toBe("${{ github.token }}");
-    expect(steps.find((step) => step.id === "plan").env.CI_GHOSTTY_CACHE_STALE).toBe("${{ steps.ghostty-cache.outputs.stale }}");
+    expect(steps.find((step) => step.id === "plan").env.CI_STALE_MAIN_CACHES).toBe("${{ steps.main-caches.outputs.stale }}");
     expect(workflow.jobs.plan.permissions.actions).toBe("read");
   });
 
@@ -727,8 +735,11 @@ describe("public CI workflow wiring", () => {
     const macosTurn = job["runs-on"].startsWith("macos-") ? ["macos-turn"] : [];
     expect([job.needs].flat()).toEqual(["plan", ...macosTurn]);
     expect(job.if).toBe(`\${{ needs.plan.outputs.${output} == 'true' }}`);
-    // The desktop job checks its stand-in after the gate; the others end with it.
-    expect(job.steps.at(name === "desktop" ? -2 : -1).run).toBe(`pnpm ${gate}`);
+    // The desktop job checks its stand-in and keeps a cache after the gate; the others end with it.
+    const gateAt = job.steps.findIndex((step) => step.run === `pnpm ${gate}`);
+    expect(job.steps.slice(gateAt + 1).map((step) => step.name)).toEqual(
+      name === "desktop" ? ["Check that no check ran the stand-in", "Keep the Hmux runtime build's dependencies"] : [],
+    );
     expect(packageScripts[gate]).toBeTypeOf("string");
     const cache = job.steps.find((step) => step.uses?.startsWith("Swatinem/rust-cache@"));
     expect(cache.with.workspaces).toBe(workspace);
@@ -834,7 +845,7 @@ describe("public CI workflow wiring", () => {
     const standIn = steps.findIndex((step) => step.id === "stand-in");
     const gate = steps.findIndex((step) => step.run === "pnpm desktop:verify:ci");
     const check = steps.findIndex((step) => step.name === "Check that no check ran the stand-in");
-    expect([standIn, check]).toEqual([gate - 1, steps.length - 1]);
+    expect([standIn, check]).toEqual([gate - 1, gate + 1]);
     // It also runs after a failed check, which a stand-in run may explain, but
     // not when the stand-in step itself did not finish.
     for (const [cancelled, outcome, runs] of [
@@ -947,7 +958,8 @@ describe("public CI workflow wiring", () => {
   });
 
   it("uses one cache of the finished Ghostty proof for both jobs", () => {
-    const cached = ["hmux", "desktop"].map((name) => workflow.jobs[name].steps.filter((step) => /cache\/(?:restore|save)@/.test(step.uses ?? "")));
+    const proof = (step) => /cache\/(?:restore|save)@/.test(step.uses ?? "") && /ghostty-proof|hmux-ghostty-vt-proof/.test(step.with.key);
+    const cached = ["hmux", "desktop"].map((name) => workflow.jobs[name].steps.filter(proof));
     expect(cached[0]).toHaveLength(2);
     expect(cached[1]).toEqual(cached[0]);
   });
@@ -1600,7 +1612,7 @@ describe("public CI change planning", () => {
     // accidental package imports fail as they would in the planning job.
     for (const path of [
       "scripts/public-ci.mjs",
-      "scripts/lib/ghostty-proof-cache.mjs",
+      "scripts/lib/main-caches.mjs",
       "scripts/lib/git-environment.mjs",
       "scripts/lib/github-api.mjs",
       "scripts/lib/github-labels.mjs",
