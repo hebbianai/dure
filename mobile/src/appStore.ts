@@ -10,10 +10,14 @@
  *
  * There is no Wi-Fi-only gate: the WebView cannot tell Wi-Fi from cellular,
  * and the answer is a few kilobytes once a day.
+ *
+ * A build installed from TestFlight has no listing to read: TestFlight is
+ * ahead of the store. Its Update opens TestFlight, and nothing is asked.
  */
 
 import packageMetadata from "../package.json";
-import { APP_STORE_URL } from "./openExternal";
+import { type InstallSource, ipc } from "./ipc";
+import { APP_STORE_URL, TESTFLIGHT_URL } from "./openExternal";
 
 const LOOKUP_URL = "https://itunes.apple.com/lookup?bundleId=dev.hebbian.ide.mobile";
 const STORAGE_KEY = "dure.appStore.v1";
@@ -29,22 +33,31 @@ const ANSWER_LIMIT_BYTES = 64 * 1024;
  */
 const VERSION = /^\d{1,4}(\.\d{1,4}){0,3}$/;
 
-/** What the last reads found: the version listed, and when it was read or last failed. */
+/**
+ * What the last reads found: the version listed and when it was read or last
+ * failed, and where this copy of Dure came from as the phone last said.
+ */
 interface Listing {
 	readonly version?: string;
 	readonly readAt?: number;
 	readonly failedAt?: number;
+	readonly installedFrom?: InstallSource;
 }
+
+const INSTALL_SOURCES: readonly InstallSource[] = ["app_store", "testflight", "unknown"];
 
 function load(storage: Pick<Storage, "getItem">): Listing {
 	try {
 		const value: unknown = JSON.parse(storage.getItem(STORAGE_KEY) ?? "null");
 		if (!value || typeof value !== "object") return {};
-		const { version, readAt, failedAt } = value as Record<string, unknown>;
+		const { version, readAt, failedAt, installedFrom } = value as Record<string, unknown>;
 		return {
 			...(typeof version === "string" && VERSION.test(version) ? { version } : {}),
 			...(typeof readAt === "number" ? { readAt } : {}),
 			...(typeof failedAt === "number" ? { failedAt } : {}),
+			...(INSTALL_SOURCES.find((source) => source === installedFrom)
+				? { installedFrom: installedFrom as InstallSource }
+				: {}),
 		};
 	} catch {
 		return {};
@@ -70,17 +83,22 @@ function isLater(candidate: string, installed: string): boolean {
 	return false;
 }
 
-/** Every phone Dure runs on gets it from the App Store, except Android, which has no listing. */
-function fromAppStore(userAgent: string): boolean {
-	return !/Android/i.test(userAgent);
+/** Android has no store listing, and nowhere for Update to go. */
+function onAndroid(userAgent: string): boolean {
+	return /Android/i.test(userAgent);
 }
 
 /** Where this phone's Dure updates from, and what the store has that it doesn't. */
 export interface PhoneUpdateSource {
-	/** The store page Update opens. None on Android, where Dure has no store listing. */
+	/** The page Update opens: the App Store's, or TestFlight's for a build from there. None on Android. */
 	readonly page?: string;
-	/** The version the store lists, while it is later than this phone's, as last read. */
-	readonly newer?: string;
+	/** What the App Store lists, for a phone that came from it: its version, while later than this phone's. */
+	readonly store?: { readonly newer?: string };
+}
+
+/** Whether Home's line waits: this phone came from the App Store, which lists nothing newer yet. */
+export function waitsForStore(source: PhoneUpdateSource): boolean {
+	return source.store !== undefined && source.store.newer === undefined;
 }
 
 export function phoneUpdateSource({
@@ -92,11 +110,13 @@ export function phoneUpdateSource({
 	readonly installed?: string;
 	readonly storage?: Pick<Storage, "getItem">;
 } = {}): PhoneUpdateSource {
-	if (!fromAppStore(userAgent)) return {};
-	const { version } = load(storage);
-	return version && isLater(version, installed)
-		? { page: APP_STORE_URL, newer: version }
-		: { page: APP_STORE_URL };
+	if (onAndroid(userAgent)) return {};
+	const { version, installedFrom } = load(storage);
+	if (installedFrom === "testflight") return { page: TESTFLIGHT_URL };
+	return {
+		page: APP_STORE_URL,
+		store: version && isLater(version, installed) ? { newer: version } : {},
+	};
 }
 
 /** The version a lookup answer lists for Dure. None when the store does not list it. */
@@ -112,6 +132,8 @@ interface StoreRead {
 	readonly storage?: Pick<Storage, "getItem" | "setItem">;
 	readonly now?: number;
 	readonly userAgent?: string;
+	/** Where this copy of Dure came from, as the phone's native half says. */
+	readonly installedFrom?: () => Promise<InstallSource>;
 }
 
 /** How long ago `at` was. A time ahead of the clock (the clock was set back) is long ago. */
@@ -159,8 +181,8 @@ export async function readAppStore({
 	now = Date.now(),
 	userAgent = navigator.userAgent,
 }: StoreRead = {}): Promise<boolean> {
-	if (!fromAppStore(userAgent)) return false;
 	const last = load(storage);
+	if (onAndroid(userAgent) || last.installedFrom === "testflight") return false;
 	if (since(last.readAt, now) < READ_EVERY_MS || since(last.failedAt, now) < RETRY_AFTER_MS) return false;
 	// A timer rather than `AbortSignal.timeout`, which iOS 15 lacks.
 	const abort = new AbortController();
@@ -174,7 +196,8 @@ export async function readAppStore({
 		});
 		if (!response.ok) throw new Error(`lookup answered ${response.status}`);
 		const version = listedVersion(JSON.parse(await boundedText(response, ANSWER_LIMIT_BYTES)));
-		save(storage, { ...(version ? { version } : {}), readAt: now });
+		const { installedFrom } = last;
+		save(storage, { ...(version ? { version } : {}), readAt: now, ...(installedFrom ? { installedFrom } : {}) });
 		return version !== last.version;
 	} catch {
 		save(storage, { ...last, failedAt: now });
@@ -184,24 +207,56 @@ export async function readAppStore({
 	}
 }
 
+/** The native half's answer to where this copy came from. */
+async function askInstallSource(): Promise<InstallSource> {
+	return (await ipc.runtimeInfo()).install_source;
+}
+
 /**
- * Reads the store now and each time the app comes to the front, as often as
- * `readAppStore` allows, and tells `changed` when the version it lists moved.
+ * Keeps where this copy of Dure came from, as the native half says, and
+ * resolves whether that changed. A phone that cannot say keeps what it knew.
+ */
+async function learnInstallSource({
+	installedFrom = askInstallSource,
+	storage = localStorage,
+}: StoreRead): Promise<boolean> {
+	let source: InstallSource;
+	try {
+		source = await installedFrom();
+	} catch {
+		return false;
+	}
+	const last = load(storage);
+	if (last.installedFrom === source) return false;
+	save(storage, { ...last, installedFrom: source });
+	return true;
+}
+
+/**
+ * Learns where this copy came from, then reads the store now and each time
+ * the app comes to the front, as often as `readAppStore` allows, and tells
+ * `changed` when either moved.
  * Only Home and Settings show it, so `changed` need redraw no other screen:
  * a redraw there would take the keyboard from a terminal or a chat. Returns
  * what stops it.
  */
 export function watchAppStore(changed: () => void, read: StoreRead = {}): () => void {
 	let stopped = false;
+	// Asked once a run, and before the first read: it decides whether there is a store to read.
+	let learning: Promise<boolean> | undefined = learnInstallSource(read);
 	// One read at a time: the app can come to the front again before an answer.
 	let reading = false;
 	const check = () => {
 		if (reading || document.visibilityState !== "visible") return;
 		reading = true;
-		void readAppStore(read).then((moved) => {
-			reading = false;
-			if (moved && !stopped) changed();
-		});
+		const learned = learning ?? Promise.resolve(false);
+		learning = undefined;
+		void learned
+			.then(async (sourceMoved) => (await readAppStore(read)) || sourceMoved)
+			.then((moved) => {
+				reading = false;
+				if (moved && !stopped) changed();
+			});
 	};
 	check();
 	document.addEventListener("visibilitychange", check);
