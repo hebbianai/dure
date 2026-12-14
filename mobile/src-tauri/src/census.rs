@@ -42,7 +42,7 @@
 use crate::catalog::DiscoveredSession;
 use crate::relay::RelayError;
 use serde::Serialize;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -62,6 +62,19 @@ pub const MAX_PARALLEL_SERVERS: usize = 4;
 /// should get a partial answer with the stragglers *named* rather than a
 /// complete one eventually.
 pub const CENSUS_BUDGET: Duration = Duration::from_secs(25);
+
+/// How long the census gives one server to accept a connection.
+///
+/// The SSH open, handshake and authentication included, so it is several round
+/// trips over a relayed tailnet path, not one. A server the phone cannot route
+/// to (a LAN address away from home, a tailnet address with the VPN off) never
+/// answers at all, and this, not the listing's own budget, is what it costs.
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(4);
+
+/// How long a server this device could not reach is answered from memory: the
+/// first miss, doubled on each one after it up to [`RECALL_CAP`].
+pub const RECALL_FIRST: Duration = Duration::from_secs(30);
+pub const RECALL_CAP: Duration = Duration::from_secs(300);
 
 /// What happened when this device asked one server.
 #[derive(Clone, Debug, Serialize)]
@@ -125,7 +138,23 @@ impl ProbeOutcome {
     pub fn answered(&self) -> bool {
         matches!(self, Self::Listed { .. })
     }
+
+    /// Whether the dial never got an answer: no connection, or one that ran
+    /// out of time. Not a refused key or host key, which answered and would
+    /// answer the same way at once.
+    #[must_use]
+    pub fn unreached(&self) -> bool {
+        match self {
+            Self::TimedOut { .. } => true,
+            Self::Unreachable { code, .. } => UNREACHED_CODES.contains(&code.as_str()),
+            _ => false,
+        }
+    }
 }
+
+/// The transport's codes for a dial that got no answer
+/// (`SshTransportError::Connect` and `SshTransportError::Timeout`).
+const UNREACHED_CODES: [&str; 2] = ["hmux_ssh_unreachable", "hmux_ssh_timed_out"];
 
 /// Classifies a relay failure into what the user should do about it.
 ///
@@ -169,6 +198,9 @@ pub struct ServerReport {
 
 /// Asks every target, at most `parallelism` at a time, inside `budget`.
 ///
+/// Each probe is handed the time the census has left, so one started just
+/// before the deadline cannot hold the census open past it.
+///
 /// Order of the returned reports matches the order of `targets`, so the UI
 /// renders a stable list rather than one that reshuffles by whichever server
 /// was quickest this time.
@@ -179,7 +211,7 @@ pub fn take_census<P>(
     probe: P,
 ) -> Vec<ServerReport>
 where
-    P: Fn(&CensusTarget) -> ProbeOutcome + Sync,
+    P: Fn(&CensusTarget, Duration) -> ProbeOutcome + Sync,
 {
     if targets.is_empty() {
         return Vec::new();
@@ -198,13 +230,15 @@ where
                 let Some(index) = queue.lock().expect("census queue").pop_front() else {
                     return;
                 };
-                // Checked before starting, not after: a worker that begins a
-                // 12-second dial one millisecond before the deadline would
-                // hold the whole census open for those 12 seconds.
-                let outcome = if Instant::now() >= deadline {
+                // Checked before starting, and what is left is the probe's to
+                // spend: a worker that begins a 12-second dial one millisecond
+                // before the deadline would otherwise hold the whole census
+                // open for those 12 seconds.
+                let left = deadline.saturating_duration_since(Instant::now());
+                let outcome = if left.is_zero() {
                     ProbeOutcome::NotAttempted
                 } else {
-                    probe(&targets[index])
+                    probe(&targets[index], left)
                 };
                 collected.lock().expect("census results")[index] = Some(outcome);
             });
@@ -231,11 +265,109 @@ where
         .collect()
 }
 
+/// Servers this device recently could not reach, answered from memory instead
+/// of dialed on every pull.
+///
+/// A box that is off, or on a network this device is not on, costs a whole
+/// [`CONNECT_TIMEOUT`] each time it is asked, and a phone pulls to refresh far
+/// more often than that box comes back. So after a miss the census reports the
+/// same outcome without dialing, for [`RECALL_FIRST`], doubling on each further
+/// miss up to [`RECALL_CAP`]. It is still reported every time: memory changes
+/// how long the answer takes, never whether the server is in the list.
+///
+/// An answer, the person opening that server, or this device moving to other
+/// networks ends the wait, because each is a reason the next dial may land.
+#[derive(Default)]
+pub struct CensusMemory {
+    state: Mutex<Recalled>,
+}
+
+#[derive(Default)]
+struct Recalled {
+    networks: Vec<String>,
+    misses: HashMap<String, Miss>,
+}
+
+struct Miss {
+    outcome: ProbeOutcome,
+    streak: u32,
+    until: Instant,
+}
+
+impl CensusMemory {
+    /// Asks `probe` unless the server is waiting out a miss, and remembers what
+    /// it answered.
+    pub fn ask(&self, server_id: &str, probe: impl FnOnce() -> ProbeOutcome) -> ProbeOutcome {
+        if let Some(outcome) = self.recall(server_id, Instant::now()) {
+            return outcome;
+        }
+        let outcome = probe();
+        self.note(server_id, &outcome, Instant::now());
+        outcome
+    }
+
+    /// Starts a census on the networks this device is on now. Any other set
+    /// than the last census's forgets every miss.
+    pub fn on_networks(&self, networks: Vec<String>) {
+        let mut state = self.lock();
+        if state.networks != networks {
+            state.misses.clear();
+            state.networks = networks;
+        }
+    }
+
+    /// Forgets one server's misses: the person is opening it.
+    pub fn forget(&self, server_id: &str) {
+        self.lock().misses.remove(server_id);
+    }
+
+    /// What a server waiting out a miss reports, or `None` when it is due to be
+    /// dialed.
+    fn recall(&self, server_id: &str, now: Instant) -> Option<ProbeOutcome> {
+        let state = self.lock();
+        let miss = state.misses.get(server_id)?;
+        (now < miss.until).then(|| miss.outcome.clone())
+    }
+
+    /// A miss lengthens the server's wait; any other outcome ends it.
+    fn note(&self, server_id: &str, outcome: &ProbeOutcome, now: Instant) {
+        let mut state = self.lock();
+        if !outcome.unreached() {
+            state.misses.remove(server_id);
+            return;
+        }
+        let streak = state
+            .misses
+            .get(server_id)
+            .map_or(1, |miss| miss.streak + 1);
+        let wait = RECALL_FIRST
+            .saturating_mul(1 << (streak - 1).min(16))
+            .min(RECALL_CAP);
+        state.misses.insert(
+            server_id.to_string(),
+            Miss {
+                outcome: outcome.clone(),
+                streak,
+                until: now + wait,
+            },
+        );
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Recalled> {
+        // A poisoned lock only means a census thread panicked mid-update; the
+        // memory is advisory, so carry on with what it holds.
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::catalog::RemoteSession;
     use hmux_client::ClientError;
+    use hmux_ssh_transport::SshTransportError;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     fn targets(count: usize) -> Vec<CensusTarget> {
@@ -271,7 +403,7 @@ mod tests {
     fn every_target_produces_exactly_one_report_in_the_order_given() {
         let targets = targets(5);
 
-        let reports = take_census(&targets, 2, Duration::from_secs(5), |target| {
+        let reports = take_census(&targets, 2, Duration::from_secs(5), |target, _| {
             ProbeOutcome::Listed {
                 forced_command_applied: None,
                 sessions: vec![session(&target.server_id)],
@@ -294,7 +426,7 @@ mod tests {
     fn one_wedged_server_does_not_take_the_rest_of_the_list_with_it() {
         let targets = targets(3);
 
-        let reports = take_census(&targets, 3, Duration::from_millis(150), |target| {
+        let reports = take_census(&targets, 3, Duration::from_millis(150), |target, _| {
             if target.server_id == "srv-1" {
                 std::thread::sleep(Duration::from_secs(3));
                 return ProbeOutcome::TimedOut { seconds: 3 };
@@ -323,7 +455,7 @@ mod tests {
         let targets = targets(6);
         let attempts = AtomicUsize::new(0);
 
-        let reports = take_census(&targets, 1, Duration::from_millis(120), |target| {
+        let reports = take_census(&targets, 1, Duration::from_millis(120), |target, _| {
             attempts.fetch_add(1, Ordering::SeqCst);
             std::thread::sleep(Duration::from_millis(80));
             ProbeOutcome::Listed {
@@ -354,7 +486,7 @@ mod tests {
         let live = AtomicUsize::new(0);
         let peak = AtomicUsize::new(0);
 
-        take_census(&targets, 3, Duration::from_secs(10), |target| {
+        take_census(&targets, 3, Duration::from_secs(10), |target, _| {
             let now = live.fetch_add(1, Ordering::SeqCst) + 1;
             peak.fetch_max(now, Ordering::SeqCst);
             std::thread::sleep(Duration::from_millis(20));
@@ -373,7 +505,7 @@ mod tests {
     fn a_parallelism_of_zero_still_asks_every_server() {
         let targets = targets(2);
 
-        let reports = take_census(&targets, 0, Duration::from_secs(5), |_| {
+        let reports = take_census(&targets, 0, Duration::from_secs(5), |_, _| {
             ProbeOutcome::Listed {
                 forced_command_applied: None,
                 sessions: Vec::new(),
@@ -385,7 +517,7 @@ mod tests {
 
     #[test]
     fn an_empty_server_list_is_an_empty_census_not_a_panic() {
-        assert!(take_census(&[], 4, Duration::from_secs(1), |_| {
+        assert!(take_census(&[], 4, Duration::from_secs(1), |_, _| {
             ProbeOutcome::NotAttempted
         })
         .is_empty());
@@ -441,6 +573,151 @@ mod tests {
             matches!(outcome, ProbeOutcome::TimedOut { seconds: 12 }),
             "{outcome:?}"
         );
+    }
+
+    /// The census's time left goes to each probe, so the last one started
+    /// cannot run past the deadline on a budget of its own.
+    #[test]
+    fn each_probe_is_handed_the_time_the_census_has_left() {
+        let targets = targets(2);
+        let budgets = Mutex::new(Vec::new());
+
+        take_census(&targets, 1, Duration::from_millis(400), |_, left| {
+            budgets.lock().unwrap().push(left);
+            std::thread::sleep(Duration::from_millis(150));
+            ProbeOutcome::NotAttempted
+        });
+
+        let budgets = budgets.into_inner().unwrap();
+        assert!(budgets[0] <= Duration::from_millis(400), "{budgets:?}");
+        assert!(budgets[1] <= Duration::from_millis(250), "{budgets:?}");
+        assert!(!budgets[1].is_zero(), "{budgets:?}");
+    }
+
+    fn ssh(error: SshTransportError) -> ProbeOutcome {
+        classify(&RelayError::Ssh(error))
+    }
+
+    /// Only a dial that got no answer waits; a refusal would answer the same
+    /// at once, and hiding it for minutes would hide what to fix.
+    #[test]
+    fn only_a_dial_without_an_answer_counts_as_unreached() {
+        let unreached = [
+            ssh(SshTransportError::Connect {
+                target: "seung@10.0.0.2:22".to_string(),
+                detail: "no route to host".to_string(),
+            }),
+            ssh(SshTransportError::Timeout {
+                phase: "connecting",
+                after: CONNECT_TIMEOUT,
+            }),
+            classify(&RelayError::TimedOut {
+                after: Duration::from_secs(12),
+            }),
+        ];
+        let others = [
+            ssh(SshTransportError::HostKeyRejected {
+                target: "seung@10.0.0.2:22".to_string(),
+                fingerprint: "SHA256:other".to_string(),
+                advice: None,
+            }),
+            ssh(SshTransportError::Authentication {
+                user: "seung".to_string(),
+            }),
+            classify(&RelayError::Gateway {
+                detail: "bash: hmux: command not found".to_string(),
+            }),
+            ProbeOutcome::NotAttempted,
+        ];
+
+        assert!(
+            unreached.iter().all(ProbeOutcome::unreached),
+            "{unreached:?}"
+        );
+        assert!(!others.iter().any(ProbeOutcome::unreached), "{others:?}");
+    }
+
+    fn unreachable() -> ProbeOutcome {
+        ssh(SshTransportError::Connect {
+            target: "seung@10.0.0.2:22".to_string(),
+            detail: "no route to host".to_string(),
+        })
+    }
+
+    #[test]
+    fn a_miss_is_answered_from_memory_for_a_wait_that_doubles_up_to_the_cap() {
+        let memory = CensusMemory::default();
+        let start = Instant::now();
+
+        memory.note("srv", &unreachable(), start);
+        assert!(memory
+            .recall("srv", start + RECALL_FIRST - Duration::from_secs(1))
+            .is_some());
+        assert!(memory.recall("srv", start + RECALL_FIRST).is_none());
+        assert!(memory.recall("other", start).is_none());
+
+        let again = start + RECALL_FIRST;
+        memory.note("srv", &unreachable(), again);
+        assert!(memory.recall("srv", again + RECALL_FIRST).is_some());
+        assert!(memory.recall("srv", again + RECALL_FIRST * 2).is_none());
+
+        for _ in 0..20 {
+            memory.note("srv", &unreachable(), again);
+        }
+        assert!(memory
+            .recall("srv", again + RECALL_CAP - Duration::from_secs(1))
+            .is_some());
+        assert!(memory.recall("srv", again + RECALL_CAP).is_none());
+    }
+
+    #[test]
+    fn an_answer_the_person_opening_it_or_other_networks_end_the_wait() {
+        let memory = CensusMemory::default();
+        let now = Instant::now();
+        memory.on_networks(vec!["en0 192.168.0.5".to_string()]);
+
+        memory.note("srv", &unreachable(), now);
+        memory.note(
+            "srv",
+            &ProbeOutcome::Listed {
+                forced_command_applied: None,
+                sessions: Vec::new(),
+            },
+            now,
+        );
+        assert!(memory.recall("srv", now).is_none(), "an answer");
+
+        memory.note("srv", &unreachable(), now);
+        memory.forget("srv");
+        assert!(memory.recall("srv", now).is_none(), "opened");
+
+        memory.note("srv", &unreachable(), now);
+        memory.on_networks(vec!["en0 192.168.0.5".to_string()]);
+        assert!(memory.recall("srv", now).is_some(), "the same networks");
+        memory.on_networks(vec![
+            "en0 192.168.0.5".to_string(),
+            "utun4 100.64.0.7".to_string(),
+        ]);
+        assert!(memory.recall("srv", now).is_none(), "other networks");
+    }
+
+    /// While a server waits out a miss it is still reported, with the outcome
+    /// that put it there, and not dialed.
+    #[test]
+    fn a_waiting_server_is_reported_without_a_dial() {
+        let memory = CensusMemory::default();
+        let dials = AtomicUsize::new(0);
+        let probe = || {
+            dials.fetch_add(1, Ordering::SeqCst);
+            unreachable()
+        };
+
+        let first = memory.ask("srv", probe);
+        let second = memory.ask("srv", probe);
+
+        assert_eq!(dials.load(Ordering::SeqCst), 1);
+        assert!(second.unreached(), "{second:?}");
+        assert_eq!(format!("{first:?}"), format!("{second:?}"));
     }
 
     /// A failed probe must contribute no sessions, so a caller merging the

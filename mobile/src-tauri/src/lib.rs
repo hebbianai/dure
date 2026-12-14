@@ -36,6 +36,7 @@ mod hub_transport;
 pub mod hub_watch;
 pub mod identity_store;
 pub mod layout_store;
+mod networks;
 mod offline_pairing;
 pub mod pairing;
 pub mod push;
@@ -68,6 +69,7 @@ use serde::Serialize;
 use server_store::{ServerDocument, ServerEntry, ServerStoreError};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 use tauri::{AppHandle, Manager};
 use terminal_attach::{AttachedSession, LiveAttach};
 
@@ -611,6 +613,8 @@ async fn discover_sessions(
     server_id: String,
 ) -> Result<Vec<DiscoveredSession>, CommandError> {
     let (entry, keys) = target_for(&app, &server_id)?;
+    // The person is opening this server: the next census dials it again.
+    app.state::<census::CensusMemory>().forget(&server_id);
     tauri::async_runtime::spawn_blocking(move || {
         let key = identity_store::load(&keys, &entry.id, KeyRole::List)?;
         let config = relay::ssh_config(&relay_target(&entry), key, None, relay::gateway_command())?;
@@ -786,7 +790,8 @@ async fn resolve_hub_session_successor(
 /// This is the screen the goal is written in terms of: one list of sessions
 /// across every machine, each labelled with the machine it lives on, built by
 /// this device talking to those machines — no laptop in the path, no index, no
-/// broker. See [`census`] for what the bounds are for.
+/// broker. See [`census`] for what the bounds are for, and
+/// [`census::CensusMemory`] for the servers it does not dial again at once.
 #[tauri::command]
 async fn take_session_census(app: AppHandle) -> Result<Vec<ServerReport>, CommandError> {
     let servers = server_store::load(&store_path(&app)?)?.servers;
@@ -800,11 +805,13 @@ async fn take_session_census(app: AppHandle) -> Result<Vec<ServerReport>, Comman
         .collect();
 
     tauri::async_runtime::spawn_blocking(move || {
+        let memory = app.state::<census::CensusMemory>();
+        memory.on_networks(networks::current());
         census::take_census(
             &targets,
             census::MAX_PARALLEL_SERVERS,
             census::CENSUS_BUDGET,
-            |target| {
+            |target, left| {
                 let Some(entry) = servers.iter().find(|entry| entry.id == target.server_id) else {
                     // Unreachable: the targets are built from this same list.
                     // Reported rather than panicked, because a panic inside a
@@ -816,7 +823,7 @@ async fn take_session_census(app: AppHandle) -> Result<Vec<ServerReport>, Comman
                         detail: target.server_label.clone(),
                     };
                 };
-                probe_server(&keys, entry)
+                memory.ask(&entry.id, || probe_server(&keys, entry, left))
             },
         )
     })
@@ -827,8 +834,9 @@ async fn take_session_census(app: AppHandle) -> Result<Vec<ServerReport>, Comman
     })
 }
 
-/// One server's listing, classified.
-fn probe_server(keys: &std::path::Path, entry: &ServerEntry) -> ProbeOutcome {
+/// One server's listing, classified, inside the census's `left` and its
+/// shorter connect bound.
+fn probe_server(keys: &std::path::Path, entry: &ServerEntry, left: Duration) -> ProbeOutcome {
     let key = match identity_store::load(keys, &entry.id, KeyRole::List) {
         Ok(key) => key,
         // A missing key is the phone's problem, not the server's, and it is
@@ -842,7 +850,10 @@ fn probe_server(keys: &std::path::Path, entry: &ServerEntry) -> ProbeOutcome {
         }
     };
     let listing = relay::ssh_config(&relay_target(entry), key, None, relay::gateway_command())
-        .and_then(|config| relay::list_sessions_within(config, relay::DEFAULT_LIST_BUDGET));
+        .and_then(|mut config| {
+            config.connect_timeout = census::CONNECT_TIMEOUT;
+            relay::list_sessions_within(config, relay::DEFAULT_LIST_BUDGET.min(left))
+        });
     match listing {
         Ok(listing) => ProbeOutcome::Listed {
             sessions: catalog::worth_listing(listing.sessions),
@@ -3093,6 +3104,8 @@ async fn attach_session(
     writable: bool,
 ) -> Result<AttachedSession, CommandError> {
     let (entry, keys) = target_for(&app, &server_id)?;
+    // The person is opening this server: the next census dials it again.
+    app.state::<census::CensusMemory>().forget(&server_id);
     let request = state.begin_attach();
 
     let access = if writable {
@@ -3178,6 +3191,7 @@ fn client_runtime_info() -> RuntimeInfo {
 pub fn run() {
     let builder = tauri::Builder::default()
         .manage(LiveAttach::production())
+        .manage(census::CensusMemory::default())
         .manage(hub_watch::HubWatches::default())
         .manage(push::PushActivations::default());
     // Challenge alerts are caught by the iOS alert delegate (`push_ios`).
