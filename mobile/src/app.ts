@@ -927,7 +927,7 @@ export function startApp(root: HTMLElement): () => void {
     // so this is where the phone notes who came to rest and which result the person sees.
     const listed = HOME_LISTING_KEYS.some((key) => key in next);
     if (listed) homeRests = nextHomeRests(homeRests, homeListing(), Date.now());
-    if (listed || "screen" in next) seenResults.look(state.screen);
+    if (listed || "screen" in next || "opening" in next) seenResults.look(state.screen, state.opening);
   }
 
   const folderBrowserFlow = createFolderBrowserFlow({

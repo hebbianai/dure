@@ -147,6 +147,27 @@ describe("createSeenResults", () => {
 		expect(seen.current().get(keyOf("b"))).toBe(clock);
 	});
 
+	it("leaves the agent on screen as soon as another one starts opening, however long that takes", () => {
+		let clock = now;
+		const page = fakePage();
+		const seen = createSeenResults(memory(), () => clock, page);
+		seen.look(agent("a"));
+		page.set("hidden");
+		clock = now + 600_000;
+		page.set("visible");
+		// An alert opens B; its terminal takes a while to attach.
+		clock += SHOWN_SETTLE_MS / 4;
+		seen.look(agent("a"), "b");
+		clock += SHOWN_SETTLE_MS * 2;
+		seen.look(agent("b"), "b");
+		expect(seen.current().get(keyOf("a"))).toBe(now);
+		expect(seen.current().get(keyOf("b"))).toBe(clock);
+		// Reconnecting the agent on screen is no leaving.
+		clock += SHOWN_SETTLE_MS;
+		seen.look(agent("b"), "b");
+		expect(seen.current().get(keyOf("b"))).toBe(clock);
+	});
+
 	it("sees what landed while hidden once the screen stays up after the app shows", () => {
 		let clock = now;
 		const page = fakePage();

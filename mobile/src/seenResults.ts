@@ -98,8 +98,9 @@ function readSeen(raw: string | null, sinceMs: number): SeenResults {
 export interface SeenResultsRecord {
 	current(): SeenResults;
 	/** The person has `screen` up: its agent's results are seen up to now.
-	 * Leaving an agent's screen sees them up to that moment too. */
-	look(screen: AgentScreen): void;
+	 * Leaving an agent's screen sees them up to that moment too, and so does
+	 * `opening` another session, before that one's screen comes up. */
+	look(screen: AgentScreen, opening?: string): void;
 	/** The person dismissed the card: its result is seen. */
 	dismiss(card: FinishedCard): void;
 	/** Stops following `page`. */
@@ -181,8 +182,11 @@ export function createSeenResults(
 	page.addEventListener("visibilitychange", visibility);
 	return {
 		current: read,
-		look(screen) {
-			const next = agentOnScreen(screen);
+		look(screen, opening) {
+			const next =
+				opening === undefined || opening === screen.session?.session_id
+					? agentOnScreen(screen)
+					: undefined;
 			if (next !== watching) {
 				watch();
 				showedAt = undefined;
