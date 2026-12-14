@@ -83,6 +83,7 @@ import {
   requestAppControl as requestAppControlRequest,
 } from "./lib/app-control-client.mjs";
 import { APP_SSH_HOST_ID_SOURCE, SERVER_SETUP_HELP } from "./lib/app-ssh-hosts.mjs";
+import { BACKEND_COMMANDS_HELP } from "./lib/backend-commands-help.mjs";
 import { loopbackFetch } from "./lib/loopback-fetch.mjs";
 import { runPerformanceCommand } from "./lib/performance-report.mjs";
 import { bindBundledDureRuntime } from "./lib/dure-cli-bundled-runtime.mjs";
@@ -498,7 +499,7 @@ async function cmdOrchestrationTool(opts) {
 }
 
 async function cmdBackend(subcommand, opts) {
-  const setup = { install: "runBackendInstallCommand", prepare: "runBackendPrepareCommand", "team-trial": "runBackendTeamTrialCommand" };
+  const setup = { install: "runBackendInstallCommand", update: "runBackendUpdateCommand", prepare: "runBackendPrepareCommand", "team-trial": "runBackendTeamTrialCommand" };
   if (Object.hasOwn(setup, subcommand ?? "")) return await cmdBackendSetup(setup[subcommand], opts);
   if (subcommand === "reconcile" || subcommand === "activate") {
     if (
@@ -1281,7 +1282,7 @@ function writeScreenRead({ text, notice }) {
 /** The backend that owns a `dure send` target: an SSH Agent's host, or the
  * local backend for a local Agent or an exact local Session. */
 function sendTargetBackend(agent) {
-  const binding = typeof agent === "string" ? null : agent.runtimeBinding;
+  const binding = typeof agent === "string" ? null : agent?.runtimeBinding;
   return backendProfileQueryContext({ backendSpecified: true, backend: binding?.source === "ssh" ? binding.hostId : "local" });
 }
 
@@ -3325,7 +3326,7 @@ async function terminalLaunchIntegrationDependency() {
     guidance:
       state === "unknown"
         ? "This CLI's control plane could not run the check."
-        : "Terminal-session Runs need it; chat Runs (dure run --runtime chat) do not. The backend publishes Claude's when it starts; for other providers, open the Dure app on this host once.",
+        : "Terminal-session Runs need it; chat Runs (dure run --runtime chat) do not. The backend publishes Claude's and Codex's when it starts; for other providers, open the Dure app on this host once.",
     details: (report?.providers ?? []).map((provider) => ({
       provider: provider.providerId,
       status: provider.status,
@@ -4240,16 +4241,7 @@ Usage:
   dure version [--json]            Print CLI package and build identity
   dure jev evaluate <request.json|-> [--json]
                                       Evaluate typed questions with TypeSafe Jev
-  dure backend status [--json] [--timeout-ms N] [--probe-budget-ms N]
-                                      Read backend/Hmux status independently of the app
-  dure backend health [--json] [--timeout-ms N] [--probe-budget-ms N]
-                                      Status JSON; exit 0 ready, 1 degraded, 2 failure
-  dure backend reconcile [--backend ID] [--json]
-                                      Connect to a compatible owner; recover an unavailable local service
-  dure backend activate [--backend ID] [--json]
-                                      Activate this verified bundle through the managed replacement transaction
-  dure backend prepare [--json]      Download the Claude chat runtime this host's agents need now
-  dure server <status|health> ...  Compatibility alias for backend
+${BACKEND_COMMANDS_HELP}
   dure orch status [--json] [--repo PATH] [--backend ID] [--timeout-ms N] [--cache-ms N]
                                       Read combined CI and host status independently of the app
   dure orch health [--json] [--repo PATH] [--backend ID] [--timeout-ms N] [--cache-ms N]

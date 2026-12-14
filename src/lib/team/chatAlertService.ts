@@ -2,6 +2,7 @@
 // the store's watch, with the app's notification preferences, the views
 // every window says it shows, and the one window that sends app-wide alerts.
 // Every full window runs it; only that window sends.
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { notifyPrefs, systemNotify } from "@/lib/settings/notify";
 import { senderName } from "@/lib/team/chatAlerts";
 import { createChatAlertNotifier } from "@/lib/team/chatAlertNotifier";
@@ -19,8 +20,16 @@ export function installChatAlerts(store: TeamClientStore): () => void {
 		inView: (place) =>
 			notifyPrefs().suppressWhenVisible && windowChatViews.shows(place),
 		sends: () => isAlertingWindow().catch(() => false),
-		notify: (notice) =>
-			systemNotify(notice.title, notice.body, { eventId: notice.eventId }),
+		notify: ({ title, body, eventId, opens }) =>
+			systemNotify(title, body, {
+				eventId,
+				// This window sent it and opens it, while it is there.
+				target: {
+					kind: "conversation",
+					...opens,
+					windowLabel: getCurrentWebviewWindow().label,
+				},
+			}),
 		sender: (organization, author) =>
 			senderName(store.getState().workspaces.get(organization), author),
 		readPeople: (organization) => void store.readPeople(organization),

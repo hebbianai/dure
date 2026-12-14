@@ -166,6 +166,7 @@ describe("createChatAlertNotifier", () => {
 				title: "Ray Kim",
 				body: "message 1",
 				eventId: 'team:["studio","dm-ray",1]',
+				opens: { organization: "studio", conversation: "dm-ray", seq: 1 },
 			},
 		]);
 	});
@@ -291,6 +292,7 @@ describe("createChatAlertNotifier", () => {
 				title: "Ray Kim",
 				body: "message 4\n3 more",
 				eventId: 'team-summary:["studio","dm-ray",4]',
+				opens: { organization: "studio", conversation: "dm-ray", seq: 4 },
 			},
 		]);
 	});

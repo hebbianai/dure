@@ -22,6 +22,8 @@ pub mod census;
 mod clipboard;
 #[cfg(target_os = "ios")]
 mod clipboard_ios;
+pub mod credential_store;
+mod device_backup;
 pub mod device_identity;
 pub mod device_key;
 pub mod device_reset;
@@ -65,7 +67,7 @@ use relay::{RelayError, RelayTarget};
 use serde::Serialize;
 use server_store::{ServerDocument, ServerEntry, ServerStoreError};
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Manager};
 use terminal_attach::{AttachedSession, LiveAttach};
 
@@ -247,7 +249,12 @@ fn pairing_identity(app: &AppHandle) -> Result<device_key::DeviceKeypair, Comman
 }
 
 fn key_root(app: &AppHandle) -> Result<PathBuf, CommandError> {
-    Ok(config_root(app)?.join("identities"))
+    Ok(identities_dir(&config_root(app)?))
+}
+
+/// Where the SSH keys are kept, in the configuration directory `root`.
+fn identities_dir(root: &Path) -> PathBuf {
+    root.join("identities")
 }
 
 /// 페어링한 허브 목록. SSH 서버 목록(`servers.json`)과 다른 파일이다 — 담는
@@ -557,12 +564,18 @@ fn server_public_key(app: AppHandle, id: String) -> Result<String, CommandError>
 #[tauri::command]
 async fn reset_device(app: AppHandle) -> Result<(), CommandError> {
     let roots = [config_root(&app)?, push_root(&app)?];
+    let config = roots[0].clone();
     tauri::async_runtime::spawn_blocking(move || device_reset::reset(&roots))
         .await
         .map_err(|error| CommandError {
             code: "device_reset_join_failed".to_string(),
             message: error.to_string(),
         })??;
+    // The folder went with its exclusion; what a pairing writes next must
+    // stay out of backups as well.
+    if let Err(error) = device_backup::exclude_from_backup(&config) {
+        eprintln!("A device backup may still copy this phone's data: {error}");
+    }
     Ok(())
 }
 
@@ -3200,7 +3213,25 @@ pub fn run() {
             if let Err(error) = push_ios::install_response_delegate(app.handle()) {
                 eprintln!("Alert taps will open the app without their agent: {error}");
             }
-            let _ = app;
+            // At every start: nothing this phone keeps goes into a device
+            // backup, and credentials an older build kept in files move into
+            // the platform's credential store.
+            if let Ok(own) = app.path().app_config_dir() {
+                let root = shared_config::config_root(own.clone());
+                // No configuration folder yet: a fresh install, which keeps
+                // nothing an earlier install of the app left in the Keychain.
+                let fresh = !root.exists() && !own.exists();
+                device_backup::keep_out_of_backups(&own, &root);
+                if let Err(error) = credential_store::start_clear(&root, fresh) {
+                    eprintln!("An earlier install's credentials are cleared later: {error}");
+                }
+                if let Err(error) = hub_store::move_tokens(&root.join(hub_store::HUB_STORE_FILE)) {
+                    eprintln!("Paired computers' tokens stay in their file for now: {error}");
+                }
+                if let Err(error) = identity_store::move_keys(&identities_dir(&root)) {
+                    eprintln!("SSH keys stay in their files for now: {error}");
+                }
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

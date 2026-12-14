@@ -67,6 +67,7 @@ export const ORCHESTRATION_PAYLOAD_NAMES = Object.freeze([
   "orchestration-sender-claim.mjs",
   "backend-capability-accept-limit.json",
   "app-ssh-hosts.mjs",
+  "backend-ssh-options.mjs",
   "orchestration-compact-read.mjs",
   "program-launch.mjs",
 ]);
