@@ -6,6 +6,7 @@ import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { isDureDomainIdV1, isDureProviderConversationRefV1, isDureSlugV1 } from "./contracts/protocol-identity.mjs";
 import { boundedText, exactKeys, exactKeysWithOptional, record } from "./contracts/wire-validation.mjs";
 import { terminalIntegrationGuidance } from "./provider-runtime-integration.mjs";
+import { spawnUnavailableText } from "./spawn-credential-refusal.mjs";
 import { validProjectPath } from "./project-contract.mjs";
 import {
   reportedSpawnParent,
@@ -1553,22 +1554,8 @@ export function agentSpawnQueryExitCode(report) {
   return report.found ? 0 : 1;
 }
 
-/** What a refused account login means, for a provider that keeps an
- * account's login in the account's folder (the backend names no file). */
-const ACCOUNT_LOGIN_REFUSALS = {
-  provider_account_login_exposed: "The account's sign-in can be read by other users of this computer, so Dure " +
-    "won't start the provider with it. Sign the account in again with dure accounts add, or remove it with " +
-    "dure accounts remove.",
-  provider_account_login_untrusted: "The account's sign-in is not a private file of this user, so Dure won't " +
-    "start the provider with it. Remove the account with dure accounts remove and add it again.",
-};
-
 export function formatAgentSpawnQuery(report) {
-  if (report.kind === "dure.agent_spawn.error") {
-    const code = report.error.remoteCode ?? report.error.code;
-    const said = Object.hasOwn(ACCOUNT_LOGIN_REFUSALS, code) ? ACCOUNT_LOGIN_REFUSALS[code] : report.error.message;
-    return `Dure agent spawn unavailable: ${code}${said ? `\n${said}` : ""}`;
-  }
+  if (report.kind === "dure.agent_spawn.error") return spawnUnavailableText(report.error);
   if (!report.found) return "Agent spawn receipt not found.";
   const receipt = report.receipt;
   const launch = normalizedLaunch(receipt.plan);
