@@ -81,6 +81,7 @@ mod managed_provider_launch;
 mod mobile_pairing;
 mod native_title_bar;
 mod notification_click_qa;
+mod notification_withdrawal;
 mod provider_extension;
 mod provider_preflight;
 mod provider_wiring;
@@ -2371,6 +2372,7 @@ pub fn run() {
             desktop_notification::notification_status,
             desktop_notification::notification_request_authorization,
             desktop_notification::notification_dispatch,
+            notification_withdrawal::notification_withdraw,
             desktop_notification::notification_activation_take,
             desktop_notification::notification_open_settings,
             agent_notice::agent_notice_admit,

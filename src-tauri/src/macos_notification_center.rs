@@ -16,7 +16,9 @@ use block2::{DynBlock, RcBlock};
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2::{define_class, msg_send, MainThreadOnly};
-use objc2_foundation::{MainThreadMarker, NSBundle, NSError, NSObject, NSObjectProtocol, NSString};
+use objc2_foundation::{
+    MainThreadMarker, NSArray, NSBundle, NSError, NSObject, NSObjectProtocol, NSString,
+};
 use objc2_user_notifications::{
     UNMutableNotificationContent, UNNotification, UNNotificationPresentationOptions,
     UNNotificationRequest, UNNotificationResponse, UNNotificationSound,
@@ -396,7 +398,24 @@ pub fn dispatch(
         .addNotificationRequest_withCompletionHandler(&request, Some(&handler));
     receiver
         .recv_timeout(Duration::from_secs(2))
-        .map_err(|error| format!("notification dispatch timed out: {error}"))?
+        .map_err(|error| format!("notification dispatch timed out: {error}"))??;
+    // Delivered as this request: a withdrawal finds it by its event.
+    if let Some(event_id) = event_id {
+        crate::notification_withdrawal::remember_delivered(event_id, &identifier);
+    }
+    Ok(())
+}
+
+/// Takes these requests off the notification list, delivered or pending.
+pub fn withdraw(identifiers: &[String]) {
+    let identifiers: Vec<Retained<NSString>> = identifiers
+        .iter()
+        .map(|identifier| NSString::from_str(identifier))
+        .collect();
+    let identifiers = NSArray::from_retained_slice(&identifiers);
+    let center = UNUserNotificationCenter::currentNotificationCenter();
+    center.removeDeliveredNotificationsWithIdentifiers(&identifiers);
+    center.removePendingNotificationRequestsWithIdentifiers(&identifiers);
 }
 
 #[cfg(test)]

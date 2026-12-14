@@ -3,6 +3,7 @@ import {
 	type NotificationTarget,
 	notificationBackendFailure,
 	notificationDispatch,
+	notificationWithdraw,
 } from "@/lib/ipc/notifications";
 import { notificationSoundForDispatch } from "@/lib/settings/notifyPrefs";
 import { DEFAULT_NOTIFY_PREFS, type NotifyPrefs, useStore } from "@/store";
@@ -26,4 +27,15 @@ export function systemNotify(
 		options?.eventId,
 		options?.target,
 	).catch(notificationBackendFailure);
+}
+
+/** Takes notifications this app delivered back off the system's list, by
+ * their event ids. Where it cannot, or the native side fails, nothing
+ * changes. */
+export function systemWithdraw(eventIds: readonly string[]): Promise<void> {
+	if (eventIds.length === 0) return Promise.resolve();
+	return notificationWithdraw(eventIds).then(
+		() => {},
+		() => {},
+	);
 }
