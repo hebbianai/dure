@@ -73,6 +73,60 @@ describe("readAppStore", () => {
 		expect(phoneUpdateSource({ userAgent: IPHONE, installed: "0.1.12", storage })).toEqual({ page: APP_STORE_URL });
 	});
 
+	it("gives up on a read after ten seconds, silently, and waits an hour", async () => {
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+		try {
+			const storage = memoryStorage();
+			const hanging = vi.fn(
+				(_input: RequestInfo | URL, init?: RequestInit) =>
+					new Promise<Response>((_resolve, reject) =>
+						init?.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError"))),
+					),
+			);
+			const read = readAppStore({ fetch: hanging, storage, now: 0, userAgent: IPHONE });
+			await vi.advanceTimersByTimeAsync(10_000);
+			expect(await read).toBe(false);
+			expect(phoneUpdateSource({ userAgent: IPHONE, installed: "0.1.12", storage })).toEqual({ page: APP_STORE_URL });
+			await readAppStore({ fetch: hanging, storage, now: HOUR - 1, userAgent: IPHONE });
+			expect(hanging).toHaveBeenCalledTimes(1);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it.each([
+		["says it is larger than 64 KiB", () => new Response("{}", { headers: { "content-length": String(65 * 1024) } })],
+		[
+			"runs past 64 KiB",
+			() => Response.json({ results: [{ version: "0.1.13", description: "x".repeat(65 * 1024) }] }),
+		],
+	])("reads an answer that %s as a failed read", async (_name, answer) => {
+		const storage = memoryStorage();
+		expect(await readAppStore({ fetch: vi.fn(async () => answer()), storage, now: 0, userAgent: IPHONE })).toBe(false);
+		expect(phoneUpdateSource({ userAgent: IPHONE, installed: "0.1.12", storage })).toEqual({ page: APP_STORE_URL });
+	});
+
+	it("keeps only a short dotted version from an answer, and never its links", async () => {
+		const storage = memoryStorage();
+		const answer = (version: string) =>
+			vi.fn(async () =>
+				Response.json({ results: [{ version, trackViewUrl: "https://example.invalid/elsewhere" }] }),
+			);
+		await readAppStore({ fetch: answer("0.1.13"), storage, now: 0, userAgent: IPHONE });
+		expect(phoneUpdateSource({ userAgent: IPHONE, installed: "0.1.12", storage })).toEqual({
+			page: APP_STORE_URL,
+			newer: "0.1.13",
+		});
+		expect(storage.getItem("dure.appStore.v1")).not.toContain("example.invalid");
+		for (const [index, version] of ["12345.1", "1.2.3.4.5", "0.1.13 beta", "<b>1</b>"].entries()) {
+			const odd = memoryStorage();
+			await readAppStore({ fetch: answer(version), storage: odd, now: index, userAgent: IPHONE });
+			expect(phoneUpdateSource({ userAgent: IPHONE, installed: "0.0.1", storage: odd }), version).toEqual({
+				page: APP_STORE_URL,
+			});
+		}
+	});
+
 	it("never asks on Android, where Dure has no store listing", async () => {
 		const fetch = lookup("0.1.13");
 		expect(await readAppStore({ fetch, storage: memoryStorage(), now: 0, userAgent: ANDROID })).toBe(false);
@@ -127,12 +181,22 @@ describe("watchAppStore", () => {
 		document.dispatchEvent(new Event("visibilitychange"));
 		await vi.waitFor(() => expect(changed).toHaveBeenCalledTimes(2));
 
-		stop();
+		// The app comes to the front twice before an answer: one read.
 		now = 4 * DAY;
+		let answer: (response: Response) => void = () => {};
+		fetch.mockImplementation(() => new Promise<Response>((resolve) => { answer = resolve; }));
+		document.dispatchEvent(new Event("visibilitychange"));
+		document.dispatchEvent(new Event("visibilitychange"));
+		expect(fetch).toHaveBeenCalledTimes(3);
+		answer(Response.json({ results: [{ version: "0.1.14" }] }));
+		await new Promise((resolve) => setTimeout(resolve, 10));
+
+		stop();
+		now = 6 * DAY;
 		fetch.mockImplementation(async () => Response.json({ results: [{ version: "0.1.15" }] }));
 		document.dispatchEvent(new Event("visibilitychange"));
 		await new Promise((resolve) => setTimeout(resolve, 10));
-		expect(fetch).toHaveBeenCalledTimes(2);
+		expect(fetch).toHaveBeenCalledTimes(3);
 		expect(changed).toHaveBeenCalledTimes(2);
 	});
 });

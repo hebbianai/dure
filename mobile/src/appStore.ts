@@ -19,8 +19,15 @@ const LOOKUP_URL = "https://itunes.apple.com/lookup?bundleId=dev.hebbian.ide.mob
 const STORAGE_KEY = "dure.appStore.v1";
 const READ_EVERY_MS = 24 * 60 * 60 * 1000;
 const RETRY_AFTER_MS = 60 * 60 * 1000;
-/** A release version as the store and `package.json` write it. */
-const VERSION = /^\d+(\.\d+){0,3}$/;
+/** How long one read may take, answer included. */
+const READ_TIMEOUT_MS = 10_000;
+/** The most of an answer read. Apple's is about 8 KB; more is not an answer for Dure. */
+const ANSWER_LIMIT_BYTES = 64 * 1024;
+/**
+ * A release version as the store and `package.json` write it: up to four short
+ * numbers. Settings shows it, so nothing else from an answer can reach the screen.
+ */
+const VERSION = /^\d{1,4}(\.\d{1,4}){0,3}$/;
 
 /** What the last reads found: the version listed, and when it was read or last failed. */
 interface Listing {
@@ -107,10 +114,39 @@ interface StoreRead {
 	readonly userAgent?: string;
 }
 
+/** The answer's text, read no further than `limit` bytes; past that, a failure. */
+async function boundedText(response: Response, limit: number): Promise<string> {
+	if (Number(response.headers.get("content-length")) > limit) throw new Error("answer too large");
+	const reader = response.body?.getReader();
+	if (!reader) {
+		const text = await response.text();
+		if (new TextEncoder().encode(text).byteLength > limit) throw new Error("answer too large");
+		return text;
+	}
+	const chunks: Uint8Array[] = [];
+	let size = 0;
+	for (let part = await reader.read(); !part.done; part = await reader.read()) {
+		size += part.value.byteLength;
+		if (size > limit) {
+			await reader.cancel();
+			throw new Error("answer too large");
+		}
+		chunks.push(part.value);
+	}
+	const bytes = new Uint8Array(size);
+	let at = 0;
+	for (const chunk of chunks) {
+		bytes.set(chunk, at);
+		at += chunk.byteLength;
+	}
+	return new TextDecoder().decode(bytes);
+}
+
 /**
  * Reads the store's listing when it is due: a day after the last read, or an
- * hour after a failed one. Resolves whether the version it lists changed.
- * Never rejects.
+ * hour after a failed one. One read takes at most `READ_TIMEOUT_MS` and
+ * `ANSWER_LIMIT_BYTES`, and only its `version` is kept. Resolves whether the
+ * version it lists changed. Never rejects.
  */
 export async function readAppStore({
 	fetch = (input, init) => globalThis.fetch(input, init),
@@ -122,19 +158,25 @@ export async function readAppStore({
 	const last = load(storage);
 	if (now - (last.readAt ?? Number.NEGATIVE_INFINITY) < READ_EVERY_MS) return false;
 	if (now - (last.failedAt ?? Number.NEGATIVE_INFINITY) < RETRY_AFTER_MS) return false;
+	// A timer rather than `AbortSignal.timeout`, which iOS 15 lacks.
+	const abort = new AbortController();
+	const timer = setTimeout(() => abort.abort(), READ_TIMEOUT_MS);
 	try {
 		const response = await fetch(LOOKUP_URL, {
 			cache: "no-store",
 			credentials: "omit",
 			referrerPolicy: "no-referrer",
+			signal: abort.signal,
 		});
 		if (!response.ok) throw new Error(`lookup answered ${response.status}`);
-		const version = listedVersion(await response.json());
+		const version = listedVersion(JSON.parse(await boundedText(response, ANSWER_LIMIT_BYTES)));
 		save(storage, { ...(version ? { version } : {}), readAt: now });
 		return version !== last.version;
 	} catch {
 		save(storage, { ...last, failedAt: now });
 		return false;
+	} finally {
+		clearTimeout(timer);
 	}
 }
 
@@ -145,9 +187,13 @@ export async function readAppStore({
  */
 export function watchAppStore(changed: () => void, read: StoreRead = {}): () => void {
 	let stopped = false;
+	// One read at a time: the app can come to the front again before an answer.
+	let reading = false;
 	const check = () => {
-		if (document.visibilityState !== "visible") return;
+		if (reading || document.visibilityState !== "visible") return;
+		reading = true;
 		void readAppStore(read).then((moved) => {
+			reading = false;
 			if (moved && !stopped) changed();
 		});
 	};
