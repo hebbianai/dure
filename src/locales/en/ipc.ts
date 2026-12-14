@@ -21,6 +21,8 @@ export const ipcEnglishTranslations: Record<string, string> = {
 	"ipc.agentConversation.requestFailed": "The agent conversation request failed.",
 	"ipc.agentRuntime.invalidResponse": "The agent runtime response is invalid.",
 	"ipc.agentRuntime.requestFailed": "The agent runtime request failed.",
+	"ipc.agentNotices.invalidResponse": "The response with agents' messages is invalid.",
+	"ipc.agentNotices.requestFailed": "The request for agents' messages failed.",
 	"ipc.agentConversation.deliveryUnconfirmed": "Message delivery could not be confirmed. Check the conversation before sending again.",
 	"ipc.dureBackend.generationChanged": "The Dure backend generation has changed. Retry with the same request.",
 	"ipc.dureBackend.operationNotListed": "This version of Dure can't do this. Update Dure and try again.",
