@@ -17,6 +17,7 @@ use crate::dialer::{OpenDeadline, OpenFailure, splice_over_shared_connection};
 use crate::error::{ForwardRefusal, SshTransportError};
 use crate::halt::Halt;
 use crate::session::{AuthenticatedSession, SshExecConfig};
+use std::collections::BTreeSet;
 use std::fmt;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
@@ -77,7 +78,8 @@ pub type ForwardDial = Arc<dyn Fn() -> Result<SshExecConfig, ForwardFailure> + S
 /// A running forward. Dropping it closes its listeners and ends every
 /// connection it carries.
 pub struct LocalForward {
-    local_port: u16,
+    /// Released after the listeners close, when the fields drop.
+    port: HeldPort,
     last_failure: Arc<Mutex<Option<ForwardFailure>>>,
     stop: Arc<Halt>,
     thread: Option<JoinHandle<()>>,
@@ -89,7 +91,7 @@ impl LocalForward {
     /// and forwards each connection to `to` through the Host `dial`
     /// describes.
     pub fn open(dial: ForwardDial, to: ForwardTarget, preferred_port: u16) -> io::Result<Self> {
-        let (local_port, listeners) = choose_port(preferred_port, bind_loopback)?;
+        let (port, listeners) = choose_port(preferred_port, bind_loopback)?;
         let last_failure = Arc::new(Mutex::new(None));
         let stop = Arc::new(Halt::default());
         let thread = {
@@ -100,7 +102,7 @@ impl LocalForward {
                 .spawn(move || serve(listeners, dial, to, last_failure, stop))?
         };
         Ok(Self {
-            local_port,
+            port,
             last_failure,
             stop,
             thread: Some(thread),
@@ -109,7 +111,7 @@ impl LocalForward {
 
     #[must_use]
     pub fn local_port(&self) -> u16 {
-        self.local_port
+        self.port.0
     }
 
     /// Why the most recent connection did not reach the Host; cleared by
@@ -251,16 +253,30 @@ fn choose_port<T>(
 /// not tell: where the socket option the standard library sets lets a
 /// loopback listener in beside another program's listener on every address
 /// (macOS does), the bind succeeds and would take the port from it.
-fn bind_loopback(port: u16) -> io::Result<Option<(u16, Vec<TcpListener>)>> {
-    if port != 0 && answers(IpAddr::V4(Ipv4Addr::LOCALHOST), port) {
-        return Ok(None);
-    }
+///
+/// A port another forward of this process holds is taken without asking: the
+/// question would be a connection through that forward to its Host.
+fn bind_loopback(port: u16) -> io::Result<Option<(HeldPort, Vec<TcpListener>)>> {
+    let preferred = match port {
+        0 => None,
+        port => match HeldPort::claim(port) {
+            Some(held) if !answers(IpAddr::V4(Ipv4Addr::LOCALHOST), port) => Some(held),
+            _ => return Ok(None),
+        },
+    };
     let v4 = match TcpListener::bind((Ipv4Addr::LOCALHOST, port)) {
         Ok(listener) => listener,
         Err(error) if taken(&error) => return Ok(None),
         Err(error) => return Err(error),
     };
-    let port = v4.local_addr()?.port();
+    let Some(held) = preferred.or_else(|| {
+        v4.local_addr()
+            .ok()
+            .and_then(|bound| HeldPort::claim(bound.port()))
+    }) else {
+        return Ok(None);
+    };
+    let port = held.0;
     if answers(IpAddr::V6(Ipv6Addr::LOCALHOST), port) {
         return Ok(None);
     }
@@ -274,7 +290,36 @@ fn bind_loopback(port: u16) -> io::Result<Option<(u16, Vec<TcpListener>)>> {
     for listener in &listeners {
         listener.set_nonblocking(true)?;
     }
-    Ok(Some((port, listeners)))
+    Ok(Some((held, listeners)))
+}
+
+/// A loopback port one of this process's forwards holds, from choosing it
+/// until its listeners have closed.
+struct HeldPort(u16);
+
+/// Every port a [`HeldPort`] names.
+static HELD_PORTS: Mutex<BTreeSet<u16>> = Mutex::new(BTreeSet::new());
+
+impl HeldPort {
+    /// `None` when another forward holds `port` already.
+    fn claim(port: u16) -> Option<Self> {
+        let claimed = HELD_PORTS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(port);
+        // Made only once the lock is released: a refused claim must not drop
+        // a `HeldPort`, whose drop would release the other forward's port.
+        claimed.then(|| Self(port))
+    }
+}
+
+impl Drop for HeldPort {
+    fn drop(&mut self) {
+        HELD_PORTS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(&self.0);
+    }
 }
 
 fn answers(address: IpAddr, port: u16) -> bool {
@@ -463,9 +508,10 @@ mod tests {
     /// and a free one is kept.
     #[test]
     fn a_port_in_use_on_loopback_is_left_to_its_owner() {
-        let held = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        let in_use = held.local_addr().unwrap().port();
-        let (port, listeners) = choose_port(in_use, bind_loopback).unwrap();
+        let other_program = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let in_use = other_program.local_addr().unwrap().port();
+        let (held, listeners) = choose_port(in_use, bind_loopback).unwrap();
+        let port = held.0;
         assert_ne!(port, in_use);
         assert!(
             listeners
@@ -477,14 +523,33 @@ mod tests {
                 .iter()
                 .all(|listener| listener.local_addr().unwrap().ip().is_loopback())
         );
-        drop(listeners);
+        drop((held, listeners));
 
         let free = {
             let probe = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
             probe.local_addr().unwrap().port()
         };
-        let (port, _listeners) = choose_port(free, bind_loopback).unwrap();
-        assert_eq!(port, free);
+        let (held, _listeners) = choose_port(free, bind_loopback).unwrap();
+        assert_eq!(held.0, free);
+    }
+
+    /// A port another forward here holds is never asked whether it answers:
+    /// the question would reach that forward's Host.
+    #[test]
+    fn a_port_another_forward_holds_is_taken_without_a_connection() {
+        let (held, listeners) = choose_port(0, bind_loopback).unwrap();
+        let forwarded = held.0;
+        let (other, _other_listeners) = choose_port(forwarded, bind_loopback).unwrap();
+        assert_ne!(other.0, forwarded);
+        for listener in &listeners {
+            let stray = listener.accept();
+            assert!(
+                matches!(&stray, Err(error) if error.kind() == io::ErrorKind::WouldBlock),
+                "the held port was asked: {stray:?}"
+            );
+        }
+        drop((held, listeners));
+        assert!(HeldPort::claim(forwarded).is_some(), "closing releases it");
     }
 
     #[test]

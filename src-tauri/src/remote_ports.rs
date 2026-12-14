@@ -3,12 +3,16 @@
 //!
 //! `hmux_ssh_transport` lists the ports and runs each forward on the Host's
 //! shared SSH connection. This adapter keeps which forwards the app has open,
-//! at most one per Host and port, for as long as the app runs.
+//! at most one per Host and port, for as long as the app runs. A forward lasts
+//! only while its Host stays as it was: the app closes it when the Host is
+//! removed or now leads elsewhere (`remotePortForwardLifecycle.ts`).
 
 use crate::remote_hmux::build_config;
+use crate::ssh::known_hosts;
 use crate::ssh::target::SshTargetRequest;
 use hmux_ssh_transport::{
     list_listening_ports_over_ssh, ForwardFailure, ForwardTarget, ListeningPort, LocalForward,
+    SshEndpoint, SshExecConfig,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::btree_map::Entry;
@@ -28,9 +32,6 @@ pub(crate) struct RemotePortForwards {
 
 struct OpenForward {
     remote_address: IpAddr,
-    /// The Host as the app last described it; each dial reads it, so an
-    /// edited Host is reached as it is now.
-    target: Arc<Mutex<SshTargetRequest>>,
     forward: LocalForward,
 }
 
@@ -39,18 +40,6 @@ impl RemotePortForwards {
         self.open
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-    }
-
-    /// Every open forward of `host_id` dials the Host as `target` from now on.
-    fn describe(&self, target: &SshTargetRequest) {
-        for ((host_id, _), open) in self.lock().iter() {
-            if *host_id == target.host_id {
-                *open
-                    .target
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = target.clone();
-            }
-        }
     }
 
     fn views(&self, host_id: &str) -> Vec<RemotePortForwardView> {
@@ -159,11 +148,9 @@ pub(crate) struct RemotePortForwardCloseRequest {
 /// The TCP ports the Host user's own processes listen on.
 #[tauri::command]
 pub(crate) async fn remote_ports_list(
-    forwards: State<'_, RemotePortForwards>,
     request: SshTargetRequest,
 ) -> Result<RemotePortsReceipt, String> {
     request.validate()?;
-    forwards.describe(&request);
     let host_id = request.host_id.clone();
     let ports = tauri::async_runtime::spawn_blocking(move || {
         let config = build_config(&request)?;
@@ -208,22 +195,11 @@ pub(crate) async fn remote_port_forward_open(
     if remote_port == 0 {
         return Err("remote_port_forward_invalid: the port on the Host is 0".into());
     }
-    forwards.describe(&target);
     let key = (target.host_id.clone(), remote_port);
     if let Some(open) = forwards.lock().get(&key) {
         return Ok(RemotePortForwardView::of(&key.0, remote_port, open));
     }
-    let target = Arc::new(Mutex::new(target));
-    let dial = {
-        let target = Arc::clone(&target);
-        Arc::new(move || {
-            let target = target
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .clone();
-            build_config(&target).map_err(|error| failure_of(&error))
-        })
-    };
+    let dial = Arc::new(move || dial_config(&target).map_err(|error| failure_of(&error)));
     let to = ForwardTarget {
         host: remote_address.to_string(),
         port: remote_port,
@@ -236,7 +212,6 @@ pub(crate) async fn remote_port_forward_open(
             .map_err(|error| format!("remote_port_forward_unavailable: {error}"))?;
     let open = OpenForward {
         remote_address,
-        target,
         forward,
     };
     // Another open of the same port may have finished first: the one already
@@ -270,6 +245,24 @@ pub(crate) async fn remote_port_forward_close(
     tauri::async_runtime::spawn_blocking(move || drop(closed))
         .await
         .map_err(|error| format!("remote_port_forward_task_failed: {error}"))
+}
+
+/// The SSH configuration for one dial, with the keys trusted for the Host
+/// now: a key the person accepted again after a rebuild counts from the next
+/// connection on.
+fn dial_config(target: &SshTargetRequest) -> Result<SshExecConfig, String> {
+    let mut target = target.clone();
+    target.host_key_fingerprints = known_hosts::host_fingerprints(
+        &SshEndpoint {
+            host: target.host.clone(),
+            port: target.port,
+        },
+        &target.user,
+        &target.auth,
+        target.ssh_config_alias.as_deref(),
+        target.known_hosts_name.as_deref(),
+    )?;
+    build_config(&target)
 }
 
 /// `code: message`, the shape every remote command's error has.

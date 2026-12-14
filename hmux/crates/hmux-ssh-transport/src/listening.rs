@@ -149,7 +149,10 @@ pub fn parse_listening_ports(output: &str) -> Result<Vec<ListeningPort>, String>
                     owners.insert(inode, process);
                 }
             }
-            Section::Lsof => sockets.extend(lsof.read(line)),
+            Section::Lsof => {
+                let uid = uid.ok_or("the ports listing does not say whose ports they are")?;
+                sockets.extend(lsof.read(line, uid));
+            }
         }
     }
     if !ended {
@@ -255,17 +258,19 @@ fn process_name(raw: &str) -> String {
         .to_string()
 }
 
-/// `lsof -F pctn`: one field per line, a process (`p`, `c`) then its files
-/// (`f`, `t`, `n`).
+/// `lsof -F pcutn`: one field per line, a process (`p`, `c`, `u`) then its
+/// files (`f`, `t`, `n`).
 #[derive(Default)]
 struct LsofRecord {
     pid: Option<u32>,
     command: String,
+    uid: Option<u32>,
     family: Option<Family>,
 }
 
 impl LsofRecord {
-    fn read(&mut self, line: &str) -> Option<Socket> {
+    /// The socket a line completes, when its process belongs to `uid`.
+    fn read(&mut self, line: &str, uid: u32) -> Option<Socket> {
         let mut characters = line.chars();
         let tag = characters.next()?;
         let value = characters.as_str();
@@ -277,6 +282,7 @@ impl LsofRecord {
                 };
             }
             'c' => self.command = process_name(value),
+            'u' => self.uid = value.parse().ok(),
             'f' => self.family = None,
             't' => {
                 self.family = match value {
@@ -285,7 +291,7 @@ impl LsofRecord {
                     _ => None,
                 };
             }
-            'n' => return self.socket(value),
+            'n' if self.uid == Some(uid) => return self.socket(value),
             _ => {}
         }
         None
@@ -405,13 +411,14 @@ mod tests {
     }
 
     #[test]
-    fn macos_lsof_fields_are_read_per_process() {
+    fn macos_lsof_fields_are_read_per_process_and_kept_for_this_user() {
         let output = [
             "@dure ports 1",
             "@dure uid 501",
             "@dure lsof",
             "p1234",
             "cnode",
+            "u501",
             "f23",
             "tIPv4",
             "n*:3000",
@@ -423,9 +430,23 @@ mod tests {
             "n127.0.0.1:5173",
             "p5678",
             "cPython",
+            "u501",
             "f3",
             "tIPv6",
             "n[::1]:8000",
+            // Another user's server, should lsof print it, and a process
+            // whose user it did not say.
+            "p77",
+            "cnginx",
+            "u0",
+            "f6",
+            "tIPv4",
+            "n*:80",
+            "p78",
+            "cmystery",
+            "f6",
+            "tIPv4",
+            "n*:81",
             "@dure end",
         ]
         .join("\n");

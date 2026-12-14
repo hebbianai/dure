@@ -51,6 +51,7 @@ import { openSettingsPage } from "@/lib/settings/settingsBus";
 import { DesignModeLayer } from "@/components/design/DesignModeLayer";
 import { toggleDesignMode } from "@/lib/design/designModeRuntime";
 import { initializeSshCredentialLifecycle } from "@/lib/ssh/sshCredentialLifecycle";
+import { startRemotePortForwardLifecycle } from "@/lib/ssh/remotePortForwardLifecycle";
 import { preloadTerminalFont } from "@/lib/terminal/renderer/terminalFontPreload";
 import { useRootDarkClass } from "@/lib/theme/themePreference";
 import { startUpdateNoticeRuntime } from "@/lib/updates/updateRuntime";
@@ -272,6 +273,7 @@ export default function App() {
     });
   }, []);
   useEffect(() => startWindowSync(), []);
+  useEffect(() => startRemotePortForwardLifecycle(), []);
   useEffect(() => {
     let stop: (() => void) | undefined;
     let disposed = false;

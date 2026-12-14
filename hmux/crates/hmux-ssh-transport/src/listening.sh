@@ -4,7 +4,8 @@
 #
 # Linux: the LISTEN rows of /proc/net/tcp and tcp6 whose uid is this user's,
 # then which of this user's processes holds each socket. Elsewhere: lsof,
-# limited to this user's processes. A Host with neither prints no section.
+# limited to this user's processes, with each one's uid. A Host with neither
+# prints no section.
 echo "@dure ports 1"
 uid=$(id -u) || exit 1
 echo "@dure uid $uid"
@@ -37,6 +38,6 @@ if [ -r /proc/net/tcp ] && command -v awk >/dev/null 2>&1; then
 	fi
 elif command -v lsof >/dev/null 2>&1; then
 	echo "@dure lsof"
-	lsof -nP -a -u "$uid" -iTCP -sTCP:LISTEN -F pctn 2>/dev/null
+	lsof -nP -a -u "$uid" -iTCP -sTCP:LISTEN -F pcutn 2>/dev/null
 fi
 echo "@dure end"
