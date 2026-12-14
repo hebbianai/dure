@@ -32,10 +32,10 @@ import {
 import { cn } from "@/lib/utils";
 
 /** Settings → Backends: every configured SSH backend and how it stands
- * against this app (#1751). The title bar warns only about an outdated one;
- * this page also says which have an update, were replaced or can't be
- * reached. It updates one on an older release to this app's, and re-pins
- * one another generation replaced (#1932). */
+ * against this app (#1751). The title bar warns about a replaced or an
+ * outdated one; this page also says which have an update or can't be
+ * reached. It updates one on an older release to this app's, and pins one
+ * another generation replaced again (#1932). */
 export function BackendsPage() {
 	const backends = useBackendCompatibilityStore((state) => state.backends);
 	const appVersion = useBackendCompatibilityStore(

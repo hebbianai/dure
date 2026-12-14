@@ -1,6 +1,6 @@
 // The one rule for how a configured SSH backend stands against this app
-// (#1751). The title bar warns only about an outdated backend; Settings →
-// Backends shows every status.
+// (#1751). The title bar warns about a replaced or an outdated backend;
+// Settings → Backends shows every status.
 //
 // A backend is outdated when its profile lacks a capability this app can ask
 // a backend for, or a protocol this app speaks, or when it runs a release

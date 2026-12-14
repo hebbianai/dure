@@ -150,8 +150,8 @@ export function shownBackendAction(
 }
 
 /** The status a row shows: a backend an action just updated or pinned again
- * is being checked, whatever the last read of it said, until the watch reads
- * it anew. */
+ * is being checked while the row still shows that run, that is until the
+ * watch reads the backend anew or one watch pass has gone by. */
 export function shownBackendStatusKind(
 	status: BackendStatus,
 	run: BackendActionRun | undefined,

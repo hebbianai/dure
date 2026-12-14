@@ -369,7 +369,7 @@ describe("ended runs", () => {
 	const watchReads = (backends: BackendStatus[]) =>
 		useBackendCompatibilityStore.setState({ backends });
 
-	it("are forgotten once the backend stands otherwise, so replaced again offers Re-pin anew", async () => {
+	it("are forgotten once the backend stands otherwise, so replaced again offers Pin again anew", async () => {
 		watchReads([replaced]);
 		await startBackendAction(
 			replaced,
