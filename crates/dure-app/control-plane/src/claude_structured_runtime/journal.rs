@@ -321,6 +321,31 @@ impl ClaudeRuntimeLaunchJournalV1 {
         self.legacy_retain_retirement_fence = false;
     }
 
+    /// Whether this is the journal of exactly `binding`'s runtime, whose
+    /// relay was first created as `relay_session_id`.
+    fn is_runtime_of(&self, binding: &AgentInteractionBindingV1, relay_session_id: &str) -> bool {
+        matches!(self.schema_version, 1..=7)
+            && self.interaction_session_id == binding.interaction_session_id
+            && self.runtime_generation == binding.runtime.runtime_generation
+            && self.query_epoch == binding.runtime.provider_epoch
+            && self.relay_session_id == relay_session_id
+    }
+
+    /// The Session ID this journal gives the relay of exactly `binding`'s
+    /// runtime: the managed create it made effective, else the one it was
+    /// first created as. `None` for another runtime's journal.
+    pub(super) fn relay_session_of<'a>(
+        &'a self,
+        binding: &AgentInteractionBindingV1,
+        relay_session_id: &'a str,
+        create_idempotency_key: &'a str,
+    ) -> Option<&'a str> {
+        self.is_runtime_of(binding, relay_session_id).then(|| {
+            self.effective_managed_create_identity(relay_session_id, create_idempotency_key)
+                .0
+        })
+    }
+
     pub(super) fn matches(
         &self,
         binding: &AgentInteractionBindingV1,
@@ -343,14 +368,10 @@ impl ClaudeRuntimeLaunchJournalV1 {
                 }
                 _ => false,
             };
-        matches!(self.schema_version, 1..=7)
-            && self.interaction_session_id == binding.interaction_session_id
+        self.is_runtime_of(binding, relay_session_id)
             && self.binding_revision > 0
             && self.binding_revision <= binding.binding_revision
-            && self.runtime_generation == binding.runtime.runtime_generation
-            && self.query_epoch == binding.runtime.provider_epoch
             && self.relay_id == relay_id
-            && self.relay_session_id == relay_session_id
             && managed_identity_matches
             && self.relay_workspace_id == workspace_id
             && self.cwd == cwd

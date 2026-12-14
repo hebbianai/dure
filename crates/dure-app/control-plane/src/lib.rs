@@ -3129,7 +3129,7 @@ async fn run_authority_error(
     }
     if state
         .structured_runtimes
-        .hosted_binding(session)
+        .hosted_binding(&state.store, session)
         .await
         .is_some()
     {
