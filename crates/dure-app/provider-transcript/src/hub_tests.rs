@@ -56,14 +56,14 @@ fn an_entry_carries_its_words_as_written_and_its_images_by_reference() {
     assert_eq!(reply.role, ConversationRole::Agent);
     assert!(reply.images.is_empty());
 
-    let mut summary = ProviderTranscriptEntry::conversation_summary(
+    let summary = ProviderTranscriptEntry::conversation_summary(
         "Summary".into(),
         Some("2026-12-13T21:20:49.123Z".into()),
         Some(CompactionTrigger::Auto),
     );
     // An automatic compaction: a row of its own, and nothing an older phone
     // draws.
-    let automatic = conversation_entry(summary.clone());
+    let automatic = conversation_entry(summary);
     assert_eq!(
         (
             automatic.role,
@@ -82,6 +82,11 @@ fn an_entry_carries_its_words_as_written_and_its_images_by_reference() {
         })
     );
     // A typed one: the command once, as the text an older phone shows.
+    let mut summary = ProviderTranscriptEntry::conversation_summary(
+        "Summary".into(),
+        None,
+        Some(CompactionTrigger::Manual),
+    );
     assert!(take_command(&mut summary, "/compact"));
     let typed = conversation_entry(summary);
     assert_eq!(typed.text, "/compact");
