@@ -387,8 +387,9 @@ pnpm verify:push:mobile-web
 pnpm hub-protocol:verify
 pnpm hub-client:verify
 pnpm team-qa:verify
-pnpm verify:push:hmux-core
 pnpm app:verify
+pnpm verify:push:rust-linux   # without a Mac
+pnpm verify:push:hmux-core    # on a Mac with Apple silicon
 ```
 
 `verify:frontend` checks the dependency installation, architecture fitness,
@@ -409,7 +410,13 @@ and the CLI link. It also lints the Windows Hmux runtime for
 Windows SDK. `app:verify` checks the generated extension contracts and formats,
 tests and lints the `crates/dure-app` workspace and its provider driver.
 `verify:push:desktop` stages the Hmux runtime sidecar, then tests and lints the
-desktop crate in `src-tauri`. None of these commands proves a native app or live
+desktop crate in `src-tauri`. Both build the Ghostty core, so they need a Mac
+with Apple silicon. `verify:push:rust-linux` runs the part of them that needs
+no Mac, with the same script as the job `Rust lints on Linux`: it formats and
+lints the Hmux workspace without the Ghostty core, lints the desktop crate, and
+lints the Windows Hmux runtime and file writer when the `x86_64-pc-windows-msvc`
+target is installed. On Linux it needs the libraries that
+`pnpm app:linux:doctor` checks. None of these commands proves a native app or live
 provider workflow works. For Rust, terminal or process-lifecycle changes, also
 include the relevant crate checks and native smoke evidence. Runtime QA must use
 disposable HOME, DURE_HOME and a unique HMUX_DISCOVERY_ROOT through the existing
@@ -452,7 +459,8 @@ jobs and the macOS part of the shared-protocol job run on its queue entry, on
 the commit the queue then puts on `main`. Its page then shows the check
 `macOS checks run in the merge queue`. The job `Rust lints on Linux` runs their
 formatting check and lints without a Mac, except for code that only macOS builds
-and what links the Ghostty core. It also reports what only Linux sees: mark code
+and what links the Ghostty core; `pnpm verify:push:rust-linux` runs the same
+script in a checkout. It also reports what only Linux sees: mark code
 that only macOS uses with
 `#[cfg_attr(not(target_os = "macos"), allow(dead_code))]`, and an import for it
 with `#[cfg(target_os = "macos")]`. A pull request runs its macOS checks itself
@@ -477,7 +485,8 @@ nice -n 10 pnpm verify:push:hmux-core  # hmux
 ```
 
 Say in the pull request's text which of them passed, and on which commit.
-Without a Mac, say so; a maintainer then sets the label `ci: macos`.
+Without a Mac, run `pnpm verify:push:rust-linux` on Linux instead and say so; a
+maintainer then sets the label `ci: macos`.
 
 The required `Public repository checks` result runs for every pull request, merge
 queue entry, push and manual dispatch. It requires successful classification and documentation

@@ -777,44 +777,100 @@ describe("public CI workflow wiring", () => {
     }
   });
 
+  const LINUX_LINTS = "sh scripts/ci-rust-linux-lints.sh";
+  const { bundle } = JSON.parse(readFileSync(resolve(repositoryRoot, "src-tauri/tauri.conf.json"), "utf8"));
+  const STAND_INS = ["dist/index.html", ...bundle.externalBin.map((binary) => `src-tauri/${binary}-x86_64-unknown-linux-gnu`)];
+
+  // Runs the Linux lint script in a fixture whose cargo and rustc only record
+  // what they were asked, and whose cargo checks the stand-ins are in place.
+  function runLinuxLints({ windowsTarget = true, existing = {}, failOn = "" } = {}) {
+    const { cwd } = repositoryFixture();
+    const bin = join(cwd, ".stub-bin");
+    const log = join(cwd, "commands.log");
+    const windowsLibdir = join(cwd, "windows-libdir");
+    mkdirSync(bin);
+    if (windowsTarget) mkdirSync(windowsLibdir);
+    mkdirSync(join(cwd, "src-tauri"));
+    writeFileSync(
+      join(cwd, "src-tauri/tauri.conf.json"),
+      readFileSync(resolve(repositoryRoot, "src-tauri/tauri.conf.json")),
+    );
+    for (const [path, content] of Object.entries(existing)) {
+      mkdirSync(dirname(join(cwd, path)), { recursive: true });
+      writeFileSync(join(cwd, path), content);
+    }
+    writeFileSync(
+      join(bin, "rustc"),
+      `#!/bin/sh\ncase "$1" in\n-vV) echo "host: x86_64-unknown-linux-gnu" ;;\n--print) echo "${windowsLibdir}" ;;\nesac\n`,
+      { mode: 0o755 },
+    );
+    const standInChecks = STAND_INS.map((path) => `[ -e ${path} ] || echo "missing ${path}" >>"${log}"`).join("\n");
+    writeFileSync(
+      join(bin, "cargo"),
+      `#!/bin/sh\necho "cargo $*" >>"${log}"\n${standInChecks}\n${failOn ? `case "$*" in *"${failOn}"*) exit 3 ;; esac\n` : ""}`,
+      { mode: 0o755 },
+    );
+    const run = spawnSync("sh", [resolve(repositoryRoot, "scripts/ci-rust-linux-lints.sh")], {
+      cwd,
+      encoding: "utf8",
+      env: { ...process.env, PATH: `${bin}${posix.delimiter}${process.env.PATH}` },
+    });
+    const commands = existsSync(log) ? readFileSync(log, "utf8").split("\n").filter(Boolean) : [];
+    return { cwd, run, commands };
+  }
+
   it("lints on Linux what the Hmux and desktop checks build, without a step that needs a Mac", () => {
     const job = workflow.jobs["linux-lints"];
     expect(job["runs-on"]).toBe("ubuntu-24.04");
     expect([job.needs].flat()).toEqual(["plan"]);
     const commands = job.steps.map((step) => step.run ?? "").join("\n");
     expect(commands).not.toMatch(/ghostty|pnpm/);
-    // The same workspaces as those two jobs' lints, and the lockfiles they use.
-    const manifests = (text) =>
-      [...new Set([...text.matchAll(/cargo clippy --locked --manifest-path (\S+)/g)].map((match) => match[1]))].sort();
-    const gates = ["hmux:clippy", "verify:push:desktop", "desktop:windows"].map((name) => packageScripts[name]).join("\n");
-    expect(manifests(commands)).toEqual(["hmux/Cargo.toml", "src-tauri/Cargo.toml"]);
-    expect(packageScripts["verify:push:desktop"]).toContain("pnpm desktop:windows");
-    expect(manifests(commands)).toEqual(manifests(gates));
+    // The job and a contributor's checkout run one script.
+    expect(job.steps.map((step) => step.run).filter((run) => run?.includes("cargo") || run === LINUX_LINTS)).toEqual([
+      LINUX_LINTS,
+    ]);
+    expect(packageScripts["verify:push:rust-linux"]).toBe(LINUX_LINTS);
     expect(LINUX_LINTED_JOBS).toEqual(["runHmuxChecks", "runDesktopChecks"]);
-    // The commands of the gates themselves, except the one that builds the Ghostty
-    // core.
-    const here = commands.split("\n").filter((line) => line.startsWith("cargo "));
+    // The commands of the Hmux and desktop gates, except the one that builds the
+    // Ghostty core.
     const gate = ["hmux:fmt", "hmux:clippy", "hmux:windows", "desktop:windows"].flatMap((name) => packageScripts[name].split(" && "));
     const ghostty = gate.filter((command) => command.includes("--features terminal-state-stream"));
     expect(ghostty).toHaveLength(1);
+    expect(packageScripts["verify:push:desktop"]).toContain("pnpm desktop:windows");
     const desktop = packageScripts["verify:push:desktop"].split(" && ").find((command) => command.startsWith("cargo clippy"));
-    expect(here).toEqual([...gate.filter((command) => !ghostty.includes(command)), desktop]);
+    const { run, commands: ran } = runLinuxLints();
+    expect(run.status, run.stderr).toBe(0);
+    expect(ran).toEqual([...gate.filter((command) => !ghostty.includes(command)), desktop]);
     const cache = job.steps.find((step) => step.uses?.startsWith("Swatinem/rust-cache@"));
     expect(cache.with.workspaces.trim().split("\n")).toEqual(["hmux -> target", "src-tauri -> target"]);
     expect(cache.with["save-if"]).toBe("${{ github.ref == 'refs/heads/main' }}");
   });
 
-  it("stands in for the programs and the page that tauri-build looks for on Linux", () => {
-    const step = workflow.jobs["linux-lints"].steps.find(({ name }) => name === "Stand in for the staged resources");
-    const { bundle } = JSON.parse(readFileSync(resolve(repositoryRoot, "src-tauri/tauri.conf.json"), "utf8"));
-    const cwd = repositoryFixture().cwd;
-    mkdirSync(join(cwd, "src-tauri/binaries"), { recursive: true });
-    const run = spawnSync("bash", ["-euo", "pipefail", "-c", step.run], { cwd, encoding: "utf8" });
+  it("stands in for what tauri-build looks for, and leaves the checkout as it found it", () => {
+    const { cwd, run, commands } = runLinuxLints({ existing: { "dist/index.html": "<main>built</main>\n" } });
     expect(run.status, run.stderr).toBe(0);
-    for (const binary of bundle.externalBin) {
-      expect(existsSync(join(cwd, `src-tauri/${binary}-x86_64-unknown-linux-gnu`)), binary).toBe(true);
-    }
-    expect(existsSync(join(cwd, "dist/index.html"))).toBe(true);
+    expect(commands.filter((line) => line.startsWith("missing "))).toEqual([]);
+    for (const path of STAND_INS.slice(1)) expect(existsSync(join(cwd, path)), path).toBe(false);
+    expect(readFileSync(join(cwd, "dist/index.html"), "utf8")).toBe("<main>built</main>\n");
+
+    // A failed lint stops the script with cargo's status and still removes them.
+    const failed = runLinuxLints({ failOn: "--workspace" });
+    expect(failed.run.status).toBe(3);
+    expect(failed.commands.at(-1)).toContain("--workspace");
+    for (const path of STAND_INS) expect(existsSync(join(failed.cwd, path)), path).toBe(false);
+  });
+
+  it("skips the Windows lints with a note only where the Windows target is missing", () => {
+    const { run, commands } = runLinuxLints({ windowsTarget: false });
+    expect(run.status, run.stderr).toBe(0);
+    expect(commands.filter((line) => line.includes("--target"))).toEqual([]);
+    expect(commands.at(-1)).toContain("--package dure");
+    expect(run.stdout).toContain(
+      "Skipped the Windows lints: the x86_64-pc-windows-msvc target is not installed (rustup target add x86_64-pc-windows-msvc).",
+    );
+    // rustup installs every target the toolchain file lists, so CI never skips them.
+    const { toolchain } = parseToml(readFileSync(resolve(repositoryRoot, "rust-toolchain.toml"), "utf8"));
+    expect(toolchain.targets).toContain("x86_64-pc-windows-msvc");
   });
 
   it("says on the pull request's page where its macOS checks run", () => {
