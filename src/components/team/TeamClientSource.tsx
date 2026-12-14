@@ -87,8 +87,8 @@ export function TeamClientSource({
 		return choice?.organization ?? view.shown;
 	});
 	const actions = useMemo(
-		() => (store ? channelsActions(store) : undefined),
-		[store],
+		() => (store ? channelsActions(store, client) : undefined),
+		[store, client],
 	);
 	const snapshot = useMemo(
 		() => channelsSnapshot(state, organization),

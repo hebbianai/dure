@@ -6,11 +6,11 @@ use super::super::client::quit;
 use super::super::keys::KeysError;
 use super::super::keystore::KeystoreError;
 use super::super::record::RecordError;
+use super::super::switch::Switched;
 use super::super::test_host::{
     client, exactly, opens, page, refused, revoked, unreachable, Organization, TestHost, OWNER,
     THEO,
 };
-use super::super::switch::Switched;
 use super::super::watch::Waited;
 use super::*;
 use std::sync::{Arc, Mutex};
@@ -476,7 +476,7 @@ fn only_the_channels_windows_reach_the_team_commands() {
     let build = include_str!("../../build.rs");
     let listed: String = build.split_whitespace().collect();
     assert!(listed.contains(
-        r#".commands(&["workspaces","query","command","unsent","try_all_again","try_again","reset_memory","take_down","people","told","watch","watch_stop","hello","invite","invites","cancel_invite","waiting","admit","refuse","read_link","join","joins","confirm_match","cancel_join","dismiss_join","remove_member","leave",])"#
+        r#".commands(&["workspaces","query","command","unsent","try_all_again","try_again","reset_memory","take_down","people","told","watch","watch_stop","hello","invite","invites","cancel_invite","waiting","admit","refuse","read_link","join","joins","confirm_match","cancel_join","dismiss_join","remove_member","leave","sign_again",])"#
     ));
 
     let team: serde_json::Value =
@@ -1549,6 +1549,8 @@ fn a_window_is_told_which_conversations_the_host_lists_otherwise() {
             next: None,
             dropped: 0,
             conflicting: conflicting.into_iter().map(Into::into).collect(),
+            unchecked: Vec::new(),
+            unasked: 0,
         })
         .unwrap()
     };

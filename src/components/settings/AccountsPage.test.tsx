@@ -67,6 +67,7 @@ import { availableProviders } from "@/lib/agents/agentInstalls";
 import { preflightAccountProfileCreation } from "@/lib/agents/accountProfilePreflight";
 import { accountProviders, providerLoginCmd } from "@/lib/agents/providers";
 import { t } from "@/lib/i18n";
+import { momentLabel } from "@/lib/ui/moment";
 import { type AccountLoginIdentity, accountLoginIdentity, createAccountDir } from "@/lib/ipc";
 import { useStore } from "@/store";
 import { type AccountProfile, PROVIDERS, type Provider } from "@/types";
@@ -260,7 +261,7 @@ describe("AccountsPage", () => {
 		const scope = within(codexSection as HTMLElement);
 		expect(scope.getByText("7%")).toBeTruthy();
 		expect(scope.getByText("18%")).toBeTruthy();
-		expect(scope.getByText(/3일 후 리셋|resets in 3d/i)).toBeTruthy();
+		expect(scope.getByText(/3일 후 재설정|resets in 3d/i)).toBeTruthy();
 	});
 
 	it("says which account no agent has run on through Dure yet", () => {
@@ -339,6 +340,64 @@ describe("AccountsPage", () => {
 		expect(separate[0]?.textContent).toContain("Fable 5.1");
 		expect(separate[0]?.textContent).toContain("100%");
 		expect(within(claudeSection as HTMLElement).getByText("31%")).toBeTruthy();
+	});
+
+	it("says when an expired login's windows reset and since when its usage was not checked", async () => {
+		const nowSec = Math.floor(Date.now() / 1000);
+		const capturedAt = nowSec - 5 * 86_400;
+		const resetAt = nowSec - 7_200;
+		useStore.setState({
+			accounts: [
+				{
+					id: "acc-idle",
+					provider: "claude",
+					name: "idle",
+					dir: "/Users/test/.dure/accounts/claude-idle",
+				},
+			],
+			activeAccounts: {},
+		});
+		useRecentUsageMock.mockReturnValue({
+			u5: {
+				claude: emptyUsage(),
+				codex: emptyUsage(),
+				claudeAccounts: [],
+				codexAccounts: [],
+				claudeAccountSnapshots: [
+					{
+						credentialId: "acc-idle",
+						capturedAt,
+						attemptedAt: nowSec - 60,
+						error: "claude_usage_login_expired",
+						windows: [
+							{ id: "seven_day", kind: "weekly", model: null, usedPercent: 64, resetsAt: resetAt },
+							{ id: "seven_day_fable_5_1", kind: "modelWeekly", model: "Fable 5.1", usedPercent: 100, resetsAt: resetAt },
+						],
+					},
+				],
+			},
+			u24: null,
+			collector: null,
+			setCollector: vi.fn(),
+		});
+
+		render(<AccountsPage onClose={() => {}} />);
+		const at = (sec: number) => momentLabel(sec * 1000, Date.now());
+		const row = screen.getByText("idle").closest('[role="radio"]') as HTMLElement;
+		// The weekly windows reset together, so one line says when.
+		expect(
+			row.querySelector('[data-slot="account-usage-summary"]')?.textContent,
+		).toBe(t("usage.reset.weeklyLimitsAt", { time: at(resetAt) }));
+		expect(row.querySelector('[data-slot="account-usage-separate-limit"]')).toBeNull();
+		expect(row.textContent).not.toContain("%");
+		expect(row.textContent).not.toContain(t("usage.status.noneObserved"));
+		expect(
+			(await within(row).findByText(
+				t("usage.account.notCheckedSince", { time: at(capturedAt) }),
+			)).dataset.slot,
+		).toBe("account-usage-note");
+		// What renews it is said once, as the note's tooltip.
+		expect(row.textContent).not.toContain(t("usage.account.notCheckedHint"));
 	});
 
 	it("계정 추가를 누르면 이름 입력이 같은 섹션에서 열린다", () => {

@@ -11,6 +11,11 @@
 # DURE_QA_TEAM_LINK=1 and DURE_TEAM_QA_KEYS=1, so their keys are files in the
 # run's roots and no system prompt is asked.
 #
+# With DURE_QA_ALERTS=1 it also checks Zoe's team chat alerts after the chat
+# (#1631, scripts/qa/lib/team-two-app-alerts.mjs): her app's Notify calls are
+# logged on its session bus and drawn by dunst, which also needs
+# dbus-monitor, dunst, xdotool and ImageMagick's import.
+#
 # Runs on Linux with Xvfb, openbox, dbus-run-session, WebKitWebDriver and
 # tauri-driver on PATH (scripts/qa/lib/team-two-app-driver.mjs drives both
 # windows over WebDriver):
@@ -25,7 +30,9 @@ if [ "$(uname -s)" != Linux ]; then
   echo "the two-app team QA runs on Linux only" >&2
   exit 2
 fi
-for tool in tauri-driver WebKitWebDriver xvfb-run openbox dbus-run-session node; do
+tools="tauri-driver WebKitWebDriver xvfb-run openbox dbus-run-session node"
+[ "${DURE_QA_ALERTS:-}" = 1 ] && tools="$tools dbus-monitor dunst xdotool import"
+for tool in $tools; do
   command -v "$tool" >/dev/null 2>&1 || { echo "missing $tool" >&2; exit 2; }
 done
 [ -x "$app_tree/bin/dure-desktop" ] || { echo "no app at $app_tree/bin/dure-desktop" >&2; exit 2; }

@@ -13,7 +13,7 @@ vi.mock("@/store", () => ({
 	},
 }));
 
-import { systemNotify } from "./notify";
+import { systemNotify, systemWithdraw } from "./notify";
 
 describe("systemNotify", () => {
 	beforeEach(() => {
@@ -101,5 +101,26 @@ describe("systemNotify", () => {
 			eventId: "hmux:session:epoch:turn:9",
 			target: { kind: "pane", desktopId: "desktop-b", panelId: "agent:codex" },
 		});
+	});
+});
+
+describe("systemWithdraw", () => {
+	beforeEach(() => {
+		invoke.mockReset();
+	});
+
+	it("asks the native side to take the notifications back by their event ids", async () => {
+		invoke.mockResolvedValue({ supported: true, withdrawn: 1 });
+		await systemWithdraw(['team:["studio","dm-ray",1]']);
+		expect(invoke).toHaveBeenCalledWith("notification_withdraw", {
+			eventIds: ['team:["studio","dm-ray",1]'],
+		});
+	});
+
+	it("asks nothing for no ids, and a failure changes nothing", async () => {
+		await systemWithdraw([]);
+		expect(invoke).not.toHaveBeenCalled();
+		invoke.mockRejectedValue(new Error("no native side"));
+		await expect(systemWithdraw(["team:x"])).resolves.toBeUndefined();
 	});
 });

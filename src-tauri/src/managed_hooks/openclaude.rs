@@ -1,10 +1,12 @@
+//! OpenClaude's managed integration as the app publishes it into its
+//! channel: dure-app renders the files (`managed_hook_integration_v1`) and
+//! `integrations::publish_managed_hook` writes them. These tests run them.
+
 use super::write_owner_only_file;
 use crate::shell_words;
-use dure_app::ProviderRuntimeIntegrationV1;
-use serde_json::{json, Map, Value};
+use serde_json::Value;
 use std::path::Path;
 
-const HOOK: &str = include_str!("../../resources/managed-openclaude-hook.mjs");
 const RUNTIME_PLACEHOLDER: &str = "\"__DURE_HMUX_RUNTIME_EXECUTABLE__\"";
 const HOOK_FILE: &str = "managed-openclaude-hook.mjs";
 const SETTINGS_FILE: &str = "managed-openclaude-settings.json";
@@ -22,56 +24,11 @@ const EVENTS: &[&str] = &[
     "SessionEnd",
 ];
 
-/// OpenClaude reads hooks from an extra `--settings` file and merges them with
-/// the person's own settings, so each launch gets the channel's reporter
-/// without any provider configuration being rewritten.
-pub(super) fn publish(
+fn publish(
     control_dir: &Path,
     runtime: &Path,
-) -> std::io::Result<ProviderRuntimeIntegrationV1> {
-    if !runtime.is_absolute() {
-        return Err(std::io::Error::other(
-            "managed OpenClaude runtime must be absolute",
-        ));
-    }
-    let hook = control_dir.join(HOOK_FILE);
-    let runtime = serde_json::to_string(runtime).map_err(std::io::Error::other)?;
-    let contents = HOOK.replacen(RUNTIME_PLACEHOLDER, &runtime, 1);
-    write_owner_only_file(control_dir, &hook, contents.as_bytes(), 0o600)?;
-    write_owner_only_file(
-        control_dir,
-        &control_dir.join("managed-hook-report.mjs"),
-        include_bytes!("../../resources/managed-hook-report.mjs"),
-        0o600,
-    )?;
-    let settings = control_dir.join(SETTINGS_FILE);
-    write_owner_only_file(control_dir, &settings, &settings_document(&hook)?, 0o600)?;
-    let launcher = control_dir.join(LAUNCHER_FILE);
-    let script = format!(
-        "#!/bin/sh\nset -eu\nprovider=$1\nshift\nexec \"$provider\" --settings {} \"$@\"\n",
-        shell_words::quote(&settings.to_string_lossy()),
-    );
-    write_owner_only_file(control_dir, &launcher, script.as_bytes(), 0o700)?;
-    Ok(ProviderRuntimeIntegrationV1::CommandWrapper {
-        path: launcher.to_string_lossy().into_owned(),
-    })
-}
-
-fn settings_document(hook: &Path) -> std::io::Result<Vec<u8>> {
-    let command = format!("node {}", shell_words::quote(&hook.to_string_lossy()));
-    let hooks: Map<String, Value> = EVENTS
-        .iter()
-        .map(|event| {
-            (
-                (*event).to_string(),
-                json!([{ "hooks": [{ "type": "command", "command": command, "timeout": 3 }] }]),
-            )
-        })
-        .collect();
-    let mut contents =
-        serde_json::to_vec_pretty(&json!({ "hooks": hooks })).map_err(std::io::Error::other)?;
-    contents.push(b'\n');
-    Ok(contents)
+) -> std::io::Result<dure_app::ProviderRuntimeIntegrationV1> {
+    super::integrations::publish_managed_hook(control_dir, runtime, "openclaude")
 }
 
 #[cfg(test)]

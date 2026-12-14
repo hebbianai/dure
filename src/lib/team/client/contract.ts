@@ -15,13 +15,17 @@ import type {
 	TeamListedConversation,
 	TeamLostChange,
 	TeamMessage,
+	TeamCannot,
 	TeamNamed,
 	TeamNotDelivered,
+	TeamOwnAgain,
+	TeamOwnChange,
 	TeamNotice,
 	TeamNotificationPref,
 	TeamPrincipal,
 	TeamRestored,
 	TeamRole,
+	TeamSignedAgain,
 	TeamReaction,
 } from "@/lib/team/teamModel";
 
@@ -166,6 +170,12 @@ export type TeamAnswer =
 			items: readonly Omit<TeamListedConversation, "granted" | "key">[];
 			next?: ConversationId;
 			checked?: TeamChecked;
+			/** Direct conversations the app has no ground for that hold
+			 * messages of which none verified: not among the items (D0 8.3). */
+			unchecked?: readonly ConversationId[];
+			/** Direct conversations without a ground the app did not read
+			 * this time: a later list read does. */
+			unasked?: number;
 	  }
 	| ({ answer: "messages" } & TeamMessagePage)
 	| { answer: "granted"; actions: readonly string[] }
@@ -457,11 +467,14 @@ export function readShown(value: unknown): TeamAnswer | TeamRefused {
 		case "conversations": {
 			if (!body) return UNREADABLE;
 			const checked = readChecked(body, each(body.conflicting, readConflicting));
+			const unchecked = each(body.unchecked, (id) => (text(id) ? id : undefined));
 			return {
 				answer: "conversations",
 				items: each(body.items, readListed),
 				...(text(body.next) ? { next: body.next } : {}),
 				...(checked ? { checked } : {}),
+				...(unchecked.length ? { unchecked } : {}),
+				...(count(body.unasked) && body.unasked > 0 ? { unasked: body.unasked } : {}),
 			};
 		}
 		case "messages": {
@@ -532,13 +545,22 @@ const LOST_ACTIONS = new Set(["remove", "invite"]);
 function readRestored(value: unknown): TeamRestored | undefined {
 	const doc = record(value);
 	if (!doc) return undefined;
+	const own = readOwn(doc.own);
 	const restored: TeamRestored = {
 		lost: each(doc.lost, readLost),
 		...(doc.cannotTell === true ? { cannotTell: true as const } : {}),
 		...(doc.sending === true ? { sending: true as const } : {}),
 		...(doc.setAsideRefused === true ? { setAsideRefused: true as const } : {}),
+		...(own ? { own } : {}),
+		...(doc.noOwnerLeft === true ? { noOwnerLeft: true as const } : {}),
 	};
-	const tells = restored.lost.length > 0 || restored.cannotTell || restored.sending || restored.setAsideRefused;
+	const tells =
+		restored.lost.length > 0 ||
+		restored.cannotTell ||
+		restored.sending ||
+		restored.setAsideRefused ||
+		restored.own ||
+		restored.noOwnerLeft;
 	return tells ? restored : undefined;
 }
 
@@ -560,6 +582,67 @@ function readLost(item: unknown): TeamLostChange | undefined {
 }
 
 const filled = (value: unknown): value is string => text(value) && value.length > 0;
+
+const CANNOT = new Set(["seenGone", "taken", "usedThere", "handleTaken", "ownerUnbound", "notAllowed", "unknownRole"]);
+const UNSIGNED = new Set(["unread", "notAnOwner", "nothing"]);
+
+/** What the person may sign again of their own changes; nothing this build
+ * doesn't read. A change it can't read is not listed. */
+function readOwn(value: unknown): TeamOwnAgain | undefined {
+	const doc = record(value);
+	switch (doc?.state) {
+		case "sign": {
+			const changes = each(doc.changes, readOwnChange);
+			const cannot = each(doc.cannot, (item): TeamCannot | undefined => {
+				const one = record(item);
+				const change = readOwnChange(one?.change, true);
+				return change && text(one?.why) && CANNOT.has(one.why)
+					? { change, why: one.why as TeamCannot["why"] }
+					: undefined;
+			});
+			return changes.length || cannot.length ? { state: "sign", changes, cannot } : undefined;
+		}
+		case "notAnOwner": {
+			const back = record(doc.back);
+			const owner = back?.by === "owner" ? readNamed(back.owner) : undefined;
+			return {
+				state: "notAnOwner",
+				...(owner ? { back: { by: "owner" as const, owner } } : back?.by === "newInvite" ? { back: { by: "newInvite" as const } } : {}),
+			};
+		}
+		case "unread":
+			return { state: "unread" };
+		default:
+			return undefined;
+	}
+}
+
+/** One of the person's own changes. `anyRole`: an admission to a role this
+ * build has no word for is kept, without its role, as one that can't be
+ * signed is shown (the lead's review of #1904). */
+function readOwnChange(value: unknown, anyRole = false): TeamOwnChange | undefined {
+	const doc = record(value);
+	const person = readNamed(doc?.person);
+	if (!doc || !person || (doc.kind !== "removal" && doc.kind !== "admission")) return undefined;
+	const role = text(doc.role) ? ROLES.get(doc.role) : undefined;
+	// An admission to sign says what it admits as.
+	if (doc.kind === "admission" && !role && !anyRole) return undefined;
+	return { kind: doc.kind, person, ...(role ? { role } : {}) };
+}
+
+/** What signing again came to: how many went, and whether the host's log
+ * moved meanwhile. */
+export function readSignedAgain(value: unknown): TeamSignedAgain {
+	const doc = record(value);
+	return {
+		signed: count(doc?.signed) ? doc.signed : 0,
+		...(doc?.moved === true ? { moved: true as const } : {}),
+		...(text(doc?.unsigned) && UNSIGNED.has(doc.unsigned)
+			? { unsigned: doc.unsigned as NonNullable<TeamSignedAgain["unsigned"]> }
+			: {}),
+		...(record(doc?.stopped) ? { stopped: readTeamError(doc?.stopped).refused } : {}),
+	};
+}
 
 function readNamed(value: unknown): TeamNamed | undefined {
 	const doc = record(value);

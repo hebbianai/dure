@@ -1328,8 +1328,9 @@ fn an_unpinned_host_key_is_refused() {
         .fingerprint(HashAlg::Sha256)
         .to_string();
 
-    let error = SshExecDialer::open(config_for(&fixture, &other))
-        .expect_err("an unpinned host key must not connect");
+    let mut naming = config_for(&fixture, &other);
+    naming.host_key = naming.host_key.naming_refused_keys();
+    let error = SshExecDialer::open(naming).expect_err("an unpinned host key must not connect");
 
     match &error {
         SshTransportError::HostKeyRejected {
@@ -1338,7 +1339,7 @@ fn an_unpinned_host_key_is_refused() {
             advice,
         } => {
             // Naming what was offered is what makes a rebuilt box actionable
-            // rather than mysterious.
+            // rather than mysterious, for a person's own device.
             assert_eq!(fingerprint, &fixture.host_fingerprint);
             assert_eq!(target, &format!("127.0.0.1:{}", fixture.port));
             // No OpenSSH enrolled this pin, so nothing on file says what to do.
@@ -1346,6 +1347,18 @@ fn an_unpinned_host_key_is_refused() {
         }
         other => panic!("expected a host key refusal, got {other}"),
     }
+    assert_eq!(error.code(), "hmux_ssh_host_key_rejected");
+
+    // Elsewhere, where nothing keeps a record of the key, the refusal leaves
+    // it out: one printed unrecorded could be passed off as a checked one.
+    let unnamed = start(Behaviour::Echo);
+    let error = SshExecDialer::open(config_for(&unnamed, &other))
+        .expect_err("an unpinned host key must not connect");
+    match &error {
+        SshTransportError::HostKeyRejected { fingerprint, .. } => assert_eq!(fingerprint, ""),
+        other => panic!("expected a host key refusal, got {other}"),
+    }
+    assert!(!error.to_string().contains("SHA256:"), "{error}");
     assert_eq!(error.code(), "hmux_ssh_host_key_rejected");
 }
 

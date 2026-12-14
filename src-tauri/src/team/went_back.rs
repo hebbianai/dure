@@ -11,10 +11,10 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
 use dure_team::host::{Answer, Command, Query, Refusal};
-use dure_team::id::{ClientId, KeystoreClass, OrgId, PrincipalId};
+use dure_team::id::{ClientId, KeystoreClass, OrgId, PrincipalId, RoleName};
 use dure_team::identity::{
-    DeviceCertificate, EntryHash, LogEntry, LogHead, Logs, Lost, Member, PersonRef, PublicKey,
-    Reader, Seen, WentBack,
+    Again, Cannot, Change, DeviceCertificate, EntryHash, LogEntry, LogHead, Logs, Lost, Member,
+    Membership, MembershipLog, PersonRef, PublicKey, Reader, Seen, WayBack, WentBack,
 };
 use sha2::{Digest, Sha256};
 
@@ -23,6 +23,7 @@ use super::kept_log::KeptLog;
 use super::keys::OrganizationKeys;
 use super::lock;
 use super::membership::{certifies, let_in};
+use super::presence::restorable;
 use super::record::Kept;
 
 /// The most entries one turn of sending gives the host. The next turn comes
@@ -50,6 +51,149 @@ pub struct Restored {
     /// The host keeps no more of what this app set aside beside its log: it
     /// limits how many each member gives it.
     pub set_aside_refused: bool,
+    /// What the app's person may sign again of their own changes the host
+    /// lost (PR 4 of #1402). For showing: the command works it out again.
+    pub own: Option<OwnAgain>,
+    /// Nobody this app counts as an owner is an owner on the host's log: the
+    /// workspace has to be made anew.
+    pub no_owner_left: bool,
+}
+
+/// What the app's person may sign again of their own changes, as the window
+/// shows it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum OwnAgain {
+    /// These, as they will be signed, removals first; and those that can't
+    /// be, with why.
+    Sign {
+        changes: Vec<OwnChange>,
+        cannot: Vec<(OwnChange, CannotWhy)>,
+    },
+    /// The person is no owner on the host's log. `back`: how they come back
+    /// as this app's log had them, unless they stand there so already.
+    NotAnOwner { back: Option<Back> },
+    /// Not everything beside the host's log was read: nothing can be signed
+    /// yet.
+    Unread,
+}
+
+/// One of the person's own changes the host lost.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct OwnChange {
+    pub kind: OwnKind,
+    pub person: Named,
+    /// The role an admission gives, as the log names it.
+    pub role: Option<RoleName>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum OwnKind {
+    Removal,
+    Admission,
+}
+
+/// Why one of the person's own changes can't be signed again.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CannotWhy {
+    /// This app saw that person go.
+    SeenGone,
+    /// Their id or key is someone else's there: they are invited anew.
+    Taken,
+    /// The host's log has them, but not as the person signed them.
+    UsedThere,
+    /// Their handle is someone else's there.
+    HandleTaken,
+    /// An owner's certificate for a device that can't confirm it's them.
+    OwnerUnbound,
+    /// The membership rules don't allow it there.
+    NotAllowed,
+    /// An admission to a role this build has no words for: nobody is asked
+    /// to sign it.
+    UnknownRole,
+}
+
+/// How someone comes back as this app's log had them.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Back {
+    /// The owner who signed their certificate signs it again.
+    SignedBy(Named),
+    /// Only a new invite brings them back.
+    NewInvite,
+}
+
+impl OwnAgain {
+    /// Nothing of the person's own to sign again or to tell of.
+    fn is_empty(&self) -> bool {
+        matches!(self, Self::Sign { changes, cannot } if changes.is_empty() && cannot.is_empty())
+    }
+
+    /// The core's answer, by the names the host's log, as this app reads it
+    /// (`followed`), has for each person, as the prompt names them. A change
+    /// that names nobody there is not shown, nor signed; an admission to a
+    /// role the prompt has no words for can't be signed.
+    fn of(again: &Again, followed: &MembershipLog) -> Self {
+        let own = |change: &Change| OwnChange::of(change, followed);
+        match again {
+            Again::Sign { changes, cannot } => {
+                let (signable, unknown): (Vec<_>, Vec<_>) = changes
+                    .iter()
+                    .filter_map(own)
+                    .partition(|change| change.role.as_ref().is_none_or(restorable));
+                Self::Sign {
+                    changes: signable,
+                    cannot: unknown
+                        .into_iter()
+                        .map(|change| (change, CannotWhy::UnknownRole))
+                        .chain(
+                            cannot.iter().filter_map(|(change, why)| {
+                                Some((own(change)?, CannotWhy::of(why)))
+                            }),
+                        )
+                        .collect(),
+                }
+            }
+            Again::NotAnOwner { back } => Self::NotAnOwner {
+                back: back.as_ref().map(|back| match back {
+                    WayBack::SignedBy(member) => Back::SignedBy(Named::of(member)),
+                    WayBack::NewInvite => Back::NewInvite,
+                }),
+            },
+            Again::Unread => Self::Unread,
+        }
+    }
+}
+
+impl OwnChange {
+    fn of(change: &Change, followed: &MembershipLog) -> Option<Self> {
+        match change {
+            Change::Removal { departed, .. } => Some(Self {
+                kind: OwnKind::Removal,
+                person: Named::of(&followed.person(&departed.principal)?.member),
+                role: None,
+            }),
+            Change::Member { member, .. } => Some(Self {
+                kind: OwnKind::Admission,
+                person: Named::of(member),
+                role: Some(member.role.clone()),
+            }),
+            Change::Leave { .. } | Change::Unknown => None,
+        }
+    }
+}
+
+impl CannotWhy {
+    fn of(cannot: &Cannot) -> Self {
+        match cannot {
+            Cannot::SeenGone => Self::SeenGone,
+            Cannot::Taken => Self::Taken,
+            Cannot::UsedThere => Self::UsedThere,
+            Cannot::HandleTaken => Self::HandleTaken,
+            Cannot::OwnerUnbound => Self::OwnerUnbound,
+            Cannot::NoAuthority(_) => Self::NotAllowed,
+        }
+    }
 }
 
 /// One change the host lost.
@@ -239,6 +383,9 @@ impl Compared<'_> {
             WentBack::Parted(parted) => Decided::Parted {
                 restored: Restored {
                     lost: parted.lost.iter().map(row).collect(),
+                    own: Some(OwnAgain::of(&parted.again, &parted.followed))
+                        .filter(|own| !own.is_empty()),
+                    no_owner_left: !parted.owners_left,
                     ..Restored::default()
                 },
                 set_aside: parted
@@ -254,14 +401,14 @@ impl Compared<'_> {
 
 /// The certificates of the devices this app kept, each only for the person
 /// whose key signed it.
-struct Devices<'a> {
+pub(super) struct Devices<'a> {
     organization: &'a OrgId,
     keys: &'a OrganizationKeys,
     by_principal: HashMap<&'a PrincipalId, Vec<&'a DeviceCertificate>>,
 }
 
 impl<'a> Devices<'a> {
-    fn of(
+    pub(super) fn of(
         organization: &'a OrgId,
         keys: &'a OrganizationKeys,
         devices: &'a [DeviceCertificate],
@@ -281,7 +428,7 @@ impl<'a> Devices<'a> {
     }
 
     /// The certificate of a device of whom `member` is, if this app kept one.
-    fn of_member(&self, member: &Member) -> Option<&'a DeviceCertificate> {
+    pub(super) fn of_member(&self, member: &Member) -> Option<&'a DeviceCertificate> {
         let person = (member.principal.clone(), member.person_key);
         self.by_principal
             .get(&member.principal)?
@@ -306,7 +453,7 @@ impl<'a> Devices<'a> {
 
     /// Whether `member` has a device that may attest with presence: one in
     /// a keystore bound to the system (4.7 rule 2). No certificate, no.
-    fn attests(&self, member: &Member) -> bool {
+    pub(super) fn attests(&self, member: &Member) -> bool {
         self.of_member(member).is_some_and(|device| {
             device.statement.keystore_class.as_str() == KeystoreClass::OS_BOUND
         })
@@ -556,7 +703,7 @@ fn give_id(kind: &str, entry: &LogEntry) -> ClientId {
 }
 
 /// The host's refusal in `failed`, read as one.
-fn refusal(failed: &Failed) -> Option<Refusal> {
+pub(super) fn refusal(failed: &Failed) -> Option<Refusal> {
     match &failed.error {
         ClientError::Refused(document) => serde_json::from_value(document.clone()).ok(),
         _ => None,

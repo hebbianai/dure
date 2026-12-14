@@ -88,15 +88,23 @@ function Metric({ label, value, mutedValue }: UsageMetricRow) {
 }
 
 function Limit({ provider, limit }: { provider: Provider; limit: UsageLimitRow }) {
+	const dataSlot =
+		limit.kind === "model" ? `${provider}-model-limit` : "usage-popover-limit";
+	// A window that reset with no reading since is one line, its reset where
+	// the share would be, and no bar: an empty one would read as 0%.
+	if (limit.pct == null) {
+		return (
+			<div
+				data-slot={dataSlot}
+				className="grid h-7 grid-cols-[minmax(0,1fr)_auto] items-center gap-2 px-2 text-meta"
+			>
+				<span className="min-w-0 truncate">{limit.label}</span>
+				<span className="truncate text-muted-foreground">{limit.reset}</span>
+			</div>
+		);
+	}
 	return (
-		<div
-			data-slot={
-				limit.kind === "model"
-					? `${provider}-model-limit`
-					: "usage-popover-limit"
-			}
-			className="h-usage-popover-limit"
-		>
+		<div data-slot={dataSlot} className="h-usage-popover-limit">
 			<div className="grid h-7 grid-cols-[minmax(0,1fr)_auto_2rem] items-center gap-2 px-2 text-meta">
 				<span className="min-w-0 truncate">{limit.label}</span>
 				<span className="truncate text-muted-foreground">{limit.reset}</span>

@@ -20,7 +20,9 @@ pub use platform::{
     replace_file, sync_directory, validate_directory,
 };
 #[cfg(windows)]
-pub use windows::{WindowsFileFacts, directory_identity, file_facts};
+pub use windows::{
+    PathOwner, PathOwnerFacts, WindowsFileFacts, directory_identity, file_facts, path_owner,
+};
 
 use std::fs::{self, File};
 use std::path::Path;

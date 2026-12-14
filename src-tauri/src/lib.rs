@@ -81,6 +81,7 @@ mod managed_provider_launch;
 mod mobile_pairing;
 mod native_title_bar;
 mod notification_click_qa;
+mod notification_withdrawal;
 mod provider_extension;
 mod provider_preflight;
 mod provider_wiring;
@@ -194,6 +195,8 @@ const APP_FEATURES: &[&str] = &[
     "ssh.host-refusal-v1",
     // Whether a Host's key is trusted, and what its server shows (#1787).
     "ssh.host-trust-v1",
+    // A fingerprint given on the command line trusts a first key (#1787).
+    "ssh.host-given-key-v1",
     "git.remote-checkout-helper-v1",
     "git.existing-worktree-v1",
 ];
@@ -1798,6 +1801,7 @@ mod tests {
         assert!(caps.features.contains(&"ssh.config-alias-route-v1"));
         assert!(caps.features.contains(&"ssh.host-refusal-v1"));
         assert!(caps.features.contains(&"ssh.host-trust-v1"));
+        assert!(caps.features.contains(&"ssh.host-given-key-v1"));
     }
 
     #[test]
@@ -2022,6 +2026,12 @@ pub fn run() {
     // Room for the phone hub's links beside everything else this app opens.
     // macOS starts an app with 256, which the hub alone can use up.
     dure_phone_hub::open_files::raise_at_startup();
+    // A key a remote Hmux connection refused is kept before the refusal prints
+    // it, as libssh2's are, so it never stands for one a person gave.
+    hmux_ssh_transport::report_rejected_keys_to(ssh::accepted::keep_rejected_key);
+    // Before a window can register a Host: the SSH Hosts an earlier release
+    // left start seen, so no fingerprint it printed is taken.
+    ssh::accepted::make_record_at_start();
     // A retained backup copy must not claim the channel or republish shared
     // integration files from its own bundle; the installed app owns them.
     #[cfg(target_os = "macos")]
@@ -2324,6 +2334,7 @@ pub fn run() {
             ssh::refusal::ssh_host_refusal,
             ssh::trust::ssh_host_trusted_keys,
             ssh::trust::ssh_host_key_check,
+            ssh::trust::ssh_host_key_given,
             git_status,
             git_availability::git_availability,
             git_repository::local_repository_status,
@@ -2331,6 +2342,7 @@ pub fn run() {
             git_exec_bounded,
             dure_cli_install::dure_cli_install_status,
             dure_cli_install::install_dure_cli,
+            dure_cli_install::backend_update::dure_backend_update,
             run_shell,
             provision_worktree,
             provision_worktree_command,
@@ -2371,6 +2383,7 @@ pub fn run() {
             desktop_notification::notification_status,
             desktop_notification::notification_request_authorization,
             desktop_notification::notification_dispatch,
+            notification_withdrawal::notification_withdraw,
             desktop_notification::notification_activation_take,
             desktop_notification::notification_open_settings,
             agent_notice::agent_notice_admit,

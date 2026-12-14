@@ -114,8 +114,9 @@ async function accepting(port, deadline) {
  * Start `dure-relay` on a free loopback port, in its own process group.
  * `stop()` ends that group and nothing else.
  */
-export async function startLocalRelay({ relayBinary, timeoutMs = 10_000 }) {
-  const port = await freePort();
+export async function startLocalRelay({ relayBinary, port: wanted, timeoutMs = 10_000 }) {
+  // A port given: the relay comes back where the apps knew it.
+  const port = wanted ?? (await freePort());
   const child = spawn(relayBinary, [], {
     detached: true,
     stdio: ["ignore", "ignore", "inherit"],

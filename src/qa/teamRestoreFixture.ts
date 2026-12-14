@@ -4,7 +4,7 @@
 // Development only.
 import type { TeamChannelsSnapshot, TeamPrincipal, TeamRestored } from "@/lib/team/teamModel";
 
-export type TeamRestoreCase = "lost" | "many" | "shorter" | "unknown" | "ended";
+export type TeamRestoreCase = "lost" | "many" | "own" | "notOwner" | "shorter" | "unknown" | "ended";
 
 /** `fixture` with its open workspace's host restored from an earlier copy:
  * it took another history, and these changes it lost are told (`lost`,
@@ -40,6 +40,26 @@ export function withRestore<
 	const restored: TeamRestored | undefined =
 		what === "lost"
 			? { lost }
+			: what === "own"
+				? {
+						// Another owner's change, and the person's own to sign again.
+						lost: [lost[1]],
+						own: {
+							state: "sign",
+							changes: [
+								{ kind: "removal", person: named("p-theo") },
+								{ kind: "admission", person: { principal: "p-zed", handle: "zed", name: "Zed Park" }, role: "member" },
+							],
+							cannot: [
+								{
+									change: { kind: "admission", person: { principal: "p-kim", handle: "kim", name: "Kim" }, role: "member" },
+									why: "taken",
+								},
+							],
+						},
+					}
+				: what === "notOwner"
+					? { lost: [], own: { state: "notAnOwner", back: { by: "owner", owner: named("p-ray") } } }
 			: what === "many"
 				? { lost: [...lost, ...more] }
 				: what === "shorter"

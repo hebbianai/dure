@@ -2,11 +2,13 @@ import { randomUUID } from "node:crypto";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { ChatInputError, sendChatInput } from "./chat-input.mjs";
 import { sendTrackedChatInput } from "./chat-input-tracking.mjs";
+import { listedChatConversation } from "./client-registry.mjs";
 import { agentRuntimeChatBinding, agentRuntimeTerminalSession } from "./contracts/agent-runtime.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import {
   formatRunCandidates, inspectAgentRuntime, liveAgentsInCallerProject, resolveRunAgent, runtimeStateLabel,
 } from "./run-agent-selection.mjs";
+import { isSendBackendUnavailable, requireSendBackend } from "./send-backend-refusal.mjs";
 import { collectSessionQuery } from "./session-query.mjs";
 
 // `dure send` to a target the app's Agent list does not name: any target on a
@@ -22,6 +24,8 @@ import { collectSessionQuery } from "./session-query.mjs";
 //   the conversation, so nothing is written there.
 // - a terminal Agent takes it in the Session the backend binds it to now.
 // - anything else is an exact managed Session, written to as before.
+// A tracked message to a Chat agent the app lists goes the same way, through
+// the backend the list places it on (sendThroughBackend).
 
 /** Why nothing was sent to a target, found before any write. */
 class TargetRefusal extends Error {}
@@ -105,7 +109,8 @@ export async function findUnlistedTarget(target, { workspace }, {
 }
 
 /** A Chat agent's receipt, or the refusal that sent nothing or left the
- * outcome unknown. A tracked message (`opts.track`) keeps its tracking file. */
+ * outcome unknown. A tracked message (`opts.track`) keeps its tracking file.
+ * One the app lists takes it only in the conversation the list shows. */
 async function sendToChatAgent(agent, text, opts, { environment, ...scope }) {
   for (const [used, flag, reason] of [
     [!opts.enter, "--no-enter", "edits a chat draft in the app"],
@@ -116,24 +121,28 @@ async function sendToChatAgent(agent, text, opts, { environment, ...scope }) {
         "backend. Nothing was sent." };
     }
   }
+  const conversation = { agentId: agent.id, text,
+    expectedInteractionSessionId: listedChatConversation(agent)?.interactionSessionId, ...scope };
   try {
+    requireSendBackend(scope.backend);
     const input = opts.track
-      ? await sendTrackedChatInput({ agentId: agent.id, text, environment, ...scope })
-      : await sendChatInput({ agentId: agent.id, text, idempotencyKey: opts.idempotencyKey ?? randomUUID(), ...scope });
+      ? await sendTrackedChatInput({ ...conversation, environment })
+      : await sendChatInput({ ...conversation, idempotencyKey: opts.idempotencyKey ?? randomUUID() });
     return { agent, input };
   } catch (error) {
-    if (error instanceof ChatInputError) return { refusal: error.message };
+    if (error instanceof ChatInputError || isSendBackendUnavailable(error)) return { refusal: error.message };
     throw error;
   }
 }
 
 /**
- * Sends `text` to what findUnlistedTarget found: `{ agent, input }` for the
- * receipt, or `{ refusal }` when a Chat agent's message was not sent or its
- * outcome is unknown. Terminal input goes through `sendExactSession`, which
- * reports its own failures.
+ * Sends `text` to what findUnlistedTarget found, or a tracked message to a
+ * Chat agent the app lists: `{ agent, input }` for the receipt, or
+ * `{ refusal }` when a Chat agent's message was not sent or its outcome is
+ * unknown. Terminal input goes through `sendExactSession`, which reports its
+ * own failures.
  */
-export async function sendToUnlistedTarget(agent, text, opts, {
+export async function sendThroughBackend(agent, text, opts, {
   backend, requestBackend = performBackendProfileRequest, sendExactSession, environment = process.env,
 }) {
   if (typeof agent === "string") return { agent: { name: agent }, input: await sendExactSession(agent, text, opts) };

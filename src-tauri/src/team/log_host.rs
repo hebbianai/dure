@@ -43,6 +43,13 @@ struct Hosted {
     /// Serves all it keeps beside its log at every question, whatever it
     /// was asked to leave out, and says there are more.
     repeats_beside: std::sync::atomic::AtomicBool,
+    /// Says more beside its log follow, and serves none of them.
+    cuts_beside: std::sync::atomic::AtomicBool,
+    /// Keeps only the first entry it is given after each question.
+    keeps_first: std::sync::atomic::AtomicBool,
+    kept_since_query: std::sync::atomic::AtomicBool,
+    /// Refuses every `extend_log` so once it took this many more.
+    refuses_after: Mutex<Option<(usize, Refusal)>>,
     /// Refuses every `extend_log` so.
     refuses_extend: Mutex<Option<Refusal>>,
     /// Refuses every `keep_superseded` so.
@@ -67,6 +74,10 @@ impl LogHost {
             after_query: Mutex::default(),
             keeps_nothing: std::sync::atomic::AtomicBool::new(false),
             repeats_beside: std::sync::atomic::AtomicBool::new(false),
+            cuts_beside: std::sync::atomic::AtomicBool::new(false),
+            keeps_first: std::sync::atomic::AtomicBool::new(false),
+            kept_since_query: std::sync::atomic::AtomicBool::new(false),
+            refuses_after: Mutex::default(),
             refuses_extend: Mutex::default(),
             refuses_keep: Mutex::default(),
             unreachable: std::sync::atomic::AtomicBool::new(false),
@@ -97,6 +108,23 @@ impl LogHost {
     /// From now on it answers `done` and keeps nothing it is given.
     pub(super) fn keep_nothing(&self) {
         self.0.keeps_nothing.store(true, Ordering::SeqCst);
+    }
+
+    /// From now on it keeps only the first entry it is given after each
+    /// question, and answers done to the rest.
+    pub(super) fn keep_first_only(&self) {
+        self.0.keeps_first.store(true, Ordering::SeqCst);
+    }
+
+    /// It takes `kept` more `extend_log`s, then refuses every one with
+    /// `refusal`.
+    pub(super) fn refuse_extend_after(&self, kept: usize, refusal: Refusal) {
+        *self.0.refuses_after.lock().unwrap() = Some((kept, refusal));
+    }
+
+    /// From now on it says more beside its log follow, and serves none.
+    pub(super) fn cut_beside(&self) {
+        self.0.cuts_beside.store(true, Ordering::SeqCst);
     }
 
     /// From now on it serves all it keeps beside its log at every question.
@@ -164,6 +192,7 @@ impl LogHost {
     /// As `members_page` and `with_device`: the log after `after`, then what
     /// is kept beside it once the rest of the log fits.
     fn members(&self, after: u64, superseded_after: u64, limit: usize) -> Value {
+        self.0.kept_since_query.store(false, Ordering::SeqCst);
         let limit = self.0.page.min(limit).max(1);
         let log = self.0.log.lock().unwrap();
         let rest: Vec<_> = log
@@ -179,13 +208,15 @@ impl LogHost {
         };
         let waiting: Vec<_> = beside.iter().skip(skip).cloned().collect();
         let room = limit - entries.len();
-        let kept: Vec<_> = match rest.len() <= limit {
+        let cuts = self.0.cuts_beside.load(Ordering::SeqCst);
+        let kept: Vec<_> = match rest.len() <= limit && !cuts {
             true => waiting.iter().take(room).cloned().collect(),
             false => Vec::new(),
         };
         // One that serves its beside entries again says there are more too.
         let more = rest.len() > limit
             || kept.len() < waiting.len()
+            || cuts
             || self.0.repeats_beside.load(Ordering::SeqCst);
         let mut served = page_of(&entries, more);
         let devices = self.0.devices.lock().unwrap();
@@ -210,7 +241,18 @@ impl LogHost {
         if let Some(refusal) = self.0.refuses_extend.lock().unwrap().clone() {
             return Err(refusal);
         }
+        if let Some((left, refusal)) = self.0.refuses_after.lock().unwrap().as_mut() {
+            match *left {
+                0 => return Err(refusal.clone()),
+                _ => *left -= 1,
+            }
+        }
         if self.0.keeps_nothing.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        if self.0.keeps_first.load(Ordering::SeqCst)
+            && self.0.kept_since_query.swap(true, Ordering::SeqCst)
+        {
             return Ok(());
         }
         let organization = &self.0.organization;

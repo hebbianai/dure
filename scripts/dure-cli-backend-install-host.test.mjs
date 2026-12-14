@@ -387,14 +387,31 @@ describe("the host scripts under a real shell", () => {
       const installed = hostShell(home, HOST_INSTALL_SCRIPT, packageData(root));
       const { last } = hostSteps(installed.stdout);
 
-      expect(installed.status).not.toBe(0);
+      expect(installed.status).toBe(75);
       expect(last).toBe("lock");
-      expect(stepRefusal(last)).toBe("backend_install_host_busy");
+      expect(stepRefusal(last, installed.status)).toBe("backend_install_host_busy");
       expect(stepRollsBack(last)).toBe(false);
       expect(existsSync(join(home, ".local"))).toBe(false);
     } finally {
       holder.kill();
     }
+  });
+
+  it("reads a lock it could not take for another reason as a failure, not a busy host", () => {
+    const root = scratch("dure-backend-install-sh-");
+    const home = hostHome(root);
+    // A directory where the lock file goes: the lock step can't open it.
+    mkdirSync(join(home, ".cache", LOCK), { recursive: true });
+
+    const installed = hostShell(home, HOST_INSTALL_SCRIPT, packageData(root));
+    const { last } = hostSteps(installed.stdout);
+
+    expect(installed.status).not.toBe(0);
+    expect(last).toBe("lock");
+    expect(stepRefusal(last, installed.status)).toBeUndefined();
+    expect(stepRefusal("lock", 1)).toBeUndefined();
+    expect(stepRefusal("extract", 75)).toBeUndefined();
+    expect(existsSync(join(home, ".local"))).toBe(false);
   });
 
   it("stops at a broken archive before backing anything up", () => {
