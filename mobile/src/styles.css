@@ -4380,7 +4380,7 @@ html[data-keyboard="on"] .tray__toggle--keyboard::before {
 
 .folder-browser__heading {
   display: flex;
-  height: 24px;
+  min-height: 24px;
   align-items: center;
   justify-content: space-between;
 }
@@ -4647,8 +4647,9 @@ html[data-keyboard="on"] .tray__toggle--keyboard::before {
 .settings__row {
   display: grid;
   /* The title is what the row is, so it takes its own width and the detail
-     is the one that gives way (#1749). */
-  grid-template-columns: var(--settings-gutter) auto minmax(0, 1fr) auto;
+     is the one that gives way (#1749), down to a few words and an ellipsis
+     rather than to nothing. */
+  grid-template-columns: var(--settings-gutter) auto minmax(calc(48 * var(--type)), 1fr) auto;
   column-gap: var(--settings-card-radius);
   align-items: center;
   width: 100%;
@@ -4725,13 +4726,16 @@ html[data-keyboard="on"] .tray__toggle--keyboard::before {
 
 /* At the accessibility sizes a row's detail goes under its title, which
    keeps the width; the icon and the control stay centred beside both
-   (#1749). */
-html[data-text-size="accessibility"] .settings__row {
+   (#1749). A stacked row (`settingsView.ts`) does so at every size: at the
+   default one its two lines and padding come to its 48px. */
+html[data-text-size="accessibility"] .settings__row,
+.settings__row--stacked {
   grid-template-columns: var(--settings-gutter) minmax(0, 1fr) auto auto;
   row-gap: 2px;
 }
 
-html[data-text-size="accessibility"] .settings__row-detail {
+html[data-text-size="accessibility"] .settings__row-detail,
+.settings__row--stacked .settings__row-detail {
   grid-column: 2;
   grid-row: 2;
   text-align: start;
@@ -4739,7 +4743,9 @@ html[data-text-size="accessibility"] .settings__row-detail {
 
 html[data-text-size="accessibility"] .settings__row > :first-child,
 html[data-text-size="accessibility"] .settings__chevron,
-html[data-text-size="accessibility"] .settings__switch {
+html[data-text-size="accessibility"] .settings__switch,
+.settings__row--stacked > :first-child,
+.settings__row--stacked .settings__switch {
   grid-row: 1 / span 2;
 }
 
@@ -4784,6 +4790,12 @@ html[data-text-size="accessibility"] .settings__switch {
 
 .settings__switch--unavailable {
   opacity: 0.5;
+}
+
+/* Beside a detail the switch takes the last column alone, never the
+   detail's. */
+.settings__row-detail ~ .settings__switch {
+  grid-column: 4;
 }
 
 .settings__version {

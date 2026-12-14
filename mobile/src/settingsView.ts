@@ -87,6 +87,9 @@ function row(title: string, lead: Node, options: RowOptions): HTMLButtonElement 
   control.type = "button";
   control.dataset.row = options.id;
   if (options.destructive) control.classList.add("settings__row--destructive");
+  // Why the switch is off is the row's news, so it goes under the title at
+  // every size rather than being cut beside it (#1749).
+  if (options.unavailableSwitch) control.classList.add("settings__row--stacked");
   control.append(lead, element("span", "settings__row-title", t(title)));
 
   if (options.detail) {
