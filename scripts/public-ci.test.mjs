@@ -727,11 +727,11 @@ describe("public CI workflow wiring", () => {
     const macosTurn = job["runs-on"].startsWith("macos-") ? ["macos-turn"] : [];
     expect([job.needs].flat()).toEqual(["plan", ...macosTurn]);
     expect(job.if).toBe(`\${{ needs.plan.outputs.${output} == 'true' }}`);
-    // The last pnpm step; the desktop job checks its stand-ins after it.
+    // The last pnpm step; the desktop job checks its stand-in after it.
     expect(job.steps.filter((step) => step.run?.startsWith("pnpm ")).at(-1).run).toBe(`pnpm ${gate}`);
     expect(packageScripts[gate]).toBeTypeOf("string");
     const cache = job.steps.find((step) => step.uses?.startsWith("Swatinem/rust-cache@"));
-    expect(cache.with.workspaces).toBe(workspace);
+    expect(cache.with.workspaces.trim().split("\n")[0]).toBe(workspace);
     // The cache derives its key from the toolchain, so it follows the pinned install.
     const toolchain = job.steps.findIndex((step) => step.run === "rustup show active-toolchain");
     expect(toolchain).toBeGreaterThan(-1);
@@ -818,29 +818,40 @@ describe("public CI workflow wiring", () => {
     expect(existsSync(join(cwd, "dist/index.html"))).toBe(true);
   });
 
-  it("checks the desktop app in CI with the local gate's commands, except staging the Hmux runtime", () => {
+  it("checks the desktop app in CI with the local gate's commands, staging the Hmux runtime alone", () => {
     const local = packageScripts["verify:push:desktop"].split(" && ");
     expect(local).toContain("pnpm hmux:runtime:stage:dev");
     expect(packageScripts["desktop:verify:ci"].split(" && ")).toEqual(
-      local.filter((command) => command !== "pnpm hmux:runtime:stage:dev"),
+      local.map((command) => (command === "pnpm hmux:runtime:stage:dev" ? "pnpm hmux:runtime:stage:dev:runtime-only" : command)),
     );
+    expect(packageScripts["hmux:runtime:stage:dev:runtime-only"]).toBe(
+      `HMUX_STAGE_RUNTIME_ONLY=1 ${packageScripts["hmux:runtime:stage:dev"]}`,
+    );
+    // The runtime build keeps its dependencies in its own build folder, and the
+    // desktop job caches that folder too.
+    const stage = readFileSync(resolve(repositoryRoot, "scripts/stage-hmux-runtime.sh"), "utf8");
+    expect(stage).toContain('CARGO_BUILD_BUILD_DIR=${CARGO_BUILD_BUILD_DIR:-"$hmux_base_target_root/agent-tools-build"}');
+    const cache = workflow.jobs.desktop.steps.find((step) => step.uses?.startsWith("Swatinem/rust-cache@"));
+    expect(cache.with.workspaces.trim().split("\n")).toEqual(["src-tauri -> target", "hmux -> target/agent-tools-build"]);
   });
 
-  it("stands in for the Hmux programs in the desktop job, and fails once a check ran one", () => {
+  it("stands in for the Hmux CLI in the desktop job, and fails once a check ran it", () => {
     const { steps } = workflow.jobs.desktop;
-    const named = (name) => steps.findIndex((step) => step.name === name);
-    const [standIn, gate, check] = [
-      named("Stand in for the staged Hmux programs"),
-      steps.findIndex((step) => step.run === "pnpm desktop:verify:ci"),
-      named("Check that no check ran a stand-in"),
-    ];
-    expect([standIn, gate, check]).toEqual([gate - 1, gate, steps.length - 1]);
-    // It also runs after a failed check, which a stand-in may explain.
-    for (const [result, runs] of [["success", true], ["failure", true], ["cancelled", false]]) {
-      const call = (name) => () => name === result;
-      expect(evaluateExpression(steps[check].if, { success: call("success"), failure: call("failure") }), result).toBe(runs);
+    const standIn = steps.findIndex((step) => step.id === "stand-in");
+    const gate = steps.findIndex((step) => step.run === "pnpm desktop:verify:ci");
+    const check = steps.findIndex((step) => step.name === "Check that no check ran the stand-in");
+    expect([standIn, check]).toEqual([gate - 1, steps.length - 1]);
+    // It also runs after a failed check, which a stand-in run may explain, but
+    // not when the stand-in step itself did not finish.
+    for (const [cancelled, outcome, runs] of [
+      [false, "success", true],
+      [true, "success", false],
+      [false, "failure", false],
+      [false, "skipped", false],
+    ]) {
+      const context = { cancelled: () => cancelled, steps: { "stand-in": { outcome } } };
+      expect(evaluateExpression(steps[check].if, context), `${cancelled} ${outcome}`).toBe(runs);
     }
-    const { bundle } = JSON.parse(readFileSync(resolve(repositoryRoot, "src-tauri/tauri.conf.json"), "utf8"));
     const cwd = repositoryFixture().cwd;
     const runnerTemp = join(cwd, "runner-temp");
     const githubEnv = join(cwd, "github-env");
@@ -853,15 +864,15 @@ describe("public CI workflow wiring", () => {
     const runs = readFileSync(githubEnv, "utf8").match(/^HMUX_STAND_IN_RUNS=(.+)$/m)[1];
     const checked = { ...environment, HMUX_STAND_IN_RUNS: runs };
     expect(run(steps[check].run, checked).status).toBe(0);
+    // Only the CLI: the runtime is staged for real.
+    const { bundle } = JSON.parse(readFileSync(resolve(repositoryRoot, "src-tauri/tauri.conf.json"), "utf8"));
+    expect(bundle.externalBin.toSorted()).toEqual(["binaries/hmux", "binaries/hmux-runtime"]);
     const triple = spawnSync("rustc", ["-vV"], { encoding: "utf8" }).stdout.match(/^host: (.+)$/m)[1];
-    for (const binary of bundle.externalBin) {
-      const program = join(cwd, `src-tauri/${binary}-${triple}`);
-      expect(spawnSync(program).status, binary).toBe(97);
-    }
+    expect(existsSync(join(cwd, `src-tauri/binaries/hmux-runtime-${triple}`))).toBe(false);
+    expect(spawnSync(join(cwd, `src-tauri/binaries/hmux-${triple}`)).status).toBe(97);
     const failed = run(steps[check].run, checked);
     expect(failed.status).toBe(1);
-    expect(failed.stdout).toContain("ran the stand-in for");
-    expect(failed.stdout).toContain("hmux-runtime");
+    expect(failed.stdout).toContain("ran the stand-in for hmux.");
   });
 
   it("says on the pull request's page where its macOS checks run", () => {
@@ -878,7 +889,9 @@ describe("public CI workflow wiring", () => {
     expect(readFileSync(stepSummary, "utf8")).toContain(`\`${MACOS_LABEL}\``);
   });
 
-  it.each(["hmux"])("prepares the pinned Ghostty proof for %s on the only host that can build it", (name) => {
+  // The desktop gate stages the product Hmux runtime sidecar, which links the
+  // same exact-pin Ghostty core as the Hmux suite.
+  it.each(["hmux", "desktop"])("prepares the pinned Ghostty proof for %s on the only host that can build it", (name) => {
     const job = workflow.jobs[name];
     expect(job["runs-on"]).toBe("macos-15");
     const proof = job.steps.findIndex((step) => step.run?.includes("ensure-ghostty-vt-proof.mjs"));
@@ -888,7 +901,7 @@ describe("public CI workflow wiring", () => {
     expect(workflow.jobs.app["runs-on"]).toBe("ubuntu-24.04");
   });
 
-  it.each(["hmux"])("restores the pinned Ghostty build inputs for %s from the Actions cache before preparing the proof", (name) => {
+  it.each(["hmux", "desktop"])("restores the pinned Ghostty build inputs for %s from the Actions cache before preparing the proof", (name) => {
     // The inputs are hash-checked by ensure-ghostty-vt-proof.mjs on every run, so
     // a cached copy saves an anonymous release download without trusting the cache.
     const job = workflow.jobs[name];
@@ -901,7 +914,7 @@ describe("public CI workflow wiring", () => {
     expect(job.steps[cache].with.key).toContain("hmux-ghostty-vt-provenance-v2");
   });
 
-  it.each(["hmux"])("takes the finished Ghostty proof for %s from main's cache, and keeps one only on main", (name) => {
+  it.each(["hmux", "desktop"])("takes the finished Ghostty proof for %s from main's cache, and keeps one only on main", (name) => {
     const { steps } = workflow.jobs[name];
     const at = (match) => steps.findIndex((step) => match.test(step.uses ?? step.run ?? ""));
     const [restore, inputs, build, save] = [/cache\/restore@/, /^actions\/cache@/, /ensure-ghostty-vt-proof/, /cache\/save@/].map(at);
@@ -931,11 +944,10 @@ describe("public CI workflow wiring", () => {
     expect(runs(steps[inputs], "refs/heads/main", "")).toBe(true);
   });
 
-  it("prepares no Ghostty proof for the desktop job, whose checks link no Ghostty core", () => {
-    // Only the Hmux runtime links it, and the desktop job stands in for that.
-    const { steps } = workflow.jobs.desktop;
-    expect(steps.filter((step) => /ghostty/i.test(`${step.name ?? ""} ${step.run ?? ""} ${step.with?.key ?? ""}`))).toEqual([]);
-    expect(packageScripts["desktop:verify:ci"]).not.toMatch(/ghostty|hmux:runtime:stage|terminal-state-stream/);
+  it("uses one cache of the finished Ghostty proof for both jobs", () => {
+    const cached = ["hmux", "desktop"].map((name) => workflow.jobs[name].steps.filter((step) => /cache\/(?:restore|save)@/.test(step.uses ?? "")));
+    expect(cached[0]).toHaveLength(2);
+    expect(cached[1]).toEqual(cached[0]);
   });
 });
 

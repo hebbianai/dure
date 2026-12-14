@@ -511,12 +511,12 @@ fails, the run fails; if it finds no checked commit, the run starts from the
 oldest commit searched and runs the complete checks. Manual dispatches are never
 cancelled. Mobile web, app core and relay
 checks run on Linux, and the shared desktop/mobile protocol and the hub client
-that speaks it are formatted, tested and linted on Linux, Windows and macOS. Hmux checks run on macOS
+that speaks it are formatted, tested and linted on Linux, Windows and macOS. Hmux and desktop checks run on macOS
 ARM64, the only host on which the pinned Ghostty build inputs can prepare the
-terminal core that Hmux links. Desktop checks run there too, where the app's
-macOS code compiles. tauri-build only copies the two Hmux programs the app
-bundles, so CI gives it stand-ins that fail the job if a check runs one;
-`pnpm verify:push:desktop` stages the real programs. These jobs use hosted runners with read-only repository permissions; they do
+terminal core that Hmux and the desktop's Hmux runtime sidecar link. The
+desktop checks build only that runtime, which some of them run; tauri-build also
+copies the Hmux CLI, so CI stands in for it with a program that fails the job if
+a check runs it. These jobs use hosted runners with read-only repository permissions; they do
 not use publisher credentials or maintainer machines. Platform-native
 desktop/mobile packaging and device acceptance remain separate checks.
 Pull requests that change the Linux packaging path also run the
