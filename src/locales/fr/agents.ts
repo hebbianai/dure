@@ -132,7 +132,7 @@ export const agents: Record<string, string> = {
 	"agents.remove.worktreeAlreadyAbsent": "L’arbre de travail n’existe plus. Seuls l’agent sélectionné et sa session seront supprimés.",
 	"agents.add.installationGuide": "Guide d’installation",
 	"agents.add.installationGuideHint": "Installer exécute cette commande dans un pane de terminal et ferme cette boîte de dialogue. Pour conserver cette requête, copiez la commande, exécutez-la dans un terminal local, puis réessayez ici.",
-	"agents.add.installationGuideHintHost": "Installer exécute cette commande dans un terminal sur {host} et ferme cette boîte de dialogue. Pour conserver cette requête, copiez la commande, exécutez-la sur {host}, puis réessayez ici.",
+	"agents.add.installationGuideHintHost": "Installer exécute cette commande dans un terminal sur {host} ; vous pouvez aussi la copier et l'exécuter là-bas. Une fois terminé, choisissez Réessayer : cet agent et son worktree sont conservés.",
 	"agents.account.switchInProgress": "Changement de compte…",
 	"agents.chat.draftMovePending": "Le déplacement du brouillon de {name} est en attente.",
 	"agents.chat.draftMoveCheck": "Vérifier le déplacement",

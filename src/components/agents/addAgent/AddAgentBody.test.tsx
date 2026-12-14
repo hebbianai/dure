@@ -750,7 +750,7 @@ describe("managed runtime creation", () => {
 		expect(mocks.beginManagedRuntimeEnsure).toHaveBeenCalledOnce();
 	});
 
-	it("installs a CLI the SSH Host cannot find on that Host, then closes without creating another Agent", async () => {
+	it("installs a CLI the SSH Host cannot find on that Host, then Try again starts the same agent", async () => {
 		// This computer's platform does not pick the Host's installer.
 		const platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32");
 		const host: SshHostConfig = {
@@ -804,9 +804,20 @@ describe("managed runtime creation", () => {
 				title: `Claude Code ${t("common.install")}`,
 			});
 			expect(mocks.openCommandTerminalPanel).not.toHaveBeenCalled();
-			expect(onClose).toHaveBeenCalledOnce();
+			// The agent is already registered: the dialog stays for Try again.
+			expect(onClose).not.toHaveBeenCalled();
+			expect(submitButton().textContent).toContain(t("common.retry"));
+
+			mocks.beginManagedRuntimeEnsure.mockReturnValue({
+				source: "ssh", receipt: Promise.resolve({ agent }),
+			});
+			fireEvent.click(submitButton());
+			await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
 			expect(register).toHaveBeenCalledOnce();
-			expect(mocks.beginManagedRuntimeEnsure).toHaveBeenCalledOnce();
+			expect(mocks.beginManagedRuntimeEnsure).toHaveBeenCalledTimes(2);
+			expect(mocks.beginManagedRuntimeEnsure).toHaveBeenLastCalledWith(agent, { columns: 120, rows: 30 });
+			expect(mocks.openAgentPanelOnDesktop).toHaveBeenCalledExactlyOnceWith(expect.anything(), agent);
+			expect(mocks.openTerminal).toHaveBeenCalledOnce();
 		} finally {
 			platform.mockRestore();
 		}

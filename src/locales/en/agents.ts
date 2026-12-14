@@ -132,7 +132,7 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.remove.worktreeAlreadyAbsent": "The worktree is already absent. Only the selected agent and its session will be removed.",
 	"agents.add.installationGuide": "Installation guide",
 	"agents.add.installationGuideHint": "Install runs this command in a terminal pane and closes this dialog. To keep this request, copy the command, run it in a local terminal, then retry here.",
-	"agents.add.installationGuideHintHost": "Install runs this command in a terminal on {host} and closes this dialog. To keep this request, copy the command, run it on {host}, then retry here.",
+	"agents.add.installationGuideHintHost": "Install runs this command in a terminal on {host}; you can also copy it and run it there. When it finishes, choose Try again: this agent and its worktree are kept.",
 	"agents.account.switchInProgress": "Switching account…",
 	"agents.chat.draftMovePending": "Draft move pending for {name}.",
 	"agents.chat.draftMoveCheck": "Check move",

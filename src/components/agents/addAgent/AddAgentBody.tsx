@@ -656,12 +656,12 @@ export function AddAgentBody({
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  // The installer pane must be usable, not hidden behind this modal. An SSH
-  // start installs on its Host (only SSH creations carry one).
+  // Local: the pane must be usable, not behind this modal. SSH (only its creations
+  // carry a Host): the agent is registered, so the dialog stays for Try again.
   const installHost = directCreationRef.current?.host;
   const installProvider = (entry: ProviderInstallCommand) => {
     openProviderInstall(entry, directCreationRef.current?.desktopId ?? desktopId ?? activeSpaceId, installHost);
-    onClose();
+    if (!installHost) onClose();
   };
 
   const loginCreation = isRemoteCredentialUnavailable(error)

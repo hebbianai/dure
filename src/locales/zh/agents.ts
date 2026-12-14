@@ -133,7 +133,7 @@ export const agents: Record<string, string> = {
 	"agents.remove.worktreeAlreadyAbsent": "工作树已不存在。只会删除所选代理及其会话。",
 	"agents.add.installationGuide": "安装指南",
 	"agents.add.installationGuideHint": "点击“安装”会在终端 pane 中运行此命令并关闭此对话框。若要保留同一请求，请复制命令，在本地终端中运行，然后在此处重试。",
-	"agents.add.installationGuideHintHost": "点击“安装”会在 {host} 的终端中运行此命令并关闭此对话框。若要保留同一请求，请复制命令，在 {host} 上运行，然后在此处重试。",
+	"agents.add.installationGuideHintHost": "点击“安装”会在 {host} 的终端中运行此命令；也可以复制命令后在 {host} 上运行。完成后请点击“重试”：此代理及其 worktree 会保留。",
 	"agents.account.switchInProgress": "正在切换账户…",
 	"agents.chat.draftMovePending": "正在确认 {name} 的草稿移动。",
 	"agents.chat.draftMoveCheck": "检查移动",

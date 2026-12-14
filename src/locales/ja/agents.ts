@@ -133,7 +133,7 @@ export const agents: Record<string, string> = {
 	"agents.remove.worktreeAlreadyAbsent": "ワークツリーはすでに存在しません。選択したエージェントとセッションのみ削除します。",
 	"agents.add.installationGuide": "インストールガイド",
 	"agents.add.installationGuideHint": "「インストール」を押すと、このコマンドがターミナル pane で実行され、このダイアログは閉じます。同じリクエストを維持するには、コマンドをコピーしてローカルのターミナルで実行し、ここで再試行してください。",
-	"agents.add.installationGuideHintHost": "「インストール」を押すと、このコマンドが {host} のターミナルで実行され、このダイアログは閉じます。同じリクエストを維持するには、コマンドをコピーして {host} で実行し、ここで再試行してください。",
+	"agents.add.installationGuideHintHost": "「インストール」を押すと、このコマンドが {host} のターミナルで実行されます。コマンドをコピーして {host} で実行することもできます。完了したら「再試行」を押してください。このエージェントと worktree はそのまま使われます。",
 	"agents.account.switchInProgress": "アカウントを切り替え中…",
 	"agents.chat.draftMovePending": "{name} の下書きの移動を確認中です。",
 	"agents.chat.draftMoveCheck": "移動を確認",
