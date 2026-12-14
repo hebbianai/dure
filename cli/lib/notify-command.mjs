@@ -101,6 +101,13 @@ function describeNotifyReceipt(receipt) {
   return `${outcome} from ${sender}: desktop ${surface(receipt.desktop)}, phone ${surface(receipt.phone)}.`;
 }
 
+/** This host's own backend as its catalog records it, or null. Reading it
+ * never starts the service. */
+async function recordedBackend() {
+  const { recordedLocalBackend } = await import("./session-query-collector.mjs");
+  return recordedLocalBackend();
+}
+
 /** The remote code of a backend's refusal, if the backend answered at all. */
 function backendRefusal(error) {
   if (!(error instanceof BackendTransportError)) return undefined;
@@ -158,7 +165,7 @@ function withAppDesktop(backend, app) {
  */
 export async function runNotifyCommand(args, {
   loadDescriptor,
-  loadBackend,
+  loadBackend = recordedBackend,
   environment = process.env,
   stdout = (text) => process.stdout.write(text),
   stderr = (text) => process.stderr.write(text),
