@@ -1072,8 +1072,8 @@ export const ipc = {
    * of the record at byte `record`, in order, each in the shape of
    * `hubConversationImage`, or the one refusal.
    */
-  sshConversationImages: (serverId: string, session: RemoteSession, conversationId: string, record: number) =>
-    invoke<ConversationImageAnswer[]>("ssh_conversation_images", { serverId, session, conversationId, record }),
+  sshConversationImages: (serverId: string, session: RemoteSession, conversationId: string, record: number, attached = false) =>
+    invoke<(ConversationImageAnswer & { index?: number | null })[]>("ssh_conversation_images", { serverId, session, conversationId, record, attached }),
 
   /**
    * 세션 하나가 무엇을 바꿔 놓았는지 그 상자에 직접 묻는다.
