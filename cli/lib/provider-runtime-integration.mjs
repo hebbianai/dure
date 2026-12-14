@@ -43,13 +43,16 @@ function terminalIntegrationRequirement(detail) {
 
 /** A backend of this release publishes Claude's and Codex's integrations
  * when it starts, where no app has published any; an older one, or one that
- * names no requirement, does not. */
+ * names no requirement, does not. A backend that published only Claude's
+ * leaves Codex unlisted, as does one that cannot read the Codex config. */
 function backendPublishes(request, detail) {
-  return ["claude", "codex"].includes(request.providerId) &&
-    (detail.requirement === undefined || detail.requirement === "integration_document_missing")
-    ? " The backend of this Dure release publishes Claude's and Codex's when it starts: update Dure on that host, " +
-      "or restart its backend if it already runs this release."
-    : "";
+  const codex = request.providerId === "codex";
+  const missing = detail.requirement === undefined || detail.requirement === "integration_document_missing" ||
+    (codex && detail.requirement === "integration_provider_unpublished");
+  if (!missing || !["claude", "codex"].includes(request.providerId)) return "";
+  return " The backend of this Dure release publishes Claude's and Codex's when it starts: update Dure on that host, " +
+    "or restart its backend if it already runs this release." +
+    (codex ? " A backend that cannot read the Codex config there leaves Codex out, and its log says why." : "");
 }
 
 /** What a refused terminal plan for `request` tells the person: the check

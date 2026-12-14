@@ -196,16 +196,10 @@ pub fn claude_native_hook_shim_v1(
     control_plane: &Path,
     hmux_runtime: &Path,
 ) -> Result<Vec<u8>, ProviderRuntimeIntegrationContractErrorV1> {
-    let absolute = |path: &Path| {
-        path.to_str()
-            .filter(|path| valid_bounded_value(path) && Path::new(path).is_absolute())
-            .map(crate::shell_words::quote)
-            .ok_or(ProviderRuntimeIntegrationContractErrorV1::InvalidHookExecutable)
-    };
     Ok(format!(
         "#!/bin/sh\nexport DURE_HMUX_RUNTIME_EXECUTABLE={}\nexec {} managed-claude-hook\n",
-        absolute(hmux_runtime)?,
-        absolute(control_plane)?,
+        crate::shell_words::quote(absolute_executable(hmux_runtime)?),
+        crate::shell_words::quote(absolute_executable(control_plane)?),
     )
     .into_bytes())
 }

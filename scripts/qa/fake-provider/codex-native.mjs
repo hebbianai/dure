@@ -78,8 +78,10 @@ if (args[0] === "app-server") {
   }
   await request(1, "initialize", { clientInfo: { name: "dure-qa", version: "1" } });
   peer.send(JSON.stringify({ method: "initialized" }));
-  if (resume >= 0) {
-    assert(args[resume + 1], "native fixture requires an exact resume");
+  // A fresh launch starts a new conversation only where the QA run asks for
+  // one, so a resume that loses its conversation still fails here.
+  if (resume >= 0 || process.env.DURE_QA_CODEX_NEW_THREAD !== "1") {
+    assert(resume >= 0 && args[resume + 1], "native fixture requires an exact resume");
     const result = await request(2, "thread/resume", { threadId: args[resume + 1] });
     assert.equal(result.thread.id, args[resume + 1]);
   } else {
