@@ -21,6 +21,7 @@ export function createPausedTeamClient(client: Pick<TeamClient, "workspaces">): 
 		command: off,
 		watch: () => () => {},
 		resetMemory: off,
+		signAgain: off,
 		hello: off,
 		unsent: off,
 		tryAgain: off,

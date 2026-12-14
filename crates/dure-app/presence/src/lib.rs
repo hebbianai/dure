@@ -128,10 +128,8 @@ impl Phrases {
 
     /// What the system shows after the program's name: the phrase in the
     /// computer's language, and once more in the account's if that is
-    /// another, as a paragraph of its own, while both fit in
-    /// [`MAX_WORDS_UTF16`]. When they don't, only the computer's: an
-    /// administrator chose that one, while any program of the account can
-    /// choose the account's.
+    /// another, as a paragraph of its own. The system cuts words longer
+    /// than [`MAX_WORDS_UTF16`]; see [`Self::words_within`].
     pub fn words<E>(
         &self,
         languages: &Languages,
@@ -141,12 +139,26 @@ impl Phrases {
         let account = self.of(languages.account.as_deref());
         let mut words = phrase(computer)?;
         if !std::ptr::eq(computer, account) {
-            let both = format!("{words}\n\n{}", phrase(account)?);
-            if both.encode_utf16().count() <= MAX_WORDS_UTF16 {
-                words = both;
-            }
+            words.push_str("\n\n");
+            words.push_str(&phrase(account)?);
         }
         Ok(words)
+    }
+
+    /// [`Self::words`] while they fit in [`MAX_WORDS_UTF16`], which the
+    /// system shows whole; otherwise the phrase in the computer's language
+    /// alone: an administrator chose that one, while any program of the
+    /// account can choose the account's.
+    pub fn words_within<E>(
+        &self,
+        languages: &Languages,
+        phrase: impl Fn(&Copy) -> Result<String, E>,
+    ) -> Result<String, E> {
+        let words = self.words(languages, &phrase)?;
+        if words.encode_utf16().count() <= MAX_WORDS_UTF16 {
+            return Ok(words);
+        }
+        phrase(self.of(languages.computer.as_deref()))
     }
 }
 
@@ -209,9 +221,17 @@ mod tests {
         let place = |length: usize| {
             move |copy: &Copy| Ok::<_, ()>(fill(&copy["go"], &[("place", "a".repeat(length))]))
         };
-        let fits = phrases.words(&both, place(200)).unwrap();
+        let fits = phrases.words_within(&both, place(200)).unwrap();
         assert!(fits.contains("\n\ngo to"));
-        let long = phrases.words(&both, place(300)).unwrap();
+        assert!(
+            phrases
+                .words(&both, place(300))
+                .unwrap()
+                .encode_utf16()
+                .count()
+                > MAX_WORDS_UTF16
+        );
+        let long = phrases.words_within(&both, place(300)).unwrap();
         assert_eq!(long, format!("{}(으)로 가기", "a".repeat(300)));
         assert!(long.encode_utf16().count() <= MAX_WORDS_UTF16);
     }

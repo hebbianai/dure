@@ -41,6 +41,8 @@ export type TeamChannelsScenario =
 	| "host-restored-shorter"
 	| "host-restored-many"
 	| "host-restored-ended"
+	| "host-restored-own"
+	| "host-restored-not-owner"
 	| "owner"
 	| "unsent"
 	| "refused";
@@ -621,6 +623,8 @@ export function teamChannelsScenario(value: string | null): TeamChannelsScenario
 		value === "host-restored-shorter" ||
 		value === "host-restored-many" ||
 		value === "host-restored-ended" ||
+		value === "host-restored-own" ||
+		value === "host-restored-not-owner" ||
 		value === "owner" ||
 		value === "unsent" ||
 		value === "refused"
@@ -856,6 +860,10 @@ function written(scenario: TeamChannelsScenario): Written {
 			return withRestore(fewFixture(), "shorter", { viewer: VIEWER, people: PEOPLE });
 		case "host-restored-many":
 			return withRestore(fewFixture(), "many", { viewer: VIEWER, people: PEOPLE, owner: true });
+		case "host-restored-own":
+			return withRestore(fewFixture(), "own", { viewer: VIEWER, people: PEOPLE, owner: true });
+		case "host-restored-not-owner":
+			return withRestore(fewFixture(), "notOwner", { viewer: VIEWER, people: PEOPLE });
 		case "host-restored-ended":
 			return withRestore(fewFixture(), "ended", { viewer: VIEWER, people: PEOPLE });
 		case "unsent":

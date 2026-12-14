@@ -133,10 +133,21 @@ fn relative_inside(path: &Path, root: &Path) -> Option<PathBuf> {
 /// names.
 #[must_use]
 pub fn attached_picture(words: &str, index: u32, root: &Path) -> Option<PathBuf> {
+    attached_pictures(words, root)
+        .into_iter()
+        .find(|(line, _)| *line == index)
+        .map(|(_, relative)| relative)
+}
+
+/// Every picture the person's message `words` attached as a file below
+/// `root` that an entry names, in line order: each reference line's place
+/// and its path below `root`. What a server's per-record request reads.
+#[must_use]
+pub fn attached_pictures(words: &str, root: &Path) -> Vec<(u32, PathBuf)> {
     let files = crate::images::attached_files(words, 0);
     named_inside(&files, root)
-        .find(|(file, _)| file.index == index)
-        .map(|(_, relative)| relative)
+        .map(|(file, relative)| (file.index, relative))
+        .collect()
 }
 
 /// The images of the person's message whose record starts at byte `record`

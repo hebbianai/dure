@@ -743,7 +743,9 @@ checksum = "75b325c5dbd37f80359721ad39aca5a29fb04c89279657cffdda8736d0c0b9d2"
 name = "dure-hub-conversation"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
  "dure-hub-protocol",
+ "dure-private-files",
  "dure-provider-transcript",
  "hmux-client",
 ]
@@ -756,6 +758,13 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+]
+
+[[package]]
+name = "dure-private-files"
+version = "0.1.0"
+dependencies = [
+ "libc",
 ]
 
 [[package]]
@@ -1204,6 +1213,7 @@ dependencies = [
  "dirs",
  "dure-hub-conversation",
  "dure-hub-protocol",
+ "dure-private-files",
  "dure-provider-transcript",
  "dure-source-control",
  "ed25519-dalek",

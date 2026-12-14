@@ -233,6 +233,7 @@ const ROOT_SHARED_INPUTS = new Set([
 // workspace without touching a file inside it.
 const HMUX_LINKED_DURE_APP_PREFIXES = [
   "crates/dure-app/hub-conversation/",
+  "crates/dure-app/private-files/",
   "crates/dure-app/provider-hooks/",
   "crates/dure-app/provider-transcript/",
   "crates/dure-app/source-control/",

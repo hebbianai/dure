@@ -2,6 +2,8 @@
 // and the view's requests as contract commands. The view's components do
 // not change between the fixture and the wire: this is where they meet.
 import { placeNotice } from "@/lib/team/client/placeConflicts";
+import { UNREACHABLE } from "@/lib/team/client/reads";
+import type { TeamClient } from "@/lib/team/client/teamClient";
 import type { TeamClientState, TeamClientStore } from "@/lib/team/client/teamClientStore";
 import type { WorkspaceState } from "@/lib/team/client/workspaceState";
 import {
@@ -96,6 +98,7 @@ export function channelsSnapshot(
 				memoryBroken,
 				membershipConflict,
 				placeConflicts,
+				unchecked,
 				listed,
 				restored,
 				peopleOutOfDate,
@@ -106,6 +109,8 @@ export function channelsSnapshot(
 				// whoever created the workspace.
 				const owner = reader ? reader.kind === "person" && reader.role === "owner" : workspace.founded === true;
 				const leftOut = [...placeConflicts].some(([id, conflict]) => conflict.now && !listed.has(id));
+				// One a watch brought in since is listed, and shows.
+				const notShown = [...unchecked].some((id) => !listed.has(id));
 				return {
 					id: workspace.id,
 					name: workspace.name,
@@ -115,6 +120,7 @@ export function channelsSnapshot(
 					...(owner ? { owner: true as const } : {}),
 					...(membershipConflict ? { membershipConflict: true as const } : {}),
 					...(leftOut ? { leftOut: true as const } : {}),
+					...(notShown ? { unchecked: true as const } : {}),
 					...(restored ? { restored } : {}),
 					...(peopleOutOfDate ? { peopleOutOfDate } : {}),
 					...(restoreEnded ? { restoreEnded } : {}),
@@ -140,7 +146,9 @@ export function channelsSnapshot(
 const canDo = (action: string) => action !== "file.upload";
 
 /** The view's requests, sent through the store as the contract's commands. */
-export function channelsActions(store: TeamClientStore): TeamChannelsActions {
+/** What the view asks of `store`; `client` signs again what a host that went
+ * back lost (#1402), which the store holds nothing of. */
+export function channelsActions(store: TeamClientStore, client?: TeamClient): TeamChannelsActions {
 	const unknownConversation = { taken: false, notice: { reason: "unknown_conversation" } } as const;
 	const unknownMessage = { taken: false, notice: { reason: "unknown_message" } } as const;
 	/** Message `seq` of `conversation` as the view shows it: at the top level
@@ -259,6 +267,19 @@ export function channelsActions(store: TeamClientStore): TeamChannelsActions {
 				: { taken: false, notice: outcome.taken ? { reason: "unreadable" } : outcome.notice };
 		},
 		resetMemory: (organization) => store.resetMemory(organization),
+		// Who is in, and what is left to tell, is read again after.
+		signAgain: async (organization) => {
+			let answer: Awaited<ReturnType<TeamClient["signAgain"]>> | undefined;
+			try {
+				answer = await client?.signAgain(organization);
+			} catch {
+				answer = undefined;
+			}
+			void store.refresh(organization);
+			if (!answer) return { taken: false, notice: UNREACHABLE.refused };
+			if ("refused" in answer) return { taken: false, notice: answer.refused };
+			return { taken: true, ...answer };
+		},
 		writeAnyway(key) {
 			const { organization, conversation } = conversationOf(key);
 			store.writeAnyway(organization, conversation);

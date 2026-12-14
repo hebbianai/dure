@@ -422,8 +422,10 @@ pub(crate) fn prompt_words(
         ClientLinkScopeV1::Introduced => "allow_introduced",
         ClientLinkScopeV1::Any => "allow_any",
     };
+    // Within what the system shows whole: both languages while they fit,
+    // otherwise the computer's alone.
     PHRASES
-        .words(languages, |copy| Ok::<_, ()>(fill(&copy[phrase], &values)))
+        .words_within(languages, |copy| Ok::<_, ()>(fill(&copy[phrase], &values)))
         .unwrap_or_default()
 }
 

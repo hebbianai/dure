@@ -9,7 +9,7 @@
 //! included. This crate carries the question and returns the answer in the
 //! caller's type; it knows neither shape's meaning.
 //!
-//! Two questions, each its own request version:
+//! Three questions, each its own request version:
 //!
 //! - **The transcript** ([`ConversationTranscriptRequest`], request
 //!   [`TRANSCRIPT_REQUEST_VERSION`]): the newest messages, answered within
@@ -23,6 +23,12 @@
 //!   ([`ImagesAnswerLimits`]), so a slow link finishes instead of starting
 //!   over. Only a gateway that answers this names images in its transcript
 //!   answers, so a client never asks one that cannot.
+//! - **A message's pictures attached as files** a transcript answer named
+//!   (the same [`ConversationImagesRequest`], request
+//!   [`ATTACHMENTS_REQUEST_VERSION`]): one document per picture, in line
+//!   order, each carrying its line, answered as the images are. Only a gateway
+//!   that answers this names attachments, so a client never asks one that
+//!   cannot (#1749).
 //!
 //! A gateway that predates a request refuses it with a typed
 //! `UnsupportedProtocolVersion` ([`CatalogError::is_unsupported_protocol_version`]),
@@ -43,6 +49,9 @@ pub const TRANSCRIPT_REQUEST_VERSION: u16 = 12;
 
 /// The request-document version that carries the images question.
 pub const IMAGE_REQUEST_VERSION: u16 = 13;
+
+/// The request-document version that carries the attached pictures question.
+pub const ATTACHMENTS_REQUEST_VERSION: u16 = 14;
 
 /// Which session, as the exact fence the client already listed, plus the
 /// hub's paging and cursor. `C` is the cursor type the answer handed out,
@@ -92,16 +101,21 @@ struct RequestDocument<R> {
 #[derive(Serialize)]
 #[serde(rename_all = "snake_case")]
 enum Request<'a, C> {
-    ConversationTranscript(&'a ConversationTranscriptRequest<C>),
-    ConversationImages(&'a ConversationImagesRequest),
+    #[serde(rename = "conversation_transcript")]
+    Transcript(&'a ConversationTranscriptRequest<C>),
+    #[serde(rename = "conversation_images")]
+    Images(&'a ConversationImagesRequest),
+    #[serde(rename = "conversation_attachments")]
+    Attachments(&'a ConversationImagesRequest),
 }
 
 impl<C: Serialize> Request<'_, C> {
     fn framed(&self) -> Result<Vec<u8>, CatalogError> {
         framed_document(&RequestDocument {
             gateway_request_version: match self {
-                Self::ConversationTranscript(_) => TRANSCRIPT_REQUEST_VERSION,
-                Self::ConversationImages(_) => IMAGE_REQUEST_VERSION,
+                Self::Transcript(_) => TRANSCRIPT_REQUEST_VERSION,
+                Self::Images(_) => IMAGE_REQUEST_VERSION,
+                Self::Attachments(_) => ATTACHMENTS_REQUEST_VERSION,
             },
             request: self,
         })
@@ -112,12 +126,18 @@ impl<C: Serialize> Request<'_, C> {
 pub fn transcript_request<C: Serialize>(
     request: &ConversationTranscriptRequest<C>,
 ) -> Result<Vec<u8>, CatalogError> {
-    Request::ConversationTranscript(request).framed()
+    Request::Transcript(request).framed()
 }
 
 /// The framed images request document.
 pub fn images_request(request: &ConversationImagesRequest) -> Result<Vec<u8>, CatalogError> {
-    Request::<()>::ConversationImages(request).framed()
+    Request::<()>::Images(request).framed()
+}
+
+/// The framed attached pictures request document: the same question about
+/// one message's record, for its pictures attached as files.
+pub fn attachments_request(request: &ConversationImagesRequest) -> Result<Vec<u8>, CatalogError> {
+    Request::<()>::Attachments(request).framed()
 }
 
 /// Read one transcript answer: the gateway's typed refusal, or the document
@@ -186,8 +206,27 @@ pub fn images_over_ssh<T: DeserializeOwned>(
     question: &ConversationImagesRequest,
     limits: &ImagesAnswerLimits,
 ) -> Result<Vec<T>, CatalogError> {
+    record_over_ssh(config, &images_request(question)?, limits)
+}
+
+/// Ask one box for a message's pictures attached as files over SSH, within
+/// `limits`: one document in `T` per picture, in line order.
+pub fn attachments_over_ssh<T: DeserializeOwned>(
+    config: SshExecConfig,
+    question: &ConversationImagesRequest,
+    limits: &ImagesAnswerLimits,
+) -> Result<Vec<T>, CatalogError> {
+    record_over_ssh(config, &attachments_request(question)?, limits)
+}
+
+/// Send one question about a message's record and read its documents.
+fn record_over_ssh<T: DeserializeOwned>(
+    config: SshExecConfig,
+    request: &[u8],
+    limits: &ImagesAnswerLimits,
+) -> Result<Vec<T>, CatalogError> {
     let limit = Limit::total(limits.first_bytes_within)?;
-    let mut transport = exchange::send::<CatalogError>(config, &images_request(question)?, limit)?;
+    let mut transport = exchange::send::<CatalogError>(config, request, limit)?;
     decode_all(read_answers_moving(
         &mut transport.reader,
         limits.document_bytes,
@@ -286,6 +325,31 @@ mod tests {
         assert_eq!(
             document["request"],
             serde_json::json!({ "conversation_images": {
+                "expected_fence": fence(),
+                "expected_conversation_id": "conversation",
+                "record": 4_096,
+            } })
+        );
+    }
+
+    #[test]
+    fn an_attachments_request_asks_the_same_of_the_records_attached_pictures() {
+        let document = sent(
+            &attachments_request(&ConversationImagesRequest {
+                expected_fence: fence(),
+                expected_conversation_id: "conversation".into(),
+                record: 4_096,
+            })
+            .unwrap(),
+        );
+        assert_eq!(
+            document["gateway_request_version"],
+            ATTACHMENTS_REQUEST_VERSION
+        );
+        assert_eq!(ATTACHMENTS_REQUEST_VERSION, 14);
+        assert_eq!(
+            document["request"],
+            serde_json::json!({ "conversation_attachments": {
                 "expected_fence": fence(),
                 "expected_conversation_id": "conversation",
                 "record": 4_096,

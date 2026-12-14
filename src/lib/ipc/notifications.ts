@@ -203,6 +203,17 @@ export const notificationDispatch = (
 		...(target ? { target } : {}),
 	});
 
+/** What a withdrawal took back: only bundled Dure on macOS can. */
+export interface NotificationWithdrawReceipt {
+	supported: boolean;
+	withdrawn: number;
+}
+
+/** Takes delivered notifications back off the system's list, by the exact
+ * event ids they were dispatched with. */
+export const notificationWithdraw = (eventIds: readonly string[]) =>
+	invoke<NotificationWithdrawReceipt>("notification_withdraw", { eventIds });
+
 export const notificationActivationTake = () =>
 	invoke<NotificationActivation | null>("notification_activation_take");
 

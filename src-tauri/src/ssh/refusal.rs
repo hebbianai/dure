@@ -41,18 +41,23 @@ pub(super) enum Reason {
     /// The server may still have the key on file, of a type this client did not
     /// ask for first. `shown` is such as `ED25519`, where it is known.
     AnotherType { shown: Option<String>, known: Vec<String>, connect: String },
-    /// The server no longer has the key on file.
+    /// The server no longer has the key on file. `keeps_keys` is false where
+    /// `ssh` would forget a key accepted with `connect`.
     #[serde(rename_all = "camelCase")]
-    Changed { on_file: Vec<OldKey>, connect: String },
+    Changed { on_file: Vec<OldKey>, connect: String, keeps_keys: bool },
 }
 
 /// Where the old key is on file, and the command that removes it there, or none
-/// for a file the computer's administrator keeps.
+/// for a file the computer's administrator keeps, or for Dure's own file of
+/// keys a person accepted, which `kept_by` names.
 #[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(super) struct OldKey {
     file: String,
     lines: Vec<usize>,
     forget: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kept_by: Option<&'static str>,
 }
 
 impl HostRefusal {
@@ -77,12 +82,17 @@ impl From<OtherHostKey> for HostRefusal {
             OtherHostKey::AnotherType { name, shown, known, connect } => {
                 (name, Reason::AnotherType { shown, known, connect })
             }
-            OtherHostKey::Changed { name, on_file, connect } => {
+            OtherHostKey::Changed { name, on_file, connect, keeps_keys } => {
                 let on_file = on_file
                     .into_iter()
-                    .map(|OnFile { file, lines, forget }| OldKey { file, lines, forget })
+                    .map(|OnFile { file, lines, forget, kept_by_dure }| OldKey {
+                        file,
+                        lines,
+                        forget,
+                        kept_by: kept_by_dure.then_some("dure"),
+                    })
                     .collect();
-                (name, Reason::Changed { on_file, connect })
+                (name, Reason::Changed { on_file, connect, keeps_keys })
             }
         };
         Self { name, jump_host: false, reason }

@@ -14,6 +14,7 @@ use ssh2::Session;
 use crate::secrets;
 use base64::Engine;
 
+pub(crate) mod accepted;
 mod exec;
 pub(crate) mod known_hosts;
 pub(crate) mod refusal;
