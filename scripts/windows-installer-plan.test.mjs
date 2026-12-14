@@ -56,7 +56,7 @@ describe("the Windows installer on a pull request", () => {
 describe("the command", () => {
   const folder = mkdtempSync(join(tmpdir(), "dure-windows-plan-"));
   afterAll(() => rmSync(folder, { recursive: true, force: true }));
-  const run = (path, pullRequest = "7") => {
+  const run = (path, pullRequest = "7", fromFork = null) => {
     writeFileSync(
       join(folder, "gh"),
       `#!/bin/sh\ncase "$2" in\n*/issues/7) echo '{"state":"open","labels":[]}';;\n*/labels/*) echo "gh: Not Found (HTTP 404)" >&2; exit 1;;\n*) echo '[{"filename":"${path}"}]';;\nesac\n`,
@@ -66,6 +66,7 @@ describe("the command", () => {
     writeFileSync(output, "");
     const env = { ...process.env, PATH: `${folder}:${process.env.PATH}`, GITHUB_OUTPUT: output, GITHUB_REPOSITORY: repository, PULL_REQUEST: pullRequest, GITHUB_STEP_SUMMARY: "" };
     if (pullRequest === null) delete env.PULL_REQUEST;
+    if (fromFork !== null) env.CI_FROM_FORK = fromFork;
     const result = spawnSync(process.execPath, [script], { env, encoding: "utf8" });
     return { ...result, output: readFileSync(output, "utf8") };
   };
@@ -75,6 +76,16 @@ describe("the command", () => {
     const left = run("src/app.ts");
     expect(left).toMatchObject({ status: 0, output: "build=false\n" });
     expect(left.stdout).toContain("gh workflow run windows-desktop.yml --ref");
+    expect(left.stdout).toContain(`set the label \`${MACOS_LABEL}\`, then push again or re-run all jobs`);
+  });
+
+  it("tells a fork's author to ask a maintainer, who can label and rerun", () => {
+    const fork = run("src/app.ts", "7", "true");
+    expect(fork).toMatchObject({ status: 0, output: "build=false\n" });
+    expect(fork.stdout).toContain("ask a maintainer in a comment");
+    expect(fork.stdout).toContain(`\`${MACOS_LABEL}\`, then re-run all jobs of this run`);
+    expect(fork.stdout).not.toContain("gh workflow run");
+    expect(run("src/app.ts", "7", "false").stdout).toContain("gh workflow run windows-desktop.yml --ref");
   });
 
   it("builds in a run without a pull request, and refuses a broken one", () => {

@@ -41,7 +41,7 @@ import { withoutLocalGitOverrides } from "./lib/git-environment.mjs";
 import { readGhosttyProofCacheStale } from "./lib/ghostty-proof-cache.mjs";
 import { gitHubApi } from "./lib/github-api.mjs";
 import { mergeQueueEntryBase } from "./lib/main-merge-queue.mjs";
-import { macosRequest, onlyMacCanCheck } from "./lib/pull-request-macos-checks.mjs";
+import { howToAskForMacosChecks, macosRequest, onlyMacCanCheck } from "./lib/pull-request-macos-checks.mjs";
 import {
   classifyChangedPaths,
   gitDiffNameOnlyArgs,
@@ -328,6 +328,15 @@ function main() {
     const request = macosRequest({ api: gitHubApi, repository, pullRequest });
     appendFileSync(GITHUB_OUTPUT, `reason=${(request ?? "").replaceAll(/\s+/g, " ")}\n`);
     console.log(request ? `This pull request runs its macOS checks itself: ${request}.` : "No label asks for the macOS checks here.");
+  } else if (command === "macos-in-queue") {
+    const { CI_FROM_FORK: fromFork, GITHUB_STEP_SUMMARY } = process.env;
+    if (!GITHUB_STEP_SUMMARY) throw new Error("GITHUB_STEP_SUMMARY is required");
+    const how = howToAskForMacosChecks({ fromFork: fromFork === "true", workflow: WORKFLOW_FILE });
+    const message =
+      "The macOS checks of this change run in the merge queue, on the commit it puts on main.\n" +
+      `To run them on this pull request, ${how}.\n`;
+    appendFileSync(GITHUB_STEP_SUMMARY, message);
+    console.log(message.trim());
   } else if (command === "push-base") {
     // Any lookup error fails closed: the run fails and the base stays put.
     if (!process.env.GITHUB_OUTPUT) throw new Error("GITHUB_OUTPUT is required");
@@ -361,7 +370,7 @@ function main() {
     requirePublicCiSuccess(process.env);
     console.log("Every selected public repository check succeeded.");
   } else {
-    throw new Error("Usage: node scripts/public-ci.mjs <macos-request|plan|push-base|ghostty-cache|check>");
+    throw new Error("Usage: node scripts/public-ci.mjs <macos-request|macos-in-queue|plan|push-base|ghostty-cache|check>");
   }
 }
 

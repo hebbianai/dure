@@ -193,20 +193,27 @@ describe("the Windows desktop installer on Dependabot pull requests", () => {
     });
 
     it("opens one issue and then comments on it", () => {
-      const [step] = report.steps;
+      // The nightly runs of main share the step (report-failed-night.yml).
+      expect(report.uses).toBe("./.github/workflows/report-failed-night.yml");
+      expect(report.with.body).toContain("/actions/runs/${{ github.run_id }}");
+      const reporter = workflow("report-failed-night.yml");
+      expect(Object.keys(reporter.on)).toEqual(["workflow_call"]);
+      expect(reporter.jobs.report.permissions).toEqual({ issues: "write" });
+      const [step] = reporter.jobs.report.steps;
+      expect(step.env).toMatchObject({ TITLE: "${{ inputs.title }}", BODY: "${{ inputs.body }}" });
       const calls = join(folder, "calls");
       const run = (open) => {
         writeFileSync(calls, "");
         writeFileSync(join(folder, "gh"), `#!/bin/sh\necho "$@" >> "${calls}"\n[ "$1" != api ] || printf '%s' '${open}'\n`, { mode: 0o755 });
         const result = spawnSync("bash", ["-euo", "pipefail", "-c", step.run], {
-          env: { ...process.env, PATH: `${folder}:${process.env.PATH}`, GH_REPO: repository, TITLE: step.env.TITLE, RUN_URL: "https://example.invalid/run/1", GITHUB_SHA: "abc" },
+          env: { ...process.env, PATH: `${folder}:${process.env.PATH}`, GH_REPO: repository, TITLE: report.with.title, BODY: "The [run](https://example.invalid/run/1) failed." },
           encoding: "utf8",
         });
         expect(result.status, result.stderr).toBe(0);
         return readFileSync(calls, "utf8");
       };
       const first = run("");
-      expect(first).toContain(`issue create --title ${step.env.TITLE} --body`);
+      expect(first).toContain(`issue create --title ${report.with.title} --body`);
       expect(first).toContain("https://example.invalid/run/1");
       // A stranger's issue of the same title doesn't count.
       expect(first).toContain(`api repos/${repository}/issues?state=open&creator=github-actions%5Bbot%5D&per_page=100 --jq`);

@@ -3,7 +3,7 @@
 Four parts of the CI can be switched off at once, without a merge. Use them when
 the part misbehaves: a revert would have to pass the same checks, and for the
 first one it would wait in the very line it is meant to repair. They need write
-access; the decision is the lead's or a maintainer's.
+access, and a maintainer decides.
 
 ## The line for hosted macOS runners
 

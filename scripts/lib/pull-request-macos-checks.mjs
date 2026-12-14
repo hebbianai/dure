@@ -71,6 +71,21 @@ export function onlyMacCanCheck(path) {
 }
 
 /**
+ * How to get what the label asks for on a pull request, as the end of a sentence
+ * that starts "To run them on this pull request, ". `workflow` is the file of the
+ * run that says it. A fork's author can neither set a label here nor start a run
+ * on a branch here, so they ask a maintainer. Runs read the label when they
+ * start: a label set later counts for the next push or a rerun of all jobs, not
+ * for a rerun of the failed ones.
+ */
+export function howToAskForMacosChecks({ fromFork, workflow }) {
+  return fromFork
+    ? `ask a maintainer in a comment: they set the label \`${MACOS_LABEL}\`, then re-run all jobs of this run`
+    : `set the label \`${MACOS_LABEL}\`, then push again or re-run all jobs of this run, ` +
+        `or run \`gh workflow run ${workflow} --ref <branch>\``;
+}
+
+/**
  * Why somebody asked for the macOS checks on this pull request, or null. A label
  * that can't be read counts as asked: that costs a runner and skips nothing.
  */

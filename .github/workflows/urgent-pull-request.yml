@@ -1,8 +1,8 @@
 name: Urgent pull request
 
-# The label "ci: urgent" is for a fix that a release waits for. Only the lead or a
-# maintainer sets it (CONTRIBUTING.md). The pull request's checks then don't
-# stand in the line for hosted macOS runners (hosted-macos-turn.yml).
+# The label "ci: urgent" is for a fix that a release waits for. Only a maintainer
+# sets it (CONTRIBUTING.md). The pull request's checks then don't stand in the
+# line for hosted macOS runners (hosted-macos-turn.yml).
 #
 # A run that stands further back in that line has no runner, so it can't notice
 # the label; this starts it again. The label goes away when the pull request

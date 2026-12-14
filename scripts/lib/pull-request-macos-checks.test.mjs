@@ -10,6 +10,7 @@ import {
   MACOS_LABEL,
   MACOS_MODULE_FILES,
   MACOS_SIGNING_PATHS,
+  howToAskForMacosChecks,
   macosRequest,
   onlyMacCanCheck,
 } from "./pull-request-macos-checks.mjs";
@@ -159,6 +160,16 @@ describe("asking for the macOS checks on a pull request", () => {
     expect(request({ labels: ["bug", "ci: urgent"] })).toBeNull();
     expect(request({ labels: ["bug", "CI: macOS"] })).toContain(`"${MACOS_LABEL}"`);
     expect(request({ everywhere: true })).toContain(`"${MACOS_EVERYWHERE_LABEL}"`);
+  });
+
+  it("tells a fork's author to ask, and anyone else how to ask themselves", () => {
+    // Only write access can set a label or start a run on a branch here, and a
+    // label set after a run started counts only for a new run or a rerun of all jobs.
+    const fork = howToAskForMacosChecks({ fromFork: true, workflow: "public-repository.yml" });
+    expect(fork).toBe(`ask a maintainer in a comment: they set the label \`${MACOS_LABEL}\`, then re-run all jobs of this run`);
+    const branch = howToAskForMacosChecks({ fromFork: false, workflow: "public-repository.yml" });
+    expect(branch).toContain(`set the label \`${MACOS_LABEL}\`, then push again or re-run all jobs of this run`);
+    expect(branch).toContain("`gh workflow run public-repository.yml --ref <branch>`");
   });
 
   it("runs them when the labels can't be read", () => {
