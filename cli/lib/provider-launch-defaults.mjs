@@ -13,7 +13,7 @@ const MAX_OUTPUT_BYTES = 256 * 1024;
 /** Launch features (wire version 2) need this capability on the backend. */
 const FEATURES_CAPABILITY = "provider_launch_defaults.features.v1";
 const FEATURE_ID = /^[a-z][a-z0-9_]{0,63}$/;
-const MAX_FEATURES = 32;
+const MAX_FEATURES = 16;
 
 export const PROVIDER_LAUNCH_DEFAULTS_USAGE =
   "Usage: dure provider-defaults get [--backend ID] [--json]\n" +
@@ -205,8 +205,12 @@ export async function collectProviderLaunchDefaults({
     let receipt = null;
     let selected = current;
     let backendIdentity = read.backend;
-    if (writes) {
-      const existing = current.defaults[providerId];
+    const existing = current.defaults[providerId];
+    // Turning a feature to the state it already has writes nothing.
+    const unchanged =
+      action === "feature" &&
+      featureList(existing).includes(feature) === enabled;
+    if (writes && !unchanged) {
       // A permission change keeps the provider's launch features.
       const requestedEntry =
         action === "set"
@@ -335,7 +339,11 @@ export function providerLaunchDefaultsExitCode(report) {
 
 export function formatProviderLaunchDefaults(report) {
   if (!report.complete) {
-    return `Provider launch defaults unavailable: ${report.error.remoteCode ?? report.error.code}`;
+    const { profileId, message } = report.error;
+    return [
+      `Provider launch defaults unavailable${profileId ? ` on ${profileId}` : ""}: ${report.error.remoteCode ?? report.error.code}`,
+      ...(message ? [message] : []),
+    ].join("\n");
   }
   return [
     `revision\t${report.document.revision}`,

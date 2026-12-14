@@ -348,6 +348,104 @@ describe("provider launch defaults CLI contract", () => {
       });
       expect(calls).toEqual([]);
       expect(providerLaunchDefaultsExitCode(report)).toBe(2);
+      expect(formatProviderLaunchDefaults(report)).toBe(
+        "Provider launch defaults unavailable on old-box: backend_capability_unsupported\n" +
+          "The selected backend can't turn on provider launch features. Update Dure on that host.",
+      );
+    });
+
+    it("turns the last one off without leaving an empty list, and writes nothing for no change", async () => {
+      const calls = [];
+      const off = {
+        schemaVersion: 1,
+        revision: 6,
+        defaults: { claude: { permissionMode: "require_approvals" } },
+        fingerprint,
+      };
+      const turnOff = (readDocument) =>
+        collectProviderLaunchDefaults({
+          action: "feature",
+          providerId: "claude",
+          feature: "experimental_code_mode",
+          enabled: false,
+          idempotencyKey: "provider-defaults-cli-5",
+          backend: { profile: withFeatures("local", "local") },
+          requestBackend: writer(calls, off, readDocument),
+        });
+      expect(await turnOff(codeModeOn)).toMatchObject({ complete: true, document: off });
+      expect(calls[1].body.defaults).toEqual({
+        claude: { permissionMode: "require_approvals" },
+      });
+      calls.length = 0;
+      expect(await turnOff(off)).toMatchObject({ complete: true, document: off });
+      expect(calls.map((call) => call.operation)).toEqual([
+        "provider_launch_defaults.get",
+      ]);
+    });
+
+    it("refuses a version 1 receipt for a version 2 write", async () => {
+      const report = await collectProviderLaunchDefaults({
+        action: "feature",
+        providerId: "claude",
+        feature: "experimental_code_mode",
+        enabled: true,
+        idempotencyKey: "provider-defaults-cli-6",
+        backend: { profile: withFeatures("local", "local") },
+        requestBackend: async (_profile, request) =>
+          request.operation === "provider_launch_defaults.get"
+            ? response({ schemaVersion: 1, document: current })
+            : response({
+                schemaVersion: 1,
+                receipt: {
+                  schemaVersion: 1,
+                  idempotencyKey: "provider-defaults-cli-6",
+                  expectedRevision: 4,
+                  disposition: "updated",
+                  document: codeModeOn,
+                  updatedAtMs: 10,
+                },
+              }),
+      });
+      expect(report).toMatchObject({
+        complete: false,
+        error: { code: "provider_launch_defaults_payload_invalid" },
+      });
+    });
+
+    it("reports a conflict when a first write's winner kept other features", async () => {
+      const empty = { schemaVersion: 1, revision: 0, defaults: {}, fingerprint };
+      const winner = {
+        ...codeModeOn,
+        revision: 1,
+        defaults: { claude: { permissionMode: "require_approvals" } },
+        schemaVersion: 1,
+      };
+      const report = await collectProviderLaunchDefaults({
+        action: "feature",
+        providerId: "claude",
+        feature: "experimental_code_mode",
+        enabled: true,
+        idempotencyKey: "provider-defaults-cli-7",
+        backend: { profile: withFeatures("local", "local") },
+        requestBackend: async (_profile, request) =>
+          request.operation === "provider_launch_defaults.get"
+            ? response({ schemaVersion: 1, document: empty })
+            : response({
+                schemaVersion: 1,
+                receipt: {
+                  schemaVersion: 2,
+                  idempotencyKey: "provider-defaults-cli-7",
+                  expectedRevision: 0,
+                  disposition: "preserved_existing",
+                  document: winner,
+                  updatedAtMs: 10,
+                },
+              }),
+      });
+      expect(report).toMatchObject({
+        complete: false,
+        error: { code: "provider_launch_defaults_revision_conflict" },
+      });
     });
 
     it("rejects features in a document a version 1 reader asked for", async () => {
