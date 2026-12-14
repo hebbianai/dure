@@ -727,11 +727,11 @@ describe("public CI workflow wiring", () => {
     const macosTurn = job["runs-on"].startsWith("macos-") ? ["macos-turn"] : [];
     expect([job.needs].flat()).toEqual(["plan", ...macosTurn]);
     expect(job.if).toBe(`\${{ needs.plan.outputs.${output} == 'true' }}`);
-    // The last pnpm step; the desktop job checks its stand-in after it.
-    expect(job.steps.filter((step) => step.run?.startsWith("pnpm ")).at(-1).run).toBe(`pnpm ${gate}`);
+    // The desktop job checks its stand-in after the gate; the others end with it.
+    expect(job.steps.at(name === "desktop" ? -2 : -1).run).toBe(`pnpm ${gate}`);
     expect(packageScripts[gate]).toBeTypeOf("string");
     const cache = job.steps.find((step) => step.uses?.startsWith("Swatinem/rust-cache@"));
-    expect(cache.with.workspaces.trim().split("\n")[0]).toBe(workspace);
+    expect(cache.with.workspaces).toBe(workspace);
     // The cache derives its key from the toolchain, so it follows the pinned install.
     const toolchain = job.steps.findIndex((step) => step.run === "rustup show active-toolchain");
     expect(toolchain).toBeGreaterThan(-1);
@@ -827,12 +827,6 @@ describe("public CI workflow wiring", () => {
     expect(packageScripts["hmux:runtime:stage:dev:runtime-only"]).toBe(
       `HMUX_STAGE_RUNTIME_ONLY=1 ${packageScripts["hmux:runtime:stage:dev"]}`,
     );
-    // The runtime build keeps its dependencies in its own build folder, and the
-    // desktop job caches that folder too.
-    const stage = readFileSync(resolve(repositoryRoot, "scripts/stage-hmux-runtime.sh"), "utf8");
-    expect(stage).toContain('CARGO_BUILD_BUILD_DIR=${CARGO_BUILD_BUILD_DIR:-"$hmux_base_target_root/agent-tools-build"}');
-    const cache = workflow.jobs.desktop.steps.find((step) => step.uses?.startsWith("Swatinem/rust-cache@"));
-    expect(cache.with.workspaces.trim().split("\n")).toEqual(["src-tauri -> target", "hmux -> target/agent-tools-build"]);
   });
 
   it("stands in for the Hmux CLI in the desktop job, and fails once a check ran it", () => {
@@ -858,21 +852,29 @@ describe("public CI workflow wiring", () => {
     mkdirSync(runnerTemp);
     writeFileSync(githubEnv, "");
     const environment = { ...process.env, RUNNER_TEMP: runnerTemp, GITHUB_ENV: githubEnv };
-    const run = (script, env = environment) => spawnSync("bash", ["-eo", "pipefail", "-c", script], { cwd, encoding: "utf8", env });
-    const stood = run(steps[standIn].run);
+    // How GitHub runs a step: `bash -e`, or `bash -eo pipefail` with `shell: bash`.
+    const run = (step, env = environment) =>
+      spawnSync("bash", [step.shell === "bash" ? "-eo" : "-e", ...(step.shell === "bash" ? ["pipefail"] : []), "-c", step.run], {
+        cwd,
+        encoding: "utf8",
+        env,
+      });
+    expect(steps[check].shell).toBe("bash");
+    const stood = run(steps[standIn]);
     expect(stood.status, stood.stderr).toBe(0);
     const runs = readFileSync(githubEnv, "utf8").match(/^HMUX_STAND_IN_RUNS=(.+)$/m)[1];
     const checked = { ...environment, HMUX_STAND_IN_RUNS: runs };
-    expect(run(steps[check].run, checked).status).toBe(0);
+    expect(run(steps[check], checked).status).toBe(0);
     // Only the CLI: the runtime is staged for real.
     const { bundle } = JSON.parse(readFileSync(resolve(repositoryRoot, "src-tauri/tauri.conf.json"), "utf8"));
     expect(bundle.externalBin.toSorted()).toEqual(["binaries/hmux", "binaries/hmux-runtime"]);
     const triple = spawnSync("rustc", ["-vV"], { encoding: "utf8" }).stdout.match(/^host: (.+)$/m)[1];
     expect(existsSync(join(cwd, `src-tauri/binaries/hmux-runtime-${triple}`))).toBe(false);
     expect(spawnSync(join(cwd, `src-tauri/binaries/hmux-${triple}`)).status).toBe(97);
-    const failed = run(steps[check].run, checked);
+    const failed = run(steps[check], checked);
     expect(failed.status).toBe(1);
     expect(failed.stdout).toContain("ran the stand-in for hmux.");
+    expect(run(steps[check], { ...environment, HMUX_STAND_IN_RUNS: join(cwd, "missing") }).status).not.toBe(0);
   });
 
   it("says on the pull request's page where its macOS checks run", () => {

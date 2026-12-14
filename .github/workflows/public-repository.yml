@@ -579,10 +579,7 @@ jobs:
         run: rustup show active-toolchain
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          # The second is the Hmux runtime build's own folder (stage-hmux-runtime.sh).
-          workspaces: |
-            src-tauri -> target
-            hmux -> target/agent-tools-build
+          workspaces: src-tauri -> target
           # Pull requests restore main's cache without evicting it.
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -650,7 +647,9 @@ jobs:
         run: pnpm desktop:verify:ci
       - name: Check that no check ran the stand-in
         if: ${{ !cancelled() && steps.stand-in.outcome == 'success' }}
+        shell: bash
         run: |
+          test -d "$HMUX_STAND_IN_RUNS"
           ran="$(ls -A "$HMUX_STAND_IN_RUNS" | paste -sd ' ' -)"
           if [ -n "$ran" ]; then
             echo "::error::A desktop check ran the stand-in for $ran. Give that check the real program (pnpm hmux:runtime:stage:dev), or keep it from running one."

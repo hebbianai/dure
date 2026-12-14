@@ -165,6 +165,7 @@ test.skipIf(process.platform === "win32")(
       HMUX_SKIP_TAURI_STAGE: "1",
       HMUX_GHOSTTY_VT_PROOF_PREFIX: path.join(root, "proof"),
       HMUX_BUILD_ID: "runtime-only",
+      DURE_NATIVE_BUILD_SLOT_ROOT: path.join(root, "build-slot"),
       CARGO_HOME: path.join(root, "cargo-home"),
       CARGO_BUILD_JOBS: "1",
       RUSTFLAGS: "",
