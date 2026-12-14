@@ -22,6 +22,7 @@ pub mod census;
 mod clipboard;
 #[cfg(target_os = "ios")]
 mod clipboard_ios;
+mod device_backup;
 pub mod device_identity;
 pub mod device_key;
 pub mod device_reset;
@@ -557,12 +558,18 @@ fn server_public_key(app: AppHandle, id: String) -> Result<String, CommandError>
 #[tauri::command]
 async fn reset_device(app: AppHandle) -> Result<(), CommandError> {
     let roots = [config_root(&app)?, push_root(&app)?];
+    let config = roots[0].clone();
     tauri::async_runtime::spawn_blocking(move || device_reset::reset(&roots))
         .await
         .map_err(|error| CommandError {
             code: "device_reset_join_failed".to_string(),
             message: error.to_string(),
         })??;
+    // The folder went with its exclusion; what a pairing writes next must
+    // stay out of backups as well.
+    if let Err(error) = device_backup::exclude_from_backup(&config) {
+        eprintln!("A device backup may still copy this phone's data: {error}");
+    }
     Ok(())
 }
 
@@ -3200,7 +3207,12 @@ pub fn run() {
             if let Err(error) = push_ios::install_response_delegate(app.handle()) {
                 eprintln!("Alert taps will open the app without their agent: {error}");
             }
-            let _ = app;
+            // At every start: nothing this phone keeps goes into a device
+            // backup.
+            if let Ok(own) = app.path().app_config_dir() {
+                let root = shared_config::config_root(own.clone());
+                device_backup::keep_out_of_backups(&own, &root);
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
