@@ -100,5 +100,6 @@
   "cli/lib/contracts/pane-recovery-diagnostics.mjs",
   "cli/lib/contracts/local-api-health.mjs",
   "cli/lib/contracts/protocol-identity.mjs",
-  "cli/lib/app-control-location.mjs"
+  "cli/lib/app-control-location.mjs",
+  "cli/lib/program-launch.mjs"
 ]

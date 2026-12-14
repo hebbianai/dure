@@ -16,7 +16,7 @@ import {
 import { homedir } from "node:os";
 import { basename, join, dirname, isAbsolute, relative, sep, resolve as resolvePath } from "node:path";
 import { fileURLToPath } from "node:url";
-import { spawn, spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "./lib/program-launch.mjs";
 import { createInterface } from "node:readline/promises";
 import { randomUUID } from "node:crypto";
 import { parseOpts } from "./lib/cli-options.mjs";
@@ -24,15 +24,11 @@ import { isDureSlugV1 } from "./lib/contracts/protocol-identity.mjs";
 import { RUN_ACCOUNT_HELP } from "./lib/run-account-help.mjs";
 import { CHILD_RESULT_NOTIFY_MODES } from "./lib/run-child-results.mjs";
 import { assertNoConversationProjectOptions } from "./lib/conversation-project-options.mjs";
-import { appControlDirectory, appRootDirectory, loadAppControlDescriptor } from "./lib/app-control-location.mjs";
+import { APP_BACKEND_ID, appControlDirectory, appRootDirectory, loadAppControlDescriptor } from "./lib/app-control-location.mjs";
 import { appBackendContext, backendProfileQueryContext } from "./lib/backend-query-context.mjs";
-import { agentDisplayName, agentsInSession, ambiguousAgentsMessage, loadSessionClientProjection, matchingAgents } from "./lib/client-registry.mjs";
+import { agentDisplayName, agentPlacement, agentsInSession, ambiguousAgentsMessage, loadSessionClientProjection, matchingAgents } from "./lib/client-registry.mjs";
 import { isSessionExited, sessionExitedError } from "./lib/send-target-exited.mjs";
-import {
-  approvedOrchestrationIntegrationRefreshProviders,
-  inspectOrchestrationIntegrations,
-  runOrchestrationIntegrationAction,
-} from "./lib/orchestration-integration.mjs";
+import { runOrchestrationIntegrationAction } from "./lib/orchestration-integration.mjs";
 import { runRemoteOrchestrationIntegration } from "./lib/orchestration-integration-remote.mjs";
 import {
   cliPackageVersion,
@@ -1280,11 +1276,11 @@ function writeScreenRead({ text, notice }) {
   if (notice) process.stderr.write(`${notice}\n`);
 }
 
-/** The backend that owns a `dure send` target: an SSH Agent's host, or the
- * local backend for a local Agent or an exact local Session. */
+/** The backend that owns a `dure send` target: where the app's Agent list places
+ * it (an SSH Agent's host, a Chat agent's profile), else the local backend. */
 function sendTargetBackend(agent) {
-  const binding = typeof agent === "string" ? null : agent?.runtimeBinding;
-  return backendProfileQueryContext({ backendSpecified: true, backend: binding?.source === "ssh" ? binding.hostId : "local" });
+  const placed = agent && typeof agent === "object" ? agentPlacement(agent) : undefined;
+  return backendProfileQueryContext({ backendSpecified: true, backend: placed ?? APP_BACKEND_ID });
 }
 
 /** The Session the backend now binds to a registry Agent, when the app's
@@ -3266,8 +3262,8 @@ function cmdHooks(sub, opts) {
 // 함께 실어 UI 버튼이 그대로 실행할 수 있게 한다(단일 출처: CLI).
 
 /**
- * Native terminal launches of Claude and Codex need the managed integration
- * document (provider-runtime-integration.mjs). The control plane runs the same
+ * Native terminal launches need the managed integration document
+ * (provider-runtime-integration.mjs); doctor checks Claude's and Codex's. The control plane runs the same
  * check its preflight runs; null state means its control plane cannot run it.
  */
 async function terminalLaunchIntegrationDependency() {
@@ -3298,7 +3294,7 @@ async function terminalLaunchIntegrationDependency() {
     guidance:
       state === "unknown"
         ? "This CLI's control plane could not run the check."
-        : "Terminal-session Runs need it; chat Runs (dure run --runtime chat) do not. The backend publishes Claude's when it starts; for other providers, open the Dure app on this host once.",
+        : "Terminal-session Runs need it; chat Runs (dure run --runtime chat) do not. The Dure app publishes it, and so does the backend when it starts on a host without the app.",
     details: (report?.providers ?? []).map((provider) => ({
       provider: provider.providerId,
       status: provider.status,
@@ -3331,61 +3327,15 @@ async function cmdEnvironmentDoctor(opts) {
     fixCommand: `dure skills install ${skill.name} --global --provider ${skill.provider}`,
     updateCommand: `dure skills update ${skill.name} --global --provider ${skill.provider}`,
   }));
-  const orchestrationIntegrations = inspectOrchestrationIntegrations({
-    cliScriptPath: CLI_SCRIPT_PATH,
-    channel: APP_CHANNEL,
-    homeDirectory: homedir(),
-    global: true,
-  });
-  const approvedRefreshProviders = new Set(
-    approvedOrchestrationIntegrationRefreshProviders({
-      cliScriptPath: CLI_SCRIPT_PATH,
-      channel: APP_CHANNEL,
-      homeDirectory: homedir(),
-      global: true,
-    }),
-  );
-  const [{ backendReleaseDependency }, { appRootDependency }] = await Promise.all([import("./lib/backend-release.mjs"), import("./lib/app-control-location.mjs")]);
+  const [{ backendReleaseDependency }, { appRootDependency }, { orchestrationIntegrationDependency }] = await Promise.all([
+    import("./lib/backend-release.mjs"), import("./lib/app-control-location.mjs"), import("./lib/orchestration-integration-dependency.mjs"),
+  ]);
   const claudeChatRuntime = await import("./lib/claude-chat-runtime.mjs");
   const report = {
     schemaVersion: 1,
     cli: { path: process.argv[1] ?? null },
     dependencies: [
-      {
-        id: "orchestration-integration",
-        label: "durable orchestration integration",
-        ok: orchestrationIntegrations.every(
-          (integration) => integration.status === "current",
-        ),
-        fixCommand:
-          "dure integration install --global --approve-global-config",
-        updateCommand:
-          "dure integration update --global --approve-global-config",
-        uninstallCommand:
-          "dure integration uninstall --global --approve-global-config",
-        details: orchestrationIntegrations.map((integration) => ({
-          provider: integration.provider,
-          status: integration.status,
-          installRoot: integration.installRoot,
-          installRootRef: integration.installRootRef,
-          version: integration.version,
-          digest: integration.digest,
-          channel: integration.channel,
-          transportRef: integration.transportRef,
-          capabilities: integration.capabilities,
-          fixCommand:
-            `dure integration install --global --provider ${integration.provider} --approve-global-config`,
-          updateCommand:
-            `dure integration update --global --provider ${integration.provider} --approve-global-config`,
-          uninstallCommand:
-            `dure integration uninstall --global --provider ${integration.provider} --approve-global-config`,
-          refreshCommand:
-            integration.status === "outdated" &&
-            approvedRefreshProviders.has(integration.provider)
-              ? `dure integration refresh --global --provider ${integration.provider}`
-              : null,
-        })),
-      },
+      orchestrationIntegrationDependency({ cliScriptPath: CLI_SCRIPT_PATH, channel: APP_CHANNEL }),
       await terminalLaunchIntegrationDependency(),
       claudeChatRuntime.claudeChatRuntimeDependency(
         await claudeChatRuntime.inspectClaudeChatRuntime({ cliScriptPath: CLI_SCRIPT_PATH }),
@@ -3424,6 +3374,11 @@ async function cmdEnvironmentDoctor(opts) {
               `${dep.document === null ? "" : ` (${dep.document})`}\n`,
           );
         }
+      }
+    }
+    if (dep.id === "orchestration-integration") {
+      for (const detail of dep.details) {
+        for (const notice of detail.notices) process.stdout.write(`    ${detail.provider} ${detail.version} — ${notice}\n`);
       }
     }
     if (!dep.ok && dep.id === "backend-releases") {
@@ -4193,8 +4148,8 @@ Usage:
                                       Register cwd or the specified path on the selected backend
   dure recovery <get|put|status|observe> [--backend ID] [--json]
                                       Discover registered accounts or configure automatic account recovery
-  dure accounts <list|register> [provider] [--dir NAME] [--backend ID] [--json]
-                                      List a backend's provider logins with sign-in and usage, or register one
+  dure accounts <add|list|register> [provider] [--name NAME] [--dir NAME] [--backend ID] [--json]
+                                      Sign a provider in on a backend's host, list its logins with sign-in and usage, or register one
   dure provider-defaults <get|set> [provider mode] [--backend ID] [--json]
                                       Read or change provider permission defaults on the selected backend
   dure providers capabilities [--json]

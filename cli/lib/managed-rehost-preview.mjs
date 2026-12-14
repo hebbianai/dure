@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { collectAgentRuntimeCommand } from "./agent-runtime-command.mjs";
+import { collectAgentRuntimeCommand, runtimeWakeArgs } from "./agent-runtime-command.mjs";
 import { backendRequestFailure } from "./backend-request-failure.mjs";
 import { agentDisplayName, loadSessionClientProjection, matchingAgents } from "./client-registry.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
@@ -153,8 +153,7 @@ export async function collectManagedRehostPreview({
   const wake = agentRuntimeWakeTarget(observation);
   if (wake && observation.targetInteractionProfile === "native_cli") {
     const requestId = randomUUID();
-    const start = ["runtime", "wake", agentId, "--operation-id", wake.operationId,
-      "--expected-revision", String(wake.expectedJournalRevision),
+    const start = [...runtimeWakeArgs(agentId, wake),
       "--idempotency-key", requestId, "--backend", backend.profile.id, "--json"];
     return {
       ...base, ok: true, state: "preview", backendExecution: "not_requested",

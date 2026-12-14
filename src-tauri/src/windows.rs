@@ -12,6 +12,7 @@ const WINDOWS_FEATURES: &[&str] = &[
     "ssh.config-alias-route-v1",
     "ssh.host-refusal-v1",
     "ssh.host-trust-v1",
+    "ssh.host-given-key-v1",
     "hmux.terminal-state-binary-v1",
     "hmux.standalone-terminal-surface-v1",
     "hmux.standalone-command-v1",
@@ -295,8 +296,18 @@ pub fn run() {
     // First, while this is the only thread: everything the app starts inherits
     // this environment, including the updater's relaunch.
     crate::launch_environment::remove_terminal_scoped_variables();
+    // As on the other desktops: a refused key is kept before it is printed,
+    // and the SSH Hosts an earlier release left start seen.
+    hmux_ssh_transport::report_rejected_keys_to(crate::ssh::accepted::keep_rejected_key);
+    crate::ssh::accepted::make_record_at_start();
     let mut context = tauri::generate_context!();
     crate::worktree_release::apply(&mut context).expect("invalid worktree release profile");
+    // Before any service, as on Unix: the Dure folder's one owner makes it
+    // this account's, or refuses a folder another account owns.
+    if let Err(error) = crate::app_channel::current() {
+        eprintln!("[app-startup] app_channel_ownership_unavailable: {error}");
+        return;
+    }
     let app = tauri::Builder::default()
         .manage(std::sync::Arc::new(
             crate::windows_hmux::WindowsHmuxState::default(),
@@ -383,6 +394,7 @@ pub fn run() {
             crate::ssh::refusal::ssh_host_refusal,
             crate::ssh::trust::ssh_host_trusted_keys,
             crate::ssh::trust::ssh_host_key_check,
+            crate::ssh::trust::ssh_host_key_given,
             gh_exec,
             write_agent_registry,
             hebbian_read,

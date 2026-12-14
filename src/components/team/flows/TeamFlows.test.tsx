@@ -123,6 +123,7 @@ function channelActions(): TeamChannelsActions {
 			conversation: conversationKey("o", "d"),
 		})),
 		resetMemory: vi.fn(async () => ({ taken: true as const })),
+		signAgain: vi.fn(async () => ({ taken: true as const, signed: 0 })),
 		tryAgain: vi.fn(async () => ({ taken: true as const })),
 		tryAllAgain: vi.fn(async () => ({ taken: true as const })),
 		closeRefused: vi.fn(),

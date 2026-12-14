@@ -8,6 +8,12 @@ import {
   MAX_BACKEND_PROFILES_WRITE_BYTES,
 } from "../cli/lib/backend-profiles.mjs";
 import { CONTROL_PLANE_CAPABILITIES } from "../cli/lib/control-plane-contract.mjs";
+import {
+  OLDER_READER_LIMITS,
+  OLDER_READER_NOTICES,
+  olderReaderNotices,
+} from "../cli/lib/older-readers.mjs";
+import { releaseCompatibilityNotes } from "./lib/release-notes.mjs";
 
 // The support rule (CONTRIBUTING.md, "Backend capabilities"):
 // 1. A build advertises only what the oldest reader still in use accepts.
@@ -21,7 +27,8 @@ import { CONTROL_PLANE_CAPABILITIES } from "../cli/lib/control-plane-contract.mj
 // advertise up to 256 and write up to 1 MiB. Readers of v0.2.93 and older
 // accept 128 and 64 KiB, so they refuse a backend that lists more than 128, a
 // catalog that stores such a profile, and any catalog over 64 KiB (about 12
-// profiles at 126 capabilities each).
+// profiles at 126 capabilities each). The release notes and `dure doctor` tell
+// people who still run one to restart or update it (cli/lib/older-readers.mjs).
 // Raising a limit again is the same staged change: readers learn the larger
 // limit first, the raise waits at least 7 days after the first release that
 // has it, needs the lead's go-ahead, and its pull request names the oldest
@@ -43,6 +50,30 @@ describe("backend capability limits", () => {
         "existing capability or its subsystem's own contract (CONTRIBUTING.md, \"Backend " +
         "capabilities\"), or raise the advertised limit as a staged change (#1289).",
     ).toBeGreaterThanOrEqual(RESERVED_CAPABILITY_SLOTS);
+  });
+
+  it("tells people who still run a reader older than 0.2.94 to restart or update it", () => {
+    // Past a pre-0.2.94 reader's limit, the first release says so in its notes
+    // and `dure doctor` says the same next to each older reader (#1813).
+    const past = {
+      advertisedCapabilities: OLDER_READER_LIMITS.capabilities + 1,
+      profileCatalogBytes: OLDER_READER_LIMITS.profileCatalogBytes + 1,
+    };
+    const release = releaseCompatibilityNotes(
+      { contains: () => true, advertisedCapabilities: () => past.advertisedCapabilities },
+      [],
+    );
+    for (const notice of Object.values(OLDER_READER_NOTICES)) {
+      expect(notice).toMatch(/until it is restarted or updated\.$/);
+      expect(release).toContain(notice);
+      expect(olderReaderNotices(past)).toContain(notice);
+    }
+    expect(
+      olderReaderNotices({
+        advertisedCapabilities: OLDER_READER_LIMITS.capabilities,
+        profileCatalogBytes: OLDER_READER_LIMITS.profileCatalogBytes,
+      }),
+    ).toEqual([]);
   });
 
   it("advertises the limit the support rule names", () => {

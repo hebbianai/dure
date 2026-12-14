@@ -4,8 +4,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { prepareQwenExtension } from "../../src-tauri/resources/managed-qwen-extension.mjs";
-import { normalizeQwenReport } from "../../src-tauri/resources/managed-qwen-hook.mjs";
+import { prepareQwenExtension } from "../../crates/dure-app/resources/managed-qwen-extension.mjs";
+import { normalizeQwenReport } from "../../crates/dure-app/resources/managed-qwen-hook.mjs";
 
 const fence = Object.fromEntries(["WORKSPACE_ID", "SESSION_ID", "RUNNER_PRINCIPAL", "RUNNER_INSTANCE",
   "CHANNEL_EPOCH", "HOST_INSTANCE_ID", "TERMINAL_EPOCH"].map((key) => [`HMUX_${key}`, `fixture-${key}`]));

@@ -101,6 +101,7 @@ const HMUX_TESTED_CLI_PATHS = new Set([
   "cli/lib/bounded-command.mjs",
   "cli/lib/managed-rehost-identity.mjs",
   "cli/lib/managed-rehost-status.mjs",
+  "cli/lib/program-launch.mjs",
 ]);
 const SCRIPT_TEST_PREFIX = "scripts/";
 const SCRIPT_NATIVE_PREFIX = "scripts/native/";
@@ -232,6 +233,7 @@ const ROOT_SHARED_INPUTS = new Set([
 // workspace without touching a file inside it.
 const HMUX_LINKED_DURE_APP_PREFIXES = [
   "crates/dure-app/hub-conversation/",
+  "crates/dure-app/private-files/",
   "crates/dure-app/provider-hooks/",
   "crates/dure-app/provider-transcript/",
   "crates/dure-app/source-control/",

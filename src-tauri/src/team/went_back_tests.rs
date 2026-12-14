@@ -1090,3 +1090,152 @@ fn a_host_that_makes_the_app_decide_anew_each_time_gets_an_entry_three_times() {
     );
     assert!(!app.gives_back(kept));
 }
+
+/// PR 4 of #1402: what the person may sign again of their own changes, as
+/// the window shows it, by the names their own log has; a change naming
+/// nobody that log let in is not shown.
+#[test]
+fn what_the_person_may_sign_again_is_shown_by_the_names_their_log_has() {
+    use dure_team::identity::{Again, Cannot, Departed, WayBack};
+
+    use super::{Back, CannotWhy, OwnAgain, OwnChange, OwnKind};
+
+    let organization = Organization::new();
+    let entries = &organization.log;
+    // The host's log as this app reads it: what names each person.
+    let mut followed = dure_team::identity::MembershipLog::read_by(
+        organization.theo(),
+        dure_team::identity::Seen::default(),
+    );
+    let root = organization.member.kept.joined().root_key;
+    followed
+        .extend(organization.id(), &root, &organization.member.keys, entries)
+        .unwrap();
+    let followed = &followed;
+    let certificate = |principal_id: &str| {
+        entries
+            .iter()
+            .find_map(|entry| match &entry.statement.change {
+                Change::Member { member, .. } if member.principal == principal(principal_id) => {
+                    Some(entry.statement.change.clone())
+                }
+                _ => None,
+            })
+            .expect("a certificate")
+    };
+    let removal = |principal_id: &str, person_key: PublicKey| Change::Removal {
+        by: principal(OWNER),
+        departed: Departed {
+            principal: principal(principal_id),
+            person_key,
+            at_ms: 1,
+        },
+    };
+    let theo = super::Named::of(match &certificate(super::super::test_host::THEO) {
+        Change::Member { member, .. } => member,
+        _ => unreachable!(),
+    });
+    let again = Again::Sign {
+        changes: vec![
+            removal(super::super::test_host::THEO, organization.theo()),
+            // Nobody the log let in: not shown.
+            removal("prn-nobody", PublicKey::from_bytes([7; 32]).unwrap()),
+            certificate(super::super::test_host::THEO),
+        ],
+        cannot: vec![(certificate(OWNER), Cannot::Taken)],
+    };
+    let shown = OwnAgain::of(&again, followed);
+    let OwnAgain::Sign { changes, cannot } = &shown else {
+        panic!("{shown:?}")
+    };
+    assert_eq!(
+        changes
+            .iter()
+            .map(|change| (
+                change.kind,
+                change.person.handle.as_str(),
+                change.role.is_some()
+            ))
+            .collect::<Vec<_>>(),
+        [
+            (OwnKind::Removal, theo.handle.as_str(), false),
+            (OwnKind::Admission, theo.handle.as_str(), true),
+        ]
+    );
+    assert_eq!(
+        cannot.iter().map(|(_, why)| *why).collect::<Vec<_>>(),
+        [CannotWhy::Taken]
+    );
+    assert!(!shown.is_empty());
+    assert!(OwnAgain::of(
+        &Again::Sign {
+            changes: vec![],
+            cannot: vec![]
+        },
+        followed
+    )
+    .is_empty());
+    let OwnChange { person: ada, .. } = &cannot[0].0;
+    assert_eq!(
+        OwnAgain::of(
+            &Again::NotAnOwner {
+                back: Some(WayBack::NewInvite)
+            },
+            followed
+        ),
+        OwnAgain::NotAnOwner {
+            back: Some(Back::NewInvite)
+        }
+    );
+    assert_eq!(ada.principal, principal(OWNER));
+    assert_eq!(OwnAgain::of(&Again::Unread, followed), OwnAgain::Unread);
+}
+
+/// The review of PR 4, 5: an admission to a role this build has no prompt
+/// words for is shown as one that can't be signed, never signed.
+#[test]
+fn an_admission_to_an_unknown_role_is_shown_as_unsignable() {
+    use dure_team::identity::Again;
+
+    use super::{CannotWhy, OwnAgain};
+
+    let organization = Organization::new();
+    let mut followed = dure_team::identity::MembershipLog::read_by(
+        organization.theo(),
+        dure_team::identity::Seen::default(),
+    );
+    let root = organization.member.kept.joined().root_key;
+    followed
+        .extend(
+            organization.id(),
+            &root,
+            &organization.member.keys,
+            &organization.log,
+        )
+        .unwrap();
+    let odd = Change::Member {
+        by: principal(OWNER),
+        member: dure_team::identity::Member {
+            principal: principal("prn-odd"),
+            person_key: PublicKey::from_bytes([77; 32]).unwrap(),
+            role: dure_team::id::RoleName::new("organization.auditor").unwrap(),
+            handle: dure_team::id::Handle::new("odd").unwrap(),
+            display_name: "Odd".into(),
+        },
+    };
+    let shown = OwnAgain::of(
+        &Again::Sign {
+            changes: vec![odd],
+            cannot: vec![],
+        },
+        &followed,
+    );
+    let OwnAgain::Sign { changes, cannot } = shown else {
+        panic!("{shown:?}")
+    };
+    assert!(changes.is_empty());
+    assert_eq!(
+        cannot.iter().map(|(_, why)| *why).collect::<Vec<_>>(),
+        [CannotWhy::UnknownRole]
+    );
+}

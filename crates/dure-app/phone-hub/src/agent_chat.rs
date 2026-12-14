@@ -26,11 +26,12 @@ use super::conversation::BoxRoute;
 use super::host::ChatAgents;
 use super::watch::{self, Change, Changes, WatchPace};
 use dure_app::{
-    AgentClientMessageIdV1, AgentInputReceiptV1, AgentInteractionBindingV1,
-    AgentPendingAnswerReceiptV1, AgentPendingAnswerStateV1, AgentPendingRequestKindV1,
-    AgentPendingRequestV1, AgentTimelineItemBodyV1, AgentTimelineLifecycleStateV1,
-    AgentTimelineMessageRoleV1, AgentTimelinePageV1, AgentTimelineReadV1, AgentTimelineTextKindV1,
-    AgentTimelineToolStateV1, AgentTurnEffectReceiptV1, AgentTurnEffectStateV1, waiting_prompts,
+    AgentClientMessageIdV1, AgentCompactionTriggerV1, AgentConversationSummaryV1,
+    AgentInputReceiptV1, AgentInteractionBindingV1, AgentPendingAnswerReceiptV1,
+    AgentPendingAnswerStateV1, AgentPendingRequestKindV1, AgentPendingRequestV1,
+    AgentTimelineItemBodyV1, AgentTimelineLifecycleStateV1, AgentTimelineMessageRoleV1,
+    AgentTimelinePageV1, AgentTimelineReadV1, AgentTimelineTextKindV1, AgentTimelineToolStateV1,
+    AgentTurnEffectReceiptV1, AgentTurnEffectStateV1, waiting_prompts,
 };
 use dure_hub_protocol::agent_chat::{
     AgentChatAnswer, AgentChatDelivery, AgentChatItem, AgentChatOption, AgentChatPending,
@@ -791,6 +792,24 @@ fn project(
     let mut tools: HashMap<String, usize> = HashMap::new();
     for row in page.rows {
         let at = sequence(row.cursor.sequence);
+        // A summary and a person's message name their prompt, so the phone
+        // can draw a typed `/compact` as its summary's row across the pages
+        // it holds, as the desktop does.
+        let prompt = row.item.client_message_id.as_ref().map(ToString::to_string);
+        if let Some(summary) = AgentConversationSummaryV1::read(&row.item.body) {
+            items.push(AgentChatItem::ConversationSummary {
+                sequence: at,
+                text: summary.markdown,
+                truncated: false,
+                automatic: summary.trigger == Some(AgentCompactionTriggerV1::Auto),
+                command: summary.command,
+                client_message_id: prompt,
+                at_ms: u64::try_from(row.item.created_at_ms)
+                    .ok()
+                    .filter(|at_ms| *at_ms > 0),
+            });
+            continue;
+        }
         match row.item.body {
             AgentTimelineItemBodyV1::Message { role, markdown } => {
                 if markdown.trim().is_empty() {
@@ -808,6 +827,7 @@ fn project(
                             .client_message_id
                             .as_ref()
                             .is_some_and(|id| held.contains(id)),
+                    client_message_id: prompt.filter(|_| role == AgentChatRole::User),
                     role,
                     text: markdown,
                     truncated: false,
@@ -854,7 +874,7 @@ fn project(
                 });
             }
             // Reasoning, plans, tool inputs, answers already given and the
-            // provider's evidence stay on the desktop.
+            // provider's other evidence stay on the desktop.
             _ => {}
         }
     }

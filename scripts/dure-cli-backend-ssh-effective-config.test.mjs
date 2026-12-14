@@ -1,14 +1,26 @@
 import { spawnSync } from "node:child_process";
 import { expect, it } from "vitest";
-import { buildBackendSshArgv } from "../cli/lib/backend-transport.mjs";
+import {
+  buildBackendSshArgv,
+  buildSshStdinShellArgv,
+} from "../cli/lib/backend-transport.mjs";
 import {
   identityFileAuth,
   sshBackendProfile,
 } from "./lib/dure-cli-ssh-fixture.mjs";
 
-it.each(["ssh_agent", "identity_file"])(
-  "limits effective OpenSSH trust and %s authentication to the selected authority",
-  (kind) => {
+// The backend's gateway, and the fixed scripts `dure backend update` and
+// `profiles add` send on stdin.
+const BUILDERS = { gateway: buildBackendSshArgv, script: buildSshStdinShellArgv };
+
+it.each([
+  ["ssh_agent", "gateway"],
+  ["identity_file", "gateway"],
+  ["ssh_agent", "script"],
+  ["identity_file", "script"],
+])(
+  "limits effective OpenSSH trust and %s authentication to the selected authority (%s)",
+  (kind, builder) => {
     const profile = sshBackendProfile({
       auth:
         kind === "identity_file" ? identityFileAuth("remote-build") : { kind },
@@ -19,7 +31,7 @@ it.each(["ssh_agent", "identity_file"])(
         ? { identityFile: "/tmp/dure-fixture-identity" }
         : {}),
     };
-    const argv = buildBackendSshArgv(profile, material);
+    const argv = BUILDERS[builder](profile, material);
     // -G prints effective configuration and exits without opening a connection.
     const result = spawnSync(argv[0], ["-G", ...argv.slice(1)], {
       encoding: "utf8",
@@ -38,5 +50,11 @@ it.each(["ssh_agent", "identity_file"])(
     expect(values("preferredauthentications")).toEqual(["publickey"]);
     expect(values("hostbasedauthentication")).toEqual(["no"]);
     expect(values("gssapiauthentication")).toEqual(["no"]);
+    // Nothing of the caller's environment, agent or display reaches the host.
+    expect(values("sendenv")).toEqual([]);
+    expect(values("setenv")).toEqual([]);
+    expect(values("forwardagent")).toEqual(["no"]);
+    expect(values("forwardx11")).toEqual(["no"]);
+    expect(values("permitlocalcommand")).toEqual(["no"]);
   },
 );

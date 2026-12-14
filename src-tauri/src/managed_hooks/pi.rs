@@ -1,31 +1,16 @@
+//! Pi's managed integration as the app publishes it into its
+//! channel: dure-app renders the files (`managed_hook_integration_v1`) and
+//! `integrations::publish_managed_hook` writes them. These tests run them.
+
 use super::write_owner_only_file;
 use crate::shell_words;
-use dure_app::ProviderRuntimeIntegrationV1;
 use std::path::Path;
 
-const EXTENSION: &str = include_str!("../../resources/managed-pi-extension.mjs");
-const RUNTIME_PLACEHOLDER: &str = "\"__DURE_HMUX_RUNTIME_EXECUTABLE__\"";
-
-pub(super) fn publish(
+fn publish(
     control_dir: &Path,
     runtime: &Path,
-) -> std::io::Result<ProviderRuntimeIntegrationV1> {
-    if !runtime.is_absolute() {
-        return Err(std::io::Error::other("managed Pi runtime must be absolute"));
-    }
-    let extension = control_dir.join("managed-pi-extension.mjs");
-    let launcher = control_dir.join("managed-pi-launch.sh");
-    let runtime = serde_json::to_string(runtime).map_err(std::io::Error::other)?;
-    let contents = EXTENSION.replacen(RUNTIME_PLACEHOLDER, &runtime, 1);
-    write_owner_only_file(control_dir, &extension, contents.as_bytes(), 0o600)?;
-    let wrapper = format!(
-        "#!/bin/sh\nset -eu\nprovider=$1\nshift\nexec \"$provider\" --extension {} \"$@\"\n",
-        shell_words::quote(&extension.to_string_lossy()),
-    );
-    write_owner_only_file(control_dir, &launcher, wrapper.as_bytes(), 0o700)?;
-    Ok(ProviderRuntimeIntegrationV1::CommandWrapper {
-        path: launcher.to_string_lossy().into_owned(),
-    })
+) -> std::io::Result<dure_app::ProviderRuntimeIntegrationV1> {
+    super::integrations::publish_managed_hook(control_dir, runtime, "pi")
 }
 
 #[cfg(test)]

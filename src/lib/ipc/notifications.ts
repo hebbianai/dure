@@ -86,9 +86,26 @@ export interface NotificationPaneTarget {
 	panelId: string;
 }
 
+/** A team message a click on its alert opens. */
+export interface NotificationConversationTarget {
+	/** The window that sent the alert, which opens it while it is there. */
+	windowLabel?: string;
+	organization: string;
+	conversation: string;
+	seq: number;
+	/** The root of the thread the message is a reply in. */
+	thread?: number;
+}
+
+/** Where a click on a notification takes the person, as the native route
+ * carries it (`desktop_notification::NotificationTarget`). */
+export type NotificationTarget =
+	| ({ kind: "pane" } & NotificationPaneTarget)
+	| ({ kind: "conversation" } & NotificationConversationTarget);
+
 export interface NotificationActivation {
 	activationId: string;
-	paneTarget: NotificationPaneTarget;
+	target: NotificationTarget;
 }
 
 export type NotificationClickQaScenario =
@@ -176,15 +193,26 @@ export const notificationDispatch = (
 	body: string,
 	sound?: string,
 	eventId?: string,
-	paneTarget?: NotificationPaneTarget,
+	target?: NotificationTarget,
 ) =>
 	invoke<NotificationDispatchReceipt>("notification_dispatch", {
 		title,
 		body,
 		sound: sound || null,
 		...(eventId ? { eventId } : {}),
-		...(paneTarget ? { paneTarget } : {}),
+		...(target ? { target } : {}),
 	});
+
+/** What a withdrawal took back: only bundled Dure on macOS can. */
+export interface NotificationWithdrawReceipt {
+	supported: boolean;
+	withdrawn: number;
+}
+
+/** Takes delivered notifications back off the system's list, by the exact
+ * event ids they were dispatched with. */
+export const notificationWithdraw = (eventIds: readonly string[]) =>
+	invoke<NotificationWithdrawReceipt>("notification_withdraw", { eventIds });
 
 export const notificationActivationTake = () =>
 	invoke<NotificationActivation | null>("notification_activation_take");

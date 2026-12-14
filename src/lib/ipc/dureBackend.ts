@@ -177,13 +177,15 @@ export function dureBackendCapabilityMissing(
 }
 
 /** What the transport says when it got no answer from the backend: the
- * connection could not be opened or ended before an answer, or the profile's
- * trust material to open it is missing. */
+ * connection could not be opened or ended before an answer, the SSH config
+ * alias the profile follows names no address, or the profile's trust
+ * material to open it is missing. */
 const UNREACHABLE_CODES: readonly string[] = [
 	"backend_transport_unavailable",
 	"backend_transport_eof",
 	"backend_transport_timeout",
 	"backend_transport_ssh_failed",
+	"backend_transport_ssh_route_unresolved",
 	"backend_transport_ssh_unavailable",
 	"backend_transport_reference_unavailable",
 ];

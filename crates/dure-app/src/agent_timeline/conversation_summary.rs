@@ -6,9 +6,11 @@
 //! evidence, and one that does not know this kind leaves it out, where a body
 //! it does not know would make an older reader refuse the whole page. The
 //! desktop chat and `dure transcript` read it as a row of its own
-//! (`cli/lib/contracts/conversation-summary.mjs`).
+//! (`cli/lib/contracts/conversation-summary.mjs`), and the phone hub sends it
+//! as one from [`AgentConversationSummaryV1::read`].
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use super::{AgentTimelineItemBodyV1, clipped_texts};
 
@@ -44,6 +46,34 @@ pub struct AgentConversationSummaryV1 {
 }
 
 impl AgentConversationSummaryV1 {
+    /// The summary `body` holds when it is a compaction's evidence that reads
+    /// as one; `None` for any other body. Evidence of this kind that does not
+    /// read stays evidence, which no reader shows (`readConversationSummary`).
+    #[must_use]
+    pub fn read(body: &AgentTimelineItemBodyV1) -> Option<Self> {
+        let AgentTimelineItemBodyV1::ProviderEvidence { kind, value, .. } = body else {
+            return None;
+        };
+        if kind != AGENT_CONVERSATION_SUMMARY_EVIDENCE_KIND_V1 {
+            return None;
+        }
+        // A field written as `null` doesn't read there either.
+        if value
+            .as_object()
+            .is_some_and(|fields| fields.values().any(Value::is_null))
+        {
+            return None;
+        }
+        serde_json::from_value::<Self>(value.clone())
+            .ok()
+            .filter(|summary| {
+                summary
+                    .command
+                    .as_deref()
+                    .is_none_or(|command| !command.trim().is_empty())
+            })
+    }
+
     /// The evidence body of this summary under `namespace`, with as much of
     /// its Markdown as one timeline item holds, marked as clipped when it is
     /// cut.
@@ -73,8 +103,57 @@ impl AgentConversationSummaryV1 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::MAX_AGENT_TIMELINE_JSON_BYTES_V1;
+    use crate::{AgentTimelineMessageRoleV1, MAX_AGENT_TIMELINE_JSON_BYTES_V1};
     use serde_json::json;
+
+    #[test]
+    fn a_summary_reads_only_from_its_own_evidence() {
+        let summary = AgentConversationSummaryV1 {
+            markdown: "Summary".into(),
+            trigger: Some(AgentCompactionTriggerV1::Manual),
+            command: Some("/compact".into()),
+        };
+        let body = summary.clone().into_body("provider.pi");
+        assert_eq!(AgentConversationSummaryV1::read(&body), Some(summary));
+        let evidence = |kind: &str, value| AgentTimelineItemBodyV1::ProviderEvidence {
+            namespace: "provider.pi".into(),
+            kind: kind.into(),
+            value,
+        };
+        for unread in [
+            evidence("prompt_state", json!({"markdown": "Summary"})),
+            evidence(
+                AGENT_CONVERSATION_SUMMARY_EVIDENCE_KIND_V1,
+                json!({"text": "Summary"}),
+            ),
+            evidence(
+                AGENT_CONVERSATION_SUMMARY_EVIDENCE_KIND_V1,
+                json!({"markdown": "Summary", "command": " "}),
+            ),
+            evidence(
+                AGENT_CONVERSATION_SUMMARY_EVIDENCE_KIND_V1,
+                json!({"markdown": "Summary", "trigger": "hook"}),
+            ),
+            evidence(
+                AGENT_CONVERSATION_SUMMARY_EVIDENCE_KIND_V1,
+                json!({"markdown": "Summary", "trigger": null}),
+            ),
+            evidence(
+                AGENT_CONVERSATION_SUMMARY_EVIDENCE_KIND_V1,
+                json!({"markdown": "Summary", "command": null}),
+            ),
+            AgentTimelineItemBodyV1::Message {
+                role: AgentTimelineMessageRoleV1::User,
+                markdown: "Summary".into(),
+            },
+        ] {
+            assert_eq!(
+                AgentConversationSummaryV1::read(&unread),
+                None,
+                "{unread:?}"
+            );
+        }
+    }
 
     #[test]
     fn a_summary_is_evidence_of_its_kind_with_only_what_is_known() {

@@ -45,10 +45,11 @@
 
 use super::{GatewayRefusal, local_fence, validate_gateway_identifier};
 use dure_hub_conversation::{
-    ObservedAgent, health_refusal, serves_conversation, transcript_answer,
+    ATTACHED_PICTURES_BUDGET, ObservedAgent, each_attached_picture, health_refusal,
+    serves_conversation, transcript_answer,
 };
 use dure_hub_protocol::conversation::{
-    ConversationCursor, ConversationRefusal, HubConversationImageResult,
+    AttachedPictureAnswer, ConversationCursor, ConversationRefusal, HubConversationImageResult,
     HubConversationTranscriptResult, MAX_IMAGE_RESULT_BYTES,
 };
 use dure_provider_transcript::{
@@ -65,6 +66,14 @@ pub(super) use hmux_ssh_transport::conversation::ConversationImagesRequest;
 /// What a message's images request is answered with: the record's images,
 /// each in its place, or why there are none.
 pub(super) type ImagesAnswer = Result<Vec<Option<TranscriptImage>>, HubConversationImageResult>;
+
+/// What a message's attached pictures request is answered with: the
+/// person's words and the folder their pictures are read from as they are
+/// written, or why there are none.
+pub(super) enum AttachmentsAnswer {
+    Read { words: String, root: PathBuf },
+    Refused(HubConversationImageResult),
+}
 
 /// A refusal about the session itself, which the answer carries.
 type SessionRefusal = (ConversationRefusal, String);
@@ -196,6 +205,7 @@ pub(super) fn conversation_transcript(
                 request.limit,
                 request.after.as_ref(),
                 FrameLimits::default().max_frame_bytes,
+                this_servers_attachments().as_deref(),
                 read_this_users_transcript,
             ),
             Err((code, detail)) => HubConversationTranscriptResult::refused(code, detail),
@@ -239,6 +249,147 @@ pub(super) fn conversation_images(
             hub::read_record_images(&path, provider, request.record)
         },
     ))
+}
+
+/// Serve one message's attached pictures request: each picture the person's
+/// message whose record starts at byte `record` attached as a file inside
+/// this server's chat attachments, by its line, from the conversation the
+/// request expects (#1749). Read by the computer's own rules as they are
+/// written, within a time budget and the record's byte bound
+/// ([`write_attachments`]).
+///
+/// `Err` is the gateway's own typed refusal, as for the transcript.
+pub(super) fn conversation_attachments(
+    catalog: &LocalSessionCatalog,
+    request: &ConversationImagesRequest,
+    pinned_session: Option<&str>,
+    pinned_workspace: Option<&str>,
+) -> Result<AttachmentsAnswer, RequestRefusal> {
+    let observed = match observe(
+        catalog,
+        "conversation attachments",
+        &request.expected_fence,
+        &[("conversation id", &request.expected_conversation_id)],
+        pinned_session,
+        pinned_workspace,
+    )? {
+        Ok(observed) => observed,
+        Err((code, detail)) => {
+            return Ok(AttachmentsAnswer::Refused(
+                HubConversationImageResult::refused(code, detail),
+            ));
+        }
+    };
+    let words = hub::record_images(
+        observed.conversation_ids(),
+        &request.expected_conversation_id,
+        |provider, conversation_id| {
+            let (roots, profiles) = this_users_state(provider)?;
+            let path = dure_provider_transcript::newest_conversation_file(
+                &roots,
+                &profiles,
+                provider,
+                conversation_id,
+            )?;
+            dure_provider_transcript::transcript_record_words(&path, provider, request.record)
+        },
+    );
+    Ok(match (words, this_servers_attachments()) {
+        (Err(refused), _) => AttachmentsAnswer::Refused(refused),
+        (Ok(words), Some(root)) => AttachmentsAnswer::Read { words, root },
+        // A server whose folder is not there named none: nothing to read.
+        (Ok(_), None) => AttachmentsAnswer::Refused(HubConversationImageResult::unavailable()),
+    })
+}
+
+/// Write the attached pictures answer: one document per picture, by its
+/// line, each written as soon as it is read and within one image answer's
+/// bound, or the one document with no line for a refusal, or for a record
+/// that names none to show.
+pub(super) fn write_attachments<W: std::io::Write>(
+    output: &mut W,
+    answer: &AttachmentsAnswer,
+) -> Result<(), crate::CliError> {
+    let write = |output: &mut W, document: &AttachedPictureAnswer| {
+        super::write_gateway_document_within(
+            output,
+            document,
+            "an attached picture",
+            MAX_IMAGE_RESULT_BYTES,
+        )
+    };
+    let whole = |answer: HubConversationImageResult| AttachedPictureAnswer {
+        index: None,
+        answer,
+    };
+    let written = match answer {
+        AttachmentsAnswer::Read { words, root } => each_attached_picture(
+            words,
+            root,
+            ATTACHED_PICTURES_BUDGET,
+            dure_provider_transcript::MAX_RECORD_IMAGE_BYTES,
+            |picture| write(output, &picture),
+        )?,
+        AttachmentsAnswer::Refused(refused) => return write(output, &whole(refused.clone())),
+    };
+    if written == 0 {
+        write(output, &whole(HubConversationImageResult::unavailable()))?;
+    }
+    Ok(())
+}
+
+/// This server's chat attachments, where its backend keeps the pictures a
+/// phone sends: `chat-attachments` in the Dure home (`DURE_HOME`, else
+/// `~/.dure`, either absolute as the backend takes it) when that home is
+/// this account's by the rule the home is kept by (#1855) and the folder is
+/// this account's own, not a link. Never created; `None` names and reads
+/// nothing.
+#[cfg(unix)]
+fn this_servers_attachments() -> Option<PathBuf> {
+    let home = match std::env::var_os("DURE_HOME").filter(|home| !home.is_empty()) {
+        Some(home) => PathBuf::from(home),
+        None => {
+            PathBuf::from(std::env::var_os("HOME").filter(|home| !home.is_empty())?).join(".dure")
+        }
+    };
+    attachments_in(&lexically_normal(&home))
+}
+
+/// `path` with its `.` and `..` parts taken out by their text, as the CLI
+/// resolves the `DURE_HOME` it starts the backend with (`path.resolve`), so
+/// the folder is named as the backend names it.
+#[cfg(unix)]
+fn lexically_normal(path: &std::path::Path) -> PathBuf {
+    use std::path::Component;
+    let mut normal = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                normal.pop();
+            }
+            other => normal.push(other),
+        }
+    }
+    normal
+}
+
+#[cfg(not(unix))]
+fn this_servers_attachments() -> Option<PathBuf> {
+    None
+}
+
+/// `chat-attachments` in the Dure home at `home`, by the rule above. The
+/// path stays as given, links on the way included, as the writers that
+/// name files below it keep it: a message names its pictures by that path.
+#[cfg(unix)]
+fn attachments_in(home: &std::path::Path) -> Option<PathBuf> {
+    if !home.is_absolute() || !dure_private_files::is_this_accounts_folder(home).ok()? {
+        return None;
+    }
+    let folder = home.join("chat-attachments");
+    let metadata = std::fs::symlink_metadata(&folder).ok()?;
+    (metadata.is_dir() && owned_by_this_user(&metadata)).then_some(folder)
 }
 
 /// Write the answer: one document per place of the record's images, in
@@ -317,6 +468,7 @@ mod tests {
     use dure_provider_transcript::{
         ConversationTurnRole, NewerCursor, ProviderConversationTranscript, ProviderTranscriptEntry,
     };
+    use std::path::Path;
 
     fn transcript(texts: &[&str]) -> ProviderConversationTranscript {
         ProviderConversationTranscript {
@@ -350,6 +502,160 @@ mod tests {
             },
         )
         .expect("the phone reads the answer")
+    }
+
+    /// One document per picture, carrying its line; a refusal or a record
+    /// with nothing to show still answers, with no line.
+    #[test]
+    fn a_messages_attached_pictures_are_written_one_document_per_line() {
+        let read_back = |written: &[u8]| -> Vec<AttachedPictureAnswer> {
+            hmux_ssh_transport::conversation::read_images(
+                &mut &written[..],
+                &hmux_ssh_transport::conversation::ImagesAnswerLimits {
+                    document_bytes: MAX_IMAGE_RESULT_BYTES,
+                    documents: MAX_ENTRY_IMAGES,
+                    first_bytes_within: std::time::Duration::from_secs(1),
+                    idle: std::time::Duration::from_secs(1),
+                },
+            )
+            .expect("the phone reads the answer")
+        };
+        // A message attaching a picture on its first line and a missing one
+        // on its last: read as they are written.
+        let base = tempfile::tempdir().unwrap();
+        let root = base.path().join("chat-attachments");
+        std::fs::create_dir_all(root.join("phone-1")).unwrap();
+        std::fs::write(
+            root.join("phone-1/0-image.png"),
+            b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x04\0\0\0\x04\x08\x06\0\0\0",
+        )
+        .unwrap();
+        let paths = [
+            root.join("phone-1/0-image.png").display().to_string(),
+            root.join("phone-1/1-notes.txt").display().to_string(),
+            root.join("phone-1/2-missing.png").display().to_string(),
+        ];
+        let words = dure_provider_transcript::prompt_attachments::prompt_with_attachments(
+            "Look",
+            &paths.iter().map(String::as_str).collect::<Vec<_>>(),
+        );
+        let mut written = Vec::new();
+        write_attachments(&mut written, &AttachmentsAnswer::Read { words, root }).unwrap();
+        let read = read_back(&written);
+        assert_eq!(
+            read.iter()
+                .map(|picture| (picture.index, picture.answer.outcome))
+                .collect::<Vec<_>>(),
+            [
+                (Some(0), ImageOutcome::Image),
+                (Some(2), ImageOutcome::Unavailable)
+            ]
+        );
+
+        let refused = HubConversationImageResult::refused(
+            ConversationRefusal::IdentityChanged,
+            "The agent is on another conversation now",
+        );
+        let mut written = Vec::new();
+        write_attachments(&mut written, &AttachmentsAnswer::Refused(refused.clone())).unwrap();
+        assert_eq!(
+            read_back(&written),
+            [AttachedPictureAnswer {
+                index: None,
+                answer: refused
+            }]
+        );
+
+        let mut written = Vec::new();
+        let nothing = AttachmentsAnswer::Read {
+            words: "Look".into(),
+            root: base.path().into(),
+        };
+        write_attachments(&mut written, &nothing).unwrap();
+        let none = read_back(&written);
+        assert_eq!(
+            (none[0].index, none[0].answer.outcome),
+            (None, ImageOutcome::Unavailable)
+        );
+    }
+
+    /// The server's chat attachments are read only inside a Dure home of
+    /// this account's, as #1855 keeps it: directly, or through a link to a
+    /// folder of its own; never a folder that is a link itself.
+    #[cfg(unix)]
+    #[test]
+    fn finds_the_chat_attachments_only_in_a_home_of_this_accounts() {
+        use std::os::unix::fs::symlink;
+        let base = tempfile::tempdir().unwrap();
+        let home = base.path().join("dure");
+        assert_eq!(attachments_in(&home), None);
+        std::fs::create_dir_all(&home).unwrap();
+        assert_eq!(attachments_in(&home), None);
+        std::fs::create_dir(home.join("chat-attachments")).unwrap();
+        assert_eq!(attachments_in(&home), Some(home.join("chat-attachments")));
+        // A linked home is followed to a folder of this account's, and kept
+        // as given: messages name their pictures by that path.
+        let linked = base.path().join("linked-home");
+        symlink(&home, &linked).unwrap();
+        assert_eq!(
+            attachments_in(&linked),
+            Some(linked.join("chat-attachments"))
+        );
+        // A Dure home is absolute, as the backend takes it: the same home by
+        // a relative path names nothing.
+        let cwd = std::env::current_dir().unwrap();
+        let mut relative = PathBuf::new();
+        for _ in cwd.components().skip(1) {
+            relative.push("..");
+        }
+        relative.push(home.strip_prefix("/").unwrap());
+        assert!(dure_private_files::is_this_accounts_folder(&relative).unwrap());
+        assert_eq!(attachments_in(&relative), None);
+        // A chat attachments folder that is itself a link names nothing.
+        let other = base.path().join("other");
+        std::fs::create_dir_all(other.join("chat-attachments")).unwrap();
+        std::fs::create_dir(other.join("elsewhere")).unwrap();
+        std::fs::remove_dir(other.join("chat-attachments")).unwrap();
+        symlink(other.join("elsewhere"), other.join("chat-attachments")).unwrap();
+        assert_eq!(attachments_in(&other), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_dure_home_is_named_by_its_parts_as_the_cli_resolves_it() {
+        assert_eq!(
+            lexically_normal(Path::new("/home/a/x/../.dure/./")),
+            Path::new("/home/a/.dure")
+        );
+        assert_eq!(lexically_normal(Path::new("/../dure")), Path::new("/dure"));
+    }
+
+    /// Only a test run as root can give a folder to another account.
+    #[cfg(unix)]
+    #[test]
+    fn finds_nothing_in_a_home_another_account_owns() {
+        use std::os::unix::fs::symlink;
+        // SAFETY: `geteuid` cannot fail.
+        if unsafe { libc::geteuid() } != 0 {
+            return;
+        }
+        let base = tempfile::tempdir().unwrap();
+        let theirs = base.path().join("theirs");
+        std::fs::create_dir_all(theirs.join("chat-attachments")).unwrap();
+        for folder in [theirs.join("chat-attachments"), theirs.clone()] {
+            std::os::unix::fs::chown(&folder, Some(65_534), Some(65_534)).unwrap();
+        }
+        // DURE_HOME set to it, or a home linked to it: nothing is named.
+        assert_eq!(attachments_in(&theirs), None);
+        let linked = base.path().join("linked-home");
+        symlink(&theirs, &linked).unwrap();
+        assert_eq!(attachments_in(&linked), None);
+        // This account's home whose chat attachments another account owns.
+        let mine = base.path().join("mine");
+        std::fs::create_dir_all(mine.join("chat-attachments")).unwrap();
+        std::os::unix::fs::chown(mine.join("chat-attachments"), Some(65_534), Some(65_534))
+            .unwrap();
+        assert_eq!(attachments_in(&mine), None);
     }
 
     /// One document per place of the record, in order; a refusal or a record
@@ -423,6 +729,7 @@ mod tests {
             None,
             None,
             FrameLimits::default().max_frame_bytes,
+            None,
             |_, _, _| Ok(transcript(&texts).into()),
         );
         let mut written = Vec::new();

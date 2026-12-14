@@ -6,7 +6,7 @@ use dure_hub_protocol::hello::{GitStatusWant, HubRequest, SourceControlAction};
 
 /// How many kinds [`existing_kinds`] covers: every kind but the team's four,
 /// and the one no build knows.
-pub const EXISTING_KINDS: usize = 33;
+pub const EXISTING_KINDS: usize = 34;
 
 /// One request of every kind that is not a team kind, with ids nothing has.
 #[must_use]
@@ -173,6 +173,14 @@ pub fn existing_kinds() -> Vec<HubRequest> {
             images: Vec::new(),
         },
         HubRequest::Unsupported,
+        HubRequest::ConversationAttachmentV1 {
+            box_id: id(),
+            workspace_id: id(),
+            session_id: id(),
+            expected_conversation_id: id(),
+            record: 0,
+            index: 0,
+        },
     ]
 }
 
@@ -221,6 +229,7 @@ mod tests {
             HubRequest::RedeemOfferV1 { .. } => 30,
             HubRequest::AgentPromptV2 { .. } => 31,
             HubRequest::Unsupported => 32,
+            HubRequest::ConversationAttachmentV1 { .. } => 33,
             HubRequest::TeamQueryV1 { .. }
             | HubRequest::TeamCommandV1 { .. }
             | HubRequest::TeamWatchV1 { .. }

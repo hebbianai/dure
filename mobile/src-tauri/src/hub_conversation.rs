@@ -331,6 +331,42 @@ pub struct ImageInput {
     conversation_id: String,
     record: u64,
     index: u32,
+    /// A picture the person attached as a file (`ConversationAttachment`):
+    /// `index` is its reference line's place, read with
+    /// `ConversationAttachmentV1`.
+    #[serde(default)]
+    attached: bool,
+}
+
+impl ImageInput {
+    fn request(self) -> HubRequest {
+        let (box_id, workspace_id, session_id, expected_conversation_id) = (
+            self.box_id,
+            self.workspace_id,
+            self.session_id,
+            self.conversation_id,
+        );
+        let (record, index) = (self.record, self.index);
+        if self.attached {
+            HubRequest::ConversationAttachmentV1 {
+                box_id,
+                workspace_id,
+                session_id,
+                expected_conversation_id,
+                record,
+                index,
+            }
+        } else {
+            HubRequest::ConversationImageV1 {
+                box_id,
+                workspace_id,
+                session_id,
+                expected_conversation_id,
+                record,
+                index,
+            }
+        }
+    }
 }
 
 /// The chat shows an image a message of the transcript named.
@@ -340,14 +376,7 @@ pub async fn hub_conversation_image(
     id: String,
     input: ImageInput,
 ) -> Result<HubConversationImageResult, CommandError> {
-    let request = HubRequest::ConversationImageV1 {
-        box_id: input.box_id,
-        workspace_id: input.workspace_id,
-        session_id: input.session_id,
-        expected_conversation_id: input.conversation_id,
-        record: input.record,
-        index: input.index,
-    };
+    let request = input.request();
     exchange(&app, &id, move |stream, token| {
         image_on_stream(stream, token, request)
     })
@@ -946,6 +975,32 @@ mod tests {
         }
     }
 
+    /// A picture attached as a file is asked for by its own request, with
+    /// the same place; an image without the flag by the image request.
+    #[test]
+    fn an_attached_picture_is_asked_for_by_its_own_request() {
+        let input = |attached: &str| -> ImageInput {
+            serde_json::from_str(&format!(
+                r#"{{"boxId":"box-1","workspaceId":"workspace-1","sessionId":"session-1",
+                "conversationId":"conversation-1","record":4096,"index":1{attached}}}"#
+            ))
+            .expect("an input")
+        };
+        assert_eq!(input("").request(), image_request());
+        assert_eq!(input(r#","attached":false"#).request(), image_request());
+        assert_eq!(
+            input(r#","attached":true"#).request(),
+            HubRequest::ConversationAttachmentV1 {
+                box_id: "box-1".to_string(),
+                workspace_id: "workspace-1".to_string(),
+                session_id: "session-1".to_string(),
+                expected_conversation_id: "conversation-1".to_string(),
+                record: 4_096,
+                index: 1,
+            }
+        );
+    }
+
     /// The image comes back in its own document after the ack, and a close
     /// before it is one failed ask, as for the transcript.
     #[test]
@@ -980,6 +1035,8 @@ mod tests {
                     text: "Run the tests".to_string(),
                     truncated: false,
                     images: Vec::new(),
+                    attachments: Vec::new(),
+                    summary: None,
                 }],
                 final_response: None,
                 history_complete: true,

@@ -8,6 +8,7 @@ import {
 	PROVIDER_IDS,
 	PROVIDERS,
 } from "@/lib/agents/providerCatalog";
+import defaultLaunchArguments from "@/contracts/generated/providerDefaultLaunchArguments.json";
 import { shellQuote } from "@/lib/platform/shell";
 import { useStore } from "@/store";
 import type { AccountProfile, Agent, Provider, ProviderSpec } from "@/types";
@@ -167,14 +168,18 @@ function localAccountPrefix(
 
 /** 에이전트 설정에서 '권한 확인 건너뛰기'가 켜져 있으면 위험 플래그를 붙인다.
  *  플래그는 실행 파일 바로 뒤에 넣는다 — codex처럼 서브커맨드를 쓰는 CLI는
- *  맨 뒤에 붙이면 서브커맨드의 인자로 먹힌다. */
+ *  맨 뒤에 붙이면 서브커맨드의 인자로 먹힌다. Otherwise the provider's
+ *  Default arguments go there: the reviewed adapter's shell words that make a
+ *  provider whose own default approves on its own ask first. */
 function applyPermissionFlag(
 	provider: Provider,
 	base: string,
 	enabled: boolean,
 ): string {
-  const flag = spec(provider).skipPermFlag;
-  if (!flag || !enabled) return base;
+  const flag = enabled
+    ? spec(provider).skipPermFlag
+    : (defaultLaunchArguments as Partial<Record<Provider, string>>)[provider];
+  if (!flag) return base;
   const [bin, ...rest] = base.split(" ");
   return [bin, flag, ...rest].join(" ");
 }

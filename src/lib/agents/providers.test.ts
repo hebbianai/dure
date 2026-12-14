@@ -255,6 +255,25 @@ describe("명령을 다 모르는 에이전트", () => {
     );
   });
 
+  it("asks first by Default where the provider's own default approves on its own", () => {
+    // The reviewed adapter's Default words, the same text its launch command
+    // line carries, so the app's command and the adapter's plan agree.
+    expect(providerRunCmd("antigravity", {})).toBe(
+      `agy --settings '{"agentMode":""}'`,
+    );
+    expect(providerRunCmd("antigravity", { convId: "conversation-1" })).toBe(
+      `agy --settings '{"agentMode":""}' --conversation conversation-1`,
+    );
+    expect(providerRunCmd("qwen-code", {})).toBe("qwen --approval-mode=default");
+    useStore.setState({ skipPermissions: { antigravity: true } });
+    expect(providerRunCmd("antigravity", {})).toBe(
+      "agy --dangerously-skip-permissions",
+    );
+    expect(providerFreshManagedCmd("antigravity", "default")).toBe(
+      `agy --settings '{"agentMode":""}'`,
+    );
+  });
+
   it("권한 플래그를 모르는 에이전트는 토글을 켜도 붙이지 않는다", () => {
     useStore.setState({ skipPermissions: { pi: true } });
     expect(providerRunCmd("pi", {})).toBe("pi");

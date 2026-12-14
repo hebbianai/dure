@@ -549,6 +549,14 @@ jobs:
           package-manager-cache: false
       - name: Enable the pinned package manager
         run: node scripts/ci-prepare-pnpm.mjs
+      - name: Provide the OpenSSH server the backend profile route tests start
+        # crates/dure-app/backend-client/tests/ssh_route.rs runs private sshds
+        # on loopback, as hmux's route lab does on macOS.
+        run: |
+          if [ ! -x /usr/sbin/sshd ]; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends openssh-server
+          fi
       - name: Verify app core
         run: pnpm app:verify
 

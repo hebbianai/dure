@@ -10,7 +10,7 @@ use tempfile::TempDir;
 
 use super::{
     DureBackendTransportError, FileIdentity, MAX_SSH_REFERENCE_CATALOG_BYTES, ProfileAuth,
-    ProfileTrust, SshReferences, valid_profile_id,
+    ProfileTrust, SshReferences, ssh_route, valid_profile_id,
 };
 
 #[cfg(test)]
@@ -295,7 +295,8 @@ fn parse_catalog(source: &[u8]) -> Result<BTreeMap<String, Entry>, DureBackendTr
     Ok(references)
 }
 
-fn read_catalog(path: &Path) -> Result<Option<Vec<u8>>, DureBackendTransportError> {
+/// An owner-only catalog beside the profiles, or `None` where there is none.
+pub(crate) fn read_catalog(path: &Path) -> Result<Option<Vec<u8>>, DureBackendTransportError> {
     read_catalog_with_hook(path, || {})
 }
 
@@ -382,6 +383,7 @@ fn from_catalog(
     Ok(Some(SshReferences {
         known_hosts_file,
         identity_file,
+        ssh_config_alias: None,
     }))
 }
 
@@ -393,7 +395,10 @@ pub fn resolve(
     compatibility: Compatibility,
 ) -> Result<SshReferences, DureBackendTransportError> {
     if let Some(references) = from_catalog(root, auth, trust)? {
-        return Ok(references);
+        return Ok(SshReferences {
+            ssh_config_alias: ssh_route::followed_alias(root, selected_profile_id)?,
+            ..references
+        });
     }
     if compatibility.profile_id.as_deref() != Some(selected_profile_id) {
         return Err(unavailable());
@@ -410,5 +415,6 @@ pub fn resolve(
     Ok(SshReferences {
         known_hosts_file,
         identity_file,
+        ssh_config_alias: None,
     })
 }

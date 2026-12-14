@@ -1,7 +1,14 @@
-import { describe, expect, it } from "vitest";
-import { t } from "@/lib/i18n";
+import { afterAll, describe, expect, it } from "vitest";
+import { currentLang, setLang, t } from "@/lib/i18n";
 import type { CodexPolledRateLimit, CodexUsageSnapshot } from "@/lib/ipc";
-import { codexCreditsLabel, codexResetCreditsLabel } from "./usageLabels";
+import { momentLabelIn } from "@/lib/ui/clockMoment";
+import type { AccountUsageMeter } from "./accountUsageMeter";
+import {
+	accountLimitLines,
+	codexCreditsLabel,
+	codexResetCreditsLabel,
+	uncheckedUsageNote,
+} from "./usageLabels";
 
 function snapshot(
 	credits: CodexPolledRateLimit["credits"],
@@ -163,5 +170,116 @@ describe("Codex credit labels", () => {
 		expect(
 			codexCreditsLabel({ ...value, attemptedAt: 110, error: "failed" }, 110),
 		).toBe(t("usage.credits.lastKnown", { credits: label }));
+	});
+});
+
+describe("account limit lines after a reset", () => {
+	const lang = currentLang();
+	setLang("en");
+	afterAll(() => setLang(lang));
+	const nowSec = 1_800_000_000;
+	const at = (sec: number) => momentLabelIn("en", sec * 1000, nowSec * 1000);
+	const meter = (over: Partial<AccountUsageMeter>): AccountUsageMeter => ({
+		pct: null,
+		window: null,
+		resetLabel: null,
+		separate: [],
+		resetWindows: [],
+		unchecked: null,
+		...over,
+	});
+
+	it("says when each window reset, folding windows that reset together, never a share", () => {
+		const sonnet = {
+			limitId: "seven_day_sonnet",
+			limitName: "Sonnet",
+			pct: 30,
+			window: "weekly" as const,
+			resetLabel: "2d",
+			weeklyPct: 30,
+			weeklyResetLabel: "2d",
+		};
+		const reset = (
+			id: string,
+			general: boolean,
+			name: string | null,
+			window: "5h" | "weekly" | null,
+			resetAt: number,
+		) => ({ id, general, name, window, resetAt });
+		// The weekly windows reset together; another window reset earlier.
+		const together = meter({
+			separate: [sonnet],
+			resetWindows: [
+				reset("seven_day", true, null, "weekly", nowSec - 3_600),
+				reset("seven_day_fable_5_1", false, "Fable 5.1", "weekly", nowSec - 3_600),
+				reset("seven_day_lantern", false, null, null, nowSec - 86_400),
+			],
+		});
+		expect(accountLimitLines(together, "Another limit", nowSec, "en")).toEqual({
+			generalReset: {
+				id: "seven_day seven_day_fable_5_1",
+				label: `Weekly limits reset ${at(nowSec - 3_600)}`,
+				pct: null,
+			},
+			separate: [
+				{ id: "seven_day_sonnet", label: "Weekly · Sonnet · resets in 2d", pct: 30 },
+				{ id: "seven_day_lantern", label: `Another limit · reset ${at(nowSec - 86_400)}`, pct: null },
+			],
+		});
+		// Windows of different periods that reset together say "Limits".
+		const mixed = meter({
+			resetWindows: [
+				reset("five_hour", true, null, "5h", nowSec - 60),
+				reset("seven_day_lantern", false, null, null, nowSec - 60),
+			],
+		});
+		expect(accountLimitLines(mixed, "Another limit", nowSec, "en").generalReset?.label).toBe(
+			`Limits reset ${at(nowSec - 60)}`,
+		);
+		// A current window Dure does not know reads as another limit too.
+		const unknown = meter({
+			separate: [
+				{
+					...sonnet,
+					limitId: "seven_day_lantern",
+					limitName: null,
+					window: null,
+					weeklyPct: null,
+					weeklyResetLabel: null,
+				},
+			],
+		});
+		expect(accountLimitLines(unknown, "Another limit", nowSec, "en").separate).toEqual([
+			{ id: "seven_day_lantern", label: "Another limit · resets in 2d", pct: 30 },
+		]);
+		// One window alone keeps its own name.
+		const alone = meter({
+			resetWindows: [reset("seven_day_fable_5_1", false, "Fable 5.1", "weekly", nowSec - 7_200)],
+		});
+		expect(accountLimitLines(alone, "Another limit", nowSec, "en")).toEqual({
+			generalReset: null,
+			separate: [
+				{ id: "seven_day_fable_5_1", label: `Weekly · Fable 5.1 · reset ${at(nowSec - 7_200)}`, pct: null },
+			],
+		});
+		const fiveHour = meter({
+			resetWindows: [reset("five_hour", true, null, "5h", nowSec - 60)],
+		});
+		expect(accountLimitLines(fiveHour, "Another limit", nowSec, "en").generalReset?.label).toBe(
+			`5-hour limit · reset ${at(nowSec - 60)}`,
+		);
+	});
+
+	it("says since when an account's usage was not checked, and what renews it", () => {
+		const hint =
+			"While Dure is open, it tries every few hours to have Claude Code renew this login. Using the account on this computer renews it at once.";
+		expect(uncheckedUsageNote({ since: nowSec - 3 * 86_400 }, nowSec, "en")).toEqual({
+			label: `Not checked since ${at(nowSec - 3 * 86_400)}`,
+			hint,
+		});
+		expect(uncheckedUsageNote({ since: null }, nowSec, "en")).toEqual({
+			label: "Not checked yet",
+			hint,
+		});
 	});
 });

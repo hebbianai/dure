@@ -13,7 +13,8 @@
  */
 
 import { withoutImageTokens } from "@/lib/agents/chat/imagePresentation";
-import type { ConversationImage, ConversationImageAnswer } from "./ipc";
+import type { ConversationImage } from "./conversationEntryWire";
+import type { ConversationImageAnswer } from "./ipc";
 
 /** The largest image the computer sends, decoded (`MAX_CONVERSATION_IMAGE_BYTES`). */
 export const MAX_CHAT_IMAGE_BYTES = 10 * 1024 * 1024;
@@ -41,6 +42,9 @@ export function presentImages(
  * of these is unavailable without a question.
  */
 export function askable(image: ConversationImage): boolean {
+  // A picture attached as a file is the computer's to judge: its answer
+  // named no size or type.
+  if (image.attached) return true;
   const size = image.byte_size ?? 0;
   return size > 0 && size <= MAX_CHAT_IMAGE_BYTES && SHOWN_TYPES.has(image.media_type ?? "");
 }
@@ -97,41 +101,69 @@ export interface ImageReadOptions {
 /** How the chat asks the computer for one image's bytes. */
 export type AskImage = (conversationId: string, image: ConversationImage) => Promise<ConversationImageAnswer>;
 
-/** How the chat asks for every image of one message's record, in order. */
+/**
+ * One answer of a server's per-record read: the place or reference line it
+ * answers (`index`), none for a refusal of the whole record.
+ */
+type PlacedAnswer = ConversationImageAnswer & { readonly index?: number | null };
+
+/**
+ * How the chat asks a server for every image of one message's record, or
+ * with `attached` its pictures attached as files: each answer by its place
+ * or line, or the one refusal.
+ */
 export type AskRecordImages = (
   conversationId: string,
   record: number,
-) => Promise<readonly ConversationImageAnswer[]>;
+  attached: boolean,
+) => Promise<readonly PlacedAnswer[]>;
 
 const NOT_THERE: ConversationImageAnswer = { outcome: "unavailable" };
 
 /** The refusal a record's answer is, if it is one. */
-const refusal = (record: readonly ConversationImageAnswer[]) =>
-  record[0]?.outcome === "refused" ? record[0] : undefined;
+const refusal = (record: readonly PlacedAnswer[]) =>
+  record[0]?.outcome === "refused" && record[0].index == null ? record[0] : undefined;
+
+/**
+ * The images and attached pictures a server said it cannot show, kept for
+ * this run as the computer keeps them, so no chat asks for them again.
+ */
+const unavailableThisRun = new Set<string>();
 
 /**
  * Ask a side that answers a message's images together (a server, which
  * reads the record once per request) one image at a time, as the chat does:
- * the thumbnails of one message share one read of its record. What was read
- * is kept for `keptMs`, long enough for the rest of the message's thumbnails
- * to take theirs. A refusal answers for every image of the record; neither it
- * nor a read that failed is kept, so the next ask reads again.
+ * the thumbnails of one message share one read of its record, and its
+ * pictures attached as files another. What was read is kept for `keptMs`,
+ * long enough for the rest of the message's thumbnails to take theirs. A
+ * refusal answers for every image of the record; neither it nor a read that
+ * failed is kept, so the next ask reads again. One found unavailable is not
+ * asked for again this run.
  */
 export function askByRecord(read: AskRecordImages, { keptMs = 10_000 } = {}): AskImage {
-  const reads = new Map<string, Promise<readonly ConversationImageAnswer[]>>();
+  const reads = new Map<string, Promise<readonly PlacedAnswer[]>>();
   return (conversationId, image) => {
-    const key = JSON.stringify([conversationId, image.record]);
+    const attached = image.attached === true;
+    const place = JSON.stringify([conversationId, image.record, image.index, attached]);
+    if (unavailableThisRun.has(place)) return Promise.resolve(NOT_THERE);
+    const key = JSON.stringify([conversationId, image.record, attached]);
     let answers = reads.get(key);
     if (!answers) {
-      const reading = read(conversationId, image.record);
+      const reading = read(conversationId, image.record, attached);
       answers = reading;
       reads.set(key, reading);
       const forget = () => {
         if (reads.get(key) === reading) reads.delete(key);
       };
-      reading.then((record) => (refusal(record) ? forget() : setTimeout(forget, keptMs)), forget);
+      // A refusal, of the record or of one picture, is asked about again.
+      const refused = (record: readonly PlacedAnswer[]) => record.some((each) => each.outcome === "refused");
+      reading.then((record) => (refused(record) ? forget() : setTimeout(forget, keptMs)), forget);
     }
-    return answers.then((record) => refusal(record) ?? record[image.index] ?? NOT_THERE);
+    return answers.then((record) => {
+      const answer = refusal(record) ?? record.find((each) => each.index === image.index) ?? NOT_THERE;
+      if (answer.outcome === "unavailable") unavailableThisRun.add(place);
+      return answer;
+    });
   };
 }
 
@@ -157,7 +189,7 @@ export function createImageReads(
   let disposed = false;
 
   const keyOf = (conversationId: string, image: ConversationImage) =>
-    JSON.stringify([conversationId, image.record, image.index]);
+    JSON.stringify([conversationId, image.record, image.index, image.attached === true]);
   const sizeOf = (read: ImageRead) => (read.kind === "image" ? read.url.length : 0);
 
   const keep = (key: string, read: ImageRead) => {

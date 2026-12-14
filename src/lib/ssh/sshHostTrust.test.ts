@@ -5,12 +5,14 @@ const backend = vi.hoisted(() => ({
 	supports: vi.fn(async (_feature: string) => true),
 	keyCheck: vi.fn(async (_opts: unknown): Promise<unknown> => ({ state: "known" })),
 	trustedKeys: vi.fn(async (_opts: unknown): Promise<unknown> => ({ state: "trusted", keys: [] })),
+	given: vi.fn(async (_opts: unknown, _fingerprint: string): Promise<unknown> => ({ state: "known" })),
 }));
 vi.mock("@/lib/ipc", async (original) => ({
 	...(await original<typeof import("@/lib/ipc")>()),
 	backendSupports: backend.supports,
 	sshHostKeyCheck: backend.keyCheck,
 	sshHostTrustedKeys: backend.trustedKeys,
+	sshHostKeyGiven: backend.given,
 }));
 
 const { sshHostKeyCheckOf, sshHostTrustedKeysOf } = await import("./sshHostTrust");
@@ -34,6 +36,7 @@ describe("questions about a Host's key", () => {
 		backend.supports.mockClear().mockResolvedValue(true);
 		backend.keyCheck.mockClear();
 		backend.trustedKeys.mockClear();
+		backend.given.mockClear();
 	});
 
 	it("go where the Host's connections go, with nothing it logs in with", async () => {
@@ -71,6 +74,37 @@ describe("questions about a Host's key", () => {
 			state: "unchecked",
 			advice: "Dure could not check this Host's key.",
 			detail: "ssh_host_key_check_task_failed: gone",
+		});
+	});
+
+	it("take a fingerprint only from an app that can, never checking without it", async () => {
+		const fingerprint = `SHA256:${"k".repeat(43)}`;
+		await sshHostKeyCheckOf(host, fingerprint);
+		expect(backend.given).toHaveBeenCalledWith(
+			expect.objectContaining({ host: "vm.example.test", hostId: "host-vm1" }),
+			fingerprint,
+		);
+		expect(backend.keyCheck).not.toHaveBeenCalled();
+
+		backend.supports.mockImplementation(async (feature) => feature !== "ssh.host-given-key-v1");
+		await expect(sshHostKeyCheckOf(host, fingerprint)).rejects.toMatchObject({
+			code: "ssh_host_fingerprint_unsupported",
+		});
+		expect(backend.keyCheck).not.toHaveBeenCalled();
+	});
+
+	it("report a fingerprint check that failed as one that trusted nothing", async () => {
+		const fingerprint = `SHA256:${"k".repeat(43)}`;
+		backend.given.mockRejectedValueOnce(new Error("ssh_host_key_given_task_failed: gone"));
+		await expect(sshHostKeyCheckOf(host, fingerprint)).resolves.toEqual({
+			state: "unchecked",
+			advice: "Dure could not check this Host's key.",
+			detail: "ssh_host_key_given_task_failed: gone",
+			given: {
+				fingerprint,
+				outcome: "refused",
+				advice: "Dure could not check this Host's key, so nothing was trusted.",
+			},
 		});
 	});
 });

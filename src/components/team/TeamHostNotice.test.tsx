@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
 
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { ReactNode } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { TeamChannelsProvider } from "@/components/team/TeamChannelsContext";
 import { TeamHostNotice } from "@/components/team/TeamHostNotice";
 import { t } from "@/lib/i18n";
 import { useRestoreNoticeMemory } from "@/lib/team/restoreNoticeStore";
@@ -21,7 +23,17 @@ const organization = (extra: Partial<Organization>): Organization => ({
 	...extra,
 });
 
-const shows = (extra: Partial<Organization>) => render(<TeamHostNotice organization={organization(extra)} />);
+// The Channels view it heads: only what the notice asks of it.
+const source = {
+	snapshot: {},
+	actions: { signAgain: vi.fn(async () => ({ taken: true as const, signed: 0 })) },
+} as unknown as Parameters<typeof TeamChannelsProvider>[0]["source"];
+const InChannels = ({ children }: { children: ReactNode }) => (
+	<TeamChannelsProvider source={source}>{children}</TeamChannelsProvider>
+);
+
+const shows = (extra: Partial<Organization>) =>
+	render(<TeamHostNotice organization={organization(extra)} />, { wrapper: InChannels });
 const gotIt = () => screen.getByRole("button", { name: t("team.restore.gotIt") });
 const text = () => document.body.textContent ?? "";
 

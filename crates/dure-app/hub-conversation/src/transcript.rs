@@ -6,6 +6,7 @@ use dure_hub_protocol::conversation::{
     TranscriptPosition,
 };
 use dure_provider_transcript::{ActivityPage, NewerCursor, ProviderConversationActivity, hub};
+use std::path::Path;
 
 /// Answer a transcript request (`limit` newest messages, `after` the phone's
 /// cursor) from what the Host observed, in a document of at most `max_bytes`:
@@ -17,11 +18,17 @@ use dure_provider_transcript::{ActivityPage, NewerCursor, ProviderConversationAc
 /// was appended for a working one whose cursor carries a position. A reader
 /// that reads only whole names no position in its pages, so its answers carry
 /// none and the phone never asks it for what was appended.
+///
+/// `attachments_under` is the chat attachments folder of a side that answers
+/// for the pictures a person attached as files (`ConversationAttachmentV1`):
+/// the entries name those inside it, and a side passing `None` names none
+/// ([`hub::conversation_entry`]).
 pub fn transcript_answer(
     observed: &ObservedAgent,
     limit: Option<u32>,
     after: Option<&ConversationCursor>,
     max_bytes: usize,
+    attachments_under: Option<&Path>,
     mut read: impl FnMut(&str, &str, ActivityPage) -> Result<ProviderConversationActivity, String>,
 ) -> HubConversationTranscriptResult {
     let Some(conversation) = &observed.conversation else {
@@ -56,10 +63,16 @@ pub fn transcript_answer(
                 file: position.file.clone(),
             }),
         );
-        if let Some(answer) = appended
-            .ok()
-            .and_then(|page| appended_answer(conversation, &cursor, page, limit, max_bytes))
-        {
+        if let Some(answer) = appended.ok().and_then(|page| {
+            appended_answer(
+                conversation,
+                &cursor,
+                page,
+                limit,
+                max_bytes,
+                attachments_under,
+            )
+        }) {
             return answer;
         }
     }
@@ -69,7 +82,7 @@ pub fn transcript_answer(
         ActivityPage::Newest,
     ) {
         Ok(page) => HubConversationTranscriptResult::transcript_within(
-            transcript_parts(conversation, &cursor, page),
+            transcript_parts(conversation, &cursor, page, attachments_under),
             limit,
             max_bytes,
         ),
@@ -81,21 +94,22 @@ pub fn transcript_answer(
 }
 
 /// What a read after the cursor's position answers: `unchanged` when nothing
-/// appended is a message, the appended messages when they all fit one answer,
-/// and `None` when only a whole read answers — the read could not reach back
-/// to the position or names none to continue from, or holds more than one
-/// answer.
+/// appended is an entry (a message, or a compaction's summary), the appended
+/// entries when they all fit one answer, and `None` when only a whole read
+/// answers — the read could not reach back to the position or names none to
+/// continue from, or holds more than one answer.
 fn appended_answer(
     conversation: &ObservedConversation,
     cursor: &ConversationCursor,
     page: ProviderConversationActivity,
     limit: Option<u32>,
     max_bytes: usize,
+    attachments_under: Option<&Path>,
 ) -> Option<HubConversationTranscriptResult> {
     if page.older_cursor.is_some() || page.newer_cursor.is_none() {
         return None;
     }
-    let parts = transcript_parts(conversation, cursor, page);
+    let parts = transcript_parts(conversation, cursor, page, attachments_under);
     if parts.entries.is_empty() {
         return Some(HubConversationTranscriptResult::unchanged(
             parts.provider,
@@ -106,13 +120,14 @@ fn appended_answer(
     HubConversationTranscriptResult::appended_within(parts, limit, max_bytes)
 }
 
-/// One read of the transcript as the phone's messages, with the cursor naming
-/// where the read ended. Tool calls, and what is no message
-/// ([`hub::conversation_entry`]), stay with the reader.
+/// One read of the transcript as the phone's messages
+/// ([`hub::conversation_entry`]), with the cursor naming where the read
+/// ended. Tool calls stay with the reader.
 fn transcript_parts(
     conversation: &ObservedConversation,
     cursor: &ConversationCursor,
     page: ProviderConversationActivity,
+    attachments_under: Option<&Path>,
 ) -> TranscriptParts {
     let transcript = page.newer_cursor.map(|read| TranscriptPosition {
         offset: read.offset,
@@ -125,7 +140,7 @@ fn transcript_parts(
             .transcript
             .entries
             .into_iter()
-            .filter_map(hub::conversation_entry)
+            .map(|entry| hub::conversation_entry(entry, attachments_under))
             .collect(),
         final_response: page.transcript.final_response,
         history_complete: page.transcript.history_complete,

@@ -140,6 +140,7 @@ function validatePreparedVersion(sourceVersionDirectory) {
     ["provider-drivers", "claude", "sdk-runtime.mjs"],
     ["provider-drivers", "claude", "claude-runtime-artifact.mjs"],
     ["provider-drivers", "claude", "claude-runtime-provision.mjs"],
+    ["provider-drivers", "claude", "program-launch.mjs"],
     ["provider-drivers", "claude", "shared-sdk-host-entrypoint.mjs"],
     [
       "provider-drivers",

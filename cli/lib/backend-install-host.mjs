@@ -19,6 +19,9 @@ const ROLLBACK = "$HOME/.cache/dure-backend-install-rollback";
  * that wrote the backup, by the token the client gave it. */
 const HOST_LOCK = "$HOME/.cache/dure-backend-install.lock";
 const RUN_TOKEN = /^[0-9a-f]{32}$/;
+/** How the install's lock step exits while another computer holds the host
+ * lock. flock's own errors exit otherwise, and read as a plain failure. */
+const HOST_BUSY_EXIT = 75;
 /** What each script that follows the install starts with: its run, then the
  * lock, which it waits for while another computer installs. */
 function lockedFor(token, waitSeconds) {
@@ -207,15 +210,15 @@ export function spaceRefusal(freeKiB, installedSizeKiB) {
  * Steps the host runs in order, under `set -e`, with the package's data
  * archive on stdin. Each step names itself first, so a failure names the step
  * and what it printed. Steps that `rollsBack` can change the global commands;
- * a failure there restores what `backup` kept. A step with its own `failure`
- * code is refused with it instead of failing.
+ * a failure there restores what `backup` kept. A step with a `refusal` is
+ * refused with its code when it exits with its exit, instead of failing.
  */
 const INSTALL_STEPS = Object.freeze([
   {
     name: "lock",
     rollsBack: false,
-    failure: "backend_install_host_busy",
-    commands: [`exec 9>"${HOST_LOCK}"`, "flock -n 9"],
+    refusal: { exit: HOST_BUSY_EXIT, code: "backend_install_host_busy" },
+    commands: [`exec 9>"${HOST_LOCK}"`, `flock -n -E ${HOST_BUSY_EXIT} 9`],
   },
   {
     name: "extract",
@@ -339,9 +342,11 @@ export function stepRollsBack(step) {
   return INSTALL_STEPS.some((candidate) => candidate.name === step && candidate.rollsBack);
 }
 
-/** The refusal a failure in `step` means, or undefined for a plain failure. */
-export function stepRefusal(step) {
-  return INSTALL_STEPS.find((candidate) => candidate.name === step)?.failure;
+/** The refusal a failure in `step` with exit `code` means, or undefined for a
+ * plain failure. */
+export function stepRefusal(step, code) {
+  const refusal = INSTALL_STEPS.find((candidate) => candidate.name === step)?.refusal;
+  return refusal?.exit === code ? refusal.code : undefined;
 }
 
 /** What a step printed, for a person reading a failure. */

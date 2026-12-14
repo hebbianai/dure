@@ -1,7 +1,7 @@
 [package]
 name = "dure"
 license = "Apache-2.0"
-version = "0.2.121"
+version = "0.2.124"
 description = "Multi-agent AI workspace IDE"
 authors = ["kattpish"]
 edition = "2021"
@@ -61,6 +61,9 @@ hebbian-bounded-process = { path = "../crates/hebbian-bounded-process" }
 dure-app = { path = "../crates/dure-app" }
 dure-app-sqlite = { path = "../crates/dure-app/sqlite" }
 dure-git-checkout = { path = "../crates/dure-app/git-checkout" }
+# The system's presence prompt before a management command is signed
+# (`src/team/presence.rs`), on every platform the team module builds on.
+dure-presence = { path = "../crates/dure-app/presence" }
 dure-provider-adapter = { path = "../crates/dure-app/provider-adapter" }
 dure-provider-profile = { path = "../crates/dure-app/provider-profile" }
 dure-session-runtime = { path = "../crates/dure-app/session-runtime" }
@@ -118,9 +121,6 @@ dure-private-files = { path = "../crates/dure-app/private-files" }
 dure-agent-transcripts = { path = "../crates/dure-app/agent-transcripts" }
 # Reading backend profiles and reaching their backends (`src/dure_backend_transport.rs`).
 dure-backend-client = { path = "../crates/dure-app/backend-client" }
-# The system's presence prompt before a management command is signed
-# (`src/team/presence.rs`).
-dure-presence = { path = "../crates/dure-app/presence" }
 dure-phone-hub = { path = "../crates/dure-app/phone-hub" }
 hebbian-process-sampler = { path = "../crates/hebbian-process-sampler" }
 hmux-client = { path = "../hmux/crates/hmux-client", default-features = false, features = ["local-runtime", "terminal-state-stream"] }

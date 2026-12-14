@@ -6,10 +6,12 @@ import {
 } from "./backend-profiles.mjs";
 import { resolveBackendSshReferencesFromEnvironment } from "./backend-ssh-references.mjs";
 import { exactKeys } from "./contracts/wire-validation.mjs";
+import { exchangeOverSshProfile } from "./backend-ssh-dial.mjs";
 import {
   BackendTransportError,
   buildSshStdinShellArgv,
   exchangeSshBackendRequest,
+  failSshExchange,
   performBackendProfileRequest,
 } from "./backend-transport.mjs";
 import { createOrchestrationIntegrationDeliveryPackage } from "./orchestration-integration-bundle.mjs";
@@ -172,23 +174,6 @@ function bootstrapSource(deliveryPackage) {
     fail("orchestration_integration_remote_invalid");
   }
   return script;
-}
-
-function mapExchangeFailure(result) {
-  if (result?.kind === "timeout") {
-    throw new BackendTransportError("backend_transport_timeout");
-  }
-  if (result?.kind === "aborted") {
-    throw new BackendTransportError("backend_transport_aborted");
-  }
-  if (result?.kind === "output_limit") {
-    throw new BackendTransportError("backend_transport_output_limit");
-  }
-  throw new BackendTransportError(
-    result?.kind === "unavailable"
-      ? "backend_transport_ssh_unavailable"
-      : "backend_transport_ssh_failed",
-  );
 }
 
 async function negotiateWorkerProfile(
@@ -389,19 +374,20 @@ export async function runRemoteOrchestrationIntegration(
       transportRef,
     },
   );
-  const material = references.pin();
-  let result;
-  try {
-    const argv = buildSshStdinShellArgv(profile, material, { sshCommand });
-    result = await exchange(argv, bootstrapSource(deliveryPackage), {
+  const result = await exchangeOverSshProfile(
+    profile,
+    references,
+    (material, options) => buildSshStdinShellArgv(profile, material, options),
+    bootstrapSource(deliveryPackage),
+    {
       deadlineMs: profile.deadlineMs,
       maxResponseBytes: MAX_DELIVERY_RESPONSE_BYTES,
       signal,
-    });
-  } finally {
-    material.dispose();
-  }
-  if (result?.kind !== "success") mapExchangeFailure(result);
+      sshCommand,
+      sshExchange: exchange,
+    },
+  );
+  if (result.kind !== "success") failSshExchange(result);
   return parseDelivery(result.stdout, {
     action,
     apiVersion: deliveryPackage.identity.apiVersion,

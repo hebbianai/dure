@@ -36,6 +36,7 @@ export const BACKEND_FEATURES = {
   sshHostRefusal: "ssh.host-refusal-v1",
   /** A Host's trusted keys, and the key its server shows (#1787). */
   sshHostTrust: "ssh.host-trust-v1",
+  sshHostGivenKey: "ssh.host-given-key-v1",
   remoteGitCheckoutHelper: "git.remote-checkout-helper-v1",
 } as const;
 

@@ -187,6 +187,9 @@ fn target_edges() -> BTreeSet<LocalEdge> {
         // The lean provider transcript reader (serde/std only), shared with
         // the desktop so a server reads conversations by the same rules.
         parent_edge("hmux-cli", "dure-provider-transcript"),
+        // The Dure home's read-only rule (libc only), by which a server finds
+        // its own chat attachments for a phone's pictures (#1749).
+        parent_edge("hmux-cli", "dure-private-files"),
         // The git and `gh` read shapes (numstat, commit log, revision and
         // branch guards, the review read), serde/serde_json/std only, shared
         // with the desktop so a repository reads the same on both.

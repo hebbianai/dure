@@ -304,8 +304,8 @@ export async function notifyAgentEvent(
   const paneTarget = agent ? agentPaneTarget(st, agent.id) : undefined;
   const receipt = await systemNotify(title, body, {
     eventId: options?.eventId,
-    paneTarget: paneTarget
-      ? { ...paneTarget, windowLabel: getCurrentWebviewWindow().label }
+    target: paneTarget
+      ? { kind: "pane", ...paneTarget, windowLabel: getCurrentWebviewWindow().label }
       : undefined,
   });
   return { agent: sender, desktop: desktopReceipt(receipt), phone };

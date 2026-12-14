@@ -32,10 +32,10 @@
 //!
 //! ## The private key is not hardware-backed
 //!
-//! [`crate::identity_store`] keeps the key as an ordinary file in app storage,
-//! left out of device backups ([`crate::device_backup`]). It is readable by
-//! anything that can read this app's container, which is the reason
-//! `device_identity` still reports `NotProvisioned`.
+//! [`crate::identity_store`] keeps the key in the Keychain on iOS, kept to
+//! this device, and as a file in app storage elsewhere, left out of device
+//! backups ([`crate::device_backup`]). Anything running as this app can read
+//! it, which is the reason `device_identity` still reports `NotProvisioned`.
 
 use crate::catalog::{self, read_catalog, CatalogError, RemoteSession};
 use crate::source_control;
@@ -386,7 +386,9 @@ pub fn ssh_config_with(
         },
         target.username.trim(),
         credential.into_authentication(),
-        HostKeyPolicy::pinned([fingerprint.to_string()]),
+        // The phone is the person's own device: a refusal names the key, which
+        // `learn_host_key` reads for them to decide on.
+        HostKeyPolicy::pinned([fingerprint.to_string()]).naming_refused_keys(),
     );
     config.command = command;
     // A phone changes networks mid-dial. The default is 20s; the shorter
@@ -848,7 +850,7 @@ mod tests {
         assert_eq!(config.user, "kattpish");
         assert_eq!(
             config.host_key,
-            HostKeyPolicy::pinned(["SHA256:AAAABBBBCCCC".to_string()])
+            HostKeyPolicy::pinned(["SHA256:AAAABBBBCCCC".to_string()]).naming_refused_keys()
         );
         // No `--list`. A forced command replaces this string outright, so a flag
         // here reaches nothing on the key `hmux pair` installs; the question is

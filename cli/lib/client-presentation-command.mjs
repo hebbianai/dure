@@ -1,11 +1,16 @@
-import { clientProjectBackendGuidance, formatClientProjectBackendGuidance } from "./client-project-backend.mjs";
+import { CLIENT_PROJECT_BACKEND_HELP, clientProjectBackendGuidance, formatClientProjectBackendGuidance } from "./client-project-backend.mjs";
 import {
   AppControlClientError,
+  requestAppSshHost,
   publicAppControlIdentity,
   requestAppControl,
 } from "./app-control-client.mjs";
 import { observeApp } from "./app-observation.mjs";
-import { APP_SSH_HOST_ADVICE, CLIENT_HOST_ADD_HELP, formatHostRegistration, hostKeyCheck } from "./app-ssh-hosts.mjs";
+import { CLIENT_HOST_ADD_HELP, formatHostReport, hostExitCode, hostReport, parseHostCommand, requireHostCapability } from "./app-ssh-hosts.mjs";
+import {
+  boundedIdentity, boundedPath, ClientPresentationCommandError, containsControlCharacter,
+  humanReceiptIdentity, invalidRequest, MAX_ID_CHARACTERS, readCommandTail,
+} from "./client-command-tail.mjs";
 import { join, resolve } from "node:path";
 import { loadSessionClientProjection } from "./client-registry.mjs";
 import { resolveClientSpaceTarget } from "./space-selection.mjs";
@@ -20,9 +25,7 @@ import {
 
 const PANE_API_VERSION = "dure.client-pane/v1";
 const PRESENTATION_API_VERSION = "dure.client-presentation/v1";
-const MAX_ID_CHARACTERS = 512;
 const MAX_SPACE_NAME_CHARACTERS = 256;
-const MAX_PATH_CHARACTERS = 4096;
 const HELP_ARGUMENTS = new Set(["help", "-h", "--help"]);
 
 export const CLIENT_PRESENTATION_HELP = `dure client — act through the running Dure app: Spaces, panes, files, projects and SSH hosts
@@ -35,9 +38,10 @@ Usage:
   dure client unopened hide|restore <agent-id> --expected-episode N [--json]
   dure client project add [PATH] [--space ID_OR_NAME | --space-id ID]
                          [--host local|SSH_HOST_ID] [--register-backend] [--json]
-  dure client host add <SSH_CONFIG_ALIAS> [--name NAME] [--json]
+  dure client host add <SSH_CONFIG_ALIAS> [--name NAME] [--fingerprint SHA256:...] [--json]
   dure client host add --hostname HOST --user USER [--port PORT]
-                       [--identity-file PATH] [--name NAME] [--json]
+                       [--identity-file PATH] [--name NAME] [--fingerprint SHA256:...] [--json]
+  dure client host key <SSH_HOST_ID> [--fingerprint SHA256:...] [--json]
   dure client pane open mobile (--space ID_OR_NAME | --space-id ID) [--json]
   dure client pane open file PATH [--space ID_OR_NAME | --space-id ID] [--json]
   dure client pane open file PATH --window [--json]
@@ -66,14 +70,7 @@ After an uncertain response, get its current visibility before requesting anothe
 Project add registers a shared app location; Space is request context, not ownership.
 It creates no pane/session/worktree. Local PATH defaults to CLI cwd; SSH PATH is required.
 Existing GUI folder inspection, canonical repository identity and trust behavior apply.
-The receipt includes the canonical local backend project ID or a projects register command.
---register-backend also registers an unregistered local folder on the local backend in the
-same step (projects.register under a path-derived ID), so dure run --path works right away.
-It is opt-in because it writes a durable backend project; without it the app registration
-leaves the backend untouched and the receipt prints the register command. When requested
-but not performed, backendProject.registration is "failed" with a reason and the exit code is 1.
-For SSH projects, run the printed registration command on the owning host, or run the printed
-dure profiles add command to use a Dure backend already running on that host from here.
+${CLIENT_PROJECT_BACKEND_HELP}
 ${CLIENT_HOST_ADD_HELP}
 Open mobile reuses the mobile simulator pane in the explicitly selected Space.
 Use its returned panelId with pane state to discover device, profile, preview and report actions.
@@ -124,49 +121,6 @@ Use a fresh key for each new status observation; reusing a key replays the earli
 Workspace open uses the last successful target when --target is omitted.
 Without a connected app, the result is client_unavailable.`;
 
-class ClientPresentationCommandError extends Error {
-  constructor(code, message, options = {}) {
-    super(message, options);
-    this.name = "ClientPresentationCommandError";
-    this.code = code;
-  }
-}
-
-function invalidRequest(message) {
-  return new ClientPresentationCommandError("invalid_request", message);
-}
-
-function containsControlCharacter(value) {
-  return [...value].some((character) => {
-    const code = character.codePointAt(0);
-    return code < 32 || code === 127;
-  });
-}
-
-function boundedIdentity(value, label, maxCharacters = MAX_ID_CHARACTERS) {
-  const normalized = typeof value === "string" ? value.trim() : "";
-  if (!normalized) throw invalidRequest(`${label} is required.`);
-  if (
-    normalized.length > maxCharacters ||
-    containsControlCharacter(normalized)
-  ) {
-    throw invalidRequest(`${label} is invalid.`);
-  }
-  return normalized;
-}
-
-function boundedPath(value) {
-  const path = typeof value === "string" ? value : "";
-  if (
-    !path ||
-    path.length > MAX_PATH_CHARACTERS ||
-    containsControlCharacter(path)
-  ) {
-    throw invalidRequest("cwd is invalid.");
-  }
-  return path;
-}
-
 export function clientSpaceIdentityPayload({ spaceId, desktopId }) {
   const canonical = typeof spaceId === "string" ? spaceId.trim() : "";
   const legacy = typeof desktopId === "string" ? desktopId.trim() : "";
@@ -201,52 +155,12 @@ export function clientPresentationRequestedCommand(args) {
   if (args[0] === "project" && args[1] === "add") {
     return { domain: "project", action: "add" };
   }
-  if (args[0] === "host" && args[1] === "add") {
-    return { domain: "host", action: "add" };
-  }
+  if (args[0] === "host" && (args[1] === "add" || args[1] === "key")) return { domain: "host", action: args[1] };
   return null;
 }
 
 export function clientPresentationJsonRequested(args) {
   return Array.isArray(args) && args.includes("--json");
-}
-
-function readCommandTail(args, { values, flags, optionLabel, maxTargets = 1 }) {
-  const options = {};
-  const seen = new Set();
-  const targets = [];
-
-  for (let index = 0; index < args.length; index += 1) {
-    const argument = args[index];
-    const valueKey = values.get(argument);
-    const flagKey = flags.get(argument);
-    const optionKey = valueKey ?? flagKey;
-    if (optionKey) {
-      if (seen.has(optionKey)) {
-        throw invalidRequest(`${argument} may only be specified once.`);
-      }
-      seen.add(optionKey);
-      if (valueKey) {
-        const value = args[index + 1];
-        if (value === undefined || value.startsWith("-")) {
-          throw invalidRequest(`${argument} requires a value.`);
-        }
-        options[valueKey] = value;
-        index += 1;
-      } else {
-        options[flagKey] = true;
-      }
-      continue;
-    }
-    if (argument.startsWith("-")) {
-      throw invalidRequest(`Unsupported ${optionLabel} option: ${argument}`);
-    }
-    if (targets.length >= maxTargets) {
-      throw invalidRequest(`Unexpected ${optionLabel} argument: ${argument}`);
-    }
-    targets.push(argument);
-  }
-  return { options, target: targets[0], targets };
 }
 
 function parseUnopenedCommand(action, tail) {
@@ -346,33 +260,6 @@ function parseProjectAddCommand(tail) {
     registerBackend: options.registerBackend === true,
     body: { ...selection.body, ...(target !== undefined ? { path: boundedPath(target) } : {}) },
   };
-}
-
-function parseHostAddCommand(tail) {
-  const { options, target } = readCommandTail(tail, {
-    values: new Map([["--hostname", "host"], ["--user", "user"], ["--port", "port"],
-      ["--identity-file", "keyPath"], ["--name", "name"]]),
-    flags: new Map([["--json", "json"]]), optionLabel: "client host add",
-  });
-  const body = {};
-  if (target !== undefined) {
-    if (["host", "user", "port", "keyPath"].some((key) => options[key] !== undefined)) {
-      throw invalidRequest("Choose an SSH config alias or explicit connection options, not both.");
-    }
-    body.sshConfigAlias = boundedIdentity(target, "SSH config alias");
-  } else {
-    body.host = boundedIdentity(options.host, "hostname");
-    body.user = boundedIdentity(options.user, "user");
-    if (options.port !== undefined) {
-      if (!/^\d+$/.test(options.port) || Number(options.port) < 1 || Number(options.port) > 65535) {
-        throw invalidRequest("port must be an integer from 1 to 65535.");
-      }
-      body.port = Number(options.port);
-    }
-    if (options.keyPath !== undefined) body.keyPath = boundedPath(options.keyPath);
-  }
-  if (options.name !== undefined) body.name = boundedIdentity(options.name, "name");
-  return { domain: "host", action: "add", path: "/ssh/hosts/add", body, advice: APP_SSH_HOST_ADVICE };
 }
 
 function parsePaneActCommand(tail) {
@@ -572,9 +459,7 @@ export function parseClientPresentationCommand(args) {
   if (domain === "project" && action === "add") {
     return { help: false, ...parseProjectAddCommand(tail) };
   }
-  if (domain === "host" && action === "add") {
-    return { help: false, ...parseHostAddCommand(tail) };
-  }
+  if (domain === "host" && (action === "add" || action === "key")) return { help: false, ...parseHostCommand(action, tail) };
   if (domain === "pane" && action === "open") {
     return { help: false, ...parsePaneOpenCommand(tail) };
   }
@@ -603,7 +488,8 @@ function clientIdentity(descriptor) {
 function responseMember(payload, command) {
   if (command.domain === "space") return payload.space;
   if (command.domain === "unopened") return payload.visibility;
-  if (command.domain === "project" || command.domain === "host") return payload.registration;
+  if (command.domain === "project") return payload.registration;
+  if (command.domain === "host") return command.action === "add" ? payload.registration : payload;
   if (command.domain === "workspace") return payload.workspace;
   if (command.body?.placement === "window") return payload.window;
   return command.action === "close" ? payload.closed : payload.pane;
@@ -628,10 +514,7 @@ export async function runClientPresentationCommand(
     && !descriptor.capabilities?.includes("space.create_background_v1")) {
     throw new AppControlClientError("client_capability_missing", "Update the running Dure app for background Space creation, or pass --select to select the new Space.");
   }
-  if (descriptor && command.domain === "host"
-    && !(Array.isArray(descriptor.capabilities) && descriptor.capabilities.includes("ssh_hosts.add_v1"))) {
-    throw new AppControlClientError("client_capability_missing", "Update the running Dure app; ssh_hosts.add_v1 is required.");
-  }
+  if (command.domain === "host") requireHostCapability(command, descriptor);
   if (command.domain === "host" && command.body.keyPath !== undefined
     && !command.body.keyPath.startsWith("~/")) {
     command.body.keyPath = resolve(command.body.keyPath);
@@ -749,18 +632,12 @@ export async function runClientPresentationCommand(
       client: clientIdentity(descriptor), registration: member,
       backendProject: await clientProjectBackendGuidance(member, {
         environment, registerBackend: command.registerBackend === true,
+        lookupHost: async (hostId) => (await requestAppSshHost(hostId, { descriptor, fetchImpl })).host,
       }),
     };
   }
   if (command.domain === "host") {
-    if (!humanReceiptIdentity(member.host?.id) || member.persisted !== true || typeof member.created !== "boolean") {
-      throw new AppControlClientError("client_response_invalid", "Dure SSH host registration receipt is invalid; inspect the app before registering again.");
-    }
-    return {
-      schemaVersion: 1, apiVersion: PRESENTATION_API_VERSION,
-      kind: "dure.client_host.add", action: command.action,
-      client: clientIdentity(descriptor), registration: { ...member, trust: hostKeyCheck(member.trust) },
-    };
+    return { schemaVersion: 1, apiVersion: PRESENTATION_API_VERSION, ...hostReport(command, member), client: clientIdentity(descriptor) };
   }
   if (command.domain === "workspace") {
     return {
@@ -811,18 +688,10 @@ export function clientPresentationErrorReport(error, request = null) {
   };
 }
 
-function humanReceiptIdentity(value) {
-  return typeof value === "string" &&
-    value.length <= MAX_ID_CHARACTERS &&
-    !containsControlCharacter(value)
-    ? value
-    : null;
-}
-
 export function formatClientPresentationReceipt(report) {
   if (report.kind === "dure.client_pane.close_selection") return formatPaneCloseSelection(report);
   if (report.space) return `✓ Space ${report.action === "create" ? "created" : "selected"} → ${humanReceiptIdentity(report.space.spaceId) ?? "unknown"}`;
-  if (report.registration?.host) return formatHostRegistration(report.registration);
+  if (report.kind?.startsWith("dure.client_host.")) return formatHostReport(report);
   if (report.visibility) {
     const { agentId, hidden, placement, episode } = report.visibility;
     return `✓ ${humanReceiptIdentity(agentId) ?? "agent"}: ${placement}, ${hidden ? "hidden from list" : "not hidden from list"} (episode ${episode})`;
@@ -892,5 +761,5 @@ export function clientPresentationExitCode(report) {
   // The app registration succeeded, the requested backend registration did
   // not: a partial result, reported like a Run whose receipt did not succeed.
   if (report.backendProject?.registration === "failed") return 1;
-  return 0;
+  return hostExitCode(report);
 }

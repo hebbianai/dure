@@ -1,7 +1,9 @@
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -13,6 +15,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { requestAppControl } from "../cli/lib/app-control-client.mjs";
 import { parseClientPresentationCommand } from "../cli/lib/client-presentation-command.mjs";
 import { handleMcpRequest } from "../cli/lib/orchestration-mcp-server.mjs";
+import { installRemoteBackendFixture } from "./lib/dure-cli-ssh-fixture.mjs";
 import { dispatchCliPaneActionRequest } from "../src/lib/cli/cliPaneActions";
 import { dispatchCliDesktopPaneRequest } from "../src/lib/cli/cliDesktopPaneLifecycle";
 import { chatPaneActionEntry } from "../src/lib/workspace/pane/chatPaneActions";
@@ -66,7 +69,7 @@ function isolatedHome() {
   return { home, environment };
 }
 
-async function fixtureClient(handler, capabilities = ["pane_actions.arguments_results_v1", "terminal_pane.create_v1", "project_registration.add_v1", "unopened_agents.visibility_v1"]) {
+async function fixtureClient(handler, capabilities = ["pane_actions.arguments_results_v1", "terminal_pane.create_v1", "project_registration.add_v1", "unopened_agents.visibility_v1"], capabilityFeatures = undefined) {
   const requests = [];
   const server = createServer((incoming, response) => {
     let body = "";
@@ -110,6 +113,7 @@ async function fixtureClient(handler, capabilities = ["pane_actions.arguments_re
       channel: "stable",
       generation: "client-generation-1",
       capabilities,
+      ...(capabilityFeatures && { capabilityFeatures }),
       processId: 42,
     }),
   );
@@ -402,7 +406,84 @@ describe("Dure connected-client SSH host registration", () => {
     const text = await runCli(["client", "host", "add", "ec2-106"], fixture.environment);
     expect(text.stdout).toBe(["✓ SSH host registered → host-ec2",
       `  Host key unknown (ssh-ed25519 SHA256:shown): ${trust.advice}`,
-      "  Ask the person to do this; an agent never accepts a host key itself.", ""].join("\n"));
+      "  Ask the person to do this. A fingerprint Dure printed is never taken from --fingerprint.", ""].join("\n"));
+  });
+
+  const FINGERPRINT = `SHA256:${"k".repeat(43)}`;
+  const KEY_FEATURES = { "ssh_hosts.add_v1": ["key_check_v1", "given_fingerprint_v1", "key_v1"] };
+  const known = { state: "known", fingerprint: FINGERPRINT, keyType: "ssh-ed25519" };
+  const given = (outcome, advice) => ({ fingerprint: FINGERPRINT, outcome, advice });
+
+  it("passes a fingerprint only to an app that takes one, and says what became of it", async () => {
+    const old = await fixtureClient(undefined, ["ssh_hosts.add_v1"]);
+    const refused = await runCli(["client", "host", "add", "ec2-106", "--fingerprint", FINGERPRINT, "--json"], old.environment);
+    expect(refused.code).toBe(2);
+    expect(JSON.parse(refused.stderr).error).toMatchObject({ code: "client_capability_missing",
+      message: "Update the running Dure app; it can't take a host key fingerprint." });
+    expect(old.requests).toHaveLength(0);
+
+    const trust = { ...known, given: { ...given("accepted", "Dure trusts this key for example.test now."), at: "2026-12-14T10:00:00Z" } };
+    const fixture = await fixtureClient(() => ({ status: 200, body: { ok: true, registration: { ...registration, trust } } }),
+      ["ssh_hosts.add_v1"], KEY_FEATURES);
+    const json = await runCli(["client", "host", "add", "ec2-106", "--fingerprint", FINGERPRINT, "--json"], fixture.environment);
+    expect(json.code).toBe(0);
+    expect(fixture.requests[0].body).toEqual({ sshConfigAlias: "ec2-106", fingerprint: FINGERPRINT });
+    expect(JSON.parse(json.stdout).registration.trust).toEqual(trust);
+    const text = await runCli(["client", "host", "add", "ec2-106", "--fingerprint", FINGERPRINT], fixture.environment);
+    expect(text.stdout).toBe(["✓ SSH host registered → host-ec2",
+      `  Its host key is trusted (ssh-ed25519 ${FINGERPRINT}).`,
+      "✓ --fingerprint accepted: Dure trusts this key for example.test now.", ""].join("\n"));
+  });
+
+  it("exits 1 when a fingerprint was not taken, also when the app said nothing of it", async () => {
+    const unknown = { state: "unknown", fingerprint: `SHA256:${"s".repeat(43)}`, keyType: "ssh-ed25519", command: "ssh -- example.test",
+      advice: "example.test has no enrolled known_hosts key.", refusal: { name: "example.test", jumpHost: false, reason: "unknown", connect: "ssh -- example.test" } };
+    for (const [trust, outcome] of [
+      [{ ...unknown, given: given("mismatch", "example.test showed a key whose fingerprint is not the one given, so nothing was trusted.") }, "mismatch"],
+      [{ ...unknown, given: given("shownBefore", "Dure printed that fingerprint for example.test before it was given.") }, "shownBefore"],
+      [unknown, "refused"],
+    ]) {
+      const fixture = await fixtureClient(() => ({ status: 200, body: { ok: true, registration: { ...registration, trust } } }),
+        ["ssh_hosts.add_v1"], KEY_FEATURES);
+      const result = await runCli(["client", "host", "add", "ec2-106", "--fingerprint", FINGERPRINT, "--json"], fixture.environment);
+      expect(result.code).toBe(1);
+      expect(JSON.parse(result.stdout).registration).toMatchObject({ created: true, trust: { state: "unknown", given: { fingerprint: FINGERPRINT, outcome } } });
+      const text = await runCli(["client", "host", "add", "ec2-106", "--fingerprint", FINGERPRINT], fixture.environment);
+      expect(text.code).toBe(1);
+      expect(text.stdout).toContain(`✗ --fingerprint ${outcome}: `);
+    }
+  });
+
+  it("refuses a fingerprint that is not SHA256 as ssh-keygen prints it, before asking the app", async () => {
+    const fixture = await fixtureClient(undefined, ["ssh_hosts.add_v1"], KEY_FEATURES);
+    for (const fingerprint of ["MD5:12:34", `${FINGERPRINT}=`, FINGERPRINT.slice(0, -1), `sha256:${"k".repeat(43)}`]) {
+      const result = await runCli(["client", "host", "add", "ec2-106", "--fingerprint", fingerprint, "--json"], fixture.environment);
+      expect(result.code).toBe(2);
+      expect(JSON.parse(result.stderr).error.code).toBe("invalid_request");
+    }
+    expect(fixture.requests).toHaveLength(0);
+  });
+
+  it("checks a registered host's key again with host key", async () => {
+    const old = await fixtureClient(undefined, ["ssh_hosts.add_v1"]);
+    const refused = await runCli(["client", "host", "key", "host-ec2", "--json"], old.environment);
+    expect(JSON.parse(refused.stderr).error).toMatchObject({ code: "client_capability_missing",
+      message: "Update the running Dure app; it can't check a registered host's key." });
+
+    const fixture = await fixtureClient(() => ({ status: 200, body: { ok: true, host, trust: known } }), ["ssh_hosts.add_v1"], KEY_FEATURES);
+    const json = await runCli(["client", "host", "key", "host-ec2", "--json"], fixture.environment);
+    expect(json.code).toBe(0);
+    expect(fixture.requests[0]).toMatchObject({ url: "/ssh/hosts/key", body: { hostId: "host-ec2" } });
+    expect(JSON.parse(json.stdout)).toMatchObject({ kind: "dure.client_host.key", host: { id: "host-ec2" }, trust: known });
+    const text = await runCli(["client", "host", "key", "host-ec2"], fixture.environment);
+    expect(text.stdout).toBe(["SSH host host-ec2:", `  Its host key is trusted (ssh-ed25519 ${FINGERPRINT}).`, ""].join("\n"));
+    await runCli(["client", "host", "key", "host-ec2", "--fingerprint", FINGERPRINT], fixture.environment);
+    expect(fixture.requests.at(-1).body).toEqual({ hostId: "host-ec2", fingerprint: FINGERPRINT });
+
+    const other = await fixtureClient(() => ({ status: 200, body: { ok: true, host: { ...host, id: "host-other" }, trust: known } }),
+      ["ssh_hosts.add_v1"], KEY_FEATURES);
+    const wrong = await runCli(["client", "host", "key", "host-ec2", "--json"], other.environment);
+    expect(JSON.parse(wrong.stderr).error.code).toBe("client_response_invalid");
   });
 
   it("says the key is unchecked when the app sent no key check", async () => {
@@ -540,6 +621,43 @@ describe("Dure connected-client project registration", () => {
     expect(text.code).toBe(1);
     expect(text.stdout).toContain("requested but not performed");
     expect(text.stdout).toContain(report.backendProject.registerCommand);
+  });
+
+  it("--register-backend registers an SSH folder through the backend profile that reaches its app host", async () => {
+    const path = "/srv/operations";
+    const projectId = `project-${createHash("sha256").update(path).digest("hex").slice(0, 12)}`;
+    const sshRegistration = { ...registration, hostId: "ssh-1", project: { id: "proj-ssh", name: "operations", path, kind: "ssh", sshHostId: "ssh-1" } };
+    const appHost = { id: "ssh-1", name: "Build box", host: "remote.example.test", port: 22, user: "dure", auth: "key" };
+    const fixture = await fixtureClient(
+      ({ url }) => ({ status: 200, body: url === "/ssh/hosts/get" ? { ok: true, host: appHost } : { ok: true, registration: sshRegistration } }),
+      ["project_registration.add_v1", "ssh_hosts.get_v1"],
+    );
+    // The profile `dure backend install remote-build --host ssh-1` pins: the
+    // app host's destination, and an `ssh` stub answering as its backend.
+    const backend = installRemoteBackendFixture(join(fixture.home, ".dure"), [], {
+      capabilities: ["projects.register", "projects.resolve"],
+      results: {
+        "projects.resolve": { schemaVersion: 1, project: null, root: null },
+        "projects.register": { schemaVersion: 1, project: { id: projectId, displayName: "operations",
+          rootId: `root_${"0".repeat(32)}`, repositoryId: `repo_${"0".repeat(32)}` } },
+      },
+    });
+    const environment = { ...fixture.environment, PATH: `${backend.bin}:${process.env.PATH}`,
+      DURE_SESSION_REQUEST_LOG: backend.requestLog,
+      DURE_BACKEND_SSH_REFERENCE_PROFILE: "remote-build", DURE_BACKEND_KNOWN_HOSTS_FILE: backend.knownHostsFile };
+    const result = await runCli(["client", "project", "add", path, "--host", "ssh-1", "--register-backend", "--json"], environment);
+    expect(result.code, result.stderr || result.stdout).toBe(0);
+    expect(fixture.requests.map(({ url, body }) => [url, body])).toEqual([
+      ["/project/add", { hostId: "ssh-1", path }],
+      ["/ssh/hosts/get", { hostId: "ssh-1" }],
+    ]);
+    const backendRequests = readFileSync(backend.requestLog, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+    expect(backendRequests.map(({ operation }) => operation)).toEqual(["projects.resolve", "projects.register", "projects.resolve"]);
+    expect(backendRequests[1].body).toEqual({ schemaVersion: 1, projectId, displayName: "operations", root: path });
+    expect(JSON.parse(result.stdout).backendProject).toEqual({
+      state: "registered", backendProfileId: "remote-build", executionHost: "local", projectId, root: path,
+      registration: "created", scheduleArguments: ["--project", projectId, "--backend", "remote-build"],
+    });
   });
 
   it("leaves the default path untouched: no flag means no backend write and exit 0", async () => {
