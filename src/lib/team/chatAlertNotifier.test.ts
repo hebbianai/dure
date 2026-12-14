@@ -408,8 +408,126 @@ describe("createChatAlertNotifier", () => {
 	it("lets a message go whose conversation is not listed in time", async () => {
 		const { notifier, sent, states } = harness();
 		notifier.observe(applied(unlisted(), posted(message(1))));
+		// Let go when its time is up, with nothing else to wake it.
+		expect(vi.getTimerCount()).toBe(1);
 		await vi.advanceTimersByTimeAsync(NAME_WAIT_MS);
+		expect(vi.getTimerCount()).toBe(0);
 		states.set("studio", listing(1));
+		notifier.recheck();
+		await vi.advanceTimersByTimeAsync(MAX_GATHER_MS);
+		expect(sent).toEqual([]);
+	});
+
+	it("sends what a message before the list says after an edit, and nothing once it is purged", async () => {
+		const { notifier, sent, states } = harness();
+		const brought = applied(
+			unlisted(),
+			posted(
+				message(1),
+				message(2, { conversation: "design", mentions: ["mina"] }),
+			),
+		);
+		notifier.observe(brought);
+		notifier.observe(
+			applied(brought.after, [
+				{
+					event: "edited",
+					message: message(1, { body: "fixed", editedAtMs: 9 }),
+				},
+				{ event: "purged", conversation: "design", through: 2 },
+			]),
+		);
+		states.set("studio", listing(2));
+		notifier.recheck();
+		await vi.advanceTimersByTimeAsync(GATHER_MS);
+		expect(sent.map((notice) => notice.body)).toEqual(["fixed"]);
+	});
+
+	it("takes a message in once when the watch tells it again", async () => {
+		const { notifier, sent, states } = harness();
+		const start = unlisted();
+		const first = applied(start, posted(message(1), message(2), message(3)));
+		notifier.observe(first);
+		// Told again before the list is in.
+		notifier.observe(applied(first.after, posted(message(3))));
+		// Told again with its conversation, which lists it: the store
+		// holds the batch, and so rechecks, before it is observed.
+		const again = applied(first.after, [
+			{
+				event: "conversation",
+				conversation: {
+					id: "dm-ray",
+					kind: "dm",
+					visibility: "private",
+					parties: ["mina", "ray"],
+					lastSeq: 0,
+				},
+			},
+			...posted(message(2)),
+		]);
+		states.set("studio", again.after);
+		notifier.recheck();
+		notifier.observe(again);
+		await vi.advanceTimersByTimeAsync(MAX_GATHER_MS);
+		expect(sent.map((notice) => notice.eventId)).toEqual([
+			'team:["studio","dm-ray",1]',
+			'team:["studio","dm-ray",2]',
+			'team:["studio","dm-ray",3]',
+		]);
+	});
+
+	it("lets go what waits when alerts are turned off, so nothing it missed meanwhile goes out", async () => {
+		let wanted = true;
+		const { notifier, sent, states } = harness({ wanted: () => wanted });
+		const first = applied(workspace(), posted(message(1)));
+		notifier.observe(first);
+		notifier.observe(applied(unlisted(), posted(message(2))));
+		wanted = false;
+		notifier.observe(
+			applied(first.after, [
+				{ event: "deleted", message: message(1, { deletedAtMs: 9, body: "" }) },
+			]),
+		);
+		wanted = true;
+		states.set("studio", listing(2));
+		notifier.recheck();
+		await vi.advanceTimersByTimeAsync(MAX_GATHER_MS);
+		expect(sent).toEqual([]);
+	});
+
+	it("sends nothing for a message deleted while the window is asked whether it sends", async () => {
+		let answer: (sends: boolean) => void = () => {};
+		const { notifier, sent } = harness({
+			sends: vi.fn(() => new Promise<boolean>((done) => (answer = done))),
+		});
+		const first = applied(workspace(), posted(message(1), message(2)));
+		notifier.observe(first);
+		await vi.advanceTimersByTimeAsync(GATHER_MS);
+		notifier.observe(
+			applied(first.after, [
+				{ event: "deleted", message: message(1, { deletedAtMs: 9, body: "" }) },
+			]),
+		);
+		answer(true);
+		await vi.advanceTimersByTimeAsync(0);
+		expect(sent.map((notice) => notice.body)).toEqual(["message 2"]);
+	});
+
+	it("lets go what waits of a workspace after a watch gap", async () => {
+		const { notifier, sent, names, states } = harness();
+		names.clear();
+		const first = applied(workspace(), posted(message(1)));
+		notifier.observe(first);
+		notifier.observe(applied(unlisted(), posted(message(2))));
+		const gap = { gap: true, events: [] };
+		notifier.observe({
+			organization: "studio",
+			before: first.after,
+			watched: gap,
+			after: applyWatched(first.after, gap),
+		});
+		names.set("ray", "Ray Kim");
+		states.set("studio", listing(2));
 		notifier.recheck();
 		await vi.advanceTimersByTimeAsync(MAX_GATHER_MS);
 		expect(sent).toEqual([]);
@@ -427,9 +545,13 @@ describe("createChatAlertNotifier", () => {
 	});
 
 	it("sends nothing once stopped", async () => {
-		const { notifier, sent } = harness();
+		const { notifier, sent, states } = harness();
 		notifier.observe(applied(workspace(), posted(message(1))));
+		notifier.observe(applied(unlisted(), posted(message(3))));
 		notifier.stop();
+		expect(vi.getTimerCount()).toBe(0);
+		states.set("studio", listing(3));
+		notifier.recheck();
 		await vi.advanceTimersByTimeAsync(GATHER_MS);
 		notifier.observe(applied(workspace(), posted(message(2))));
 		await vi.advanceTimersByTimeAsync(GATHER_MS);

@@ -52,6 +52,8 @@ export const MAX_GATHER_MS = 6_000;
 /** How long an alert waits for its author's name before it is let go: an
  * id is never shown in its place. */
 export const NAME_WAIT_MS = 10_000;
+/** How many messages it remembers having taken in. */
+const TAKEN_KEPT = 1_000;
 
 export function createChatAlertNotifier(
 	ports: ChatAlertPorts,
@@ -70,6 +72,12 @@ export function createChatAlertNotifier(
 	}[] = [];
 	let unnamed: { candidate: ChatAlertCandidate; until: number }[] = [];
 	let named: ChatAlert[] = [];
+	/** Alerts on their way out, while the window is asked whether it sends
+	 * them: a batch meanwhile still takes one back. */
+	const leaving = new Set<{ alerts: ChatAlert[] }>();
+	/** The messages taken in lately, by place: one the watch tells again,
+	 * while it waits or once it went, is not taken twice. */
+	const taken = new Set<string>();
 	/** The authors whose names were asked for while their alerts wait, so
 	 * each one is asked for once and a new one is asked for again. */
 	const asked = new Set<string>();
@@ -80,6 +88,31 @@ export function createChatAlertNotifier(
 	let expiring: ReturnType<typeof setTimeout> | undefined;
 	let stopped = false;
 
+	/** Whether this message is new here; it is then remembered. */
+	const take = (
+		organization: OrganizationId,
+		{ conversation, seq }: Pick<ChatAlertCandidate, "conversation" | "seq">,
+	) => {
+		const key = JSON.stringify([organization, conversation, seq]);
+		if (taken.has(key)) return false;
+		taken.add(key);
+		const [oldest] = taken;
+		if (taken.size > TAKEN_KEPT && oldest !== undefined) taken.delete(oldest);
+		return true;
+	};
+
+	/** Lets go what waits, of one workspace or of all. */
+	const forget = (organization?: OrganizationId) => {
+		const kept = (of: OrganizationId) =>
+			organization !== undefined && of !== organization;
+		unlisted = unlisted.filter((entry) => kept(entry.organization));
+		unnamed = unnamed.filter((entry) => kept(entry.candidate.organization));
+		named = named.filter((alert) => kept(alert.organization));
+		gatheredCount = Math.min(gatheredCount, named.length);
+		for (const each of leaving)
+			each.alerts = each.alerts.filter((alert) => kept(alert.organization));
+	};
+
 	const send = async () => {
 		gathering = undefined;
 		gatheredSince = undefined;
@@ -89,8 +122,13 @@ export function createChatAlertNotifier(
 		if (stopped || !ports.wanted()) return;
 		// Looked at meanwhile: no alert.
 		const unseen = due.filter((alert) => !ports.inView(alert));
-		if (unseen.length === 0 || !(await ports.sends()) || stopped) return;
-		for (const notice of chatAlertNotices(unseen))
+		if (unseen.length === 0) return;
+		const going = { alerts: unseen };
+		leaving.add(going);
+		const sends = await ports.sends();
+		leaving.delete(going);
+		if (!sends || stopped || going.alerts.length === 0) return;
+		for (const notice of chatAlertNotices(going.alerts))
 			void ports.notify(notice).catch(() => {});
 	};
 
@@ -147,7 +185,19 @@ export function createChatAlertNotifier(
 	return {
 		/** What one applied batch brings. */
 		observe(batch: AppliedWatch) {
-			if (stopped || !ports.wanted()) return;
+			if (stopped) return;
+			// Not wanted now: what waits goes too, so that nothing missed
+			// meanwhile, a deletion say, goes out once they are wanted again.
+			if (!ports.wanted()) {
+				forget();
+				return;
+			}
+			// A gap passed something over, a deletion maybe: what waits of
+			// its workspace goes, as what the gap passed over does.
+			if (batch.watched.gap) {
+				forget(batch.after.workspace.id);
+				return;
+			}
 			const at = now();
 			// What still waits goes out as the batch leaves its message, or
 			// not at all: deleted, taken down or edited away meanwhile.
@@ -159,6 +209,8 @@ export function createChatAlertNotifier(
 			});
 			named = named.flatMap((alert) => later(alert) ?? []);
 			gatheredCount = Math.min(gatheredCount, named.length);
+			for (const each of leaving)
+				each.alerts = each.alerts.flatMap((alert) => later(alert) ?? []);
 			unlisted = unlisted.flatMap((entry) => {
 				const message = waitingMessageAfter(
 					entry.message,
@@ -168,19 +220,17 @@ export function createChatAlertNotifier(
 				);
 				return message ? [{ ...entry, message }] : [];
 			});
+			const organization = batch.after.workspace.id;
 			for (const message of unlistedMessages(batch.watched, batch.after))
-				unlisted.push({
-					organization: batch.after.workspace.id,
-					message,
-					until: at + nameWaitMs,
-				});
+				if (take(organization, message))
+					unlisted.push({ organization, message, until: at + nameWaitMs });
 			for (const candidate of chatAlertCandidates(
 				batch.before,
 				batch.watched,
 				batch.after,
 				at,
 			)) {
-				if (!ports.inView(candidate))
+				if (take(organization, candidate) && !ports.inView(candidate))
 					unnamed.push({ candidate, until: at + nameWaitMs });
 			}
 			if (unnamed.length > 0 || unlisted.length > 0) settle();
@@ -194,9 +244,7 @@ export function createChatAlertNotifier(
 			stopped = true;
 			clearTimeout(gathering);
 			clearTimeout(expiring);
-			unlisted = [];
-			unnamed = [];
-			named = [];
+			forget();
 		},
 	};
 }
