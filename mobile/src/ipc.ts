@@ -9,6 +9,8 @@ import type { ServerReport } from "./census";
 import type { ServerEntry } from "./servers";
 import type { RemoteSession } from "./sessions";
 import type { SessionAccountOutcome } from "./sessionAccountWire";
+import type { AgentChatItem } from "./agentChatItemWire";
+import type { ConversationEntry, ConversationImage } from "./conversationEntryWire";
 import type { AgentChatPending } from "./agentChatPendingWire";
 
 export type SessionResolution =
@@ -179,33 +181,6 @@ export type ConversationRefusal =
   | "unavailable"
   | "unknown";
 
-/** One message of an agent's conversation, oldest first. */
-export interface ConversationEntry {
-  role: "user" | "agent";
-  text: string;
-  /** The computer cut a very long message. */
-  truncated?: boolean;
-  /**
-   * The images the person attached, by their place in the transcript. Only a
-   * computer that answers `hubConversationImage` names them.
-   */
-  images?: ConversationImage[];
-}
-
-/** Rust `ConversationImage`: the `index`th image of the record at byte `record`. */
-export interface ConversationImage {
-  record: number;
-  index: number;
-  /** Empty when the provider named none. */
-  media_type?: string;
-  /** Decoded; 0 for an image the transcript does not hold inline. */
-  byte_size?: number;
-  width?: number;
-  height?: number;
-  /** The `[Image #N]` token that stands for it in the entry's text. */
-  paste_id?: number;
-}
-
 /** Rust `HubConversationImageResult`. */
 export interface ConversationImageAnswer {
   /** `unavailable`: no image there the phone can show; asking again says the same. */
@@ -272,16 +247,6 @@ type AgentChatRefusal =
   | "rejected"
   | "unavailable"
   | "unknown";
-
-/** One row of a chat-owned agent's conversation (#562), oldest first. `held`: not taken up yet (newest page only). */
-export type AgentChatItem =
-  | { kind: "message"; sequence: number; role: "user" | "agent"; text: string; truncated?: boolean; held?: boolean }
-  /** A tool call, by name and state only: its input never leaves the computer. */
-  | { kind: "tool"; sequence: number; name: string; state: "running" | "completed" | "failed" | "canceled" | "unknown" }
-  | { kind: "status"; sequence: number; state: "turn_failed" | "turn_canceled" | "session_failed" | "session_exited" | "unknown" }
-  | { kind: "error"; sequence: number; message: string }
-  /** A kind of row a later computer sends. */
-  | { kind: "unknown" };
 
 /** Rust `AgentChatTimeline`. */
 export interface AgentChatTimeline {
@@ -1021,11 +986,11 @@ export const ipc = {
     hubId: string,
     session: ConversationSession,
     conversationId: string,
-    image: Pick<ConversationImage, "record" | "index">,
+    image: Pick<ConversationImage, "record" | "index" | "attached">,
   ) =>
     invoke<ConversationImageAnswer>("hub_conversation_image", {
       id: hubId,
-      input: { ...session, conversationId, record: image.record, index: image.index },
+      input: { ...session, conversationId, record: image.record, index: image.index, attached: image.attached === true },
     }),
 
   /**

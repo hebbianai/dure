@@ -1,10 +1,10 @@
 import "./chatView.css";
 import { isShownImageFile } from "@/lib/agents/chat/imagePresentation";
-import iconFile from "./assets/icon-file.svg";
-import iconImage from "./assets/icon-image.svg";
+import type { ChatFile } from "./chat";
 import { codeBlock, type CopyText } from "./chatCodeBlock";
 import { type ChatBlock, type ChatInline, chatBlocks } from "./chatMarkdown";
-import { element, glyph } from "./dom";
+import { element } from "./dom";
+import { fileChip } from "./fileChip";
 import { messageLang, t } from "./i18n";
 
 function inline(spans: readonly ChatInline[]): Node[] {
@@ -38,6 +38,20 @@ function block(item: ChatBlock, copyText: CopyText): HTMLElement {
 }
 
 /**
+ * `text` read as Markdown, as an agent's answer is: its words carry their own
+ * language where the phone's would wrap them wrong (`messageLang`), and each
+ * code block copies through `copyText`.
+ */
+export function markdownBlocks(text: string, copyText: CopyText): HTMLElement[] {
+  const lang = messageLang(text);
+  return chatBlocks(text).map((item) => {
+    const node = block(item, copyText);
+    if (lang && item.kind !== "code") node.lang = lang;
+    return node;
+  });
+}
+
+/**
  * One message as a bubble. The chat of a chat-owned agent draws the same rows.
  * The agent's answer is read as markdown, and each of its code blocks copies
  * through `copyText`; the person's own words are drawn as written. `images`
@@ -50,7 +64,7 @@ export function messageRow(
   truncated: boolean,
   copyText: CopyText,
   images?: HTMLElement,
-  files: readonly string[] = [],
+  files: readonly AttachedFile[] = [],
 ): HTMLElement {
   const row = element("div", `chat__row chat__row--${role}`);
   const bubble = element("div", "chat__bubble");
@@ -64,12 +78,7 @@ export function messageRow(
   };
   if (images) bubble.append(images);
   if (files.length > 0) bubble.append(attachedFiles(files));
-  if (role === "agent")
-    bubble.append(
-      ...chatBlocks(text).map((item) =>
-        item.kind === "code" ? block(item, copyText) : words(block(item, copyText)),
-      ),
-    );
+  if (role === "agent") bubble.append(...markdownBlocks(text, copyText));
   else if (text.trim() !== "") bubble.append(words(element("p", "chat__p", text)));
   else if (images) bubble.classList.add("chat__bubble--pictures");
   if (truncated) bubble.append(element("p", "chat__truncated", t("chat.truncated")));
@@ -77,15 +86,13 @@ export function messageRow(
   return row;
 }
 
-/** The files a person attached on the computer, each by name under the
- * pictures, as quiet chips marked image or file as the computer's are
- * (`isShownImageFile`). */
-function attachedFiles(files: readonly string[]): HTMLElement {
+/** A file a message's bubble names: its own name, and what the screen calls it. */
+type AttachedFile = Pick<ChatFile, "name" | "label">;
+
+/** The files a person attached, each by its label under the pictures, as
+ * quiet chips marked image or file as the computer's are (`isShownImageFile`). */
+function attachedFiles(files: readonly AttachedFile[]): HTMLElement {
   const list = element("ul", "chat__files");
-  for (const name of files) {
-    const item = element("li", "chat__file");
-    item.append(glyph(isShownImageFile(name) ? iconImage : iconFile, 12), element("span", "chat__file-name", name));
-    list.append(item);
-  }
+  list.append(...files.map((file) => fileChip("li", file.label, isShownImageFile(file.name))));
   return list;
 }

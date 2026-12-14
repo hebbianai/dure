@@ -166,6 +166,7 @@ pub(crate) const FULL_WINDOW_COMMANDS: &[&str] = &[
     "dure_issue_tracker_activate",
     // Settings: what they install and share, and what macOS allows the app.
     "claude_collector_install",
+    "dure_backend_update",
     "telemetry_set_choice",
     "notification_request_authorization",
     "notification_open_settings",

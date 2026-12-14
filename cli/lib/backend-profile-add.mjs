@@ -4,10 +4,9 @@ import { dirname, isAbsolute, join } from "node:path";
 import {
   AppControlClientError,
   appCapabilityFeature,
-  requestAppControl,
+  requestAppSshHost,
 } from "./app-control-client.mjs";
 import { ensureAppRoot } from "./app-control-location.mjs";
-import { APP_SSH_HOST_ADVICE } from "./app-ssh-hosts.mjs";
 import { validPingResult } from "./backend-profile-preflight.mjs";
 import {
   BACKEND_PROFILES_KIND,
@@ -19,6 +18,7 @@ import {
   parseBackendProfiles,
   parseProfileId,
   projectBackendProfile,
+  reachesSshDestination,
   resolveBackendProfilesPath,
 } from "./backend-profiles.mjs";
 import {
@@ -95,19 +95,7 @@ export async function lookupAppSshHost(hostId, { descriptor, fetchImpl } = {}) {
       `Update the running Dure app; ${HOST_LOOKUP_CAPABILITY} with ${TRUSTED_KEYS_FEATURE} is required.`,
     );
   }
-  const payload = await requestAppControl({
-    descriptor,
-    path: "/ssh/hosts/get",
-    body: { hostId },
-    fetchImpl,
-    advice: APP_SSH_HOST_ADVICE,
-  });
-  if (payload.host?.id !== hostId) {
-    throw new AppControlClientError(
-      "client_response_invalid",
-      "The Dure app returned a different SSH host than the one requested.",
-    );
-  }
+  const payload = await requestAppSshHost(hostId, { descriptor, fetchImpl });
   if (!validTrust(payload.trust)) {
     throw new AppControlClientError(
       "client_response_invalid",
@@ -196,13 +184,7 @@ function catalogSource(profiles, base = {}) {
 
 function assertDestinationAvailable(catalog, profile) {
   const existing = catalog.profiles.find((candidate) => candidate.id === profile.id);
-  if (
-    existing &&
-    (existing.transport.kind !== "ssh" ||
-      existing.transport.host !== profile.transport.host ||
-      existing.transport.port !== profile.transport.port ||
-      existing.transport.user !== profile.transport.user)
-  ) {
+  if (existing && !reachesSshDestination(existing.transport, profile.transport)) {
     fail("backend_profiles_add_profile_exists");
   }
   return existing;

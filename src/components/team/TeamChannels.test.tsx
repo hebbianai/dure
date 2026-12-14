@@ -139,6 +139,7 @@ function actions(): TeamChannelsActions {
 		createChannel: vi.fn(async () => ({ taken: true as const, conversation: conversationKey("o", "c-new") })),
 		openDirectMessage: vi.fn(async () => ({ taken: true as const, conversation: conversationKey("o", "d") })),
 		resetMemory: vi.fn(async () => TAKEN),
+		signAgain: vi.fn(async () => ({ taken: true as const, signed: 0 })),
 		tryAgain: vi.fn(async () => TAKEN),
 		tryAllAgain: vi.fn(async () => TAKEN),
 		closeRefused: vi.fn(),
@@ -1105,6 +1106,22 @@ describe("the Channels view", () => {
 		withHostShowing({ organization: { membershipConflict: true, leftOut: true } });
 		expect(said()).toEqual([t("team.host.members"), t("team.host.leftOut")]);
 		expect(composer()).toBeTruthy();
+	});
+
+	it("says that some direct messages hold nothing it can check, and how to write to someone", () => {
+		withHostShowing({ organization: { unchecked: true } });
+		expect(said()).toEqual([t("team.host.unchecked")]);
+		expect(composer()).toBeTruthy();
+	});
+
+	it("says both in the one line of conversations it doesn't show, each on its own", () => {
+		withHostShowing({ organization: { leftOut: true, unchecked: true } });
+		expect(said()).toEqual([t("team.host.leftOut") + t("team.host.unchecked")]);
+		const [line] = screen.getAllByRole("status");
+		expect([...line.querySelectorAll("span.block")].map((each) => each.textContent)).toEqual([
+			t("team.host.leftOut"),
+			t("team.host.unchecked"),
+		]);
 	});
 
 	it("says what a host restored from an earlier copy is missing in place of the line that it has other members", () => {

@@ -54,6 +54,33 @@ export function refusal(code) {
   return new BackendTransportError("backend_transport_remote_error", { details: { code, disposition: "terminal" } });
 }
 
+/** Appends a row to the conversation's timeline of `f` (sendBackend), as the
+ * backend records it. */
+export function appendTimelineRow(f, item) {
+  const sequence = f.timeline.rows.length + 1;
+  f.timeline.rows.push({ cursor: { epoch: "timeline-1", sequence },
+    item: { itemId: `item-${sequence}`, providerMessageId: null, createdAtMs: sequence, ...item } });
+}
+
+/** A provider's word on a prompt it was handed: started, waiting or canceled. */
+export const promptState = (clientMessageId, turnId, state) => ({ turnId, clientMessageId,
+  body: { type: "provider_evidence", namespace: "provider.claude", kind: "prompt_state", value: { state } } });
+
+/** A turn's end as a provider's bridge records it: named by the turn's own
+ * prompt, without a turn ID. */
+export const turnEnded = (prompt, state) =>
+  ({ turnId: null, clientMessageId: prompt, body: { type: "lifecycle", state, detail: null } });
+
+/** One page of `timeline` as agent_conversation.read answers `body`: a tail
+ * read ends at the newest row, an after read pages the rows past its cursor. */
+function timelinePage({ rows, activeTurn }, { direction, cursor, limit }) {
+  const selected = direction === "after" ? rows.filter((row) => row.cursor.sequence > cursor.sequence)
+    : rows.slice(-limit);
+  const page = selected.slice(0, limit);
+  return { rows: page, activeTurn, hasMore: selected.length > page.length,
+    finalCursor: rows.at(-1)?.cursor ?? { epoch: "timeline-1", sequence: 0 } };
+}
+
 /** An answer to a start or a steer that the backend records with `receipt`
  * (its state and provider receipt) under the message's ID, then refuses
  * with `code`. */
@@ -72,11 +99,14 @@ export const STEER_REFUSED = recordedRefusal("agent_conversation_steer_unsupport
  * runtimeOf), `runs` lists Run records and `owners` names the Agents bound to
  * each Session. `answers` overrides what an operation returns (a value, or an
  * Error to throw). Like the store, it keeps every input it recorded by
- * message ID: a started or steered message keeps its turn effect even when
- * the provider refused it, so that ID cannot be queued again, and
- * inspect_input reads what became of an ID.
+ * message ID (`inputs`): a started or steered message keeps its turn effect
+ * even when the provider refused it, so that ID cannot be queued again, and
+ * inspect_input reads what became of an ID. `timeline` holds the
+ * conversation's rows and running turn; a started turn becomes the running one.
  */
-export function sendBackend({ agents = {}, runs = [], owners = {}, answers = {} } = {}) {
+export function sendBackend({
+  agents = {}, runs = [], owners = {}, answers = {}, timeline = { rows: [], activeTurn: null },
+} = {}) {
   const running = { "agent-chat": { interactionProfile: "structured_protocol" }, ...agents };
   const requests = [];
   const inputs = new Map();
@@ -85,6 +115,10 @@ export function sendBackend({ agents = {}, runs = [], owners = {}, answers = {} 
     return { receipt };
   };
   const accepted = (request) => record("turn", { intent: request.body, state: "accepted" });
+  const started = (request) => {
+    timeline.activeTurn = { turnId: request.body.turnId, clientMessageId: request.body.clientMessageId };
+    return accepted(request);
+  };
   const defaults = {
     "agent_spawn.list": (request) => ({ schemaVersion: 1, nextCursor: null,
       runs: runs.filter((entry) => [entry.name, entry.agentId, entry.operationId].includes(request.body.selector))
@@ -99,15 +133,16 @@ export function sendBackend({ agents = {}, runs = [], owners = {}, answers = {} 
     "agent_conversation.inspect": (request) => ({ schemaVersion: 1, binding: { ...binding, agentId: request.body.agentId } }),
     "agent_conversation.inspect_input": (request) =>
       ({ schemaVersion: 1, input: inputs.get(request.body.clientMessageId) ?? null }),
-    "agent_conversation.read": () => ({ schemaVersion: 1, read: { type: "page", page: { activeTurn: null } } }),
-    "agent_conversation.start_turn": accepted,
+    "agent_conversation.read": (request) =>
+      ({ schemaVersion: 1, read: { type: "page", page: timelinePage(timeline, request.body) } }),
+    "agent_conversation.start_turn": started,
     "agent_conversation.steer_turn": accepted,
     "agent_conversation.enqueue_turn": (request) => inputs.get(request.body.clientMessageId)?.kind === "turn"
       ? refusal("agent_conversation_conflict")
       : record("queued", { intent: request.body, state: "queued" }),
   };
   return {
-    requests,
+    requests, inputs, timeline,
     operations: () => requests.map((request) => request.operation),
     writes: () => requests.filter((request) => /_turn$/.test(request.operation)),
     backend: { profile: { id: "local", transport: { kind: "local" },

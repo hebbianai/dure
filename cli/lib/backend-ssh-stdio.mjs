@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawn } from "./program-launch.mjs";
 import { isReadable } from "node:stream";
 
 /** Settle only after close, so the connection can release its SSH material.

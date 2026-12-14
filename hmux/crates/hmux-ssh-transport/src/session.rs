@@ -178,6 +178,8 @@ pub struct HostKeyPolicy {
     known_types: Vec<String>,
     /// The OpenSSH client whose known_hosts the pins were read from.
     openssh: Option<OpenSsh>,
+    /// Whether a refusal names the key it refused where nothing keeps it.
+    names_refused_keys: bool,
 }
 
 impl HostKeyPolicy {
@@ -187,7 +189,18 @@ impl HostKeyPolicy {
             pinned: fingerprints.into_iter().collect(),
             known_types: Vec::new(),
             openssh: None,
+            names_refused_keys: false,
         }
+    }
+
+    /// Names a refused key in the refusal even where nothing keeps a record
+    /// of it, for the person's own device, which reads the key to decide on
+    /// it. Without this, such a refusal leaves the fingerprint out: one
+    /// printed unrecorded could later be passed off as one a person checked.
+    #[must_use]
+    pub fn naming_refused_keys(mut self) -> Self {
+        self.names_refused_keys = true;
+        self
     }
 
     /// Asks the host for its keys of these types first
@@ -501,7 +514,7 @@ pub(crate) async fn connect_authenticated(
             return Err(match offered {
                 Some(offered) => SshTransportError::HostKeyRejected {
                     target,
-                    fingerprint: offered.fingerprint,
+                    fingerprint: kept_fingerprint(config, &offered).await,
                     advice: advice_for_rejected_key(config, offered.shown, deadline).await,
                 },
                 None => SshTransportError::Connect {
@@ -574,6 +587,39 @@ impl Saved {
             sends_password: self.sends_password,
         }
     }
+}
+
+/// The fingerprint of the refused key `offered`, once it is kept beside the
+/// Dure file the pins were read with. Empty where it could not be kept, and
+/// where nothing keeps it unless the policy names refused keys, so a refusal
+/// never prints one that is not kept.
+async fn kept_fingerprint(config: &SshExecConfig, offered: &OfferedKey) -> String {
+    let fingerprint = offered.fingerprint.clone();
+    if config.host_key.accepts(&fingerprint) {
+        // Not this key's refusal: the connection failed after it.
+        return fingerprint;
+    }
+    let accepted_keys = config
+        .host_key
+        .openssh
+        .as_ref()
+        .and_then(OpenSsh::accepted_keys)
+        .map(Path::to_path_buf);
+    let Some(accepted_keys) = accepted_keys else {
+        return if config.host_key.names_refused_keys {
+            fingerprint
+        } else {
+            String::new()
+        };
+    };
+    let name = Saved::of(config).host().name();
+    let printed = fingerprint.clone();
+    let kept = tokio::task::spawn_blocking(move || {
+        crate::route::keep_rejected(&accepted_keys, &name, &printed)
+    })
+    .await
+    .unwrap_or(false);
+    if kept { fingerprint } else { String::new() }
 }
 
 /// What the person does about the rejected key `shown`, from what OpenSSH has on

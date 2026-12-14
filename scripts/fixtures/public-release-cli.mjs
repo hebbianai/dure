@@ -212,8 +212,9 @@ export const LINUX_FIXTURE_PACKAGES = Object.freeze([
 ]);
 
 /** `linux` adds a signed Linux package artifact; the release then serves the
- * assembled macOS and Linux set, as the draft job stages it. */
-export function createPublicReleaseFixture({ remoteVersion = true, linux = false } = {}) {
+ * assembled macOS and Linux set, as the draft job stages it. `capabilities` is
+ * how many capabilities the source's control plane advertises. */
+export function createPublicReleaseFixture({ remoteVersion = true, linux = false, capabilities = 1 } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "dure-release-cli-"));
   const repo = path.join(root, "repo"),
     bin = path.join(root, "bin"),
@@ -253,6 +254,12 @@ export function createPublicReleaseFixture({ remoteVersion = true, linux = false
     '[package]\nname = "dure"\nversion = "0.2.28"\n',
   );
   write("hmux/Cargo.toml", '[workspace.package]\nversion = "0.2.28"\n');
+  write(
+    "cli/lib/control-plane-build-identity.json",
+    JSON.stringify({
+      identity: { capabilities: Array.from({ length: capabilities }, (_, index) => `fixture.c${index}.v1`) },
+    }),
+  );
   write(RELEASE_CARGO_INVENTORY_PATH, JSON.stringify(RELEASE_CARGO_WORKSPACES));
   for (const workspace of RELEASE_CARGO_WORKSPACES)
     write(

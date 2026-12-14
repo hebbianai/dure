@@ -81,6 +81,10 @@ export interface WorkspaceState {
 	/** The conversations the host tells of, or told of, as another place
 	 * than this app holds them as. */
 	placeConflicts: PlaceConflicts;
+	/** Direct conversations the app has no ground for that hold messages of
+	 * which none verified (D0 8.3), as the last list read said: Dure does
+	 * not show them. */
+	unchecked: ReadonlySet<ConversationId>;
 	/** The person's changes the host has not answered, oldest first. */
 	unsent: readonly TeamUnsentChange[];
 	/** Those of them the host refused since, which the device keeps no longer. */
@@ -104,6 +108,7 @@ export function emptyWorkspace(workspace: JoinedWorkspace): WorkspaceState {
 		memoryBroken: false,
 		membershipConflict: false,
 		placeConflicts: new Map(),
+		unchecked: new Set(),
 		unsent: [],
 		refused: [],
 	};
@@ -247,7 +252,10 @@ function answerOnto(
 			const placeConflicts = asked.replace
 				? afterWholeList(state.placeConflicts, answer.checked?.placeConflicts ?? [])
 				: state.placeConflicts;
-			return { ...state, listed, placeConflicts };
+			// So it does of the direct conversations Dure does not show.
+			const unchecked = new Set(asked.replace ? [] : state.unchecked);
+			for (const id of answer.unchecked ?? []) unchecked.add(id);
+			return { ...state, listed, placeConflicts, unchecked };
 		}
 		case "granted":
 			if (answer.answer !== "granted") return state;

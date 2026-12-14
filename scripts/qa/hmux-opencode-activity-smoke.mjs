@@ -50,9 +50,9 @@ const quote = (value) => `'${value.replaceAll("'", "'\\''")}'`;
 const writeEvidence = () => fs.writeFileSync(evidencePath, JSON.stringify(evidence, null, 2), { mode: 0o600 });
 const fileUrl = (file) => `file://${file.split("/").map(encodeURIComponent).join("/")}`;
 
-// Materialize the channel files exactly as src-tauri/src/managed_hooks/opencode.rs
-// publishes them: plugin, state, shared report helper and this provider's launcher.
-const resources = path.join(repository, "src-tauri/resources");
+// Materialize the channel files exactly as crates/dure-app/src/managed_provider_hooks.rs
+// renders them: plugin, state, shared report helper and this provider's launcher.
+const resources = path.join(repository, "crates/dure-app/resources");
 const plugin = path.join(control, "managed-opencode-plugin.mjs");
 fs.writeFileSync(plugin, fs.readFileSync(path.join(resources, "managed-opencode-plugin.mjs"), "utf8")
   .replace('"__DURE_HMUX_RUNTIME_EXECUTABLE__"', JSON.stringify(runtime)), { mode: 0o600 });

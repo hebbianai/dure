@@ -7,6 +7,7 @@ import {
   PUBLIC_CI_JOB_NAMES,
 } from "./fixtures/public-release-cli.mjs";
 import { RELEASE_CARGO_INVENTORY_PATH } from "./lib/release-candidate.mjs";
+import { OLDER_READER_LIMITS } from "../cli/lib/older-readers.mjs";
 
 const script = path.resolve("scripts/release-public.mjs"),
   roots = [];
@@ -268,9 +269,10 @@ test("read-only verification compares the successful run bytes and does not publ
 // #1161 did after v0.2.87's source was cut.
 function toolingAfterCrateRename(value) {
   const tooling = path.join(value.root, "later-main");
-  fs.cpSync(path.resolve("scripts/lib"), path.join(tooling, "scripts/lib"), {
-    recursive: true,
-  });
+  // The workflow checks out the whole tree; the tooling also reads cli/lib.
+  for (const directory of ["scripts/lib", "cli/lib"]) {
+    fs.cpSync(path.resolve(directory), path.join(tooling, directory), { recursive: true });
+  }
   fs.copyFileSync(script, path.join(tooling, "scripts/release-public.mjs"));
   const inventory = path.join(tooling, RELEASE_CARGO_INVENTORY_PATH);
   const renamed = fs
@@ -1006,6 +1008,35 @@ test.each(["version", "stage"])("refuses a non-admin rerun of privileged %s", (c
   expect(result.stderr).toContain("release_admin_required");
   expect(value.git("rev-parse", "HEAD")).toBe(command === "stage" ? value.tagSha : value.sourceSha);
   expect(writes(value)).toEqual([]);
+});
+
+describe("compatibility notes", () => {
+  const note =
+    "An agent session or app older than 0.2.94 stops reaching this backend until it is restarted or updated.";
+  const released = (id, version, body, draft = false) => ({ id, tag_name: `v${version}`, draft, body });
+
+  test("a release whose source advertises more than readers before 0.2.94 accept says so", () => {
+    const value = fixture({ capabilities: OLDER_READER_LIMITS.capabilities + 1 });
+    // A release went out without the note, and a draft nobody has read has it.
+    value.change({
+      extraReleases: [released(81, "0.2.28", "Dure v0.2.28 Public Beta."), released(82, "0.2.27", `- ${note}`, true)],
+    });
+    success(stage(value));
+    expect(value.state().release.body).toContain(`Compatibility:\n- ${note}\n\nFull release regression completed.`);
+  });
+
+  test("a release does not repeat what a published release said", () => {
+    const value = fixture({ capabilities: OLDER_READER_LIMITS.capabilities + 1 });
+    value.change({ extraReleases: [released(81, "0.2.28", `Compatibility:\n- ${note}\n`)] });
+    success(stage(value));
+    expect(value.state().release.body).not.toContain("Compatibility:");
+  });
+
+  test("a release whose source stays within every older reader's limit says nothing", () => {
+    const value = fixture();
+    success(stage(value));
+    expect(value.state().release.body).not.toContain("Compatibility:");
+  });
 });
 
 const stageWithLinux = (value) =>

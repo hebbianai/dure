@@ -1,0 +1,194 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  PROMPT_HOLD_SETTLE_MS, chatInputObserver, sendTrackedChatInput,
+} from "../cli/lib/chat-input-tracking.mjs";
+import { readMessageTracking } from "../cli/lib/tracked-message.mjs";
+import { collectWait, parseWaitArguments } from "../cli/lib/wait-command.mjs";
+import {
+  STEER_REFUSED, appendTimelineRow as append, promptState, sendBackend, turnEnded,
+} from "./fixtures/send-backend.mjs";
+
+const homes = [];
+afterEach(() => {
+  for (const home of homes.splice(0)) fs.rmSync(home, { recursive: true, force: true });
+});
+
+/** A Chat agent's conversation on a backend without the app, and a clock. */
+function conversation({ answers, running } = {}) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "dure-chat-track-"));
+  homes.push(home);
+  const f = sendBackend({ answers, timeline: { rows: [], activeTurn: running ?? null } });
+  const clock = { now: 1_000 };
+  return { f, clock, environment: { DURE_HOME: home }, now: () => clock.now };
+}
+
+/** `dure send --track` to agent-chat, then the tracking its file keeps. */
+async function trackedSend(c) {
+  const input = await sendTrackedChatInput({ agentId: "agent-chat", text: "hello", backend: c.f.backend,
+    requestBackend: c.f.requestBackend, environment: c.environment, now: c.now });
+  return { input, tracking: readMessageTracking(input.receipt.receiptPath) };
+}
+
+/** `dure wait --message` on the tracking, observing once (--timeout 0) with one reader. */
+function waiter(c, tracking, args = []) {
+  const queryMessage = chatInputObserver(tracking, { requestBackend: c.f.requestBackend, now: c.now });
+  const options = parseWaitArguments(["--message", "/private/receipt.json", "--timeout", "0", ...args]);
+  return () => collectWait(options, { backend: c.f.backend, tracking, queryMessage });
+}
+
+describe("dure wait --message on a tracked Chat input", () => {
+  it("completes once the provider has had a sent message long enough to say it holds it, and did not", async () => {
+    const c = conversation();
+    const { input, tracking } = await trackedSend(c);
+    const wait = waiter(c, tracking);
+    const first = await wait();
+    expect(first).toMatchObject({ state: "unknown", exitCode: 124, target: { agentId: "agent-chat",
+      interactionSessionId: "claude-chat-conversation" }, observation: { kind: "chat_input",
+      inputId: input.receipt.inputId, state: "reached" }, diagnostic: { reason: "chat_input_reached" } });
+    c.clock.now += PROMPT_HOLD_SETTLE_MS;
+    expect(await wait()).toMatchObject({ state: "completed", exitCode: 0, observation: { state: "taken_up" } });
+  });
+
+  it("completes at once when the turn a sent message started has completed", async () => {
+    const c = conversation();
+    const { input, tracking } = await trackedSend(c);
+    append(c.f, turnEnded(input.receipt.inputId, "turn_completed"));
+    c.f.timeline.activeTurn = null;
+    expect(await waiter(c, tracking)()).toMatchObject({ state: "completed", observation: { state: "taken_up" } });
+  });
+
+  it("waits while the provider holds a steer behind other work, and completes when it takes it up", async () => {
+    const c = conversation({ running: { turnId: "turn-9", clientMessageId: "prompt-9" } });
+    const { input, tracking } = await trackedSend(c);
+    expect(input.receipt.delivery).toBe("steered");
+    append(c.f, promptState(input.receipt.inputId, "turn-9", "waiting"));
+    c.clock.now += PROMPT_HOLD_SETTLE_MS;
+    const wait = waiter(c, tracking);
+    expect(await wait()).toMatchObject({ exitCode: 124, observation: { state: "held", turnId: "turn-9" },
+      diagnostic: { reason: "chat_input_held",
+        message: "agent-chat's provider has it and holds it behind other work, such as a long tool call." } });
+    append(c.f, promptState(input.receipt.inputId, "turn-9", "started"));
+    expect(await wait()).toMatchObject({ state: "completed", observation: { state: "taken_up" } });
+  });
+
+  it("follows a queued message into the turn the queue starts for it", async () => {
+    const c = conversation({ running: { turnId: "turn-9", clientMessageId: "prompt-9" },
+      answers: { "agent_conversation.steer_turn": STEER_REFUSED } });
+    const { input, tracking } = await trackedSend(c);
+    expect(input.receipt).toMatchObject({ delivery: "queued", inputId: tracking.messageIds.queued });
+    const wait = waiter(c, tracking);
+    expect(await wait()).toMatchObject({ exitCode: 124, observation: { state: "queued" },
+      diagnostic: { message: "Queued in agent-chat's conversation until its current turn ends." } });
+    // The running turn ends; the queue starts the message's own turn.
+    append(c.f, turnEnded("prompt-9", "turn_completed"));
+    const queued = c.f.inputs.get(tracking.messageIds.queued);
+    queued.receipt.state = "dispatched";
+    c.f.timeline.activeTurn = { turnId: queued.receipt.intent.turnId, clientMessageId: tracking.messageIds.queued };
+    expect(await wait()).toMatchObject({ observation: { state: "reached" } });
+    append(c.f, turnEnded(tracking.messageIds.queued, "turn_completed"));
+    c.f.timeline.activeTurn = null;
+    expect(await wait()).toMatchObject({ state: "completed", observation: { state: "taken_up" } });
+  });
+
+  it.each([
+    ["the queue canceled it", "Its conversation's queue dropped it before a turn took it up.", (c, tracking) => {
+      c.f.inputs.get(tracking.messageIds.queued).receipt.state = "canceled";
+    }],
+    ["the provider dropped it", "The agent's provider dropped it without taking it up.", (c, tracking, input) => {
+      c.f.inputs.get(tracking.messageIds.queued).receipt.state = "dispatched";
+      append(c.f, promptState(input.receipt.inputId, "turn-9", "canceled"));
+    }],
+  ])("fails when %s", async (_case, message, drop) => {
+    const c = conversation({ running: { turnId: "turn-9", clientMessageId: "prompt-9" },
+      answers: { "agent_conversation.steer_turn": STEER_REFUSED } });
+    const { input, tracking } = await trackedSend(c);
+    drop(c, tracking, input);
+    expect(await waiter(c, tracking)()).toMatchObject({ state: "failed", exitCode: 1,
+      error: { code: "wait_message_dropped", message } });
+  });
+
+  it("does not call a message taken up when the turn it joined failed first", async () => {
+    const c = conversation({ running: { turnId: "turn-9", clientMessageId: "prompt-9" } });
+    const { tracking } = await trackedSend(c);
+    expect(tracking.runningTurn).toEqual({ turnId: "turn-9", clientMessageId: "prompt-9" });
+    append(c.f, turnEnded("prompt-9", "turn_failed"));
+    c.f.timeline.activeTurn = null;
+    expect(await waiter(c, tracking)()).toMatchObject({ state: "unknown", exitCode: 2, error: {
+      code: "wait_message_turn_ended", message: "The turn it joined ended failed before Dure saw it taken up. " +
+        "Read the conversation with dure transcript agent-chat to see whether the agent answered it before sending it again." } });
+  });
+
+  it("stops calling a held message held once the turn that held it failed", async () => {
+    const c = conversation({ running: { turnId: "turn-9", clientMessageId: "prompt-9" } });
+    const { input, tracking } = await trackedSend(c);
+    append(c.f, promptState(input.receipt.inputId, "turn-9", "waiting"));
+    const wait = waiter(c, tracking);
+    expect(await wait()).toMatchObject({ observation: { state: "held" } });
+    // The provider says nothing more of a prompt once its turn has ended.
+    append(c.f, turnEnded("prompt-9", "turn_failed"));
+    c.f.timeline.activeTurn = null;
+    expect(await wait()).toMatchObject({ state: "unknown", error: { code: "wait_message_turn_ended" },
+      observation: { state: "turn_ended", turnEnd: "turn_failed" } });
+  });
+
+  it("reads the whole timeline since the send in one look, a page at a time", async () => {
+    const c = conversation({ running: { turnId: "turn-9", clientMessageId: "prompt-9" } });
+    const { input, tracking } = await trackedSend(c);
+    append(c.f, promptState(input.receipt.inputId, "turn-9", "waiting"));
+    for (let row = 0; row < 2_200; row += 1) append(c.f, promptState("prompt-9", "turn-9", "started"));
+    append(c.f, promptState(input.receipt.inputId, "turn-9", "started"));
+    expect(await waiter(c, tracking)()).toMatchObject({ state: "completed" });
+    const reads = c.f.requests.filter((request) => request.body.direction === "after");
+    expect(reads.map((request) => request.body.cursor.sequence))
+      .toEqual(Array.from({ length: 18 }, (_, page) => page * 128));
+  });
+
+  it("reads only rows it has not read on the next look", async () => {
+    const c = conversation({ running: { turnId: "turn-9", clientMessageId: "prompt-9" } });
+    const { input, tracking } = await trackedSend(c);
+    append(c.f, promptState(input.receipt.inputId, "turn-9", "waiting"));
+    const wait = waiter(c, tracking);
+    await wait();
+    await wait();
+    const reads = c.f.requests.filter((request) => request.body.direction === "after");
+    expect(reads.map((request) => request.body.cursor.sequence)).toEqual([0, 1]);
+  });
+
+  it("knows nothing of a message whose conversation was replaced", async () => {
+    const c = conversation();
+    const { tracking } = await trackedSend(c);
+    c.f.timeline.rows = [];
+    const answers = { "agent_conversation.read": { schemaVersion: 1, read: { type: "reset", binding: {}, reason: "epoch" } } };
+    const replaced = sendBackend({ answers });
+    for (const [id, input] of c.f.inputs) replaced.inputs.set(id, input);
+    const wait = waiter({ ...c, f: replaced }, tracking);
+    expect(await wait()).toMatchObject({ state: "unknown", error: { code: "wait_generation_changed" } });
+  });
+
+  it("fails for a receipt whose message the conversation never stored", async () => {
+    const c = conversation();
+    const { tracking } = await trackedSend(c);
+    c.f.inputs.clear();
+    expect(await waiter(c, tracking)()).toMatchObject({ state: "failed", exitCode: 1,
+      error: { code: "wait_message_not_stored" } });
+  });
+
+  it("refuses --until acknowledged, which conversation input never reaches", async () => {
+    const c = conversation();
+    const { tracking } = await trackedSend(c);
+    const sent = c.f.requests.length;
+    expect(await waiter(c, tracking, ["--until", "acknowledged"])()).toMatchObject({ state: "unknown", exitCode: 2,
+      error: { code: "wait_arguments_invalid" } });
+    expect(c.f.requests).toHaveLength(sent);
+  });
+
+  it("refuses a receipt from another backend", async () => {
+    const c = conversation();
+    const { tracking } = await trackedSend(c);
+    const observe = chatInputObserver({ ...tracking, backendId: "elsewhere" }, { requestBackend: c.f.requestBackend });
+    await expect(observe({ backend: c.f.backend })).rejects.toThrow("Message receipt belongs to a different backend.");
+  });
+});

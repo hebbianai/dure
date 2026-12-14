@@ -274,7 +274,7 @@ describe("desktop notification policy", () => {
     notifyAgentEvent("agent-a", "approval", "Approval needed", { eventId: "moved-notification" });
     expect(mocks.systemNotify).toHaveBeenCalledWith("Codex · Workspace", "Approval needed", {
       eventId: "moved-notification",
-      paneTarget: { desktopId: "desktop-b", panelId: "moved-slot", windowLabel: "main" },
+      target: { kind: "pane", desktopId: "desktop-b", panelId: "moved-slot", windowLabel: "main" },
     });
   });
 
@@ -284,7 +284,7 @@ describe("desktop notification policy", () => {
     notifyAgentEvent("agent-a", "approval", "Approval needed", { eventId: `attention-${panelId}` });
     expect(mocks.systemNotify).toHaveBeenCalledWith("Codex · Workspace", "Approval needed", {
       eventId: `attention-${panelId}`,
-      paneTarget: { desktopId: "desktop-b", panelId, windowLabel: "main" },
+      target: { kind: "pane", desktopId: "desktop-b", panelId, windowLabel: "main" },
     });
   });
 
@@ -304,7 +304,7 @@ describe("desktop notification policy", () => {
     mocks.storeState.layouts = { "desktop-a": { panels: { "agent:agent-a": { contentComponent: "agent", params: {} } } } };
     mocks.notifyPrefs.mockReturnValue({ enabled: true, approvalRequired: true, suppressWhenVisible: true });
     notifyAgentEvent("agent-a", "approval", "Approval needed", { eventId: `changed-${component}` });
-    expect(mocks.systemNotify).toHaveBeenCalledWith("Codex · Workspace", "Approval needed", { eventId: `changed-${component}`, paneTarget: undefined });
+    expect(mocks.systemNotify).toHaveBeenCalledWith("Codex · Workspace", "Approval needed", { eventId: `changed-${component}`, target: undefined });
   });
 
   it("delivers one native dispatch for one stable done episode", () => {
@@ -354,7 +354,8 @@ describe("desktop notification policy", () => {
       "agents.attention.turnFinished",
       {
         eventId: "hmux:session-a:terminal-a:turn:1",
-        paneTarget: {
+        target: {
+          kind: "pane",
           desktopId: "desktop-a",
           panelId: "agent:agent-a",
           windowLabel: "main",
@@ -600,7 +601,7 @@ describe("agent messages (dure notify)", () => {
     const receipt = await notifyAgentEvent("agent-a", "message", "Build is green", { eventId: "notify:n.1" });
     expect(mocks.systemNotify).toHaveBeenCalledWith("Codex · Workspace", "Build is green", {
       eventId: "notify:n.1",
-      paneTarget: { desktopId: "desktop-a", panelId: "agent:agent-a", windowLabel: "main" },
+      target: { kind: "pane", desktopId: "desktop-a", panelId: "agent:agent-a", windowLabel: "main" },
     });
     expect(mocks.pushAgentNotification).not.toHaveBeenCalled();
     expect(receipt).toEqual({
@@ -639,7 +640,7 @@ describe("agent messages (dure notify)", () => {
     expect(mocks.systemNotify).toHaveBeenCalledWith(
       "notifications.agentMessage.personTitle",
       "Backup finished",
-      { eventId: "notify:n.3", paneTarget: undefined },
+      { eventId: "notify:n.3", target: undefined },
     );
     expect(receipt).toEqual({
       agent: null,

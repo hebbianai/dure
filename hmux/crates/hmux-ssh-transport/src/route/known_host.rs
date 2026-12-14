@@ -29,6 +29,11 @@ pub struct KnownHost {
     pub revoked_keys: Option<PathBuf>,
     /// Whether a `KnownHostsCommand` may vouch for it as well.
     pub known_hosts_command: bool,
+    /// Dure's own file of keys a person accepted in Dure
+    /// ([`super::OpenSsh::with_accepted_keys`]). Its keys count only while the
+    /// files above hold none for `entry`, and only for a Host Dure reaches
+    /// itself: `ssh` checks a jump host and never reads this file.
+    pub accepted_in_dure: Option<PathBuf>,
     /// How a person connects to it with `ssh`.
     pub connect: ConnectCommand,
 }
@@ -48,8 +53,17 @@ impl KnownHost {
             global_files: resolution.global_known_hosts.clone(),
             revoked_keys: resolution.revoked_host_keys.clone(),
             known_hosts_command: resolution.known_hosts_command,
+            accepted_in_dure: None,
             connect,
         }
+    }
+
+    /// The same Host, also trusting the keys a person accepted in Dure that
+    /// `file` keeps.
+    #[must_use]
+    pub(super) fn with_accepted_in_dure(mut self, file: Option<&Path>) -> Self {
+        self.accepted_in_dure = file.map(Path::to_path_buf);
+        self
     }
 
     /// Whether `ssh` keeps a key a person accepts. `UserKnownHostsFile none`
@@ -239,6 +253,9 @@ pub enum OtherHostKey {
         on_file: Vec<OnFile>,
         /// The command that shows the new key to accept.
         connect: String,
+        /// Whether `ssh` keeps a key accepted with `connect`
+        /// ([`KnownHost::remembers_accepted_keys`]).
+        keeps_keys: bool,
     },
 }
 
@@ -248,8 +265,11 @@ pub struct OnFile {
     pub file: String,
     pub lines: Vec<usize>,
     /// The command that removes it, or `None` for a file the machine's
-    /// administrator keeps.
+    /// administrator keeps, or Dure's own.
     pub forget: Option<String>,
+    /// Whether it is Dure's own file of keys a person accepted in Dure. What
+    /// to do there is the person's, in the app: the sentence never names it.
+    pub kept_by_dure: bool,
 }
 
 impl OtherHostKey {
@@ -262,10 +282,13 @@ impl OtherHostKey {
                 .map(|filed| OnFile {
                     file: filed.file.display().to_string(),
                     lines: filed.lines.clone(),
-                    forget: (!filed.global).then(|| forget_command(&filed.name, &filed.file)),
+                    forget: (!filed.global && !filed.dure)
+                        .then(|| forget_command(&filed.name, &filed.file)),
+                    kept_by_dure: filed.dure,
                 })
                 .collect(),
             connect: known_host.connect.to_string(),
+            keeps_keys: known_host.remembers_accepted_keys(),
         }
     }
 
@@ -325,9 +348,14 @@ impl OtherHostKey {
                 name,
                 on_file,
                 connect,
+                keeps_keys,
             } => {
+                // A key the person accepted in Dure counts only while no file of
+                // theirs holds one, so accepting the new key with `ssh` is
+                // enough there.
                 let removal = on_file
                     .iter()
+                    .filter(|on_file| !on_file.kept_by_dure)
                     .map(|on_file| {
                         let lines = lines_text(&on_file.lines);
                         let file = &on_file.file;
@@ -341,6 +369,23 @@ impl OtherHostKey {
                     })
                     .collect::<Vec<_>>()
                     .join(" and");
+                if removal.is_empty() && !keeps_keys {
+                    return format!(
+                        "{name} showed a different host key than the one on file. Ask whoever \
+                         runs the server whether it was changed. The SSH config keeps no \
+                         known_hosts file for {name}, so a key accepted with ssh would be \
+                         forgotten: only if they confirm it, put a real file first in its \
+                         UserKnownHostsFile, then connect once with `{connect}`, and check and \
+                         accept the new key."
+                    );
+                }
+                if removal.is_empty() {
+                    return format!(
+                        "{name} showed a different host key than the one on file. Ask whoever \
+                         runs the server whether it was changed. Only if they confirm it, \
+                         connect once with `{connect}`, and check and accept the new key."
+                    );
+                }
                 format!(
                     "{name} showed a different host key than the one on file. Ask whoever runs \
                      the server whether it was changed. Only if they confirm it, remove the old \
@@ -506,6 +551,7 @@ mod tests {
             global_files: Vec::new(),
             revoked_keys: None,
             known_hosts_command: false,
+            accepted_in_dure: None,
             connect: ConnectCommand::to_alias("db"),
         };
         let types = |names: &[&str]| {
@@ -553,23 +599,45 @@ mod tests {
                 name: "db.corp".into(),
                 lines: vec![3],
                 global: false,
+                dure: false,
             },
             Filed {
                 file: "/etc/ssh/ssh_known_hosts".into(),
                 name: "db.corp".into(),
                 lines: vec![1, 9],
                 global: true,
+                dure: false,
+            },
+            Filed {
+                file: "/home/me/.dure/ssh/known_hosts".into(),
+                name: "db.corp".into(),
+                lines: vec![2],
+                global: false,
+                dure: true,
             },
         ];
         let changed = OtherHostKey::changed(&known_host, &filed);
         let OtherHostKey::Changed { on_file, .. } = &changed else {
             panic!("{changed:?}");
         };
-        assert_eq!(on_file.len(), 2);
+        assert_eq!(on_file.len(), 3);
         assert!(on_file[1].forget.is_none());
+        assert!(on_file[2].forget.is_none() && on_file[2].kept_by_dure);
         let sentence = changed.sentence();
         assert!(
             sentence.contains("remove the old key (/home/me/.ssh/known_hosts, line 3) with `ssh-keygen -R db.corp -f /home/me/.ssh/known_hosts` and (/etc/ssh/ssh_known_hosts, lines 1 and 9), which whoever manages this computer has to change, then connect once with `ssh "),
+            "{sentence}"
+        );
+        assert!(!sentence.contains(".dure"), "{sentence}");
+
+        // Kept only by Dure: the person accepts the new key with `ssh`, and
+        // nothing names Dure's file.
+        let changed = OtherHostKey::changed(&known_host, &filed[2..]);
+        let sentence = changed.sentence();
+        assert!(
+            sentence.contains("Only if they confirm it, connect once with `ssh ")
+                && !sentence.contains("ssh-keygen")
+                && !sentence.contains(".dure"),
             "{sentence}"
         );
     }

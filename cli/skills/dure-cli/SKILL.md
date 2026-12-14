@@ -379,9 +379,11 @@ usage limit or signed out leaves it unread. When you need to know, send it with
 `--track` and wait for the read (Track a sent message, below) instead of asking
 for a "received" reply or sending twice.
 
-Every `send` starts with a header the CLI builds from the Session it runs in:
-`[dure send · from AGENT]` inside a registered Agent's managed Session, and
-`[dure send · unregistered]` anywhere else. It cannot be turned off; `--from
+Every `send` starts with a header the CLI builds from the Agent it runs for:
+`[dure send · from AGENT]` in an Agent's managed Session or a Chat agent's tool
+shell, and `[dure send · unregistered]` anywhere else. AGENT is the name the app's
+Agent list shows; where no app lists Agents, as on a backend without the app, it is
+the name of the Run that started the Agent, when its backend has one. It cannot be turned off; `--from
 NAME` only adds a self-chosen ` · label NAME` inside it. A `--track` message
 carries the header as its title and keeps its body exact. A provider command
 such as `/compact`, input whose first word is `/name`, is sent exactly as
@@ -400,7 +402,7 @@ says so on stderr. `--no-enter`, `--idempotency-key`, `--window-label`,
 `--draft-wait`, `--ignore-draft` and provider commands such as `/compact` are
 refused for it, and nothing falls back to terminal input. When the CLI cannot
 read the target's Run records from its backend, it sends nothing; retry, or pass
-`--track`.
+`--track` to a target with an inbox (a Chat agent's tracked send reads them too).
 
 After a restart or `runs switch-account`, the app's registry can still list the
 Agent's exited Session until the app re-projects it. `read` and `send` by Agent
@@ -505,15 +507,26 @@ When the target's wake is held, the JSON adds `diagnostic` with the same note
 the text output prints; the message stays in the inbox, so do not resend.
 A refusal naming `session_dispatch_unassigned` means the target is live but has
 not opened its durable inbox yet; nothing was sent, so reach it without `--track`.
-A Chat agent found by Run name or Agent ID has no inbox either: `--track` and
-`--replaces` refuse it. A plain send's receipt says sent, steered or queued; read
-the reply with `dure transcript AGENT_ID`.
 A send whose backend stored the message but answered too late, or not at all, is
 read back once and reported accepted. A send the backend refused without storing
 the message fails with `message_submission_refused` and its refusal code, keeps no
 tracking file, and can be sent again once the cause is fixed. Only
 `message_submission_unknown` means the outcome could not be settled: read its state
 with `dure wait --message <receiptPath> --timeout 0 --json` and do not resend.
+
+A Chat agent, whether the app lists it or only its backend names it, has no
+inbox, so `--replaces` and a Run's inbox delivery refuse it, with or without
+`--track`. A plain send's receipt says sent, steered or queued; read the reply with
+`dure transcript AGENT_ID`. `--track` sends it the same conversation input through
+the backend it runs on (for one the app lists, the backend its list names; nothing
+is sent when that backend cannot be reached or holds another conversation), and the
+receipt adds the input's `inputId` and `receiptPath`. `dure wait --message` on it
+completes once a turn takes the input up: the provider said it started it, its
+turn completed, or the provider has had it for a few seconds without saying it
+holds it. Until then `diagnostic` says it is queued behind the current turn or
+held by the provider. It fails with `wait_message_dropped` when the queue or the
+provider dropped it; a turn that ended failed first leaves it unknown
+(`wait_message_turn_ended`): read `dure transcript` before sending it again.
 
 `dure wait --message <receiptPath> --timeout 0 --json` reads the receipt once and
 returns: stored (`observation.acceptedAtMs`), wake queued or held (`diagnostic`),

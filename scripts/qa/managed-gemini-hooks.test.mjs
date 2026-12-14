@@ -4,8 +4,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { prepareGeminiExtension } from "../../src-tauri/resources/managed-gemini-extension.mjs";
-import { normalizeGeminiReport } from "../../src-tauri/resources/managed-gemini-hook.mjs";
+import { prepareGeminiExtension } from "../../crates/dure-app/resources/managed-gemini-extension.mjs";
+import { normalizeGeminiReport } from "../../crates/dure-app/resources/managed-gemini-hook.mjs";
 
 const conversation = "905bbb07-fb59-4cde-b9ae-ed4af5368299";
 const fence = Object.fromEntries(["WORKSPACE_ID", "SESSION_ID", "RUNNER_PRINCIPAL", "RUNNER_INSTANCE",
@@ -70,9 +70,9 @@ test("simultaneous first launches publish one complete extension", async (t) => 
   const launches = Array.from({ length: 8 }, (_, index) => {
     const control = path.join(root, `channel-${index}`);
     fs.mkdirSync(control, { mode: 0o700 });
-    fs.copyFileSync(new URL("../../src-tauri/resources/managed-hook-extension.mjs", import.meta.url), path.join(control, "managed-hook-extension.mjs"));
+    fs.copyFileSync(new URL("../../crates/dure-app/resources/managed-hook-extension.mjs", import.meta.url), path.join(control, "managed-hook-extension.mjs"));
     const entrypoint = path.join(control, "managed-gemini-extension.mjs");
-    fs.copyFileSync(new URL("../../src-tauri/resources/managed-gemini-extension.mjs", import.meta.url), entrypoint);
+    fs.copyFileSync(new URL("../../crates/dure-app/resources/managed-gemini-extension.mjs", import.meta.url), entrypoint);
     return new Promise((resolve, reject) => execFile(process.execPath, [entrypoint], {
       env: { HOME: root, GEMINI_CLI_HOME: root },
     }, (error, stdout) => error ? reject(error) : resolve(stdout)));
@@ -191,7 +191,7 @@ test("published entrypoints execute through a symlinked parent directory", (t) =
   const control = path.join(root, "control"); fs.mkdirSync(control, { mode: 0o700 });
   const alias = path.join(root, "alias"); fs.symlinkSync(control, alias);
   for (const file of ["managed-gemini-extension.mjs", "managed-gemini-hook.mjs", "managed-hook-extension.mjs", "managed-hook-report.mjs"]) {
-    fs.copyFileSync(new URL(`../../src-tauri/resources/${file}`, import.meta.url), path.join(control, file));
+    fs.copyFileSync(new URL(`../../crates/dure-app/resources/${file}`, import.meta.url), path.join(control, file));
   }
   const environment = { ...process.env, HOME: root, GEMINI_CLI_HOME: root };
   const selected = execFileSync(process.execPath, [path.join(alias, "managed-gemini-extension.mjs")],

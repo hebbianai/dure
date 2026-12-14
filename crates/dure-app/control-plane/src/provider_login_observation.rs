@@ -15,9 +15,9 @@ use serde::{Serialize, Serializer};
 use serde_json::Value;
 
 /// The Claude statusLine collector writes one cache per profile directory
-/// under the platform home, keyed by that directory's name ("default" for the
-/// provider's own login), as the app's account usage meter reads it.
-const CLAUDE_USAGE_CACHE: &str = ".dure/usage/claude-rate-limits";
+/// in the application home, keyed by that directory's name ("default" for
+/// the provider's own login), as the app's account usage meter reads it.
+const CLAUDE_USAGE_CACHE: &str = "usage/claude-rate-limits";
 /// The app's account usage check keeps each provider's latest readings by
 /// account ID in the application home, beside `accounts/`: Claude's from the
 /// account usage request, Codex's from App Server.
@@ -65,6 +65,33 @@ pub(crate) struct OtherUsageWindowV1 {
     pub(crate) window: UsageWindowV1,
 }
 
+/// What a window that reset was: one over every model, a model's own weekly
+/// window, or one Dure does not know.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum ResetWindowKindV1 {
+    FiveHour,
+    Weekly,
+    ModelWeekly,
+    Other,
+}
+
+/// A window of the latest reading whose reset has passed with nothing newer
+/// read since. The login's use started over then and how much since is
+/// unknown, so it carries when it reset and never a share used. `name` is
+/// the model of a model's own window, or the provider's name for a window
+/// Dure does not know; only a name fit to show is served.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ResetUsageWindowV1 {
+    pub(crate) kind: ResetWindowKindV1,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) name: Option<String>,
+    pub(crate) reset_at_ms: i64,
+    /// When the reading that reported the window was captured.
+    pub(crate) captured_at_ms: i64,
+}
+
 /// Purchased credits, which keep an account working past a full window.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub(crate) struct UsageCreditsV1 {
@@ -93,6 +120,8 @@ pub(crate) struct LoginUsageV1 {
     pub(crate) model_weekly: Vec<ModelUsageWindowV1>,
     #[serde(serialize_with = "shown_other_windows")]
     pub(crate) other_windows: Vec<OtherUsageWindowV1>,
+    #[serde(serialize_with = "shown_reset_windows")]
+    pub(crate) reset_windows: Vec<ResetUsageWindowV1>,
     pub(crate) credits: Option<UsageCreditsV1>,
     /// How many usage resets the provider offers the account.
     pub(crate) usage_resets_available: Option<u64>,
@@ -105,12 +134,13 @@ pub(crate) struct LoginUsageV1 {
 
 impl LoginUsageV1 {
     /// Whether nothing served describes the login's use. A reading whose
-    /// windows have all reset since says no more than no reading.
+    /// windows have all reset since still says when they reset.
     pub(crate) fn is_unknown(&self) -> bool {
         self.five_hour.is_none()
             && self.weekly.is_none()
             && !self.model_weekly.iter().any(ModelUsageWindowV1::is_shown)
             && !self.other_windows.iter().any(OtherUsageWindowV1::is_shown)
+            && !self.reset_windows.iter().any(ResetUsageWindowV1::is_shown)
             && self.credits.is_none()
             && self.usage_resets_available.is_none()
             && self.last_check.is_none()
@@ -267,7 +297,7 @@ pub(crate) fn observe(
                 .and_then(|key| {
                     read_json(
                         &location
-                            .platform_home
+                            .application_home
                             .join(CLAUDE_USAGE_CACHE)
                             .join(format!("{key}.json")),
                         MAX_USAGE_CACHE_BYTES,
@@ -526,6 +556,17 @@ impl OtherUsageWindowV1 {
     }
 }
 
+impl ResetUsageWindowV1 {
+    fn is_shown(&self) -> bool {
+        match (self.kind, self.name.as_deref()) {
+            (ResetWindowKindV1::FiveHour | ResetWindowKindV1::Weekly, None) => true,
+            (ResetWindowKindV1::ModelWeekly, Some(model)) => shown_model_name(model),
+            (ResetWindowKindV1::Other, Some(name)) => shown_identifier(name),
+            _ => false,
+        }
+    }
+}
+
 fn shown_model_windows<S: Serializer>(
     windows: &[ModelUsageWindowV1],
     serializer: S,
@@ -535,6 +576,13 @@ fn shown_model_windows<S: Serializer>(
 
 fn shown_other_windows<S: Serializer>(
     windows: &[OtherUsageWindowV1],
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.collect_seq(windows.iter().filter(|window| window.is_shown()))
+}
+
+fn shown_reset_windows<S: Serializer>(
+    windows: &[ResetUsageWindowV1],
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
     serializer.collect_seq(windows.iter().filter(|window| window.is_shown()))
@@ -581,10 +629,29 @@ fn claude_status_line(cache: &Value, observed_at_ms: i64) -> Option<LoginUsageV1
             captured_at_ms,
         })
     };
+    // A window of the reading that has reset since says when.
+    let reset = |name: &str, kind| {
+        let window = limits.get(name)?;
+        percent(window.get("used_percentage"))?;
+        Some(ResetUsageWindowV1 {
+            kind,
+            name: None,
+            reset_at_ms: seconds_ms(window.get("resets_at"))
+                .filter(|reset| *reset <= observed_at_ms)?,
+            captured_at_ms,
+        })
+    };
     Some(LoginUsageV1 {
         captured_at_ms: Some(captured_at_ms),
         five_hour: window("five_hour"),
         weekly: window("seven_day"),
+        reset_windows: [
+            reset("five_hour", ResetWindowKindV1::FiveHour),
+            reset("seven_day", ResetWindowKindV1::Weekly),
+        ]
+        .into_iter()
+        .flatten()
+        .collect(),
         ..LoginUsageV1::default()
     })
 }
@@ -592,11 +659,23 @@ fn claude_status_line(cache: &Value, observed_at_ms: i64) -> Option<LoginUsageV1
 /// The check's reading with the statusLine reading's 5-hour and weekly
 /// windows when that one is newer, as an active session's is; a tie goes to
 /// the check. Only the check records each model's window, the latest attempt
-/// and extra usage, which covers either reading.
+/// and extra usage, which covers either reading. The newer reading describes
+/// the 5-hour and weekly windows, their resets included, in place of the
+/// check's.
 fn with_newer_status_line(check: LoginUsageV1, line: Option<LoginUsageV1>) -> LoginUsageV1 {
     match line {
         Some(line) if line.captured_at_ms > check.captured_at_ms => LoginUsageV1 {
             captured_at_ms: line.captured_at_ms,
+            reset_windows: line
+                .reset_windows
+                .into_iter()
+                .chain(check.reset_windows.into_iter().filter(|reset| {
+                    matches!(
+                        reset.kind,
+                        ResetWindowKindV1::ModelWeekly | ResetWindowKindV1::Other
+                    )
+                }))
+                .collect(),
             five_hour: line.five_hour,
             weekly: line.weekly,
             ..check
@@ -668,10 +747,82 @@ fn check_window(
     })
 }
 
+/// The server's meter kinds for the windows over every model, as its
+/// `limits` rows name them; the app keeps such a row as an `other` window
+/// under that name. The server says to classify a row on its kind, never on
+/// a label.
+const GENERAL_METER_KINDS: &[(&str, &str)] = &[("session", "fiveHour"), ("weekly_all", "weekly")];
+
+/// A check window's kind, with a row the server names as a window over
+/// every model read as that window.
+fn window_kind(window: &Value) -> Option<&str> {
+    let kind = window.get("kind")?.as_str()?;
+    if kind != "other" {
+        return Some(kind);
+    }
+    let id = window.get("id").and_then(Value::as_str);
+    Some(
+        GENERAL_METER_KINDS
+            .iter()
+            .find(|(name, _)| Some(*name) == id)
+            .map_or(kind, |(_, general)| general),
+    )
+}
+
+/// The check's windows by kind. A row the server names as a window over
+/// every model is that window only when the response did not report the
+/// window itself, whose own report wins, as the desktop reads a reading.
+fn claude_windows(windows: &[Value]) -> Vec<(&str, &Value)> {
+    let reported: Vec<&str> = windows
+        .iter()
+        .filter_map(|window| window.get("kind")?.as_str())
+        .collect();
+    windows
+        .iter()
+        .filter_map(|window| {
+            let kind = window_kind(window)?;
+            let repeated = window.get("kind").and_then(Value::as_str) != Some(kind)
+                && reported.contains(&kind);
+            (!repeated).then_some((kind, window))
+        })
+        .collect()
+}
+
+/// One window of the check reading captured at `captured_at_ms` whose reset
+/// has passed. A separate window counts only when it was in use at the
+/// reading: one at 0% says no more after its reset than before it.
+fn reset_window(
+    kind: &str,
+    window: &Value,
+    captured_at_ms: i64,
+    observed_at_ms: i64,
+) -> Option<ResetUsageWindowV1> {
+    let reset_at_ms =
+        seconds_ms(window.get("resetsAt")).filter(|reset| *reset <= observed_at_ms)?;
+    let used = percent(window.get("usedPercent"))?;
+    let (kind, name) = match kind {
+        "fiveHour" => (ResetWindowKindV1::FiveHour, None),
+        "weekly" => (ResetWindowKindV1::Weekly, None),
+        "modelWeekly" => (
+            ResetWindowKindV1::ModelWeekly,
+            Some(text(window.get("model"))?),
+        ),
+        "other" => (ResetWindowKindV1::Other, Some(text(window.get("id"))?)),
+        _ => return None,
+    };
+    (name.is_none() || used > 0.0).then_some(ResetUsageWindowV1 {
+        kind,
+        name,
+        reset_at_ms,
+        captured_at_ms,
+    })
+}
+
 /// The account usage request's windows, each `{kind, id, model, usedPercent,
 /// resetsAt}`, and its `extraUsage`, from one login's newest successful
 /// check: the fullest 5-hour and weekly windows over every model, each
-/// model's own weekly window, and the windows Dure does not know.
+/// model's own weekly window, the windows Dure does not know, and those of
+/// them that have reset since.
 fn claude_check(cache: &Value, reference_ids: &[String], observed_at_ms: i64) -> LoginUsageV1 {
     let (snapshot, attempt) = latest_check(cache, reference_ids, observed_at_ms);
     let last_check = usage_check(attempt);
@@ -681,11 +832,13 @@ fn claude_check(cache: &Value, reference_ids: &[String], observed_at_ms: i64) ->
             ..LoginUsageV1::default()
         };
     };
-    let windows = snapshot
-        .get("windows")
-        .and_then(Value::as_array)
-        .map(Vec::as_slice)
-        .unwrap_or_default();
+    let windows = claude_windows(
+        snapshot
+            .get("windows")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or_default(),
+    );
     let current = |window: &Value| {
         check_window(
             window,
@@ -698,7 +851,8 @@ fn claude_check(cache: &Value, reference_ids: &[String], observed_at_ms: i64) ->
     let of_kind = |kind: &'static str| {
         windows
             .iter()
-            .filter(move |window| window.get("kind").and_then(Value::as_str) == Some(kind))
+            .filter(move |(of, _)| *of == kind)
+            .map(|(_, window)| *window)
     };
     LoginUsageV1 {
         captured_at_ms: Some(captured_at_ms),
@@ -719,6 +873,10 @@ fn claude_check(cache: &Value, reference_ids: &[String], observed_at_ms: i64) ->
                     window: current(window)?,
                 })
             })
+            .collect(),
+        reset_windows: windows
+            .iter()
+            .filter_map(|(kind, window)| reset_window(kind, window, captured_at_ms, observed_at_ms))
             .collect(),
         last_check,
         paid_usage: snapshot.get("extraUsage").is_some_and(extra_usage_covers),

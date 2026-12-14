@@ -1,10 +1,10 @@
-import { spawnSync } from "node:child_process";
 import { validIntegrationFile } from "./backend-transport.mjs";
+import { spawnSync } from "./program-launch.mjs";
 
-// Native terminal launches of Claude and Codex read the Dure-managed
-// integration document. A Dure app publishes it; on a host where none did,
-// the backend publishes Claude's when it starts. The control plane owns the
-// check; this module names its requirement tokens and runs it for doctor.
+// Native terminal launches read the Dure-managed integration document. A
+// Dure app publishes it; on a host where none did, the backend publishes the
+// same providers' when it starts. The control plane owns the check; this
+// module names its requirement tokens and runs it for doctor.
 
 const PROVIDER_RUNTIME_INTEGRATION_FILE = "managed-provider-integrations-v1.json";
 
@@ -30,34 +30,47 @@ export function integrationRequirementText(requirement) {
 const TERMINAL_INTEGRATION_MISSING =
   "The execution host has no Dure-managed integration for this provider's terminal sessions.";
 
-/** The unmet requirement a current backend names, and where to look. */
-function terminalIntegrationRequirement(detail) {
+/** The unmet requirement a current backend names, and where to look. Doctor
+ * checks the providers in STATUS_PROVIDERS. */
+function terminalIntegrationRequirement(request, detail) {
   if (typeof detail.requirement !== "string") return "";
   const file = validIntegrationFile(detail.integrationFile)
     ? detail.integrationFile
     : PROVIDER_RUNTIME_INTEGRATION_FILE;
   const text = integrationRequirementText(detail.requirement);
   return ` Failed check: ${detail.requirement} for ${file} in that host's Dure home` +
-    `${text === null ? "" : ` (${text})`}. dure doctor on that host reports the same check.`;
+    `${text === null ? "" : ` (${text})`}.` +
+    (STATUS_PROVIDERS.includes(request.providerId) ? " dure doctor on that host reports the same check." : "");
 }
 
-/** A backend of this release publishes Claude's integration when it starts,
- * where no app has published any; an older one, or one that names no
- * requirement, does not. */
+/** The providers whose terminal launches stop without their integration.
+ * A backend of this release publishes theirs when it starts, where no app
+ * has published any; an older one, or one that names no requirement, does
+ * not. An earlier backend's document listed only Claude's, or Claude's and
+ * Codex's. */
+const BACKEND_PUBLISHED = new Set(["claude", "codex", "pi", "gemini", "qwen-code"]);
+
 function backendPublishes(request, detail) {
-  return request.providerId === "claude" &&
-    (detail.requirement === undefined || detail.requirement === "integration_document_missing")
-    ? " The backend of this Dure release publishes Claude's when it starts: update Dure on that host, " +
-      "or restart its backend if it already runs this release."
-    : "";
+  const provider = request.providerId;
+  if (!BACKEND_PUBLISHED.has(provider)) return "";
+  const missing = detail.requirement === undefined || detail.requirement === "integration_document_missing" ||
+    (provider !== "claude" && detail.requirement === "integration_provider_unpublished");
+  if (!missing) return "";
+  const leftOut = provider === "codex"
+    ? " A backend that cannot read the Codex config there leaves Codex out, and its log says why."
+    : provider === "claude"
+      ? ""
+      : " A backend that cannot write its hooks directory there leaves this provider out, and its log says why.";
+  return " The backend of this Dure release publishes each provider's integration when it starts: update Dure on " +
+    "that host, or restart its backend if it already runs this release." + leftOut;
 }
 
 /** What a refused terminal plan for `request` tells the person: the check
  * the backend named, and how to get a terminal or chat instead. The Dure app
- * publishes every provider's integration, and many hosts cannot run one; a
- * backend publishes only Claude's. */
+ * publishes every provider's integration, and a backend publishes the same
+ * where no app did. */
 export function terminalIntegrationGuidance(request, detail) {
-  const missing = `${TERMINAL_INTEGRATION_MISSING}${terminalIntegrationRequirement(detail)}` +
+  const missing = `${TERMINAL_INTEGRATION_MISSING}${terminalIntegrationRequirement(request, detail)}` +
     backendPublishes(request, detail);
   const changes = [
     ...(request.setupCommand === undefined

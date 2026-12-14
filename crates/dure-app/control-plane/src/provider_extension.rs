@@ -30,16 +30,16 @@ const PROVIDER_INTEGRATION_MAX_BYTES: u64 = 64 * 1024;
 const APP_CHANNEL_ENV: &str = "DURE_APP_CHANNEL";
 const STABLE_CHANNEL: &str = "stable";
 
-mod backend_claude;
+mod backend_integration;
 #[cfg(test)]
-mod backend_claude_tests;
+mod backend_integration_tests;
 #[cfg(test)]
 mod integration_requirement_tests;
 mod launch;
 #[cfg(test)]
 mod launch_tests;
 
-pub(crate) use backend_claude::{BackendClaudeIntegration, publish_backend_claude_integration};
+pub(crate) use backend_integration::{BackendIntegration, publish_backend_integrations};
 
 pub(crate) trait ProviderRuntimeIntegrationSource: Send + Sync {
     fn app_channel(&self) -> Option<&str> {
@@ -298,7 +298,7 @@ fn require_owner_file(path: &Path, executable: bool) -> Result<fs::Metadata, Own
 
 /// The refusal of a native launch on a host where nobody published the
 /// provider's managed integration for this channel: a Dure app publishes
-/// every provider's, a backend without one only Claude's.
+/// every provider's, and so does a backend where no app did.
 pub(crate) const PROVIDER_RUNTIME_INTEGRATION_UNAVAILABLE: &str =
     "provider_runtime_integration_unavailable";
 
@@ -594,6 +594,12 @@ fn test_integration_source() -> Arc<dyn ProviderRuntimeIntegrationSource> {
                 ProviderIdV1::new("gemini").unwrap(),
                 ProviderRuntimeIntegrationV1::CommandWrapper {
                     path: "/fixture/managed-gemini-launch.sh".into(),
+                },
+            ),
+            (
+                ProviderIdV1::new("qwen-code").unwrap(),
+                ProviderRuntimeIntegrationV1::CommandWrapper {
+                    path: "/fixture/managed-qwen-launch.sh".into(),
                 },
             ),
             (

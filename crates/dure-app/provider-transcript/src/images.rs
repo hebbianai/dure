@@ -55,6 +55,62 @@ pub struct TranscriptImageReference {
     pub paste_id: Option<u32>,
 }
 
+/// One picture a person attached as a file: the `index`th reference line of
+/// the message the record at `record` holds, and the path that line names.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TranscriptFileReference {
+    pub record: u64,
+    pub index: u32,
+    pub path: String,
+}
+
+/// The extensions of the pictures a view can show.
+const SHOWN_PICTURE_EXTENSIONS: [&str; 5] = ["png", "jpg", "jpeg", "gif", "webp"];
+
+/// The pictures among the files the reference lines of a person's message
+/// name ([`crate::prompt_attachments`]), each by its line's place among
+/// them. A line whose path is no picture by its extension is passed over,
+/// and keeps its place.
+pub(crate) fn attached_files(text: &str, record: u64) -> Vec<TranscriptFileReference> {
+    let (_, paths) = crate::prompt_attachments::split_prompt_attachments(text);
+    paths
+        .into_iter()
+        .enumerate()
+        .filter(|(_, path)| {
+            Path::new(path)
+                .extension()
+                .and_then(|extension| extension.to_str())
+                .is_some_and(|extension| {
+                    SHOWN_PICTURE_EXTENSIONS
+                        .iter()
+                        .any(|shown| shown.eq_ignore_ascii_case(extension))
+                })
+        })
+        .take(MAX_MESSAGE_IMAGES)
+        .filter_map(|(index, path)| {
+            Some(TranscriptFileReference {
+                record,
+                index: u32::try_from(index).ok()?,
+                path: path.to_string(),
+            })
+        })
+        .collect()
+}
+
+/// The words of the person's message the record that starts at byte
+/// `record` of `path` holds: what a reference to a file it attached is read
+/// against.
+pub fn transcript_record_words(path: &Path, provider: &str, record: u64) -> Result<String, String> {
+    let Some(parse) = turn_parser(provider) else {
+        return Err("provider transcript messages are unsupported".to_string());
+    };
+    let value = person_record(path, record, parse)?;
+    match parse(&value) {
+        Some((ConversationTurnRole::User, text)) => Ok(text),
+        _ => Err("no message of the person's starts there".to_string()),
+    }
+}
+
 /// One image's bytes, as the provider stored them.
 #[derive(Serialize, Clone, Debug, Eq, PartialEq)]
 #[serde(rename_all = "camelCase")]

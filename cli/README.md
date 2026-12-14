@@ -175,8 +175,9 @@ Copyright (C) 2026 Hebbian AI. The Dure CLI is licensed under the
 Message tracking: `dure send NAME --track "message" --json` returns a private
 `receiptPath` for `dure wait --message PATH [--until observed|acknowledged|turn_started]`.
 Every send starts terminal and chat input with a header the CLI builds:
-`[dure send · from AGENT]` inside a registered Agent's managed Session, or
-`[dure send · unregistered]` otherwise. A tracked message carries it as its
+`[dure send · from AGENT]` when it runs for an Agent (in its managed Session or a
+Chat agent's tool shell, named as the app lists it or, where no app lists Agents, by
+its Run), or `[dure send · unregistered]` otherwise. A tracked message carries it as its
 title. `--from NAME` adds a self-chosen ` · label NAME`, and a provider command
 such as `/compact` (input whose first word is `/name`) is sent without the header. The header marks input an
 agent or script sent; a missing header does not prove that a person typed the
@@ -252,11 +253,16 @@ Waiting or unavailable observation is not evidence of completion or exit;
 inspect the session for startup prompts. Only the durable report marks completion.
 
 `dure client project add PATH` returns the app registration plus `backendProject`:
-the canonical local backend ID and schedule arguments, or an exact quoted
-`dure projects register ... --path PATH --backend local` command. Failed discovery
-is reported as unchecked. SSH guidance is executed on the owning SSH host, since
-app host IDs are not backend profile IDs. Keep registration and schedule commands
-on the same backend; app project IDs alone do not register backend projects.
+the canonical backend project ID and schedule arguments, or an exact quoted
+`dure projects register ... --path PATH --backend ID` command. A local folder uses
+the local backend. An SSH folder uses the one backend profile that reaches that
+app host, matched by the host, port and user the app registered (the fields
+`dure profiles add` and `dure backend install` pin), from this machine. Failed
+discovery is reported as unchecked. For an SSH folder that no profile reaches,
+or several do (`reason` `ssh_host_backend_profiles_ambiguous`, with
+`matchingProfileIds`), the guidance is executed on the owning SSH host, since
+app host IDs are not backend profile IDs. Keep registration and schedule commands on the same backend;
+app project IDs alone do not register backend projects.
 
 `dure client host add ALIAS` (an SSH config alias) or `dure client host add --hostname
 HOST --user USER [--port PORT] [--identity-file PATH]` adds an SSH host to the app, as
@@ -265,8 +271,17 @@ below. It needs the app running on this machine, which keeps the host list. It
 reads the key the server shows with a handshake that logs in to nothing, and
 `registration.trust` says whether that key is trusted (`known`, `unknown`, `changed`
 or `unchecked`), with its fingerprint and, for an unknown key, the person's one-time
-command to check and accept it. A changed key comes with no command. It never
-accepts a key itself.
+command to check and accept it. A changed key comes with no command.
+`dure client host key APP_SSH_HOST_ID` checks a registered host's key again.
+With `--fingerprint SHA256:...` either command trusts the server's key if it is
+exactly that one and the host is new to Dure: nothing is on file for it, and
+Dure has never checked, connected to or shown it on this computer, nor printed
+that fingerprint. Hosts already registered when Dure first kept that record
+count as checked. The key is kept in Dure's own known_hosts,
+never in `~/.ssh`, and Dure's connections and backend profiles trust it only
+while the person's known_hosts files hold no key for the host; pairing a phone
+doesn't read it yet. `trust.given` says what became of the fingerprint; anything
+but `accepted` or `alreadyTrusted` exits 1 and trusts nothing.
 
 To use a Dure backend already running on a registered SSH host from this machine,
 run the printed `dure profiles add ID --host APP_SSH_HOST_ID`. It connects with the
@@ -296,13 +311,14 @@ and a service you disable stays disabled. Run the install again after an update 
 new release. On the host, `dure backend prepare` downloads the Claude chat runtime
 ahead of the first chat turn.
 
-Add `--register-backend` to make a new local repository usable by `dure run` and
-`dure schedule` in the same command: when the local backend reports the folder as
-unregistered, the CLI runs `projects.register` for it under the same path-derived
-ID the printed command would use, and `backendProject.registration` reports
-`created` (or `existing` when it already was). The flag is opt-in because it
-writes a durable backend project, whereas the app registration alone never
-touches the backend. If the registration was requested but could not be
-performed — no local backend, an SSH project, or a backend refusal —
-`registration` is `failed` with a `reason`, the manual command is still printed,
-and the exit code is 1 while the app registration stands.
+Add `--register-backend` to make a new repository usable by `dure run` and
+`dure schedule` in the same command: when that backend (local, or the SSH profile
+that reaches the folder's host) reports the folder as unregistered, the CLI runs
+`projects.register` for it under the same path-derived ID the printed command
+would use, and `backendProject.registration` reports `created` (or `existing`
+when it already was). The flag is opt-in because it writes a durable backend
+project, whereas the app registration alone never touches the backend. If the
+registration was requested but could not be performed (no local backend, an SSH
+project that no single profile reaches, or a backend refusal), `registration` is
+`failed` with a `reason`, the manual command naming that backend is still
+printed, and the exit code is 1 while the app registration stands.

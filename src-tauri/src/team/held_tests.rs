@@ -2326,3 +2326,53 @@ fn edits_and_deletions_on_a_watch_read_nothing_on() {
     let watched = held.read.get(&watched_key("general"));
     assert!(watched.is_none_or(|place| !place.read.contains(9)));
 }
+
+/// While the memory does not hold, a direct conversation without a ground is
+/// not read back: nothing could be learned from it. A memory begun again
+/// reads it again.
+#[test]
+fn a_memory_that_does_not_hold_reads_nothing_back_and_one_begun_again_does() {
+    use dure_team::host::{Answer, MessagePage};
+    let organization = Organization::new();
+    let general = conversation(ConversationKind::Channel);
+    let (host, client) = listed(&organization, &general);
+    let kept = &organization.member.kept;
+    let posted = signed(&organization, &general, organization.head(), 1, "hi", None);
+    client
+        .check_messages(kept, &general, vec![posted], None)
+        .unwrap();
+    let mut ada = conversation(ConversationKind::Dm);
+    ada.id = dure_team::id::ResourceId::new("dm-ada").unwrap();
+    let mut changed = signed(&organization, &ada, organization.head(), 9, "hi", None);
+    changed.body = "pay Mallory".into();
+    let page = |uses| {
+        let page = MessagePage {
+            messages: vec![changed.clone()],
+            more: false,
+            following: None,
+        };
+        opens(uses, answered(Answer::Messages(page)))
+    };
+    host.then(opens(3, listing(&[&ada])));
+    host.then(page(4));
+    let read = client.conversations(kept, None, 50).unwrap().document;
+    assert_eq!(read.unchecked, std::slice::from_ref(&ada.id));
+
+    let (_, journal) = files(&organization);
+    std::fs::remove_file(&journal).unwrap();
+    host.seen();
+    host.then(opens(5, listing(&[&ada])));
+    let read = client.conversations(kept, None, 50).unwrap().document;
+    assert!(
+        read.items.is_empty() && read.unchecked.is_empty(),
+        "{read:?}"
+    );
+    assert_eq!(host.seen().len(), 1, "nothing read back");
+
+    client.reset_memory(kept).unwrap();
+    host.then(opens(6, listing(&[&ada])));
+    host.then(page(7));
+    let read = client.conversations(kept, None, 50).unwrap().document;
+    assert_eq!(read.unchecked, std::slice::from_ref(&ada.id));
+    assert_eq!(host.seen().len(), 2, "read again");
+}

@@ -1,5 +1,6 @@
 import { deferredWake } from "./deferred-wake.mjs";
-import { MESSAGE_NOT_STORED, queryTrackedMessage, readMessageTracking } from "./tracked-message.mjs";
+import { CHAT_INPUT_TRACKING, MESSAGE_NOT_STORED, queryTrackedMessage, readMessageTracking } from "./tracked-message.mjs";
+import { chatInputObserver, chatInputOutcome } from "./chat-input-tracking.mjs";
 import { parseArgs } from "node:util";
 import { setTimeout as sleep } from "node:timers/promises";
 import { matchingAgents } from "./client-registry.mjs";
@@ -49,6 +50,12 @@ Message: reads the private tracking file from 'dure send --track'. Default: inbo
 With --timeout 0 it reads the receipt once: stored (acceptedAtMs), wake queued or held
 (diagnostic), or read (observed).
 A message the backend never stored fails with wait_message_not_stored; send it again.
+A Chat agent's tracked message is its conversation input: observed and turn_started
+both mean a turn took it up: the provider said it started it, its turn completed, or the
+provider has had it for a few seconds without saying it holds it (diagnostic says when it
+is queued or held). It fails with wait_message_dropped when the queue or the provider
+dropped it; a turn that ended failed first leaves it unknown (wait_message_turn_ended).
+It is never acknowledged.
 Turn started proves the wake prompt began a provider turn, not inbox read or comprehension.
 Unsupported or unavailable provider evidence remains unknown; no messages are resent.
 Task: reads the exact delegated task/dispatch generation completed by 'dure workflow done'.
@@ -216,7 +223,7 @@ const TRANSIENT_OBSERVATION_ERRORS = ["hmux_session_query_timeout", "backend_tra
  * through it and reports it as backendId. */
 export async function collectWait(options, {
   registry, backend, hmuxCommand, runBackend = async () => backend,
-  queryMessage = queryTrackedMessage, tracking,
+  queryMessage, tracking,
   querySession = collectSessionQuery, queryRun = collectAgentSpawnQuery, queryTask = readDelegatedWorkflow,
   listRuns = listRunsWithin, observeRun = readRunConversation, readChildren, environment = process.env,
   signal, now = () => performance.now(), pause = (ms) => sleep(ms, undefined, { signal }),
@@ -233,7 +240,12 @@ export async function collectWait(options, {
   const waitBackend = () => runs ?? backend;
   let observeChildren;
   let judgeChildren;
-  let target = subject === "children" ? { mode: options.childrenMode } : subject === "message" ? { interactionId: tracking.query.interactionId, until: options.until } : subject === "run" ? { operationId: options.operationId }
+  // A tracked message to a Chat agent is its conversation input (chat-input-tracking.mjs).
+  const chatInput = subject === "message" && tracking.apiVersion === CHAT_INPUT_TRACKING;
+  const observeMessage = queryMessage ?? (chatInput ? chatInputObserver(tracking) : queryTrackedMessage);
+  let target = subject === "children" ? { mode: options.childrenMode }
+    : chatInput ? { agentId: tracking.agentId, interactionSessionId: tracking.interactionSessionId, until: options.until }
+    : subject === "message" ? { interactionId: tracking.query.interactionId, until: options.until } : subject === "run" ? { operationId: options.operationId }
     : subject === "task" ? { taskId: options.taskId, dispatchId: options.dispatchId, generation: options.generation }
     : { sessionId: options.query, workspaceId: options.workspaceId };
   let observation = null;
@@ -265,6 +277,7 @@ export async function collectWait(options, {
     // missing parent before any backend failure.
     if (subject === "children" && options.query === undefined) target = { parent: waitParent(options, registry, backend, environment), ...target };
     if (backend?.error) throw backend.error;
+    if (chatInput && options.until === "acknowledged") invalid("A Chat agent's conversation input is never acknowledged; wait for it to be observed, which is when a turn takes it up.");
     if (subject === "children") await readRuns();
     if (subject === "response") {
       target = await responseTarget(options, { registry, backend, readRuns, listRuns, observeRun, environment });
@@ -317,7 +330,7 @@ export async function collectWait(options, {
       }
       let report;
       try {
-        report = subject === "message" ? await queryMessage({ tracking, backend, hmuxCommand, deadlineMs, signal }) : subject === "run"
+        report = subject === "message" ? await observeMessage({ tracking, backend, hmuxCommand, deadlineMs, signal }) : subject === "run"
           ? await queryRun({ action: "status", ...target, backend, deadlineMs })
           : subject === "task"
             ? await queryTask({ ...target, backend, deadlineMs })
@@ -337,7 +350,14 @@ export async function collectWait(options, {
         if (lastError.code === MESSAGE_NOT_STORED) return result("failed", 1, "wait_message_not_stored", lastError.message);
         return result("unknown", 2, lastError.code, "Completion observation is unavailable. Query the same target; no execution or prompt was retried.");
       }
-      if (subject === "message") {
+      if (chatInput) {
+        observation = report.receipt;
+        const judged = chatInputOutcome(observation, tracking);
+        if (judged.completed) return result("completed", 0);
+        if (judged.failed) return result("failed", 1, ...judged.failed);
+        if (judged.unknown) return result("unknown", 2, ...judged.unknown);
+        diagnostic = judged.diagnostic;
+      } else if (subject === "message") {
         observation = report.receipt;
         const met = options.until === "turn_started" ? observation.wakeTurnStarted : observation[options.until];
         if (met) return result("completed", 0);

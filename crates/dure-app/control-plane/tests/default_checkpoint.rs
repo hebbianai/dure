@@ -9,6 +9,8 @@ use recovery_output::{is_recovering_output, output_with_recovery};
 mod build_upgrade;
 #[path = "default_checkpoint/launch_umask.rs"]
 mod launch_umask;
+#[path = "default_checkpoint/provider_sign_in.rs"]
+mod provider_sign_in;
 #[path = "default_checkpoint/remounted_installation.rs"]
 mod remounted_installation;
 #[path = "default_checkpoint/replacement_failure.rs"]
@@ -17,6 +19,8 @@ mod replacement_failure;
 mod schedule_tests;
 #[path = "default_checkpoint/selected_account.rs"]
 mod selected_account;
+#[path = "default_checkpoint/unanswered_owner.rs"]
+mod unanswered_owner;
 
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
@@ -3588,7 +3592,7 @@ fn restart_generation_rejects_a_different_hmux_before_pointer_mutation() {
 }
 
 #[test]
-fn byte_identical_cli_reuses_a_live_service_and_replaces_a_stopped_service() {
+fn byte_identical_cli_reuses_a_live_service_and_restarts_a_stopped_one_where_it_is_installed() {
     let _fixture = process_fixture_lock();
     let temporary = tempfile::Builder::new()
         .prefix("dure-control-plane-executable-upgrade-")
@@ -3643,10 +3647,14 @@ fn byte_identical_cli_reuses_a_live_service_and_replaces_a_stopped_service() {
     let reused = read_descriptor(root);
     assert_eq!(reused.generation, source.generation);
     assert_eq!(reused.process_id, source.process_id);
-    let reused_descriptor: Value =
-        serde_json::from_slice(&fs::read(&descriptor_path).unwrap()).unwrap();
+    let recorded_executable = || {
+        let descriptor: Value =
+            serde_json::from_slice(&fs::read(&descriptor_path).unwrap()).unwrap();
+        descriptor["controlPlaneIdentity"]["executablePath"].clone()
+    };
+    let source_executable = recorded_executable();
     assert_ne!(
-        reused_descriptor["controlPlaneIdentity"]["executablePath"],
+        source_executable,
         Value::String(
             replacement_install
                 .join("dure-control-plane")
@@ -3657,22 +3665,24 @@ fn byte_identical_cli_reuses_a_live_service_and_replaces_a_stopped_service() {
         )
     );
 
+    // Only an activation puts another installation of the build in its place.
     stop_owned_service(root, &reused);
-    let replaced = output_with_recovery(&mut replacement_command);
+    let restarted = output_with_recovery(&mut replacement_command);
     assert!(
-        replaced.status.success(),
+        restarted.status.success(),
         "stdout={} stderr={}",
-        String::from_utf8_lossy(&replaced.stdout),
-        String::from_utf8_lossy(&replaced.stderr)
+        String::from_utf8_lossy(&restarted.stdout),
+        String::from_utf8_lossy(&restarted.stderr)
     );
-    let replacement = read_descriptor(root);
-    assert_ne!(replacement.generation, source.generation);
-    assert_ne!(replacement.process_id, source.process_id);
+    let restarted = read_descriptor(root);
+    assert_eq!(restarted.generation, source.generation);
+    assert_ne!(restarted.process_id, source.process_id);
+    assert_eq!(recorded_executable(), source_executable);
     let profiles: Value =
         serde_json::from_slice(&fs::read(root.join("backend-profiles.json")).unwrap()).unwrap();
     assert_eq!(
         profiles["profiles"][0]["expected"]["generation"],
-        replacement.generation
+        source.generation
     );
     assert!(
         !root
@@ -3680,19 +3690,7 @@ fn byte_identical_cli_reuses_a_live_service_and_replaces_a_stopped_service() {
             .join(format!("{}.json", source.generation))
             .exists()
     );
-    let descriptor: Value = serde_json::from_slice(&fs::read(&descriptor_path).unwrap()).unwrap();
-    assert_eq!(
-        descriptor["controlPlaneIdentity"]["executablePath"],
-        Value::String(
-            replacement_install
-                .join("dure-control-plane")
-                .canonicalize()
-                .unwrap()
-                .to_string_lossy()
-                .into_owned()
-        )
-    );
-    stop_owned_service(root, &replacement);
+    stop_owned_service(root, &restarted);
 }
 
 #[test]
