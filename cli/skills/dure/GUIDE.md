@@ -661,7 +661,9 @@ dure schedule create --project operations --backend local --no-worktree \
 ```
 
 An agent started by a schedule hibernates after 30 minutes of confirmed idle,
-keeping its conversation for `dure runtime wake`. `dure runtime idle disable` does
+keeping its conversation for `dure runtime wake`. A `dure send` that reaches a
+hibernated chat-runtime agent through its backend, as where no app runs, wakes it
+that way first. `dure runtime idle disable` does
 not cover scheduled agents. Once a scheduled agent has stopped, its `automation-*`
 worktree is removed only when it has no uncommitted or untracked changes and every
 commit on it is on the default branch; ignored files go with it. Otherwise it is

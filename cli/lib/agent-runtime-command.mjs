@@ -17,6 +17,8 @@ import {
   parseAgentRuntimeTransitionEnvelope,
   sameAgentExecutionProfile,
 } from "./contracts/agent-runtime.mjs";
+import { dureCommandLine } from "./dure-command-line.mjs";
+import { wakeManagedRuntime } from "./managed-runtime-recovery.mjs";
 import { refusalLabel, withSourceBusyGuidance } from "./runtime-source-busy.mjs";
 
 export const RUNTIME_HELP = `Usage:
@@ -231,6 +233,32 @@ export async function collectAgentRuntimeCommand({
   }
 }
 
+/** The `dure runtime wake` arguments that wake `agentId`'s dormant runtime
+ * at its stop boundary, as agentRuntimeWakeTarget reads it. */
+export const runtimeWakeArgs = (agentId, { operationId, expectedJournalRevision }) =>
+  ["runtime", "wake", agentId, "--operation-id", operationId, "--expected-revision", String(expectedJournalRevision)];
+
+/** Wakes `agentId`'s dormant runtime at its stop boundary through the
+ * backend's runtime wake, by the workflow the app shares
+ * (wakeManagedRuntime). Resolves to the stable runtime the backend resumed;
+ * rejects with the backend's refusal, or with
+ * ManagedRuntimeRecoveryIncompleteError when the runtime it answered with is
+ * not stable. */
+export function wakeAgentRuntime({
+  agentId, operationId, expectedJournalRevision, requestId, backend, requestBackend,
+}) {
+  return wakeManagedRuntime({ state: "dormant" }, {
+    wake: async () => {
+      const report = await collectAgentRuntimeCommand({
+        args: ["wake", agentId], operationId, expectedRevision: expectedJournalRevision, requestId,
+        resolveBackend: async () => backend, requestBackend,
+      });
+      if (!report.ok) throw report.error;
+      return report.result;
+    },
+  });
+}
+
 export function formatAgentRuntimeCommand(report) {
   const backendOption = report.backendProfileId ? ` --backend ${report.backendProfileId}` : "";
   if (!report.ok) {
@@ -265,7 +293,7 @@ export function formatAgentRuntimeCommand(report) {
       : []),
     ...(report.result.receipt?.selectionRevision ? [`Selection revision: ${report.result.receipt.selectionRevision}`] : []),
     ...(report.result.journalRevision ? [`Journal revision: ${report.result.journalRevision}`] : []),
-    ...(wakeTarget ? [`Wake: dure runtime wake ${report.agentId} --operation-id ${wakeTarget.operationId} --expected-revision ${wakeTarget.expectedJournalRevision}${backendOption}`] : []),
+    ...(wakeTarget ? [`Wake: ${dureCommandLine(runtimeWakeArgs(report.agentId, wakeTarget))}${backendOption}`] : []),
     ...(failure ? [`Target failed: ${failure.kind}${failure.providerCode ? ` (${failure.providerCode})` : ""}`] : []),
     ...(repair ? [`Recover: dure runs resume ${report.agentId}${backendOption}`] : []),
     ...(report.action === "switch" && profile === "structured_protocol" ? scheduledUntold(report.result.receipt) : []),
