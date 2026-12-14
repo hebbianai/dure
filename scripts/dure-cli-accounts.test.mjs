@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { test } from "vitest";
 import { ACCOUNTS_HELP, parseAccountsCommand, runAccountsCommand } from "../cli/lib/accounts-command.mjs";
 import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
-import { LOGIN_OBSERVATION_CAPABILITY } from "../cli/lib/recovery-accounts.mjs";
+import { LOGIN_OBSERVATION_CAPABILITY, SIGN_IN_CAPABILITY } from "../cli/lib/recovery-accounts.mjs";
 
 const registered = (providerId, referenceId) => ({ schemaVersion: 1, profile: { schemaVersion: 1,
   providerId, referenceId, credentialGeneration: "credential-v2-generation" } });
@@ -25,7 +25,7 @@ function fixture(requestBackend, backendId = "vm") {
     resolveBackend: async (selection) => {
       routes.push(selection);
       return { profile: { id: backendId, transport: { kind: "ssh_stdio" },
-        expected: { capabilities: ["account_recovery.v1", LOGIN_OBSERVATION_CAPABILITY] } },
+        expected: { capabilities: ["account_recovery.v1", LOGIN_OBSERVATION_CAPABILITY, SIGN_IN_CAPABILITY] } },
       transportOptions: { deadlineMs: 5000 } };
     },
     requestBackend: async (profile, request, transportOptions) => {
@@ -212,7 +212,7 @@ test("list shows one provider's logins on the chosen backend, signed in or not, 
     "  claude-spare  name unknown  signed out · usage unknown",
     "Profile directory names are read from this computer, so they are unknown for remote backend vm.",
     ...FOOTER,
-    "Add a login signed in on this backend's host: dure accounts register claude --dir NAME --backend vm (see dure accounts help)",
+    "Sign claude in on this backend's host: dure accounts add claude --backend vm (see dure accounts help)",
   ].join("\n"));
   assert.deepEqual(f.errors, []);
 });
@@ -233,8 +233,32 @@ test("list without a provider lists every provider that has accounts, with the s
     "  No kimi accounts are registered on this backend.",
     "Profile directory names are read from this computer, so they are unknown for remote backend vm.",
     ...FOOTER,
-    "Add a login signed in on this backend's host: dure accounts register PROVIDER --dir NAME --backend vm (see dure accounts help)",
+    "Sign claude or codex in on this backend's host: dure accounts add PROVIDER --backend vm, or add a login " +
+      "signed in there: dure accounts register PROVIDER --dir NAME --backend vm (see dure accounts help)",
   ].join("\n"));
+});
+
+test("list points a provider the backend does not sign in to registering a login signed in there", async () => {
+  const f = fixture(servesListings({}));
+  assert.equal(await runAccountsCommand(["list", "kimi", "--backend", "vm"], f.options), true);
+  assert.equal(f.output.join("\n").split("\n").at(-1),
+    "Add a login signed in on this backend's host: dure accounts register kimi --dir NAME --backend vm " +
+    "(see dure accounts help)");
+});
+
+test("list on a backend that predates add points only to registering a login signed in there", async () => {
+  for (const [args, provider] of [[["list", "claude"], "claude"], [["list"], "PROVIDER"]]) {
+    const f = fixture(servesListings({}));
+    const { resolveBackend } = f.options;
+    f.options.resolveBackend = async (selection) => {
+      const backend = await resolveBackend(selection);
+      backend.profile.expected.capabilities = ["account_recovery.v1", LOGIN_OBSERVATION_CAPABILITY];
+      return backend;
+    };
+    assert.equal(await runAccountsCommand([...args, "--backend", "vm"], f.options), true);
+    assert.equal(f.output.join("\n").split("\n").at(-1), "Add a login signed in on this backend's host: " +
+      `dure accounts register ${provider} --dir NAME --backend vm (see dure accounts help)`, args.join(" "));
+  }
 });
 
 test("list --json returns each provider's summarized logins", async () => {

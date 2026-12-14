@@ -1,20 +1,40 @@
 import { homedir } from "node:os";
+import { addAccount, processInterrupt, requestRegistration, SIGN_IN_ID, signInGuidance,
+  terminalCodeReader, validAnswer, validProfileDirectory, validSignInName } from "./accounts-sign-in.mjs";
 import { backendRequestFailure } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { PROVIDERS } from "./contracts/provider-catalog.mjs";
-import { formatRegisteredAccounts, readRegisteredAccounts } from "./recovery-accounts.mjs";
+import { formatRegisteredAccounts, readRegisteredAccounts, SIGN_IN_PROVIDERS } from "./recovery-accounts.mjs";
 
-const REGISTER_OPERATION = "provider_credential_profile.register";
-const PROFILE_DIRECTORY_NAME = /^[A-Za-z0-9_-]{1,160}$/u;
 const HELP_ARGUMENTS = new Set(["help", "--help", "-h"]);
 // A catalog entry's configEnv is what gives its provider separate accounts.
 const ACCOUNT_PROVIDERS = Object.keys(PROVIDERS).filter((providerId) => PROVIDERS[providerId].configEnv);
 
-export const ACCOUNTS_HELP = `dure accounts — list and register provider logins on a backend host
+export const ACCOUNTS_HELP = `dure accounts — sign in, list and register provider logins on a backend host
 
+  dure accounts add PROVIDER [--name NAME] [--backend ID] [--json]
+  dure accounts add PROVIDER --sign-in SIGN_IN --code CODE [--backend ID] [--json]
   dure accounts list [PROVIDER] [--backend ID] [--json]
   dure accounts register PROVIDER --dir NAME [--backend ID] [--json]
+
+add signs ${SIGN_IN_PROVIDERS.join(" or ")} in on the backend's host, also over --backend from
+another computer. The backend makes the folder PROVIDER-NAME under that host's
+~/.dure/accounts (without --name, the first free PROVIDER-N; NAME takes
+lowercase letters, digits, - and _), runs the provider's own sign-in there,
+and prints its page: open it in any browser, on any device. Codex shows a code
+to enter on that page. Claude's page shows a code after sign-in: paste it
+where the command asks, or send it from another command while the first one
+waits, with the --sign-in and --code the first one prints. Enter or send a
+code only if you started the sign-in. Once the provider signed in, add
+registers the folder and shows it as list does. The login stays in the
+provider's files on the host; only the page, the codes and the provider's own
+short status and failure lines reach this computer. Running add again with the
+same --name signs that folder in again. When add ends before the sign-in does
+(Ctrl-C, another signal, an error), it cancels the sign-in, and the backend
+cancels one no command has followed for a minute.
+add --json prints {stage: "waiting_for_person", signInId, url, code, caution,
+expiresAt, ...} when the person has something to do, then the result.
 
 list shows each login registered on the backend once, with its account IDs,
 whether a launch on that host finds it signed in, the usage last observed
@@ -26,9 +46,10 @@ list --json returns providers, each {providerId, policy, loginsObserved,
 registeredAccounts}, with registeredAccounts as in dure recovery get --json;
 loginsObserved is false when the backend predates sign-in and usage checks.
 
-register adds a login already signed in on the backend host. Sign in there
-first, with the provider's own CLI pointed at a directory named
-PROVIDER-something under that host's ~/.dure/accounts:
+register adds a login already signed in on the backend host, for a backend
+that predates add or a provider add does not sign in. Sign in there first,
+with the provider's own CLI pointed at a directory named PROVIDER-something
+under that host's ~/.dure/accounts:
 
   mkdir -p ~/.dure/accounts/codex-work
   chmod 700 ~/.dure/accounts ~/.dure/accounts/codex-work
@@ -48,15 +69,9 @@ Use the ID with dure run --account ID or dure runs switch-account RUN --account
 ID on the same backend. A directory the app already registered keeps its app
 account ID; dure accounts list shows that ID.
 
-Dure does not run the sign-in and never copies credentials between machines.
+Dure never copies credentials between machines.
 The desktop app on the backend's own computer lists a registered login once
 its account settings, new-agent dialog or an agent's account menu opens.`;
-
-function validProfileDirectory(providerId, directory) {
-  const prefix = `${providerId}-`;
-  return PROFILE_DIRECTORY_NAME.test(directory) && directory.startsWith(prefix) &&
-    directory.length > prefix.length;
-}
 
 function signInLines(providerId, directory) {
   const path = `~/.dure/accounts/${directory}`;
@@ -81,22 +96,12 @@ function registerGuidance({ remoteCode }, { providerId, directory }, backendId) 
   return undefined;
 }
 
-function registeredProfile(result, { providerId, directory }) {
-  const profile = result?.profile;
-  return result?.schemaVersion === 1 && profile?.schemaVersion === 1 &&
-    profile.providerId === providerId && profile.referenceId === directory &&
-    isDureDomainIdV1(profile.credentialGeneration);
-}
-
 /** Registers a directory the operator already signed in on the backend host.
  * This adapter sends names only: it owns no sign-in or credential bytes. The
  * backend validates the directory and keeps its generation. */
 async function registerAccount({ providerId, directory, json }, { backend, requestBackend, output, refuse }) {
-  const { result } = await requestBackend(backend.profile, {
-    operation: REGISTER_OPERATION, requiredCapabilities: [REGISTER_OPERATION],
-    body: { schemaVersion: 1, providerId, referenceId: directory, profileDirectoryName: directory },
-  }, backend.transportOptions);
-  if (!registeredProfile(result, { providerId, directory })) {
+  const result = await requestRegistration({ providerId, directory }, { backend, requestBackend });
+  if (!result) {
     return refuse({ code: "accounts_register_response_invalid",
       message: "The backend returned an invalid account registration." });
   }
@@ -125,9 +130,33 @@ async function listAccounts({ providerId, json }, { backend, requestBackend, out
   return true;
 }
 
+const directoryOption = (option, providerId) => new Error(`${option} takes one directory name under ` +
+  `the backend's accounts folder, such as ${option === "--dir" ? `${providerId}-work` : "work"}, not a ` +
+  `path.${option === "--dir" ? ` It must start with ${providerId}- and use only letters,`
+    : " It must use only lowercase letters,"} digits, - and _.`);
+
 /** Each action: its options besides --json, whether it names a provider, the
  * fields it adds to the command, how it runs and how its failure reads. */
 const ACTIONS = {
+  add: {
+    options: ["--name", "--sign-in", "--code", "--backend"], providerRequired: true, run: addAccount,
+    fields: (providerId, options) => {
+      const { "--name": name, "--sign-in": signInId, "--code": code } = options;
+      const directory = name === undefined ? undefined : `${providerId}-${name}`;
+      if (directory !== undefined && !(validSignInName(name) && validProfileDirectory(providerId, directory))) {
+        throw directoryOption("--name", providerId);
+      }
+      // A code answers the one sign-in its ID names, which has its folder.
+      if ((code === undefined) !== (signInId === undefined) || (code !== undefined &&
+        (directory !== undefined || !SIGN_IN_ID.test(signInId) || !validAnswer(code)))) {
+        throw new Error(ACCOUNTS_HELP);
+      }
+      return { directory, signInId, code };
+    },
+    failure: ({ providerId }) => `Could not sign ${providerId} in`,
+    guidance: (failure, subject, backendId) =>
+      signInGuidance(failure, subject, backendId) ?? registerGuidance(failure, subject, backendId),
+  },
   list: {
     options: ["--backend"], providerRequired: false, fields: () => ({}), run: listAccounts,
     failure: (_, backendId) => `Could not list accounts${backendId ? ` on backend ${backendId}` : ""}`,
@@ -137,11 +166,7 @@ const ACTIONS = {
     fields: (providerId, options) => {
       const directory = options["--dir"];
       if (directory === undefined) throw new Error(ACCOUNTS_HELP);
-      if (!validProfileDirectory(providerId, directory)) {
-        throw new Error(`--dir takes one directory name under the backend's accounts folder, ` +
-          `such as ${providerId}-work, not a path. It must start with ${providerId}- and use only ` +
-          "letters, digits, - and _.");
-      }
+      if (!validProfileDirectory(providerId, directory)) throw directoryOption("--dir", providerId);
       return { directory };
     },
     failure: ({ directory }) => `Could not register ${directory}`,
@@ -176,8 +201,8 @@ export function parseAccountsCommand(args) {
   return { action, providerId, ...fields(providerId, options), backend: options["--backend"], json };
 }
 
-/** Lists or registers provider logins on one backend. Sign-in itself stays
- * with the provider's own CLI on the backend host. */
+/** Signs in, lists or registers provider logins on one backend. The sign-in
+ * itself is the provider's own, run by the backend on its host. */
 export async function runAccountsCommand(args, {
   resolveBackend,
   requestBackend = performBackendProfileRequest,
@@ -186,6 +211,9 @@ export async function runAccountsCommand(args, {
   environment = process.env,
   homeDirectory = homedir(),
   now = Date.now,
+  codeReader = terminalCodeReader(),
+  onInterrupt = processInterrupt,
+  sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); }),
 }) {
   const command = parseAccountsCommand(args);
   if (command.action === "help") {
@@ -194,14 +222,16 @@ export async function runAccountsCommand(args, {
   }
   const action = ACTIONS[command.action];
   let backend;
-  const refuse = (failure) => {
+  // `subject` is what the failure is about: the command, or the folder the
+  // backend chose for it.
+  const refuse = (failure, subject = command) => {
     const profile = backend?.profile;
-    const guidance = action.guidance?.(failure, command, profile?.id);
+    const guidance = action.guidance?.(failure, subject, profile?.id);
     if (command.json) {
       output(JSON.stringify({ schemaVersion: 1, kind: "dure.accounts.error", action: command.action,
         complete: false, error: { ...failure, ...(profile ? { profileId: profile.id } : {}),
           ...(guidance ? { guidance } : {}) } }));
-    } else errorOutput(guidance ?? `${action.failure(command, profile?.id)}: ${failure.message}`);
+    } else errorOutput(guidance ?? `${action.failure(subject, profile?.id)}: ${failure.message ?? failure.code}`);
     return false;
   };
   try {
@@ -209,7 +239,7 @@ export async function runAccountsCommand(args, {
       backendSpecified: command.backend !== undefined });
     if (backend.error) throw backend.error;
     return await action.run(command, { backend, requestBackend, output, refuse, environment,
-      homeDirectory, now });
+      homeDirectory, now, codeReader, onInterrupt, sleep });
   } catch (error) {
     return refuse(backendRequestFailure(error, backend?.profile));
   }

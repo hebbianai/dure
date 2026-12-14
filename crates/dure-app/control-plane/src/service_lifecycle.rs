@@ -379,6 +379,7 @@ impl PreparedControlPlane {
         state.phone_hub.shutdown().await;
         let slack_retirement = state.slack.shutdown().await;
         let browser_retirement = state.browser.shutdown().await;
+        state.credential_profiles.sign_ins().shutdown().await;
         state.store.close().await;
 
         runtime.socket.cleanup()?;

@@ -4221,8 +4221,8 @@ Usage:
                                       Register cwd or the specified path on the selected backend
   dure recovery <get|put|status|observe> [--backend ID] [--json]
                                       Discover registered accounts or configure automatic account recovery
-  dure accounts <list|register> [provider] [--dir NAME] [--backend ID] [--json]
-                                      List a backend's provider logins with sign-in and usage, or register one
+  dure accounts <add|list|register> [provider] [--name NAME] [--dir NAME] [--backend ID] [--json]
+                                      Sign a provider in on a backend's host, list its logins with sign-in and usage, or register one
   dure provider-defaults <get|set> [provider mode] [--backend ID] [--json]
                                       Read or change provider permission defaults on the selected backend
   dure providers capabilities [--json]
