@@ -440,7 +440,8 @@ impl PhoneHubService {
         if operation == ALERT {
             let request: AlertRequest = parse(body)?;
             let (registry, owner) = self.alert_owner().await?;
-            let alert = Alert::from_screen(&request.event, request.provider);
+            let alert = Alert::from_screen(&request.event, request.provider)
+                .ok_or_else(|| BackendDispatchError::from("phone_hub_request_invalid"))?;
             self.let_the_watch_look(&owner, &alert).await;
             let raised = owner
                 .raise(
