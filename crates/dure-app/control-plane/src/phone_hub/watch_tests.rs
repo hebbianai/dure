@@ -1195,6 +1195,7 @@ async fn the_screen_tells_the_hub_the_persons_rule_for_managed_agents() {
     let screen = watched.attach_screen().await;
     screen.publish_alert_rules(AlertRules {
         managed_agent_done: true,
+        ..AlertRules::default()
     });
     watched.rule_recorded(true).await;
     for name in ruled {

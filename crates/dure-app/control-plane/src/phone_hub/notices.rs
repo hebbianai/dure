@@ -1,0 +1,981 @@
+//! The backend takes `dure notify` (#1246 S3 PR 7c, #1297): it admits a
+//! notice, names its sender, tells the person's subscribed apps and hands the
+//! paired phones a `message` alert. Design: #1246 comment 7657441771.
+//!
+//! - **Dark.** Until [`FEATURE`] is listed, every operation answers as a
+//!   backend from before it. A debug build lists it with [`QA_VARIABLE`].
+//! - **Admission** charges the sender's budget, the hub's pace and the hub's
+//!   day together or not at all. The day's count is the only thing written: a
+//!   number and the UTC date, beside the backend's own state ([`DAY_FILE`]),
+//!   before the notice is admitted. A restart refills the buckets, not the
+//!   day.
+//! - **The sender** is what the backend resolves from the caller's claim. Any
+//!   process of this user may claim any sender, so a sender grants nothing:
+//!   the hub's bound holds for all of them together.
+//! - **Nothing else of a notice touches the disk.** Its text lives in the
+//!   feed's queues and, for the phones, in the hub's [`NoticeStore`].
+//! - **It needs no hosted home.** A backend that hosts no hub, such as a
+//!   server's, admits, feeds and takes receipts the same way; only the phone
+//!   part needs the hub.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant, SystemTime};
+
+use dure_app::AgentIdV1;
+use dure_hub_protocol::notice::{NoticeTextRefusal, check_notice_text, check_server_name};
+use dure_hub_protocol::push::{PushId, PushKind};
+use dure_phone_hub::alerts::{AgentFacts, Alert, Occasion, Subject};
+use dure_phone_hub::notice::{HUB_PACE, KEPT_FOR, NoticeStore, SenderBudgets};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt, BufReader};
+use tokio::net::UnixStream;
+use tokio::sync::{OwnedSemaphorePermit, mpsc, watch};
+
+use super::{Alerting, PhoneHubService};
+use crate::agent_conversation_api::{serve_subscription, write_subscription_event};
+use crate::caller_agent_claim::CallerAgentClaimV1;
+use crate::{BackendDispatchError, BackendRequest, ServiceState, private_record};
+
+pub(crate) const NOTIFY: &str = "phone_hub.notify";
+pub(crate) const RECEIPT: &str = "phone_hub.notice_receipt";
+pub(crate) const SUBSCRIBE_OPERATION: &str = "phone_hub.notices.subscribe";
+/// The request operations; the subscription is served on its own connection.
+pub(crate) const OPERATIONS: [&str; 2] = [NOTIFY, RECEIPT];
+
+/// What `phone_hub.status` lists while this backend takes notices.
+pub(crate) const FEATURE: &str = "notices.v1";
+
+/// Turns the notices on in a debug build, for the QA runners.
+const QA_VARIABLE: &str = "DURE_QA_NOTICES";
+
+const TOPIC: &str = "phone_hub.notices";
+/// A notice's text is at most this long before its code points are counted.
+const MAX_TEXT_BYTES: usize = 1_120;
+/// The longest id a relayed notice or its key may have.
+const MAX_ID_BYTES: usize = 64;
+const MAX_SUBSCRIBERS: usize = 8;
+/// The notices a subscriber may fall behind; past them it is sent none and
+/// not waited for.
+const QUEUE: usize = 8;
+/// How long a notice waits for the apps it told.
+const RECEIPT_WAIT: Duration = Duration::from_secs(3);
+
+/// The hub's count of today's notices, beside the backend's own state.
+pub(crate) const DAY_FILE: &str = "phone-hub-notices.json";
+/// The notices a hub admits in one UTC day.
+pub(crate) const DAY_LIMIT: u32 = 100;
+const DAY_VERSION: u16 = 1;
+const MAX_DAY_FILE_BYTES: u64 = 1024;
+
+/// The reasons an app may give for a notice it did not show, as today's
+/// desktop words them. Any other reads as `dispatch-failed`.
+const DESKTOP_REASONS: [&str; 10] = [
+    "permission-denied",
+    "permission-not-requested",
+    "no_agent",
+    "dispatched_worker",
+    "managed_agent",
+    "muted",
+    "rate_limited",
+    "visible",
+    "throttled",
+    "dispatch-failed",
+];
+
+/// Whether this build takes notices.
+pub(crate) fn offered() -> bool {
+    cfg!(debug_assertions) && std::env::var_os(QA_VARIABLE).is_some_and(|set| set == "1")
+}
+
+/// Everything the backend keeps of notices, in memory but for the day's count.
+pub(crate) struct Notices {
+    on: bool,
+    admission: Arc<Mutex<Admission>>,
+    feed: Mutex<Feed>,
+    /// What a paired phone reads by the id its alert named.
+    pub(super) store: Arc<NoticeStore>,
+    /// The relayed notices answered lately, by their server and its id.
+    relayed: Mutex<VecDeque<Relayed>>,
+}
+
+struct Admission {
+    senders: SenderBudgets,
+    hub: SenderBudgets,
+    day: Day,
+}
+
+/// The hub's day: today's UTC date and how many notices it admitted.
+struct Day {
+    path: PathBuf,
+    date: String,
+    count: u32,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct DayRecord {
+    version: u16,
+    /// The UTC date, as `YYYY-MM-DD`.
+    date: String,
+    count: u32,
+}
+
+#[derive(Default)]
+struct Feed {
+    subscribers: HashMap<String, mpsc::Sender<FeedEvent>>,
+    waits: HashMap<String, ReceiptWait>,
+}
+
+/// The apps a notice waits for, and what they answered.
+struct ReceiptWait {
+    awaiting: HashSet<String>,
+    answers: Vec<DesktopReceipt>,
+    remaining: watch::Sender<usize>,
+}
+
+struct Relayed {
+    server: String,
+    notice: String,
+    answer: Value,
+    at: Instant,
+}
+
+/// One notice as a subscribed app is told it.
+#[derive(Clone)]
+pub(crate) struct FeedEvent {
+    pub(crate) id: String,
+    pub(crate) text: String,
+    pub(crate) sender: Option<Sender>,
+}
+
+/// Its `Debug` leaves the text out.
+impl std::fmt::Debug for FeedEvent {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("FeedEvent")
+            .field("id", &self.id)
+            .field("sender", &self.sender)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The agent a notice is from, as this backend's records name it.
+#[derive(Clone, Debug)]
+pub(crate) struct Sender {
+    pub(crate) agent_id: AgentIdV1,
+    /// The key the phone lists it under: its id on chat, its bound session
+    /// in a terminal.
+    pub(crate) key: String,
+    pub(crate) name: String,
+    pub(crate) project: Option<String>,
+    pub(crate) provider: Option<String>,
+}
+
+impl Sender {
+    fn json(&self) -> Value {
+        let mut agent = json!({ "id": self.agent_id, "name": self.name });
+        if let Some(project) = &self.project {
+            agent["project"] = json!(project);
+        }
+        agent
+    }
+
+    fn feed_json(&self) -> Value {
+        let mut sender = self.json();
+        sender["agentId"] = json!(self.agent_id);
+        sender["key"] = json!(self.key);
+        sender.as_object_mut().map(|fields| fields.remove("id"));
+        sender
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct NotifyRequest {
+    schema_version: u16,
+    text: String,
+    #[serde(default)]
+    sender: Option<CallerAgentClaimV1>,
+    #[serde(default)]
+    origin: Option<Origin>,
+}
+
+/// Its `Debug` leaves the text out.
+impl std::fmt::Debug for NotifyRequest {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("NotifyRequest")
+            .field("schema_version", &self.schema_version)
+            .field("sender", &self.sender)
+            .field("origin", &self.origin)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Where a relayed notice came from, as the relaying app says.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Origin {
+    /// The app's name for the server. Caller text.
+    server: String,
+    /// The server's id of the notice.
+    notice: String,
+    /// The sender's phone key, when the sender is an agent there.
+    #[serde(default)]
+    key: Option<String>,
+}
+
+/// Its `Debug` leaves the server's name out: it is caller text.
+impl std::fmt::Debug for Origin {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Origin")
+            .field("notice", &self.notice)
+            .field("key", &self.key)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ReceiptRequest {
+    schema_version: u16,
+    notice: String,
+    subscriber: String,
+    desktop: DesktopReceipt,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SubscribeRequest {
+    schema_version: u16,
+}
+
+/// What an app did with a notice, in a closed set.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct DesktopReceipt {
+    status: String,
+    #[serde(default)]
+    reason: Option<String>,
+}
+
+impl DesktopReceipt {
+    fn not_sent(reason: &str) -> Self {
+        Self {
+            status: "not_sent".into(),
+            reason: Some(reason.into()),
+        }
+    }
+
+    /// The receipt as the backend repeats it: a status or reason outside
+    /// today's set is a failed dispatch.
+    fn closed(self) -> Self {
+        let failed = || Self {
+            status: "failed".into(),
+            reason: Some("dispatch-failed".into()),
+        };
+        match self.status.as_str() {
+            "shown" | "disabled" if self.reason.is_none() => self,
+            "permission_denied" | "failed" | "not_sent"
+                if self
+                    .reason
+                    .as_deref()
+                    .is_some_and(|reason| DESKTOP_REASONS.contains(&reason)) =>
+            {
+                self
+            }
+            _ => failed(),
+        }
+    }
+
+    fn json(&self) -> Value {
+        let mut receipt = json!({ "status": self.status });
+        if let Some(reason) = &self.reason {
+            receipt["reason"] = json!(reason);
+        }
+        receipt
+    }
+}
+
+/// What became of the phone part.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum PhonePart {
+    Queued,
+    NotSent(&'static str),
+}
+
+impl PhonePart {
+    fn json(&self) -> Value {
+        match self {
+            Self::Queued => json!({ "status": "queued" }),
+            Self::NotSent(reason) => json!({ "status": "not_sent", "reason": reason }),
+        }
+    }
+}
+
+/// Why a notice was not admitted.
+#[derive(Debug, PartialEq, Eq)]
+enum Refused {
+    /// Some budget is spent: try again after this long.
+    RateLimited(Duration),
+    /// The day's count could not be kept, so nothing is admitted.
+    Unavailable,
+}
+
+impl Notices {
+    pub(crate) fn new(dure_home: &Path, on: bool) -> Self {
+        Self {
+            on,
+            admission: Arc::new(Mutex::new(Admission {
+                senders: SenderBudgets::default(),
+                hub: SenderBudgets::new(HUB_PACE),
+                day: Day::open(dure_home.join(DAY_FILE), SystemTime::now()),
+            })),
+            feed: Mutex::new(Feed::default()),
+            store: Arc::new(NoticeStore::default()),
+            relayed: Mutex::new(VecDeque::new()),
+        }
+    }
+
+    pub(crate) fn on(&self) -> bool {
+        self.on
+    }
+
+    fn feed(&self) -> MutexGuard<'_, Feed> {
+        self.feed.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Charge one notice from `key` to every budget at once, or to none.
+    async fn admit(&self, key: String, now: Instant, wall: SystemTime) -> Result<(), Refused> {
+        let admission = Arc::clone(&self.admission);
+        tokio::task::spawn_blocking(move || {
+            let mut admission = admission.lock().unwrap_or_else(PoisonError::into_inner);
+            admission.admit(&key, now, wall)
+        })
+        .await
+        .unwrap_or(Err(Refused::Unavailable))
+    }
+
+    /// Tell every subscribed app of `event`, without waiting on any. What it
+    /// returns counts down the apps still to answer; none when nobody was
+    /// told.
+    fn tell(&self, event: &FeedEvent) -> Option<watch::Receiver<usize>> {
+        let mut feed = self.feed();
+        let told: HashSet<String> = feed
+            .subscribers
+            .iter()
+            .filter(|(_, queue)| queue.try_send(event.clone()).is_ok())
+            .map(|(subscriber, _)| subscriber.clone())
+            .collect();
+        if told.is_empty() {
+            return None;
+        }
+        let (remaining, receiver) = watch::channel(told.len());
+        feed.waits.insert(
+            event.id.clone(),
+            ReceiptWait {
+                awaiting: told,
+                answers: Vec::new(),
+                remaining,
+            },
+        );
+        Some(receiver)
+    }
+
+    /// The best of what the apps told of `notice` within [`RECEIPT_WAIT`]:
+    /// one that showed it first.
+    async fn desktop(&self, notice: &str, receiver: Option<watch::Receiver<usize>>) -> DesktopReceipt {
+        let Some(mut receiver) = receiver else {
+            return DesktopReceipt::not_sent("no_app");
+        };
+        let _ = tokio::time::timeout(RECEIPT_WAIT, receiver.wait_for(|left| *left == 0)).await;
+        let answers = self
+            .feed()
+            .waits
+            .remove(notice)
+            .map(|wait| wait.answers)
+            .unwrap_or_default();
+        answers
+            .iter()
+            .find(|answer| answer.status == "shown")
+            .or_else(|| answers.first())
+            .cloned()
+            .unwrap_or_else(|| DesktopReceipt::not_sent("no_app"))
+    }
+
+    fn receipt(&self, request: ReceiptRequest) {
+        let mut feed = self.feed();
+        let Some(wait) = feed.waits.get_mut(&request.notice) else {
+            return;
+        };
+        if wait.awaiting.remove(&request.subscriber) {
+            wait.answers.push(request.desktop.closed());
+            let _ = wait.remaining.send(wait.awaiting.len());
+        }
+    }
+
+    /// A subscriber joins, unless [`MAX_SUBSCRIBERS`] already have.
+    pub(crate) fn join(
+        &self,
+    ) -> Result<(String, mpsc::Receiver<FeedEvent>), BackendDispatchError> {
+        let mut feed = self.feed();
+        if feed.subscribers.len() >= MAX_SUBSCRIBERS {
+            return Err(BackendDispatchError::retry_same(
+                "backend_subscription_capacity",
+                "too many apps read the notices",
+            ));
+        }
+        let subscriber = format!("s.{}", random_hex()?);
+        let (queue, receiver) = mpsc::channel(QUEUE);
+        feed.subscribers.insert(subscriber.clone(), queue);
+        Ok((subscriber, receiver))
+    }
+
+    /// A subscriber left: no notice waits for it any longer.
+    fn leave(&self, subscriber: &str) {
+        let mut feed = self.feed();
+        feed.subscribers.remove(subscriber);
+        for wait in feed.waits.values_mut() {
+            if wait.awaiting.remove(subscriber) {
+                let _ = wait.remaining.send(wait.awaiting.len());
+            }
+        }
+    }
+
+    /// The answer to a relayed notice this hub already took, if any.
+    fn relayed_before(&self, server: &str, notice: &str, now: Instant) -> Option<Value> {
+        let mut relayed = self.relayed.lock().unwrap_or_else(PoisonError::into_inner);
+        while relayed
+            .front()
+            .is_some_and(|old| now.saturating_duration_since(old.at) >= KEPT_FOR)
+        {
+            relayed.pop_front();
+        }
+        relayed
+            .iter()
+            .find(|old| old.server == server && old.notice == notice)
+            .map(|old| old.answer.clone())
+    }
+
+    fn remember_relayed(&self, server: &str, notice: &str, answer: &Value, now: Instant) {
+        let mut relayed = self.relayed.lock().unwrap_or_else(PoisonError::into_inner);
+        relayed.push_back(Relayed {
+            server: server.to_string(),
+            notice: notice.to_string(),
+            answer: answer.clone(),
+            at: now,
+        });
+        while relayed.len() > dure_phone_hub::notice::MAX_KEPT {
+            relayed.pop_front();
+        }
+    }
+}
+
+impl Admission {
+    fn admit(&mut self, key: &str, now: Instant, wall: SystemTime) -> Result<(), Refused> {
+        let wait = self
+            .senders
+            .wait(key, now)
+            .max(self.hub.wait("hub", now))
+            .max(self.day.wait(wall));
+        if !wait.is_zero() {
+            return Err(Refused::RateLimited(wait));
+        }
+        self.day.charge(wall).map_err(|()| Refused::Unavailable)?;
+        // Both waits were zero under this same lock.
+        let _ = self.senders.spend(key, now);
+        let _ = self.hub.spend("hub", now);
+        Ok(())
+    }
+}
+
+impl Day {
+    /// Today's count as the file has it. One that cannot be read counts as a
+    /// full day: the next UTC day starts a new one.
+    fn open(path: PathBuf, wall: SystemTime) -> Self {
+        let today = utc_date(wall);
+        let count = match read_day(&path) {
+            Ok(Some(record)) if record.date == today => record.count,
+            Ok(_) => 0,
+            Err(()) => DAY_LIMIT,
+        };
+        Self {
+            path,
+            date: today,
+            count,
+        }
+    }
+
+    /// How long until one more notice fits in the day.
+    fn wait(&mut self, wall: SystemTime) -> Duration {
+        let today = utc_date(wall);
+        if self.date != today {
+            self.date = today;
+            self.count = 0;
+        }
+        // Another process of this home may have counted too.
+        if let Ok(Some(record)) = read_day(&self.path)
+            && record.date == self.date
+        {
+            self.count = self.count.max(record.count);
+        }
+        if self.count < DAY_LIMIT {
+            return Duration::ZERO;
+        }
+        until_tomorrow(wall)
+    }
+
+    /// Count one more notice, written before it is admitted.
+    fn charge(&mut self, _wall: SystemTime) -> Result<(), ()> {
+        let record = DayRecord {
+            version: DAY_VERSION,
+            date: self.date.clone(),
+            count: self.count + 1,
+        };
+        private_record::write(&self.path, &record).map_err(|error| {
+            eprintln!("[phone-hub] Could not keep the count of today's notices: {error}");
+        })?;
+        self.count += 1;
+        Ok(())
+    }
+}
+
+/// The day's record, none when there is no file, and `Err` when one cannot
+/// be read.
+fn read_day(path: &Path) -> Result<Option<DayRecord>, ()> {
+    let Some(bytes) = private_record::read_bounded(path, MAX_DAY_FILE_BYTES).map_err(|_| ())? else {
+        return Ok(None);
+    };
+    match serde_json::from_slice::<DayRecord>(&bytes) {
+        Ok(record) if record.version == DAY_VERSION => Ok(Some(record)),
+        _ => Err(()),
+    }
+}
+
+fn utc_date(wall: SystemTime) -> String {
+    chrono::DateTime::<chrono::Utc>::from(wall)
+        .date_naive()
+        .to_string()
+}
+
+fn until_tomorrow(wall: SystemTime) -> Duration {
+    let now = chrono::DateTime::<chrono::Utc>::from(wall);
+    let tomorrow = now
+        .date_naive()
+        .succ_opt()
+        .and_then(|day| day.and_hms_opt(0, 0, 0))
+        .map(|midnight| midnight.and_utc());
+    tomorrow
+        .and_then(|tomorrow| (tomorrow - now).to_std().ok())
+        .unwrap_or(Duration::from_secs(24 * 60 * 60))
+        .max(Duration::from_millis(1))
+}
+
+fn random_hex() -> Result<String, BackendDispatchError> {
+    let mut bytes = [0_u8; 16];
+    getrandom::fill(&mut bytes)
+        .map_err(|_| BackendDispatchError::from("phone_hub_notice_entropy_unavailable"))?;
+    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+fn invalid(reason: &str) -> BackendDispatchError {
+    BackendDispatchError::terminal("phone_hub_notice_invalid")
+        .with_details(json!({ "reason": reason }))
+}
+
+fn refusal_name(refusal: NoticeTextRefusal) -> &'static str {
+    match refusal {
+        NoticeTextRefusal::Empty => "empty",
+        NoticeTextRefusal::TooLong => "too_long",
+        NoticeTextRefusal::ControlCharacter => "control_character",
+        NoticeTextRefusal::FormatCharacter => "format_character",
+    }
+}
+
+fn unsupported() -> BackendDispatchError {
+    BackendDispatchError::from("backend_operation_unsupported")
+}
+
+/// An id in the push-id alphabet, as a notice or a key must be.
+fn valid_id(id: &str) -> bool {
+    id.len() <= MAX_ID_BYTES && PushId::try_from(id.to_string()).is_ok()
+}
+
+/// Answer one of [`OPERATIONS`].
+pub(crate) async fn dispatch(
+    state: &ServiceState,
+    operation: &str,
+    body: &Value,
+) -> Result<Value, BackendDispatchError> {
+    let notices = &state.phone_hub.notices;
+    if !notices.on() {
+        return Err(unsupported());
+    }
+    match operation {
+        NOTIFY => notify(state, body).await,
+        RECEIPT => {
+            let request: ReceiptRequest = serde_json::from_value(body.clone())
+                .ok()
+                .filter(|request: &ReceiptRequest| request.schema_version == 1)
+                .ok_or_else(|| invalid("request"))?;
+            notices.receipt(request);
+            Ok(json!({ "schemaVersion": 1 }))
+        }
+        _ => Err(unsupported()),
+    }
+}
+
+async fn notify(state: &ServiceState, body: &Value) -> Result<Value, BackendDispatchError> {
+    let request: NotifyRequest = serde_json::from_value(body.clone())
+        .ok()
+        .filter(|request: &NotifyRequest| request.schema_version == 1)
+        .ok_or_else(|| invalid("request"))?;
+    if request.text.len() > MAX_TEXT_BYTES {
+        return Err(invalid("too_long"));
+    }
+    check_notice_text(&request.text).map_err(|refusal| invalid(refusal_name(refusal)))?;
+    match (request.sender, request.origin) {
+        (Some(_), Some(_)) => Err(invalid("request")),
+        (None, Some(origin)) => relay(state, request.text, origin).await,
+        (claim, None) => {
+            let sender = match claim {
+                Some(claim) if !claim.is_valid() => return Err(invalid("sender")),
+                Some(claim) => resolve(state, &claim).await,
+                None => None,
+            };
+            let key = sender
+                .as_ref()
+                .map_or_else(|| "command".to_string(), |sender| sender.agent_id.to_string());
+            send(state, request.text, key, sender, None).await
+        }
+    }
+}
+
+/// A relayed notice: checked again, charged to its server, told to no app.
+async fn relay(
+    state: &ServiceState,
+    text: String,
+    origin: Origin,
+) -> Result<Value, BackendDispatchError> {
+    let notices = &state.phone_hub.notices;
+    check_server_name(&origin.server).map_err(|refusal| invalid(refusal_name(refusal)))?;
+    if !valid_id(&origin.notice) || origin.key.as_deref().is_some_and(|key| !valid_id(key)) {
+        return Err(invalid("origin"));
+    }
+    if let Some(key) = &origin.key
+        && !is_foreign(state, key).await
+    {
+        return Err(BackendDispatchError::terminal(
+            "phone_hub_notice_origin_refused",
+        ));
+    }
+    let now = Instant::now();
+    if let Some(answer) = notices.relayed_before(&origin.server, &origin.notice, now) {
+        return Ok(answer);
+    }
+    let key = format!("server:{}", origin.server);
+    let answer = send(
+        state,
+        text,
+        key,
+        None,
+        Some((origin.server.clone(), origin.key.clone())),
+    )
+    .await?;
+    if answer["status"] != "rate_limited" {
+        notices.remember_relayed(&origin.server, &origin.notice, &answer, now);
+    }
+    Ok(answer)
+}
+
+/// Whether `key` names no agent of this backend: neither an agent's id nor a
+/// session a current binding names. One the store cannot say is not.
+async fn is_foreign(state: &ServiceState, key: &str) -> bool {
+    if let Ok(agent_id) = AgentIdV1::new(key) {
+        match state.store.agent(&agent_id).await {
+            Ok(None) => {}
+            Ok(Some(_)) | Err(_) => return false,
+        }
+    }
+    crate::agent_runtime_session_lookup::session_owners(state, key, None, 1)
+        .await
+        .is_some_and(|owners| owners.is_empty())
+}
+
+/// The agent `claim` names, as this backend records it: the claimed agent
+/// when this backend binds it now, else the one agent bound to the claimed
+/// session. Anything else sends as a command.
+pub(crate) async fn resolve(state: &ServiceState, claim: &CallerAgentClaimV1) -> Option<Sender> {
+    use crate::agent_spawn_parent_claim::{CurrentBinding, current_binding};
+    let agent_id = match (&claim.agent_id, &claim.session) {
+        (Some(agent_id), _) => agent_id.clone(),
+        (None, Some(session)) => {
+            crate::agent_runtime_session_lookup::session_agent(
+                state,
+                &session.session_id,
+                &session.workspace_id,
+            )
+            .await?
+        }
+        (None, None) => return None,
+    };
+    let key = match current_binding(state, &agent_id).await {
+        CurrentBinding::Chat => agent_id.to_string(),
+        CurrentBinding::Terminal(session) => session.session_id,
+        CurrentBinding::Unbound | CurrentBinding::Unknown => return None,
+    };
+    let agent = state.store.agent(&agent_id).await.ok()??;
+    let project = super::unplaced::project_name(state, &agent.workspace_id).await;
+    Some(Sender {
+        key,
+        name: agent.display_name,
+        project: (!project.is_empty()).then_some(project),
+        provider: Some(agent.provider_id.as_str().to_string()),
+        agent_id,
+    })
+}
+
+/// Admit, tell the apps, hand the phones their part and answer.
+async fn send(
+    state: &ServiceState,
+    text: String,
+    key: String,
+    sender: Option<Sender>,
+    relayed: Option<(String, Option<String>)>,
+) -> Result<Value, BackendDispatchError> {
+    let notices = &state.phone_hub.notices;
+    let agent = sender.as_ref().map_or(Value::Null, Sender::json);
+    match notices
+        .admit(key, Instant::now(), SystemTime::now())
+        .await
+    {
+        Ok(()) => {}
+        Err(Refused::RateLimited(wait)) => {
+            let limited = DesktopReceipt::not_sent("rate_limited").json();
+            return Ok(json!({
+                "schemaVersion": 1,
+                "status": "rate_limited",
+                "retryAfterMs": u64::try_from(wait.as_millis().max(1)).unwrap_or(u64::MAX),
+                "agent": agent,
+                "desktop": limited,
+                "phone": limited,
+            }));
+        }
+        Err(Refused::Unavailable) => {
+            return Err(BackendDispatchError::retry_same(
+                "phone_hub_notice_unavailable",
+                "the count of today's notices could not be kept",
+            ));
+        }
+    }
+    let id = format!("n.{}", random_hex()?);
+    let event = FeedEvent {
+        id: id.clone(),
+        text: text.clone(),
+        sender: sender.clone(),
+    };
+    // A relayed notice is told to no app: the one that relayed it shows it.
+    let told = match relayed {
+        Some(_) => None,
+        None => notices.tell(&event),
+    };
+    let (server, phone_key) = match relayed {
+        Some((server, key)) => (Some(server), key),
+        None => (None, sender.as_ref().map(|sender| sender.key.clone())),
+    };
+    let phone = state.phone_hub.notice_to_phones(PhoneNotice {
+        id: &id,
+        text: &text,
+        server: server.as_deref(),
+        key: phone_key.as_deref(),
+        sender: sender.as_ref(),
+    });
+    let desktop = match server {
+        Some(_) => DesktopReceipt::not_sent("relayed"),
+        None => notices.desktop(&id, told).await,
+    };
+    let delivered = desktop.status == "shown" || phone == PhonePart::Queued;
+    Ok(json!({
+        "schemaVersion": 1,
+        "status": if delivered { "delivered" } else { "not_delivered" },
+        "notice": id,
+        "agent": agent,
+        "desktop": desktop.json(),
+        "phone": phone.json(),
+    }))
+}
+
+/// What the phone part of one notice needs.
+pub(crate) struct PhoneNotice<'a> {
+    pub(crate) id: &'a str,
+    pub(crate) text: &'a str,
+    pub(crate) server: Option<&'a str>,
+    /// The key the phone lists the sender under. None for a command.
+    pub(crate) key: Option<&'a str>,
+    pub(crate) sender: Option<&'a Sender>,
+}
+
+impl PhoneHubService {
+    /// Hand the notice to the phones that can be sent it, from its own task,
+    /// and say so without waiting for the push service: `queued` only when a
+    /// push service is configured and a phone that takes messages is
+    /// registered with it.
+    pub(crate) fn notice_to_phones(&self, notice: PhoneNotice<'_>) -> PhonePart {
+        let Some(key) = notice.key else {
+            return PhonePart::NotSent("no_agent");
+        };
+        let Some(alerting) = self.alerting() else {
+            return PhonePart::NotSent("no_phone");
+        };
+        if !alerting.owner.rules().agent_messages {
+            return PhonePart::NotSent("off");
+        }
+        let agent_id = notice.sender.map_or(key, |sender| sender.agent_id.as_str());
+        if super::watch::muted(&alerting.layout.get(), key, agent_id) {
+            return PhonePart::NotSent("muted");
+        }
+        if !alerting.push.configured() {
+            return PhonePart::NotSent("no_push_service");
+        }
+        let takers: Vec<_> = match alerting.registry.load() {
+            Ok(devices) => devices
+                .into_iter()
+                .filter(|device| {
+                    device
+                        .push
+                        .as_ref()
+                        .is_some_and(|subscription| subscription.accepts(PushKind::Message))
+                })
+                .collect(),
+            Err(_) => return PhonePart::NotSent("no_phone"),
+        };
+        if takers.is_empty() {
+            return PhonePart::NotSent("no_phone");
+        }
+        if !takers.iter().any(|device| device.registered) {
+            return PhonePart::NotSent("not_registered");
+        }
+        let (Ok(subject), Ok(notice_id)) = (
+            PushId::try_from(key.to_string()),
+            PushId::try_from(notice.id.to_string()),
+        ) else {
+            return PhonePart::NotSent("no_agent");
+        };
+        self.notices
+            .store
+            .keep(notice.id, notice.text, notice.server, Instant::now());
+        let alert = Alert {
+            event_id: format!("notify:{}", notice.id),
+            about: Some(Subject {
+                key: subject,
+                provider: notice.sender.and_then(|sender| sender.provider.clone()),
+            }),
+            occasion: Occasion::Notice(notice_id),
+        };
+        tokio::spawn(raise(alerting, alert));
+        PhonePart::Queued
+    }
+}
+
+async fn raise(alerting: Alerting, alert: Alert) {
+    let raised = alerting
+        .owner
+        .raise_notice(
+            alerting.registry,
+            alerting.push,
+            alert,
+            AgentFacts::default(),
+        )
+        .await;
+    if let dure_phone_hub::alerts::Raised::Failed(why) = raised {
+        eprintln!("[phone-hub] A notice did not reach every phone: {why}");
+    }
+}
+
+/// Serve one app's subscription to the notices.
+pub(crate) async fn handle_subscription(
+    state: Arc<ServiceState>,
+    reader: BufReader<UnixStream>,
+    request: BackendRequest,
+) -> io::Result<()> {
+    serve_subscription(
+        state,
+        reader,
+        request,
+        |state, body| async move {
+            let notices = &state.phone_hub.notices;
+            if !notices.on() {
+                return Err(unsupported());
+            }
+            match serde_json::from_value::<SubscribeRequest>(body) {
+                Ok(request) if request.schema_version == 1 => {}
+                _ => return Err(invalid("request")),
+            }
+            let (subscriber, events) = notices.join()?;
+            Ok((
+                json!({ "schemaVersion": 1, "subscriber": subscriber }),
+                (subscriber, events),
+            ))
+        },
+        stream,
+    )
+    .await
+}
+
+/// Leaves the feed however the stream ends.
+struct Subscribed {
+    state: Arc<ServiceState>,
+    subscriber: String,
+}
+
+impl Drop for Subscribed {
+    fn drop(&mut self) {
+        self.state.phone_hub.notices.leave(&self.subscriber);
+    }
+}
+
+async fn stream(
+    state: Arc<ServiceState>,
+    stream: UnixStream,
+    request_id: String,
+    (subscriber, mut events): (String, mpsc::Receiver<FeedEvent>),
+    _subscription_permit: OwnedSemaphorePermit,
+) -> io::Result<()> {
+    let _subscribed = Subscribed {
+        state: Arc::clone(&state),
+        subscriber,
+    };
+    let (mut reader, mut writer) = stream.into_split();
+    loop {
+        let event = tokio::select! {
+            read = reader.read_u8() => {
+                let _ = read;
+                return Ok(());
+            }
+            event = events.recv() => event,
+        };
+        let Some(event) = event else {
+            return Ok(());
+        };
+        let body = json!({
+            "schemaVersion": 1,
+            "topic": TOPIC,
+            "subscriptionRequestId": request_id,
+            "notice": {
+                "id": event.id,
+                "text": event.text,
+                "sender": event.sender.as_ref().map_or(Value::Null, Sender::feed_json),
+            },
+        });
+        write_subscription_event(&mut writer, &state, body).await?;
+    }
+}
+
+#[cfg(test)]
+#[path = "notices_tests.rs"]
+mod tests;

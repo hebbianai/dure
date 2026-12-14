@@ -453,6 +453,7 @@ const MANAGED: AgentFacts = AgentFacts {
 
 const MANAGED_TURNS: AlertRules = AlertRules {
     managed_agent_done: true,
+    agent_messages: false,
 };
 
 /// The person's rules the screen told are written at once, so the next host
@@ -1157,8 +1158,17 @@ fn notice(id: &str) -> Alert {
     )
 }
 
+/// The person's rules with messages from agents on, as the desktop's switch
+/// is by default.
+const MESSAGES_ON: AlertRules = AlertRules {
+    managed_agent_done: false,
+    agent_messages: true,
+};
+
 impl Hub {
+    /// Raise a notice, with messages from agents on.
     async fn notify(&self, owner: &Arc<AlertOwner>, alert: Alert) -> Raised {
+        owner.follow_rules(MESSAGES_ON);
         owner
             .raise_notice(
                 Arc::clone(&self.registry),
@@ -1315,17 +1325,20 @@ async fn notices_leave_the_record_as_it_was() {
     let empty = Hub::new();
     empty.phone("aa");
     let owner = empty.owner();
+    owner.follow_rules(MESSAGES_ON);
+    let rules_only = empty.record_bytes().expect("the rules are written");
     assert_eq!(
         empty.notify(&owner, notice("1")).await,
         Raised::Sent { phones: 1 }
     );
-    assert_eq!(empty.record_bytes(), None);
+    assert_eq!(empty.record_bytes(), Some(rules_only));
 
     let hub = Hub::new();
     hub.phone("aa");
     hub.phone("bb");
     hub.service.answer("bb", Err(Unreachable));
     let owner = hub.owner();
+    owner.follow_rules(MESSAGES_ON);
     assert!(matches!(
         hub.raise(&owner, approval("attention-1")).await,
         Raised::Failed(_)
@@ -1432,4 +1445,28 @@ async fn notices_stuck_in_a_slow_service_do_not_hold_an_approval_back() {
     for raised in notices {
         assert_eq!(raised.await.unwrap(), Raised::Sent { phones: 1 });
     }
+}
+
+/// The desktop's "Messages from agents" off holds every agent's notice: a
+/// sender's name is its own claim, so a mute by name cannot.
+#[tokio::test]
+async fn messages_from_agents_off_holds_every_notice() {
+    let hub = Hub::new();
+    hub.phone("aa");
+    let owner = hub.owner();
+    let raised = owner
+        .raise_notice(
+            Arc::clone(&hub.registry),
+            Arc::clone(&hub.push),
+            notice("1"),
+            AgentFacts::default(),
+        )
+        .await;
+    assert_eq!(raised, Raised::Held(Held::MessagesOff));
+    assert_eq!(hub.service.take(), []);
+    assert_eq!(
+        hub.notify(&owner, notice("1")).await,
+        Raised::Sent { phones: 1 },
+        "held is not dealt with: the same notice goes once the switch is on"
+    );
 }

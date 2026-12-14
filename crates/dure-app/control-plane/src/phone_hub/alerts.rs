@@ -604,6 +604,11 @@ impl AlertOwner {
         }
     }
 
+    /// The person's rules as the screen last told them.
+    pub(crate) fn rules(&self) -> AlertRules {
+        self.state().record.rules
+    }
+
     /// The screen told the person's rules (`FromScreen::AlertRules`). They
     /// hold from now on, also once the screen leaves, and are written at
     /// once for the next host in this home. A write that fails is the
