@@ -1,3 +1,4 @@
+import type { AgentRuntimeLaunchSelectionView } from "@/lib/agents/agentRuntimeLaunchSelection";
 import type {
 	AgentChatProviderResume,
 	AgentChatSessionView,
@@ -16,6 +17,31 @@ interface QaChatIdentity {
 }
 
 const noop = async () => {};
+
+/** The launch selection of the pane a probe draws, which owns its model
+ * pills and the failure's model offer. A probe never changes launch
+ * settings. */
+export function qaLaunchSelection(
+	ownerKey: string,
+	patch: Partial<AgentRuntimeLaunchSelectionView> = {},
+): AgentRuntimeLaunchSelectionView {
+	return {
+		ownerKey,
+		loaded: true,
+		hydrationError: false,
+		model: null,
+		effort: null,
+		permissionMode: "default",
+		switching: false,
+		error: null,
+		switchSelection: async () => {
+			throw new Error("A QA probe does not change launch settings");
+		},
+		retryHydration: () => {},
+		dismissError: () => {},
+		...patch,
+	};
+}
 
 /** A ready Claude Chat session showing `rows`, with `activeTurn` running
  * or the store's `latestFailure` when given, for a probe that draws the real
