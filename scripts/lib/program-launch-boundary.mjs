@@ -3,13 +3,25 @@ import path from "node:path";
 import ts from "typescript";
 import { moduleSpecifiers } from "./module-import-closure.mjs";
 
-// The CLI payload starts every program through one module, which runs every
-// program by its full path on Windows.
-const OWNER = "cli/lib/program-launch.mjs";
+// Each shipped JavaScript package starts every program through its one owner:
+// the CLI's runs every program by its full path, the Claude driver's only by
+// an absolute path it names. Tests do not ship and are not read.
+const PACKAGES = [
+  { folder: "cli", owner: "cli/lib/program-launch.mjs" },
+  {
+    folder: "crates/dure-app/control-plane/provider-drivers/claude",
+    owner: "crates/dure-app/control-plane/provider-drivers/claude/program-launch.mjs",
+  },
+];
 const PROCESS_MODULES = new Set(["child_process", "node:child_process"]);
-// Ways to reach Node's built-ins, or its process bindings, around an import.
-const BUILTIN_LOADERS = new Set(["createRequire", "getBuiltinModule", "_linkedBinding"]);
+const NODE_MODULE = new Set(["module", "node:module"]);
+const NODE_PROCESS = new Set(["process", "node:process"]);
+// Members of `process` that load Node's built-ins or native code around an import.
+const PROCESS_LOADERS = new Set(["binding", "_linkedBinding", "getBuiltinModule", "dlopen"]);
+// Of those, the names that count wherever they appear.
+const LOADER_NAMES = new Set(["_linkedBinding", "getBuiltinModule", "dlopen"]);
 const MODULE = /\.[cm]?js$/u;
+const TEST = /\.test\.[cm]?js$/u;
 
 function modulesBelow(root, folder) {
   const pending = [folder];
@@ -19,56 +31,140 @@ function modulesBelow(root, folder) {
     for (const entry of readdirSync(path.join(root, current), { withFileTypes: true })) {
       const relativePath = path.posix.join(current, entry.name);
       if (entry.isDirectory() && entry.name !== "node_modules") pending.push(relativePath);
-      else if (entry.isFile() && MODULE.test(entry.name)) modules.push(relativePath);
+      else if (entry.isFile() && MODULE.test(entry.name) && !TEST.test(entry.name)) {
+        modules.push(relativePath);
+      }
     }
   }
   return modules.sort();
 }
 
-function isProcessBinding(node) {
-  return (
-    ts.isPropertyAccessExpression(node) &&
-    node.name.text === "binding" &&
-    ts.isIdentifier(node.expression) &&
-    node.expression.text === "process"
-  );
-}
+const literalText = (node) => (node && ts.isStringLiteralLike(node) ? node.text : undefined);
 
-function isRequireOfProcessModule(node) {
-  if (!ts.isCallExpression(node) || !ts.isIdentifier(node.expression)) return false;
-  const [specifier] = node.arguments;
-  return (
-    node.expression.text === "require" &&
-    specifier !== undefined &&
-    ts.isStringLiteralLike(specifier) &&
-    PROCESS_MODULES.has(specifier.text)
-  );
-}
-
-/** How a module reaches child_process other than through the owner, if it does. */
+/**
+ * How a module reaches child_process, or Node's built-ins around an import,
+ * if it does:
+ * - an import, re-export, `require` or literal dynamic import of
+ *   child_process;
+ * - `node:module` other than `createRequire`, whose result may only resolve
+ *   (`require.resolve`), never load;
+ * - `process.binding`, `_linkedBinding`, `getBuiltinModule` or `dlopen`, by a
+ *   property, an index, destructuring or a `node:process` import, and any
+ *   computed index of `process`.
+ */
 function processReach(relativePath, source) {
   if (moduleSpecifiers(relativePath, source).some((specifier) => PROCESS_MODULES.has(specifier))) {
     return "child_process";
   }
+  const file = ts.createSourceFile(relativePath, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+  const processNames = new Set(["process"]);
+  const resolvers = new Set();
+  const isProcess = (node) =>
+    (ts.isIdentifier(node) && processNames.has(node.text)) ||
+    (ts.isPropertyAccessExpression(node) &&
+      node.name.text === "process" &&
+      ts.isIdentifier(node.expression) &&
+      ["globalThis", "global"].includes(node.expression.text));
   let reach = null;
+
+  const importReach = (node) => {
+    const specifier = literalText(node.moduleSpecifier);
+    if (!NODE_MODULE.has(specifier) && !NODE_PROCESS.has(specifier)) return null;
+    const clause = ts.isImportDeclaration(node) ? node.importClause : undefined;
+    const named = clause?.namedBindings && ts.isNamedImports(clause.namedBindings) ? clause.namedBindings : null;
+    if (NODE_MODULE.has(specifier)) {
+      // Only `createRequire` under its own name, whose result is checked below.
+      const onlyCreateRequire =
+        clause &&
+        !clause.name &&
+        named?.elements.every((element) => !element.propertyName && element.name.text === "createRequire");
+      return onlyCreateRequire ? null : "node:module";
+    }
+    if (!clause) return "node:process";
+    if (clause.name) processNames.add(clause.name.text);
+    if (clause.namedBindings && ts.isNamespaceImport(clause.namedBindings)) {
+      processNames.add(clause.namedBindings.name.text);
+    }
+    const loader = named?.elements
+      .map((element) => (element.propertyName ?? element.name).text)
+      .find((name) => PROCESS_LOADERS.has(name));
+    return loader ? `process.${loader}` : null;
+  };
+
   const visit = (node) => {
     if (reach) return;
-    if (ts.isIdentifier(node) && BUILTIN_LOADERS.has(node.text)) reach = node.text;
-    else if (isProcessBinding(node)) reach = "process.binding";
-    else if (isRequireOfProcessModule(node)) reach = "child_process";
-    else ts.forEachChild(node, visit);
+    if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
+      reach = importReach(node);
+      return;
+    }
+    if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
+      const specifier = literalText(node.arguments[0]);
+      if (NODE_MODULE.has(specifier)) reach = "node:module";
+      else if (NODE_PROCESS.has(specifier)) reach = "node:process";
+    } else if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === "require") {
+      if (PROCESS_MODULES.has(literalText(node.arguments[0]))) reach = "child_process";
+    } else if (ts.isIdentifier(node) && LOADER_NAMES.has(node.text)) {
+      reach = node.text;
+    } else if (ts.isIdentifier(node) && node.text === "createRequire") {
+      const call = node.parent;
+      const declaration = call?.parent;
+      if (
+        ts.isCallExpression(call) &&
+        call.expression === node &&
+        ts.isVariableDeclaration(declaration) &&
+        ts.isIdentifier(declaration.name)
+      ) {
+        resolvers.add(declaration.name.text);
+      } else if (!ts.isImportSpecifier(node.parent)) {
+        reach = "createRequire";
+      }
+    } else if (ts.isPropertyAccessExpression(node) && isProcess(node.expression)) {
+      if (PROCESS_LOADERS.has(node.name.text)) reach = `process.${node.name.text}`;
+    } else if (ts.isElementAccessExpression(node) && isProcess(node.expression)) {
+      const member = literalText(node.argumentExpression);
+      if (member === undefined) reach = "process[…]";
+      else if (PROCESS_LOADERS.has(member)) reach = `process.${member}`;
+    } else if (
+      ts.isVariableDeclaration(node) &&
+      ts.isObjectBindingPattern(node.name) &&
+      node.initializer &&
+      isProcess(node.initializer)
+    ) {
+      const loader = node.name.elements
+        .map((element) => element.propertyName ?? element.name)
+        .map((name) => (ts.isIdentifier(name) || ts.isStringLiteralLike(name) ? name.text : "[…]"))
+        .find((name) => PROCESS_LOADERS.has(name) || name === "[…]");
+      if (loader) reach = `process.${loader}`;
+    }
+    if (!reach) ts.forEachChild(node, visit);
   };
-  visit(ts.createSourceFile(relativePath, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS));
-  return reach;
+  visit(file);
+  if (reach || resolvers.size === 0) return reach;
+  // A `createRequire` result may only resolve: `require.resolve(...)`.
+  const loads = (node) => {
+    if (
+      ts.isIdentifier(node) &&
+      resolvers.has(node.text) &&
+      !(ts.isVariableDeclaration(node.parent) && node.parent.name === node) &&
+      !(ts.isPropertyAccessExpression(node.parent) && node.parent.expression === node && node.parent.name.text === "resolve")
+    ) {
+      return true;
+    }
+    return ts.forEachChild(node, loads) ?? false;
+  };
+  return loads(file) ? "createRequire" : null;
 }
 
-/** CLI modules other than the owner that load child_process or reach Node's
- * built-ins around an import. A computed import specifier is not read. */
+/** Shipped modules other than their package's owner that reach child_process,
+ * or Node's built-ins around an import. A computed import specifier is not
+ * read. */
 export function programLaunchBoundaryViolations(root) {
-  return modulesBelow(root, "cli")
-    .filter((relativePath) => relativePath !== OWNER)
-    .flatMap((relativePath) => {
-      const reach = processReach(relativePath, readFileSync(path.join(root, relativePath), "utf8"));
-      return reach ? [`${relativePath} uses ${reach}; start programs through ${OWNER}`] : [];
-    });
+  return PACKAGES.flatMap(({ folder, owner }) =>
+    modulesBelow(root, folder)
+      .filter((relativePath) => relativePath !== owner)
+      .flatMap((relativePath) => {
+        const reach = processReach(relativePath, readFileSync(path.join(root, relativePath), "utf8"));
+        return reach ? [`${relativePath} uses ${reach}; start programs through ${owner}`] : [];
+      }),
+  );
 }

@@ -1,13 +1,13 @@
 import * as childProcess from "node:child_process";
-import { statSync } from "node:fs";
-import { win32 } from "node:path";
+import { accessSync, constants, statSync } from "node:fs";
+import { posix, win32 } from "node:path";
 import { getSystemErrorMap } from "node:util";
 
 // The one place the CLI starts programs (scripts/lib/program-launch-boundary.mjs
-// keeps it so). On Windows every program is run by its full path: a bare
-// name is looked up in PATH only, honouring PATHEXT, and the current folder is
-// never searched. Elsewhere the system's own PATH search already leaves the
-// current folder out, so names are passed on unchanged.
+// keeps it so). Every program is run by its full path: a bare name is looked
+// up in the absolute PATH folders only, on Windows honouring PATHEXT. Neither
+// the current folder nor a PATH entry read against it (an empty entry, `.`,
+// `bin`) is ever searched; the system's own search would read those.
 
 const DEFAULT_PATHEXT = ".COM;.EXE;.BAT;.CMD";
 // Node runs these directly; any other PATHEXT type needs a shell.
@@ -28,9 +28,12 @@ function environmentValue(env, name) {
   return key === undefined ? undefined : env[key];
 }
 
-function isRegularFile(path) {
+/** A regular file this process may run: on Windows any, elsewhere one with X_OK. */
+function isProgramFile(path, platform) {
   try {
-    return statSync(path).isFile();
+    if (!statSync(path).isFile()) return false;
+    if (platform !== "win32") accessSync(path, constants.X_OK);
+    return true;
   } catch {
     return false;
   }
@@ -53,22 +56,19 @@ function refusal(code, name, { args, syscall = "spawn" } = {}) {
 }
 
 /**
- * The full path `name` is started by. On Windows a name without a folder
- * becomes the first absolute PATH folder's `name.com` or `name.exe`, in
- * PATHEXT order (or `name` itself when it already ends in one of them). A
- * name no PATH folder has, or a path that is not absolute, is refused with
- * ENOENT, and a batch file with EINVAL, as Node refuses one without a shell.
- * PATH falls back to this process's when `env` has none, as Node's search does.
+ * The full paths a bare program `name` may be at, in search order: `name` in
+ * each absolute PATH folder, and on Windows `name.com` and `name.exe` in
+ * PATHEXT order (or `name` itself when it already ends in one of them). Empty,
+ * `.` and other relative PATH entries are skipped: they are read against a
+ * current folder. PATH falls back to this process's when `env` has none.
  */
-export function programPath(
-  name,
-  { args, env = process.env, isFile = isRegularFile, platform = process.platform, syscall } = {},
-) {
-  if (platform !== "win32" || typeof name !== "string" || !name) return name;
-  if (BATCH_FILE.test(name)) throw refusal("EINVAL", name, { args, syscall });
-  if (/[\\/:]/u.test(name)) {
-    if (ABSOLUTE.test(name)) return name;
-    throw refusal("ENOENT", name, { args, syscall });
+export function programCandidates(name, { env = process.env, platform = process.platform } = {}) {
+  if (platform !== "win32") {
+    const path = Object.hasOwn(env, "PATH") ? env.PATH : process.env.PATH;
+    return String(path ?? "")
+      .split(":")
+      .filter((folder) => folder.startsWith("/"))
+      .map((folder) => posix.join(folder, name));
   }
   const extensions = (
     environmentValue(env, "PATHEXT") ??
@@ -78,17 +78,41 @@ export function programPath(
     .split(";")
     .map((extension) => extension.trim().toLowerCase())
     .filter((extension) => PROGRAM_EXTENSIONS.has(extension));
-  const candidates = PROGRAM_EXTENSIONS.has(win32.extname(name).toLowerCase())
+  const names = PROGRAM_EXTENSIONS.has(win32.extname(name).toLowerCase())
     ? [name]
     : extensions.map((extension) => `${name}${extension}`);
   const path = environmentValue(env, "PATH") ?? environmentValue(process.env, "PATH");
-  for (const entry of String(path ?? "").split(";")) {
-    const folder = entry.trim().replace(/^"(.*)"$/u, "$1");
-    if (!ABSOLUTE.test(folder)) continue;
-    for (const candidate of candidates) {
-      const program = win32.join(folder, candidate);
-      if (isFile(program)) return program;
+  return String(path ?? "")
+    .split(";")
+    .map((entry) => entry.trim().replace(/^"(.*)"$/u, "$1"))
+    .filter((folder) => ABSOLUTE.test(folder))
+    .flatMap((folder) => names.map((candidate) => win32.join(folder, candidate)));
+}
+
+/**
+ * The full path `name` is started by. A bare name becomes the first of its
+ * `programCandidates` that is a program file (on macOS and Linux, one this
+ * process may run); a name no candidate has is refused with ENOENT. A path is
+ * passed on, except on Windows, where a path that is not absolute is refused
+ * with ENOENT and a batch file with EINVAL, as Node refuses one without a
+ * shell.
+ */
+export function programPath(
+  name,
+  { args, env = process.env, isProgram = isProgramFile, platform = process.platform, syscall } = {},
+) {
+  if (typeof name !== "string" || !name) return name;
+  if (platform === "win32") {
+    if (BATCH_FILE.test(name)) throw refusal("EINVAL", name, { args, syscall });
+    if (/[\\/:]/u.test(name)) {
+      if (ABSOLUTE.test(name)) return name;
+      throw refusal("ENOENT", name, { args, syscall });
     }
+  } else if (name.includes("/")) {
+    return name;
+  }
+  for (const candidate of programCandidates(name, { env, platform })) {
+    if (isProgram(candidate, platform)) return candidate;
   }
   throw refusal("ENOENT", name, { args, syscall });
 }
