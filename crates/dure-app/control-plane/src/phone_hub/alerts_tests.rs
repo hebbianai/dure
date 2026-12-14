@@ -1472,6 +1472,21 @@ async fn a_notice_waits_at_least_the_backoff_and_the_longest_wait_asked() {
     ));
     assert_eq!(started.elapsed(), Duration::from_secs(155));
     assert_eq!(hub.service.take().len(), 6);
+    // Nor does one shorter than the backoff hurry it.
+    hub.service.answer(
+        "aa",
+        Ok(Answer {
+            status: 429,
+            retry_after: Some(Duration::from_secs(1)),
+        }),
+    );
+    let started = tokio::time::Instant::now();
+    assert!(matches!(
+        hub.notify(&owner, notice("1b")).await,
+        Raised::Failed(_)
+    ));
+    assert_eq!(started.elapsed(), Duration::from_secs(155));
+    assert_eq!(hub.service.take().len(), 6);
 
     hub.phone("bb");
     hub.service.answer("aa", Err(Unreachable));
