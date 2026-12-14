@@ -18,12 +18,14 @@ The four locale trees share one structure in `docs.json`:
 6. Automation: CLI runs, schedules, messages and decisions.
 7. Help: privacy and usage data, current limits and troubleshooting.
 
-Write the English version first, then synchronize `cn`, `ko` and `jp` in the
-same change. `cn` and `jp` are Mintlify's identifiers for Simplified Chinese
-and Japanese. These four documentation languages are separate from the app's
-seven display languages. Every published MDX page must appear in `docs.json`;
-unlisted pages can still have public URLs. Preserve existing routes when
-reorganizing navigation.
+Write the English version first. Update `cn`, `ko` and `jp` in the same
+change when you can; otherwise change English only and name the pages that
+still need translating in the pull request, and a maintainer follows up. `cn`
+and `jp` are Mintlify's identifiers for Simplified Chinese and Japanese. These
+four documentation languages are separate from the app's seven display
+languages. Every published MDX page must appear in `docs.json`; unlisted pages
+can still have public URLs. Preserve existing routes when reorganizing
+navigation.
 
 The hosted HTML still declared `cn` and `jp` after a verified deployment using
 supported `zh-Hans` and `ja` configuration aliases on 2026-09-17. Changing

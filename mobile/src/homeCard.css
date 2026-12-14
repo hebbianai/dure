@@ -39,7 +39,7 @@
 .home-card__managed {
   overflow: hidden;
   color: var(--muted-foreground);
-  font: 400 11px/15px var(--font-ui);
+  font: 400 calc(11 * var(--type))/1.364 var(--font-ui);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -60,11 +60,25 @@
 
 .home-card__agent {
   color: var(--foreground);
-  font: 500 14px/16px var(--font-ui);
+  font: 500 calc(14 * var(--type))/1.143 var(--font-ui);
 }
 
 .home-card__project {
   flex-shrink: 1;
   color: var(--muted-foreground);
-  font: 400 11px/15px var(--font-mono);
+  font: 400 calc(11 * var(--type-chrome))/1.364 var(--font-mono);
+}
+
+/* At the accessibility sizes (AX1 and up, `textSize.ts`) a title takes two
+   lines before it ellipsizes, and the project tag goes on its own line under
+   a title it no longer fits beside (#1749). */
+html[data-text-size="accessibility"] .home-card__names {
+  flex-wrap: wrap;
+}
+
+html[data-text-size="accessibility"] .home-card__agent {
+  display: -webkit-box;
+  white-space: normal;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
 }
