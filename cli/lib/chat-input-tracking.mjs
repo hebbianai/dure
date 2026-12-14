@@ -51,9 +51,9 @@ export async function sendTrackedChatInput({
     const runningTurn = isDureDomainIdV1(activeTurn?.turnId) && isDureDomainIdV1(activeTurn.clientMessageId)
       ? { turnId: activeTurn.turnId, clientMessageId: activeTurn.clientMessageId } : null;
     try {
-      receiptPath = writeMessageTracking({ environment, name: ids.direct.messageId, value: {
+      receiptPath = writeMessageTracking({ environment, name: ids.direct.clientMessageId, value: {
         apiVersion: CHAT_INPUT_TRACKING, backendId: backend.profile.id, agentId, interactionSessionId,
-        messageIds: { direct: ids.direct.messageId, queued: ids.queued.messageId }, cursor, runningTurn,
+        messageIds: { direct: ids.direct.clientMessageId, queued: ids.queued.clientMessageId }, cursor, runningTurn,
         sentAtMs: now() } });
     } catch (error) {
       throw new ChatInputError("chat_input_untracked",

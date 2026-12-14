@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { BackendTransportError, performBackendProfileRequest } from "./backend-transport.mjs";
+import { agentInputOutcome, isTurnBoundaryRefusal, settleAgentInput } from "./contracts/agent-input-delivery.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { record } from "./contracts/wire-validation.mjs";
 
@@ -7,12 +8,11 @@ import { record } from "./contracts/wire-validation.mjs";
 // sender the app does not carry: a backend with no app, or an Agent the app
 // does not list. It follows the conversation's own rules, as the phone hub
 // does: a new turn while none runs, the running turn otherwise, and the
-// conversation's queue when its provider cannot take input mid-turn or has
-// exited (queued input makes the backend start it again). The queue also
-// takes input that meets a turn boundary, as the backend's own input to an
-// agent does (deliver_input): a turn can start or end between the read that
-// chose a new turn or the running one and the write. Only a receipt the
-// backend returns counts as delivered; a Chat runtime's terminal never does.
+// conversation's queue when its provider cannot take input mid-turn, has
+// exited (queued input makes the backend start it again), or a turn started
+// or ended between the read that chose a new turn or the running one and the
+// write (contracts/agent-input-delivery.mjs). Only a receipt the backend
+// returns counts as delivered; a Chat runtime's terminal never does.
 
 const INSPECT = "agent_conversation.inspect";
 export const INSPECT_INPUT = "agent_conversation.inspect_input";
@@ -23,25 +23,11 @@ const STEER_TURN = "agent_conversation.steer_turn";
 const ENQUEUE_TURN = "agent_conversation.enqueue_turn";
 const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 
-/** Refusals after which the conversation queues the input instead, when it
- * kept nothing of the write (or, on an older backend, only the steer it
- * refused): the provider has no mid-turn channel, it exited and the backend
- * starts it again for queued input, or the turn the write was aimed at
- * changed (one started, or the running one ended). */
-const QUEUE_AFTER = new Set(["agent_conversation_steer_unsupported", "agent_conversation_runtime_unavailable",
-  "agent_conversation_conflict"]);
-
-/** Refusals of a new turn or a steer that may come after the conversation
- * recorded it: a conflict mostly comes before, but can come after the
- * provider took the input, and the provider's own refusal is recorded. What
- * the conversation keeps under the input's ID then says what became of it. */
-const MAY_FOLLOW_RECORD = new Set(["agent_conversation_conflict", "agent_conversation_provider_failed"]);
-
-/** The backend's own refusals of a write. Apart from MAY_FOLLOW_RECORD, it
- * did nothing, so the same send may be repeated. Any other failure of a write
- * may have delivered it. */
-const REFUSALS = new Set([...QUEUE_AFTER, ...MAY_FOLLOW_RECORD, "agent_conversation_not_found",
-  "agent_conversation_request_invalid", "recovering", "backend_busy"]);
+/** The backend's own refusals of a write, apart from those the turn-boundary
+ * rule settles: it did nothing, so the same send may be repeated. Any other
+ * failure of a write may have delivered it. */
+const REFUSALS = new Set(["agent_conversation_not_found", "agent_conversation_request_invalid", "recovering",
+  "backend_busy"]);
 
 export class ChatInputError extends Error {
   constructor(code, message) {
@@ -73,17 +59,9 @@ function remoteCode(error) {
 export function chatInputIds(idempotencyKey) {
   const key = createHash("sha256").update(idempotencyKey).digest("hex").slice(0, 32);
   return {
-    direct: { messageId: `dure-send-${key}`, turnId: `dure-send-turn-${key}` },
-    queued: { messageId: `dure-send-queued-${key}`, turnId: `dure-send-queued-turn-${key}` },
+    direct: { clientMessageId: `dure-send-${key}`, turnId: `dure-send-turn-${key}` },
+    queued: { clientMessageId: `dure-send-queued-${key}`, turnId: `dure-send-queued-turn-${key}` },
   };
-}
-
-/** Whether the conversation queues the message instead: it kept nothing of
- * a write refused for a reason in QUEUE_AFTER, or kept it only as a steer
- * its provider refused (now or when an earlier send with the same key
- * tried), which stays in the timeline without reaching the agent. */
-function queuesInstead(outcome) {
-  return QUEUE_AFTER.has(outcome.refused) || (outcome.failed === true && outcome.steered === true);
 }
 
 function validBinding(binding, agentId) {
@@ -92,20 +70,14 @@ function validBinding(binding, agentId) {
     isDureDomainIdV1(binding.runtime.runtimeGeneration) && isDureDomainIdV1(binding.runtime.providerEpoch);
 }
 
-/** What the backend's receipt for one input says became of it, with the ID
- * the conversation keeps it under. A turn the provider has not confirmed is
- * not reported as sent. */
-function delivery(input, { messageId, turnId }) {
+/** What the backend's receipt for one input says became of it: the
+ * provider's reason when it refused the input, and the client message ID
+ * the conversation keeps it under when it took it. */
+function delivery(input, ids) {
   const receipt = input?.receipt;
-  if (receipt?.intent?.clientMessageId !== messageId) return { uncertain: true };
-  if (input.kind === "queued") {
-    return ["queued", "dispatched"].includes(receipt.state) ? { delivery: "queued", inputId: messageId } : { uncertain: true };
-  }
-  if (receipt.state === "failed") {
-    return { failed: true, steered: receipt.intent.turnId !== turnId, providerReceipt: receipt.providerReceipt };
-  }
-  if (receipt.state !== "accepted") return { uncertain: true };
-  return { delivery: receipt.intent.turnId === turnId ? "sent" : "steered", inputId: messageId };
+  const outcome = agentInputOutcome({ kind: input?.kind, ...receipt }, ids);
+  if (outcome.failed) return { ...outcome, providerReceipt: receipt.providerReceipt };
+  return outcome.delivery ? { ...outcome, inputId: ids.clientMessageId } : outcome;
 }
 
 export function providerFailure(providerReceipt) {
@@ -192,7 +164,7 @@ export async function sendChatInput({
    * it, or null: an earlier send with the same key, or a refused write. */
   const kept = async (messageIds, readInput = read) => {
     const found = (await readInput(INSPECT_INPUT, {
-      schemaVersion: 1, interactionSessionId, clientMessageId: messageIds.messageId,
+      schemaVersion: 1, interactionSessionId, clientMessageId: messageIds.clientMessageId,
     }))?.input;
     return found ? delivery(found, messageIds) : null;
   };
@@ -202,13 +174,13 @@ export async function sendChatInput({
   const write = async (operation, turnId, messageIds, kind) => {
     const intent = {
       schemaVersion: 1, interactionSessionId, runtime: binding.runtime, turnId,
-      clientMessageId: messageIds.messageId, input: text, requestedAtMs: now(),
+      clientMessageId: messageIds.clientMessageId, input: text, requestedAtMs: now(),
     };
     try {
       return delivery({ kind, receipt: (await call(operation, intent))?.receipt }, messageIds);
     } catch (error) {
       const code = remoteCode(error);
-      if (REFUSALS.has(code)) return { refused: code };
+      if (REFUSALS.has(code) || isTurnBoundaryRefusal(code)) return { refused: code };
       throw unconfirmed(error);
     }
   };
@@ -226,8 +198,9 @@ export async function sendChatInput({
     outcome = isDureDomainIdV1(activeTurnId)
       ? await write(STEER_TURN, activeTurnId, ids.direct, "turn")
       : await write(START_TURN, ids.direct.turnId, ids.direct, "turn");
-    if (MAY_FOLLOW_RECORD.has(outcome.refused)) outcome = (await kept(ids.direct, readAfterWrite)) ?? outcome;
   }
-  if (queuesInstead(outcome)) outcome = await write(ENQUEUE_TURN, ids.queued.turnId, ids.queued, "queued");
-  return input(outcome);
+  return input(await settleAgentInput(outcome, {
+    kept: () => kept(ids.direct, readAfterWrite),
+    enqueue: () => write(ENQUEUE_TURN, ids.queued.turnId, ids.queued, "queued"),
+  }));
 }

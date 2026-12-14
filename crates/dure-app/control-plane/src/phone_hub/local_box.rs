@@ -93,6 +93,10 @@ impl<S: ConversationSink> ConversationSink for NudgedConversations<S> {
         self.sink.image(request)
     }
 
+    fn attachment(&self, request: ImageRequest) -> HubConversationImageResult {
+        self.sink.attachment(request)
+    }
+
     fn watch(&self, request: SessionRequest) -> Result<Box<dyn Changes>, Refusal> {
         self.sink.watch(request)
     }

@@ -30,6 +30,8 @@
 
 pub mod names;
 #[cfg(unix)]
+mod open_under;
+#[cfg(unix)]
 mod tighten;
 
 use std::fs::{self, OpenOptions};
@@ -42,6 +44,8 @@ pub use names::{
     MAX_FILE_NAME_BYTES, MAX_STORED_NAME_BYTES, check_file_name, check_file_names, safe_file_name,
     stored_file_name,
 };
+#[cfg(unix)]
+pub use open_under::open_owned_file_under;
 #[cfg(unix)]
 pub use tighten::{Tightened, tighten};
 
