@@ -25,6 +25,7 @@ mod image_size;
 mod images;
 pub mod inbox_wake;
 mod pi;
+pub mod prompt_attachments;
 mod tools;
 mod transcript_file;
 pub use accounts::{
@@ -40,8 +41,9 @@ pub use conversation_summary::CompactionTrigger;
 use conversation_summary::{CLAUDE_SUMMARY_FLAG, CompactionReader, take_command};
 pub use images::{
     MAX_MESSAGE_IMAGES, MAX_RECORD_IMAGE_BYTES, MAX_TRANSCRIPT_IMAGE_BYTES,
-    ProviderTranscriptAttachment, TranscriptImage, TranscriptImageReference,
-    transcript_record_images, transcript_record_images_within,
+    ProviderTranscriptAttachment, TranscriptFileReference, TranscriptImage,
+    TranscriptImageReference, transcript_record_images, transcript_record_images_within,
+    transcript_record_words,
 };
 use inbox_wake::InboxWake;
 pub use pi::{find_pi_conversation, pi_turn};
@@ -93,6 +95,11 @@ pub struct ProviderTranscriptEntry {
     /// absent for what they did.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub origin: Option<TranscriptEntryOrigin>,
+    /// The pictures the person attached as files, by the reference lines of
+    /// their message's words ([`prompt_attachments`]); read by the sides that
+    /// answer a phone ([`hub`]), never sent to a view.
+    #[serde(skip)]
+    pub attached_files: Vec<TranscriptFileReference>,
 }
 
 /// What an entry is that neither the person nor the agent said.
@@ -141,6 +148,7 @@ impl ProviderTranscriptEntry {
             text,
             attachments,
             origin,
+            attached_files: Vec::new(),
         }
     }
 
@@ -181,6 +189,7 @@ impl ProviderTranscriptEntry {
             role: ConversationTurnRole::Agent,
             text,
             attachments: Vec::new(),
+            attached_files: Vec::new(),
             origin: Some(TranscriptEntryOrigin::ConversationSummary {
                 recorded_at,
                 trigger,
@@ -973,12 +982,17 @@ fn read_window(
                 }
             }
             if !taken && !text.trim().is_empty() {
-                let attachments = if role == ConversationTurnRole::User {
-                    images::attachments(provider, &value, record_offset)
+                let (attachments, attached_files) = if role == ConversationTurnRole::User {
+                    (
+                        images::attachments(provider, &value, record_offset),
+                        images::attached_files(&text, record_offset),
+                    )
                 } else {
-                    Vec::new()
+                    (Vec::new(), Vec::new())
                 };
-                entry = Some(ProviderTranscriptEntry::new(role, text, attachments));
+                let mut made = ProviderTranscriptEntry::new(role, text, attachments);
+                made.attached_files = attached_files;
+                entry = Some(made);
             }
         } else {
             entry = compactions.entry(provider, &value);

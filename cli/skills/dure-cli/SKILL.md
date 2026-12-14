@@ -16,7 +16,8 @@ driving and waiting on a session. Parse `--json` — `dure.sessions/v1`,
 
 - **Agent name** (`worker`, or `project/worker` when ambiguous) — `read`,
   `send`, `send-keys`, `wait`, `logs`, `enter`, `stop`. Resolved through the client
-  registry, so only for an agent a client has seen. A name agents in several
+  registry, so only for an agent a client has seen; `send` also finds a Run's
+  name on its backend when no client lists it. A name agents in several
   projects share selects your own project's agent (not for `stop`); a name
   that still matches several is refused with exit 1 and nothing is sent.
 - **Agent id** (`agent-…`) — every command that takes an Agent name also takes
@@ -316,7 +317,8 @@ restart for continues that operation. Then use `open` to place the recovered
 Run. On an SSH backend, wake, restart and Chat recover run from the client; a
 native rehost runs on the backend's host.
 For headless input/output, use the Session/workspace pair from `show` with
-`read`, local `send`, and `send-keys`; an Agent name requires client registration. Direct Session
+`read`, local `send`, and `send-keys`; an Agent name requires client registration, except
+that `send` also finds it in the backend's Run records. Direct Session
 input verifies the current Host generation without requiring an app registry.
 It does not support `--backend`, `--window-label`, or broker idempotency keys.
 For a lookup failure, check the selected channel with `dure diagnostics --json`.
@@ -364,10 +366,11 @@ agent such as Codex draws nothing while its pane is very short, so a blank read
 is not proof that it is idle.
 
 A `send` receipt proves bytes reached the PTY, not that the provider accepted
-them; a chat receipt (sent, steered or queued) is the conversation's own. A Chat
+them; a chat receipt (sent, steered or queued) is the conversation's own. An
 agent the app does not list, such as one on a backend without the app, takes
-`dure send AGENT_ID` (or its chat runtime's Session) through its conversation,
-never through a terminal. `--no-enter` differs by surface: structured chat leaves an unsubmitted
+`dure send NAME` or `dure send AGENT_ID` from its backend's records: a terminal
+agent in the Session it runs in now, a Chat agent (also by its chat runtime's
+Session) through its conversation, never through a terminal. `--no-enter` differs by surface: structured chat leaves an unsubmitted
 draft for a human to Send, while a native PTY agent gets the bytes at once — so
 there a following `read` should change, and an unchanged screen means the send
 did not land. `send-keys` needs a local managed terminal, not SSH or chat.
@@ -471,7 +474,9 @@ deadline, 130 interrupted; the last two stop only you.
 `--children all|any` waits for the Runs started from this agent's terminal
 (`dure run` records the caller as their parent) until every child, or the first,
 finished a turn and is idle, needs input or approval, exited, or failed to
-launch. Name another parent with `dure wait --children all <agent>` or
+launch. A settled child stays settled, so `--children next --after CURSOR`,
+with `observation.cursor` from the last result, waits for the next child to
+settle anew instead. Name another parent with `dure wait --children all <agent>` or
 `<session> --workspace ID`. The `dure` skill covers the states and exit codes.
 The parent does not have to wait: each finished turn, request for input or
 approval, error, exit or stop of a child also arrives in its inbox as one short
@@ -500,6 +505,9 @@ When the target's wake is held, the JSON adds `diagnostic` with the same note
 the text output prints; the message stays in the inbox, so do not resend.
 A refusal naming `session_dispatch_unassigned` means the target is live but has
 not opened its durable inbox yet; nothing was sent, so reach it without `--track`.
+A Chat agent found by Run name or Agent ID has no inbox either: `--track` and
+`--replaces` refuse it. A plain send's receipt says sent, steered or queued; read
+the reply with `dure transcript AGENT_ID`.
 A send whose backend stored the message but answered too late, or not at all, is
 read back once and reported accepted. A send the backend refused without storing
 the message fails with `message_submission_refused` and its refusal code, keeps no

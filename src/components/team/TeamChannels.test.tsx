@@ -7,6 +7,7 @@ import { TeamChannelsProvider } from "@/components/team/TeamChannelsContext";
 import { TeamChannelsMain } from "@/components/team/TeamChannelsMain";
 import { TeamChannelsPane } from "@/components/team/TeamChannelsPane";
 import { TeamComposer } from "@/components/team/TeamComposer";
+import { useComposerDrafts } from "@/lib/team/composerDrafts";
 import { TeamMessageContent } from "@/components/team/TeamMessageContent";
 import { TeamMessageRow } from "@/components/team/TeamMessageRow";
 import { t } from "@/lib/i18n";
@@ -56,6 +57,7 @@ vi.mock("@/lib/workspace/window/currentWindowFocus", () => ({
 afterEach(() => {
 	cleanup();
 	vi.clearAllMocks();
+	useComposerDrafts.setState(useComposerDrafts.getInitialState(), true);
 });
 
 const MINA: TeamPrincipal = { kind: "person", id: "mina", name: "Mina", handle: "mina" };
@@ -139,6 +141,7 @@ function actions(): TeamChannelsActions {
 		resetMemory: vi.fn(async () => TAKEN),
 		tryAgain: vi.fn(async () => TAKEN),
 		tryAllAgain: vi.fn(async () => TAKEN),
+		closeRefused: vi.fn(),
 		showMoreMembers: vi.fn(async () => TAKEN),
 		writeAnyway: vi.fn(),
 		takeDown: vi.fn(async () => TAKEN),
@@ -307,6 +310,28 @@ describe("TeamComposer", () => {
 			fireEvent.click(screen.getByRole("button", { name: t("team.unsent.tryAllAgain") }));
 		});
 		expect(given.tryAllAgain).toHaveBeenCalledWith("o");
+		expect(screen.queryByRole("status")).toBeNull();
+	});
+
+	it("after a try of them all says only what is true of this draft, which was never kept", async () => {
+		for (const [left, says] of [[256, true], [12, false]] as const) {
+			const given = actions();
+			given.post = vi.fn(async () => ({ taken: false as const, notice: { reason: "too_many_unsent", count: 256 } }));
+			given.tryAllAgain = vi.fn(async () => ({ taken: false as const, notice: { reason: "not_sent", count: left } }));
+			withSource(<TeamComposer conversation={C} granted={ALL} placeholder="Message #design" />, given);
+			const input = screen.getByRole("textbox", { name: "Message #design" }) as HTMLTextAreaElement;
+			fireEvent.change(input, { target: { value: "one more" } });
+			await act(async () => {
+				fireEvent.keyDown(input, { key: "Enter" });
+			});
+			await act(async () => {
+				fireEvent.click(screen.getByRole("button", { name: t("team.unsent.tryAllAgain") }));
+			});
+			expect(screen.queryByText(t("team.notice.notSent"))).toBeNull();
+			expect(!!screen.queryByText(t("team.notice.tooManyUnsent", { count: 256 })), String(left)).toBe(says);
+			expect(input.value).toBe("one more");
+			cleanup();
+		}
 	});
 
 	it("says the conversation is read-only when writing is not granted", () => {
@@ -948,6 +973,7 @@ describe("the Channels view", () => {
 		const { rerender } = render(shown());
 		const typed = composer();
 		if (!typed) throw new Error("no composer");
+		act(() => typed.focus());
 		fireEvent.change(typed, { target: { value: "half a thought" } });
 		expect(screen.getByRole("button", { name: t("team.unsent.tryAgain") })).toBeTruthy();
 
@@ -958,7 +984,11 @@ describe("the Channels view", () => {
 		expect(screen.queryByRole("button", { name: t("team.unsent.tryAgain") })).toBeNull();
 
 		rerender(shown());
-		expect((composer() as HTMLTextAreaElement).value).toBe("half a thought");
+		const back = composer() as HTMLTextAreaElement;
+		expect(back.value).toBe("half a thought");
+		// Another field now: the person goes on where the words end.
+		act(() => back.focus());
+		expect(back.selectionStart).toBe("half a thought".length);
 	});
 
 	it("sends no answer and no edit from a closed conversation, and keeps the edit", () => {
@@ -1075,6 +1105,19 @@ describe("the Channels view", () => {
 		withHostShowing({ organization: { membershipConflict: true, leftOut: true } });
 		expect(said()).toEqual([t("team.host.members"), t("team.host.leftOut")]);
 		expect(composer()).toBeTruthy();
+	});
+
+	it("says what a host restored from an earlier copy is missing in place of the line that it has other members", () => {
+		withHostShowing({
+			organization: {
+				membershipConflict: true,
+				restored: { lost: [{ kind: "leave", person: { principal: "prn-bo", handle: "bo" } }] },
+			},
+		});
+		// Only its heading is a live region; the rest is read where it is.
+		expect(said()).toEqual([t("team.restore.heading")]);
+		expect(screen.getByRole("button", { name: t("team.restore.changes.one") })).toBeTruthy();
+		expect(screen.queryByText(t("team.host.members"))).toBeNull();
 	});
 
 	it("asks an owner to check, not to ask an owner", () => {

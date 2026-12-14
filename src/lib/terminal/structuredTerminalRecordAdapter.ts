@@ -2,6 +2,7 @@ import { parseAgentProgress } from "@/lib/agents/agentProgress";
 import { parseAgentApprovalRequest } from "@/lib/agents/approvalRequest";
 import { parseHeldDraft, parseHeldPrompts } from "@/lib/agents/heldPrompts";
 import { parseInputReason } from "@/lib/agents/inputReason";
+import { parseAgentQuestionRequest } from "@/lib/agents/questionRequest";
 import { parseStartupGate } from "@/lib/agents/startupGate";
 import { parseProgramStatus } from "@/lib/agents/programStatus";
 import { PROVIDER_IDS } from "@/lib/agents/providers";
@@ -530,11 +531,17 @@ function validateAgentRuntimeState(value: unknown): HmuxAgentRuntimeState {
 		value.attention === "approval_required"
 			? parseAgentApprovalRequest(value.approvalRequest)
 			: undefined;
+	const startupGate = parseStartupGate(value);
+	const questionRequest =
+		value.lifecycle === "running" &&
+		value.attention === "input_required" &&
+		!startupGate
+			? parseAgentQuestionRequest(value.questionRequest)
+			: undefined;
 	const heldPrompts =
 		value.lifecycle === "running"
 			? parseHeldPrompts(value.heldPrompts)
 			: undefined;
-	const startupGate = parseStartupGate(value);
 	const inputReason = parseInputReason(value, heldPrompts);
 	return {
 		terminalEpoch: value.terminalEpoch,
@@ -561,6 +568,7 @@ function validateAgentRuntimeState(value: unknown): HmuxAgentRuntimeState {
 				}
 			: {}),
 		...(approvalRequest ? { approvalRequest } : {}),
+		...(questionRequest ? { questionRequest } : {}),
 		...(heldPrompts ? { heldPrompts } : {}),
 		...(startupGate ? { startupGate } : {}),
 		...(inputReason ? { inputReason } : {}),

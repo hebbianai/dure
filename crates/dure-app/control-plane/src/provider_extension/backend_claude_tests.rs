@@ -1,0 +1,259 @@
+use super::backend_claude::publish_at;
+use super::*;
+use crate::fixture_executable::write_fixture_executable;
+use std::os::unix::fs::PermissionsExt;
+use std::process::Command;
+
+use BackendClaudeIntegration::{AppPublished, Published, Unavailable};
+use ProviderRuntimeIntegrationRequirement as Requirement;
+
+const CHANNEL: &str = "dev-backend-claude-fixture";
+
+fn claude() -> ProviderIdV1 {
+    ProviderIdV1::new("claude").unwrap()
+}
+
+fn owner_directory(path: &Path) -> PathBuf {
+    fs::create_dir_all(path).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+    path.to_path_buf()
+}
+
+/// A backend installation: a companion that prints the subcommand it ran and
+/// the broker its hook named, and an Hmux runtime.
+fn installation(root: &Path, version: &str) -> (PathBuf, PathBuf) {
+    let bin = root.join("versions").join(version).join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let control_plane = bin.join("dure-control-plane");
+    write_fixture_executable(
+        &control_plane,
+        b"#!/bin/sh\n/usr/bin/printf '%s %s' \"$1\" \"$DURE_HMUX_RUNTIME_EXECUTABLE\"\n",
+    );
+    let hmux_runtime = bin.join("hmux-runtime");
+    write_fixture_executable(&hmux_runtime, b"#!/bin/sh\nexit 0\n");
+    (control_plane, hmux_runtime)
+}
+
+/// What Claude's hook does when Claude runs it, without a `PATH`. A shell
+/// reads it rather than the kernel executing it: this process wrote it, and
+/// a parallel test's fork can still hold that descriptor (`ETXTBSY`, see
+/// `fixture_executable`).
+fn run_hook(control_dir: &Path) -> String {
+    let output = Command::new("/bin/sh")
+        .arg(control_dir.join("managed-claude-backend-hook.sh"))
+        .env_clear()
+        .env("PATH", "")
+        .args(["claude", "--managed-direct", "--terminal-events"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    String::from_utf8(output.stdout).unwrap()
+}
+
+fn mode(path: &Path) -> u32 {
+    fs::metadata(path).unwrap().permissions().mode() & 0o777
+}
+
+/// An app's publication: its own settings file, and a document that lists
+/// the given providers.
+fn app_publication(control_dir: &Path, providers: &[&str]) -> Vec<u8> {
+    let settings = control_dir.join("managed-claude-settings.json");
+    fs::write(&settings, b"{}\n").unwrap();
+    fs::set_permissions(&settings, fs::Permissions::from_mode(0o600)).unwrap();
+    let document = ProviderRuntimeIntegrationsV1 {
+        schema_version: dure_app::PROVIDER_RUNTIME_INTEGRATIONS_SCHEMA_VERSION_V1,
+        channel: "stable".into(),
+        integrations: providers
+            .iter()
+            .map(|provider| {
+                (
+                    ProviderIdV1::new(*provider).unwrap(),
+                    ProviderRuntimeIntegrationV1::SettingsFile {
+                        path: settings.to_string_lossy().into_owned(),
+                    },
+                )
+            })
+            .collect(),
+    };
+    let contents = serde_json::to_vec(&document).unwrap();
+    let path = control_dir.join(PROVIDER_RUNTIME_INTEGRATIONS_FILE_V1);
+    fs::write(&path, &contents).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    contents
+}
+
+#[test]
+fn a_host_without_an_app_gets_claudes_integration_from_its_backend() {
+    let root = tempfile::tempdir().unwrap();
+    let home = owner_directory(&root.path().join("home"));
+    let source = ChannelProviderRuntimeIntegrationSource::at("stable", home.clone());
+    assert_eq!(source.inspect(&claude()), Err(Requirement::DocumentMissing));
+    let (control_plane, hmux_runtime) = installation(root.path(), "1.0.0");
+
+    assert_eq!(
+        publish_at(&source, &control_plane, &hmux_runtime).unwrap(),
+        Published
+    );
+    // A native Claude launch finds it now; other providers still need an app.
+    let ProviderRuntimeIntegrationV1::SettingsFile { path } = source.inspect(&claude()).unwrap()
+    else {
+        panic!("Claude's integration is a settings file");
+    };
+    let hook = home.join("managed-claude-backend-hook.sh");
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&fs::read(&path).unwrap()).unwrap(),
+        dure_app::claude_managed_hook_settings_v1(hook.to_str().unwrap())
+    );
+    assert_eq!(
+        source.inspect(&ProviderIdV1::new("codex").unwrap()),
+        Err(Requirement::Provider)
+    );
+    // The hook hands each event to this backend's companion and broker.
+    assert_eq!(
+        run_hook(&home),
+        format!("managed-claude-hook {}", hmux_runtime.display())
+    );
+    assert_eq!(mode(&hook), 0o700);
+    assert_eq!(mode(Path::new(&path)), 0o600);
+    assert_eq!(
+        mode(&home.join(PROVIDER_RUNTIME_INTEGRATIONS_FILE_V1)),
+        0o600
+    );
+}
+
+#[test]
+fn each_start_names_the_backend_that_runs_now_and_keeps_the_document() {
+    let root = tempfile::tempdir().unwrap();
+    let home = owner_directory(&root.path().join("home"));
+    let source = ChannelProviderRuntimeIntegrationSource::at("stable", home.clone());
+    let (control_plane, hmux_runtime) = installation(root.path(), "1.0.0");
+    publish_at(&source, &control_plane, &hmux_runtime).unwrap();
+    let document = fs::read(home.join(PROVIDER_RUNTIME_INTEGRATIONS_FILE_V1)).unwrap();
+
+    let (updated, updated_runtime) = installation(root.path(), "1.1.0");
+    assert_eq!(
+        publish_at(&source, &updated, &updated_runtime).unwrap(),
+        Published
+    );
+    assert_eq!(
+        run_hook(&home),
+        format!("managed-claude-hook {}", updated_runtime.display())
+    );
+    assert_eq!(
+        fs::read(home.join(PROVIDER_RUNTIME_INTEGRATIONS_FILE_V1)).unwrap(),
+        document
+    );
+}
+
+#[test]
+fn the_backends_own_document_from_a_moved_home_is_rewritten_for_this_one() {
+    let root = tempfile::tempdir().unwrap();
+    let before = owner_directory(&root.path().join("before"));
+    let (control_plane, hmux_runtime) = installation(root.path(), "1.0.0");
+    let source = ChannelProviderRuntimeIntegrationSource::at("stable", before.clone());
+    publish_at(&source, &control_plane, &hmux_runtime).unwrap();
+    let home = root.path().join("home");
+    fs::rename(&before, &home).unwrap();
+    let source = ChannelProviderRuntimeIntegrationSource::at("stable", home.clone());
+    // Its settings path names the old place, which is gone.
+    assert_eq!(source.inspect(&claude()), Err(Requirement::Reference));
+
+    assert_eq!(
+        publish_at(&source, &control_plane, &hmux_runtime).unwrap(),
+        Published
+    );
+    assert_eq!(
+        source.inspect(&claude()),
+        Ok(ProviderRuntimeIntegrationV1::SettingsFile {
+            path: home
+                .join("managed-claude-backend-settings.json")
+                .to_string_lossy()
+                .into_owned(),
+        })
+    );
+    assert_eq!(
+        run_hook(&home),
+        format!("managed-claude-hook {}", hmux_runtime.display())
+    );
+}
+
+#[test]
+fn an_apps_publication_is_left_as_it_is() {
+    for providers in [&["claude", "codex"][..], &["codex"][..]] {
+        let root = tempfile::tempdir().unwrap();
+        let home = owner_directory(&root.path().join("home"));
+        let published = app_publication(&home, providers);
+        let source = ChannelProviderRuntimeIntegrationSource::at("stable", home.clone());
+        let (control_plane, hmux_runtime) = installation(root.path(), "1.0.0");
+
+        // Even one without Claude's: the app owns the whole document.
+        assert_eq!(
+            publish_at(&source, &control_plane, &hmux_runtime).unwrap(),
+            AppPublished
+        );
+        assert_eq!(
+            fs::read(home.join(PROVIDER_RUNTIME_INTEGRATIONS_FILE_V1)).unwrap(),
+            published
+        );
+        assert!(!home.join("managed-claude-backend-hook.sh").exists());
+        assert!(!home.join("managed-claude-backend-settings.json").exists());
+    }
+}
+
+#[test]
+fn a_channel_no_app_ran_for_gets_an_owner_only_directory() {
+    let root = tempfile::tempdir().unwrap();
+    let home = owner_directory(&root.path().join("home"));
+    let control_dir = home.join("channels").join(CHANNEL);
+    let source = ChannelProviderRuntimeIntegrationSource::at(CHANNEL, control_dir.clone());
+    let (control_plane, hmux_runtime) = installation(root.path(), "1.0.0");
+
+    assert_eq!(
+        publish_at(&source, &control_plane, &hmux_runtime).unwrap(),
+        Published
+    );
+    assert_eq!(mode(&control_dir), 0o700);
+    assert!(source.inspect(&claude()).is_ok());
+    let document: ProviderRuntimeIntegrationsV1 = serde_json::from_slice(
+        &fs::read(control_dir.join(PROVIDER_RUNTIME_INTEGRATIONS_FILE_V1)).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(document.channel, CHANNEL);
+}
+
+#[test]
+fn a_document_or_directory_that_fails_its_check_is_left_for_doctor_to_name() {
+    let root = tempfile::tempdir().unwrap();
+    let home = owner_directory(&root.path().join("home"));
+    let document = home.join(PROVIDER_RUNTIME_INTEGRATIONS_FILE_V1);
+    fs::write(&document, b"not a document").unwrap();
+    fs::set_permissions(&document, fs::Permissions::from_mode(0o600)).unwrap();
+    let source = ChannelProviderRuntimeIntegrationSource::at("stable", home.clone());
+    let (control_plane, hmux_runtime) = installation(root.path(), "1.0.0");
+    assert_eq!(
+        publish_at(&source, &control_plane, &hmux_runtime).unwrap(),
+        Unavailable(Requirement::DocumentInvalid)
+    );
+    assert_eq!(fs::read(&document).unwrap(), b"not a document");
+    assert!(!home.join("managed-claude-backend-hook.sh").exists());
+
+    let shared = root.path().join("shared");
+    fs::create_dir(&shared).unwrap();
+    fs::set_permissions(&shared, fs::Permissions::from_mode(0o755)).unwrap();
+    let source = ChannelProviderRuntimeIntegrationSource::at("stable", shared.clone());
+    assert_eq!(
+        publish_at(&source, &control_plane, &hmux_runtime).unwrap(),
+        Unavailable(Requirement::Directory)
+    );
+    assert_eq!(fs::read_dir(&shared).unwrap().count(), 0);
+}
+
+#[test]
+fn a_document_an_app_wrote_meanwhile_is_not_replaced() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join(PROVIDER_RUNTIME_INTEGRATIONS_FILE_V1);
+    assert!(crate::private_record::create_bytes(&path, b"backend\n").unwrap());
+    assert!(!crate::private_record::create_bytes(&path, b"later\n").unwrap());
+    assert_eq!(fs::read(&path).unwrap(), b"backend\n");
+    assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
+}

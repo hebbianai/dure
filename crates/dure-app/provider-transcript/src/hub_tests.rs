@@ -15,21 +15,24 @@ fn png() -> TranscriptImage {
 
 #[test]
 fn an_entry_carries_its_words_as_written_and_its_images_by_reference() {
-    let entry = conversation_entry(ProviderTranscriptEntry::new(
-        ConversationTurnRole::User,
-        "[Image #2] [Image #9] Run the tests".into(),
-        vec![ProviderTranscriptAttachment::Image(
-            TranscriptImageReference {
-                record: 512,
-                index: 0,
-                media_type: "image/png".into(),
-                byte_size: 40_960,
-                width: Some(1_280),
-                height: Some(720),
-                paste_id: Some(2),
-            },
-        )],
-    ))
+    let entry = conversation_entry(
+        ProviderTranscriptEntry::new(
+            ConversationTurnRole::User,
+            "[Image #2] [Image #9] Run the tests".into(),
+            vec![ProviderTranscriptAttachment::Image(
+                TranscriptImageReference {
+                    record: 512,
+                    index: 0,
+                    media_type: "image/png".into(),
+                    byte_size: 40_960,
+                    width: Some(1_280),
+                    height: Some(720),
+                    paste_id: Some(2),
+                },
+            )],
+        ),
+        None,
+    )
     .expect("the person's message");
     assert_eq!(entry.role, ConversationRole::User);
     // The phone decides which tokens stand for an image it shows; an
@@ -49,11 +52,10 @@ fn an_entry_carries_its_words_as_written_and_its_images_by_reference() {
         }]
     );
 
-    let reply = conversation_entry(ProviderTranscriptEntry::new(
-        ConversationTurnRole::Agent,
-        "All green.".into(),
-        Vec::new(),
-    ))
+    let reply = conversation_entry(
+        ProviderTranscriptEntry::new(ConversationTurnRole::Agent, "All green.".into(), Vec::new()),
+        None,
+    )
     .expect("the agent's reply");
     assert_eq!(reply.role, ConversationRole::Agent);
     assert!(reply.images.is_empty());
@@ -63,13 +65,81 @@ fn an_entry_carries_its_words_as_written_and_its_images_by_reference() {
         None,
         Some(CompactionTrigger::Manual),
     );
-    assert_eq!(conversation_entry(summary.clone()), None);
+    assert_eq!(conversation_entry(summary.clone(), None), None);
     assert!(take_command(&mut summary, "/compact"));
-    let typed = conversation_entry(summary).expect("the person's command");
+    let typed = conversation_entry(summary, None).expect("the person's command");
     assert_eq!(
         (typed.role, typed.text.as_str()),
         (ConversationRole::User, "/compact")
     );
+}
+
+/// A message's words with one reference line per attached file.
+fn attached(words: &str, paths: &[&str]) -> ProviderTranscriptEntry {
+    let text = crate::prompt_attachments::prompt_with_attachments(words, paths);
+    let mut entry =
+        ProviderTranscriptEntry::new(ConversationTurnRole::User, text.clone(), Vec::new());
+    entry.attached_files = crate::images::attached_files(&text, 4_096);
+    entry
+}
+
+#[test]
+fn names_the_pictures_attached_as_files_only_inside_the_folder_it_is_given() {
+    let root = Path::new("/home/a/.dure/chat-attachments");
+    let entry = attached(
+        "Look",
+        &[
+            "/home/a/.dure/chat-attachments/phone-1/0-image.jpg",
+            "/home/a/.dure/chat-attachments/phone-1/notes.txt",
+            "/home/a/elsewhere/shot.png",
+            "/home/a/.dure/chat-attachments/../secret.png",
+            "/home/a/.dure/chat-attachments/native-2/Screen Shot.PNG",
+        ],
+    );
+    let named = conversation_entry(entry.clone(), Some(root)).expect("the person's message");
+    // Each by its line's place: a file that is no picture keeps its place.
+    assert_eq!(
+        named.attachments,
+        [
+            ConversationAttachment {
+                record: 4_096,
+                index: 0
+            },
+            ConversationAttachment {
+                record: 4_096,
+                index: 4
+            },
+        ]
+    );
+    // A side that does not answer for them names none.
+    assert!(
+        conversation_entry(entry, None)
+            .expect("the message")
+            .attachments
+            .is_empty()
+    );
+}
+
+#[test]
+fn finds_an_attached_picture_below_the_folder_by_its_line() {
+    let root = Path::new("/home/a/.dure/chat-attachments");
+    let words = crate::prompt_attachments::prompt_with_attachments(
+        "Look",
+        &[
+            "/home/a/.dure/chat-attachments/phone-1/0-image.jpg",
+            "/home/a/elsewhere/shot.png",
+            "/home/a/.dure/chat-attachments/phone-1/notes.txt",
+        ],
+    );
+    assert_eq!(
+        attached_picture(&words, 0, root),
+        Some(PathBuf::from("phone-1/0-image.jpg"))
+    );
+    // Outside the folder, not a picture, past the lines: nothing to open.
+    for index in [1, 2, 3] {
+        assert_eq!(attached_picture(&words, index, root), None, "{index}");
+    }
+    assert_eq!(attached_picture("Look", 0, root), None);
 }
 
 /// A message's images are read within what one image answer carries, so an
@@ -106,7 +176,7 @@ fn a_records_images_are_read_only_from_the_conversation_the_answer_named() {
     .expect("the record's images");
     assert_eq!(read, [None, Some(png())]);
 
-    let moved = record_images(
+    let moved = record_images::<Vec<Option<TranscriptImage>>>(
         Some(("claude", "conversation-1")),
         "conversation-0",
         |_, _| panic!("another conversation's transcript must not be read"),
@@ -114,13 +184,13 @@ fn a_records_images_are_read_only_from_the_conversation_the_answer_named() {
     .expect_err("refused");
     assert_eq!(moved.code, Some(ConversationRefusal::IdentityChanged));
 
-    let unknown = record_images(None, "conversation-1", |_, _| {
+    let unknown = record_images::<Vec<Option<TranscriptImage>>>(None, "conversation-1", |_, _| {
         panic!("no conversation is known to read")
     })
     .expect_err("refused");
     assert_eq!(unknown.code, Some(ConversationRefusal::ConversationUnknown));
 
-    let unreadable = record_images(
+    let unreadable = record_images::<Vec<Option<TranscriptImage>>>(
         Some(("claude", "conversation-1")),
         "conversation-1",
         |_, _| Err("no provider transcript record starts there".into()),
