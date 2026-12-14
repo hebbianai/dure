@@ -9,6 +9,8 @@ import {
   startBackendCompatibilityWatch,
   useBackendCompatibilityStore,
 } from "@/lib/platform/backendCompatibilityStore";
+import type { ObservedBackend } from "@/lib/platform/backendReleaseWatch";
+import { testDureBackendProfile } from "@/test/dureBackendRouteFixtures";
 
 function compat(mode: string, backendBuild: string | null, packageVersion?: string) {
   return {
@@ -32,7 +34,11 @@ function compat(mode: string, backendBuild: string | null, packageVersion?: stri
 beforeEach(() => {
   vi.useFakeTimers();
   resetFrameBudgetSchedulerForTest();
-  useBackendCompatibilityStore.setState({ compatibility: null, olderBackends: [] });
+  useBackendCompatibilityStore.setState({
+    compatibility: null,
+    backends: [],
+    localBackend: null,
+  });
 });
 
 afterEach(() => {
@@ -77,22 +83,50 @@ describe("backend compatibility watch", () => {
     expect(vi.mocked(appCompatibility).mock.calls.length).toBe(calls);
   });
 
-  it("publishes the configured backends that run an older release than the app", async () => {
+  it("publishes how each configured backend stands against the app's release", async () => {
     vi.mocked(appCompatibility).mockResolvedValue(
-      compat("current", "0.2.86+front", "0.2.86") as never,
+      compat("current", "0.2.100+front", "0.2.100") as never,
     );
-    const older = [{ profileId: "build-vm", version: "0.2.63", appVersion: "0.2.86" }];
-    const olderBackendReleases = vi.fn(async () => older);
-    const stop = startBackendCompatibilityWatch(60_000, olderBackendReleases);
+    const remote = { host: "build.example.test", port: 22, user: "dure" };
+    const local: ObservedBackend = {
+      profile: testDureBackendProfile("local", "local"),
+      remote: null,
+      observation: { state: "reported", version: "0.2.99" },
+    };
+    const observeBackends = vi.fn(async (): Promise<readonly ObservedBackend[]> => [
+      local,
+      {
+        profile: testDureBackendProfile("build-vm", "ssh"),
+        remote,
+        observation: { state: "reported", version: "0.2.96" } as const,
+      },
+    ]);
+    const stop = startBackendCompatibilityWatch(60_000, observeBackends);
     await vi.advanceTimersByTimeAsync(0);
 
-    expect(olderBackendReleases).toHaveBeenCalledWith("0.2.86");
-    expect(useBackendCompatibilityStore.getState().olderBackends).toEqual(older);
+    // Settings lists the SSH backends; this computer's own is kept apart.
+    expect(useBackendCompatibilityStore.getState().backends).toEqual([
+      { profileId: "build-vm", remote, kind: "behind", version: "0.2.96" },
+    ]);
+    expect(useBackendCompatibilityStore.getState().localBackend).toEqual({
+      profileId: "local",
+      remote: null,
+      kind: "behind",
+      version: "0.2.99",
+    });
 
-    // The backend was updated; the next pass clears the notice.
-    olderBackendReleases.mockResolvedValue([]);
+    // The backend was updated; the next pass reads it as current.
+    observeBackends.mockResolvedValue([
+      {
+        profile: testDureBackendProfile("build-vm", "ssh"),
+        remote,
+        observation: { state: "reported", version: "0.2.100" } as const,
+      },
+    ]);
     await vi.advanceTimersByTimeAsync(60_000 + 300);
-    expect(useBackendCompatibilityStore.getState().olderBackends).toEqual([]);
+    expect(useBackendCompatibilityStore.getState().backends).toMatchObject([
+      { profileId: "build-vm", kind: "current" },
+    ]);
     stop();
   });
 

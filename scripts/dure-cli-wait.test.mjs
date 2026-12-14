@@ -6,7 +6,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import { collectWait, parseWaitArguments, runWaitCommand } from "../cli/lib/wait-command.mjs";
 import { projectSession } from "../cli/lib/session-runtime-projection.mjs";
 import { collectSessionQuery } from "../cli/lib/session-query.mjs";
-import { collectAgentSpawnQuery } from "../cli/lib/agent-spawn-query.mjs";
+import { AGENT_SPAWN_CONVERSATION_OBSERVATION_CAPABILITY, collectAgentSpawnQuery } from "../cli/lib/agent-spawn-query.mjs";
 import { readDelegatedWorkflow } from "../cli/lib/workflow-completion.mjs";
 import { receipt, succeededNativeReceipt } from "./fixtures/agent-spawn-receipts.mjs";
 import { hmuxSession, hostGeneration, installHmuxStub, installRemoteBackendFixture, writeRegistry } from "./lib/dure-session-test-fixture.mjs";
@@ -308,4 +308,42 @@ test("a prior Host completion cursor observes a fast response without reading te
     target: { sessionId: "session-1", workspaceId: "workspace-1", afterTurn: "0" },
     observation: { turnCompletedCount: "1", source: "provider_event" },
   });
+});
+
+test.each([["agent-a"], ["a"]])("the real CLI finds a chat-runtime Run %s on the default backend without the app", (selector) => {
+  const { root } = fixture();
+  fs.unlinkSync(path.join(root, "agents.json"));
+  const run = {
+    agentId: "agent-a", operationId: "spawn-a", name: "a", providerId: "claude", workspaceId: "workspace-a",
+    projectId: "dure", launchState: "succeeded", createdAtMs: 1, updatedAtMs: 1,
+  };
+  const conversation = {
+    state: "observed", interactionSessionId: "chat-a", timelineEpoch: "timeline-a",
+    activity: "working", attention: "none", quiescent: false, turnCompletedSequence: "3",
+  };
+  const remote = installRemoteBackendFixture(root, [], {
+    capabilities: ["agent_spawn.list", "agent_spawn.status", AGENT_SPAWN_CONVERSATION_OBSERVATION_CAPABILITY],
+    results: {
+      "agent_spawn.list": { schemaVersion: 1, runs: [run], nextCursor: null },
+      "agent_spawn.status": { schemaVersion: 1, receipt: { operationId: "spawn-a" }, conversation },
+    },
+  });
+  // No --backend and no DURE_BACKEND_PROFILE: the Run records come from the default backend.
+  const result = spawnSync(process.execPath, [cli, "wait", selector, "--timeout", "0", "--json"], {
+    encoding: "utf8", timeout: 10000,
+    env: {
+      PATH: `${remote.bin}${path.delimiter}${process.env.PATH}`, HOME: root, DURE_HOME: root,
+      DURE_APP_CHANNEL: "stable", HMUX_DISCOVERY_ROOT: path.join(root, "discovery"),
+      DURE_BACKEND_KNOWN_HOSTS_FILE: remote.knownHostsFile,
+      DURE_BACKEND_SSH_REFERENCE_PROFILE: "remote-build", DURE_SESSION_REQUEST_LOG: remote.requestLog,
+    },
+  });
+  expect(result.status, result.stdout + result.stderr).toBe(124);
+  expect(JSON.parse(result.stdout)).toMatchObject({
+    subject: "response", state: "unknown", backendId: "remote-build", error: { code: "wait_timeout" },
+    target: { agentId: "agent-a", operationId: "spawn-a", afterTurnSequence: "3" },
+    observation: { turnCompletedSequence: "3" },
+  });
+  const requests = fs.readFileSync(remote.requestLog, "utf8").trim().split("\n").map(JSON.parse);
+  expect(requests.map((request) => request.operation)).toEqual(["agent_spawn.list", "agent_spawn.status", "agent_spawn.status"]);
 });

@@ -148,6 +148,23 @@ an Admin:
    ```sh
    base64 -i ~/Downloads/Dure_Developer_ID.provisionprofile | gh secret set APPLE_PROVISIONING_PROFILE --env macos-release --repo hebbianai/dure
    ```
+4. **Check.** Before a release uses a new profile, and before
+   `DURE_RELEASE_ENTITLEMENTS` goes back on, run the release's check alone on
+   hosted Macs:
+
+   ```sh
+   gh workflow run macos-provisioning-check.yml --repo hebbianai/dure --ref main
+   ```
+
+   Approve its `macos-release` deployment once it asks, which is after its turn
+   for hosted Macs. [Its two jobs](../../.github/workflows/macos-provisioning-check.yml),
+   on macOS 15 and 26, run `scripts/check-macos-provisioning.mjs` as if the
+   variable were on, with the identity in a keychain each job makes and
+   removes. Both must pass, and they fail when the secret isn't set. When a
+   part of the profile can't be read, the check stops at the first such part
+   and names it, quoting what plutil or security said. Otherwise its refusal
+   lists every problem it finds. A release on the self-hosted runner still
+   runs the same check on that host before it builds.
 
 Make a new profile and replace the secret when the build says the profile has
 less than a year left, or when the Developer ID certificate is replaced: a
@@ -180,10 +197,10 @@ A release with the profile does this in its `build` job:
 **Going back.** To release without the entitlement again, for example after a
 launch problem shows up once published, set the repository variable
 `DURE_RELEASE_ENTITLEMENTS` to `off` (Settings → Secrets and variables →
-Actions → Variables) and dispatch a release. Delete the variable, or set it to
-`on`, to use the profile again. Any other value stops the build. An installed
-app that still starts updates to the unentitled build as usual. An app that
-can't start has to be replaced from the DMG by hand.
+Actions → Variables) and dispatch a release. Run the check above, then delete
+the variable, or set it to `on`, to use the profile again. Any other value
+stops the build. An installed app that still starts updates to the unentitled
+build as usual. An app that can't start has to be replaced from the DMG by hand.
 
 ## Reconcile versions after each release
 

@@ -4,18 +4,18 @@ import {
 	type BackendNotice,
 	backendNotices,
 } from "@/lib/platform/backendNotices";
-import { openExternalUrl } from "@/lib/platform/externalOpen";
+import { openSettingsPage } from "@/lib/settings/settingsBus";
 import { cn } from "@/lib/utils";
 
 /** 타이틀바의 백엔드 정합 칩 — 정상(current)일 땐 아무것도 그리지 않는다.
  *  skew를 조용히 겪으면 pane 이동·attach가 원인 불명으로 깨져 보인다는 것이
  *  2026-07-28 사건의 교훈: 상태를 보이게 하고 처방(재시작)을 tooltip에 싣는다.
- *  A configured backend on an older Dure release gets its own chip, which opens
- *  the update steps (#1136). */
+ *  An outdated SSH backend gets its own chip, which opens Settings → Backends
+ *  (#1751). */
 export function BackendNoticeChips() {
 	const compatibility = useBackendCompatibilityStore((s) => s.compatibility);
-	const olderBackends = useBackendCompatibilityStore((s) => s.olderBackends);
-	return backendNotices(compatibility, olderBackends).map((notice) => (
+	const backends = useBackendCompatibilityStore((s) => s.backends);
+	return backendNotices(compatibility, backends).map((notice) => (
 		<BackendNoticeChip key={notice.id} notice={notice} />
 	));
 }
@@ -67,7 +67,7 @@ function BackendNoticeChip({ notice }: { notice: BackendNotice }) {
 						"outline-none transition-colors focus-visible:ring-1 focus-visible:ring-ring",
 					)}
 					aria-label={description}
-					onClick={() => void openExternalUrl(action.href)}
+					onClick={() => openSettingsPage(action.settingsPage)}
 				>
 					{notice.label}
 				</button>

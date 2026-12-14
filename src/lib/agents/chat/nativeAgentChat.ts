@@ -4,7 +4,11 @@ import type {
 	AgentTimelinePageV1,
 	AgentTimelineRowV1,
 } from "@/lib/agents/chat/agentConversationContract";
-import { transcriptMessageImages } from "@/lib/agents/chat/messageImages";
+import {
+	transcriptEntryBody,
+	transcriptEntryPrompt,
+	transcriptEntryShownAtMs,
+} from "@/lib/agents/chat/transcriptEntryBody";
 import { isCanonicalDecimalString } from "@/lib/decimalString";
 import type {
 	ProviderConversationActivity,
@@ -14,7 +18,6 @@ import type {
 import { recordedConversationEpoch } from "@/lib/terminal/terminalBinding";
 import type { Agent } from "@/types";
 import {
-	type AgentTranscriptEntryV1,
 	agentTranscriptFromProvider,
 	nativeAgentTranscriptSource,
 	type ProviderConversationTranscriptV1,
@@ -320,13 +323,17 @@ function isCommand(text: string): boolean {
 }
 
 /** What the person said in `transcript`, oldest first, as it was recorded: not
- * what Dure wrote for itself (`origin`), such as an inbox wake. */
+ * what Dure or the provider wrote for itself (`origin`), such as an inbox
+ * wake. The command that had the provider summarize the conversation is held
+ * by that summary. */
 function userTexts(
 	transcript: ProviderConversationTranscriptV1,
 ): readonly string[] {
-	return transcript.entries
-		.filter((entry) => entry.role === "user" && entry.origin === undefined)
-		.map((entry) => entry.text);
+	return transcript.entries.flatMap(({ role, text, origin }) => {
+		if (origin?.kind === "conversation_summary")
+			return origin.command === undefined ? [] : [origin.command];
+		return role === "user" && origin === undefined ? [text] : [];
+	});
 }
 
 /** The prompts sent before any transcript loaded that this one ends with, in
@@ -553,32 +560,6 @@ function joinedTranscriptReads(
 	};
 }
 
-/** What one message of a provider transcript shows as: Dure's inbox wake is
- * its own kind of row, never the person's message. */
-function messageBody(
-	source: ProviderTranscriptSource,
-	entry: Extract<AgentTranscriptEntryV1, { kind: "message" }>,
-	readHere: boolean,
-): AgentTimelineRowV1["item"]["body"] {
-	if (entry.origin) {
-		return {
-			type: entry.origin.kind,
-			agentId: source.agentId,
-			reference: entry.origin.reference,
-			messages: entry.origin.messages,
-		};
-	}
-	const images = readHere
-		? transcriptMessageImages(source, entry.attachments)
-		: [];
-	return {
-		type: "message",
-		role: entry.role,
-		markdown: entry.text,
-		...(images.length > 0 ? { images } : {}),
-	};
-}
-
 function row(
 	sequence: number,
 	item: Omit<AgentTimelineRowV1["item"], "providerMessageId">,
@@ -608,9 +589,8 @@ function row(
  * person's message names the images its record holds
  * (`transcriptMessageImages`), which a row reads when it shows them; a page a
  * backend read names files on that backend, so its messages name none. While
- * the Agent works its open turn is the page's `activeTurn`. Provider
- * entries carry no timestamps, so durations stay unset rather than
- * invented.
+ * the Agent works its open turn is the page's `activeTurn`. Messages carry
+ * no timestamps, so durations stay unset rather than invented.
  *
  * `older` are the older pages loaded above the newest read (oldest first; see
  * `providerHistoryPages`). While older records remain, a view that can read
@@ -693,6 +673,11 @@ export function nativeAgentChatPage({
 			newestTurnStart = index + 1;
 		}
 	});
+	// A read can reach back only into the turn the agent works on: that turn
+	// is still the live one.
+	if (working && newestTurnStart === 0 && olderCursor !== undefined) {
+		openTurn("native-turn:0", 0);
+	}
 	let nextTool = 0;
 	const pushToolsThrough = (position: number) => {
 		for (; nextTool < tools.length; nextTool += 1) {
@@ -719,14 +704,16 @@ export function nativeAgentChatPage({
 	};
 	entries.forEach((entry, index) => {
 		pushToolsThrough(index);
-		if (entry.kind !== "message" || !entry.text.trim()) return;
+		if (entry.kind !== "message") return;
+		// What neither of them said shows even without its words.
+		if (!entry.text.trim() && !entry.origin) return;
 		if (entry.role === "user") openTurn(`native-turn:${index + 1}`, 0);
 		push({
 			itemId: `native-entry:${index + 1}`,
 			turnId,
-			clientMessageId: turnId,
-			body: messageBody(source, entry, readHere),
-			createdAtMs: 0,
+			clientMessageId: transcriptEntryPrompt(entry, turnId),
+			body: transcriptEntryBody(source, entry, readHere),
+			createdAtMs: transcriptEntryShownAtMs(entry),
 		});
 	});
 	pushToolsThrough(entries.length);

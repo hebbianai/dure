@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { collectAgentRuntimeCommand } from "./agent-runtime-command.mjs";
+import { scheduledUntold } from "./background-work-summary.mjs";
 import { collectManagedRehostNamed } from "./managed-rehost-named.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
 import { nativeTargetExited } from "./managed-rehost-source-host.mjs";
@@ -74,7 +75,7 @@ export async function collectRunAccountSwitch({
     ...(credentialGeneration ? ["--credential-generation", credentialGeneration] : []),
     "--expected-revision", String(sourceRevision), "--idempotency-key", requestId,
     "--backend", backend.profile.id, "--json"];
-  const prepared = { ...base, account, ...(accountLabel ? { accountLabel } : {}), ...firstAgent, ok: true, state: "preview", continuation: {
+  const prepared = { ...base, account, ...(accountLabel ? { accountLabel } : {}), ...firstAgent, target, ok: true, state: "preview", continuation: {
     requestId, start, retry: [...start],
     status: statusCommand(run.agentId, backend),
   } };
@@ -152,6 +153,9 @@ const SOURCE_PREVIEW = {
     "Background work the session started (shells, subagents or workflows) ends with the old process " +
     "and is not resumed, so let it finish before you apply.",
 };
+/** Only a Terminal session switches while it has something scheduled. */
+const SCHEDULED_PREVIEW = "Cron jobs and wakeups it scheduled do not hold the switch, " +
+  "and the resumed session is told to check them.";
 
 /** What to run next, by state. The switch is named again while nothing was
  * admitted; only its exact command repeats one whose outcome is unknown. */
@@ -164,13 +168,16 @@ const NEXT_STEPS = {
     "The switch may have happened. Only this exact retry is safe to repeat; do not switch by name again.",
   ],
   // The switch committed, and Hmux still holds the restart that followed it.
-  running: (report, reference) => runRecoverySteps(report.restart, reference),
+  running: (report, reference) => [...runRecoverySteps(report.restart, reference),
+    ...scheduledUntold(report.result?.receipt)],
   exited: (report, reference) => [
     ...(report.restart ? ["The provider exited as it started on the new account, and nothing is running now."] : []),
     `Resume: ${runCommandLine(reference, "resume", "--confirm-restart")}`,
+    ...scheduledUntold(report.result?.receipt),
   ],
   completed: (report) => report.restart
-    ? ["The provider exited as it started on the new account; restarted the same conversation."] : [],
+    ? ["The provider exited as it started on the new account; restarted the same conversation.",
+      ...scheduledUntold(report.result?.receipt)] : [],
   unchanged: (_report, reference) => [
     "This Agent already uses this account, so nothing was switched or restarted.",
     `If its provider has stopped: ${runCommandLine(reference, "resume", "--confirm-restart")}`,
@@ -185,6 +192,8 @@ export function formatRunAccountSwitch(report, reference) {
   return withAgentId([
     `${reference.name}: account ${account} (${report.state ?? "unavailable"})`,
     ...(report.state === "preview" && SOURCE_PREVIEW[report.source] ? [SOURCE_PREVIEW[report.source]] : []),
+    ...(report.state === "preview" && report.source === "running" &&
+      report.target === "terminal" ? [SCHEDULED_PREVIEW] : []),
     ...(report.state === "completed" && report.conversationId ? [`Conversation: ${report.conversationId}`] : []),
     ...(["preview", "completed"].includes(report.state) && report.accountAgentRan === false ? [firstAgentLine(reference)] : []),
     ...(report.error ? [`${refusalLabel(report.error)}: ` +

@@ -16,6 +16,7 @@ export function SshRefusalNotice({
 	refusal,
 	titled = false,
 	onRetry,
+	busy = false,
 	leaveDialog,
 	className,
 }: {
@@ -23,6 +24,7 @@ export function SshRefusalNotice({
 	/** Whether the sentence stands above it already, as a dialog's title. */
 	titled?: boolean;
 	onRetry?: () => void;
+	busy?: boolean;
 	leaveDialog?: () => void;
 	className?: string;
 }) {
@@ -67,7 +69,13 @@ export function SshRefusalNotice({
 									</Titled>
 								)}
 								{retry && (
-									<Button type="button" size="xs" variant="outline" onClick={retry}>
+									<Button
+										type="button"
+										size="xs"
+										variant="outline"
+										onClick={retry}
+										disabled={busy}
+									>
 										{t("common.retry")}
 									</Button>
 								)}
@@ -86,16 +94,19 @@ export function SshRefusalNotice({
 }
 
 /** A failure from a Host: the notice for a refused host key, `children` (the
- *  screen's own way to show `error`) for any other. */
+ *  screen's own way to show `error`) for any other. `busy` holds Try again
+ *  while the screen is already trying. */
 export function SshFailure({
 	error,
 	onRetry,
+	busy,
 	leaveDialog,
 	className,
 	children,
 }: {
 	error: string | null | undefined;
 	onRetry?: () => void;
+	busy?: boolean;
 	/** Closes what is in front of the Spaces, for a screen in a dialog. Without
 	 *  it, a dialog keeps what the person filled in and offers no terminal. */
 	leaveDialog?: () => void;
@@ -115,6 +126,7 @@ export function SshFailure({
 					onRetry();
 				})
 			}
+			busy={busy}
 			leaveDialog={leaveDialog}
 			className={className}
 		/>

@@ -85,6 +85,45 @@ describe("SidebarScrollArea", () => {
     }
   });
 
+  it("stops watching the scroll position when the list goes away mid-scroll", () => {
+    // The thumb follows a scroll with an animation frame loop that ends after
+    // 100ms of quiet. One left behind redraws the whole window 60 times a
+    // second until the app quits (#1599, patches/@radix-ui__react-scroll-area).
+    vi.useFakeTimers();
+    try {
+      const observers = new Set<() => void>();
+      vi.stubGlobal("ResizeObserver", class {
+        constructor(private callback: () => void) {}
+        observe() { observers.add(this.callback); }
+        unobserve() { observers.delete(this.callback); }
+        disconnect() { observers.delete(this.callback); }
+      });
+      const { container, unmount } = render(
+        <SidebarScrollArea type="always"><div>overflow</div></SidebarScrollArea>,
+      );
+      const viewport = container.querySelector<HTMLElement>("[data-slot='scroll-area-viewport']")!;
+      Object.defineProperties(viewport, {
+        offsetHeight: { value: 100 },
+        scrollHeight: { value: 300 },
+      });
+      act(() => {
+        for (const notify of observers) notify();
+        vi.advanceTimersByTime(50);
+      });
+      expect(container.querySelector("[data-slot='scroll-area-thumb']")).not.toBeNull();
+      act(() => { vi.advanceTimersByTime(1_000); });
+      expect(vi.getTimerCount()).toBe(0);
+
+      act(() => { fireEvent.scroll(viewport, { target: { scrollTop: 40 } }); });
+      expect(vi.getTimerCount()).toBeGreaterThan(0);
+      unmount();
+      vi.advanceTimersByTime(1_000);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("draws no lane until the user scrolls", () => {
     stubResizeObserver();
     const { container } = render(

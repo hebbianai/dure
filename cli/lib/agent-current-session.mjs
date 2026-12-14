@@ -1,4 +1,5 @@
 import { collectAgentRuntimeCommand } from "./agent-runtime-command.mjs";
+import { agentRuntimeTerminalSession } from "./contracts/agent-runtime.mjs";
 
 const AGENT_ID = /^agent-[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/u;
 const SUCCESSOR_LOOKUP_DEADLINE_MS = 10_000;
@@ -30,20 +31,15 @@ export async function currentAgentSessionSuccessor({
     deadlineMs,
     ...(requestBackend ? { requestBackend } : {}),
   });
-  if (!report.ok || report.result.state !== "stable") return null;
-  const authority = report.result.receipt?.authority;
-  const current = authority?.authority;
+  const current = report.ok ? agentRuntimeTerminalSession(report.result) : undefined;
   if (
-    authority?.interactionProfile !== "native_cli" ||
-    current?.binding?.agentId !== agent.id ||
-    typeof current.binding.sessionId !== "string" ||
-    typeof current.runtimeWorkspaceId !== "string" ||
-    (current.binding.sessionId === binding.sessionId &&
-      current.runtimeWorkspaceId === binding.workspaceId)
+    !current ||
+    report.result.receipt.agentId !== agent.id ||
+    (current.sessionId === binding.sessionId && current.workspaceId === binding.workspaceId)
   ) {
     return null;
   }
-  return { sessionId: current.binding.sessionId, workspaceId: current.runtimeWorkspaceId };
+  return current;
 }
 
 /** Read a registry Agent's screen. Only when its registered Session can no

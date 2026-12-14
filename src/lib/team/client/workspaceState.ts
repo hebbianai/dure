@@ -25,6 +25,8 @@ import type {
 	TeamListedConversation,
 	TeamMessage,
 	TeamPrincipal,
+	TeamNotice,
+	TeamRestored,
 } from "@/lib/team/teamModel";
 
 /** Messages read from one conversation's top level or one thread, by seq. */
@@ -39,7 +41,8 @@ export interface MessageWindow {
 	missing?: number;
 }
 
-type Listed = Omit<TeamListedConversation, "granted">;
+/** As the host lists it: its key is made where the view reads it. */
+type Listed = Omit<TeamListedConversation, "granted" | "key">;
 
 export interface WorkspaceState {
 	workspace: JoinedWorkspace;
@@ -66,11 +69,22 @@ export interface WorkspaceState {
 	/** The host shows another membership than this app followed: until the
 	 * log is read to its end without that. */
 	membershipConflict: boolean;
+	/** What this app tells of the host having gone back, as the last people
+	 * answer said it (D0 4.1 rule 4). */
+	restored?: TeamRestored;
+	/** `people` come from the log this app kept while the host is behind:
+	 * they may be out of date. */
+	peopleOutOfDate?: true;
+	/** A host that went back has what it lost again: what was told of it is
+	 * told no more. Until another notice comes. */
+	restoreEnded?: true;
 	/** The conversations the host tells of, or told of, as another place
 	 * than this app holds them as. */
 	placeConflicts: PlaceConflicts;
 	/** The person's changes the host has not answered, oldest first. */
 	unsent: readonly TeamUnsentChange[];
+	/** Those of them the host refused since, which the device keeps no longer. */
+	refused: readonly (TeamUnsentChange & { id: string; notice: TeamNotice })[];
 }
 
 export const threadKey = (conversation: ConversationId, root: number) => `${conversation}\u0000${root}`;
@@ -91,6 +105,7 @@ export function emptyWorkspace(workspace: JoinedWorkspace): WorkspaceState {
 		membershipConflict: false,
 		placeConflicts: new Map(),
 		unsent: [],
+		refused: [],
 	};
 }
 
@@ -182,6 +197,13 @@ export function noteChecked(state: WorkspaceState, checked: TeamChecked | undefi
 		: { ...state, memoryBroken, membershipConflict, placeConflicts };
 }
 
+/** Whether `checked` is the first to find the host showing another
+ * membership: who is in is read again then, since only the people answer
+ * says what the host lost (K2's view on #1402). */
+export function conflictBegan(before: WorkspaceState, checked: TeamChecked | undefined): boolean {
+	return !before.membershipConflict && checked?.membershipConflict === true;
+}
+
 /** The person writes in a conversation the host tells of as another place. */
 export function withWritingAnyway(state: WorkspaceState, conversation: ConversationId): WorkspaceState {
 	return { ...state, placeConflicts: writingAnyway(state.placeConflicts, conversation) };
@@ -242,6 +264,14 @@ function answerOnto(
 							? new Map(answer.people.map((person) => [person.id, person]))
 							: state.people,
 						membershipConflict: answer.checked?.membershipConflict ?? state.membershipConflict,
+						// Each answer says how it is now.
+						restored: answer.restored,
+						peopleOutOfDate: answer.outOfDate,
+						restoreEnded: answer.restored
+							? undefined
+							: state.restored
+								? true
+								: state.restoreEnded,
 					}
 				: state;
 		case "channel_members": {

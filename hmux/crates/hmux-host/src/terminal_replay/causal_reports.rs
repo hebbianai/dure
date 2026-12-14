@@ -111,6 +111,7 @@ impl TerminalReplay {
     /// say it stopped. A later submit over the same turn only raises what
     /// was submitted over it.
     pub(super) fn remember_submit_over_turn(&mut self, submitted: SubmittedInput) {
+        self.prompt_unread |= submitted == SubmittedInput::Prompt;
         if let Some(work_id) = self
             .report_causality
             .as_mut()
@@ -137,13 +138,40 @@ impl TerminalReplay {
         &self,
         report: &AgentStateReportObservation,
     ) -> Option<SubmittedInput> {
-        let over = self.submitted_over_turn.as_ref()?;
-        (report.turn_completed
-            && report
-                .causality
-                .as_ref()
-                .is_some_and(|incoming| incoming.work_id.as_ref() == Some(&over.work_id)))
-        .then_some(over.input)
+        let work_id = report.causality.as_ref()?.work_id.as_ref()?;
+        self.submitted_over(work_id)
+            .filter(|_| report.turn_completed)
+    }
+
+    fn submitted_over(&self, work_id: &str) -> Option<SubmittedInput> {
+        self.submitted_over_turn
+            .as_ref()
+            .filter(|over| over.work_id == work_id)
+            .map(|over| over.input)
+    }
+
+    /// Whether a stop that leaves only scheduled work proves it as firmly as a
+    /// completion proves idleness, so a fenced stop may rely on it: in order,
+    /// it ends the exact turn the Host follows, and a turn began since any
+    /// prompt was submitted (`prompt_unread`). An answer to a dialog belongs to
+    /// the turn it answered, as for a completion.
+    pub(super) fn proves_only_scheduled_work(&self, report: &AgentStateReportObservation) -> bool {
+        let Some(incoming) = report.causality.as_ref() else {
+            return false;
+        };
+        let Some(work_id) = incoming.work_id.as_ref() else {
+            return false;
+        };
+        report.scheduled_only
+            && !self.prompt_unread
+            && (self.reports_current_turn(incoming)
+                || self.submitted_over(work_id) == Some(SubmittedInput::DialogAnswer))
+    }
+
+    /// Whether `report` ends the turn with nothing of it running on: it
+    /// completed, or only prompts scheduled to run later are left.
+    pub(super) fn ends_turn(&self, report: &AgentStateReportObservation) -> bool {
+        report.turn_completed || self.proves_only_scheduled_work(report)
     }
 
     /// Whether `incoming` names the turn the reporter last began.
@@ -203,6 +231,19 @@ impl TerminalReplay {
     }
 
     pub(super) fn remember_report_causality(&mut self, report: &AgentStateReportObservation) {
+        // A turn that no report began before runs the prompts sent so far. A
+        // step of a turn already begun may be Claude Code queueing a prompt
+        // under it, which does not say that the turn runs it.
+        if report.activity == AgentRuntimeActivity::Working
+            && !report.background_work
+            && report
+                .causality
+                .as_ref()
+                .and_then(|incoming| incoming.work_id.as_ref())
+                .is_some_and(|turn| !self.begun_turns.contains(turn))
+        {
+            self.prompt_unread = false;
+        }
         match &report.causality {
             Some(incoming) => {
                 let work_id = if report.projected_activity() == AgentRuntimeActivity::Working {

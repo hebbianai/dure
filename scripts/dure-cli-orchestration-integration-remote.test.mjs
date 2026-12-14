@@ -12,7 +12,11 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { BACKEND_PROFILES_KIND } from "../cli/lib/backend-profiles.mjs";
-import { runRemoteOrchestrationIntegration } from "../cli/lib/orchestration-integration-remote.mjs";
+import { createOrchestrationIntegrationDeliveryPackage } from "../cli/lib/orchestration-integration-bundle.mjs";
+import {
+  deliveryScript,
+  runRemoteOrchestrationIntegration,
+} from "../cli/lib/orchestration-integration-remote.mjs";
 import { sshBackendProfile } from "./lib/dure-cli-ssh-fixture.mjs";
 
 const cliScriptPath = fileURLToPath(new URL("../cli/dure.mjs", import.meta.url));
@@ -106,5 +110,27 @@ describe("dure integration install --remote", () => {
       expect.objectContaining({ provider: "claude", status: "current", scope: "global" }),
     ]);
     expect(existsSync(join(worker.home, "dure-node-ran"))).toBe(true);
+  });
+
+  it("leaves a fifth of every delivery budget for the payload to grow into", () => {
+    const deliveryPackage = createOrchestrationIntegrationDeliveryPackage(cliScriptPath, {
+      action: "install",
+      approval: true,
+      channel: "stable",
+      global: true,
+      provider: "claude",
+      transportRef: "vm-1",
+    });
+    const { budgets } = deliveryScript(deliveryPackage);
+
+    expect(budgets.map(({ part }) => part)).toEqual(["decodedArchive", "compressedArchive", "script"]);
+    for (const { part, bytes, limit } of budgets) {
+      expect(
+        bytes,
+        `An SSH worker delivery's ${part} spends ${bytes} of its ${limit} bytes. Shrink the ` +
+          "orchestration payload, or raise its DELIVERY_BUDGETS entry in " +
+          "cli/lib/orchestration-integration-remote.mjs once you know what that bound guards.",
+      ).toBeLessThanOrEqual(limit * 0.8);
+    }
   });
 });

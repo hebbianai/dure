@@ -24,7 +24,8 @@ import { isDureSlugV1 } from "./lib/contracts/protocol-identity.mjs";
 import { RUN_ACCOUNT_HELP } from "./lib/run-account-help.mjs";
 import { CHILD_RESULT_NOTIFY_MODES } from "./lib/run-child-results.mjs";
 import { assertNoConversationProjectOptions } from "./lib/conversation-project-options.mjs";
-import { APP_BACKEND_ID, appControlDirectory, appRootDirectory, loadAppControlDescriptor } from "./lib/app-control-location.mjs";
+import { appControlDirectory, appRootDirectory, loadAppControlDescriptor } from "./lib/app-control-location.mjs";
+import { appBackendContext, backendProfileQueryContext } from "./lib/backend-query-context.mjs";
 import { agentDisplayName, agentsInSession, ambiguousAgentsMessage, loadSessionClientProjection, matchingAgents } from "./lib/client-registry.mjs";
 import { isSessionExited, sessionExitedError } from "./lib/send-target-exited.mjs";
 import {
@@ -82,6 +83,7 @@ import {
 import {
   requestAppControl as requestAppControlRequest,
 } from "./lib/app-control-client.mjs";
+import { APP_SSH_HOST_ID_SOURCE, SERVER_SETUP_HELP } from "./lib/app-ssh-hosts.mjs";
 import { loopbackFetch } from "./lib/loopback-fetch.mjs";
 import { runPerformanceCommand } from "./lib/performance-report.mjs";
 import { bindBundledDureRuntime } from "./lib/dure-cli-bundled-runtime.mjs";
@@ -1280,7 +1282,7 @@ function writeScreenRead({ text, notice }) {
 /** The backend that owns a `dure send` target: an SSH Agent's host, or the
  * local backend for a local Agent or an exact local Session. */
 function sendTargetBackend(agent) {
-  const binding = typeof agent === "string" ? null : agent.runtimeBinding;
+  const binding = typeof agent === "string" ? null : agent?.runtimeBinding;
   return backendProfileQueryContext({ backendSpecified: true, backend: binding?.source === "ssh" ? binding.hostId : "local" });
 }
 
@@ -1420,17 +1422,6 @@ async function cmdRead(query, opts) {
   if (interruption.interrupted()) process.stdout.write("\n");
 }
 
-function matchingTranscriptAgents(reg, query, workspaceId = undefined) {
-  const matches = matchingAgents(reg, query);
-  if (workspaceId !== undefined) {
-    return matches.filter((agent) => {
-      const binding = agent.runtimeBinding;
-      return binding?.workspaceId === workspaceId;
-    });
-  }
-  return matches;
-}
-
 async function writeNativeTranscript(agent, opts) {
   if (opts.backendSpecified) {
     fail("--backend does not apply to a local native CLI transcript.");
@@ -1496,41 +1487,19 @@ async function cmdTranscript(query, opts) {
       "Usage: dure transcript <agent-or-id> [-n N | --all] [--workspace ID] [--backend ID] [--json]",
     );
   }
-  const registry = loadRegistryOptional() ?? { agents: [] };
-  const matches = matchingTranscriptAgents(registry, query, opts.workspace);
-  if (matches.length === 0 && opts.workspace) {
-    const allMatches = matchingTranscriptAgents(registry, query);
-    if (allMatches.length > 0) {
-      fail(
-        `No agent '${query}' found in workspace '${opts.workspace}'.\n` +
-          `Found ${allMatches.length} agent(s) with that name in other workspaces:\n` +
-          allMatches
-            .map(
-              (agent) => {
-                const workspace = agent.runtimeBinding?.workspaceId;
-                const workspaceInfo = workspace ? ` workspace=${workspace}` : "";
-                return `  ${agent.project}/${agentDisplayName(agent)} (${agent.id}${workspaceInfo})`;
-              },
-            )
-            .join("\n"),
-      );
-    }
-  }
-  if (matches.length > 1) {
-    fail(
-      `'${query}' matches multiple Agents; use project/name, an Agent ID, or --workspace ID:\n` +
-        matches
-          .map(
-            (agent) => {
-              const workspace = agent.runtimeBinding?.workspaceId;
-              const workspaceInfo = workspace ? ` workspace=${workspace}` : "";
-              return `  ${agent.project}/${agentDisplayName(agent)} (${agent.id}${workspaceInfo})`;
-            },
-          )
-          .join("\n"),
-    );
-  }
-  const agent = matches[0];
+  const {
+    collectBackendAgentTranscript,
+    formatBackendAgentTranscript,
+    listedTranscriptAgent,
+  } = await import("./lib/agent-transcript-command.mjs");
+  // --backend says where the Agent runs, so a same-named Agent the app places
+  // elsewhere is not the one it names.
+  const { agent, error } = listedTranscriptAgent(
+    loadRegistryOptional() ?? { agents: [] },
+    query,
+    { workspaceId: opts.workspace, backendId: opts.backendSpecified ? opts.backend : undefined },
+  );
+  if (error) fail(error);
   const profile =
     agent?.interactionProfile?.kind === "structured_protocol"
       ? agent.interactionProfile
@@ -1539,37 +1508,23 @@ async function cmdTranscript(query, opts) {
     await writeNativeTranscript(agent, opts);
     return;
   }
-  if (
-    profile &&
-    opts.backendSpecified &&
-    opts.backend !== profile.backendProfileId
-  ) {
-    fail(
-      `This Agent belongs to backend profile '${profile.backendProfileId}', not '${opts.backend}'.`,
-    );
-  }
   const backend = await backendProfileQueryContext(
-    profile
-      ? {
-          ...opts,
-          backendSpecified: true,
-          backend: profile.backendProfileId,
-        }
-      : opts,
+    profile ? { backendSpecified: true, backend: profile.backendProfileId } : opts,
   );
   const interruption = captureInterruption();
   try {
-    const {
-      collectBackendAgentTranscript,
-      formatBackendAgentTranscript,
-    } = await import("./lib/agent-transcript-command.mjs");
     const transcript = await collectBackendAgentTranscript({
-      agentId: agent?.id ?? query,
+      // An Agent the app's list does not hold is looked up on the backend.
+      ...(agent
+        ? {
+            agentId: agent.id,
+            expectedInteractionSessionId: profile.interactionSessionId,
+          }
+        : { selector: query, registry: loadClientProjection(), workspaceId: opts.workspace }),
       backend,
       deadlineMs:
         opts.deadlineMs === undefined ? undefined : Number(opts.deadlineMs),
       entryLimit: opts.all ? null : opts.lines || 20,
-      expectedInteractionSessionId: profile?.interactionSessionId,
       signal: interruption.signal,
     });
     process.stdout.write(
@@ -1660,35 +1615,6 @@ function sessionQueryClientId() {
     fail("DURE_CLIENT_ID has an invalid format.");
   }
   return configured ? `client:${configured}` : `app-channel:${APP_CHANNEL}`;
-}
-
-async function backendProfileQueryContext(opts) {
-  try {
-    const { selectBackendProfileForRequest } = await import(
-      "./lib/local-backend.mjs"
-    );
-    const { resolveBackendSshReferencesFromEnvironment } = await import(
-      "./lib/backend-ssh-references.mjs"
-    );
-    const selection = await selectBackendProfileForRequest({
-      cliScriptPath: CLI_SCRIPT_PATH,
-      explicitId: opts.backendSpecified ? opts.backend : undefined,
-    });
-    return {
-      profile: selection.profile,
-      transportOptions: {
-        resolveSshReferences: (references) =>
-          resolveBackendSshReferencesFromEnvironment(references),
-      },
-    };
-  } catch (error) {
-    return { error };
-  }
-}
-
-/** The backend the app on this computer publishes to. */
-function appBackendContext() {
-  return backendProfileQueryContext({ backendSpecified: true, backend: APP_BACKEND_ID });
 }
 
 async function sessionQueryContext(opts, loadSessionClientProjection) {
@@ -2189,7 +2115,7 @@ the app's Agent list; with --parent-workspace it takes an exact Session ID. The 
 records the parent Agent beside the Session its own records bind it to now, even when the
 app hasn't shown a rehost yet (an older backend records what the caller names). An explicit
 parent the backend can't record is refused before anything starts. The parent waits for
-its children with dure wait --children all|any. Each time a child finishes a turn, needs
+its children with dure wait --children all|any|next. Each time a child finishes a turn, needs
 input or approval, stops on an error, exits or is stopped, the backend also tells the parent
 in one short Message: what happened, the pull requests its answer names and the answer's
 first paragraph. dure runs response CHILD prints the whole answer. A terminal parent gets it
@@ -2435,6 +2361,7 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
     collectAgentRun,
     defaultAgentRunName,
     formatAgentRun,
+    interactionFallbackNotice,
     resolveAgentRunInterface,
     resolveAgentRunAccount,
   } = await import("./lib/agent-run.mjs");
@@ -2523,12 +2450,7 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
     deadlineMs,
     verbose: opts.verbose === true,
   });
-  if (interactionFallback) {
-    process.stderr.write(
-      `The execution host has no Dure-managed terminal integration for ${providerId}, ` +
-        "so this Run uses its chat runtime instead. Pass --runtime terminal to require a terminal session.\n",
-    );
-  }
+  if (interactionFallback) process.stderr.write(interactionFallbackNotice(interactionFallback, providerId));
   const runExitCode = agentRunExitCode(report);
   if (runExitCode !== 0 && !hasPresentableAgentRuntime(report)) {
     // A receipt that did not succeed still gets the compact head when there
@@ -3344,8 +3266,8 @@ function cmdHooks(sub, opts) {
 
 /**
  * Native terminal launches of Claude and Codex need the managed integration
- * document a Dure app publishes. The control plane runs the same check its
- * preflight runs; null state means this CLI's control plane cannot run it.
+ * document (provider-runtime-integration.mjs). The control plane runs the same
+ * check its preflight runs; null state means its control plane cannot run it.
  */
 async function terminalLaunchIntegrationDependency() {
   const { inspectProviderRuntimeIntegrations, integrationRequirementText } =
@@ -3375,7 +3297,7 @@ async function terminalLaunchIntegrationDependency() {
     guidance:
       state === "unknown"
         ? "This CLI's control plane could not run the check."
-        : "Terminal-session Runs need it; chat Runs (dure run --runtime chat) do not. Open the Dure app on this host once to publish it.",
+        : "Terminal-session Runs need it; chat Runs (dure run --runtime chat) do not. The backend publishes Claude's when it starts; for other providers, open the Dure app on this host once.",
     details: (report?.providers ?? []).map((provider) => ({
       provider: provider.providerId,
       status: provider.status,
@@ -4252,11 +4174,6 @@ Usage:
                                       Present a local image, video, document or report in one large window in front
   dure client pane close --space-id ID --exited [--yes] [--json]
                                       List a Space's panes whose session exited; --yes closes them
-  dure client project add [PATH] [--space ID_OR_NAME | --space-id ID] [--host ID]
-                                      Add a shared app working location; no pane or worktree creation
-  dure client host add <SSH_CONFIG_ALIAS> [--name NAME] [--json]
-  dure client host add --hostname HOST --user USER [--port PORT] [--identity-file PATH]
-                                      Register an SSH host in the app; returns its ID for --host
   dure client workspace open <pane-id> --space-id ID [--target TARGET]
                                       Open the exact local workspace in an external app
   dure perf report [--projection terminal-input] [--json]
@@ -4303,8 +4220,6 @@ Usage:
                                       Connect to a compatible owner; recover an unavailable local service
   dure backend activate [--backend ID] [--json]
                                       Activate this verified bundle through the managed replacement transaction
-  dure backend install <ID> --host <APP_SSH_HOST_ID> [--allow-downgrade] [--json]
-                                      Install this release's backend on a registered Linux SSH host and add its profile
   dure backend prepare [--json]      Download the Claude chat runtime this host's agents need now
   dure server <status|health> ...  Compatibility alias for backend
   dure orch status [--json] [--repo PATH] [--backend ID] [--timeout-ms N] [--cache-ms N]
@@ -4316,8 +4231,8 @@ Usage:
                                       Live backend/session health requires the reported read-only checks
   dure profiles <list|show|resolve|test> [ID] [--backend ID] [--json]
                                       Inspect, select and test backend profiles independently of the app
-  dure profiles add <ID> --host <APP_SSH_HOST_ID> [--json]
-                                      Pin a Dure backend already running on a registered app SSH host
+
+${SERVER_SETUP_HELP}
 
 <name> is an agent name, project/name to disambiguate, an Agent ID, a session ID, or an agent pane's ID.
 Deprecated compatibility aliases: hebbian-ade, hebbian-ide (same executable)
@@ -4423,37 +4338,13 @@ async function cmdDoctor(opts) {
   }
 }
 
-const PROFILES_USAGE = "dure profiles <list|show|resolve|test> [ID] [--backend ID] [--json]\n       dure profiles add <ID> --host <APP_SSH_HOST_ID> [--json]\n       dure profiles messages <ID> [on [--scope any] | off]";
+const PROFILES_USAGE = `dure profiles <list|show|resolve|test> [ID] [--backend ID] [--json]\n       dure profiles add <ID> --host <APP_SSH_HOST_ID> [--json]\n       dure profiles messages <ID> [on [--scope any] | off]\n${APP_SSH_HOST_ID_SOURCE}`;
 
 /** Backend setup: `profiles add` and `backend install` read the host from the connected app. */
 async function cmdBackendSetup(command, opts) {
   const commands = await import("./lib/backend-setup-command.mjs");
   const context = { fail, cliScriptPath: CLI_SCRIPT_PATH, loadServer, packageVersion: cliPackageVersion(CLI_SCRIPT_PATH) };
   return await commands[command](opts, context);
-}
-
-/** `dure profiles messages`: the person's consent to messages from agents on
- * a remote backend to this computer's agents (#1799). */
-async function cmdProfileMessages(rest, loadBackendProfiles) {
-  const { runProfileMessages } = await import("./lib/profile-messages-command.mjs");
-  const readLine = async (question) => {
-    const { createInterface } = await import("node:readline/promises");
-    const terminal = createInterface({ input: process.stdin, output: process.stdout });
-    try {
-      return await terminal.question(question);
-    } finally {
-      terminal.close();
-    }
-  };
-  try {
-    process.exitCode = await runProfileMessages(rest, {
-      backend: await appBackendContext(),
-      profiles: loadBackendProfiles().profiles,
-      readLine,
-    });
-  } catch (error) {
-    fail(error instanceof Error ? error.message : String(error));
-  }
 }
 
 /** backend profile 조회 — 앱 레지스트리나 app daemon이 없어도 동작한다. */
@@ -4478,7 +4369,11 @@ async function cmdProfiles(opts) {
     return;
   }
   if (action === "add") return await cmdBackendSetup("runProfilesAddCommand", opts);
-  if (action === "messages") return await cmdProfileMessages(opts.rest.slice(1), loadBackendProfiles);
+  if (action === "messages") {
+    const { runProfileMessagesCommand } = await import("./lib/profile-messages-command.mjs");
+    process.exitCode = await runProfileMessagesCommand(opts.rest.slice(1), { fail });
+    return;
+  }
   if (!new Set(["list", "show", "resolve", "test"]).has(action)) {
     fail(`Usage: ${PROFILES_USAGE}`);
   }
@@ -4798,12 +4693,12 @@ async function main() {
       process.exitCode = await runWaitCommand(cmd === "help" ? ["--help"] : rest, {
         hmuxCommand: hmuxCommand(), signal: interruption.signal,
         resolveContext: async (options) => {
-          if (options.subject === "response") return sessionQueryContext(options, loadSessionClientProjection);
-          if (options.subject !== "children") return { backend: await backendProfileQueryContext(options) };
-          // Children are listed from the backend's Run records; their Sessions
-          // are read the way a single response wait reads one.
+          if (options.subject !== "response" && options.subject !== "children") return { backend: await backendProfileQueryContext(options) };
+          // Run records (children, an agent with no Session in the app's list)
+          // come from the selected backend or else the default one, resolved
+          // only when a wait reads them.
           const context = await sessionQueryContext(options, loadSessionClientProjection);
-          return { ...context, sessionBackend: context.backend, backend: context.backend ?? await backendProfileQueryContext(options) };
+          return { ...context, runBackend: async () => context.backend ?? await backendProfileQueryContext(options) };
         },
       });
     } finally {
@@ -4834,11 +4729,6 @@ async function main() {
       },
       sendDelivery: async (agent) => (await import("./lib/send-delivery.mjs"))
         .sendTargetDelivery({ target: agent, backend: await sendTargetBackend(agent) }),
-      // The outbox is this host's own backend's, whichever profile is selected.
-      sendToClient: async (message) => {
-        const { sendToClient } = await import("./lib/client-outbox-send.mjs");
-        return sendToClient({ ...message, backend: await appBackendContext() });
-      },
       fail,
     });
   }

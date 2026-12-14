@@ -1,45 +1,138 @@
 // The Channels view's presentation state in this window: which
 // organization and conversation it shows, which side panel is open, and
 // whether the new-channel field is open. It says what the view shows; it
-// reads, acknowledges and changes nothing.
+// reads, acknowledges and changes nothing. What is open says where it was
+// opened: the view can go to another workspace or conversation by itself
+// (one is gone, or never was chosen), and what was open stays behind.
 import { create } from "zustand";
-import type { ConversationId, OrganizationId } from "@/lib/team/teamModel";
+import { type ConversationKey, conversationOf, type OrganizationId } from "@/lib/team/teamModel";
 
 export type ChannelsPanel =
-	| { kind: "thread"; root: number }
-	| { kind: "members" }
+	| { kind: "thread"; conversation: ConversationKey; root: number }
+	| { kind: "members"; conversation: ConversationKey }
 	| null;
 
-interface ChannelsViewState {
-	organization: OrganizationId | null;
-	/** The conversation last shown in each organization, keyed by the
-	 * host's ids, so a Map. */
-	conversations: ReadonlyMap<OrganizationId, ConversationId>;
-	panel: ChannelsPanel;
-	/** The new-channel field is open in the sidebar. */
-	creatingChannel: boolean;
-	selectOrganization(organization: OrganizationId): void;
-	selectConversation(
-		organization: OrganizationId,
-		conversation: ConversationId,
-	): void;
-	openPanel(panel: ChannelsPanel): void;
-	setCreatingChannel(creating: boolean): void;
+/** What the person chose that the view may not have yet: a new channel, a
+ * direct conversation or a workspace just joined is chosen before its
+ * host's news lists it. */
+export interface ChannelsChoice {
+	organization: OrganizationId;
+	/** None where the workspace itself was chosen. */
+	conversation?: ConversationKey;
 }
 
-export const useChannelsView = create<ChannelsViewState>((set) => ({
-	organization: null,
-	conversations: new Map(),
-	panel: null,
-	creatingChannel: false,
-	selectOrganization: (organization) =>
-		set({ organization, panel: null, creatingChannel: false }),
-	selectConversation: (organization, conversation) =>
-		set((state) => ({
-			organization,
-			conversations: new Map(state.conversations).set(organization, conversation),
-			panel: null,
-		})),
-	openPanel: (panel) => set({ panel }),
-	setCreatingChannel: (creatingChannel) => set({ creatingChannel }),
-}));
+/** The new-channel field as it was opened once. */
+interface NewChannelOpened {
+	organization: OrganizationId;
+}
+
+/** How long a choice waits to be listed. One its host lists later, or
+ * never, moves no one: by then they do something else. */
+export const CHOICE_WAITS_MS = 30_000;
+
+interface ChannelsViewState {
+	/** The workspace on screen. */
+	shown: OrganizationId | null;
+	/** The conversation on screen in each workspace, or last there. Keyed by
+	 * the hosts' ids, so a Map. */
+	conversations: ReadonlyMap<OrganizationId, ConversationKey>;
+	/** What the person chose last, until the view shows it. What is on
+	 * screen stays there meanwhile. */
+	awaited: ChannelsChoice | null;
+	/** How often the person chose, or asked a host for something to open: of
+	 * several the last one counts (`unmoved`). */
+	choices: number;
+	panel: ChannelsPanel;
+	/** Where the new-channel field is open in the sidebar: another one each
+	 * time it is opened. */
+	creatingChannel: NewChannelOpened | null;
+	selectOrganization(organization: OrganizationId): void;
+	selectConversation(conversation: ConversationKey): void;
+	/** The person asks a host for something to open: what they chose before
+	 * and still waits gives way to it. */
+	ask(): void;
+	openPanel(panel: ChannelsPanel): void;
+	setCreatingChannel(organization: OrganizationId | null): void;
+	/** The channel asked for in `field` is made: it closes, and not one
+	 * opened since. */
+	channelMade(field: NewChannelOpened | null): void;
+	/** Holds on to what the view shows, also where nobody chose it: a
+	 * workspace or a conversation that comes to be listed first takes no
+	 * one's place. What was open elsewhere stays behind. */
+	stay(organization: OrganizationId, conversation: ConversationKey | undefined): void;
+}
+
+export const useChannelsView = create<ChannelsViewState>((set) => {
+	const choose = (choice: ChannelsChoice) => {
+		set((state) => {
+			// What is on screen already, chosen again: what is open beside it goes.
+			const again =
+				choice.organization === state.shown &&
+				(choice.conversation === undefined || choice.conversation === state.conversations.get(state.shown));
+			return { awaited: choice, choices: state.choices + 1, ...(again ? { panel: null } : {}) };
+		});
+		setTimeout(() => set((state) => (state.awaited === choice ? { awaited: null } : state)), CHOICE_WAITS_MS);
+	};
+	return {
+		shown: null,
+		conversations: new Map(),
+		awaited: null,
+		choices: 0,
+		panel: null,
+		creatingChannel: null,
+		selectOrganization: (organization) => choose({ organization }),
+		selectConversation: (conversation) =>
+			choose({ organization: conversationOf(conversation).organization, conversation }),
+		ask: () => set((state) => ({ awaited: null, choices: state.choices + 1 })),
+		openPanel: (panel) => set({ panel }),
+		setCreatingChannel: (organization) => set({ creatingChannel: organization === null ? null : { organization } }),
+		channelMade: (field) => set((state) => (state.creatingChannel === field ? { creatingChannel: null } : state)),
+		stay: (organization, conversation) =>
+			set((state) => {
+				const { awaited, conversations } = state;
+				// A choice is done with once it shows, and let go of with the
+				// workspace it was made in, when that is gone.
+				const there =
+					awaited?.organization === organization &&
+					(awaited.conversation === undefined || awaited.conversation === conversation);
+				const gone = awaited?.organization === state.shown && state.shown !== organization;
+				const next = {
+					shown: organization,
+					conversations:
+						conversation === undefined || conversations.get(organization) === conversation
+							? conversations
+							: new Map(conversations).set(organization, conversation),
+					awaited: there || gone ? null : awaited,
+					panel: state.panel?.conversation === conversation ? state.panel : null,
+					creatingChannel: state.creatingChannel?.organization === organization ? state.creatingChannel : null,
+				};
+				const same = Object.entries(next).every(([key, value]) => state[key as keyof typeof next] === value);
+				return same ? state : next;
+			}),
+	};
+});
+
+/** The choice the view shows now: what the person chose last, once the
+ * workspace, and the conversation in it, are listed. None shows what was on
+ * screen. As the app starts nothing was: then its workspace is enough, so
+ * that no other is shown, and read, in its place. */
+export function choiceToShow(
+	{ awaited, shown }: Pick<ChannelsViewState, "awaited" | "shown">,
+	isListed: (organization: OrganizationId, conversation?: ConversationKey) => boolean,
+): ChannelsChoice | undefined {
+	if (!awaited) return undefined;
+	const there = isListed(awaited.organization, shown === null ? undefined : awaited.conversation);
+	return there ? awaited : undefined;
+}
+
+/** Taken when the person asks a host for something to open: says once it
+ * answers whether they are still where they asked, and neither chose nor
+ * asked for anything since. Only then does the answer open anything. */
+export function unmoved(): () => boolean {
+	useChannelsView.getState().ask();
+	const asked = useChannelsView.getState();
+	return () => {
+		const now = useChannelsView.getState();
+		return now.choices === asked.choices && now.shown === asked.shown;
+	};
+}

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { DureLoader } from "@/components/ui/dure-loader";
 import { GitAvailabilityNotice } from "@/components/scm/GitAvailabilityNotice";
-import { GitFailureScreen } from "@/components/scm/GitFailureNote";
+import { GitFailureNote, GitFailureScreen } from "@/components/scm/GitFailureNote";
 import { useGitAvailability } from "@/components/scm/useGitAvailability";
 import type { IDockviewPanelProps } from "dockview-react";
 import {
@@ -20,9 +20,11 @@ import { IconButton } from "@/components/ui/icon-button";
 import { Textarea } from "@/components/ui/textarea";
 import { gitInfo, gitRemoteUrl, type GitInfo } from "@/lib/scm/history/git";
 import {
+  actionError,
   actionFailure,
   commitChanges,
   runGitVerb,
+  unansweredFailure,
   type GitActionFailure,
   type GitVerb,
 } from "@/lib/scm/desktopGit";
@@ -43,15 +45,25 @@ export function GitPanel(props: IDockviewPanelProps<Record<string, unknown>>) {
   const [unreadable, setUnreadable] = useState<GitActionFailure | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [log, setLog] = useState<{ ok: boolean; text: string } | null>(null);
+  /** Why git never answered the last action, shown where its output goes
+   *  until git next answers. */
+  const [unanswered, setUnanswered] = useState<GitActionFailure | null>(null);
   const [msg, setMsg] = useState("");
   const revealed = usePaneFirstReveal(props.api);
   const git = useGitAvailability(project?.kind === "ssh" ? project.sshHostId ?? "" : null, revealed && !!project);
 
   const refresh = useCallback(async () => {
     if (!project || git.state.status !== "available") return;
-    const read = await gitInfo(project);
-    setInfo("unreadable" in read ? null : read);
-    setUnreadable("unreadable" in read ? actionFailure("status", read.unreadable) : null);
+    try {
+      const read = await gitInfo(project);
+      setInfo("unreadable" in read ? null : read);
+      setUnreadable("unreadable" in read ? actionFailure("status", read.unreadable) : null);
+      // git answered, so a note that it never did is out of date.
+      setUnanswered(null);
+    } catch (error) {
+      setInfo(null);
+      setUnreadable(actionError("status", error));
+    }
   }, [project, git.state.status]);
 
   // 숨은 탭·오프스크린 데스크탑에서 마운트만으로 git을 스폰하지 않는다 —
@@ -69,22 +81,31 @@ export function GitPanel(props: IDockviewPanelProps<Record<string, unknown>>) {
     setLog({ ok: r.code === 0, text: (`${r.stdout}\n${r.stderr}`).trim() || (r.code === 0 ? t("common.done") : t("common.failed")) });
   };
 
-  const run = async (verb: GitVerb) => {
-    setBusy(verb);
+  /** Runs one action with the buttons busy. A request git never answered,
+   *  such as one to a Host that can't be reached, shows where its output
+   *  would; the checkout isn't read again, since that would ask the Host too. */
+  const act = async (key: string, step: () => Promise<void>) => {
+    setBusy(key);
     setLog(null);
+    setUnanswered(null);
     try {
-      show(await runGitVerb(project, verb));
-      await refresh();
+      await step();
+    } catch (error) {
+      setUnanswered(unansweredFailure(error));
     } finally {
       setBusy(null);
     }
   };
 
-  const commit = async (push: boolean) => {
+  const run = (verb: GitVerb) =>
+    act(verb, async () => {
+      show(await runGitVerb(project, verb));
+      await refresh();
+    });
+
+  const commit = (push: boolean) => {
     if (!msg.trim()) return;
-    setBusy("commit");
-    setLog(null);
-    try {
+    void act("commit", async () => {
       const c = await commitChanges(project, { message: msg.trim() });
       show(c);
       if (c.code === 0) {
@@ -92,14 +113,11 @@ export function GitPanel(props: IDockviewPanelProps<Record<string, unknown>>) {
         if (push) show(await runGitVerb(project, "push"));
       }
       await refresh();
-    } finally {
-      setBusy(null);
-    }
+    });
   };
 
-  const openGitHub = async (compare: boolean) => {
-    setBusy("github");
-    try {
+  const openGitHub = (compare: boolean) =>
+    act("github", async () => {
       const url = await gitRemoteUrl(project);
       if (url) {
         openBrowserPanelOn(
@@ -111,10 +129,7 @@ export function GitPanel(props: IDockviewPanelProps<Record<string, unknown>>) {
       } else {
         setLog({ ok: false, text: t("panels.git.noOriginRemote") });
       }
-    } finally {
-      setBusy(null);
-    }
-  };
+    });
 
   const Btn = ({
     k,
@@ -222,6 +237,7 @@ export function GitPanel(props: IDockviewPanelProps<Record<string, unknown>>) {
           {log.text}
         </pre>
       )}
+      {unanswered && <GitFailureNote failure={unanswered} className="shrink-0 border-t px-3 py-2" />}
     </div>
   );
 }

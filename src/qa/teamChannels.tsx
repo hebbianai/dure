@@ -1,6 +1,6 @@
 // Development-only root for the Channels view (#1394): the real sidebar
 // column and main area over an in-memory organization, at
-// `?qaTeamChannels=empty|few|many|memory|memory-unbound|owner|host-private|host-direct|host-open|host-members|host-missing`, with
+// `?qaTeamChannels=empty|few|many|memory|memory-unbound|owner|host-private|host-direct|host-open|host-members|host-missing|host-restored|host-restored-owner|host-restored-unknown|host-restored-shorter|host-restored-many|host-restored-ended`, with
 // `&qaTeamRefuse=<reason>` to have a reset or a take-down refused. main.tsx mounts it under
 // import.meta.env.DEV only, so release builds leave it out. Everything a
 // person does here changes the fixture the way the host would answer.
@@ -16,11 +16,14 @@ import { TeamChannelsMain } from "@/components/team/TeamChannelsMain";
 import { TeamChannelsPane } from "@/components/team/TeamChannelsPane";
 import { TeamChannelsProvider } from "@/components/team/TeamChannelsContext";
 import { useChannelsView } from "@/lib/team/channelsViewStore";
-import type {
-	TeamChannelsActions,
-	TeamChannelsSnapshot,
-	TeamListedConversation,
-	TeamMessage,
+import {
+	type ConversationKey,
+	conversationKey,
+	conversationOf,
+	type TeamChannelsActions,
+	type TeamChannelsSnapshot,
+	type TeamListedConversation,
+	type TeamMessage,
 } from "@/lib/team/teamModel";
 import { TeamClientSource } from "@/components/team/TeamClientSource";
 import { createFakeTeamHost } from "@/lib/team/client/fakeTeamClient";
@@ -40,7 +43,7 @@ function withEntry<K, V>(map: ReadonlyMap<K, V>, key: K, value: V): ReadonlyMap<
 
 function withMessages(
 	snapshot: TeamChannelsSnapshot,
-	conversation: string,
+	conversation: ConversationKey,
 	change: (messages: readonly TeamMessage[]) => readonly TeamMessage[],
 ): TeamChannelsSnapshot {
 	const messages = withEntry(
@@ -53,7 +56,7 @@ function withMessages(
 
 function changeMessage(
 	snapshot: TeamChannelsSnapshot,
-	conversation: string,
+	conversation: ConversationKey,
 	seq: number,
 	change: (message: TeamMessage) => TeamMessage,
 ) {
@@ -64,13 +67,13 @@ function changeMessage(
 
 function changeListed(
 	snapshot: TeamChannelsSnapshot,
-	conversation: string,
+	conversation: ConversationKey,
 	change: (listed: TeamListedConversation) => TeamListedConversation,
 ): TeamChannelsSnapshot {
 	const conversations = new Map(
 		[...snapshot.conversations].map(([org, list]) => [
 			org,
-			list.map((each) => (each.conversation.id === conversation ? change(each) : each)),
+			list.map((each) => (each.key === conversation ? change(each) : each)),
 		]),
 	);
 	return { ...snapshot, conversations };
@@ -155,7 +158,7 @@ export function fixtureActions(
 ): TeamChannelsActions {
 	const images = new Map<string, Promise<string>>();
 	const changeOne = (
-		conversation: string,
+		conversation: ConversationKey,
 		seq: number,
 		change: (message: TeamMessage) => TeamMessage,
 	) => {
@@ -178,7 +181,7 @@ export function fixtureActions(
 				const seq = list.reduce((max, each) => Math.max(max, each.seq), 0) + 1;
 				const posted: TeamMessage = {
 					id: `${conversation}:${seq}`,
-					conversation,
+					conversation: conversationOf(conversation).conversation,
 					seq,
 					author: snapshot.viewer,
 					body: draft.body,
@@ -274,7 +277,8 @@ export function fixtureActions(
 			// The client id names the request: sending it again is the same
 			// channel, not a second one.
 			const id = `c-${channel.clientId}`;
-			if (list.some((each) => each.conversation.id === id)) return { taken: true, conversation: id };
+			const key = conversationKey(organization, id);
+			if (list.some((each) => each.key === key)) return { taken: true, conversation: key };
 			// As the host refuses a name with what is never drawn, turns the
 			// reading direction or draws a blank (the core's check_called),
 			// before it looks for one taken.
@@ -284,28 +288,29 @@ export function fixtureActions(
 				...snapshot,
 				conversations: withEntry(snapshot.conversations, organization, [
 					...(snapshot.conversations.get(organization) ?? []),
-					newFixtureChannel(id, channel.name, channel.visibility),
+					newFixtureChannel(organization, id, channel.name, channel.visibility),
 				]),
-				members: withEntry(snapshot.members, id, [snapshot.viewer]),
+				members: withEntry(snapshot.members, key, [snapshot.viewer]),
 			}));
-			return { taken: true, conversation: id };
+			return { taken: true, conversation: key };
 		},
 		openDirectMessage: async (organization, principal) => {
 			const existing = (latest().conversations.get(organization) ?? []).find(
 				(each) =>
 					each.conversation.kind === "dm" && each.conversation.parties?.includes(principal),
 			);
-			if (existing) return { taken: true, conversation: existing.conversation.id };
+			if (existing) return { taken: true, conversation: existing.key };
 			const id = `d-${organization}-${principal}`;
+			const key = conversationKey(organization, id);
 			update((snapshot) => ({
 				...snapshot,
 				conversations: withEntry(snapshot.conversations, organization, [
 					...(snapshot.conversations.get(organization) ?? []),
-					newFixtureDm(id, snapshot.viewer, principal),
+					newFixtureDm(organization, id, snapshot.viewer, principal),
 				]),
-				members: withEntry(snapshot.members, id, [snapshot.viewer, principal]),
+				members: withEntry(snapshot.members, key, [snapshot.viewer, principal]),
 			}));
-			return { taken: true, conversation: id };
+			return { taken: true, conversation: key };
 		},
 		// A change kept unsent goes when tried again, as the device client sends it.
 		tryAgain: async (conversation, message) => {
@@ -325,6 +330,15 @@ export function fixtureActions(
 			update((snapshot) => ({ ...snapshot, unsent: new Map() }));
 			return { taken: true };
 		},
+		closeRefused: (conversation, id) =>
+			update((snapshot) => ({
+				...snapshot,
+				refused: withEntry(
+					snapshot.refused ?? new Map(),
+					conversation,
+					(snapshot.refused?.get(conversation) ?? []).filter((each) => each.id !== id),
+				),
+			})),
 		writeAnyway: (conversation) =>
 			update((snapshot) => ({
 				...snapshot,
@@ -332,7 +346,7 @@ export function fixtureActions(
 					[...snapshot.conversations].map(([organization, all]) => [
 						organization,
 						all.map((each) =>
-							each.conversation.id === conversation ? { ...each, placeNotice: "told" as const } : each,
+							each.key === conversation ? { ...each, placeNotice: "told" as const } : each,
 						),
 					]),
 				),
@@ -395,9 +409,8 @@ export function TeamChannelsQaRoot({ scenario }: { scenario: TeamChannelsScenari
 		const { start } = fixture;
 		if (!start) return;
 		const view = useChannelsView.getState();
-		view.selectOrganization(start.organization);
-		if (start.conversation) view.selectConversation(start.organization, start.conversation);
-		if (start.panel) view.openPanel(start.panel);
+		if (start.conversation) view.selectConversation(start.conversation);
+		else view.selectOrganization(start.organization);
 	}, [fixture]);
 	return scenario === "client" ? (
 		<ClientChannels fixture={fixture} />

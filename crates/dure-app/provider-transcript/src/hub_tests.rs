@@ -1,5 +1,5 @@
 use super::*;
-use crate::TranscriptImageReference;
+use crate::{CompactionTrigger, TranscriptImageReference, conversation_summary::take_command};
 use dure_hub_protocol::conversation::ImageOutcome;
 use serde_json::json;
 use std::io::Write;
@@ -29,7 +29,8 @@ fn an_entry_carries_its_words_as_written_and_its_images_by_reference() {
                 paste_id: Some(2),
             },
         )],
-    ));
+    ))
+    .expect("the person's message");
     assert_eq!(entry.role, ConversationRole::User);
     // The phone decides which tokens stand for an image it shows; an
     // unmatched one stays as text.
@@ -52,9 +53,23 @@ fn an_entry_carries_its_words_as_written_and_its_images_by_reference() {
         ConversationTurnRole::Agent,
         "All green.".into(),
         Vec::new(),
-    ));
+    ))
+    .expect("the agent's reply");
     assert_eq!(reply.role, ConversationRole::Agent);
     assert!(reply.images.is_empty());
+
+    let mut summary = ProviderTranscriptEntry::conversation_summary(
+        "Summary".into(),
+        None,
+        Some(CompactionTrigger::Manual),
+    );
+    assert_eq!(conversation_entry(summary.clone()), None);
+    assert!(take_command(&mut summary, "/compact"));
+    let typed = conversation_entry(summary).expect("the person's command");
+    assert_eq!(
+        (typed.role, typed.text.as_str()),
+        (ConversationRole::User, "/compact")
+    );
 }
 
 /// A message's images are read within what one image answer carries, so an

@@ -58,6 +58,10 @@ where
         })
     }
 
+    fn steers(&self) -> bool {
+        true
+    }
+
     fn steer_turn<'a>(
         &'a self,
         binding: &'a AgentInteractionBindingV1,

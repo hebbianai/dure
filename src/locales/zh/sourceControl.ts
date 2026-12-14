@@ -47,6 +47,7 @@ export const sourceControl: Record<string, string> = {
 	"scm.graph.goToCurrentCommit": "跳转到当前提交",
 	"scm.graph.noBranches": "没有分支",
 	"scm.graph.noCommits": "没有提交",
+	"scm.hostUnreachable": "Dure 无法连接到“{host}”。",
 	"scm.pane.collapseAll": "全部折叠",
 	"scm.pane.collapseRepo": "折叠仓库",
 	"scm.pane.expandRepo": "展开仓库",

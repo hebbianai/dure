@@ -67,6 +67,13 @@ const MANAGER_CHANGES_FEED: BackendFeed = BackendFeed {
 const BACKEND_FEEDS: [BackendFeed; 3] =
     [ACTIVITY_FEED, RUNTIME_CHANGES_FEED, MANAGER_CHANGES_FEED];
 
+/// Every capability a subscription can need: one conversation's, and each
+/// feed's.
+pub(super) fn subscription_capabilities() -> impl Iterator<Item = &'static str> {
+    std::iter::once(SUBSCRIBE_CAPABILITY)
+        .chain(BACKEND_FEEDS.into_iter().map(|feed| feed.capability))
+}
+
 /// What a subscription watches: one conversation's changes, or a feed about
 /// every Agent on the backend. All share admission, capacity, fences and
 /// recovery; only the operation, its capability, its topics and what a

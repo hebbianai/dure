@@ -12,7 +12,7 @@ import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { withoutLocalGitOverrides } from "../../../../scripts/lib/git-environment.mjs";
 import type { Project } from "@/types";
-import { type GitInfo, gitExec, gitInfo } from "./git";
+import { type GitInfo, GitHostUnreachable, gitExec, gitInfo } from "./git";
 
 const ipc = vi.hoisted(() => ({ local: vi.fn(), ssh: vi.fn() }));
 vi.mock("@/lib/ipc", () => ({
@@ -21,7 +21,7 @@ vi.mock("@/lib/ipc", () => ({
 	hostToOpts: (host: unknown) => host,
 }));
 vi.mock("@/store", () => ({
-	useStore: { getState: () => ({ sshHosts: [{ id: "host-a" }] }) },
+	useStore: { getState: () => ({ sshHosts: [{ id: "host-a", name: "Build box" }] }) },
 }));
 
 const roots: string[] = [];
@@ -141,3 +141,23 @@ it.each(["local", "ssh"] as const)(
 		expect(unreadable.stderr).toContain(root);
 	},
 );
+
+it("rejects with the Host and the backend's reason when the connection fails before git runs", async () => {
+	const reason = "connect build.example.test:22: Connection refused (os error 61)";
+	ipc.ssh.mockRejectedValue(reason);
+	const project = { id: "p", name: "p", path: "/srv/repo", kind: "ssh", sshHostId: "host-a" } as Project;
+
+	const request = gitExec(project, ["status"]);
+
+	await expect(request).rejects.toBeInstanceOf(GitHostUnreachable);
+	await expect(request).rejects.toMatchObject({ host: "Build box", reason });
+});
+
+it("keeps the backend's own failure for a request that reached the Host but didn't come back whole", async () => {
+	ipc.ssh.mockRejectedValue("ssh_exec_timeout");
+	const project = { id: "p", name: "p", path: "/srv/repo", kind: "ssh", sshHostId: "host-a" } as Project;
+
+	const request = gitExec(project, ["push"]);
+
+	await expect(request).rejects.toBe("ssh_exec_timeout");
+});

@@ -250,12 +250,29 @@ fn hello_ack_and_snapshot_share_one_absolute_handshake_deadline() {
     assert!(elapsed < Duration::from_millis(800));
 }
 
+/// A flood of frames the reducer discards must not stretch an absolute read
+/// deadline.
+///
+/// The Host keeps the flood going until the reader's deadline has passed by
+/// its own clock, and only then writes a delta the reducer would accept. A
+/// read that honours its deadline cannot return that delta on any runner,
+/// however slow: it checks the deadline again after every wait, before it
+/// takes a frame. A read that ignores the deadline, or re-arms its budget
+/// after each discarded frame while frames keep arriving, returns it. A busy
+/// runner changes when the read gives up and at which step, never whether it
+/// returns the late delta.
 #[cfg(all(unix, feature = "local-runtime"))]
 #[test]
 fn absolute_read_deadline_survives_reducer_discarded_frame_floods() {
     use hmux_local_platform::transport::fd::{FdFrameReader, UnixSocketFrameWriter};
-    use std::io::{Read, Write};
+    use std::io::{self, Read, Write};
     use std::os::unix::net::UnixStream;
+    use std::sync::mpsc;
+
+    const READ_BUDGET: Duration = Duration::from_millis(90);
+    /// Well inside the budget, so a read that re-armed its budget after each
+    /// discarded frame would never see a gap long enough to time out.
+    const FLOOD_INTERVAL: Duration = Duration::from_millis(20);
 
     #[derive(Debug)]
     struct NoopInterrupt;
@@ -266,6 +283,7 @@ fn absolute_read_deadline_survives_reducer_discarded_frame_floods() {
     let (client, mut host) = UnixStream::pair().unwrap();
     let reader = FdFrameReader::new(client.try_clone().unwrap());
     let writer = UnixSocketFrameWriter::new(client);
+    let (deadline_sender, deadline_receiver) = mpsc::channel::<Instant>();
     let host_thread = std::thread::spawn(move || {
         let _hello = codec().read_for_dispatch(&mut host).unwrap();
         for frame in handshake_script(hello_ack(&["screen_snapshot", "live_output"]), 1) {
@@ -274,18 +292,21 @@ fn absolute_read_deadline_survives_reducer_discarded_frame_floods() {
         let advance = frame(3, replayed_delta(2, b"advance"));
         host.write_all(&codec().encode(&advance).unwrap()).unwrap();
         host.flush().unwrap();
-        for frame_id in 4..24 {
-            std::thread::sleep(Duration::from_millis(20));
-            let stale = WireFrame {
-                protocol_version: PROTOCOL_V1,
-                frame_id,
-                body: FrameBody::ScreenSnapshot(screen_snapshot(1)),
-            };
-            if host.write_all(&codec().encode(&stale).unwrap()).is_err() {
-                break;
-            }
-            let _ = host.flush();
+
+        let deadline = deadline_receiver.recv().unwrap();
+        let mut frame_ids = 4..;
+        let mut send = |body| {
+            let encoded = codec().encode(&frame(frame_ids.next().unwrap(), body));
+            // A reader that has given up may already have closed its end.
+            let _ = host.write_all(&encoded.unwrap());
+        };
+        while Instant::now() < deadline {
+            std::thread::sleep(
+                FLOOD_INTERVAL.min(deadline.saturating_duration_since(Instant::now())),
+            );
+            send(FrameBody::ScreenSnapshot(screen_snapshot(1)));
         }
+        send(replayed_delta(3, b"after the deadline"));
         let _ = host.read(&mut [0_u8; 1]);
     });
 
@@ -300,19 +321,24 @@ fn absolute_read_deadline_survives_reducer_discarded_frame_floods() {
         connection.read_body().unwrap(),
         FrameBody::OutputDelta(_)
     ));
-    let started = Instant::now();
-    let error = connection
-        .read_body_before(started + Duration::from_millis(90))
-        .unwrap_err();
-    let elapsed = started.elapsed();
+    let deadline = Instant::now() + READ_BUDGET;
+    deadline_sender.send(deadline).unwrap();
+    let outcome = connection.read_body_before(deadline);
     drop(connection);
     host_thread.join().unwrap();
 
-    assert!(matches!(
-        error.code(),
-        "hmux_read_deadline_exceeded" | "hmux_io_failed"
-    ));
-    assert!(elapsed < Duration::from_millis(200));
+    match outcome {
+        Err(error) if error.code() == "hmux_read_deadline_exceeded" => {}
+        // The deadline ran out while the read waited for a frame's first
+        // byte...
+        Err(ClientError::Io { source, .. }) if source.kind() == io::ErrorKind::TimedOut => {}
+        // ...or part-way through a stale frame, when the reader stalled
+        // between its length prefix and its payload.
+        Err(ClientError::StreamDesynchronized {
+            reason: "frame stalled part-way through",
+        }) => {}
+        other => panic!("the read did not give up at its deadline: {other:?}"),
+    }
 }
 
 #[test]
@@ -1497,6 +1523,7 @@ fn terminal_surface_carries_initial_and_live_runtime_state_with_one_revision_fen
         turn_completed_count: revision - 7,
         program_status: None,
         background_work: false,
+        scheduled_only: false,
         held_prompts: None,
         turn_failure: None,
         startup_gate: None,
@@ -1605,6 +1632,7 @@ fn terminal_surface_advances_output_before_delivering_runtime_state_at_that_view
         turn_completed_count: 0,
         program_status: None,
         background_work: false,
+        scheduled_only: false,
         held_prompts: None,
         turn_failure: None,
         startup_gate: None,
@@ -1735,6 +1763,7 @@ fn terminal_surface_with_controls_between_frames() -> crate::TerminalSurfaceAtta
             turn_completed_count: 0,
             program_status: None,
             background_work: false,
+            scheduled_only: false,
             held_prompts: None,
             turn_failure: None,
             startup_gate: None,
@@ -1836,6 +1865,7 @@ fn terminal_surface_stages_latest_semantics_until_async_viewport_catches_up() {
         turn_completed_count: revision - 7,
         program_status: None,
         background_work: false,
+        scheduled_only: false,
         held_prompts: None,
         turn_failure: None,
         startup_gate: None,
@@ -3260,6 +3290,7 @@ fn terminal_surface_delivery_counts_hidden_future_controls_against_the_pull_cap(
                         turn_completed_count: 0,
                         program_status: None,
                         background_work: false,
+                        scheduled_only: false,
                         held_prompts: None,
                         turn_failure: None,
                         startup_gate: None,
@@ -6156,6 +6187,7 @@ fn terminal_stream_reducer_fences_agent_runtime_state_by_output_and_revision() {
             turn_completed_count: 0,
             program_status: None,
             background_work: false,
+            scheduled_only: false,
             held_prompts: None,
             turn_failure: None,
             startup_gate: None,
@@ -6270,6 +6302,7 @@ fn structured_semantic_staging_keeps_fences_revisions_and_identity_fail_closed()
             turn_completed_count: 0,
             program_status: None,
             background_work: false,
+            scheduled_only: false,
             held_prompts: None,
             turn_failure: None,
             startup_gate: None,

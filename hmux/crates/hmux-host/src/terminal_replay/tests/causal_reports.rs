@@ -423,6 +423,19 @@ impl Session {
         self
     }
 
+    /// Stop of `turn` with nothing left but prompts scheduled to run later,
+    /// and the time its end takes to settle.
+    fn stops_leaving_only_scheduled_work(&mut self, turn: &str) -> &mut Self {
+        let mut report = causal(0, turn, false);
+        report.activity = AgentRuntimeActivity::Waiting;
+        report.background_work = true;
+        report.scheduled_only = true;
+        self.report(report);
+        self.now += Duration::from_secs(1);
+        self.replay.expire_agent_runtime_state(self.now).unwrap();
+        self
+    }
+
     fn report(&mut self, mut report: AgentStateReportObservation) -> &mut Self {
         self.sequence += 1;
         report.causality.as_mut().unwrap().sequence = self.sequence;
@@ -505,6 +518,29 @@ fn a_prompt_queued_around_the_end_of_a_turn_leaves_the_agent_at_rest() {
     session.works("a").enter(SubmitWrite::Admitted);
     session.subagent_works("a").works("a").stops("a").stops("b");
     session.assert_at_rest_after(2);
+}
+
+/// A Stop that leaves only scheduled prompts proves that nothing else will run
+/// only once the prompts sent before it were taken up. Claude Code reports a
+/// prompt it queues under the running turn, so that report does not say the
+/// turn ran it. A turn that no report began before does: the queued prompts
+/// run as one (#1607).
+#[test]
+fn a_queued_prompt_keeps_a_scheduled_work_stop_from_proving_its_end() {
+    let mut session = Session::new();
+    session.works("a").stops_leaving_only_scheduled_work("a");
+    assert!(session.replay.is_scheduled_work_stop_boundary());
+
+    let mut session = Session::new();
+    session
+        .works("a")
+        .queues_into("a")
+        .stops_leaving_only_scheduled_work("a");
+    assert!(!session.replay.has_pending_controller_input());
+    assert!(!session.replay.is_scheduled_work_stop_boundary());
+    // A step of the turn that runs the queued prompt.
+    session.works("b").stops_leaving_only_scheduled_work("b");
+    assert!(session.replay.is_scheduled_work_stop_boundary());
 }
 
 /// A Stop hook can refuse the stop: the turn goes on under its identity and

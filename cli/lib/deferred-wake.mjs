@@ -10,7 +10,12 @@ const WAKE_WAITS = {
     "The same Agent sent a newer message with the same --replaces key before the target read this one. The newer message carries the wake; this one stays in the inbox and is read with it.",
   provider_wake_signed_out:
     "The target is signed out: its provider account's sign-in expired, so no wake prompt was written yet. Dure retries the wake for up to 24 hours once it signs in again or account recovery moves it to another account; the message stays in the inbox.",
+  earlier_wake_unread:
+    "An earlier wake prompt to the target was not read yet, and the inbox read it starts returns this message too, so this message gets no wake prompt of its own. Dure writes one only if that read leaves this message unread, or once the earlier wake has gone unread for two minutes; the message stays in the inbox.",
 };
+// Wakes another wake carries: a newer copy's, or an earlier unread wake's,
+// whose inbox read returns the message too. Nothing at the prompt holds them.
+const CARRIED_BY_ANOTHER_WAKE = new Set(["superseded_by_repeat", "superseded_by_replacement", "earlier_wake_unread"]);
 const NOT_READY =
   "The target's prompt was not taking input, so no wake prompt was written yet: a turn was running, or a question, an approval or a dialog was open. Dure retries the wake for up to 24 hours. A provider that takes input during a turn, such as Claude Code, gets it at its next step once nothing is open; any other once it is idle or a person interrupts its turn with Esc. The message stays in the inbox.";
 
@@ -34,9 +39,10 @@ export function deferredWake(deliveries) {
 
 /** Explains, to the Session reading its own inbox, why some of the messages it
  * reads have no wake line yet and what ends that wait: its prompt was not taking
- * input when they arrived, as NOT_READY tells their sender. */
+ * input when they arrived, as NOT_READY tells their sender. A message another
+ * wake carries needs no wake line of its own, so it is not counted. */
 export function inboxReadWakeNotice(deliveries) {
-  const queued = queuedWakes(deliveries).length;
+  const queued = queuedWakes(deliveries).filter((delivery) => !CARRIED_BY_ANOTHER_WAKE.has(delivery.wake.reasonCode)).length;
   if (queued === 0) return undefined;
   const messages = queued === 1 ? "1 of these messages has" : `${queued} of these messages have`;
   return `${messages} no wake line yet (wake.state queued_until_next_turn): this Session's prompt was not taking input when it arrived. A question, an approval, a dialog or unsent text at the prompt (hmux_input_draft_pending) holds a wake on any provider, and a running turn (hmux_agent_prompt_runtime_changed) holds it on a provider that takes no input during a turn. Nothing is lost. A message you acknowledge gets no wake line; any other gets one once the prompt takes input: at the next step on a provider that takes input during a turn, such as Claude Code, otherwise at the idle prompt. On a provider that waits for its idle prompt, read the inbox between steps of a long turn; limit: 1 is enough to see whether anything waits.`;

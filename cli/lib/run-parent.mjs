@@ -5,11 +5,13 @@ import {
   AGENT_SPAWN_PARENT_AGENT_CAPABILITY,
   AGENT_SPAWN_PARENT_CLAIM_CAPABILITY,
   AGENT_SPAWN_PARENT_LINK_CAPABILITY,
+} from "./agent-spawn-query.mjs";
+import {
   reportedSpawnParent,
   validSpawnParent,
   validSpawnParentAgent,
   validSpawnParentClaim,
-} from "./agent-spawn-query.mjs";
+} from "./contracts/spawn-parent.mjs";
 
 class RunParentError extends Error {
   constructor(code, message) {

@@ -2,14 +2,17 @@ import { isProviderModelSelection, isProviderEffortSelection } from "./contracts
 import { backendSourceSummary } from "./backend-source.mjs";
 import { createHash } from "node:crypto";
 import { backendCommandErrorReports } from "./backend-request-failure.mjs";
-import { performBackendProfileRequest, validIntegrationFile } from "./backend-transport.mjs";
+import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { isDureDomainIdV1, isDureProviderConversationRefV1, isDureSlugV1 } from "./contracts/protocol-identity.mjs";
 import { boundedText, exactKeys, exactKeysWithOptional, record } from "./contracts/wire-validation.mjs";
-import {
-  PROVIDER_RUNTIME_INTEGRATION_FILE,
-  integrationRequirementText,
-} from "./provider-runtime-integration.mjs";
+import { terminalIntegrationGuidance } from "./provider-runtime-integration.mjs";
 import { validProjectPath } from "./project-contract.mjs";
+import {
+  reportedSpawnParent,
+  spawnParentFields,
+  validRecordedSpawnParents,
+  validSpawnParentClaim,
+} from "./contracts/spawn-parent.mjs";
 import { projectRootRefusal } from "./project-root-refusal.mjs";
 import {
   checkoutRegistrationMatches,
@@ -130,15 +133,6 @@ function validRequestFields(value, options) {
   );
 }
 
-/** The exact agent Session that started a Run. */
-export function validSpawnParent(value) {
-  return (
-    exactKeys(value, ["sessionId", "workspaceId"]) &&
-    isDureDomainIdV1(value.sessionId) &&
-    isDureDomainIdV1(value.workspaceId)
-  );
-}
-
 const CONVERSATION_ATTENTION = new Set(["none", "approval_required", "input_required", "error"]);
 const DECIMAL = /^(0|[1-9][0-9]{0,18})$/;
 
@@ -204,45 +198,6 @@ export async function readRunConversation({
     });
   }
   return conversation;
-}
-
-/** The Agent that started a Run when it has no terminal Session of its own
- * (a Chat agent). */
-export function validSpawnParentAgent(value) {
-  return exactKeys(value, ["agentId"]) && isDureDomainIdV1(value.agentId);
-}
-
-/** The agent on a computer that started a Run over its backend profile
- * (`client_outbox.v1`, #1799): that computer's outbox ID and its own Agent
- * ID. A backend records it; nothing reads it yet. */
-export function validSpawnParentClient(value) {
-  return exactKeys(value, ["clientId", "agentId"]) &&
-    typeof value.clientId === "string" && /^[a-z0-9-]{16,64}$/.test(value.clientId) &&
-    isDureDomainIdV1(value.agentId);
-}
-
-/** A Run's recorded parent — an exact Session or an Agent — in the request
- * field the backend records it under. */
-export function spawnParentFields(parent) {
-  if (parent === undefined) return {};
-  return validSpawnParentAgent(parent) ? { parentAgent: parent } : { parent };
-}
-
-/** What a caller knows about the agent starting a Run (a parent claim): its
- * Agent, the exact Session it runs in, or both. */
-export function validSpawnParentClaim(value) {
-  return record(value) &&
-    (value.agentId !== undefined || value.session !== undefined) &&
-    Object.keys(value).every((key) => ["agentId", "session"].includes(key)) &&
-    (value.agentId === undefined || isDureDomainIdV1(value.agentId)) &&
-    (value.session === undefined || validSpawnParent(value.session));
-}
-
-/** A claim as the plain parent fields record it: the Session when it names
- * one, otherwise the Agent. A backend without
- * agent_spawn.parent_claim.v1 records this. */
-export function reportedSpawnParent(claim) {
-  return claim.session ?? { agentId: claim.agentId };
 }
 
 function backendRecordsParentClaims(backend) {
@@ -349,9 +304,7 @@ function validNormalizedRequest(value) {
       ...recordedKeys,
     ]) &&
     validRequestFields(value) &&
-    (value.parent === undefined || validSpawnParent(value.parent)) &&
-    (value.parentAgent === undefined || validSpawnParentAgent(value.parentAgent)) &&
-    (value.parentClient === undefined || validSpawnParentClient(value.parentClient)) &&
+    validRecordedSpawnParents(value) &&
     validSendDelivery(value) &&
     validAgentNameSupplied(value) &&
     (value.interactionPreference === undefined ||
@@ -397,9 +350,7 @@ function validPreviewRequest(value) {
     ]) &&
     (value.providerConversationRef === undefined ||
       isDureProviderConversationRefV1(value.providerConversationRef)) &&
-    (value.parent === undefined || validSpawnParent(value.parent)) &&
-    (value.parentAgent === undefined || validSpawnParentAgent(value.parentAgent)) &&
-    (value.parentClient === undefined || validSpawnParentClient(value.parentClient)) &&
+    validRecordedSpawnParents(value) &&
     (value.parentClaim === undefined || validSpawnParentClaim(value.parentClaim)) &&
     validSendDelivery(value) &&
     validAgentNameSupplied(value) &&
@@ -1271,37 +1222,6 @@ const { errorReport, backendErrorReport: backendFailureReport } = backendCommand
   defaultDeadlineMs: DEFAULT_AGENT_SPAWN_DEADLINE_MS,
   limits: { maxOutputBytes: MAX_AGENT_SPAWN_OUTPUT_BYTES },
 });
-
-const TERMINAL_INTEGRATION_MISSING =
-  "The execution host has no Dure-managed integration for this provider's terminal sessions.";
-
-/** The unmet requirement a current backend names, and where to look. */
-function terminalIntegrationRequirement(detail) {
-  if (typeof detail.requirement !== "string") return "";
-  const file = validIntegrationFile(detail.integrationFile)
-    ? detail.integrationFile
-    : PROVIDER_RUNTIME_INTEGRATION_FILE;
-  const text = integrationRequirementText(detail.requirement);
-  return ` Failed check: ${detail.requirement} for ${file} in that host's Dure home` +
-    `${text === null ? "" : ` (${text})`}. dure doctor on that host reports the same check.`;
-}
-
-/** Only the Dure app publishes this integration, and many hosts cannot run one. */
-function terminalIntegrationGuidance(request, detail) {
-  const missing = `${TERMINAL_INTEGRATION_MISSING}${terminalIntegrationRequirement(detail)}`;
-  const changes = [
-    ...(request.setupCommand === undefined
-      ? []
-      : ["remove --setup-command, which needs a terminal session"]),
-    // A conversation resume needs the terminal; only a new Run can choose chat.
-    ...(request.interactionPreference === "native_cli" && request.providerConversationRef === undefined
-      ? ["run it with --runtime chat"]
-      : []),
-  ];
-  return changes.length > 0
-    ? `${missing} To use chat instead, ${changes.join(" and ")}, then retry this request.`
-    : `${missing} Open the Dure app on that host once if it can run there, or choose a provider with a chat runtime, then retry this request.`;
-}
 
 const PROVIDER_PREFLIGHT_GUIDANCE = Object.freeze({
   provider_executable_unavailable:

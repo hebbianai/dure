@@ -207,6 +207,39 @@ describe("release build rehearsal wiring", () => {
     expect(rehearsalBuild.env.CACHE_ARTIFACT).toBe("release-build-rehearsal-cache-${{ github.run_id }}");
   });
 
+  it("compares only the builds' records, in order, and only those a build wrote", () => {
+    const compare = step(rehearsal.jobs.report, "Compare the builds");
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "dure-rehearsal-report-"));
+    try {
+      const results = path.join(root, "rehearsal");
+      const bin = path.join(root, "bin");
+      fs.mkdirSync(results);
+      fs.mkdirSync(bin);
+      // What the artifacts hold once merged when the fill build failed: it
+      // still wrote its record and its cache statistics, and the warm build,
+      // which needs it, never ran.
+      for (const name of ["baseline.json", "baseline.log", "fill.json", "fill.sccache.json", "fill.log"]) {
+        fs.writeFileSync(path.join(results, name), "{}");
+      }
+      const node = path.join(bin, "node");
+      fs.writeFileSync(node, '#!/bin/sh\nprintf "%s\\n" "$@"\n');
+      fs.chmodSync(node, 0o755);
+      const ran = spawnSync("bash", ["-e", "-c", compare.run], {
+        encoding: "utf8",
+        env: { PATH: `${bin}:${process.env.PATH}`, RUNNER_TEMP: root },
+      });
+      expect(ran.status, ran.stderr).toBe(0);
+      expect(ran.stdout.trim().split("\n")).toEqual([
+        "scripts/release-build-rehearsal.mjs",
+        "report",
+        path.join(results, "baseline.json"),
+        path.join(results, "fill.json"),
+      ]);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("gives every artifact transfer a bounded second attempt, so a transient timeout loses no build", () => {
     const transfers = rehearsalJob.steps.filter((entry) => /^actions\/(upload|download)-artifact@/.test(entry.uses ?? ""));
     const first = transfers.filter((entry) => entry.id);

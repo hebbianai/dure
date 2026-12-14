@@ -1,21 +1,42 @@
 import { TriangleAlert } from "lucide-react";
 import type { ReactNode } from "react";
 import { CHAT_COMPOSER_BOX } from "@/components/agents/chat/ChatComposerShell";
+import { useFlowRequest, useOptionalTeamFlows } from "@/components/team/flows/TeamFlowsContext";
+import { TeamRestoreNotice } from "@/components/team/TeamRestoreNotice";
 import { useChannelsSelection } from "@/components/team/useChannelsSelection";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { t } from "@/lib/i18n";
+import { useTeamFlowsView } from "@/lib/team/flows/flowsViewStore";
+import { workspaceControls, workspaceSettingsRows } from "@/lib/team/flows/workspaceFlows";
+import { shownRestore } from "@/lib/team/restoreNotice";
+import { useRestoreNoticeMemory } from "@/lib/team/restoreNoticeStore";
 import type { TeamChannelsSnapshot } from "@/lib/team/teamModel";
 import { cn } from "@/lib/utils";
 
 /** One line that heads the Channels view, on the conversation header's size
- * and insets: the tone on the glyph, and at most one action. */
-export function TeamStrip({ slot, action, children }: { slot: string; action?: ReactNode; children: ReactNode }) {
+ * and insets: the tone on the glyph, and at most one action. `quiet` where
+ * only a part of it is a live region, so that a change elsewhere in it is
+ * not read out whole; `plain` for a line that reports and warns of nothing,
+ * with no glyph. */
+export function TeamStrip({
+	slot,
+	action,
+	quiet,
+	plain,
+	children,
+}: {
+	slot: string;
+	action?: ReactNode;
+	quiet?: true;
+	plain?: true;
+	children: ReactNode;
+}) {
 	return (
 		<Alert
-			tone="warn"
+			tone={plain ? "neutral" : "warn"}
 			surface="strip"
-			role="status"
+			role={quiet ? "group" : "status"}
 			data-slot={slot}
 			className="shrink-0 pt-1.5 pr-2 pl-4 text-xs"
 			action={action}
@@ -33,7 +54,10 @@ export function TeamHostNotice({ organization }: { organization: TeamChannelsSna
 	const { owner } = organization;
 	return (
 		<>
-			{organization.membershipConflict && (
+			{(organization.restored || organization.restoreEnded) && (
+				<RestoreNotice key={organization.id} organization={organization} />
+			)}
+			{!organization.restored && organization.membershipConflict && (
 				<TeamStrip slot="team-host-members">{t(owner ? "team.host.membersOwner" : "team.host.members")}</TeamStrip>
 			)}
 			{organization.leftOut && (
@@ -42,6 +66,55 @@ export function TeamHostNotice({ organization }: { organization: TeamChannelsSna
 		</>
 	);
 }
+
+/** The restore notice, with the ordinary removal and invite of the
+ * workspace flows: offered where this person manages the workspace from
+ * here, as on the Settings page. */
+function RestoreNotice({ organization }: { organization: TeamChannelsSnapshot["organizations"][number] }) {
+	const { id, restored } = organization;
+	const flows = useOptionalTeamFlows();
+	const { busy, notice, run } = useFlowRequest();
+	const putAway = useRestoreNoticeMemory((memory) => memory.putAway[id]) ?? NOTHING;
+	const endSeen = useRestoreNoticeMemory((memory) => memory.endSeen[id] === true);
+	const memory = useRestoreNoticeMemory.getState;
+	const row =
+		flows && workspaceSettingsRows(flows.snapshot.workspaces, flows.snapshot.hosted).find((each) => each.id === id);
+	const manages = row ? workspaceControls(row).removeMembers : false;
+	const gotIt = (put: () => void) => (
+		<Button type="button" size="xs" variant="ghost" className="text-muted-foreground" onClick={put}>
+			{t("team.restore.gotIt")}
+		</Button>
+	);
+	if (!restored) {
+		return organization.restoreEnded && !endSeen ? (
+			<TeamStrip slot="team-host-restore-ended" plain action={gotIt(() => memory().seeEnd(id))}>
+				{t("team.restore.caughtUp")}
+			</TeamStrip>
+		) : null;
+	}
+	// Put away on this device for these very changes: a new one brings it back.
+	const shown = shownRestore(restored, manages, putAway);
+	if (!shown) return null;
+	return (
+		<TeamStrip slot="team-host-restored" quiet action={gotIt(() => memory().putAwayAll(id, shown.ids))}>
+			<TeamRestoreNotice
+				restored={restored}
+				shown={shown}
+				outOfDate={organization.peopleOutOfDate === true}
+				owner={organization.owner === true}
+				busy={busy}
+				notice={notice}
+				onRemove={(person, done) => {
+					if (flows) void run(() => flows.actions.removeMember(id, person.principal), done);
+				}}
+				onInvite={() => useTeamFlowsView.getState().open({ kind: "invite", organization: id })}
+				onKeep={(change) => memory().keepAsIs(id, change)}
+			/>
+		</TeamStrip>
+	);
+}
+
+const NOTHING: readonly string[] = [];
 
 /** Above the composer of a conversation the host tells of as another place:
  * a line, where what is written there was never for someone alone, or the

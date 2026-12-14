@@ -1,6 +1,6 @@
 use agent_orchestration::contract::{
     DeliveryReceipt, DeliveryWakeState, DeliveryWakeTransition, DispatchContextReceipt,
-    InboxBacklog, TransitionDeliveryWakeReceipt, TransitionDeliveryWakeRequest,
+    InboxBacklog, TransitionDeliveryWakeReceipt, TransitionDeliveryWakeRequest, UNREAD_WAKE_REASON,
 };
 use agent_orchestration::domain::{CapabilityRef, SenderSelector, WakeEffectRef, WakeReasonCode};
 use dure_app::{
@@ -19,6 +19,7 @@ use super::{BackendDispatchError, ServiceState, now_ms, orchestration_service_er
 use crate::hmux_session_inspection::HmuxSessionInspection;
 
 mod digest;
+mod unread;
 
 pub(super) async fn wake_exact_session_delivery(
     state: &ServiceState,
@@ -74,8 +75,10 @@ fn addressed_to(delivery: &DeliveryReceipt, context: &DispatchContextReceipt) ->
 
 /// Claims a pending or queued wake and types the inbox handoff once the exact
 /// Session admits a prompt: one naming the message, or one digest of a
-/// backlog (`digest`). A refusal that proves nothing was written queues the
-/// wake again; an uncertain write stays uncertain and is never retried.
+/// backlog (`digest`). A wake whose message an earlier unread wake's read
+/// will return is queued behind it instead (`unread`). A refusal that proves
+/// nothing was written queues the wake again; an uncertain write stays
+/// uncertain and is never retried.
 async fn claim_and_deliver(
     state: &ServiceState,
     session: &WorkflowSessionGenerationV1,
@@ -101,6 +104,21 @@ async fn claim_and_deliver(
     .await?;
     if !claim.applied {
         return Ok(claim.delivery);
+    }
+    if claim
+        .backlog
+        .as_ref()
+        .is_some_and(|backlog| unread::waits_for_earlier_read(backlog, claimed_at_ms))
+    {
+        return record_queued_wake(
+            state,
+            context,
+            &claim.delivery,
+            wake_capability,
+            UNREAD_WAKE_REASON,
+            claimed_at_ms,
+        )
+        .await;
     }
 
     let backlog = claim
@@ -449,9 +467,11 @@ const SIGNED_OUT_WAKE_REASON: &str = "provider_wake_signed_out";
 /// its terminal since.
 const HELD_AT_LIMIT_WAKE_REASON: &str = "hmux_input_held_at_limit";
 
-/// Refusals that prove nothing was written because the exact Session was not
-/// ready for a prompt yet. Other reasons cannot change by waiting.
+/// Reasons a wake was queued with nothing written that waiting can end: the
+/// exact Session was not ready for a prompt yet, or an earlier wake to its
+/// inbox was not read yet. Other reasons cannot change by waiting.
 const RETRYABLE_WAKE_REASONS: &[&str] = &[
+    UNREAD_WAKE_REASON,
     "hmux_agent_prompt_runtime_changed",
     "hmux_input_draft_pending",
     HELD_AT_LIMIT_WAKE_REASON,
@@ -579,6 +599,7 @@ mod tests {
                 .map(|(sender, messages)| SenderBacklog { sender, messages })
                 .collect(),
             held_answers: 0,
+            unread_wake_at_ms: None,
         }
     }
 

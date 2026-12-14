@@ -3,6 +3,7 @@ import vectors from "../../../crates/dure-app/team/testdata/content-v1.json";
 import {
 	type ContentBlock,
 	isAllowedLink,
+	messagePreview,
 	parseMessageContent,
 } from "@/lib/team/messageContent";
 
@@ -83,5 +84,35 @@ describe("isAllowedLink", () => {
 		["ftp://example.com", false],
 	])("%s → %s", (href, allowed) => {
 		expect(isAllowedLink(href)).toBe(allowed);
+	});
+});
+
+describe("messagePreview", () => {
+	it("is the first line with words, its markup taken away", () => {
+		expect(messagePreview("\n\n**Ship** it, @mina — see [the plan](https://x.test)\nsecond line")).toBe(
+			"Ship it, @mina — see the plan",
+		);
+		expect(messagePreview("> quoted `code`\nafter")).toBe("quoted code");
+		expect(messagePreview("```\n\nconst a = 1;\n```")).toBe("const a = 1;");
+		expect(messagePreview("- first item\n- second")).toBe("first item");
+	});
+
+	it("leaves out controls and the marks that reorder or hide text", () => {
+		expect(messagePreview("pay \u202eusd 01\u202c now\u0007")).toBe("pay usd 01 now");
+		expect(messagePreview("a\u200b\u2066b\u2069\tc")).toBe("ab c");
+		expect(messagePreview("\u202e\u200f\nnext")).toBe("next");
+	});
+
+	it("is empty when no line has words", () => {
+		expect(messagePreview("")).toBe("");
+		expect(messagePreview("\u202e \n\t")).toBe("");
+	});
+
+	it("ends a long line at the limit, whole characters only", () => {
+		const long = `${"😀".repeat(10)}${"a".repeat(200)}`;
+		const preview = messagePreview(long, 12);
+		expect([...preview]).toHaveLength(12);
+		expect(preview.endsWith("…")).toBe(true);
+		expect(preview.startsWith("😀".repeat(10))).toBe(true);
 	});
 });

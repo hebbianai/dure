@@ -106,11 +106,14 @@ export function createTauriTeamClient(): TeamClient {
 				if (stopped || timer !== undefined) return;
 				timer = setTimeout(() => {
 					timer = undefined;
-					void start();
+					void start(true);
 				}, wait);
 				wait = Math.min(wait * 2, MAX_RESTART_MS);
 			};
-			const start = async () => {
+			/** `again`: it was watched before, and what came since went past this
+			 * window. Where another one watches still or again, this one joins
+			 * it and is told only what comes from now on, so it reads again. */
+			const start = async (again: boolean) => {
 				if (stopped) return;
 				const channel = new Channel<unknown>();
 				channel.onmessage = (value) => {
@@ -121,10 +124,12 @@ export function createTauriTeamClient(): TeamClient {
 						onWatched(news.watched);
 					}
 					// A watch that ended may have passed something over: read
-					// again, and watch anew unless this device was removed.
+					// again, and watch anew unless this device was removed or
+					// left. Then the workspace is gone, in every window.
 					if (news.news === "ended") {
 						token = undefined;
-						if (news.code === "team_removed") onWatched({ gap: true, events: [], removed: true });
+						if (news.code === "team_removed" || news.code === "team_left")
+							onWatched({ gap: true, events: [], removed: true });
 						else {
 							onWatched({ gap: true, events: [] });
 							later();
@@ -134,14 +139,15 @@ export function createTauriTeamClient(): TeamClient {
 				try {
 					const generation = await pageGeneration();
 					const started = await call<number>("watch", { organization, generation, onNews: channel });
-					if (stopped) stop(started);
-					else token = started;
+					if (stopped) return stop(started);
+					token = started;
+					if (again) onWatched({ gap: true, events: [] });
 				} catch {
 					// Refused (busy, unreachable, a page that reloaded): asked again.
 					later();
 				}
 			};
-			void start();
+			void start(false);
 			return () => {
 				stopped = true;
 				if (timer !== undefined) clearTimeout(timer);

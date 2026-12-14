@@ -11,6 +11,7 @@ import {
   writeFileSync,
   writeSync,
 } from "node:fs";
+import { createServer } from "node:net";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { appWindowId, captureAppWindow } from "./lib/app-window-capture.mjs";
@@ -25,17 +26,19 @@ assert.ok(proof && evidence && stateRoot && home && dureHome, "Run through backe
 assert.ok(home.startsWith(`${stateRoot}/`), "QA HOME must stay inside its state root");
 assert.ok(dureHome.startsWith(`${stateRoot}/`), "QA DURE_HOME must stay inside its state root");
 
-const CAPABILITY = "backend.release.v1";
-const STAGES = ["empty", "few", "many", "versions"];
+const STAGES = ["empty", "unreachable", "few", "many"];
 const THEMES = ["light", "dark"];
-/** Profiles pinned to a backend from before the release report. */
-const OLDER = {
-  empty: [],
-  few: ["build-vm"],
-  many: ["build-vm", "gpu-box", "staging", "ci-runner"],
-  versions: [],
-};
+const VIEWS = ["titlebar", "settings"];
+/** SSH profiles pinned to a closed port for `unreachable`; the second's
+ * backend lacks one capability the app asks for. */
+const UNREACHABLE = [
+  { id: "build-vm", lacks: [] },
+  { id: "gpu-box", lacks: ["agent_manager.v1"] },
+];
+const SSH_IDS = new Set(UNREACHABLE.map(({ id }) => id));
 const catalogPath = join(dureHome, "backend-profiles.json");
+const referencesPath = join(dureHome, "backend-ssh-references.json");
+const materialDirectory = join(dureHome, "backend-ssh");
 
 function receipt(phase, timeoutMs = 240_000) {
   return waitForQaLogReceipt(`backend-release-chip-${phase}`, proof, {
@@ -43,57 +46,147 @@ function receipt(phase, timeoutMs = 240_000) {
   });
 }
 
-/** Copies of the managed local profile under `ids`, each without the release
- * capability, written the way the CLI replaces the owner-only catalog. */
-function pinOlderProfiles(ids) {
-  const catalog = JSON.parse(readFileSync(catalogPath, "utf8"));
-  const local = catalog.profiles.find((profile) => profile.id === "local");
-  assert.ok(local?.expected.capabilities.includes(CAPABILITY), "the local backend does not declare the release report");
-  const older = new Set(Object.values(OLDER).flat());
-  catalog.profiles = [
-    ...catalog.profiles.filter((profile) => !older.has(profile.id)),
-    ...ids.map((id) => ({
-      ...local,
-      id,
-      default: false,
-      expected: {
-        ...local.expected,
-        capabilities: local.expected.capabilities.filter((capability) => capability !== CAPABILITY),
-      },
-    })),
-  ];
-  const temporary = join(dureHome, `.backend-profiles-${randomUUID()}.tmp`);
+/** Write an owner-only file the way the CLI replaces its state. */
+function replaceOwnerFile(path, source) {
+  const temporary = `${path}.${randomUUID()}.tmp`;
   const descriptor = openSync(temporary, "wx", 0o600);
   try {
-    writeSync(descriptor, `${JSON.stringify(catalog, null, 2)}\n`);
+    writeSync(descriptor, source);
     fsyncSync(descriptor);
   } finally {
     closeSync(descriptor);
   }
-  renameSync(temporary, catalogPath);
+  renameSync(temporary, path);
 }
 
+/** A loopback port nothing listens on. */
+async function closedPort() {
+  const server = createServer();
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  const { port } = server.address();
+  await new Promise((resolve) => server.close(resolve));
+  return port;
+}
+
+/** The managed local profile, plus for `unreachable` SSH profiles to a closed
+ * loopback port with their own known_hosts files, as `dure profiles add`
+ * writes them. */
+async function pinStage(stage) {
+  const catalog = JSON.parse(readFileSync(catalogPath, "utf8"));
+  const local = catalog.profiles.find((profile) => profile.id === "local");
+  assert.ok(local, "the disposable catalog has no local profile");
+  catalog.profiles = catalog.profiles.filter((profile) => !SSH_IDS.has(profile.id));
+  if (stage === "unreachable") {
+    mkdirSync(materialDirectory, { recursive: true, mode: 0o700 });
+    const port = await closedPort();
+    const references = [];
+    for (const { id, lacks } of UNREACHABLE) {
+      const knownHosts = join(materialDirectory, `${id}.known_hosts`);
+      replaceOwnerFile(knownHosts, `[127.0.0.1]:${port} ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMzQaQ0b2y6Bp5zZ0bHk1u6ITqVj0yRk6m3dQdJ6hT4p\n`);
+      references.push({ reference: `known-hosts-profile:${id}`, kind: "known_hosts_file", path: knownHosts });
+      catalog.profiles.push({
+        id,
+        transport: {
+          kind: "ssh",
+          host: "127.0.0.1",
+          port,
+          user: "dure",
+          endpoint: { kind: "unix_socket", path: "/home/dure/.dure/backend/control-plane.sock" },
+          batchMode: true,
+          strictHostKeyChecking: "yes",
+          connectTimeoutMs: 1_000,
+        },
+        auth: { kind: "ssh_agent" },
+        trust: { kind: "known_hosts", reference: `known-hosts-profile:${id}` },
+        expected: {
+          backendId: `${id}-backend`,
+          generation: `${id}-generation-1`,
+          protocol: local.expected.protocol,
+          capabilities: [
+            ...local.expected.capabilities.filter((capability) => !lacks.includes(capability)),
+            "backend.transport.ssh_gateway",
+          ],
+        },
+        deadlineMs: 5_000,
+      });
+    }
+    replaceOwnerFile(referencesPath, `${JSON.stringify({
+      schemaVersion: 1, kind: "dure.backend_ssh_references", references,
+    }, null, 2)}\n`);
+  }
+  replaceOwnerFile(catalogPath, `${JSON.stringify(catalog, null, 2)}\n`);
+}
+
+const SEEDED = {
+  few: [["build-vm", "Outdated"], ["gpu-box", "Update available"]],
+  many: [
+    ["build-vm", "Outdated"],
+    ["old-box", "Outdated"],
+    ["staging", "Can't be reached"],
+    ["gpu-box", "Update available"],
+    ["lab-mac", "Update available"],
+    ["ci-runner", "Up to date"],
+  ],
+};
+
 function verify(phase, facts, started) {
-  const [stage, theme] = phase.split("-");
-  const app = started.appVersion;
+  const [stage, theme, view] = phase.split("-");
   assert.equal(facts.dark, theme === "dark", `${phase}: wrong theme`);
+  if (stage === "empty" || stage === "unreachable") {
+    assert.equal(facts.chip, null, `${phase}: the notice shows without an outdated backend`);
+  }
   if (stage === "empty") {
-    assert.equal(facts.chip, null, `${phase}: the notice shows while every backend matches`);
+    assert.deepEqual(facts.backends, [], `${phase}: backends listed`);
+    if (view === "settings") {
+      assert.equal(facts.backendsInNavigation, false, `${phase}: Backends is in Settings without an SSH backend`);
+    }
     return;
   }
-  const backends = stage === "versions"
-    ? ["build-vm: Dure 0.2.63", "gpu-box: Dure 0.2.80", "staging: too old to report its version"]
-    : OLDER[stage].map((id) => `${id}: too old to report its version`);
-  const lines = [`This app runs Dure ${app}. Backends on an older release:`, ...backends];
-  assert.equal(facts.chip?.tag, "BUTTON", `${phase}: the notice does not open the update steps`);
-  assert.equal(facts.chip.label, "Backend outdated", `${phase}: wrong label`);
-  assert.deepEqual(facts.tooltip, [...lines, "Click for the update steps."], `${phase}: wrong tooltip`);
-  assert.equal(facts.chip.name, facts.tooltip.join(" "), `${phase}: the accessible name differs from the tooltip`);
+  if (stage === "unreachable") {
+    assert.deepEqual(
+      facts.backends.map(({ profileId, kind }) => [profileId, kind]),
+      UNREACHABLE.map(({ id }) => [id, "unreachable"]),
+      `${phase}: the real transport did not read every SSH backend as unreachable`,
+    );
+    const profiles = Object.fromEntries(facts.profiles.map((profile) => [profile.id, profile]));
+    for (const { id, lacks } of UNREACHABLE) {
+      assert.deepEqual(profiles[id]?.missingCapabilities, lacks, `${phase}: ${id} lacks the wrong capabilities`);
+      assert.equal(profiles[id]?.protocolSupported, true, `${phase}: ${id} protocol`);
+    }
+    if (view === "settings") {
+      assert.deepEqual(
+        facts.rows.map(({ profileId, status }) => [profileId, status]),
+        UNREACHABLE.map(({ id }) => [id, "Can't be reached"]),
+        `${phase}: wrong rows`,
+      );
+    }
+    return;
+  }
+  const app = started.appVersion;
+  if (view === "titlebar") {
+    const lines = [
+      `This app runs Dure ${app}.`,
+      "build-vm lacks features this app uses.",
+      ...(stage === "many" ? ["Dure 0.2.95 has a fix old-box lacks."] : []),
+    ];
+    assert.equal(facts.chip?.tag, "BUTTON", `${phase}: the notice does not open Settings`);
+    assert.equal(facts.chip.label, "Backend outdated", `${phase}: wrong label`);
+    assert.deepEqual(facts.tooltip, [...lines, "Click to see your backends."], `${phase}: wrong tooltip`);
+    assert.equal(facts.chip.name, facts.tooltip.join(" "), `${phase}: the accessible name differs from the tooltip`);
+    return;
+  }
+  assert.equal(facts.backendsInNavigation, true, `${phase}: Backends is missing from Settings`);
+  assert.deepEqual(
+    facts.rows.map(({ profileId, status }) => [profileId, status]),
+    SEEDED[stage],
+    `${phase}: wrong rows`,
+  );
 }
 
 const started = await receipt("started", 600_000);
-assert.equal(started.local?.state, "reported", `the local backend did not report its release: ${JSON.stringify(started.local)}`);
-assert.equal(started.local.version, started.appVersion, "the local backend runs another release than the app");
 const windowId = appWindowId();
 const images = [];
 const reports = {};
@@ -101,18 +194,20 @@ const artifacts = process.env.DURE_QA_ARTIFACT_ROOT ?? "artifacts/qa";
 const imageDir = join(artifacts, `backend-release-chip-${proof}`);
 mkdirSync(imageDir, { recursive: true });
 for (const stage of STAGES) {
-  pinOlderProfiles(OLDER[stage]);
+  await pinStage(stage);
   writeFileSync(join(home, "backend-release-stage"), stage);
   for (const theme of THEMES) {
-    const phase = `${stage}-${theme}`;
-    reports[phase] = await receipt(phase);
-    // An off-screen WKWebView window composites after the DOM settles.
-    await delay(1_000);
-    const name = `${phase}.png`;
-    captureAppWindow(windowId, join(evidence, name));
-    copyFileSync(join(evidence, name), join(imageDir, name));
-    images.push(name);
-    writeFileSync(join(home, `backend-release-captured-${phase}`), "");
+    for (const view of VIEWS) {
+      const phase = `${stage}-${theme}-${view}`;
+      reports[phase] = await receipt(phase);
+      // An off-screen WKWebView window composites after the DOM settles.
+      await delay(1_000);
+      const name = `${phase}.png`;
+      captureAppWindow(windowId, join(evidence, name));
+      copyFileSync(join(evidence, name), join(imageDir, name));
+      images.push(name);
+      writeFileSync(join(home, `backend-release-captured-${phase}`), "");
+    }
   }
 }
 await receipt("done");
@@ -129,4 +224,4 @@ const report = { result: failures.length === 0 ? "passed" : "failed", failures, 
 writeFileSync(join(evidence, "backend-release-chip.json"), JSON.stringify(report, null, 2));
 writeFileSync(join(imageDir, "backend-release-chip.json"), JSON.stringify(report, null, 2));
 assert.deepEqual(failures, [], JSON.stringify(failures));
-console.log("PASS: the title bar names each configured backend on an older Dure release and nothing while they match, in light and dark", { imageDir });
+console.log("PASS: the title bar warns only about an outdated SSH backend, Settings → Backends shows each one's status, and an unreachable one says so, in light and dark", { imageDir });
