@@ -347,6 +347,8 @@ impl DispatchStopRuntimeObservation {
     }
 }
 
+/// The runtime a stop plans against. A stable source first records the
+/// conversation its exact Host names, so the stopped Agent keeps it.
 async fn observe_runtime_for_stop_locked(
     state: &ServiceState,
     agent_id: &dure_app::AgentIdV1,
@@ -360,17 +362,10 @@ async fn observe_runtime_for_stop_locked(
             selection,
             authority,
         } => {
-            let authority = match *authority {
-                AgentRuntimeBindingAuthorityV1::NativeCli { authority } => {
-                    AgentRuntimeBindingAuthorityV1::NativeCli {
-                        authority: agent_runtime_transition_apply::native_close_source(
-                            state, &selection, authority,
-                        )
-                        .await,
-                    }
-                }
-                structured => structured,
-            };
+            let authority = agent_runtime_transition_apply::close_source_authority(
+                state, &selection, *authority,
+            )
+            .await;
             Ok(DispatchStopRuntimeObservation::Stable {
                 selection,
                 authority: Box::new(authority),

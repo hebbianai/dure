@@ -1037,7 +1037,7 @@ async fn converge_native_provider_conversation(
 
 /// Records on an exact native source's binding the conversation its Host
 /// names, keeping the selection and binding generation.
-async fn record_native_provider_conversation(
+pub(crate) async fn record_native_provider_conversation(
     state: &ServiceState,
     authority: dure_app::AgentCheckpointBindingAuthorityV1,
     inspection: &HmuxSessionInspection,
@@ -1055,24 +1055,32 @@ async fn record_native_provider_conversation(
     }
 }
 
-/// The native source a close freezes. Its binding learns the conversation
-/// only when the app or a runtime change asks the Host, which never happens
-/// for a Run no app presents, so a close asks the exact Session generation's
-/// Host first and the stopped Agent keeps the conversation to resume. When
-/// that Host cannot answer, or the binding moved meanwhile, the binding stands
-/// as recorded and close admission judges it: a stop never depends on the Host.
-pub(crate) async fn native_close_source(
+/// The source authority a close freezes. A native binding learns its
+/// conversation only when the app or a runtime change asks the Host, which
+/// never happens for a Run no app presents, so a close first asks the exact
+/// Session generation's Host and records the conversation it names; the
+/// stopped Agent keeps it to resume. A Host that cannot answer within its
+/// bounded query, or a binding that moved meanwhile, leaves the binding as
+/// recorded for close admission to judge: a stop never depends on the Host's
+/// answer. A structured binding already records what its provider reported.
+pub(crate) async fn close_source_authority(
     state: &ServiceState,
     source: &AgentRuntimeSelectionV1,
-    authority: dure_app::AgentCheckpointBindingAuthorityV1,
-) -> dure_app::AgentCheckpointBindingAuthorityV1 {
-    let inspection = match inspect_native_source(state, source, &authority).await {
-        Ok(inspection) if inspection.provider_id == source.provider_id.as_str() => inspection,
-        _ => return authority,
+    authority: AgentRuntimeBindingAuthorityV1,
+) -> AgentRuntimeBindingAuthorityV1 {
+    let native = match authority {
+        AgentRuntimeBindingAuthorityV1::NativeCli { authority } => authority,
+        structured => return structured,
     };
-    record_native_provider_conversation(state, authority.clone(), &inspection)
-        .await
-        .unwrap_or(authority)
+    let native = match inspect_native_source(state, source, &native).await {
+        Ok(inspection) if inspection.provider_id == source.provider_id.as_str() => {
+            record_native_provider_conversation(state, native.clone(), &inspection)
+                .await
+                .unwrap_or(native)
+        }
+        _ => native,
+    };
+    AgentRuntimeBindingAuthorityV1::NativeCli { authority: native }
 }
 
 pub(super) fn runtime_transition_identity(
