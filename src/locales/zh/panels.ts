@@ -143,7 +143,6 @@ export const panels: Record<string, string> = {
 	"panels.diff.fileList.resize": "调整文件列表宽度",
 	"panels.diff.fileList.show": "显示文件列表",
 	"panels.diff.inlineView": "内联视图",
-	"panels.diff.localOnly": "Diff 窗格目前仅支持本地 Worktree（不支持 SSH 远程）",
 	"panels.diff.noChangesVsBase": "与基准分支没有差异",
 	"panels.diff.noWorkingDirectory": "没有可用于查看 Diff 的工作目录",
 	"panels.diff.sideBySideView": "并排视图",

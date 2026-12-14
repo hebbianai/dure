@@ -85,6 +85,8 @@ mod shell_corner;
 #[cfg(windows)]
 use dure_app::shell_words;
 #[cfg(windows)]
+mod review_budget;
+#[cfg(windows)]
 mod ssh;
 #[cfg(windows)]
 mod ssh_directory_commands;

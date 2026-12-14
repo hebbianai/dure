@@ -68,6 +68,7 @@ fn awaiting_approval() -> (SessionHost, String) {
                             hint: "esc to cancel".into(),
                             keys: vec!["1".into(), "Escape".into()],
                         })),
+                        terminal_only: false,
                     }),
                     dialog_name: None,
                 }),

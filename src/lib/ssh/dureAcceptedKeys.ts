@@ -9,9 +9,10 @@ import { disposableListener } from "@/lib/platform/disposableListener";
 import { listenWhenReady } from "@/lib/platform/tauriBridge";
 import { formatMoment } from "@/lib/ui/moment";
 
-/** The app tells every window with this when Dure's known_hosts changes: an
- *  accept, a connection retiring a key, or a key taken back. */
-const DURE_ACCEPTED_KEYS_EVENT = "dure://ssh/accepted-keys-changed";
+/** The app tells every window with this when Dure's known_hosts changes (an
+ *  accept, a connection retiring a key, or a key taken back) and when a key
+ *  starts or stops waiting for the person. */
+const SSH_KEY_TRUST_EVENT = "dure://ssh/key-trust-changed";
 
 /** The keys accepted in Dure, by the Host each was accepted for. */
 export type DureAcceptedKeysByHost = ReadonlyMap<string, readonly SshAcceptedKey[]>;
@@ -30,34 +31,52 @@ export function acceptedKeysByHost(
 	return byHost;
 }
 
-/** The keys accepted in Dure, read when the list mounts and again each time
- *  they change, while `reading`. An app that can't read them answers none. */
-export function useDureAcceptedKeys(reading = true): DureAcceptedKeysByHost {
-	const [keys, setKeys] = useState(NONE);
+/** What `list` answers, read when the caller mounts and again each time
+ *  Dure's SSH key trust changes, while `reading`, as `shape` makes it. An app
+ *  without `feature` lists nothing; `empty` stands for nothing. */
+export function useSshKeyTrustList<Item, Shaped>(
+	feature: string,
+	list: () => Promise<Item[]>,
+	shape: (items: readonly Item[]) => Shaped,
+	empty: Shaped,
+	reading: boolean,
+): Shaped {
+	const [listed, setListed] = useState(empty);
 	useEffect(() => {
 		if (!reading) return;
 		let mounted = true;
 		let latest = 0;
 		const read = () => {
 			const reading = ++latest;
-			// An app that keeps no keys of its own lists none.
-			void backendSupports(BACKEND_FEATURES.sshHostAcceptedKeys)
-				.then((supported) => (supported ? sshDureAcceptedKeys() : []))
+			void backendSupports(feature)
+				.then((supported) => (supported ? list() : []))
 				.then(
-				(listed) => {
-					if (mounted && reading === latest) setKeys(acceptedKeysByHost(listed));
-				},
-				(error) => console.error("[ssh accepted keys]", error),
-			);
+					(items) => {
+						if (mounted && reading === latest) setListed(shape(items));
+					},
+					(error) => console.error("[ssh key trust]", feature, error),
+				);
 		};
 		read();
-		const stop = disposableListener(listenWhenReady(DURE_ACCEPTED_KEYS_EVENT, read));
+		const stop = disposableListener(listenWhenReady(SSH_KEY_TRUST_EVENT, read));
 		return () => {
 			mounted = false;
 			stop();
 		};
-	}, [reading]);
-	return reading ? keys : NONE;
+	}, [feature, list, shape, reading]);
+	return reading ? listed : empty;
+}
+
+/** The keys accepted in Dure, read when the list mounts and again each time
+ *  they change, while `reading`. An app that can't read them answers none. */
+export function useDureAcceptedKeys(reading = true): DureAcceptedKeysByHost {
+	return useSshKeyTrustList(
+		BACKEND_FEATURES.sshHostAcceptedKeys,
+		sshDureAcceptedKeys,
+		acceptedKeysByHost,
+		NONE,
+		reading,
+	);
 }
 
 /** The locale key naming how a key was accepted. */

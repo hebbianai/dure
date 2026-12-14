@@ -14,8 +14,8 @@ use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex, OnceLock, PoisonError};
 
-/// Every window hears this when Dure's known_hosts changes.
-const ACCEPTED_KEYS_EVENT: &str = "dure://ssh/accepted-keys-changed";
+/// Every window hears this when Dure's known_hosts or its asks change.
+const KEY_TRUST_EVENT: &str = "dure://ssh/key-trust-changed";
 
 /// Backend profiles' pinned copies, under the app root.
 const PROFILE_PINS_DIRECTORY: &str = "backend-ssh";
@@ -27,27 +27,28 @@ type Tell = Box<dyn Fn(&Path) + Send + Sync>;
 
 static ON_CHANGE: OnceLock<Tell> = OnceLock::new();
 
-/// Hosts removed while this app runs, by Dure's folder. An accept that was
-/// still checking a key for one is refused under the lock, so it never leaves
-/// a line no row shows.
+/// Hosts removed while this app runs, by Dure's folder, until a Host with
+/// the same ID is registered again (an SSH config alias's Host gets the ID it
+/// had) or the removal fails. An accept that was still checking a key for one
+/// is refused under the lock, so it never leaves a line no row shows.
 static REMOVED: LazyLock<Mutex<HashSet<(PathBuf, String)>>> =
     LazyLock::new(|| Mutex::new(HashSet::new()));
 
 /// Calls `tell` with the folder each time a line goes into or out of its
-/// known_hosts, from any caller: an accept, a connection retiring a line, or a
-/// take-back.
+/// known_hosts, from any caller (an accept, a connection retiring a line, or a
+/// take-back), and each time its asks change.
 fn tell_changes_to(tell: impl Fn(&Path) + Send + Sync + 'static) {
     let _ = ON_CHANGE.set(Box::new(tell));
 }
 
-/// Every window of `app` reads the keys accepted in Dure again when they
-/// change.
+/// Every window of `app` reads the keys accepted in Dure, and the asks, again
+/// when they change.
 pub(crate) fn tell_windows_of_changes(app: &tauri::AppHandle) {
     use tauri::Emitter as _;
     let app = app.clone();
     tell_changes_to(move |_| {
-        if let Err(error) = app.emit(ACCEPTED_KEYS_EVENT, ()) {
-            eprintln!("[ssh] the windows were not told that Dure's known_hosts changed: {error}");
+        if let Err(error) = app.emit(KEY_TRUST_EVENT, ()) {
+            eprintln!("[ssh] the windows were not told that Dure's SSH key trust changed: {error}");
         }
     });
 }
@@ -66,7 +67,8 @@ pub(crate) struct AcceptedKey {
     pub(crate) name: String,
     pub(crate) key_type: String,
     pub(crate) fingerprint: String,
-    /// How it was accepted: `fingerprint`, given on the command line.
+    /// How it was accepted: `fingerprint`, given on the command line, or
+    /// `app`, on the app's card.
     pub(crate) via: String,
     /// When, as `YYYY-MM-DDTHH:MM:SSZ`.
     pub(crate) at: String,
@@ -156,7 +158,35 @@ impl DureKeys {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert((self.dir.clone(), host_id.to_string()));
-        Ok(self.take_back(|key| key.host_id == host_id)?.len())
+        self.forget_host(host_id)
+    }
+
+    /// The Host `host_id` is registered: newly, or still, after a removal that
+    /// failed. Its keys may be accepted again.
+    pub(crate) fn host_registered(&self, host_id: &str) {
+        REMOVED
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&(self.dir.clone(), host_id.to_string()));
+    }
+
+    /// Takes back every key accepted for the Host `host_id`, and ends the ask
+    /// it waits on, as it is removed or dialled elsewhere. A decline stays
+    /// with its name. Answers how many lines went.
+    fn forget_host(&self, host_id: &str) -> Result<usize, String> {
+        let locked = match self.lock() {
+            Ok(locked) => locked,
+            Err(_) if !self.known_hosts().exists() && !self.dir.join("key-asks.json").exists() => {
+                return Ok(0)
+            }
+            Err(failure) => return Err(failure),
+        };
+        let gone = locked.take_out(|key| key.host_id == host_id)?;
+        // A card left for it is never shown without its Host, nor answered.
+        if let Err(failure) = locked.forget_waiting(host_id) {
+            eprintln!("[ssh] the ask of a Host that went was not ended: {failure}");
+        }
+        Ok(gone.len())
     }
 }
 
@@ -276,11 +306,20 @@ pub(crate) async fn ssh_host_key_withdraw(host_id: String, fingerprint: String) 
 pub(crate) async fn ssh_host_keys_forget(host_id: String, removed: bool) -> Result<usize, String> {
     tauri::async_runtime::spawn_blocking(move || match DureKeys::of_user() {
         Some(keys) if removed => keys.forget_removed_host(&host_id),
-        Some(keys) => Ok(keys.take_back(|key| key.host_id == host_id)?.len()),
+        Some(keys) => keys.forget_host(&host_id),
         None => Ok(0),
     })
     .await
     .map_err(|error| format!("ssh_host_keys_forget_task_failed: {error}"))?
+}
+
+/// The Host `host_id` is registered, newly or still after a removal that
+/// failed, so its key may be accepted again.
+#[tauri::command]
+pub(crate) fn ssh_host_registered(host_id: String) {
+    if let Some(keys) = DureKeys::of_user() {
+        keys.host_registered(&host_id);
+    }
 }
 
 #[cfg(test)]
@@ -420,6 +459,10 @@ mod tests {
         // Another folder's Host of the same ID is not this one.
         let other = DureKeys::at(root.path().join("other"));
         assert!(!other.lock().unwrap().host_removed("host-gone"));
+        drop(locked);
+        // Registered again under its ID, as an alias's Host is, it takes keys.
+        keys.host_registered("host-gone");
+        assert!(!keys.lock().unwrap().host_removed("host-gone"));
     }
 
     #[test]

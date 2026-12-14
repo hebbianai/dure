@@ -21,7 +21,10 @@ import type { HubSessionFileReply } from "@/lib/hub/sessionFileBridge";
 import type { SidebarLayout } from "@/lib/hub/sidebarLayout";
 import type { HubStartAgentReply } from "@/lib/hub/startAgentBridge";
 import type { ProvStats } from "@/lib/usage/providerStats";
-import { createRecentUsageClient } from "@/lib/usage/recentUsageClient";
+import {
+	createRecentUsageClient,
+	type UsageRefreshProvider,
+} from "@/lib/usage/recentUsageClient";
 import type { Provider } from "@/types";
 import type { ClaudeCollectorState } from "./diffReview";
 import type { SshConnectOpts } from "./sessions";
@@ -185,6 +188,11 @@ export interface ClaudeUsageSnapshot extends AccountUsageCheck {
 export const accountUsageProfilesSync = (
 	profiles: AccountUsageProfileInput[],
 ) => invoke<void>("account_usage_profiles_sync", { profiles });
+
+/** Whether a provider's account readings are behind the account usage
+ * check's schedule, as after the computer slept through a check. */
+export const accountUsageCheckBehind = (provider: UsageRefreshProvider) =>
+	invoke<boolean>("account_usage_check_behind", { provider });
 
 export interface UsageRecentReport {
 	claude: import("@/lib/usage/usageMeter").ProviderUsage;

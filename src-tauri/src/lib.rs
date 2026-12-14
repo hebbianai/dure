@@ -27,6 +27,7 @@ mod screen_capture;
 mod webview_storage;
 mod desktop_notification;
 mod diff;
+mod review_budget;
 mod forge;
 mod diff_review_store;
 mod discover;
@@ -201,6 +202,9 @@ const APP_FEATURES: &[&str] = &[
     "ssh.host-given-key-v1",
     // Keys accepted in Dure are listed, and taken back with their Host (#1787).
     "ssh.host-accepted-keys-v1",
+    // A registered Host's unknown key waits for a person on a card, who
+    // accepts or declines it (#1787).
+    "ssh.host-key-asks-v1",
     "git.remote-checkout-helper-v1",
     "git.existing-worktree-v1",
 ];
@@ -958,8 +962,10 @@ fn ssh_exec_once(
     opts: ssh::SshOptions,
     cmd: String,
     stdin: Option<String>,
+    budget: Option<ssh::ExecBudgetName>,
 ) -> Result<ssh::ExecResult, String> {
-    ssh::exec_once_with_stdin(&opts, &cmd, stdin.as_deref())
+    let budget = budget.map_or(ssh::ExecBudget::DEFAULT, ssh::ExecBudgetName::budget);
+    ssh::exec_once_within(&opts, &cmd, stdin.as_deref(), budget)
 }
 
 // ---------- git / fs ----------
@@ -1813,6 +1819,7 @@ mod tests {
         assert!(caps.features.contains(&"ssh.host-trust-v1"));
         assert!(caps.features.contains(&"ssh.host-given-key-v1"));
         assert!(caps.features.contains(&"ssh.host-accepted-keys-v1"));
+        assert!(caps.features.contains(&"ssh.host-key-asks-v1"));
     }
 
     #[test]
@@ -2350,6 +2357,10 @@ pub fn run() {
             ssh::accepted::listing::ssh_dure_accepted_keys,
             ssh::accepted::listing::ssh_host_key_withdraw,
             ssh::accepted::listing::ssh_host_keys_forget,
+            ssh::accepted::listing::ssh_host_registered,
+            ssh::accepted::asks::ssh_host_key_asks,
+            ssh::accepted::asks::ssh_host_key_ask_again,
+            ssh::trust::ssh_host_key_answer,
             git_status,
             git_availability::git_availability,
             git_repository::local_repository_status,
@@ -2358,6 +2369,7 @@ pub fn run() {
             dure_cli_install::dure_cli_install_status,
             dure_cli_install::install_dure_cli,
             dure_cli_install::backend_update::dure_backend_update,
+            dure_cli_install::backend_update::dure_backend_repin,
             run_shell,
             provision_worktree,
             provision_worktree_command,
@@ -2427,6 +2439,7 @@ pub fn run() {
             usage_recent,
             usage_recent_snapshot,
             account_usage_collector::account_usage_profiles_sync,
+            account_usage_collector::account_usage_check_behind,
             agent_naming::agent_name_suggestion,
             session_credentials::credential_session_bindings,
             claude_collector::claude_collector_status,

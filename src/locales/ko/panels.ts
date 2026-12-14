@@ -143,7 +143,6 @@ export const panels: Record<string, string> = {
 	"panels.diff.fileList.resize": "파일 목록 폭 조절",
 	"panels.diff.fileList.show": "파일 목록 표시",
 	"panels.diff.inlineView": "인라인 보기",
-	"panels.diff.localOnly": "Diff pane은 아직 로컬 워크트리 전용입니다 (SSH 원격 미지원)",
 	"panels.diff.noChangesVsBase": "기준 브랜치와 차이가 없습니다",
 	"panels.diff.noWorkingDirectory": "Diff를 확인할 작업 경로가 없습니다",
 	"panels.diff.sideBySideView": "나란히 보기",

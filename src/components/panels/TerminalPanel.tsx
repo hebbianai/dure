@@ -41,6 +41,7 @@ import {
 import { dockPanelParameters } from "@/lib/workspace/dock/dockPanelParameters";
 import { getDockview } from "@/lib/workspace/dock/dockRegistry";
 import { commitExplicitDockviewMutation } from "@/lib/workspace/dock/explicitDockviewCommit";
+import { reportCommandPaneExit } from "@/lib/workspace/dock/openCommandTerminal";
 import { closePanelById } from "@/lib/workspace/pane/paneCloseCoordinator";
 import { PaneCommandError } from "@/lib/workspace/pane/paneCommandError";
 import { paneViewCloseMenu } from "@/lib/workspace/pane/paneKillMenu";
@@ -247,6 +248,7 @@ export function TerminalPanel(props: IDockviewPanelProps<TerminalPanelParams>) {
 
   const handleHmuxSessionExit = useCallback(
     (receipt: HmuxSessionExitReceipt) => {
+      reportCommandPaneExit(paramsRef.current.sessionId, receipt);
       // One-shot command panes close themselves on a clean exit — a finished
       // login/setup has nothing left to show. Any failure stays inspectable.
       if (paramsRef.current.closeOnSuccess && receipt.exitCode === 0) {
