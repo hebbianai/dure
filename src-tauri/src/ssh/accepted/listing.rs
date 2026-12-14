@@ -6,7 +6,8 @@
 //! connections ask again; open ones stay until they close. Backend profiles
 //! that pinned a copy keep it (#1935), and the Host's key details name them.
 //!
-//! These answer the app's windows only, never the CLI's control server.
+//! Only the app's windows change them. The CLI's control server reads the
+//! lines for `dure client host key --wait`, and changes nothing.
 
 use super::{read_bounded, replace, DureKeys, Locked, Said};
 use serde::Serialize;
