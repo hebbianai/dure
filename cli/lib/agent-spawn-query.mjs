@@ -2,13 +2,10 @@ import { isProviderModelSelection, isProviderEffortSelection } from "./contracts
 import { backendSourceSummary } from "./backend-source.mjs";
 import { createHash } from "node:crypto";
 import { backendCommandErrorReports } from "./backend-request-failure.mjs";
-import { performBackendProfileRequest, validIntegrationFile } from "./backend-transport.mjs";
+import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { isDureDomainIdV1, isDureProviderConversationRefV1, isDureSlugV1 } from "./contracts/protocol-identity.mjs";
 import { boundedText, exactKeys, exactKeysWithOptional, record } from "./contracts/wire-validation.mjs";
-import {
-  PROVIDER_RUNTIME_INTEGRATION_FILE,
-  integrationRequirementText,
-} from "./provider-runtime-integration.mjs";
+import { terminalIntegrationGuidance } from "./provider-runtime-integration.mjs";
 import { validProjectPath } from "./project-contract.mjs";
 import { projectRootRefusal } from "./project-root-refusal.mjs";
 import {
@@ -1271,37 +1268,6 @@ const { errorReport, backendErrorReport: backendFailureReport } = backendCommand
   defaultDeadlineMs: DEFAULT_AGENT_SPAWN_DEADLINE_MS,
   limits: { maxOutputBytes: MAX_AGENT_SPAWN_OUTPUT_BYTES },
 });
-
-const TERMINAL_INTEGRATION_MISSING =
-  "The execution host has no Dure-managed integration for this provider's terminal sessions.";
-
-/** The unmet requirement a current backend names, and where to look. */
-function terminalIntegrationRequirement(detail) {
-  if (typeof detail.requirement !== "string") return "";
-  const file = validIntegrationFile(detail.integrationFile)
-    ? detail.integrationFile
-    : PROVIDER_RUNTIME_INTEGRATION_FILE;
-  const text = integrationRequirementText(detail.requirement);
-  return ` Failed check: ${detail.requirement} for ${file} in that host's Dure home` +
-    `${text === null ? "" : ` (${text})`}. dure doctor on that host reports the same check.`;
-}
-
-/** Only the Dure app publishes this integration, and many hosts cannot run one. */
-function terminalIntegrationGuidance(request, detail) {
-  const missing = `${TERMINAL_INTEGRATION_MISSING}${terminalIntegrationRequirement(detail)}`;
-  const changes = [
-    ...(request.setupCommand === undefined
-      ? []
-      : ["remove --setup-command, which needs a terminal session"]),
-    // A conversation resume needs the terminal; only a new Run can choose chat.
-    ...(request.interactionPreference === "native_cli" && request.providerConversationRef === undefined
-      ? ["run it with --runtime chat"]
-      : []),
-  ];
-  return changes.length > 0
-    ? `${missing} To use chat instead, ${changes.join(" and ")}, then retry this request.`
-    : `${missing} Open the Dure app on that host once if it can run there, or choose a provider with a chat runtime, then retry this request.`;
-}
 
 const PROVIDER_PREFLIGHT_GUIDANCE = Object.freeze({
   provider_executable_unavailable:

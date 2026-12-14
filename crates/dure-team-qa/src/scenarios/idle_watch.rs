@@ -13,7 +13,7 @@ pub const SCENARIO: &str = "a watch idle past the relay's cut";
 pub const OUTLIVES_RELAY_CUT: &str = "a pinging member's watch outlives the relay's idle cut";
 pub const QUIET_IN_TIME: &str = "on a watch where nothing happens, the host writes quiet once it has written nothing for a while";
 pub const SILENT_CLIENT_ENDED: &str =
-    "the host ends a watch whose client never pings, with close_notify, after its deadline";
+    "the host ends a watch whose client never pings, after its deadline and not before";
 
 #[must_use]
 pub fn run(host: &dyn HostUnderTest) -> Report {
@@ -31,6 +31,14 @@ pub fn run(host: &dyn HostUnderTest) -> Report {
 pub fn run_pinging(host: &dyn HostUnderTest) -> Report {
     let mut report = Report::new(SCENARIO);
     pinging(host, &host.admit(), &mut report);
+    report
+}
+
+/// The rule about a watch whose client never pings, alone.
+#[must_use]
+pub fn run_never_pinging(host: &dyn HostUnderTest) -> Report {
+    let mut report = Report::new(SCENARIO);
+    never_pinging(host, &host.admit(), &mut report);
     report
 }
 
@@ -74,8 +82,12 @@ fn never_pinging(host: &dyn HostUnderTest, member: &Member, report: &mut Report)
             let opened = Instant::now();
             let (_, ending) = watcher.until_end(clocks.ping_timeout + clocks.frame);
             let lasted = opened.elapsed();
+            // Either end: a watch that ends without a refusal says nothing
+            // about why (contract 9.3), and the app comes back (9.4). The host
+            // counts from a moment before this client could.
+            let deadline = clocks.ping_timeout * 9 / 10;
             match ending {
-                Some(Ending::After(End::Closed)) if lasted >= clocks.ping_timeout => Ok(()),
+                Some(Ending::After(End::Closed | End::Lost(_))) if lasted >= deadline => Ok(()),
                 other => Err(format!("after {lasted:?} the watch ended {other:?}")),
             }
         })
