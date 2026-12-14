@@ -3,8 +3,8 @@ import { NATIVE_SESSION_RESOLVE_CAPABILITY as NATIVE_SESSION_RESOLVE } from "../
 import { hmuxSession } from "../lib/dure-session-test-fixture.mjs";
 
 // A backend as `dure send` asks it about a target the app's Agent list does
-// not name: its Run records, each Agent's runtime, the Agents bound to a
-// Session, a Session's row and a Chat agent's conversation.
+// not name: its Run records, its projects' names, each Agent's runtime, the
+// Agents bound to a Session, a Session's row and a Chat agent's conversation.
 
 export const SHOW = "sessions.show";
 
@@ -40,6 +40,14 @@ export function runOf({ agentId, name, projectId = "qa", workspaceId = "workspac
     launchState: "succeeded", createdAtMs: 1, updatedAtMs: 1, ...rest };
 }
 
+/** `projects.list` for `names` (project ID → name), as the backend's
+ * project records answer it. */
+export function projectsOf(names) {
+  const identity = (prefix, id) => `${prefix}_${Buffer.from(id).toString("hex").padEnd(32, "0").slice(0, 32)}`;
+  return { schemaVersion: 1, complete: true, projects: Object.keys(names).sort().map((id) =>
+    ({ id, displayName: names[id], rootId: identity("root", id), repositoryId: identity("repo", id) })) };
+}
+
 /** The backend's row of the live Session `sessionId`, with the Chat runtime
  * that runs there, if any, as `sessions.show` answers it. */
 export function sessionRow(sessionId, workspaceId, chatAgentId) {
@@ -69,14 +77,15 @@ export const STEER_REFUSED = recordedRefusal("agent_conversation_steer_unsupport
 /**
  * A backend whose Chat agent is `agent-chat`, and whose Chat runtime runs in
  * Session `claude-chat-relay`. `agents` adds Agents by how they run now (see
- * runtimeOf), `runs` lists Run records and `owners` names the Agents bound to
- * each Session. `answers` overrides what an operation returns (a value, or an
- * Error to throw). Like the store, it keeps every input it recorded by
+ * runtimeOf), `runs` lists Run records, `projects` names the projects by ID
+ * (none by default) and `owners` names the Agents bound to each Session.
+ * `answers` overrides what an operation returns (a value, or an Error to
+ * throw). Like the store, it keeps every input it recorded by
  * message ID: a started or steered message keeps its turn effect even when
  * the provider refused it, so that ID cannot be queued again, and
  * inspect_input reads what became of an ID.
  */
-export function sendBackend({ agents = {}, runs = [], owners = {}, answers = {} } = {}) {
+export function sendBackend({ agents = {}, runs = [], projects = {}, owners = {}, answers = {} } = {}) {
   const running = { "agent-chat": { interactionProfile: "structured_protocol" }, ...agents };
   const requests = [];
   const inputs = new Map();
@@ -89,6 +98,7 @@ export function sendBackend({ agents = {}, runs = [], owners = {}, answers = {} 
     "agent_spawn.list": (request) => ({ schemaVersion: 1, nextCursor: null,
       runs: runs.filter((entry) => [entry.name, entry.agentId, entry.operationId].includes(request.body.selector))
         .sort((left, right) => (left.operationId < right.operationId ? -1 : 1)) }),
+    "projects.list": () => projectsOf(projects),
     "agent_runtime.projection.inspect": (request) => runtimeOf(request.body.agentId, running[request.body.agentId]),
     [NATIVE_SESSION_RESOLVE]: (request) => ({ schemaVersion: 1, sessionId: request.body.sessionId, complete: true,
       agents: (owners[request.body.sessionId] ?? []).map((agentId) =>

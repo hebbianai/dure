@@ -368,7 +368,8 @@ is not proof that it is idle.
 A `send` receipt proves bytes reached the PTY, not that the provider accepted
 them; a chat receipt (sent, steered or queued) is the conversation's own. An
 agent the app does not list, such as one on a backend without the app, takes
-`dure send NAME` or `dure send AGENT_ID` from its backend's records: a terminal
+`dure send NAME`, `dure send PROJECT/NAME` (the name in `dure projects list`) or
+`dure send AGENT_ID` from its backend's records: a terminal
 agent in the Session it runs in now, a Chat agent (also by its chat runtime's
 Session) through its conversation, never through a terminal. `--no-enter` differs by surface: structured chat leaves an unsubmitted
 draft for a human to Send, while a native PTY agent gets the bytes at once — so

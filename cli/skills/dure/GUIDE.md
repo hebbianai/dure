@@ -1217,10 +1217,11 @@ When you need to know a message was read, send it with `--track` and wait on its
 receipt, rather than asking for a "received" reply or sending twice.
 
 An agent the app does not list, such as one on a backend without the app, is
-found in its backend's records: `dure send <name>` or `dure send <agent-id>`.
+found in its backend's records: `dure send <name>`, `dure send <project>/<name>`
+(the project's name in `dure projects list`) or `dure send <agent-id>`.
 Of agents that share a name, only those that exist now count, and the one in
 your own project is selected; otherwise nothing is sent and each candidate is
-listed with its `dure send <agent-id>`. A terminal agent gets the text in the Session it runs
+listed with the `dure send <project>/<name>` (or `<agent-id>`) that selects it. A terminal agent gets the text in the Session it runs
 in now. A Chat agent has no terminal to write to: it takes the text (also when
 you name the Session its chat runtime runs in) through its conversation, and
 the receipt says sent, steered or queued only once its backend confirms it.

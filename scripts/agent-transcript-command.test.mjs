@@ -3,6 +3,7 @@ import {
   collectBackendAgentTranscript,
   formatBackendAgentTranscript,
 } from "../cli/lib/agent-transcript-command.mjs";
+import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
 
 const profile = {
   id: "local",
@@ -104,9 +105,10 @@ describe("agent transcript CLI adapter", () => {
       updatedAtMs: 1,
     };
     const other = { ...run, agentId: "agent-work-3b", operationId: "spawn-work-3b", projectId: "project-2" };
+    // A backend that predates project names: the candidates keep their IDs.
     const requestBackend = vi.fn().mockResolvedValueOnce({
       result: { schemaVersion: 1, runs: [run, other], nextCursor: null },
-    });
+    }).mockRejectedValueOnce(new BackendTransportError("backend_transport_capability_missing"));
 
     const transcript = collectBackendAgentTranscript({
       selector: "work-3",
@@ -120,7 +122,7 @@ describe("agent transcript CLI adapter", () => {
     const { message } = await transcript.catch((error) => error);
     expect(message).toContain("dure transcript agent-work-3 --backend local");
     expect(message).toContain("dure transcript agent-work-3b --backend local");
-    expect(requestBackend.mock.calls.map((call) => call[1].operation)).toEqual(["agent_spawn.list"]);
+    expect(requestBackend.mock.calls.map((call) => call[1].operation)).toEqual(["agent_spawn.list", "projects.list"]);
   });
 
   it("refuses a Run in another workspace than --workspace names", async () => {

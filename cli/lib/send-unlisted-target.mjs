@@ -1,10 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { ChatInputError, sendChatInput } from "./chat-input.mjs";
+import { qualifiedAgentName } from "./client-registry.mjs";
 import { agentRuntimeChatBinding, agentRuntimeTerminalSession } from "./contracts/agent-runtime.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import {
-  formatRunCandidates, inspectAgentRuntime, liveAgentsInCallerProject, resolveRunAgent, runtimeStateLabel,
+  agentProjectName, formatRunCandidates, inspectAgentRuntime, liveAgentsInCallerProject, projectQualifiedName,
+  resolveRunAgent, runtimeStateLabel,
 } from "./run-agent-selection.mjs";
 import { collectSessionQuery } from "./session-query.mjs";
 
@@ -12,9 +14,10 @@ import { collectSessionQuery } from "./session-query.mjs";
 // backend that runs without the app, or an Agent the app does not list. The
 // backend's own records say what the target is, by the rules the app's list
 // follows (resolveRunAgent):
-// - a Run name, Agent ID or Run operation ID names that Agent. A name several
-//   Runs share selects the one Agent of them that exists now, or the one in
-//   the sender's own project, or none.
+// - a Run name, project/name, Agent ID or Run operation ID names that Agent.
+//   A name several Runs share selects the one Agent of them that exists now,
+//   or the one in the sender's own project, or none. The receipt names the
+//   Agent as project/name, by the project's name in the backend's records.
 // - a Chat agent takes the text through its conversation (chat-input.mjs),
 //   also when named by the Session its Chat runtime runs in: that runtime's
 //   terminal does not feed the conversation, so nothing is written there.
@@ -29,9 +32,10 @@ const CAPABILITY_MISSING = new Set(["backend_transport_capability_missing", "bac
 const unreadable = (target, error) =>
   new TargetRefusal(`Could not ask the backend what ${target} is (${error?.code ?? "request_failed"}). Nothing was sent.`);
 
-/** The Agent a Run name, Agent ID or Run operation ID names with its runtime
- * observation, or null when the backend has no such Agent or cannot look one
- * up. */
+/** The Agent a Run name, project/name, Agent ID or Run operation ID names,
+ * with its runtime observation and the name of its project, or null when the
+ * backend has no such Agent or cannot look one up and the target may still
+ * be a Session. A project/name names no Session, so there nothing is sent. */
 async function namedAgent(target, scope, environment) {
   let resolved;
   try {
@@ -42,16 +46,21 @@ async function namedAgent(target, scope, environment) {
   } catch (error) {
     resolved = { error };
   }
-  const { run, agent, observation, error } = resolved;
-  if (error?.code === "run_not_found" || CAPABILITY_MISSING.has(error?.code)) return null;
+  const { run, agent, error } = resolved;
+  if (error?.code === "run_not_found" || CAPABILITY_MISSING.has(error?.code)) {
+    if (isDureDomainIdV1(target)) return null;
+    throw new TargetRefusal(`${error.message ?? `The backend cannot find ${target} (${error.code}).`} Nothing was sent.`);
+  }
   if (error?.code === "run_selector_ambiguous") {
     throw new TargetRefusal([error.message, ...formatRunCandidates(error.candidates), "Nothing was sent."].join("\n"));
   }
   if (error) throw unreadable(target, error);
-  if (agent) return { agentId: agent.agentId, name: agent.name ?? agent.agentId, observation };
-  const inspected = await inspectAgentRuntime(scope, run.agentId);
-  if (inspected.error) throw unreadable(target, inspected.error);
-  return { agentId: run.agentId, name: run.name, observation: inspected.observation };
+  const selected = run ?? agent;
+  const { observation, error: unread } = agent ? resolved : await inspectAgentRuntime(scope, run.agentId);
+  if (unread) throw unreadable(target, unread);
+  const project = await agentProjectName(scope, selected, observation);
+  return { agentId: selected.agentId, name: selected.name ?? selected.agentId, ...(project ? { project } : {}),
+    observation };
 }
 
 /** The Agent whose Chat runtime runs in Session `target`, as the backend's
@@ -68,13 +77,14 @@ async function chatRuntimeAgent(target, workspaceId, scope) {
 
 /** Where a named Agent takes input now: its conversation, or the Session
  * its terminal runs in. An Agent that runs neither now gets nothing. */
-function inputTarget({ agentId, name, observation }) {
-  if (agentRuntimeChatBinding(observation)) return { id: agentId, name, chat: true };
+function inputTarget({ agentId, observation, ...named }) {
+  const agent = { id: agentId, ...named };
+  if (agentRuntimeChatBinding(observation)) return { ...agent, chat: true };
   const session = agentRuntimeTerminalSession(observation);
-  if (session) return { id: agentId, name, runtimeBinding: session };
+  if (session) return { ...agent, runtimeBinding: session };
   throw new TargetRefusal(
-    `${name} has no running chat or terminal on this backend (${runtimeStateLabel(observation)}). Nothing was sent. ` +
-    `See it with dure runs show ${agentId}.`);
+    `${qualifiedAgentName(agent)} has no running chat or terminal on this backend ` +
+    `(${runtimeStateLabel(observation)}). Nothing was sent. See it with dure runs show ${agentId}.`);
 }
 
 /**
@@ -90,7 +100,9 @@ function inputTarget({ agentId, name, observation }) {
 export async function findUnlistedTarget(target, { workspace }, {
   backend, requestBackend = performBackendProfileRequest, environment = process.env,
 }) {
-  if (!backend?.profile || backend.error || !isDureDomainIdV1(target)) return { agent: target };
+  if (!backend?.profile || backend.error || !(isDureDomainIdV1(target) || projectQualifiedName(target))) {
+    return { agent: target };
+  }
   const scope = { backend, requestBackend };
   try {
     const named = await namedAgent(target, scope, environment);
