@@ -108,8 +108,6 @@ function session(): AgentChatSessionView {
 		readProviderHistory: vi.fn(async () => null),
 		send: vi.fn(async () => {}),
 		loadMoreQueued: vi.fn(async () => {}),
-		queueMessage: vi.fn(),
-		steerOrQueue: vi.fn(async () => "queued" as const),
 		dequeueMessage: vi.fn(),
 		retryTurn: vi.fn(async () => {}),
 		editRetryableTurn: vi.fn(),
@@ -191,7 +189,6 @@ it("appends a captured image and Korean text to the visible draft and submits on
 	expect(mocks.save).not.toHaveBeenCalled();
 	expect(mocks.send).not.toHaveBeenCalled();
 	expect(value.send).not.toHaveBeenCalled();
-	expect(value.steerOrQueue).not.toHaveBeenCalled();
 	fireEvent.click(screen.getByRole("button", { name: t("agents.chat.send") }));
 	await act(async () => {});
 	expect(mocks.save).toHaveBeenCalledWith("interaction-capture", [image]);
@@ -232,7 +229,7 @@ it("retains an unsubmitted capture through pane remount and lets the user remove
 	fireEvent.click(screen.getByRole("button", { name: t("agents.chat.send") }));
 	await act(async () => {});
 	expect(mocks.save).not.toHaveBeenCalled();
-	expect(value.send).toHaveBeenCalledWith("Remount draft");
+	expect(value.send).toHaveBeenCalledWith("Remount draft", expect.any(Function));
 });
 
 it("uses the same visible draft for the CLI no-enter input handler without submitting", async () => {
@@ -357,7 +354,6 @@ it("keeps a new capture received during image persistence for the next explicit 
 		finishSave(["/private/first.png"]);
 	});
 	expect(value.send).not.toHaveBeenCalled();
-	expect(value.steerOrQueue).not.toHaveBeenCalled();
 	expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe(
 		"First capture\n\nSecond capture",
 	);
@@ -487,7 +483,6 @@ it("blocks an image save started before a draft move, including a move aborted b
 		finishSave(["/private/captured.png"]);
 	});
 	expect(value.send).not.toHaveBeenCalled();
-	expect(value.steerOrQueue).not.toHaveBeenCalled();
 	expect(useStore.getState().chatDrafts[target.identity.agentId]).toBe(
 		expected,
 	);

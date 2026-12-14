@@ -135,8 +135,6 @@ beforeEach(() => {
 		loadOlder: vi.fn(),
 		readProviderHistory: vi.fn(async () => null),
 		send: vi.fn().mockResolvedValue(undefined),
-		queueMessage: vi.fn(),
-		steerOrQueue: vi.fn(),
 		dequeueMessage: vi.fn(),
 		loadMoreQueued: vi.fn(),
 		retryTurn: vi.fn(),

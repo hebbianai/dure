@@ -36,6 +36,7 @@ mod hub_transport;
 pub mod hub_watch;
 pub mod identity_store;
 pub mod layout_store;
+mod networks;
 mod offline_pairing;
 pub mod pairing;
 pub mod push;
@@ -68,6 +69,7 @@ use serde::Serialize;
 use server_store::{ServerDocument, ServerEntry, ServerStoreError};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 use tauri::{AppHandle, Manager};
 use terminal_attach::{AttachedSession, LiveAttach};
 
@@ -611,7 +613,8 @@ async fn discover_sessions(
     server_id: String,
 ) -> Result<Vec<DiscoveredSession>, CommandError> {
     let (entry, keys) = target_for(&app, &server_id)?;
-    tauri::async_runtime::spawn_blocking(move || {
+    let target = relay_target(&entry);
+    let sessions = tauri::async_runtime::spawn_blocking(move || {
         let key = identity_store::load(&keys, &entry.id, KeyRole::List)?;
         let config = relay::ssh_config(&relay_target(&entry), key, None, relay::gateway_command())?;
         let listing = relay::list_sessions(config)?;
@@ -621,7 +624,9 @@ async fn discover_sessions(
     .map_err(|error| CommandError {
         code: "discover_join_failed".to_string(),
         message: error.to_string(),
-    })?
+    })?;
+    census_dial_again(&app, &target);
+    sessions
 }
 
 fn discovered_resolution(
@@ -786,7 +791,8 @@ async fn resolve_hub_session_successor(
 /// This is the screen the goal is written in terms of: one list of sessions
 /// across every machine, each labelled with the machine it lives on, built by
 /// this device talking to those machines — no laptop in the path, no index, no
-/// broker. See [`census`] for what the bounds are for.
+/// broker. See [`census`] for what the bounds are for, and
+/// [`census::CensusMemory`] for the servers it does not dial again at once.
 #[tauri::command]
 async fn take_session_census(app: AppHandle) -> Result<Vec<ServerReport>, CommandError> {
     let servers = server_store::load(&store_path(&app)?)?.servers;
@@ -800,11 +806,13 @@ async fn take_session_census(app: AppHandle) -> Result<Vec<ServerReport>, Comman
         .collect();
 
     tauri::async_runtime::spawn_blocking(move || {
+        let memory = app.state::<census::CensusMemory>();
+        memory.on_networks(networks::current());
         census::take_census(
             &targets,
             census::MAX_PARALLEL_SERVERS,
             census::CENSUS_BUDGET,
-            |target| {
+            |target, left| {
                 let Some(entry) = servers.iter().find(|entry| entry.id == target.server_id) else {
                     // Unreachable: the targets are built from this same list.
                     // Reported rather than panicked, because a panic inside a
@@ -816,7 +824,9 @@ async fn take_session_census(app: AppHandle) -> Result<Vec<ServerReport>, Comman
                         detail: target.server_label.clone(),
                     };
                 };
-                probe_server(&keys, entry)
+                memory.ask(&relay_target(entry).address(), || {
+                    probe_server(&keys, entry, left)
+                })
             },
         )
     })
@@ -827,28 +837,39 @@ async fn take_session_census(app: AppHandle) -> Result<Vec<ServerReport>, Comman
     })
 }
 
-/// One server's listing, classified.
-fn probe_server(keys: &std::path::Path, entry: &ServerEntry) -> ProbeOutcome {
+/// The person just dialed this server themselves. Whatever it answered, that
+/// is newer than a census miss, so the next census dials it again.
+fn census_dial_again(app: &AppHandle, target: &RelayTarget) {
+    app.state::<census::CensusMemory>()
+        .forget(&target.address());
+}
+
+/// One server's listing, classified, inside the census's `left` and its
+/// shorter connect bound.
+fn probe_server(keys: &std::path::Path, entry: &ServerEntry, left: Duration) -> census::Dialed {
     let key = match identity_store::load(keys, &entry.id, KeyRole::List) {
         Ok(key) => key,
         // A missing key is the phone's problem, not the server's, and it is
         // reported as such rather than as an unreachable box.
         Err(error) => {
             let projected = CommandError::from(error);
-            return ProbeOutcome::NotConfigured {
+            return census::Dialed::answered(ProbeOutcome::NotConfigured {
                 code: projected.code,
                 detail: projected.message,
-            };
+            });
         }
     };
     let listing = relay::ssh_config(&relay_target(entry), key, None, relay::gateway_command())
-        .and_then(|config| relay::list_sessions_within(config, relay::DEFAULT_LIST_BUDGET));
+        .and_then(|mut config| {
+            config.connect_timeout = census::CONNECT_TIMEOUT;
+            relay::list_sessions_within(config, relay::DEFAULT_LIST_BUDGET.min(left))
+        });
     match listing {
-        Ok(listing) => ProbeOutcome::Listed {
+        Ok(listing) => census::Dialed::answered(ProbeOutcome::Listed {
             sessions: catalog::worth_listing(listing.sessions),
             forced_command_applied: listing.forced_command_applied,
-        },
-        Err(error) => census::classify(&error),
+        }),
+        Err(error) => census::Dialed::failed(&error, left),
     }
 }
 
@@ -2785,6 +2806,8 @@ fn describe(
             .map(|box_| format!("{}: {}", box_.box_label, box_.detail))
             .collect(),
         push_registration: catalog.push_registration,
+        newer_phone_feature: Some(ack.newest_phone_feature)
+            .filter(|&feature| feature > dure_hub_protocol::hello::NEWEST_PHONE_FEATURE),
     }
 }
 
@@ -2880,6 +2903,11 @@ pub struct HubProbe {
     /// The screen has no use for it.
     #[serde(skip)]
     pub push_registration: Option<u16>,
+    /// The newest phone feature this computer serves, while this phone shows
+    /// less ([`dure_hub_protocol::hello::NEWEST_PHONE_FEATURE`]). The screen
+    /// then says once that Dure should be updated.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub newer_phone_feature: Option<u16>,
 }
 
 /// 세션 하나가 사이드바에서 앉아 있는 자리.
@@ -3093,6 +3121,7 @@ async fn attach_session(
     writable: bool,
 ) -> Result<AttachedSession, CommandError> {
     let (entry, keys) = target_for(&app, &server_id)?;
+    let target = relay_target(&entry);
     let request = state.begin_attach();
 
     let access = if writable {
@@ -3111,7 +3140,9 @@ async fn attach_session(
     .map_err(|error| CommandError {
         code: "attach_join_failed".to_string(),
         message: error.to_string(),
-    })??;
+    })?;
+    census_dial_again(&app, &target);
+    let attachment = attachment?;
 
     terminal_attach::activate_terminal_surface(&state, request, session_id, access, attachment)
 }
@@ -3178,6 +3209,7 @@ fn client_runtime_info() -> RuntimeInfo {
 pub fn run() {
     let builder = tauri::Builder::default()
         .manage(LiveAttach::production())
+        .manage(census::CensusMemory::default())
         .manage(hub_watch::HubWatches::default())
         .manage(push::PushActivations::default());
     // Challenge alerts are caught by the iOS alert delegate (`push_ios`).
@@ -3338,6 +3370,7 @@ mod tests {
             hub_hello_version: dure_hub_protocol::hello::HUB_HELLO_VERSION,
             device_id: "device-1".into(),
             device_label: "phone".into(),
+            newest_phone_feature: dure_hub_protocol::hello::NEWEST_PHONE_FEATURE,
         };
         let probe = describe("hub-1", "Laptop", false, ack, &catalog);
         assert_eq!(probe.sessions.len(), 1);
@@ -3349,6 +3382,46 @@ mod tests {
         let value = serde_json::to_value(row).expect("serializes");
         assert_eq!(value["agent_chat"], true);
         assert_eq!(value["session_id"], "agent-1");
+    }
+
+    /// A computer whose hub serves a newer phone feature than this phone
+    /// shows tells the screen so; one at this phone's feature or older, or
+    /// one that predates the number, tells it nothing.
+    #[test]
+    fn a_computer_that_serves_newer_phone_features_says_so() {
+        use dure_hub_protocol::hello::{HubHelloAck, HUB_HELLO_VERSION, NEWEST_PHONE_FEATURE};
+        let catalog = dure_hub_protocol::catalog::HubCatalog {
+            hub_catalog_version: dure_hub_protocol::catalog::HUB_CATALOG_VERSION,
+            sessions: Vec::new(),
+            unreachable: Vec::new(),
+            layout: None,
+            push_registration: None,
+            chat_sessions: Vec::new(),
+        };
+        let newer = |newest_phone_feature| {
+            let ack = HubHelloAck {
+                hub_hello_version: HUB_HELLO_VERSION,
+                device_id: "device-1".into(),
+                device_label: "phone".into(),
+                newest_phone_feature,
+            };
+            let probe = describe("hub-1", "Laptop", false, ack, &catalog);
+            let value = serde_json::to_value(&probe).expect("serializes");
+            (
+                probe.newer_phone_feature,
+                value.get("newer_phone_feature").cloned(),
+            )
+        };
+        assert_eq!(
+            newer(NEWEST_PHONE_FEATURE + 1),
+            (
+                Some(NEWEST_PHONE_FEATURE + 1),
+                Some(serde_json::json!(NEWEST_PHONE_FEATURE + 1))
+            )
+        );
+        for quiet in [NEWEST_PHONE_FEATURE, 0] {
+            assert_eq!(newer(quiet), (None, None), "{quiet}");
+        }
     }
 
     /// Home's relations and needs-person cards read what the computer said:
@@ -3414,6 +3487,7 @@ mod tests {
             hub_hello_version: dure_hub_protocol::hello::HUB_HELLO_VERSION,
             device_id: "device-1".into(),
             device_label: "phone".into(),
+            newest_phone_feature: dure_hub_protocol::hello::NEWEST_PHONE_FEATURE,
         };
         let probe = describe("hub-1", "Laptop", false, ack, &catalog);
         let [session, chat] = &probe.sessions[..] else {

@@ -13,7 +13,7 @@ AI 코딩 에이전트를 위한 **오픈소스 작업 공간**.<br>
 
 **[macOS용 다운로드](https://www.dureai.dev/download/mac/)** &nbsp;·&nbsp; [웹사이트](https://www.dureai.dev/) &nbsp;·&nbsp; [문서](https://docs.dureai.dev/ko/introduction) &nbsp;·&nbsp; [X](https://x.com/hebbianai_) &nbsp;·&nbsp; [Discord](https://discord.gg/aTuRV6DXhb)
 
-<sub>Apple Silicon · 평소 쓰던 코딩 에이전트 CLI와 계정 그대로</sub>
+<sub>Apple Silicon · Linux 베타 · 평소 쓰던 코딩 에이전트 CLI와 계정 그대로</sub>
 
 [English](../../README.md) · **한국어** · [简体中文](README.zh.md) · [日本語](README.ja.md) · [Español](README.es.md) · [Français](README.fr.md) · [Português](README.pt.md)
 
@@ -93,7 +93,7 @@ Claude Code, Codex, OpenCode, Pi는 설치된 런타임이 지원할 때 구조�
 | --- | --- |
 | macOS · Apple Silicon | [공식 다운로드](https://www.dureai.dev/download/mac/) |
 | Windows | 소스 공개 · 네이티브 데스크톱 검증과 공개 설치 파일은 준비 단계 |
-| Linux · x86_64, arm64 | 릴리스 워크플로가 AppImage와 Debian 패키지를 빌드합니다. 첫 공개 릴리스는 준비 중입니다. 터미널 패널은 동작하지만 Dure CLI와 에이전트 백엔드는 아직 포함되지 않습니다. |
+| Linux · x86_64, arm64 | 공개 베타: 모든 [릴리스](https://github.com/hebbianai/dure/releases)에 AppImage와 Debian 패키지가 있고, 앱에서 업데이트됩니다. [Linux에 설치](https://docs.dureai.dev/ko/install#linux에-설치) · [제한](https://docs.dureai.dev/ko/install#linux-베타의-제한) |
 | iOS | 소스 공개 · 기기 검증과 공식 배포는 준비 단계 |
 | Android · ARM64 | [APK 프리뷰 다운로드](https://github.com/hebbianai/hebbian-releases/releases/download/android-v0.1.4/Dure_0.1.4_android_arm64.apk) · Android 7.0 이상. 에뮬레이터 검증 완료 · 실제 기기 미검증 |
 

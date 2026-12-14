@@ -590,6 +590,22 @@ impl TerminalReplay {
         let mut published = None;
         if self.provider_reports_ordered_events() {
             published = self.follow_shown_prompt(&status, dialog_closed, now)?;
+            // A question or approval a completed turn kept, as nothing said it
+            // was answered (`attention_may_be_answered`), ends once the
+            // program leaves its dialog. The turn's end let go of the prompt,
+            // so nothing else follows that dialog. While that end still
+            // settles, it ends the prompt itself, and counts.
+            if status.state != ProgramStatusState::Blocked
+                && self.pending_turn_completion.is_none()
+                && !self.provider_prompt.is_open()
+                && self.reported_prompt().is_some()
+                && self.agent_startup_gate().is_none()
+            {
+                let (activity, background_work) = self.at_rest();
+                published = self
+                    .fold_past_prompt(activity, background_work, now)?
+                    .or(published);
+            }
         } else if dialog_closed
             && self.attention_input_since_raised
             && self.has_open_provider_prompt()
