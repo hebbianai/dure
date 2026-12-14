@@ -41,6 +41,8 @@ export function holdSentPictures(
 export interface HeldFiles {
   /** The pictures this phone holds, shown from memory. */
   readonly pictures: readonly PromptPicture[];
+  /** What the screen calls each of them, in the same order. */
+  readonly labels: readonly string[];
   /** The pictures the computer shows when asked. */
   readonly asked: readonly ConversationImage[];
   /** The rest, as chips. */
@@ -50,13 +52,16 @@ export interface HeldFiles {
 /** A message's files: the pictures this phone holds, those the computer shows, and the rest as chips. */
 export function heldPictures(files: readonly ChatFile[]): HeldFiles {
   const pictures: PromptPicture[] = [];
+  const labels: string[] = [];
   const asked: ConversationImage[] = [];
   const others: ChatFile[] = [];
   for (const file of files) {
     const picture = held.get(file.path);
-    if (picture) pictures.push(picture);
-    else if (file.picture) asked.push(file.picture);
+    if (picture) {
+      pictures.push(picture);
+      labels.push(file.label);
+    } else if (file.picture) asked.push(file.picture);
     else others.push(file);
   }
-  return { pictures, asked, others };
+  return { pictures, labels, asked, others };
 }
