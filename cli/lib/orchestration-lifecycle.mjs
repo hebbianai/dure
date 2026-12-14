@@ -97,10 +97,11 @@ function exactSession(environment, providerId) {
 /**
  * The checkpoint in the Dure app root, which is kept private to this account
  * first (`ensureAppRoot`). A root this account cannot keep private (another
- * account's, a link to one, or in a folder others can change) holds no
- * checkpoint: it is not read, and writing one fails with the refusal's code
- * (`checkpointedCursor`, `writeCheckpoint`). Any other failure never stops a
- * hook; writing the checkpoint then fails on its own.
+ * account's, a link to one, in a folder others can change, or one it could
+ * not make private or read the owner of) holds no checkpoint: it is not
+ * read, and writing one fails with the refusal's code (`checkpointedCursor`,
+ * `writeCheckpoint`). Any other failure never stops a hook; writing the
+ * checkpoint then fails on its own.
  */
 function defaultCheckpoint(environment, endpointRef) {
   const root = appRootDirectory(environment, os.homedir());

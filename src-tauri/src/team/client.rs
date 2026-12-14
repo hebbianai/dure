@@ -497,6 +497,27 @@ impl DeviceClient {
         workspace.sign(management, requires, client_id, &*self.native)
     }
 
+    /// Runs `then` with this organization's workspace as this app's records
+    /// have it, `state` its sealed state: what signs a restore's changes
+    /// (`sign_again.rs`), as [`Self::approve`] signs one change.
+    pub(super) fn with_workspace<T>(
+        &self,
+        kept: &Kept,
+        state: SealedState<'_>,
+        then: impl FnOnce(&Workspace<'_>) -> T,
+    ) -> Result<T, ClientError> {
+        let joined = kept.joined();
+        let keys = self.organizations.keys(kept)?;
+        let workspace = Workspace {
+            state,
+            host: host_fingerprint(&joined.host.fingerprint)?,
+            root_key: &joined.root_key,
+            principal: &joined.principal,
+            sender: sender(joined, &keys),
+        };
+        Ok(then(&workspace))
+    }
+
     /// Sends a change this device attested. When the call ends without a
     /// reply it may have happened: sent again, it is the same change, and
     /// nobody is asked about it a second time.

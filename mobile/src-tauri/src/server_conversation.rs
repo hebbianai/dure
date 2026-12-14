@@ -43,9 +43,9 @@
 use crate::catalog::RemoteSession;
 use crate::CommandError;
 use dure_hub_protocol::conversation::{
-    normalize_agent_prompt, ConversationCursor, ConversationRefusal, HubAgentPromptResult,
-    HubConversationImageResult, HubConversationTranscriptResult, HUB_CONVERSATION_VERSION,
-    MAX_ENTRY_IMAGES, MAX_IMAGE_RESULT_BYTES,
+    normalize_agent_prompt, AttachedPictureAnswer, ConversationCursor, ConversationRefusal,
+    HubAgentPromptResult, HubConversationImageResult, HubConversationTranscriptResult,
+    ImageOutcome, HUB_CONVERSATION_VERSION, MAX_ENTRY_IMAGES, MAX_IMAGE_RESULT_BYTES,
 };
 use hmux_client::{
     AgentRuntimeAttention, AgentRuntimeStateDescriptor, ClientError,
@@ -178,6 +178,16 @@ impl ConversationAnswer for Vec<HubConversationImageResult> {
     }
 }
 
+/// The same, for a message's pictures attached as files.
+impl ConversationAnswer for Vec<AttachedPictureAnswer> {
+    fn version(&self) -> u16 {
+        self.iter()
+            .map(|picture| picture.answer.hub_conversation_version)
+            .find(|version| *version != HUB_CONVERSATION_VERSION)
+            .unwrap_or(HUB_CONVERSATION_VERSION)
+    }
+}
+
 /// Name what came back. A refusal about the session is an answer; only a
 /// server that could not answer, or answered in another shape, is an error.
 fn answer<T: ConversationAnswer>(answer: Result<T, CatalogError>) -> Result<T, CommandError> {
@@ -215,23 +225,65 @@ pub fn transcript(
 
 /// Read the images of one message a transcript answer named: the record at
 /// byte `record` of `conversation_id`, the conversation that answer was
-/// from. One answer per image place, in order, or the one refusal.
+/// from. Each answer carries its place, or the one refusal none.
 pub fn images(
     config: SshExecConfig,
     session: &RemoteSession,
     conversation_id: String,
     record: u64,
-) -> Result<Vec<HubConversationImageResult>, CommandError> {
-    let request = ConversationImagesRequest {
-        expected_fence: listed_fence(session)?,
-        expected_conversation_id: conversation_id,
-        record,
-    };
-    answer(conversation::images_over_ssh(
+) -> Result<Vec<AttachedPictureAnswer>, CommandError> {
+    let request = record_request(session, conversation_id, record)?;
+    let images = answer(conversation::images_over_ssh(
+        config,
+        &request,
+        &IMAGES_LIMITS,
+    ))?;
+    Ok(by_place(images))
+}
+
+/// Read the pictures one message attached as files, which a transcript
+/// answer named (#1749): each answer carries its reference line, or the one
+/// refusal none.
+pub fn attachments(
+    config: SshExecConfig,
+    session: &RemoteSession,
+    conversation_id: String,
+    record: u64,
+) -> Result<Vec<AttachedPictureAnswer>, CommandError> {
+    let request = record_request(session, conversation_id, record)?;
+    answer(conversation::attachments_over_ssh(
         config,
         &request,
         &IMAGES_LIMITS,
     ))
+}
+
+fn record_request(
+    session: &RemoteSession,
+    conversation_id: String,
+    record: u64,
+) -> Result<ConversationImagesRequest, CommandError> {
+    Ok(ConversationImagesRequest {
+        expected_fence: listed_fence(session)?,
+        expected_conversation_id: conversation_id,
+        record,
+    })
+}
+
+/// A message's images by their places, as its attached pictures come: a
+/// refusal of the whole record names none.
+fn by_place(images: Vec<HubConversationImageResult>) -> Vec<AttachedPictureAnswer> {
+    let refused = images
+        .first()
+        .is_some_and(|image| image.outcome == ImageOutcome::Refused);
+    images
+        .into_iter()
+        .enumerate()
+        .map(|(place, answer)| AttachedPictureAnswer {
+            index: (!refused).then(|| u32::try_from(place).unwrap_or(u32::MAX)),
+            answer,
+        })
+        .collect()
 }
 
 /// The prompt as it is sent and the exact generation it is fenced on.
@@ -550,6 +602,32 @@ mod tests {
         // One document in another version and the answer is not read.
         let mut newer = images;
         newer[1].hub_conversation_version = HUB_CONVERSATION_VERSION + 1;
+        assert_eq!(
+            answer(Ok(newer)).unwrap_err().code,
+            crate::hub_conversation::VERSION_UNSUPPORTED
+        );
+    }
+
+    /// A message's images carry their places, as its attached pictures carry
+    /// their lines; a refusal of the whole record carries none.
+    #[test]
+    fn a_messages_images_carry_their_places() {
+        let placed = by_place(vec![
+            HubConversationImageResult::image("image/png", "iVBORw0KGgo="),
+            HubConversationImageResult::unavailable(),
+        ]);
+        assert_eq!(
+            placed.iter().map(|image| image.index).collect::<Vec<_>>(),
+            [Some(0), Some(1)]
+        );
+        let refused = by_place(vec![HubConversationImageResult::refused(
+            ConversationRefusal::IdentityChanged,
+            "The agent is on another conversation now",
+        )]);
+        assert_eq!(refused[0].index, None);
+        // An attached pictures answer is read only in this phone's version.
+        let mut newer = placed;
+        newer[0].answer.hub_conversation_version = HUB_CONVERSATION_VERSION + 1;
         assert_eq!(
             answer(Ok(newer)).unwrap_err().code,
             crate::hub_conversation::VERSION_UNSUPPORTED

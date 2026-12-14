@@ -8,9 +8,9 @@ import {
 import { collectManagedRehostPublication } from "./managed-rehost-publication.mjs";
 import { backendRequestFailure } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
-import { collectAgentRuntimeCommand } from "./agent-runtime-command.mjs";
+import { collectAgentRuntimeCommand, wakeAgentRuntime } from "./agent-runtime-command.mjs";
 import { recoverAgentConversation } from "./agent-conversation-recover.mjs";
-import { ManagedRuntimeRecoveryIncompleteError, wakeManagedRuntime } from "./managed-runtime-recovery.mjs";
+import { ManagedRuntimeRecoveryIncompleteError } from "./managed-runtime-recovery.mjs";
 
 const MANAGED_REHOST_RUNNING_GUIDANCE =
   "Hmux is still applying this rehost; nothing new was submitted. Run Finish to wait for it again and publish it once, or check Status until it reports completed, then run Publish once. Do not start another operation.";
@@ -120,16 +120,8 @@ export async function collectManagedRehostNamed({
     if (!opts.confirmRestart) return { ...prepared, publication: "not_requested" };
     const { operationId, expectedJournalRevision, requestId } = prepared.continuation;
     try {
-      const result = await wakeManagedRuntime({ ...prepared.observation, state: "dormant" }, {
-        wake: async () => {
-          const report = await collectAgentRuntimeCommand({
-            args: ["wake", prepared.agentId], operationId,
-            expectedRevision: expectedJournalRevision, requestId,
-            resolveBackend: async () => backend, requestBackend,
-          });
-          if (!report.ok) throw report.error;
-          return report.result;
-        },
+      const result = await wakeAgentRuntime({
+        agentId: prepared.agentId, operationId, expectedJournalRevision, requestId, backend, requestBackend,
       });
       return { ...prepared, state: "completed", backendExecution: "completed",
         publication: "published", result };

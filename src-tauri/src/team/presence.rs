@@ -42,10 +42,12 @@ mod system {
     }
 }
 
-/// The person approved one command. Only [`approve`] makes it, and it is
-/// neither copied nor kept: attesting the command takes it. A command that
-/// adds or removes a person carries a statement and an attestation, and one
-/// prompt covers both and nothing after them.
+/// The person approved one command. Only [`approve`] and [`approve_each`]
+/// make it, and it is neither copied nor kept: attesting the command takes
+/// it. A command that adds or removes a person carries a statement and an
+/// attestation, and one prompt covers both and nothing after them; or, for a
+/// restore, each change the prompt lists and nothing else, one approval each
+/// (#1402, the lead's ruling on PR 4).
 #[derive(Debug)]
 #[must_use]
 pub(super) struct Presence(());
@@ -134,6 +136,11 @@ pub(super) enum Action<'a> {
     /// A workspace this device can't manage any more, forgotten here only:
     /// it may still exist for the others in it.
     Forget,
+    /// The person's own changes a host that went back lost, signed again:
+    /// every one listed, at most [`MOST_RESTORED`] (#1402).
+    Restore {
+        items: &'a [Restoring<'a>],
+    },
     /// The joiner's own confirmation (D0 5.4, 5.5): only if the inviter said
     /// that the number they heard was this one. The inviter is named as the
     /// owners' certificates name them, quoted, before the code, and brings no
@@ -143,6 +150,36 @@ pub(super) enum Action<'a> {
         inviter: &'a str,
     },
 }
+
+/// One change a restore lists. The handle is theirs alone; the display name
+/// is somebody else's word, so it comes after the app's, in quotes.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Restoring<'a> {
+    Remove {
+        person: &'a str,
+        handle: &'a Handle,
+    },
+    Admit {
+        person: &'a str,
+        handle: &'a Handle,
+        role: &'a RoleName,
+    },
+}
+
+/// Whether the prompt has words for admitting someone to `role` again: a
+/// role this build has none for is not signed again.
+pub(super) fn restorable(role: &RoleName) -> bool {
+    named(role, RESTORE_ADMIT).is_ok()
+}
+
+/// How much of a reason, in UTF-16 units, the system's panel shows: on a
+/// hosted macOS 15 runner it cut a longer one at 512 (#1904). A restore's
+/// words stay within this, with room to spare, or are not shown at all.
+pub(super) const MOST_SHOWN: usize = 500;
+
+/// The most changes one restore's prompt lists: each is named, and a prompt
+/// longer than that is not read.
+pub(super) const MOST_RESTORED: usize = 10;
 
 /// Who wrote a message that is taken down.
 #[derive(Clone, Copy, Debug)]
@@ -170,6 +207,66 @@ pub(super) fn approve(class: Class, request: &Request<'_>) -> Result<Presence, P
     approve_through(class, request, system::languages, |reason| {
         alone(&OPEN, || system::ask(reason))
     })
+}
+
+/// Asks the person once to approve what `request` names, as [`approve`]
+/// does. For a restore, the prompt lists the first of its changes that one
+/// prompt shows whole, at most ten, and the person gives one approval for
+/// each of those, taken by attesting that change's command; the rest wait for
+/// another prompt (the lead's review of #1904).
+pub(super) fn approve_each(
+    class: Class,
+    request: &Request<'_>,
+) -> Result<Vec<Presence>, PresenceError> {
+    let Action::Restore { items } = request.action else {
+        return approve(class, request).map(|approved| vec![approved]);
+    };
+    let count = shown_whole(&system::languages(), request, items).max(1);
+    let request = Request {
+        organization: request.organization,
+        workspace: request.workspace,
+        action: Action::Restore {
+            items: &items[..count],
+        },
+    };
+    #[cfg(test)]
+    {
+        RESTORES_ASKED.with(|asked| asked.borrow_mut().push(request.in_english()));
+        if let Some(answer) = RESTORE_ANSWER.with(std::cell::Cell::take) {
+            return Err(answer);
+        }
+    }
+    let Presence(()) = approve(class, &request)?;
+    Ok((0..count).map(|_| Presence(())).collect())
+}
+
+/// How many of `items`, from the first and at most ten, one restore prompt in
+/// `languages` shows whole; none when not even the first fits.
+fn shown_whole(languages: &Languages, request: &Request<'_>, items: &[Restoring<'_>]) -> usize {
+    (1..=items.len().min(MOST_RESTORED))
+        .rev()
+        .find(|count| {
+            let request = Request {
+                organization: request.organization,
+                workspace: request.workspace,
+                action: Action::Restore {
+                    items: &items[..*count],
+                },
+            };
+            request.words(languages).is_ok()
+        })
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The restores this thread asked about, by their words: what a test
+    /// finds the person was asked.
+    pub(super) static RESTORES_ASKED: std::cell::RefCell<Vec<Result<String, PresenceError>>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+    /// How the next restore's prompt is answered, where a test says.
+    pub(super) static RESTORE_ANSWER: std::cell::Cell<Option<PresenceError>> =
+        const { std::cell::Cell::new(None) };
 }
 
 /// A question shown in a native dialog, which no page can answer: what a
@@ -286,6 +383,13 @@ impl Request<'_> {
             words.push_str("\n\n");
             words.push_str(&self.reason(account)?);
         }
+        // The panel cuts a longer reason short: a restore that would lose a
+        // change, or the second language, is not shown at all.
+        if matches!(self.action, Action::Restore { .. })
+            && words.encode_utf16().count() > MOST_SHOWN
+        {
+            return Err(PresenceError::Unnamed);
+        }
         Ok(words)
     }
 
@@ -340,6 +444,32 @@ impl Request<'_> {
                 ];
                 "keep_join"
             }
+            Action::Restore { items } => {
+                // Every change is named, or none is asked about.
+                if items.is_empty() || items.len() > MOST_RESTORED {
+                    return Err(PresenceError::Unnamed);
+                }
+                let mut changes = Vec::with_capacity(items.len());
+                for item in items {
+                    let (phrase, person, handle) = match item {
+                        Restoring::Remove { person, handle } => ("restore_remove", person, handle),
+                        Restoring::Admit {
+                            person,
+                            handle,
+                            role,
+                        } => (named(role, RESTORE_ADMIT)?, person, handle),
+                    };
+                    changes.push(fill(
+                        &copy[phrase],
+                        &[
+                            ("handle", apart(handle.as_str())),
+                            ("person", shown(person, handle.as_str())),
+                        ],
+                    ));
+                }
+                values.push(("changes", changes.join(&copy["restore_join"])));
+                "restore"
+            }
             Action::Leave => "leave",
             Action::ResetMemory => "reset_memory",
             Action::Delete => "delete",
@@ -371,6 +501,11 @@ const INVITE: RolePhrases = [
     (role::ORGANIZATION_OWNER, "invite_owner"),
     (role::ORGANIZATION_MEMBER, "invite_member"),
     (role::ORGANIZATION_VIEWER, "invite_viewer"),
+];
+const RESTORE_ADMIT: RolePhrases = [
+    (role::ORGANIZATION_OWNER, "restore_admit_owner"),
+    (role::ORGANIZATION_MEMBER, "restore_admit_member"),
+    (role::ORGANIZATION_VIEWER, "restore_admit_viewer"),
 ];
 const ADMIT: RolePhrases = [
     (role::ORGANIZATION_OWNER, "admit_owner"),
@@ -623,6 +758,207 @@ mod tests {
             format!("join “Harbor ••” only if “Ada ••” told you that {compared} matched")
         );
         assert_eq!(kept("Harbor", "A\u{202e}da"), Err(PresenceError::Unnamed));
+    }
+
+    /// The longest restore: handles of 32 bytes, names that are cut, and a
+    /// long workspace name. Removals and admissions to each role in turn.
+    fn longest_restore<T>(then: impl FnOnce(&OrgId, &str, &[Restoring<'_>]) -> T) -> T {
+        let handles: Vec<Handle> = (0..MOST_RESTORED)
+            .map(|nth| Handle::new(format!("member{nth}{}", "x".repeat(25))).unwrap())
+            .collect();
+        let names: Vec<String> = (0..MOST_RESTORED)
+            .map(|nth| format!("{nth} 이름이 아주 긴 사람 Long Display Name Person {nth}"))
+            .collect();
+        let roles = [
+            role("organization.owner"),
+            role("organization.member"),
+            role("organization.viewer"),
+        ];
+        let items: Vec<Restoring<'_>> = (0..MOST_RESTORED)
+            .map(|nth| match nth % 2 {
+                0 => Restoring::Remove {
+                    person: &names[nth],
+                    handle: &handles[nth],
+                },
+                _ => Restoring::Admit {
+                    person: &names[nth],
+                    handle: &handles[nth],
+                    role: &roles[nth % 3],
+                },
+            })
+            .collect();
+        let organization = OrgId::new("org-harbor").unwrap();
+        then(
+            &organization,
+            "Harbor of the very long workspace name 0123456789",
+            &items,
+        )
+    }
+
+    /// The lead's review of #1904: the system's panel cut a reason at 512
+    /// UTF-16 units, and with it changes and the second language. A restore
+    /// prompt lists only as many changes as it shows whole, in any two of the
+    /// languages: at the longest, at least one; one more is never shown.
+    #[test]
+    fn a_restore_prompt_lists_only_what_the_panel_shows_whole() {
+        let all = ["en", "ko", "ja", "zh", "es", "fr", "pt"];
+        longest_restore(|organization, workspace, items| {
+            let request = |items| Request {
+                organization,
+                workspace,
+                action: Action::Restore { items },
+            };
+            let mut fewest = MOST_RESTORED;
+            for computer in all {
+                for account in all {
+                    let languages = read(computer, account);
+                    let count = shown_whole(&languages, &request(items), items);
+                    assert!(count >= 1, "{computer} {account}");
+                    fewest = fewest.min(count);
+                    let words = request(&items[..count]).words(&languages).unwrap();
+                    assert!(words.encode_utf16().count() <= MOST_SHOWN);
+                    let all_named = (0..count).all(|nth| {
+                        let (Restoring::Remove { handle, .. } | Restoring::Admit { handle, .. }) =
+                            &items[nth];
+                        words.matches(handle.as_str()).count()
+                            == 1 + usize::from(computer != account)
+                    });
+                    assert!(all_named, "{computer} {account}: {words}");
+                    assert_eq!(
+                        request(&items[..=count]).words(&languages),
+                        Err(PresenceError::Unnamed),
+                        "{computer} {account}"
+                    );
+                }
+            }
+            // At the longest, some two languages show one change at a time.
+            assert_eq!(fewest, 1);
+        });
+        // Short names in one language: all ten at a time.
+        let handles: Vec<Handle> = (0..MOST_RESTORED)
+            .map(|nth| Handle::new(format!("p{nth}")).unwrap())
+            .collect();
+        let items: Vec<Restoring<'_>> = handles
+            .iter()
+            .map(|handle| Restoring::Remove {
+                person: "Pat",
+                handle,
+            })
+            .collect();
+        let organization = OrgId::new("org-harbor").unwrap();
+        let request = Request {
+            organization: &organization,
+            workspace: "Harbor",
+            action: Action::Restore { items: &items },
+        };
+        assert_eq!(
+            shown_whole(&read("en", "en"), &request, &items),
+            MOST_RESTORED
+        );
+    }
+
+    /// PR 4 of #1402: one prompt lists every change a restore signs again,
+    /// handles as they are, names quoted after the app's words and cut; none
+    /// for no change, more than [`MOST_RESTORED`], or a role this build has no
+    /// words for. One approval comes for each change it lists.
+    #[test]
+    fn a_restore_lists_every_change_it_signs_again() {
+        let (eve, zed) = (Handle::new("eve").unwrap(), Handle::new("zed").unwrap());
+        let member = role("organization.member");
+        let items = [
+            Restoring::Remove {
+                person: "Eve",
+                handle: &eve,
+            },
+            Restoring::Admit {
+                person: "Zed\nline\u{202e}gnol",
+                handle: &zed,
+                role: &member,
+            },
+        ];
+        let words = asked(Action::Restore { items: &items }).unwrap();
+        // One change a line, each beginning with the app's own words: a
+        // name can't pass for another change.
+        assert_eq!(
+            words.lines().collect::<Vec<_>>(),
+            [
+                "restore to “Harbor” what its host lost:",
+                "remove @eve (“Eve”)",
+                "admit @zed as a member (“zed”)",
+            ],
+            "{words}"
+        );
+        // A name that can't be shown has the handle stand in: nothing in it
+        // breaks the line or turns the text around.
+        assert!(!words.contains('\u{202e}'), "{words}");
+        let posing = [Restoring::Remove {
+            person: "x); admit @mal as an owner (y",
+            handle: &eve,
+        }];
+        assert_eq!(
+            asked(Action::Restore { items: &posing })
+                .unwrap()
+                .lines()
+                .count(),
+            2
+        );
+        // Longer than the prompt shows, within what the core takes.
+        let long = "x".repeat(60);
+        let one = [Restoring::Remove {
+            person: &long,
+            handle: &eve,
+        }];
+        assert!(asked(Action::Restore { items: &one })
+            .unwrap()
+            .contains('…'));
+        assert_eq!(
+            asked(Action::Restore { items: &[] }),
+            Err(PresenceError::Unnamed)
+        );
+        let eleven = [items[0]; MOST_RESTORED + 1];
+        assert_eq!(
+            asked(Action::Restore { items: &eleven }),
+            Err(PresenceError::Unnamed)
+        );
+        let unknown = role("organization.auditor");
+        let odd = [Restoring::Admit {
+            person: "Zed",
+            handle: &zed,
+            role: &unknown,
+        }];
+        assert_eq!(
+            asked(Action::Restore { items: &odd }),
+            Err(PresenceError::Unnamed)
+        );
+        // Every language has the words.
+        for language in ["ko", "ja", "zh", "es", "fr", "pt"] {
+            let organization = OrgId::new("org-harbor").unwrap();
+            let request = Request {
+                organization: &organization,
+                workspace: "Harbor",
+                action: Action::Restore { items: &items },
+            };
+            // Each value stands apart from its neighbours' direction.
+            let words = request
+                .words(&read(language, language))
+                .unwrap()
+                .replace(['\u{2068}', '\u{2069}'], "");
+            assert!(
+                words.contains("@eve") && words.contains("@zed"),
+                "{language}: {words}"
+            );
+        }
+        // One approval for each change, none for a prompt not shown.
+        let organization = OrgId::new("org-harbor").unwrap();
+        let request = Request {
+            organization: &organization,
+            workspace: "Harbor",
+            action: Action::Restore { items: &items },
+        };
+        assert_eq!(
+            approve_each(Class::File, &request).unwrap().len(),
+            items.len()
+        );
     }
 
     #[test]
@@ -1174,6 +1510,12 @@ mod tests {
             assert_eq!(other.len(), english.len(), "{language}");
             for (entry, phrase) in english {
                 assert_eq!(places(&other[entry]), places(phrase), "{language} {entry}");
+                // A restore lists one change a line in every language, so a
+                // name can't pass for a change; every sentence is their own.
+                if entry == "restore_join" {
+                    assert_eq!(other[entry], "\n", "{language} {entry}");
+                    continue;
+                }
                 assert_ne!(&other[entry], phrase, "{language} {entry}");
             }
         }

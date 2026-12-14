@@ -216,7 +216,9 @@ older backends refuse the opt-in before a schedule is changed. Git-specific
 `--base-commit`, `--branch` and `--setup-command` options cannot accompany it.
 
 An agent started by a schedule hibernates after 30 minutes of confirmed idle. Its
-conversation is kept and `dure runtime wake` resumes it. `dure runtime idle disable`
+conversation is kept and `dure runtime wake` resumes it. A `dure send` that reaches
+a hibernated chat-runtime agent through its backend, as where no app runs, wakes it
+that way first. `dure runtime idle disable`
 covers agents a person started, not scheduled ones. Once a scheduled agent has
 stopped, its `automation-*` worktree is removed only when it has no uncommitted or
 untracked changes and every commit on it is already on the repository's default
@@ -271,8 +273,17 @@ below. It needs the app running on this machine, which keeps the host list. It
 reads the key the server shows with a handshake that logs in to nothing, and
 `registration.trust` says whether that key is trusted (`known`, `unknown`, `changed`
 or `unchecked`), with its fingerprint and, for an unknown key, the person's one-time
-command to check and accept it. A changed key comes with no command. It never
-accepts a key itself.
+command to check and accept it. A changed key comes with no command.
+`dure client host key APP_SSH_HOST_ID` checks a registered host's key again.
+With `--fingerprint SHA256:...` either command trusts the server's key if it is
+exactly that one and the host is new to Dure: nothing is on file for it, and
+Dure has never checked, connected to or shown it on this computer, nor printed
+that fingerprint. Hosts already registered when Dure first kept that record
+count as checked. The key is kept in Dure's own known_hosts,
+never in `~/.ssh`, and Dure's connections and backend profiles trust it only
+while the person's known_hosts files hold no key for the host; pairing a phone
+doesn't read it yet. `trust.given` says what became of the fingerprint; anything
+but `accepted` or `alreadyTrusted` exits 1 and trusts nothing.
 
 To use a Dure backend already running on a registered SSH host from this machine,
 run the printed `dure profiles add ID --host APP_SSH_HOST_ID`. It connects with the

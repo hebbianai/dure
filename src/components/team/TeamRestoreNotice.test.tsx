@@ -23,7 +23,14 @@ const parted: TeamRestored = {
 function notice(restored: TeamRestored, { manages = false, owner = false, outOfDate = false, putAway = [] as string[] } = {}) {
 	const shown = shownRestore(restored, manages, putAway);
 	if (!shown) throw new Error("nothing shown");
-	const props = { onRemove: vi.fn(), onInvite: vi.fn(), onKeep: vi.fn() };
+	const props = {
+		onRemove: vi.fn(),
+		onInvite: vi.fn(),
+		onKeep: vi.fn(),
+		onSign: vi.fn(async () => ({ taken: true as const, signed: 0 })),
+		workspace: "Studio",
+		manages,
+	};
 	const element = (next: TeamRestored = restored) => {
 		const now = shownRestore(next, manages, putAway);
 		return now ? (

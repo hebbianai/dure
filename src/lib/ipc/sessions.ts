@@ -760,9 +760,17 @@ export type SshHostRefusal = { name: string; jumpHost: boolean } & (
 	| {
 			reason: "changed";
 			/** `forget` removes the old key there, and is null for a file the
-			 *  computer's administrator keeps. */
-			onFile: { file: string; lines: number[]; forget: string | null }[];
+			 *  computer's administrator keeps, or for Dure's own file of keys a
+			 *  person accepted (`keptBy: "dure"`). */
+			onFile: {
+				file: string;
+				lines: number[];
+				forget: string | null;
+				keptBy?: "dure";
+			}[];
 			connect: string;
+			/** False where ssh would forget a key accepted with `connect`. */
+			keepsKeys?: boolean;
 	  }
 );
 
@@ -795,6 +803,8 @@ export interface SshHostKeyQuestion {
 	auth: "auto" | "password" | "key";
 	sshConfigAlias?: string;
 	knownHostsName?: string;
+	/** Written beside a key accepted for the Host. */
+	hostId?: string;
 }
 
 /** The key a Host's server showed to a handshake that logged in to nothing,
@@ -827,6 +837,33 @@ export const sshHostTrustedKeys = (question: SshHostKeyQuestion) =>
 
 export const sshHostKeyCheck = (question: SshHostKeyQuestion) =>
 	invoke<SshKeyCheck>("ssh_host_key_check", { question });
+
+/** What became of a fingerprint given on the command line. Only `accepted`
+ *  stored a key; `advice` is the app's sentence to pass on. */
+export interface SshGivenKey {
+	fingerprint: string;
+	outcome:
+		| "accepted"
+		| "alreadyTrusted"
+		| "mismatch"
+		| "shownBefore"
+		| "replaced"
+		| "notUnknown"
+		| "refused";
+	advice: string;
+	at?: string;
+}
+
+/** A key check for a fingerprint given on the command line. */
+export type SshGivenKeyCheck = SshKeyCheck & { given: SshGivenKey };
+
+/** The key check, and the key trusted from now on where it matches
+ *  `fingerprint` as a first key for its name. */
+export const sshHostKeyGiven = (
+	question: SshHostKeyQuestion,
+	fingerprint: string,
+) =>
+	invoke<SshGivenKeyCheck>("ssh_host_key_given", { question, fingerprint });
 
 /** 로컬 계정의 자격증명 파일만 원격 계정 디렉터리로 복사한다. 복사된 파일명을 반환. */
 export const sshCopyAccount = async (
