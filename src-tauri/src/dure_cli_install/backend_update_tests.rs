@@ -132,16 +132,43 @@ fn one_update_of_a_backend_at_a_time() {
 fn the_profile_id_is_one_token() {
     for id in ["", "-x", "vm 1", "vm;1", &"v".repeat(129)] {
         assert_eq!(
-            update_command(Path::new("/bin/dure"), "stable", id)
-                .err()
-                .unwrap()
-                .code,
+            update_command(
+                Path::new("/bin/dure"),
+                "stable",
+                Path::new("/app/.dure"),
+                id
+            )
+            .err()
+            .unwrap()
+            .code,
             "backend_update_profile_invalid",
             "{id}"
         );
     }
-    let command = update_command(Path::new("/bin/dure"), "beta", "vm-1").unwrap();
+    let command = update_command(
+        Path::new("/bin/dure"),
+        "beta",
+        Path::new("/app/.dure"),
+        "vm-1",
+    )
+    .unwrap();
     assert_eq!(command.arguments(), ["backend", "update", "vm-1", "--json"]);
+}
+
+#[test]
+fn the_cli_reads_the_catalog_the_app_shows() {
+    let command = update_command(
+        Path::new("/bin/dure"),
+        "beta",
+        Path::new("/app/.dure"),
+        "vm-1",
+    )
+    .unwrap();
+
+    assert_eq!(
+        crate::dure_cli_install::app_catalog_environment(&command),
+        [("DURE_HOME", "/app/.dure"), ("DURE_ORCHESTRATION_HOME", "")]
+    );
 }
 
 #[test]

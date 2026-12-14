@@ -4,7 +4,7 @@
 //! profile again. Each stage line it prints on stderr reaches the window that
 //! asked; its report or refusal is the answer.
 
-use super::{required_channel_cli, valid_token, MAX_INSTALL_OUTPUT_BYTES};
+use super::{required_channel_cli, use_app_catalog, valid_token, MAX_INSTALL_OUTPUT_BYTES};
 use hebbian_bounded_process::CommandSpec;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -74,8 +74,10 @@ pub(crate) async fn dure_backend_update(
         })?;
         let cli = required_channel_cli(&channel, &home)
             .map_err(|message| refusal("backend_update_cli_unavailable", message))?;
+        let (app_root, _) = crate::app_home::app_root_resolution()
+            .map_err(|message| refusal("backend_update_cli_unavailable", message))?;
         update_backend(
-            &update_command(&cli, &channel, &profile_id)?,
+            &update_command(&cli, &channel, &app_root, &profile_id)?,
             BACKEND_UPDATE_TIMEOUT,
             |stage| {
                 // A window that closed stops listening; the update goes on.
@@ -120,6 +122,7 @@ fn claim(profile_id: &str) -> Result<Running, BackendUpdateError> {
 fn update_command(
     cli: &Path,
     channel: &str,
+    app_root: &Path,
     profile_id: &str,
 ) -> Result<CommandSpec, BackendUpdateError> {
     if !valid_token(profile_id) {
@@ -133,6 +136,7 @@ fn update_command(
         .args(["backend", "update", profile_id, "--json"])
         .env(crate::app_channel::APP_CHANNEL_ENV, channel)
         .capture_stderr(true);
+    use_app_catalog(&mut command, app_root);
     Ok(command)
 }
 
