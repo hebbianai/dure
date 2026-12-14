@@ -8,17 +8,26 @@ import type { DiffReviewPanelParams } from "@/lib/scm/review/diffReviewTarget";
 import type { ReviewSnapshotV1, ReviewTargetRecordV1 } from "@/lib/ipc";
 import { t } from "@/lib/i18n";
 import { useStore } from "@/store";
+import { agentFixture } from "@/test/agentFixtures";
+import type { SshHostConfig } from "@/types";
 
-const { createDiffReviewTarget, diffReviewSnapshot } = vi.hoisted(() => ({
-  createDiffReviewTarget: vi.fn(),
-  diffReviewSnapshot: vi.fn(),
-}));
+const { createDiffReviewTarget, diffReviewSnapshot, sshExecOnce, deliverAgentPrompt } = vi.hoisted(
+  () => ({
+    createDiffReviewTarget: vi.fn(),
+    diffReviewSnapshot: vi.fn(),
+    sshExecOnce: vi.fn(),
+    deliverAgentPrompt: vi.fn(),
+  }),
+);
 
 vi.mock("@/lib/ipc", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/ipc")>()),
   createDiffReviewTarget,
   diffReviewSnapshot,
+  sshExecOnce,
 }));
+
+vi.mock("@/lib/agents/agentDelivery", () => ({ deliverAgentPrompt }));
 
 vi.mock("@/lib/scm/review/diffReviewRetention", () => ({
   syncCurrentDiffReviewTargets: vi.fn(),
@@ -332,5 +341,73 @@ describe("DiffPanel durable target", () => {
     fireEvent.click(view.getByRole("button", { name: "전체 파일 (2)" }));
 
     expect(editor.dataset.fileName).toBe("review.diff");
+  });
+});
+
+describe("DiffPanel on an SSH agent", () => {
+  const base = "c".repeat(40);
+  const head = "d".repeat(40);
+  const patch = [
+    "diff --git a/src/app.ts b/src/app.ts",
+    "--- a/src/app.ts",
+    "+++ b/src/app.ts",
+    "@@ -1 +1 @@",
+    "-old",
+    "+new",
+    "",
+  ].join("\n");
+
+  beforeEach(() => {
+    useStore.setState({
+      agents: [
+        agentFixture({ id: "agent-ssh", projectId: "project-ssh", worktreePath: "/srv/work/feature" }),
+      ],
+      projects: [
+        { id: "project-ssh", name: "Remote", path: "/srv/work", kind: "ssh", sshHostId: "host-a", isRepo: true },
+      ],
+      sshHosts: [{ id: "host-a", name: "Build box" } as SshHostConfig],
+    });
+    // The Host's answers, in the remote scripts' framing.
+    sshExecOnce.mockImplementation(async (_opts: unknown, command: string) => ({
+      stdout: command.includes("dure-diff-review-target")
+        ? `@target 5\n/srv/work/feature\0/srv/work/.git/worktrees/feature\0origin/main\0${base}\0${head}\0`
+        : `@files 3\n:100644 100644 aaa bbb M\0src/app.ts\0${"1\t1\tsrc/app.ts"}\0@diff 6\n${patch}`,
+      stderr: "",
+      code: 0,
+    }));
+  });
+
+  it("reads the diff on the Host and sends a line comment to the agent", async () => {
+    render(<DiffPanel {...panelProps({ agentId: "agent-ssh", reviewId: "review-ssh-panel" })} />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "src/app.ts" }));
+    expect((await screen.findByTestId("diff-editor")).textContent).toContain("+new");
+    expect(screen.getByText(`origin/main @ ${base.slice(0, 8)} → ${head.slice(0, 8)}`)).toBeTruthy();
+    expect(createDiffReviewTarget).not.toHaveBeenCalled();
+    expect(diffReviewSnapshot).not.toHaveBeenCalled();
+    expect(sshExecOnce).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.stringContaining(" dure-diff-review '/srv/work/feature' "),
+      "git_read",
+    );
+
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "Keep the old name" } });
+    fireEvent.click(screen.getByRole("button", { name: t("panels.diff.comments.addAtLine", { n: 1 }) }));
+    fireEvent.click(screen.getByRole("button", { name: t("panels.diff.comments.send", { n: 1 }) }));
+
+    await waitFor(() => expect(deliverAgentPrompt).toHaveBeenCalledOnce());
+    const [agent, text] = deliverAgentPrompt.mock.calls[0] ?? [];
+    expect(agent).toMatchObject({ id: "agent-ssh" });
+    expect(text).toContain("src/app.ts");
+    expect(text).toContain("Keep the old name");
+  });
+
+  it("says the Host could not be reached instead of an empty diff", async () => {
+    sshExecOnce.mockRejectedValue("ssh connect: Connection refused");
+    render(<DiffPanel {...panelProps({ agentId: "agent-ssh", reviewId: "review-ssh-down" })} />);
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain(t("scm.hostUnreachable", { host: "Build box" }));
+    expect(screen.queryByTestId("diff-editor")).toBeNull();
   });
 });

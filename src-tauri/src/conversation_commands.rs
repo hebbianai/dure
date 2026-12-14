@@ -107,7 +107,12 @@ pub(crate) async fn ssh_provider_conversation_metadata(
     let request = conv::remote_presentation_metadata::remote_read_request(&targets)?;
     let command = conv::remote_presentation_metadata::remote_read_command();
     let output = tauri::async_runtime::spawn_blocking(move || {
-        ssh::exec_once_with_stdin(&opts, &command, Some(request.as_str()))
+        ssh::exec_once_within(
+            &opts,
+            &command,
+            Some(request.as_str()),
+            ssh::ExecBudget::DEFAULT,
+        )
     })
     .await
     .map_err(|error| format!("remote provider conversation metadata task failed: {error}"))??;

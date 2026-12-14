@@ -28,6 +28,7 @@ export function UsageBadge() {
 		refreshing,
 		refreshError,
 		refresh,
+		checkWhenBehind,
 	} = useRecentUsage(accounts);
 	const [installing, setInstalling] = useState(false);
 	const [addingAccount, setAddingAccount] = useState<"claude" | "codex" | null>(null);
@@ -70,6 +71,7 @@ export function UsageBadge() {
 						disabled: refreshing != null,
 						failed: refreshError === "claude",
 						onRefresh: () => void refresh("claude"),
+						onShown: () => void checkWhenBehind(["claude"]),
 					}}
 				/>
 			)}
@@ -86,6 +88,7 @@ export function UsageBadge() {
 						disabled: refreshing != null,
 						failed: refreshError === "codex",
 						onRefresh: () => void refresh("codex"),
+						onShown: () => void checkWhenBehind(["codex"]),
 					}}
 				/>
 			)}

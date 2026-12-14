@@ -282,8 +282,7 @@ describe("OpenSpaceRow managed promotion", () => {
     expect(screen.getByText("Codex").closest("button")?.contains(time)).toBe(false);
   });
 
-  it("keeps a remote agent's Git counters as an indicator, not a diff launcher", () => {
-    // The diff window reads a local worktree, so an SSH row must not offer it.
+  it("opens a remote agent's diff from its Git counters, like a local one", () => {
     useDiffBadges.setState({ badges: { "agent-remote": {
       added: 8, deleted: 3, binary: 0, files: 3,
       committed: { added: 0, deleted: 0, binary: 0, files: 0 },
@@ -295,10 +294,8 @@ describe("OpenSpaceRow managed promotion", () => {
       ...space, kind: "agent", agentId: "agent-remote",
       hostId: "host-1", hostLabel: "build-box", detail: "terminal-parsing",
     }, ["updated", "details", "gitStatus"]));
-    const badge = screen.getByText("W91");
-    expect(badge.closest("button")).toBeNull();
-    fireEvent.click(badge);
-    expect(menuHandlers.onViewDiff).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText("W91"));
+    expect(menuHandlers.onViewDiff).toHaveBeenCalledWith(space.key);
   });
 
   it("hides optional row metadata when Show is all off", () => {
@@ -723,7 +720,6 @@ describe("UnopenedAgentRow diff badge", () => {
     try {
       const { container, rerender } = render(
         <UnopenedAgentRow
-          remote={false}
           agent={agent}
           displayState="error"
           unread={false}
@@ -744,7 +740,6 @@ describe("UnopenedAgentRow diff badge", () => {
       // A person answered before the reset: the agent works again.
       rerender(
         <UnopenedAgentRow
-          remote={false}
           agent={agent}
           displayState="working"
           unread={false}
@@ -777,7 +772,6 @@ describe("UnopenedAgentRow diff badge", () => {
     };
     const { container } = render(
       <UnopenedAgentRow
-        remote={false}
         agent={piAgent}
         displayState="waiting"
         unread={false}
@@ -814,7 +808,6 @@ describe("UnopenedAgentRow diff badge", () => {
 
     const { container } = render(
       <UnopenedAgentRow
-        remote={false}
         agent={recentAgent}
         displayState="waiting"
         unread={false}
@@ -910,7 +903,6 @@ describe("UnopenedAgentRow diff badge", () => {
     });
     render(
       <UnopenedAgentRow
-        remote={false}
         agent={titledAgent}
         displayState="waiting"
         unread={false}
@@ -942,7 +934,6 @@ describe("UnopenedAgentRow diff badge", () => {
   it("sets an agent's branch in mono while it has no prompt", () => {
     render(
       <UnopenedAgentRow
-        remote={false}
         agent={agent}
         displayState="waiting"
         unread={false}
@@ -999,7 +990,6 @@ describe("UnopenedAgentRow diff badge", () => {
 
     const { container } = render(
       <UnopenedAgentRow
-        remote={false}
         agent={historyAgent}
         displayState="waiting"
         unread={false}
@@ -1052,7 +1042,6 @@ describe("UnopenedAgentRow diff badge", () => {
     const onOpen = vi.fn();
     const { container } = render(
       <UnopenedAgentRow
-        remote={false}
         agent={agent}
         displayState="waiting"
         unread={false}
@@ -1090,7 +1079,6 @@ describe("UnopenedAgentRow diff badge", () => {
     const onHide = vi.fn();
     const { container } = render(
       <UnopenedAgentRow
-        remote={false}
         agent={agent}
         displayState="waiting"
         unread={false}
@@ -1121,7 +1109,6 @@ describe("UnopenedAgentRow diff badge", () => {
     try {
       const unopened = (current: Agent) => (
         <UnopenedAgentRow
-          remote={false}
           agent={current}
           displayState="waiting"
           unread={false}
@@ -1180,7 +1167,6 @@ describe("UnopenedAgentRow diff badge", () => {
 
     render(
       <UnopenedAgentRow
-        remote={false}
         agent={agent}
         displayState="waiting"
         unread={false}
@@ -1234,7 +1220,6 @@ describe("UnopenedAgentRow diff badge", () => {
 
     render(
       <UnopenedAgentRow
-        remote={false}
         agent={agent}
         displayState="waiting"
         unread={false}
