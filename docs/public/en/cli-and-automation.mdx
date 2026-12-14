@@ -48,7 +48,7 @@ dure runs parent fix-12 --no-parent            # back to the top level
 dure runs parent fix-12 --run-parent           # back under the agent that started it
 ```
 
-The backend that runs the agents records the choice, so it also works while the app is closed, and the app and the phone show it when they next open. `dure wait --children` and child results keep following the parent each Run was started with.
+The backend that runs the agents records the choice, so it also works while the app is closed, and the app and the phone show it when they next open. The Work view places only agents the app lists: for one it doesn't, such as an agent a schedule started, the command says so and prints the `dure runs open` command that opens it in a Space. `dure runs show <agent>` prints who manages the agent now. `dure wait --children` and child results keep following the parent each Run was started with.
 
 The parent doesn't have to wait to hear back. Each time a child finishes a turn, needs input or approval, stops on an error, exits or is stopped, Dure sends one short message to the parent's inbox and wakes it. A parent in Chat gets it as its next input instead. The message says what happened and lists any GitHub pull request links in the child's answer. It also quotes the answer's first paragraph. To read the whole answer, run:
 

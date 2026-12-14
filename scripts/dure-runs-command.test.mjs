@@ -14,6 +14,7 @@ import { canonicalNativeReceipt, request as spawnRequest, succeededNativeReceipt
 import { runOf, sendBackend } from "./fixtures/send-backend.mjs";
 import { NATIVE_SESSION_RESOLVE_CAPABILITY } from "../cli/lib/run-agent-selection.mjs";
 import { withSourceBusyGuidance } from "../cli/lib/runtime-source-busy.mjs";
+import { AGENT_MANAGER_CAPABILITY } from "../cli/lib/agent-manager-choice.mjs";
 
 function fixture() {
   const receipt = succeededNativeReceipt();
@@ -2232,4 +2233,76 @@ describe("Resume from a provider conversation ID", () => {
       expect(report).toMatchObject({ ok: false, error: { code: "runs_request_invalid" } });
       expect(f.requestBackend).not.toHaveBeenCalled();
     });
+});
+
+describe("dure runs show prints the agent's manager", () => {
+  /** A backend that keeps manager links and answers this link for the Run's
+   * Agent, or `answer` as the whole `agent_manager.links` result. */
+  function managed({ link, answer, registry } = {}) {
+    const f = fixture();
+    f.backend.profile.expected = { capabilities: [AGENT_MANAGER_CAPABILITY] };
+    const others = f.requestBackend.getMockImplementation();
+    f.requestBackend.mockImplementation(async (profile, request) => request.operation === "agent_manager.links"
+      ? { result: answer ?? { schemaVersion: 1, unread: [],
+        links: link ? [{ agentId: request.body.agentIds[0], ...link }] : [] } }
+      : others(profile, request));
+    return { ...f, loadRegistry: () => registry ?? { state: "absent", agents: [] } };
+  }
+  const linkRequests = (f) => f.requestBackend.mock.calls.map(([, request]) => request)
+    .filter((request) => request.operation === "agent_manager.links");
+
+  it("reads the backend's link and names the agent a person put it under as the app's Agent list does", async () => {
+    const lead = { id: "agent-lead", name: "batch-lead", displayName: "batch-lead", project: "app" };
+    const f = managed({ link: { managerChoice: { agentId: "agent-lead" } },
+      registry: { state: "available", agents: [lead] } });
+    const report = await collectRunsCommand(f);
+    expect(linkRequests(f)).toEqual([{ requestId: expect.any(String), operation: "agent_manager.links",
+      requiredCapabilities: [AGENT_MANAGER_CAPABILITY], body: { schemaVersion: 1, agentIds: [f.entry.agentId] } }]);
+    expect(report).toMatchObject({ ok: true, managerLink: { managerChoice: { agentId: "agent-lead" } },
+      manager: { agentId: "agent-lead", selector: "batch-lead" } });
+    expect(formatRunsCommand(report).split("\n")).toContain("Manager: batch-lead, where a person put it");
+  });
+
+  it.each([
+    ["the top level a person chose over its Run parent",
+      { managerChoice: { topLevel: true }, runParent: { agentId: "agent-lead" } },
+      null, "Manager: none; a person put it at the top level"],
+    ["the Agent bound to the Session its Run recorded",
+      { runParent: { sessionId: "session-lead", workspaceId: "workspace-1", leadAgentId: "agent-lead" } },
+      { agentId: "agent-lead" }, "Manager: agent-lead, the parent its Run recorded"],
+    ["the plain shell its Run started from, after Move back",
+      { managerChoice: { runParent: true }, runParent: { sessionId: "session-shell", workspaceId: "workspace-1" } },
+      { sessionId: "session-shell", workspaceId: "workspace-1" },
+      "Manager: the shell in Session session-shell --workspace workspace-1"],
+    ["nobody, when the backend records nothing", undefined, null, "Manager: none"],
+  ])("prints %s", async (_case, link, manager, line) => {
+    const report = await collectRunsCommand(managed({ link }));
+    expect(report).toMatchObject({ ok: true, managerLink: link ?? {}, manager });
+    expect(formatRunsCommand(report).split("\n")).toContain(line);
+  });
+
+  it("prints no manager when the backend can't read the Run record now or predates manager links", async () => {
+    const unread = managed({ answer: { schemaVersion: 1, links: [], unread: [fixture().entry.agentId] } });
+    const report = await collectRunsCommand(unread);
+    expect(report.ok).toBe(true);
+    expect(report).not.toHaveProperty("managerLink");
+    expect(formatRunsCommand(report)).not.toContain("Manager:");
+
+    const older = fixture();
+    const shown = await collectRunsCommand(older);
+    expect(shown).not.toHaveProperty("managerLink");
+    expect(linkRequests(older)).toEqual([]);
+  });
+
+  it("refuses a link that is not the one asked for", async () => {
+    for (const answer of [
+      { schemaVersion: 1, links: [{ agentId: "agent-other", managerChoice: { topLevel: true } }], unread: [] },
+      { schemaVersion: 1, links: [{ agentId: fixture().entry.agentId }], unread: [] },
+      { schemaVersion: 1, links: [{ agentId: fixture().entry.agentId, managerChoice: { agentId: "" } }], unread: [] },
+      { schemaVersion: 2, links: [], unread: [] },
+    ]) {
+      expect(await collectRunsCommand(managed({ answer })), JSON.stringify(answer))
+        .toMatchObject({ ok: false, error: { code: "agent_manager_response_invalid" } });
+    }
+  });
 });
