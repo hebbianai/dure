@@ -4389,6 +4389,9 @@ html[data-keyboard="on"] .tray__toggle--keyboard::before {
   display: grid;
   width: 32px;
   height: 32px;
+  /* A 32px target in the 24px heading, standing out of it as before rather
+     than making it taller; the heading grows only for its own text. */
+  margin-block: -4px;
   place-items: center;
   border: 0;
   background: none;
@@ -4647,9 +4650,8 @@ html[data-keyboard="on"] .tray__toggle--keyboard::before {
 .settings__row {
   display: grid;
   /* The title is what the row is, so it takes its own width and the detail
-     is the one that gives way (#1749), down to a few words and an ellipsis
-     rather than to nothing. */
-  grid-template-columns: var(--settings-gutter) auto minmax(calc(48 * var(--type)), 1fr) auto;
+     is the one that gives way (#1749), down to its own minimum width. */
+  grid-template-columns: var(--settings-gutter) auto minmax(auto, 1fr) auto;
   column-gap: var(--settings-card-radius);
   align-items: center;
   width: 100%;
@@ -4712,6 +4714,10 @@ html[data-keyboard="on"] .tray__toggle--keyboard::before {
 
 .settings__row-detail {
   grid-column: 3;
+  /* A few words and an ellipsis rather than nothing, on the narrowest phones
+     too. On the detail and not its column, so a row without one keeps the
+     room for its title. */
+  min-width: calc(48 * var(--type));
   overflow: hidden;
   color: var(--muted-foreground);
   font: var(--settings-label-font);
@@ -4747,6 +4753,17 @@ html[data-text-size="accessibility"] .settings__switch,
 .settings__row--stacked > :first-child,
 .settings__row--stacked .settings__switch {
   grid-row: 1 / span 2;
+}
+
+/* A row's title is the only name its setting has, so from AX1 it and the
+   detail under it take two lines before they ellipsize, as home card and
+   session row titles do (#1749). */
+html[data-text-size="accessibility"] .settings__row-title,
+html[data-text-size="accessibility"] .settings__row-detail {
+  display: -webkit-box;
+  white-space: normal;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
 }
 
 /*

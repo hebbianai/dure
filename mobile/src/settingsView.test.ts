@@ -45,15 +45,16 @@ function faceIdRow(biometry: SettingsModel["biometry"]): HTMLElement | null {
 
 describe("the approval biometric row (#1749)", () => {
 	/**
-	 * Why the switch is off is what that row has to say, so its reason sits
-	 * under the title at every Text Size instead of being cut beside it.
+	 * Why the switch is off is what that row has to say, so its reason takes
+	 * the row's width under the title at every Text Size, rather than what the
+	 * title leaves beside it.
 	 */
 	it("puts the reason under the title when this device has no biometry", () => {
 		const row = faceIdRow("unavailable");
 		expect(row?.classList.contains("settings__row--stacked")).toBe(true);
-		expect(row?.querySelector(".settings__row-detail")?.textContent).not.toBe(
-			"",
-		);
+		expect(
+			row?.querySelector(".settings__row-detail")?.textContent,
+		).toBeTruthy();
 	});
 
 	it("keeps a live switch on one line", () => {

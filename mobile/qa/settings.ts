@@ -1,7 +1,8 @@
 /**
  * The phone's Settings screen with a fixture model, for design captures
  * (`settings.html`, #1749 slice 5): `&lang=en|ko` as the other pages, and
- * `&biometry=unavailable` for a device with no Face ID or Touch ID.
+ * `&biometry=unavailable` for a device with no Face ID or Touch ID, and
+ * `&at=<row id>` to scroll that row's section to the top.
  */
 import "../src/styles.css";
 import { DEFAULT_SETTINGS_PREFERENCES } from "../src/settingsPreferences";
@@ -44,3 +45,17 @@ document.querySelector("#root")?.replaceChildren(
 		},
 	),
 );
+
+// After the text size band is named and the rows laid out at it.
+const at = query.get("at");
+if (at) {
+	setTimeout(() => {
+		const section = document
+			.querySelector(`.settings__row[data-row="${CSS.escape(at)}"]`)
+			?.closest<HTMLElement>(".settings__section");
+		if (!section) return;
+		// Clear of the body's top fade, so the section's label reads.
+		section.style.scrollMarginTop = "72px";
+		section.scrollIntoView({ block: "start" });
+	}, 600);
+}
