@@ -261,17 +261,21 @@ on the same backend; app project IDs alone do not register backend projects.
 `dure client host add ALIAS` (an SSH config alias) or `dure client host add --hostname
 HOST --user USER [--port PORT] [--identity-file PATH]` adds an SSH host to the app, as
 its SSH hosts screen does, and prints its `registration.host.id`: the `APP_SSH_HOST_ID`
-below. It needs the app running on this machine, which keeps the host list, and it
-connects to nothing; the first connection checks the host key.
+below. It needs the app running on this machine, which keeps the host list. It
+reads the key the server shows with a handshake that logs in to nothing, and
+`registration.trust` says whether that key is trusted (`known`, `unknown`, `changed`
+or `unchecked`), with its fingerprint and, for an unknown key, the person's one-time
+command to check and accept it. A changed key comes with no command. It never
+accepts a key itself.
 
 To use a Dure backend already running on a registered SSH host from this machine,
 run the printed `dure profiles add ID --host APP_SSH_HOST_ID`. It connects with the
-key already trusted in `~/.ssh/known_hosts`, under the alias's `HostKeyAlias` for a
-Host that follows an SSH config alias setting one (an unknown host key is refused,
-naming the known_hosts name it looked for). It confirms the backend answers, pins its identity
-and writes an owner-only SSH profile usable as `--backend ID`. It installs nothing:
-with no backend on the host it reports that and stops. Run it again to refresh the pin
-after that backend is upgraded.
+keys the app trusts for that Host, looked up as the app's own connections look them
+up: the SSH config alias's `HostKeyAlias`, the known_hosts files `ssh -G` names and
+revoked keys. With none it stops before connecting and says what to do. It confirms the
+backend answers, pins its identity and writes an owner-only SSH profile usable as
+`--backend ID`. It installs nothing: with no backend on the host it reports that and
+stops. Run it again to refresh the pin after that backend is upgraded.
 
 On a Linux SSH host (x86_64 or ARM64, 64-bit userland, glibc 2.34 or later),
 `dure backend install ID --host APP_SSH_HOST_ID` sets that backend up first. It

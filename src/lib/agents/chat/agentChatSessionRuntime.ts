@@ -129,8 +129,11 @@ function waitForReady(
 
 export type AgentChatMessageDelivery = "sent" | "steered" | "queued";
 
-/** Sends a message into the agent's chat session exactly as the composer
- * would: a fresh turn when idle, steer-or-queue while a turn is running. */
+/** Sends a message into the agent's chat session as the composer would: a
+ * fresh turn when idle, steer-or-queue while a turn is running. The caller
+ * keeps its text and gets the outcome, so a failed send is not retained for
+ * the composer's Retry or Edit, and a send retained there does not block
+ * this one. */
 export async function sendAgentChatMessage({
 	agentId,
 	profile,
@@ -149,9 +152,9 @@ export async function sendAgentChatMessage({
 		const { controller } = lease;
 		await waitForReady(controller, READY_TIMEOUT_MS);
 		if (controller.getSnapshot().activeTurn) {
-			return { delivery: await controller.steerOrQueue(text) };
+			return { delivery: await controller.steerOrQueue(text, "sender") };
 		}
-		await controller.send(text);
+		await controller.send(text, "sender");
 		return { delivery: "sent" };
 	} finally {
 		lease.release();
