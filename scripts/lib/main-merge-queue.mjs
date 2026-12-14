@@ -2,9 +2,42 @@
 // entry, named after the pull request and the commit the entry was put on top
 // of. When the checks pass, it puts exactly the checked commit on main (#1598).
 export const MERGE_QUEUE_BRANCH_PREFIX = "gh-readonly-queue/main/";
-const ENTRY_BRANCH = new RegExp(`^${MERGE_QUEUE_BRANCH_PREFIX}pr-\\d+-([0-9a-f]{40})$`);
+const ENTRY_BRANCH = new RegExp(`^${MERGE_QUEUE_BRANCH_PREFIX}pr-(\\d+)-([0-9a-f]{40})$`);
 
 /** The commit an entry's branch says it was put on top of, or null for any other branch. */
 export function mergeQueueEntryBase(branch) {
-  return ENTRY_BRANCH.exec(branch ?? "")?.[1] ?? null;
+  return ENTRY_BRANCH.exec(branch ?? "")?.[2] ?? null;
 }
+
+/** The number of the pull request an entry's branch is for, or null for any other branch. */
+export function mergeQueueEntryPullRequest(branch) {
+  const number = ENTRY_BRANCH.exec(branch ?? "")?.[1];
+  return number ? Number(number) : null;
+}
+
+// A pull request's place in the queue, and the last time the queue gave it back.
+// The removal's beforeCommit is the commit of the entry it took out: the head of
+// that entry's merge_group runs.
+const QUEUE_STATE = `query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      id state headRefOid isMergeQueueEnabled
+      mergeCommit { oid }
+      mergeQueueEntry { state position }
+      timelineItems(last: 1, itemTypes: [REMOVED_FROM_MERGE_QUEUE_EVENT]) {
+        nodes { ... on RemovedFromMergeQueueEvent { id reason beforeCommit { oid } } }
+      }
+    }
+  }
+}`;
+
+/** A pull request's merge queue state through `graphql(query, variables)`. */
+export function readQueueState({ graphql, repository, number }) {
+  const [owner, name] = repository.split("/");
+  const pull = graphql(QUEUE_STATE, { owner, name, number: Number(number) }).repository?.pullRequest;
+  if (!pull) throw new Error(`pull request #${number} is unreadable`);
+  return pull;
+}
+
+/** The last removal from the queue in a state from readQueueState, or null. */
+export const lastQueueRemoval = (pull) => pull.timelineItems.nodes.at(-1) ?? null;
