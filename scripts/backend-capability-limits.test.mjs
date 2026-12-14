@@ -16,16 +16,21 @@ import { CONTROL_PLANE_CAPABILITIES } from "../cli/lib/control-plane-contract.mj
 // 2. A new subsystem takes one capability and negotiates its features inside
 //    its own contract, as phone_hub.v1 does and the planned team.v1 will.
 //
-// Readers released before #1289 accept at most 128 capabilities and a 64 KiB
-// profile catalog, so the advertised limit and the catalog write size stay
-// there. Raising them is a staged compatibility change: it waits at least 7
-// days after the first release whose readers accept the larger limits, needs
-// the lead's go-ahead, and its pull request names the oldest release that
-// still breaks.
-const OLDEST_READER_CAPABILITIES = 128;
-const OLDEST_READER_CATALOG_BYTES = 64 * 1024;
-// Free slots kept so a fix can still add a capability while a raise waits.
-const RESERVED_CAPABILITY_SLOTS = 2;
+// Readers since v0.2.94 (#1289, slice 1) accept 1024 capabilities and a 1 MiB
+// profile catalog. Since slice 2, a week after v0.2.94 was released, builds
+// advertise up to 256 and write up to 1 MiB. Readers of v0.2.93 and older
+// accept 128 and 64 KiB, so they refuse a backend that lists more than 128, a
+// catalog that stores such a profile, and any catalog over 64 KiB (about 12
+// profiles at 126 capabilities each).
+// Raising a limit again is the same staged change: readers learn the larger
+// limit first, the raise waits at least 7 days after the first release that
+// has it, needs the lead's go-ahead, and its pull request names the oldest
+// release that still breaks.
+const ADVERTISED_CAPABILITIES = 256;
+const OLDEST_READER_CAPABILITIES = 1024;
+const OLDEST_READER_CATALOG_BYTES = 1024 * 1024;
+// Free slots kept so features can still land while the next raise waits.
+const RESERVED_CAPABILITY_SLOTS = 16;
 
 describe("backend capability limits", () => {
   it("keeps free capability slots under the advertised limit", () => {
@@ -38,6 +43,12 @@ describe("backend capability limits", () => {
         "existing capability or its subsystem's own contract (CONTRIBUTING.md, \"Backend " +
         "capabilities\"), or raise the advertised limit as a staged change (#1289).",
     ).toBeGreaterThanOrEqual(RESERVED_CAPABILITY_SLOTS);
+  });
+
+  it("advertises the limit the support rule names", () => {
+    // Changing it is a staged compatibility change (see above), never a way
+    // to make room for one feature.
+    expect(MAX_ADVERTISED_BACKEND_CAPABILITIES_V1).toBe(ADVERTISED_CAPABILITIES);
   });
 
   it("advertises and writes no more than the oldest reader in use accepts", () => {

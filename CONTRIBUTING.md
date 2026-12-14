@@ -341,14 +341,15 @@ independently, and every reader refuses a list longer than its own limit.
 - A build advertises only what the oldest reader still in use accepts. Readers
   accept as many capabilities as `cli/lib/backend-capability-accept-limit.json`
   allows. Builds list at most `cli/lib/backend-capability-limit.json`, which
-  stays at what older releases accept. Raising it is a staged change: readers
-  learn the larger limit first, and builds advertise more only once those
-  readers are in use.
+  stays within what the oldest reader in use accepts. Raising it is a staged change:
+  readers learn the larger limit first, and builds advertise more only once those
+  readers are in use. The pull request that raises it names the oldest release
+  that breaks.
 - A new subsystem takes one capability and negotiates its finer features inside
   its own contract, as `phone_hub.v1` does and the planned `team.v1` will. A new
   feature of an existing operation takes its own capability only when an older
   backend would refuse or misread the request without it.
-- `scripts/backend-capability-limits.test.mjs` keeps two slots free and states
+- `scripts/backend-capability-limits.test.mjs` keeps 16 slots free and states
   the current limits.
 
 ## Branches and releases

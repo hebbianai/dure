@@ -4,7 +4,10 @@ import { readFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import { MAX_ADVERTISED_BACKEND_CAPABILITIES_V1 } from "./backend-capabilities.mjs";
 
-const MAX_IDENTITY_BYTES = 16 * 1024;
+// `dure-control-plane identity` lists every capability of the build: room for
+// the advertised limit at the longest name a manifest may hold (SAFE_TOKEN's
+// 256 bytes, quoted, with a comma) beside the identity's other fields.
+const MAX_IDENTITY_BYTES = 16 * 1024 + MAX_ADVERTISED_BACKEND_CAPABILITIES_V1 * 259;
 const SAFE_TOKEN = /^[A-Za-z0-9][A-Za-z0-9._+/-]{0,255}$/;
 const BUILD_ID = /^dure-control-plane\/v([1-9][0-9]*)-[A-Za-z0-9._:/-]+$/;
 const SHA256 = /^[a-f0-9]{64}$/;
