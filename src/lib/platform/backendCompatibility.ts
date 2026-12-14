@@ -37,6 +37,8 @@ export const BACKEND_FEATURES = {
   /** A Host's trusted keys, and the key its server shows (#1787). */
   sshHostTrust: "ssh.host-trust-v1",
   sshHostGivenKey: "ssh.host-given-key-v1",
+  /** A Host's own listening ports, and loopback forwards to them (#1944). */
+  sshPortForward: "ssh.port-forward-v1",
   remoteGitCheckoutHelper: "git.remote-checkout-helper-v1",
 } as const;
 

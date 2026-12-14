@@ -47,6 +47,7 @@ import {
 	type SshHostRemovalPlan,
 } from "@/lib/agents/sshHostRemovalPlan";
 import { t } from "@/lib/i18n";
+import { closeRemotePortForwardsOf } from "@/lib/ipc/remotePorts";
 import {
 	normalizePersistedState,
 	type PersistedAppState,
@@ -880,5 +881,9 @@ export async function executeSshHostRemoval(
 			"SSH host removal scope changed",
 		);
 	}
+	// The Host is gone from the list, so nothing could stop its forwards
+	// afterwards. They hold only loopback ports here, so a failure to close
+	// one does not undo the removal.
+	await closeRemotePortForwardsOf(plan.hostId).catch(() => undefined);
 	return plan;
 }
