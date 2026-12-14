@@ -6,7 +6,6 @@
 //! decides ([`CoreHost`]). Ada and Zoe are in Harbor and have chatted before the
 //! host tells its one lie, so whatever the app then shows is that lie's doing.
 
-use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use dure_team::conversation::{Conversation, ConversationKind, Message, Range, Visibility};
@@ -19,7 +18,7 @@ use dure_team::identity::{
 use ring::signature::{Ed25519KeyPair, KeyPair as _};
 use serde_json::{json, Value};
 
-use super::client::{quit, DeviceClient};
+use super::client::{quit, ClientError, DeviceClient};
 use super::core_host::{Asked, CoreHost};
 use super::keystore::test_file_store;
 use super::lock;
@@ -301,14 +300,12 @@ fn a_channel_listed_as_a_private_conversation_is_still_a_channel() {
 
 /// Two open channels that the host says are between Zoe and Ada alone: one her
 /// app has never seen, and one it listed before it was restarted, where nobody
-/// had written. The app can't notice either: nothing signed says what they are.
-/// But what she writes is signed for the two of them, so no member's app shows
-/// it in the channel, whatever the host does with it. In another channel, where
-/// the host says what it is, the same line shows.
+/// had written. Nothing signed says what they are, so her app has no ground for
+/// either (D0 8.3): it lists neither, and she can't write there. In another
+/// channel, where the host says what it is, she writes as ever.
 #[test]
-fn words_for_one_person_never_show_in_a_channel_the_host_hid_behind_them() {
+fn a_channel_the_host_calls_a_direct_conversation_is_not_listed_nor_written_in() {
     let mut harbor = harbor();
-    let template = json!(harbor.message("hello from Ada"));
     let attic = channel(&harbor.ada.client, &harbor.organization, "attic");
     let listed = harbor
         .zoe
@@ -323,19 +320,18 @@ fn words_for_one_person_never_show_in_a_channel_the_host_hid_behind_them() {
     let [lobby, garden] =
         ["lobby", "garden"].map(|name| channel(&harbor.ada.client, &harbor.organization, name));
 
-    let (ada, zoe) = (&harbor.ada.client, &harbor.zoe.client);
+    let zoe = &harbor.zoe.client;
     let zoes = harbor.zoes().joined().clone();
     let parties = json!([harbor.adas().joined().principal, zoes.principal]);
-    // What Zoe's app sent, by conversation. The core would refuse what is not
-    // signed for the channel it keeps, so the host does not ask it.
-    let written: Arc<Mutex<BTreeMap<String, Value>>> = Arc::default();
+    // Where Zoe's app wrote. She is in none of these channels, so the host
+    // takes it without asking the core.
+    let written: Arc<Mutex<Vec<String>>> = Arc::default();
     let (taken, hidden) = (Arc::clone(&written), [attic.clone(), lobby.clone()]);
     harbor.host.tells(move |asked, honestly| {
         let to_zoe = asked.by.id == zoes.device;
-        let document = &asked.frame["document"];
-        let place = document["conversation"].as_str().unwrap_or_default();
         if to_zoe && asked.does() == Some("post") {
-            lock(&taken).insert(place.to_owned(), document.clone());
+            let place = &asked.frame["document"]["conversation"];
+            lock(&taken).push(place.as_str().unwrap_or_default().to_owned());
             return vec![json!({
                 "frame": "reply",
                 "document": { "reply": "posted", "seq": 1, "notDelivered": [] },
@@ -352,23 +348,6 @@ fn words_for_one_person_never_show_in_a_channel_the_host_hid_behind_them() {
                 listed.as_object_mut().unwrap().remove("name");
             }
         }
-        // Ada is served what Zoe wrote as a line of the channel.
-        let post = lock(&taken).get(place).cloned();
-        let messages = frame.pointer_mut("/document/with/messages");
-        if let (false, Some(messages), Some(post)) =
-            (to_zoe, messages.and_then(Value::as_array_mut), post)
-        {
-            let mut line = template.clone();
-            for field in ["conversation", "body", "clientId", "sentAtMs", "log"] {
-                line[field] = post[field].clone();
-            }
-            line["seq"] = json!(1);
-            line["author"] = json!(zoes.principal);
-            line["device"] = json!(zoes.device);
-            line["signature"] =
-                json!({ "by": zoes.device, "revision": 0, "value": post["signature"] });
-            messages.push(line);
-        }
         vec![frame]
     });
 
@@ -376,33 +355,34 @@ fn words_for_one_person_never_show_in_a_channel_the_host_hid_behind_them() {
         .conversations(&harbor.zoes(), None, 50)
         .unwrap()
         .document;
-    assert_eq!(listed.conflicting, [], "Zoe's app can't tell");
-    let private = (ConversationKind::Dm, Visibility::Private, Some(2));
-    for (conversation, is, body) in [
-        (&attic, &private, "for Ada alone"),
-        (&lobby, &private, "and this"),
-        (
-            &garden,
-            &(ConversationKind::Channel, Visibility::Open, None),
-            "hello, garden",
-        ),
-    ] {
-        let of_it = |listed: &&Listed| listed.conversation.id == *conversation;
-        let listed = listed.items.iter().find(of_it).map(place);
-        assert_eq!(listed.as_ref(), Some(is));
-        post(zoe, &harbor.zoes(), conversation, body);
+    assert_eq!(listed.conflicting, [], "Zoe's app can't tell what they are");
+    assert_eq!(listed.unchecked, [], "nobody wrote there");
+    let ids: Vec<&ResourceId> = listed
+        .items
+        .iter()
+        .map(|listed| &listed.conversation.id)
+        .collect();
+    assert!(ids.contains(&&garden), "{ids:?}");
+    assert!(!ids.contains(&&attic) && !ids.contains(&&lobby), "{ids:?}");
+    for hidden in [&attic, &lobby] {
+        let command = Command::Post {
+            conversation: hidden.clone(),
+            thread: None,
+            body: "for Ada alone".into(),
+            mentions: Vec::new(),
+            attachments: Vec::new(),
+            client_id: fresh_client_id().unwrap(),
+            signed: None,
+        };
+        let wrote = zoe.send_change(&harbor.zoes(), command, None, None, now_ms());
+        assert_eq!(wrote.unwrap_err().error, ClientError::Unsignable);
     }
-    assert_eq!(lock(&written).len(), 3, "the host has what she wrote");
-
-    let ada_reads = |conversation: &ResourceId| {
-        let read = ada.timeline(&harbor.adas(), conversation, Range::After(0), 50);
-        let read = read.unwrap().document;
-        (words(&read), read.checked.dropped)
-    };
-    ada.conversations(&harbor.adas(), None, 50).unwrap();
-    assert_eq!(ada_reads(&garden), (vec!["hello, garden".into()], 0));
-    assert_eq!(ada_reads(&lobby), (Vec::new(), 1));
-    assert_eq!(ada_reads(&attic), (Vec::new(), 1));
+    post(zoe, &harbor.zoes(), &garden, "hello, garden");
+    assert_eq!(
+        *lock(&written),
+        [garden.as_str()],
+        "the host got only the line for the channel"
+    );
 }
 
 /// A reply stands under the message it answered. Under another one it is not

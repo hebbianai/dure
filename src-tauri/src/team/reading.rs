@@ -9,7 +9,7 @@
 
 use std::collections::HashMap;
 
-use dure_team::conversation::{check_called, Conversation, Message, Range};
+use dure_team::conversation::{check_called, Conversation, ConversationKind, Message, Range};
 use dure_team::host::{
     Answer, ChannelMember, ChannelMembersPage, Event, Listed, MessagePage, Query, MAX_PAGE_ITEMS,
 };
@@ -29,6 +29,15 @@ use super::watch::WatchStop;
 /// organization. Past it, one it kept goes for each it learns.
 const MAX_CONVERSATIONS: usize = 4096;
 
+/// How many pages of a direct conversation, the newest and those before it,
+/// the app reads for a message that verifies before it gives up: at most
+/// 150 messages.
+pub(super) const GROUND_PAGES: usize = 3;
+
+/// How many direct conversations without a ground one listing reads: the
+/// rest wait for a later listing.
+pub(super) const GROUND_ASKS: usize = 8;
+
 /// What the host lists the conversations with, and the features asked.
 const READ: &str = "conversations.read.v1";
 const THREADS: &str = "threads.v1";
@@ -45,6 +54,18 @@ pub(super) type Conversations = HashMap<String, Known>;
 pub(super) struct Known {
     places: HashMap<ResourceId, (Conversation, u64)>,
     clock: u64,
+    /// What reading back a direct conversation without a ground found, for
+    /// this run: asked again only once the host lists a newer message there.
+    looked: HashMap<ResourceId, Looked>,
+}
+
+/// What reading back a direct conversation found: no message that verified.
+#[derive(Clone, Copy, Debug)]
+struct Looked {
+    /// Its newest message's number as listed when it was read.
+    last_seq: u64,
+    /// Whether it held any message at all.
+    any: bool,
 }
 
 impl Known {
@@ -77,6 +98,13 @@ pub struct ConversationsRead {
     /// item says what the conversation is as the app holds it, and one the app
     /// can't say that of is not among the items.
     pub conflicting: Vec<Conflicting>,
+    /// Direct conversations this app has no ground for, which hold messages
+    /// of which none verified: not among the items, and nothing can be
+    /// written there (D0 8.3). One with no messages is in neither.
+    pub unchecked: Vec<ResourceId>,
+    /// Direct conversations without a ground this listing did not read, past
+    /// [`GROUND_ASKS`]: not among the items until a later listing reads them.
+    pub unasked: usize,
 }
 
 /// A conversation that is another place to the host than to this app.
@@ -245,14 +273,20 @@ impl DeviceClient {
                     conversations(),
                 );
                 let items = self.as_held(kept, items, &conflicting)?;
+                let (grounded, also) = self
+                    .grounded(kept, items)
+                    .map_err(|failed| told_too(failed, answered.key_use))?;
+                let key_use = most_telling(answered.key_use, also);
                 Ok(Answered {
                     document: ConversationsRead {
-                        items,
+                        items: grounded.items,
                         next,
                         dropped,
                         conflicting,
+                        unchecked: grounded.unchecked,
+                        unasked: grounded.unasked,
                     },
-                    key_use: answered.key_use,
+                    key_use,
                 })
             }
             _ => Err(not_an_answer(answered.key_use)),
@@ -291,6 +325,132 @@ impl DeviceClient {
             listed.push(item);
         }
         Ok(listed)
+    }
+
+    /// Of `items`, those this app has a ground for, or that are no direct
+    /// conversation (D0 8.3). A direct conversation without one is read back
+    /// for a message that verifies, at most [`GROUND_ASKS`] of them in one
+    /// listing and each once a run, until the host lists a newer message
+    /// there. A read that fails leaves the rest for a later listing. With
+    /// the most telling of what the host's counts said, when it was asked.
+    fn grounded(&self, kept: &Kept, items: Vec<Listed>) -> Result<(Grounded, Option<Use>), Failed> {
+        let mut grounded = Grounded {
+            items: Vec::with_capacity(items.len()),
+            unchecked: Vec::new(),
+            unasked: 0,
+        };
+        let mut said = None;
+        let mut asks = GROUND_ASKS;
+        for item in items {
+            let conversation = &item.conversation;
+            if conversation.kind != ConversationKind::Dm || self.has_ground(kept, conversation)? {
+                grounded.items.push(item);
+                continue;
+            }
+            let any = match self.looked(kept, conversation) {
+                Some(looked) => looked.any,
+                // The host lists no message there: nothing to read, nor to
+                // tell of.
+                None if conversation.last_seq == 0 => false,
+                None if asks == 0 => {
+                    grounded.unasked += 1;
+                    continue;
+                }
+                None => {
+                    asks -= 1;
+                    let looked = match self.look_for_ground(kept, conversation) {
+                        Ok(looked) => looked,
+                        Err(failed) => {
+                            said = heard(said, failed.key_use);
+                            asks = 0;
+                            grounded.unasked += 1;
+                            continue;
+                        }
+                    };
+                    said = heard(said, Some(looked.key_use));
+                    if self.has_ground(kept, conversation)? {
+                        grounded.items.push(item);
+                        continue;
+                    }
+                    self.note_looked(kept, conversation, looked.document);
+                    looked.document
+                }
+            };
+            if any {
+                grounded.unchecked.push(conversation.id.clone());
+            }
+        }
+        Ok((grounded, said))
+    }
+
+    /// Reads `conversation` back from its newest message, at most
+    /// [`GROUND_PAGES`] pages, until a message there verifies: the memory then
+    /// holds its place. Says whether the host served any message.
+    fn look_for_ground(
+        &self,
+        kept: &Kept,
+        conversation: &Conversation,
+    ) -> Result<Answered<bool>, Failed> {
+        let mut range = Range::Latest;
+        let mut any = false;
+        let mut said = None;
+        let told = |failed: Failed, said: Option<Use>| match said {
+            Some(said) => told_too(failed, said),
+            None => failed,
+        };
+        for _ in 0..GROUND_PAGES {
+            let query = Query::Timeline {
+                conversation: conversation.id.clone(),
+                range,
+                limit: MAX_PAGE_ITEMS,
+            };
+            let page = self
+                .messages(kept, &[READ, SIGNATURES], &query)
+                .map_err(|failed| told(failed, said))?;
+            said = heard(said, Some(page.key_use));
+            let MessagePage { messages, more, .. } = page.document;
+            any |= !messages.is_empty();
+            let lowest = messages.iter().map(|message| message.seq).min();
+            let checked = self
+                .check_messages(kept, conversation, messages, None)
+                .map_err(|failed| told(failed, said))?;
+            said = heard(said, checked.key_use);
+            if !more || self.has_ground(kept, conversation)? {
+                break;
+            }
+            match lowest {
+                Some(lowest) => range = Range::Before(lowest),
+                None => break,
+            }
+        }
+        Ok(Answered {
+            document: any,
+            key_use: said.unwrap_or(Use::Own),
+        })
+    }
+
+    /// What reading `conversation` back found this run, while the host lists
+    /// the same newest message there.
+    fn looked(&self, kept: &Kept, conversation: &Conversation) -> Option<Looked> {
+        let all = lock(&self.home.conversations);
+        let looked = *all.get(kept.id())?.looked.get(&conversation.id)?;
+        (looked.last_seq == conversation.last_seq).then_some(looked)
+    }
+
+    /// Keeps what reading `conversation` back found, beside the host's word on
+    /// it: the two go together.
+    fn note_looked(&self, kept: &Kept, conversation: &Conversation, any: bool) {
+        let mut all = lock(&self.home.conversations);
+        let Some(known) = all.get_mut(kept.id()) else {
+            return;
+        };
+        if known.places.contains_key(&conversation.id) {
+            let looked = Looked {
+                last_seq: conversation.last_seq,
+                any,
+            };
+            known.looked.insert(conversation.id.clone(), looked);
+        }
     }
 
     /// Who is in `conversation`, after `after`, as the host says: at most
@@ -501,6 +661,9 @@ impl DeviceClient {
         }
         let mut otherwise = otherwise.into_iter();
         let mut slots: Vec<Option<ShownEvent>> = Vec::with_capacity(events.len());
+        // Direct conversations told of that this app has no ground for yet:
+        // a window is told of one once a message of this page gives it one.
+        let mut awaiting: Vec<(usize, Conversation)> = Vec::new();
         // The messages, by conversation and thread, each with its place.
         let mut groups: Vec<Group> = Vec::new();
         for (at, event) in events.into_iter().enumerate() {
@@ -515,6 +678,11 @@ impl DeviceClient {
                 Event::Conversation(conversation) => {
                     if otherwise.next().unwrap_or(true) {
                         slots.push(None);
+                    } else if conversation.kind == ConversationKind::Dm
+                        && !self.has_ground(kept, &conversation)?
+                    {
+                        slots.push(None);
+                        awaiting.push((at, conversation));
                     } else {
                         slots.push(Some(ShownEvent::Other(Event::Conversation(conversation))));
                     }
@@ -647,6 +815,14 @@ impl DeviceClient {
                 pages.push((root_verdicts, verdicts, delivered));
             }
         }
+        // The direct conversations among them this app has no ground for
+        // before this page.
+        let mut ungrounded = Vec::new();
+        for (conversation, ..) in &held_in {
+            if conversation.kind == ConversationKind::Dm && !self.has_ground(kept, conversation)? {
+                ungrounded.push(conversation.id.clone());
+            }
+        }
         // A root is fetched, not delivered: it reads nothing on. Messages
         // left unchecked are a gap in what the watch delivered.
         let gap = gap || shown.incomplete;
@@ -688,6 +864,18 @@ impl DeviceClient {
                 }
             }
         }
+        // A conversation event awaiting a ground goes to the window once this
+        // page gave one.
+        let mut told: Vec<ResourceId> = Vec::new();
+        for (at, conversation) in awaiting {
+            if self.has_ground(kept, &conversation)? {
+                told.push(conversation.id.clone());
+                slots[at] = Some(ShownEvent::Other(Event::Conversation(conversation)));
+            }
+        }
+        // Events told before the one at each index: a direct conversation
+        // this page gave a ground, ahead of its first message.
+        let mut before: Vec<(usize, ShownEvent)> = Vec::new();
         let mut remembered = remembered.pages.into_iter();
         for (conversation, thread, places, root, checked_root) in held_in {
             let root_verdict = if checked_root {
@@ -702,6 +890,20 @@ impl DeviceClient {
             };
             let root = root.map(|root| Box::new(RootShown::of(root_verdict, &root)));
             let verdicts = remembered.next().unwrap_or_default();
+            if ungrounded.contains(&conversation.id) {
+                // Still none: nothing of it reaches a window, an agent's post
+                // neither, nor is it a gap to read again.
+                if !self.has_ground(kept, &conversation)? {
+                    shown.dropped += places.len();
+                    continue;
+                }
+                let first = places.iter().map(|(at, _)| *at).min();
+                if let Some(first) = first.filter(|_| !told.contains(&conversation.id)) {
+                    told.push(conversation.id.clone());
+                    let event = Event::Conversation(conversation.clone());
+                    before.push((first, ShownEvent::Other(event)));
+                }
+            }
             let mut missing = None;
             for ((at, seq), verdict) in places.into_iter().zip(verdicts) {
                 match verdict {
@@ -733,7 +935,16 @@ impl DeviceClient {
         for group in unknown {
             shown.dropped += group.places.len();
         }
-        shown.events = slots.into_iter().flatten().collect();
+        before.sort_by_key(|(at, _)| *at);
+        let mut before = before.into_iter().peekable();
+        let mut events = Vec::with_capacity(slots.len());
+        for (at, slot) in slots.into_iter().enumerate() {
+            while let Some((_, event)) = before.next_if(|(first, _)| *first == at) {
+                events.push(event);
+            }
+            events.extend(slot);
+        }
+        shown.events = events;
         Ok(shown)
     }
 
@@ -895,6 +1106,7 @@ impl DeviceClient {
                     .map(|(id, _)| id.clone());
                 if let Some(oldest) = oldest {
                     known.places.remove(&oldest);
+                    known.looked.remove(&oldest);
                 }
             }
             known
@@ -988,6 +1200,13 @@ fn cut<T>(items: &mut Vec<T>, limit: usize, keep: Keep) -> usize {
 
 /// A conversation and thread's messages of a watch page, as judged before
 /// the memory has its say.
+/// What a listing keeps of its items by the app's own ground.
+struct Grounded {
+    items: Vec<Listed>,
+    unchecked: Vec<ResourceId>,
+    unasked: usize,
+}
+
 struct Judged {
     conversation: Option<Conversation>,
     thread: Option<u64>,
@@ -1064,3 +1283,7 @@ fn not_an_answer(key_use: Use) -> Failed {
 #[cfg(test)]
 #[path = "reading_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "ground_tests.rs"]
+mod ground_tests;

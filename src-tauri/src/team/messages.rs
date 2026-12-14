@@ -660,6 +660,11 @@ impl DeviceClient {
         if self.place_is_held_otherwise(kept, &conversation)? {
             return Err(unsignable());
         }
+        // Nor in a direct conversation this app has no ground for: it would
+        // write to someone on the host's word alone (D0 8.3).
+        if conversation.kind == ConversationKind::Dm && !self.has_ground(kept, &conversation)? {
+            return Err(unsignable());
+        }
         let root = match root {
             Some(seq) => {
                 let (root, fetched) = self
