@@ -13,8 +13,8 @@ use std::time::{Duration, Instant};
 use dure_team::host::{Answer, Command, Query, Refusal};
 use dure_team::id::{ClientId, KeystoreClass, OrgId, PrincipalId};
 use dure_team::identity::{
-    DeviceCertificate, EntryHash, LogEntry, LogHead, Logs, Lost, Member, PersonRef, PublicKey,
-    Reader, Seen, WentBack,
+    Again, Cannot, Change, DeviceCertificate, EntryHash, LogEntry, LogHead, Logs, Lost, Member,
+    PersonRef, PublicKey, Reader, Seen, WayBack, WentBack,
 };
 use sha2::{Digest, Sha256};
 
@@ -50,6 +50,144 @@ pub struct Restored {
     /// The host keeps no more of what this app set aside beside its log: it
     /// limits how many each member gives it.
     pub set_aside_refused: bool,
+    /// What the app's person may sign again of their own changes the host
+    /// lost (PR 4 of #1402). For showing: the command works it out again.
+    pub own: Option<OwnAgain>,
+    /// Nobody this app counts as an owner is an owner on the host's log: the
+    /// workspace has to be made anew.
+    pub no_owner_left: bool,
+}
+
+/// What the app's person may sign again of their own changes, as the window
+/// shows it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum OwnAgain {
+    /// These, as they will be signed, removals first; and those that can't
+    /// be, with why.
+    Sign {
+        changes: Vec<OwnChange>,
+        cannot: Vec<(OwnChange, CannotWhy)>,
+    },
+    /// The person is no owner on the host's log. `back`: how they come back
+    /// as this app's log had them, unless they stand there so already.
+    NotAnOwner { back: Option<Back> },
+    /// Not everything beside the host's log was read: nothing can be signed
+    /// yet.
+    Unread,
+}
+
+/// One of the person's own changes the host lost.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct OwnChange {
+    pub kind: OwnKind,
+    pub person: Named,
+    /// The role an admission gives, as the log names it.
+    pub role: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum OwnKind {
+    Removal,
+    Admission,
+}
+
+/// Why one of the person's own changes can't be signed again.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CannotWhy {
+    /// This app saw that person go.
+    SeenGone,
+    /// Their id or key is someone else's there: they are invited anew.
+    Taken,
+    /// The host's log has them, but not as the person signed them.
+    UsedThere,
+    /// Their handle is someone else's there.
+    HandleTaken,
+    /// An owner's certificate for a device that can't confirm it's them.
+    OwnerUnbound,
+    /// The membership rules don't allow it there.
+    NotAllowed,
+}
+
+/// How someone comes back as this app's log had them.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Back {
+    /// The owner who signed their certificate signs it again.
+    SignedBy(Named),
+    /// Only a new invite brings them back.
+    NewInvite,
+}
+
+impl OwnAgain {
+    /// Nothing of the person's own to sign again or to tell of.
+    fn is_empty(&self) -> bool {
+        matches!(self, Self::Sign { changes, cannot } if changes.is_empty() && cannot.is_empty())
+    }
+
+    /// The core's answer, by the names `entries` (the app's own log) has for
+    /// each person. A change that names nobody this log let in is not shown.
+    fn of(again: &Again, entries: &[LogEntry]) -> Self {
+        let own = |change: &Change| OwnChange::of(change, entries);
+        match again {
+            Again::Sign { changes, cannot } => Self::Sign {
+                changes: changes.iter().filter_map(own).collect(),
+                cannot: cannot
+                    .iter()
+                    .filter_map(|(change, why)| Some((own(change)?, CannotWhy::of(why))))
+                    .collect(),
+            },
+            Again::NotAnOwner { back } => Self::NotAnOwner {
+                back: back.as_ref().map(|back| match back {
+                    WayBack::SignedBy(member) => Back::SignedBy(Named::of(member)),
+                    WayBack::NewInvite => Back::NewInvite,
+                }),
+            },
+            Again::Unread => Self::Unread,
+        }
+    }
+}
+
+impl OwnChange {
+    fn of(change: &Change, entries: &[LogEntry]) -> Option<Self> {
+        match change {
+            Change::Removal { departed, .. } => Some(Self {
+                kind: OwnKind::Removal,
+                person: Named::of(member_in(entries, &departed.principal)?),
+                role: None,
+            }),
+            Change::Member { member, .. } => Some(Self {
+                kind: OwnKind::Admission,
+                person: Named::of(member),
+                role: Some(member.role.as_str().to_owned()),
+            }),
+            Change::Leave { .. } | Change::Unknown => None,
+        }
+    }
+}
+
+impl CannotWhy {
+    fn of(cannot: &Cannot) -> Self {
+        match cannot {
+            Cannot::SeenGone => Self::SeenGone,
+            Cannot::Taken => Self::Taken,
+            Cannot::UsedThere => Self::UsedThere,
+            Cannot::HandleTaken => Self::HandleTaken,
+            Cannot::OwnerUnbound => Self::OwnerUnbound,
+            Cannot::NoAuthority(_) => Self::NotAllowed,
+        }
+    }
+}
+
+/// Whom `entries` let in under `principal`: the newest certificate of them.
+fn member_in<'a>(entries: &'a [LogEntry], principal: &PrincipalId) -> Option<&'a Member> {
+    entries
+        .iter()
+        .rev()
+        .find_map(|entry| match &entry.statement.change {
+            Change::Member { member, .. } if &member.principal == principal => Some(member),
+            _ => None,
+        })
 }
 
 /// One change the host lost.
@@ -239,6 +377,9 @@ impl Compared<'_> {
             WentBack::Parted(parted) => Decided::Parted {
                 restored: Restored {
                     lost: parted.lost.iter().map(row).collect(),
+                    own: Some(OwnAgain::of(&parted.again, &self.own.entries))
+                        .filter(|own| !own.is_empty()),
+                    no_owner_left: !parted.owners_left,
                     ..Restored::default()
                 },
                 set_aside: parted

@@ -1090,3 +1090,93 @@ fn a_host_that_makes_the_app_decide_anew_each_time_gets_an_entry_three_times() {
     );
     assert!(!app.gives_back(kept));
 }
+
+/// PR 4 of #1402: what the person may sign again of their own changes, as
+/// the window shows it, by the names their own log has; a change naming
+/// nobody that log let in is not shown.
+#[test]
+fn what_the_person_may_sign_again_is_shown_by_the_names_their_log_has() {
+    use dure_team::identity::{Again, Cannot, Departed, WayBack};
+
+    use super::{Back, CannotWhy, OwnAgain, OwnChange, OwnKind};
+
+    let organization = Organization::new();
+    let entries = &organization.log;
+    let certificate = |principal_id: &str| {
+        entries
+            .iter()
+            .find_map(|entry| match &entry.statement.change {
+                Change::Member { member, .. } if member.principal == principal(principal_id) => {
+                    Some(entry.statement.change.clone())
+                }
+                _ => None,
+            })
+            .expect("a certificate")
+    };
+    let removal = |principal_id: &str, person_key: PublicKey| Change::Removal {
+        by: principal(OWNER),
+        departed: Departed {
+            principal: principal(principal_id),
+            person_key,
+            at_ms: 1,
+        },
+    };
+    let theo = super::Named::of(match &certificate(super::super::test_host::THEO) {
+        Change::Member { member, .. } => member,
+        _ => unreachable!(),
+    });
+    let again = Again::Sign {
+        changes: vec![
+            removal(super::super::test_host::THEO, organization.theo()),
+            // Nobody the log let in: not shown.
+            removal("prn-nobody", PublicKey::from_bytes([7; 32]).unwrap()),
+            certificate(super::super::test_host::THEO),
+        ],
+        cannot: vec![(certificate(OWNER), Cannot::Taken)],
+    };
+    let shown = OwnAgain::of(&again, entries);
+    let OwnAgain::Sign { changes, cannot } = &shown else {
+        panic!("{shown:?}")
+    };
+    assert_eq!(
+        changes
+            .iter()
+            .map(|change| (
+                change.kind,
+                change.person.handle.as_str(),
+                change.role.is_some()
+            ))
+            .collect::<Vec<_>>(),
+        [
+            (OwnKind::Removal, theo.handle.as_str(), false),
+            (OwnKind::Admission, theo.handle.as_str(), true),
+        ]
+    );
+    assert_eq!(
+        cannot.iter().map(|(_, why)| *why).collect::<Vec<_>>(),
+        [CannotWhy::Taken]
+    );
+    assert!(!shown.is_empty());
+    assert!(OwnAgain::of(
+        &Again::Sign {
+            changes: vec![],
+            cannot: vec![]
+        },
+        entries
+    )
+    .is_empty());
+    let OwnChange { person: ada, .. } = &cannot[0].0;
+    assert_eq!(
+        OwnAgain::of(
+            &Again::NotAnOwner {
+                back: Some(WayBack::NewInvite)
+            },
+            entries
+        ),
+        OwnAgain::NotAnOwner {
+            back: Some(Back::NewInvite)
+        }
+    );
+    assert_eq!(ada.principal, principal(OWNER));
+    assert_eq!(OwnAgain::of(&Again::Unread, entries), OwnAgain::Unread);
+}

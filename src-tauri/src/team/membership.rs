@@ -991,16 +991,17 @@ impl DeviceClient {
             followed.caught_up();
             // What was told as lost is looked at again when entries came: a
             // change made again since is lost no more (K2's review).
-            let told = followed
-                .restored
-                .as_ref()
-                .is_some_and(|restored| !restored.lost.is_empty());
+            // So too the person's own, once signed again (PR 4).
+            let told = followed.restored.as_ref().is_some_and(|restored| {
+                !restored.lost.is_empty() || restored.own.is_some() || restored.no_owner_left
+            });
             if told && followed.log.head() != began_head {
-                let lost = lost_again(joined, &keys, followed.log.seen(), &followed.kept.body)
-                    .map(|restored| restored.lost)
+                let again = lost_again(joined, &keys, followed.log.seen(), &followed.kept.body)
                     .unwrap_or_default();
                 if let Some(restored) = followed.restored.as_mut() {
-                    restored.lost = lost;
+                    restored.lost = again.lost;
+                    restored.own = again.own;
+                    restored.no_owner_left = again.no_owner_left;
                 }
                 if followed.restored.as_ref() == Some(&Restored::default()) {
                     followed.restored = None;

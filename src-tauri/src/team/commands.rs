@@ -46,7 +46,9 @@ use super::reading::{
 };
 use super::record::{Kept, Organizations, RecordError};
 use super::watch::{WatchEnd, WatchNews, WatchStop, WatchedPage};
-use super::went_back::{LostAction, LostKind, Named, Restored, SendBack};
+use super::went_back::{
+    Back, CannotWhy, LostAction, LostKind, Named, OwnAgain, OwnChange, OwnKind, Restored, SendBack,
+};
 
 #[path = "join_commands.rs"]
 mod join_commands;
@@ -1417,6 +1419,57 @@ pub struct TeamRestored {
     /// The host keeps no more of what this app set aside beside its log.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub set_aside_refused: bool,
+    /// What the person may sign again of their own changes the host lost.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub own: Option<TeamOwnAgain>,
+    /// Nobody this app counts as an owner is an owner on the host's log.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub no_owner_left: bool,
+}
+
+/// What the person may sign again of their own changes, as a window is told.
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(tag = "state", rename_all = "camelCase")]
+pub enum TeamOwnAgain {
+    /// As they will be signed, removals first; and those that can't be.
+    Sign {
+        changes: Vec<TeamOwnChange>,
+        cannot: Vec<TeamCannot>,
+    },
+    /// The person is no owner on the host's log; how they come back.
+    NotAnOwner {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        back: Option<TeamBack>,
+    },
+    /// Not everything beside the host's log was read yet.
+    Unread,
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TeamOwnChange {
+    pub kind: OwnKind,
+    pub person: TeamNamed,
+    /// The role an admission gives, as the log names it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TeamCannot {
+    pub change: TeamOwnChange,
+    pub why: CannotWhy,
+}
+
+/// How the person comes back as this app's log had them.
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(tag = "by", rename_all = "camelCase")]
+pub enum TeamBack {
+    /// The owner who signed their certificate signs it again.
+    Owner { owner: TeamNamed },
+    /// Only a new invite.
+    NewInvite,
 }
 
 /// One change the host lost.
@@ -1467,6 +1520,35 @@ impl TeamRestored {
                 .collect(),
             sending: restored.sending,
             set_aside_refused: restored.set_aside_refused,
+            own: restored.own.map(|own| {
+                let change = |change: OwnChange| TeamOwnChange {
+                    kind: change.kind,
+                    person: named(change.person),
+                    role: change.role,
+                };
+                match own {
+                    OwnAgain::Sign { changes, cannot } => TeamOwnAgain::Sign {
+                        changes: changes.into_iter().map(change).collect(),
+                        cannot: cannot
+                            .into_iter()
+                            .map(|(changed, why)| TeamCannot {
+                                change: change(changed),
+                                why,
+                            })
+                            .collect(),
+                    },
+                    OwnAgain::NotAnOwner { back } => TeamOwnAgain::NotAnOwner {
+                        back: back.map(|back| match back {
+                            Back::SignedBy(owner) => TeamBack::Owner {
+                                owner: named(owner),
+                            },
+                            Back::NewInvite => TeamBack::NewInvite,
+                        }),
+                    },
+                    OwnAgain::Unread => TeamOwnAgain::Unread,
+                }
+            }),
+            no_owner_left: restored.no_owner_left,
         }
     }
 }
