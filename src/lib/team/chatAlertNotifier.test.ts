@@ -779,6 +779,27 @@ describe("createChatAlertNotifier", () => {
 		expect(notifier.marks("studio")).toEqual(new Map([["dm-ray", 9]]));
 	});
 
+	it("counts what each workspace's catch-up counted when they go out together", async () => {
+		const { notifier, sent } = harness();
+		notifier.catchUp(
+			"studio",
+			[candidate(4)],
+			{ messages: 5, conversations: 2 },
+			new Map(),
+		);
+		notifier.catchUp(
+			"lab",
+			[{ ...candidate(7), organization: "lab" }],
+			{ messages: 3, conversations: 1 },
+			new Map(),
+		);
+		await vi.advanceTimersByTimeAsync(GATHER_MS);
+		// Two read, and 5 + 3 counted, in 2 + 2 + 1 conversations.
+		expect(sent.map((notice) => notice.body)).toEqual([
+			"10 new messages in 5 conversations",
+		]);
+	});
+
 	it("counts with a catch-up only what that catch-up's list counted", async () => {
 		const { notifier, sent, looking } = harness();
 		notifier.catchUp(

@@ -103,7 +103,7 @@ export function createChatAlertNotifier(
 	/** A catch-up's alerts, by place: they go out as one. */
 	const together = new Set<string>();
 	/** What the catch-up counted where it did not read. */
-	let togetherRest: UncountedAlerts = { messages: 0, conversations: 0 };
+	const togetherRests = new Map<OrganizationId, UncountedAlerts>();
 	/** The authors whose names were asked for while their alerts wait, so
 	 * each one is asked for once and a new one is asked for again. */
 	const asked = new Set<string>();
@@ -180,6 +180,8 @@ export function createChatAlertNotifier(
 			if (!kept(key.slice(0, key.indexOf("\u0000")))) asked.delete(key);
 		for (const key of together)
 			if (!kept(JSON.parse(key)[0])) together.delete(key);
+		for (const of of togetherRests.keys())
+			if (!kept(of)) togetherRests.delete(of);
 	};
 
 	const keep = (
@@ -195,12 +197,27 @@ export function createChatAlertNotifier(
 		else if (alerted.length > 0) ports.keep?.(organization, { alerted });
 	};
 
+	/** What the catch-ups of these alerts' workspaces counted past what
+	 * they read. */
+	const restOf = (alerts: readonly ChatAlert[]): UncountedAlerts => {
+		let messages = 0;
+		let conversations = 0;
+		for (const organization of new Set(
+			alerts.map((alert) => alert.organization),
+		)) {
+			const rest = togetherRests.get(organization);
+			messages += rest?.messages ?? 0;
+			conversations += rest?.conversations ?? 0;
+		}
+		return { messages, conversations };
+	};
+
 	/** Live alerts each, as they came; a catch-up's as one. */
 	const notify = (alerts: readonly ChatAlert[]) => {
 		const caught = alerts.filter(inTogether);
 		const notices = [
 			...chatAlertNotices(alerts.filter((alert) => !inTogether(alert))),
-			...chatAlertNotices(caught, { together: true, rest: togetherRest }),
+			...chatAlertNotices(caught, { together: true, rest: restOf(caught) }),
 		];
 		for (const notice of notices) void ports.notify(notice).catch(() => {});
 	};
@@ -216,7 +233,7 @@ export function createChatAlertNotifier(
 		const going = {
 			alerts: wanted ? due.filter((alert) => !ports.inView(alert)) : [],
 		};
-		const hadTogether = due.some(inTogether);
+		const hadTogether = due.filter(inTogether);
 		if (going.alerts.length > 0) {
 			leaving.add(going);
 			try {
@@ -231,7 +248,7 @@ export function createChatAlertNotifier(
 		}
 		for (const alert of due)
 			together.delete(placeKey(alert.organization, alert));
-		if (hadTogether) togetherRest = { messages: 0, conversations: 0 };
+		for (const alert of hadTogether) togetherRests.delete(alert.organization);
 		if (stopped) return;
 		const sent = alerting ? going.alerts : [];
 		for (const organization of new Set(due.map((alert) => alert.organization)))
@@ -302,8 +319,11 @@ export function createChatAlertNotifier(
 			// its workspace goes, as what the gap passed over does, and the
 			// catch-up after it reads that again.
 			if (batch.watched.gap) {
-				for (const { conversation, seq } of waitingOf(organization))
-					judged.undecided(organization, conversation, seq);
+				for (const place of waitingOf(organization)) {
+					judged.undecided(organization, place.conversation, place.seq);
+					// Taken in again when the catch-up reads it.
+					taken.delete(placeKey(organization, place));
+				}
 				forget(organization);
 				caughtUp.delete(organization);
 				return;
@@ -390,7 +410,7 @@ export function createChatAlertNotifier(
 					added += 1;
 				}
 			// What the list counted is this catch-up's alone.
-			if (added > 0) togetherRest = rest;
+			if (added > 0) togetherRests.set(organization, rest);
 			keep(organization);
 			if (unnamed.length > 0) settle();
 		},

@@ -3,7 +3,10 @@
 // workspaces a test sets and whose batches it applies.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setLang } from "@/lib/i18n";
-import { startChatAlertCatchUp } from "@/lib/team/chatAlertCatchUp";
+import {
+	CATCH_UP_RETRY_MS,
+	startChatAlertCatchUp,
+} from "@/lib/team/chatAlertCatchUp";
 import { readAlertMarks, writeAlertMarks } from "@/lib/team/chatAlertMarks";
 import { createChatAlertNotifier } from "@/lib/team/chatAlertNotifier";
 import type { ChatAlertNotice } from "@/lib/team/chatAlerts";
@@ -25,18 +28,25 @@ import type { TeamMessage } from "@/lib/team/teamModel";
 
 type Item = Extract<TeamAnswer, { answer: "conversations" }>["items"][number];
 
-const dm = (lastSeq: number, read: number): Item => ({
+const dmWith = (
+	id: string,
+	who: string,
+	lastSeq: number,
+	read: number,
+): Item => ({
 	conversation: {
-		id: "dm-ray",
+		id,
 		kind: "dm",
 		visibility: "private",
-		parties: ["mina", "ray"],
+		parties: ["mina", who],
 		lastSeq,
 	},
 	lastReadSeq: read,
 	unread: lastSeq - read,
 	mentions: 0,
 });
+const dm = (lastSeq: number, read: number) =>
+	dmWith("dm-ray", "ray", lastSeq, read);
 
 const listed = (id: string, ...items: Item[]): WorkspaceState =>
 	withAnswer(
@@ -77,11 +87,20 @@ function memoryPlace() {
 }
 
 /** The app's wiring (chatAlertService) over a fake store and storage. */
-function app(initial: WorkspaceState[], place: ReturnType<typeof memoryPlace>) {
+function app(
+	initial: WorkspaceState[],
+	place: ReturnType<typeof memoryPlace>,
+	opts: {
+		sends?: () => Promise<boolean>;
+		names?: Map<string, string>;
+	} = {},
+) {
 	let state: TeamClientState = {
 		workspaces: new Map(initial.map((each) => [each.workspace.id, each])),
 		read: true,
 	};
+	const names = opts.names ?? new Map([["ray", "Ray Kim"]]);
+	const sends = opts.sends ?? (async () => true);
 	const listeners = new Set<() => void>();
 	const sent: ChatAlertNotice[] = [];
 	const pending: {
@@ -94,12 +113,11 @@ function app(initial: WorkspaceState[], place: ReturnType<typeof memoryPlace>) {
 	const notifier = createChatAlertNotifier({
 		wanted: () => true,
 		inView: () => false,
-		sends: async () => true,
+		sends,
 		notify: async (notice) => void sent.push(notice),
-		sender: () => "Ray Kim",
+		sender: (_o, author) => names.get(author),
 		readPeople: () => {},
 		workspace: (organization) => state.workspaces.get(organization),
-		// As chatAlertService keeps them.
 		keep: (organization, { marks, alerted }) => {
 			const held = state.workspaces.get(organization);
 			if (!held) return;
@@ -121,7 +139,7 @@ function app(initial: WorkspaceState[], place: ReturnType<typeof memoryPlace>) {
 			answerAtOnce
 				? Promise.resolve(answerAtOnce(query))
 				: new Promise((resolve) => pending.push({ query, resolve })),
-		sends: async () => true,
+		sends,
 		wanted: () => true,
 		stored: (organization) => readAlertMarks(organization, place),
 		prune: () => {},
@@ -134,7 +152,6 @@ function app(initial: WorkspaceState[], place: ReturnType<typeof memoryPlace>) {
 		};
 		for (const listener of listeners) listener();
 	};
-	/** A batch as the store applies it: state first, then the notifier. */
 	const batch = (events: TeamEvent[], gap = false, id = "studio") => {
 		const before = state.workspaces.get(id) as WorkspaceState;
 		const watched = { gap, events };
@@ -147,6 +164,7 @@ function app(initial: WorkspaceState[], place: ReturnType<typeof memoryPlace>) {
 		notifier,
 		sent,
 		pending,
+		names,
 		set,
 		batch,
 		get: (id = "studio") => state.workspaces.get(id) as WorkspaceState,
@@ -314,5 +332,122 @@ describe("the catch-up as the app wires it", () => {
 		await vi.advanceTimersByTimeAsync(3_000);
 		expect(again.sent.map((notice) => notice.body)).toEqual(["message 5"]);
 		again.stop();
+	});
+
+	it("alerts in the catch-up after a gap what the gap let go while it gathered or waited for a name", async () => {
+		for (const waiting of ["gathering", "unnamed"] as const) {
+			const place = memoryPlace();
+			keep("studio", place, 3);
+			const a = app([listed("studio", dm(3, 3))], place, {
+				names: waiting === "unnamed" ? new Map() : undefined,
+			});
+			a.answerWith(reads());
+			await vi.advanceTimersByTimeAsync(0);
+			a.batch([{ event: "posted", message: message(4) }]);
+			await vi.advanceTimersByTimeAsync(500);
+			a.batch([], true);
+			a.names.set("ray", "Ray Kim");
+			a.answerWith(reads(4));
+			a.set({ ...a.get(), stale: false });
+			await vi.advanceTimersByTimeAsync(15_000);
+			expect(a.sent.map((notice) => notice.body)).toEqual(["message 4"]);
+			expect(kept("studio", place)).toEqual(new Map([["dm-ray", 4]]));
+			a.stop();
+		}
+	});
+
+	it("drops a catch-up a gap interrupts while it asks whether this window sends", async () => {
+		const place = memoryPlace();
+		keep("studio", place, 3);
+		let answer: ((sends: boolean) => void) | undefined;
+		let gate: Promise<boolean> | undefined = new Promise((resolve) => {
+			answer = resolve;
+		});
+		const a = app([listed("studio", dm(5, 3))], place, {
+			sends: () => gate ?? Promise.resolve(true),
+		});
+		a.answerWith(reads(4, 5));
+		a.batch([], true);
+		gate = undefined;
+		answer?.(true);
+		await vi.advanceTimersByTimeAsync(3_000);
+		expect(a.sent).toEqual([]);
+		a.answerWith(reads(4, 5, 6, 7));
+		a.set({ ...listed("studio", dm(7, 3)), stale: false });
+		await vi.advanceTimersByTimeAsync(15_000);
+		expect(a.sent.map((notice) => notice.body)).toEqual(["message 7\n3 more"]);
+		a.stop();
+	});
+
+	it("catches up in a window that becomes the one sending alerts, so nothing alerts twice after a restart", async () => {
+		const place = memoryPlace();
+		writeAlertMarks(
+			"studio",
+			{
+				marks: new Map([
+					["dm-ray", 3],
+					["dm-zoe", 0],
+				]),
+			},
+			["dm-ray", "dm-zoe"],
+			place,
+		);
+		const names = new Map([
+			["ray", "Ray Kim"],
+			["zoe", "Zoe Park"],
+		]);
+		const both = (ray: number, zoe: number) =>
+			listed(
+				"studio",
+				dmWith("dm-ray", "ray", ray, 3),
+				dmWith("dm-zoe", "zoe", zoe, 0),
+			);
+		let mainOpen = true;
+		const torn = app([both(3, 0)], place, {
+			sends: async () => !mainOpen,
+			names,
+		});
+		torn.answerWith(() => UNREACHABLE);
+		await vi.advanceTimersByTimeAsync(0);
+		// Main closes: this window sends now, and catches up soon after.
+		mainOpen = false;
+		await vi.advanceTimersByTimeAsync(CATCH_UP_RETRY_MS);
+		torn.batch([
+			{
+				event: "posted",
+				message: message(1, { conversation: "dm-zoe", author: "zoe" }),
+			},
+		]);
+		await vi.advanceTimersByTimeAsync(3_000);
+		expect(torn.sent.map((notice) => notice.body)).toEqual(["message 1"]);
+		expect(kept("studio", place)).toEqual(
+			new Map([
+				["dm-ray", 3],
+				["dm-zoe", 1],
+			]),
+		);
+		torn.stop();
+		const again = app([both(3, 1)], place, { names });
+		again.answerWith((query) =>
+			"conversation" in query && query.conversation === "dm-zoe"
+				? page(message(1, { conversation: "dm-zoe", author: "zoe" }))
+				: UNREACHABLE,
+		);
+		await vi.advanceTimersByTimeAsync(15_000);
+		expect(again.sent).toEqual([]);
+		again.stop();
+	});
+
+	it("tries a conversation it could not read again soon, not only at the next gap", async () => {
+		const place = memoryPlace();
+		keep("studio", place, 3);
+		const a = app([listed("studio", dm(5, 3))], place);
+		a.answerWith(() => UNREACHABLE);
+		await vi.advanceTimersByTimeAsync(0);
+		expect(a.sent).toEqual([]);
+		a.answerWith(reads(4, 5));
+		await vi.advanceTimersByTimeAsync(CATCH_UP_RETRY_MS + 3_000);
+		expect(a.sent.map((notice) => notice.body)).toEqual(["message 5\n1 more"]);
+		a.stop();
 	});
 });

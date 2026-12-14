@@ -27,6 +27,10 @@ import { unreadForPerson } from "@/lib/team/teamUnread";
 export const MAX_CAUGHT_UP = 20;
 /** The newest messages a catch-up reads in one conversation. */
 export const CAUGHT_UP_PAGE = 50;
+/** How soon a window not sending alerts asks again, as it may become the
+ * one that does (its main window closed), and how soon a conversation a
+ * catch-up could not read is tried again. */
+export const CATCH_UP_RETRY_MS = 30_000;
 
 /** One conversation to read, past `after`. */
 interface CatchUpRead {
@@ -128,13 +132,32 @@ export function startChatAlertCatchUp(ports: CatchUpPorts): () => void {
 	/** Gone stale while a catch-up read: what it found is let go, and the
 	 * catch-up after the reread decides. */
 	const interrupted = new Set<OrganizationId>();
+	const retries = new Map<OrganizationId, ReturnType<typeof setTimeout>>();
 	let stopped = false;
 
+	/** Catches up the workspace again in a while. */
+	const retry = (organization: OrganizationId) => {
+		if (stopped || retries.has(organization)) return;
+		retries.set(
+			organization,
+			setTimeout(() => {
+				retries.delete(organization);
+				done.delete(organization);
+				check();
+			}, CATCH_UP_RETRY_MS),
+		);
+	};
+
 	const run = async (organization: OrganizationId) => {
-		if (!(await ports.sends()) || stopped) return;
+		interrupted.delete(organization);
+		const sends = await ports.sends();
+		if (stopped || interrupted.has(organization)) return;
+		if (!sends) {
+			retry(organization);
+			return;
+		}
 		const state = ports.state().workspaces.get(organization);
 		if (!state) return;
-		interrupted.delete(organization);
 		const through = newestMarks(state);
 		const unread = new Map<ConversationId, number>();
 		const stored = ports.stored(organization);
@@ -179,11 +202,12 @@ export function startChatAlertCatchUp(ports: CatchUpPorts): () => void {
 		}
 		if (stopped || interrupted.has(organization)) return;
 		ports.notifier.catchUp(organization, found, rest, through, unread);
+		if (unread.size > 0) retry(organization);
 		const all = ports.state();
 		if (all.read) ports.prune(new Set(all.workspaces.keys()));
 	};
 
-	const check = () => {
+	function check() {
 		if (stopped) return;
 		for (const [organization, state] of ports.state().workspaces) {
 			if (state.stale) {
@@ -204,11 +228,13 @@ export function startChatAlertCatchUp(ports: CatchUpPorts): () => void {
 					});
 			}
 		}
-	};
+	}
 	const unsubscribe = ports.subscribe(check);
 	check();
 	return () => {
 		stopped = true;
 		unsubscribe();
+		for (const timer of retries.values()) clearTimeout(timer);
+		retries.clear();
 	};
 }
