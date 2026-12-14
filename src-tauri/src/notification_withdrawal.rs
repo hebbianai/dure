@@ -79,6 +79,16 @@ impl DeliveredNotifications {
     }
 }
 
+impl DeliveredNotifications {
+    /// Whether this event is still remembered as this request: not once a
+    /// withdrawal took it.
+    fn holds(&self, event_id: &str, identifier: &str) -> bool {
+        self.identifiers
+            .get(event_id)
+            .is_some_and(|kept| kept == identifier)
+    }
+}
+
 fn delivered() -> &'static Mutex<DeliveredNotifications> {
     static DELIVERED: OnceLock<Mutex<DeliveredNotifications>> = OnceLock::new();
     DELIVERED.get_or_init(|| Mutex::new(DeliveredNotifications::default()))
@@ -92,6 +102,16 @@ pub(crate) fn remember_delivered(event_id: &str, identifier: &str) -> bool {
         .lock()
         .expect("delivered notifications lock poisoned")
         .remember(event_id, identifier, REMEMBERED)
+}
+
+/// Whether a notification that went out is still remembered: false when a
+/// withdrawal took it meanwhile, while macOS was adding it.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn still_delivered(event_id: &str, identifier: &str) -> bool {
+    delivered()
+        .lock()
+        .expect("delivered notifications lock poisoned")
+        .holds(event_id, identifier)
 }
 
 /// The event ids a withdrawal may take: at most so many, each a sane length.
@@ -180,6 +200,16 @@ mod tests {
             vec!["dure-target-v2:a".to_string()]
         );
         assert!(delivered.order.is_empty());
+    }
+
+    #[test]
+    fn a_notification_taken_while_it_goes_is_no_longer_held() {
+        let mut delivered = DeliveredNotifications::default();
+        assert!(delivered.remember("team:d", "dure-target-v2:d", 4));
+        assert!(delivered.holds("team:d", "dure-target-v2:d"));
+        assert!(!delivered.holds("team:d", "dure-target-v2:other"));
+        delivered.take(&["team:d".to_string()], 4);
+        assert!(!delivered.holds("team:d", "dure-target-v2:d"));
     }
 
     #[test]

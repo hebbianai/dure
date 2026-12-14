@@ -403,9 +403,16 @@ pub fn dispatch(
     });
     UNUserNotificationCenter::currentNotificationCenter()
         .addNotificationRequest_withCompletionHandler(&request, Some(&handler));
-    receiver
+    let result = receiver
         .recv_timeout(Duration::from_secs(2))
-        .map_err(|error| format!("notification dispatch timed out: {error}"))?
+        .map_err(|error| format!("notification dispatch timed out: {error}"))?;
+    // A withdrawal while macOS was adding it found nothing to remove yet.
+    if let (Ok(()), Some(event_id)) = (&result, event_id) {
+        if !crate::notification_withdrawal::still_delivered(event_id, &identifier) {
+            withdraw(std::slice::from_ref(&identifier));
+        }
+    }
+    result
 }
 
 /// Takes these requests off the notification list, delivered or pending.
