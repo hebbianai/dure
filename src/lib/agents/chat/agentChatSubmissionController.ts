@@ -1,4 +1,10 @@
 import {
+	type AgentInputDelivery,
+	type AgentInputOutcome,
+	agentInputOutcome,
+	settleAgentInput,
+} from "../../../../cli/lib/contracts/agent-input-delivery.mjs";
+import {
 	type AgentChatInput,
 	parseAgentChatInput,
 	type createAgentChatActionRequests,
@@ -8,7 +14,6 @@ import type { AgentChatSessionSnapshot } from "./agentChatSessionView";
 import { currentProviderExit } from "./agentChatRuntimeRecovery";
 import {
 	type AgentChatDeliverySubmission,
-	type AgentChatInputKeeper,
 	type AgentChatSubmission,
 	type AgentChatSubmissionStore,
 	agentChatSubmissionKey,
@@ -19,7 +24,10 @@ import {
 	type AgentInteractionBindingV1,
 } from "./agentConversationContract";
 import { t } from "@/lib/i18n";
-import type { DureAgentConversationClient } from "@/lib/ipc/dureAgentConversation";
+import type {
+	AgentConversationStartTurnV1,
+	DureAgentConversationClient,
+} from "@/lib/ipc/dureAgentConversation";
 import {
 	DureBackendRequestError,
 	dureBackendRefused,
@@ -45,8 +53,21 @@ interface SubmissionControllerOptions {
 	reconnectAfterActionFailure: (error: unknown) => void;
 }
 
+const STEER_UNSUPPORTED = "agent_conversation_steer_unsupported";
+
+function deliveryUnconfirmed(details?: Record<string, unknown>) {
+	return new DureBackendRequestError(
+		"agent_conversation_turn_unconfirmed",
+		t("ipc.agentConversation.deliveryUnconfirmed"),
+		{ kind: "operation", disposition: "terminal" },
+		details,
+	);
+}
+
 /** Delivers chat input and owns the receipts it keeps pending, while the
- * session retains authoritative UI state. */
+ * session retains authoritative UI state. The composer hands its text to the
+ * session, which retains a send it cannot confirm, offered as Retry or Edit,
+ * and holds new sends back until that one is settled. */
 export class AgentChatSubmissionController {
 	private readonly pendingInputs = new Map<
 		string,
@@ -101,37 +122,28 @@ export class AgentChatSubmissionController {
 			throw new Error("agent_chat_provider_exited");
 	}
 
-	async send(
-		input: string,
-		keeper: AgentChatInputKeeper = "session",
-	): Promise<void> {
+	async send(input: string): Promise<void> {
 		const parsedInput = parseAgentChatInput(input);
-		if (this.snapshot.sending || (keeper === "session" && this.retryableTurn)) {
+		if (this.snapshot.sending || this.retryableTurn) {
 			throw new Error("agent_chat_turn_already_pending");
 		}
-		await this.deliver("start", parsedInput, keeper);
+		await this.deliver("start", parsedInput);
 	}
 
-	async queueMessage(
-		input: string,
-		keeper: AgentChatInputKeeper = "session",
-	): Promise<void> {
+	async queueMessage(input: string): Promise<void> {
 		const parsedInput = parseAgentChatInput(input);
 		if (this.snapshot.sending)
 			throw new Error("agent_chat_turn_already_pending");
-		await this.deliver("enqueue", parsedInput, keeper);
+		await this.deliver("enqueue", parsedInput);
 	}
 
 	/** Queue only an explicit unsupported-channel refusal. Other errors may
 	 * follow delivery; surface them instead of creating a second request. */
-	async steerOrQueue(
-		input: string,
-		keeper: AgentChatInputKeeper = "session",
-	): Promise<"steered" | "queued"> {
+	async steerOrQueue(input: string): Promise<"steered" | "queued"> {
 		const parsedInput = parseAgentChatInput(input);
 		const activeTurn = this.snapshot.activeTurn;
 		if (!activeTurn || this.steerUnsupported) {
-			await this.queueMessage(parsedInput, keeper);
+			await this.queueMessage(parsedInput);
 			return "queued";
 		}
 		try {
@@ -143,9 +155,9 @@ export class AgentChatSubmissionController {
 			void this.refresh();
 			return "steered";
 		} catch (error) {
-			if (dureBackendRefused(error, "agent_conversation_steer_unsupported")) {
+			if (dureBackendRefused(error, STEER_UNSUPPORTED)) {
 				this.steerUnsupported = true;
-				await this.queueMessage(parsedInput, keeper);
+				await this.queueMessage(parsedInput);
 				return "queued";
 			}
 			this.reconnectAfterActionFailure(error);
@@ -153,27 +165,131 @@ export class AgentChatSubmissionController {
 		}
 	}
 
-	/** One new turn or queued input, retained until confirmed only when the
-	 * session keeps its text. */
+	/** One new turn or queued input, retained until confirmed. */
 	private async deliver(
 		kind: AgentChatDeliverySubmission["kind"],
 		input: AgentChatInput,
-		keeper: AgentChatInputKeeper,
 	): Promise<void> {
-		this.refuseWhileProviderExited();
-		const { binding, routeAuthority } = this.requireConversationAuthority();
-		const turn: AgentChatDeliverySubmission = {
-			agentId: this.agentId,
-			kind,
-			routeAuthority,
-			request: this.actionRequests.startTurn(binding.runtime, input),
-		};
-		if (keeper === "sender") return this.submitForSender(turn);
+		const turn = this.newTurn(kind, input);
 		this.pendingInputs.set(agentChatSubmissionKey(turn), {
 			input: turn,
 			persisted: false,
 		});
 		await this.submitTurn(turn);
+	}
+
+	private newTurn(
+		kind: AgentChatDeliverySubmission["kind"],
+		input: AgentChatInput,
+	): AgentChatDeliverySubmission {
+		this.refuseWhileProviderExited();
+		const { binding, routeAuthority } = this.requireConversationAuthority();
+		return {
+			agentId: this.agentId,
+			kind,
+			routeAuthority,
+			request: this.actionRequests.startTurn(binding.runtime, input),
+		};
+	}
+
+	/**
+	 * Input from a sender outside the pane, such as `dure send`, which keeps
+	 * its own text and is told where it landed. Nothing is retained for the
+	 * composer's Retry or Edit, and neither a send retained there nor one in
+	 * flight holds it back. A new turn while none runs, the running turn
+	 * otherwise; input the conversation did not take because a turn started
+	 * or ended between that read and the write goes into its queue, by the
+	 * rule `dure send` without the app and the backend's own input follow.
+	 */
+	async deliverFromSender(input: string): Promise<AgentInputDelivery> {
+		const text = parseAgentChatInput(input);
+		const { binding, routeAuthority } = this.requireConversationAuthority();
+		const activeTurn = this.snapshot.activeTurn;
+		let refusal: DureBackendRequestError | undefined;
+		const outcomeOf = async (
+			delivery: AgentInputDelivery,
+			write: () => Promise<unknown>,
+		): Promise<AgentInputOutcome> => {
+			try {
+				await write();
+				return { delivery };
+			} catch (error) {
+				this.reconnectAfterActionFailure(error);
+				if (!(error instanceof DureBackendRequestError)) throw error;
+				refusal = error;
+				return { refused: error.code };
+			}
+		};
+		const writeTurn = (turn: AgentChatDeliverySubmission) =>
+			outcomeOf(turn.kind === "start" ? "sent" : "queued", () =>
+				this.whileSending(() => this.requestTurn(turn)),
+			);
+		let direct: AgentConversationStartTurnV1;
+		let outcome: AgentInputOutcome;
+		if (activeTurn) {
+			direct = this.actionRequests.steerTurn(binding.runtime, activeTurn, text);
+			// A provider that refused a steer as unsupported is not asked again.
+			outcome = this.steerUnsupported
+				? { refused: STEER_UNSUPPORTED }
+				: await outcomeOf("steered", () =>
+						this.client.steerTurn(direct, routeAuthority),
+					);
+			if ("refused" in outcome && outcome.refused === STEER_UNSUPPORTED)
+				this.steerUnsupported = true;
+		} else {
+			const turn = this.newTurn("start", text);
+			direct = turn.request;
+			outcome = await writeTurn(turn);
+		}
+		outcome = await settleAgentInput(outcome, {
+			kept: () =>
+				this.keptInput(
+					direct,
+					activeTurn ? null : direct.turnId,
+					routeAuthority,
+				),
+			enqueue: () => writeTurn(this.newTurn("enqueue", text)),
+		});
+		if ("delivery" in outcome) {
+			await this.refresh();
+			return outcome.delivery;
+		}
+		throw "uncertain" in outcome
+			? deliveryUnconfirmed()
+			: (refusal ?? deliveryUnconfirmed());
+	}
+
+	/** What the conversation keeps under `request`'s message ID after a write
+	 * it refused, or null for nothing; `turnId` is the turn the request starts
+	 * when it starts one. A read that fails leaves the outcome unknown. */
+	private async keptInput(
+		request: AgentConversationStartTurnV1,
+		turnId: string | null,
+		routeAuthority: DureBackendRouteAuthorityV1,
+	): Promise<AgentInputOutcome | null> {
+		const { interactionSessionId, clientMessageId } = request;
+		try {
+			const kept = await this.client.inspectInput(
+				{ schemaVersion: 1, interactionSessionId, clientMessageId },
+				routeAuthority,
+			);
+			return kept && agentInputOutcome(kept, { clientMessageId, turnId });
+		} catch (error) {
+			this.reconnectAfterActionFailure(error);
+			return { uncertain: true };
+		}
+	}
+
+	/** Holds `sending` while a sender's new turn or queued input is written,
+	 * unless a submission in flight already holds it and clears it itself. */
+	private async whileSending(write: () => Promise<void>): Promise<void> {
+		if (this.snapshot.sending) return write();
+		this.update({ sending: true });
+		try {
+			await write();
+		} finally {
+			this.update({ sending: false });
+		}
 	}
 
 	async dequeueMessage(
@@ -348,31 +464,7 @@ export class AgentChatSubmissionController {
 			turn.request,
 			turn.routeAuthority,
 		);
-		if (state !== "accepted") {
-			throw new DureBackendRequestError(
-				"agent_conversation_turn_unconfirmed",
-				t("ipc.agentConversation.deliveryUnconfirmed"),
-				{ kind: "operation", disposition: "terminal" },
-				{ state },
-			);
-		}
-	}
-
-	/** The sender learns the outcome from the error and still has its text,
-	 * so the composer's retry state is left as it was. */
-	private async submitForSender(
-		turn: AgentChatDeliverySubmission,
-	): Promise<void> {
-		this.update({ sending: true });
-		try {
-			await this.requestTurn(turn);
-		} catch (error) {
-			this.reconnectAfterActionFailure(error);
-			throw error;
-		} finally {
-			this.update({ sending: false });
-		}
-		await this.refresh();
+		if (state !== "accepted") throw deliveryUnconfirmed({ state });
 	}
 
 	private async submitTurn(turn: AgentChatDeliverySubmission): Promise<void> {
