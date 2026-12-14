@@ -20,6 +20,7 @@ import {
   type FinishedCard,
   type HomeRow,
   type NeedsYouCard,
+  type SeenResults,
 } from "./homeProjection";
 import { renderHomeSessionRow, renderSilentComputerNotice } from "./homeSessionRow";
 import { renderHomeViewMenu, type HomeMenuSection } from "./homeViewMenu";
@@ -72,6 +73,9 @@ export interface CensusModel {
    * card's key (`FinishedCard.key`), as far as its computer has said.
    */
   readonly finishedAnswers?: Readonly<Record<string, string>>;
+  /** The results the person is done with (`seenResults.ts`): they have no
+   * card. Without them every result for the person shows. */
+  readonly seenResults?: SeenResults;
   /** The folds, by key (`HomeFold.key`), the person opened. Every other
    * fold stays closed. */
   readonly foldsOpen?: readonly string[];
@@ -119,6 +123,9 @@ export interface CensusActions {
    * asks again only when an agent moved.
    */
   readonly readFinished?: (cards: readonly FinishedCard[]) => void;
+  /** The person dismissed this result: it comes back with the agent's next
+   * turn. Without it the cards only open. */
+  readonly dismissFinished?: (card: FinishedCard) => void;
   /** Open or close one of a group's folds, by its key (`HomeFold.key`). */
   readonly setFoldOpen?: (fold: string, open: boolean) => void;
 }

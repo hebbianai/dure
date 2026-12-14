@@ -21,6 +21,7 @@ import {
 	createCatchtypeFixture,
 	createHomeFixture,
 	type EndedScenario,
+	type FinishedScenario,
 	type HeldScenario,
 	type IdleScenario,
 	type RecoveryScenario,
@@ -36,7 +37,9 @@ import { applyQaLanguage } from "./language";
 // `&menu=<session id>` opens that row's long-press menu over it. `&lang=en|ko`
 // sets the phone's language first. `&screen=none` serves it from a hub with no
 // screen attached, which keeps no row's state, and `&agents=<n>` keeps the
-// first n rows.
+// first n rows. `&finished=founder` is the founder's Has a result case
+// (#1958); `&swipe=<px>` holds the first result card that far into a swipe,
+// and `&dismiss=all` closes every card with its close button.
 const query = new URLSearchParams(location.search);
 applyQaLanguage(query);
 const idle = (query.get("idle") ?? "none") as IdleScenario;
@@ -49,6 +52,7 @@ const listing = asServed(
 				idle,
 				(query.get("held") ?? "none") as HeldScenario,
 				(query.get("recovery") ?? "none") as RecoveryScenario,
+				(query.get("finished") ?? "few") as FinishedScenario,
 			),
 	query.get("screen") !== "none",
 	agents === null ? undefined : Number(agents),
@@ -87,6 +91,14 @@ const actions: CensusActions = {
 	selectDesktop: (desktop) => {
 		model = { ...model, desktop };
 		draw();
+	},
+	// As the app's record: the card stays away until the agent's next turn.
+	dismissFinished: (card) => {
+		model = {
+			...model,
+			seenResults: new Map(model.seenResults).set(card.key, card.view.activityAt ?? 0),
+		};
+		preserveHomeScroll(root, draw);
 	},
 	pair: () => {},
 	settings: () => {},
@@ -137,6 +149,33 @@ if (at)
 					: `[data-session-id="${CSS.escape(at)}"]`,
 		)
 		?.scrollIntoView({ block: at === "end" ? "end" : "center" });
+
+/** A finger held partway through a leftward swipe on the first result card,
+ * through the card's own touch listeners. */
+const swipe = Number(query.get("swipe"));
+const swiped = root.querySelector<HTMLElement>(".finished__card");
+if (swipe > 0 && swiped) {
+	const finger = (type: string, x: number, at: number) => {
+		const event = new Event(type, { bubbles: true, cancelable: true });
+		const touches = [{ identifier: 0, clientX: x, clientY: 40 }];
+		Object.defineProperty(event, "touches", { value: touches });
+		Object.defineProperty(event, "timeStamp", { value: at });
+		swiped.dispatchEvent(event);
+	};
+	finger("touchstart", 300, 0);
+	for (let step = 1; step <= 10; step += 1) finger("touchmove", 300 - (swipe * step) / 10, step * 16);
+}
+
+/** Every result card closed with its close button, one after another. */
+async function dismissAll(): Promise<void> {
+	let button = root.querySelector<HTMLButtonElement>(".finished__dismiss");
+	while (button) {
+		button.click();
+		await new Promise((resolve) => setTimeout(resolve, 900));
+		button = root.querySelector<HTMLButtonElement>(".finished__dismiss");
+	}
+}
+if (query.get("dismiss") === "all") void dismissAll();
 
 /** The long-press menu over one row, with the items `app.ts` builds for an
  * agent: open, switch account, its settings, then its info. */

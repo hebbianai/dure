@@ -14,6 +14,7 @@ const native = vi.hoisted(() => ({
 	hubOpen: vi.fn(),
 	hubConversationTranscript: vi.fn(),
 	attachHubSession: vi.fn(),
+	hubAgentChatTimeline: vi.fn(() => new Promise(() => {})),
 }));
 vi.mock("./ipc", () => ({ ipc: native }));
 
@@ -140,6 +141,35 @@ describe("recentlyFinished", () => {
 		).toEqual([]);
 		expect(finishedOf([session("offline", "waiting")], false)).toEqual([]);
 	});
+
+	it("leaves out a result the person is done with until the agent's next turn", () => {
+		const finished = (activityAt: number) =>
+			session("done", "waiting", { presentation: { activityAt } });
+		const rows = (sessions: HubProbeSession[]) => homeRows(model(sessions), now).rows;
+		const key = JSON.stringify(["qa-hub", "this-laptop", "qa", "done"]);
+		const seen = new Map([[key, now - 60_000]]);
+
+		expect(ids(recentlyFinished(rows([finished(now - 60_000)]), now, seen))).toEqual([]);
+		// An earlier turn the person saw hides nothing of this one.
+		expect(ids(recentlyFinished(rows([finished(now - 1_000)]), now, seen))).toEqual(["done"]);
+		// Another agent's record is no record of this one.
+		expect(
+			ids(recentlyFinished(rows([finished(now - 60_000)]), now, new Map([["other", now]]))),
+		).toEqual(["done"]);
+		// A seen result gives its place to the next one.
+		const four = [
+			finished(now - 1_000),
+			session("b", "waiting", { presentation: { activityAt: now - 2_000 } }),
+			session("c", "waiting", { presentation: { activityAt: now - 3_000 } }),
+			session("d", "waiting", { presentation: { activityAt: now - 4_000 } }),
+		];
+		expect(ids(recentlyFinished(rows(four), now))).toEqual(["done", "b", "c"]);
+		expect(ids(recentlyFinished(rows(four), now, new Map([[key, now - 1_000]])))).toEqual([
+			"b",
+			"c",
+			"d",
+		]);
+	});
 });
 
 describe("answerLine", () => {
@@ -163,15 +193,16 @@ describe("the final response reader", () => {
 	async function settle(): Promise<void> {
 		for (let tick = 0; tick < 10; tick += 1) await Promise.resolve();
 	}
+	const target = (id: string) => ({ boxId: "this-laptop", workspaceId: "qa", sessionId: id });
 
 	it("reads once per finished turn, with the last cursor, and says when a line changes", async () => {
 		const read = vi.fn().mockResolvedValue(transcript("All green.\nDetails…"));
 		const changed = vi.fn();
-		const reader = createFinalResponseReader({ read, changed });
+		const reader = createFinalResponseReader({ transcript: read, changed });
 		const first = card("a");
 
 		reader.observe([first]);
-		expect(read).toHaveBeenCalledWith(first, undefined);
+		expect(read).toHaveBeenCalledWith("qa-hub", target("a"), undefined, 0);
 		await settle();
 		expect(reader.lines()).toEqual({ [first.key]: "All green." });
 		expect(changed).toHaveBeenCalledTimes(1);
@@ -185,7 +216,7 @@ describe("the final response reader", () => {
 		read.mockResolvedValueOnce(unchanged);
 		reader.observe([card("a", now - 1_000)]);
 		await settle();
-		expect(read).toHaveBeenLastCalledWith(expect.objectContaining({ key: first.key }), cursor(1));
+		expect(read).toHaveBeenLastCalledWith("qa-hub", target("a"), cursor(1), 0);
 		expect(reader.lines()).toEqual({ [first.key]: "All green." });
 		expect(changed).toHaveBeenCalledTimes(1);
 
@@ -199,7 +230,7 @@ describe("the final response reader", () => {
 
 	it("shows nothing for a turn without an answer or a refused read", async () => {
 		const read = vi.fn().mockResolvedValueOnce(transcript("Done."));
-		const reader = createFinalResponseReader({ read, changed: () => {} });
+		const reader = createFinalResponseReader({ transcript: read, changed: () => {} });
 		reader.observe([card("a")]);
 		await settle();
 		expect(Object.keys(reader.lines())).toHaveLength(1);
@@ -217,12 +248,12 @@ describe("the final response reader", () => {
 		read.mockResolvedValueOnce(transcript("Back."));
 		reader.observe([card("a", now - 500)]);
 		await settle();
-		expect(read).toHaveBeenLastCalledWith(expect.anything(), undefined);
+		expect(read).toHaveBeenLastCalledWith("qa-hub", target("a"), undefined, 0);
 	});
 
 	it("forgets an agent home stops listing, so its next turn never shows the old answer", async () => {
 		const read = vi.fn().mockResolvedValue(transcript("Old answer."));
-		const reader = createFinalResponseReader({ read, changed: () => {} });
+		const reader = createFinalResponseReader({ transcript: read, changed: () => {} });
 		const listed = card("a");
 		reader.observe([listed]);
 		await settle();
@@ -234,7 +265,7 @@ describe("the final response reader", () => {
 		let land: (answer: ConversationTranscriptAnswer) => void = () => {};
 		read.mockReturnValueOnce(new Promise((resolve) => { land = resolve; }));
 		reader.observe([card("a")]);
-		expect(read).toHaveBeenLastCalledWith(expect.anything(), undefined);
+		expect(read).toHaveBeenLastCalledWith("qa-hub", target("a"), undefined, 0);
 		expect(reader.lines()).toEqual({});
 		land(transcript("New answer.", 2));
 		await settle();
@@ -244,7 +275,7 @@ describe("the final response reader", () => {
 	it("asks once more after a read the row moved under, and again after a lost one", async () => {
 		let land: (answer: ConversationTranscriptAnswer) => void = () => {};
 		const read = vi.fn().mockReturnValueOnce(new Promise((resolve) => { land = resolve; }));
-		const reader = createFinalResponseReader({ read, changed: () => {} });
+		const reader = createFinalResponseReader({ transcript: read, changed: () => {} });
 		reader.observe([card("a")]);
 		reader.observe([card("a", now - 1_000)]);
 		reader.observe([card("a", now - 500)]);
@@ -253,10 +284,7 @@ describe("the final response reader", () => {
 		land(transcript("Earlier.", 1));
 		await settle();
 		expect(read).toHaveBeenCalledTimes(2);
-		expect(read).toHaveBeenLastCalledWith(
-			expect.objectContaining({ view: expect.objectContaining({ activityAt: now - 500 }) }),
-			cursor(1),
-		);
+		expect(read).toHaveBeenLastCalledWith("qa-hub", target("a"), cursor(1), 0);
 		expect(Object.values(reader.lines())).toEqual(["Latest."]);
 
 		read.mockRejectedValueOnce(new Error("conversation_no_answer"));
@@ -336,6 +364,75 @@ describe("the Recently finished section on home", () => {
 	});
 });
 
+describe("dismissing a result on home", () => {
+	beforeEach(() => vi.useFakeTimers({ now }));
+	afterEach(() => vi.useRealTimers());
+	const keyOf = (id: string) => JSON.stringify(["qa-hub", "this-laptop", "qa", id]);
+	function draw(ids: string[], dismissFinished?: (card: FinishedCard) => void) {
+		const open = vi.fn();
+		document.body.replaceChildren(
+			renderHomeScreen(
+				{
+					...model(ids.map((id) => session(id, "waiting"))),
+					finishedAnswers: Object.fromEntries(ids.map((id) => [keyOf(id), `${id} shipped.`])),
+				},
+				{
+					open,
+					dismissFinished,
+					selectDesktop: () => {},
+					pair: () => {},
+					settings: () => {},
+					refresh: () => {},
+					hold: () => {},
+				},
+			),
+		);
+		return { open };
+	}
+	const closeOf = (id: string) =>
+		document.querySelector<HTMLButtonElement>(`[data-finished="${id}"] .finished__dismiss`);
+
+	it("puts a named close button after the time, which leaves the card, then dismisses it", async () => {
+		const dismiss = vi.fn();
+		const { open } = draw(["a", "b"], dismiss);
+		const close = closeOf("a")!;
+		expect(close.getAttribute("aria-label")).toBe(t("home.finished.dismiss", { agent: "Agent a" }));
+		expect(close.type).toBe("button");
+		// Beside the card's open button, never inside it.
+		expect(close.closest(".finished__open")).toBeNull();
+		close.click();
+		const card = document.querySelector<HTMLElement>('[data-finished="a"]')!;
+		expect(card.hasAttribute("data-leaving")).toBe(true);
+		expect(dismiss).not.toHaveBeenCalled();
+		// A second press while it leaves does nothing more.
+		close.click();
+		await vi.advanceTimersByTimeAsync(60);
+		// Slid out: its height closes, with the gap to the card below.
+		expect(card.hasAttribute("data-collapsing")).toBe(true);
+		expect(card.style.height).toBe("0px");
+		await vi.advanceTimersByTimeAsync(60);
+		expect(dismiss).toHaveBeenCalledTimes(1);
+		expect(dismiss.mock.calls[0][0].key).toBe(keyOf("a"));
+		expect(open).not.toHaveBeenCalled();
+	});
+
+	it("takes the section with the last card", async () => {
+		const dismiss = vi.fn();
+		draw(["a"], dismiss);
+		closeOf("a")!.click();
+		await vi.advanceTimersByTimeAsync(60);
+		expect(document.querySelector(".finished")?.hasAttribute("data-collapsing")).toBe(true);
+		await vi.advanceTimersByTimeAsync(60);
+		expect(dismiss).toHaveBeenCalledTimes(1);
+	});
+
+	it("draws no close button where nothing dismisses", () => {
+		draw(["a"]);
+		expect(document.querySelector('[data-finished="a"]')).not.toBeNull();
+		expect(closeOf("a")).toBeNull();
+	});
+});
+
 describe("Recently finished in the app", () => {
 	const hub = { id: "qa-hub", box_label: "QA computer", endpoint: "qa", relay_offered: true };
 	function probe(sessions: HubProbeSession[]): HubProbe {
@@ -411,5 +508,54 @@ describe("Recently finished in the app", () => {
 		await vi.advanceTimersByTimeAsync(2_100);
 		expect(card()).toBeNull();
 		expect(root.querySelector('[data-session-id="done"]')).not.toBeNull();
+	});
+
+	it("leaves out a result once the person opened its agent here, until its next turn", async () => {
+		// A chat-owned agent opens on its chat at once, with no terminal to attach.
+		const chatAgent = (activityAt: number) =>
+			session("done", "waiting", { agent_chat: true, presentation: { activityAt } });
+		native.hubOpen.mockResolvedValue(probe([chatAgent(finishedAt)]));
+		dispose = startApp(root);
+		await settle();
+		root.querySelector<HTMLButtonElement>('[data-finished="done"] .finished__open')!.click();
+		await settle();
+		const back = root.querySelector<HTMLButtonElement>(`button[aria-label="${t("뒤로")}"]`);
+		expect(back).not.toBeNull();
+		// Seen while it is open: the list beside a wide window's chat drops it too.
+		expect(card()).toBeNull();
+		back!.click();
+		await settle();
+		expect(root.querySelector(`button[aria-label="${t("뒤로")}"]`)).toBeNull();
+		expect(card()).toBeNull();
+		expect(root.querySelector('[data-session-id="done"]')).not.toBeNull();
+
+		// Its next finished turn is a result again.
+		native.hubOpen.mockResolvedValue(probe([chatAgent(finishedAt + 30_000)]));
+		await vi.advanceTimersByTimeAsync(2_100);
+		await settle();
+		expect(card()).not.toBeNull();
+	});
+
+	it("keeps a dismissed result away across launches, until the agent's next turn", async () => {
+		dispose = startApp(root);
+		await settle();
+		root.querySelector<HTMLButtonElement>('[data-finished="done"] .finished__dismiss')!.click();
+		await vi.advanceTimersByTimeAsync(200);
+		expect(card()).toBeNull();
+		expect(root.querySelector(".finished")).toBeNull();
+		expect(root.querySelector('[data-session-id="done"]')).not.toBeNull();
+
+		dispose();
+		dispose = startApp(root);
+		await settle();
+		expect(root.querySelector('[data-session-id="done"]')).not.toBeNull();
+		expect(card()).toBeNull();
+
+		native.hubOpen.mockResolvedValue(
+			probe([session("done", "waiting", { presentation: { activityAt: finishedAt + 30_000 } })]),
+		);
+		await vi.advanceTimersByTimeAsync(2_100);
+		await settle();
+		expect(card()).not.toBeNull();
 	});
 });
