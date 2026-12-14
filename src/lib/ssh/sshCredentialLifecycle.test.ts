@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
 	sshCredentialClaimStage: vi.fn(),
 	sshSecretCopy: vi.fn(),
 	sshSecretSet: vi.fn(),
+	sshHostKeysForget: vi.fn(async () => 0),
 }));
 
 vi.mock("@/lib/ipc", async (importOriginal) => ({
@@ -21,6 +22,7 @@ vi.mock("@/lib/ipc", async (importOriginal) => ({
 	sshCredentialClaimStage: mocks.sshCredentialClaimStage,
 	sshSecretCopy: mocks.sshSecretCopy,
 	sshSecretSet: mocks.sshSecretSet,
+	sshHostKeysForget: mocks.sshHostKeysForget,
 }));
 
 vi.mock("@/lib/persistence/currentDurableProjectionRecovery", () => ({
@@ -39,6 +41,7 @@ import {
 	migrateLegacySshCredentials,
 	reconcileSshCredentialCleanup,
 	registerSshLoginHostDurably,
+	sshHostKeyPlaceChanged,
 	updateSshHostCredentialsDurably,
 } from "@/lib/ssh/sshCredentialLifecycle";
 import {
@@ -496,6 +499,70 @@ describe("SSH credential lifecycle", () => {
 		expect(mocks.sshCredentialClaimActivate).not.toHaveBeenCalled();
 		expect(mocks.sshSecretCopy).not.toHaveBeenCalled();
 		expect(mocks.sshSecretSet).not.toHaveBeenCalled();
+	});
+
+	it("takes back a key accepted in Dure before the Host moves, never for a rename", async () => {
+		const auto: SshHostConfig = { ...host, auth: "auto", secretId: undefined };
+		await installHost(auto);
+		const next = {
+			name: auto.name,
+			host: auto.host,
+			port: auto.port,
+			user: auto.user,
+			auth: "auto" as const,
+			keyPath: undefined,
+		};
+
+		const renamed = await updateSshHostCredentialsDurably({
+			expected: auto,
+			next: { ...next, name: "Renamed" },
+		});
+		expect(mocks.sshHostKeysForget).not.toHaveBeenCalled();
+
+		mocks.sshHostKeysForget.mockRejectedValueOnce(
+			new Error("Dure's SSH trust folder can't be locked"),
+		);
+		await expect(
+			updateSshHostCredentialsDurably({
+				expected: renamed,
+				next: { ...next, name: "Renamed", port: 2222 },
+			}),
+		).rejects.toThrow("can't be locked");
+		expect(useStore.getState().sshHosts).toEqual([renamed]);
+
+		const moved = await updateSshHostCredentialsDurably({
+			expected: renamed,
+			next: { ...next, name: "Renamed", port: 2222 },
+		});
+		expect(mocks.sshHostKeysForget).toHaveBeenLastCalledWith(auto.id);
+		expect(moved.port).toBe(2222);
+	});
+
+	it("names the places a Host's key is looked up under", () => {
+		const expected: SshHostConfig = { ...host, auth: "auto", secretId: undefined };
+		const next = { ...expected };
+		expect(sshHostKeyPlaceChanged({ expected, next })).toBe(false);
+		// The login user doesn't name the key.
+		expect(sshHostKeyPlaceChanged({ expected, next: { ...next, user: "other" } })).toBe(false);
+		expect(sshHostKeyPlaceChanged({ expected, next: { ...next, name: "Other" } })).toBe(false);
+		expect(
+			sshHostKeyPlaceChanged({ expected, next: { ...next, host: "REMOTE.example.test" } }),
+		).toBe(false);
+		for (const moved of [
+			{ host: "other.example.test" },
+			{ port: 2222 },
+			{ knownHostsName: "remote-alias" },
+			{ sshConfigAlias: "remote" },
+		]) {
+			expect(sshHostKeyPlaceChanged({ expected, next: { ...next, ...moved } })).toBe(true);
+		}
+		const aliased = { ...expected, sshConfigAlias: "remote" };
+		expect(
+			sshHostKeyPlaceChanged({
+				expected: aliased,
+				next: { ...aliased, followsSshConfig: true },
+			}),
+		).toBe(true);
 	});
 
 	it("copies a blank-password edit into a fresh owned credential", async () => {

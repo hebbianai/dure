@@ -47,6 +47,7 @@ import {
 	type SshHostRemovalPlan,
 } from "@/lib/agents/sshHostRemovalPlan";
 import { t } from "@/lib/i18n";
+import { sshHostKeysForget } from "@/lib/ipc";
 import {
 	normalizePersistedState,
 	type PersistedAppState,
@@ -843,6 +844,9 @@ export async function executeSshHostRemoval(
 			),
 		"durable SSH Host removal scope changed",
 	);
+	// Its key accepted in Dure goes first: a key that stayed would be trusted
+	// for a Host the list no longer shows. If it can't go, nothing else does.
+	await sshHostKeysForget(plan.hostId);
 	const authority = useStore.getState();
 	const stopped = await executeAgentRemovalDispatches(dispatches);
 	const targets = await durableAgentTargets(stopped, authority);

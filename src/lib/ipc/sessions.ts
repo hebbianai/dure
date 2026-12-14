@@ -865,6 +865,34 @@ export const sshHostKeyGiven = (
 ) =>
 	invoke<SshGivenKeyCheck>("ssh_host_key_given", { question, fingerprint });
 
+/** A key Dure's own known_hosts trusts for one Host. */
+export interface SshAcceptedKey {
+	/** The known_hosts name it is filed under. */
+	name: string;
+	keyType: string;
+	fingerprint: string;
+	/** How it was accepted: `fingerprint` is one given on the command line. */
+	via: string;
+	/** When, as `YYYY-MM-DDTHH:MM:SSZ`. */
+	at: string;
+	hostId: string;
+	/** Backend profiles holding their own copy, which taking it back leaves. */
+	pinnedByProfiles: string[];
+}
+
+/** Every key accepted in Dure. */
+export const sshDureAcceptedKeys = () =>
+	invoke<SshAcceptedKey[]>("ssh_dure_accepted_keys");
+
+/** Stops trusting one key accepted in Dure for a Host. */
+export const sshHostKeyWithdraw = (hostId: string, fingerprint: string) =>
+	invoke<number>("ssh_host_key_withdraw", { hostId, fingerprint });
+
+/** Takes back every key accepted in Dure for a Host that is being removed or
+ *  dialled at another address. */
+export const sshHostKeysForget = (hostId: string) =>
+	invoke<number>("ssh_host_keys_forget", { hostId });
+
 /** 로컬 계정의 자격증명 파일만 원격 계정 디렉터리로 복사한다. 복사된 파일명을 반환. */
 export const sshCopyAccount = async (
 	opts: SshConnectOpts,

@@ -3,7 +3,7 @@ import { sameSshHostOperationalIdentity } from "@/lib/agents/resourceOperational
 import type { RemoteShellHostDraft } from "@/lib/hmux/remote/remoteHmuxShellRegistration";
 import { matchingRemoteHmuxHosts } from "@/lib/hmux/remote/remoteHmuxShellRequest";
 import { t } from "@/lib/i18n";
-import { sshSecretCopy, sshSecretSet } from "@/lib/ipc";
+import { sshHostKeysForget, sshSecretCopy, sshSecretSet } from "@/lib/ipc";
 import { recoverCurrentDurableStoreProjection } from "@/lib/persistence/currentDurableProjectionRecovery";
 import {
 	normalizePersistedState,
@@ -12,6 +12,7 @@ import {
 import { resolveSshConfigAlias } from "@/lib/ssh/sshConfigAliasRoute";
 import {
 	findRegisteredHost,
+	sameSshHostAddress,
 	sameSshHostPlace,
 	sshConfigHostId,
 	sshConfigRoute,
@@ -82,6 +83,21 @@ function changedOperationalFields(update: SshHostCredentialUpdate): boolean {
 		(next.auth === "password" &&
 			Boolean(sshHostSecretId(expected)) &&
 			!sshHostCredentialClaim(expected))
+	);
+}
+
+/** Whether `next` may look its server's key up under another known_hosts
+ *  name: another address, port, alias or saved name. The login user doesn't
+ *  name the key. */
+export function sshHostKeyPlaceChanged({
+	expected,
+	next,
+}: Pick<SshHostCredentialUpdate, "expected" | "next">): boolean {
+	return (
+		!sameSshHostAddress(expected, { ...next, user: expected.user }) ||
+		expected.knownHostsName !== next.knownHostsName ||
+		expected.sshConfigAlias !== next.sshConfigAlias ||
+		expected.followsSshConfig !== next.followsSshConfig
 	);
 }
 
@@ -379,6 +395,11 @@ export function updateSshHostCredentialsDurably(
 ): Promise<SshHostConfig> {
 	return withSshCredentialLifecycle(async () => {
 		await requireFollowedAddress(update);
+		// A key accepted in Dure belongs to the place it was accepted at. It
+		// goes first; if it can't, the Host stays as it was.
+		if (sshHostKeyPlaceChanged(update)) {
+			await sshHostKeysForget(update.expected.id);
+		}
 		const operationalChange = changedOperationalFields(update);
 		const predecessor = sshHostCredentialClaim(update.expected);
 		const registrationGeneration = operationalChange

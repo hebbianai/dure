@@ -9,6 +9,7 @@ import { PaneCommandError } from "@/lib/workspace/pane/paneCommandError";
 import type { Agent, SshHostConfig } from "@/types";
 
 const mocks = vi.hoisted(() => ({
+	sshHostKeysForget: vi.fn(async () => 0),
 	captureGitCheckoutInstance: vi.fn(),
 	locateGitCheckoutPaths: vi.fn(),
 	createRuntimeClient: vi.fn(),
@@ -116,6 +117,7 @@ vi.mock("@/lib/ipc/sessions", async (importOriginal) => ({
 	...(await importOriginal<typeof import("@/lib/ipc/sessions")>()),
 	prepareTrustedSshTarget: mocks.prepareTrustedSsh,
 	sshExecOnce: mocks.sshExecOnce,
+	sshHostKeysForget: mocks.sshHostKeysForget,
 }));
 
 import {
@@ -3080,6 +3082,36 @@ describe("resource lifecycle for managed Hmux agents", () => {
 				sshHosts: [expect.objectContaining({ hostId: host.id })],
 			}),
 		);
+	});
+
+	it("takes back the Host's key accepted in Dure first, and keeps the Host when it can't", async () => {
+		const host: SshHostConfig = {
+			id: "remote-1",
+			name: "Remote",
+			host: "backend.example.test",
+			port: 22,
+			user: "dure",
+			auth: "auto",
+		};
+		useStore.setState({ agents: [], projects: [], sshHosts: [host] });
+
+		await executeSshHostRemoval(planSshHostRemoval(host.id));
+
+		expect(mocks.sshHostKeysForget).toHaveBeenCalledWith(host.id);
+		expect(mocks.sshHostKeysForget.mock.invocationCallOrder[0]).toBeLessThan(
+			mocks.durableRemove.mock.invocationCallOrder[0],
+		);
+
+		useStore.setState({ agents: [], projects: [], sshHosts: [host] });
+		mocks.durableRemove.mockClear();
+		mocks.sshHostKeysForget.mockRejectedValueOnce(
+			new Error("Dure's SSH trust folder can't be locked"),
+		);
+		await expect(
+			executeSshHostRemoval(planSshHostRemoval(host.id)),
+		).rejects.toThrow("can't be locked");
+		expect(mocks.durableRemove).not.toHaveBeenCalled();
+		expect(useStore.getState().sshHosts).toEqual([host]);
 	});
 
 	it("keeps a project when standalone termination is superseded", async () => {

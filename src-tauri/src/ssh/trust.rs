@@ -399,7 +399,7 @@ impl Local {
             given,
             Via::Fingerprint,
             &at,
-            question.host_id.as_deref(),
+            question.host_id.as_deref().unwrap_or_default(),
         ) {
             Ok(line) => line,
             Err(failure) => {

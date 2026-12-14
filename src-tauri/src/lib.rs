@@ -2174,6 +2174,7 @@ pub fn run() {
         .setup(move |app| {
             // Tauri has built the configured windows by now.
             full_window::main_opened(app.handle());
+            ssh::accepted::tell_windows_of_changes(app.handle());
             #[cfg(target_os = "macos")]
             {
                 macos_notification_center::register_app_handle(app.handle());
@@ -2335,6 +2336,9 @@ pub fn run() {
             ssh::trust::ssh_host_trusted_keys,
             ssh::trust::ssh_host_key_check,
             ssh::trust::ssh_host_key_given,
+            ssh::accepted::listing::ssh_dure_accepted_keys,
+            ssh::accepted::listing::ssh_host_key_withdraw,
+            ssh::accepted::listing::ssh_host_keys_forget,
             git_status,
             git_availability::git_availability,
             git_repository::local_repository_status,

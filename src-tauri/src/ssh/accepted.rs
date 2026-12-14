@@ -38,6 +38,9 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex, PoisonError};
 
+pub(crate) mod listing;
+pub(crate) use listing::tell_windows_of_changes;
+
 const RECORD_VERSION: u32 = 1;
 /// Fingerprints kept per list for one name. One more can't be kept, and so is
 /// never printed.
@@ -386,12 +389,15 @@ impl Locked<'_> {
         bytes.extend_from_slice(line.text.as_bytes());
         bytes.push(b'\n');
         replace(&self.keys.dir, &path, &bytes)?;
+        listing::changed();
         Ok(before)
     }
 
     /// Puts back what Dure's known_hosts held before [`Self::add_line`].
     pub(super) fn restore(&self, before: &[u8]) -> Result<(), String> {
-        replace(&self.keys.dir, &self.keys.known_hosts(), before)
+        replace(&self.keys.dir, &self.keys.known_hosts(), before)?;
+        listing::changed();
+        Ok(())
     }
 
     /// Takes every line filed under exactly `name` out of Dure's known_hosts:
@@ -411,6 +417,7 @@ impl Locked<'_> {
         }
         let kept = kept.iter().map(|line| format!("{line}\n")).collect::<String>();
         replace(&self.keys.dir, &path, kept.as_bytes())?;
+        listing::changed();
         Ok(true)
     }
 }
@@ -584,8 +591,8 @@ impl AcceptedLine {
     /// The line that trusts the key `key_type`/`blob` under `name`, which must
     /// have the fingerprint `fingerprint` once written. Refused where a part
     /// could say more than that: a name with a pattern, a comma, a marker or a
-    /// space, a key type Dure's SSH clients can't verify, or a key that isn't
-    /// the one given.
+    /// space, a key type Dure's SSH clients can't verify, a key that isn't
+    /// the one given, or no registered Host's ID to file it for.
     pub(super) fn new(
         name: &str,
         key_type: &str,
@@ -593,9 +600,14 @@ impl AcceptedLine {
         fingerprint: &str,
         via: Via,
         at: &str,
-        host_id: Option<&str>,
+        host_id: &str,
     ) -> Result<Self, String> {
         writable_name(name)?;
+        // A key belongs to the Host it was accepted for, whose row shows it
+        // and whose removal takes it out.
+        if !valid_host_id(host_id) {
+            return Err("a key is accepted only for an SSH Host Dure has registered".to_string());
+        }
         if !KEY_TYPES.contains(&key_type) {
             return Err(format!("Dure can't verify a {key_type} host key"));
         }
@@ -616,14 +628,11 @@ impl AcceptedLine {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '-' | '.'))
             .then_some(at)
             .ok_or_else(|| "the time can't be written".to_string())?;
-        let mut text = format!(
-            "{name} {key_type} {} accepted-in-dure via={} at={at}",
+        let text = format!(
+            "{name} {key_type} {} accepted-in-dure via={} at={at} host={host_id}",
             engine.encode(&wire),
             via.word()
         );
-        if let Some(host_id) = host_id.filter(|id| valid_host_id(id)) {
-            text.push_str(&format!(" host={host_id}"));
-        }
         Ok(Self { text })
     }
 }
@@ -754,7 +763,8 @@ mod tests {
     use base64::Engine as _;
     use sha2::Digest as _;
 
-    fn key(body: &[u8]) -> (String, String) {
+    /// A host key's known_hosts blob and fingerprint.
+    pub(super) fn key(body: &[u8]) -> (String, String) {
         let mut wire = 11_u32.to_be_bytes().to_vec();
         wire.extend_from_slice(b"ssh-ed25519");
         wire.extend_from_slice(body);
@@ -803,7 +813,7 @@ mod tests {
             &fingerprint,
             Via::Fingerprint,
             "2026-12-14T10:00:00Z",
-            Some("host-1"),
+            "host-1",
         )
         .unwrap();
         assert_eq!(
@@ -815,7 +825,7 @@ mod tests {
         );
         let (_, other) = key(b"other");
         let refused = |name: &str, key_type: &str, blob: &str, fingerprint: &str| {
-            AcceptedLine::new(name, key_type, blob, fingerprint, Via::Fingerprint, "t", None)
+            AcceptedLine::new(name, key_type, blob, fingerprint, Via::Fingerprint, "t", "host-1")
                 .is_err()
         };
         assert!(refused("db,evil", "ssh-ed25519", &blob, &fingerprint));
@@ -823,11 +833,15 @@ mod tests {
         assert!(refused("db", "ssh-rsa", &blob, &fingerprint));
         assert!(refused("db", "ssh-ed25519", &blob, &other));
         assert!(refused("db", "ssh-ed25519", "not base64!", &fingerprint));
-        // A host ID that isn't one is left out, never written as given.
-        let line =
-            AcceptedLine::new("db", "ssh-ed25519", &blob, &fingerprint, Via::Fingerprint, "t", Some("a b"))
-                .unwrap();
-        assert!(!line.text.contains("host="), "{}", line.text);
+        // A key belongs to a registered Host: none, or an ID that isn't one,
+        // is refused rather than written.
+        for host_id in ["", "a b", "host=2"] {
+            assert!(
+                AcceptedLine::new("db", "ssh-ed25519", &blob, &fingerprint, Via::Fingerprint, "t", host_id)
+                    .is_err(),
+                "{host_id:?}"
+            );
+        }
     }
 
     #[test]
@@ -1013,7 +1027,7 @@ mod tests {
         let locked = keys.lock().unwrap();
         for (name, body) in [("db", &b"one"[..]), ("db.example", b"two"), ("db", b"three")] {
             let (blob, fingerprint) = key(body);
-            let line = AcceptedLine::new(name, "ssh-ed25519", &blob, &fingerprint, Via::Fingerprint, "t", None)
+            let line = AcceptedLine::new(name, "ssh-ed25519", &blob, &fingerprint, Via::Fingerprint, "t", "host-1")
                 .unwrap();
             locked.add_line(&line).unwrap();
         }
@@ -1040,7 +1054,7 @@ mod tests {
                         &fingerprint,
                         Via::Fingerprint,
                         "t",
-                        None,
+                        "host-1",
                     )
                     .unwrap();
                     keys.lock().unwrap().add_line(&line).unwrap();
@@ -1067,7 +1081,7 @@ mod tests {
         let (first, first_fingerprint) = key(b"first");
         let (second, second_fingerprint) = key(b"second");
         let line = |blob: &str, fingerprint: &str| {
-            AcceptedLine::new("db", "ssh-ed25519", blob, fingerprint, Via::Fingerprint, "t", None)
+            AcceptedLine::new("db", "ssh-ed25519", blob, fingerprint, Via::Fingerprint, "t", "host-1")
                 .unwrap()
         };
         keys.lock().unwrap().add_line(&line(&first, &first_fingerprint)).unwrap();
