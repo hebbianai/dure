@@ -29,12 +29,12 @@ for (const [name, executable] of Object.entries({ runtime, cli, openclaude })) {
 const quote = (value) => `'${value.replaceAll("'", "'\\''")}'`;
 const writeEvidence = () => fs.writeFileSync(evidencePath, JSON.stringify(evidence, null, 2), { mode: 0o600 });
 
-// Materialize the channel files exactly as src-tauri/src/managed_hooks/openclaude.rs
-// publishes them: reporter, shared report helper, settings and launcher.
+// Materialize the channel files exactly as crates/dure-app/src/managed_provider_hooks.rs
+// renders them: reporter, shared report helper, settings and launcher.
 const hook = path.join(control, "managed-openclaude-hook.mjs");
-fs.writeFileSync(hook, fs.readFileSync(path.join(repository, "src-tauri/resources/managed-openclaude-hook.mjs"), "utf8")
+fs.writeFileSync(hook, fs.readFileSync(path.join(repository, "crates/dure-app/resources/managed-openclaude-hook.mjs"), "utf8")
   .replace('"__DURE_HMUX_RUNTIME_EXECUTABLE__"', JSON.stringify(runtime)), { mode: 0o600 });
-fs.copyFileSync(path.join(repository, "src-tauri/resources/managed-hook-report.mjs"), path.join(control, "managed-hook-report.mjs"));
+fs.copyFileSync(path.join(repository, "crates/dure-app/resources/managed-hook-report.mjs"), path.join(control, "managed-hook-report.mjs"));
 const settings = path.join(control, "managed-openclaude-settings.json");
 fs.writeFileSync(settings, JSON.stringify({ hooks: Object.fromEntries(["SessionStart", "UserPromptSubmit", "PostToolUse",
   "PostToolUseFailure", "PermissionRequest", "Stop", "StopFailure", "SessionEnd"].map((event) => [event, [{

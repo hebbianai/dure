@@ -3293,8 +3293,8 @@ function cmdHooks(sub, opts) {
 // 함께 실어 UI 버튼이 그대로 실행할 수 있게 한다(단일 출처: CLI).
 
 /**
- * Native terminal launches of Claude and Codex need the managed integration
- * document (provider-runtime-integration.mjs). The control plane runs the same
+ * Native terminal launches need the managed integration document
+ * (provider-runtime-integration.mjs); doctor checks Claude's and Codex's. The control plane runs the same
  * check its preflight runs; null state means its control plane cannot run it.
  */
 async function terminalLaunchIntegrationDependency() {
@@ -3325,7 +3325,7 @@ async function terminalLaunchIntegrationDependency() {
     guidance:
       state === "unknown"
         ? "This CLI's control plane could not run the check."
-        : "Terminal-session Runs need it; chat Runs (dure run --runtime chat) do not. The backend publishes Claude's and Codex's when it starts; for other providers, open the Dure app on this host once.",
+        : "Terminal-session Runs need it; chat Runs (dure run --runtime chat) do not. The Dure app publishes it, and so does the backend when it starts on a host without the app.",
     details: (report?.providers ?? []).map((provider) => ({
       provider: provider.providerId,
       status: provider.status,

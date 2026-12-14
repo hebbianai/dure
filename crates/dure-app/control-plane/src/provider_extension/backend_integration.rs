@@ -1,6 +1,6 @@
 //! The managed terminal integrations on a host without a Dure app (#1804).
 //! A Dure app publishes the managed integrations of every provider it runs; a
-//! backend on a host where none did publishes Claude's and Codex's itself,
+//! backend on a host where none did publishes the same providers' itself,
 //! when it starts. An app's publication always wins: the backend writes only
 //! its own files, and creates the integration document only where there is
 //! none. Each start rewrites the backend's files, so after an update they
@@ -16,10 +16,11 @@ use std::{
 };
 
 use dure_app::{
-    PROVIDER_RUNTIME_INTEGRATIONS_FILE_V1, PROVIDER_RUNTIME_INTEGRATIONS_SCHEMA_VERSION_V1,
-    ProviderIdV1, ProviderRuntimeIntegrationV1, ProviderRuntimeIntegrationsV1,
-    claude_managed_hook_settings_v1, claude_native_hook_shim_v1, codex_native_launcher_v1,
-    codex_notify_chain_v1, codex_user_notify_wrapper_v1, effective_codex_config_root_v1,
+    MANAGED_HOOK_PROVIDERS_V1, PROVIDER_RUNTIME_INTEGRATIONS_FILE_V1,
+    PROVIDER_RUNTIME_INTEGRATIONS_SCHEMA_VERSION_V1, ProviderIdV1, ProviderRuntimeIntegrationV1,
+    ProviderRuntimeIntegrationsV1, claude_managed_hook_settings_v1, claude_native_hook_shim_v1,
+    codex_native_launcher_v1, codex_notify_chain_v1, codex_user_notify_wrapper_v1,
+    effective_codex_config_root_v1, managed_hook_integration_v1,
 };
 
 use super::{
@@ -32,13 +33,18 @@ const CLAUDE_SETTINGS_FILE: &str = "managed-claude-backend-settings.json";
 const CLAUDE_HOOK_FILE: &str = "managed-claude-backend-hook.sh";
 const CODEX_LAUNCHER_FILE: &str = "managed-codex-backend-launch.sh";
 const CODEX_USER_NOTIFY_PREFIX: &str = "managed-codex-backend-user-notify-";
+/// Where the backend writes the integrations whose hooks are scripts. They
+/// import their siblings by the app's file names, so the backend's set has a
+/// directory of its own, where an app's files never are.
+const HOOKS_DIRECTORY: &str = "backend";
 
 /// What a backend's start did about the managed terminal integrations.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum BackendIntegration {
-    /// The integration document lists the backend's own Claude hook, and its
-    /// Codex launcher unless Codex's config could not be read; both name this
-    /// backend's executables.
+    /// The integration document lists the backend's own Claude hook, and
+    /// the launchers of the other providers the app publishes, all naming
+    /// this backend's executables. A provider whose files could not be
+    /// written, or Codex when its config could not be read, is left out.
     Published,
     /// A Dure app published the document; the backend left it as it is.
     AppPublished,
@@ -135,6 +141,7 @@ pub(super) fn publish_at(
         }
         Err(error) => eprintln!("left Codex out of the backend's managed integrations: {error}"),
     }
+    publish_hooks(control_dir, hmux_runtime, &mut integrations);
     let document = ProviderRuntimeIntegrationsV1 {
         schema_version: PROVIDER_RUNTIME_INTEGRATIONS_SCHEMA_VERSION_V1,
         channel: channel.clone(),
@@ -184,6 +191,59 @@ fn publish_codex(
     private_record::replace_bytes(&launcher, &contents, 0o700)
         .map_err(|error| error.to_string())?;
     utf8(&launcher).map_err(|error| error.to_string())
+}
+
+/// Write the integrations of the providers whose hooks are scripts into the
+/// backend's hooks directory, and list each one written. One that cannot be
+/// written is left out; the others still stand.
+fn publish_hooks(
+    control_dir: &Path,
+    hmux_runtime: &Path,
+    integrations: &mut BTreeMap<ProviderIdV1, ProviderRuntimeIntegrationV1>,
+) {
+    let directory = control_dir.join(HOOKS_DIRECTORY);
+    let created = match fs::DirBuilder::new().mode(0o700).create(&directory) {
+        Err(error) if error.kind() != std::io::ErrorKind::AlreadyExists => Err(error.to_string()),
+        _ => require_owner_directory(&directory).map_err(|_| {
+            format!(
+                "{} must be a directory only this user can open",
+                directory.display()
+            )
+        }),
+    };
+    if let Err(error) = created {
+        eprintln!(
+            "left the providers whose hooks are scripts out of the backend's managed integrations: {error}"
+        );
+        return;
+    }
+    for provider in MANAGED_HOOK_PROVIDERS_V1 {
+        let written = managed_hook_integration_v1(provider, &directory, hmux_runtime)
+            .map_err(|error| error.to_string())
+            .and_then(|rendered| {
+                let rendered = rendered.ok_or("it has no managed integration")?;
+                for file in &rendered.files {
+                    private_record::replace_bytes(
+                        &directory.join(file.name),
+                        &file.contents,
+                        file.mode,
+                    )
+                    .map_err(|error| error.to_string())?;
+                }
+                Ok(rendered.integration)
+            });
+        match written {
+            Ok(integration) => {
+                integrations.insert(
+                    ProviderIdV1::new(provider).expect("static provider ID is valid"),
+                    integration,
+                );
+            }
+            Err(error) => {
+                eprintln!("left {provider} out of the backend's managed integrations: {error}");
+            }
+        }
+    }
 }
 
 fn utf8(path: &Path) -> Result<String, ControlPlaneError> {

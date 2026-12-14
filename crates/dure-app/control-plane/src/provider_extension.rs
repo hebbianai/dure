@@ -597,6 +597,12 @@ fn test_integration_source() -> Arc<dyn ProviderRuntimeIntegrationSource> {
                 },
             ),
             (
+                ProviderIdV1::new("qwen-code").unwrap(),
+                ProviderRuntimeIntegrationV1::CommandWrapper {
+                    path: "/fixture/managed-qwen-launch.sh".into(),
+                },
+            ),
+            (
                 ProviderIdV1::new("openclaude").unwrap(),
                 ProviderRuntimeIntegrationV1::CommandWrapper {
                     path: "/fixture/managed-openclaude-launch.sh".into(),

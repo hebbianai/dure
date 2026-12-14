@@ -6,7 +6,7 @@ import http from "node:http";
 import path from "node:path";
 import { promisify } from "node:util";
 import { cargoArtifact, run } from "./managed-provider-fixture.mjs";
-import { prepareGeminiExtension } from "../../src-tauri/resources/managed-gemini-extension.mjs";
+import { prepareGeminiExtension } from "../../crates/dure-app/resources/managed-gemini-extension.mjs";
 
 const execute = promisify(execFile);
 const repository = fs.realpathSync(new URL("../..", import.meta.url));
@@ -155,9 +155,9 @@ try {
   const plans = JSON.parse(fs.readFileSync(plansPath, "utf8"));
   const control = path.join(root, "control");
   fs.mkdirSync(control, { mode: 0o700 });
-  fs.copyFileSync(path.join(repository, "src-tauri/resources/managed-hook-report.mjs"), path.join(control, "managed-hook-report.mjs"));
+  fs.copyFileSync(path.join(repository, "crates/dure-app/resources/managed-hook-report.mjs"), path.join(control, "managed-hook-report.mjs"));
   const hookPath = path.join(control, "managed-gemini-hook.mjs");
-  fs.writeFileSync(hookPath, fs.readFileSync(path.join(repository, "src-tauri/resources/managed-gemini-hook.mjs"), "utf8")
+  fs.writeFileSync(hookPath, fs.readFileSync(path.join(repository, "crates/dure-app/resources/managed-gemini-hook.mjs"), "utf8")
     .replace('"__DURE_HMUX_RUNTIME_EXECUTABLE__"', JSON.stringify(runtime)), { mode: 0o600 });
   const originalSettings = fs.readFileSync(path.join(profile, "settings.json"), "utf8");
   environment.DURE_GEMINI_HOOK_PATH = prepareGeminiExtension(control, environment);

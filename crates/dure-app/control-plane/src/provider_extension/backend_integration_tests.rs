@@ -2,6 +2,7 @@ use super::backend_integration::publish_at;
 use super::*;
 use crate::ControlPlaneError;
 use crate::fixture_executable::write_fixture_executable;
+use dure_app::{MANAGED_HOOK_PROVIDERS_V1, managed_hook_integration_v1};
 use std::os::unix::fs::PermissionsExt;
 use std::process::Command;
 
@@ -121,8 +122,8 @@ fn a_host_without_an_app_gets_claudes_integration_from_its_backend() {
         publish(&source, &control_plane, &hmux_runtime).unwrap(),
         Published
     );
-    // A native Claude or Codex launch finds it now; other providers still
-    // need an app.
+    // A native launch of any provider the app publishes finds its
+    // integration now.
     let ProviderRuntimeIntegrationV1::SettingsFile { path } = source.inspect(&claude()).unwrap()
     else {
         panic!("Claude's integration is a settings file");
@@ -139,10 +140,25 @@ fn a_host_without_an_app_gets_claudes_integration_from_its_backend() {
         dure_app::codex_native_launcher_v1(&control_plane, &hmux_runtime, None).unwrap()
     );
     assert_eq!(mode(&launcher), 0o700);
-    assert_eq!(
-        source.inspect(&ProviderIdV1::new("pi").unwrap()),
-        Err(Requirement::Provider)
-    );
+    // The providers whose hooks are scripts get the files the app writes, in
+    // a directory of the backend's own, naming this backend's broker.
+    let hooks = home.join("backend");
+    assert_eq!(mode(&hooks), 0o700);
+    for provider in MANAGED_HOOK_PROVIDERS_V1 {
+        let rendered = managed_hook_integration_v1(provider, &hooks, &hmux_runtime)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            source.inspect(&ProviderIdV1::new(provider).unwrap()),
+            Ok(rendered.integration),
+            "{provider}"
+        );
+        for file in rendered.files {
+            let path = hooks.join(file.name);
+            assert_eq!(fs::read(&path).unwrap(), file.contents, "{}", file.name);
+            assert_eq!(mode(&path), file.mode, "{}", file.name);
+        }
+    }
     // The hook hands each event to this backend's companion and broker.
     assert_eq!(
         run_hook(&home),
@@ -284,7 +300,7 @@ fn a_codex_config_the_backend_cannot_read_leaves_codex_out_and_claude_in() {
 }
 
 #[test]
-fn an_earlier_backends_claude_only_document_gains_codex() {
+fn an_earlier_backends_claude_only_document_gains_the_other_providers() {
     let root = tempfile::tempdir().unwrap();
     let home = owner_directory(&root.path().join("home"));
     let source = ChannelProviderRuntimeIntegrationSource::at("stable", home.clone());
@@ -294,7 +310,9 @@ fn an_earlier_backends_claude_only_document_gains_codex() {
     let path = home.join(PROVIDER_RUNTIME_INTEGRATIONS_FILE_V1);
     let mut document: ProviderRuntimeIntegrationsV1 =
         serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    document.integrations.remove(&codex());
+    document
+        .integrations
+        .retain(|provider, _| *provider == claude());
     fs::write(&path, serde_json::to_vec(&document).unwrap()).unwrap();
     assert_eq!(source.inspect(&codex()), Err(Requirement::Provider));
 
@@ -306,6 +324,40 @@ fn an_earlier_backends_claude_only_document_gains_codex() {
         codex_launcher(&source),
         home.join("managed-codex-backend-launch.sh")
     );
+    for provider in MANAGED_HOOK_PROVIDERS_V1 {
+        assert!(
+            source
+                .inspect(&ProviderIdV1::new(provider).unwrap())
+                .is_ok(),
+            "{provider}"
+        );
+    }
+}
+
+#[test]
+fn a_hooks_directory_others_can_open_leaves_its_providers_out_and_claude_and_codex_in() {
+    let root = tempfile::tempdir().unwrap();
+    let home = owner_directory(&root.path().join("home"));
+    let hooks = home.join("backend");
+    fs::create_dir(&hooks).unwrap();
+    fs::set_permissions(&hooks, fs::Permissions::from_mode(0o755)).unwrap();
+    let source = ChannelProviderRuntimeIntegrationSource::at("stable", home.clone());
+    let (control_plane, hmux_runtime) = installation(root.path(), "1.0.0");
+
+    assert_eq!(
+        publish(&source, &control_plane, &hmux_runtime).unwrap(),
+        Published
+    );
+    assert!(source.inspect(&claude()).is_ok());
+    assert!(source.inspect(&codex()).is_ok());
+    for provider in MANAGED_HOOK_PROVIDERS_V1 {
+        assert_eq!(
+            source.inspect(&ProviderIdV1::new(provider).unwrap()),
+            Err(Requirement::Provider),
+            "{provider}"
+        );
+    }
+    assert_eq!(fs::read_dir(&hooks).unwrap().count(), 0);
 }
 
 #[test]

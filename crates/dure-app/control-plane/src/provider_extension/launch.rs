@@ -245,16 +245,16 @@ impl AgentProviderImplementation for BundledAgentProvider {
 }
 
 impl NativeAgentProviders {
-    /// The channel integration a native launch carries. Pi and Gemini need
-    /// theirs; OpenClaude's, OpenCode's and Kilo Code's only report activity,
-    /// so their launches proceed without one that is missing or no longer
-    /// matches its publication.
+    /// The channel integration a native launch carries. Pi, Gemini and Qwen
+    /// Code need theirs, as in the app; OpenClaude's, OpenCode's and Kilo
+    /// Code's only report activity, so their launches proceed without one
+    /// that is missing or no longer matches its publication.
     fn native_integration(
         &self,
         provider_id: &ProviderIdV1,
     ) -> Result<Option<ProviderRuntimeIntegrationV1>, ExtensionFailureCodeV1> {
         match provider_id.as_str() {
-            "pi" | "gemini" => self.integrations.integration(provider_id).map(Some),
+            "pi" | "gemini" | "qwen-code" => self.integrations.integration(provider_id).map(Some),
             "openclaude" | "opencode" | "kilocode" => {
                 Ok(self.integrations.integration(provider_id).ok())
             }

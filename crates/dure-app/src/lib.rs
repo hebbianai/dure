@@ -31,6 +31,7 @@ mod contract;
 mod domain_store;
 mod issue_tracker;
 mod issue_tracker_v2;
+mod managed_provider_hooks;
 mod plugin_apply_compensation;
 mod plugin_apply_execution;
 mod plugin_apply_journal;
@@ -195,6 +196,10 @@ pub use issue_tracker_v2::{
     IssueTrackerQueryV2, IssueTrackerScopeIdV2, IssueTrackerSourceV2, IssueTrackerTaskDetailV2,
     IssueTrackerTaskDisplayKeyV2, IssueTrackerTaskIdV2, IssueTrackerTaskRefV2,
     IssueTrackerTaskSummaryV2,
+};
+pub use managed_provider_hooks::{
+    MANAGED_HOOK_PROVIDERS_V1, ManagedHookFileV1, ManagedHookIntegrationV1,
+    managed_hook_integration_v1,
 };
 pub use plugin_apply_compensation::{
     PluginApplyCompensationLinkV2, PluginApplyCompensationPlanErrorV2,
