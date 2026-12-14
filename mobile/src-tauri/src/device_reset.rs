@@ -91,7 +91,9 @@ pub fn reset(roots: &[PathBuf]) -> Result<(), DeviceResetError> {
         .iter()
         .map(|root| reset_root(root))
         .fold(Ok(()), Result::and)
-        .and(forget_credentials());
+        // Only once the folders that named them are gone: a half-reset
+        // device keeps its credentials with them.
+        .and_then(|()| forget_credentials());
     CONFIG_GENERATION.fetch_add(1, Ordering::AcqRel);
     result
 }

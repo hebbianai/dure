@@ -2,12 +2,14 @@
 //! knows it by ([`crate::hub_store`]) and the SSH private keys it signs in
 //! with ([`crate::identity_store`]).
 //!
-//! On iOS they are Keychain items (generic passwords) that stay on this
-//! device: `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`, never
-//! synchronized, so no backup or new device carries them. Computer tokens are
-//! in the App Group's access group, because the notification service
-//! extension asks the computer about an alert with one
-//! ([`crate::alert_content`]); SSH keys stay in the app's own group.
+//! On iOS they are Keychain items (generic passwords) kept to this device:
+//! `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`, never synchronized, so
+//! a backup cannot carry them to another device. Computer tokens are in the
+//! App Group's access group, because the notification service extension asks
+//! the computer about an alert with one ([`crate::alert_content`]); SSH keys
+//! stay in the app's own group. A fresh install clears what an earlier
+//! install of the app left in the Keychain ([`forget_all`]), since the
+//! Keychain outlives deleting the app.
 //!
 //! Elsewhere there is no credential store here yet: the files in the
 //! configuration folder hold them, kept out of device backups
@@ -30,7 +32,11 @@ pub enum CredentialKind {
 
 #[derive(Debug, Eq, PartialEq)]
 pub enum CredentialError {
-    /// The platform refused, with its status code.
+    /// The phone is locked and has not been unlocked since it started: the
+    /// store holds the credential but cannot give it yet.
+    Locked,
+    /// The platform refused, with its status code: the store is not usable
+    /// here, and the files hold the credentials instead.
     Refused(i32),
     /// The store gave back something other than the bytes it was given.
     NotReadBack,
@@ -39,6 +45,9 @@ pub enum CredentialError {
 impl fmt::Display for CredentialError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Locked => {
+                formatter.write_str("the keychain is locked until the phone is unlocked")
+            }
             Self::Refused(status) => write!(formatter, "the keychain refused ({status})"),
             Self::NotReadBack => {
                 formatter.write_str("the keychain did not give the credential back")
@@ -72,14 +81,24 @@ pub fn keep(
     }
 }
 
-/// Remove every credential of every kind: the phone forgets.
+/// Remove every credential of every kind: the phone forgets, or a fresh
+/// install clears what an earlier one left. Each is tried; the first failure
+/// is returned.
 pub fn forget_all(store: &dyn CredentialStore) -> Result<(), CredentialError> {
+    let mut outcome = Ok(());
     for kind in [CredentialKind::ComputerToken, CredentialKind::SshKey] {
-        for name in store.names(kind)? {
-            store.remove(kind, &name)?;
+        let names = match store.names(kind) {
+            Ok(names) => names,
+            Err(error) => {
+                outcome = outcome.and(Err(error));
+                continue;
+            }
+        };
+        for name in names {
+            outcome = outcome.and(store.remove(kind, &name));
         }
     }
-    Ok(())
+    outcome
 }
 
 /// This platform's credential store, where it has one.
@@ -136,6 +155,16 @@ mod keychain {
 
     const SUCCESS: OSStatus = 0;
     const ITEM_NOT_FOUND: OSStatus = -25300;
+    /// errSecInteractionNotAllowed: before the first unlock since start.
+    const INTERACTION_NOT_ALLOWED: OSStatus = -25308;
+
+    fn refusal(status: OSStatus) -> CredentialError {
+        if status == INTERACTION_NOT_ALLOWED {
+            CredentialError::Locked
+        } else {
+            CredentialError::Refused(status)
+        }
+    }
 
     /// The App Group the app and its notification service extension share
     /// ([`crate::shared_config::APP_GROUP`]), used as a keychain access group.
@@ -196,7 +225,7 @@ mod keychain {
                 Ok(Some(unsafe { CFType::wrap_under_create_rule(result) }))
             }
             SUCCESS | ITEM_NOT_FOUND => Ok(None),
-            status => Err(CredentialError::Refused(status)),
+            status => Err(refusal(status)),
         }
     }
 
@@ -252,7 +281,7 @@ mod keychain {
                 return Ok(());
             }
             if updated != ITEM_NOT_FOUND {
-                return Err(CredentialError::Refused(updated));
+                return Err(refusal(updated));
             }
             let mut pairs = query(kind, Some(name));
             pairs.push((data, bytes.as_CFType()));
@@ -261,7 +290,7 @@ mod keychain {
             // SAFETY: the attributes are live; no result is asked for.
             match unsafe { SecItemAdd(attributes.as_concrete_TypeRef(), ptr::null_mut()) } {
                 SUCCESS => Ok(()),
-                status => Err(CredentialError::Refused(status)),
+                status => Err(refusal(status)),
             }
         }
 
@@ -270,7 +299,7 @@ mod keychain {
             // SAFETY: the query is live for the call.
             match unsafe { SecItemDelete(query.as_concrete_TypeRef()) } {
                 SUCCESS | ITEM_NOT_FOUND => Ok(()),
-                status => Err(CredentialError::Refused(status)),
+                status => Err(refusal(status)),
             }
         }
 
@@ -357,6 +386,24 @@ pub mod memory {
         pub refuse_writes: Mutex<bool>,
         /// A write keeps other bytes than it was given.
         pub corrupt_writes: Mutex<bool>,
+        /// Everything is refused: a store not usable here.
+        pub refuse_everything: Mutex<bool>,
+        /// Everything waits for the first unlock.
+        pub locked: Mutex<bool>,
+        /// How many writes were asked for.
+        pub writes: Mutex<usize>,
+    }
+
+    impl MemoryStore {
+        fn fault(&self) -> Option<CredentialError> {
+            if *self.locked.lock().unwrap() {
+                Some(CredentialError::Locked)
+            } else if *self.refuse_everything.lock().unwrap() {
+                Some(CredentialError::Refused(-34018))
+            } else {
+                None
+            }
+        }
     }
 
     impl CredentialStore for MemoryStore {
@@ -365,6 +412,9 @@ pub mod memory {
             kind: CredentialKind,
             name: &str,
         ) -> Result<Option<Vec<u8>>, CredentialError> {
+            if let Some(fault) = self.fault() {
+                return Err(fault);
+            }
             Ok(self
                 .items
                 .lock()
@@ -379,6 +429,10 @@ pub mod memory {
             name: &str,
             value: &[u8],
         ) -> Result<(), CredentialError> {
+            *self.writes.lock().unwrap() += 1;
+            if let Some(fault) = self.fault() {
+                return Err(fault);
+            }
             if *self.refuse_writes.lock().unwrap() {
                 return Err(CredentialError::Refused(-34018));
             }
@@ -394,11 +448,17 @@ pub mod memory {
         }
 
         fn remove(&self, kind: CredentialKind, name: &str) -> Result<(), CredentialError> {
+            if let Some(fault) = self.fault() {
+                return Err(fault);
+            }
             self.items.lock().unwrap().remove(&(kind, name.to_string()));
             Ok(())
         }
 
         fn names(&self, kind: CredentialKind) -> Result<Vec<String>, CredentialError> {
+            if let Some(fault) = self.fault() {
+                return Err(fault);
+            }
             let mut names: Vec<String> = self
                 .items
                 .lock()

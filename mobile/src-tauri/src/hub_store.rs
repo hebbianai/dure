@@ -157,8 +157,9 @@ fn load_with(
             .iter_mut()
             .filter(|entry| entry.token.is_empty())
         {
-            // A token the store cannot give back leaves the entry without
-            // one: dialing that computer is then refused, and says so.
+            // A token the store cannot give back (the phone not unlocked
+            // since it started) leaves the entry without one: dialing that
+            // computer then fails, and nothing is saved over the token.
             if let Ok(Some(bytes)) = store.read(CredentialKind::ComputerToken, &entry.id) {
                 entry.token = String::from_utf8(bytes).unwrap_or_default();
             }
@@ -204,13 +205,13 @@ fn save_with(
             .iter_mut()
             .filter(|entry| !entry.token.is_empty())
         {
-            let kept = credential_store::keep(
-                store,
-                CredentialKind::ComputerToken,
-                &entry.id,
-                entry.token.as_bytes(),
-            );
-            if kept.is_ok() {
+            let token = entry.token.as_bytes();
+            // A token the store holds already is not written again.
+            let held = store.read(CredentialKind::ComputerToken, &entry.id);
+            let kept = matches!(held, Ok(Some(ref bytes)) if bytes == token)
+                || credential_store::keep(store, CredentialKind::ComputerToken, &entry.id, token)
+                    .is_ok();
+            if kept {
                 entry.token.clear();
             }
         }
@@ -544,6 +545,39 @@ mod tests {
             let written = fs::metadata(&path).unwrap().modified().unwrap();
             move_tokens_with(&path, Some(&store)).unwrap();
             assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), written);
+        }
+
+        #[test]
+        fn writes_a_token_the_store_holds_already_no_more() {
+            let folder = tempfile::tempdir().unwrap();
+            let path = folder.path().join(HUB_STORE_FILE);
+            let store = MemoryStore::default();
+            let mut document = HubDocument::default();
+            upsert(&mut document, entry("SHA256:a", "노트북")).unwrap();
+            save_with(&path, &document, Some(&store)).unwrap();
+            let loaded = load_with(&path, Some(&store)).unwrap();
+            save_with(&path, &loaded, Some(&store)).unwrap();
+            assert_eq!(*store.writes.lock().unwrap(), 1);
+        }
+
+        #[test]
+        fn saves_nothing_over_a_token_the_locked_store_cannot_give() {
+            let folder = tempfile::tempdir().unwrap();
+            let path = folder.path().join(HUB_STORE_FILE);
+            let store = MemoryStore::default();
+            let mut document = HubDocument::default();
+            upsert(&mut document, entry("SHA256:a", "노트북")).unwrap();
+            save_with(&path, &document, Some(&store)).unwrap();
+            *store.locked.lock().unwrap() = true;
+            let mut loaded = load_with(&path, Some(&store)).unwrap();
+            assert_eq!(loaded.hubs[0].token, "");
+            learn_push_registration(&mut loaded, "SHA256:a", Some(2));
+            save_with(&path, &loaded, Some(&store)).unwrap();
+            *store.locked.lock().unwrap() = false;
+            assert_eq!(
+                load_with(&path, Some(&store)).unwrap().hubs[0].token,
+                "token-1"
+            );
         }
 
         #[test]
