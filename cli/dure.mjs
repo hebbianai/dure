@@ -27,11 +27,7 @@ import { assertNoConversationProjectOptions } from "./lib/conversation-project-o
 import { APP_BACKEND_ID, appControlDirectory, appRootDirectory, loadAppControlDescriptor } from "./lib/app-control-location.mjs";
 import { agentDisplayName, agentsInSession, ambiguousAgentsMessage, loadSessionClientProjection, matchingAgents } from "./lib/client-registry.mjs";
 import { isSessionExited, sessionExitedError } from "./lib/send-target-exited.mjs";
-import {
-  approvedOrchestrationIntegrationRefreshProviders,
-  inspectOrchestrationIntegrations,
-  runOrchestrationIntegrationAction,
-} from "./lib/orchestration-integration.mjs";
+import { runOrchestrationIntegrationAction } from "./lib/orchestration-integration.mjs";
 import { runRemoteOrchestrationIntegration } from "./lib/orchestration-integration-remote.mjs";
 import {
   cliPackageVersion,
@@ -3359,61 +3355,15 @@ async function cmdEnvironmentDoctor(opts) {
     fixCommand: `dure skills install ${skill.name} --global --provider ${skill.provider}`,
     updateCommand: `dure skills update ${skill.name} --global --provider ${skill.provider}`,
   }));
-  const orchestrationIntegrations = inspectOrchestrationIntegrations({
-    cliScriptPath: CLI_SCRIPT_PATH,
-    channel: APP_CHANNEL,
-    homeDirectory: homedir(),
-    global: true,
-  });
-  const approvedRefreshProviders = new Set(
-    approvedOrchestrationIntegrationRefreshProviders({
-      cliScriptPath: CLI_SCRIPT_PATH,
-      channel: APP_CHANNEL,
-      homeDirectory: homedir(),
-      global: true,
-    }),
-  );
-  const [{ backendReleaseDependency }, { appRootDependency }] = await Promise.all([import("./lib/backend-release.mjs"), import("./lib/app-control-location.mjs")]);
+  const [{ backendReleaseDependency }, { appRootDependency }, { orchestrationIntegrationDependency }] = await Promise.all([
+    import("./lib/backend-release.mjs"), import("./lib/app-control-location.mjs"), import("./lib/orchestration-integration-dependency.mjs"),
+  ]);
   const claudeChatRuntime = await import("./lib/claude-chat-runtime.mjs");
   const report = {
     schemaVersion: 1,
     cli: { path: process.argv[1] ?? null },
     dependencies: [
-      {
-        id: "orchestration-integration",
-        label: "durable orchestration integration",
-        ok: orchestrationIntegrations.every(
-          (integration) => integration.status === "current",
-        ),
-        fixCommand:
-          "dure integration install --global --approve-global-config",
-        updateCommand:
-          "dure integration update --global --approve-global-config",
-        uninstallCommand:
-          "dure integration uninstall --global --approve-global-config",
-        details: orchestrationIntegrations.map((integration) => ({
-          provider: integration.provider,
-          status: integration.status,
-          installRoot: integration.installRoot,
-          installRootRef: integration.installRootRef,
-          version: integration.version,
-          digest: integration.digest,
-          channel: integration.channel,
-          transportRef: integration.transportRef,
-          capabilities: integration.capabilities,
-          fixCommand:
-            `dure integration install --global --provider ${integration.provider} --approve-global-config`,
-          updateCommand:
-            `dure integration update --global --provider ${integration.provider} --approve-global-config`,
-          uninstallCommand:
-            `dure integration uninstall --global --provider ${integration.provider} --approve-global-config`,
-          refreshCommand:
-            integration.status === "outdated" &&
-            approvedRefreshProviders.has(integration.provider)
-              ? `dure integration refresh --global --provider ${integration.provider}`
-              : null,
-        })),
-      },
+      orchestrationIntegrationDependency({ cliScriptPath: CLI_SCRIPT_PATH, channel: APP_CHANNEL }),
       await terminalLaunchIntegrationDependency(),
       claudeChatRuntime.claudeChatRuntimeDependency(
         await claudeChatRuntime.inspectClaudeChatRuntime({ cliScriptPath: CLI_SCRIPT_PATH }),
@@ -3452,6 +3402,11 @@ async function cmdEnvironmentDoctor(opts) {
               `${dep.document === null ? "" : ` (${dep.document})`}\n`,
           );
         }
+      }
+    }
+    if (dep.id === "orchestration-integration") {
+      for (const detail of dep.details) {
+        for (const notice of detail.notices) process.stdout.write(`    ${detail.provider} ${detail.version} — ${notice}\n`);
       }
     }
     if (!dep.ok && dep.id === "backend-releases") {

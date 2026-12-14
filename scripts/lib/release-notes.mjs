@@ -5,33 +5,27 @@
 // compatibility note's `appliesTo` reads the release's source. A release says
 // the note when its source shows the change and no published release's notes
 // have said it yet: the first release that breaks an older reader says so, and
-// if that release went out without it, the next one does. A change that makes
-// a release unreadable for an older reader adds its note here.
+// if that release went out without it, the next one does. What an older
+// reader can't read, and the words for it, live in cli/lib/older-readers.mjs,
+// which `dure doctor` shares; a change that makes a release unreadable for an
+// older reader adds its note here.
 import { spawnSync } from "node:child_process";
+import { OLDER_READER_LIMITS, OLDER_READER_NOTICES } from "../../cli/lib/older-readers.mjs";
 import { RELEASE_REPOSITORY, listReleases } from "./public-release-contract.mjs";
 
 const BUILD_IDENTITY_PATH = "cli/lib/control-plane-build-identity.json";
 
-/** The most capabilities a reader older than 0.2.94 accepts. Since 0.2.94
- * readers accept cli/lib/backend-capability-accept-limit.json. */
-export const PRE_0_2_94_READER_CAPABILITIES = 128;
-
-// #1812: `dure profiles add` may write a profile catalog of up to 1 MiB, and
-// readers older than 0.2.94 refuse a whole catalog over 64 KiB.
+// #1812: `dure profiles add` may write a profile catalog of up to 1 MiB.
 const PROFILE_CATALOG_WRITER_1_MIB = "2982c9d4f1b78e8c5eac5bd540148b1415fa14b1";
 
 const COMPATIBILITY_NOTES = Object.freeze([
   {
     appliesTo: (source) => source.contains(PROFILE_CATALOG_WRITER_1_MIB),
-    text:
-      "An agent session or app older than 0.2.94 on a computer with many backend " +
-      "profiles stops reading them until it is restarted or updated.",
+    text: OLDER_READER_NOTICES.profileCatalog,
   },
   {
-    appliesTo: (source) => source.advertisedCapabilities() > PRE_0_2_94_READER_CAPABILITIES,
-    text:
-      "An agent session or app older than 0.2.94 stops reaching this backend " +
-      "until it is restarted or updated.",
+    appliesTo: (source) => source.advertisedCapabilities() > OLDER_READER_LIMITS.capabilities,
+    text: OLDER_READER_NOTICES.capabilities,
   },
 ]);
 
