@@ -855,6 +855,7 @@ const FAST: crate::client_link::LinkTiming = crate::client_link::LinkTiming {
     longest_retry: Duration::from_millis(160),
     sweep: Duration::from_secs(60),
     least_between_reads: Duration::from_millis(20),
+    held_long_enough: Duration::from_secs(60),
 };
 
 /// What a fake remote does.
@@ -863,8 +864,16 @@ enum Remote {
     /// One message waits there, unsettled, at sequence 1; after it the
     /// remote waits the read's whole wait for more.
     OneUnsettled,
+    /// Like `OneUnsettled`, but every connection breaks after one answer.
+    BreaksAfterAnswering,
+    /// Every read answers at once with nothing.
+    EmptyAtOnce,
+    /// A read never answers.
+    Silent,
     /// It can't be reached.
     Unreachable,
+    /// Its profile doesn't name the outbox's capability.
+    Unsupported,
     /// It answers with more entries than a page holds.
     TooMany,
 }
@@ -886,6 +895,7 @@ struct FakeRemotes {
 struct FakeRemote {
     remote: Remote,
     profile_id: String,
+    answered: bool,
     log: Arc<Mutex<RemoteLog>>,
 }
 
@@ -917,9 +927,11 @@ impl crate::client_link::RemoteOutboxes for FakeRemotes {
                 .push(consent.profile_id.clone());
             match self.remote {
                 Remote::Unreachable => Err(crate::client_link::LinkFailure::Unreachable),
+                Remote::Unsupported => Err(crate::client_link::LinkFailure::Unsupported),
                 remote => Ok(Box::new(FakeRemote {
                     remote,
                     profile_id: consent.profile_id.clone(),
+                    answered: false,
                     log: Arc::clone(&self.log),
                 })
                     as Box<dyn crate::client_link::RemoteOutbox>),
@@ -950,15 +962,26 @@ impl crate::client_link::RemoteOutbox for FakeRemote {
                 next_sequence,
                 more: false,
             };
+            if matches!(self.remote, Remote::BreaksAfterAnswering) && self.answered {
+                cut_short.1 = true;
+                return Err(crate::client_link::LinkFailure::Unreachable);
+            }
             let answer = match self.remote {
-                Remote::OneUnsettled if request.after_sequence < 1 => page(1, 1),
-                Remote::OneUnsettled => {
+                Remote::OneUnsettled | Remote::BreaksAfterAnswering
+                    if request.after_sequence < 1 =>
+                {
+                    page(1, 1)
+                }
+                Remote::OneUnsettled | Remote::BreaksAfterAnswering => {
                     tokio::time::sleep(Duration::from_millis(request.wait_ms)).await;
                     page(0, request.after_sequence)
                 }
+                Remote::EmptyAtOnce => page(0, request.after_sequence),
+                Remote::Silent => std::future::pending().await,
                 Remote::TooMany => page(dure_app::CLIENT_OUTBOX_MAX_PAGE_ENTRIES_V1 + 1, 17),
-                Remote::Unreachable => unreachable!("never opened"),
+                Remote::Unreachable | Remote::Unsupported => unreachable!("never opened"),
             };
+            self.answered = true;
             cut_short.1 = true;
             Ok(answer)
         })
@@ -992,6 +1015,17 @@ async fn linked_as(
     (root, state, log)
 }
 
+/// Waits up to two seconds for `done`.
+async fn eventually(done: impl Fn() -> bool) {
+    for _ in 0..200 {
+        if done() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(done());
+}
+
 /// A message that waits unsettled is fetched once: the link reads on from
 /// where the last read ended, so each later read waits on the remote for
 /// the read's whole wait instead of coming back at once. Only consents that
@@ -1022,15 +1056,52 @@ async fn a_link_reads_on_without_fetching_a_waiting_message_again() {
     keeper.abort();
 }
 
+/// A connection that breaks reconnects and reads on from where it was: the
+/// waiting message is neither fetched again nor counted again.
+#[tokio::test]
+async fn the_cursor_lasts_across_reconnects() {
+    let (_root, state, log) = linked(Remote::BreaksAfterAnswering).await;
+    let keeper = tokio::spawn(crate::client_link::keep_links(Arc::clone(&state)));
+    tokio::time::sleep(Duration::from_millis(1_000)).await;
+    {
+        let log = log.lock().unwrap();
+        assert!(log.opens.len() >= 2, "{} opens", log.opens.len());
+        assert_eq!(log.reads[0].1, 0);
+        assert!(log.reads[1..].iter().all(|(_, after)| *after == 1));
+    }
+    assert_eq!(
+        state
+            .client_links
+            .state("remote-a")
+            .unwrap()
+            .read_undelivered,
+        1
+    );
+    keeper.abort();
+}
+
+/// Answers that come back at once with nothing (another reader of the same
+/// client takes the remote's hold, or the remote doesn't wait) slow the
+/// link down to one read a wait.
+#[tokio::test]
+async fn answers_with_nothing_that_come_back_at_once_slow_the_link() {
+    let (_root, state, log) = linked(Remote::EmptyAtOnce).await;
+    let keeper = tokio::spawn(crate::client_link::keep_links(Arc::clone(&state)));
+    tokio::time::sleep(Duration::from_millis(1_000)).await;
+    // 20, 40, 80, 160 ms, then 200 ms apart: about eight in a second, where
+    // keeping the 20 ms pace would make fifty.
+    let reads = log.lock().unwrap().reads.len();
+    assert!((4..=11).contains(&reads), "{reads} reads");
+    keeper.abort();
+}
+
 /// Withdrawing a consent stops its link at once, the read in flight with
 /// it.
 #[tokio::test]
 async fn a_withdrawal_stops_the_read_in_flight() {
-    let (_root, state, log) = linked(Remote::OneUnsettled).await;
+    let (_root, state, log) = linked(Remote::Silent).await;
     let keeper = tokio::spawn(crate::client_link::keep_links(Arc::clone(&state)));
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    let reads = log.lock().unwrap().reads.len();
-    assert!(reads >= 2);
+    eventually(|| log.lock().unwrap().reads.len() == 1).await;
     link_request(
         &state,
         "client_link.consent.remove",
@@ -1038,30 +1109,52 @@ async fn a_withdrawal_stops_the_read_in_flight() {
     )
     .await
     .unwrap();
-    tokio::time::sleep(Duration::from_millis(50)).await;
-    assert_eq!(log.lock().unwrap().cut_short, 1);
-    assert_eq!(state.client_links.state("remote-a"), None);
-    tokio::time::sleep(Duration::from_millis(400)).await;
-    assert_eq!(log.lock().unwrap().reads.len(), reads);
+    eventually(|| log.lock().unwrap().cut_short == 1).await;
+    eventually(|| state.client_links.state("remote-a").is_none()).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(log.lock().unwrap().reads.len(), 1);
     keeper.abort();
 }
 
 /// A backend that can't be reached is tried again after a wait that
-/// doubles, up to the longest; the link says why, in this computer's words.
+/// doubles, up to the longest, and after eight failures in a row the link
+/// parks until the consents change or the sweep. It says why, in this
+/// computer's words.
 #[tokio::test]
-async fn an_unreachable_backend_is_tried_less_and_less_often() {
+async fn an_unreachable_backend_is_tried_less_often_then_left() {
     let (_root, state, log) = linked(Remote::Unreachable).await;
     let keeper = tokio::spawn(crate::client_link::keep_links(Arc::clone(&state)));
-    tokio::time::sleep(Duration::from_millis(1_000)).await;
-    // At 0, 20, 60, 140, 300, then every 160 ms: about nine in a second.
-    let opens = log.lock().unwrap().opens.len();
-    assert!((5..=12).contains(&opens), "{opens} opens");
+    eventually(|| {
+        state
+            .client_links
+            .state("remote-a")
+            .is_some_and(|link| link.phase == crate::client_link::LinkPhase::Parked)
+    })
+    .await;
     let link = state.client_links.state("remote-a").unwrap();
-    assert_eq!(link.phase, crate::client_link::LinkPhase::Retrying);
-    assert!(link.failures_in_a_row >= 4);
+    assert_eq!(link.failures_in_a_row, 8);
     assert_eq!(
         link.last_failure,
         Some(crate::client_link::LinkFailure::Unreachable)
+    );
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(log.lock().unwrap().opens.len(), 8);
+    keeper.abort();
+}
+
+/// A backend whose profile can't keep messages for this computer isn't
+/// tried again and again: the link parks at once.
+#[tokio::test]
+async fn an_unsupported_backend_parks_at_once() {
+    let (_root, state, log) = linked(Remote::Unsupported).await;
+    let keeper = tokio::spawn(crate::client_link::keep_links(Arc::clone(&state)));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(log.lock().unwrap().opens.len(), 1);
+    let link = state.client_links.state("remote-a").unwrap();
+    assert_eq!(link.phase, crate::client_link::LinkPhase::Parked);
+    assert_eq!(
+        link.last_failure,
+        Some(crate::client_link::LinkFailure::Unsupported)
     );
     keeper.abort();
 }

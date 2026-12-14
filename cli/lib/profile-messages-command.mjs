@@ -164,21 +164,28 @@ const NOTHING_DELIVERS = "Nothing delivers that backend's messages yet.";
 
 /** What a consent's link is doing, in this computer's words. */
 const LINK_FAILURES = {
+  unsupported: "that backend can't keep messages for this computer; update Dure there, then add the profile again",
+  refused: "that backend refused this computer's reads",
   unreachable: "that backend couldn't be reached",
-  refused: "that backend can't keep messages for this computer; update Dure there",
   malformed: "that backend answered with something this computer won't read",
+  stale: "that backend was replaced since the profile was added; add the profile again",
   moved: "the profile points elsewhere than the consent was given for",
 };
 
 function describeLink(link) {
   if (!link) return "Not linked yet.";
-  if (link.phase === "retrying" && link.lastFailure) {
-    return `Not linked now: ${LINK_FAILURES[link.lastFailure] ?? "it failed"} (${link.failuresInARow} in a row). ` +
-      "It tries again by itself.";
+  const why = LINK_FAILURES[link.lastFailure] ?? "it failed";
+  if (link.phase === "parked") {
+    return `Not linked: ${why}. It tries again in a few minutes, or when a consent changes.`;
   }
-  if (link.lastReadAtMs === null || link.lastReadAtMs === undefined) return "Linking to that backend.";
+  if (link.phase === "retrying") {
+    return `Not linked now: ${why} (${link.failuresInARow} in a row). It tries again by itself.`;
+  }
+  if (link.phase !== "reading" || link.lastReadAtMs === null || link.lastReadAtMs === undefined) {
+    return "Linking to that backend.";
+  }
   return `Linked: last read ${new Date(link.lastReadAtMs).toISOString()}; ${link.readUndelivered} ` +
-    `message${link.readUndelivered === 1 ? "" : "s"} read there since.`;
+    `message${link.readUndelivered === 1 ? "" : "s"} read there since the link began.`;
 }
 
 function describe(profileId, entry, keyUsable) {
