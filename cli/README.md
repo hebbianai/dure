@@ -175,8 +175,9 @@ Copyright (C) 2026 Hebbian AI. The Dure CLI is licensed under the
 Message tracking: `dure send NAME --track "message" --json` returns a private
 `receiptPath` for `dure wait --message PATH [--until observed|acknowledged|turn_started]`.
 Every send starts terminal and chat input with a header the CLI builds:
-`[dure send · from AGENT]` inside a registered Agent's managed Session, or
-`[dure send · unregistered]` otherwise. A tracked message carries it as its
+`[dure send · from AGENT]` when it runs for an Agent (in its managed Session or a
+Chat agent's tool shell, named as the app lists it or, where no app lists Agents, by
+its Run), or `[dure send · unregistered]` otherwise. A tracked message carries it as its
 title. `--from NAME` adds a self-chosen ` · label NAME`, and a provider command
 such as `/compact` (input whose first word is `/name`) is sent without the header. The header marks input an
 agent or script sent; a missing header does not prove that a person typed the

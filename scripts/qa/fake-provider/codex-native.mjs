@@ -33,6 +33,10 @@ function reply(request, selected) {
     assert.match(params.threadId, /^[a-zA-Z0-9._-]+$/);
     selected.id = params.threadId;
     result = { thread: { id: selected.id, status: { type: "idle" }, turns: [] } };
+  } else if (method === "thread/start") {
+    // A new conversation, as a fresh terminal launch starts one.
+    selected.id = "019b0000-0000-7000-8000-00000000d0e5";
+    result = { thread: { id: selected.id, status: { type: "idle" }, turns: [] } };
   } else if (method === "thread/read" && params.threadId === selected.id) {
     result = { thread: { id: selected.id, status: { type: "idle" } } };
   } else if (method === "thread/goal/get" && params.threadId === selected.id) {
@@ -57,7 +61,6 @@ if (args[0] === "app-server") {
   await once(server, "listening");
 } else if (args[0] === "--remote") {
   const resume = args.indexOf("resume");
-  assert(resume >= 0 && args[resume + 1], "native fixture requires an exact resume");
   const peer = new WebSocket("ws://localhost", {
     createConnection: () => connect(localSocket("--remote")),
     maxPayload: 16 * 1024,
@@ -75,8 +78,15 @@ if (args[0] === "app-server") {
   }
   await request(1, "initialize", { clientInfo: { name: "dure-qa", version: "1" } });
   peer.send(JSON.stringify({ method: "initialized" }));
-  const result = await request(2, "thread/resume", { threadId: args[resume + 1] });
-  assert.equal(result.thread.id, args[resume + 1]);
+  // A fresh launch starts a new conversation only where the QA run asks for
+  // one, so a resume that loses its conversation still fails here.
+  if (resume >= 0 || process.env.DURE_QA_CODEX_NEW_THREAD !== "1") {
+    assert(resume >= 0 && args[resume + 1], "native fixture requires an exact resume");
+    const result = await request(2, "thread/resume", { threadId: args[resume + 1] });
+    assert.equal(result.thread.id, args[resume + 1]);
+  } else {
+    await request(2, "thread/start", {});
+  }
   await runTui(args.slice(2));
   peer.close();
 } else {

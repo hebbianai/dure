@@ -11,9 +11,12 @@ export const APP_SSH_HOST_ID_SOURCE =
   `<APP_SSH_HOST_ID> is the host.id that ${ADD_COMMAND} prints, ` +
   "or a host in the Dure app's SSH hosts screen.";
 
-/** What comes after a backend runs on the server. */
-export const PROVIDER_SIGN_IN_NEXT =
-  "To run agents there, sign a provider in on the host and register it: dure accounts help.";
+/** What comes after a backend runs on the server: signing a provider in on
+ * its host, from this computer. */
+export function providerSignInNext(backendId = "ID") {
+  return `To run agents there, sign a provider in on its host: dure accounts add PROVIDER --backend ${backendId} ` +
+    "(see dure accounts help).";
+}
 
 /** The `dure --help` section that groups the commands that set up a server. */
 export const SERVER_SETUP_HELP = `Set up a server over SSH (needs the Dure app on this computer; it keeps the SSH host list):

@@ -3,7 +3,7 @@
 // argv, the environment, stdin/stdout, the filesystem or the network, and
 // every one of those reads is an injectable parameter with a real default so
 // this module is exercised in tests without a subprocess.
-import { spawnSync } from "node:child_process";
+import { spawnSync } from "./program-launch.mjs";
 import { randomUUID } from "node:crypto";
 import {
 	mkdtempSync,
