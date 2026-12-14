@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use dure_app::CLIENT_LINK_CAPABILITY_V1;
+use dure_app::{AgentQueuedTurnStore, CLIENT_LINK_CAPABILITY_V1};
 use dure_backend_client::test_support::{
     local_profile, remote_profile, replace_catalog, replace_catalog_profiles,
     write_catalog_profiles, write_ssh_reference_fixture,
@@ -19,7 +19,7 @@ use crate::client_link::{AskPresence, ConsentAsking, PROMPT_WAIT};
 
 /// The fixture's home holds the SSH profiles `remote-a` and `remote-b`
 /// (pinned to `known-hosts-a` and `-b`) and the local one.
-fn profiles(state: &ServiceState) -> std::collections::BTreeMap<String, PathBuf> {
+pub(super) fn profiles(state: &ServiceState) -> std::collections::BTreeMap<String, PathBuf> {
     let paths = write_ssh_reference_fixture(&state.home);
     write_catalog_profiles(
         &state.home,
@@ -73,7 +73,7 @@ fn asked(presence: &FakePresence) -> usize {
     presence.asked.lock().unwrap().len()
 }
 
-async fn link_request(
+pub(super) async fn link_request(
     state: &ServiceState,
     operation: &str,
     body: Value,
@@ -99,7 +99,7 @@ fn refused(result: Result<Value, BackendDispatchError>) -> String {
 }
 
 /// A request a terminal sends: the host the person typed, if any.
-fn put(profile: &str, typed_host: Option<&str>) -> Value {
+pub(super) fn put(profile: &str, typed_host: Option<&str>) -> Value {
     let mut body = json!({
         "schemaVersion": 1,
         "profileId": profile,
@@ -111,7 +111,7 @@ fn put(profile: &str, typed_host: Option<&str>) -> Value {
     body
 }
 
-async fn give(state: &ServiceState, body: Value) -> Result<Value, BackendDispatchError> {
+pub(super) async fn give(state: &ServiceState, body: Value) -> Result<Value, BackendDispatchError> {
     link_request(state, "client_link.consent.put", body).await
 }
 
@@ -155,7 +155,7 @@ async fn pause_ends(state: &ServiceState, in_a_row: u32) {
     );
 }
 
-const HOST: &str = "build.example.test";
+pub(super) const HOST: &str = "build.example.test";
 const WORDS_WITHOUT_CODE: &str = "allow messages from agents on the server build.example.test (port 22, user dure_runner) to reach the agents this Mac introduced to that server";
 
 /// On Linux and Windows a terminal gives consent with the profile's host
@@ -890,6 +890,15 @@ enum Remote {
     TooMany,
     /// Every read answers with a full page of new entries, for ever.
     Inventing,
+    /// Three entries wait at sequences 1 to 3: a message for the agent
+    /// named `chat-coordinator` (its Agent ID), one for an agent that isn't
+    /// here, and one this computer can't read; after them the remote waits.
+    Carrying,
+}
+
+/// The entry ID of the `n`th entry the carrying remote hands out.
+fn carried(n: u64) -> String {
+    format!("{n:032x}")
 }
 
 #[derive(Default)]
@@ -901,6 +910,8 @@ struct RemoteLog {
     reads: Vec<(String, u64)>,
     /// Reads dropped before they answered.
     cut_short: usize,
+    /// What the link reported, by entry.
+    settled: Vec<(String, dure_app::ClientOutboxOutcomeV1)>,
 }
 
 struct FakeRemotes {
@@ -983,6 +994,36 @@ impl crate::client_link::RemoteOutbox for FakeRemote {
                 return Err(crate::client_link::LinkFailure::Unreachable);
             }
             let answer = match self.remote {
+                Remote::Carrying if request.after_sequence < 3 => {
+                    let entry = |n: u64, recipient: &str| {
+                        json!({
+                            "schemaVersion": 1,
+                            "entryId": carried(n),
+                            "sequence": n,
+                            "clientId": request.client.client_id,
+                            "recipient": { "name": recipient },
+                            "sender": { "agentId": "agent-remote-1", "name": "builder" },
+                            "content": { "kind": "message", "text": "the build is green" },
+                            "createdAtMs": 1,
+                            "expiresAtMs": i64::MAX,
+                        })
+                    };
+                    dure_app::ClientOutboxPageV1 {
+                        schema_version: 1,
+                        epoch: "e".repeat(32),
+                        entries: vec![
+                            entry(1, "chat-coordinator"),
+                            entry(2, "nobody-here"),
+                            json!({ "entryId": carried(3), "content": "?" }),
+                        ],
+                        next_sequence: 3,
+                        more: false,
+                    }
+                }
+                Remote::Carrying => {
+                    tokio::time::sleep(Duration::from_millis(request.wait_ms)).await;
+                    page(0, request.after_sequence)
+                }
                 Remote::OneUnsettled | Remote::BreaksAfterAnswering
                     if request.after_sequence < 1 =>
                 {
@@ -1004,6 +1045,21 @@ impl crate::client_link::RemoteOutbox for FakeRemote {
             self.answered = true;
             cut_short.1 = true;
             Ok(answer)
+        })
+    }
+
+    fn settle<'a>(
+        &'a mut self,
+        request: &'a dure_app::ClientOutboxSettleRequestV1,
+    ) -> crate::client_link::Boxed<'a, Result<(), crate::client_link::LinkFailure>> {
+        Box::pin(async move {
+            self.log.lock().unwrap().settled.extend(
+                request
+                    .settlements
+                    .iter()
+                    .map(|settlement| (settlement.entry_id.clone(), settlement.outcome)),
+            );
+            Ok(())
         })
     }
 }
@@ -1033,7 +1089,10 @@ async fn linked_with(
     profiles(&state);
     give(&state, put("remote-a", Some(HOST))).await.unwrap();
     let log = Arc::new(Mutex::new(RemoteLog::default()));
-    state.client_links = Arc::new(crate::client_link::Links::new(timing));
+    state.client_links = Arc::new(crate::client_link::Links::new(
+        timing,
+        crate::client_link::Rates::STANDARD,
+    ));
     state.remote_outboxes = Arc::new(FakeRemotes {
         remote,
         log: Arc::clone(&log),
@@ -1078,14 +1137,17 @@ async fn a_link_reads_on_without_fetching_a_waiting_message_again() {
     let list = listed(&state).await;
     let link = &list["consents"][0]["link"];
     assert_eq!(link["phase"], "reading");
-    assert_eq!(link["readUndelivered"], 1);
+    // The fake's entry has no ID this computer reports: it is left.
+    assert_eq!(link["held"], 0);
+    assert_eq!(link["delivered"], 0);
+    assert_eq!(link["notDelivered"], 0);
     assert_eq!(link["failuresInARow"], 0);
     assert!(link["lastReadAtMs"].is_i64());
     keeper.abort();
 }
 
 /// A connection that breaks reconnects and reads on from where it was: the
-/// waiting message is neither fetched again nor counted again.
+/// waiting message is not fetched again.
 #[tokio::test]
 async fn the_cursor_lasts_across_reconnects() {
     let (_root, state, log) = linked(Remote::BreaksAfterAnswering).await;
@@ -1097,14 +1159,7 @@ async fn the_cursor_lasts_across_reconnects() {
         assert_eq!(log.reads[0].1, 0);
         assert!(log.reads[1..].iter().all(|(_, after)| *after == 1));
     }
-    assert_eq!(
-        state
-            .client_links
-            .state("remote-a")
-            .unwrap()
-            .read_undelivered,
-        1
-    );
+    assert_eq!(state.client_links.state("remote-a").unwrap().held, 0);
     keeper.abort();
 }
 
@@ -1195,7 +1250,7 @@ async fn a_page_past_its_bounds_is_not_read() {
     let keeper = tokio::spawn(crate::client_link::keep_links(Arc::clone(&state)));
     tokio::time::sleep(Duration::from_millis(300)).await;
     let link = state.client_links.state("remote-a").unwrap();
-    assert_eq!(link.read_undelivered, 0);
+    assert_eq!(link.held, 0);
     assert_eq!(
         link.last_failure,
         Some(crate::client_link::LinkFailure::Malformed)
@@ -1276,24 +1331,60 @@ async fn a_sweep_gives_a_parked_link_one_try() {
     keeper.abort();
 }
 
-/// While nothing settles, a remote that keeps inventing entries is read no
-/// further than a computer may have waiting: the link parks.
+/// Every entry a remote hands out spends its profile's budget, even one this
+/// computer can't report: a remote that keeps inventing entries is read only
+/// as fast as that budget allows.
 #[tokio::test]
-async fn a_remote_that_keeps_inventing_entries_is_not_read_on() {
-    let (_root, state, _log) = linked(Remote::Inventing).await;
+async fn a_remote_that_keeps_inventing_entries_is_read_as_its_budget_allows() {
+    let (_root, state, log) = linked(Remote::Inventing).await;
     let keeper = tokio::spawn(crate::client_link::keep_links(Arc::clone(&state)));
-    eventually(|| {
-        state
-            .client_links
-            .state("remote-a")
-            .is_some_and(|link| link.phase == crate::client_link::LinkPhase::Parked)
-    })
-    .await;
+    tokio::time::sleep(Duration::from_millis(1_000)).await;
+    // A burst of 20 is spent by the second page of 16; the next entry may
+    // come only 5 s later.
+    assert_eq!(log.lock().unwrap().reads.len(), 2);
     let link = state.client_links.state("remote-a").unwrap();
+    assert_eq!(link.held, 0);
+    assert_eq!(link.last_failure, None);
+    keeper.abort();
+}
+
+/// What a link reads is decided and reported: a message for an agent the
+/// consent opens up reaches it, one for an agent that isn't here and one
+/// this computer can't read are reported as not delivered, and nothing is
+/// held.
+#[tokio::test]
+async fn a_link_delivers_what_it_reads_and_reports_each_entry() {
+    let (_root, state, log) = linked(Remote::Carrying).await;
+    let (chat, _provider) = super::child_result_delivery_tests::chat_coordinator(&state).await;
+    link_request(
+        &state,
+        "client_link.introduce",
+        json!({
+            "schemaVersion": 1,
+            "profileId": "remote-a",
+            "agent": { "agentId": chat.binding.agent_id },
+        }),
+    )
+    .await
+    .unwrap();
+    let keeper = tokio::spawn(crate::client_link::keep_links(Arc::clone(&state)));
+    eventually(|| log.lock().unwrap().settled.len() == 3).await;
     assert_eq!(
-        link.last_failure,
-        Some(crate::client_link::LinkFailure::Malformed)
+        log.lock().unwrap().settled,
+        vec![
+            (carried(1), dure_app::ClientOutboxOutcomeV1::Delivered),
+            (carried(2), dure_app::ClientOutboxOutcomeV1::NotDelivered),
+            (carried(3), dure_app::ClientOutboxOutcomeV1::NotDelivered),
+        ]
     );
-    assert!(link.read_undelivered <= u64::from(dure_app::CLIENT_OUTBOX_MAX_QUEUED_PER_CLIENT_V1));
+    let queued = state
+        .store
+        .read_queued_agent_turns(&chat.binding.interaction_session_id, 0)
+        .await
+        .unwrap()
+        .inputs;
+    assert_eq!(queued.len(), 1);
+    let link = state.client_links.state("remote-a").unwrap();
+    assert_eq!((link.delivered, link.not_delivered, link.held), (1, 2, 0));
     keeper.abort();
 }

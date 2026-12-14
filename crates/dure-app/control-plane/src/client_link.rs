@@ -66,13 +66,25 @@ use tokio::sync::watch;
 use crate::capability_wire::{CapabilityWire, clock, random_id};
 use crate::{BackendDispatchError, ServiceState, SqliteDomainStore};
 
+mod budget;
 mod consent_key;
+mod deliver;
+mod introduce;
 mod link;
+mod message;
+#[cfg(test)]
+pub(crate) use budget::Budgets;
+pub(crate) use budget::Rates;
 pub(crate) use consent_key::ConsentKeys;
 use consent_key::{Key, KeyError, SwapError};
 #[cfg(test)]
+pub(crate) use deliver::{Decision, Held, decide};
+pub(crate) use introduce::INTRODUCE;
+#[cfg(test)]
 pub(crate) use link::{Boxed, LinkFailure, LinkPhase, RemoteOutbox};
 pub(crate) use link::{LinkTiming, Links, RemoteOutboxes, SshOutboxes, keep as keep_links};
+#[cfg(test)]
+pub(crate) use message::EntryKey;
 
 pub(crate) const CONSENT_ASK: &str = "client_link.consent.ask";
 pub(crate) const CONSENT_WAIT: &str = "client_link.consent.wait";
@@ -515,12 +527,14 @@ pub(crate) async fn invoke(
             ConsentAsking::Terminal => Err(WIRE.request_invalid()),
         },
         CONSENT_PUT => put(state, WIRE.parse(body)?).await,
+        INTRODUCE => introduce::introduce(state, WIRE.parse(body)?).await,
         CONSENT_REMOVE => {
             let request: RemoveBodyV1 = WIRE.parse(body)?;
             WIRE.schema(request.schema_version)?;
             let withdrawn = withdraw(state, &request.profile_id).await;
             state.client_links.consents_changed();
             let withdrawn = withdrawn?;
+            withdraw_queued_inputs(state, &request.profile_id).await;
             Ok(json!({
                 "schemaVersion": CLIENT_LINK_SCHEMA_VERSION_V1,
                 "removed": withdrawn.removed,
@@ -550,6 +564,37 @@ pub(crate) async fn invoke(
             }))
         }
         _ => Err("backend_operation_unsupported".into()),
+    }
+}
+
+/// Takes back the messages from `profile_id`'s backend that wait as a Chat
+/// agent's queued input and haven't started a turn: once consent is
+/// withdrawn, nothing more from there reaches an agent. Messages in an
+/// inbox stay, as everything delivered does.
+async fn withdraw_queued_inputs(state: &ServiceState, profile_id: &str) {
+    let Ok(queued) = state
+        .store
+        .client_link_queued_inputs(&message::profile_input_prefix(profile_id))
+        .await
+    else {
+        return;
+    };
+    for (session, input) in queued {
+        let (Ok(interaction_session_id), Ok(client_message_id)) = (
+            dure_app::AgentInteractionSessionIdV1::new(session),
+            dure_app::AgentClientMessageIdV1::new(input),
+        ) else {
+            continue;
+        };
+        // One that started meanwhile has started.
+        let _ = state
+            .agent_conversations
+            .cancel_queued(&dure_app::AgentCancelQueuedTurnV1 {
+                schema_version: 1,
+                interaction_session_id,
+                client_message_id,
+            })
+            .await;
     }
 }
 

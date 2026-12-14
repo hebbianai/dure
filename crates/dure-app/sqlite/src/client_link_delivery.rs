@@ -1,0 +1,517 @@
+//! What this computer keeps about delivering remote backends' messages
+//! (#1799, slice 3c): the agents it introduced to each profile's backend,
+//! and what became of each entry it read.
+
+use dure_app::{
+    AgentIdV1, AgentRecordV1, CLIENT_LINK_MAX_INTRODUCTIONS_PER_PROFILE_V1,
+    ClientLinkDeliveryOutcomeV1, ClientLinkDeliveryV1, ClientLinkIntroductionV1,
+    DomainStoreErrorV1,
+};
+
+use crate::SqliteDomainStore;
+use crate::error::map_sqlx;
+use crate::records::agent_from_row;
+
+/// The most agents one name may find.
+const MAX_NAMED: i64 = 8;
+
+/// The first string after every string that starts with `prefix`, for a
+/// range that an index serves: `prefix` with its last byte one higher. Every
+/// prefix here ends in `.` or `-`.
+fn after_all(prefix: &str) -> String {
+    let mut bytes = prefix.as_bytes().to_vec();
+    if let Some(last) = bytes.last_mut() {
+        *last += 1;
+    }
+    String::from_utf8(bytes).unwrap_or_default()
+}
+
+pub(crate) const CREATE_INTRODUCTIONS: &str = r#"
+CREATE TABLE IF NOT EXISTS client_link_introductions (
+    profile_id TEXT NOT NULL,
+    agent_id TEXT NOT NULL,
+    introduced_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (profile_id, agent_id)
+)
+"#;
+
+pub(crate) const CREATE_DELIVERIES: &str = r#"
+CREATE TABLE IF NOT EXISTS client_link_deliveries (
+    digest TEXT PRIMARY KEY NOT NULL,
+    profile_id TEXT NOT NULL,
+    outcome TEXT NOT NULL CHECK (outcome IN ('delivered', 'not_delivered')),
+    decided_at_ms INTEGER NOT NULL
+)
+"#;
+
+pub(crate) const CREATE_DELIVERIES_DECIDED_INDEX: &str = r#"
+CREATE INDEX IF NOT EXISTS client_link_deliveries_decided
+    ON client_link_deliveries (decided_at_ms)
+"#;
+
+pub(crate) const CREATE_ALL: [&str; 3] = [
+    CREATE_INTRODUCTIONS,
+    CREATE_DELIVERIES,
+    CREATE_DELIVERIES_DECIDED_INDEX,
+];
+
+fn outcome_name(outcome: ClientLinkDeliveryOutcomeV1) -> &'static str {
+    match outcome {
+        ClientLinkDeliveryOutcomeV1::Delivered => "delivered",
+        ClientLinkDeliveryOutcomeV1::NotDelivered => "not_delivered",
+    }
+}
+
+impl SqliteDomainStore {
+    /// Records that `introduction`'s agent was introduced to its profile's
+    /// backend, now. Past the bound, the profile's oldest introduction is
+    /// forgotten.
+    pub async fn introduce_client_link_agent(
+        &self,
+        introduction: &ClientLinkIntroductionV1,
+    ) -> Result<(), DomainStoreErrorV1> {
+        introduction.validate()?;
+        let mut transaction = self
+            .pool
+            .begin()
+            .await
+            .map_err(|error| map_sqlx("introduce_client_link_agent", error))?;
+        sqlx::query(
+            "INSERT INTO client_link_introductions (profile_id, agent_id, introduced_at_ms) \
+             VALUES (?1, ?2, ?3) \
+             ON CONFLICT (profile_id, agent_id) DO UPDATE SET \
+             introduced_at_ms = MAX(introduced_at_ms, excluded.introduced_at_ms)",
+        )
+        .bind(&introduction.profile_id)
+        .bind(introduction.agent_id.as_str())
+        .bind(introduction.introduced_at_ms)
+        .execute(&mut *transaction)
+        .await
+        .map_err(|error| map_sqlx("introduce_client_link_agent", error))?;
+        sqlx::query(
+            "DELETE FROM client_link_introductions WHERE profile_id = ?1 AND agent_id NOT IN ( \
+               SELECT agent_id FROM client_link_introductions WHERE profile_id = ?1 \
+               ORDER BY introduced_at_ms DESC, agent_id LIMIT ?2)",
+        )
+        .bind(&introduction.profile_id)
+        .bind(i64::from(CLIENT_LINK_MAX_INTRODUCTIONS_PER_PROFILE_V1))
+        .execute(&mut *transaction)
+        .await
+        .map_err(|error| map_sqlx("introduce_client_link_agent", error))?;
+        transaction
+            .commit()
+            .await
+            .map_err(|error| map_sqlx("introduce_client_link_agent", error))
+    }
+
+    /// Whether `agent_id` was introduced to `profile_id`'s backend.
+    pub async fn client_link_introduced(
+        &self,
+        profile_id: &str,
+        agent_id: &AgentIdV1,
+    ) -> Result<bool, DomainStoreErrorV1> {
+        let found = sqlx::query_scalar::<_, i64>(
+            "SELECT 1 FROM client_link_introductions WHERE profile_id = ?1 AND agent_id = ?2",
+        )
+        .bind(profile_id)
+        .bind(agent_id.as_str())
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|error| map_sqlx("read_client_link_introduction", error))?;
+        Ok(found.is_some())
+    }
+
+    /// What became of the entry `digest` names, once decided.
+    pub async fn client_link_delivery(
+        &self,
+        digest: &str,
+    ) -> Result<Option<ClientLinkDeliveryV1>, DomainStoreErrorV1> {
+        let row = sqlx::query_as::<_, (String, String, String, i64)>(
+            "SELECT digest, profile_id, outcome, decided_at_ms FROM client_link_deliveries \
+             WHERE digest = ?1",
+        )
+        .bind(digest)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|error| map_sqlx("read_client_link_delivery", error))?;
+        let Some((digest, profile_id, outcome, decided_at_ms)) = row else {
+            return Ok(None);
+        };
+        let outcome = match outcome.as_str() {
+            "delivered" => ClientLinkDeliveryOutcomeV1::Delivered,
+            _ => ClientLinkDeliveryOutcomeV1::NotDelivered,
+        };
+        let delivery = ClientLinkDeliveryV1 {
+            digest,
+            profile_id,
+            outcome,
+            decided_at_ms,
+        };
+        delivery.validate()?;
+        Ok(Some(delivery))
+    }
+
+    /// Keeps what became of an entry. The first outcome kept stands: it is
+    /// what this returns.
+    pub async fn record_client_link_delivery(
+        &self,
+        delivery: &ClientLinkDeliveryV1,
+    ) -> Result<ClientLinkDeliveryV1, DomainStoreErrorV1> {
+        delivery.validate()?;
+        sqlx::query(
+            "INSERT INTO client_link_deliveries (digest, profile_id, outcome, decided_at_ms) \
+             VALUES (?1, ?2, ?3, ?4) ON CONFLICT (digest) DO NOTHING",
+        )
+        .bind(&delivery.digest)
+        .bind(&delivery.profile_id)
+        .bind(outcome_name(delivery.outcome))
+        .bind(delivery.decided_at_ms)
+        .execute(&self.pool)
+        .await
+        .map_err(|error| map_sqlx("record_client_link_delivery", error))?;
+        self.client_link_delivery(&delivery.digest)
+            .await?
+            .ok_or_else(|| DomainStoreErrorV1::InvalidRecord {
+                field: "digest",
+                reason: "was not kept".into(),
+            })
+    }
+
+    /// Forgets what became of entries decided before `before_ms`.
+    pub async fn forget_client_link_deliveries(
+        &self,
+        before_ms: i64,
+    ) -> Result<u64, DomainStoreErrorV1> {
+        let done = sqlx::query("DELETE FROM client_link_deliveries WHERE decided_at_ms < ?1")
+            .bind(before_ms)
+            .execute(&self.pool)
+            .await
+            .map_err(|error| map_sqlx("forget_client_link_deliveries", error))?;
+        Ok(done.rows_affected())
+    }
+
+    /// Whether a message was delivered under one of these IDs, whoever it
+    /// went to: an inbox Message whose interaction ID starts with
+    /// `interaction_prefix`, or conversation input whose ID starts with
+    /// `input_prefix`.
+    pub async fn client_link_message_exists(
+        &self,
+        interaction_prefix: &str,
+        input_prefix: &str,
+    ) -> Result<bool, DomainStoreErrorV1> {
+        let found = sqlx::query_scalar::<_, i64>(
+            "SELECT EXISTS ( \
+               SELECT 1 FROM workflow_interactions \
+               WHERE interaction_id >= ?1 AND interaction_id < ?2) \
+             OR EXISTS ( \
+               SELECT 1 FROM agent_queued_turns \
+               WHERE client_message_id >= ?3 AND client_message_id < ?4)",
+        )
+        .bind(interaction_prefix)
+        .bind(after_all(interaction_prefix))
+        .bind(input_prefix)
+        .bind(after_all(input_prefix))
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|error| map_sqlx("read_client_link_message", error))?;
+        Ok(found != 0)
+    }
+
+    /// What waits for an agent from one profile: inbox Messages not yet
+    /// acknowledged whose interaction IDs match `interactions`, and queued
+    /// conversation input not yet started whose IDs match `inputs` (`LIKE`
+    /// patterns).
+    pub async fn client_link_waiting(
+        &self,
+        interactions: &str,
+        inputs: &str,
+    ) -> Result<(u32, u32), DomainStoreErrorV1> {
+        let unread = sqlx::query_scalar::<_, i64>(
+            "SELECT COUNT(DISTINCT json_extract(event.event_json, '$.kind.interactionId')) \
+             FROM workflow_interaction_deliveries AS delivery \
+                 INDEXED BY workflow_interaction_deliveries_unacknowledged \
+             JOIN workflow_interaction_events AS event \
+               ON event.authority_key = delivery.authority_key \
+              AND event.cursor = delivery.event_cursor \
+             WHERE delivery.delivery_state <> 'acknowledged' \
+               AND json_extract(event.event_json, '$.kind.kind') = 'interaction_opened' \
+               AND json_extract(event.event_json, '$.kind.interactionId') LIKE ?1",
+        )
+        .bind(interactions)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|error| map_sqlx("count_client_link_unread", error))?;
+        let queued = sqlx::query_scalar::<_, i64>(
+            "SELECT COUNT(*) FROM agent_queued_turns \
+             WHERE state = 'queued' AND client_message_id LIKE ?1",
+        )
+        .bind(inputs)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|error| map_sqlx("count_client_link_queued", error))?;
+        let count = |value: i64| u32::try_from(value).unwrap_or(u32::MAX);
+        Ok((count(unread), count(queued)))
+    }
+
+    /// The queued conversation input not yet started whose IDs start with
+    /// `input_prefix`, by conversation and input ID.
+    pub async fn client_link_queued_inputs(
+        &self,
+        input_prefix: &str,
+    ) -> Result<Vec<(String, String)>, DomainStoreErrorV1> {
+        sqlx::query_as::<_, (String, String)>(
+            "SELECT interaction_session_id, client_message_id FROM agent_queued_turns \
+             WHERE state = 'queued' AND client_message_id >= ?1 AND client_message_id < ?2 \
+             ORDER BY interaction_session_id, queued_sequence",
+        )
+        .bind(input_prefix)
+        .bind(after_all(input_prefix))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|error| map_sqlx("read_client_link_queued_inputs", error))
+    }
+
+    /// The agents with display name `name`, at most a few: enough to tell
+    /// one from several.
+    pub async fn agents_named(&self, name: &str) -> Result<Vec<AgentRecordV1>, DomainStoreErrorV1> {
+        let rows = sqlx::query(
+            "SELECT agent_id, workspace_id, provider_id, display_name, created_at_ms, \
+             updated_at_ms FROM agents WHERE display_name = ?1 ORDER BY agent_id LIMIT ?2",
+        )
+        .bind(name)
+        .bind(MAX_NAMED)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|error| map_sqlx("read_agents_named", error))?;
+        rows.into_iter().map(agent_from_row).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use dure_app::{
+        CURRENT_STORE_SCHEMA_VERSION, DomainStore, ProjectIdV1, ProjectRecordV1, ProviderIdV1,
+        WorkspaceIdV1, WorkspaceRecordV1,
+    };
+    use tempfile::TempDir;
+
+    use super::*;
+
+    async fn store() -> (TempDir, SqliteDomainStore) {
+        let root = TempDir::new().unwrap();
+        let store = SqliteDomainStore::open(root.path().join("store.sqlite"))
+            .await
+            .unwrap();
+        (root, store)
+    }
+
+    fn agent(n: u32) -> AgentIdV1 {
+        AgentIdV1::new(format!("agent-{n}")).unwrap()
+    }
+
+    fn introduction(profile: &str, n: u32, at: i64) -> ClientLinkIntroductionV1 {
+        ClientLinkIntroductionV1 {
+            profile_id: profile.into(),
+            agent_id: agent(n),
+            introduced_at_ms: at,
+        }
+    }
+
+    fn delivery(
+        digest: &str,
+        outcome: ClientLinkDeliveryOutcomeV1,
+        at: i64,
+    ) -> ClientLinkDeliveryV1 {
+        ClientLinkDeliveryV1 {
+            digest: digest.into(),
+            profile_id: "build-box".into(),
+            outcome,
+            decided_at_ms: at,
+        }
+    }
+
+    #[tokio::test]
+    async fn an_introduction_is_to_one_profile_and_the_oldest_past_the_bound_is_forgotten() {
+        let (_root, store) = store().await;
+        store
+            .introduce_client_link_agent(&introduction("build-box", 0, 1))
+            .await
+            .unwrap();
+        assert!(
+            store
+                .client_link_introduced("build-box", &agent(0))
+                .await
+                .unwrap()
+        );
+        assert!(
+            !store
+                .client_link_introduced("other-box", &agent(0))
+                .await
+                .unwrap()
+        );
+        for n in 1..=CLIENT_LINK_MAX_INTRODUCTIONS_PER_PROFILE_V1 {
+            store
+                .introduce_client_link_agent(&introduction("build-box", n, i64::from(n) + 1))
+                .await
+                .unwrap();
+        }
+        assert!(
+            !store
+                .client_link_introduced("build-box", &agent(0))
+                .await
+                .unwrap()
+        );
+        assert!(
+            store
+                .client_link_introduced("build-box", &agent(1))
+                .await
+                .unwrap()
+        );
+        // Introduced again, an agent is the newest.
+        store
+            .introduce_client_link_agent(&introduction("build-box", 1, 10_000))
+            .await
+            .unwrap();
+        store
+            .introduce_client_link_agent(&introduction("build-box", 9_999, 10_001))
+            .await
+            .unwrap();
+        assert!(
+            store
+                .client_link_introduced("build-box", &agent(1))
+                .await
+                .unwrap()
+        );
+        assert!(
+            !store
+                .client_link_introduced("build-box", &agent(2))
+                .await
+                .unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn the_first_outcome_kept_stands_until_it_is_forgotten() {
+        let (_root, store) = store().await;
+        let digest = "0123456789abcdef0123456789abcdef";
+        let kept = store
+            .record_client_link_delivery(&delivery(
+                digest,
+                ClientLinkDeliveryOutcomeV1::Delivered,
+                5,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(kept.outcome, ClientLinkDeliveryOutcomeV1::Delivered);
+        let again = store
+            .record_client_link_delivery(&delivery(
+                digest,
+                ClientLinkDeliveryOutcomeV1::NotDelivered,
+                6,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(again, kept);
+        assert_eq!(store.forget_client_link_deliveries(5).await.unwrap(), 0);
+        assert_eq!(store.forget_client_link_deliveries(6).await.unwrap(), 1);
+        assert_eq!(store.client_link_delivery(digest).await.unwrap(), None);
+        assert!(
+            store
+                .record_client_link_delivery(&delivery(
+                    "NOT-HEX",
+                    ClientLinkDeliveryOutcomeV1::Delivered,
+                    1
+                ))
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn agents_are_found_by_their_name() {
+        let (_root, store) = store().await;
+        store
+            .upsert_project(&ProjectRecordV1 {
+                project_id: ProjectIdV1::new("project-1").unwrap(),
+                root_path: "/workspace/project".into(),
+                display_name: "Project".into(),
+                created_at_ms: 1,
+                updated_at_ms: 1,
+            })
+            .await
+            .unwrap();
+        store
+            .upsert_workspace(&WorkspaceRecordV1 {
+                workspace_id: WorkspaceIdV1::new("workspace-1").unwrap(),
+                project_id: ProjectIdV1::new("project-1").unwrap(),
+                root_path: "/workspace/project".into(),
+                base_commit_sha: None,
+                created_at_ms: 1,
+                updated_at_ms: 1,
+            })
+            .await
+            .unwrap();
+        for (n, name) in [(1, "builder"), (2, "builder"), (3, "reviewer")] {
+            store
+                .upsert_agent(&AgentRecordV1 {
+                    agent_id: agent(n),
+                    workspace_id: WorkspaceIdV1::new("workspace-1").unwrap(),
+                    provider_id: ProviderIdV1::new("provider.codex").unwrap(),
+                    display_name: name.into(),
+                    created_at_ms: 1,
+                    updated_at_ms: 1,
+                })
+                .await
+                .unwrap();
+        }
+        let ids = |records: Vec<AgentRecordV1>| {
+            records
+                .into_iter()
+                .map(|record| record.agent_id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            ids(store.agents_named("builder").await.unwrap()),
+            [agent(1), agent(2)]
+        );
+        assert_eq!(
+            ids(store.agents_named("reviewer").await.unwrap()),
+            [agent(3)]
+        );
+        assert!(store.agents_named("nobody").await.unwrap().is_empty());
+        // Nothing in a name reads as a pattern.
+        assert!(store.agents_named("%").await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn schema_seventy_gains_introductions_and_deliveries() {
+        let root = TempDir::new().unwrap();
+        let path = root.path().join("store.sqlite");
+        let store = SqliteDomainStore::open(&path).await.unwrap();
+        for statement in [
+            "DROP TABLE client_link_introductions",
+            "DROP TABLE client_link_deliveries",
+            "UPDATE store_metadata SET schema_version = 70",
+        ] {
+            sqlx::query(statement).execute(&store.pool).await.unwrap();
+        }
+        store.close().await;
+        let migrated = SqliteDomainStore::open(&path).await.unwrap();
+        assert_eq!(
+            migrated.schema_info().schema_version,
+            CURRENT_STORE_SCHEMA_VERSION
+        );
+        migrated
+            .introduce_client_link_agent(&introduction("build-box", 1, 1))
+            .await
+            .unwrap();
+        migrated
+            .record_client_link_delivery(&delivery(
+                "0123456789abcdef0123456789abcdef",
+                ClientLinkDeliveryOutcomeV1::Delivered,
+                1,
+            ))
+            .await
+            .unwrap();
+    }
+}

@@ -3959,7 +3959,8 @@ async fn dispatch_authorized(
         | client_link::CONSENT_WAIT
         | client_link::CONSENT_PUT
         | client_link::CONSENT_REMOVE
-        | client_link::CONSENTS => {
+        | client_link::CONSENTS
+        | client_link::INTRODUCE => {
             boxed_operation(|| client_link::invoke(state, &request.operation, &request.body)).await
         }
         client_outbox::SEND

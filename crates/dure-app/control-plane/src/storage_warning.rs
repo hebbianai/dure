@@ -24,7 +24,7 @@ use sha2::{Digest, Sha256};
 use tokio::time::MissedTickBehavior;
 
 use crate::agent_final_response::inspect_terminal;
-use crate::agent_inbox::{AgentInbox, InboxMessageIds};
+use crate::agent_inbox::{AgentInbox, Hearing, InboxMessageIds};
 use crate::child_result_delivery::ChildParent;
 use crate::project_catalog::ProjectProjection;
 use crate::run_links::{ChildRuntime, RunLink, child_ended, child_runtime};
@@ -267,7 +267,13 @@ async fn warn_leads(
             // A lead that is gone for good has nothing to hear.
             Ok(None) => true,
             Ok(Some(inbox)) => inbox
-                .deliver(state, ids, title.clone(), markdown.clone())
+                .deliver(
+                    state,
+                    ids,
+                    title.clone(),
+                    markdown.clone(),
+                    Hearing::NextStep,
+                )
                 .await
                 .is_ok(),
             // Stopped, changing runtime or unreachable: the next reading

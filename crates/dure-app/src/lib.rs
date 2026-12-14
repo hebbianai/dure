@@ -24,6 +24,7 @@ mod backend_observation;
 mod browser_profile;
 mod child_result_policy;
 mod client_link;
+mod client_link_delivery;
 mod client_outbox;
 mod client_view_state;
 mod codegen;
@@ -130,6 +131,7 @@ pub use browser_profile::{
 };
 pub use child_result_policy::*;
 pub use client_link::*;
+pub use client_link_delivery::*;
 pub use client_outbox::*;
 pub use client_view_state::{
     CLIENT_VIEW_STATE_SCHEMA_VERSION_V1, ClientIdV1, ClientInstanceIdV1, ClientViewAuthorityV1,
