@@ -7,8 +7,14 @@ use recovery_output::{is_recovering_output, output_with_recovery};
 
 #[path = "default_checkpoint/build_upgrade.rs"]
 mod build_upgrade;
+// Consent is given at a terminal on Linux; elsewhere the system's own prompt
+// asks the person, which a test never shows.
+#[cfg(target_os = "linux")]
 #[path = "default_checkpoint/client_link_ssh.rs"]
 mod client_link_ssh;
+#[cfg(target_os = "linux")]
+#[path = "../../backend-client/tests/support/sshd.rs"]
+mod sshd;
 #[path = "default_checkpoint/launch_umask.rs"]
 mod launch_umask;
 #[path = "default_checkpoint/provider_sign_in.rs"]

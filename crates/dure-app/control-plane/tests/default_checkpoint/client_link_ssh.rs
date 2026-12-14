@@ -4,12 +4,15 @@
 //! agent's inbox, and settles it on the remote.
 //!
 //! Two backends of this build serve two disposable homes, started as the CLI
-//! starts them. A private `sshd` on loopback plays the remote machine: the
-//! profile asks for `~/.local/bin/dure-control-plane gateway`, and its
-//! `ForceCommand` runs this build's `gateway` with the same arguments, so
-//! nothing reads the account's own home. The computer's backend runs the
-//! system's `ssh` with the profile's own known-hosts file and key.
+//! starts them. A private `sshd` on loopback plays the remote machine
+//! (`backend-client/tests/support/sshd.rs`): the profile asks for
+//! `~/.local/bin/dure-control-plane gateway`, and its `ForceCommand` runs
+//! this build's `gateway` with the same arguments. The computer's backend
+//! runs the system's `ssh` with `-F /dev/null` and the profile's own
+//! known-hosts file and key, so the account's own `~/.ssh` is never used.
+//! Linux only: the person consents there by typing the host.
 
+use super::sshd::{Machine, current_username, keygen};
 use super::*;
 
 use dure_app::AgentRuntimeTransitionStore as _;
@@ -24,154 +27,6 @@ const WORKSPACE: &str = "workspace-remote-1";
 const PROFILE: &str = "build-box";
 /// Send to inbox, at the 95th percentile (#1799 plan).
 const PROMPT: Duration = Duration::from_secs(3);
-
-fn sshd_executable() -> PathBuf {
-    [
-        "/usr/sbin/sshd",
-        "/usr/local/sbin/sshd",
-        "/usr/lib/ssh/sshd",
-    ]
-    .into_iter()
-    .map(PathBuf::from)
-    .find(|path| path.is_file())
-    .expect("no sshd; install openssh-server")
-}
-
-fn keygen(path: &Path) {
-    let status = Command::new("ssh-keygen")
-        .args([
-            "-q",
-            "-t",
-            "ed25519",
-            "-N",
-            "",
-            "-C",
-            "client-link-lab",
-            "-f",
-        ])
-        .arg(path)
-        .status()
-        .unwrap();
-    assert!(status.success(), "ssh-keygen failed for {}", path.display());
-}
-
-fn current_user() -> String {
-    let output = Command::new("id").arg("-un").output().unwrap();
-    String::from_utf8(output.stdout).unwrap().trim().to_owned()
-}
-
-/// The remote machine: a private `sshd` with its own host key, which lets in
-/// the lab's client key and runs only this build's gateway.
-struct Machine {
-    port: u16,
-    /// `<type> <base64>`, as a known-hosts line names it.
-    host_key: String,
-    log: PathBuf,
-    /// The only handle that stops it: never a pattern kill.
-    server: Child,
-}
-
-impl Machine {
-    fn start(lab: &Path) -> Self {
-        let host_key = lab.join("host_key");
-        keygen(&host_key);
-        keygen(&lab.join("client_key"));
-        fs::copy(lab.join("client_key.pub"), lab.join("authorized_keys")).unwrap();
-        let gateway = lab.join("gateway");
-        write_fixture_executable(
-            &gateway,
-            format!(
-                "#!/bin/sh\nset -f\nset -- $SSH_ORIGINAL_COMMAND\nshift\nexec '{}' \"$@\"\n",
-                env!("CARGO_BIN_EXE_dure-control-plane")
-            )
-            .as_bytes(),
-        );
-        let config = lab.join("sshd_config");
-        let log = lab.join("sshd.log");
-        fs::write(
-            &config,
-            format!(
-                "ListenAddress 127.0.0.1\n\
-                 HostKey {host_key}\n\
-                 AuthorizedKeysFile {authorized_keys}\n\
-                 PasswordAuthentication no\n\
-                 KbdInteractiveAuthentication no\n\
-                 UsePAM no\n\
-                 PubkeyAuthentication yes\n\
-                 StrictModes no\n\
-                 ForceCommand {gateway}\n\
-                 LogLevel VERBOSE\n",
-                host_key = host_key.display(),
-                authorized_keys = lab.join("authorized_keys").display(),
-                gateway = gateway.display(),
-            ),
-        )
-        .unwrap();
-        let deadline = Instant::now() + Duration::from_secs(15);
-        loop {
-            let port = std::net::TcpListener::bind("127.0.0.1:0")
-                .unwrap()
-                .local_addr()
-                .unwrap()
-                .port();
-            let pid_file = lab.join(format!("sshd-{port}.pid"));
-            let mut server = Command::new(sshd_executable())
-                .arg("-D")
-                .arg("-f")
-                .arg(&config)
-                .args(["-p", &port.to_string()])
-                .arg("-o")
-                .arg(format!("PidFile={}", pid_file.display()))
-                .arg("-E")
-                .arg(&log)
-                .spawn()
-                .unwrap();
-            loop {
-                let exited = server.try_wait().unwrap().is_some();
-                let published = fs::read_to_string(&pid_file)
-                    .ok()
-                    .and_then(|pid| pid.trim().parse::<u32>().ok());
-                if published == Some(server.id())
-                    && std::net::TcpStream::connect(("127.0.0.1", port)).is_ok()
-                {
-                    let key = fs::read_to_string(host_key.with_extension("pub")).unwrap();
-                    let mut words = key.split_whitespace();
-                    let host_key = format!("{} {}", words.next().unwrap(), words.next().unwrap());
-                    return Self {
-                        port,
-                        host_key,
-                        log,
-                        server,
-                    };
-                }
-                if exited || Instant::now() >= deadline {
-                    let _ = server.kill();
-                    let _ = server.wait();
-                    break;
-                }
-                thread::sleep(Duration::from_millis(50));
-            }
-            assert!(
-                Instant::now() < deadline,
-                "sshd did not start: {}",
-                fs::read_to_string(&log).unwrap_or_default()
-            );
-        }
-    }
-}
-
-impl Drop for Machine {
-    fn drop(&mut self) {
-        let _ = self.server.kill();
-        let _ = self.server.wait();
-        if thread::panicking() {
-            eprintln!(
-                "sshd said:\n{}",
-                fs::read_to_string(&self.log).unwrap_or_default()
-            );
-        }
-    }
-}
 
 /// A backend of this build on a home of its own, started as the CLI starts it.
 fn backend_home(lab: &Path, name: &str, hmux: impl FnOnce(&Path) -> PathBuf) -> (PathBuf, PathBuf) {
@@ -377,7 +232,7 @@ fn add_profile(computer: &Path, lab: &Path, machine: &Machine, remote: &Descript
             "kind": "ssh",
             "host": "127.0.0.1",
             "port": machine.port,
-            "user": current_user(),
+            "user": current_username(),
             "endpoint": { "kind": "unix_socket", "path": remote.socket_path },
             "connectTimeoutMs": 5_000
         },
@@ -449,18 +304,25 @@ fn send(remote: &Path, recipient: &str, text: &str) -> String {
     sent["entryId"].as_str().unwrap().to_owned()
 }
 
+/// The state of entry `entry` on the remote now.
+fn state_of(remote: &Path, entry: &str) -> String {
+    ask(
+        remote,
+        "client_outbox.status",
+        &["client_outbox.v1"],
+        json!({ "schemaVersion": 1, "entryId": entry }),
+    )
+    .unwrap()["state"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
 /// The entry's state on the remote, once it is no longer queued.
 fn settled(remote: &Path, entry: &str, limit: Duration) -> (String, Duration) {
     let started = Instant::now();
     let state = until(limit, "the entry to settle", || {
-        let status = ask(
-            remote,
-            "client_outbox.status",
-            &["client_outbox.v1"],
-            json!({ "schemaVersion": 1, "entryId": entry }),
-        )
-        .unwrap();
-        let state = status["state"].as_str().unwrap().to_owned();
+        let state = state_of(remote, entry);
         (state != "queued").then_some(state)
     });
     (state, started.elapsed())
@@ -469,12 +331,13 @@ fn settled(remote: &Path, entry: &str, limit: Duration) -> (String, Duration) {
 /// Both backends, the remote machine between them, and the computer's
 /// profile of the remote. Each test has its own.
 struct Lab {
-    _temporary: tempfile::TempDir,
     runtime: tokio::runtime::Runtime,
     machine: Machine,
     remote: PathBuf,
     computer: PathBuf,
     computer_hmux: PathBuf,
+    // Last, so that the sshd log is still there when a failure prints it.
+    _temporary: tempfile::TempDir,
 }
 
 impl Lab {
@@ -497,15 +360,30 @@ impl Lab {
             write_session_query_fixture(root)
         });
         seed_recipient(&runtime, &computer);
-        let machine = Machine::start(&lab);
+        keygen(&lab.join("client_key"));
+        fs::copy(lab.join("client_key.pub"), lab.join("authorized_keys")).unwrap();
+        let gateway = lab.join("gateway");
+        write_fixture_executable(
+            &gateway,
+            format!(
+                "#!/bin/sh\nset -f\nset -- $SSH_ORIGINAL_COMMAND\nshift\nexec '{}' \"$@\"\n",
+                env!("CARGO_BIN_EXE_dure-control-plane")
+            )
+            .as_bytes(),
+        );
+        let machine = Machine::start(
+            &lab,
+            "remote",
+            &format!("ForceCommand {}\n", gateway.display()),
+        );
         add_profile(&computer, &lab, &machine, &read_descriptor(&remote), outbox);
         Self {
-            _temporary: temporary,
             runtime,
             machine,
             remote,
             computer,
             computer_hmux,
+            _temporary: temporary,
         }
     }
 
@@ -590,6 +468,25 @@ impl Lab {
     }
 }
 
+impl Drop for Lab {
+    /// A test that failed leaves no backend of its own running: each is
+    /// stopped by the process ID its own home recorded.
+    fn drop(&mut self) {
+        if !thread::panicking() {
+            return;
+        }
+        for root in [&self.computer, &self.remote] {
+            let Ok(source) = fs::read(root.join("backend/control-plane.json")) else {
+                continue;
+            };
+            if let Ok(descriptor) = serde_json::from_slice::<Descriptor>(&source) {
+                // SAFETY: the backend this test's home started, by its recorded ID.
+                unsafe { libc::kill(descriptor.process_id, libc::SIGKILL) };
+            }
+        }
+    }
+}
+
 #[test]
 fn a_message_from_an_agent_on_a_remote_backend_reaches_an_agent_here_over_ssh() {
     let _fixture = process_fixture_lock();
@@ -598,7 +495,7 @@ fn a_message_from_an_agent_on_a_remote_backend_reaches_an_agent_here_over_ssh() 
     lab.linked();
 
     // Every message reaches the agent's inbox and settles delivered, each
-    // within the prompt the plan names.
+    // within the bound the plan names for the 95th percentile.
     let mut latencies = Vec::new();
     for n in 0..5 {
         let entry = send(&lab.remote, RECIPIENT, &format!("the build is green ({n})"));
@@ -612,7 +509,7 @@ fn a_message_from_an_agent_on_a_remote_backend_reaches_an_agent_here_over_ssh() 
     assert_eq!(lab.delivered_messages().len(), 5);
 
     // An agent this computer doesn't have gets nothing, and the remote
-    // learns it at once.
+    // learns that it was not delivered.
     let entry = send(&lab.remote, "agent-nowhere", "is anyone there");
     assert_eq!(
         settled(&lab.remote, &entry, Duration::from_secs(20)).0,
@@ -623,8 +520,9 @@ fn a_message_from_an_agent_on_a_remote_backend_reaches_an_agent_here_over_ssh() 
     lab.stop();
 }
 
-/// Off means off: a message left after the person withdrew consent stays on
-/// the remote, unread, until they consent again.
+/// Off means off: a message left after the person withdrew consent stays
+/// queued on the remote, and nothing reaches the inbox, until they consent
+/// again.
 #[test]
 fn a_message_waits_on_the_remote_while_consent_is_withdrawn() {
     let _fixture = process_fixture_lock();
@@ -640,14 +538,7 @@ fn a_message_waits_on_the_remote_while_consent_is_withdrawn() {
     lab.withdraw();
     let during = send(&lab.remote, RECIPIENT, "while withdrawn");
     thread::sleep(Duration::from_secs(5));
-    let status = ask(
-        &lab.remote,
-        "client_outbox.status",
-        &["client_outbox.v1"],
-        json!({ "schemaVersion": 1, "entryId": during }),
-    )
-    .unwrap();
-    assert_eq!(status["state"], "queued", "{status}");
+    assert_eq!(state_of(&lab.remote, &during), "queued");
     assert_eq!(lab.delivered_messages().len(), 1);
 
     lab.consent();
@@ -659,41 +550,46 @@ fn a_message_waits_on_the_remote_while_consent_is_withdrawn() {
     lab.stop();
 }
 
-/// A computer whose backend is killed while messages are on their way
-/// delivers each of them once after it starts again: whatever it delivered
-/// before it settled, its own records answer, and nothing is delivered twice.
+/// A computer whose backend is killed picks up where it left off once it
+/// starts again on the same generation: what arrived while it was down is
+/// read over SSH again and delivered, and what it had settled stays settled,
+/// one Message each. The exact moment between delivering and settling is
+/// tested at the link's seam (`client_link_delivery_tests`), where a test
+/// can hold it.
 #[test]
-fn a_computer_killed_mid_delivery_delivers_each_message_once() {
+fn a_computer_killed_and_started_again_delivers_what_arrived_meanwhile() {
     let _fixture = process_fixture_lock();
     let lab = Lab::start(true);
     lab.consent();
     lab.linked();
-    // Six is the recipient's budget for a minute.
-    let entries: Vec<String> = (0..6)
-        .map(|n| send(&lab.remote, RECIPIENT, &format!("message {n}")))
-        .collect();
-    until(Duration::from_secs(20), "the first delivery", || {
-        (!lab.delivered_messages().is_empty()).then_some(())
-    });
+    let first = send(&lab.remote, RECIPIENT, "message 0");
+    assert_eq!(
+        settled(&lab.remote, &first, Duration::from_secs(20)).0,
+        "delivered"
+    );
     let killed = read_descriptor(&lab.computer);
     // SAFETY: the backend this test's home started, by its recorded ID.
     unsafe { libc::kill(killed.process_id, libc::SIGKILL) };
     wait_owned_service_exit(&killed);
-    let delivered_before = lab.delivered_messages().len();
 
+    // The recipient's budget is six a minute.
+    let meanwhile: Vec<String> = (1..6)
+        .map(|n| send(&lab.remote, RECIPIENT, &format!("message {n}")))
+        .collect();
+    thread::sleep(Duration::from_secs(1));
+    for entry in &meanwhile {
+        assert_eq!(state_of(&lab.remote, entry), "queued");
+    }
     let mut restarted = start_owned_service(&lab.computer, &lab.computer_hmux, &killed.generation);
-    for entry in &entries {
+    for entry in &meanwhile {
         assert_eq!(
             settled(&lab.remote, entry, Duration::from_secs(30)).0,
             "delivered"
         );
     }
+    assert_eq!(state_of(&lab.remote, &first), "delivered");
     let delivered = lab.delivered_messages();
-    eprintln!(
-        "delivered before the kill: {delivered_before}, after: {}",
-        delivered.len()
-    );
-    assert_eq!(delivered.len(), entries.len(), "{delivered:?}");
+    assert_eq!(delivered.len(), 6, "{delivered:?}");
     stop_owned_child(
         &lab.computer,
         &read_descriptor(&lab.computer),
@@ -702,28 +598,31 @@ fn a_computer_killed_mid_delivery_delivers_each_message_once() {
     stop_owned_service(&lab.remote, &read_descriptor(&lab.remote));
 }
 
-/// A flood from the remote spends the profile's budget, which can go into
-/// debt by a page: 22 messages are read as pages of 16 and 6, 20 of them on
-/// the burst and 2 owed. The next read waits until the budget, refilled one
-/// every 5 seconds, is above zero again: about 15 seconds.
+/// A flood from the remote spends the profile's budget: 20 at once, then one
+/// every 5 seconds, and a page, read whole, may take it into debt. Reading
+/// waits while nothing is left. However the 22 entries are paged (16 at
+/// most), reading them and one more spends 23 from a burst of 20, so the
+/// last is read three refills, at least 10 seconds, after the flood began.
 #[test]
-fn a_flood_from_the_remote_holds_the_next_read_for_the_profiles_budget() {
+fn a_flood_from_the_remote_holds_later_reads_to_the_profiles_budget() {
     let _fixture = process_fixture_lock();
     let lab = Lab::start(true);
     lab.consent();
     lab.linked();
+    let began = Instant::now();
     let flood: Vec<String> = (0..22)
         .map(|n| send(&lab.remote, "agent-nowhere", &format!("flood {n}")))
         .collect();
     for entry in &flood {
         assert_eq!(
-            settled(&lab.remote, entry, Duration::from_secs(20)).0,
+            settled(&lab.remote, entry, Duration::from_secs(30)).0,
             "not_delivered"
         );
     }
     let after = send(&lab.remote, "agent-nowhere", "after the flood");
-    let (state, waited) = settled(&lab.remote, &after, Duration::from_secs(40));
-    eprintln!("the read after the flood waited {waited:?}");
+    let (state, _) = settled(&lab.remote, &after, Duration::from_secs(40));
+    let waited = began.elapsed();
+    eprintln!("the message after the flood settled {waited:?} after the flood began");
     assert_eq!(state, "not_delivered");
     assert!(waited >= Duration::from_secs(10), "{waited:?}");
     lab.stop();
@@ -741,7 +640,6 @@ fn an_older_remote_is_never_read() {
         (link["lastFailure"] == "unsupported").then_some(link)
     });
     assert_eq!(link["phase"], "parked", "{link}");
-    let logins = fs::read_to_string(&lab.machine.log).unwrap_or_default();
-    assert!(!logins.contains("Accepted publickey"), "{logins}");
+    assert_eq!(lab.machine.logins(), "", "nothing logged in");
     lab.stop();
 }
