@@ -100,14 +100,6 @@ export function useAgentChatSession(
 			controller
 				? controller.readProviderHistory({ before, after })
 				: Promise.reject(new Error("agent_chat_controller_unavailable")),
-		queueMessage: (input: string) => {
-			if (!controller) throw new Error("agent_chat_controller_unavailable");
-			return controller.queueMessage(input);
-		},
-		steerOrQueue: (input: string) =>
-			controller
-				? controller.steerOrQueue(input)
-				: Promise.reject(new Error("agent_chat_controller_unavailable")),
 		dequeueMessage: (
 			clientMessageId: string,
 			restore?: (input: string) => boolean,
@@ -119,9 +111,9 @@ export function useAgentChatSession(
 			controller
 				? controller.loadMoreQueued()
 				: Promise.reject(new Error("agent_chat_controller_unavailable")),
-		send: (input: string) =>
+		send: (input: string, restore?: (input: string, error: unknown) => void) =>
 			controller
-				? controller.send(input)
+				? controller.send(input, restore)
 				: Promise.reject(new Error("agent_chat_controller_unavailable")),
 		retryTurn: () =>
 			controller
