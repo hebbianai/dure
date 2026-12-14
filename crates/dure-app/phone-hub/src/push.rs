@@ -379,6 +379,13 @@ impl PushService {
         self.address.resolve().is_ok()
     }
 
+    /// The origin of the service alerts go to now. None when there is no
+    /// service to use.
+    #[must_use]
+    pub fn origin(&self) -> Option<String> {
+        self.address.resolve().ok().map(|service| service.origin())
+    }
+
     /// The service alerts go to now, as Settings names it. None for a
     /// service given outright, which no Dure home speaks for.
     #[must_use]
@@ -612,7 +619,7 @@ fn deliver_v1(
                     ask_v1(registry, Some(push), device, subscription)?
             {
                 registry
-                    .note_registration(&device.device_id, subscription, false)
+                    .note_refusal(&device.device_id, subscription)
                     .map_err(|error| error.to_string())?;
             }
             Ok(())

@@ -625,7 +625,10 @@ impl PhoneHost for InAppHub<'_> {
     }
 
     async fn devices(&self) -> Result<Vec<PairedDevice>, String> {
-        self.registry()?.list().map_err(|error| error.to_string())
+        let origin = push_service()?.origin();
+        self.registry()?
+            .list(origin.as_deref())
+            .map_err(|error| error.to_string())
     }
 
     async fn alert(

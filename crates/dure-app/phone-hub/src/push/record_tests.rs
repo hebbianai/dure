@@ -13,15 +13,18 @@ fn subscription(token: &str, preference: PushPreference) -> PushSubscription {
     }
 }
 
-/// The phone signs a new grant at each sync. One of the same key and no
-/// older epoch keeps alerts going while the service is asked; another key,
-/// or an older epoch, waits for the service's answer.
+/// A V2 phone the custom service at `CUSTOM` registered over v1.
 fn fallback() -> PushApi {
     PushApi::V1Fallback {
-        origin: "https://push.example.org".into(),
+        origin: CUSTOM.into(),
     }
 }
 
+const CUSTOM: &str = "https://push.example.org";
+
+/// The phone signs a new grant at each sync. One of the same key and no
+/// older epoch keeps alerts going while the service is asked; another key,
+/// or an older epoch, waits for the service's answer.
 #[test]
 fn a_renewed_grant_keeps_the_registration_and_another_key_waits_for_it() {
     let key = TestPhoneKey::default();
@@ -273,6 +276,10 @@ fn each_phone_s_alerts_read_as_one_state() {
         push_api,
         ..crate::identity::mint_token("phone-1".into(), "Phone".into()).unwrap()
     };
+    let refused = DeviceToken {
+        refused: true,
+        ..phone(Some(&all), false, None)
+    };
     let v2 = |grant: Option<&PushGrant>, registered| {
         Some(PushApi::V2 {
             grant: grant.cloned(),
@@ -302,11 +309,13 @@ fn each_phone_s_alerts_read_as_one_state() {
             150,
             on(PushPreference::Approvals, None),
         ),
+        // Not answered yet, or a field an older build dropped.
         (
             phone(Some(&all), false, None),
             150,
-            Some(AlertState::UpdatePhone),
+            Some(AlertState::Paused),
         ),
+        (refused, 150, Some(AlertState::UpdatePhone)),
         (
             phone(Some(&all), false, v2(Some(&grant), true)),
             150,
@@ -347,8 +356,20 @@ fn each_phone_s_alerts_read_as_one_state() {
             None,
         ),
     ] {
-        assert_eq!(device.alert_state(now), state, "{device:?} at {now}");
+        assert_eq!(
+            device.alert_state(now, Some(CUSTOM)),
+            state,
+            "{device:?} at {now}"
+        );
     }
+    // A phone registered over v1 with one custom service is on only while
+    // that service is the one in use.
+    let taken = phone(Some(&all), true, Some(fallback()));
+    assert_eq!(
+        taken.alert_state(150, Some("https://push.dureai.dev")),
+        Some(AlertState::Paused)
+    );
+    assert_eq!(taken.alert_state(150, None), Some(AlertState::Paused));
     // A later computer's state reads as unknown here.
     let later: AlertState =
         serde_json::from_value(serde_json::json!({ "state": "later" })).unwrap();
@@ -371,4 +392,29 @@ fn a_v1_fallback_reaches_only_the_service_that_took_it() {
         registered: false,
     };
     assert!(!device(Some(v2)).v1_reaches("https://push.example.org"));
+}
+
+/// A device's `alerts` from a newer computer that this app cannot read is
+/// unknown: the device list is read all the same.
+#[test]
+fn a_device_s_alerts_this_app_cannot_read_never_fail_the_list() {
+    let devices: Vec<crate::devices::PairedDevice> = serde_json::from_value(serde_json::json!([
+        { "device_id": "a", "label": "A", "alerts": { "state": "on", "preference": "later" } },
+        { "device_id": "b", "label": "B", "alerts": { "state": "on", "preference": "all", "renews_by": "soon" } },
+        { "device_id": "c", "label": "C", "alerts": { "state": "later" } },
+        { "device_id": "d", "label": "D", "alerts": { "state": "paused" } },
+        { "device_id": "e", "label": "E" },
+    ]))
+    .unwrap();
+    let read: Vec<_> = devices.into_iter().map(|device| device.alerts).collect();
+    assert_eq!(
+        read,
+        [
+            Some(AlertState::Unknown),
+            Some(AlertState::Unknown),
+            Some(AlertState::Unknown),
+            Some(AlertState::Paused),
+            None,
+        ]
+    );
 }

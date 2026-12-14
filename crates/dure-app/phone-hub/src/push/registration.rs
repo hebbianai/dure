@@ -142,14 +142,19 @@ fn subscribe(
                     .note_registration(&stored.device_id, subscription, taken)
                     .map_err(|error| error.to_string())
             };
+            let refused = || {
+                registry
+                    .note_refusal(&stored.device_id, subscription)
+                    .map_err(|error| error.to_string())
+            };
             match ask_v1(registry, push, &stored, subscription)? {
                 Registration::Taken => note(true),
                 // A phone that never spoke V2 is one from before it: a
                 // computer the service does not list takes it through V2.
-                Registration::Refused(_) if stored.push_api.is_none() => note(false).and(Err(
+                Registration::Refused(_) if stored.push_api.is_none() => refused().and(Err(
                     "Phone alerts from this computer need a newer Dure for iPhone.".into(),
                 )),
-                Registration::Refused(why) => note(false).and(Err(why)),
+                Registration::Refused(why) => refused().and(Err(why)),
                 // What it said before stands.
                 Registration::Unanswered(why) => Err(why),
             }

@@ -50,14 +50,16 @@ list keeps how each phone registers (`push_api` in `hub-devices.json`,
   banner.
 - A `404` on `/v2/register` falls back to `/v1/register` only for a custom
   service, whose operator lists the computer there (`V1Fallback`, which keeps
-  that service's origin: no other service is ever asked or sent anything
-  over v1 for that phone). From the official service it is
-  `service_outdated`. A `/v2/send` never falls back:
+  that service's origin: the computer asks and sends nothing over v1 for
+  that phone at any other service; only the phone's own sync registers it
+  there). From the official service it is `service_outdated`. A `/v2/send` never falls back:
   its `404` ends the registration until the phone's next sync.
 - Settings → Mobile shows each phone's state from the device list
   (`DeviceToken::alert_state`, `phone_hub.devices`' `alerts`): on, and in a
   V2 grant's last three days the date to open Dure on the phone by; paused
-  until Dure opens on the phone; a phone from before V2 to update; or off.
+  until Dure opens on the phone (also a phone the service has not answered
+  about yet); a phone from before V2 the service refused, to update; or
+  off.
   No token or grant reaches the app.
 - Grants move with the hub. A takeover moves `hub-devices.json`, written
   owner-only and atomically, with each phone's grant and `push_api`. Start

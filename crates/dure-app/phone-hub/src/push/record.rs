@@ -128,6 +128,17 @@ pub enum AlertState {
     Unknown,
 }
 
+impl AlertState {
+    /// Read a device's `alerts` from a computer that may be newer: a value
+    /// this app cannot read is unknown, and never fails the device list.
+    pub fn read_lenient<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<Self>, D::Error> {
+        Ok(Option::<serde_json::Value>::deserialize(deserializer)?
+            .map(|value| serde_json::from_value(value).unwrap_or(Self::Unknown)))
+    }
+}
+
 /// How an alert reaches a phone now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AlertRoute<'a> {

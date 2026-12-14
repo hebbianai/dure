@@ -327,10 +327,17 @@ pub struct DeviceToken {
     /// Whether the push service took `push` from this computer over v1. A
     /// subscription is the phone's wish and is kept without it. A build from
     /// before it drops it when it rewrites the list: the service is asked
-    /// again. Always false for a phone that spoke V2 (`push_api`): whether
-    /// alerts reach a phone is [`DeviceToken::alert_route`]'s to say.
+    /// again. False for a phone that spoke V2 (`push_api`), unless the
+    /// computer registered it over v1 instead (`V1Fallback`): whether alerts
+    /// reach a phone is [`DeviceToken::alert_route`]'s to say.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub registered: bool,
+    /// Whether the push service refused `push` over v1, as it refuses a
+    /// computer it does not list: only then does Settings ask for a newer
+    /// Dure on the phone. A service that did not answer is no refusal.
+    /// Cleared when the service takes it or the phone sends another.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub refused: bool,
     /// How the phone registers its alerts here, once it spoke V2 (#660 S3).
     /// A build from before it drops it when it rewrites the list; until the
     /// phone's next sync the device is then a v1 one again.
@@ -375,10 +382,11 @@ impl DeviceToken {
         }
     }
 
-    /// What Settings says of this phone's alerts at `now` (Unix seconds).
+    /// What Settings says of this phone's alerts at `now` (Unix seconds),
+    /// with the push service at `origin` in use (None: no service to use).
     /// None for a record this build cannot read.
     #[must_use]
-    pub fn alert_state(&self, now: u64) -> Option<AlertState> {
+    pub fn alert_state(&self, now: u64, origin: Option<&str>) -> Option<AlertState> {
         if matches!(self.push_api, Some(PushApi::Unknown(_))) {
             return None;
         }
@@ -391,11 +399,19 @@ impl DeviceToken {
                 preference,
                 renews_by: None,
             },
-            None => AlertState::UpdatePhone,
-            Some(PushApi::V1Fallback { .. }) if self.registered => AlertState::On {
-                preference,
-                renews_by: None,
-            },
+            None if self.refused => AlertState::UpdatePhone,
+            // Not answered yet, or a field an older build dropped: the
+            // phone's next sync asks again.
+            None => AlertState::Paused,
+            // Only while the service that took it over v1 is the one in use.
+            Some(PushApi::V1Fallback { origin: took })
+                if self.registered && origin == Some(took.as_str()) =>
+            {
+                AlertState::On {
+                    preference,
+                    renews_by: None,
+                }
+            }
             Some(PushApi::V2 {
                 grant: Some(grant),
                 registered: true,
@@ -435,6 +451,7 @@ impl std::fmt::Debug for DeviceToken {
                 &self.redemption.as_ref().map(|_| "<redacted>"),
             )
             .field("registered", &self.registered)
+            .field("refused", &self.refused)
             .field("push_api", &self.push_api)
             .finish()
     }
@@ -464,6 +481,7 @@ pub fn mint_token(device_id: String, label: String) -> Result<DeviceToken, Ident
         redeemed: None,
         redemption: None,
         registered: false,
+        refused: false,
         push_api: None,
     })
 }

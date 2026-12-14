@@ -1,4 +1,5 @@
 use super::*;
+use crate::push::AlertState;
 use crate::push::address::Address;
 use crate::push::test_grant::TestPhoneKey;
 use crate::push::test_service::Scripted;
@@ -370,6 +371,22 @@ fn a_v1_phone_the_service_refuses_is_told_to_update_the_phone() {
         }
     );
     assert_eq!(service.paths(), ["/v1/register"]);
+    // Settings says so too; a service that did not answer would not.
+    let stored = hub.stored();
+    assert!(stored.refused);
+    assert_eq!(stored.alert_state(0, None), Some(AlertState::UpdatePhone));
+    service.answer("/v1/register", Err(Unreachable));
+    let other = PushSubscription {
+        language: PushLanguage::Ko,
+        ..subscription(PushPreference::All)
+    };
+    answer_subscription(
+        &hub.registry,
+        Some(&hub.official(&service)),
+        &hub.phone,
+        Some(other),
+    );
+    assert_eq!(hub.stored().alert_state(0, None), Some(AlertState::Paused));
 }
 
 /// A slow answer about an older grant says nothing about the one the phone
