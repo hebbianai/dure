@@ -18,7 +18,7 @@
   border-radius: inherit;
   background: none;
   color: inherit;
-  font: 400 13px/18px var(--font-ui);
+  font: 400 calc(13 * var(--type))/1.385 var(--font-ui);
   text-align: start;
 }
 
@@ -26,7 +26,7 @@
   flex: none;
   margin-left: auto;
   color: var(--muted-foreground);
-  font: 400 11px/15px var(--font-ui);
+  font: 400 calc(11 * var(--type))/1.364 var(--font-ui);
   white-space: nowrap;
 }
 

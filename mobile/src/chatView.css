@@ -22,7 +22,7 @@
   border-radius: 8px;
   background: none;
   color: var(--muted-foreground);
-  font: 500 13px/18px var(--font-ui);
+  font: 500 calc(13 * var(--type-chrome))/1.385 var(--font-ui);
 }
 
 .session__view[aria-selected="true"] {
@@ -69,7 +69,7 @@
   gap: 8px;
   margin: 0;
   color: var(--muted-foreground);
-  font: 400 13px/18px var(--font-ui);
+  font: 400 calc(13 * var(--type))/1.385 var(--font-ui);
   text-align: center;
 }
 
@@ -95,7 +95,7 @@
   min-width: 0;
   max-width: 100%;
   color: var(--foreground);
-  font: 400 15px/22px var(--font-ui);
+  font: 400 calc(15 * var(--type))/1.467 var(--font-ui);
   overflow-wrap: anywhere;
   user-select: text;
   -webkit-user-select: text;
@@ -149,7 +149,7 @@
   padding: 2px 6px;
   background: var(--glass-tint-selected);
   color: var(--muted-foreground);
-  font: 400 12px/16px var(--font-ui);
+  font: 400 calc(12 * var(--type))/1.333 var(--font-ui);
 }
 
 .chat__file-name {
@@ -175,7 +175,7 @@
   border-radius: 8px;
   background: var(--surface-sunken);
   color: var(--foreground);
-  font: 400 12px/18px var(--font-mono);
+  font: 400 calc(12 * var(--type))/1.5 var(--font-mono);
   white-space: pre;
 }
 
@@ -212,7 +212,7 @@
   padding: 1px 4px;
   border-radius: 4px;
   background: var(--glass-chrome);
-  font: 400 13px/20px var(--font-mono);
+  font: 400 calc(13 * var(--type))/1.538 var(--font-mono);
 }
 
 /* Where the provider summarized the conversation (`chatSummaryRow.ts`), in both chats: one quiet
@@ -222,7 +222,7 @@
   min-width: 0;
   margin: 0;
   color: var(--muted-foreground);
-  font: 400 13px/18px var(--font-ui);
+  font: 400 calc(13 * var(--type))/1.385 var(--font-ui);
 }
 
 /* The icon, then the words, which wrap under themselves. */
@@ -286,7 +286,7 @@
 .chat__truncated {
   margin: 4px 0 0;
   color: var(--muted-foreground);
-  font: 400 12px/16px var(--font-ui);
+  font: 400 calc(12 * var(--type))/1.333 var(--font-ui);
 }
 
 /* Under an outgoing bubble: what will happen to it, and the two things the
@@ -300,7 +300,7 @@
   margin-top: 6px;
   max-width: 85%;
   color: var(--muted-foreground);
-  font: 400 12px/16px var(--font-ui);
+  font: 400 calc(12 * var(--type))/1.333 var(--font-ui);
 }
 
 .chat__meta-text {
@@ -321,7 +321,7 @@
   border-radius: 9999px;
   background: var(--glass-chip);
   color: var(--foreground);
-  font: 500 12px/16px var(--font-ui);
+  font: 500 calc(12 * var(--type))/1.333 var(--font-ui);
 }
 
 /* Edit and Cancel on a queued message: words beside its caption, not chips,
@@ -332,7 +332,7 @@
   border: 0;
   background: none;
   color: var(--foreground);
-  font: 500 12px/16px var(--font-ui);
+  font: 500 calc(12 * var(--type))/1.333 var(--font-ui);
 }
 
 /* The agent is asking in the terminal, where the question is in M1. */
@@ -346,7 +346,7 @@
   border-radius: 12px;
   background: var(--warn-surface);
   color: var(--warn-ink);
-  font: 400 13px/18px var(--font-ui);
+  font: 400 calc(13 * var(--type))/1.385 var(--font-ui);
 }
 
 /* The agent's running background work: a small chip with its counts, and a
@@ -361,7 +361,7 @@
   border-radius: 9999px;
   background: var(--glass-chip);
   color: var(--muted-foreground);
-  font: 400 12px/16px var(--font-ui);
+  font: 400 calc(12 * var(--type))/1.333 var(--font-ui);
 }
 
 .chat__background[open] {
@@ -476,7 +476,7 @@
   border-radius: 9999px;
   background: var(--glass-chip);
   color: var(--foreground);
-  font: 500 13px/18px var(--font-ui);
+  font: 500 calc(13 * var(--type))/1.385 var(--font-ui);
 }
 
 /* The composer's two lines over the field, its text's start under the
@@ -490,11 +490,11 @@
 }
 
 .chat__note {
-  font: 400 13px/18px var(--font-ui);
+  font: 400 calc(13 * var(--type))/1.385 var(--font-ui);
 }
 
 .chat__hint {
-  font: 400 12px/16px var(--font-ui);
+  font: 400 calc(12 * var(--type))/1.333 var(--font-ui);
 }
 
 /* No bar and no outline: the field stands on the chat's own surface, filled
@@ -533,9 +533,10 @@ html[data-keyboard="on"] .chat__composer {
   flex: 1;
   min-width: 0;
   /* One 20px line between 12px above and below: a 44px field, the
-     platform's tap floor. About six lines, then the text scrolls. */
+     platform's tap floor. About six lines, then the text scrolls; at the
+     larger Text Sizes never fewer than four of its own lines (#1749). */
   min-height: 44px;
-  max-height: calc(6 * 20px + 24px);
+  max-height: max(calc(6 * 20px + 24px), calc(4lh + 24px));
   margin: 0;
   padding: 12px 4px 12px 16px;
   resize: none;
@@ -543,7 +544,7 @@ html[data-keyboard="on"] .chat__composer {
   background: none;
   color: var(--foreground);
   /* 16px keeps iOS from zooming the page when the field takes focus. */
-  font: 400 16px/20px var(--font-ui);
+  font: 400 max(16px, calc(16 * var(--type)))/1.25 var(--font-ui);
 }
 
 /* A placeholder never wraps into a line the one-row field would cut off. */
@@ -677,15 +678,15 @@ html[data-keyboard="on"] .chat__composer {
 /* A message on its way shows its pictures at the conversation's own size;
    their width follows each picture's shape once it has drawn. */
 .chat__image--local {
-  height: 6rem;
-  min-width: 4rem;
-  max-width: 16rem;
+  height: 96px;
+  min-width: 64px;
+  max-width: 256px;
 }
 
 .chat__image--local .chat__image-picture {
   width: auto;
-  min-width: 4rem;
-  max-width: 16rem;
+  min-width: 64px;
+  max-width: 256px;
 }
 
 /* Strong only with something to send: an empty field's arrow is a quiet
@@ -730,7 +731,7 @@ html[data-keyboard="on"] .chat__composer {
   border-radius: 12px;
   background: var(--warn-surface);
   color: var(--warn-ink);
-  font: 400 13px/18px var(--font-ui);
+  font: 400 calc(13 * var(--type))/1.385 var(--font-ui);
 }
 
 .chat__approval[hidden],
@@ -742,7 +743,7 @@ html[data-keyboard="on"] .chat__composer {
 
 .chat__approval-title {
   margin: 0;
-  font: 600 13px/18px var(--font-ui);
+  font: 600 calc(13 * var(--type))/1.385 var(--font-ui);
 }
 
 .chat__approval-summary {
@@ -751,7 +752,7 @@ html[data-keyboard="on"] .chat__composer {
   border-radius: 8px;
   background: var(--surface-sunken);
   color: var(--foreground);
-  font: 400 12px/16px var(--font-mono);
+  font: 400 calc(12 * var(--type))/1.333 var(--font-mono);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -781,7 +782,7 @@ html[data-keyboard="on"] .chat__composer {
   border-radius: 9999px;
   background: var(--glass-chip);
   color: var(--foreground);
-  font: 500 13px/18px var(--font-ui);
+  font: 500 calc(13 * var(--type))/1.385 var(--font-ui);
 }
 
 .chat__approval-action--primary {

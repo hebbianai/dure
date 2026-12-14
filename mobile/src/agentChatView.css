@@ -10,7 +10,7 @@
   border-radius: 8px;
   background: none;
   color: var(--muted-foreground);
-  font: 500 13px/18px var(--font-ui);
+  font: 500 calc(13 * var(--type))/1.385 var(--font-ui);
 }
 
 /* A tool call is one quiet line: what ran and how it went, never its input. */
@@ -20,7 +20,7 @@
   gap: 8px;
   min-width: 0;
   color: var(--muted-foreground);
-  font: 400 13px/18px var(--font-ui);
+  font: 400 calc(13 * var(--type))/1.385 var(--font-ui);
 }
 
 .agent-chat__tool-name {
@@ -38,7 +38,7 @@
 .agent-chat__error-row {
   margin: 0;
   color: var(--muted-foreground);
-  font: 400 13px/18px var(--font-ui);
+  font: 400 calc(13 * var(--type))/1.385 var(--font-ui);
   text-align: center;
 }
 
@@ -76,7 +76,7 @@
 .agent-chat__card-title {
   margin: 0;
   color: var(--foreground);
-  font: 500 15px/22px var(--font-ui);
+  font: 500 calc(15 * var(--type))/1.467 var(--font-ui);
   overflow-wrap: anywhere;
 }
 
@@ -87,7 +87,7 @@
 .agent-chat__card-hint {
   margin: 0;
   color: var(--muted-foreground);
-  font: 400 13px/18px var(--font-ui);
+  font: 400 calc(13 * var(--type))/1.385 var(--font-ui);
 }
 
 .agent-chat__card-actions {
@@ -109,7 +109,7 @@
   border-radius: 18px;
   background: none;
   color: var(--foreground);
-  font: 400 14px/20px var(--font-ui);
+  font: 400 calc(14 * var(--type))/1.429 var(--font-ui);
 }
 
 .agent-chat__option[aria-pressed="true"] {
@@ -124,7 +124,7 @@
   border-radius: 8px;
   background: none;
   color: var(--foreground);
-  font: 400 15px/22px var(--font-ui);
+  font: 400 calc(15 * var(--type))/1.467 var(--font-ui);
 }
 
 /* Stop sits in the field beside Send while a turn runs, a chip on the
@@ -138,7 +138,7 @@
   border-radius: 9999px;
   background: var(--glass-chip);
   color: var(--foreground);
-  font: 500 13px/18px var(--font-ui);
+  font: 500 calc(13 * var(--type))/1.385 var(--font-ui);
   -webkit-tap-highlight-color: transparent;
 }
 
@@ -153,6 +153,6 @@
 .agent-chat-screen__machine {
   margin: 0;
   color: var(--muted-foreground);
-  font: 400 12px/16px var(--font-ui);
+  font: 400 calc(12 * var(--type))/1.333 var(--font-ui);
   text-align: center;
 }

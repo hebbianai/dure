@@ -26,6 +26,7 @@ import {
 	type RecoveryScenario,
 } from "./homeFixture";
 import { applyQaLanguage } from "./language";
+import { watchTextSize } from "../src/textSize";
 
 // `?ended=none|few|many` picks how many agents ended, `&idle=none|few|many`
 // how many rest for over an hour (many is the founder's catchtype case) and
@@ -39,6 +40,7 @@ import { applyQaLanguage } from "./language";
 // first n rows.
 const query = new URLSearchParams(location.search);
 applyQaLanguage(query);
+watchTextSize();
 const idle = (query.get("idle") ?? "none") as IdleScenario;
 const agents = query.get("agents");
 const listing = asServed(
