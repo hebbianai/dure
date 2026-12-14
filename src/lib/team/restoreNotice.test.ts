@@ -96,7 +96,7 @@ describe("the restore notice", () => {
 		expect(restoreStatus(unknown, false)).toBeUndefined();
 	});
 
-	it("tells of the person's own changes, and of nobody left who can sign, until put away for those very ones", () => {
+	it("tells of the person's own changes, and of nobody left who can sign; what they may sign is never put away", () => {
 		const eve = { principal: "prn-eve", handle: "eve" };
 		const zed = { principal: "prn-zed", handle: "zed" };
 		const own: TeamRestored = {
@@ -111,22 +111,24 @@ describe("the restore notice", () => {
 		const shown = shownRestore(own, true, []);
 		expect(shown?.own).toEqual(own.own);
 		expect(shown?.noOwnerLeft).toBe(true);
-		expect(shown?.ids).toEqual(["own:removal:prn-eve", "own:admission:prn-zed", "status:no-owner-left"]);
-		expect(shownRestore(own, true, shown?.ids ?? [])).toBeUndefined();
-		// One more of their own brings it back, with that one alone.
-		const more: TeamRestored = {
-			...own,
-			own: { state: "sign", changes: [{ kind: "removal", person: eve }, { kind: "removal", person: zed }], cannot: [] },
-		};
-		expect(shownRestore(more, true, shown?.ids ?? [])?.own).toEqual({
-			state: "sign",
-			changes: [{ kind: "removal", person: zed }],
-			cannot: [],
+		expect(shown?.ids).toEqual(["own:admission:prn-zed", "status:no-owner-left"]);
+		// "Got it" puts away what can't be signed and the rest; what they may
+		// sign stays, all of it, since the command signs all of it.
+		expect(shownRestore(own, true, shown?.ids ?? [])).toEqual({
+			lines: [],
+			cannotTell: false,
+			sending: false,
+			own: { state: "sign", changes: [{ kind: "removal", person: eve }], cannot: [] },
+			noOwnerLeft: false,
+			ids: shown?.ids,
 		});
 		const notAnOwner: TeamRestored = { lost: [], own: { state: "notAnOwner", back: { by: "newInvite" } } };
 		expect(shownRestore(notAnOwner, false, [])?.own).toEqual(notAnOwner.own);
 		expect(shownRestore(notAnOwner, false, restoreIds(notAnOwner))).toBeUndefined();
-		// Nothing to tell while not everything beside the host's log was read.
-		expect(shownRestore({ lost: [], own: { state: "unread" } }, true, [])).toBeUndefined();
+		// While not everything beside the host's log was read, it says so.
+		const unread: TeamRestored = { lost: [], own: { state: "unread" } };
+		expect(shownRestore(unread, true, [])?.own).toEqual({ state: "unread" });
+		expect(shownRestore(unread, true, restoreIds(unread))).toBeUndefined();
 	});
+
 });

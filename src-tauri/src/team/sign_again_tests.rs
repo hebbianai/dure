@@ -9,7 +9,7 @@ use super::super::membership::Reading;
 use super::super::pending::fresh_client_id;
 use super::super::presence::{PresenceError, RESTORES_ASKED, RESTORE_ANSWER};
 use super::super::test_host::{principal, Organization, THEO};
-use super::SignedAgain;
+use super::{SignedAgain, Unsigned};
 
 fn on(organization: &Organization, host: &LogHost) -> DeviceClient {
     DeviceClient::with_calls(
@@ -153,7 +153,10 @@ fn an_owner_signs_their_own_changes_again_on_the_history_the_host_took() {
     );
     assert_eq!(
         app.sign_again(kept, &mut fresh()),
-        Ok(SignedAgain::Done { signed: 0 })
+        Ok(SignedAgain::Unsigned {
+            signed: 0,
+            why: Unsigned::Nothing
+        })
     );
     assert!(host.changes().is_empty());
 }
@@ -251,4 +254,38 @@ fn a_log_that_moved_is_asked_about_anew() {
     let log = host.log();
     assert!(log.iter().any(|entry| matches!(&entry.statement.change, Change::Member { member, .. } if member.principal == principal("prn-una"))));
     assert_eq!(host.changes().len(), 3, "the refused one, then both");
+}
+
+/// The review of PR 4, 2: a host that says more follow beside its log and
+/// serves none leaves what is beside it unread, and nothing is signed: a
+/// removal there could make a change wrong.
+#[test]
+fn nothing_is_signed_while_what_is_beside_the_log_is_not_all_read() {
+    let (organization, host, app) = theo_s_changes_set_aside();
+    let _ = (asked(), host.changes());
+    host.cut_beside();
+    assert_eq!(
+        app.sign_again(&organization.member.kept, &mut fresh()),
+        Ok(SignedAgain::Unsigned {
+            signed: 0,
+            why: Unsigned::Unread
+        })
+    );
+    assert!(asked().is_empty());
+    assert!(host.changes().is_empty());
+}
+
+/// The review of PR 4, 8: a host that answers done and keeps nothing gets
+/// the batch once, and the person is not asked about it round after round.
+#[test]
+fn a_host_that_keeps_nothing_is_given_a_batch_once() {
+    let (organization, host, app) = theo_s_changes_set_aside();
+    let _ = (asked(), host.changes());
+    host.keep_nothing();
+    assert_eq!(
+        app.sign_again(&organization.member.kept, &mut fresh()),
+        Ok(SignedAgain::Moved { signed: 2 })
+    );
+    assert_eq!(asked().len(), 1);
+    assert_eq!(host.changes().len(), 2);
 }

@@ -11,7 +11,13 @@ import {
 } from "@/components/ui/dialog";
 import { t } from "@/lib/i18n";
 import { byLabel } from "@/lib/team/restoreNotice";
-import type { TeamNotice, TeamOutcome, TeamOwnAgain, TeamOwnChange } from "@/lib/team/teamModel";
+import type {
+	TeamNotice,
+	TeamOutcome,
+	TeamOwnAgain,
+	TeamOwnChange,
+	TeamSignedAgain,
+} from "@/lib/team/teamModel";
 import { settle } from "@/lib/team/teamNotices";
 
 /** What the restore notice says of the person's own changes the host lost
@@ -32,26 +38,33 @@ export function TeamSignAgain({
 	workspace: string;
 	/** This person manages the workspace from here: their keys can sign. */
 	manages: boolean;
-	onSign(): Promise<TeamOutcome<{ signed: number; moved?: true }>>;
+	onSign(): Promise<TeamOutcome<TeamSignedAgain>>;
 }) {
 	const [open, setOpen] = useState(false);
 	const [busy, setBusy] = useState(false);
 	const [notice, setNotice] = useState<TeamNotice>();
+	/** Why nothing could be signed when it was worked out: the sheet stays,
+	 * and says so (the review of PR 4). */
+	const [unsigned, setUnsigned] = useState<TeamSignedAgain["unsigned"]>();
 	const sign = async () => {
 		setBusy(true);
 		setNotice(undefined);
+		setUnsigned(undefined);
 		const outcome = await settle(onSign);
 		setBusy(false);
-		if (outcome.taken) setOpen(false);
-		else setNotice(outcome.notice);
+		if (!outcome.taken) setNotice(outcome.notice);
+		else if (outcome.unsigned) setUnsigned(outcome.unsigned);
+		else setOpen(false);
 	};
 	const show = (opened: boolean) => {
 		setNotice(undefined);
+		setUnsigned(undefined);
 		setOpen(opened);
 	};
 	return (
 		<>
 			{noOwnerLeft && <p className="m-0 text-muted-foreground">{t("team.restore.noOwnerLeft")}</p>}
+			{own?.state === "unread" && <p className="m-0 text-muted-foreground">{t("team.restore.own.unread")}</p>}
 			{own?.state === "notAnOwner" && (
 				<p className="m-0 text-muted-foreground">
 					{own.back?.by === "owner"
@@ -113,6 +126,11 @@ export function TeamSignAgain({
 							</section>
 						)}
 						{notice && <TeamInlineNotice notice={notice} />}
+						{unsigned && (
+							<p role="status" className="m-0 text-sm text-muted-foreground">
+								{t(`team.restore.sheet.unsigned.${unsigned}`)}
+							</p>
+						)}
 						<DialogFooter>
 							<Button type="button" variant="ghost" disabled={busy} onClick={() => show(false)}>
 								{t("common.cancel")}

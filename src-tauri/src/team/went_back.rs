@@ -11,10 +11,10 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
 use dure_team::host::{Answer, Command, Query, Refusal};
-use dure_team::id::{ClientId, KeystoreClass, OrgId, PrincipalId};
+use dure_team::id::{ClientId, KeystoreClass, OrgId, PrincipalId, RoleName};
 use dure_team::identity::{
     Again, Cannot, Change, DeviceCertificate, EntryHash, LogEntry, LogHead, Logs, Lost, Member,
-    PersonRef, PublicKey, Reader, Seen, WayBack, WentBack,
+    Membership, MembershipLog, PersonRef, PublicKey, Reader, Seen, WayBack, WentBack,
 };
 use sha2::{Digest, Sha256};
 
@@ -23,6 +23,7 @@ use super::kept_log::KeptLog;
 use super::keys::OrganizationKeys;
 use super::lock;
 use super::membership::{certifies, let_in};
+use super::presence::restorable;
 use super::record::Kept;
 
 /// The most entries one turn of sending gives the host. The next turn comes
@@ -82,7 +83,7 @@ pub struct OwnChange {
     pub kind: OwnKind,
     pub person: Named,
     /// The role an admission gives, as the log names it.
-    pub role: Option<String>,
+    pub role: Option<RoleName>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
@@ -108,6 +109,9 @@ pub enum CannotWhy {
     OwnerUnbound,
     /// The membership rules don't allow it there.
     NotAllowed,
+    /// An admission to a role this build has no words for: nobody is asked
+    /// to sign it.
+    UnknownRole,
 }
 
 /// How someone comes back as this app's log had them.
@@ -125,18 +129,31 @@ impl OwnAgain {
         matches!(self, Self::Sign { changes, cannot } if changes.is_empty() && cannot.is_empty())
     }
 
-    /// The core's answer, by the names `entries` (the app's own log) has for
-    /// each person. A change that names nobody this log let in is not shown.
-    fn of(again: &Again, entries: &[LogEntry]) -> Self {
-        let own = |change: &Change| OwnChange::of(change, entries);
+    /// The core's answer, by the names the host's log, as this app reads it
+    /// (`followed`), has for each person, as the prompt names them. A change
+    /// that names nobody there is not shown, nor signed; an admission to a
+    /// role the prompt has no words for can't be signed.
+    fn of(again: &Again, followed: &MembershipLog) -> Self {
+        let own = |change: &Change| OwnChange::of(change, followed);
         match again {
-            Again::Sign { changes, cannot } => Self::Sign {
-                changes: changes.iter().filter_map(own).collect(),
-                cannot: cannot
+            Again::Sign { changes, cannot } => {
+                let (signable, unknown): (Vec<_>, Vec<_>) = changes
                     .iter()
-                    .filter_map(|(change, why)| Some((own(change)?, CannotWhy::of(why))))
-                    .collect(),
-            },
+                    .filter_map(own)
+                    .partition(|change| change.role.as_ref().is_none_or(|role| restorable(role)));
+                Self::Sign {
+                    changes: signable,
+                    cannot: unknown
+                        .into_iter()
+                        .map(|change| (change, CannotWhy::UnknownRole))
+                        .chain(
+                            cannot.iter().filter_map(|(change, why)| {
+                                Some((own(change)?, CannotWhy::of(why)))
+                            }),
+                        )
+                        .collect(),
+                }
+            }
             Again::NotAnOwner { back } => Self::NotAnOwner {
                 back: back.as_ref().map(|back| match back {
                     WayBack::SignedBy(member) => Back::SignedBy(Named::of(member)),
@@ -149,17 +166,17 @@ impl OwnAgain {
 }
 
 impl OwnChange {
-    fn of(change: &Change, entries: &[LogEntry]) -> Option<Self> {
+    fn of(change: &Change, followed: &MembershipLog) -> Option<Self> {
         match change {
             Change::Removal { departed, .. } => Some(Self {
                 kind: OwnKind::Removal,
-                person: Named::of(member_in(entries, &departed.principal)?),
+                person: Named::of(&followed.person(&departed.principal)?.member),
                 role: None,
             }),
             Change::Member { member, .. } => Some(Self {
                 kind: OwnKind::Admission,
                 person: Named::of(member),
-                role: Some(member.role.as_str().to_owned()),
+                role: Some(member.role.clone()),
             }),
             Change::Leave { .. } | Change::Unknown => None,
         }
@@ -177,17 +194,6 @@ impl CannotWhy {
             Cannot::NoAuthority(_) => Self::NotAllowed,
         }
     }
-}
-
-/// Whom `entries` let in under `principal`: the newest certificate of them.
-fn member_in<'a>(entries: &'a [LogEntry], principal: &PrincipalId) -> Option<&'a Member> {
-    entries
-        .iter()
-        .rev()
-        .find_map(|entry| match &entry.statement.change {
-            Change::Member { member, .. } if &member.principal == principal => Some(member),
-            _ => None,
-        })
 }
 
 /// One change the host lost.
@@ -377,7 +383,7 @@ impl Compared<'_> {
             WentBack::Parted(parted) => Decided::Parted {
                 restored: Restored {
                     lost: parted.lost.iter().map(row).collect(),
-                    own: Some(OwnAgain::of(&parted.again, &self.own.entries))
+                    own: Some(OwnAgain::of(&parted.again, &parted.followed))
                         .filter(|own| !own.is_empty()),
                     no_owner_left: !parted.owners_left,
                     ..Restored::default()

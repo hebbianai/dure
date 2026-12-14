@@ -63,6 +63,7 @@ export function lostLines(
 const CANNOT_TELL = "status:cannot-tell";
 const SENDING = "status:sending";
 const NOT_AN_OWNER = "status:not-an-owner";
+const OWN_UNREAD = "status:own-unread";
 const NO_OWNER_LEFT = "status:no-owner-left";
 
 /** What puts away one of the person's own changes in the notice. */
@@ -114,12 +115,15 @@ export function shownRestore(
 function shownOwn(own: TeamOwnAgain | undefined, away: ReadonlySet<string>): TeamOwnAgain | undefined {
 	switch (own?.state) {
 		case "sign": {
-			const changes = own.changes.filter((change) => !away.has(ownId(change)));
+			// What they may sign stays until it is signed: the command signs
+			// all of it, so the sheet lists all of it (the review of PR 4).
 			const cannot = own.cannot.filter((one) => !away.has(ownId(one.change)));
-			return changes.length || cannot.length ? { state: "sign", changes, cannot } : undefined;
+			return own.changes.length || cannot.length ? { state: "sign", changes: own.changes, cannot } : undefined;
 		}
 		case "notAnOwner":
 			return away.has(NOT_AN_OWNER) ? undefined : own;
+		case "unread":
+			return away.has(OWN_UNREAD) ? undefined : own;
 		default:
 			return undefined;
 	}
@@ -136,8 +140,9 @@ export function restoreIds(restored: TeamRestored | undefined): string[] {
 		...restored.lost.map((lost) => `${lost.kind}:${lost.person.principal}`),
 		...(restored.cannotTell ? [CANNOT_TELL] : []),
 		...(restored.sending ? [SENDING] : []),
-		...(own?.state === "sign" ? [...own.changes, ...own.cannot.map((one) => one.change)].map(ownId) : []),
+		...(own?.state === "sign" ? own.cannot.map((one) => ownId(one.change)) : []),
 		...(own?.state === "notAnOwner" ? [NOT_AN_OWNER] : []),
+		...(own?.state === "unread" ? [OWN_UNREAD] : []),
 		...(restored.noOwnerLeft ? [NO_OWNER_LEFT] : []),
 	];
 }

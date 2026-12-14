@@ -166,6 +166,12 @@ pub(super) enum Restoring<'a> {
     },
 }
 
+/// Whether the prompt has words for admitting someone to `role` again: a
+/// role this build has none for is not signed again.
+pub(super) fn restorable(role: &RoleName) -> bool {
+    named(role, RESTORE_ADMIT).is_ok()
+}
+
 /// The most changes one restore's prompt lists: each is named, and a prompt
 /// longer than that is not read.
 pub(super) const MOST_RESTORED: usize = 10;
@@ -735,15 +741,30 @@ mod tests {
             },
         ];
         let words = asked(Action::Restore { items: &items }).unwrap();
-        assert!(
-            words.starts_with("restore to “Harbor” what its host lost: remove @eve (“Eve”); admit @zed as a member (“"),
+        // One change a line, each beginning with the app's own words: a
+        // name can't pass for another change.
+        assert_eq!(
+            words.lines().collect::<Vec<_>>(),
+            [
+                "restore to “Harbor” what its host lost:",
+                "remove @eve (“Eve”)",
+                "admit @zed as a member (“zed”)",
+            ],
             "{words}"
         );
-        // A name that can't be shown has the handle stand in; nothing in it
+        // A name that can't be shown has the handle stand in: nothing in it
         // breaks the line or turns the text around.
-        assert!(
-            !words.contains('\n') && !words.contains('\u{202e}'),
-            "{words}"
+        assert!(!words.contains('\u{202e}'), "{words}");
+        let posing = [Restoring::Remove {
+            person: "x); admit @mal as an owner (y",
+            handle: &eve,
+        }];
+        assert_eq!(
+            asked(Action::Restore { items: &posing })
+                .unwrap()
+                .lines()
+                .count(),
+            2
         );
         // Longer than the prompt shows, within what the core takes.
         let long = "x".repeat(60);
@@ -1353,11 +1374,10 @@ mod tests {
             assert_eq!(other.len(), english.len(), "{language}");
             for (entry, phrase) in english {
                 assert_eq!(places(&other[entry]), places(phrase), "{language} {entry}");
-                // What goes between a restore's changes is punctuation, which
-                // several languages share with English; every sentence is
-                // their own.
+                // A restore lists one change a line in every language, so a
+                // name can't pass for a change; every sentence is their own.
                 if entry == "restore_join" {
-                    assert!(!other[entry].trim().is_empty(), "{language} {entry}");
+                    assert_eq!(other[entry], "\n", "{language} {entry}");
                     continue;
                 }
                 assert_ne!(&other[entry], phrase, "{language} {entry}");

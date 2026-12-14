@@ -19,8 +19,15 @@ const sign: TeamOwnAgain = {
 	cannot: [{ change: { kind: "admission", person: kim, role: "owner" }, why: "ownerUnbound" }],
 };
 
-function shown(own: TeamOwnAgain | undefined, { manages = true, noOwnerLeft = false } = {}) {
-	const onSign = vi.fn(async () => ({ taken: true as const, signed: 2 }));
+function shown(
+	own: TeamOwnAgain | undefined,
+	{
+		manages = true,
+		noOwnerLeft = false,
+		answer = { taken: true as const, signed: 2 } as Awaited<ReturnType<Parameters<typeof TeamSignAgain>[0]["onSign"]>>,
+	} = {},
+) {
+	const onSign = vi.fn(async () => answer);
 	render(<TeamSignAgain own={own} noOwnerLeft={noOwnerLeft} workspace="Studio" manages={manages} onSign={onSign} />);
 	return onSign;
 }
@@ -74,5 +81,20 @@ describe("TeamSignAgain", () => {
 		expect(text()).toContain(t("team.restore.own.cannotOnly"));
 		fireEvent.click(screen.getByRole("button", { name: t("team.restore.own.why") }));
 		expect(screen.queryByRole("button", { name: t("team.restore.sheet.confirm") })).toBeNull();
+	});
+
+	it("keeps the sheet open and says why, when nothing could be signed as it was worked out", async () => {
+		shown(sign, { answer: { taken: true, signed: 0, unsigned: "unread" } });
+		fireEvent.click(screen.getByRole("button", { name: t("team.restore.own.sign") }));
+		await act(async () => {
+			fireEvent.click(screen.getByRole("button", { name: t("team.restore.sheet.confirm") }));
+		});
+		expect(screen.getByRole("dialog")).toBeTruthy();
+		expect(text()).toContain(t("team.restore.sheet.unsigned.unread"));
+	});
+
+	it("says while Dure still reads what the host keeps", () => {
+		shown({ state: "unread" });
+		expect(text()).toBe(t("team.restore.own.unread"));
 	});
 });

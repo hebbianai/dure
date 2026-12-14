@@ -386,5 +386,7 @@ describe("the changes this device kept", () => {
 		expect(readSignedAgain({ signed: 2 })).toEqual({ signed: 2 });
 		expect(readSignedAgain({ signed: 1, moved: true })).toEqual({ signed: 1, moved: true });
 		expect(readSignedAgain(null)).toEqual({ signed: 0 });
+		expect(readSignedAgain({ signed: 0, unsigned: "notAnOwner" })).toEqual({ signed: 0, unsigned: "notAnOwner" });
+		expect(readSignedAgain({ signed: 0, unsigned: "elsewhere" })).toEqual({ signed: 0 });
 	});
 });

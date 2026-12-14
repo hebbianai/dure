@@ -420,7 +420,7 @@ fn copied(from: &Path, to: &Path) {
 #[ignore = "needs a debug dure-control-plane, Hmux and a disposable root"]
 fn an_owner_signs_again_what_a_restored_host_lost() {
     use super::super::membership::Reading;
-    use super::super::sign_again::SignedAgain;
+    use super::super::sign_again::{SignedAgain, Unsigned};
     use super::super::went_back::OwnAgain;
 
     let roots = Roots::checked();
@@ -443,7 +443,7 @@ fn an_owner_signs_again_what_a_restored_host_lost() {
 
     chat.backend.put_back(&roots, copy);
     // Zoe's app never read Kai's admission: it reads the restored host to its
-    // end, and her leave is that log's next entry.
+    // end, and Zoe's leave is that log's next entry.
     let zoes = current(&chat.joiner, &chat.organization);
     until("Zoe's app reads the restored host", || {
         matches!(chat.joiner.follow(&zoes), Ok(Reading::Read { .. })).then_some(())
@@ -480,7 +480,10 @@ fn an_owner_signs_again_what_a_restored_host_lost() {
     // Nothing is left to sign.
     assert_eq!(
         chat.owner.sign_again(&adas, &mut fresh).unwrap(),
-        SignedAgain::Done { signed: 0 }
+        SignedAgain::Unsigned {
+            signed: 0,
+            why: Unsigned::Nothing
+        }
     );
 }
 
@@ -491,7 +494,7 @@ fn an_owner_signs_again_what_a_restored_host_lost() {
 #[ignore = "needs a debug dure-control-plane, Hmux and a disposable root"]
 fn a_restored_host_gets_back_what_it_lost_without_signing_again() {
     use super::super::membership::Reading;
-    use super::super::sign_again::SignedAgain;
+    use super::super::sign_again::{SignedAgain, Unsigned};
     use super::super::went_back::SendBack;
 
     let roots = Roots::checked();
@@ -517,7 +520,10 @@ fn a_restored_host_gets_back_what_it_lost_without_signing_again() {
     let mut fresh = || fresh_client_id().map_err(Failed::from);
     assert_eq!(
         chat.owner.sign_again(&adas, &mut fresh).unwrap(),
-        SignedAgain::Done { signed: 0 }
+        SignedAgain::Unsigned {
+            signed: 0,
+            why: Unsigned::Nothing
+        }
     );
     let kais = current(&kai, &chat.organization);
     until("Kai's app reads itself in", || {

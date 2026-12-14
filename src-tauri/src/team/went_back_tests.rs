@@ -1102,6 +1102,16 @@ fn what_the_person_may_sign_again_is_shown_by_the_names_their_log_has() {
 
     let organization = Organization::new();
     let entries = &organization.log;
+    // The host's log as this app reads it: what names each person.
+    let mut followed = dure_team::identity::MembershipLog::read_by(
+        organization.theo(),
+        dure_team::identity::Seen::default(),
+    );
+    let root = organization.member.kept.joined().root_key;
+    followed
+        .extend(organization.id(), &root, &organization.member.keys, entries)
+        .unwrap();
+    let followed = &followed;
     let certificate = |principal_id: &str| {
         entries
             .iter()
@@ -1134,7 +1144,7 @@ fn what_the_person_may_sign_again_is_shown_by_the_names_their_log_has() {
         ],
         cannot: vec![(certificate(OWNER), Cannot::Taken)],
     };
-    let shown = OwnAgain::of(&again, entries);
+    let shown = OwnAgain::of(&again, followed);
     let OwnAgain::Sign { changes, cannot } = &shown else {
         panic!("{shown:?}")
     };
@@ -1162,7 +1172,7 @@ fn what_the_person_may_sign_again_is_shown_by_the_names_their_log_has() {
             changes: vec![],
             cannot: vec![]
         },
-        entries
+        followed
     )
     .is_empty());
     let OwnChange { person: ada, .. } = &cannot[0].0;
@@ -1171,12 +1181,61 @@ fn what_the_person_may_sign_again_is_shown_by_the_names_their_log_has() {
             &Again::NotAnOwner {
                 back: Some(WayBack::NewInvite)
             },
-            entries
+            followed
         ),
         OwnAgain::NotAnOwner {
             back: Some(Back::NewInvite)
         }
     );
     assert_eq!(ada.principal, principal(OWNER));
-    assert_eq!(OwnAgain::of(&Again::Unread, entries), OwnAgain::Unread);
+    assert_eq!(OwnAgain::of(&Again::Unread, followed), OwnAgain::Unread);
+}
+
+/// The review of PR 4, 5: an admission to a role this build has no prompt
+/// words for is shown as one that can't be signed, never signed.
+#[test]
+fn an_admission_to_an_unknown_role_is_shown_as_unsignable() {
+    use dure_team::identity::Again;
+
+    use super::{CannotWhy, OwnAgain};
+
+    let organization = Organization::new();
+    let mut followed = dure_team::identity::MembershipLog::read_by(
+        organization.theo(),
+        dure_team::identity::Seen::default(),
+    );
+    let root = organization.member.kept.joined().root_key;
+    followed
+        .extend(
+            organization.id(),
+            &root,
+            &organization.member.keys,
+            &organization.log,
+        )
+        .unwrap();
+    let odd = Change::Member {
+        by: principal(OWNER),
+        member: dure_team::identity::Member {
+            principal: principal("prn-odd"),
+            person_key: PublicKey::from_bytes([77; 32]).unwrap(),
+            role: dure_team::id::RoleName::new("organization.auditor").unwrap(),
+            handle: dure_team::id::Handle::new("odd").unwrap(),
+            display_name: "Odd".into(),
+        },
+    };
+    let shown = OwnAgain::of(
+        &Again::Sign {
+            changes: vec![odd],
+            cannot: vec![],
+        },
+        &followed,
+    );
+    let OwnAgain::Sign { changes, cannot } = shown else {
+        panic!("{shown:?}")
+    };
+    assert!(changes.is_empty());
+    assert_eq!(
+        cannot.iter().map(|(_, why)| *why).collect::<Vec<_>>(),
+        [CannotWhy::UnknownRole]
+    );
 }

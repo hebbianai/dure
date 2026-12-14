@@ -25,6 +25,7 @@ import type {
 	TeamPrincipal,
 	TeamRestored,
 	TeamRole,
+	TeamSignedAgain,
 	TeamReaction,
 } from "@/lib/team/teamModel";
 
@@ -573,7 +574,8 @@ function readLost(item: unknown): TeamLostChange | undefined {
 
 const filled = (value: unknown): value is string => text(value) && value.length > 0;
 
-const CANNOT = new Set(["seenGone", "taken", "usedThere", "handleTaken", "ownerUnbound", "notAllowed"]);
+const CANNOT = new Set(["seenGone", "taken", "usedThere", "handleTaken", "ownerUnbound", "notAllowed", "unknownRole"]);
+const UNSIGNED = new Set(["unread", "notAnOwner", "nothing"]);
 
 /** What the person may sign again of their own changes; nothing this build
  * doesn't read. A change it can't read is not listed. */
@@ -618,11 +620,14 @@ function readOwnChange(value: unknown): TeamOwnChange | undefined {
 
 /** What signing again came to: how many went, and whether the host's log
  * moved meanwhile. */
-export function readSignedAgain(value: unknown): { signed: number; moved?: true } {
+export function readSignedAgain(value: unknown): TeamSignedAgain {
 	const doc = record(value);
 	return {
 		signed: count(doc?.signed) ? doc.signed : 0,
 		...(doc?.moved === true ? { moved: true as const } : {}),
+		...(text(doc?.unsigned) && UNSIGNED.has(doc.unsigned)
+			? { unsigned: doc.unsigned as NonNullable<TeamSignedAgain["unsigned"]> }
+			: {}),
 	};
 }
 

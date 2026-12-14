@@ -43,6 +43,8 @@ struct Hosted {
     /// Serves all it keeps beside its log at every question, whatever it
     /// was asked to leave out, and says there are more.
     repeats_beside: std::sync::atomic::AtomicBool,
+    /// Says more beside its log follow, and serves none of them.
+    cuts_beside: std::sync::atomic::AtomicBool,
     /// Refuses every `extend_log` so.
     refuses_extend: Mutex<Option<Refusal>>,
     /// Refuses every `keep_superseded` so.
@@ -67,6 +69,7 @@ impl LogHost {
             after_query: Mutex::default(),
             keeps_nothing: std::sync::atomic::AtomicBool::new(false),
             repeats_beside: std::sync::atomic::AtomicBool::new(false),
+            cuts_beside: std::sync::atomic::AtomicBool::new(false),
             refuses_extend: Mutex::default(),
             refuses_keep: Mutex::default(),
             unreachable: std::sync::atomic::AtomicBool::new(false),
@@ -97,6 +100,11 @@ impl LogHost {
     /// From now on it answers `done` and keeps nothing it is given.
     pub(super) fn keep_nothing(&self) {
         self.0.keeps_nothing.store(true, Ordering::SeqCst);
+    }
+
+    /// From now on it says more beside its log follow, and serves none.
+    pub(super) fn cut_beside(&self) {
+        self.0.cuts_beside.store(true, Ordering::SeqCst);
     }
 
     /// From now on it serves all it keeps beside its log at every question.
@@ -179,13 +187,15 @@ impl LogHost {
         };
         let waiting: Vec<_> = beside.iter().skip(skip).cloned().collect();
         let room = limit - entries.len();
-        let kept: Vec<_> = match rest.len() <= limit {
+        let cuts = self.0.cuts_beside.load(Ordering::SeqCst);
+        let kept: Vec<_> = match rest.len() <= limit && !cuts {
             true => waiting.iter().take(room).cloned().collect(),
             false => Vec::new(),
         };
         // One that serves its beside entries again says there are more too.
         let more = rest.len() > limit
             || kept.len() < waiting.len()
+            || cuts
             || self.0.repeats_beside.load(Ordering::SeqCst);
         let mut served = page_of(&entries, more);
         let devices = self.0.devices.lock().unwrap();

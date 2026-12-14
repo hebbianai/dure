@@ -12,7 +12,13 @@ import {
 	type ShownRestore,
 	tellsAnOwnerCan,
 } from "@/lib/team/restoreNotice";
-import type { TeamNamed, TeamNotice, TeamOutcome, TeamRestored } from "@/lib/team/teamModel";
+import type {
+	TeamNamed,
+	TeamNotice,
+	TeamOutcome,
+	TeamRestored,
+	TeamSignedAgain,
+} from "@/lib/team/teamModel";
 
 /** Rows shown before "Show all": a copy a month old can miss many. */
 const FIRST_ROWS = 3;
@@ -59,7 +65,7 @@ export function TeamRestoreNotice({
 	/** This person manages the workspace from here: their keys can sign. */
 	manages: boolean;
 	/** Signs again the person's own changes the host lost (#1402, PR 4). */
-	onSign(): Promise<TeamOutcome<{ signed: number; moved?: true }>>;
+	onSign(): Promise<TeamOutcome<TeamSignedAgain>>;
 }) {
 	const { lines } = shown;
 	// Open on first sight only for someone with something to do in it.

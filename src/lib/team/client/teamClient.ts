@@ -13,7 +13,7 @@ import type {
 	TeamUnsentChange,
 	TeamWatched,
 } from "@/lib/team/client/contract";
-import type { ConversationId, OrganizationId, PrincipalId } from "@/lib/team/teamModel";
+import type { ConversationId, OrganizationId, PrincipalId, TeamSignedAgain } from "@/lib/team/teamModel";
 
 /** An organization this app has joined, as the device keeps its record. */
 export interface JoinedWorkspace {
@@ -60,7 +60,7 @@ export interface TeamClient {
 	resetMemory(organization: OrganizationId): Promise<TeamReply | TeamRefused>;
 	/** Signs again the person's own changes the host lost, under the
 	 * system's prompt for each batch (#1402). */
-	signAgain(organization: OrganizationId): Promise<{ signed: number; moved?: true } | TeamRefused>;
+	signAgain(organization: OrganizationId): Promise<TeamSignedAgain | TeamRefused>;
 	/** What the host's hello says of the organization: its name. */
 	hello(organization: OrganizationId): Promise<{ name: string } | TeamRefused>;
 	/** The changes the person made there that the host has not answered,

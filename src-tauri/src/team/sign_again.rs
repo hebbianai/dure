@@ -18,7 +18,7 @@ use dure_team::identity::{
 use super::client::{ClientError, DeviceClient, Failed};
 use super::lock;
 use super::management::{SealedState, ToRestore};
-use super::presence::MOST_RESTORED;
+use super::presence::{restorable, MOST_RESTORED};
 use super::record::Kept;
 use super::went_back::{refusal, Devices};
 
@@ -34,9 +34,30 @@ const BESIDE_PAGE: usize = 50;
 pub enum SignedAgain {
     /// Nothing of the person's own is left to sign again, after `signed`.
     Done { signed: usize },
-    /// The host's log moved again while it was given them: `signed` went,
-    /// and the next reading tells what is left.
+    /// The host's log moved again while it was given them, or it answered
+    /// and kept nothing: `signed` went, and the next reading tells what is
+    /// left.
     Moved { signed: usize },
+    /// Nothing could be signed when it was worked out, after `signed`: why.
+    Unsigned { signed: usize, why: Unsigned },
+}
+
+/// Why nothing of the person's own could be signed again.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Unsigned {
+    /// Not all the host keeps beside its log was read: a removal there
+    /// could make a change wrong.
+    Unread,
+    /// The person is no owner on the host's log.
+    NotAnOwner,
+    /// Nothing of theirs is to be signed again.
+    Nothing,
+}
+
+/// What a fresh comparison found to sign again.
+enum Found {
+    Batch(Batch),
+    Not(Unsigned),
 }
 
 /// A batch to sign again, with the two readings it is signed on.
@@ -68,20 +89,33 @@ impl DeviceClient {
     ) -> Result<SignedAgain, Failed> {
         let mut signed = 0;
         let mut moved = false;
+        // What the last round gave the host: the same again means it keeps
+        // nothing it is given.
+        let mut last: Option<Vec<Change>> = None;
         loop {
             self.read_through_now(kept)?;
-            let Some(Batch {
+            let Batch {
                 mut changes,
                 mut followed,
                 mut host,
-            }) = self.to_restore(kept)?
-            else {
-                return Ok(SignedAgain::Done { signed });
+            } = match self.to_restore(kept)? {
+                Found::Batch(batch) if !batch.changes.is_empty() => batch,
+                Found::Batch(_) | Found::Not(Unsigned::Nothing) if signed > 0 => {
+                    return Ok(SignedAgain::Done { signed })
+                }
+                Found::Batch(_) => {
+                    return Ok(SignedAgain::Unsigned {
+                        signed,
+                        why: Unsigned::Nothing,
+                    })
+                }
+                Found::Not(why) => return Ok(SignedAgain::Unsigned { signed, why }),
             };
-            if changes.is_empty() {
-                return Ok(SignedAgain::Done { signed });
-            }
             changes.truncate(MOST_RESTORED);
+            let these: Vec<Change> = changes.iter().map(|each| each.change.clone()).collect();
+            if last.as_ref() == Some(&these) {
+                return Ok(SignedAgain::Moved { signed });
+            }
             let current = self.current_record(kept)?;
             let sealed = followed.clone();
             let state = SealedState {
@@ -111,6 +145,7 @@ impl DeviceClient {
                 }
                 Ok::<_, Failed>(Sent::All)
             })??;
+            last = matches!(sent, Sent::All).then_some(these);
             if let Sent::Moved = sent {
                 // Once more from a new reading, under a new prompt; a second
                 // move ends it.
@@ -123,15 +158,17 @@ impl DeviceClient {
     }
 
     /// What the person may sign again now, by a comparison of their own
-    /// history with the host's log and all the host keeps beside it. None
-    /// where nothing is: no history set aside, the host took no other one,
-    /// or they can't sign there (the window says why).
-    fn to_restore(&self, kept: &Kept) -> Result<Option<Batch>, Failed> {
+    /// history with the host's log and all the host keeps beside it; or why
+    /// nothing: no history set aside, the host took no other one, not all
+    /// beside its log was read, or they are no owner there.
+    fn to_restore(&self, kept: &Kept) -> Result<Found, Failed> {
         let followed = self.followed(kept)?;
         let Some(inputs) = lock(&followed).restore_inputs() else {
-            return Ok(None);
+            return Ok(Found::Not(Unsigned::Nothing));
         };
-        let beside = self.host_beside(kept, inputs.head.seq)?;
+        let Some(beside) = self.host_beside(kept, inputs.head.seq)? else {
+            return Ok(Found::Not(Unsigned::Unread));
+        };
         let joined = kept.joined();
         let keys = self.organizations.keys(kept).map_err(ClientError::from)?;
         let me = PersonRef {
@@ -154,17 +191,21 @@ impl DeviceClient {
             beside: &beside,
         };
         let WentBack::Parted(parted) = reader.compare(logs) else {
-            return Ok(None);
+            return Ok(Found::Not(Unsigned::Nothing));
         };
-        let Again::Sign { changes, .. } = &parted.again else {
-            return Ok(None);
+        let changes = match &parted.again {
+            Again::Sign { changes, .. } => changes,
+            Again::NotAnOwner { .. } => return Ok(Found::Not(Unsigned::NotAnOwner)),
+            Again::Unread => return Ok(Found::Not(Unsigned::Unread)),
         };
-        // Each named by whom it is about: one nobody can be named for is not
-        // signed.
+        // Each named by whom it is about, as the host's log has them (the
+        // window names them so too): one nobody can be named for, or an
+        // admission to a role the prompt has no words for, is not signed.
         let changes = changes
             .iter()
             .filter_map(|change| {
                 let member = match change {
+                    Change::Member { member, .. } if !restorable(&member.role) => return None,
                     Change::Member { member, .. } => member.clone(),
                     Change::Removal { departed, .. } => {
                         parted.followed.person(&departed.principal)?.member
@@ -182,7 +223,7 @@ impl DeviceClient {
                 })
             })
             .collect();
-        Ok(Some(Batch {
+        Ok(Found::Batch(Batch {
             changes,
             followed: parted.followed.clone(),
             host: parted.host.clone(),
@@ -190,8 +231,10 @@ impl DeviceClient {
     }
 
     /// Everything the host keeps beside its log, after its newest entry
-    /// `head`, up to the core's bound.
-    fn host_beside(&self, kept: &Kept, head: u64) -> Result<Vec<LogEntry>, Failed> {
+    /// `head`; none where that was not all of it: past the core's bound, or a
+    /// page that brought nothing while the host said more follow. A removal
+    /// in what was not read could make a change signed again wrong.
+    fn host_beside(&self, kept: &Kept, head: u64) -> Result<Option<Vec<LogEntry>>, Failed> {
         let mut beside: Vec<LogEntry> = Vec::new();
         loop {
             let asked = Query::Members {
@@ -208,9 +251,14 @@ impl DeviceClient {
             };
             let before = beside.len();
             beside.extend(page.superseded.into_iter().map(|logged| logged.entry));
-            if !page.more || beside.len() == before || beside.len() >= MAX_BESIDE {
-                beside.truncate(MAX_BESIDE);
-                return Ok(beside);
+            if beside.len() > MAX_BESIDE {
+                return Ok(None);
+            }
+            if !page.more {
+                return Ok(Some(beside));
+            }
+            if beside.len() == before {
+                return Ok(None);
             }
         }
     }

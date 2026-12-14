@@ -1537,7 +1537,7 @@ impl TeamRestored {
                 let change = |change: OwnChange| TeamOwnChange {
                     kind: change.kind,
                     person: named(change.person),
-                    role: change.role,
+                    role: change.role.map(|role| role.as_str().to_owned()),
                 };
                 match own {
                     OwnAgain::Sign { changes, cannot } => TeamOwnAgain::Sign {

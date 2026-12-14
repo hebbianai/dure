@@ -8,7 +8,7 @@ use dure_team::id::PrincipalId;
 use serde::Serialize;
 use tauri::{AppHandle, Runtime, Webview};
 
-use super::super::sign_again::SignedAgain;
+use super::super::sign_again::{SignedAgain, Unsigned};
 
 use super::super::pending::fresh_client_id;
 use super::{
@@ -80,6 +80,17 @@ pub(super) struct TeamSignedAgain {
     /// says what is left.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     moved: bool,
+    /// Nothing could be signed when it was worked out: why.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    unsigned: Option<TeamUnsigned>,
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) enum TeamUnsigned {
+    Unread,
+    NotAnOwner,
+    Nothing,
 }
 
 /// Signs again the person's own changes that `organization`'s host lost when
@@ -108,10 +119,21 @@ pub(super) async fn sign_again<R: Runtime>(
             SignedAgain::Done { signed } => TeamSignedAgain {
                 signed,
                 moved: false,
+                unsigned: None,
             },
             SignedAgain::Moved { signed } => TeamSignedAgain {
                 signed,
                 moved: true,
+                unsigned: None,
+            },
+            SignedAgain::Unsigned { signed, why } => TeamSignedAgain {
+                signed,
+                moved: false,
+                unsigned: Some(match why {
+                    Unsigned::Unread => TeamUnsigned::Unread,
+                    Unsigned::NotAnOwner => TeamUnsigned::NotAnOwner,
+                    Unsigned::Nothing => TeamUnsigned::Nothing,
+                }),
             },
         })
     })
