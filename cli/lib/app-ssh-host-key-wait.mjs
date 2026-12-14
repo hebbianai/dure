@@ -1,7 +1,8 @@
 // `dure client host key <APP_SSH_HOST_ID> --wait`: waits for the person's
 // answer on the Dure app's card about a Host's key. Each poll reads the ask and
 // the keys Dure accepted from the app's own files, through its control server;
-// nothing dials the server or answers the card.
+// nothing dials the server or answers the card. Once it sees the card, the
+// wait follows it by its known_hosts name, which Hosts under that name share.
 
 import { AppControlClientError } from "./app-control-client.mjs";
 import { invalidRequest } from "./client-command-tail.mjs";
@@ -14,7 +15,7 @@ const FINGERPRINT = /^SHA256:[A-Za-z0-9+/]{43}$/;
 
 /** What a wait came to, with its exit code. */
 const EXIT_CODES = Object.freeze({
-  accepted: 0, trusted: 0, declined: 1, ended: 1, none: 1, timedOut: 124,
+  accepted: 0, trusted: 0, declined: 1, changed: 1, ended: 1, none: 1, timedOut: 124,
 });
 
 /** `--timeout SECONDS` for `--wait`, in milliseconds. */
@@ -37,39 +38,57 @@ function readAnswer(payload, hostId) {
   const accepted = payload?.accepted;
   const acceptedRead = Array.isArray(accepted) && accepted.every((key) => key && text(key.name)
     && text(key.keyType) && FINGERPRINT.test(key.fingerprint) && text(key.via) && text(key.at));
-  if (payload?.ok !== true || payload.hostId !== hostId || !askRead || !acceptedRead) {
+  const changed = payload?.changed;
+  const changedRead = Array.isArray(changed) && changed.every((fingerprint) => FINGERPRINT.test(fingerprint));
+  if (payload?.ok !== true || payload.hostId !== hostId || !askRead || !acceptedRead || !changedRead) {
     throw new AppControlClientError("client_response_invalid", "The Dure app's answer about the host's key can't be read.");
   }
-  return { ask, accepted };
+  return { ask, accepted, changed };
 }
 
 /** What the answer says, given the fingerprints `seen` waiting on the card
- * so far, or null while the card still waits. */
-export function keyWaitOutcome({ ask, accepted }, seen) {
-  if (ask?.state === "waiting") return null;
-  if (ask?.state === "declined") return { outcome: "declined", ask };
+ * so far, or null while the card still waits. A key seen on the card and on
+ * file is the person's answer, whatever ask still stands. */
+export function keyWaitOutcome({ ask, accepted, changed }, seen) {
   const answered = accepted.find((key) => seen.has(key.fingerprint));
   if (answered) return { outcome: "accepted", key: answered };
+  if (ask?.state === "waiting") return null;
+  if (ask?.state === "declined") return { outcome: "declined", ask };
   if (seen.size > 0) return { outcome: "ended" };
-  return accepted.length > 0 ? { outcome: "trusted", key: accepted.at(-1) } : { outcome: "none" };
+  if (accepted.length === 0) return { outcome: "none" };
+  return changed.length > 0
+    ? { outcome: "changed", key: accepted.at(-1), refused: changed }
+    : { outcome: "trusted", key: accepted.at(-1) };
 }
 
 const sleepFor = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** Waits on the card for `command.body.hostId`'s key. `request` reads the
- * app's answer once. */
+/** One poll's own bound: the time left, within what a request may take. */
+const pollTimeoutMs = (left) => Math.min(REQUEST_MAX_MS, Math.max(REQUEST_MIN_MS, Math.ceil(left)));
+const REQUEST_MIN_MS = 1_000;
+const REQUEST_MAX_MS = 60_000;
+
+/** Waits on the card for `command.body.hostId`'s key. `request({ body,
+ * timeoutMs })` reads the app's answer once. A poll the app is too busy to
+ * answer in time reads nothing: the wait goes on until its own end. */
 export async function waitForHostKey(command, { request, now = Date.now, sleep = sleepFor }) {
   const hostId = command.body.hostId;
   const started = now();
   const seen = new Set();
   let last = null;
   for (;;) {
-    const answer = readAnswer(await request(), hostId);
-    if (answer.ask?.state === "waiting") {
-      seen.add(answer.ask.fingerprint);
-      last = answer.ask;
+    const body = last ? { hostId, name: last.name } : { hostId };
+    let outcome = null;
+    try {
+      const answer = readAnswer(await request({ body, timeoutMs: pollTimeoutMs(command.wait.timeoutMs - (now() - started)) }), hostId);
+      if (answer.ask?.state === "waiting") {
+        seen.add(answer.ask.fingerprint);
+        last = answer.ask;
+      }
+      outcome = keyWaitOutcome(answer, seen);
+    } catch (error) {
+      if (error?.code !== "client_request_timeout") throw error;
     }
-    const outcome = keyWaitOutcome(answer, seen);
     const waitedMs = now() - started;
     const left = command.wait.timeoutMs - waitedMs;
     if (outcome || left <= 0) {
@@ -99,6 +118,10 @@ export function formatKeyWait({ host, wait }) {
     case "trusted":
       return `✓ No card waits for SSH host ${id}: Dure already trusts ${key(wait.key)} for it, ` +
         `${wait.key.via === "app" ? "accepted in the app" : "taken from --fingerprint"} at ${printable(wait.key.at)}.`;
+    case "changed":
+      return `✗ Dure holds ${key(wait.key)} it accepted for SSH host ${id}, but refused another key its server ` +
+        `showed since as changed (${wait.refused.map(printable).join(", ")}). Only whoever runs the server can say ` +
+        `whether its key changed. dure client host key ${id} checks it again.`;
     case "declined":
       return `✗ The person declined ${key(wait.ask)} for SSH host ${id} in the Dure app. ` +
         "Only they can ask again, from the host's row.";
@@ -110,7 +133,10 @@ export function formatKeyWait({ host, wait }) {
       return `✗ No card waits for SSH host ${id}, and Dure has accepted no key for it. ` +
         `dure client host key ${id} checks its key; an unknown one asks the person on a card.`;
     default:
-      return `… The card for SSH host ${id} still waits after ${Math.round(wait.waitedMs / 1_000)} s` +
-        `${wait.ask ? ` (${key(wait.ask)})` : ""}. Run this again to keep waiting.`;
+      return wait.ask
+        ? `… The card for SSH host ${id} still waits after ${Math.round(wait.waitedMs / 1_000)} s ` +
+          `(${key(wait.ask)}). Run this again to keep waiting.`
+        : `… The Dure app did not answer about SSH host ${id}'s card within ${Math.round(wait.waitedMs / 1_000)} s. ` +
+          "Run this again to keep waiting.";
   }
 }

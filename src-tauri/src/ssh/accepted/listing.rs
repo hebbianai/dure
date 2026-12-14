@@ -175,10 +175,10 @@ impl DureKeys {
             .remove(&(self.dir.clone(), host_id.to_string()));
     }
 
-    /// Takes back every key accepted for the Host `host_id`, and ends the ask
-    /// it waits on, as it is removed or dialled elsewhere. A decline stays
-    /// with its name. Answers how many lines went.
-    fn forget_host(&self, host_id: &str) -> Result<usize, String> {
+    /// Takes back every key accepted for the Host `host_id`, and ends its
+    /// asks, as it is removed or dialled elsewhere. A decline stays with its
+    /// name. Answers how many lines went.
+    pub(super) fn forget_host(&self, host_id: &str) -> Result<usize, String> {
         let locked = match self.lock() {
             Ok(locked) => locked,
             Err(_) if !self.known_hosts().exists() && !self.dir.join("key-asks.json").exists() => {
@@ -188,7 +188,7 @@ impl DureKeys {
         };
         let gone = locked.take_out(|key| key.host_id == host_id)?;
         // A card left for it is never shown without its Host, nor answered.
-        if let Err(failure) = locked.forget_waiting(host_id) {
+        if let Err(failure) = locked.forget_asks(host_id) {
             eprintln!("[ssh] the ask of a Host that went was not ended: {failure}");
         }
         Ok(gone.len())

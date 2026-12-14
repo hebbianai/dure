@@ -52,8 +52,8 @@ card in the app, where the person accepts or declines it; trust.ask says whether
 declined. Host key checks a registered host the same way and prints trust.
 Host key --wait waits for the person's answer on that card, up to --timeout SECONDS (default 600;
 0 reads it once). It reads the card from the app and never connects to the server. It exits 0
-when Dure trusts a key it accepted for the host, 1 when the person declined it or the card closed
-without one, and 124 when the card still waits.
+when Dure trusts a key it accepted for the host, 1 when the person declined it, the card closed
+without one or Dure refused a later key as changed, and 124 when the card still waits.
 --fingerprint SHA256:... trusts the server's key if it is exactly that one, nothing is on file
 for it, and Dure has never checked, connected to or shown that host on this computer. Pass one
 the person or the server's provider gave, on the first host add: afterwards, and for a

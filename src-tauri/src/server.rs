@@ -1888,8 +1888,9 @@ fn read_json_body(req: &mut tiny_http::Request) -> Result<Value, String> {
         .map_err(|error| format!("request body is not valid JSON: {error}"))
 }
 
-/// `POST /ssh/hosts/key/ask`: the ask for the key of the Host `hostId` and
-/// the keys Dure accepted for it, as `dure client host key --wait` polls them.
+/// `POST /ssh/hosts/key/ask`: the ask for the key of the Host `hostId`, or
+/// the card under `name` the wait follows, and the keys Dure accepted for
+/// either, as `dure client host key --wait` polls them.
 fn host_key_answer(body: &Value) -> Response<std::io::Cursor<Vec<u8>>> {
     host_key_answer_in(crate::ssh::accepted::DureKeys::of_user(), body)
 }
@@ -1911,11 +1912,27 @@ fn host_key_answer_in(
             }),
         );
     };
+    let name = match body.get("name") {
+        None => None,
+        Some(name) => match name.as_str().filter(|name| crate::ssh::accepted::asks::askable_name(name)) {
+            Some(name) => Some(name),
+            None => {
+                return json_response(
+                    400,
+                    serde_json::json!({
+                        "ok": false,
+                        "error": { "code": "invalid_request", "message": "name must be a known_hosts name Dure asks under" }
+                    }),
+                )
+            }
+        },
+    };
     let answer = match keys {
-        Some(keys) => keys.key_answer(host_id),
+        Some(keys) => keys.key_answer(host_id, name),
         None => Ok(crate::ssh::accepted::asks::HostKeyAnswer {
             ask: None,
             accepted: Vec::new(),
+            changed: Vec::new(),
         }),
     };
     match answer {
@@ -1926,6 +1943,7 @@ fn host_key_answer_in(
                 "hostId": host_id,
                 "ask": answer.ask,
                 "accepted": answer.accepted,
+                "changed": answer.changed,
             }),
         ),
         Err(error) => json_response(
@@ -2763,6 +2781,8 @@ mod tests {
             serde_json::json!({ "hostId": "" }),
             serde_json::json!({ "hostId": "host 1" }),
             serde_json::json!({ "hostId": 7 }),
+            serde_json::json!({ "hostId": "host-1", "name": "db,other" }),
+            serde_json::json!({ "hostId": "host-1", "name": null }),
         ] {
             assert_eq!(read(at(), body.clone()).0, 400, "{body}");
         }
@@ -2770,7 +2790,7 @@ mod tests {
         assert_eq!(status, 200);
         assert_eq!(
             answer,
-            serde_json::json!({ "ok": true, "hostId": "host-1", "ask": null, "accepted": [] })
+            serde_json::json!({ "ok": true, "hostId": "host-1", "ask": null, "accepted": [], "changed": [] })
         );
         assert_eq!(read(None, serde_json::json!({ "hostId": "host-1" })).1, answer);
         std::fs::create_dir_all(dir.path().join("ssh")).unwrap();

@@ -518,7 +518,7 @@ export async function runClientPresentationCommand(
   }
   if (command.domain === "host") requireHostCapability(command, descriptor);
   if (command.wait) {
-    const request = () => requestAppControl({ descriptor, path: command.path, body: command.body, fetchImpl, advice: command.advice });
+    const request = ({ body, timeoutMs }) => requestAppControl({ descriptor, path: command.path, body, timeoutMs, fetchImpl, advice: command.advice });
     return { schemaVersion: 1, apiVersion: PRESENTATION_API_VERSION, ...(await waitForHostKey(command, { request })), client: clientIdentity(descriptor) };
   }
   if (command.domain === "host" && command.body.keyPath !== undefined
