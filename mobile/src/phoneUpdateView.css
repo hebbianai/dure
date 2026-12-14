@@ -1,9 +1,9 @@
-/* A computer that has features this version of Dure can't show (#1923,
-   `renderPhoneUpdateNotices`). It stands like the silent computer's line
-   (`.silent-computer`): its mark on the rows' mark column, its words where
-   their titles start, in the same quiet 13/18 type and the list's 12px
-   gutter. Update is the one word in the foreground. The close is a 12px
-   cross whose 32px target overhangs the line instead of growing it. */
+/* The paired computers that have features this version of Dure can't show,
+   in one line (#1923, `renderPhoneUpdateLine`). It stands like the silent
+   computer's line (`.silent-computer`): its mark on the rows' mark column,
+   its words where their titles start, in the same quiet 13/18 type and the
+   list's 12px gutter. Update is the one word in the foreground. The close is
+   a 12px cross whose 32px target overhangs the line instead of growing it. */
 .phone-update {
   display: flex;
   align-items: flex-start;

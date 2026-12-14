@@ -37,9 +37,9 @@ import { applyQaLanguage } from "./language";
 // `&menu=<session id>` opens that row's long-press menu over it. `&lang=en|ko`
 // sets the phone's language first. `&screen=none` serves it from a hub with no
 // screen attached, which keeps no row's state, and `&agents=<n>` keeps the
-// first n rows. `&update=one|many` has one or three paired computers serve
-// newer phone features than this version shows (a close puts its line away in
-// this browser until `&feature=<n>` names a newer one).
+// first n rows. `&update=one|two|many` has one, two or three paired computers
+// serve newer phone features than this version shows (a close puts the line
+// away in this browser until `&feature=<n>` names a newer one).
 const query = new URLSearchParams(location.search);
 applyQaLanguage(query);
 const idle = (query.get("idle") ?? "none") as IdleScenario;
@@ -56,20 +56,18 @@ const served = asServed(
 	query.get("screen") !== "none",
 	agents === null ? undefined : Number(agents),
 );
-const updates = query.get("update");
+const ahead = ({ one: 1, two: 2, many: 3 } as Record<string, number>)[query.get("update") ?? ""] ?? 0;
 const feature = Number(query.get("feature") ?? 2);
-const listing: CensusModel = updates
+const listing: CensusModel = ahead
 	? {
 			...served,
 			hubs: [
-				{ ...served.hubs[0], newerPhoneFeature: feature },
-				...(updates === "many"
-					? [
-							{ hubId: "studio", hubLabel: "Studio Mac mini", reachable: true, sessions: [], newerPhoneFeature: feature },
-							{ hubId: "build", hubLabel: "build-server-seoul-02.internal", reachable: true, sessions: [], newerPhoneFeature: feature },
-						]
-					: []),
-			],
+				served.hubs[0],
+				{ hubId: "studio", hubLabel: "Studio Mac mini", reachable: true, sessions: [] },
+				{ hubId: "build", hubLabel: "build-server-seoul-02.internal", reachable: true, sessions: [] },
+			]
+				.slice(0, ahead)
+				.map((hub) => ({ ...hub, newerPhoneFeature: feature })),
 		}
 	: served;
 const group = listing.layout.desktop_order[0];

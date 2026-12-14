@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { APP_STORE_URL } from "./openExternal";
-import { phoneStoreUrl, phoneUpdateNotices, savePhoneUpdateDismissal } from "./phoneUpdate";
+import {
+	phoneStoreUrl,
+	phoneUpdateMessage,
+	phoneUpdateNotice,
+	savePhoneUpdateDismissal,
+} from "./phoneUpdate";
 
 function memoryStorage(initial: Record<string, string> = {}): Pick<Storage, "getItem" | "setItem"> {
 	const values = new Map(Object.entries(initial));
@@ -18,50 +23,90 @@ const computer = (hubId: string, hubLabel: string, newerPhoneFeature?: number) =
 	newerPhoneFeature,
 });
 
-describe("phoneUpdateNotices", () => {
-	it("names each computer that serves a newer phone feature, and no other", () => {
-		const notices = phoneUpdateNotices(
+describe("phoneUpdateNotice", () => {
+	it("names, in one notice, each computer that serves a newer phone feature, and no other", () => {
+		const notice = phoneUpdateNotice(
 			[computer("SHA256:a", "Studio", 3), computer("SHA256:b", "Laptop"), computer("SHA256:c", "Build box", 2)],
 			memoryStorage(),
 		);
 
-		expect(notices).toEqual([
-			{ hubId: "SHA256:c", computer: "Build box", feature: 2 },
-			{ hubId: "SHA256:a", computer: "Studio", feature: 3 },
-		]);
+		expect(notice).toEqual({
+			computers: [
+				{ hubId: "SHA256:c", computer: "Build box", feature: 2 },
+				{ hubId: "SHA256:a", computer: "Studio", feature: 3 },
+			],
+		});
 	});
 
-	it("keeps a line put away until that computer serves something newer", () => {
-		const storage = memoryStorage();
-		const [studio] = phoneUpdateNotices([computer("SHA256:a", "Studio", 2)], storage);
-		savePhoneUpdateDismissal(studio, storage);
-
-		expect(phoneUpdateNotices([computer("SHA256:a", "Studio", 2)], storage)).toEqual([]);
-		// Another computer at the same feature still says it.
-		expect(phoneUpdateNotices([computer("SHA256:b", "Laptop", 2)], storage)).toHaveLength(1);
-		expect(phoneUpdateNotices([computer("SHA256:a", "Studio", 3)], storage)).toEqual([
-			{ hubId: "SHA256:a", computer: "Studio", feature: 3 },
-		]);
+	it("says nothing while every computer serves what this phone shows", () => {
+		expect(phoneUpdateNotice([computer("SHA256:a", "Studio")], memoryStorage())).toBeUndefined();
+		expect(phoneUpdateNotice([], memoryStorage())).toBeUndefined();
 	});
 
-	it("keeps every computer's put-away line when another is put away", () => {
+	it("puts the line away for every computer it names, until one serves something newer", () => {
 		const storage = memoryStorage();
 		const both = [computer("SHA256:a", "Studio", 2), computer("SHA256:b", "Laptop", 2)];
-		for (const notice of phoneUpdateNotices(both, storage)) savePhoneUpdateDismissal(notice, storage);
+		savePhoneUpdateDismissal(phoneUpdateNotice(both, storage)!, storage);
 
-		expect(phoneUpdateNotices(both, storage)).toEqual([]);
+		expect(phoneUpdateNotice(both, storage)).toBeUndefined();
+		// Another computer at the same feature still says it.
+		expect(phoneUpdateNotice([...both, computer("SHA256:c", "Mini", 2)], storage)?.computers).toEqual([
+			{ hubId: "SHA256:c", computer: "Mini", feature: 2 },
+		]);
+		// Back for the one that moved on, naming only it.
+		expect(
+			phoneUpdateNotice([computer("SHA256:a", "Studio", 3), computer("SHA256:b", "Laptop", 2)], storage)
+				?.computers,
+		).toEqual([{ hubId: "SHA256:a", computer: "Studio", feature: 3 }]);
+	});
+
+	it("keeps what was put away before when the line is put away again", () => {
+		const storage = memoryStorage();
+		savePhoneUpdateDismissal(phoneUpdateNotice([computer("SHA256:a", "Studio", 2)], storage)!, storage);
+		savePhoneUpdateDismissal(phoneUpdateNotice([computer("SHA256:b", "Laptop", 2)], storage)!, storage);
+
+		expect(
+			phoneUpdateNotice([computer("SHA256:a", "Studio", 2), computer("SHA256:b", "Laptop", 2)], storage),
+		).toBeUndefined();
 	});
 
 	it.each(["not json", "[2]", '{"SHA256:a":"2"}', "null"])(
 		"reads a stored %s as nothing put away",
 		(stored) => {
-			const notices = phoneUpdateNotices(
+			const notice = phoneUpdateNotice(
 				[computer("SHA256:a", "Studio", 2)],
 				memoryStorage({ "dure.phoneUpdate.v1": stored }),
 			);
-			expect(notices).toHaveLength(1);
+			expect(notice?.computers).toHaveLength(1);
 		},
 	);
+});
+
+describe("phoneUpdateMessage", () => {
+	const named = (...names: string[]) => ({
+		computers: names.map((name, index) => ({ hubId: `SHA256:${index}`, computer: name, feature: 2 })),
+	});
+
+	it("names one computer", () => {
+		expect(phoneUpdateMessage(named("QA Mac"))).toEqual({
+			id: "home.phoneUpdate.one",
+			values: { computer: "QA Mac" },
+		});
+	});
+
+	it("names both of two computers", () => {
+		expect(phoneUpdateMessage(named("QA Mac", "Studio Mac mini"))).toEqual({
+			id: "home.phoneUpdate.two",
+			values: { first: "QA Mac", second: "Studio Mac mini" },
+		});
+	});
+
+	it("names the first of more and counts the others", () => {
+		expect(phoneUpdateMessage(named("build-server", "QA Mac", "Studio Mac mini", "Mini"))).toEqual({
+			id: "home.phoneUpdate.many",
+			values: { computer: "build-server", others: 3 },
+		});
+	});
 });
 
 describe("phoneStoreUrl", () => {

@@ -22,7 +22,7 @@ import {
   type NeedsYouCard,
 } from "./homeProjection";
 import { renderHomeSessionRow, renderSilentComputerNotice } from "./homeSessionRow";
-import { type PhoneUpdateActions, renderPhoneUpdateNotices } from "./phoneUpdateView";
+import { type PhoneUpdateActions, renderPhoneUpdateLine } from "./phoneUpdateView";
 import { renderHomeViewMenu, type HomeMenuSection } from "./homeViewMenu";
 import { renderNeedsYou } from "./homeNeedsYou";
 import { renderRecentlyFinished } from "./homeFinished";
@@ -257,9 +257,10 @@ export function renderHomeScreen(model: CensusModel, actions: CensusActions): HT
   // sends no agent's state is said once here, and its rows keep their mark.
   const tabRows = selected ? [...selected.rows, ...selected.folds.flatMap((fold) => fold.rows)] : [];
   for (const computer of silentComputers(tabRows)) body.append(renderSilentComputerNotice(computer, "p"));
-  // Then a paired computer that has features this version can't show, on
-  // every tab: it is about the computer, not about these rows.
-  body.append(...renderPhoneUpdateNotices(model.hubs, actions));
+  // Then, on every tab, the paired computers that have features this version
+  // can't show: it is about this phone, not about these rows.
+  const update = renderPhoneUpdateLine(model.hubs, actions);
+  if (update) body.append(update);
   // Above the groups and outside them: a wait in another Space, or behind a
   // filter, still waits, so the section reads every row (`needsYou`).
   const waiting = renderNeedsYou(projected.needsYou, model.approvalAnswers ?? {}, actions);

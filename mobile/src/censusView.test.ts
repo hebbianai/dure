@@ -938,9 +938,23 @@ describe("phone update line", () => {
     for (const desktop of ["Workspace", "Onchain"]) {
       const lines = renderHomeScreen(model({ ...TWO_TABS, desktop }), noActions).querySelectorAll(".phone-update");
       expect([...lines].map((line) => line.querySelector(".phone-update__words")?.textContent)).toEqual([
-        t("home.phoneUpdate", { computer: "Studio" }),
+        t("home.phoneUpdate.one", { computer: "Studio" }),
       ]);
     }
+  });
+
+  it("says it once for every computer ahead, naming them", () => {
+    const ahead = (count: number) => [
+      ...TWO_TABS.hubs.map((hub) => ({ ...hub, newerPhoneFeature: 2 })),
+      { hubId: "h3", hubLabel: "Mini", reachable: true, sessions: [], newerPhoneFeature: 2 },
+    ].slice(0, count);
+    const words = (count: number) => {
+      const lines = renderHomeScreen(model({ ...TWO_TABS, hubs: ahead(count) }), noActions).querySelectorAll(".phone-update");
+      return [...lines].map((line) => line.querySelector(".phone-update__words")?.textContent);
+    };
+
+    expect(words(2)).toEqual([t("home.phoneUpdate.two", { first: "Laptop", second: "Studio" })]);
+    expect(words(3)).toEqual([t("home.phoneUpdate.many", { computer: "Laptop", others: 2 })]);
   });
 
   it("says nothing while every computer serves what this phone shows", () => {
@@ -964,7 +978,7 @@ describe("phone update line", () => {
     screen.querySelector<HTMLButtonElement>(".phone-update__close")?.click();
 
     expect(opened).toEqual(["https://apps.apple.com/app/id6813029287"]);
-    expect(dismissed).toEqual([{ hubId: "h1", computer: "Studio", feature: 2 }]);
+    expect(dismissed).toEqual([{ computers: [{ hubId: "h1", computer: "Studio", feature: 2 }] }]);
     expect(screen.querySelector(".phone-update__close")?.getAttribute("aria-label")).toBe(t("common.close"));
   });
 

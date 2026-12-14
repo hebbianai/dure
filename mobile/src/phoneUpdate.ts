@@ -4,10 +4,11 @@
  * A paired computer's hub states the newest phone feature it serves
  * (`NEWEST_PHONE_FEATURE` in `dure_hub_protocol::hello`). The phone's Rust
  * half passes that number on only while it is newer than this version shows,
- * as `newer_phone_feature`. Home then says it once for that computer, quietly,
- * and the person may put the line away until the computer serves something
- * newer again. A computer that predates the number says nothing, so the
- * phone stays quiet there too.
+ * as `newer_phone_feature`. What is out of date is this phone, so Home says
+ * it in one quiet line however many computers are ahead, naming them. The
+ * person may put the line away; it comes back when one of them serves
+ * something newer again, naming only those. A computer that predates the
+ * number says nothing, so the phone stays quiet there too.
  */
 
 import { APP_STORE_URL } from "./openExternal";
@@ -28,11 +29,16 @@ interface AnsweredComputer {
 }
 
 /** A computer that has features this version of Dure can't show. */
-export interface PhoneUpdateNotice {
+interface ComputerAhead {
 	readonly hubId: string;
 	readonly computer: string;
 	/** The newest phone feature it serves: what putting the line away is kept against. */
 	readonly feature: number;
+}
+
+/** Home's one line: the computers it names, by name. Never empty. */
+export interface PhoneUpdateNotice {
+	readonly computers: readonly ComputerAhead[];
 }
 
 /** The newest phone feature the person put away, by computer. */
@@ -51,16 +57,16 @@ function loadDismissed(storage: Pick<Storage, "getItem">): Dismissed {
 }
 
 /**
- * The computers whose line stands, by name: each serves a phone feature newer
- * than this version shows and newer than the one the person put away for it.
- * The order stays put while the computers' answers come in one by one.
+ * The line, if it stands: the computers that serve a phone feature newer than
+ * this version shows and newer than the one the person put away for each, by
+ * name. The order stays put while their answers come in one by one.
  */
-export function phoneUpdateNotices(
+export function phoneUpdateNotice(
 	hubs: readonly AnsweredComputer[],
 	storage: Pick<Storage, "getItem"> = localStorage,
-): PhoneUpdateNotice[] {
+): PhoneUpdateNotice | undefined {
 	const dismissed = loadDismissed(storage);
-	return hubs
+	const computers = hubs
 		.flatMap((hub) => {
 			const feature = hub.newerPhoneFeature;
 			return feature !== undefined && feature > (dismissed[hub.hubId] ?? 0)
@@ -72,18 +78,40 @@ export function phoneUpdateNotices(
 				left.computer.localeCompare(right.computer, "ko") ||
 				left.hubId.localeCompare(right.hubId, "ko"),
 		);
+	return computers.length > 0 ? { computers } : undefined;
 }
 
-/** Puts a computer's line away until it serves a newer phone feature. */
+/**
+ * What the line says, as a message and its values: one computer by name, two
+ * by both names, and more by the first name and how many others.
+ */
+export function phoneUpdateMessage({ computers }: PhoneUpdateNotice): {
+	readonly id: string;
+	readonly values: Readonly<Record<string, string | number>>;
+} {
+	const [first, second] = computers;
+	if (!second) return { id: "home.phoneUpdate.one", values: { computer: first.computer } };
+	if (computers.length === 2)
+		return {
+			id: "home.phoneUpdate.two",
+			values: { first: first.computer, second: second.computer },
+		};
+	return {
+		id: "home.phoneUpdate.many",
+		values: { computer: first.computer, others: computers.length - 1 },
+	};
+}
+
+/** Puts the line away for every computer it names, each until it serves a newer phone feature. */
 export function savePhoneUpdateDismissal(
 	notice: PhoneUpdateNotice,
 	storage: Pick<Storage, "getItem" | "setItem"> = localStorage,
 ): void {
+	const putAway = Object.fromEntries(
+		notice.computers.map(({ hubId, feature }) => [hubId, feature]),
+	);
 	try {
-		storage.setItem(
-			STORAGE_KEY,
-			JSON.stringify({ ...loadDismissed(storage), [notice.hubId]: notice.feature }),
-		);
+		storage.setItem(STORAGE_KEY, JSON.stringify({ ...loadDismissed(storage), ...putAway }));
 	} catch {
 		// The line comes back on the next draw; nothing else depends on it.
 	}
