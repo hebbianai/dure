@@ -50,6 +50,7 @@ use crate::session::SshEndpoint;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+pub(crate) use known_host::name_of;
 pub use known_host::{ConnectCommand, KnownHost, OnFile, OtherHostKey};
 pub use presented::Place;
 #[cfg(unix)]

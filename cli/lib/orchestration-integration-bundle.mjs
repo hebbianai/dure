@@ -75,6 +75,7 @@ export const ORCHESTRATION_PAYLOAD_NAMES = Object.freeze([
   "backend-ssh-routes.mjs",
   "backend-transport-error.mjs",
   "backend-ssh-dial.mjs",
+  "backend-gateway-replaced-status.json",
   "app-ssh-host-key-wait.mjs",
 ]);
 

@@ -456,8 +456,8 @@ describe("NativeAgentPanel mount", () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
 		mocks.splitHandler = undefined;
-		// Most mounted toolbar flows exercise Pro launch pills. Credential
-		// switching is also exercised explicitly in Basic below.
+		// Most mounted toolbar flows exercise the Permissions pill, which only
+		// Beta (pro) shows. Credential switching is also exercised in Basic.
 		useStore.setState((state) => ({
 			uiPrefs: { ...state.uiPrefs, interfaceMode: "pro" as const },
 		}));
@@ -896,12 +896,13 @@ describe("NativeAgentPanel mount", () => {
 			/>,
 		);
 
+		// Model and Effort are Basic controls (#1977); Permissions stays Pro.
 		expect(
-			screen.queryByRole("combobox", { name: t("agents.chat.modelLabel") }),
-		).toBeNull();
+			screen.getByRole("combobox", { name: t("agents.chat.modelLabel") }),
+		).toBeTruthy();
 		expect(
-			screen.queryByRole("combobox", { name: t("agents.chat.effortLabel") }),
-		).toBeNull();
+			screen.getByRole("combobox", { name: t("agents.chat.effortLabel") }),
+		).toBeTruthy();
 		expect(
 			screen.queryByRole("combobox", {
 				name: t("agents.chat.permissionLabel"),

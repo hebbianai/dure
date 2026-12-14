@@ -10,13 +10,13 @@ use serde::{Deserialize, Deserializer, Serialize};
 use crate::{
     ClientViewAuthorityV1, ClientViewGenerationAdvanceRequestV1, ClientViewGenerationReceiptV1,
     ClientViewIdentityV1, ClientViewNamespaceV1, ClientViewRecordV1, ClientViewWriteReceiptV1,
-    ClientViewWriteRequestV1, ProviderIdV1, RuntimeKindIdV1,
+    ClientViewWriteRequestV1, ProviderIdV1, ProviderLaunchDefaultsV1, RuntimeKindIdV1,
 };
 
 pub const MIN_SUPPORTED_STORE_SCHEMA_VERSION: u32 = 1;
-pub const CURRENT_STORE_SCHEMA_VERSION: u32 = 69;
-pub const CURRENT_STORE_READER_VERSION: u32 = 69;
-pub const CURRENT_STORE_WRITER_VERSION: u32 = 69;
+pub const CURRENT_STORE_SCHEMA_VERSION: u32 = 70;
+pub const CURRENT_STORE_READER_VERSION: u32 = 70;
+pub const CURRENT_STORE_WRITER_VERSION: u32 = 70;
 pub const AGENT_CHECKPOINT_SCHEMA_VERSION_V1: u16 = 1;
 
 const MAX_PATH_BYTES: usize = 16 * 1024;
@@ -809,6 +809,10 @@ pub type DomainStoreFuture<'a, T> =
 
 pub trait DomainStore: Send + Sync {
     fn schema_info(&self) -> &StoreSchemaInfoV1;
+
+    /// The provider launch defaults: what a launch reads for its permission
+    /// mode and the provider features it turns on.
+    fn provider_launch_defaults(&self) -> DomainStoreFuture<'_, ProviderLaunchDefaultsV1>;
 
     fn upsert_project<'a>(&'a self, record: &'a ProjectRecordV1) -> DomainStoreFuture<'a, ()>;
 

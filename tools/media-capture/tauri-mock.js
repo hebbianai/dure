@@ -1029,12 +1029,14 @@
             }
             providerDefaultsDocument = {
               ...providerDefaultsDocument,
+              // Version 2 only once an entry carries launch features.
+              schemaVersion: Object.values(body.defaults).some((entry) => entry.features) ? 2 : 1,
               revision: providerDefaultsDocument.revision + 1,
               defaults: body.defaults,
             };
           }
           result = {
-            schemaVersion: 1,
+            schemaVersion: body.schemaVersion ?? 1,
             idempotencyKey: body.idempotencyKey,
             expectedRevision: body.expectedRevision,
             disposition: preserve ? "preserved_existing" : "updated",

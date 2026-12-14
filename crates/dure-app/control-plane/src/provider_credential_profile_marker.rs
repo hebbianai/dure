@@ -148,8 +148,14 @@ pub(super) fn read_published_profile_generation(
     profile.validate().map_err(|_| error)?;
     Ok(Some(PublishedProfileGeneration {
         generation: profile.credential_generation,
-        since_unix_ms: metadata.ctime() * 1000 + metadata.ctime_nsec() / 1_000_000,
+        since_unix_ms: changed_unix_ms(&metadata),
     }))
+}
+
+/// A file's change time in Unix milliseconds, as the file system stamped it.
+/// File systems may stamp it from a coarser clock than `SystemTime::now`.
+pub(super) fn changed_unix_ms(metadata: &fs::Metadata) -> i64 {
+    metadata.ctime() * 1000 + metadata.ctime_nsec() / 1_000_000
 }
 
 pub(super) fn publish_profile_generation(

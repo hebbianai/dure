@@ -73,23 +73,12 @@ function submissionAuthority(session: AgentChatSessionView): string | null {
 		: null;
 }
 
-const EMPTY_LAUNCH_SELECTION_VIEW: AgentRuntimeLaunchSelectionView = {
-	ownerKey: undefined,
-	loaded: false,
-	hydrationError: false,
-	model: null,
-	effort: null,
-	permissionMode: "default",
-	switching: false,
-	error: null,
-	switchSelection: async () => ({ outcome: "refused", error: { code: "runtime_unavailable", message: "No runtime is selected.", retryable: false } }),
-	retryHydration: () => {},
-	dismissError: () => {},
-};
-
 /** The floating glass composer: session-level error banners, a single-line
  * auto-growing textarea, and a control row below it — launch-selection
- * pickers on the left, send/interrupt on the right. Edits the shared IDE draft. */
+ * pickers on the left, send/interrupt on the right. Edits the shared IDE draft.
+ * Only a surface that owns the Agent's launch selection passes `launch`; one
+ * without it (the large window, the Work view) offers no pickers and no
+ * `/model`, since nothing there could apply a choice. */
 export function ChatComposer({
 	session,
 	paneApi,
@@ -159,9 +148,8 @@ export function ChatComposer({
 	authorityRef.current = authority;
 	attachmentsEnabledRef.current = attachmentsEnabled;
 	const provider = binding ? knownProvider(binding.providerId) : null;
-	const runtimeLaunch = launch ?? EMPTY_LAUNCH_SELECTION_VIEW;
 	const launchControlsPresentation = useAgentLaunchControlsPresentation(
-		runtimeLaunch,
+		launch,
 		{ modelAttention: failureAsksForModel },
 	);
 	const modelPicker = useChatModelPicker();
@@ -169,7 +157,7 @@ export function ChatComposer({
 	// The switch replaces the provider runtime; until the chat session has
 	// reconnected to the replacement, the whole composer treats it as one
 	// in-flight operation.
-	const replacementInFlight = runtimeLaunch.switching;
+	const replacementInFlight = launch?.switching === true;
 	const submissionInFlight =
 		authority !== null && submittingAuthority === authority;
 	// The conversation shows its provider exited and no Resume relaunched it:
@@ -233,6 +221,7 @@ export function ChatComposer({
 	// pill is on screen; `/clear` only where the pane offers a new conversation.
 	const modelCommandAvailable =
 		provider !== null &&
+		launch !== undefined &&
 		!replacementInFlight &&
 		!launchControlsPresentation.hidden.has("launch-model");
 	const newConversationAvailable = onNewConversation !== undefined;
@@ -334,32 +323,22 @@ export function ChatComposer({
 				return;
 			}
 			setAttachmentError(null);
-			// While a turn runs, steer at the next provider boundary. Providers
-			// without a steering channel fall back to the conversation service queue.
-			if (activeSession.sending || activeSession.activeTurn) {
-				setDraft("");
-				clearAttachments();
-				try {
-					await activeSession.steerOrQueue(input);
-					if (binding) track("message_sent", { provider: binding.providerId });
-				} catch (cause) {
-					if (authorityRef.current === authority) {
-						setAttachmentError(
-							cause instanceof Error ? cause.message : String(cause),
-						);
-						setDraft((current) => (current ? current : input));
-					}
-				}
-				return;
-			}
+			// The session steers the running turn, starts a new one, or queues the
+			// message when a turn starts or ends meanwhile.
 			setDraft("");
 			clearAttachments();
 			try {
-				await activeSession.send(input);
+				await activeSession.send(input, (returned, cause) => {
+					if (authorityRef.current !== authority) return;
+					setAttachmentError(
+						cause instanceof Error ? cause.message : String(cause),
+					);
+					setDraft((current) => (current ? current : returned));
+				});
 				if (binding) track("message_sent", { provider: binding.providerId });
 			} catch {
-				// The controller retains the exact retry intent; restoring the draft
-				// could invite a second, differently identified send.
+				// A send the session retains is offered as Retry or Edit; restoring
+				// the draft could invite a second, differently identified send.
 			}
 		} catch (cause) {
 			if (authorityRef.current === authority) {
@@ -657,11 +636,11 @@ export function ChatComposer({
 			}}
 			controls={
 				<>
-					{provider && !replacementInFlight && (
+					{provider && launch && !replacementInFlight && (
 						<AgentLaunchSelectionControls
 							provider={provider}
 							runtime="chat"
-							launch={runtimeLaunch}
+							launch={launch}
 							presentation={launchControlsPresentation}
 							modelPickerRequest={modelPicker.request}
 							observedModel={historyFacts.model}
