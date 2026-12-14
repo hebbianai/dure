@@ -145,6 +145,18 @@ fn removed_form(message: Message) -> Message {
     }
 }
 
+/// Whether `conversation` is one `person` may be shown at all: any that is
+/// not a direct conversation, and a direct one only if they are one of its
+/// two parties (D0 8.3). Nothing in another two people's is shown, counted
+/// or signed, whoever's words it holds.
+pub(super) fn is_for(conversation: &Conversation, person: &PrincipalId) -> bool {
+    conversation.kind != ConversationKind::Dm
+        || conversation
+            .parties
+            .as_ref()
+            .is_some_and(|parties| parties.contains(person))
+}
+
 impl DeviceClient {
     /// Checks the messages of a page of `conversation`, as this app holds
     /// it. For the replies of a thread, `root` is the message the thread
@@ -264,9 +276,9 @@ impl DeviceClient {
         messages: Vec<Message>,
         root: Option<&Message>,
     ) -> Result<Verdicts, Failed> {
-        if Place::of(conversation).is_none() {
+        if Place::of(conversation).is_none() || !is_for(conversation, &kept.joined().principal) {
             // A conversation of a kind or with parties that contradict each
-            // other: nothing in it names anyone.
+            // other, or another two people's: nothing in it names anyone.
             return Ok((messages.iter().map(|_| None).collect(), false, None));
         }
         let (conflict, key_use) = self.read_on_for(kept, &messages)?;
@@ -320,11 +332,12 @@ impl DeviceClient {
         messages: Vec<Message>,
         root: Option<&Message>,
     ) -> Result<Vec<Option<Shown>>, Failed> {
-        let Some(place) = Place::of(conversation) else {
+        let joined = kept.joined();
+        let place = Place::of(conversation).filter(|_| is_for(conversation, &joined.principal));
+        let Some(place) = place else {
             return Ok(messages.iter().map(|_| None).collect());
         };
         let followed = self.followed(kept)?;
-        let joined = kept.joined();
         let keys = self.organizations.keys(kept).map_err(ClientError::from)?;
         let followed = lock(&followed);
         let trust = Trust {
@@ -638,6 +651,16 @@ impl DeviceClient {
             } => (conversation.clone(), thread, Some(*seq)),
             Command::Post { .. } | Command::Edit { .. } | Command::Delete { .. } => {
                 return Err(unsignable())
+            }
+            // Not in a direct conversation this app has no ground for either,
+            // nor in another two people's (D0 8.3).
+            Command::React { conversation, .. } | Command::MarkRead { conversation, .. } => {
+                self.conversation(kept, conversation)?;
+                return Ok(Found {
+                    command,
+                    said: None,
+                    posted_by: None,
+                });
             }
             _ => {
                 return Ok(Found {
