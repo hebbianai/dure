@@ -4,9 +4,8 @@ Hmux is Dure's provider-neutral session runtime. Clients attach to one Host's
 process and terminal state; closing a view does not stop that process. The
 name is a codename, not a session identity or capability.
 
-This directory is the writable source. The original import and attribution
-remain in [SOURCE_PROVENANCE.md](SOURCE_PROVENANCE.md). Do not make parallel
-feature edits in the old downstream mirror.
+This directory is Hmux's only source; make Hmux changes here. The original
+import and attribution remain in [SOURCE_PROVENANCE.md](SOURCE_PROVENANCE.md).
 
 | Responsibility | Source and adjacent tests |
 | --- | --- |

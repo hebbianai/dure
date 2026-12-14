@@ -13,7 +13,7 @@ Coordinate Claude Code, Codex and Pi across projects and SSH hosts, with dedicat
 
 **[Download for macOS](https://www.dureai.dev/download/mac/)** &nbsp;·&nbsp; [Website](https://www.dureai.dev/) &nbsp;·&nbsp; [Documentation](https://docs.dureai.dev/en/introduction) &nbsp;·&nbsp; [X](https://x.com/hebbianai_) &nbsp;·&nbsp; [Discord](https://discord.gg/aTuRV6DXhb)
 
-<sub>Apple Silicon · Bring your own coding-agent CLIs and accounts</sub>
+<sub>Apple Silicon · Linux beta · Bring your own coding-agent CLIs and accounts</sub>
 
 **English** · [한국어](docs/readme/README.ko.md) · [简体中文](docs/readme/README.zh.md) · [日本語](docs/readme/README.ja.md) · [Español](docs/readme/README.es.md) · [Français](docs/readme/README.fr.md) · [Português](docs/readme/README.pt.md)
 
@@ -93,7 +93,7 @@ Claude Code, Codex, OpenCode and Pi have structured-chat integrations where the 
 | --- | --- |
 | macOS · Apple Silicon | [Official download](https://www.dureai.dev/download/mac/) |
 | Windows | Source available; native desktop validation and public installer pending. |
-| Linux · x86_64, arm64 | The release workflow builds AppImage and Debian packages; the first public release is pending. The packages include the Dure CLI and its agent backend: terminal panes, `dure` in them and managed agents work. |
+| Linux · x86_64, arm64 | Public beta: AppImage and Debian packages in every [release](https://github.com/hebbianai/dure/releases), updated from the app. [Install on Linux](https://docs.dureai.dev/en/install#install-on-linux) · [limits](https://docs.dureai.dev/en/install#linux-beta-limits) |
 | iOS | [App Store](https://apps.apple.com/app/id6813029287) (iPhone; pairs with the macOS app). |
 | Android · ARM64 | [Download APK preview](https://github.com/hebbianai/hebbian-releases/releases/download/android-v0.1.4/Dure_0.1.4_android_arm64.apk) · Android 7.0+. Emulator-tested; physical-device validation pending. |
 
@@ -128,7 +128,7 @@ pnpm install --frozen-lockfile
 pnpm app:dev
 ```
 
-This starts the development app and prepares its runtime and CLI. The first native build can take time. For local `.app` installation, tool setup, and Windows/Linux/iOS/Android instructions, see the [development installation guide](CONTRIBUTING.md#development-installation).
+This starts the development app and prepares its runtime and CLI. The first native build can take time. To see what you can build and test on your operating system, start with the [contribution guide](CONTRIBUTING.md#start-here). For local `.app` installation, tool setup, and Windows/Linux/iOS/Android instructions, see the [development installation guide](CONTRIBUTING.md#development-installation).
 
 ## Open-source boundary
 
