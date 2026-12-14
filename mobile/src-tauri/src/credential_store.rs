@@ -12,9 +12,15 @@
 //! Keychain outlives deleting the app; a reset clears it the same way
 //! ([`forget_all`]).
 //!
+//! On Android each one is a file in the configuration folder, sealed with
+//! AES-GCM under a key that cannot leave this device's Keystore and goes
+//! when the app is uninstalled ([`sealed_files`], [`android`]). The store
+//! opens at start ([`start_clear`]).
+//!
 //! Whether the app has a store for a kind is decided once per run, by asking
-//! it at start ([`platform`]). Without one (no store on this platform yet, or
-//! a Keychain this app has no access to) the files in the configuration
+//! it at start ([`platform`]). Without one (no store on this platform, a
+//! Keychain this app has no access to, or, while nothing is sealed yet, a
+//! Keystore that cannot read or make a key) the files in the configuration
 //! folder hold the credentials, kept out of device backups
 //! ([`crate::device_backup`]). With one, every error is an error: a refused
 //! read never means the credential is not there.
@@ -28,6 +34,18 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
+
+#[cfg(all(not(test), target_os = "android"))]
+mod android;
+#[cfg(any(test, target_os = "android"))]
+pub mod sealed_files;
+
+/// What the person knows this platform's credential store as.
+pub const STORE_NAME: &str = if cfg!(target_os = "android") {
+    "keystore"
+} else {
+    "keychain"
+};
 
 /// What a credential is, which also decides who may read it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
@@ -73,23 +91,34 @@ pub enum CredentialError {
     /// A fresh install's clear of what an earlier install left is not done
     /// yet ([`start_clear`]): the store is not asked until it is.
     ClearPending,
+    /// The key the credentials were sealed under is not in the store, and
+    /// none is made while any is sealed ([`sealed_files`]).
+    KeyMissing,
 }
 
 impl fmt::Display for CredentialError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Locked => {
-                formatter.write_str("the keychain is locked until the phone is unlocked")
-            }
+            Self::Locked => write!(
+                formatter,
+                "the {STORE_NAME} is locked until the phone is unlocked"
+            ),
             Self::Unavailable(status) => {
-                write!(formatter, "the keychain is not available ({status})")
+                write!(formatter, "the {STORE_NAME} is not available ({status})")
             }
-            Self::Refused(status) => write!(formatter, "the keychain refused ({status})"),
-            Self::NotReadBack => {
-                formatter.write_str("the keychain did not give the credential back")
-            }
-            Self::ClearPending => formatter
-                .write_str("the keychain still holds what an earlier install of the app left"),
+            Self::Refused(status) => write!(formatter, "the {STORE_NAME} refused ({status})"),
+            Self::NotReadBack => write!(
+                formatter,
+                "the {STORE_NAME} did not give the credential back"
+            ),
+            Self::ClearPending => write!(
+                formatter,
+                "the {STORE_NAME} still holds what an earlier install of the app left"
+            ),
+            Self::KeyMissing => write!(
+                formatter,
+                "the {STORE_NAME} no longer has the key the credentials were sealed with"
+            ),
         }
     }
 }
@@ -143,7 +172,12 @@ fn platform_store() -> Option<&'static dyn CredentialStore> {
     {
         Some(&keychain::Keychain)
     }
-    #[cfg(all(not(test), not(target_os = "ios")))]
+    // Once start opened it ([`start_clear`]).
+    #[cfg(all(not(test), target_os = "android"))]
+    {
+        android::store()
+    }
+    #[cfg(all(not(test), not(any(target_os = "ios", target_os = "android"))))]
     {
         None
     }
@@ -170,7 +204,7 @@ fn decided(kind: CredentialKind, ask: impl FnOnce() -> bool) -> bool {
             let has = ask();
             if !has {
                 eprintln!(
-                    "The keychain is not available for {} this run; files keep them",
+                    "The {STORE_NAME} is not available for {} this run; files keep them",
                     kind.name()
                 );
             }
@@ -211,6 +245,10 @@ pub fn none_now(kind: CredentialKind) -> bool {
     platform_store().is_none_or(|store| unavailable(store, kind))
 }
 
+/// The folder in the configuration folder Android's sealed credentials are in.
+#[cfg(any(test, target_os = "android"))]
+pub const SEALED_FOLDER: &str = "credentials";
+
 /// The files in the configuration folder that say a clear of each kind is
 /// not done yet: this prefix and the kind's name.
 pub const CLEAR_PENDING_PREFIX: &str = "credentials-clear-pending-";
@@ -219,8 +257,9 @@ fn marker(folder: &Path, kind: CredentialKind) -> PathBuf {
     folder.join(format!("{CLEAR_PENDING_PREFIX}{}", kind.name()))
 }
 
-/// At start, clear what an earlier install of the app left in the store:
-/// the Keychain outlives deleting the app.
+/// At start, open this platform's store (Android's sealed files are in
+/// `folder`, the configuration folder), and clear what an earlier install of
+/// the app left in it: the Keychain outlives deleting the app.
 ///
 /// A fresh start (`fresh`: no configuration folder before it) marks every
 /// kind pending in `folder`, whatever the store answers now, so an upgrade
@@ -229,6 +268,8 @@ fn marker(folder: &Path, kind: CredentialKind) -> PathBuf {
 /// store is first asked ([`platform`]); its mark goes only then. What kept a
 /// clear from finishing now is returned.
 pub fn start_clear(folder: &Path, fresh: bool) -> Result<(), String> {
+    #[cfg(all(not(test), target_os = "android"))]
+    android::open(&folder.join(SEALED_FOLDER));
     if platform_store().is_none() {
         return Ok(());
     }

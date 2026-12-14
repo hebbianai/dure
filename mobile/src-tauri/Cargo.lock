@@ -1269,6 +1269,8 @@ dependencies = [
  "hmux-client",
  "hmux-host",
  "hmux-ssh-transport",
+ "jni",
+ "ndk-context",
  "nix",
  "objc2",
  "objc2-foundation",

@@ -567,6 +567,42 @@ mod tests {
         }
 
         #[test]
+        fn moves_an_older_builds_tokens_into_sealed_files() {
+            use crate::credential_store::sealed_files::{gcm::GcmSealer, SealedFiles};
+            use crate::credential_store::SEALED_FOLDER;
+            let folder = tempfile::tempdir().unwrap();
+            let path = folder.path().join(HUB_STORE_FILE);
+            let mut document = HubDocument::default();
+            upsert(&mut document, entry("SHA256:a", "노트북")).unwrap();
+            save_with(&path, &document, None).unwrap();
+
+            let store = SealedFiles::new(folder.path().join(SEALED_FOLDER), GcmSealer::default());
+            move_tokens_with(&path, Some(&store)).unwrap();
+            assert_eq!(file_tokens(&path), [""]);
+            assert_eq!(load_with(&path, Some(&store)).unwrap(), document);
+            // No file in the folder holds the token as it is.
+            let mut unread = vec![folder.path().to_path_buf()];
+            let mut files = 0;
+            while let Some(next) = unread.pop() {
+                for item in fs::read_dir(next).unwrap() {
+                    let item = item.unwrap().path();
+                    if item.is_dir() {
+                        unread.push(item);
+                        continue;
+                    }
+                    files += 1;
+                    let bytes = fs::read(&item).unwrap();
+                    assert!(
+                        !bytes.windows(7).any(|window| window == b"token-1"),
+                        "{}",
+                        item.display()
+                    );
+                }
+            }
+            assert_eq!(files, 2);
+        }
+
+        #[test]
         fn writes_a_token_the_store_holds_already_no_more() {
             let folder = tempfile::tempdir().unwrap();
             let path = folder.path().join(HUB_STORE_FILE);
