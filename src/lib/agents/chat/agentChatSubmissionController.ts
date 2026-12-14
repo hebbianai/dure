@@ -74,6 +74,9 @@ export class AgentChatSubmissionController {
 		{ input: AgentChatSubmission; persisted: boolean }
 	>();
 	private steerUnsupported = false;
+	/** Senders waiting for this session's send in flight to settle. This
+	 * controller is the only writer of `sending`. */
+	private readonly sendWaiters: (() => void)[] = [];
 	constructor(private readonly options: SubmissionControllerOptions) {}
 	private get agentId() {
 		return this.options.agentId;
@@ -95,6 +98,8 @@ export class AgentChatSubmissionController {
 	}
 	private update(patch: Partial<AgentChatSessionSnapshot>) {
 		this.options.update(patch);
+		if (patch.sending === false)
+			for (const wake of this.sendWaiters.splice(0)) wake();
 	}
 	private requireConversationAuthority() {
 		return this.options.requireConversationAuthority();
@@ -195,11 +200,12 @@ export class AgentChatSubmissionController {
 	/**
 	 * Input from a sender outside the pane, such as `dure send`, which keeps
 	 * its own text and is told where it landed. Nothing is retained for the
-	 * composer's Retry or Edit, and neither a send retained there nor one in
-	 * flight holds it back. A new turn while none runs, the running turn
-	 * otherwise; input the conversation did not take because a turn started
-	 * or ended between that read and the write goes into its queue, by the
-	 * rule `dure send` without the app and the backend's own input follow.
+	 * composer's Retry or Edit, and a send retained there does not hold it
+	 * back; a send in flight is written first. A new turn while none runs,
+	 * the running turn otherwise; input the conversation did not take
+	 * because a turn started or ended between that read and the write goes
+	 * into its queue, by the rule `dure send` without the app and the
+	 * backend's own input follow.
 	 */
 	async deliverFromSender(input: string): Promise<AgentInputDelivery> {
 		const text = parseAgentChatInput(input);
@@ -280,10 +286,12 @@ export class AgentChatSubmissionController {
 		}
 	}
 
-	/** Holds `sending` while a sender's new turn or queued input is written,
-	 * unless a submission in flight already holds it and clears it itself. */
+	/** Writes a sender's new turn or queued input after the send this session
+	 * has in flight, if any, holding `sending` meanwhile: the composer's send
+	 * goes first, and none starts in the middle of this one. */
 	private async whileSending(write: () => Promise<void>): Promise<void> {
-		if (this.snapshot.sending) return write();
+		while (this.snapshot.sending)
+			await new Promise<void>((wake) => this.sendWaiters.push(wake));
 		this.update({ sending: true });
 		try {
 			await write();
