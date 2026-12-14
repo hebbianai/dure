@@ -83,8 +83,6 @@ export function qaChatSessionView({
 		resumeProvider: noop,
 		dismissActionError: () => {},
 		loadMoreQueued: noop,
-		queueMessage: noop,
-		steerOrQueue: async () => "queued",
 		dequeueMessage: async () => "",
 	};
 }
