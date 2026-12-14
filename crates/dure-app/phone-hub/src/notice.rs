@@ -287,13 +287,19 @@ mod tests {
             store.answer("n.1", start + KEPT_FOR - Duration::from_millis(1)),
             HubNoticeAnswer::found("canary-1".into(), Some("build box".into()))
         );
-        assert_eq!(store.answer("n.1", start + KEPT_FOR), HubNoticeAnswer::gone());
+        assert_eq!(
+            store.answer("n.1", start + KEPT_FOR),
+            HubNoticeAnswer::gone()
+        );
         assert_eq!(store.answer("n.unknown", start), HubNoticeAnswer::gone());
 
         for id in 0..=MAX_KEPT {
             store.keep(&format!("n.{id}"), "text", None, start + KEPT_FOR);
         }
-        assert_eq!(store.answer("n.0", start + KEPT_FOR), HubNoticeAnswer::gone());
+        assert_eq!(
+            store.answer("n.0", start + KEPT_FOR),
+            HubNoticeAnswer::gone()
+        );
         assert_eq!(
             store.answer(&format!("n.{MAX_KEPT}"), start + KEPT_FOR),
             HubNoticeAnswer::found("text".into(), None)

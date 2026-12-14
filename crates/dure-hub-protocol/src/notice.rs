@@ -174,7 +174,9 @@ pub fn read<R: Read>(reader: &mut R) -> Result<HubNoticeAnswer, FrameError> {
     }
     if let NoticeStatus::Found { text, server } = &answer.status
         && (check_notice_text(text).is_err()
-            || server.as_deref().is_some_and(|name| check_server_name(name).is_err()))
+            || server
+                .as_deref()
+                .is_some_and(|name| check_server_name(name).is_err()))
     {
         return Err(FrameError::Malformed("The notice breaks its rules"));
     }

@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
-use dure_app::AgentIdV1;
+use dure_app::{AgentIdV1, DomainStore};
 use dure_hub_protocol::notice::{NoticeTextRefusal, check_notice_text, check_server_name};
 use dure_hub_protocol::push::{PushId, PushKind};
 use dure_phone_hub::alerts::{AgentFacts, Alert, Occasion, Subject};
@@ -389,7 +389,11 @@ impl Notices {
 
     /// The best of what the apps told of `notice` within [`RECEIPT_WAIT`]:
     /// one that showed it first.
-    async fn desktop(&self, notice: &str, receiver: Option<watch::Receiver<usize>>) -> DesktopReceipt {
+    async fn desktop(
+        &self,
+        notice: &str,
+        receiver: Option<watch::Receiver<usize>>,
+    ) -> DesktopReceipt {
         let Some(mut receiver) = receiver else {
             return DesktopReceipt::not_sent("no_app");
         };
@@ -420,9 +424,7 @@ impl Notices {
     }
 
     /// A subscriber joins, unless [`MAX_SUBSCRIBERS`] already have.
-    pub(crate) fn join(
-        &self,
-    ) -> Result<(String, mpsc::Receiver<FeedEvent>), BackendDispatchError> {
+    pub(crate) fn join(&self) -> Result<(String, mpsc::Receiver<FeedEvent>), BackendDispatchError> {
         let mut feed = self.feed();
         if feed.subscribers.len() >= MAX_SUBSCRIBERS {
             return Err(BackendDispatchError::retry_same(
@@ -486,7 +488,7 @@ impl Admission {
         if !wait.is_zero() {
             return Err(Refused::RateLimited(wait));
         }
-        self.day.charge(wall).map_err(|()| Refused::Unavailable)?;
+        self.day.charge().map_err(|()| Refused::Unavailable)?;
         // Both waits were zero under this same lock.
         let _ = self.senders.spend(key, now);
         let _ = self.hub.spend("hub", now);
@@ -531,7 +533,7 @@ impl Day {
     }
 
     /// Count one more notice, written before it is admitted.
-    fn charge(&mut self, _wall: SystemTime) -> Result<(), ()> {
+    fn charge(&mut self) -> Result<(), ()> {
         let record = DayRecord {
             version: DAY_VERSION,
             date: self.date.clone(),
@@ -548,7 +550,8 @@ impl Day {
 /// The day's record, none when there is no file, and `Err` when one cannot
 /// be read.
 fn read_day(path: &Path) -> Result<Option<DayRecord>, ()> {
-    let Some(bytes) = private_record::read_bounded(path, MAX_DAY_FILE_BYTES).map_err(|_| ())? else {
+    let Some(bytes) = private_record::read_bounded(path, MAX_DAY_FILE_BYTES).map_err(|_| ())?
+    else {
         return Ok(None);
     };
     match serde_json::from_slice::<DayRecord>(&bytes) {
@@ -648,9 +651,10 @@ async fn notify(state: &ServiceState, body: &Value) -> Result<Value, BackendDisp
                 Some(claim) => resolve(state, &claim).await,
                 None => None,
             };
-            let key = sender
-                .as_ref()
-                .map_or_else(|| "command".to_string(), |sender| sender.agent_id.to_string());
+            let key = sender.as_ref().map_or_else(
+                || "command".to_string(),
+                |sender| sender.agent_id.to_string(),
+            );
             send(state, request.text, key, sender, None).await
         }
     }
@@ -750,10 +754,7 @@ async fn send(
 ) -> Result<Value, BackendDispatchError> {
     let notices = &state.phone_hub.notices;
     let agent = sender.as_ref().map_or(Value::Null, Sender::json);
-    match notices
-        .admit(key, Instant::now(), SystemTime::now())
-        .await
-    {
+    match notices.admit(key, Instant::now(), SystemTime::now()).await {
         Ok(()) => {}
         Err(Refused::RateLimited(wait)) => {
             let limited = DesktopReceipt::not_sent("rate_limited").json();

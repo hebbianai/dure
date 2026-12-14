@@ -123,17 +123,28 @@ fn twenty_senders_cannot_pass_the_hub_and_a_refusal_charges_nothing() {
         .count();
     assert_eq!(admitted, 6);
     assert_eq!(day_file(home.path())["count"], 6);
-    // Three minutes refill the hub by three; the refused sender spends its
-    // whole burst of three.
-    let later = start + Duration::from_secs(180);
+    // The senders the hub refused were charged nothing: they have no budget.
+    let table = format!("{:?}", admission.senders);
+    assert!(table.contains("\"agent-5\""), "{table}");
+    assert!(!table.contains("\"agent-6\""), "{table}");
+
+    // A notice its sender's budget refuses charges the hub nothing either:
+    // the hub's other three go to three other senders.
+    let mut fresh = self::admission(home.path(), noon());
     for _ in 0..3 {
-        assert_eq!(admission.admit("agent-19", later, noon()), Ok(()));
+        assert_eq!(fresh.admit("agent-a", start, noon()), Ok(()));
     }
     assert!(matches!(
-        admission.admit("agent-19", later + Duration::from_secs(60), noon()),
+        fresh.admit("agent-a", start, noon()),
         Err(Refused::RateLimited(_))
     ));
-    assert_eq!(day_file(home.path())["count"], 9);
+    for sender in ["agent-b", "agent-c", "agent-d"] {
+        assert_eq!(fresh.admit(sender, start, noon()), Ok(()), "{sender}");
+    }
+    assert!(matches!(
+        fresh.admit("agent-e", start, noon()),
+        Err(Refused::RateLimited(_))
+    ));
 }
 
 #[test]
@@ -319,7 +330,9 @@ fn nothing_that_holds_a_notice_prints_its_text() {
     .unwrap();
     let home = tempfile::tempdir().unwrap();
     let notices = notices(home.path());
-    notices.store.keep("n.1", CANARY, Some(CANARY), Instant::now());
+    notices
+        .store
+        .keep("n.1", CANARY, Some(CANARY), Instant::now());
     for printed in [
         format!("{request:?}"),
         format!("{notify:?}"),

@@ -5,6 +5,7 @@
 use super::native_session_lookup_tests::{seed_agent, seed_native_owner};
 use super::*;
 use crate::phone_hub::notices::{self, Notices};
+use std::path::{Path, PathBuf};
 
 const CANARY: &str = "canary-notice-41c9";
 const LEAD: &str = "lead-agent";
@@ -17,6 +18,9 @@ async fn backend() -> (TempDir, Arc<ServiceState>) {
     let (root, mut state, _, _) = fixture(Vec::new()).await;
     make_fixture_mutation_authority(&mut state);
     state.phone_hub.notices = Notices::new(root.path(), true);
+    // A notice waits for its receipts in one request slot while the receipts
+    // come in others, as on a running backend.
+    state.request_slots = Arc::new(Semaphore::new(crate::MAX_ACTIVE_REQUESTS));
     (root, Arc::new(state))
 }
 
@@ -78,8 +82,7 @@ async fn off_the_notices_answer_as_a_backend_from_before_them() {
         (notices::SUBSCRIBE_OPERATION, json!({ "schemaVersion": 1 })),
     ] {
         let response =
-            request_over_test_connection(Arc::clone(&state), operation, "phone_hub.v1", body)
-                .await;
+            request_over_test_connection(Arc::clone(&state), operation, "phone_hub.v1", body).await;
         assert_eq!(
             error_code(&response),
             "backend_operation_unsupported",
@@ -114,13 +117,20 @@ async fn a_backend_with_no_hub_home_admits_feeds_and_takes_receipts() {
     let answer = notify(&state, text(CANARY)).await;
     let ((id, said), receipt) = reader.await.unwrap();
     assert_eq!(said, CANARY);
-    assert_eq!(receipt["result"], json!({ "schemaVersion": 1 }));
+    assert_eq!(
+        receipt["result"],
+        json!({ "schemaVersion": 1 }),
+        "{receipt}"
+    );
     let result = &answer["result"];
     assert_eq!(result["status"], "delivered", "{answer}");
     assert_eq!(result["notice"], id);
     assert_eq!(result["agent"], Value::Null);
     assert_eq!(result["desktop"], json!({ "status": "shown" }));
-    assert_eq!(result["phone"], json!({ "status": "not_sent", "reason": "no_agent" }));
+    assert_eq!(
+        result["phone"],
+        json!({ "status": "not_sent", "reason": "no_agent" })
+    );
 
     // No app: the desktop part says so at once.
     let alone = notify(&state, text("second")).await;
@@ -136,12 +146,8 @@ async fn a_backend_with_no_hub_home_admits_feeds_and_takes_receipts() {
         assert!(!holds(CANARY.as_bytes()), "{}", path.display());
         assert!(!holds(notice_id), "{}", path.display());
     }
-    assert_eq!(
-        std::fs::read_to_string(root.path().join(notices::DAY_FILE))
-            .unwrap()
-            .contains("\"count\":2"),
-        true
-    );
+    let day = std::fs::read_to_string(root.path().join(notices::DAY_FILE)).unwrap();
+    assert!(day.contains("\"count\":2"), "{day}");
 }
 
 #[tokio::test]
@@ -159,7 +165,10 @@ async fn a_text_or_request_the_rules_refuse_is_invalid() {
             "request",
         ),
         (json!({ "schemaVersion": 2, "text": "hi" }), "request"),
-        (json!({ "schemaVersion": 1, "text": "hi", "extra": 1 }), "request"),
+        (
+            json!({ "schemaVersion": 1, "text": "hi", "extra": 1 }),
+            "request",
+        ),
         (relayed("two\nlines", "n.1", None), "control_character"),
         (relayed("box\u{202E}", "n.1", None), "format_character"),
         (relayed(&"s".repeat(65), "n.1", None), "too_long"),
@@ -201,10 +210,18 @@ async fn the_sender_is_the_agent_this_backend_binds() {
             None => assert_eq!(result["agent"], Value::Null, "{claim}"),
         }
         // No hub here: an agent's notice reaches no phone.
-        let reason = if agent.is_some() { "no_phone" } else { "no_agent" };
+        let reason = if agent.is_some() {
+            "no_phone"
+        } else {
+            "no_agent"
+        };
         assert_eq!(result["phone"]["reason"], reason, "{claim}");
     }
-    let refused = notify(&state, claimed(json!({ "session": { "sessionId": "x y" } }))).await;
+    let refused = notify(
+        &state,
+        claimed(json!({ "session": { "sessionId": "x y" } })),
+    )
+    .await;
     assert_eq!(error_code(&refused), "phone_hub_notice_invalid");
 }
 
@@ -215,23 +232,42 @@ async fn a_relayed_notice_is_checked_charged_to_its_server_and_told_to_no_app() 
     let (_root, state) = backend().await;
     seed_native_owner(&state, LEAD, LEAD_SESSION, WORKSPACE).await;
     let (_subscriber, mut events) = state.phone_hub.notices.join().unwrap();
-    let first = notify(&state, relayed("build box", "n.remote-1", Some("managed_r1"))).await;
+    let first = notify(
+        &state,
+        relayed("build box", "n.remote-1", Some("managed_r1")),
+    )
+    .await;
     let result = &first["result"];
     assert_eq!(
         result["desktop"],
         json!({ "status": "not_sent", "reason": "relayed" })
     );
     assert_eq!(result["agent"], Value::Null);
-    // The same notice again is answered as the first, and charges nothing.
-    let again = notify(&state, relayed("build box", "n.remote-1", Some("managed_r1"))).await;
+    // The same notice again is answered as the first, and charges nothing:
+    // the server's budget of three at once still holds two.
+    let again = notify(
+        &state,
+        relayed("build box", "n.remote-1", Some("managed_r1")),
+    )
+    .await;
     assert_eq!(again["result"], first["result"]);
-    for id in 2..=6 {
-        let answer = notify(&state, relayed("build box", &format!("n.remote-{id}"), None)).await;
+    for id in 2..=3 {
+        let answer = notify(
+            &state,
+            relayed("build box", &format!("n.remote-{id}"), None),
+        )
+        .await;
         assert_ne!(answer["result"]["status"], "rate_limited", "{id}");
     }
-    let seventh = notify(&state, relayed("build box", "n.remote-7", None)).await;
-    assert_eq!(seventh["result"]["status"], "rate_limited");
-    assert!(events.try_recv().is_err(), "no app is told a relayed notice");
+    let fourth = notify(&state, relayed("build box", "n.remote-4", None)).await;
+    assert_eq!(fourth["result"]["status"], "rate_limited");
+    // Another server has a budget of its own.
+    let other = notify(&state, relayed("other box", "n.remote-1", None)).await;
+    assert_ne!(other["result"]["status"], "rate_limited");
+    assert!(
+        events.try_recv().is_err(),
+        "no app is told a relayed notice"
+    );
 
     for own in [LEAD, LEAD_SESSION] {
         let refused = notify(&state, relayed("other box", "n.own", Some(own))).await;

@@ -235,10 +235,6 @@ struct State {
     /// (`PhoneHubService::let_the_watch_look`).
     awaiting: HashMap<String, Vec<oneshot::Sender<()>>>,
     /// The notices being sent, and those dealt with lately, in memory only.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "PR 7c raises the first notice (#1246)")
-    )]
     notices: notices::Notices,
 }
 
@@ -348,10 +344,6 @@ pub(crate) struct AlertOwner {
     state: Mutex<State>,
     now_ms: Box<dyn Fn() -> u64 + Send + Sync>,
     /// The notices being sent at once (`alert_notices.rs`).
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "PR 7c raises the first notice (#1246)")
-    )]
     notice_sends: tokio::sync::Semaphore,
 }
 
@@ -953,11 +945,6 @@ pub(super) fn now_ms() -> u64 {
         })
 }
 
-/// Only the tests send a notice until PR 7c.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "PR 7c raises the first notice (#1246)")
-)]
 #[path = "alert_notices.rs"]
 mod notices;
 
