@@ -292,8 +292,64 @@ test("a stale Windows proof cannot satisfy the current product receipt", () => {
       target,
     }),
   ).toThrow(
-    "automatic Ghostty VT preparation currently requires the macOS ARM64 build host",
+    "Only a Mac with Apple silicon builds the Ghostty VT proof for x86_64-pc-windows-msvc, and this host is Windows x86_64.",
   );
+});
+
+// What a host that cannot build a proof is told to use instead (#1916).
+test.each([
+  {
+    host: { platform: "win32", arch: "x64" },
+    target: "x86_64-pc-windows-msvc",
+    reason: "Only a Mac with Apple silicon builds the Ghostty VT proof for x86_64-pc-windows-msvc, and this host is Windows x86_64.",
+    instead: /^On Windows, .*windows-desktop-supply-<run>.*HMUX_GHOSTTY_VT_PROOF_PREFIX and DURE_CHECKOUT_HELPER_ARTIFACT_ROOT/,
+  },
+  {
+    // The Linux checkout helpers a Windows build stages ask for a Linux proof.
+    host: { platform: "win32", arch: "x64" },
+    target: "x86_64-unknown-linux-musl",
+    reason: "Only a Mac with Apple silicon builds the Ghostty VT proof for x86_64-unknown-linux-musl, and this host is Windows x86_64.",
+    instead: /^On Windows, .*checkout-helper\.tar\.gz/,
+  },
+  {
+    host: { platform: "linux", arch: "arm64" },
+    target: "aarch64-unknown-linux-musl",
+    reason: "Only a Mac with Apple silicon builds the Ghostty VT proof for aarch64-unknown-linux-musl, and this host is Linux arm64.",
+    instead: /^On Linux, .*linux-packages-<run>-supply.*DURE_LINUX_SUPPLY_DIR=<unpacked folder> pnpm app:linux:build\.$/,
+  },
+  {
+    // A Linux host's own target, which a development build asks for.
+    host: { platform: "linux", arch: "x64" },
+    target: "x86_64-unknown-linux-gnu",
+    reason: "unsupported Hmux Host target x86_64-unknown-linux-gnu: Ghostty VT proofs exist for aarch64-apple-darwin, x86_64-apple-darwin, aarch64-unknown-linux-musl, x86_64-unknown-linux-musl, x86_64-pc-windows-msvc.",
+    instead: /^On Linux, /,
+  },
+  {
+    host: { platform: "darwin", arch: "x64" },
+    target: "x86_64-apple-darwin",
+    reason: "Only a Mac with Apple silicon builds the Ghostty VT proof for x86_64-apple-darwin, and this host is macOS x86_64.",
+    instead: /^Nothing prepared elsewhere stands in for it on this host yet: build on a Mac with Apple silicon/,
+  },
+])("$host.platform $host.arch asked for $target is told what to use instead", ({ host, target, reason, instead }) => {
+  const cache = path.join(temporaryDirectory(), "cache");
+  let message;
+  try {
+    ensureGhosttyVtProof({ ...host, environment: { DURE_GHOSTTY_VT_CACHE_ROOT: cache }, target });
+  } catch (error) {
+    message = error.message;
+  }
+  const [first, second, guide, ...rest] = message.split("\n");
+  expect(first).toBe(reason);
+  expect(second).toMatch(instead);
+  expect(guide).toBe('See "Without a Mac with Apple silicon" in CONTRIBUTING.md.');
+  expect(rest).toEqual([]);
+  expect(fs.existsSync(cache)).toBe(false);
+});
+
+test("a Mac with Apple silicon asked for a target without a proof is told only that", () => {
+  expect(() =>
+    ensureGhosttyVtProof({ arch: "arm64", environment: {}, platform: "darwin", target: "x86_64-unknown-linux-gnu" }),
+  ).toThrow(/^unsupported Hmux Host target x86_64-unknown-linux-gnu: Ghostty VT proofs exist for [^\n]+\.$/);
 });
 
 test("the product Cargo boundary normalizes Windows drive-absolute proofs", () => {
