@@ -127,6 +127,9 @@ describe("a Host's Ports", () => {
 			port: 5173,
 			forwardAddress: "::1",
 		});
+		// 5173 was taken here, so the forward says where it landed.
+		const opened = row(5173).getByRole("button", { name: "localhost:5174" });
+		expect(opened.textContent).toBe("→localhost:5174");
 		fireEvent.click(row(5173).getByText("localhost:5174"));
 		expect(mocks.openExternalUrl).toHaveBeenCalledWith(
 			"http://localhost:5174/",
@@ -140,6 +143,9 @@ describe("a Host's Ports", () => {
 		});
 		render(<RemotePortsDialog host={host} onClose={() => {}} />);
 		await waitFor(() => row(8000).getByText("localhost:8000"));
+		expect(
+			row(8000).getByRole("button", { name: "localhost:8000" }).textContent,
+		).toBe("localhost:8000");
 		fireEvent.click(
 			row(8000).getByRole("button", { name: /ssh\.ports\.stopPort/ }),
 		);

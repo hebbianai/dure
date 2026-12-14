@@ -97,6 +97,7 @@ export const ssh: Record<string, string> = {
 	"ssh.ports.stop": "Detener",
 	"ssh.ports.stopPort": "Dejar de reenviar el puerto {port}",
 	"ssh.ports.open": "Abrir {address} en el navegador",
+	"ssh.ports.openMoved": "El puerto {port} está ocupado en este equipo, así que se abre en {address}",
 	"ssh.ports.notListening": "Ahora no escucha",
 	"ssh.ports.forwardFailed": "No se pudo reenviar este puerto: {message}",
 	"ssh.ports.stopFailed": "No se pudo dejar de reenviar este puerto: {message}",

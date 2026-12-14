@@ -97,6 +97,7 @@ export const sshEnglishTranslations: Record<string, string> = {
 	"ssh.ports.stop": "Stop",
 	"ssh.ports.stopPort": "Stop forwarding port {port}",
 	"ssh.ports.open": "Open {address} in your browser",
+	"ssh.ports.openMoved": "Port {port} is taken on this computer, so it opens at {address}",
 	"ssh.ports.notListening": "Not listening now",
 	"ssh.ports.forwardFailed": "Couldn’t forward this port: {message}",
 	"ssh.ports.stopFailed": "Couldn’t stop forwarding this port: {message}",

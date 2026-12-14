@@ -20,9 +20,11 @@ import {
 	failureWords,
 	forwardedAddress,
 	forwardedUrl,
+	forwardMoved,
 	type RemotePortRow,
 	remotePortFailureKey,
 } from "@/lib/ssh/remotePorts";
+import { cn } from "@/lib/utils";
 import type { SshHostConfig } from "@/types";
 
 /** A Host's Ports: what its user's processes listen on there, and this
@@ -122,41 +124,58 @@ function PortRow({
 				<span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
 					{stopped ? t("ssh.ports.notListening") : row.processName}
 				</span>
-				{forward ? (
-					<>
-						<Button
-							variant="ghost"
-							size="xs"
-							className="font-mono font-normal"
-							title={t("ssh.ports.open", {
-								address: forwardedAddress(forward),
-							})}
-							onClick={() => void openExternalUrl(forwardedUrl(forward))}
-						>
-							{forwardedAddress(forward)}
-							<ArrowUpRight data-icon="inline-end" />
-						</Button>
-						<Button
-							variant="ghost"
-							size="xs"
-							disabled={busy}
-							aria-label={t("ssh.ports.stopPort", { port: row.port })}
-							onClick={onStop}
-						>
-							{t("ssh.ports.stop")}
-						</Button>
-					</>
-				) : (
+				{forward && (
 					<Button
-						variant="outline"
+						variant="ghost"
 						size="xs"
-						disabled={busy}
-						aria-label={t("ssh.ports.forwardPort", { port: row.port })}
-						onClick={onForward}
+						className="font-mono font-normal"
+						title={
+							forwardMoved(forward)
+								? t("ssh.ports.openMoved", {
+										port: row.port,
+										address: forwardedAddress(forward),
+									})
+								: t("ssh.ports.open", { address: forwardedAddress(forward) })
+						}
+						onClick={() => void openExternalUrl(forwardedUrl(forward))}
 					>
-						{t("ssh.ports.forward")}
+						{forwardMoved(forward) && <span aria-hidden>→</span>}
+						{forwardedAddress(forward)}
+						<ArrowUpRight data-icon="inline-end" />
 					</Button>
 				)}
+				{/* One action column: Forward and Stop are one size, the wider
+				    label's, so their right edges line up from row to row. */}
+				<Button
+					variant={forward ? "ghost" : "outline"}
+					size="xs"
+					disabled={busy}
+					aria-label={t(
+						forward ? "ssh.ports.stopPort" : "ssh.ports.forwardPort",
+						{
+							port: row.port,
+						},
+					)}
+					onClick={forward ? onStop : onForward}
+				>
+					<span className="grid">
+						{[
+							t(forward ? "ssh.ports.stop" : "ssh.ports.forward"),
+							t(forward ? "ssh.ports.forward" : "ssh.ports.stop"),
+						].map((label, index) => (
+							<span
+								key={index}
+								aria-hidden={index > 0 || undefined}
+								className={cn(
+									"col-start-1 row-start-1",
+									index > 0 && "invisible",
+								)}
+							>
+								{label}
+							</span>
+						))}
+					</span>
+				</Button>
 			</div>
 			<ErrorText className="pl-15 text-[11px] break-words">
 				{actionError

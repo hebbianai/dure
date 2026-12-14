@@ -97,6 +97,7 @@ export const ssh: Record<string, string> = {
 	"ssh.ports.stop": "중지",
 	"ssh.ports.stopPort": "포트 {port} 포워딩 중지",
 	"ssh.ports.open": "브라우저에서 {address} 열기",
+	"ssh.ports.openMoved": "이 컴퓨터에서 이미 쓰는 포트({port})라서 {address}에서 열립니다",
 	"ssh.ports.notListening": "지금은 열려 있지 않음",
 	"ssh.ports.forwardFailed": "이 포트를 포워딩하지 못했습니다: {message}",
 	"ssh.ports.stopFailed": "이 포트의 포워딩을 멈추지 못했습니다: {message}",

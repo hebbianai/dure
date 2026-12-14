@@ -3,6 +3,7 @@ import {
 	failureWords,
 	forwardedAddress,
 	forwardedUrl,
+	forwardMoved,
 	parseRemotePortForward,
 	parseRemotePortsReceipt,
 	type RemotePortForwardV1,
@@ -107,6 +108,8 @@ describe("a Host's Ports rows", () => {
 	it("opens a forward at its port on this computer", () => {
 		expect(forwardedAddress(forward(3000, 3001))).toBe("localhost:3001");
 		expect(forwardedUrl(forward(3000, 3001))).toBe("http://localhost:3001/");
+		expect(forwardMoved(forward(3000, 3001))).toBe(true);
+		expect(forwardMoved(forward(3000, 3000))).toBe(false);
 	});
 
 	it("shows a failure's words without the code in front", () => {

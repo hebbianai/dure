@@ -170,6 +170,11 @@ export function remotePortRows(
 export const forwardedAddress = (forward: RemotePortForwardV1) =>
 	`localhost:${forward.localPort}`;
 
+/** Whether the forward landed on another number here than on the Host,
+ *  because that one was taken. */
+export const forwardMoved = (forward: RemotePortForwardV1) =>
+	forward.localPort !== forward.remotePort;
+
 export const forwardedUrl = (forward: RemotePortForwardV1) =>
 	`http://${forwardedAddress(forward)}/`;
 

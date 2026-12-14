@@ -97,6 +97,7 @@ export const ssh: Record<string, string> = {
 	"ssh.ports.stop": "停止",
 	"ssh.ports.stopPort": "停止转发端口 {port}",
 	"ssh.ports.open": "在浏览器中打开 {address}",
+	"ssh.ports.openMoved": "这台电脑上的端口 {port} 已被占用，因此在 {address} 打开",
 	"ssh.ports.notListening": "目前未监听",
 	"ssh.ports.forwardFailed": "无法转发此端口：{message}",
 	"ssh.ports.stopFailed": "无法停止转发此端口：{message}",
