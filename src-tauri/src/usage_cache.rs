@@ -410,36 +410,33 @@ pub(crate) struct UsageCacheWrite {
     entries: UsageCacheReplacement,
 }
 
-pub fn cache_path(home: &str) -> PathBuf {
-    crate::app_home::app_root_under(Path::new(home))
-        .join(format!("usage-scan-cache-v{CACHE_VERSION}.json"))
+pub fn cache_path(root: &Path) -> PathBuf {
+    root.join(format!("usage-scan-cache-v{CACHE_VERSION}.json"))
 }
 
-pub fn cache_journal_path(home: &str) -> PathBuf {
-    crate::app_home::app_root_under(Path::new(home))
-        .join(format!("usage-scan-cache-v{CACHE_VERSION}.journal.jsonl"))
+pub fn cache_journal_path(root: &Path) -> PathBuf {
+    root.join(format!("usage-scan-cache-v{CACHE_VERSION}.journal.jsonl"))
 }
 
-fn cache_lock_path(home: &str) -> PathBuf {
-    crate::app_home::app_root_under(Path::new(home))
-        .join(format!("usage-scan-cache-v{CACHE_VERSION}.lock"))
+fn cache_lock_path(root: &Path) -> PathBuf {
+    root.join(format!("usage-scan-cache-v{CACHE_VERSION}.lock"))
 }
 
 struct CacheFileLock(fs::File);
 
 impl CacheFileLock {
-    fn acquire(home: &str) -> Option<Self> {
-        // uiux-dev, hebbianide, and the installed app share one canonical HOME.
-        // This lock is therefore a filesystem generation boundary, not merely a
-        // process mutex around JSON writes.
-        let path = cache_lock_path(home);
-        fs::create_dir_all(path.parent()?).ok()?;
+    fn acquire(root: &Path) -> Option<Self> {
+        // Every app channel of one app root shares this cache. The lock is
+        // therefore a filesystem generation boundary, not merely a process
+        // mutex around JSON writes. Every write holds it, so the app root's
+        // owner keeps the folder private here, before anything is put in it.
+        crate::app_home::ensure_app_root(root).ok()?;
         let file = OpenOptions::new()
             .create(true)
             .truncate(false)
             .read(true)
             .write(true)
-            .open(path)
+            .open(cache_lock_path(root))
             .ok()?;
         FileExt::lock_exclusive(&file).ok()?;
         Some(Self(file))
@@ -452,40 +449,40 @@ impl Drop for CacheFileLock {
     }
 }
 
-pub(crate) fn journal_needs_compaction(home: &str) -> bool {
-    fs::metadata(cache_journal_path(home))
+pub(crate) fn journal_needs_compaction(root: &Path) -> bool {
+    fs::metadata(cache_journal_path(root))
         .is_ok_and(|metadata| metadata.len() >= JOURNAL_COMPACT_BYTES)
 }
 
-pub(crate) fn compact_persisted_cache(home: &str) -> bool {
-    let Some(_file_lock) = CacheFileLock::acquire(home) else { return false };
-    compact_persisted_cache_locked(home)
+pub(crate) fn compact_persisted_cache(root: &Path) -> bool {
+    let Some(_file_lock) = CacheFileLock::acquire(root) else { return false };
+    compact_persisted_cache_locked(root)
 }
 
-fn compact_persisted_cache_locked(home: &str) -> bool {
-    let Some(mut cache) = persisted_cache_for_rewrite_locked(home) else { return false };
+fn compact_persisted_cache_locked(root: &Path) -> bool {
+    let Some(mut cache) = persisted_cache_for_rewrite_locked(root) else { return false };
     cache.enforce_capacity();
-    write_snapshot_atomic(home, &cache)
+    write_snapshot_atomic(root, &cache)
 }
 
 fn compact_with_replacement_locked(
-    home: &str,
+    root: &Path,
     replacement: &UsageCacheReplacement,
 ) -> bool {
-    let Some(mut cache) = persisted_cache_for_rewrite_locked(home) else { return false };
+    let Some(mut cache) = persisted_cache_for_rewrite_locked(root) else { return false };
     let mut replacement = replacement.clone();
     replacement.retain_current_file_generations();
     cache.apply_replacement(replacement);
     cache.enforce_capacity();
-    write_snapshot_atomic(home, &cache)
+    write_snapshot_atomic(root, &cache)
 }
 
-fn persisted_cache_for_rewrite_locked(home: &str) -> Option<UsageScanCache> {
-    if !recover_snapshot_transaction(home) {
+fn persisted_cache_for_rewrite_locked(root: &Path) -> Option<UsageScanCache> {
+    if !recover_snapshot_transaction(root) {
         return None;
     }
-    let mut cache = read_current_snapshot(&cache_path(home)).unwrap_or_else(UsageScanCache::empty);
-    if !replay_journal(home, &mut cache) {
+    let mut cache = read_current_snapshot(&cache_path(root)).unwrap_or_else(UsageScanCache::empty);
+    if !replay_journal(root, &mut cache) {
         // The cache is derived data. An incomplete or foreign-generation
         // journal must never make a partially replayed graph authoritative.
         cache = UsageScanCache::empty();
@@ -493,27 +490,27 @@ fn persisted_cache_for_rewrite_locked(home: &str) -> Option<UsageScanCache> {
     Some(cache)
 }
 
-fn ensure_current_snapshot_locked(home: &str) -> bool {
-    if !recover_snapshot_transaction(home) {
+fn ensure_current_snapshot_locked(root: &Path) -> bool {
+    if !recover_snapshot_transaction(root) {
         return false;
     }
-    has_current_snapshot_header(&cache_path(home))
-        || write_snapshot_atomic(home, &UsageScanCache::empty())
+    has_current_snapshot_header(&cache_path(root))
+        || write_snapshot_atomic(root, &UsageScanCache::empty())
 }
 
 impl UsageScanCache {
-    pub fn load(home: &str) -> Self {
-        let Some(_file_lock) = CacheFileLock::acquire(home) else {
+    pub fn load(root: &Path) -> Self {
+        let Some(_file_lock) = CacheFileLock::acquire(root) else {
             let mut cache = Self::empty();
             cache.compact_persisted = true;
             return cache;
         };
-        if !recover_snapshot_transaction(home) {
+        if !recover_snapshot_transaction(root) {
             let mut cache = Self::empty();
             cache.compact_persisted = true;
             return cache;
         }
-        let Some(mut cache) = read_current_snapshot(&cache_path(home)) else {
+        let Some(mut cache) = read_current_snapshot(&cache_path(root)) else {
             // 캐시는 성능 장치다. 낡거나 oversized인 파일은 deserialize하지 않고
             // 빈 current schema로 교체해 한 번의 느린 scan만 허용한다.
             let mut cache = Self::empty();
@@ -524,10 +521,10 @@ impl UsageScanCache {
         if cache.enforce_capacity() {
             cache.compact_persisted = true;
         }
-        if !replay_journal(home, &mut cache) {
+        if !replay_journal(root, &mut cache) {
             cache.compact_persisted = true;
         }
-        if journal_needs_compaction(home) {
+        if journal_needs_compaction(root) {
             cache.compact_persisted = true;
         }
         cache
@@ -925,23 +922,23 @@ impl UsageCacheWrite {
         }
     }
 
-    pub(crate) fn write(&mut self, home: &str) -> bool {
-        let Some(_file_lock) = CacheFileLock::acquire(home) else { return false };
-        if self.compact_first && !compact_persisted_cache_locked(home) {
+    pub(crate) fn write(&mut self, root: &Path) -> bool {
+        let Some(_file_lock) = CacheFileLock::acquire(root) else { return false };
+        if self.compact_first && !compact_persisted_cache_locked(root) {
             return false;
         }
-        if !ensure_current_snapshot_locked(home) {
+        if !ensure_current_snapshot_locked(root) {
             return false;
         }
         self.entries.retain_current_file_generations();
-        if self.entries.is_empty() || append_journal(home, &self.entries) {
+        if self.entries.is_empty() || append_journal(root, &self.entries) {
             return true;
         }
         // A full/oversized journal record falls back to one bounded snapshot
         // merge against the latest persisted generation. Arc-backed entries
         // keep this path from cloning retained record graphs.
         self.entries.retain_current_file_generations();
-        self.entries.is_empty() || compact_with_replacement_locked(home, &self.entries)
+        self.entries.is_empty() || compact_with_replacement_locked(root, &self.entries)
     }
 }
 
@@ -994,12 +991,8 @@ fn read_current_snapshot(path: &Path) -> Option<UsageScanCache> {
     (cache.version == CACHE_VERSION).then_some(cache)
 }
 
-fn write_snapshot_atomic(home: &str, cache: &UsageScanCache) -> bool {
-    let path = cache_path(home);
-    let Some(dir) = path.parent() else { return false };
-    if fs::create_dir_all(dir).is_err() {
-        return false;
-    }
+fn write_snapshot_atomic(root: &Path, cache: &UsageScanCache) -> bool {
+    let path = cache_path(root);
     let tmp = path.with_extension("json.tmp");
     let written = fs::File::create(&tmp).ok().is_some_and(|file| {
         let mut writer = BoundedWriter::new(BufWriter::new(file), MAX_CACHE_FILE_BYTES);
@@ -1009,7 +1002,7 @@ fn write_snapshot_atomic(home: &str, cache: &UsageScanCache) -> bool {
         let _ = fs::remove_file(&tmp);
         return false;
     }
-    let journal = cache_journal_path(home);
+    let journal = cache_journal_path(root);
     let retired = journal.with_extension("jsonl.retired");
     if retired.exists() {
         let _ = fs::remove_file(&tmp);
@@ -1029,10 +1022,10 @@ fn write_snapshot_atomic(home: &str, cache: &UsageScanCache) -> bool {
     true
 }
 
-fn recover_snapshot_transaction(home: &str) -> bool {
-    let path = cache_path(home);
+fn recover_snapshot_transaction(root: &Path) -> bool {
+    let path = cache_path(root);
     let tmp = path.with_extension("json.tmp");
-    let journal = cache_journal_path(home);
+    let journal = cache_journal_path(root);
     let retired = journal.with_extension("jsonl.retired");
     if !retired.exists() {
         return true;
@@ -1056,12 +1049,8 @@ fn recover_snapshot_transaction(home: &str) -> bool {
     }
 }
 
-fn append_journal(home: &str, replacement: &UsageCacheReplacement) -> bool {
-    let path = cache_journal_path(home);
-    let Some(dir) = path.parent() else { return false };
-    if fs::create_dir_all(dir).is_err() {
-        return false;
-    }
+fn append_journal(root: &Path, replacement: &UsageCacheReplacement) -> bool {
+    let path = cache_journal_path(root);
     let Ok(mut file) = OpenOptions::new().create(true).read(true).append(true).open(&path) else {
         return false;
     };
@@ -1110,8 +1099,8 @@ fn journal_write_budget(observed_len: std::io::Result<u64>) -> Option<(u64, u64)
     (remaining > 0).then_some((before, remaining))
 }
 
-fn replay_journal(home: &str, cache: &mut UsageScanCache) -> bool {
-    let path = cache_journal_path(home);
+fn replay_journal(root: &Path, cache: &mut UsageScanCache) -> bool {
+    let path = cache_journal_path(root);
     let Ok(metadata) = fs::metadata(&path) else {
         return true;
     };
@@ -1523,23 +1512,22 @@ mod tests {
 
     #[test]
     fn a_corrupt_cache_file_is_discarded_not_fatal() {
-        let home = tmpdir("corrupt");
-        fs::create_dir_all(home.join(".dure")).unwrap();
-        fs::write(cache_path(home.to_str().unwrap()), "{ not json").unwrap();
-        let cache = UsageScanCache::load(home.to_str().unwrap());
+        let root = tmpdir("corrupt");
+        fs::write(cache_path(&root), "{ not json").unwrap();
+        let cache = UsageScanCache::load(&root);
         assert!(cache.claude.is_empty() && cache.codex.is_empty());
     }
 
     #[test]
     fn cache_file_lock_excludes_a_second_process_generation() {
-        let home = tmpdir("file-lock");
-        let _owner = CacheFileLock::acquire(home.to_str().unwrap()).unwrap();
+        let root = tmpdir("file-lock");
+        let _owner = CacheFileLock::acquire(&root).unwrap();
         let contender = OpenOptions::new()
             .create(true)
             .truncate(false)
             .read(true)
             .write(true)
-            .open(cache_lock_path(home.to_str().unwrap()))
+            .open(cache_lock_path(&root))
             .unwrap();
 
         assert!(FileExt::try_lock_exclusive(&contender).is_err());
@@ -1547,78 +1535,73 @@ mod tests {
 
     #[test]
     fn a_stale_version_is_discarded() {
-        let home = tmpdir("version");
-        fs::create_dir_all(home.join(".dure")).unwrap();
+        let root = tmpdir("version");
         // 옛 형식: version이 다르면 통째로 버려야 한다.
         fs::write(
-            cache_path(home.to_str().unwrap()),
+            cache_path(&root),
             r#"{"version":0,"claude":{"/x":{"stamp":{"mtime":1,"size":1},"records":[]}},"codex":{}}"#,
         )
         .unwrap();
-        assert!(UsageScanCache::load(home.to_str().unwrap()).claude.is_empty());
+        assert!(UsageScanCache::load(&root).claude.is_empty());
     }
 
     #[test]
     fn retired_schema_is_skipped_and_replaced_without_deserializing_it() {
-        let home = tmpdir("version-two");
-        fs::create_dir_all(home.join(".dure")).unwrap();
+        let root = tmpdir("version-two");
         let old = r#"{"version":2,"claude":{"/x":{"stamp":{"mtime":1,"size":2},"resume":{"parsed_bytes":2,"head":3},"records":[{"id":"msg","input":4,"output":5,"cache_read":6,"cache_write":7,"ts":"2026-08-06T00:00:00Z"}]}},"codex":{}}"#;
-        fs::write(cache_path(home.to_str().unwrap()), old).unwrap();
+        fs::write(cache_path(&root), old).unwrap();
 
-        let mut cache = UsageScanCache::load(home.to_str().unwrap());
+        let mut cache = UsageScanCache::load(&root);
 
         assert!(cache.claude.is_empty() && cache.codex.is_empty());
         let mut write =
             cache.take_write().expect("schema migration must schedule one compact rewrite");
         assert!(write.compact_first);
-        assert!(write.write(home.to_str().unwrap()));
-        let compact = fs::read_to_string(cache_path(home.to_str().unwrap())).unwrap();
+        assert!(write.write(&root));
+        let compact = fs::read_to_string(cache_path(&root)).unwrap();
         assert!(compact.starts_with(&format!("{{\"version\":{CACHE_VERSION},")));
         assert!(!compact.contains("msg"));
     }
 
     #[test]
     fn legacy_unversioned_cache_is_never_opened_or_mutated() {
-        let home = tmpdir("legacy-path-isolation");
-        let app_root = crate::app_home::app_root_under(&home);
-        fs::create_dir_all(&app_root).unwrap();
-        let legacy = app_root.join("usage-scan-cache.json");
+        let root = tmpdir("legacy-path-isolation");
+        let legacy = root.join("usage-scan-cache.json");
         let file = fs::File::create(&legacy).unwrap();
         file.set_len(MAX_CACHE_FILE_BYTES + 1).unwrap();
         let legacy_size = fs::metadata(&legacy).unwrap().len();
 
-        let mut cache = UsageScanCache::load(home.to_str().unwrap());
+        let mut cache = UsageScanCache::load(&root);
 
         assert!(cache.claude.is_empty() && cache.codex.is_empty());
         assert_eq!(fs::metadata(&legacy).unwrap().len(), legacy_size);
-        assert!(!cache_path(home.to_str().unwrap()).exists());
+        assert!(!cache_path(&root).exists());
         let mut write = cache.take_write().unwrap();
-        assert!(write.write(home.to_str().unwrap()));
-        assert!(cache_path(home.to_str().unwrap()).exists());
+        assert!(write.write(&root));
+        assert!(cache_path(&root).exists());
         assert_eq!(fs::metadata(legacy).unwrap().len(), legacy_size);
     }
 
     #[test]
     fn oversized_snapshot_is_rejected_by_metadata_and_atomically_replaced() {
-        let home = tmpdir("oversized");
-        fs::create_dir_all(home.join(".dure")).unwrap();
-        let path = cache_path(home.to_str().unwrap());
+        let root = tmpdir("oversized");
+        let path = cache_path(&root);
         let file = fs::File::create(&path).unwrap();
         file.set_len(MAX_CACHE_FILE_BYTES + 1).unwrap();
 
-        let mut cache = UsageScanCache::load(home.to_str().unwrap());
+        let mut cache = UsageScanCache::load(&root);
 
         assert!(cache.claude.is_empty() && cache.codex.is_empty());
         let mut write = cache.take_write().expect("oversized snapshot must be retired");
-        assert!(write.write(home.to_str().unwrap()));
+        assert!(write.write(&root));
         assert!(fs::metadata(&path).unwrap().len() < MAX_CACHE_FILE_BYTES);
         assert!(fs::read_to_string(path).unwrap().starts_with(&format!("{{\"version\":{CACHE_VERSION},")));
     }
 
     #[test]
     fn round_trips_through_disk() {
-        let home = tmpdir("roundtrip");
-        let f = home.join("s.jsonl");
+        let root = tmpdir("roundtrip");
+        let f = root.join("s.jsonl");
         fs::write(&f, "x\n").unwrap();
         let stamp = FileStamp::of(&f).unwrap();
         let mut cache = UsageScanCache::empty();
@@ -1635,9 +1618,9 @@ mod tests {
                 ts: "2026-07-30T01:02:03".into(),
             }],
         );
-        assert!(write_snapshot_atomic(home.to_str().unwrap(), &cache));
+        assert!(write_snapshot_atomic(&root, &cache));
 
-        let again = UsageScanCache::load(home.to_str().unwrap());
+        let again = UsageScanCache::load(&root);
         assert_eq!(again.claude_plan(&f, stamp, ""), ResumePlan::Reuse);
         let records = again.claude_cached(&f).expect("저장한 항목이 살아 있어야 한다");
         assert_eq!(records[0].id.as_deref(), Some("msg_1"));
@@ -1774,8 +1757,8 @@ mod tests {
 
     #[test]
     fn codex_pruning_journals_one_cutoff_instead_of_full_entries() {
-        let home = tmpdir("codex-prune-journal");
-        let f = home.join("a.jsonl");
+        let root = tmpdir("codex-prune-journal");
+        let f = root.join("a.jsonl");
         fs::write(&f, "x\n").unwrap();
         let mut totals = CodexFileTotals {
             recent_floor: Some("2026-08-01T00:00:00".into()),
@@ -1791,7 +1774,7 @@ mod tests {
             totals,
         );
         let _ = cache.take_write();
-        assert!(write_snapshot_atomic(home.to_str().unwrap(), &cache));
+        assert!(write_snapshot_atomic(&root, &cache));
 
         let mut tail = CodexFileTotals {
             recent_floor: Some("2026-08-04T00:00:00".into()),
@@ -1802,10 +1785,10 @@ mod tests {
         cache.merge_codex(&f, stamp, resume, tail);
         cache.compact_codex_recent_before("2026-08-04T00:00:00");
         let mut write = cache.take_write().unwrap();
-        assert!(write.write(home.to_str().unwrap()));
+        assert!(write.write(&root));
 
-        assert!(fs::metadata(cache_journal_path(home.to_str().unwrap())).unwrap().len() < 1024);
-        let loaded = UsageScanCache::load(home.to_str().unwrap());
+        assert!(fs::metadata(cache_journal_path(&root)).unwrap().len() < 1024);
+        let loaded = UsageScanCache::load(&root);
         let recent = &loaded.codex_cached(&f).unwrap().recent;
         assert_eq!(recent.iter().map(|bucket| bucket.input).collect::<Vec<_>>(), [7, 9]);
     }
@@ -1826,8 +1809,8 @@ mod tests {
 
     #[test]
     fn changed_entry_appends_a_small_journal_without_rewriting_the_snapshot() {
-        let home = tmpdir("journal-replacement");
-        let f = home.join("a.jsonl");
+        let root = tmpdir("journal-replacement");
+        let f = root.join("a.jsonl");
         fs::write(&f, "x\n").unwrap();
         let mut cache = UsageScanCache::empty();
         cache.put_claude(
@@ -1837,8 +1820,8 @@ mod tests {
             vec![ClaudeRecord { input: 1, ..Default::default() }],
         );
         let _ = cache.take_write();
-        assert!(write_snapshot_atomic(home.to_str().unwrap(), &cache));
-        let snapshot = fs::read(cache_path(home.to_str().unwrap())).unwrap();
+        assert!(write_snapshot_atomic(&root, &cache));
+        let snapshot = fs::read(cache_path(&root)).unwrap();
 
         cache.put_claude(
             &f,
@@ -1847,18 +1830,18 @@ mod tests {
             vec![ClaudeRecord { input: 9, ..Default::default() }],
         );
         let mut write = cache.take_write().expect("changed entry must be persisted");
-        assert!(write.write(home.to_str().unwrap()));
+        assert!(write.write(&root));
 
-        assert_eq!(fs::read(cache_path(home.to_str().unwrap())).unwrap(), snapshot);
-        assert!(fs::metadata(cache_journal_path(home.to_str().unwrap())).unwrap().len() < 1024);
-        let loaded = UsageScanCache::load(home.to_str().unwrap());
+        assert_eq!(fs::read(cache_path(&root)).unwrap(), snapshot);
+        assert!(fs::metadata(cache_journal_path(&root)).unwrap().len() < 1024);
+        let loaded = UsageScanCache::load(&root);
         assert_eq!(loaded.claude_cached(&f).unwrap()[0].input, 9);
     }
 
     #[test]
     fn active_codex_file_persists_one_bounded_replacement_generation() {
-        let home = tmpdir("journal-codex-tail");
-        let f = home.join("a.jsonl");
+        let root = tmpdir("journal-codex-tail");
+        let f = root.join("a.jsonl");
         fs::write(&f, "x\n").unwrap();
         let mut totals = CodexFileTotals {
             recent_floor: Some("2026-08-04T00:00:00".into()),
@@ -1880,7 +1863,7 @@ mod tests {
             totals,
         );
         let _ = cache.take_write();
-        assert!(write_snapshot_atomic(home.to_str().unwrap(), &cache));
+        assert!(write_snapshot_atomic(&root, &cache));
 
         let mut tail = CodexFileTotals {
             recent_floor: Some("2026-08-04T00:00:00".into()),
@@ -1889,13 +1872,10 @@ mod tests {
         tail.absorb_recent("2026-08-06T01:00:00Z", 9, 0, 0);
         let (stamp, resume) = append_fixture(&f, b"tail\n");
         cache.merge_codex(&f, stamp, resume, tail);
-        assert!(cache.take_write().unwrap().write(home.to_str().unwrap()));
+        assert!(cache.take_write().unwrap().write(&root));
 
-        assert!(
-            fs::metadata(cache_journal_path(home.to_str().unwrap())).unwrap().len()
-                < MAX_JOURNAL_RECORD_BYTES
-        );
-        let loaded = UsageScanCache::load(home.to_str().unwrap());
+        assert!(fs::metadata(cache_journal_path(&root)).unwrap().len() < MAX_JOURNAL_RECORD_BYTES);
+        let loaded = UsageScanCache::load(&root);
         let loaded = loaded.codex_cached(&f).unwrap();
         assert_eq!(loaded.recent.len(), 61);
         assert_eq!(loaded.recent.last().unwrap().input, 9);
@@ -1903,11 +1883,11 @@ mod tests {
 
     #[test]
     fn coalesced_replacements_keep_the_newest_entry() {
-        let home = tmpdir("journal-coalesced-newest");
-        let f = home.join("a.jsonl");
+        let root = tmpdir("journal-coalesced-newest");
+        let f = root.join("a.jsonl");
         fs::write(&f, "x\n").unwrap();
         let mut cache = UsageScanCache::empty();
-        assert!(write_snapshot_atomic(home.to_str().unwrap(), &cache));
+        assert!(write_snapshot_atomic(&root, &cache));
         cache.put_claude(
             &f,
             FileStamp::of(&f).unwrap(),
@@ -1923,16 +1903,16 @@ mod tests {
         );
         let newer = cache.take_write().unwrap();
 
-        assert!(older.merge(newer).write(home.to_str().unwrap()));
+        assert!(older.merge(newer).write(&root));
 
-        let loaded = UsageScanCache::load(home.to_str().unwrap());
+        let loaded = UsageScanCache::load(&root);
         assert_eq!(loaded.claude_cached(&f).unwrap()[0].input, 9);
     }
 
     #[test]
     fn coalesced_codex_tails_replay_each_record_once() {
-        let home = tmpdir("journal-coalesced-tails");
-        let f = home.join("a.jsonl");
+        let root = tmpdir("journal-coalesced-tails");
+        let f = root.join("a.jsonl");
         fs::write(&f, "x\n").unwrap();
         let mut cache = UsageScanCache::empty();
         cache.put_codex(
@@ -1945,7 +1925,7 @@ mod tests {
             },
         );
         let _ = cache.take_write();
-        assert!(write_snapshot_atomic(home.to_str().unwrap(), &cache));
+        assert!(write_snapshot_atomic(&root, &cache));
 
         let writes = [3, 5].map(|input| {
             let mut tail = CodexFileTotals {
@@ -1958,17 +1938,17 @@ mod tests {
             cache.take_write().unwrap()
         });
         let mut write = writes.into_iter().reduce(UsageCacheWrite::merge).unwrap();
-        assert!(write.write(home.to_str().unwrap()));
+        assert!(write.write(&root));
 
-        let loaded = UsageScanCache::load(home.to_str().unwrap());
+        let loaded = UsageScanCache::load(&root);
         let recent = &loaded.codex_cached(&f).unwrap().recent;
         assert_eq!(recent.iter().map(|bucket| bucket.input).collect::<Vec<_>>(), [3, 5]);
     }
 
     #[test]
     fn stale_processes_cannot_persist_the_same_codex_tail_twice() {
-        let home = tmpdir("journal-stale-process-tail");
-        let file = home.join("a.jsonl");
+        let root = tmpdir("journal-stale-process-tail");
+        let file = root.join("a.jsonl");
         fs::write(&file, "x\n").unwrap();
         let mut base = UsageScanCache::empty();
         let mut totals = CodexFileTotals {
@@ -1983,10 +1963,10 @@ mod tests {
             totals,
         );
         let _ = base.take_write();
-        assert!(write_snapshot_atomic(home.to_str().unwrap(), &base));
+        assert!(write_snapshot_atomic(&root, &base));
 
-        let mut first = UsageScanCache::load(home.to_str().unwrap());
-        let mut second = UsageScanCache::load(home.to_str().unwrap());
+        let mut first = UsageScanCache::load(&root);
+        let mut second = UsageScanCache::load(&root);
         let (stamp, resume) = append_fixture(&file, b"tail\n");
         for cache in [&mut first, &mut second] {
             let mut tail = CodexFileTotals {
@@ -1996,10 +1976,10 @@ mod tests {
             tail.absorb_recent("2026-08-06T00:01:00Z", 7, 0, 0);
             cache.merge_codex(&file, stamp, resume, tail);
         }
-        assert!(first.take_write().unwrap().write(home.to_str().unwrap()));
-        assert!(second.take_write().unwrap().write(home.to_str().unwrap()));
+        assert!(first.take_write().unwrap().write(&root));
+        assert!(second.take_write().unwrap().write(&root));
 
-        let loaded = UsageScanCache::load(home.to_str().unwrap());
+        let loaded = UsageScanCache::load(&root);
         assert_eq!(
             loaded
                 .codex_cached(&file)
@@ -2015,8 +1995,8 @@ mod tests {
 
     #[test]
     fn stale_processes_cannot_persist_the_same_anonymous_claude_tail_twice() {
-        let home = tmpdir("journal-stale-claude-tail");
-        let file = home.join("a.jsonl");
+        let root = tmpdir("journal-stale-claude-tail");
+        let file = root.join("a.jsonl");
         fs::write(&file, "x\n").unwrap();
         let mut base = UsageScanCache::empty();
         base.put_claude(
@@ -2026,10 +2006,10 @@ mod tests {
             vec![ClaudeRecord { input: 1, ..Default::default() }],
         );
         let _ = base.take_write();
-        assert!(write_snapshot_atomic(home.to_str().unwrap(), &base));
+        assert!(write_snapshot_atomic(&root, &base));
 
-        let mut first = UsageScanCache::load(home.to_str().unwrap());
-        let mut second = UsageScanCache::load(home.to_str().unwrap());
+        let mut first = UsageScanCache::load(&root);
+        let mut second = UsageScanCache::load(&root);
         let (stamp, resume) = append_fixture(&file, b"tail\n");
         for cache in [&mut first, &mut second] {
             cache.append_claude(
@@ -2039,11 +2019,11 @@ mod tests {
                 vec![ClaudeRecord { input: 7, ..Default::default() }],
             );
         }
-        assert!(first.take_write().unwrap().write(home.to_str().unwrap()));
-        assert!(second.take_write().unwrap().write(home.to_str().unwrap()));
+        assert!(first.take_write().unwrap().write(&root));
+        assert!(second.take_write().unwrap().write(&root));
 
         assert_eq!(
-            UsageScanCache::load(home.to_str().unwrap())
+            UsageScanCache::load(&root)
                 .claude_cached(&file)
                 .unwrap()
                 .iter()
@@ -2055,11 +2035,11 @@ mod tests {
 
     #[test]
     fn near_cap_journal_compacts_before_replacement_without_exceeding_hard_limit() {
-        let home = tmpdir("journal-hard-cap");
-        let file = home.join("a.jsonl");
+        let root = tmpdir("journal-hard-cap");
+        let file = root.join("a.jsonl");
         fs::write(&file, "x\n").unwrap();
-        assert!(write_snapshot_atomic(home.to_str().unwrap(), &UsageScanCache::empty()));
-        let journal = cache_journal_path(home.to_str().unwrap());
+        assert!(write_snapshot_atomic(&root, &UsageScanCache::empty()));
+        let journal = cache_journal_path(&root);
         let mut padded = OpenOptions::new()
             .create(true)
             .truncate(true)
@@ -2081,17 +2061,14 @@ mod tests {
         );
         let mut write = cache.take_write().unwrap();
 
-        assert!(write.write(home.to_str().unwrap()));
+        assert!(write.write(&root));
         assert!(
             fs::metadata(&journal)
                 .map(|metadata| metadata.len() <= MAX_CACHE_JOURNAL_BYTES)
                 .unwrap_or(true)
         );
         assert_eq!(
-            UsageScanCache::load(home.to_str().unwrap())
-                .claude_cached(&file)
-                .unwrap()[0]
-                .input,
+            UsageScanCache::load(&root).claude_cached(&file).unwrap()[0].input,
             7,
         );
     }
@@ -2154,8 +2131,8 @@ mod tests {
 
     #[test]
     fn oversized_entry_replacement_compacts_without_cloning_its_record_graph() {
-        let home = tmpdir("oversized-entry-replacement");
-        let file = home.join("a.jsonl");
+        let root = tmpdir("oversized-entry-replacement");
+        let file = root.join("a.jsonl");
         fs::write(&file, "x\n").unwrap();
         let stamp = FileStamp::of(&file).unwrap();
         let mut totals = CodexFileTotals {
@@ -2173,9 +2150,9 @@ mod tests {
         let mut base = UsageScanCache::empty();
         base.put_codex(&file, stamp, resume_at(&file, stamp.size), totals.clone());
         let _ = base.take_write();
-        assert!(write_snapshot_atomic(home.to_str().unwrap(), &base));
+        assert!(write_snapshot_atomic(&root, &base));
 
-        let mut cache = UsageScanCache::load(home.to_str().unwrap());
+        let mut cache = UsageScanCache::load(&root);
         let (stamp, resume) = append_fixture(&file, b"tail\n");
         totals = CodexFileTotals {
             recent_floor: Some("0000000000000000000".into()),
@@ -2204,9 +2181,9 @@ mod tests {
         );
         assert!(serde_json::to_vec(&write.entries).unwrap().len() as u64 > MAX_JOURNAL_RECORD_BYTES);
 
-        assert!(write.write(home.to_str().unwrap()));
-        assert!(!cache_journal_path(home.to_str().unwrap()).exists());
-        let loaded = UsageScanCache::load(home.to_str().unwrap());
+        assert!(write.write(&root));
+        assert!(!cache_journal_path(&root).exists());
+        let loaded = UsageScanCache::load(&root);
         let recent = &loaded.codex_cached(&file).unwrap().recent;
         assert_eq!(recent.len(), 50_001);
         assert_eq!(recent.last().unwrap().input, 9);
@@ -2214,8 +2191,8 @@ mod tests {
 
     #[test]
     fn stale_tombstone_cannot_delete_a_recreated_file_generation() {
-        let home = tmpdir("stale-tombstone-recreate");
-        let file = home.join("a.jsonl");
+        let root = tmpdir("stale-tombstone-recreate");
+        let file = root.join("a.jsonl");
         fs::write(&file, "old\n").unwrap();
         let mut base = UsageScanCache::empty();
         let mut base_totals = CodexFileTotals::default();
@@ -2223,24 +2200,24 @@ mod tests {
         let stamp = FileStamp::of(&file).unwrap();
         base.put_codex(&file, stamp, resume_at(&file, stamp.size), base_totals);
         let _ = base.take_write();
-        assert!(write_snapshot_atomic(home.to_str().unwrap(), &base));
+        assert!(write_snapshot_atomic(&root, &base));
 
-        let mut stale = UsageScanCache::load(home.to_str().unwrap());
+        let mut stale = UsageScanCache::load(&root);
         fs::remove_file(&file).unwrap();
         stale.retain_seen(&[], &[]);
         let mut stale_tombstone = stale.take_write().unwrap();
 
         fs::write(&file, "new generation\n").unwrap();
         let stamp = FileStamp::of(&file).unwrap();
-        let mut newer = UsageScanCache::load(home.to_str().unwrap());
+        let mut newer = UsageScanCache::load(&root);
         let mut newer_totals = CodexFileTotals::default();
         newer_totals.absorb_recent("2026-08-06T00:00:00Z", 9, 0, 0);
         newer.put_codex(&file, stamp, resume_at(&file, stamp.size), newer_totals);
-        assert!(newer.take_write().unwrap().write(home.to_str().unwrap()));
-        assert!(stale_tombstone.write(home.to_str().unwrap()));
+        assert!(newer.take_write().unwrap().write(&root));
+        assert!(stale_tombstone.write(&root));
 
         assert_eq!(
-            UsageScanCache::load(home.to_str().unwrap())
+            UsageScanCache::load(&root)
                 .codex_cached(&file)
                 .unwrap()
                 .recent[0]
@@ -2251,8 +2228,8 @@ mod tests {
 
     #[test]
     fn older_replacement_cannot_overwrite_a_newer_persisted_generation() {
-        let home = tmpdir("journal-stale-process-generation");
-        let file = home.join("a.jsonl");
+        let root = tmpdir("journal-stale-process-generation");
+        let file = root.join("a.jsonl");
         fs::write(&file, "x\n").unwrap();
         let mut base = UsageScanCache::empty();
         let mut totals = CodexFileTotals {
@@ -2267,10 +2244,10 @@ mod tests {
             totals,
         );
         let _ = base.take_write();
-        assert!(write_snapshot_atomic(home.to_str().unwrap(), &base));
+        assert!(write_snapshot_atomic(&root, &base));
 
-        let mut older = UsageScanCache::load(home.to_str().unwrap());
-        let mut newer = UsageScanCache::load(home.to_str().unwrap());
+        let mut older = UsageScanCache::load(&root);
+        let mut newer = UsageScanCache::load(&root);
         let mut older_tail = CodexFileTotals {
             recent_floor: Some("2026-08-04T00:00:00".into()),
             ..Default::default()
@@ -2287,12 +2264,12 @@ mod tests {
         let (newer_stamp, newer_resume) = append_fixture(&file, b"newer\n");
         newer.merge_codex(&file, newer_stamp, newer_resume, newer_tail);
 
-        assert!(newer.take_write().unwrap().write(home.to_str().unwrap()));
-        assert!(older.take_write().unwrap().write(home.to_str().unwrap()));
-        assert!(compact_persisted_cache(home.to_str().unwrap()));
-        assert!(!cache_journal_path(home.to_str().unwrap()).exists());
+        assert!(newer.take_write().unwrap().write(&root));
+        assert!(older.take_write().unwrap().write(&root));
+        assert!(compact_persisted_cache(&root));
+        assert!(!cache_journal_path(&root).exists());
 
-        let loaded = UsageScanCache::load(home.to_str().unwrap());
+        let loaded = UsageScanCache::load(&root);
         assert_eq!(
             loaded
                 .codex_cached(&file)
@@ -2344,8 +2321,8 @@ mod tests {
 
     #[test]
     fn stale_snapshot_marker_cannot_overwrite_a_newer_persisted_generation() {
-        let home = tmpdir("stale-snapshot-generation");
-        let file = home.join("a.jsonl");
+        let root = tmpdir("stale-snapshot-generation");
+        let file = root.join("a.jsonl");
         fs::write(&file, "x\n").unwrap();
         let stamp = FileStamp::of(&file).unwrap();
         let resume = resume_at(&file, stamp.size);
@@ -2355,20 +2332,20 @@ mod tests {
         base_totals.absorb_recent("2026-08-06T00:00:00Z", 1, 0, 0);
         base.put_codex(&file, stamp, resume, base_totals);
         let _ = base.take_write();
-        assert!(write_snapshot_atomic(home.to_str().unwrap(), &base));
+        assert!(write_snapshot_atomic(&root, &base));
 
-        let mut stale = UsageScanCache::load(home.to_str().unwrap());
+        let mut stale = UsageScanCache::load(&root);
         stale.retry_with_compaction();
         let mut stale_marker = stale.take_write().unwrap();
         assert!(stale_marker.compact_first);
 
-        let mut newer = UsageScanCache::load(home.to_str().unwrap());
+        let mut newer = UsageScanCache::load(&root);
         let mut newer_totals = CodexFileTotals::default();
         newer_totals.absorb_recent("2026-08-06T00:00:00Z", 9, 0, 0);
         newer.put_codex(&file, stamp, resume, newer_totals);
-        assert!(newer.take_write().unwrap().write(home.to_str().unwrap()));
+        assert!(newer.take_write().unwrap().write(&root));
         assert_eq!(
-            UsageScanCache::load(home.to_str().unwrap())
+            UsageScanCache::load(&root)
                 .codex_cached(&file)
                 .unwrap()
                 .recent[0]
@@ -2376,9 +2353,9 @@ mod tests {
             9,
         );
 
-        assert!(stale_marker.write(home.to_str().unwrap()));
+        assert!(stale_marker.write(&root));
         assert_eq!(
-            UsageScanCache::load(home.to_str().unwrap())
+            UsageScanCache::load(&root)
                 .codex_cached(&file)
                 .unwrap()
                 .recent[0]
@@ -2390,8 +2367,8 @@ mod tests {
 
     #[test]
     fn same_stamp_rewrite_rejects_a_replacement_with_the_old_head() {
-        let home = tmpdir("journal-same-stamp-rewrite");
-        let file = home.join("a.jsonl");
+        let root = tmpdir("journal-same-stamp-rewrite");
+        let file = root.join("a.jsonl");
         fs::write(&file, "old\n").unwrap();
         let old_resume = resume_at(&file, 4);
         fs::write(&file, "new\n").unwrap();
@@ -2404,17 +2381,17 @@ mod tests {
         current_totals.absorb_recent("2026-08-06T00:00:00Z", 9, 0, 0);
         current.put_codex(&file, current_stamp, current_resume, current_totals);
         let _ = current.take_write();
-        assert!(write_snapshot_atomic(home.to_str().unwrap(), &current));
+        assert!(write_snapshot_atomic(&root, &current));
 
-        let mut stale = UsageScanCache::load(home.to_str().unwrap());
+        let mut stale = UsageScanCache::load(&root);
         let mut stale_totals = CodexFileTotals::default();
         stale_totals.absorb_recent("2026-08-06T00:00:00Z", 1, 0, 0);
         stale.put_codex(&file, current_stamp, old_resume, stale_totals);
-        assert!(stale.take_write().unwrap().write(home.to_str().unwrap()));
+        assert!(stale.take_write().unwrap().write(&root));
 
-        assert!(!cache_journal_path(home.to_str().unwrap()).exists());
+        assert!(!cache_journal_path(&root).exists());
         assert_eq!(
-            UsageScanCache::load(home.to_str().unwrap())
+            UsageScanCache::load(&root)
                 .codex_cached(&file)
                 .unwrap()
                 .recent[0]
@@ -2425,8 +2402,8 @@ mod tests {
 
     #[test]
     fn protected_current_entry_cannot_escape_the_recent_bucket_limit() {
-        let home = tmpdir("protected-capacity");
-        let file = home.join("a.jsonl");
+        let root = tmpdir("protected-capacity");
+        let file = root.join("a.jsonl");
         fs::write(&file, "x\n").unwrap();
         let mut cache = UsageScanCache::empty();
         let totals = CodexFileTotals {
@@ -2476,33 +2453,33 @@ mod tests {
 
     #[test]
     fn journal_replays_removal_tombstones() {
-        let home = tmpdir("journal-removal");
-        let f = home.join("a.jsonl");
+        let root = tmpdir("journal-removal");
+        let f = root.join("a.jsonl");
         fs::write(&f, "x\n").unwrap();
         let mut cache = UsageScanCache::empty();
         cache.put_claude(&f, FileStamp::of(&f).unwrap(), Resume::default(), Vec::new());
         let _ = cache.take_write();
-        assert!(write_snapshot_atomic(home.to_str().unwrap(), &cache));
+        assert!(write_snapshot_atomic(&root, &cache));
 
         fs::remove_file(&f).unwrap();
         cache.retain_seen(&[], &[]);
-        assert!(cache.take_write().unwrap().write(home.to_str().unwrap()));
+        assert!(cache.take_write().unwrap().write(&root));
 
-        assert!(UsageScanCache::load(home.to_str().unwrap()).claude_cached(&f).is_none());
+        assert!(UsageScanCache::load(&root).claude_cached(&f).is_none());
     }
 
     #[test]
     fn incomplete_journal_tail_schedules_persisted_compaction() {
-        let home = tmpdir("journal-incomplete");
-        let f = home.join("a.jsonl");
+        let root = tmpdir("journal-incomplete");
+        let f = root.join("a.jsonl");
         fs::write(&f, "x\n").unwrap();
         let mut cache = UsageScanCache::empty();
         cache.put_claude(&f, FileStamp::of(&f).unwrap(), Resume::default(), Vec::new());
         let _ = cache.take_write();
-        assert!(write_snapshot_atomic(home.to_str().unwrap(), &cache));
-        fs::write(cache_journal_path(home.to_str().unwrap()), "{\"v\":1").unwrap();
+        assert!(write_snapshot_atomic(&root, &cache));
+        fs::write(cache_journal_path(&root), "{\"v\":1").unwrap();
 
-        let mut loaded = UsageScanCache::load(home.to_str().unwrap());
+        let mut loaded = UsageScanCache::load(&root);
 
         assert!(loaded.claude_cached(&f).is_some());
         assert!(loaded.take_write().unwrap().compact_first);
@@ -2510,8 +2487,8 @@ mod tests {
 
     #[test]
     fn interrupted_snapshot_compaction_promotes_the_complete_snapshot() {
-        let home = tmpdir("journal-compaction-recovery");
-        let f = home.join("a.jsonl");
+        let root = tmpdir("journal-compaction-recovery");
+        let f = root.join("a.jsonl");
         fs::write(&f, "x\n").unwrap();
         let mut cache = UsageScanCache::empty();
         cache.put_claude(
@@ -2521,14 +2498,14 @@ mod tests {
             vec![ClaudeRecord { input: 1, ..Default::default() }],
         );
         let _ = cache.take_write();
-        assert!(write_snapshot_atomic(home.to_str().unwrap(), &cache));
+        assert!(write_snapshot_atomic(&root, &cache));
         cache.put_claude(
             &f,
             FileStamp::of(&f).unwrap(),
             Resume::default(),
             vec![ClaudeRecord { input: 9, ..Default::default() }],
         );
-        assert!(cache.take_write().unwrap().write(home.to_str().unwrap()));
+        assert!(cache.take_write().unwrap().write(&root));
 
         cache.put_claude(
             &f,
@@ -2536,13 +2513,13 @@ mod tests {
             Resume::default(),
             vec![ClaudeRecord { input: 11, ..Default::default() }],
         );
-        let tmp = cache_path(home.to_str().unwrap()).with_extension("json.tmp");
+        let tmp = cache_path(&root).with_extension("json.tmp");
         fs::write(&tmp, serde_json::to_string(&cache).unwrap()).unwrap();
-        let journal = cache_journal_path(home.to_str().unwrap());
+        let journal = cache_journal_path(&root);
         let retired = journal.with_extension("jsonl.retired");
         fs::rename(&journal, &retired).unwrap();
 
-        let loaded = UsageScanCache::load(home.to_str().unwrap());
+        let loaded = UsageScanCache::load(&root);
 
         assert_eq!(loaded.claude_cached(&f).unwrap()[0].input, 11);
         assert!(!tmp.exists());
