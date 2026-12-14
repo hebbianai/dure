@@ -95,7 +95,7 @@ export const ssh: Record<string, string> = {
 	"ssh.removeHost.cleanupSummary": "Limpa {projects} projetos remotos, {agents} agentes e {sessions} sessões SSH abertas.",
 	"ssh.removeHost.confirm": "Remover o host '{name}'?",
 	"ssh.removeHost.confirmLabel": "Remover",
+	"ssh.removeHost.confirmWithKey": "Remover '{name}' e deixar de confiar na chave dele?",
 	"ssh.removeHost.failedTitle": "Falha ao remover o host SSH",
-	"ssh.removeHost.forgetsKey": "A chave aceita no Dure também é removida.",
 	"ssh.removeHost.keepsRemoteData": "Pastas remotas e worktrees não são excluídas.",
 };

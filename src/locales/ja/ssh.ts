@@ -95,7 +95,7 @@ export const ssh: Record<string, string> = {
 	"ssh.removeHost.cleanupSummary": "リモートプロジェクト {projects} 個、エージェント {agents} 個、開いている SSH セッション {sessions} 個を整理します。",
 	"ssh.removeHost.confirm": "ホスト '{name}' を削除しますか？",
 	"ssh.removeHost.confirmLabel": "削除",
+	"ssh.removeHost.confirmWithKey": "'{name}' を削除し、キーの信頼もやめますか？",
 	"ssh.removeHost.failedTitle": "SSH ホストの削除に失敗しました",
-	"ssh.removeHost.forgetsKey": "Dure で承認したキーも削除されます。",
 	"ssh.removeHost.keepsRemoteData": "リモートフォルダとワークツリーは削除されません。",
 };

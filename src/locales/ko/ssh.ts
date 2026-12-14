@@ -95,7 +95,7 @@ export const ssh: Record<string, string> = {
 	"ssh.removeHost.cleanupSummary": "원격 프로젝트 {projects}개, 에이전트 {agents}개, 열린 SSH 세션 {sessions}개를 정리합니다.",
 	"ssh.removeHost.confirm": "'{name}' 호스트를 제거할까요?",
 	"ssh.removeHost.confirmLabel": "제거",
+	"ssh.removeHost.confirmWithKey": "'{name}'를 제거하고 키 신뢰도 중단할까요?",
 	"ssh.removeHost.failedTitle": "SSH 호스트 제거 실패",
-	"ssh.removeHost.forgetsKey": "Dure에서 수락한 키도 함께 제거됩니다.",
 	"ssh.removeHost.keepsRemoteData": "원격 폴더와 워크트리는 삭제하지 않습니다.",
 };

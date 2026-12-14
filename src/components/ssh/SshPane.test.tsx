@@ -263,14 +263,61 @@ describe("SshPane — ~/.ssh/config 호스트", () => {
 
     fireEvent.click(within(facts).getByRole("button", { name: "신뢰 중단" }));
     expect(mocks.sshHostKeyWithdraw).not.toHaveBeenCalled();
-    expect(facts.textContent).toContain("열린 연결은 닫힐 때까지 유지됩니다");
-    const confirm = within(facts).getByRole("alertdialog");
-    fireEvent.click(within(confirm).getByRole("button", { name: "신뢰 중단" }));
+    // The sentence is the question: no second label beside the answers.
+    const confirm = within(facts).getByRole("alertdialog", {
+      name: "이 키를 더 이상 신뢰하지 않을까요?",
+    });
+    expect(confirm.textContent).toContain("열린 연결은 닫힐 때까지 유지됩니다");
+    expect(facts.textContent).not.toContain("이 키를 더 이상 신뢰하지 않을까요?");
+    const stop = within(confirm).getByRole("button", { name: "신뢰 중단" });
+    expect(document.activeElement).toBe(stop);
+    fireEvent.click(stop);
     await waitFor(() =>
       expect(mocks.sshHostKeyWithdraw).toHaveBeenCalledWith(
         accepted.id,
         "SHA256:5ZcI7dQfNeD8KkWnI0Rr8yFQ4b6U1Tq2sL3mVx9oPaE",
       ),
+    );
+  });
+
+  it("asks to remove a Host and stop trusting its key in one question, without a cleanup line of zeros", async () => {
+    const accepted: SshHostConfig = {
+      id: "db-host",
+      name: "Database",
+      host: "db.example.com",
+      port: 2222,
+      user: "me",
+      auth: "auto",
+    };
+    const plain: SshHostConfig = { ...accepted, id: "web-host", name: "Web", host: "web.example.com" };
+    useStore.setState({ sshHosts: [accepted, plain] });
+    mocks.sshDureAcceptedKeys.mockResolvedValue([
+      {
+        name: "[db.example.com]:2222",
+        keyType: "ssh-ed25519",
+        fingerprint: "SHA256:5ZcI7dQfNeD8KkWnI0Rr8yFQ4b6U1Tq2sL3mVx9oPaE",
+        via: "fingerprint",
+        at: "2026-12-14T10:00:00Z",
+        hostId: accepted.id,
+        pinnedByProfiles: [],
+      },
+    ]);
+    render(<SshPane />);
+    const row = (address: string) =>
+      document.querySelector<HTMLElement>(`[data-ssh-host="${address}"]`)!;
+    await within(row("me@db.example.com:2222")).findByRole("button", { name: "Dure에서 수락한 키" });
+
+    const removal = async (address: string) => {
+      fireEvent.contextMenu(row(address));
+      fireEvent.click(await screen.findByRole("menuitem", { name: "호스트 제거" }));
+      return screen.getByRole("alertdialog").getAttribute("aria-label");
+    };
+    expect(await removal("me@db.example.com:2222")).toBe(
+      "'Database'를 제거하고 키 신뢰도 중단할까요? 원격 폴더와 워크트리는 삭제하지 않습니다.",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "취소" }));
+    expect(await removal("me@web.example.com:2222")).toBe(
+      "'Web' 호스트를 제거할까요? 원격 폴더와 워크트리는 삭제하지 않습니다.",
     );
   });
 

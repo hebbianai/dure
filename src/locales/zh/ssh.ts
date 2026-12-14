@@ -95,7 +95,7 @@ export const ssh: Record<string, string> = {
 	"ssh.removeHost.cleanupSummary": "将清理 {projects} 个远程项目、{agents} 个代理以及 {sessions} 个已打开的 SSH 会话。",
 	"ssh.removeHost.confirm": "要移除主机“{name}”吗？",
 	"ssh.removeHost.confirmLabel": "移除",
+	"ssh.removeHost.confirmWithKey": "移除 '{name}' 并停止信任它的密钥？",
 	"ssh.removeHost.failedTitle": "移除 SSH 主机失败",
-	"ssh.removeHost.forgetsKey": "在 Dure 中接受的密钥也会一并移除。",
 	"ssh.removeHost.keepsRemoteData": "远程文件夹和 Worktree 不会被删除。",
 };

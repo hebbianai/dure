@@ -324,7 +324,10 @@ export function SshPane() {
       <SidebarScrollArea
         edgeFade
         className="min-h-0 flex-1"
-        viewportClassName="px-2 pb-3"
+        // Rows are as wide as the pane, so a long name is cut before its key
+        // mark rather than pushing the row wider (Radix sizes its content
+        // box to the widest row otherwise).
+        viewportClassName="px-2 pb-3 [&>div]:block! [&>div]:min-w-0"
       >
         <GroupRow
           label={t("ssh.hosts.title")}
@@ -375,18 +378,27 @@ export function SshPane() {
             // summary (what gets cleaned up, what stays) joins the question.
             const plan = confirmingRemoveHost;
             const sessionCount = sshHostRemovalSessionCount(plan);
+            const cleansUp =
+              plan.projectIds.length + plan.agents.length + sessionCount > 0;
             return (
               <InlineConfirmRow
                 key={h.id}
                 question={[
-                  t("ssh.removeHost.confirm", { name: h.name }),
-                  t("ssh.removeHost.cleanupSummary", {
-                    projects: plan.projectIds.length,
-                    agents: plan.agents.length,
-                    sessions: sessionCount,
-                  }),
+                  // A key accepted in Dure goes with its Host: the question
+                  // says so in its first words, inside the two-line clamp.
+                  acceptedKeys.has(h.id)
+                    ? t("ssh.removeHost.confirmWithKey", { name: h.name })
+                    : t("ssh.removeHost.confirm", { name: h.name }),
+                  ...(cleansUp
+                    ? [
+                        t("ssh.removeHost.cleanupSummary", {
+                          projects: plan.projectIds.length,
+                          agents: plan.agents.length,
+                          sessions: sessionCount,
+                        }),
+                      ]
+                    : []),
                   t("ssh.removeHost.keepsRemoteData"),
-                  ...(acceptedKeys.has(h.id) ? [t("ssh.removeHost.forgetsKey")] : []),
                 ].join(" ")}
                 confirmLabel={t("ssh.removeHost.confirmLabel")}
                 busy={removingHost}

@@ -1,9 +1,8 @@
 import { KeyRound } from "lucide-react";
 import { Popover } from "radix-ui";
-import { useState } from "react";
-import { Button } from "@/components/ui/button";
+import { useEffect, useId, useRef, useState } from "react";
+import { Button, ConfirmationButton } from "@/components/ui/button";
 import { ErrorText } from "@/components/ui/error-text";
-import { InlineConfirmRow } from "@/components/ui/inline-confirm";
 import { Titled } from "@/components/ui/tooltip";
 import { t } from "@/lib/i18n";
 import { type SshAcceptedKey, sshHostKeyWithdraw } from "@/lib/ipc";
@@ -75,6 +74,13 @@ function AcceptedKeyFacts({
 	const [confirming, setConfirming] = useState(false);
 	const [busy, setBusy] = useState(false);
 	const [failure, setFailure] = useState<string>();
+	const effectId = useId();
+	const confirmRef = useRef<HTMLButtonElement>(null);
+	// Armed, Enter answers Stop trusting and Tab reaches Cancel, as every
+	// in-place confirm does.
+	useEffect(() => {
+		if (confirming) confirmRef.current?.focus();
+	}, [confirming]);
 	const day = acceptedOn(accepted.at);
 	const via = t(acceptedViaKey(accepted.via));
 	const stop = async () => {
@@ -111,18 +117,41 @@ function AcceptedKeyFacts({
 			)}
 			<ErrorText className="text-meta">{failure}</ErrorText>
 			{confirming ? (
-				<>
-					<p className="text-meta text-muted-foreground">
+				// The sentence is the question; its answers stand where Stop
+				// trusting stood. The question names the group for a reader.
+				<div
+					role="alertdialog"
+					aria-label={t("ssh.acceptedKey.stopQuestion")}
+					aria-describedby={effectId}
+					className="flex flex-col gap-2"
+				>
+					<p id={effectId} className="text-meta text-muted-foreground">
 						{t("ssh.acceptedKey.stopEffect")}
 					</p>
-					<InlineConfirmRow
-						question={t("ssh.acceptedKey.stopQuestion")}
-						confirmLabel={t("ssh.acceptedKey.stop")}
-						busy={busy}
-						onConfirm={() => void stop()}
-						onCancel={() => setConfirming(false)}
-					/>
-				</>
+					<div className="flex justify-end gap-2">
+						<ConfirmationButton
+							type="button"
+							variant="glass"
+							size="xs"
+							className="text-meta"
+							disabled={busy}
+							onClick={() => setConfirming(false)}
+						>
+							{t("common.cancel")}
+						</ConfirmationButton>
+						<ConfirmationButton
+							ref={confirmRef}
+							type="button"
+							variant="destructive"
+							size="xs"
+							className="text-meta"
+							disabled={busy}
+							onClick={() => void stop()}
+						>
+							{t("ssh.acceptedKey.stop")}
+						</ConfirmationButton>
+					</div>
+				</div>
 			) : (
 				<Button
 					type="button"
