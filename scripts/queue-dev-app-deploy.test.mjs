@@ -254,6 +254,7 @@ function settleDevDeployAttempt(state, input) {
 let workspace;
 let home;
 const ownedDevLaunchFixtures = [];
+const fixtureGroups = [];
 
 function git(cwd, args) {
   return execFileSync(
@@ -361,16 +362,17 @@ function waitForChild(child) {
 }
 
 // For a fixture spawned with `detached: true`, which leads its own process
-// group. A process the fixture starts keeps the fixture's output pipes open
-// after the fixture itself ends, and `completed` resolves only once they
-// close, so `end` stops the whole group.
+// group. A runner the fixture starts with inherited stdio keeps the
+// fixture's output pipes open after the fixture itself ends, and `completed`
+// resolves only once they close, so `end` stops the whole group. afterEach
+// ends every group a test left, also after a vitest timeout.
 function watchFixtureGroup(child) {
   let closed = false;
   const completed = waitForChild(child).finally(() => {
     closed = true;
   });
   const end = async () => {
-    if (!closed) {
+    if (!closed && child.pid !== undefined) {
       try {
         process.kill(-child.pid, "SIGKILL");
       } catch (error) {
@@ -379,7 +381,9 @@ function watchFixtureGroup(child) {
     }
     return completed;
   };
-  return { completed, end };
+  const group = { completed, end };
+  fixtureGroups.push(group);
+  return group;
 }
 
 async function waitUntil(predicate, timeoutMs = 5_000) {
@@ -831,6 +835,10 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  for (const group of fixtureGroups.splice(0)) {
+    // A failed spawn is the test's own failure; it was reported there.
+    await group.end().catch(() => {});
+  }
   for (const child of ownedDevLaunchFixtures.splice(0)) {
     if (child.exitCode !== null || child.signalCode !== null) continue;
     const closed = once(child, "close");
@@ -1113,7 +1121,6 @@ for (;;) {
           stdio: ["ignore", "pipe", "pipe"],
         },
       );
-      // The frozen runner outlives a supervisor that is stopped on its own.
       const legacyGroup = watchFixtureGroup(legacy);
       const legacyCompleted = legacyGroup.completed;
       let migrator;
@@ -1205,9 +1212,9 @@ for (;;) {
         expect(readFileSync(legacyLaunches, "utf8")).toBe("launch\n");
       } finally {
         migrator?.close();
-        // Stopping only the supervisors left this wait to vitest's timeout
-        // when the runner outlived them, and hid the failure that brought
-        // the test here.
+        // End each fixture's whole process group: a runner it started holds
+        // the fixture's output pipes, so waiting on the supervisor alone
+        // would not return.
         await legacyGroup.end();
         await stagedGroup?.end();
       }
