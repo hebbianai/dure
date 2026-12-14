@@ -42,10 +42,12 @@ mod system {
     }
 }
 
-/// The person approved one command. Only [`approve`] makes it, and it is
-/// neither copied nor kept: attesting the command takes it. A command that
-/// adds or removes a person carries a statement and an attestation, and one
-/// prompt covers both and nothing after them.
+/// The person approved one command. Only [`approve`] and [`approve_each`]
+/// make it, and it is neither copied nor kept: attesting the command takes
+/// it. A command that adds or removes a person carries a statement and an
+/// attestation, and one prompt covers both and nothing after them; or, for a
+/// restore, each change the prompt lists and nothing else, one approval each
+/// (#1402, the lead's ruling on PR 4).
 #[derive(Debug)]
 #[must_use]
 pub(super) struct Presence(());
@@ -134,6 +136,11 @@ pub(super) enum Action<'a> {
     /// A workspace this device can't manage any more, forgotten here only:
     /// it may still exist for the others in it.
     Forget,
+    /// The person's own changes a host that went back lost, signed again:
+    /// every one listed, at most [`MOST_RESTORED`] (#1402).
+    Restore {
+        items: &'a [Restoring<'a>],
+    },
     /// The joiner's own confirmation (D0 5.4, 5.5): only if the inviter said
     /// that the number they heard was this one. The inviter is named as the
     /// owners' certificates name them, quoted, before the code, and brings no
@@ -143,6 +150,25 @@ pub(super) enum Action<'a> {
         inviter: &'a str,
     },
 }
+
+/// One change a restore lists. The handle is theirs alone; the display name
+/// is somebody else's word, so it comes after the app's, in quotes.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Restoring<'a> {
+    Remove {
+        person: &'a str,
+        handle: &'a Handle,
+    },
+    Admit {
+        person: &'a str,
+        handle: &'a Handle,
+        role: &'a RoleName,
+    },
+}
+
+/// The most changes one restore's prompt lists: each is named, and a prompt
+/// longer than that is not read.
+pub(super) const MOST_RESTORED: usize = 10;
 
 /// Who wrote a message that is taken down.
 #[derive(Clone, Copy, Debug)]
@@ -170,6 +196,21 @@ pub(super) fn approve(class: Class, request: &Request<'_>) -> Result<Presence, P
     approve_through(class, request, system::languages, |reason| {
         alone(&OPEN, || system::ask(reason))
     })
+}
+
+/// Asks the person once to approve what `request` names: for a restore, one
+/// approval for each change it lists, each taken by attesting that change's
+/// command; for anything else, the one command, as [`approve`] does.
+pub(super) fn approve_each(
+    class: Class,
+    request: &Request<'_>,
+) -> Result<Vec<Presence>, PresenceError> {
+    let count = match request.action {
+        Action::Restore { items } => items.len(),
+        _ => 1,
+    };
+    let Presence(()) = approve(class, request)?;
+    Ok((0..count).map(|_| Presence(())).collect())
 }
 
 /// A question shown in a native dialog, which no page can answer: what a
@@ -340,6 +381,32 @@ impl Request<'_> {
                 ];
                 "keep_join"
             }
+            Action::Restore { items } => {
+                // Every change is named, or none is asked about.
+                if items.is_empty() || items.len() > MOST_RESTORED {
+                    return Err(PresenceError::Unnamed);
+                }
+                let mut changes = Vec::with_capacity(items.len());
+                for item in items {
+                    let (phrase, person, handle) = match item {
+                        Restoring::Remove { person, handle } => ("restore_remove", person, handle),
+                        Restoring::Admit {
+                            person,
+                            handle,
+                            role,
+                        } => (named(role, RESTORE_ADMIT)?, person, handle),
+                    };
+                    changes.push(fill(
+                        &copy[phrase],
+                        &[
+                            ("handle", apart(handle.as_str())),
+                            ("person", shown(person, handle.as_str())),
+                        ],
+                    ));
+                }
+                values.push(("changes", changes.join(&copy["restore_join"])));
+                "restore"
+            }
             Action::Leave => "leave",
             Action::ResetMemory => "reset_memory",
             Action::Delete => "delete",
@@ -371,6 +438,11 @@ const INVITE: RolePhrases = [
     (role::ORGANIZATION_OWNER, "invite_owner"),
     (role::ORGANIZATION_MEMBER, "invite_member"),
     (role::ORGANIZATION_VIEWER, "invite_viewer"),
+];
+const RESTORE_ADMIT: RolePhrases = [
+    (role::ORGANIZATION_OWNER, "restore_admit_owner"),
+    (role::ORGANIZATION_MEMBER, "restore_admit_member"),
+    (role::ORGANIZATION_VIEWER, "restore_admit_viewer"),
 ];
 const ADMIT: RolePhrases = [
     (role::ORGANIZATION_OWNER, "admit_owner"),
@@ -623,6 +695,95 @@ mod tests {
             format!("join “Harbor ••” only if “Ada ••” told you that {compared} matched")
         );
         assert_eq!(kept("Harbor", "A\u{202e}da"), Err(PresenceError::Unnamed));
+    }
+
+    /// PR 4 of #1402: one prompt lists every change a restore signs again,
+    /// handles as they are, names quoted after the app's words and cut; none
+    /// for no change, more than [`MOST_RESTORED`], or a role this build has no
+    /// words for. One approval comes for each change it lists.
+    #[test]
+    fn a_restore_lists_every_change_it_signs_again() {
+        let (eve, zed) = (Handle::new("eve").unwrap(), Handle::new("zed").unwrap());
+        let member = role("organization.member");
+        let items = [
+            Restoring::Remove {
+                person: "Eve",
+                handle: &eve,
+            },
+            Restoring::Admit {
+                person: "Zed\nline\u{202e}gnol",
+                handle: &zed,
+                role: &member,
+            },
+        ];
+        let words = asked(Action::Restore { items: &items }).unwrap();
+        assert!(
+            words.starts_with("restore to “Harbor” what its host lost: remove @eve (“Eve”); admit @zed as a member (“"),
+            "{words}"
+        );
+        // A name that can't be shown has the handle stand in; nothing in it
+        // breaks the line or turns the text around.
+        assert!(
+            !words.contains('\n') && !words.contains('\u{202e}'),
+            "{words}"
+        );
+        // Longer than the prompt shows, within what the core takes.
+        let long = "x".repeat(60);
+        let one = [Restoring::Remove {
+            person: &long,
+            handle: &eve,
+        }];
+        assert!(asked(Action::Restore { items: &one })
+            .unwrap()
+            .contains('…'));
+        assert_eq!(
+            asked(Action::Restore { items: &[] }),
+            Err(PresenceError::Unnamed)
+        );
+        let eleven = [items[0]; MOST_RESTORED + 1];
+        assert_eq!(
+            asked(Action::Restore { items: &eleven }),
+            Err(PresenceError::Unnamed)
+        );
+        let unknown = role("organization.auditor");
+        let odd = [Restoring::Admit {
+            person: "Zed",
+            handle: &zed,
+            role: &unknown,
+        }];
+        assert_eq!(
+            asked(Action::Restore { items: &odd }),
+            Err(PresenceError::Unnamed)
+        );
+        // Every language has the words.
+        for language in ["ko", "ja", "zh", "es", "fr", "pt"] {
+            let organization = OrgId::new("org-harbor").unwrap();
+            let request = Request {
+                organization: &organization,
+                workspace: "Harbor",
+                action: Action::Restore { items: &items },
+            };
+            // Each value stands apart from its neighbours' direction.
+            let words = request
+                .words(&read(language, language))
+                .unwrap()
+                .replace(['\u{2068}', '\u{2069}'], "");
+            assert!(
+                words.contains("@eve") && words.contains("@zed"),
+                "{language}: {words}"
+            );
+        }
+        // One approval for each change, none for a prompt not shown.
+        let organization = OrgId::new("org-harbor").unwrap();
+        let request = Request {
+            organization: &organization,
+            workspace: "Harbor",
+            action: Action::Restore { items: &items },
+        };
+        assert_eq!(
+            approve_each(Class::File, &request).unwrap().len(),
+            items.len()
+        );
     }
 
     #[test]
@@ -1174,6 +1335,13 @@ mod tests {
             assert_eq!(other.len(), english.len(), "{language}");
             for (entry, phrase) in english {
                 assert_eq!(places(&other[entry]), places(phrase), "{language} {entry}");
+                // What goes between a restore's changes is punctuation, which
+                // several languages share with English; every sentence is
+                // their own.
+                if entry == "restore_join" {
+                    assert!(!other[entry].trim().is_empty(), "{language} {entry}");
+                    continue;
+                }
                 assert_ne!(&other[entry], phrase, "{language} {entry}");
             }
         }
