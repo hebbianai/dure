@@ -289,3 +289,40 @@ fn a_host_that_keeps_nothing_is_given_a_batch_once() {
     assert_eq!(asked().len(), 1);
     assert_eq!(host.changes().len(), 2);
 }
+
+/// The review of PR 4, 5: an admission to a role this build has no prompt
+/// words for is never signed, and the rest is.
+#[test]
+fn an_admission_to_an_unknown_role_is_left_out_and_the_rest_signed() {
+    let (organization, host, app) = set_aside_after(|organization, common| {
+        let zed = by_theo(
+            organization,
+            common,
+            Change::Member {
+                by: principal(THEO),
+                member: someone("prn-zed", "zed", 62),
+            },
+        );
+        let mut odd = someone("prn-odd", "odd", 66);
+        odd.role = dure_team::id::RoleName::new("organization.auditor").unwrap();
+        let log = [common.to_vec(), vec![zed.clone()]].concat();
+        let odd = by_theo(
+            organization,
+            &log,
+            Change::Member {
+                by: principal(THEO),
+                member: odd,
+            },
+        );
+        vec![zed, odd]
+    });
+    let _ = (asked(), host.changes());
+    assert_eq!(
+        app.sign_again(&organization.member.kept, &mut fresh()),
+        Ok(SignedAgain::Done { signed: 1 })
+    );
+    let prompts = asked();
+    assert_eq!(prompts.len(), 1);
+    let words = prompts[0].as_ref().unwrap();
+    assert!(words.contains("@zed") && !words.contains("@odd"), "{words}");
+}
