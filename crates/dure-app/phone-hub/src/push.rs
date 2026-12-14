@@ -1,26 +1,28 @@
 //! Paired-device delivery. The notification service alone owns APNs credentials
 //! and deduplication; the existing registry owns consent and token replacement.
 //!
-//! Which service is the host's to say: a hub is given a [`PushService`], and
-//! decides here what to sign, whom to send to and what an answer means.
+//! A hub is given a [`PushService`], which knows where the service is
+//! (`address.rs`), and decides here what to sign, whom to send to and what an
+//! answer means.
 
+mod address;
 mod https;
+
+pub use address::{OVERRIDE_FILE, ServiceInUse};
 
 use super::devices::DeviceRegistry;
 use super::identity;
+use address::{Address, Route};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use dure_hub_protocol::push::{
     PushApproval, PushId, PushKind, PushReply, PushSubscription, PushSubscriptionResult,
 };
 use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use url::Url;
-
-/// Names the push service's send URL in a host's environment, as
-/// `https://<service>/v1/send`. Registration goes to `register` beside it.
-pub const ENDPOINT_ENV: &str = "DURE_PUSH_ENDPOINT";
 
 /// Names, in a debug build only, a file that takes each signed request in
 /// place of the push service, answered as taken. Native QA reads it where a
@@ -28,8 +30,8 @@ pub const ENDPOINT_ENV: &str = "DURE_PUSH_ENDPOINT";
 /// computer's own trust store (#1246 S3 design 11).
 pub const RECORD_ENV: &str = "DURE_QA_PUSH_RECORD";
 
-/// The endpoint a recording service is reached at: never dialed.
-const RECORDED_ENDPOINT: &str = "https://push.qa.invalid/v1/send";
+/// The base URL a recording service is reached at: never dialed.
+const RECORDED_SERVICE: &str = "https://push.qa.invalid/";
 
 const SIGNING_CONTEXT: &[u8] = b"dure-push-request-v1\0";
 static SEND_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
@@ -243,11 +245,9 @@ impl Delivery {
     }
 }
 
-/// The push service a hub's host configured, and the client that reaches it.
+/// The push service a hub sends to, and the client that reaches it.
 pub struct PushService {
-    /// The service's send URL as configured ([`ENDPOINT_ENV`]). None when this
-    /// computer has no push service.
-    endpoint: Option<String>,
+    address: Address,
     http: Arc<dyn PushHttp>,
     /// The phones whose registration is being asked about again, by device
     /// id ([`Self::ask_once`]).
@@ -258,33 +258,44 @@ pub struct PushService {
 type Asking = Arc<OnceLock<Result<(), String>>>;
 
 impl PushService {
-    /// The service at `endpoint`, over HTTPS.
-    pub fn new(endpoint: Option<String>) -> Self {
-        Self::reached_through(endpoint, Arc::new(https::HttpsPush::default()))
-    }
-
-    /// The service at `endpoint`, through a given client.
-    pub fn reached_through(endpoint: Option<String>, http: Arc<dyn PushHttp>) -> Self {
-        Self {
-            endpoint,
-            http,
-            asking: Mutex::default(),
-        }
-    }
-
-    /// The service this host's environment names ([`ENDPOINT_ENV`]), or in a
-    /// debug build the file [`RECORD_ENV`] names.
+    /// The service of a hub that keeps its device list in `folder`: the
+    /// official one, unless that folder names another ([`OVERRIDE_FILE`]).
+    /// In a debug build, the file [`RECORD_ENV`] names takes each request
+    /// instead.
     #[must_use]
-    pub fn from_environment() -> Self {
+    pub fn of_hub(folder: impl Into<PathBuf>) -> Self {
         if cfg!(debug_assertions)
             && let Some(path) = std::env::var_os(RECORD_ENV)
         {
             return Self::reached_through(
-                Some(RECORDED_ENDPOINT.to_owned()),
+                Some(RECORDED_SERVICE.to_owned()),
                 Arc::new(Recorded { path: path.into() }),
             );
         }
-        Self::new(std::env::var(ENDPOINT_ENV).ok())
+        Self::at(
+            Address::Hub(folder.into()),
+            Arc::new(https::HttpsPush::default()),
+        )
+    }
+
+    /// The service at the base URL `base`, over HTTPS, or none at all: a
+    /// test's.
+    #[must_use]
+    pub fn new(base: Option<String>) -> Self {
+        Self::reached_through(base, Arc::new(https::HttpsPush::default()))
+    }
+
+    /// The service at the base URL `base`, or none, through a given client.
+    pub fn reached_through(base: Option<String>, http: Arc<dyn PushHttp>) -> Self {
+        Self::at(Address::Given(base), http)
+    }
+
+    fn at(address: Address, http: Arc<dyn PushHttp>) -> Self {
+        Self {
+            address,
+            http,
+            asking: Mutex::default(),
+        }
     }
 
     /// Run `ask` for the phone `device_id` unless that is under way. Then
@@ -308,31 +319,21 @@ impl PushService {
         came
     }
 
-    /// Whether this host was given a service it can send to. A backend reads
-    /// it from its own environment only, so one the CLI started may have none.
+    /// Whether there is a service to send to now: the official one, or one
+    /// the hub folder names and that can be used. Read again at each call.
     #[must_use]
     pub fn configured(&self) -> bool {
-        self.endpoint().is_ok()
+        self.address.resolve().is_ok()
     }
 
-    fn endpoint(&self) -> Result<Url, String> {
-        let endpoint = self
-            .endpoint
-            .as_deref()
-            .ok_or("This computer has no configured push service")?;
-        let url = Url::parse(endpoint).map_err(|_| "Invalid push service endpoint")?;
-        if url.scheme() != "https"
-            || !url.username().is_empty()
-            || url.password().is_some()
-            || url.query().is_some()
-            || url.fragment().is_some()
-        {
-            return Err(
-                "The push service requires HTTPS without URL credentials or query parameters"
-                    .into(),
-            );
-        }
-        Ok(url)
+    /// The service alerts go to now, as Settings names it.
+    #[must_use]
+    pub fn in_use(&self) -> ServiceInUse {
+        self.address.in_use()
+    }
+
+    fn url(&self, route: Route) -> Result<Url, String> {
+        Ok(self.address.resolve()?.url(route))
     }
 }
 
@@ -471,10 +472,7 @@ fn ask_to_register(
     subscription: &PushSubscription,
 ) -> Result<Registration, String> {
     let push = push.ok_or("This computer has no configured push service")?;
-    let url = push
-        .endpoint()?
-        .join("register")
-        .map_err(|_| "Invalid push registration endpoint")?;
+    let url = push.url(Route::Register)?;
     let certificate = identity::load_certificate(registry.root()).map_err(|e| e.to_string())?;
     let issued_at = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -556,9 +554,10 @@ fn deliver(
     event: &PushEvent,
     recipients: Vec<identity::DeviceToken>,
 ) -> Result<Vec<(String, Delivery)>, String> {
-    let url = match push.endpoint() {
+    let url = match push.url(Route::Send) {
         Ok(url) => url,
-        // Nothing reaches a phone until this host is given a service.
+        // No service to use, as when the file that names one is broken:
+        // nothing reaches a phone, and nothing falls back to another.
         Err(why) => {
             return Ok(recipients
                 .into_iter()
@@ -739,11 +738,13 @@ mod tests {
         let certificate = identity::load_or_create_certificate(root.path()).unwrap();
         let request = sign_request(&certificate, &subscription(&"ab".repeat(32)), None, 1).unwrap();
         let path = root.path().join("pushes.jsonl");
-        let recorded = Recorded { path: path.clone() };
-        let send = Url::parse(RECORDED_ENDPOINT).unwrap();
-        let register = send.join("register").unwrap();
-        assert_eq!(recorded.post(&register, &request), Ok(Answer::from(200)));
-        assert_eq!(recorded.post(&send, &request), Ok(Answer::from(200)));
+        let recorded = Arc::new(Recorded { path: path.clone() });
+        let service = PushService::reached_through(Some(RECORDED_SERVICE.to_owned()), recorded);
+        assert!(service.configured());
+        for route in [Route::Register, Route::Send] {
+            let url = service.url(route).unwrap();
+            assert_eq!(service.http.post(&url, &request), Ok(Answer::from(200)));
+        }
         let lines: Vec<serde_json::Value> = std::fs::read_to_string(&path)
             .unwrap()
             .lines()
@@ -756,11 +757,6 @@ mod tests {
             })
         };
         assert_eq!(lines, [line("/v1/register"), line("/v1/send")]);
-        let service = PushService::reached_through(
-            Some(RECORDED_ENDPOINT.to_owned()),
-            Arc::new(Recorded { path }),
-        );
-        assert!(service.configured());
     }
 
     /// What it records could be sent by whoever reads it: the file is this
@@ -771,7 +767,10 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let certificate = identity::load_or_create_certificate(root.path()).unwrap();
         let request = sign_request(&certificate, &subscription(&"ab".repeat(32)), None, 1).unwrap();
-        let send = Url::parse(RECORDED_ENDPOINT).unwrap();
+        let send = Url::parse(RECORDED_SERVICE)
+            .unwrap()
+            .join("v1/send")
+            .unwrap();
         let record = |name: &str| {
             let path = root.path().join(name);
             Recorded { path }.post(&send, &request)
@@ -960,7 +959,7 @@ mod tests {
             send,
             registrations: std::sync::atomic::AtomicUsize::new(0),
         });
-        let endpoint = Some("https://push.invalid/v1/send".into());
+        let endpoint = Some("https://push.invalid/".into());
         let service = PushService::reached_through(endpoint, answers.clone());
         (answers, service)
     }
@@ -1120,7 +1119,7 @@ mod tests {
             sent: AtomicUsize::new(0),
             registrations: AtomicUsize::new(0),
         });
-        let endpoint = Some("https://push.invalid/v1/send".into());
+        let endpoint = Some("https://push.invalid/".into());
         let push = Arc::new(PushService::reached_through(endpoint, answers.clone()));
         let event = |turn: usize| -> PushEvent {
             serde_json::from_value(serde_json::json!({
@@ -1186,7 +1185,7 @@ mod tests {
             registry: Arc::clone(&registry),
             registrations: std::sync::atomic::AtomicUsize::new(0),
         });
-        let endpoint = Some("https://push.invalid/v1/send".into());
+        let endpoint = Some("https://push.invalid/".into());
         let push = PushService::reached_through(endpoint, answers.clone());
         let event = serde_json::from_value(serde_json::json!({
             "kind": "done",
@@ -1199,6 +1198,89 @@ mod tests {
         assert!(!registry.load().unwrap()[0].registered);
         let asked = &answers.registrations;
         assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+
+    /// Takes every request, and keeps the URLs it was posted to.
+    #[derive(Default)]
+    struct Posted(Mutex<Vec<String>>);
+
+    impl Posted {
+        fn take(&self) -> Vec<String> {
+            std::mem::take(&mut self.0.lock().unwrap())
+        }
+    }
+
+    impl PushHttp for Posted {
+        fn post(&self, url: &Url, _: &SignedRequest) -> Result<Answer, Unreachable> {
+            self.0.lock().unwrap().push(url.to_string());
+            Ok(Answer::from(200))
+        }
+    }
+
+    /// A hub registers and sends where its folder says, read again each
+    /// time: the official service, the one it names, or nowhere at all when
+    /// the file that names it cannot be used.
+    #[tokio::test]
+    async fn a_hub_sends_where_its_folder_says_and_nowhere_when_that_cannot_be_read() {
+        let root = tempfile::tempdir().unwrap();
+        identity::load_or_create_certificate(root.path()).unwrap();
+        let registry = Arc::new(DeviceRegistry::new(root.path()));
+        let phone = registry.register("Phone".into()).unwrap();
+        let posted = Arc::new(Posted::default());
+        let push = Arc::new(PushService::at(
+            Address::Hub(root.path().to_path_buf()),
+            posted.clone(),
+        ));
+        let alert_and_sync = || async {
+            let synced =
+                answer_subscription(&registry, Some(&push), &phone, Some(subscription("aaaa")));
+            let event = serde_json::from_value(serde_json::json!({
+                "kind": "done",
+                "eventId": "hmux:pane-1:7:turn:1",
+            }))
+            .unwrap();
+            let sent = deliver_alert(Arc::clone(&registry), Arc::clone(&push), event, None, None)
+                .await
+                .unwrap();
+            (synced, sent)
+        };
+
+        let (synced, sent) = alert_and_sync().await;
+        assert_eq!(synced, PushSubscriptionResult::Saved);
+        assert!(matches!(sent[..], [(_, Delivery::Delivered)]));
+        assert_eq!(
+            posted.take(),
+            [
+                "https://push.dureai.dev/v1/register",
+                "https://push.dureai.dev/v1/send"
+            ]
+        );
+        assert_eq!(push.in_use(), ServiceInUse::Official);
+
+        let named = root.path().join(OVERRIDE_FILE);
+        std::fs::write(
+            &named,
+            r#"{"hub_push_service_version": 1, "endpoint": "https://push.example.org/dure"}"#,
+        )
+        .unwrap();
+        alert_and_sync().await;
+        assert_eq!(
+            posted.take(),
+            [
+                "https://push.example.org/dure/v1/register",
+                "https://push.example.org/dure/v1/send"
+            ]
+        );
+
+        std::fs::write(&named, r#"{"endpoint": "https://push.example.org/"}"#).unwrap();
+        let (synced, sent) = alert_and_sync().await;
+        assert!(matches!(synced, PushSubscriptionResult::Refused { .. }));
+        assert!(matches!(sent[..], [(_, Delivery::Refused(_))]));
+        assert_eq!(posted.take(), Vec::<String>::new());
+        assert!(!push.configured());
+        assert_eq!(push.in_use(), ServiceInUse::Off);
+        // What it took before stays: alerts come back with a usable file.
+        assert!(registry.load().unwrap()[0].registered);
     }
 
     /// The app hosting the hub sends to a phone the service never took, as it

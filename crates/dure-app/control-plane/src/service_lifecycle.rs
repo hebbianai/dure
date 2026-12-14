@@ -671,7 +671,7 @@ pub async fn prepare_with_agent_conversation_runtimes(
             &options.home,
             hmux_identity.clone(),
             dure_agent_transcripts::TranscriptLocations::from_environment(),
-            dure_phone_hub::push::PushService::from_environment(),
+            crate::phone_hub::push_service(&options.home),
             backend_root,
             &descriptor.generation,
         ),

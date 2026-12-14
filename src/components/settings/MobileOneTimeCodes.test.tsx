@@ -13,6 +13,7 @@ const ipc = vi.hoisted(() => ({
 	hubHostAct: vi.fn(),
 	hubHostState: vi.fn(),
 	hubPairingOffer: vi.fn(),
+	hubPushService: vi.fn(),
 	mobilePairingNetworks: vi.fn(),
 	mobilePairingQr: vi.fn(),
 	onHubHostState: vi.fn(),
@@ -57,6 +58,7 @@ beforeEach(() => {
 	}));
 	ipc.hubHostState.mockResolvedValue({ route: "in_app", notice: null });
 	ipc.onHubHostState.mockResolvedValue(() => {});
+	ipc.hubPushService.mockResolvedValue({ kind: "official" });
 	ipc.mobilePairingNetworks.mockResolvedValue([
 		{ address: "192.168.0.11", interface: "en0", tailnet: false },
 	]);

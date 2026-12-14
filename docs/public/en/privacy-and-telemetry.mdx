@@ -48,6 +48,20 @@ The Dure app for iPhone and Android sends no usage data. It has no analytics, cr
 - **What the push service keeps**: before it sends alerts for a token, the service checks that the alert key belongs to the phone that receives them. It sends one alert with the fixed text "Dure alerts are on for this iPhone." and a random code, which the app signs back and hides while it is open. It then stores a one-way hash of the token together with the public half of the alert key, that number, when the key was first accepted and when its latest grant ends, and keeps this record until 30 days after the latest grant ends. It does not store the token, your computer's fingerprint or IP address, or any event. To avoid duplicate alerts it keeps a one-way hash of each delivery for one hour, and to limit abuse it counts requests per computer, per IP address and per token in memory. The alert key is created for each installation of the app and is deleted by **Reset device** or by reinstalling the app. A computer set to use another push service sends that service the same data.
 - **Feedback**: **Send feedback** opens a GitHub issue form in your browser with the app version and the browser's user agent filled in. Nothing is sent unless you submit the form on GitHub.
 
+### Use your own push service
+
+Phone alerts go through the official Dure push service, `https://push.dureai.dev/`, unless your computer names another one. A fork or community build that runs its own service names it in a file called `hub-push-service.json`, in the folder that holds `hub-devices.json`: `~/.dure/phone-hub` when the Dure backend hosts the phone connection, which is the usual case, and otherwise the app's data folder (on macOS, `~/Library/Application Support/io.hebbian.ade`).
+
+```json
+{ "hub_push_service_version": 1, "endpoint": "https://push.example.org/" }
+```
+
+- The endpoint must use HTTPS, with no user name, password, query or fragment. Dure sends to `v1/register` and `v1/send` under it, so an address with a path such as `https://push.example.org/dure` works too.
+- Dure reads the file each time it registers a phone or sends an alert, so a change applies without a restart. Dure never writes the file.
+- While the file is in effect, **Settings → Mobile** names the service. If the file can't be read or is invalid, Dure sends no phone alerts at all and says so there. It never falls back to the official service.
+- The service you name receives what the official one would: the Apple push tokens of every phone paired with this computer, the events described above and this computer's certificate.
+- Apple delivers an alert only with a key from the team that signed the app, so your service also needs your own iPhone build of Dure, with your own APNs key and app identifier. The service's source is in `mobile/push-service` in the repository.
+
 ## The documentation site
 
 `docs.dureai.dev` sends page views to the same PostHog project so we can see which pages help. That is Mintlify's standard analytics integration; the project discards the request's IP address, and nothing on the docs site is tied to the app's install id.

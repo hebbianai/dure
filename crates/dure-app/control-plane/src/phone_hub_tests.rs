@@ -93,6 +93,36 @@ async fn a_backend_that_does_not_host_answers_nothing() {
     }
 }
 
+/// The status names where this hub's alerts go, as its folder says at the
+/// time: the official service, also for a backend the CLI started, the one
+/// the folder names, or none when that file cannot be used (#660).
+#[tokio::test]
+async fn the_status_names_the_push_service_the_hub_folder_says() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let service = hosting_with(dure_home.path(), push_service(dure_home.path())).await;
+    let named = || async {
+        operation(&service, STATUS, json!({ "schemaVersion": 1 })).await["pushService"].clone()
+    };
+    assert_eq!(named().await, json!({ "kind": "official" }));
+
+    turn_on(&service, &relay()).await;
+    let file = dure_home
+        .path()
+        .join(home::DIRECTORY)
+        .join(dure_phone_hub::push::OVERRIDE_FILE);
+    std::fs::write(
+        &file,
+        r#"{"hub_push_service_version": 1, "endpoint": "https://push.example.invalid/dure"}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        named().await,
+        json!({ "kind": "custom", "origin": "https://push.example.invalid" })
+    );
+    std::fs::write(&file, "{").unwrap();
+    assert_eq!(named().await, json!({ "kind": "off" }));
+}
+
 /// Turning the hub on with no identity anywhere mints one, registers with
 /// the relay, and pairs, lists and revokes phones as their one writer.
 #[tokio::test]
@@ -107,8 +137,6 @@ async fn turning_the_hub_on_registers_and_pairs_phones() {
     );
     assert_eq!(status["home"], "absent");
     assert_eq!(status["ownerChannel"], Value::Null);
-    // A backend the CLI started reads no push service from its environment.
-    assert_eq!(status["pushService"], "none");
 
     let status = turn_on(&service, &relay).await;
     assert_eq!(status["home"], "hosted");
@@ -325,7 +353,7 @@ impl RecordedPush {
             send: Box::new(send),
         });
         let service =
-            PushService::reached_through(Some("https://push.invalid/v1/".into()), recorded.clone());
+            PushService::reached_through(Some("https://push.invalid/".into()), recorded.clone());
         (recorded, service)
     }
 
@@ -424,7 +452,10 @@ async fn alerts_reach_the_phones_that_accept_them_until_they_are_revoked() {
     assert_eq!(push.take(), registered, "each phone was registered once");
 
     let status = operation(&service, STATUS, json!({ "schemaVersion": 1 })).await;
-    assert_eq!(status["pushService"], "configured");
+    assert_eq!(
+        status["pushService"],
+        json!({ "kind": "custom", "origin": "https://push.invalid" })
+    );
     operation(&service, ALERT, done("1")).await;
     assert_eq!(push.take(), [alerted("aa", "1")]);
     operation(&service, ALERT, done("1")).await;

@@ -8,6 +8,7 @@ const {
 	hubHostAct,
 	hubHostState,
 	hubPairingOffer,
+	hubPushService,
 	mobilePairingNetworks,
 	mobilePairingQr,
 	onHubHostState,
@@ -34,6 +35,7 @@ const {
 			{ address: "192.168.0.11", interface: "en0", tailnet: false },
 		]),
 		mobilePairingQr: vi.fn(async () => ({ size: 1, modules: [true] })),
+		hubPushService: vi.fn(async (): Promise<PushServiceInUse | null> => ({ kind: "official" })),
 	}));
 const { writeText } = vi.hoisted(() => ({ writeText: vi.fn(async (_text: string) => {}) }));
 
@@ -45,6 +47,7 @@ vi.mock("@/lib/ipc", () => ({
 	hubHostAct,
 	hubHostState,
 	hubPairingOffer,
+	hubPushService,
 	mobilePairingNetworks,
 	mobilePairingQr,
 	onHubHostState,
@@ -58,6 +61,7 @@ vi.mock("@/lib/scheduling/maintenanceLaneInterval", () => ({
 }));
 
 import type { HubHostState } from "@/lib/hub/hostState";
+import type { PushServiceInUse } from "@/lib/ipc";
 import { t } from "@/lib/i18n";
 import { MobileConnectivityPage } from "./MobileConnectivityPage";
 
@@ -72,6 +76,8 @@ afterEach(() => {
 	hubHostAct.mockReset();
 	hubHostState.mockReset();
 	hubHostState.mockResolvedValue({ route: "in_app", notice: null });
+	hubPushService.mockReset();
+	hubPushService.mockResolvedValue({ kind: "official" });
 });
 
 describe("설정 → 모바일", () => {
@@ -477,5 +483,54 @@ describe("Settings → Mobile once the backend hosts the hub", () => {
 		fireEvent.click(screen.getByRole("button", { name: t("common.viewErrorDetails") }));
 		expect(screen.getByText(/backend_reconcile_cli_unavailable/)).toBeTruthy();
 		expect(screen.getByRole("button", { name: "이 앱의 백엔드 사용" })).toBeTruthy();
+	});
+});
+
+describe("Settings → Mobile: where phone alerts go", () => {
+	const custom = t("settings.mobile.pushService.custom", { origin: "https://push.example.org" });
+	const off = t("settings.mobile.pushService.off");
+
+	it("says nothing of the official service, or when the backend doesn't say", async () => {
+		for (const inUse of [{ kind: "official" } as const, null]) {
+			hubPushService.mockResolvedValue(inUse);
+			hubDevices.mockResolvedValue([{ device_id: "phone-1", label: "내 폰" }]);
+			render(<MobileConnectivityPage />);
+			expect(await screen.findByText("내 폰")).toBeTruthy();
+			await waitFor(() => expect(hubPushService).toHaveBeenCalled());
+			expect(screen.queryByText(custom)).toBeNull();
+			expect(screen.queryByText(off)).toBeNull();
+			cleanup();
+			hubPushService.mockClear();
+		}
+	});
+
+	it("names a custom service by its origin", async () => {
+		hubPushService.mockResolvedValue({ kind: "custom", origin: "https://push.example.org" });
+		render(<MobileConnectivityPage />);
+		expect(await screen.findByText(custom)).toBeTruthy();
+		expect(custom).toContain("https://push.example.org");
+	});
+
+	it("says alerts are off when the file can't be used, and asks again when the hub moves", async () => {
+		let publish: (state: HubHostState) => void = () => {};
+		onHubHostState.mockImplementationOnce(async (callback) => {
+			publish = callback;
+			return () => {};
+		});
+		hubPushService.mockResolvedValue({ kind: "off" });
+		render(<MobileConnectivityPage />);
+		expect(await screen.findByText(off)).toBeTruthy();
+		hubPushService.mockResolvedValue({ kind: "official" });
+		act(() => publish({ route: "backend", notice: null }));
+		await waitFor(() => expect(screen.queryByText(off)).toBeNull());
+		expect(hubPushService).toHaveBeenCalledTimes(2);
+	});
+
+	it("leaves the line out while one notice stands in for the page", async () => {
+		hubHostState.mockResolvedValue({ route: "in_app", notice: { cause: "backend_unsupported" } });
+		hubPushService.mockResolvedValue({ kind: "off" });
+		render(<MobileConnectivityPage />);
+		expect(await screen.findByRole("button", { name: "이 앱의 백엔드 사용" })).toBeTruthy();
+		expect(screen.queryByText(off)).toBeNull();
 	});
 });

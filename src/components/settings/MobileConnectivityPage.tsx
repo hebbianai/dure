@@ -53,11 +53,13 @@ import { t } from "@/lib/i18n";
 import {
 	type HubDeviceRevokeFailure,
 	type PairedDevice,
+	type PushServiceInUse,
 	type QrMatrix,
 	hubCodeWithdraw,
 	hubDeviceRevoke,
 	hubDevices,
 	hubPairingOffer,
+	hubPushService,
 	mobilePairingNetworks,
 	mobilePairingQr,
 } from "@/lib/ipc";
@@ -70,6 +72,7 @@ import {
 	mobilePageBody,
 	momentNow,
 	preferredPairingAddress,
+	pushServiceLine,
 	splitAroundPlaceholder,
 } from "@/lib/settings/mobilePairing";
 import { formatRelativeAge } from "@/lib/ui/relativeAge";
@@ -382,6 +385,7 @@ export function MobileConnectivityPage() {
 		<>
 			<PageTitle title={t("settings.mobilePairing.title")} desc={t("settings.mobile.subtitle")} />
 			{host.notice && <PhoneConnectionNotice notice={host.notice} />}
+			{body !== "notice" && <PushServiceLine route={host.route} />}
 			{body !== "notice" && body !== "readFailed" && (error ?? readError) && (
 				<ErrorText className="text-sm">{error ?? readError}</ErrorText>
 			)}
@@ -496,6 +500,38 @@ export function MobileConnectivityPage() {
 				</DialogContent>
 			</Dialog>
 		</>
+	);
+}
+
+/**
+ * Where phone alerts go, said only when it isn't the official push service
+ * (`pushServiceLine`). The person names another service in a file, which the
+ * app only reads, so there is nothing to edit here. Read again when the hub
+ * that serves the phones moves.
+ */
+function PushServiceLine({ route }: { route: string }) {
+	const [inUse, setInUse] = useState<PushServiceInUse | null>();
+	useEffect(() => {
+		let alive = true;
+		hubPushService().then(
+			(read) => {
+				if (alive) setInUse(read);
+			},
+			// A notice only: without an answer the page stays as it is.
+			() => {
+				if (alive) setInUse(undefined);
+			},
+		);
+		return () => {
+			alive = false;
+		};
+	}, [route]);
+	const line = pushServiceLine(inUse);
+	if (!line) return null;
+	return (
+		<Alert icon={false} tone="warn" className="grid gap-2 text-sm">
+			<p className="font-medium">{t(line.id, line.values)}</p>
+		</Alert>
 	);
 }
 

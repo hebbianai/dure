@@ -11,10 +11,20 @@ lists `alerts.v1` in `phone_hub.status` raises alerts itself for its own agents,
 in terminal sessions and on chat, so those go out with the app closed, and it
 passes on the app's own alerts. Either way an event id goes out once. An app whose
 backend does not host the hub hosts it itself and sends only while it is open.
-Each reads the service's send URL, `https://push.dureai.dev/v1/send`, from
-`DURE_PUSH_ENDPOINT` in its own environment, and registers at `register`
-beside it. A backend without it reports `"pushService": "none"`, sends nothing
-and does not watch its agents for alerts.
+Every build sends to the official service, compiled in as a base URL
+(`OFFICIAL` in `crates/dure-app/phone-hub/src/push/address.rs`), and joins
+`v1/register` and `v1/send` onto it. A self-hosted service is named in
+`hub-push-service.json` beside the hub's `hub-devices.json`
+(`$DURE_HOME/phone-hub` for a backend), read again at each use:
+`{"hub_push_service_version": 1, "endpoint": "https://…/"}`. A file that is
+there but cannot be used (not HTTPS, a query, an unknown field or version)
+turns alerts off and never falls back to the official service. A backend's
+`phone_hub.status` names the service in use as `pushService`
+(`{"kind": "official"}`, `{"kind": "custom", "origin": …}` or
+`{"kind": "off"}`), and while it is off the backend sends nothing and does not
+watch its agents for alerts. QA points a disposable home at a test service
+with that file, or, in a debug build, records every request to a file with
+`DURE_QA_PUSH_RECORD`.
 
 A backend sends to a phone only once the service took its registration with a
 `200`. Until then it keeps the phone's choice and asks again: about 15 s after

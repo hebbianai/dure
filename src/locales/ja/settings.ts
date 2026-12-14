@@ -137,6 +137,8 @@ export const settings: Record<string, string> = {
 	"settings.mobile.connection.backendUnsupported": "実行中の Dure バックエンドが対応していないため、スマホとの接続はオフです。",
 	"settings.mobile.connection.handoverFailed": "スマホは引き続きこのアプリ経由で接続されます。接続の Dure バックエンドへの移行は完了しませんでした。",
 	"settings.mobile.connection.actionFailed": "実行できませんでした。",
+	"settings.mobile.pushService.custom": "スマホの通知は {origin} のカスタムサービスを経由します。このサービスは、このコンピューターとペアリングしたすべてのスマホの通知トークンを受け取ります。",
+	"settings.mobile.pushService.off": "カスタム通知サービスのファイルを使えないため、スマホの通知はオフです。",
 	"settings.mobile.connection.turnOnHere": "ここでオンにする",
 	"settings.mobile.connection.turnOnHereTitle": "このコンピューターでスマホとの接続をオンにしますか？",
 	"settings.mobile.connection.turnOnHereDescription": "スマホは一度に 1 台のコンピューターにだけ接続します。もう一方のコピーで Dure がまだ動いていると、スマホが 2 台の間で切り替わることがあります。",

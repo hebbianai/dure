@@ -9,6 +9,7 @@ import {
 	pairingCodeSettled,
 	pairingCodeState,
 	preferredPairingAddress,
+	pushServiceLine,
 	splitAroundPlaceholder,
 } from "./mobilePairing";
 
@@ -181,6 +182,29 @@ describe("mobilePageBody", () => {
 			for (const id of ids.filter((id) => id !== undefined)) {
 				expect(en[id], id).toBeTypeOf("string");
 			}
+		}
+	});
+});
+
+describe("pushServiceLine", () => {
+	it("says nothing of the official service, or of one a backend does not name", () => {
+		for (const inUse of [{ kind: "official" } as const, null, undefined]) {
+			expect(pushServiceLine(inUse)).toBeUndefined();
+		}
+	});
+
+	it("names a custom service by its origin, and says when the file turns alerts off", () => {
+		expect(pushServiceLine({ kind: "custom", origin: "https://push.example.org" })).toEqual({
+			id: "settings.mobile.pushService.custom",
+			values: { origin: "https://push.example.org" },
+		});
+		expect(pushServiceLine({ kind: "off" })).toEqual({ id: "settings.mobile.pushService.off" });
+	});
+
+	it("names only IDs the catalog has", () => {
+		for (const inUse of [{ kind: "custom", origin: "https://a" } as const, { kind: "off" } as const]) {
+			const id = pushServiceLine(inUse)?.id ?? "";
+			expect(en[id], id).toBeTypeOf("string");
 		}
 	});
 });

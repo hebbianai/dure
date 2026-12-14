@@ -472,6 +472,16 @@ export const hubResume = () => invoke<void>("hub_resume");
 
 export const hubDevices = () => invoke<PairedDevice[]>("hub_devices");
 
+/** The push service phone alerts go to now (#660): the official one, a custom
+ * one a file beside the hub's device list names, or none when that file can't
+ * be used. `null` when the backend that hosts the phones doesn't say. */
+export type PushServiceInUse =
+	| { kind: "official" }
+	| { kind: "custom"; origin: string }
+	| { kind: "off" };
+
+export const hubPushService = () => invoke<PushServiceInUse | null>("hub_push_service");
+
 /** Remove one device. Its open connections close, and it is refused from then on. */
 export const hubDeviceRevoke = (deviceId: string, forgetUnreachable = false) =>
 	invoke<HubDeviceRevokeOutcome>("hub_device_revoke", { deviceId, forgetUnreachable });

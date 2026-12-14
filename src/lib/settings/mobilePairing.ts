@@ -6,7 +6,7 @@
  */
 
 import type { HubHostNotice, HubHostState } from "@/lib/hub/hostState";
-import type { NetworkChoice, PairedDevice } from "@/lib/ipc";
+import type { NetworkChoice, PairedDevice, PushServiceInUse } from "@/lib/ipc";
 
 export type MobilePlatform = "ios" | "android";
 
@@ -225,3 +225,23 @@ export const HUB_NOTICES: Record<HubHostNotice["cause"], HubNoticeCopy> = {
 		replacesPage: false,
 	},
 };
+
+/** What Settings → Mobile says about where phone alerts go, as a translation
+ * ID and its values. Nothing for the official service. A custom one is named,
+ * because it receives the alert tokens of every paired phone, and so is a
+ * file naming one that can't be used, because that turns alerts off (#660). */
+export function pushServiceLine(
+	inUse: PushServiceInUse | null | undefined,
+): { id: string; values?: { origin: string } } | undefined {
+	switch (inUse?.kind) {
+		case "custom":
+			return {
+				id: "settings.mobile.pushService.custom",
+				values: { origin: inUse.origin },
+			};
+		case "off":
+			return { id: "settings.mobile.pushService.off" };
+		default:
+			return undefined;
+	}
+}

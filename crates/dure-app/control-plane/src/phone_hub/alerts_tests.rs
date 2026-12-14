@@ -84,7 +84,7 @@ struct Hub {
 
 impl Hub {
     fn new() -> Self {
-        Self::with_endpoint(Some("https://push.invalid/v1/".into()))
+        Self::with_endpoint(Some("https://push.invalid/".into()))
     }
 
     fn with_endpoint(endpoint: Option<String>) -> Self {
