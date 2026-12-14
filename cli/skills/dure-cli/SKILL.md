@@ -400,7 +400,7 @@ says so on stderr. `--no-enter`, `--idempotency-key`, `--window-label`,
 `--draft-wait`, `--ignore-draft` and provider commands such as `/compact` are
 refused for it, and nothing falls back to terminal input. When the CLI cannot
 read the target's Run records from its backend, it sends nothing; retry, or pass
-`--track`.
+`--track` to a target with an inbox (a Chat agent's tracked send reads them too).
 
 After a restart or `runs switch-account`, the app's registry can still list the
 Agent's exited Session until the app re-projects it. `read` and `send` by Agent

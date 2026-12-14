@@ -25,7 +25,7 @@ import { RUN_ACCOUNT_HELP } from "./lib/run-account-help.mjs";
 import { CHILD_RESULT_NOTIFY_MODES } from "./lib/run-child-results.mjs";
 import { assertNoConversationProjectOptions } from "./lib/conversation-project-options.mjs";
 import { APP_BACKEND_ID, appControlDirectory, appRootDirectory, loadAppControlDescriptor } from "./lib/app-control-location.mjs";
-import { agentDisplayName, agentPlacement, agentsInSession, ambiguousAgentsMessage, listedChatConversation, loadSessionClientProjection, matchingAgents } from "./lib/client-registry.mjs";
+import { agentDisplayName, agentPlacement, agentsInSession, ambiguousAgentsMessage, loadSessionClientProjection, matchingAgents } from "./lib/client-registry.mjs";
 import { isSessionExited, sessionExitedError } from "./lib/send-target-exited.mjs";
 import {
   approvedOrchestrationIntegrationRefreshProviders,
@@ -1278,9 +1278,8 @@ function writeScreenRead({ text, notice }) {
   if (notice) process.stderr.write(`${notice}\n`);
 }
 
-/** The backend that owns a `dure send` target: the one the app's Agent list
- * places it on (an SSH Agent's host, a Chat agent's backend profile), or the
- * local backend for a local Agent or an exact local Session. */
+/** The backend that owns a `dure send` target: where the app's Agent list places
+ * it (an SSH Agent's host, a Chat agent's profile), else the local backend. */
 function sendTargetBackend(agent) {
   const placed = typeof agent === "string" ? undefined : agentPlacement(agent);
   return backendProfileQueryContext({ backendSpecified: true, backend: placed ?? APP_BACKEND_ID });
@@ -1500,7 +1499,10 @@ async function cmdTranscript(query, opts) {
     { workspaceId: opts.workspace, backendId: opts.backendSpecified ? opts.backend : undefined },
   );
   if (error) fail(error);
-  const profile = listedChatConversation(agent) ?? undefined;
+  const profile =
+    agent?.interactionProfile?.kind === "structured_protocol"
+      ? agent.interactionProfile
+      : undefined;
   if (agent && !profile) {
     await writeNativeTranscript(agent, opts);
     return;

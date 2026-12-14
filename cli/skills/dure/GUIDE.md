@@ -1280,8 +1280,8 @@ provider commands such as `/compact` are refused for it, a target without an
 inbox refuses, and nothing falls back to terminal input. The Run records the
 choice (`sendDelivery` in `dure runs list/show --json` and the receipt's
 summary); nothing changes it later, and the person still types in the terminal.
-Before a send without `--track` the CLI reads the target's Run records from its
-backend, and if it cannot, it sends nothing. `dure send-keys` still writes keys.
+Before a send without `--track`, and before any send to a Chat agent, the CLI
+reads the target's Run records from its backend, and if it cannot, it sends nothing. `dure send-keys` still writes keys.
 
 A terminal connection failure does not prove the session exited. If `dure client
 pane state <pane-id> --json` offers `reconnect`, invoke `dure client pane act

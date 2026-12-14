@@ -133,6 +133,17 @@ describe("dure send --track to a Chat agent the app lists", () => {
     nothingSent(c);
   });
 
+  it.each([["with --track", ["--track"]], ["without --track", []]])(
+    "sends nothing, %s, to a list entry whose Chat profile lacks its conversation", async (_case, track) => {
+      const { interactionSessionId: _missing, ...partial } = listedChat().interactionProfile;
+      const c = await command(["chatty", ...track, "hello"],
+        { registry: { agents: [{ ...listedChat(), interactionProfile: partial }] } });
+      expect(c.failures).toEqual(["The structured interaction projection is invalid; refresh the selected agent. " +
+        "Nothing was sent."]);
+      nothingSent(c);
+      expect(c.f.requests).toEqual([]);
+    });
+
   it.each([
     ["whose profile this computer does not have", { backend: { error: new BackendProfileError(
       "backend_profiles_selection_not_found", "selected backend profile does not exist") } },

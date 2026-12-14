@@ -1,4 +1,6 @@
-import { agentDisplayName, agentsInSession, listedChatConversation, qualifiedAgentName } from "./client-registry.mjs";
+import {
+  INVALID_STRUCTURED_PROJECTION, agentDisplayName, agentsInSession, listedChatConversation, qualifiedAgentName,
+} from "./client-registry.mjs";
 import { formatDureSendHeader } from "./contracts/dure-send-header.mjs";
 import { parseSlashCommandDraft } from "./contracts/slash-command.mjs";
 import { MAX_TEXT_INPUT_BYTES, readUtf8Input, readUtf8Stdin } from "./text-input.mjs";
@@ -339,11 +341,15 @@ async function deliveryRoute({ track, replaces, agent, text, terminalOnly, sendD
   return { inbox: true };
 }
 
-/** The Agent the app's list names, as dure send reaches it. One the list
- * carries as a Chat agent is a Chat agent here (`chat: true`), as one its
- * backend found is (send-unlisted-target.mjs). */
+/** The Agent the app's list names, as dure send reaches it: `{ agent }`, or
+ * `{ refusal }`. One the list carries with an interaction profile is a Chat
+ * agent here (`chat: true`), as one its backend found is
+ * (send-unlisted-target.mjs); a profile that is not a whole Chat profile
+ * reaches nothing, tracked or not. */
 function listedSendTarget(listed) {
-  return typeof listed !== "string" && listedChatConversation(listed) ? { ...listed, chat: true } : listed;
+  if (typeof listed === "string" || listed.interactionProfile == null) return { agent: listed };
+  return listedChatConversation(listed) ? { agent: { ...listed, chat: true } }
+    : { refusal: `${INVALID_STRUCTURED_PROJECTION} Nothing was sent.` };
 }
 
 /** After a restart or account switch the app-written registry can still name
@@ -430,8 +436,9 @@ export async function runSendCommand(
   const found = typeof listed === "string"
     ? await findUnlistedTarget(listed, opts, { backend: await targetBackend(listed), requestBackend, environment })
     : null;
-  if (found?.refusal) return fail(found.refusal);
-  const agent = found ? found.agent : listedSendTarget(listed);
+  const target = found ?? listedSendTarget(listed);
+  if (target.refusal) return fail(target.refusal);
+  const { agent } = target;
   // A Chat agent its backend found was looked up with --workspace, if given;
   // any other Agent must run its Session there.
   if (typeof agent !== "string" && !found?.agent.chat && opts.workspace &&
