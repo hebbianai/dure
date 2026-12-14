@@ -37,6 +37,6 @@ export function picturesKey(
 		files.asked,
 		asked ? conversationId : undefined,
 		files.pictures.map((picture) => picture.id),
-		files.names,
+		files.others.map((file) => [file.name, file.label]),
 	];
 }

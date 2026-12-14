@@ -36,10 +36,12 @@ function images() {
 	};
 }
 
+const chip = (name: string) => ({ path: `/a/${name}`, name, label: name });
+
 const files = (overrides: Partial<HeldFiles> = {}): HeldFiles => ({
 	pictures: [],
 	asked: [],
-	names: [],
+	others: [],
 	...overrides,
 });
 
@@ -74,9 +76,9 @@ describe("a message's pictures", () => {
 
 	it("keys a row by the conversation only where the computer shows a picture", () => {
 		expect(
-			picturesKey("conversation-1", [], files({ names: ["notes.txt"] })),
+			picturesKey("conversation-1", [], files({ others: [chip("notes.txt")] })),
 		).toEqual(
-			picturesKey("conversation-2", [], files({ names: ["notes.txt"] })),
+			picturesKey("conversation-2", [], files({ others: [chip("notes.txt")] })),
 		);
 		expect(
 			picturesKey("conversation-1", [], files({ asked: [attached] })),
@@ -86,7 +88,7 @@ describe("a message's pictures", () => {
 		expect(
 			picturesKey("conversation-1", [], files({ asked: [attached] })),
 		).not.toEqual(
-			picturesKey("conversation-1", [], files({ names: ["chart.png"] })),
+			picturesKey("conversation-1", [], files({ others: [chip("chart.png")] })),
 		);
 	});
 });
