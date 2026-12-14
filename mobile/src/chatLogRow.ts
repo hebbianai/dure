@@ -9,7 +9,7 @@ import type { LogRow } from "./chatFrame";
 import type { ChatImages } from "./chatImagesView";
 import { messageRow } from "./chatMessageRow";
 import { summaryRow } from "./chatSummaryRow";
-import { pictureStrip } from "./composerPictures";
+import { messagePictures, picturesKey } from "./messagePictures";
 import { heldPictures } from "./sentPictures";
 
 export interface ChatLogRowOptions {
@@ -23,16 +23,14 @@ export interface ChatLogRowOptions {
 
 export function chatLogRow(row: ChatRow, options: ChatLogRowOptions): LogRow {
   const { copyText, images, conversationId, opened } = options;
-  // Pictures this phone sent show while it holds them; other files by name.
+  // Pictures this phone sent show while it holds them, then the ones the
+  // computer shows when asked; other files by name.
   const files = heldPictures(row.files);
   const key = JSON.stringify([
     row.role,
     row.text,
     row.truncated,
-    row.images,
-    row.images.length > 0 ? conversationId : undefined,
-    files.pictures.map((picture) => picture.id),
-    files.names,
+    picturesKey(conversationId, row.images, files),
     row.summary,
   ]);
   const { summary } = row;
@@ -45,8 +43,8 @@ export function chatLogRow(row: ChatRow, options: ChatLogRowOptions): LogRow {
         row.text,
         row.truncated,
         copyText,
-        row.images.length > 0 ? images.render(conversationId, row.images) : pictureStrip(files.pictures),
-        files.names,
+        messagePictures(images, conversationId, row.images, files),
+        files.others,
       ),
   };
 }

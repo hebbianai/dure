@@ -986,11 +986,11 @@ export const ipc = {
     hubId: string,
     session: ConversationSession,
     conversationId: string,
-    image: Pick<ConversationImage, "record" | "index">,
+    image: Pick<ConversationImage, "record" | "index" | "attached">,
   ) =>
     invoke<ConversationImageAnswer>("hub_conversation_image", {
       id: hubId,
-      input: { ...session, conversationId, record: image.record, index: image.index },
+      input: { ...session, conversationId, record: image.record, index: image.index, attached: image.attached === true },
     }),
 
   /**

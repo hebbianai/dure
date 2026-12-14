@@ -61,6 +61,7 @@ import { ClaudeUsageDetail } from "@/components/usage/ProviderUsageDetail";
 import { UsageBadge } from "@/components/usage/UsageBadge";
 import { t } from "@/lib/i18n";
 import { onOpenSettings } from "@/lib/settings/settingsBus";
+import { momentLabel } from "@/lib/ui/moment";
 import { useStore } from "@/store";
 
 /** provider별 팝오버 트리거의 접근성 이름 (PROVIDERS 라벨 기준). */
@@ -769,7 +770,7 @@ describe("UsageBadge", () => {
 							credentialId: "detail-check",
 							capturedAt: now - 120,
 							attemptedAt: now - 60,
-							error: "claude_usage_login_expired",
+							error: "claude_usage_rate_limited",
 							windows: [
 								{ id: "seven_day", kind: "weekly", model: null, usedPercent: 44, resetsAt: now + 2 * 86400 },
 								{ id: "seven_day_fable_5_1", kind: "modelWeekly", model: "Fable 5.1", usedPercent: 97, resetsAt: now + 2 * 86400 },
@@ -792,6 +793,47 @@ describe("UsageBadge", () => {
 			screen.getByText(
 				t("usage.source.accountCheckFailedKeepLast", { ago: "2분" }),
 			),
+		).toBeTruthy();
+	});
+
+	it("draws a window that reset since an expired login's reading without a bar or share", () => {
+		const now = Math.floor(Date.now() / 1000);
+		const capturedAt = now - 4 * 86400;
+		render(
+			<ClaudeUsageDetail
+				u5={{
+					claude: provider(),
+					codex: provider(),
+					claudeAccounts: [],
+					codexAccounts: [],
+					codexAccountSnapshots: [],
+					claudeAccountSnapshots: [
+						{
+							credentialId: null,
+							capturedAt,
+							attemptedAt: now - 60,
+							error: "claude_usage_login_expired",
+							windows: [
+								{ id: "seven_day", kind: "weekly", model: null, usedPercent: 88, resetsAt: now - 3600 },
+							],
+						},
+					],
+				}}
+				u24={null}
+				nowSec={now}
+				collector="installed"
+				installing={false}
+				onInstall={vi.fn()}
+			/>,
+		);
+		const at = (sec: number) => momentLabel(sec * 1000, Date.now());
+		const row = document.querySelector('[data-slot="usage-popover-limit"]');
+		expect(row?.textContent).toBe(
+			`${t("usage.window.weeklyAllModels")}${t("usage.reset.passedStandalone", { time: at(now - 3600) })}`,
+		);
+		expect(row?.querySelector('[data-slot="usage-popover-limit-value"]')).toBeNull();
+		expect(
+			screen.getByText(t("usage.account.notCheckedSince", { time: at(capturedAt) })),
 		).toBeTruthy();
 	});
 
@@ -939,6 +981,59 @@ describe("UsageBadge", () => {
 		expect(otherModel?.textContent).toContain("주간 · Fable 5.1");
 		expect(otherModel?.textContent).toContain("10%");
 		expect(other.getAttribute("aria-description")).toContain("Fable 5.1");
+	});
+
+	it("never leaves an expired login's account row blank after its windows reset", async () => {
+		const now = Math.floor(Date.now() / 1000);
+		const capturedAt = now - 4 * 86400;
+		const weeklyResetAt = now - 3600;
+		mockUsage({}, {}, {
+			claudeSnapshots: [
+				{
+					credentialId: "acc-idle",
+					capturedAt,
+					attemptedAt: now - 120,
+					error: "claude_usage_login_expired",
+					windows: [
+						{ id: "five_hour", kind: "fiveHour", model: null, usedPercent: 40, resetsAt: capturedAt + 3600 },
+						{ id: "seven_day", kind: "weekly", model: null, usedPercent: 88, resetsAt: weeklyResetAt },
+						{ id: "seven_day_fable_5_1", kind: "modelWeekly", model: "Fable 5.1", usedPercent: 100, resetsAt: weeklyResetAt },
+						{ id: "weekly_all", kind: "other", model: null, usedPercent: 12, resetsAt: weeklyResetAt },
+					],
+				},
+			],
+		});
+		// Names differ from other tests: login identities are cached by dir.
+		seedAccounts([
+			{ id: "acc-busy", provider: "claude", name: "expired-busy" },
+			{ id: "acc-idle", provider: "claude", name: "expired-idle" },
+		], { claude: "acc-busy" });
+		render(<UsageBadge />);
+		fireEvent.click(await screen.findByLabelText(CLAUDE_METER));
+		await openAccountMenu("Claude");
+		const row = await screen.findByRole("menuitemradio", {
+			name: "Claude Code expired-idle",
+		});
+		const at = (sec: number) => momentLabel(sec * 1000, Date.now());
+		// The weekly windows, Fable's and the server's weekly_all row of the
+		// same window, reset together: one line says when, never a share.
+		const general = row.querySelector('[data-slot="account-menu-detail"]');
+		expect(general?.textContent).toBe(
+			t("usage.reset.weeklyLimitsAt", { time: at(weeklyResetAt) }),
+		);
+		expect(row.querySelector('[data-slot="account-menu-separate-limit"]')).toBeNull();
+		expect(row.textContent).not.toMatch(/\d+%/);
+		expect(row.textContent).not.toContain("weekly_all");
+		const note = t("usage.account.notCheckedSince", { time: at(capturedAt) });
+		expect(
+			row.querySelector('[data-slot="account-menu-usage-note"]')?.textContent,
+		).toBe(note);
+		// What renews it is the note's tooltip and in the description, not a line.
+		expect(row.textContent).not.toContain(t("usage.account.notCheckedHint"));
+		expect(row.getAttribute("aria-description")).toContain(note);
+		expect(row.getAttribute("aria-description")).toContain(
+			t("usage.account.notCheckedHint"),
+		);
 	});
 
 	it("shows each account's own reset credits separately from workspace credits", async () => {

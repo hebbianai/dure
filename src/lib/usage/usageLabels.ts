@@ -1,6 +1,12 @@
-import { t } from "@/lib/i18n";
+import { type Lang, t } from "@/lib/i18n";
 import type { CodexUsageSnapshot } from "@/lib/ipc";
-import { accountSnapshotFreshness } from "@/lib/usage/accountUsageSnapshots";
+import { momentLabelIn } from "@/lib/ui/clockMoment";
+import type { AccountUsageMeter } from "@/lib/usage/accountUsageMeter";
+import {
+	accountSnapshotFreshness,
+	type ResetWindow,
+	type UncheckedUsage,
+} from "@/lib/usage/accountUsageSnapshots";
 import {
 	type NamedLimitMeter,
 	separateLimitReading,
@@ -84,33 +90,51 @@ export interface SeparateLimitView {
 	resetLabel: string | null;
 }
 
+/** A separate limit under its period, when the provider names one. */
+function separateLimitLabel(
+	window: "5h" | "weekly" | null,
+	name: string,
+): string {
+	const period =
+		window === "weekly"
+			? t("usage.window.weekly")
+			: window === "5h"
+				? t("usage.window.fiveHour")
+				: null;
+	return period ? `${period} · ${name}` : name;
+}
+
 export function separateLimitView(
 	meter: NamedLimitMeter,
 	fallbackName: string,
 ): SeparateLimitView {
 	const reading = separateLimitReading(meter);
-	const period =
-		reading.window === "weekly"
-			? t("usage.window.weekly")
-			: reading.window === "5h"
-				? t("usage.window.fiveHour")
-				: null;
-	const name = reading.limitName ?? fallbackName;
 	return {
 		id: reading.limitId,
-		label: period ? `${period} · ${name}` : name,
+		label: separateLimitLabel(
+			reading.window,
+			reading.limitName ?? fallbackName,
+		),
 		pct: reading.pct,
 		resetLabel: reading.resetLabel,
 	};
 }
 
+/** One line of an account's usage: what a window is and when it resets or
+ * reset, and its share used, null once it reset with no reading since. */
+export interface AccountLimitLine {
+	id: string;
+	label: string;
+	pct: number | null;
+}
+
 /** Separate limits as one-line phrases for an account row: what each limit
  * is and when it resets (`Weekly · Fable 5.1 · resets in 1d 2h`), beside its
  * use. */
-export function separateLimitPhrases(
+function separateLimitPhrases(
 	meters: readonly NamedLimitMeter[],
 	fallbackName: string,
-): { id: string; label: string; pct: number }[] {
+): AccountLimitLine[] {
 	return meters.map((meter) => {
 		const view = separateLimitView(meter, fallbackName);
 		const reset = usageDurationLabel(view.resetLabel);
@@ -122,6 +146,119 @@ export function separateLimitPhrases(
 			pct: view.pct,
 		};
 	});
+}
+
+/** A window that reset since the account's last reading: what it is,
+ * under the words its limit row uses, and when it reset. It never carries a
+ * share used: another device may have used the account since. */
+export function resetWindowView(
+	reset: ResetWindow,
+	nowSec: number,
+	language: Lang,
+	fallbackName = t("usage.limit.separateModel"),
+): { label: string; time: string } {
+	return {
+		label: reset.general
+			? reset.window === "5h"
+				? t("usage.limit.fiveHour")
+				: t("usage.window.weeklyAllModels")
+			: separateLimitLabel(reset.window, reset.name ?? fallbackName),
+		time: momentLabelIn(language, reset.resetAt * 1000, nowSec * 1000),
+	};
+}
+
+/** A reset window as one phrase (`Weekly · Fable 5.1 · reset Sat 9:00 AM`). */
+function resetLine(
+	reset: ResetWindow,
+	nowSec: number,
+	language: Lang,
+	fallbackName?: string,
+): AccountLimitLine {
+	const { label, time } = resetWindowView(
+		reset,
+		nowSec,
+		language,
+		fallbackName,
+	);
+	return {
+		id: reset.id,
+		label: `${label} · ${t("usage.reset.passed", { time })}`,
+		pct: null,
+	};
+}
+
+/** The reset windows as row lines, each with whether it holds the general
+ * window. Windows that reset at one moment fold into one line ("Weekly
+ * limits reset 4:11 PM"): one line each would repeat the same time. */
+function resetLines(
+	resets: readonly ResetWindow[],
+	nowSec: number,
+	language: Lang,
+	fallbackName: string,
+): { line: AccountLimitLine; general: boolean }[] {
+	const moments = new Map<number, ResetWindow[]>();
+	for (const reset of resets) {
+		moments.set(reset.resetAt, [...(moments.get(reset.resetAt) ?? []), reset]);
+	}
+	return [...moments].map(([resetAt, together]) => {
+		const general = together.some((reset) => reset.general);
+		const [only, ...more] = together;
+		if (only && more.length === 0)
+			return { line: resetLine(only, nowSec, language, fallbackName), general };
+		const time = momentLabelIn(language, resetAt * 1000, nowSec * 1000);
+		const weekly = together.every((reset) => reset.window === "weekly");
+		const key = weekly ? "usage.reset.weeklyLimitsAt" : "usage.reset.limitsAt";
+		return {
+			line: {
+				id: together.map((reset) => reset.id).join(" "),
+				label: t(key, { time }),
+				pct: null,
+			},
+			general,
+		};
+	});
+}
+
+/** An account meter's lines beside its general reading: `generalReset` is
+ * the line for a general window that reset with no current reading left,
+ * which a row shows in its general line's place, and `separate` the
+ * separate limits in use, then the other resets. */
+export function accountLimitLines(
+	meter: AccountUsageMeter,
+	fallbackName: string,
+	nowSec: number,
+	language: Lang,
+): { generalReset: AccountLimitLine | null; separate: AccountLimitLine[] } {
+	const resets = resetLines(meter.resetWindows, nowSec, language, fallbackName);
+	return {
+		generalReset: resets.find((reset) => reset.general)?.line ?? null,
+		separate: [
+			...separateLimitPhrases(meter.separate, fallbackName),
+			...resets.filter((reset) => !reset.general).map(({ line }) => line),
+		],
+	};
+}
+
+/** Why an account's usage is not current, in one short line, and what
+ * renews it, which a list says once (as the line's tooltip). */
+export function uncheckedUsageNote(
+	unchecked: UncheckedUsage,
+	nowSec: number,
+	language: Lang,
+): { label: string; hint: string } {
+	return {
+		label:
+			unchecked.since == null
+				? t("usage.account.notCheckedYet")
+				: t("usage.account.notCheckedSince", {
+						time: momentLabelIn(
+							language,
+							unchecked.since * 1000,
+							nowSec * 1000,
+						),
+					}),
+		hint: t("usage.account.notCheckedHint"),
+	};
 }
 
 /** Tooltip lines for separate limits: each window the provider reports,

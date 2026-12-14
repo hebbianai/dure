@@ -14,6 +14,7 @@
 import type { ChatSummary } from "./chatSummaryRow";
 import type { AgentApprovalChoice, AgentApprovalRequest, ApprovalAnswerState } from "@/lib/agents/approvalRequest";
 import { splitPromptAttachments } from "@/lib/agents/attachmentPrompt";
+import { isShownImageFile } from "@/lib/agents/chat/imagePresentation";
 import { hostPromptTakesMessage, hostTurnRuns } from "@/lib/agents/hostPromptAdmission";
 import { hostWaitOf } from "@/lib/agents/inputReason";
 import type { AgentRuntimeState } from "./agentRuntimeState";
@@ -21,6 +22,7 @@ import { presentImages } from "./chatImages";
 import type { AgentReadiness, PromptAdmission } from "./chatQueue";
 import { isCommandError } from "./commandError";
 import type { ConversationEntry, ConversationImage } from "./conversationEntryWire";
+import { t } from "./i18n";
 import type {
   AgentPromptAnswer,
   ConversationCursor,
@@ -454,18 +456,42 @@ export interface ChatRow {
 export interface ChatFile {
   readonly path: string;
   readonly name: string;
+  /**
+   * What the screen calls it, as its chip, its thumbnail and the viewer:
+   * its own name, or for a pasted picture, whose name the person never
+   * chose, its place among the message's pictures.
+   */
+  readonly label: string;
+  /** The picture of it the computer shows when asked, where its answer named one (#1749). */
+  readonly picture?: ConversationImage;
 }
+
+/** A picture whose name the person never chose: what a paste is called. */
+const PASTED_PICTURE = /^image\.(?:png|jpe?g|gif|webp)$/i;
 
 /**
  * The computer numbers a message's files in order (`<index>-<name>`); the
- * number is not part of their name, so it never reaches the screen.
+ * number is not part of their name, so it never reaches the screen. A file
+ * the computer names as a picture (`named`, by its line's place) carries it.
  */
-function attachedFiles(attachments: readonly { readonly path: string; readonly fileName: string }[]): ChatFile[] {
+function attachedFiles(
+  attachments: readonly { readonly path: string; readonly fileName: string }[],
+  named: readonly Pick<ConversationImage, "record" | "index">[] = [],
+): ChatFile[] {
   const numbered = attachments.every(({ fileName }, index) => fileName.startsWith(`${index}-`));
-  return attachments.map(({ path, fileName }, index) => ({
-    path,
-    name: numbered ? fileName.slice(`${index}-`.length) : fileName,
-  }));
+  let pictures = 0;
+  return attachments.map(({ path, fileName }, index) => {
+    const name = numbered ? fileName.slice(`${index}-`.length) : fileName;
+    if (isShownImageFile(name)) pictures += 1;
+    const label = isShownImageFile(name) && PASTED_PICTURE.test(name) ? t("chat.pictures.picture", { n: pictures }) : name;
+    const record = named.find((picture) => picture.index === index)?.record;
+    return {
+      path,
+      name,
+      label,
+      ...(record === undefined ? {} : { picture: { record, index, attached: true, label } }),
+    };
+  });
 }
 
 /**
@@ -493,10 +519,10 @@ export function sentPicturePaths(sent: SentPrompt, transcript: ChatTranscript): 
  * Entries become rows one for one; empty messages are left out. A compaction
  * is a row whatever its text, which is then the command the person typed for
  * it (`ConversationEntry::summary`). A person's message shows the images it
- * names in place of their `[Image #N]` tokens (`presentImages`), and names
- * the files a computer's composer attached by path, whose reference lines
- * leave its text (`splitPromptAttachments`, the computer's own rule). The
- * phone cannot read those files, so each one, image or not, shows by name.
+ * names in place of their `[Image #N]` tokens (`presentImages`), and lists
+ * the files a composer attached by path, whose reference lines leave its
+ * text (`splitPromptAttachments`, the computer's own rule). A file the
+ * computer names as a picture it shows carries it; any other shows by name.
  */
 export function chatRows(entries: readonly ConversationEntry[]): ChatRow[] {
   return entries
@@ -509,7 +535,7 @@ export function chatRows(entries: readonly ConversationEntry[]): ChatRow[] {
       if (entry.role !== "user") return { role: "agent", text: entry.text, truncated, images: [], files: [] };
       const { body, attachments } = splitPromptAttachments(entry.text);
       const { text, images } = presentImages(body, entry.images);
-      return { role: "user", text, truncated, images, files: attachedFiles(attachments) };
+      return { role: "user", text, truncated, images, files: attachedFiles(attachments, entry.attachments) };
     })
     .filter((row) => row.summary || row.text.trim() !== "" || row.images.length > 0 || row.files.length > 0);
 }
