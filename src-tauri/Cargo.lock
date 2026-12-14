@@ -1425,6 +1425,7 @@ dependencies = [
  "dure-hub-client",
  "dure-hub-protocol",
  "dure-phone-hub",
+ "dure-presence",
  "dure-private-files",
  "dure-provider-adapter",
  "dure-provider-profile",
@@ -1452,7 +1453,6 @@ dependencies = [
  "objc2",
  "objc2-app-kit",
  "objc2-foundation",
- "objc2-local-authentication",
  "objc2-user-notifications",
  "portable-pty",
  "qrcode",
@@ -1625,6 +1625,17 @@ dependencies = [
  "tokio",
  "ureq",
  "url",
+]
+
+[[package]]
+name = "dure-presence"
+version = "0.1.0"
+dependencies = [
+ "block2",
+ "objc2",
+ "objc2-foundation",
+ "objc2-local-authentication",
+ "serde_json",
 ]
 
 [[package]]

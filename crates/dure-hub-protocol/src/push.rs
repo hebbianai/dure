@@ -76,6 +76,10 @@ pub enum PushKind {
     /// The provider asks a question, or shows a trust or sign-in prompt, in
     /// its terminal. A prompt written now would answer it, so none is sent.
     Input,
+    /// An agent's notice (`dure notify`). Only the hub's own notices send
+    /// one, within their budget; its text stays on the computer, which the
+    /// phone asks by the notice's id.
+    Message,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -286,9 +290,12 @@ mod tests {
             language: PushLanguage::En,
         };
         assert!(subscription.accepts(PushKind::Approval));
-        assert!(!subscription.accepts(PushKind::Done));
+        for kind in [PushKind::Done, PushKind::Input, PushKind::Message] {
+            assert!(!subscription.accepts(kind), "{kind:?}");
+        }
         subscription.preference = PushPreference::All;
         assert!(subscription.accepts(PushKind::Done));
+        assert!(subscription.accepts(PushKind::Message));
     }
 
     #[test]
@@ -349,6 +356,10 @@ mod tests {
             (computer, session.as_str(), kind),
             (hub.as_str(), "managed_1", PushKind::Done)
         );
+        let message = context(&format!(
+            r#"{{"session":"managed_1","kind":"message","hub":"{hub}"}}"#
+        ));
+        assert_eq!(message.subject().unwrap().2, PushKind::Message);
         // An older relay names no kind or computer; an unknown kind is absent.
         for unusable in [
             r#"{"session":"managed_1"}"#.to_string(),

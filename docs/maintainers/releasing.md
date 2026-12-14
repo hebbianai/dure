@@ -492,11 +492,12 @@ first cutover; do not claim the website changed because the manifest changed.
 
 ## Linux packages
 
-The Release workflow can add Linux x86_64 and arm64 AppImage and Debian
-packages to the same draft as the macOS app. It is off until a maintainer
-switches it on; with it off, the `linux-packages` and `linux-sign` jobs are
-skipped and the draft holds the four macOS files exactly as before. The macOS
-jobs never depend on the Linux jobs either way.
+The Release workflow adds Linux x86_64 and arm64 AppImage and Debian packages
+to the same draft as the macOS app while the repository variable
+`DURE_RELEASE_LINUX` is `true`, as it has been since v0.2.63. They are a public
+beta. With the variable off, the `linux-packages` and `linux-sign` jobs are
+skipped and the draft holds the four macOS files only. The macOS jobs never
+depend on the Linux jobs either way.
 
 How the packages are made:
 
@@ -536,7 +537,7 @@ How the packages are made:
    entries, plus the four packages and their signatures. The macOS entry,
    version and date keep the macOS build's bytes.
 
-To switch it on:
+Linux needs two repository variables, both set since v0.2.63:
 
 1. Add a repository variable `DURE_TELEMETRY_KEY` with the same public
    telemetry token as the `macos-release` environment variable. The hosted
@@ -559,15 +560,19 @@ macOS files. A `publish` that reuses a verify receipt downloads neither
 artifact and uses the detection only to require the receipt's file names.
 Publication writes the beta feed from the `latest.json` it downloads
 anonymously once the release is public, after every anonymous file matched the
-verified digests and signatures. Installed macOS clients read that feed
-unchanged.
+verified digests and signatures. Installed clients read that feed: a Linux
+client takes the entry for its architecture and package, such as
+`linux-x86_64-appimage` or `linux-aarch64-deb`, and its updater replaces an
+AppImage in place or installs a `.deb` with `dpkg -i` through `pkexec`, falling
+back to a `sudo` password prompt when `pkexec` does not succeed.
 
-Before publishing a Linux release, accept the unchanged packages natively in a
-disposable home on each architecture: install the `.deb` and start the
-AppImage, open a terminal pane, run a command and `dure ls`, and start an
-agent. `scripts/qa/linux-package-smoke.sh` with `DURE_LINUX_SMOKE_TERMINAL=1`
-and `DURE_LINUX_SMOKE_AGENT=1` does this with the QA fake provider. Updating from one published
-Linux build to the next can only be observed once two Linux releases exist.
+The package jobs' smoke does not install the `.deb` or update from an earlier
+release. For a change to packaging or the updater, accept the packages natively
+in a disposable home before publishing: install the `.deb` and run
+`scripts/qa/linux-package-smoke.sh` with `DURE_LINUX_SMOKE_TERMINAL=1` and
+`DURE_LINUX_SMOKE_AGENT=1` against `/usr/bin/dure-desktop`, then install the
+previous release of each package and let its update notice install this one.
+The last record of that check (x86_64, v0.2.123 to v0.2.124) is on #428.
 
 To get test packages for any commit without a release, run the workflow
 directly; it uploads unsigned packages as run artifacts for 14 days:

@@ -55,8 +55,9 @@ function queuesInstead(outcome) {
  * follow a record, `kept()` reads what the conversation keeps under the
  * input's ID (null when nothing); that is the outcome when there is one, so
  * nothing is delivered twice. Input the conversation did not take is
- * written to its queue by `enqueue()`, under IDs of its own: the refused
- * write keeps the first ones.
+ * written to its queue by `enqueue()`. A refused steer may be recorded under
+ * its ID, so its queued copy takes IDs of its own; a new turn the
+ * conversation kept nothing of may be queued as the same input.
  */
 export async function settleAgentInput(outcome, { kept, enqueue }) {
   const settled = MAY_FOLLOW_RECORD.has(outcome.refused) ? (await kept()) ?? outcome : outcome;

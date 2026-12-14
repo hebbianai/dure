@@ -1259,7 +1259,7 @@ dependencies = [
 
 [[package]]
 name = "dure-mobile"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "base64 0.23.1",
  "block2",
@@ -1269,6 +1269,7 @@ dependencies = [
  "hmux-client",
  "hmux-host",
  "hmux-ssh-transport",
+ "nix",
  "objc2",
  "objc2-foundation",
  "objc2-ui-kit",
@@ -2961,6 +2962,7 @@ dependencies = [
  "cfg-if",
  "cfg_aliases",
  "libc",
+ "memoffset",
 ]
 
 [[package]]

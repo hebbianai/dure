@@ -87,7 +87,9 @@ pub fn read(payload: &[u8], root: &Path) -> Option<AlertText> {
         PushKind::Done if row.conversation && started.elapsed() < ANSWER_BUDGET => {
             final_response(&entry, row).as_deref().and_then(answer_line)
         }
-        PushKind::Done | PushKind::Input => None,
+        // A notice's text is not asked for yet: its alert keeps the relay's
+        // sentence under the agent's name.
+        PushKind::Done | PushKind::Input | PushKind::Message => None,
     };
     compose(&probe, row, context.approval.as_ref(), generic, detail)
 }
@@ -321,6 +323,7 @@ mod tests {
             hub_hello_version: dure_hub_protocol::hello::HUB_HELLO_VERSION,
             device_id: "device-1".into(),
             device_label: "phone".into(),
+            newest_phone_feature: dure_hub_protocol::hello::NEWEST_PHONE_FEATURE,
         };
         crate::describe("hub-1", "Laptop", true, ack, &catalog)
     }

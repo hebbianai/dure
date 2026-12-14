@@ -81,12 +81,45 @@ pub(super) fn reobserve_same_profile_directory(
     Ok(after)
 }
 
+/// The generation a profile folder holds.
+pub(super) struct PublishedProfileGeneration {
+    pub(super) generation: String,
+    /// No earlier than when an account ID was last given this generation: the
+    /// marker's change time. The marker is written once, a copy of it is a new
+    /// file, and a registration that gives an ID this generation anew renews
+    /// it (`renew_profile_generation`). Only moving the folder keeps it.
+    pub(super) since_unix_ms: i64,
+}
+
+/// Marks the folder's generation as given to an account ID now, by moving its
+/// marker's change time forward. Its content stays.
+pub(super) fn renew_profile_generation(
+    observation: &ProfileDirectoryObservation,
+    error: ProviderCredentialProfileErrorV1,
+) -> Result<(), ProviderCredentialProfileErrorV1> {
+    open_profile_generation_file(&observation.directory)
+        .and_then(|marker| marker.set_modified(std::time::SystemTime::now()))
+        .map_err(|_| error)
+}
+
 pub(super) fn read_profile_generation(
     observation: &ProfileDirectoryObservation,
     provider_id: &ProviderIdV1,
     reference_id: &str,
     error: ProviderCredentialProfileErrorV1,
 ) -> Result<Option<String>, ProviderCredentialProfileErrorV1> {
+    Ok(
+        read_published_profile_generation(observation, provider_id, reference_id, error)?
+            .map(|published| published.generation),
+    )
+}
+
+pub(super) fn read_published_profile_generation(
+    observation: &ProfileDirectoryObservation,
+    provider_id: &ProviderIdV1,
+    reference_id: &str,
+    error: ProviderCredentialProfileErrorV1,
+) -> Result<Option<PublishedProfileGeneration>, ProviderCredentialProfileErrorV1> {
     let mut file = match open_profile_generation_file(&observation.directory) {
         Ok(file) => file,
         Err(file_error) if file_error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -113,7 +146,16 @@ pub(super) fn read_profile_generation(
         credential_generation: generation.into(),
     };
     profile.validate().map_err(|_| error)?;
-    Ok(Some(profile.credential_generation))
+    Ok(Some(PublishedProfileGeneration {
+        generation: profile.credential_generation,
+        since_unix_ms: changed_unix_ms(&metadata),
+    }))
+}
+
+/// A file's change time in Unix milliseconds, as the file system stamped it.
+/// File systems may stamp it from a coarser clock than `SystemTime::now`.
+pub(super) fn changed_unix_ms(metadata: &fs::Metadata) -> i64 {
+    metadata.ctime() * 1000 + metadata.ctime_nsec() / 1_000_000
 }
 
 pub(super) fn publish_profile_generation(

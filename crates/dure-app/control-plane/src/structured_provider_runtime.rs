@@ -6,7 +6,7 @@ use std::sync::Arc;
 use dure_app::{
     AgentExecutionProfileV1, AgentIdV1, AgentInteractionBindingV1, AgentRuntimeBindingAuthorityV1,
     AgentRuntimeReplacementAuthorityV1, AgentRuntimeSelectionV1, AgentRuntimeTransitionRecordV1,
-    AgentSpawnEffortSelectionV1, AgentSpawnModelSelectionV1, ProviderIdV1,
+    AgentSpawnEffortSelectionV1, AgentSpawnModelSelectionV1, AgentTimelineStore, ProviderIdV1,
     ProviderPermissionModeV1, WorkflowSessionGenerationV1,
 };
 
@@ -288,6 +288,16 @@ pub(crate) trait StructuredProviderRuntime: Send + Sync {
         Box::pin(async { Ok(None) })
     }
 
+    /// The Session ID this adapter's durable launch record gives the relay
+    /// of `binding`'s exact runtime, whether or not this backend has
+    /// attached that runtime. Its provider runs there all the same before
+    /// recovery reaches it after a restart, and while that runtime launches
+    /// or stops, when no live answer can say (`hosted_binding`). `None` when
+    /// the adapter records none.
+    fn recorded_relay_session(&self, _binding: &AgentInteractionBindingV1) -> Option<String> {
+        None
+    }
+
     /// Retires the exact failed structured target moved into a corrected
     /// successor before that successor starts a non-structured target.
     fn retire_replacement_source<'a>(
@@ -300,6 +310,15 @@ pub(crate) trait StructuredProviderRuntime: Send + Sync {
         binding: &'a AgentInteractionBindingV1,
     ) -> StructuredProviderRuntimeFuture<'a, ()>;
 }
+
+/// Bindings read per page, and in all, for Sessions no live Chat runtime
+/// answers (`StructuredProviderRuntimeRegistry::hosted_bindings`).
+const RECORDED_BINDING_PAGE: usize = 256;
+const MAX_RECORDED_BINDINGS: usize = 4096;
+
+/// Sessions asked about by provider and Session ID, with the indices of the
+/// answer that asked for each.
+type RecordedRelayQuery = BTreeMap<(ProviderIdV1, String), Vec<usize>>;
 
 #[derive(Default)]
 pub(crate) struct StructuredProviderRuntimeRegistry {
@@ -353,9 +372,103 @@ impl StructuredProviderRuntimeRegistry {
             .map(str::to_owned)
     }
 
-    /// The binding of the Chat runtime of this Session's provider that runs
-    /// in it, when one does.
+    /// The binding of the Chat runtime that runs in each of these live Hmux
+    /// Session generations, where one does. A runtime this backend runs
+    /// answers for its exact generation. Any other Session is a Chat
+    /// runtime's when the current binding of one of its provider's Agents
+    /// records it as its runtime's relay (`recorded_relay_session`): that
+    /// provider runs there before recovery reaches it after a restart, and
+    /// while it launches or stops. A relay's Session ID names its runtime, so
+    /// the record names one Session. When any Session of such a provider is
+    /// left unanswered, as a terminal Agent's always is, one pass reads the
+    /// launch records of that provider's current bindings, at most
+    /// `MAX_RECORDED_BINDINGS` of them.
+    pub(crate) async fn hosted_bindings(
+        &self,
+        store: &SqliteDomainStore,
+        sessions: &[WorkflowSessionGenerationV1],
+    ) -> Vec<Option<AgentInteractionBindingV1>> {
+        let mut hosted = Vec::with_capacity(sessions.len());
+        for session in sessions {
+            hosted.push(self.live_binding(session).await);
+        }
+        let mut unanswered = RecordedRelayQuery::new();
+        for (index, session) in sessions.iter().enumerate() {
+            if hosted[index].is_none() && self.runtimes.contains_key(&session.provider_id) {
+                unanswered
+                    .entry((session.provider_id.clone(), session.session_id.clone()))
+                    .or_default()
+                    .push(index);
+            }
+        }
+        for (binding, indices) in self.recorded_relays(store, unanswered).await {
+            for index in indices {
+                hosted[index] = Some(binding.clone());
+            }
+        }
+        hosted
+    }
+
+    /// The current bindings whose launch record names one of these Sessions
+    /// as its runtime's relay, each with the indices that asked for it.
+    async fn recorded_relays(
+        &self,
+        store: &SqliteDomainStore,
+        mut sessions: RecordedRelayQuery,
+    ) -> Vec<(AgentInteractionBindingV1, Vec<usize>)> {
+        let providers: BTreeSet<ProviderIdV1> = sessions
+            .keys()
+            .map(|(provider_id, _)| provider_id.clone())
+            .collect();
+        let mut found = Vec::new();
+        let mut after = None;
+        let mut read = 0;
+        while !sessions.is_empty() && read < MAX_RECORDED_BINDINGS {
+            let Ok(page) = store
+                .agent_interactions(after.as_ref(), RECORDED_BINDING_PAGE)
+                .await
+            else {
+                break;
+            };
+            read += page.len();
+            for binding in page
+                .iter()
+                .filter(|binding| providers.contains(&binding.provider_id))
+            {
+                let recorded = self.runtimes[&binding.provider_id]
+                    .recorded_relay_session(binding)
+                    .and_then(|session_id| {
+                        sessions.remove(&(binding.provider_id.clone(), session_id))
+                    });
+                if let Some(indices) = recorded {
+                    found.push((binding.clone(), indices));
+                }
+            }
+            if page.len() < RECORDED_BINDING_PAGE {
+                break;
+            }
+            after = page
+                .last()
+                .map(|binding| binding.interaction_session_id.clone());
+        }
+        found
+    }
+
+    /// [`Self::hosted_bindings`] of one Session.
     pub(crate) async fn hosted_binding(
+        &self,
+        store: &SqliteDomainStore,
+        session: &WorkflowSessionGenerationV1,
+    ) -> Option<AgentInteractionBindingV1> {
+        self.hosted_bindings(store, std::slice::from_ref(session))
+            .await
+            .pop()
+            .flatten()
+    }
+
+    /// The binding of the live Chat runtime of this Session's provider that
+    /// runs in its exact generation, when one does.
+    async fn live_binding(
         &self,
         session: &WorkflowSessionGenerationV1,
     ) -> Option<AgentInteractionBindingV1> {
@@ -538,6 +651,10 @@ impl StructuredProviderRuntime for ClaudeStructuredRuntimeManager<SqliteDomainSt
         Box::pin(
             async move { Ok(ClaudeStructuredRuntimeManager::hosted_binding(self, session).await) },
         )
+    }
+
+    fn recorded_relay_session(&self, binding: &AgentInteractionBindingV1) -> Option<String> {
+        ClaudeStructuredRuntimeManager::recorded_relay_session(self, binding)
     }
 
     fn retire_replacement_source<'a>(

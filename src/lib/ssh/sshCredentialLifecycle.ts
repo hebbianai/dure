@@ -12,6 +12,7 @@ import {
 import { resolveSshConfigAlias } from "@/lib/ssh/sshConfigAliasRoute";
 import {
 	findRegisteredHost,
+	sameSshHostAddress,
 	sameSshHostPlace,
 	sshConfigHostId,
 	sshConfigRoute,
@@ -22,6 +23,7 @@ import {
 	sshHostSecretId,
 } from "@/lib/ssh/sshCredentialClaim";
 import { withSshCredentialLifecycle } from "@/lib/ssh/sshCredentialLifecycleCoordinator";
+import { takeBackSshHostKeys } from "@/lib/ssh/sshHostTrust";
 import type { SshCredentialCleanupReport } from "@/lib/ssh/sshCredentialRegistry";
 import {
 	activateSshCredentialClaims,
@@ -82,6 +84,22 @@ function changedOperationalFields(update: SshHostCredentialUpdate): boolean {
 		(next.auth === "password" &&
 			Boolean(sshHostSecretId(expected)) &&
 			!sshHostCredentialClaim(expected))
+	);
+}
+
+/** Whether `next` may look its server's key up under another known_hosts
+ *  name: another address or port, or another alias route as connections read
+ *  it (`sshConfigRoute`). The login user doesn't name the key. */
+export function sshHostKeyPlaceChanged({
+	expected,
+	next,
+}: Pick<SshHostCredentialUpdate, "expected" | "next">): boolean {
+	const before = sshConfigRoute(expected);
+	const after = sshConfigRoute(next);
+	return (
+		!sameSshHostAddress(expected, { ...next, user: expected.user }) ||
+		before.sshConfigAlias !== after.sshConfigAlias ||
+		before.knownHostsName !== after.knownHostsName
 	);
 }
 
@@ -379,6 +397,11 @@ export function updateSshHostCredentialsDurably(
 ): Promise<SshHostConfig> {
 	return withSshCredentialLifecycle(async () => {
 		await requireFollowedAddress(update);
+		// A key accepted in Dure belongs to the place it was accepted at. It
+		// goes first; if it can't, the Host stays as it was.
+		if (sshHostKeyPlaceChanged(update)) {
+			await takeBackSshHostKeys(update.expected.id, { removed: false });
+		}
 		const operationalChange = changedOperationalFields(update);
 		const predecessor = sshHostCredentialClaim(update.expected);
 		const registrationGeneration = operationalChange
