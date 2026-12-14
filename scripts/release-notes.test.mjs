@@ -3,9 +3,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
+import { OLDER_READER_LIMITS } from "../cli/lib/older-readers.mjs";
 import { withoutLocalGitOverrides } from "./lib/git-environment.mjs";
 import {
-  PRE_0_2_94_READER_CAPABILITIES,
   publishedReleaseNotes,
   releaseCompatibilityNotes,
   releaseSource,
@@ -33,7 +33,7 @@ describe("release compatibility notes", () => {
   });
 
   it("says the capability note once the source advertises more than readers before 0.2.94 accept", () => {
-    const limit = PRE_0_2_94_READER_CAPABILITIES;
+    const limit = OLDER_READER_LIMITS.capabilities;
     const at = (capabilities) => source({ catalogWriter: true, capabilities });
     const published = [said(CATALOG_NOTE)];
     expect(releaseCompatibilityNotes(at(limit), published)).toEqual([]);
@@ -42,7 +42,7 @@ describe("release compatibility notes", () => {
   });
 
   it("says every note that applies when no release has said any", () => {
-    const current = source({ catalogWriter: true, capabilities: PRE_0_2_94_READER_CAPABILITIES + 1 });
+    const current = source({ catalogWriter: true, capabilities: OLDER_READER_LIMITS.capabilities + 1 });
     expect(releaseCompatibilityNotes(current, [])).toEqual([CATALOG_NOTE, CAPABILITIES_NOTE]);
   });
 });
@@ -90,13 +90,13 @@ describe("a release source read from git", () => {
   git(repository, "config", "core.hooksPath", "/dev/null");
   git(repository, "config", "user.name", "Release notes test");
   git(repository, "config", "user.email", "release-notes@example.test");
-  const older = commit(PRE_0_2_94_READER_CAPABILITIES);
-  const newer = commit(PRE_0_2_94_READER_CAPABILITIES + 1);
+  const older = commit(OLDER_READER_LIMITS.capabilities);
+  const newer = commit(OLDER_READER_LIMITS.capabilities + 1);
   const read = (sha, cwd = repository) => releaseSource(sha, { cwd, env });
 
   it("counts the capabilities its control-plane manifest lists", () => {
-    expect(read(older).advertisedCapabilities()).toBe(PRE_0_2_94_READER_CAPABILITIES);
-    expect(read(newer).advertisedCapabilities()).toBe(PRE_0_2_94_READER_CAPABILITIES + 1);
+    expect(read(older).advertisedCapabilities()).toBe(OLDER_READER_LIMITS.capabilities);
+    expect(read(newer).advertisedCapabilities()).toBe(OLDER_READER_LIMITS.capabilities + 1);
     expect(releaseCompatibilityNotes(read(newer), [])).toContain(CAPABILITIES_NOTE);
   });
 

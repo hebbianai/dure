@@ -347,7 +347,9 @@ independently, and every reader refuses a list longer than its own limit.
   that breaks.
 - A change that an older reader can't read adds a compatibility note to
   `scripts/lib/release-notes.mjs`. The first release that has the change then
-  says in its notes who must restart or update.
+  says in its notes who must restart or update. `cli/lib/older-readers.mjs`
+  holds what readers older than 0.2.94 accept and the words for it, so
+  `dure doctor` names the same fix next to each older integration it finds.
 - A new subsystem takes one capability and negotiates its finer features inside
   its own contract, as `phone_hub.v1` does and the planned `team.v1` will. A new
   feature of an existing operation takes its own capability only when an older

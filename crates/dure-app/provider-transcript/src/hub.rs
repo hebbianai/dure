@@ -10,13 +10,14 @@
 //! observes its own Host and passes what it observed.
 
 use crate::{
-    ConversationTurnRole, MAX_RECORD_IMAGE_BYTES, ProviderTranscriptAttachment,
+    CompactionTrigger, ConversationTurnRole, MAX_RECORD_IMAGE_BYTES, ProviderTranscriptAttachment,
     ProviderTranscriptEntry, TranscriptEntryOrigin, TranscriptFileReference, TranscriptImage,
     transcript_record_images_within,
 };
 use dure_hub_protocol::conversation::{
     ConversationAttachment, ConversationEntry, ConversationImage, ConversationRefusal,
-    ConversationRole, HubConversationImageResult, MAX_CONVERSATION_IMAGE_BYTES, MAX_ENTRY_IMAGES,
+    ConversationRole, ConversationSummary, HubConversationImageResult,
+    MAX_CONVERSATION_IMAGE_BYTES, MAX_ENTRY_IMAGES,
 };
 use std::path::{Component, Path, PathBuf};
 
@@ -24,24 +25,40 @@ use std::path::{Component, Path, PathBuf};
 /// `[Image #N]` tokens included, and the images the person attached, by
 /// reference. The pictures they attached as files are named only by a side
 /// that answers for them, inside the chat attachments folder it passes
-/// (`attachments_under`). The phone's shape has no place for the provider's
-/// summary of a compacted conversation, which nobody said: it keeps the
-/// command the person typed for it, and is `None` without one.
+/// (`attachments_under`). The provider's summary of a compacted
+/// conversation, which nobody said, is an entry whose `summary` the phone
+/// draws as one row. Its text is the command the person typed for it, or
+/// empty, which is what an older phone shows: the person's command, and
+/// nothing for an automatic compaction.
 #[must_use]
 pub fn conversation_entry(
     entry: ProviderTranscriptEntry,
     attachments_under: Option<&Path>,
-) -> Option<ConversationEntry> {
-    let entry = match entry.origin {
-        Some(TranscriptEntryOrigin::ConversationSummary { command, .. }) => {
-            ProviderTranscriptEntry::new(ConversationTurnRole::User, command?, Vec::new())
-        }
-        _ => entry,
+) -> ConversationEntry {
+    let (entry, summary) = match entry.origin {
+        Some(TranscriptEntryOrigin::ConversationSummary {
+            recorded_at,
+            trigger,
+            command,
+        }) => (
+            ProviderTranscriptEntry::new(
+                ConversationTurnRole::User,
+                command.unwrap_or_default(),
+                Vec::new(),
+            ),
+            Some(ConversationSummary {
+                text: entry.text,
+                truncated: false,
+                automatic: trigger == Some(CompactionTrigger::Auto),
+                at_ms: recorded_at.as_deref().and_then(unix_ms),
+            }),
+        ),
+        _ => (entry, None),
     };
     let attachments = attachments_under.map_or_else(Vec::new, |root| {
         pictures_inside(&entry.attached_files, root)
     });
-    Some(ConversationEntry {
+    ConversationEntry {
         attachments,
         role: match entry.role {
             ConversationTurnRole::User => ConversationRole::User,
@@ -64,7 +81,16 @@ pub fn conversation_entry(
                 },
             })
             .collect(),
-    })
+        summary,
+    }
+}
+
+/// `recorded_at`, an RFC 3339 time as the provider wrote it, in Unix
+/// milliseconds; `None` when it doesn't read or is before 1970.
+fn unix_ms(recorded_at: &str) -> Option<u64> {
+    chrono::DateTime::parse_from_rfc3339(recorded_at)
+        .ok()
+        .and_then(|at| u64::try_from(at.timestamp_millis()).ok())
 }
 
 /// The attached pictures whose path lies inside `root`.

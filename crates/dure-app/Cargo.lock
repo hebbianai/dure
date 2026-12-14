@@ -675,6 +675,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "toml",
  "ts-rs",
 ]
 
@@ -905,6 +906,7 @@ dependencies = [
 name = "dure-provider-transcript"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "dure-hub-protocol",
  "ruzstd",
  "same-file",

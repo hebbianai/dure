@@ -654,7 +654,9 @@ describe("finding the commands that set up a server", () => {
     expect(result.stdout).toContain(
       "<APP_SSH_HOST_ID> is the host.id that dure client host add <SSH_CONFIG_ALIAS>",
     );
-    expect(result.stdout).toContain("sign a provider in on the host and register it: dure accounts help");
+    expect(result.stdout).toContain(
+      "sign a provider in on its host: dure accounts add PROVIDER --backend ID (see dure accounts help).",
+    );
   });
 
   it("lists them under one heading in dure --help", () => {

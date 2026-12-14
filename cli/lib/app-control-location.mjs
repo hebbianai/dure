@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { spawnSync } from "./program-launch.mjs";
 import { randomBytes } from "node:crypto";
 import {
   closeSync,

@@ -1,8 +1,10 @@
 //! Where this phone keeps its device configuration.
 //!
-//! On iOS the configuration directory — paired computers, SSH servers and
-//! their keys, remembered layouts, the alert-action mirror — lives in the App
-//! Group container the app shares with its notification service extension.
+//! On iOS the configuration directory — paired computers, SSH servers,
+//! remembered layouts, the alert-action mirror — lives in the App Group
+//! container the app shares with its notification service extension. The
+//! computers' tokens and the SSH keys are Keychain items instead
+//! ([`crate::credential_store`]).
 //! The extension runs when an alert arrives and no app does: it reads the
 //! paired computer the alert names from here to ask it who and what the
 //! alert is about (`alert_content`).

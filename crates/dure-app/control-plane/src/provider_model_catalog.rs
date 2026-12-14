@@ -105,20 +105,7 @@ pub(crate) async fn read(
         .stderr(Stdio::null())
         .kill_on_drop(true)
         .process_group(0);
-    for (key, _) in std::env::vars_os() {
-        let name = key.to_string_lossy();
-        if name == "HMUX"
-            || name.starts_with("HMUX_")
-            || name.starts_with("DURE_")
-            || crate::claude_structured_runtime::outer_claude_session_environment(&name)
-        {
-            command.env_remove(key);
-        }
-    }
-    for key in environment.removals() {
-        command.env_remove(key);
-    }
-    command.envs(environment.values());
+    crate::provider_executable::apply_provider_environment(&mut command, &environment);
     if request.provider_id == "codex" {
         // A catalog read is short-lived; plugins would start a marketplace
         // upgrade that the read's exit interrupts and leaves staged in

@@ -112,6 +112,13 @@ export function isMainWindow(): boolean {
 	return currentWindowRole().kind === "main";
 }
 
+/** Whether this is a full workspace window: main, or one a Desktop tab was
+ *  torn out into. */
+export function isFullWindow(): boolean {
+	const { kind } = currentWindowRole();
+	return kind === "main" || kind === "desktop";
+}
+
 /**
  * Keep native glass options aligned with the main window configuration.
  * Standard windowEffects let macOS clip blur, corners and shadow together;

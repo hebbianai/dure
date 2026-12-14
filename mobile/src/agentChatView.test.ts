@@ -106,22 +106,22 @@ describe("the chat of a chat-owned agent", () => {
       ),
     });
     await flush();
-    const rows = [...container.querySelectorAll<HTMLElement>(".agent-chat__summary")];
+    const rows = [...container.querySelectorAll<HTMLElement>(".chat__summary")];
     expect(rows.map((row) => row.tagName)).toEqual(["DETAILS", "DETAILS", "P"]);
     const [typed, automatic, bare] = rows;
     const line = typed?.querySelector("summary");
-    expect(line?.textContent).toContain(t("agentChat.summary.label"));
-    expect(line?.textContent).toContain(t("agentChat.summary.typed"));
+    expect(line?.textContent).toContain(t("chat.summary.label"));
+    expect(line?.textContent).toContain(t("chat.summary.typed"));
     expect(line?.querySelector("time")?.dateTime).toBe(new Date(at).toISOString());
     // Folded: the summary is behind the line, below the command that said
     // more than its name, and read as Markdown.
     expect(typed?.hasAttribute("open")).toBe(false);
-    expect(typed?.querySelector(".agent-chat__summary-command")?.textContent).toBe("/compact keep the tests");
+    expect(typed?.querySelector(".chat__summary-command")?.textContent).toBe("/compact keep the tests");
     expect(typed?.querySelector(".chat__inline-code")?.textContent).toBe("menu");
-    expect(automatic?.querySelector("summary")?.textContent).toBe(t("agentChat.summary.automatic") + "\u00a0");
-    expect(automatic?.querySelector(".agent-chat__summary-command")).toBeNull();
+    expect(automatic?.querySelector("summary")?.textContent).toBe(t("chat.summary.automatic") + "\u00a0");
+    expect(automatic?.querySelector(".chat__summary-command")).toBeNull();
     // Nothing to open: no summary, and a command that is just its name.
-    expect(bare?.textContent).toBe(`${t("agentChat.summary.label")}\u00a0· ${t("agentChat.summary.typed")}`);
+    expect(bare?.textContent).toBe(`${t("chat.summary.label")}\u00a0· ${t("chat.summary.typed")}`);
     expect(container.querySelectorAll(".chat__row--user")).toHaveLength(1);
   });
 
@@ -140,7 +140,7 @@ describe("the chat of a chat-owned agent", () => {
     );
     const { container } = open({ fetch });
     await flush();
-    const summary = () => container.querySelector<HTMLDetailsElement>("details.agent-chat__summary");
+    const summary = () => container.querySelector<HTMLDetailsElement>("details.chat__summary");
     // Its last part also holds the chevron, after a no-break space.
     expect(summary()?.querySelector("time")?.textContent?.trim()).toBe(
       new Intl.DateTimeFormat("en", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).format(weeksAgo),

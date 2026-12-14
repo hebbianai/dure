@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { normalizeOpenClaudeReport } from "../../src-tauri/resources/managed-openclaude-hook.mjs";
+import { normalizeOpenClaudeReport } from "../../crates/dure-app/resources/managed-openclaude-hook.mjs";
 
 const fence = Object.fromEntries(["WORKSPACE_ID", "SESSION_ID", "RUNNER_PRINCIPAL", "RUNNER_INSTANCE",
   "CHANNEL_EPOCH", "HOST_INSTANCE_ID", "TERMINAL_EPOCH"].map((key) => [`HMUX_${key}`, `fixture-${key}`]));
@@ -97,7 +97,7 @@ test("compaction, unknown, malformed and unfenced events cannot report", (t) => 
 
 test("the published hook never blocks or rewrites provider work", (t) => {
   const directory = privateDirectory(t);
-  const resources = fileURLToPath(new URL("../../src-tauri/resources/", import.meta.url));
+  const resources = fileURLToPath(new URL("../../crates/dure-app/resources/", import.meta.url));
   for (const file of ["managed-openclaude-hook.mjs", "managed-hook-report.mjs"]) {
     fs.copyFileSync(path.join(resources, file), path.join(directory, file));
   }

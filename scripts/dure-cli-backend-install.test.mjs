@@ -528,7 +528,8 @@ describe("dure backend install", () => {
     expect(text).toContain(`Not ready yet on ${HOST.id}`);
     // Signing a provider in on the host is the next step after any install.
     expect(text.split("\n").at(-1)).toBe(
-      "To run agents there, sign a provider in on the host and register it: dure accounts help.",
+      "To run agents there, sign a provider in on its host: dure accounts add PROVIDER --backend vm-1 " +
+        "(see dure accounts help).",
     );
     expect(profiles()).toEqual(["other", "vm-1"]);
     expect(readdirSync(temporaryRoot)).toEqual([]);

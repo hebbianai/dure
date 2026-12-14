@@ -215,6 +215,74 @@
   font: 400 13px/20px var(--font-mono);
 }
 
+/* Where the provider summarized the conversation (`chatSummaryRow.ts`), in both chats: one quiet
+   line, as the desktop chat draws it, as tall as the chat's other small
+   presses. Opened, the summary reads below it behind a hairline. */
+.chat__summary {
+  min-width: 0;
+  margin: 0;
+  color: var(--muted-foreground);
+  font: 400 13px/18px var(--font-ui);
+}
+
+/* The icon, then the words, which wrap under themselves. */
+.chat__summary-line {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  align-items: start;
+  column-gap: 4px;
+  min-height: 32px;
+  margin: 0;
+  padding: 7px 0;
+  list-style: none;
+}
+
+.chat__summary > summary {
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.chat__summary > summary::-webkit-details-marker {
+  display: none;
+}
+
+/* Centred on the first line (18px). */
+.chat__summary-icon {
+  margin-top: 2px;
+}
+
+.chat__summary-part {
+  white-space: nowrap;
+}
+
+.chat__summary-chevron {
+  display: inline-block;
+  vertical-align: -1px;
+  transition: transform var(--motion-fast) ease;
+}
+
+.chat__summary[open] .chat__summary-chevron {
+  transform: rotate(90deg);
+}
+
+.chat__summary-text {
+  margin: 0 0 4px 7px;
+  padding-left: 12px;
+  border-left: 1px solid var(--glass-hairline-soft);
+  overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.chat__summary-text > * + * {
+  margin-top: 8px;
+}
+
+.chat__summary-command {
+  margin: 0;
+  white-space: pre-wrap;
+}
+
 .chat__truncated {
   margin: 4px 0 0;
   color: var(--muted-foreground);
@@ -442,9 +510,11 @@ html[data-keyboard="on"] .chat__composer {
 }
 
 /* One field holds the text and, at its right end, the controls and Send.
-   They sit on its last line as it grows, under the thumb. */
+   They sit on its last line as it grows, under the thumb. What is attached
+   takes a row of its own above the text. */
 .chat__field {
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-end;
   gap: 4px;
   min-width: 0;
@@ -487,6 +557,135 @@ html[data-keyboard="on"] .chat__composer {
 /* The field shows focus; its text area has none of its own. */
 .chat__input:focus {
   outline: none;
+}
+
+/* The attach button mirrors Send at the other end: the same size on the
+   same last line, always quiet. */
+.chat__attach-slot {
+  flex: none;
+  display: flex;
+  margin-left: 6px;
+}
+
+.chat__attach {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  margin-bottom: 6px;
+  padding: 0;
+  border: 0;
+  border-radius: 9999px;
+  background: none;
+  color: var(--muted-foreground);
+  -webkit-tap-highlight-color: transparent;
+}
+
+.chat__attach:active {
+  color: var(--foreground);
+}
+
+/* At the limit, dimmed as Send is when there is nothing to send. */
+.chat__attach:disabled {
+  opacity: 0.38;
+}
+
+.chat__attach-slot + .chat__input {
+  padding-left: 4px;
+}
+
+/* The pictures waiting to go: a row of small squares across the top of the
+   field, each with its way out at its corner. The row scrolls sideways
+   rather than wrap. */
+.chat__pictures {
+  flex: 1 0 100%;
+  display: flex;
+  gap: 8px;
+  min-width: 0;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+  padding: 10px 8px 2px 10px;
+}
+
+.chat__pictures[hidden] {
+  display: none;
+}
+
+.chat__pictures::-webkit-scrollbar {
+  display: none;
+}
+
+/* The picture is clipped to the square; the square is not, so the way out
+   can reach past its corner. */
+.chat__picture {
+  position: relative;
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 56px;
+  height: 56px;
+  border: 1px solid var(--glass-hairline-soft);
+  border-radius: 10px;
+  background: var(--glass-chip);
+  color: var(--muted-foreground);
+}
+
+.chat__picture--preparing {
+  border-color: transparent;
+}
+
+.chat__picture-image {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 9px;
+  object-fit: cover;
+  -webkit-touch-callout: none;
+}
+
+/* A small dark disc at the corner, seen on any picture, taken by a 44 pt
+   square that reaches past the corner into the row's margin. */
+.chat__picture-remove {
+  position: absolute;
+  top: -8px;
+  right: -8px;
+  z-index: 1;
+  display: grid;
+  place-items: start end;
+  width: 44px;
+  height: 44px;
+  padding: 4px;
+  border: 0;
+  background: none;
+  color: #fff;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.chat__picture-remove-disc {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 9999px;
+  background: rgb(0 0 0 / 0.62);
+  box-shadow: 0 0 0 1px rgb(255 255 255 / 0.28);
+}
+
+/* A message on its way shows its pictures at the conversation's own size;
+   their width follows each picture's shape once it has drawn. */
+.chat__image--local {
+  height: 6rem;
+  min-width: 4rem;
+  max-width: 16rem;
+}
+
+.chat__image--local .chat__image-picture {
+  width: auto;
+  min-width: 4rem;
+  max-width: 16rem;
 }
 
 /* Strong only with something to send: an empty field's arrow is a quiet
