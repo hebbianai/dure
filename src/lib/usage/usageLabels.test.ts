@@ -1,7 +1,15 @@
-import { describe, expect, it } from "vitest";
-import { t } from "@/lib/i18n";
+import { afterAll, describe, expect, it } from "vitest";
+import { currentLang, setLang, t } from "@/lib/i18n";
 import type { CodexPolledRateLimit, CodexUsageSnapshot } from "@/lib/ipc";
-import { codexCreditsLabel, codexResetCreditsLabel } from "./usageLabels";
+import { momentLabelIn } from "@/lib/ui/clockMoment";
+import type { AccountUsageMeter } from "./accountUsageMeter";
+import {
+	accountGeneralResetLine,
+	accountSeparateLines,
+	codexCreditsLabel,
+	codexResetCreditsLabel,
+	uncheckedUsageLabel,
+} from "./usageLabels";
 
 function snapshot(
 	credits: CodexPolledRateLimit["credits"],
@@ -163,5 +171,69 @@ describe("Codex credit labels", () => {
 		expect(
 			codexCreditsLabel({ ...value, attemptedAt: 110, error: "failed" }, 110),
 		).toBe(t("usage.credits.lastKnown", { credits: label }));
+	});
+});
+
+describe("account limit lines after a reset", () => {
+	const lang = currentLang();
+	setLang("en");
+	afterAll(() => setLang(lang));
+	const nowSec = 1_800_000_000;
+	const at = (sec: number) => momentLabelIn("en", sec * 1000, nowSec * 1000);
+	const meter = (over: Partial<AccountUsageMeter>): AccountUsageMeter => ({
+		pct: null,
+		window: null,
+		resetLabel: null,
+		separate: [],
+		resetWindows: [],
+		unchecked: null,
+		...over,
+	});
+
+	it("says when each window reset and never a share used", () => {
+		const reset = meter({
+			separate: [
+				{
+					limitId: "seven_day_sonnet",
+					limitName: "Sonnet",
+					pct: 30,
+					window: "weekly",
+					resetLabel: "2d",
+					weeklyPct: 30,
+					weeklyResetLabel: "2d",
+				},
+			],
+			resetWindows: [
+				{ id: "seven_day", general: true, name: null, window: "weekly", resetAt: nowSec - 3_600 },
+				{ id: "seven_day_fable_5_1", general: false, name: "Fable 5.1", window: "weekly", resetAt: nowSec - 7_200 },
+				{ id: "weekly_all", general: false, name: "weekly_all", window: null, resetAt: nowSec - 86_400 },
+			],
+		});
+		expect(accountGeneralResetLine(reset, nowSec, "en")).toEqual({
+			id: "seven_day",
+			label: `Weekly · All models · reset ${at(nowSec - 3_600)}`,
+			pct: null,
+		});
+		expect(accountSeparateLines(reset, "Separate model", nowSec, "en")).toEqual([
+			{ id: "seven_day_sonnet", label: "Weekly · Sonnet · resets in 2d", pct: 30 },
+			{ id: "seven_day_fable_5_1", label: `Weekly · Fable 5.1 · reset ${at(nowSec - 7_200)}`, pct: null },
+			{ id: "weekly_all", label: `weekly_all · reset ${at(nowSec - 86_400)}`, pct: null },
+		]);
+		const fiveHour = meter({
+			resetWindows: [{ id: "five_hour", general: true, name: null, window: "5h", resetAt: nowSec - 60 }],
+		});
+		expect(accountGeneralResetLine(fiveHour, nowSec, "en")?.label).toBe(
+			`5-hour limit · reset ${at(nowSec - 60)}`,
+		);
+		expect(accountGeneralResetLine(meter({}), nowSec, "en")).toBeNull();
+	});
+
+	it("says since when an account's usage was not checked", () => {
+		expect(uncheckedUsageLabel({ since: nowSec - 3 * 86_400 }, nowSec, "en")).toBe(
+			`Usage not checked since ${at(nowSec - 3 * 86_400)}. Updates when this account is next used.`,
+		);
+		expect(uncheckedUsageLabel({ since: null }, nowSec, "en")).toBe(
+			"Usage not checked yet. Updates when this account is next used.",
+		);
 	});
 });

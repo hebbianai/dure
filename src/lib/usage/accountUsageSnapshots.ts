@@ -140,6 +140,97 @@ export function claudeSeparateMeters(
 	);
 }
 
+/** A window of the check's last reading whose reset has passed. The
+ * account's use started over then and no reading since says how much, so it
+ * carries when it reset and never a share used. `general` marks the 5-hour
+ * and weekly windows over every model; `name` is a separate limit's (a
+ * model's own budget, or a window Dure does not know, by the response's
+ * name). */
+export interface ResetWindow {
+	id: string;
+	general: boolean;
+	name: string | null;
+	window: "5h" | "weekly" | null;
+	resetAt: number;
+}
+
+/** The check's windows that have reset since its last reading. A separate
+ * window counts only when it was in use at the reading: one at 0% says no
+ * more after its reset than before it. */
+export function claudeResetWindows(
+	snapshot: ClaudeUsageSnapshot | undefined,
+	nowSec: number,
+): ResetWindow[] {
+	if (!snapshot?.capturedAt) return [];
+	return snapshot.windows.flatMap((window): ResetWindow[] => {
+		if (window.resetsAt == null || window.resetsAt > nowSec) return [];
+		const general = window.kind === "fiveHour" || window.kind === "weekly";
+		if (!general && !(window.usedPercent > 0)) return [];
+		return [
+			{
+				id: window.id,
+				general,
+				name: general ? null : (window.model ?? window.id),
+				window:
+					window.kind === "fiveHour"
+						? "5h"
+						: window.kind === "other"
+							? null
+							: "weekly",
+				resetAt: window.resetsAt,
+			},
+		];
+	});
+}
+
+/** The reset windows a view lists beside the general windows it still
+ * reads currently: a general one only while no current reading of it is
+ * left, and the weekly alone once both reset, since the weekly window is the
+ * budget an idle account waits on; every separate one. */
+export function shownResetWindows(
+	resets: readonly ResetWindow[],
+	current: { fiveHour: boolean; weekly: boolean },
+): ResetWindow[] {
+	const general = resets.filter(
+		(reset) =>
+			reset.general &&
+			!(reset.window === "5h" ? current.fiveHour : current.weekly),
+	);
+	const weekly = general.find((reset) => reset.window === "weekly");
+	return [
+		...(weekly ? [weekly] : general),
+		...resets.filter((reset) => !reset.general),
+	];
+}
+
+/** Check failures that last until the provider renews the account's login,
+ * which it does the next time the account is used. */
+const UNTIL_NEXT_USE: ReadonlySet<string> = new Set([
+	"claude_usage_login_expired",
+]);
+
+/** The check cannot read the account until the account is next used.
+ * `since` is when its usage was last read, by the check or another reader
+ * (null when never). Null while the check runs, and when a reading after
+ * the failed attempt shows the account was used since. */
+export interface UncheckedUsage {
+	since: number | null;
+}
+
+export function uncheckedUsage(
+	snapshot: AccountUsageCheck | undefined,
+	lastReadAt: number | null,
+): UncheckedUsage | null {
+	if (!snapshot?.error || !UNTIL_NEXT_USE.has(snapshot.error)) return null;
+	if (
+		lastReadAt != null &&
+		snapshot.attemptedAt != null &&
+		lastReadAt > snapshot.attemptedAt
+	)
+		return null;
+	return { since: lastReadAt };
+}
+
 export type AccountSnapshotFreshness = "fresh" | "stale" | "unavailable";
 
 export function accountSnapshotFreshness(

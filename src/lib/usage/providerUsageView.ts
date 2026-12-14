@@ -14,7 +14,11 @@ import {
 	applyClaudeSnapshot,
 	applyCodexSnapshot,
 	claudeCheckIsNewer,
+	claudeResetWindows,
 	claudeSeparateMeters,
+	shownResetWindows,
+	type UncheckedUsage,
+	uncheckedUsage,
 } from "@/lib/usage/accountUsageSnapshots";
 import {
 	claudeUsageForAccount,
@@ -22,8 +26,10 @@ import {
 	codexUsageForAccount,
 } from "@/lib/usage/usageAccounts";
 import {
+	resetWindowView,
 	separateLimitTipLines,
 	separateLimitView,
+	uncheckedUsageLabel,
 	usageDurationLabel,
 	usageResetLabel,
 } from "@/lib/usage/usageLabels";
@@ -44,13 +50,15 @@ import {
 
 /** One limit with its use bar. `kind` says whether it is the provider's
  * general budget or a separate one, such as one model's own; `reached` says
- * it is used up, the one state its bar shows in the danger colour. */
+ * it is used up, the one state its bar shows in the danger colour. A window
+ * that reset with no reading since has no share (`pct` and `value` null),
+ * only when it reset. */
 export interface UsageLimitRow {
 	id: string;
 	kind: "general" | "model";
 	label: string;
-	value: string;
-	pct: number;
+	value: string | null;
+	pct: number | null;
 	reached: boolean;
 	reset: string | null;
 }
@@ -95,7 +103,7 @@ function limitRow(
 ): UsageLimitRow {
 	return {
 		...row,
-		value: `${Math.round(row.pct)}%`,
+		value: row.pct == null ? null : `${Math.round(row.pct)}%`,
 		reached: limitReached(row.pct),
 	};
 }
@@ -160,6 +168,8 @@ interface ClaudeFacts {
 	snapshot: ClaudeUsageSnapshot | undefined;
 	/** The limits came from the account usage check, not the statusLine. */
 	fromCheck: boolean;
+	/** The check reads the account again only once it is next used. */
+	unchecked: UncheckedUsage | null;
 	usage: ProviderUsage;
 	usedTokens: number;
 	meter: CodexMeter;
@@ -192,6 +202,7 @@ function claudeFacts(
 			snapshot,
 			resolved.usage.usedPercentCapturedAt,
 		),
+		unchecked: uncheckedUsage(snapshot, usage.usedPercentCapturedAt),
 		usage,
 		usedTokens: claudeUsedTokens(usage),
 		meter,
@@ -249,6 +260,29 @@ function weekdayResetLabel(
 	return t("usage.reset.atWeekdayTime", { weekday, time });
 }
 
+/** The check's windows that reset since its last reading, beside the
+ * general rows still read currently: what each is and when it reset. */
+function claudeResetRows(
+	facts: ClaudeFacts,
+	nowSec: number,
+	language: Lang,
+): UsageLimitRow[] {
+	const { usage } = facts;
+	return shownResetWindows(claudeResetWindows(facts.snapshot, nowSec), {
+		fiveHour: usage.usedPercent != null,
+		weekly: usage.usedPercentWeekly != null,
+	}).map((reset) => {
+		const view = resetWindowView(reset, nowSec, language);
+		return limitRow({
+			id: `claude-reset-${reset.id}`,
+			kind: reset.general ? "general" : "model",
+			label: view.label,
+			pct: null,
+			reset: t("usage.reset.passedStandalone", { time: view.time }),
+		});
+	});
+}
+
 function claudeLimits(
 	facts: ClaudeFacts,
 	nowSec: number,
@@ -263,6 +297,7 @@ function claudeLimits(
 			weekdayResetLabel(usage.weeklyResetsAt, nowSec, language),
 		),
 		...separateLimitRows(facts.separateMeters, t("usage.limit.separateModel")),
+		...claudeResetRows(facts, nowSec, language),
 	];
 }
 
@@ -307,13 +342,17 @@ function claudeMetrics(
 
 /** Exactly one sentence says where the numbers came from, or why there are
  * none. With the collector installed, advice to install it would be wrong,
- * so that state has its own sentence. */
+ * so that state has its own sentence; a check that waits for the account's
+ * next use says since when the numbers stand. */
 function claudeSource(
 	facts: ClaudeFacts,
 	collector: ClaudeCollectorState | null,
 	nowSec: number,
+	language: Lang,
 ): string {
 	const { snapshot, meter } = facts;
+	if (facts.unchecked)
+		return uncheckedUsageLabel(facts.unchecked, nowSec, language);
 	if (facts.fromCheck && snapshot?.capturedAt) {
 		const ago = usageDurationLabel(fmtAgo(snapshot.capturedAt, nowSec)) ?? "—";
 		return snapshot.error
@@ -359,9 +398,9 @@ export function claudeUsageView({
 		limits,
 		metrics: claudeMetrics(facts, limitsShown, u24, working),
 		notices: presentNotices([
-			claudeSource(facts, collector, nowSec),
+			claudeSource(facts, collector, nowSec, language),
 			// The check failed and the limits shown are not its own.
-			facts.snapshot?.error && !facts.fromCheck
+			facts.snapshot?.error && !facts.fromCheck && !facts.unchecked
 				? t("usage.status.checkFailed")
 				: null,
 			limitsShown

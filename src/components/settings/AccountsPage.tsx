@@ -46,7 +46,7 @@ import { openProviderSignIn } from "@/lib/agents/providerSignIn";
 import { supportsAccounts } from "@/lib/agents/providers";
 import { useRegisteredAccountSync } from "@/lib/agents/registeredAccountSync";
 import { registryKeeps } from "@/lib/agents/registeredLoginAccounts";
-import { t } from "@/lib/i18n";
+import { currentLang, t } from "@/lib/i18n";
 import { createAccountDir } from "@/lib/ipc";
 import { showToast } from "@/lib/toast";
 import {
@@ -55,21 +55,24 @@ import {
 	supportsProviderAccountMeter,
 } from "@/lib/usage/accountUsageMeter";
 import {
-	separateLimitPhrases,
+	accountGeneralResetLine,
+	accountSeparateLines,
+	uncheckedUsageLabel,
 	usageDurationLabel,
 } from "@/lib/usage/usageLabels";
 import { cn } from "@/lib/utils";
 import { type AccountProfile, PROVIDERS, type Provider } from "@/types";
 
-/** One window of the summary: what it is and when it resets, then its use.
- *  It keeps its full width; the identity line beside it gives way instead. */
+/** One window of the summary: what it is and when it resets, then its use,
+ *  left blank once it reset with no reading since. It keeps its full width;
+ *  the identity line beside it gives way instead. */
 function AccountUsageLine({
 	label,
 	pct,
 	dataSlot,
 }: {
 	label: string;
-	pct: number;
+	pct: number | null;
 	dataSlot: string;
 }) {
 	return (
@@ -79,18 +82,21 @@ function AccountUsageLine({
 		>
 			<span className="text-meta text-muted-foreground">{label}</span>
 			<span className="font-mono text-xs text-foreground tabular-nums">
-				{Math.round(pct)}%
+				{pct != null && `${Math.round(pct)}%`}
 			</span>
 		</div>
 	);
 }
 
 /** The account's general limit, then each separate limit in use beside it
- * (a model's own weekly window), one line each. */
+ * (a model's own weekly window), one line each. A window that reset with no
+ * reading since says when it reset. */
 function AccountUsageSummary({
 	meter,
+	nowSec,
 }: {
 	meter: AccountUsageMeter | null | undefined;
+	nowSec: number;
 }) {
 	if (meter === undefined) {
 		return (
@@ -102,20 +108,15 @@ function AccountUsageSummary({
 			</span>
 		);
 	}
-	const separate = separateLimitPhrases(
-		meter?.separate ?? [],
-		t("usage.limit.separateModel"),
-	);
-	if (
-		(meter === null || meter.pct == null || meter.window == null) &&
-		separate.length === 0
-	) {
-		return (
-			<span className="shrink-0 text-right text-meta whitespace-nowrap text-muted-foreground">
-				{t("usage.status.noneObserved")}
-			</span>
-		);
-	}
+	const language = currentLang();
+	const separate = meter
+		? accountSeparateLines(
+				meter,
+				t("usage.limit.separateModel"),
+				nowSec,
+				language,
+			)
+		: [];
 	const general =
 		meter?.pct != null && meter.window != null
 			? (() => {
@@ -131,7 +132,14 @@ function AccountUsageSummary({
 						pct: meter.pct,
 					};
 				})()
-			: null;
+			: meter && accountGeneralResetLine(meter, nowSec, language);
+	if (!general && separate.length === 0) {
+		return (
+			<span className="shrink-0 text-right text-meta whitespace-nowrap text-muted-foreground">
+				{t("usage.status.noneObserved")}
+			</span>
+		);
+	}
 	return (
 		<div className="flex shrink-0 flex-col items-end gap-0.5">
 			{general && (
@@ -163,23 +171,37 @@ interface AccountLogin {
 	/** Shown when the login names no email or plan. */
 	fallback?: string;
 	usage: ReactNode;
+	/** Why the usage shown is not current. */
+	usageNote?: string;
 	onSignIn: () => void;
 }
 
 /** A row's identity line and trailing slot: who its login is signed in as
  *  and the login's usage, or, once the provider holds no login there,
- *  "Signed out" and a sign-in in place of the stale usage. The active login
- *  says what that costs, since new agents start on it. */
+ *  "Signed out" and a sign-in in place of the stale usage and its note. The
+ *  active login says what that costs, since new agents start on it. */
 function useAccountLoginParts(
-	{ provider, account, name, fallback, usage, onSignIn }: AccountLogin,
+	{
+		provider,
+		account,
+		name,
+		fallback,
+		usage,
+		usageNote,
+		onSignIn,
+	}: AccountLogin,
 	active: boolean,
-): { desc: ReactNode; trailing: ReactNode } {
+): { desc: ReactNode; trailing: ReactNode; usageNote?: string } {
 	const identity = useLoginIdentity(provider, account?.dir);
 	const detail =
 		[identity?.email, identity?.plan].filter(Boolean).join(" · ") || fallback;
 	if (identity?.status !== "unauthenticated")
 		// Hold the line while the identity loads, so the row does not grow.
-		return { desc: identity ? detail : "\u00a0", trailing: usage };
+		return {
+			desc: identity ? detail : "\u00a0",
+			trailing: usage,
+			usageNote,
+		};
 	return {
 		desc: active ? (
 			<span className="whitespace-normal font-medium text-status-warn">
@@ -210,6 +232,15 @@ function useAccountLoginParts(
 	};
 }
 
+/** A fact about the account under its description. */
+function AccountNote({ slot, text }: { slot: string; text: string }) {
+	return (
+		<p data-slot={slot} className="w-full text-meta text-muted-foreground">
+			{text}
+		</p>
+	);
+}
+
 /** The provider's default login while no managed account exists. */
 function AccountCard({
 	active,
@@ -218,7 +249,7 @@ function AccountCard({
 	active: boolean;
 	login: AccountLogin;
 }) {
-	const { desc, trailing } = useAccountLoginParts(login, active);
+	const { desc, trailing, usageNote } = useAccountLoginParts(login, active);
 	return (
 		<Card className="flex w-full flex-row items-center gap-3 rounded-[11px]">
 			<div className="flex min-w-0 flex-1 flex-col gap-1.5">
@@ -234,6 +265,9 @@ function AccountCard({
 				</div>
 				{desc && (
 					<div className="truncate text-xs text-muted-foreground">{desc}</div>
+				)}
+				{usageNote && (
+					<AccountNote slot="account-usage-note" text={usageNote} />
 				)}
 			</div>
 			{trailing}
@@ -259,7 +293,7 @@ function AccountRow({
 	/** 이름 변경 중이면 제목 자리에 대신 렌더된다 */
 	editor?: ReactNode;
 }) {
-	const { desc, trailing } = useAccountLoginParts(login, active);
+	const { desc, trailing, usageNote } = useAccountLoginParts(login, active);
 	return (
 		<div
 			onClick={onSelect}
@@ -300,14 +334,10 @@ function AccountRow({
 						{desc}
 					</div>
 				)}
-				{note && (
-					<p
-						data-slot="account-note"
-						className="w-full text-meta text-muted-foreground"
-					>
-						{note}
-					</p>
+				{usageNote && (
+					<AccountNote slot="account-usage-note" text={usageNote} />
 				)}
+				{note && <AccountNote slot="account-note" text={note} />}
 			</div>
 			{trailing}
 			{/* Every row keeps the menu's column, so the usage column lines up. */}
@@ -401,16 +431,21 @@ export function AccountsPage({
 	);
 	const nowSec = Date.now() / 1000;
 
-	const accountUsageSummary = (
+	const accountUsage = (
 		provider: Provider,
 		id: string | undefined,
 		dir: string | undefined,
-	): ReactNode => {
-		if (!supportsProviderAccountMeter(provider)) return null;
+	): Pick<AccountLogin, "usage" | "usageNote"> => {
+		if (!supportsProviderAccountMeter(provider)) return { usage: null };
 		const meter = u5
 			? providerAccountMeter(provider, u5, id, dir, nowSec)
 			: undefined;
-		return <AccountUsageSummary meter={meter} />;
+		return {
+			usage: <AccountUsageSummary meter={meter} nowSec={nowSec} />,
+			usageNote: meter?.unchecked
+				? uncheckedUsageLabel(meter.unchecked, nowSec, currentLang())
+				: undefined,
+		};
 	};
 
 	// The sign-in pane takes focus, so the page closes once it opens.
@@ -431,7 +466,7 @@ export function AccountsPage({
 		account,
 		name,
 		fallback,
-		usage: accountUsageSummary(provider, account?.id, account?.dir),
+		...accountUsage(provider, account?.id, account?.dir),
 		onSignIn: () => signIn(provider, name, account),
 	});
 

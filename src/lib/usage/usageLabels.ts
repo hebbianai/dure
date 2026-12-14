@@ -1,6 +1,12 @@
-import { t } from "@/lib/i18n";
+import { type Lang, t } from "@/lib/i18n";
 import type { CodexUsageSnapshot } from "@/lib/ipc";
-import { accountSnapshotFreshness } from "@/lib/usage/accountUsageSnapshots";
+import { momentLabelIn } from "@/lib/ui/clockMoment";
+import type { AccountUsageMeter } from "@/lib/usage/accountUsageMeter";
+import {
+	accountSnapshotFreshness,
+	type ResetWindow,
+	type UncheckedUsage,
+} from "@/lib/usage/accountUsageSnapshots";
 import {
 	type NamedLimitMeter,
 	separateLimitReading,
@@ -84,33 +90,51 @@ export interface SeparateLimitView {
 	resetLabel: string | null;
 }
 
+/** A separate limit under its period, when the provider names one. */
+function separateLimitLabel(
+	window: "5h" | "weekly" | null,
+	name: string,
+): string {
+	const period =
+		window === "weekly"
+			? t("usage.window.weekly")
+			: window === "5h"
+				? t("usage.window.fiveHour")
+				: null;
+	return period ? `${period} · ${name}` : name;
+}
+
 export function separateLimitView(
 	meter: NamedLimitMeter,
 	fallbackName: string,
 ): SeparateLimitView {
 	const reading = separateLimitReading(meter);
-	const period =
-		reading.window === "weekly"
-			? t("usage.window.weekly")
-			: reading.window === "5h"
-				? t("usage.window.fiveHour")
-				: null;
-	const name = reading.limitName ?? fallbackName;
 	return {
 		id: reading.limitId,
-		label: period ? `${period} · ${name}` : name,
+		label: separateLimitLabel(
+			reading.window,
+			reading.limitName ?? fallbackName,
+		),
 		pct: reading.pct,
 		resetLabel: reading.resetLabel,
 	};
 }
 
+/** One line of an account's usage: what a window is and when it resets or
+ * reset, and its share used, null once it reset with no reading since. */
+export interface AccountLimitLine {
+	id: string;
+	label: string;
+	pct: number | null;
+}
+
 /** Separate limits as one-line phrases for an account row: what each limit
  * is and when it resets (`Weekly · Fable 5.1 · resets in 1d 2h`), beside its
  * use. */
-export function separateLimitPhrases(
+function separateLimitPhrases(
 	meters: readonly NamedLimitMeter[],
 	fallbackName: string,
-): { id: string; label: string; pct: number }[] {
+): AccountLimitLine[] {
 	return meters.map((meter) => {
 		const view = separateLimitView(meter, fallbackName);
 		const reset = usageDurationLabel(view.resetLabel);
@@ -122,6 +146,86 @@ export function separateLimitPhrases(
 			pct: view.pct,
 		};
 	});
+}
+
+/** A window that reset since the account's last reading: what it is,
+ * under the words its limit row uses, and when it reset. It never carries a
+ * share used: another device may have used the account since. */
+export function resetWindowView(
+	reset: ResetWindow,
+	nowSec: number,
+	language: Lang,
+	fallbackName = t("usage.limit.separateModel"),
+): { label: string; time: string } {
+	return {
+		label: reset.general
+			? reset.window === "5h"
+				? t("usage.limit.fiveHour")
+				: t("usage.window.weeklyAllModels")
+			: separateLimitLabel(reset.window, reset.name ?? fallbackName),
+		time: momentLabelIn(language, reset.resetAt * 1000, nowSec * 1000),
+	};
+}
+
+/** A reset window as one phrase (`Weekly · Fable 5.1 · reset Sat 9:00 AM`). */
+function resetLine(
+	reset: ResetWindow,
+	nowSec: number,
+	language: Lang,
+	fallbackName?: string,
+): AccountLimitLine {
+	const { label, time } = resetWindowView(
+		reset,
+		nowSec,
+		language,
+		fallbackName,
+	);
+	return {
+		id: reset.id,
+		label: `${label} · ${t("usage.reset.passed", { time })}`,
+		pct: null,
+	};
+}
+
+/** An account meter's separate limits as row lines: those in use, then
+ * those that reset since the last reading. */
+export function accountSeparateLines(
+	meter: AccountUsageMeter,
+	fallbackName: string,
+	nowSec: number,
+	language: Lang,
+): AccountLimitLine[] {
+	return [
+		...separateLimitPhrases(meter.separate, fallbackName),
+		...meter.resetWindows
+			.filter((reset) => !reset.general)
+			.map((reset) => resetLine(reset, nowSec, language, fallbackName)),
+	];
+}
+
+/** The general window that reset since the account's last reading as a
+ * line; null while a current general reading is left. */
+export function accountGeneralResetLine(
+	meter: AccountUsageMeter,
+	nowSec: number,
+	language: Lang,
+): AccountLimitLine | null {
+	const reset = meter.resetWindows.find((window) => window.general);
+	return reset ? resetLine(reset, nowSec, language) : null;
+}
+
+/** Why an account's usage is not current: the check reads it again only
+ * once the account is next used. */
+export function uncheckedUsageLabel(
+	unchecked: UncheckedUsage,
+	nowSec: number,
+	language: Lang,
+): string {
+	return unchecked.since == null
+		? t("usage.account.notCheckedYet")
+		: t("usage.account.notCheckedSince", {
+				time: momentLabelIn(language, unchecked.since * 1000, nowSec * 1000),
+			});
 }
 
 /** Tooltip lines for separate limits: each window the provider reports,

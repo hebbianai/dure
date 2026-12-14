@@ -62,7 +62,14 @@ describe("account usage meters", () => {
 				"/accounts/claude-work",
 				nowSec,
 			),
-		).toEqual({ pct: 42, window: "weekly", resetLabel: "2h", separate: [] });
+		).toEqual({
+			pct: 42,
+			window: "weekly",
+			resetLabel: "2h",
+			separate: [],
+			resetWindows: [],
+			unchecked: null,
+		});
 		expect(
 			claudeAccountMeter([], [], "other", "/accounts/other", nowSec),
 		).toBeNull();
@@ -121,11 +128,19 @@ describe("account usage meters", () => {
 		weeklyPct: null,
 		weeklyResetLabel: null,
 	};
+	// Sonnet's window was in use when the check read it and has reset since.
+	const sonnetReset = {
+		id: "seven_day_sonnet",
+		general: false,
+		name: "Sonnet",
+		window: "weekly",
+		resetAt: nowSec - 1,
+	};
 
 	it("reads a Claude account's check by its ID with each model's own window in use", () => {
 		// The check is newer than the statusLine reading, so it gives the
-		// general windows. A model window at 0% or one that has reset since
-		// the capture is not listed.
+		// general windows. A model window at 0% is not listed; one that has
+		// reset since the capture says when, without a share.
 		const meter = claudeAccountMeter(
 			statusLine(nowSec - 600),
 			[claudeCheck("acc-b", nowSec), claudeCheck("acc-a", nowSec - 60)],
@@ -138,6 +153,8 @@ describe("account usage meters", () => {
 			window: "5h",
 			resetLabel: "1h",
 			separate: [fable, lantern],
+			resetWindows: [sonnetReset],
+			unchecked: null,
 		});
 		// An account the check has not read and no statusLine saw has none.
 		expect(
@@ -152,6 +169,8 @@ describe("account usage meters", () => {
 	});
 
 	it("takes a newer statusLine reading for Claude's general windows and keeps the check's model windows", () => {
+		// The statusLine read the account after the check's failed attempt,
+		// so it was used since and the check reads it again.
 		const meter = claudeAccountMeter(
 			statusLine(nowSec - 10),
 			[claudeCheck("acc-a", nowSec - 600, "claude_usage_login_expired")],
@@ -164,7 +183,72 @@ describe("account usage meters", () => {
 			window: "5h",
 			resetLabel: "30m",
 			separate: [fable, lantern],
+			resetWindows: [sonnetReset],
+			unchecked: null,
 		});
+	});
+
+	it("says when each window reset, never a share, once an expired login's reading has passed its resets", () => {
+		const reading = (capturedAt: number | null): ClaudeUsageSnapshot => ({
+			credentialId: "acc-a",
+			capturedAt,
+			attemptedAt: nowSec - 30,
+			error: "claude_usage_login_expired",
+			windows: [
+				window("five_hour", "fiveHour", 70, nowSec - 5 * 86_400),
+				window("seven_day", "weekly", 90, nowSec - 3_600),
+				window("seven_day_fable_5_1", "modelWeekly", 100, nowSec - 3_600, "Fable 5.1"),
+				window("seven_day_opus", "modelWeekly", 0, nowSec - 3_600, "Opus"),
+				window("weekly_all", "other", 12, nowSec - 3_600),
+			],
+		});
+		const meter = claudeAccountMeter(
+			undefined,
+			[reading(nowSec - 6 * 86_400)],
+			"acc-a",
+			"/accounts/claude-work",
+			nowSec,
+		);
+		// No current window is left: the row names the weekly reset over
+		// the 5-hour one, and each separate window that was in use.
+		expect(meter).toEqual({
+			pct: null,
+			window: null,
+			resetLabel: null,
+			separate: [],
+			resetWindows: [
+				{ id: "seven_day", general: true, name: null, window: "weekly", resetAt: nowSec - 3_600 },
+				{ id: "seven_day_fable_5_1", general: false, name: "Fable 5.1", window: "weekly", resetAt: nowSec - 3_600 },
+				{ id: "weekly_all", general: false, name: "weekly_all", window: null, resetAt: nowSec - 3_600 },
+			],
+			unchecked: { since: nowSec - 6 * 86_400 },
+		});
+		// A login that expired before the check ever read it.
+		expect(
+			claudeAccountMeter(undefined, [reading(null)], "acc-a", undefined, nowSec),
+		).toEqual({
+			pct: null,
+			window: null,
+			resetLabel: null,
+			separate: [],
+			resetWindows: [],
+			unchecked: { since: null },
+		});
+		// A current general window from the statusLine leaves no general
+		// reset line, and the note keeps the newer reading's time.
+		const fresher = claudeAccountMeter(
+			statusLine(nowSec - 60),
+			[reading(nowSec - 6 * 86_400)],
+			"acc-a",
+			"/accounts/claude-work",
+			nowSec,
+		);
+		expect(fresher?.pct).toBe(55);
+		expect(fresher?.resetWindows.map((reset) => reset.id)).toEqual([
+			"seven_day_fable_5_1",
+			"weekly_all",
+		]);
+		expect(fresher?.unchecked).toEqual({ since: nowSec - 60 });
 	});
 
 	it("keeps a failed Claude check's last reading when no statusLine reading is newer", () => {
@@ -212,6 +296,8 @@ describe("account usage meters", () => {
 			window: "weekly",
 			resetLabel: "3d",
 			separate: [],
+			resetWindows: [],
+			unchecked: null,
 		});
 		expect(codexAccountMeter([], snapshots, "acct-b", nowSec)).toBeNull();
 	});
