@@ -334,6 +334,19 @@ pub enum ControlPlaneError {
     Io(io::Error),
     Invalid(&'static str),
     Message(String),
+    /// The gateway was sent to a backend generation that no longer runs
+    /// there: another generation of that backend replaced it.
+    BackendReplaced,
+}
+
+impl ControlPlaneError {
+    /// The status a command that failed with this error exits with.
+    pub fn exit_status(&self) -> i32 {
+        match self {
+            Self::BackendReplaced => dure_app_protocol::BACKEND_GATEWAY_REPLACED_EXIT_STATUS_V1,
+            Self::Io(_) | Self::Invalid(_) | Self::Message(_) => 1,
+        }
+    }
 }
 
 impl std::fmt::Display for ControlPlaneError {
@@ -342,6 +355,9 @@ impl std::fmt::Display for ControlPlaneError {
             Self::Io(error) => error.fmt(formatter),
             Self::Invalid(message) => formatter.write_str(message),
             Self::Message(message) => formatter.write_str(message),
+            Self::BackendReplaced => {
+                formatter.write_str("gateway backend generation does not match")
+            }
         }
     }
 }
@@ -1666,11 +1682,14 @@ where
     let descriptor_path = backend_root.durable().join("control-plane.json");
     let descriptor = read_descriptor(&descriptor_path)?
         .ok_or(ControlPlaneError::Invalid("control plane is unavailable"))?;
-    if descriptor.socket_path != options.socket_path
-        || descriptor.generation != options.expected_generation
-    {
+    // Another generation running at this root replaced the one the caller
+    // pinned, so the caller can pin the new one. Its own status says so.
+    if descriptor.generation != options.expected_generation {
+        return Err(ControlPlaneError::BackendReplaced);
+    }
+    if descriptor.socket_path != options.socket_path {
         return Err(ControlPlaneError::Invalid(
-            "gateway backend generation does not match",
+            "gateway backend socket does not match",
         ));
     }
     assert_owner_socket(&options.socket_path)?;
@@ -1682,6 +1701,10 @@ where
     }
     let observed = read_descriptor(&descriptor_path)?
         .ok_or(ControlPlaneError::Invalid("control plane is unavailable"))?;
+    // Replaced while the gateway connected: the same answer as before it did.
+    if observed.generation != options.expected_generation {
+        return Err(ControlPlaneError::BackendReplaced);
+    }
     if observed != descriptor {
         return Err(ControlPlaneError::Invalid(
             "control-plane descriptor changed before gateway relay",
