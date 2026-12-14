@@ -5,6 +5,27 @@ use super::known_host::{KnownHost, OtherHostKey};
 use super::trusted::{HostKey, Untrusted, filed_at, is_revoked, trusted_keys};
 use crate::session::key_type_of;
 use std::collections::BTreeSet;
+use std::sync::OnceLock;
+
+/// What hears of a key a connection refused: where the Host's key is trusted,
+/// the key its server showed, and why it was refused.
+pub type RejectedKeyReport = fn(&KnownHost, &ShownKey, &RejectedKey);
+
+static REPORT: OnceLock<RejectedKeyReport> = OnceLock::new();
+
+/// Sets, once per process, what hears of each key a russh connection refuses.
+/// The desktop keeps them, so a fingerprint printed in that refusal never
+/// stands for one a person gave.
+pub fn report_rejected_keys_to(report: RejectedKeyReport) {
+    let _ = REPORT.set(report);
+}
+
+/// Tells what [`report_rejected_keys_to`] set, if anything.
+pub(crate) fn report_rejected(known_host: &KnownHost, shown: &ShownKey, case: &RejectedKey) {
+    if let Some(report) = REPORT.get() {
+        report(known_host, shown, case);
+    }
+}
 
 /// The key a server showed, as far as the client read it.
 #[derive(Clone, Debug, Default)]

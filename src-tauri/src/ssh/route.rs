@@ -221,6 +221,7 @@ impl Attached {
         // The pins may come from a lookup that known_hosts has changed since.
         let shown = HostKey::from_wire(key).map_or_else(ShownKey::default, ShownKey::from);
         let case = RejectedKey::of(&self.known_host, &shown, &self.asked);
+        super::accepted::remember_rejected(&self.known_host, &shown, &case);
         if let RejectedKey::Untrusted { known_host, why } = &case {
             return Err(known_hosts::refusal(known_host, false, why));
         }
@@ -263,6 +264,8 @@ pub(super) fn attach(
         None if opts.host_key_fingerprints.is_empty() => local.pins(&located)?,
         None => opts.host_key_fingerprints.clone(),
     };
+    // Pins carried in the request were trusted when they were read.
+    local.remember(&located.known_host.entry, Said::Trusted(&pins));
     let moved = located.same_machine.as_ref().and(alias);
     let moved = moved.map(|alias| located.destination.moved(alias, saved).to_string());
     let place = alias.map(|alias| located.destination.place(alias));

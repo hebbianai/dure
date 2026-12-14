@@ -591,7 +591,9 @@ async fn advice_for_rejected_key(
     let limit = deadline.saturating_duration_since(Instant::now()) / 2;
     let advice = tokio::task::spawn_blocking(move || {
         let (_, known_host) = openssh.locate(saved.host(), alias.as_deref(), limit).ok()?;
-        Some(RejectedKey::of(&known_host, &shown, &asked).advice())
+        let case = RejectedKey::of(&known_host, &shown, &asked);
+        crate::route::report_rejected(&known_host, &shown, &case);
+        Some(case.advice())
     });
     // The refusal itself must not wait for files that are slow to read.
     tokio::time::timeout(limit, advice).await.ok()?.ok()?

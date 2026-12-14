@@ -278,18 +278,15 @@ impl Local {
         };
         match keys.lock().and_then(|locked| self.take_given(&locked, check, &seen, question, given)) {
             Ok(answer) => answer,
-            Err(failure) => GivenKeyCheck {
-                check: KeyCheck::unchecked(
+            Err(failure) => {
+                // Where Dure keeps its files is not for an agent to act on.
+                eprintln!("[ssh] a key given for {} was not kept: {failure}", seen.name());
+                let unchecked = KeyCheck::unchecked(
                     format!("Dure could not keep the key of {}.", question.name()),
                     None,
-                ),
-                given: Given {
-                    fingerprint: given.to_string(),
-                    outcome: GivenOutcome::Refused,
-                    advice: format!("{failure}. Nothing was trusted."),
-                    at: None,
-                },
-            },
+                );
+                given_answer(unchecked, given, GivenOutcome::Refused, None, Some(seen.name()))
+            }
         }
     }
 
@@ -307,6 +304,7 @@ impl Local {
         let name = seen.name();
         let mut record = locked.record()?;
         let before = record.of(name);
+        let printed = record.printed(given);
         let shown = &seen.key.fingerprint;
         if let Some(said) = check.said() {
             locked.keep(&mut record, name, said)?;
@@ -315,7 +313,7 @@ impl Local {
             KeyCheck::Known { fingerprint, .. } if fingerprint == given => GivenOutcome::AlreadyTrusted,
             _ if shown != given => GivenOutcome::Mismatch,
             KeyCheck::Unknown { .. } if before.replaces() => GivenOutcome::Replaced,
-            KeyCheck::Unknown { .. } if before.shown.contains(given) => GivenOutcome::ShownBefore,
+            KeyCheck::Unknown { .. } if printed => GivenOutcome::ShownBefore,
             KeyCheck::Unknown { .. } => GivenOutcome::Accepted,
             _ => GivenOutcome::NotUnknown,
         };
@@ -351,16 +349,17 @@ impl Local {
                 return Ok(answer);
             }
         };
-        locked.add_line(&line)?;
-        locked.keep(&mut record, name, Said::Trusted(&[given.to_string()]))?;
-        // Read back as every connection reads it.
+        let before = locked.add_line(&line)?;
+        // Read back as every connection reads it, or taken out again.
         let read_back = trusted_on_file(&seen.located)
             .is_ok_and(|keys| keys.iter().any(|key| key.fingerprint == given));
         if !read_back {
+            locked.restore(&before)?;
             return Err(format!(
                 "the key for {name} was written to Dure's known_hosts but does not read back as trusted"
             ));
         }
+        locked.keep(&mut record, name, Said::Trusted(&[given.to_string()]))?;
         let known = KeyCheck::Known {
             fingerprint: seen.key.fingerprint.clone(),
             key_type: seen.key.key_type.clone(),
@@ -525,8 +524,9 @@ fn given_answer(
              taken."
         ),
         GivenOutcome::ShownBefore => format!(
-            "Dure printed that fingerprint for {name} before it was given, so it can't stand for \
-             one a person checked, and nothing was trusted. A person checks and accepts the key."
+            "Dure printed that fingerprint before it was given, so it can't stand for one a \
+             person checked, and nothing was trusted for {name}. A person checks and accepts the \
+             key."
         ),
         GivenOutcome::Replaced => format!(
             "Another key was trusted or reported for {name} before, so a new key there is never \
@@ -535,7 +535,7 @@ fn given_answer(
         ),
         GivenOutcome::NotUnknown => match &check {
             KeyCheck::Unchecked { .. } => {
-                "The server's key could not be read, so nothing was trusted.".to_string()
+                "The server's key could not be checked, so nothing was trusted.".to_string()
             }
             KeyCheck::Unknown { .. } => "A fingerprint stands only for the Host's own server, \
                  not for a jump host on the way, so nothing was trusted."

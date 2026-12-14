@@ -12,8 +12,9 @@
 //!
 //! A fingerprint given on the command line counts only for a first key: never
 //! where the name has a `trusted` or `changed` record, so a removed or replaced
-//! key is never followed by one an agent passes, and never one Dure printed
-//! before it was given.
+//! key is never followed by one an agent passes, and never one Dure printed,
+//! for any name, before it was given. Every connection keeps the keys it
+//! trusts and the ones it refused ([`remember_rejected`]), as does every check.
 //!
 //! One writer at a time, across processes: every change happens under the lock
 //! file, after reading both files again, and lands by a rename.
@@ -108,6 +109,17 @@ pub(super) enum Said<'a> {
 }
 
 impl Record {
+    /// Whether Dure printed `fingerprint` as not trusted, for any name. A full
+    /// record may have dropped it, so it answers yes.
+    pub(super) fn printed(&self, fingerprint: &str) -> bool {
+        self.full
+            || self.names.values().any(|record| {
+                record.full
+                    || record.shown.contains(fingerprint)
+                    || record.changed.contains(fingerprint)
+            })
+    }
+
     /// What is known of `name`. A full record answers as a full name.
     pub(super) fn of(&self, name: &str) -> NameRecord {
         let mut record = self.names.get(name).cloned().unwrap_or_default();
@@ -220,10 +232,15 @@ impl DureKeys {
 
 impl Locked<'_> {
     /// The record as it is on disk now. A record that can't be read is an
-    /// error, never an empty one: an empty one would take any fingerprint.
+    /// error, never an empty one: an empty one would take any fingerprint. One
+    /// gone while Dure's known_hosts is there answers as full for the same
+    /// reason.
     pub(super) fn record(&self) -> Result<Record, String> {
         let Some(bytes) = read_bounded(&self.keys.record_path())? else {
-            return Ok(Record::default());
+            return Ok(Record {
+                full: self.keys.known_hosts().exists(),
+                ..Record::default()
+            });
         };
         let record: Record = serde_json::from_slice(&bytes)
             .map_err(|error| format!("Dure's SSH key record can't be read: {error}"))?;
@@ -250,19 +267,47 @@ impl Locked<'_> {
         replace(&self.keys.dir, &self.keys.record_path(), &json)
     }
 
-    /// Adds `line` to Dure's known_hosts, after what the file holds now. A
-    /// line someone removed meanwhile stays removed.
-    pub(super) fn add_line(&self, line: &AcceptedLine) -> Result<(), String> {
+    /// Adds `line` to Dure's known_hosts, after what the file holds now, and
+    /// returns what it held. A line someone removed meanwhile stays removed.
+    pub(super) fn add_line(&self, line: &AcceptedLine) -> Result<Vec<u8>, String> {
         let path = self.keys.known_hosts();
-        let mut text = read_bounded(&path)?
-            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-            .unwrap_or_default();
-        if !text.is_empty() && !text.ends_with('\n') {
-            text.push('\n');
+        let before = read_bounded(&path)?.unwrap_or_default();
+        let mut bytes = before.clone();
+        if !bytes.is_empty() && !bytes.ends_with(b"\n") {
+            bytes.push(b'\n');
         }
-        text.push_str(&line.text);
-        text.push('\n');
-        replace(&self.keys.dir, &path, text.as_bytes())
+        bytes.extend_from_slice(line.text.as_bytes());
+        bytes.push(b'\n');
+        replace(&self.keys.dir, &path, &bytes)?;
+        Ok(before)
+    }
+
+    /// Puts back what Dure's known_hosts held before [`Self::add_line`].
+    pub(super) fn restore(&self, before: &[u8]) -> Result<(), String> {
+        replace(&self.keys.dir, &self.keys.known_hosts(), before)
+    }
+}
+
+/// Keeps a key a connection refused as a changed one for its name, unless it
+/// is on file there now: it differed from the keys that connection trusted.
+/// The record is the one beside the Dure file the connection read, so a lab
+/// or test home keeps its own.
+pub(crate) fn remember_rejected(
+    known_host: &hmux_ssh_transport::KnownHost,
+    shown: &hmux_ssh_transport::ShownKey,
+    case: &hmux_ssh_transport::RejectedKey,
+) {
+    let (Some(file), Some(fingerprint)) = (&known_host.accepted_in_dure, &shown.fingerprint) else {
+        return;
+    };
+    if matches!(case, hmux_ssh_transport::RejectedKey::OnFile { .. }) {
+        return;
+    }
+    let Some(dir) = file.parent() else {
+        return;
+    };
+    if let Err(failure) = DureKeys::at(dir).remember(&known_host.entry, Said::Changed(fingerprint)) {
+        eprintln!("[ssh] Dure's SSH key record was not updated: {failure}");
     }
 }
 
@@ -589,6 +634,68 @@ mod tests {
     }
 
     #[test]
+    fn a_fingerprint_printed_for_any_name_counts_as_printed() {
+        let mut record = Record::default();
+        record.keep("db.example", Said::Shown("SHA256:a"));
+        record.keep("db.example", Said::Changed("SHA256:b"));
+        assert!(record.printed("SHA256:a") && record.printed("SHA256:b"));
+        assert!(!record.printed("SHA256:c"));
+        // Under another name of the same server, too.
+        assert!(!record.of("10.0.0.5").shown.contains("SHA256:a"));
+        assert!(record.printed("SHA256:a"));
+    }
+
+    #[test]
+    fn a_record_gone_beside_dures_known_hosts_answers_as_full() {
+        let dir = tempfile::tempdir().unwrap();
+        let keys = DureKeys::at(dir.path().join("ssh"));
+        assert!(!keys.lock().unwrap().record().unwrap().of("db").replaces());
+        let (blob, fingerprint) = key(b"server");
+        let line =
+            AcceptedLine::new("db", "ssh-ed25519", &blob, &fingerprint, Via::Fingerprint, "t", None)
+                .unwrap();
+        keys.lock().unwrap().add_line(&line).unwrap();
+        let record = keys.lock().unwrap().record().unwrap();
+        assert!(record.of("other").replaces() && record.printed("SHA256:anything"));
+    }
+
+    #[test]
+    fn two_writers_at_once_keep_every_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let keys = DureKeys::at(dir.path().join("ssh"));
+        let writers = (0..8)
+            .map(|index| {
+                let keys = keys.clone();
+                std::thread::spawn(move || {
+                    let (blob, fingerprint) = key(format!("server-{index}").as_bytes());
+                    let line = AcceptedLine::new(
+                        &format!("db{index}"),
+                        "ssh-ed25519",
+                        &blob,
+                        &fingerprint,
+                        Via::Fingerprint,
+                        "t",
+                        None,
+                    )
+                    .unwrap();
+                    keys.lock().unwrap().add_line(&line).unwrap();
+                    keys.remember(&format!("db{index}"), Said::Trusted(&[fingerprint])).unwrap();
+                })
+            })
+            .collect::<Vec<_>>();
+        for writer in writers {
+            writer.join().unwrap();
+        }
+        let text = std::fs::read_to_string(keys.known_hosts()).unwrap();
+        let record = keys.lock().unwrap().record().unwrap();
+        for index in 0..8 {
+            assert!(text.contains(&format!("db{index} ssh-ed25519 ")), "{text}");
+            assert!(record.of(&format!("db{index}")).replaces());
+        }
+        assert_eq!(text.lines().count(), 8);
+    }
+
+    #[test]
     fn a_line_is_added_after_what_the_file_holds_now() {
         let dir = tempfile::tempdir().unwrap();
         let keys = DureKeys::at(dir.path().join("ssh"));
@@ -601,9 +708,14 @@ mod tests {
         keys.lock().unwrap().add_line(&line(&first, &first_fingerprint)).unwrap();
         // Removed by hand meanwhile, as `ssh-keygen -R` would.
         std::fs::write(keys.known_hosts(), "").unwrap();
-        keys.lock().unwrap().add_line(&line(&second, &second_fingerprint)).unwrap();
+        let locked = keys.lock().unwrap();
+        let before = locked.add_line(&line(&second, &second_fingerprint)).unwrap();
         let text = std::fs::read_to_string(keys.known_hosts()).unwrap();
         assert!(!text.contains(&first) && text.contains(&second), "{text}");
+        // A line that does not read back is taken out again.
+        locked.restore(&before).unwrap();
+        assert_eq!(std::fs::read_to_string(keys.known_hosts()).unwrap(), "");
+        drop(locked);
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;

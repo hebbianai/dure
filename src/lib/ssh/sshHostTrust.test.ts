@@ -53,7 +53,6 @@ describe("questions about a Host's key", () => {
 				auth: "password",
 				sshConfigAlias: "vm",
 				knownHostsName: "vm-trust",
-				hostId: "host-vm1",
 			});
 		}
 		expect(backend.supports).toHaveBeenCalledWith("ssh.host-trust-v1");

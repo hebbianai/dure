@@ -1633,3 +1633,67 @@ fn a_name_with_a_comma_is_never_written() {
     assert_eq!(refused["given"]["outcome"], "refused", "{refused}");
     assert!(!lab.dure_known_hosts().exists());
 }
+
+/// A key accepted in Dure under `[host]:port` comes before a key filed without
+/// the port, which is the port 22 server's, as one accepted with `ssh` would.
+/// A revocation filed without the port holds for it all the same.
+#[test]
+fn a_key_accepted_on_its_own_port_comes_before_one_filed_without_it() {
+    let lab = Lab::start();
+    let opts = lab.direct();
+    lab.trust(&[("127.0.0.1", "other_key")]);
+
+    let accepted = given(&lab, &opts, &lab.pin("host_key"));
+    assert_eq!(accepted["given"]["outcome"], "accepted", "{accepted}");
+    assert_eq!(lab.run(&opts).unwrap(), "routed");
+
+    lab.trust(&[("127.0.0.1", "other_key"), ("@revoked 127.0.0.1", "host_key")]);
+    let revoked = serde_json::to_value(lab.local().check_key(&question(&opts))).unwrap();
+    assert_eq!((&revoked["state"], &revoked["reason"]), (&json!("changed"), &json!("revoked")), "{revoked}");
+}
+
+/// A fingerprint Dure printed under one name is refused under another name of
+/// the same server.
+#[test]
+fn a_fingerprint_printed_for_one_name_is_not_taken_for_another() {
+    let lab = Lab::start();
+    let printed = serde_json::to_value(lab.local().check_key(&question(&lab.direct()))).unwrap();
+    assert_eq!(printed["fingerprint"], lab.pin("host_key"), "{printed}");
+    let other_name = lab.options("localhost", lab.port, &current_username(), None);
+    let refused = given(&lab, &other_name, &lab.pin("host_key"));
+    assert_eq!(refused["given"]["outcome"], "shownBefore", "{refused}");
+    assert!(!lab.dure_known_hosts().exists());
+}
+
+/// A key a connection refused is kept as changed for the name, by libssh2 and
+/// by remote Hmux, also where the connection carried its pins in the request:
+/// the fingerprint its refusal printed never stands for one a person gave.
+#[test]
+fn a_key_a_connection_refused_is_never_taken_from_a_fingerprint() {
+    hmux_ssh_transport::report_rejected_keys_to(super::accepted::remember_rejected);
+    let changed_for = |lab: &Lab, name: &str| {
+        lab.dure_keys().lock().unwrap().record().unwrap().of(name).changed
+    };
+    for client in ["libssh2", "russh"] {
+        let lab = Lab::start();
+        let name = format!("[127.0.0.1]:{}", lab.port);
+        lab.trust(&[(&name, "other_key")]);
+        let pins = vec![lab.pin("other_key")];
+        let opts = SshOptions {
+            host_key_fingerprints: pins.clone(),
+            ..lab.direct()
+        };
+        let refused = match client {
+            "libssh2" => lab.run(&opts).unwrap_err(),
+            _ => lab.run_russh(&opts, pins).unwrap_err(),
+        };
+        assert!(refused.contains(&lab.pin("host_key")), "{client}: {refused}");
+        assert!(changed_for(&lab, &name).contains(&lab.pin("host_key")), "{client}");
+
+        let removed = Command::new("ssh-keygen").args(["-R", &name, "-f"]).arg(lab.known_hosts()).output().unwrap();
+        assert!(removed.status.success(), "{removed:?}");
+        let taken = given(&lab, &lab.direct(), &lab.pin("host_key"));
+        assert_eq!(taken["given"]["outcome"], "replaced", "{client}: {taken}");
+        assert!(!lab.dure_known_hosts().exists(), "{client}");
+    }
+}

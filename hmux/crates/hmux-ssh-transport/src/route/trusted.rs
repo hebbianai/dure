@@ -159,6 +159,13 @@ impl Untrusted {
 fn accepted_keys(known_host: &KnownHost) -> Result<BTreeSet<HostKey>, Untrusted> {
     let mut entries = Entries::of(&known_host.entry, known_host)?;
     if entries.keys.is_empty() {
+        // Filed under this exact name, a key accepted in Dure comes before the
+        // keys filed without the port, as one accepted with `ssh` would.
+        let accepted = accepted_in_dure(known_host, &entries.revoked)?;
+        if !accepted.is_empty() {
+            remember_types(&accepted);
+            return Ok(accepted);
+        }
         // Filed before its port was, or for every port of the machine.
         if let Some(bare) = &known_host.entry_without_port {
             let without_port = Entries::of(bare, known_host)?;
@@ -193,7 +200,8 @@ fn accepted_keys(known_host: &KnownHost) -> Result<BTreeSet<HostKey>, Untrusted>
 }
 
 /// The keys a person accepted in Dure for `known_host`, filed under its exact
-/// name, less those its files or its list of revoked keys revoke.
+/// name, less those revoked: in `revoked`, in Dure's file, under the name
+/// without its port, or in its list of revoked keys.
 fn accepted_in_dure(
     known_host: &KnownHost,
     revoked: &BTreeSet<HostKey>,
@@ -206,6 +214,13 @@ fn accepted_in_dure(
         revoked: revoked_there,
         ..
     } = Entries::in_files(&known_host.entry, [file])?;
+    if keys.is_empty() {
+        return Ok(keys);
+    }
+    if let Some(bare) = &known_host.entry_without_port {
+        let without_port = Entries::of(bare, known_host)?;
+        keys.retain(|key| !without_port.revoked.contains(key));
+    }
     if let Some(list) = &known_host.revoked_keys {
         let listed = listed_as_revoked(&keys, list).map_err(Untrusted::Unreadable)?;
         keys.retain(|key| !listed.contains(key));

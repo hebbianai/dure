@@ -21,7 +21,6 @@ function keyQuestion(host: SshHostConfig): SshHostKeyQuestion {
 		user: host.user,
 		auth: host.auth,
 		...sshConfigRoute(host),
-		hostId: host.id,
 	};
 }
 
@@ -59,7 +58,11 @@ export async function sshHostKeyCheckOf(
 				{ code: "ssh_host_fingerprint_unsupported" },
 			);
 		}
-		return await sshHostKeyGiven(keyQuestion(host), fingerprint);
+		// The Host's ID is written beside a key it accepts.
+		return await sshHostKeyGiven(
+			{ ...keyQuestion(host), hostId: host.id },
+			fingerprint,
+		);
 	} catch (error) {
 		if (
 			error &&
