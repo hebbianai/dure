@@ -64,4 +64,3 @@ function transportErrorMessage(code, details) {
   if (validTransportToken(details?.capability)) return `${message} (${details.capability})`;
   return typeof details?.context === "string" ? `${message}: ${details.context}` : message;
 }
-
