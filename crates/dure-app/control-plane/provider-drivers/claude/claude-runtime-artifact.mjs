@@ -1,7 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
-import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
+
+import { spawnSync } from "./program-launch.mjs";
 
 const ARTIFACT_SCHEMA = "dure-claude-runtime-artifact/v1";
 const EXECUTABLE_FILE = "claude";

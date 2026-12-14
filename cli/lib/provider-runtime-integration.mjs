@@ -1,5 +1,5 @@
-import { spawnSync } from "node:child_process";
 import { validIntegrationFile } from "./backend-transport.mjs";
+import { spawnSync } from "./program-launch.mjs";
 
 // Native terminal launches of Claude and Codex read the Dure-managed
 // integration document. A Dure app publishes it; on a host where none did,
