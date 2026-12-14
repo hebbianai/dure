@@ -200,6 +200,9 @@ const APP_FEATURES: &[&str] = &[
     "ssh.host-given-key-v1",
     // Keys accepted in Dure are listed, and taken back with their Host (#1787).
     "ssh.host-accepted-keys-v1",
+    // A registered Host's unknown key waits for a person on a card, who
+    // accepts or declines it (#1787).
+    "ssh.host-key-asks-v1",
     "git.remote-checkout-helper-v1",
     "git.existing-worktree-v1",
 ];
@@ -1808,6 +1811,7 @@ mod tests {
         assert!(caps.features.contains(&"ssh.host-trust-v1"));
         assert!(caps.features.contains(&"ssh.host-given-key-v1"));
         assert!(caps.features.contains(&"ssh.host-accepted-keys-v1"));
+        assert!(caps.features.contains(&"ssh.host-key-asks-v1"));
     }
 
     #[test]
@@ -2345,6 +2349,10 @@ pub fn run() {
             ssh::accepted::listing::ssh_dure_accepted_keys,
             ssh::accepted::listing::ssh_host_key_withdraw,
             ssh::accepted::listing::ssh_host_keys_forget,
+            ssh::accepted::listing::ssh_host_registered,
+            ssh::accepted::asks::ssh_host_key_asks,
+            ssh::accepted::asks::ssh_host_key_ask_again,
+            ssh::trust::ssh_host_key_answer,
             git_status,
             git_availability::git_availability,
             git_repository::local_repository_status,
