@@ -1,7 +1,7 @@
-//! The app's one periodic account usage check.
+//! The app's periodic account usage check.
 //!
 //! Session logs change only after an account is used. This owner reads every
-//! registered account's current limits on one schedule, through that
+//! registered account's current limits on a schedule, through that
 //! provider's own usage reader and without opening a pane or a turn, so
 //! inactive accounts stay current too: Codex through App Server
 //! (`codex_usage_collector`), Claude through the account usage request Claude
@@ -13,6 +13,13 @@
 //! lands on the new login. A check that fails until the provider renews the
 //! login asks the provider's own program to renew it, at most once every
 //! few hours per account, and reads the account again.
+//!
+//! Each provider checks its accounts on its own schedule. Rounds back off
+//! while no provider reads any account, so a broken setup is not retried
+//! every interval. A round that read nothing because its service could not
+//! be reached runs again in a minute instead, for about an hour, so readings
+//! recover soon after the network comes back; and a provider that reads
+//! again wakes the others still failing.
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -34,6 +41,14 @@ use crate::usage_recent_runtime::UsageRefreshProvider;
 const CACHE_SCHEMA_VERSION: u32 = 1;
 const POLL_INTERVAL: Duration = Duration::from_secs(15 * 60);
 const MAX_POLL_JITTER: Duration = Duration::from_secs(60);
+/// A round that could not reach the service runs again this soon, without
+/// growing the backoff.
+const UNREACHABLE_RETRY: Duration = Duration::from_secs(60);
+const MAX_RETRY_JITTER: Duration = Duration::from_secs(15);
+/// Unreachable rounds in a row that retry soon, about an hour of them. A
+/// longer outage, or a service Dure is never let through to, waits the poll
+/// interval instead.
+const UNREACHABLE_RETRIES: u32 = 60;
 const INACTIVE_PROBE_STAGGER: Duration = Duration::from_secs(2);
 /// One read, and one more when the login changed under the first.
 const READS_PER_CHECK: usize = 2;
@@ -46,7 +61,7 @@ const MAX_PROFILES: usize = 64;
 const DEFAULT_CREDENTIAL_KEY: &str = "default";
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
-/// One provider's usage reader, run by the shared schedule.
+/// One provider's usage reader, run by that provider's schedule.
 pub(crate) trait AccountUsageReader: Send + Sync + 'static {
     /// The provider ID the account catalog names it by.
     const PROVIDER: &'static str;
@@ -56,6 +71,9 @@ pub(crate) trait AccountUsageReader: Send + Sync + 'static {
     const HOME_UNAVAILABLE: &'static str;
     /// The account's registered profile directory did not validate.
     const CREDENTIAL_UNAVAILABLE: &'static str;
+    /// The failure codes that mean the provider's service could not be
+    /// reached, as when the network is down. They clear when it comes back.
+    const UNREACHABLE: &'static [&'static str] = &[];
     /// What one successful check observes.
     type Reading: Clone
         + Debug
@@ -179,10 +197,96 @@ struct SnapshotCache<T> {
     snapshots: Vec<AccountUsageSnapshot<T>>,
 }
 
+/// What one round over a provider's accounts found, which sets when its
+/// next one runs.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Round {
+    /// Some account was read, or the catalog lists none.
+    Read,
+    /// No account was read, and some check could not reach the provider's
+    /// service.
+    Unreachable,
+    /// No account was read for other reasons.
+    Failed,
+}
+
+impl Round {
+    /// The round from each account's check: the result it recorded, or
+    /// `None` when it recorded none.
+    fn of<R: AccountUsageReader>(checks: &[Option<Result<(), &'static str>>]) -> Self {
+        if checks.contains(&Some(Ok(()))) {
+            Self::Read
+        } else if checks
+            .iter()
+            .any(|check| matches!(check, Some(Err(code)) if R::UNREACHABLE.contains(code)))
+        {
+            Self::Unreachable
+        } else {
+            Self::Failed
+        }
+    }
+}
+
+/// When a provider's next round runs.
+#[derive(Default)]
+struct Schedule {
+    /// Rounds in a row in which no provider read an account, not counting
+    /// this provider's rounds that could not reach its service.
+    failure_streak: u32,
+    /// This provider's rounds in a row that could not reach its service.
+    unreachable_streak: u32,
+}
+
+impl Schedule {
+    /// The wait after `round`. `some_provider_reads` is whether any
+    /// provider's latest round, this one included, read an account. A round
+    /// that could not reach the service runs again in a minute, up to
+    /// `UNREACHABLE_RETRIES` in a row and then on the poll interval, and
+    /// leaves the backoff where it was. Otherwise the wait doubles twice, up
+    /// to an hour, while no provider reads.
+    fn after(&mut self, round: Round, some_provider_reads: bool, now: u64) -> Duration {
+        if round == Round::Unreachable {
+            self.unreachable_streak = self.unreachable_streak.saturating_add(1);
+            if self.unreachable_streak <= UNREACHABLE_RETRIES {
+                return UNREACHABLE_RETRY + jitter(now, MAX_RETRY_JITTER);
+            }
+            return POLL_INTERVAL + jitter(now, MAX_POLL_JITTER);
+        }
+        self.unreachable_streak = 0;
+        if some_provider_reads {
+            self.failure_streak = 0;
+        } else {
+            self.failure_streak = self.failure_streak.saturating_add(1);
+        }
+        POLL_INTERVAL * (1_u32 << self.failure_streak.min(2)) + jitter(now, MAX_POLL_JITTER)
+    }
+}
+
+/// What one provider's schedule shares with the others'.
+#[derive(Default)]
+struct ScheduleSignals {
+    /// Wakes the schedule early: for a changed catalog, or when another
+    /// provider reads again while this one is failing.
+    wake: tokio::sync::Notify,
+    /// The latest round read no account.
+    failing: AtomicBool,
+}
+
+impl ScheduleSignals {
+    fn failing(&self) -> bool {
+        self.failing.load(Ordering::Relaxed)
+    }
+}
+
 /// One provider's accounts and readings inside the shared owner.
 pub(crate) struct ProviderAccounts<R: AccountUsageReader> {
     inner: Mutex<AccountsInner<R::Reading>>,
-    refresh: AsyncMutex<bool>,
+    refresh: AsyncMutex<Round>,
+    signals: ScheduleSignals,
+    /// The service could not be reached at the latest check that found out:
+    /// a reading clears it, a check that could not reach the service sets
+    /// it, and other failures leave it as it was.
+    unreachable: AtomicBool,
     cache_path: Option<PathBuf>,
 }
 
@@ -190,7 +294,9 @@ impl<R: AccountUsageReader> Default for ProviderAccounts<R> {
     fn default() -> Self {
         Self {
             inner: Mutex::new(AccountsInner::default()),
-            refresh: AsyncMutex::new(false),
+            refresh: AsyncMutex::new(Round::Failed),
+            signals: ScheduleSignals::default(),
+            unreachable: AtomicBool::new(false),
             cache_path: None,
         }
     }
@@ -265,16 +371,45 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
 
     /// Check every account now. A refresh requested while one is running
     /// shares that collection's result instead of starting another.
-    pub(crate) async fn refresh(&self) -> bool {
+    pub(crate) async fn refresh(&self) -> Round {
         let mut result = match self.refresh.try_lock() {
             Ok(guard) => guard,
             Err(_) => return *self.refresh.lock().await,
         };
         *result = self.collect().await;
+        self.signals
+            .failing
+            .store(*result != Round::Read, Ordering::Relaxed);
         *result
     }
 
-    async fn collect(&self) -> bool {
+    /// Check every account now and then on the schedule, for as long as the
+    /// app runs. `providers` holds every provider's signals, this one's
+    /// included.
+    async fn run(&self, providers: &[&ScheduleSignals]) {
+        let mut schedule = Schedule::default();
+        let mut read = true;
+        loop {
+            let round = self.refresh().await;
+            // Reading again after a round that read nothing means what
+            // stopped it, most often the network, is back: providers still
+            // failing check now instead of at the end of their backoff.
+            if round == Round::Read && !read {
+                for provider in providers.iter().filter(|provider| provider.failing()) {
+                    provider.wake.notify_one();
+                }
+            }
+            read = round == Round::Read;
+            let some_provider_reads = providers.iter().any(|provider| !provider.failing());
+            let delay = schedule.after(round, some_provider_reads, now_secs());
+            tokio::select! {
+                _ = tokio::time::sleep(delay) => {}
+                _ = self.signals.wake.notified() => {}
+            }
+        }
+    }
+
+    async fn collect(&self) -> Round {
         let accounts: Vec<_> = self
             .inner
             .lock()
@@ -284,42 +419,43 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
             .cloned()
             .collect();
         if accounts.is_empty() {
-            return true;
+            return Round::Read;
         }
         let home = match std::env::var("HOME") {
             Ok(home) => PathBuf::from(home),
-            Err(_) => {
-                self.record_all_failures(&accounts, R::HOME_UNAVAILABLE);
-                return false;
-            }
+            Err(_) => return self.record_all_failures(&accounts, R::HOME_UNAVAILABLE),
         };
         let context = match R::prepare(&home).await {
             Ok(context) => context,
-            Err(code) => {
-                self.record_all_failures(&accounts, code);
-                return false;
-            }
+            Err(code) => return self.record_all_failures(&accounts, code),
         };
-        let mut any_success = false;
+        let mut checks = Vec::with_capacity(accounts.len());
         for (index, account) in accounts.iter().enumerate() {
             if index > 0 {
                 tokio::time::sleep(INACTIVE_PROBE_STAGGER).await;
             }
-            any_success |= self.check(&context, &home, account).await;
+            checks.push(self.check(&context, &home, account).await);
         }
-        any_success
+        Round::of::<R>(&checks)
     }
 
     /// Read one account and record the result. A failure that lasts until
     /// the provider renews the login asks the provider to renew it, when no
     /// renewal was asked for within `RENEWAL_INTERVAL` and no program uses
-    /// the login now (otherwise a later pass tries again), and reads again;
-    /// the renewal and how it went are kept with the account's snapshot.
-    /// Returns whether a reading was recorded.
-    async fn check(&self, context: &R::Context, home: &Path, account: &UsageAccount) -> bool {
+    /// the login now, and the service was reachable at the latest check that
+    /// found out (otherwise a later pass tries again: offline, a renewal could
+    /// not renew and would use up its interval), and reads again; the
+    /// renewal and how it went are kept with the account's snapshot.
+    /// Returns the latest result recorded, without its reading.
+    async fn check(
+        &self,
+        context: &R::Context,
+        home: &Path,
+        account: &UsageAccount,
+    ) -> Option<Result<(), &'static str>> {
         let Some(directory) = account.directory.as_deref() else {
             self.record_result(account, now_secs(), Err(R::CREDENTIAL_UNAVAILABLE));
-            return false;
+            return Some(Err(R::CREDENTIAL_UNAVAILABLE));
         };
         let read = self
             .read_and_record(context, home, account, directory)
@@ -327,9 +463,10 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
         let renewable = matches!(read, Some(Err(code)) if R::RENEWABLE == Some(code));
         if !renewable
             || !self.renewal_due(account)
+            || self.unreachable.load(Ordering::Relaxed)
             || R::login_in_use(home, account, directory).await
         {
-            return matches!(read, Some(Ok(())));
+            return read;
         }
         let requested_at = now_secs();
         let renewal = match R::prepare_renewal(home, account, directory).await {
@@ -340,13 +477,13 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
                     error: Some(error),
                 };
                 self.record_renewal(account, renewal_outcome::<R>(requested_at, failed, read));
-                return false;
+                return read;
             }
         };
         // Preparing can take seconds (a login shell starts): a program that
         // started on the login meanwhile would race the renewal.
         if R::login_in_use(home, account, directory).await {
-            return false;
+            return read;
         }
         let started = LoginRenewal {
             requested_at,
@@ -355,14 +492,14 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
             error: None,
         };
         if !self.record_renewal(account, started) {
-            return false;
+            return read;
         }
         let run = R::renew(context, renewal, directory).await;
         let read = self
             .read_and_record(context, home, account, directory)
             .await;
         self.record_renewal(account, renewal_outcome::<R>(requested_at, run, read));
-        matches!(read, Some(Ok(())))
+        read
     }
 
     /// Read one account and record the result while the account still holds
@@ -384,6 +521,13 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
             let result = R::read(context, home, account, directory).await;
             if R::login(account, directory).await == login {
                 let outcome = result.as_ref().map(|_| ()).map_err(|code| *code);
+                match outcome {
+                    Ok(()) => self.unreachable.store(false, Ordering::Relaxed),
+                    Err(code) if R::UNREACHABLE.contains(&code) => {
+                        self.unreachable.store(true, Ordering::Relaxed)
+                    }
+                    Err(_) => {}
+                }
                 self.record_result(account, attempted_at, result);
                 return Some(outcome);
             }
@@ -426,11 +570,12 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
         true
     }
 
-    fn record_all_failures(&self, accounts: &[UsageAccount], code: &'static str) {
+    fn record_all_failures(&self, accounts: &[UsageAccount], code: &'static str) -> Round {
         let attempted_at = now_secs();
         for account in accounts {
             self.record_result(account, attempted_at, Err(code));
         }
+        Round::of::<R>(&[Some(Err(code))])
     }
 
     fn record_result(
@@ -561,21 +706,16 @@ pub(crate) fn apply_check<T>(
     }
 }
 
+#[derive(Default)]
 struct CollectorShared {
     codex: ProviderAccounts<CodexUsage>,
     claude: ProviderAccounts<ClaudeUsage>,
-    wake: tokio::sync::Notify,
     started: AtomicBool,
 }
 
-impl Default for CollectorShared {
-    fn default() -> Self {
-        Self {
-            codex: ProviderAccounts::default(),
-            claude: ProviderAccounts::default(),
-            wake: tokio::sync::Notify::new(),
-            started: AtomicBool::new(false),
-        }
+impl CollectorShared {
+    fn signals(&self) -> [&ScheduleSignals; 2] {
+        [&self.codex.signals, &self.claude.signals]
     }
 }
 
@@ -587,7 +727,7 @@ pub struct AccountUsageCollector {
 impl AccountUsageCollector {
     /// Check one provider's accounts now, for a manual refresh. It joins a
     /// collection already running for that provider.
-    pub(crate) async fn refresh(&self, provider: UsageRefreshProvider) -> bool {
+    pub(crate) async fn refresh(&self, provider: UsageRefreshProvider) -> Round {
         match provider {
             UsageRefreshProvider::Codex => self.shared.codex.refresh().await,
             UsageRefreshProvider::Claude => self.shared.claude.refresh().await,
@@ -620,9 +760,14 @@ impl AccountUsageCollector {
         let claude = validate_accounts::<ClaudeUsage>(&home, &of(ClaudeUsage::PROVIDER))?;
         let (codex_changed, codex_persisted) = self.shared.codex.sync(codex);
         let (claude_changed, claude_persisted) = self.shared.claude.sync(claude);
-        let started = self.start();
-        if (codex_changed || claude_changed) && !started {
-            self.shared.wake.notify_one();
+        // A schedule that just started checks its catalog first anyway.
+        if !self.start() {
+            if codex_changed {
+                self.shared.codex.signals.wake.notify_one();
+            }
+            if claude_changed {
+                self.shared.claude.signals.wake.notify_one();
+            }
         }
         codex_persisted.and(claude_persisted)
     }
@@ -636,24 +781,10 @@ impl AccountUsageCollector {
         {
             return false;
         }
-        let collector = self.clone();
-        tauri::async_runtime::spawn(async move {
-            let mut failure_streak = 0_u32;
-            loop {
-                // Backs off only while no provider reads any account.
-                let codex = collector.shared.codex.refresh().await;
-                let claude = collector.shared.claude.refresh().await;
-                if codex || claude {
-                    failure_streak = 0;
-                } else {
-                    failure_streak = failure_streak.saturating_add(1);
-                }
-                tokio::select! {
-                    _ = tokio::time::sleep(poll_delay(now_secs(), failure_streak)) => {}
-                    _ = collector.shared.wake.notified() => {}
-                }
-            }
-        });
+        let shared = self.shared.clone();
+        tauri::async_runtime::spawn(async move { shared.codex.run(&shared.signals()).await });
+        let shared = self.shared.clone();
+        tauri::async_runtime::spawn(async move { shared.claude.run(&shared.signals()).await });
         true
     }
 }
@@ -679,9 +810,9 @@ pub(crate) fn now_secs() -> u64 {
         .unwrap_or(0)
 }
 
-fn poll_delay(now: u64, failure_streak: u32) -> Duration {
-    let multiplier = 1_u32 << failure_streak.min(2);
-    POLL_INTERVAL * multiplier + Duration::from_secs(now % (MAX_POLL_JITTER.as_secs() + 1))
+/// Up to `max` more, spread by the clock so clients do not retry together.
+fn jitter(now: u64, max: Duration) -> Duration {
+    Duration::from_secs(now % (max.as_secs() + 1))
 }
 
 #[cfg(unix)]
@@ -769,7 +900,7 @@ mod tests {
     async fn concurrent_refresh_joins_the_running_collection_result() {
         let accounts = ProviderAccounts::<CodexUsage>::default();
         let mut running = accounts.refresh.lock().await;
-        *running = false;
+        *running = Round::Unreachable;
         let joined = accounts.refresh();
         tokio::pin!(joined);
         tokio::select! {
@@ -778,9 +909,74 @@ mod tests {
             _ = tokio::task::yield_now() => {}
         }
         drop(running);
-        // An extra pass over the empty catalog would return true, hiding failure.
-        assert!(!joined.await);
-        assert!(accounts.refresh().await);
+        // An extra pass over the empty catalog would find nothing to read.
+        assert_eq!(joined.await, Round::Unreachable);
+        assert_eq!(accounts.refresh().await, Round::Read);
+    }
+
+    /// A round that could not reach the service runs again in a minute,
+    /// never backing off to an hour, and leaves the backoff of other
+    /// failures where it was (#1939).
+    #[test]
+    fn a_round_that_could_not_reach_the_service_runs_again_in_a_minute() {
+        let mut schedule = Schedule::default();
+        for _ in 0..UNREACHABLE_RETRIES {
+            assert_eq!(
+                schedule.after(Round::Unreachable, false, 0),
+                UNREACHABLE_RETRY
+            );
+        }
+        // An outage past the retries waits the poll interval.
+        assert_eq!(schedule.after(Round::Unreachable, false, 0), POLL_INTERVAL);
+        assert_eq!(schedule.after(Round::Unreachable, false, 0), POLL_INTERVAL);
+        assert_eq!(schedule.after(Round::Failed, false, 0), POLL_INTERVAL * 2);
+        assert_eq!(schedule.after(Round::Failed, false, 0), POLL_INTERVAL * 4);
+        assert_eq!(schedule.after(Round::Failed, false, 0), POLL_INTERVAL * 4);
+        // A new outage retries soon again, and the backoff stays.
+        assert_eq!(
+            schedule.after(Round::Unreachable, false, 0),
+            UNREACHABLE_RETRY
+        );
+        assert_eq!(schedule.after(Round::Failed, false, 0), POLL_INTERVAL * 4);
+        // A reading by any provider ends the backoff.
+        assert_eq!(schedule.after(Round::Failed, true, 0), POLL_INTERVAL);
+        assert_eq!(schedule.after(Round::Read, true, 0), POLL_INTERVAL);
+    }
+
+    #[test]
+    fn jitter_spreads_each_wait_without_shortening_it() {
+        let mut schedule = Schedule::default();
+        assert_eq!(
+            schedule.after(Round::Read, true, 60),
+            POLL_INTERVAL + MAX_POLL_JITTER
+        );
+        assert_eq!(schedule.after(Round::Read, true, 61), POLL_INTERVAL);
+        assert_eq!(
+            schedule.after(Round::Unreachable, false, 15),
+            UNREACHABLE_RETRY + MAX_RETRY_JITTER
+        );
+        assert_eq!(
+            schedule.after(Round::Unreachable, false, 16),
+            UNREACHABLE_RETRY
+        );
+    }
+
+    /// One reading makes the round read. Without one, a single check that
+    /// could not reach the service makes it unreachable, whatever the other
+    /// accounts' checks found.
+    #[test]
+    fn a_round_is_read_or_unreachable_by_any_one_check() {
+        let round = |checks: &[Option<Result<(), &'static str>>]| Round::of::<ClaudeUsage>(checks);
+        let unreachable = Some(Err("claude_usage_unreachable"));
+        let expired = Some(Err("claude_usage_login_expired"));
+        assert_eq!(round(&[expired, unreachable, None]), Round::Unreachable);
+        assert_eq!(round(&[expired, None]), Round::Failed);
+        assert_eq!(round(&[unreachable, Some(Ok(()))]), Round::Read);
+        // Codex names no failure as one of reach.
+        assert_eq!(
+            Round::of::<CodexUsage>(&[Some(Err("codex_usage_unavailable"))]),
+            Round::Failed
+        );
     }
 
     fn reading(used: f64) -> ClaudeUsageReading {
@@ -937,7 +1133,10 @@ mod tests {
             .1
             .unwrap();
 
-        assert!(!collector.refresh(UsageRefreshProvider::Claude).await);
+        assert_eq!(
+            collector.refresh(UsageRefreshProvider::Claude).await,
+            Round::Failed
+        );
         let claude = collector.shared.claude.snapshots();
         assert_eq!(claude.len(), 1);
         assert_eq!(
@@ -975,13 +1174,6 @@ mod tests {
         );
         let half = [input("claude", Some("acc-a"), None)];
         assert!(validate_accounts::<ClaudeUsage>(home, &half.iter().collect::<Vec<_>>()).is_err());
-    }
-
-    #[test]
-    fn poll_jitter_is_bounded_without_shortening_the_cadence() {
-        assert!(poll_delay(0, 0) >= POLL_INTERVAL);
-        assert!(poll_delay(59, 0) <= POLL_INTERVAL + MAX_POLL_JITTER);
-        assert!(poll_delay(0, 3) >= POLL_INTERVAL * 4);
     }
 
     #[test]
@@ -1070,6 +1262,130 @@ mod tests {
         }
     }
 
+    /// A reader that cannot reach its service while the account's directory
+    /// holds an `offline` file.
+    struct OfflineUsage;
+
+    impl AccountUsageReader for OfflineUsage {
+        const PROVIDER: &'static str = "offline";
+        const CACHE_FILE_NAME: &'static str = "offline-usage-snapshots.json";
+        const HOME_UNAVAILABLE: &'static str = "offline_usage_home_unavailable";
+        const CREDENTIAL_UNAVAILABLE: &'static str = "offline_usage_credential_unavailable";
+        const UNREACHABLE: &'static [&'static str] = &["offline_usage_unreachable"];
+        type Reading = GatedReading;
+        type Context = ();
+        type Login = ();
+        type Renewal = ();
+
+        fn default_directory(home: &Path) -> PathBuf {
+            home.join(".offline")
+        }
+
+        async fn prepare(_home: &Path) -> Result<(), &'static str> {
+            Ok(())
+        }
+
+        async fn login<'a>(_account: &'a UsageAccount, _directory: &'a Path) {}
+
+        async fn read<'a>(
+            _context: &'a (),
+            _home: &'a Path,
+            _account: &'a UsageAccount,
+            directory: &'a Path,
+        ) -> Result<GatedReading, &'static str> {
+            if directory.join("offline").exists() {
+                return Err("offline_usage_unreachable");
+            }
+            Ok(GatedReading::default())
+        }
+    }
+
+    /// A round whose check could not reach the service says so and leaves
+    /// the provider failing; once the service answers, the round reads.
+    #[tokio::test]
+    async fn a_round_reports_a_check_that_could_not_reach_the_service() {
+        let root = tempfile::tempdir().unwrap();
+        let directory = root.path().join("offline-a");
+        std::fs::create_dir(&directory).unwrap();
+        std::fs::write(directory.join("offline"), "").unwrap();
+        let accounts = ProviderAccounts::<OfflineUsage>::with_cache_path(
+            root.path().join("offline-usage-snapshots.json"),
+        );
+        let account = UsageAccount {
+            credential_id: Some("acc-a".into()),
+            directory: Some(directory.clone()),
+        };
+        let catalog = BTreeMap::from([(credential_key(Some("acc-a")), account)]);
+        accounts.sync(catalog).1.unwrap();
+
+        assert_eq!(accounts.refresh().await, Round::Unreachable);
+        assert!(accounts.signals.failing());
+        assert_eq!(
+            accounts.snapshots()[0].error.as_deref(),
+            Some("offline_usage_unreachable")
+        );
+        std::fs::remove_file(directory.join("offline")).unwrap();
+        assert_eq!(accounts.refresh().await, Round::Read);
+        assert!(!accounts.signals.failing());
+        assert_eq!(accounts.snapshots()[0].error, None);
+    }
+
+    /// A provider that reads again after reading nothing wakes the
+    /// providers still failing, and only those, so they check now instead of
+    /// at the end of their backoff.
+    #[tokio::test]
+    async fn reading_again_wakes_the_providers_still_failing() {
+        let root = tempfile::tempdir().unwrap();
+        let directory = root.path().join("offline-a");
+        std::fs::create_dir(&directory).unwrap();
+        std::fs::write(directory.join("offline"), "").unwrap();
+        let accounts = ProviderAccounts::<OfflineUsage>::with_cache_path(
+            root.path().join("offline-usage-snapshots.json"),
+        );
+        let account = UsageAccount {
+            credential_id: Some("acc-a".into()),
+            directory: Some(directory.clone()),
+        };
+        let catalog = BTreeMap::from([(credential_key(Some("acc-a")), account)]);
+        accounts.sync(catalog).1.unwrap();
+        let failing = ScheduleSignals::default();
+        failing.failing.store(true, Ordering::Relaxed);
+        let reading = ScheduleSignals::default();
+        let providers = [&accounts.signals, &failing, &reading];
+        let run = accounts.run(&providers);
+        tokio::pin!(run);
+
+        let unreachable = async {
+            while !accounts.signals.failing() {
+                tokio::task::yield_now().await;
+            }
+        };
+        tokio::select! {
+            _ = &mut run => unreachable!(),
+            _ = unreachable => {}
+        }
+        // The network is back; wake the schedule instead of waiting a minute.
+        std::fs::remove_file(directory.join("offline")).unwrap();
+        accounts.signals.wake.notify_one();
+        tokio::select! {
+            _ = &mut run => unreachable!(),
+            woken = tokio::time::timeout(Duration::from_secs(10), failing.wake.notified()) => {
+                woken.expect("the failing provider is woken");
+            }
+        }
+        assert!(!accounts.signals.failing());
+        let woken = tokio::time::timeout(Duration::from_millis(50), reading.wake.notified());
+        assert!(woken.await.is_err(), "a provider that reads is left alone");
+        // Reading again after a reading wakes no one.
+        accounts.signals.wake.notify_one();
+        tokio::select! {
+            _ = &mut run => unreachable!(),
+            _ = tokio::time::sleep(Duration::from_millis(200)) => {}
+        }
+        let woken = tokio::time::timeout(Duration::from_millis(50), failing.wake.notified());
+        assert!(woken.await.is_err(), "only a recovery wakes the others");
+    }
+
     /// One Dure account whose directory holds `login`, if any, in the catalog
     /// of a gated provider with a reading recorded at 100.
     fn gated_account(
@@ -1098,7 +1414,10 @@ mod tests {
     }
 
     /// Drive a check until its read is waiting on the gate.
-    async fn until_reading(check: &mut (impl Future<Output = bool> + Unpin), gate: &Gate) {
+    async fn until_reading(
+        check: &mut (impl Future<Output = Option<Result<(), &'static str>>> + Unpin),
+        gate: &Gate,
+    ) {
         tokio::select! {
             _ = check => panic!("the read must wait for the gate"),
             _ = gate.reading.notified() => {}
@@ -1122,7 +1441,7 @@ mod tests {
             let login = account.directory.as_ref().unwrap().join("login");
             std::fs::write(login, "new account").unwrap();
             gate.finish.add_permits(READS_PER_CHECK);
-            assert!(check.await, "{old_login:?}");
+            assert_eq!(check.await, Some(Ok(())), "{old_login:?}");
 
             let snapshot = accounts.snapshots().pop().unwrap();
             assert_eq!(snapshot.reading.login, "new account", "{old_login:?}");
@@ -1153,6 +1472,7 @@ mod tests {
         const CACHE_FILE_NAME: &'static str = "renewing-usage-snapshots.json";
         const HOME_UNAVAILABLE: &'static str = "renewing_usage_home_unavailable";
         const CREDENTIAL_UNAVAILABLE: &'static str = "renewing_usage_credential_unavailable";
+        const UNREACHABLE: &'static [&'static str] = &["renewing_usage_unreachable"];
         const RENEWABLE: Option<&'static str> = Some(RENEWING_EXPIRED);
         type Reading = GatedReading;
         type Context = Renewals;
@@ -1175,6 +1495,9 @@ mod tests {
             _account: &'a UsageAccount,
             directory: &'a Path,
         ) -> Result<GatedReading, &'static str> {
+            if directory.join("offline").exists() {
+                return Err("renewing_usage_unreachable");
+            }
             if directory.join("signed-out").exists() {
                 return Err("renewing_usage_not_signed_in");
             }
@@ -1259,12 +1582,18 @@ mod tests {
         expire();
         let in_use = directory.join("in-use");
         std::fs::write(&in_use, "").unwrap();
-        assert!(!accounts.check(&renewals, root.path(), &account).await);
+        assert_ne!(
+            accounts.check(&renewals, root.path(), &account).await,
+            Some(Ok(()))
+        );
         assert_eq!(renewals.count(), 0);
         assert_eq!(snapshot(&accounts).renewal, None);
         std::fs::remove_file(&in_use).unwrap();
 
-        assert!(accounts.check(&renewals, root.path(), &account).await);
+        assert_eq!(
+            accounts.check(&renewals, root.path(), &account).await,
+            Some(Ok(()))
+        );
         assert_eq!(renewals.count(), 1);
         let renewed = snapshot(&accounts);
         assert_eq!(renewed.error, None);
@@ -1277,7 +1606,10 @@ mod tests {
 
         // Expired again within the interval: the failure stands, no renewal.
         expire();
-        assert!(!accounts.check(&renewals, root.path(), &account).await);
+        assert_ne!(
+            accounts.check(&renewals, root.path(), &account).await,
+            Some(Ok(()))
+        );
         assert_eq!(renewals.count(), 1);
         assert_eq!(snapshot(&accounts).error.as_deref(), Some(RENEWING_EXPIRED));
 
@@ -1290,7 +1622,10 @@ mod tests {
                 .map(|renewal| renewal.requested_at),
             Some(requested)
         );
-        assert!(!restarted.check(&renewals, root.path(), &account).await);
+        assert_ne!(
+            restarted.check(&renewals, root.path(), &account).await,
+            Some(Ok(()))
+        );
         assert_eq!(renewals.count(), 1);
 
         let age_renewal = |accounts: &ProviderAccounts<RenewingUsage>| {
@@ -1305,14 +1640,20 @@ mod tests {
         };
         // Past the interval it is renewed again.
         age_renewal(&restarted);
-        assert!(restarted.check(&renewals, root.path(), &account).await);
+        assert_eq!(
+            restarted.check(&renewals, root.path(), &account).await,
+            Some(Ok(()))
+        );
         assert_eq!(renewals.count(), 2);
 
         // A renewal that leaves the login expired leaves the failure.
         expire();
         std::fs::write(directory.join("stays-expired"), "").unwrap();
         age_renewal(&restarted);
-        assert!(!restarted.check(&renewals, root.path(), &account).await);
+        assert_ne!(
+            restarted.check(&renewals, root.path(), &account).await,
+            Some(Ok(()))
+        );
         assert_eq!(renewals.count(), 3);
         assert_eq!(
             snapshot(&restarted).error.as_deref(),
@@ -1329,7 +1670,10 @@ mod tests {
         age_renewal(&restarted);
         let aged = snapshot(&restarted).renewal;
         std::fs::write(directory.join("starts-in-use"), "").unwrap();
-        assert!(!restarted.check(&renewals, root.path(), &account).await);
+        assert_ne!(
+            restarted.check(&renewals, root.path(), &account).await,
+            Some(Ok(()))
+        );
         assert_eq!(renewals.count(), 3);
         assert_eq!(snapshot(&restarted).renewal, aged);
         assert_ne!(aged, before);
@@ -1338,7 +1682,10 @@ mod tests {
         // A program that cannot run is a failed renewal, with why.
         std::fs::write(directory.join("cannot-run"), "").unwrap();
         age_renewal(&restarted);
-        assert!(!restarted.check(&renewals, root.path(), &account).await);
+        assert_ne!(
+            restarted.check(&renewals, root.path(), &account).await,
+            Some(Ok(()))
+        );
         assert_eq!(renewals.count(), 3);
         assert_eq!(
             outcome(&restarted),
@@ -1361,8 +1708,76 @@ mod tests {
         // Another failure is never renewed.
         std::fs::write(directory.join("signed-out"), "").unwrap();
         age_renewal(&restarted);
-        assert!(!restarted.check(&renewals, root.path(), &account).await);
+        assert_ne!(
+            restarted.check(&renewals, root.path(), &account).await,
+            Some(Ok(()))
+        );
         assert_eq!(renewals.count(), 3);
+    }
+
+    /// While the service cannot be reached, an expired login waits for its
+    /// renewal without using up the interval, since offline it could not
+    /// renew. Once a check reads again, the login is renewed.
+    #[tokio::test]
+    async fn an_expired_login_waits_for_its_renewal_while_the_service_is_unreachable() {
+        let root = tempfile::tempdir().unwrap();
+        let account = |id: &str| {
+            let directory = root.path().join(id);
+            std::fs::create_dir(&directory).unwrap();
+            UsageAccount {
+                credential_id: Some(id.into()),
+                directory: Some(directory),
+            }
+        };
+        let (a, b) = (account("acc-a"), account("acc-b"));
+        let accounts = ProviderAccounts::<RenewingUsage>::with_cache_path(
+            root.path().join("renewing-usage-snapshots.json"),
+        );
+        let catalog = [&a, &b].map(|account| {
+            let key = credential_key(account.credential_id.as_deref());
+            (key, account.clone())
+        });
+        accounts.sync(BTreeMap::from(catalog)).1.unwrap();
+        let renewals = Renewals::default();
+        let a_directory = a.directory.clone().unwrap();
+
+        std::fs::write(a_directory.join("offline"), "").unwrap();
+        assert_eq!(
+            accounts.check(&renewals, root.path(), &a).await,
+            Some(Err("renewing_usage_unreachable"))
+        );
+        // A's token expires while the network is still down.
+        std::fs::remove_file(a_directory.join("offline")).unwrap();
+        std::fs::write(a_directory.join("expired"), "").unwrap();
+        assert_eq!(
+            accounts.check(&renewals, root.path(), &a).await,
+            Some(Err(RENEWING_EXPIRED))
+        );
+        assert_eq!(renewals.count(), 0);
+        let renewal = |accounts: &ProviderAccounts<RenewingUsage>| {
+            accounts
+                .snapshots()
+                .into_iter()
+                .find(|snapshot| snapshot.credential_id.as_deref() == Some("acc-a"))
+                .unwrap()
+                .renewal
+        };
+        assert_eq!(renewal(&accounts), None);
+
+        // The network is back: B reads, then A is renewed and read.
+        assert_eq!(
+            accounts.check(&renewals, root.path(), &b).await,
+            Some(Ok(()))
+        );
+        assert_eq!(
+            accounts.check(&renewals, root.path(), &a).await,
+            Some(Ok(()))
+        );
+        assert_eq!(renewals.count(), 1);
+        assert_eq!(
+            renewal(&accounts).map(|renewal| renewal.outcome),
+            Some(LoginRenewalOutcome::Renewed)
+        );
     }
 
     /// A renewal outcome a newer app records reads as `Other`, and the rest
@@ -1398,7 +1813,7 @@ mod tests {
             std::fs::write(&login, next).unwrap();
             gate.finish.add_permits(1);
         }
-        assert!(!check.await);
+        assert_eq!(check.await, None);
         assert_eq!(accounts.snapshots(), before);
     }
 }

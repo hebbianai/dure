@@ -1528,9 +1528,9 @@ mod tests {
                     defaults: BTreeMap::from_iter(["codex", "claude"].map(|provider| {
                         (
                             ProviderIdV1::new(provider).unwrap(),
-                            ProviderLaunchDefaultV1 {
-                                permission_mode: ProviderLaunchPermissionModeV1::BypassApprovals,
-                            },
+                            ProviderLaunchDefaultV1::new(
+                                ProviderLaunchPermissionModeV1::BypassApprovals,
+                            ),
                         )
                     })),
                 },

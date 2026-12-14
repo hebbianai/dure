@@ -12,6 +12,7 @@ use crate::local_protocol::{
 };
 use base64::Engine as _;
 
+mod kept;
 mod offered;
 mod question;
 

@@ -2204,6 +2204,8 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::client_outbox::CREATE_ALL[6],
     crate::client_link_consents::CREATE_CONSENTS,
     crate::client_link_consents::CREATE_PROMPT_PAUSE,
+    crate::provider_launch_defaults::ADD_LAUNCH_FEATURES,
+    crate::agent_spawn::ADD_LAUNCH_FEATURES,
     crate::client_link_consents::CREATE_CLIENT,
     crate::client_link_delivery::CREATE_ALL[0],
     crate::client_link_delivery::CREATE_ALL[1],
@@ -3451,20 +3453,52 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                 .await?;
             }
             69 => {
-                // This computer as the remote backends it links to know it
-                // (#1799), which an older host cannot read.
+                // The provider features a launch turns on, such as Claude
+                // Code's Code Mode (#1901): beside the permission defaults an
+                // older host still reads, and on each Run's planned event the
+                // ones its plan resolved. Each column is added once, so a
+                // store this step already reached migrates again cleanly.
+                let mut statements = Vec::new();
+                for (table, statement) in [
+                    (
+                        "provider_launch_defaults",
+                        crate::provider_launch_defaults::ADD_LAUNCH_FEATURES,
+                    ),
+                    (
+                        "agent_spawn_events",
+                        crate::agent_spawn::ADD_LAUNCH_FEATURES,
+                    ),
+                ] {
+                    if !table_column_exists(pool, table, "launch_features_json").await? {
+                        statements.push(statement);
+                    }
+                }
                 migrate_schema(
                     pool,
                     &mut backup,
                     metadata.migration,
                     69,
                     70,
-                    &[crate::client_link_consents::CREATE_CLIENT],
+                    &statements,
                     "migrate_v69_to_v70",
                 )
                 .await?;
             }
             70 => {
+                // This computer as the remote backends it links to know it
+                // (#1799), which an older host cannot read.
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    70,
+                    71,
+                    &[crate::client_link_consents::CREATE_CLIENT],
+                    "migrate_v70_to_v71",
+                )
+                .await?;
+            }
+            71 => {
                 // The agents this computer introduced to remote backends,
                 // and what became of the messages its links read (#1799),
                 // which an older host cannot read.
@@ -3472,10 +3506,10 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                     pool,
                     &mut backup,
                     metadata.migration,
-                    70,
                     71,
+                    72,
                     &crate::client_link_delivery::CREATE_ALL,
-                    "migrate_v70_to_v71",
+                    "migrate_v71_to_v72",
                 )
                 .await?;
             }

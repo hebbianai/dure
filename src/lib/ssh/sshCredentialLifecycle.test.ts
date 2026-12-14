@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
 	sshCredentialClaimStage: vi.fn(),
 	sshSecretCopy: vi.fn(),
 	sshSecretSet: vi.fn(),
+	takeBackSshHostKeys: vi.fn(async (_hostId: string, _how: { removed: boolean }) => 0),
 }));
 
 vi.mock("@/lib/ipc", async (importOriginal) => ({
@@ -23,6 +24,10 @@ vi.mock("@/lib/ipc", async (importOriginal) => ({
 	sshSecretSet: mocks.sshSecretSet,
 }));
 
+vi.mock("@/lib/ssh/sshHostTrust", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@/lib/ssh/sshHostTrust")>()),
+	takeBackSshHostKeys: mocks.takeBackSshHostKeys,
+}));
 vi.mock("@/lib/persistence/currentDurableProjectionRecovery", () => ({
 	recoverCurrentDurableStoreProjection:
 		mocks.recoverCurrentDurableStoreProjection,
@@ -39,6 +44,7 @@ import {
 	migrateLegacySshCredentials,
 	reconcileSshCredentialCleanup,
 	registerSshLoginHostDurably,
+	sshHostKeyPlaceChanged,
 	updateSshHostCredentialsDurably,
 } from "@/lib/ssh/sshCredentialLifecycle";
 import {
@@ -496,6 +502,72 @@ describe("SSH credential lifecycle", () => {
 		expect(mocks.sshCredentialClaimActivate).not.toHaveBeenCalled();
 		expect(mocks.sshSecretCopy).not.toHaveBeenCalled();
 		expect(mocks.sshSecretSet).not.toHaveBeenCalled();
+	});
+
+	it("takes back a key accepted in Dure before the Host moves, never for a rename", async () => {
+		const auto: SshHostConfig = { ...host, auth: "auto", secretId: undefined };
+		await installHost(auto);
+		const next = {
+			name: auto.name,
+			host: auto.host,
+			port: auto.port,
+			user: auto.user,
+			auth: "auto" as const,
+			keyPath: undefined,
+		};
+
+		const renamed = await updateSshHostCredentialsDurably({
+			expected: auto,
+			next: { ...next, name: "Renamed" },
+		});
+		expect(mocks.takeBackSshHostKeys).not.toHaveBeenCalled();
+
+		mocks.takeBackSshHostKeys.mockRejectedValueOnce(
+			new Error("Dure's SSH trust folder can't be locked"),
+		);
+		await expect(
+			updateSshHostCredentialsDurably({
+				expected: renamed,
+				next: { ...next, name: "Renamed", port: 2222 },
+			}),
+		).rejects.toThrow("can't be locked");
+		expect(useStore.getState().sshHosts).toEqual([renamed]);
+
+		const moved = await updateSshHostCredentialsDurably({
+			expected: renamed,
+			next: { ...next, name: "Renamed", port: 2222 },
+		});
+		expect(mocks.takeBackSshHostKeys).toHaveBeenLastCalledWith(auto.id, { removed: false });
+		expect(moved.port).toBe(2222);
+	});
+
+	it("names the places a Host's key is looked up under", () => {
+		const expected: SshHostConfig = { ...host, auth: "auto", secretId: undefined };
+		const next = { ...expected };
+		expect(sshHostKeyPlaceChanged({ expected, next })).toBe(false);
+		// The login user doesn't name the key.
+		expect(sshHostKeyPlaceChanged({ expected, next: { ...next, user: "other" } })).toBe(false);
+		expect(sshHostKeyPlaceChanged({ expected, next: { ...next, name: "Other" } })).toBe(false);
+		expect(
+			sshHostKeyPlaceChanged({ expected, next: { ...next, host: "REMOTE.example.test" } }),
+		).toBe(false);
+		for (const moved of [{ host: "other.example.test" }, { port: 2222 }]) {
+			expect(sshHostKeyPlaceChanged({ expected, next: { ...next, ...moved } })).toBe(true);
+		}
+		// Alias fields count as connections read them: only while followed,
+		// and with the alias trimmed.
+		expect(
+			sshHostKeyPlaceChanged({ expected, next: { ...next, sshConfigAlias: "remote", knownHostsName: "r" } }),
+		).toBe(false);
+		const aliased = { ...expected, sshConfigAlias: " remote", knownHostsName: "remote-trust" };
+		expect(sshHostKeyPlaceChanged({ expected: aliased, next: { ...aliased, followsSshConfig: true } })).toBe(true);
+		const following = { ...aliased, followsSshConfig: true as const };
+		expect(
+			sshHostKeyPlaceChanged({ expected: following, next: { ...following, sshConfigAlias: "remote", name: "Renamed" } }),
+		).toBe(false);
+		for (const moved of [{ sshConfigAlias: "other" }, { knownHostsName: "other-trust" }, { followsSshConfig: undefined }]) {
+			expect(sshHostKeyPlaceChanged({ expected: following, next: { ...following, ...moved } })).toBe(true);
+		}
 	});
 
 	it("copies a blank-password edit into a fresh owned credential", async () => {

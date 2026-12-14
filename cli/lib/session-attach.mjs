@@ -1,4 +1,6 @@
 import { spawn } from "./program-launch.mjs";
+import { resolveSshDestination, savedSshDestination } from "./backend-ssh-dial.mjs";
+import { exchangeSshBackendRequest } from "./backend-transport.mjs";
 import { runBoundedCommand } from "./bounded-command.mjs";
 import { supportsHmuxCapability } from "./runtime-diagnostics.mjs";
 import { collectSessionQuery } from "./session-query.mjs";
@@ -6,6 +8,10 @@ import { collectSessionQuery } from "./session-query.mjs";
 const MANAGED_ATTACH_HMUX_CAPABILITY = "managed_interactive_attach_v1";
 const SSH_MANAGED_ATTACH_HMUX_CAPABILITY =
   "ssh_managed_interactive_attach_v1";
+// `remote-managed-attach --host-key-alias`. An Hmux without it dials the
+// profile's saved address, as before profiles followed an alias.
+const SSH_ATTACH_HOST_KEY_ALIAS_HMUX_CAPABILITY =
+  "ssh_managed_interactive_attach_host_key_alias_v1";
 const CAPABILITY_TIMEOUT_MS = 2_500;
 const CAPABILITY_OUTPUT_BYTES = 64 * 1024;
 
@@ -16,6 +22,8 @@ const ATTACH_ERROR_MESSAGES = Object.freeze({
   dure_attach_hmux_incompatible:
     "the selected Hmux executable cannot provide this attachment",
   dure_attach_hmux_unavailable: "the Hmux executable is unavailable",
+  dure_attach_destination_unavailable:
+    "where the SSH config alias this backend profile follows leads could not be read",
   dure_attach_legacy_target_unsupported:
     "dure attach accepts managed Hmux sessions; use hmux attach for a standalone shell",
   dure_attach_session_not_live:
@@ -61,15 +69,45 @@ function localArgv(hmuxCommand, session) {
   ];
 }
 
-function remoteArgv(hmuxCommand, session, backend) {
-  const profile = backend.profile;
-  let references;
+/** Where the attachment's connection goes: where the profile's alias leads
+ * now when Hmux can look the pins up under the saved name, and otherwise the
+ * profile's saved address. */
+async function attachDestination(profile, references, followsAlias, sshExchange) {
+  if (!followsAlias) return savedSshDestination(profile);
   try {
-    references = backend.transportOptions.resolveSshReferences({
+    return await resolveSshDestination(profile, references, {
+      deadlineMs: profile.transport.connectTimeoutMs,
+      sshExchange,
+    });
+  } catch (cause) {
+    fail("dure_attach_destination_unavailable", {
+      cause,
+      details: { reason: cause?.code ?? "unknown" },
+    });
+  }
+}
+
+async function remoteArgv(hmuxCommand, session, backend, followsAlias) {
+  const profile = backend.profile;
+  let found;
+  try {
+    found = backend.transportOptions.resolveSshReferences({
       auth: { ...profile.auth },
       profileId: profile.id,
       trust: { ...profile.trust },
-    }).pin();
+    });
+  } catch (cause) {
+    fail("dure_attach_transport_unsupported", { cause });
+  }
+  const destination = await attachDestination(
+    profile,
+    found,
+    followsAlias,
+    backend.transportOptions.sshExchange ?? exchangeSshBackendRequest,
+  );
+  let references;
+  try {
+    references = found.pin();
   } catch (cause) {
     fail("dure_attach_transport_unsupported", { cause });
   }
@@ -90,9 +128,9 @@ function remoteArgv(hmuxCommand, session, backend) {
       "--workspace",
       session.workspaceId,
       "--host",
-      profile.transport.host,
+      destination.host,
       "--port",
-      String(profile.transport.port),
+      String(destination.port),
       "--user",
       profile.transport.user,
       "--connect-timeout-ms",
@@ -102,18 +140,26 @@ function remoteArgv(hmuxCommand, session, backend) {
         : ["--ssh-agent"]),
       "--known-hosts-file",
       references.knownHostsFile,
+      ...(destination.hostKeyAlias === undefined
+        ? []
+        : ["--host-key-alias", destination.hostKeyAlias]),
       "--expected-fence-json",
       JSON.stringify(exactFence(session)),
     ],
   };
 }
 
-function attachArgv(hmuxCommand, session, backend) {
+async function attachArgv(hmuxCommand, session, backend, hmuxCapabilities) {
   if (!backend || backend.profile.transport.kind === "local") {
     return { argv: localArgv(hmuxCommand, session) };
   }
   if (backend.profile.transport.kind === "ssh") {
-    return remoteArgv(hmuxCommand, session, backend);
+    return remoteArgv(
+      hmuxCommand,
+      session,
+      backend,
+      supportsHmuxCapability(hmuxCapabilities, SSH_ATTACH_HOST_KEY_ALIAS_HMUX_CAPABILITY),
+    );
   }
   fail("dure_attach_transport_unsupported");
 }
@@ -143,6 +189,7 @@ async function requireAttachCapability(hmuxCommand, backend, execute) {
   ) {
     fail("dure_attach_hmux_incompatible", { details: { capability } });
   }
+  return payload;
 }
 
 function runInteractive(argv, spawnProcess) {
@@ -194,7 +241,7 @@ export async function attachManagedSession({
   workspaceId,
 }) {
   if (!sessionId || !workspaceId) fail("dure_attach_argument_invalid");
-  await requireAttachCapability(hmuxCommand, backend, execute);
+  const hmuxCapabilities = await requireAttachCapability(hmuxCommand, backend, execute);
   const report = await collectSessionQuery({
     action: "show",
     backend,
@@ -218,7 +265,7 @@ export async function attachManagedSession({
   ) {
     fail("dure_attach_session_not_live");
   }
-  const attachment = attachArgv(hmuxCommand, session, backend);
+  const attachment = await attachArgv(hmuxCommand, session, backend, hmuxCapabilities);
   try {
     await runInteractive(attachment.argv, spawnProcess);
   } finally {

@@ -9,7 +9,6 @@ import { createRoot } from "react-dom/client";
 import type { AgentPanelDockProps } from "@/components/panels/agentPanelContract";
 import { StructuredAgentPanel } from "@/components/panels/StructuredAgentPanel";
 import { WorkspaceRuntimeProvider } from "@/components/workspace/WorkspaceRuntimeContext";
-import type { AgentRuntimeLaunchSelectionView } from "@/lib/agents/agentRuntimeLaunchSelection";
 import { serveAgentChatFixtureForQa } from "@/lib/agents/chat/agentChatSessionRuntime";
 import type { AgentTimelinePageV1 } from "@/lib/agents/chat/agentConversationContract";
 import { t } from "@/lib/i18n";
@@ -34,6 +33,7 @@ import {
 } from "@/lib/workspace/window/windowRole";
 import { startWindowSync } from "@/lib/workspace/window/windows";
 import { durableAppStorage, useStore } from "@/store";
+import { qaLaunchSelection } from "@/qa/chatSessionViewFixture";
 import { agentFixture } from "@/test/agentFixtures";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import type { Agent } from "@/types";
@@ -339,21 +339,9 @@ export function prepareChatLargeWindowQa(sourceWindowLabel: string): void {
 
 // --- Source window -----------------------------------------------------------
 
-const launchSelection: AgentRuntimeLaunchSelectionView = {
-	ownerKey: "chat-large-window-qa",
-	loaded: true,
-	hydrationError: false,
+const launchSelection = qaLaunchSelection("chat-large-window-qa", {
 	model: "claude-sonnet",
-	effort: null,
-	permissionMode: "default",
-	switching: false,
-	error: null,
-	switchSelection: async () => {
-		throw new Error("The large-window QA does not change launch settings");
-	},
-	retryHydration: () => {},
-	dismissError: () => {},
-};
+});
 const historyActionLease = {
 	busy: false,
 	async run(action: () => Promise<void>) {

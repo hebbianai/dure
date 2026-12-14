@@ -286,17 +286,44 @@ pub(super) fn cleanup_presentation_predecessor(files: &RuntimeFiles) {
     cleanup_owner_file(&files.directory.join(PRESENTATION_PREDECESSOR_FILE));
 }
 
+/// The Session ID the runtime's relay has, as its checkpoint records it: the
+/// managed create it made effective or prepared, or the source identity when
+/// it records none, as recovery reconciles it.
+pub(super) fn recorded_relay_session(files: &RuntimeFiles) -> Result<String, Error> {
+    let Some(checkpoint) = read_checkpoint_file(files)? else {
+        return Ok(files.session_id.clone());
+    };
+    checkpoint.validate(files, &checkpoint.workspace_id)?;
+    Ok(match checkpoint.status {
+        ManagedCreateIdentityCheckpointStatusV1::Prepared {
+            source_session_id, ..
+        } => source_session_id,
+        ManagedCreateIdentityCheckpointStatusV1::Effective {
+            current_session_id, ..
+        } => current_session_id,
+    })
+}
+
 fn read_checkpoint(
     files: &RuntimeFiles,
     workspace_id: &str,
 ) -> Result<Option<ManagedCreateIdentityCheckpointV1>, Error> {
+    let checkpoint = read_checkpoint_file(files)?;
+    if let Some(checkpoint) = &checkpoint {
+        checkpoint.validate(files, workspace_id)?;
+    }
+    Ok(checkpoint)
+}
+
+fn read_checkpoint_file(
+    files: &RuntimeFiles,
+) -> Result<Option<ManagedCreateIdentityCheckpointV1>, Error> {
     let Some(source) = read_owner_file(&files.managed_create_identity)? else {
         return Ok(None);
     };
-    let checkpoint: ManagedCreateIdentityCheckpointV1 =
-        serde_json::from_slice(&source).map_err(|_| conflict())?;
-    checkpoint.validate(files, workspace_id)?;
-    Ok(Some(checkpoint))
+    serde_json::from_slice(&source)
+        .map(Some)
+        .map_err(|_| conflict())
 }
 
 fn read_owner_file(path: &Path) -> Result<Option<Vec<u8>>, Error> {
