@@ -14,8 +14,10 @@ import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
+import { backendInstallErrorReport } from "../cli/lib/backend-install.mjs";
 import {
   addSshBackendProfile,
+  backendProfileAddErrorReport,
   lookupAppSshHost,
 } from "../cli/lib/backend-profile-add.mjs";
 import {
@@ -491,6 +493,29 @@ describe("dure profiles add", () => {
       "could not connect to that SSH host: dure@100.64.0.5:2201 (via alias vm): " +
         "ssh exited with status 255. Check its key, SSH agent and network, then retry",
     );
+  });
+
+  it("reports an alias that names no address as that, and writes nothing", async () => {
+    const root = seededHome();
+    const before = snapshot(root);
+    const error = await refusal(
+      addSshBackendProfile(
+        { profileId: "vm-1", hostId: HOST.id },
+        dependencies(root, remoteHost({ aliasAddress: "user dure\n" }), {
+          lookupHost: async () => ({ ...REGISTERED, sshConfigAlias: "vm", followsSshConfig: true }),
+        }),
+      ),
+    );
+
+    for (const report of [backendProfileAddErrorReport(error), backendInstallErrorReport(error)]) {
+      expect(report.error).toEqual({
+        code: "backend_transport_ssh_route_unresolved",
+        message:
+          "the SSH config alias this backend profile follows names no host to connect to: " +
+          "`ssh -G vm` named no host and port",
+      });
+    }
+    expect(snapshot(root)).toEqual(before);
   });
 
   it("refuses a key file that SSH could not safely use", async () => {

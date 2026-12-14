@@ -50,6 +50,9 @@ async function resolveSshDestination(
         signal,
       })
     : undefined;
+  // As any request whose time ran out, or that was stopped.
+  if (answer?.kind === "timeout") throw new BackendTransportError("backend_transport_timeout");
+  if (answer?.kind === "aborted") throw new BackendTransportError("backend_transport_aborted");
   const address =
     answer?.kind === "success" ? sshConfigAddressOf(answer.stdout.toString("utf8")) : null;
   if (address === null) {
@@ -96,21 +99,28 @@ export function describeSshFailure(exchange) {
  * Runs `ssh` once over an SSH profile: finds where the profile's connection
  * goes now, pins its material for the call, and runs the argv
  * `build(material, { destination, sshCommand })` makes with `sshExchange`.
- * The result carries `destination`, so a failure can say where it went.
+ * The lookup and the run share the one `deadlineMs`. The result carries
+ * `destination`, so a failure can say where it went.
  */
 export async function exchangeOverSshProfile(
   profile,
   references,
   build,
   input,
-  { sshCommand = "ssh", sshExchange, ...exchangeOptions },
+  { sshCommand = "ssh", sshExchange, now = () => performance.now(), ...exchangeOptions },
 ) {
+  const started = now();
   const destination = await resolveSshDestination(profile, references, {
     deadlineMs: exchangeOptions.deadlineMs,
     signal: exchangeOptions.signal,
     sshCommand,
     sshExchange,
   });
+  if (exchangeOptions.deadlineMs !== undefined) {
+    const left = Math.floor(exchangeOptions.deadlineMs - (now() - started));
+    if (left < 1) throw new BackendTransportError("backend_transport_timeout");
+    exchangeOptions.deadlineMs = left;
+  }
   let material;
   try {
     material = references.pin();

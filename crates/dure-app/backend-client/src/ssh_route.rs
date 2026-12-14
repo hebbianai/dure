@@ -57,13 +57,17 @@ pub struct SshDestination {
 /// What `ssh` takes as one host name: a bounded word that is not an option,
 /// with no white space, control character, or character that a shell or
 /// OpenSSH would act on (as hmux-ssh-transport's alias check has it).
+/// U+FFFD stands for bytes that were not UTF-8.
 pub fn is_ssh_host_word(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= MAX_HOST_WORD_BYTES
         && !value.starts_with('-')
-        && !value
-            .chars()
-            .any(|c| c.is_whitespace() || c.is_control() || HOST_SHELL_CHARACTERS.contains(c))
+        && !value.chars().any(|c| {
+            c.is_whitespace()
+                || c.is_control()
+                || c == char::REPLACEMENT_CHARACTER
+                || HOST_SHELL_CHARACTERS.contains(c)
+        })
 }
 
 /// The known_hosts name a profile's pinned keys are filed under: the address
@@ -119,8 +123,14 @@ pub(crate) fn followed_alias(
         .find_map(|(id, alias)| (id == profile_id).then_some(alias)))
 }
 
-/// The `hostname` and `port` lines of an `ssh -G` answer.
-pub fn address_of(answer: &str) -> Option<(String, u16)> {
+/// The `hostname` and `port` lines of an `ssh -G` answer. Another line may
+/// hold bytes that are not UTF-8, such as a `SetEnv` value; only these two
+/// lines must be readable.
+pub fn address_of_answer(answer: &[u8]) -> Option<(String, u16)> {
+    address_of(&String::from_utf8_lossy(answer))
+}
+
+fn address_of(answer: &str) -> Option<(String, u16)> {
     let mut host = None;
     let mut port = None;
     for line in answer.lines() {
@@ -184,12 +194,17 @@ pub async fn resolve_destination(
         Instant::now() + Duration::from_millis(effective_connect_timeout_ms(&selected.profile));
     let (host, port) = look_up(ssh_command, alias, deadline.min(limit))
         .await
-        .map_err(|reason| {
-            DureBackendTransportError::with_details(
+        .map_err(|failure| match failure {
+            // As any request whose time ran out.
+            LookUpFailure::Timeout => DureBackendTransportError::new(
+                "backend_transport_timeout",
+                "the backend connection exceeded its deadline",
+            ),
+            LookUpFailure::Unresolved(reason) => DureBackendTransportError::with_details(
                 "backend_transport_ssh_route_unresolved",
                 "the SSH config alias this backend profile follows names no host to connect to",
                 Some(json!({ "alias": alias, "reason": reason })),
-            )
+            ),
         })?;
     Ok(SshDestination {
         host,
@@ -199,13 +214,24 @@ pub async fn resolve_destination(
     })
 }
 
+enum LookUpFailure {
+    Timeout,
+    Unresolved(&'static str),
+}
+
+impl From<&'static str> for LookUpFailure {
+    fn from(reason: &'static str) -> Self {
+        Self::Unresolved(reason)
+    }
+}
+
 async fn look_up(
     ssh_command: &Path,
     alias: &str,
     deadline: Instant,
-) -> Result<(String, u16), &'static str> {
+) -> Result<(String, u16), LookUpFailure> {
     if !is_ssh_host_word(alias) {
-        return Err("it is not one SSH host name");
+        return Err("it is not one SSH host name".into());
     }
     let mut child = Command::new(ssh_command)
         .args(["-G", "--", alias])
@@ -227,12 +253,12 @@ async fn look_up(
         if !status.success() {
             return Err("`ssh -G` failed");
         }
-        String::from_utf8(answer).map_err(|_| "`ssh -G` named no host and port")
+        Ok(answer)
     };
     let answer = timeout_at(deadline, answered)
         .await
-        .map_err(|_| "`ssh -G` did not answer in time")??;
-    address_of(&answer).ok_or("`ssh -G` named no host and port")
+        .map_err(|_| LookUpFailure::Timeout)??;
+    address_of_answer(&answer).ok_or_else(|| "`ssh -G` named no host and port".into())
 }
 
 #[cfg(test)]
@@ -279,6 +305,21 @@ mod tests {
             });
             assert_eq!(address, expected, "{}", case["name"]);
         }
+    }
+
+    #[test]
+    fn bytes_that_are_not_utf8_matter_only_in_the_address_lines() {
+        let mut answer = b"setenv GREETING=caf".to_vec();
+        answer.extend([0xe9, b'\n']);
+        answer.extend(b"hostname 100.64.0.5\nport 2201\n");
+        assert_eq!(
+            address_of_answer(&answer),
+            Some(("100.64.0.5".to_string(), 2201))
+        );
+        let mut host = b"hostname caf".to_vec();
+        host.extend([0xe9]);
+        host.extend(b".example.test\nport 22\n");
+        assert_eq!(address_of_answer(&host), None);
     }
 
     #[test]

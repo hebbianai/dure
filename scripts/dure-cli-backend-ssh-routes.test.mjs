@@ -10,6 +10,7 @@ import {
   backendSshRoutesSource,
   parseBackendSshRoutes,
 } from "../cli/lib/backend-ssh-routes.mjs";
+import { exchangeOverSshProfile } from "../cli/lib/backend-ssh-dial.mjs";
 import { performBackendProfileRequest } from "../cli/lib/backend-transport.mjs";
 import { sshConfigAddressOf } from "../cli/lib/ssh-config-address.mjs";
 import { sshBackendProfile } from "./lib/dure-cli-ssh-fixture.mjs";
@@ -120,19 +121,27 @@ describe("an SSH backend profile that follows its alias", () => {
   const material = { knownHostsFile: "/tmp/dure-fixture-known-hosts", dispose() {} };
   const references = (route) => ({ pin: () => material, ...(route ? { route } : {}) });
 
-  /** An ssh that answers `-G` with `answer` and fails or answers every dial. */
-  function ssh({ answer = "hostname 100.64.0.5\nport 2201\n", dial = { kind: "nonzero", code: 255 } } = {}) {
+  /** An ssh that answers `-G` with `answer` (or ends as `lookup` says) and
+   * fails or answers every dial. */
+  function ssh({
+    answer = "hostname 100.64.0.5\nport 2201\n",
+    lookup,
+    dial = { kind: "nonzero", code: 255 },
+  } = {}) {
     const calls = [];
-    const sshExchange = async (argv) => {
+    const options = [];
+    const sshExchange = async (argv, _input, exchangeOptions) => {
       calls.push(argv);
+      options.push(exchangeOptions);
       if (argv[1] === "-G") {
+        if (lookup) return { stdout: Buffer.alloc(0), ...lookup };
         return answer === null
           ? { kind: "nonzero", code: 255, stdout: Buffer.alloc(0) }
           : { kind: "success", stdout: Buffer.from(answer) };
       }
       return { stdout: Buffer.alloc(0), ...dial };
     };
-    return { calls, sshExchange };
+    return { calls, options, sshExchange };
   }
 
   const request = (route, runner) =>
@@ -176,6 +185,65 @@ describe("an SSH backend profile that follows its alias", () => {
     expect(error.message).toBe(
       "the SSH backend transport failed: dure@192.0.2.1:2222: ssh exited with status 255",
     );
+  });
+
+  it("reads the address lines of an answer whose other lines are not UTF-8", async () => {
+    const answer = Buffer.concat([
+      Buffer.from("setenv GREETING=caf"),
+      Buffer.from([0xe9]),
+      Buffer.from("\nhostname 100.64.0.5\nport 2201\n"),
+    ]);
+    const runner = ssh({ answer });
+    await rejection(request({ sshConfigAlias: "moved" }, runner));
+    expect(runner.calls[1][runner.calls[1].indexOf("--") + 1]).toBe("100.64.0.5");
+  });
+
+  it("reports a lookup that ran out of time or was stopped as any request would be", async () => {
+    for (const [kind, code] of [
+      ["timeout", "backend_transport_timeout"],
+      ["aborted", "backend_transport_aborted"],
+    ]) {
+      const runner = ssh({ lookup: { kind } });
+      const error = await rejection(request({ sshConfigAlias: "moved" }, runner));
+
+      expect(error.code).toBe(code);
+      expect(runner.calls).toHaveLength(1);
+    }
+  });
+
+  it("gives the lookup and the connection one deadline between them", async () => {
+    const runner = ssh({ dial: { kind: "success" } });
+    let clock = 0;
+    const now = () => clock;
+    const lookUpThenDial = async (argv, input, options) => {
+      const result = await runner.sshExchange(argv, input, options);
+      if (argv[1] === "-G") clock += 1_500;
+      return result;
+    };
+    await exchangeOverSshProfile(
+      profile,
+      references({ sshConfigAlias: "moved" }),
+      () => ["ssh", "dial"],
+      Buffer.alloc(0),
+      { deadlineMs: 4_000, now, sshExchange: lookUpThenDial },
+    );
+    expect(runner.options.map((options) => options.deadlineMs)).toEqual([1_000, 2_500]);
+
+    clock = 0;
+    const late = async (argv, input, options) => {
+      clock += 4_000;
+      return runner.sshExchange(argv, input, options);
+    };
+    const error = await rejection(
+      exchangeOverSshProfile(
+        profile,
+        references({ sshConfigAlias: "moved" }),
+        () => ["ssh", "dial"],
+        Buffer.alloc(0),
+        { deadlineMs: 4_000, now, sshExchange: late },
+      ),
+    );
+    expect(error.code).toBe("backend_transport_timeout");
   });
 
   it("dials nothing when ssh -G names no address for the alias", async () => {

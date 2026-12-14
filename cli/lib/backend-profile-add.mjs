@@ -45,6 +45,7 @@ import {
   describeSshFailure,
   exchangeOverSshProfile,
 } from "./backend-ssh-dial.mjs";
+import { BackendTransportError } from "./backend-transport-error.mjs";
 import {
   SSH_GATEWAY_CAPABILITY,
   SSH_STDIN_SHELL,
@@ -543,9 +544,11 @@ export function addSshBackendProfile(request, dependencies) {
   return withRegisteredSshHost(request, dependencies, (host) => host.pin());
 }
 
+/** A refusal from the app or from the SSH transport keeps its own code, such
+ * as an SSH config alias that names no address. */
 export function backendProfileAddErrorReport(error) {
   if (error?.name === "LocalBackendError") return localBackendErrorReport(error);
-  if (error instanceof AppControlClientError) {
+  if (error instanceof AppControlClientError || error instanceof BackendTransportError) {
     return {
       schemaVersion: 1,
       apiVersion: API_VERSION,
