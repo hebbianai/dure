@@ -37,21 +37,25 @@ export type DureAgentNoticeEventV1 =
 	| { kind: "resync" }
 	| { kind: "error"; error: DureBackendRequestError };
 
+/** A notice's or a subscriber's id: the backend's push-id alphabet. */
 const TOKEN = /^[A-Za-z0-9._:+-]{1,64}$/;
+/** An agent's id or its phone key, as the backend's domain ids are. */
+const DOMAIN_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$/;
 
-function sender(value: unknown): DureAgentNoticeSenderV1 | null | undefined {
-	if (value === null) return null;
+/** The sender as the backend names it. One out of shape is read as no sender:
+ * the notice is still shown, as from a command. */
+function sender(value: unknown): DureAgentNoticeSenderV1 | null {
 	const candidate = record(value);
 	if (
 		!candidate ||
 		typeof candidate.agentId !== "string" ||
-		!TOKEN.test(candidate.agentId) ||
+		!DOMAIN_ID.test(candidate.agentId) ||
 		typeof candidate.key !== "string" ||
-		!TOKEN.test(candidate.key) ||
+		!DOMAIN_ID.test(candidate.key) ||
 		typeof candidate.name !== "string" ||
 		(candidate.project !== undefined && typeof candidate.project !== "string")
 	) {
-		return undefined;
+		return null;
 	}
 	return {
 		agentId: candidate.agentId,
@@ -71,18 +75,18 @@ export function parseDureAgentNoticeEvent(
 		return { kind: "resync" };
 	}
 	const notice = record(event.notice);
-	const from = sender(notice?.sender);
 	if (
+		event.resync !== undefined ||
 		!notice ||
 		typeof notice.id !== "string" ||
 		!TOKEN.test(notice.id) ||
 		typeof notice.text !== "string" ||
 		typeof event.subscriber !== "string" ||
-		!TOKEN.test(event.subscriber) ||
-		from === undefined
+		!TOKEN.test(event.subscriber)
 	) {
 		return undefined;
 	}
+	const from = sender(notice.sender);
 	return {
 		kind: "notice",
 		id: notice.id,

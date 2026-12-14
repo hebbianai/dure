@@ -29,11 +29,12 @@ export function noticeSenderAgentId(notice: DureAgentNoticeV1): string | null {
 	if (!notice.sender) return null;
 	const { agents } = useStore.getState();
 	const { agentId, key } = notice.sender;
-	return (
-		agents.find((agent) => agent.id === agentId)?.id ??
-		agents.find((agent) => agent.sessionId === key)?.id ??
-		null
-	);
+	const byId = agents.find((agent) => agent.id === agentId);
+	if (byId) return byId.id;
+	// By its session only when exactly one agent has it, as a notice the app
+	// admits itself is placed (`presenterAgentIdForSession`).
+	const bySession = agents.filter((agent) => agent.sessionId === key);
+	return bySession.length === 1 ? bySession[0].id : null;
 }
 
 interface ShowNoticeDependencies {
@@ -50,13 +51,15 @@ export async function showBackendNotice(
 		answer: agentNoticeReceipt,
 	},
 ): Promise<void> {
-	const receipt = await dependencies.notify(
-		noticeSenderAgentId(notice),
-		"message",
-		notice.text,
-		{ eventId: `notify:${notice.id}` },
-	);
-	const { desktop } = receipt;
+	// The app's `message` policy sends nothing to a phone
+	// (`NOTIFICATION_POLICY.message.phone`): the backend raised the phones'
+	// part already.
+	const desktop = await dependencies
+		.notify(noticeSenderAgentId(notice), "message", notice.text, {
+			eventId: `notify:${notice.id}`,
+		})
+		.then((receipt) => receipt.desktop)
+		.catch(() => ({ status: "failed" as const, reason: "dispatch-failed" }));
 	// An answer that does not arrive leaves the backend's wait to end it.
 	await dependencies
 		.answer({

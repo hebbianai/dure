@@ -118,8 +118,7 @@ describe("subscribeDureAgentNotices", () => {
 				notice: { id: "n 1", text: "x", sender: null },
 			},
 			{ subscriber: SUBSCRIBER, notice: { id: "n.1", text: 1, sender: null } },
-			notice({ agentId: "agent-1", key: "session-1" }),
-			notice({ agentId: "agent 1", key: "session-1", name: "x" }),
+			{ resync: true, ...notice(null) },
 			{},
 		]) {
 			const channel = { onmessage: (_message: unknown) => {} };
@@ -152,6 +151,52 @@ describe("subscribeDureAgentNotices", () => {
 		});
 		await expect(failing.opened).rejects.toMatchObject({
 			code: "backend_transport_unavailable",
+		});
+	});
+
+	it("reads a sender out of shape as no sender, and keeps the notice", async () => {
+		const longId = `agent-workflow-${"f".repeat(64)}`;
+		const channel = { onmessage: (_message: unknown) => {} };
+		const { events, opened } = subscribe(async (command) => {
+			if (command === "dure_backend_subscribe") {
+				return envelope({ schemaVersion: 1, subscriber: SUBSCRIBER });
+			}
+			return true;
+		}, channel);
+		await opened;
+		channel.onmessage(
+			event(notice({ agentId: longId, key: longId, name: "Workflow" })),
+		);
+		for (const unread of [
+			{ agentId: "agent-1", key: "session-1" },
+			{ agentId: "agent 1", key: "session-1", name: "x" },
+			{ agentId: "a".repeat(161), key: "session-1", name: "x" },
+			{ agentId: "agent-1", key: "session 1", name: "x" },
+			{ agentId: "agent-1", key: "session-1", name: "x", project: 1 },
+		]) {
+			channel.onmessage(event(notice(unread)));
+		}
+		expect(events.map((next) => next.kind === "notice" && next.sender)).toEqual(
+			[
+				{ agentId: longId, key: longId, name: "Workflow" },
+				null,
+				null,
+				null,
+				null,
+				null,
+			],
+		);
+	});
+
+	it("refuses an opening that names no subscriber", async () => {
+		const { opened } = subscribe(async (command) => {
+			if (command === "dure_backend_subscribe") {
+				return envelope({ schemaVersion: 1 });
+			}
+			return true;
+		});
+		await expect(opened).rejects.toMatchObject({
+			code: "agent_notices_response_invalid",
 		});
 	});
 });

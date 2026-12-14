@@ -43,11 +43,17 @@ describe("noticeSenderAgentId", () => {
 		expect(from("agent-unknown", "session-2")).toBe("agent-2");
 		expect(from("agent-unknown", "session-9")).toBeNull();
 		expect(noticeSenderAgentId(notice(null))).toBeNull();
+		// Two agents on one session name neither.
+		withAgents([
+			{ id: "agent-1", sessionId: "session-1" },
+			{ id: "agent-3", sessionId: "session-1" },
+		]);
+		expect(from("agent-unknown", "session-1")).toBeNull();
 	});
 });
 
 describe("showBackendNotice", () => {
-	it("shows the notice as today's message, uncharged, and answers under its subscriber", async () => {
+	it("shows the notice as today's message and answers under its subscriber", async () => {
 		withAgents([{ id: "agent-1", sessionId: "session-1" }]);
 		const notify = vi.fn(async () => ({
 			agent: null,
@@ -91,6 +97,30 @@ describe("showBackendNotice", () => {
 		await expect(
 			showBackendNotice(notice(null), { notify, answer: failing } as never),
 		).resolves.toBeUndefined();
+
+		// A notification that could not be shown is still answered.
+		const broken = vi.fn(async () => {
+			throw new Error("no notification center");
+		});
+		await showBackendNotice(notice(null), { notify: broken, answer } as never);
+		expect(answer).toHaveBeenLastCalledWith({
+			notice: "n.7",
+			subscriber: SUBSCRIBER,
+			status: "failed",
+			reason: "dispatch-failed",
+		});
+
+		// After the feed opened again, the answer goes under the new subscriber.
+		const reopened = `s.${"c".repeat(32)}`;
+		await showBackendNotice({ ...notice(null), subscriber: reopened }, {
+			notify,
+			answer,
+		} as never);
+		expect(answer).toHaveBeenLastCalledWith({
+			notice: "n.7",
+			subscriber: reopened,
+			status: "shown",
+		});
 	});
 });
 

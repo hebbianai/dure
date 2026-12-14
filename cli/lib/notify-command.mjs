@@ -13,6 +13,15 @@ const BACKEND_STEPS_ASIDE = new Set(["backend_operation_unsupported", "recoverin
 /** How long this host's backend may take: it waits up to 3 s for the apps it
  * told, and a backend that does not answer by then is not waited for. */
 const BACKEND_DEADLINE_MS = 6_000;
+/** Transport failures after the request reached the backend: it may have
+ * shown the message through an app's notice feed already, so the app is not
+ * asked again. */
+const BACKEND_MAY_HAVE_ACTED = new Set([
+  "backend_transport_timeout",
+  "backend_transport_aborted",
+  "backend_transport_output_limit",
+  "backend_transport_malformed_response",
+]);
 const MAX_CODE_POINTS = 280;
 const MAX_SESSION_ID_LENGTH = 512;
 /** Where reaching the person from a host without the app is tracked. */
@@ -135,6 +144,11 @@ async function noticeFromBackend({ loadBackend, message, environment, requestBac
     return { ok: true, ...response.result };
   } catch (error) {
     const code = backendRefusal(error);
+    if (code === undefined && error instanceof BackendTransportError && BACKEND_MAY_HAVE_ACTED.has(error.code)) {
+      throw Object.assign(new Error(
+        "This host's backend took the message but did not say what became of it; it may have been shown. It was not sent again."),
+      { code: error.code });
+    }
     if (code === undefined || BACKEND_STEPS_ASIDE.has(code)) return undefined;
     throw Object.assign(new Error(code === "phone_hub_notice_invalid"
       ? "This host's backend refused the message. Nothing was shown."

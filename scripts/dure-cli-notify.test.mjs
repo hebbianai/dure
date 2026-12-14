@@ -275,6 +275,15 @@ describe("dure notify through this host's backend", () => {
     expect(older.backendRequests).toEqual([]);
   });
 
+  it("asks no app when the backend may have shown it already", async () => {
+    for (const code of ["backend_transport_timeout", "backend_transport_malformed_response"]) {
+      const late = withBackend({ answer: () => { throw new BackendTransportError(code); }, app: APP });
+      expect(await late.run(["hi", "--json"])).toBe(1);
+      expect(JSON.parse(late.output.stderr).error.code).toBe(code);
+      expect(late.appRequests).toEqual([]);
+    }
+  });
+
   it("reports what the backend refused, and asks no app", async () => {
     const invalid = withBackend({ answer: refusedBy("phone_hub_notice_invalid"), app: APP });
     expect(await invalid.run(["hi", "--json"])).toBe(2);

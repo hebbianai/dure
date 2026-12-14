@@ -446,11 +446,13 @@ async fn an_app_answers_a_notice_under_the_subscriber_it_was_told() {
         second.await.unwrap()["result"]["desktop"],
         json!({ "status": "not_sent", "reason": "no_answer" })
     );
-    // An answer after the wait is taken, and changes nothing.
+    // An answer after the wait is taken, and nothing waits for it any longer.
+    assert_eq!(state.phone_hub.notices.waiting(), 0);
     assert_eq!(
         receipt(&state, &id, &subscriber).await["result"],
         json!({ "schemaVersion": 1 })
     );
+    assert_eq!(state.phone_hub.notices.waiting(), 0);
 
     // Closed, the app leaves the feed, and the next notice tells no app.
     drop(feed);

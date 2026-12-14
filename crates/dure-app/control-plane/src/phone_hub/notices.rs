@@ -452,6 +452,12 @@ impl Notices {
         self.feed().subscribers.len()
     }
 
+    /// How many notices wait for their apps' answers now.
+    #[cfg(test)]
+    pub(crate) fn waiting(&self) -> usize {
+        self.feed().waits.len()
+    }
+
     /// A subscriber left: no notice waits for it any longer.
     pub(crate) fn leave(&self, subscriber: &str) {
         let mut feed = self.feed();
