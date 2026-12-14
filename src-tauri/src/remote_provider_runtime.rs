@@ -287,7 +287,7 @@ fn ensure_codex(
     let spec = serde_json::to_string(&serde_json::json!({
         "command": query_command, "cwd": cwd.as_str(), "root": root.as_str(),
         "set": environment.values(), "remove": environment.removals(),
-        "wrapper_template": managed_hook_rendering::CODEX_USER_NOTIFY_WRAPPER_TEMPLATE,
+        "wrapper_template": dure_app::CODEX_USER_NOTIFY_WRAPPER_TEMPLATE_V1,
         "publish_script": EXACT_FILE_PUBLICATION_SCRIPT,
     }))
     .map_err(|_| "request_invalid")?;
