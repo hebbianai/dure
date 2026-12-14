@@ -916,6 +916,7 @@ mod native {
             observed_at_ms: 200,
             turn_completed_count: Some(3),
             limit_resets_at_ms: None,
+            source_credential_generation: None,
         }
     }
 

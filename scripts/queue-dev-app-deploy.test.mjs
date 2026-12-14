@@ -254,6 +254,7 @@ function settleDevDeployAttempt(state, input) {
 let workspace;
 let home;
 const ownedDevLaunchFixtures = [];
+const fixtureGroups = [];
 
 function git(cwd, args) {
   return execFileSync(
@@ -358,6 +359,31 @@ function waitForChild(child) {
     child.once("error", reject);
     child.once("close", (code) => resolve({ code, stderr, stdout }));
   });
+}
+
+// For a fixture spawned with `detached: true`, which leads its own process
+// group. A runner the fixture starts with inherited stdio keeps the
+// fixture's output pipes open after the fixture itself ends, and `completed`
+// resolves only once they close, so `end` stops the whole group. afterEach
+// ends every group a test left, also after a vitest timeout.
+function watchFixtureGroup(child) {
+  let closed = false;
+  const completed = waitForChild(child).finally(() => {
+    closed = true;
+  });
+  const end = async () => {
+    if (!closed && child.pid !== undefined) {
+      try {
+        process.kill(-child.pid, "SIGKILL");
+      } catch (error) {
+        if (error.code !== "ESRCH") throw error;
+      }
+    }
+    return completed;
+  };
+  const group = { completed, end };
+  fixtureGroups.push(group);
+  return group;
 }
 
 async function waitUntil(predicate, timeoutMs = 5_000) {
@@ -809,6 +835,11 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  for (const group of fixtureGroups.splice(0)) {
+    // Nothing here may stop the cleanup below. A failed spawn was already
+    // reported by the test itself.
+    await group.end().catch(() => {});
+  }
   for (const child of ownedDevLaunchFixtures.splice(0)) {
     if (child.exitCode !== null || child.signalCode !== null) continue;
     const closed = once(child, "close");
@@ -1087,12 +1118,15 @@ for (;;) {
         [legacySupervisor, legacyRunner, home, statePath(), legacyLaunches],
         {
           env: { ...fixtureEnvironment, HOME: home },
+          detached: true,
           stdio: ["ignore", "pipe", "pipe"],
         },
       );
-      const legacyCompleted = waitForChild(legacy);
+      const legacyGroup = watchFixtureGroup(legacy);
+      const legacyCompleted = legacyGroup.completed;
       let migrator;
       let staged;
+      let stagedGroup;
       let stagedCompleted;
       try {
         const attachedDeadline = Date.now() + 5_000;
@@ -1132,10 +1166,16 @@ for (;;) {
               HOME: home,
               DURE_DEV_DEPLOY_QUEUE_POLL_MS: "10",
             },
+            detached: true,
             stdio: ["ignore", "pipe", "pipe"],
           },
         );
-        stagedCompleted = waitForChild(staged);
+        stagedGroup = watchFixtureGroup(staged);
+        stagedCompleted = stagedGroup.completed;
+        let stagedStderr = "";
+        staged.stderr.on("data", (chunk) => {
+          stagedStderr += chunk;
+        });
 
         const handoffDeadline = Date.now() + 5_000;
         let successor;
@@ -1151,7 +1191,8 @@ for (;;) {
           }
           await new Promise((resolve) => setTimeout(resolve, 10));
         }
-        expect(successor).toMatchObject({
+        // The staged supervisor's events say how far the handoff got.
+        expect(successor, stagedStderr).toMatchObject({
           pid: expect.any(Number),
           executorGeneration: executor.generation,
         });
@@ -1172,18 +1213,11 @@ for (;;) {
         expect(readFileSync(legacyLaunches, "utf8")).toBe("launch\n");
       } finally {
         migrator?.close();
-        if (legacy.exitCode === null && legacy.signalCode === null) {
-          legacy.kill("SIGTERM");
-          await legacyCompleted;
-        }
-        if (
-          staged &&
-          staged.exitCode === null &&
-          staged.signalCode === null
-        ) {
-          staged.kill("SIGTERM");
-          await stagedCompleted;
-        }
+        // End each fixture's whole process group: a runner it started holds
+        // the fixture's output pipes, so waiting on the supervisor alone
+        // would not return.
+        await legacyGroup.end();
+        await stagedGroup?.end();
       }
     },
   );

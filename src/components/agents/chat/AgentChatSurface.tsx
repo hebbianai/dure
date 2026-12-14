@@ -56,6 +56,7 @@ export function AgentChatSurface({
 			onReady={onReady}
 			shimmer={!switching}
 			recovery={recovery}
+			offersModelPicker={launchSelection !== undefined}
 		>
 			<AgentTeamLine agentId={session.draftIdentity.agentId} />
 			<AgentGoalBar

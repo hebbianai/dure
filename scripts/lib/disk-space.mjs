@@ -29,25 +29,69 @@
 
 export const GIB = 1024 ** 3;
 
-/** Refuse to start a build below this much free space.
+/** How much free space admission keeps on the volume, how far a reclaim
+ *  frees it, and whether admission may remove other worktrees' landed build
+ *  outputs by itself, for each kind of host a build runs on.
+ *  `build-storage-host.mjs` decides which kind this host is.
  *
- *  The rationale is unchanged from 2026-07-30: one `pnpm verify:release` fills
- *  hmux/target and src-tauri/target together, measured at 25-50GiB combined, so
- *  the floor leaves room for one more worst-case full build after the admitted
- *  one. Only the number moved. It was 100GiB, sized for the 1.8TiB host this
- *  guard was written on; this volume is 926GB, where 100GiB plus a build budget
- *  exceeded the free space the machine ever has and refused every deploy
- *  (2026-09-01). 60GiB still covers a worst-case full build with margin.
+ *  `shared` is a host where many worktrees build at once and opt in. Its floor
+ *  rationale is unchanged from 2026-07-30: one `pnpm verify:release` fills
+ *  hmux/target and src-tauri/target together, measured at 25-50GiB combined,
+ *  so the floor leaves room for one more worst-case full build after the
+ *  admitted one. It was 100GiB, sized for a 1.8TiB host; on a 926GB volume
+ *  100GiB plus a build budget exceeded the free space the machine ever has and
+ *  refused every deploy (2026-09-01). 60GiB still covers a worst-case full
+ *  build with margin; do not lower it without a measurement, or concurrent
+ *  builds return to dying at the link step. The goal is twice the floor:
+ *  reclaim buys headroom for a second build, it does not vacuum every landed
+ *  worktree on the host.
  *
- *  Raise it again on a larger volume — do not lower it further without a
- *  measurement, or concurrent builds return to dying at the link step. */
-export const DEFAULT_FLOOR_BYTES = 60 * GIB;
+ *  `personal` is every other machine: one person builds, usually one build at
+ *  a time, and other builds are already counted by their reservations. Its
+ *  floor keeps the system usable rather than room for a peer's worst-case
+ *  build: 10GiB, and 5GiB for a frontend build, whose vite build and vitest
+ *  run write well under 1GiB. Admission there never removes other worktrees'
+ *  outputs; a refusal prints the `pnpm disk:gc` command instead.
+ *
+ *  `disposable` is a GitHub-hosted runner. It shares its volume with no other
+ *  build and is discarded after its job, so a build there keeps no floor and
+ *  reserves nothing: a `macos-15` VM has about 46 GiB free, on which the
+ *  release build uses under 10 GiB. */
+export const BUILD_HOSTS = Object.freeze({
+  shared: buildHost({
+    floorBytes: 60 * GIB, goalBytes: 120 * GIB, reclaims: true,
+  }),
+  personal: buildHost({
+    floorBytes: 10 * GIB,
+    classFloorBytes: { frontend: 5 * GIB },
+    goalBytes: 20 * GIB,
+    reclaims: false,
+  }),
+  disposable: buildHost({
+    floorBytes: 0, goalBytes: 0, reclaims: false, reserves: false,
+  }),
+});
 
-/** GC가 목표로 삼는 여유 공간. floor보다 넉넉하게 잡는다 — floor에 딱 맞춰
- *  회수하면 다음 빌드가 다시 floor를 깨고, 매 빌드마다 GC가 돈다.
- *  Kept at twice the floor: reclaim buys headroom for a second build, it does
- *  not vacuum every landed worktree on the host. */
-export const DEFAULT_GOAL_BYTES = 120 * GIB;
+function buildHost({
+  floorBytes, classFloorBytes = {}, goalBytes, reclaims, reserves = true,
+}) {
+  return Object.freeze({
+    floorBytes,
+    classFloorBytes: Object.freeze(classFloorBytes),
+    goalBytes,
+    reclaims,
+    reserves,
+  });
+}
+
+/** The floor a host keeps for one build class, or for a build outside the
+ *  classes when `buildClass` is undefined. */
+export function buildHostFloorBytes(host, buildClass) {
+  return (buildClass !== undefined &&
+    Object.hasOwn(host.classFloorBytes, buildClass))
+    ? host.classFloorBytes[buildClass]
+    : host.floorBytes;
+}
 
 /** Aggregate generated `target/` budget across local linked worktrees. This is
  * intentionally generous enough for several warm Rust workspaces while still
@@ -197,8 +241,8 @@ export function parseDfAvailableBytes(stdout) {
  */
 export function reclaimNeed({
   availBytes,
-  floorBytes = DEFAULT_FLOOR_BYTES,
-  goalBytes = DEFAULT_GOAL_BYTES,
+  floorBytes = BUILD_HOSTS.shared.floorBytes,
+  goalBytes = BUILD_HOSTS.shared.goalBytes,
 }) {
   // 공간을 못 읽었으면 아무 주장도 하지 않는다 — 측정 실패로 빌드를 막으면
   // 디스크가 멀쩡한 머신에서 게이트가 통째로 멈춘다(fail-open).
@@ -216,8 +260,8 @@ export function reclaimNeed({
 export function storageReclaimNeed({
   availBytes,
   totalCacheBytes,
-  floorBytes = DEFAULT_FLOOR_BYTES,
-  goalBytes = DEFAULT_GOAL_BYTES,
+  floorBytes = BUILD_HOSTS.shared.floorBytes,
+  goalBytes = BUILD_HOSTS.shared.goalBytes,
   cacheBudgetBytes = DEFAULT_LOCAL_CACHE_BUDGET_BYTES,
 }) {
   const freeSpace = reclaimNeed({ availBytes, floorBytes, goalBytes });

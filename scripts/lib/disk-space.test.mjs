@@ -1,11 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
+  BUILD_HOSTS,
   BUILD_STORAGE_CLASSES,
+  buildHostFloorBytes,
   buildOutputEligibility,
   buildStorageClass,
   buildStorageRequestBytes,
-  DEFAULT_FLOOR_BYTES,
-  DEFAULT_GOAL_BYTES,
   DEFAULT_LOCAL_CACHE_BUDGET_BYTES,
   formatBytes,
   GIB,
@@ -83,25 +83,62 @@ describe("reclaimNeed", () => {
     const need = reclaimNeed({ availBytes: null });
     expect(need).toEqual({ belowFloor: false, needBytes: 0, unknown: true });
   });
+});
 
-  it("기본 floor는 최악의 전체 빌드 뒤에도 한 번분의 여유를 남긴다", () => {
+describe("build hosts", () => {
+  const shared = BUILD_HOSTS.shared;
+  const personal = BUILD_HOSTS.personal;
+
+  it("keeps room for one more worst-case build on a shared host", () => {
     // A full build measures 25-50GiB across hmux/target + src-tauri/target, so
     // the floor covers one more worst-case build after the admitted one.
-    expect(DEFAULT_FLOOR_BYTES).toBe(60 * GIB);
+    for (const buildClass of [undefined, ...Object.keys(BUILD_STORAGE_CLASSES)]) {
+      expect(buildHostFloorBytes(shared, buildClass)).toBe(60 * GIB);
+    }
+    expect(shared).toMatchObject({ reclaims: true, reserves: true });
   });
 
   it("reclaims to twice the floor so the next build does not re-trigger GC", () => {
     // Reclaim buys headroom for a second build; a goal far above that would
     // delete every landed worktree on the host for one admission.
-    expect(DEFAULT_GOAL_BYTES).toBe(2 * DEFAULT_FLOOR_BYTES);
+    expect(shared.goalBytes).toBe(2 * shared.floorBytes);
+    expect(personal.goalBytes).toBe(2 * personal.floorBytes);
   });
 
-  it("keeps a dev build admissible on a volume that holds one full build", () => {
+  it("keeps a dev build admissible on a shared volume that holds one full build", () => {
     // The regression this pins: floor + budget once exceeded the free space a
     // 926GB host ever has, so `pnpm app:dev:deploy` could never relaunch.
-    expect(DEFAULT_FLOOR_BYTES + buildStorageClass("dev").budgetBytes).toBeLessThan(
+    expect(shared.floorBytes + buildStorageClass("dev").budgetBytes).toBeLessThan(
       100 * GIB,
     );
+  });
+
+  it("sizes a personal machine's floor for one person, with a small frontend floor", () => {
+    expect(buildHostFloorBytes(personal, "frontend")).toBe(5 * GIB);
+    for (const buildClass of [undefined, "cli", "dev", "full", "mobile", "qa"]) {
+      expect(buildHostFloorBytes(personal, buildClass)).toBe(10 * GIB);
+    }
+    expect(personal).toMatchObject({ reclaims: false, reserves: true });
+    // What each documented entry point asks of a fresh personal checkout.
+    const needs = (buildClass) =>
+      (buildHostFloorBytes(personal, buildClass) +
+        buildStorageClass(buildClass).budgetBytes) / GIB;
+    expect({
+      "verify:frontend": needs("frontend"),
+      "app:dev": needs("dev"),
+      "build:app": needs("full"),
+    }).toEqual({ "verify:frontend": 15, "app:dev": 30, "build:app": 60 });
+  });
+
+  it("keeps no floor and reserves nothing on a disposable runner", () => {
+    expect(buildHostFloorBytes(BUILD_HOSTS.disposable, "full")).toBe(0);
+    expect(BUILD_HOSTS.disposable).toMatchObject({
+      goalBytes: 0, reclaims: false, reserves: false,
+    });
+  });
+
+  it("does not read a class floor from the prototype chain", () => {
+    expect(buildHostFloorBytes(personal, "toString")).toBe(10 * GIB);
   });
 });
 
@@ -198,7 +235,7 @@ describe("storageReclaimNeed", () => {
         availBytes: 50 * GIB,
         totalCacheBytes: 650 * GIB,
       }).needBytes,
-    ).toBe(DEFAULT_GOAL_BYTES - 50 * GIB);
+    ).toBe(BUILD_HOSTS.shared.goalBytes - 50 * GIB);
   });
 });
 

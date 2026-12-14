@@ -334,6 +334,19 @@ pub enum ControlPlaneError {
     Io(io::Error),
     Invalid(&'static str),
     Message(String),
+    /// The gateway was sent to a backend generation that no longer runs
+    /// there: another generation of that backend replaced it.
+    BackendReplaced,
+}
+
+impl ControlPlaneError {
+    /// The status a command that failed with this error exits with.
+    pub fn exit_status(&self) -> i32 {
+        match self {
+            Self::BackendReplaced => dure_app_protocol::BACKEND_GATEWAY_REPLACED_EXIT_STATUS_V1,
+            Self::Io(_) | Self::Invalid(_) | Self::Message(_) => 1,
+        }
+    }
 }
 
 impl std::fmt::Display for ControlPlaneError {
@@ -342,6 +355,9 @@ impl std::fmt::Display for ControlPlaneError {
             Self::Io(error) => error.fmt(formatter),
             Self::Invalid(message) => formatter.write_str(message),
             Self::Message(message) => formatter.write_str(message),
+            Self::BackendReplaced => {
+                formatter.write_str("gateway backend generation does not match")
+            }
         }
     }
 }
@@ -379,7 +395,7 @@ struct ExpectedBackend {
     required_capabilities: Vec<String>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct BackendRequest {
     schema_version: u16,
@@ -391,6 +407,23 @@ struct BackendRequest {
     body: Value,
     #[serde(default)]
     connection: Option<BackendConnection>,
+}
+
+/// Its `Debug` leaves the body out: a body may hold what a person wrote, such
+/// as a notice's text.
+impl std::fmt::Debug for BackendRequest {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("BackendRequest")
+            .field("schema_version", &self.schema_version)
+            .field("api_version", &self.api_version)
+            .field("kind", &self.kind)
+            .field("request_id", &self.request_id)
+            .field("operation", &self.operation)
+            .field("expected", &self.expected)
+            .field("connection", &self.connection)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -933,6 +966,11 @@ impl BackendDispatchError {
 
     fn with_disposition(mut self, disposition: BackendFailureDispositionV1) -> Self {
         self.disposition = disposition;
+        self
+    }
+
+    fn with_details(mut self, details: Value) -> Self {
+        self.details = Some(details);
         self
     }
 
@@ -1644,11 +1682,14 @@ where
     let descriptor_path = backend_root.durable().join("control-plane.json");
     let descriptor = read_descriptor(&descriptor_path)?
         .ok_or(ControlPlaneError::Invalid("control plane is unavailable"))?;
-    if descriptor.socket_path != options.socket_path
-        || descriptor.generation != options.expected_generation
-    {
+    // Another generation running at this root replaced the one the caller
+    // pinned, so the caller can pin the new one. Its own status says so.
+    if descriptor.generation != options.expected_generation {
+        return Err(ControlPlaneError::BackendReplaced);
+    }
+    if descriptor.socket_path != options.socket_path {
         return Err(ControlPlaneError::Invalid(
-            "gateway backend generation does not match",
+            "gateway backend socket does not match",
         ));
     }
     assert_owner_socket(&options.socket_path)?;
@@ -1660,6 +1701,10 @@ where
     }
     let observed = read_descriptor(&descriptor_path)?
         .ok_or(ControlPlaneError::Invalid("control plane is unavailable"))?;
+    // Replaced while the gateway connected: the same answer as before it did.
+    if observed.generation != options.expected_generation {
+        return Err(ControlPlaneError::BackendReplaced);
+    }
     if observed != descriptor {
         return Err(ControlPlaneError::Invalid(
             "control-plane descriptor changed before gateway relay",
@@ -3129,7 +3174,7 @@ async fn run_authority_error(
     }
     if state
         .structured_runtimes
-        .hosted_binding(session)
+        .hosted_binding(&state.store, session)
         .await
         .is_some()
     {
@@ -3915,6 +3960,12 @@ async fn dispatch_authorized(
     if request.operation == browser_service::OPERATION {
         return boxed_operation(|| state.browser.dispatch(&state.store, &request.body)).await;
     }
+    if phone_hub::notices::OPERATIONS.contains(&request.operation.as_str()) {
+        return boxed_operation(|| {
+            phone_hub::notices::dispatch(state, &request.operation, &request.body)
+        })
+        .await;
+    }
     if phone_hub::OPERATIONS.contains(&request.operation.as_str()) {
         return boxed_operation(|| state.phone_hub.dispatch(&request.operation, &request.body))
             .await;
@@ -4559,6 +4610,12 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UnixStream) -> io::
         }
         if request.operation == agent_manager::SUBSCRIBE_OPERATION {
             return agent_manager::handle_subscription(state, reader, request).await;
+        }
+        // Off, it is an operation this backend does not know.
+        if request.operation == phone_hub::notices::SUBSCRIBE_OPERATION
+            && state.phone_hub.notices.on()
+        {
+            return phone_hub::notices::handle_subscription(state, reader, request).await;
         }
         let request_id = request.request_id.clone();
         let request_operation = request.operation.clone();

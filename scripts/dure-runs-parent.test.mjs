@@ -48,14 +48,14 @@ describe("dure runs parent", () => {
       requiredCapabilities: [AGENT_MANAGER_CAPABILITY],
       body: { schemaVersion: 1, agentIds: ["agent-w1", "agent-w2"], managerChoice: { agentId: "agent-lead" } },
     }]);
-    const lead = { agentId: "agent-lead", name: "batch-lead" };
+    const lead = { agentId: "agent-lead", name: "batch-lead", listed: true };
     expect(report).toEqual({
       schemaVersion: 1, apiVersion: "dure.runs/v1", action: "parent", ok: true,
       managerChoice: { agentId: "agent-lead" },
       parent: lead,
       agents: [
-        { agentId: "agent-w1", name: "worker-1", changed: true, manager: lead },
-        { agentId: "agent-w2", name: "worker-2", changed: false, manager: lead },
+        { agentId: "agent-w1", name: "worker-1", listed: true, changed: true, manager: lead },
+        { agentId: "agent-w2", name: "worker-2", listed: true, changed: false, manager: lead },
       ],
     });
     expect(formatRunsCommand(report)).toBe("worker-1: now under batch-lead\nworker-2: already under batch-lead\n" +
@@ -69,6 +69,29 @@ describe("dure runs parent", () => {
       managerChoice: { agentId: "agent-lead-2" } });
     expect(report).toMatchObject({ ok: true, agents: [{ agentId: "agent-unlisted", name: "agent-unlisted",
       changed: true, manager: { agentId: "agent-lead-2", name: "agent-lead-2" } }] });
+    // With no Agent list to ask, nothing says whether the app lists them.
+    expect(report.agents[0]).not.toHaveProperty("listed");
+    expect(formatRunsCommand(report)).not.toContain("Agent list");
+  });
+
+  it("says which side the app's Agent list does not hold, as the Work view shows only listed agents", async () => {
+    const { report } = await runsParent(["agent-scheduled", "--parent", "session-agent-lead"]);
+    expect(report).toMatchObject({ ok: true, parent: { agentId: "agent-lead", name: "batch-lead", listed: true },
+      agents: [{ agentId: "agent-scheduled", name: "agent-scheduled", listed: false, changed: true }] });
+    expect(formatRunsCommand(report).split("\n")).toEqual([
+      "agent-scheduled: now under batch-lead",
+      "Each Run keeps the parent it was started with, which dure wait --children and child results follow.",
+      "agent-scheduled is not in the app's Agent list, so the Work view shows this only once the app lists it: " +
+        "dure runs open agent-scheduled --space <space-id>",
+    ]);
+
+    const { report: underUnlisted } = await runsParent(["worker-1", "--parent", "agent-other-lead",
+      "--backend", "remote"]);
+    expect(underUnlisted).toMatchObject({ ok: true, backendProfileId: "remote",
+      parent: { agentId: "agent-other-lead", listed: false }, agents: [{ agentId: "agent-w1", listed: true }] });
+    expect(formatRunsCommand(underUnlisted).split("\n").at(-1)).toBe("agent-other-lead is not in the app's Agent " +
+      "list, so the Work view shows this only once the app lists it: dure runs open agent-other-lead --backend " +
+      "remote --space <space-id>");
   });
 
   it("puts an agent at the top level with --no-parent", async () => {

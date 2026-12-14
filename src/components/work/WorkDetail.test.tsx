@@ -1490,7 +1490,7 @@ describe("Work detail", () => {
 		expect(mocks.terminal).not.toHaveBeenCalled();
 	});
 
-	it("sends to an idle Chat agent and steers into its running turn", () => {
+	it("sends to a Chat agent whether or not a turn runs", () => {
 		const idle = chattySession();
 		mocks.chatSession.mockReturnValue(idle);
 		useWorkViewStore.getState().select("chatty");
@@ -1501,8 +1501,7 @@ describe("Work detail", () => {
 		expect(document.activeElement).not.toBe(composerOf(conversation));
 		fireEvent.change(composerOf(conversation), { target: { value: "Hello" } });
 		fireEvent.keyDown(composerOf(conversation), { key: "Enter" });
-		expect(idle.send).toHaveBeenCalledWith("Hello");
-		expect(idle.steerOrQueue).not.toHaveBeenCalled();
+		expect(idle.send).toHaveBeenCalledWith("Hello", expect.any(Function));
 		mounted.unmount();
 
 		const running = chattySession({
@@ -1517,8 +1516,7 @@ describe("Work detail", () => {
 			target: { value: "Also check the docs" },
 		});
 		fireEvent.keyDown(composerOf(conversation), { key: "Enter" });
-		expect(running.steerOrQueue).toHaveBeenCalledWith("Also check the docs");
-		expect(running.send).not.toHaveBeenCalled();
+		expect(running.send).toHaveBeenCalledWith("Also check the docs", expect.any(Function));
 		expect(mocks.terminal).not.toHaveBeenCalled();
 	});
 
