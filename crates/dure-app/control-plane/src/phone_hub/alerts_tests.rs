@@ -1317,9 +1317,9 @@ async fn a_notice_is_tried_again_when_the_service_asks_and_a_refusal_is_final() 
     assert!(matches!(later.await.unwrap(), Raised::Failed(why) if why.contains("422")));
 }
 
-/// Nothing of a notice is recorded: sent, tried again, held, refused for too
-/// many or for no phone, the record stays byte for byte as it was, and a home
-/// without one gets none.
+/// Nothing of a notice is recorded: sent, tried again, held or sent twice,
+/// the record stays byte for byte as it was, and a home without one gets
+/// none.
 #[tokio::test(start_paused = true)]
 async fn notices_leave_the_record_as_it_was() {
     let empty = Hub::new();
@@ -1403,8 +1403,9 @@ async fn approvals_stay_pending_beside_notices_that_fail() {
     assert_eq!(pending, approvals);
 }
 
-/// Two notices stuck in a slow service leave the other send slots free: an
-/// approval raised then goes at once, and a third notice waits its turn.
+/// Notices stuck in a slow service leave the other send slots free: with
+/// eight of them, as many as the hub's slots, an approval raised then goes at
+/// once, and a third notice waits its turn.
 #[tokio::test(flavor = "multi_thread")]
 async fn notices_stuck_in_a_slow_service_do_not_hold_an_approval_back() {
     let hub = Arc::new(Hub::new());
@@ -1414,7 +1415,7 @@ async fn notices_stuck_in_a_slow_service_do_not_hold_an_approval_back() {
     *hub.service.gated.lock().unwrap() = "notify:".into();
     *hub.service.gate.lock().unwrap() = Some((arrived, Arc::new(Mutex::new(released))));
     let owner = hub.owner();
-    let notices: Vec<_> = (0..3)
+    let notices: Vec<_> = (0..8)
         .map(|id| {
             let (hub, owner) = (Arc::clone(&hub), Arc::clone(&owner));
             tokio::spawn(async move { hub.notify(&owner, notice(&id.to_string())).await })
@@ -1439,7 +1440,7 @@ async fn notices_stuck_in_a_slow_service_do_not_hold_an_approval_back() {
         arrival(Duration::from_millis(300)).await.unwrap().is_err(),
         "the third notice waits for one of the two"
     );
-    for _ in 0..3 {
+    for _ in 0..8 {
         release.send(()).unwrap();
     }
     for raised in notices {
@@ -1468,5 +1469,127 @@ async fn messages_from_agents_off_holds_every_notice() {
         hub.notify(&owner, notice("1")).await,
         Raised::Sent { phones: 1 },
         "held is not dealt with: the same notice goes once the switch is on"
+    );
+}
+
+/// The push service takes a notice only about an agent, so one about none is
+/// never sent: each such send would be refused, and count against this
+/// computer's address.
+#[tokio::test]
+async fn a_notice_about_no_agent_is_not_sent() {
+    let hub = Hub::new();
+    hub.phone("aa");
+    let owner = hub.owner();
+    let alone = Alert {
+        about: None,
+        ..notice("1")
+    };
+    assert!(matches!(hub.notify(&owner, alone).await, Raised::Failed(_)));
+    assert_eq!(hub.service.take(), []);
+}
+
+/// A `Retry-After` of zero waits the backoff, and phones asked to wait
+/// differently all wait the longest.
+#[tokio::test(start_paused = true)]
+async fn a_notice_waits_at_least_the_backoff_and_the_longest_wait_asked() {
+    let hub = Hub::new();
+    hub.phone("aa");
+    hub.service.answer(
+        "aa",
+        Ok(Answer {
+            status: 429,
+            retry_after: Some(Duration::ZERO),
+        }),
+    );
+    let owner = hub.owner();
+    let started = tokio::time::Instant::now();
+    assert!(matches!(
+        hub.notify(&owner, notice("1")).await,
+        Raised::Failed(_)
+    ));
+    assert_eq!(started.elapsed(), Duration::from_secs(155));
+    assert_eq!(hub.service.take().len(), 6);
+
+    hub.phone("bb");
+    hub.service.answer("aa", Err(Unreachable));
+    hub.service.answer(
+        "bb",
+        Ok(Answer {
+            status: 429,
+            retry_after: Some(Duration::from_secs(120)),
+        }),
+    );
+    let started = tokio::time::Instant::now();
+    assert!(matches!(
+        hub.notify(&owner, notice("2")).await,
+        Raised::Failed(_)
+    ));
+    assert_eq!(started.elapsed(), Duration::from_secs(240));
+    let sent = hub.service.take();
+    for to in ["aa", "bb"] {
+        assert_eq!(
+            sent.iter().filter(|(phone, _)| phone == to).count(),
+            3,
+            "{to}"
+        );
+    }
+}
+
+/// A notice stops trying once this backend no longer holds the host lock.
+#[tokio::test(start_paused = true)]
+async fn a_notice_stops_trying_once_the_owner_closes() {
+    let hub = Arc::new(Hub::new());
+    hub.phone("aa");
+    hub.service.answer("aa", Err(Unreachable));
+    let owner = hub.owner();
+    let trying = tokio::spawn({
+        let (hub, owner) = (Arc::clone(&hub), Arc::clone(&owner));
+        async move { hub.notify(&owner, notice("1")).await }
+    });
+    while hub.service.sent.lock().unwrap().is_empty() {
+        tokio::task::yield_now().await;
+    }
+    owner.close(true);
+    assert_eq!(trying.await.unwrap(), Raised::NotHosted);
+    assert_eq!(hub.service.take().len(), 1);
+}
+
+/// A phone whose subscription changes while its notice waits is sent it
+/// under the new one.
+#[tokio::test(start_paused = true)]
+async fn a_notice_reaches_a_phone_under_its_new_subscription() {
+    let hub = Arc::new(Hub::new());
+    let device = hub.registry.register("phone".into()).unwrap();
+    let subscription = |to: &str| PushSubscription {
+        token: to.repeat(32).try_into().unwrap(),
+        environment: ApnsEnvironment::Sandbox,
+        preference: PushPreference::All,
+        language: PushLanguage::En,
+    };
+    hub.registry
+        .set_push(&device.token, Some(subscription("aa")))
+        .unwrap();
+    hub.registry
+        .note_registration(&device.device_id, &subscription("aa"), true)
+        .unwrap();
+    hub.service.answer("aa", Err(Unreachable));
+    let owner = hub.owner();
+    let trying = tokio::spawn({
+        let (hub, owner) = (Arc::clone(&hub), Arc::clone(&owner));
+        async move { hub.notify(&owner, notice("1")).await }
+    });
+    while hub.service.sent.lock().unwrap().is_empty() {
+        tokio::task::yield_now().await;
+    }
+    hub.registry
+        .set_push(&device.token, Some(subscription("cc")))
+        .unwrap();
+    hub.registry
+        .note_registration(&device.device_id, &subscription("cc"), true)
+        .unwrap();
+    assert_eq!(trying.await.unwrap(), Raised::Sent { phones: 1 });
+    assert_eq!(
+        hub.service.take(),
+        [sent("aa", &notice("1")), sent("cc", &notice("1"))]
     );
 }

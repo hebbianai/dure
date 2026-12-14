@@ -344,7 +344,7 @@ pub(crate) struct AlertOwner {
     state: Mutex<State>,
     now_ms: Box<dyn Fn() -> u64 + Send + Sync>,
     /// The notices being sent at once (`alert_notices.rs`).
-    notice_sends: tokio::sync::Semaphore,
+    notice_sends: Arc<tokio::sync::Semaphore>,
 }
 
 /// Where an episode stands before it is sent.
