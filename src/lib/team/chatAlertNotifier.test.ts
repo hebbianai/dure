@@ -893,9 +893,17 @@ describe("createChatAlertNotifier", () => {
 		);
 		notifier.observe(several);
 		await vi.advanceTimersByTimeAsync(GATHER_MS);
+		// Not even the message it is named by and opens.
 		notifier.observe(
 			applied(several.after, [
-				{ event: "deleted", message: message(6, { deletedAtMs: 9, body: "" }) },
+				{
+					event: "deleted",
+					message: message(8, {
+						conversation: "design",
+						deletedAtMs: 9,
+						body: "",
+					}),
+				},
 			]),
 		);
 		expect(ports.withdraw).toHaveBeenCalledTimes(1);

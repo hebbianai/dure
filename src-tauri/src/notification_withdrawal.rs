@@ -15,8 +15,9 @@ use std::sync::{Mutex, OnceLock};
 
 /// As many as the exact event dedupe keeps.
 const REMEMBERED: usize = 256;
-/// The most event ids one withdrawal takes, and the longest one.
-const MAX_WITHDRAWN: usize = 64;
+/// The most event ids one withdrawal takes: as many as are remembered.
+const MAX_WITHDRAWN: usize = REMEMBERED;
+/// The longest event id a withdrawal takes.
 const MAX_EVENT_ID_BYTES: usize = 512;
 
 /// The request identifiers of the newest notifications delivered, by event id.
@@ -24,10 +25,19 @@ const MAX_EVENT_ID_BYTES: usize = 512;
 struct DeliveredNotifications {
     order: VecDeque<String>,
     identifiers: HashMap<String, String>,
+    /// Event ids asked back before their notification went out: it never
+    /// goes.
+    early: VecDeque<String>,
 }
 
 impl DeliveredNotifications {
-    fn remember(&mut self, event_id: &str, identifier: &str, limit: usize) {
+    /// Notes the request a notification goes out as; false when it was
+    /// asked back already, and so must not go.
+    fn remember(&mut self, event_id: &str, identifier: &str, limit: usize) -> bool {
+        if let Some(index) = self.early.iter().position(|early| early == event_id) {
+            self.early.remove(index);
+            return false;
+        }
         if self
             .identifiers
             .insert(event_id.to_string(), identifier.to_string())
@@ -40,15 +50,26 @@ impl DeliveredNotifications {
                 self.identifiers.remove(&retired);
             }
         }
+        true
     }
 
     /// The identifiers delivered for these event ids, forgotten as they are
-    /// given: an id not delivered here, or forgotten, gives none.
-    fn take(&mut self, event_ids: &[String]) -> Vec<String> {
-        let taken: Vec<String> = event_ids
-            .iter()
-            .filter_map(|event_id| self.identifiers.remove(event_id))
-            .collect();
+    /// given. An id not delivered yet is noted, so its notification never
+    /// goes; one forgotten gives none.
+    fn take(&mut self, event_ids: &[String], limit: usize) -> Vec<String> {
+        let mut taken = Vec::new();
+        for event_id in event_ids {
+            match self.identifiers.remove(event_id) {
+                Some(identifier) => taken.push(identifier),
+                None if !self.early.contains(event_id) => {
+                    self.early.push_back(event_id.clone());
+                    while self.early.len() > limit {
+                        self.early.pop_front();
+                    }
+                }
+                None => {}
+            }
+        }
         if !taken.is_empty() {
             let identifiers = &self.identifiers;
             self.order
@@ -63,13 +84,14 @@ fn delivered() -> &'static Mutex<DeliveredNotifications> {
     DELIVERED.get_or_init(|| Mutex::new(DeliveredNotifications::default()))
 }
 
-/// Notes the request a delivered notification went out as.
+/// Notes the request a notification goes out as, before it goes: false
+/// when it was asked back already, and so must not go.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub(crate) fn remember_delivered(event_id: &str, identifier: &str) {
+pub(crate) fn remember_delivered(event_id: &str, identifier: &str) -> bool {
     delivered()
         .lock()
         .expect("delivered notifications lock poisoned")
-        .remember(event_id, identifier, REMEMBERED);
+        .remember(event_id, identifier, REMEMBERED)
 }
 
 /// The event ids a withdrawal may take: at most so many, each a sane length.
@@ -100,7 +122,7 @@ pub async fn notification_withdraw(
     let identifiers = delivered()
         .lock()
         .expect("delivered notifications lock poisoned")
-        .take(&bounded(event_ids));
+        .take(&bounded(event_ids), REMEMBERED);
     let withdrawn = if supported {
         withdraw_now(identifiers).await
     } else {
@@ -146,18 +168,31 @@ mod tests {
     #[test]
     fn a_delivered_notification_is_found_once_by_its_event_id() {
         let mut delivered = DeliveredNotifications::default();
-        delivered.remember("team:a", "dure-target-v2:a", 4);
-        delivered.remember("team:b", "dure-target-v2:b", 4);
+        assert!(delivered.remember("team:a", "dure-target-v2:a", 4));
+        assert!(delivered.remember("team:b", "dure-target-v2:b", 4));
         assert_eq!(
-            delivered.take(&["team:b".to_string(), "team:unknown".to_string()]),
+            delivered.take(&["team:b".to_string(), "team:unknown".to_string()], 4),
             vec!["dure-target-v2:b".to_string()]
         );
-        assert!(delivered.take(&["team:b".to_string()]).is_empty());
+        assert!(delivered.take(&["team:b".to_string()], 4).is_empty());
         assert_eq!(
-            delivered.take(&["team:a".to_string()]),
+            delivered.take(&["team:a".to_string()], 4),
             vec!["dure-target-v2:a".to_string()]
         );
         assert!(delivered.order.is_empty());
+    }
+
+    #[test]
+    fn a_notification_asked_back_before_it_goes_never_goes() {
+        let mut delivered = DeliveredNotifications::default();
+        assert!(delivered.take(&["team:c".to_string()], 4).is_empty());
+        assert!(!delivered.remember("team:c", "dure-target-v2:c", 4));
+        // Once: the same event later goes as any other.
+        assert!(delivered.remember("team:c", "dure-target-v2:c", 4));
+        for index in 0..6 {
+            delivered.take(&[format!("team:early-{index}")], 4);
+        }
+        assert_eq!(delivered.early.len(), 4);
     }
 
     #[test]
@@ -167,25 +202,25 @@ mod tests {
             delivered.remember(&format!("team:{index}"), &format!("id-{index}"), 4);
         }
         assert_eq!(delivered.identifiers.len(), 4);
-        assert!(delivered.take(&["team:1".to_string()]).is_empty());
+        assert!(delivered.take(&["team:1".to_string()], 4).is_empty());
         assert_eq!(
-            delivered.take(&["team:5".to_string()]),
+            delivered.take(&["team:5".to_string()], 4),
             vec!["id-5".to_string()]
         );
         // The same event again keeps one entry, with its newest request.
         delivered.remember("team:2", "id-2b", 4);
         assert_eq!(delivered.order.len(), 3);
         assert_eq!(
-            delivered.take(&["team:2".to_string()]),
+            delivered.take(&["team:2".to_string()], 4),
             vec!["id-2b".to_string()]
         );
     }
 
     #[test]
     fn a_withdrawal_takes_so_many_sane_event_ids() {
-        let ids: Vec<String> = (0..100)
-            .map(|index| format!("team:{index}"))
-            .chain(["".to_string(), "x".repeat(MAX_EVENT_ID_BYTES + 1)])
+        let ids: Vec<String> = ["".to_string(), "x".repeat(MAX_EVENT_ID_BYTES + 1)]
+            .into_iter()
+            .chain((0..MAX_WITHDRAWN + 10).map(|index| format!("team:{index}")))
             .collect();
         let taken = bounded(ids);
         assert_eq!(taken.len(), MAX_WITHDRAWN);

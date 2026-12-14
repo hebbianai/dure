@@ -377,6 +377,13 @@ pub fn dispatch(
         Some(target) => encode_activation_identifier(event_id, target)?,
         None => next_activation_id(event_id),
     };
+    // Remembered before it goes, so a withdrawal that comes while macOS adds
+    // it still finds it. One asked back already never goes.
+    if let Some(event_id) = event_id {
+        if !crate::notification_withdrawal::remember_delivered(event_id, &identifier) {
+            return Ok(());
+        }
+    }
     let request = UNNotificationRequest::requestWithIdentifier_content_trigger(
         &NSString::from_str(&identifier),
         &content,
@@ -398,12 +405,7 @@ pub fn dispatch(
         .addNotificationRequest_withCompletionHandler(&request, Some(&handler));
     receiver
         .recv_timeout(Duration::from_secs(2))
-        .map_err(|error| format!("notification dispatch timed out: {error}"))??;
-    // Delivered as this request: a withdrawal finds it by its event.
-    if let Some(event_id) = event_id {
-        crate::notification_withdrawal::remember_delivered(event_id, &identifier);
-    }
-    Ok(())
+        .map_err(|error| format!("notification dispatch timed out: {error}"))?
 }
 
 /// Takes these requests off the notification list, delivered or pending.
