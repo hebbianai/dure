@@ -1670,6 +1670,10 @@ where
     }
     let observed = read_descriptor(&descriptor_path)?
         .ok_or(ControlPlaneError::Invalid("control plane is unavailable"))?;
+    // Replaced while the gateway connected: the same answer as before it did.
+    if observed.generation != options.expected_generation {
+        return Err(ControlPlaneError::BackendReplaced);
+    }
     if observed != descriptor {
         return Err(ControlPlaneError::Invalid(
             "control-plane descriptor changed before gateway relay",

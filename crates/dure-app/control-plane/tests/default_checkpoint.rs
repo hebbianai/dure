@@ -3438,6 +3438,20 @@ fn persistent_framing_and_stdio_gateway_reuse_one_fenced_backend() {
         "unexpected gateway error: {wrong_generation_error}"
     );
 
+    // The generation that runs there, at another socket, was not replaced.
+    let other_socket = socket_hex(&descriptor.socket_path.with_file_name("cp.other.sock"));
+    let wrong_socket = Command::new(env!("CARGO_BIN_EXE_dure-control-plane"))
+        .args(["gateway", "--socket-hex", &other_socket])
+        .args(["--expected-generation", &descriptor.generation])
+        .output()
+        .unwrap();
+    assert_eq!(wrong_socket.status.code(), Some(1));
+    assert!(wrong_socket.stdout.is_empty());
+    assert!(
+        String::from_utf8_lossy(&wrong_socket.stderr)
+            .contains("gateway backend socket does not match")
+    );
+
     let rejected = Command::new(env!("CARGO_BIN_EXE_dure-control-plane"))
         .args(["gateway", "--socket-hex", &encoded_socket])
         .args(["--expected-generation", "invalid/generation"])

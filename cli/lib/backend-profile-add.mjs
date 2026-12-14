@@ -556,8 +556,10 @@ export function addSshBackendProfile(request, dependencies) {
  * Pin profile `profileId` to the backend now running on its host, after that
  * backend was replaced there, for example by an update from another computer
  * (#1932). It connects as `dure backend update` does, with only the profile's
- * own host key and credential, and installs nothing. A host that now runs a
- * backend with another ID is refused.
+ * own host key and credential, and installs nothing. A backend that reports
+ * another ID than the profile pins is refused. Every Dure control plane
+ * reports the same one, so a Dure reinstalled there is pinned like an updated
+ * one: what the profile trusts is that host key and credential.
  */
 export function repinSshBackendProfile(request, dependencies) {
   return withPinnedProfileHost(request, dependencies, async (host) => {
