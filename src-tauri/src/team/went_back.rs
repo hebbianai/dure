@@ -395,14 +395,14 @@ impl Compared<'_> {
 
 /// The certificates of the devices this app kept, each only for the person
 /// whose key signed it.
-struct Devices<'a> {
+pub(super) struct Devices<'a> {
     organization: &'a OrgId,
     keys: &'a OrganizationKeys,
     by_principal: HashMap<&'a PrincipalId, Vec<&'a DeviceCertificate>>,
 }
 
 impl<'a> Devices<'a> {
-    fn of(
+    pub(super) fn of(
         organization: &'a OrgId,
         keys: &'a OrganizationKeys,
         devices: &'a [DeviceCertificate],
@@ -422,7 +422,7 @@ impl<'a> Devices<'a> {
     }
 
     /// The certificate of a device of whom `member` is, if this app kept one.
-    fn of_member(&self, member: &Member) -> Option<&'a DeviceCertificate> {
+    pub(super) fn of_member(&self, member: &Member) -> Option<&'a DeviceCertificate> {
         let person = (member.principal.clone(), member.person_key);
         self.by_principal
             .get(&member.principal)?
@@ -447,7 +447,7 @@ impl<'a> Devices<'a> {
 
     /// Whether `member` has a device that may attest with presence: one in
     /// a keystore bound to the system (4.7 rule 2). No certificate, no.
-    fn attests(&self, member: &Member) -> bool {
+    pub(super) fn attests(&self, member: &Member) -> bool {
         self.of_member(member).is_some_and(|device| {
             device.statement.keystore_class.as_str() == KeystoreClass::OS_BOUND
         })
@@ -697,7 +697,7 @@ fn give_id(kind: &str, entry: &LogEntry) -> ClientId {
 }
 
 /// The host's refusal in `failed`, read as one.
-fn refusal(failed: &Failed) -> Option<Refusal> {
+pub(super) fn refusal(failed: &Failed) -> Option<Refusal> {
     match &failed.error {
         ClientError::Refused(document) => serde_json::from_value(document.clone()).ok(),
         _ => None,

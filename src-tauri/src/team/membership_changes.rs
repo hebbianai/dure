@@ -59,7 +59,7 @@ fn leave_turn() -> ClientId {
 
 impl DeviceClient {
     /// The log read to the host's end, or why nothing is judged on it.
-    fn read_through_now(&self, kept: &Kept) -> Result<(), Failed> {
+    pub(super) fn read_through_now(&self, kept: &Kept) -> Result<(), Failed> {
         match self.follow(kept)? {
             Reading::Read { .. } => Ok(()),
             Reading::Removed => Err(ClientError::Removed.into()),

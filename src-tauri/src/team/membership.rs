@@ -211,6 +211,20 @@ impl Followed {
         }
     }
 
+    /// What signing again works from (PR 4 of #1402): this app's own
+    /// history that the host took another in place of, the host's log as
+    /// this app follows it, the certificates this app kept, what it has seen
+    /// and the newest entry it follows. None where it set no history aside.
+    pub(super) fn restore_inputs(&self) -> Option<RestoreInputs> {
+        Some(RestoreInputs {
+            own: self.kept.body.own_history()?,
+            theirs: self.kept.body.entries.clone(),
+            devices: self.kept.body.devices.clone(),
+            seen: self.log.seen().clone(),
+            head: self.log.head(),
+        })
+    }
+
     /// The host took another way: nothing more of `decision` goes.
     pub(super) fn stop(&mut self, decision: u64) {
         if self.sending_of(decision).is_some() {
@@ -331,6 +345,15 @@ impl Followed {
             self.restored = None;
         }
     }
+}
+
+/// What signing again works from ([`Followed::restore_inputs`]).
+pub(super) struct RestoreInputs {
+    pub own: KeptLog,
+    pub theirs: Vec<LogEntry>,
+    pub devices: Vec<DeviceCertificate>,
+    pub seen: Seen,
+    pub head: LogHead,
 }
 
 /// Someone the followed log let in, as the app shows them.
@@ -1504,7 +1527,7 @@ impl DeviceClient {
     }
 
     /// What the record of `kept` holds now.
-    fn current_record(&self, kept: &Kept) -> Result<Kept, Failed> {
+    pub(super) fn current_record(&self, kept: &Kept) -> Result<Kept, Failed> {
         Ok(self
             .organizations
             .current(kept)

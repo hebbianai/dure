@@ -11,9 +11,9 @@ use dure_team::conversation::{Conversation, ConversationKind};
 use dure_team::host::Command;
 use dure_team::id::{ClientId, DeviceKind, Handle, PrincipalId, ResourceId, RoleName};
 use dure_team::identity::{
-    Change, Departed, Entry, HostFingerprint, InvalidEntry, Invitation, JoinCode, Joiner,
-    KeyUnavailable, LogEntry, Member, MemberDevice, Membership, MembershipLog, NoAuthority,
-    NotSigned, PersonRef, PublicKey, Random, RootName, Signed, Statement, Trust,
+    Change, Departed, DeviceCertificate, Entry, HostFingerprint, InvalidEntry, Invitation,
+    JoinCode, Joiner, KeyUnavailable, LogEntry, Member, MemberDevice, Membership, MembershipLog,
+    NoAuthority, NotSigned, PersonRef, PublicKey, Random, RootName, Signed, Statement, Trust,
 };
 use dure_team::names::role;
 
@@ -22,7 +22,9 @@ use super::command::{Attested, Sender};
 use super::join_record::AnsweredJoin;
 use super::keystore::Class;
 use super::messages::Shown;
-use super::presence::{self, Action, Author, NativeConfirm, Presence, PresenceError, Request};
+use super::presence::{
+    self, Action, Author, NativeConfirm, Presence, PresenceError, Request, Restoring,
+};
 
 /// What the app's sealed record of an organization says beside its pins: what
 /// it is called, and the membership log with everything the app has seen.
@@ -483,12 +485,86 @@ impl Workspace<'_> {
     }
 
     fn trust(&self) -> Trust<'_> {
+        self.trust_in(self.state.log)
+    }
+
+    /// The rules of the membership log, at the end of `log`.
+    fn trust_in<'l>(&'l self, log: &'l MembershipLog) -> Trust<'l> {
         Trust {
             organization: self.sender.organization,
             root_key: self.root_key,
-            log: self.state.log,
+            log,
             keys: self.sender.keys,
         }
+    }
+
+    /// Asks the person once about every change `batch` lists, at most
+    /// [`presence::MOST_RESTORED`], each named (#1402, PR 4): one approval
+    /// for each change, taken by signing it again with
+    /// [`Self::sign_restored`]. Only an owner is asked.
+    ///
+    /// Blocks while they are asked, so never call it on the main thread.
+    pub(super) fn approve_restore(
+        &self,
+        batch: &[ToRestore],
+    ) -> Result<Vec<Presence>, ClientError> {
+        self.owner().map_err(NotManaged::from)?;
+        let class = Class::named(&self.sender.keys.class());
+        let class = class.ok_or(NotManaged::Presence(PresenceError::Unbound))?;
+        let items: Vec<Restoring<'_>> = batch.iter().map(ToRestore::item).collect();
+        let request = Request {
+            organization: self.sender.organization,
+            workspace: self.state.name,
+            action: Action::Restore { items: &items },
+        };
+        Ok(presence::approve_each(class, &request).map_err(NotManaged::from)?)
+    }
+
+    /// Signs `restoring` as the next entry of `followed`, this app's reading
+    /// of the host's log, and of `host`, that log as the host has it; both
+    /// allow it there, and both take it after. Each is extended by it, for
+    /// the next. Attested with `approved`, one of the approvals the person
+    /// gave for this very change.
+    pub(super) fn sign_restored(
+        &self,
+        restoring: &ToRestore,
+        followed: &mut MembershipLog,
+        host: &mut MembershipLog,
+        approved: Presence,
+        client_id: &ClientId,
+    ) -> Result<Attested, ClientError> {
+        let change = &restoring.change;
+        for log in [&*followed, &*host] {
+            self.trust_in(log)
+                .may_change(change)
+                .map_err(NotManaged::from)?;
+        }
+        let newest = followed.head();
+        let entry = self
+            .state(Entry {
+                seq: newest.seq + 1,
+                prev: newest.hash,
+                change: change.clone(),
+            })
+            .map_err(NotManaged::from)?;
+        for log in [&mut *followed, &mut *host] {
+            self.trust_in(log)
+                .next_entry(&entry)
+                .map_err(NotManaged::from)?;
+            log.extend(
+                self.sender.organization,
+                self.root_key,
+                self.sender.keys,
+                [&entry],
+            )
+            .map_err(|broken| NotManaged::Log(InvalidEntry::Broken(broken)))?;
+        }
+        let command = Command::ExtendLog {
+            entry: Box::new(entry),
+            device_certificate: restoring.device.clone().map(Box::new),
+        };
+        self.sender
+            .attest(&["members.v1"], &command, client_id, Some(approved))
     }
 
     /// `change`, when it could be the next of this app's log.
@@ -572,6 +648,39 @@ impl Workspace<'_> {
         })?;
         self.trust().next_entry(&entry)?;
         Ok(Box::new(entry))
+    }
+}
+
+/// One of the person's own changes a host that went back lost, as a restore
+/// signs it again: with whom it is about, by the names the log has them, and
+/// for an admission the certificate of their device this app kept.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct ToRestore {
+    pub change: Change,
+    /// Whom it removes or admits.
+    pub member: Member,
+    pub device: Option<DeviceCertificate>,
+}
+
+impl ToRestore {
+    fn item(&self) -> Restoring<'_> {
+        let Member {
+            display_name,
+            handle,
+            role,
+            ..
+        } = &self.member;
+        match self.change {
+            Change::Member { .. } => Restoring::Admit {
+                person: display_name,
+                handle,
+                role,
+            },
+            _ => Restoring::Remove {
+                person: display_name,
+                handle,
+            },
+        }
     }
 }
 

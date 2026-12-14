@@ -2998,7 +2998,8 @@ fn plugin_in<R: Runtime>(root: Root) -> TauriPlugin<R> {
             joiner_commands::cancel_join,
             joiner_commands::dismiss_join,
             membership_commands::remove_member,
-            membership_commands::leave
+            membership_commands::leave,
+            membership_commands::sign_again
         ])
         .setup(move |app, _api| {
             let dialogs = app.clone();
