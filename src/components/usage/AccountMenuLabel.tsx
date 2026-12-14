@@ -3,9 +3,8 @@ import { currentLang, t } from "@/lib/i18n";
 import type { AccountUsageMeter } from "@/lib/usage/accountUsageMeter";
 import {
 	type AccountLimitLine,
-	accountGeneralResetLine,
-	accountSeparateLines,
-	uncheckedUsageLabel,
+	accountLimitLines,
+	uncheckedUsageNote,
 	usageDurationLabel,
 	usageResetLabel,
 } from "@/lib/usage/usageLabels";
@@ -16,8 +15,9 @@ export interface AccountMenuLimit {
 	credits?: readonly string[];
 	/** Separate limits, such as a model's own weekly window. */
 	separate?: readonly AccountLimitLine[];
-	/** Why the numbers are not current, under them. */
-	note?: string;
+	/** Why the numbers are not current, under them, and what renews them,
+	 * as its tooltip. */
+	note?: { label: string; hint: string };
 }
 
 const percent = (pct: number) => `${Math.round(pct)}%`;
@@ -32,14 +32,15 @@ export function accountMenuLimit(
 ): AccountMenuLimit | null {
 	if (!meter) return null;
 	const language = currentLang();
+	const lines = accountLimitLines(meter, fallbackName, nowSec, language);
 	return {
 		pct: meter.pct,
 		reset:
-			accountGeneralResetLine(meter, nowSec, language)?.label ??
+			lines.generalReset?.label ??
 			usageResetLabel(usageDurationLabel(meter.resetLabel)),
-		separate: accountSeparateLines(meter, fallbackName, nowSec, language),
+		separate: lines.separate,
 		...(meter.unchecked
-			? { note: uncheckedUsageLabel(meter.unchecked, nowSec, language) }
+			? { note: uncheckedUsageNote(meter.unchecked, nowSec, language) }
 			: {}),
 	};
 }
@@ -57,7 +58,8 @@ export function accountMenuLimitDescription(
 				: `${separate.label} ${percent(separate.pct)}`,
 		),
 		...(limit?.credits ?? []),
-		limit?.note,
+		limit?.note?.label,
+		limit?.note?.hint,
 	]
 		.filter((value): value is string => value != null)
 		.join(" · ");
@@ -120,12 +122,14 @@ export function AccountMenuLabel({
 				</span>
 			)}
 			{!detail && limit?.note && (
-				<span
-					data-slot="account-menu-usage-note"
-					className="whitespace-normal break-words text-meta leading-snug text-muted-foreground"
-				>
-					{limit.note}
-				</span>
+				<Titled title={limit.note.hint}>
+					<span
+						data-slot="account-menu-usage-note"
+						className="truncate text-meta leading-snug text-muted-foreground"
+					>
+						{limit.note.label}
+					</span>
+				</Titled>
 			)}
 		</span>
 	);

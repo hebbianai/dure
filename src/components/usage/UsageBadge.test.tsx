@@ -1015,25 +1015,25 @@ describe("UsageBadge", () => {
 			name: "Claude Code expired-idle",
 		});
 		const at = (sec: number) => momentLabel(sec * 1000, Date.now());
-		const reset = t("usage.reset.passed", { time: at(weeklyResetAt) });
-		// The weekly window says when it reset, never a share used.
+		// The weekly windows, Fable's and the server's weekly_all row of the
+		// same window, reset together: one line says when, never a share.
 		const general = row.querySelector('[data-slot="account-menu-detail"]');
 		expect(general?.textContent).toBe(
-			`${t("usage.window.weeklyAllModels")} · ${reset}`,
+			t("usage.reset.weeklyLimitsAt", { time: at(weeklyResetAt) }),
 		);
-		const separate = [
-			...row.querySelectorAll('[data-slot="account-menu-separate-limit"]'),
-		].map((line) => line.textContent);
-		expect(separate).toEqual([
-			`${t("usage.window.weekly")} · Fable 5.1 · ${reset}`,
-			`weekly_all · ${reset}`,
-		]);
+		expect(row.querySelector('[data-slot="account-menu-separate-limit"]')).toBeNull();
 		expect(row.textContent).not.toMatch(/\d+%/);
+		expect(row.textContent).not.toContain("weekly_all");
 		const note = t("usage.account.notCheckedSince", { time: at(capturedAt) });
 		expect(
 			row.querySelector('[data-slot="account-menu-usage-note"]')?.textContent,
 		).toBe(note);
+		// What renews it is the note's tooltip and in the description, not a line.
+		expect(row.textContent).not.toContain(t("usage.account.notCheckedHint"));
 		expect(row.getAttribute("aria-description")).toContain(note);
+		expect(row.getAttribute("aria-description")).toContain(
+			t("usage.account.notCheckedHint"),
+		);
 	});
 
 	it("shows each account's own reset credits separately from workspace credits", async () => {

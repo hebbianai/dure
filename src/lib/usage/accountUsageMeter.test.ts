@@ -210,7 +210,8 @@ describe("account usage meters", () => {
 			nowSec,
 		);
 		// No current window is left: the row names the weekly reset over
-		// the 5-hour one, and each separate window that was in use.
+		// the 5-hour one, and each separate window that was in use. The
+		// server's weekly_all row is the weekly window it already reported.
 		expect(meter).toEqual({
 			pct: null,
 			window: null,
@@ -219,7 +220,6 @@ describe("account usage meters", () => {
 			resetWindows: [
 				{ id: "seven_day", general: true, name: null, window: "weekly", resetAt: nowSec - 3_600 },
 				{ id: "seven_day_fable_5_1", general: false, name: "Fable 5.1", window: "weekly", resetAt: nowSec - 3_600 },
-				{ id: "weekly_all", general: false, name: "weekly_all", window: null, resetAt: nowSec - 3_600 },
 			],
 			unchecked: { since: nowSec - 6 * 86_400 },
 		});
@@ -246,7 +246,6 @@ describe("account usage meters", () => {
 		expect(fresher?.pct).toBe(55);
 		expect(fresher?.resetWindows.map((reset) => reset.id)).toEqual([
 			"seven_day_fable_5_1",
-			"weekly_all",
 		]);
 		expect(fresher?.unchecked).toEqual({ since: nowSec - 60 });
 	});

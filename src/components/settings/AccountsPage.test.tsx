@@ -261,7 +261,7 @@ describe("AccountsPage", () => {
 		const scope = within(codexSection as HTMLElement);
 		expect(scope.getByText("7%")).toBeTruthy();
 		expect(scope.getByText("18%")).toBeTruthy();
-		expect(scope.getByText(/3일 후 리셋|resets in 3d/i)).toBeTruthy();
+		expect(scope.getByText(/3일 후 재설정|resets in 3d/i)).toBeTruthy();
 	});
 
 	it("says which account no agent has run on through Dure yet", () => {
@@ -383,14 +383,12 @@ describe("AccountsPage", () => {
 
 		render(<AccountsPage onClose={() => {}} />);
 		const at = (sec: number) => momentLabel(sec * 1000, Date.now());
-		const reset = t("usage.reset.passed", { time: at(resetAt) });
 		const row = screen.getByText("idle").closest('[role="radio"]') as HTMLElement;
+		// The weekly windows reset together, so one line says when.
 		expect(
 			row.querySelector('[data-slot="account-usage-summary"]')?.textContent,
-		).toBe(`${t("usage.window.weeklyAllModels")} · ${reset}`);
-		expect(
-			row.querySelector('[data-slot="account-usage-separate-limit"]')?.textContent,
-		).toBe(`${t("usage.window.weekly")} · Fable 5.1 · ${reset}`);
+		).toBe(t("usage.reset.weeklyLimitsAt", { time: at(resetAt) }));
+		expect(row.querySelector('[data-slot="account-usage-separate-limit"]')).toBeNull();
 		expect(row.textContent).not.toContain("%");
 		expect(row.textContent).not.toContain(t("usage.status.noneObserved"));
 		expect(
@@ -398,6 +396,8 @@ describe("AccountsPage", () => {
 				t("usage.account.notCheckedSince", { time: at(capturedAt) }),
 			)).dataset.slot,
 		).toBe("account-usage-note");
+		// What renews it is said once, as the note's tooltip.
+		expect(row.textContent).not.toContain(t("usage.account.notCheckedHint"));
 	});
 
 	it("계정 추가를 누르면 이름 입력이 같은 섹션에서 열린다", () => {

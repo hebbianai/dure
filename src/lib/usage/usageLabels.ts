@@ -187,45 +187,78 @@ function resetLine(
 	};
 }
 
-/** An account meter's separate limits as row lines: those in use, then
- * those that reset since the last reading. */
-export function accountSeparateLines(
+/** The reset windows as row lines, each with whether it holds the general
+ * window. Windows that reset at one moment fold into one line ("Weekly
+ * limits reset 4:11 PM"): one line each would repeat the same time. */
+function resetLines(
+	resets: readonly ResetWindow[],
+	nowSec: number,
+	language: Lang,
+	fallbackName: string,
+): { line: AccountLimitLine; general: boolean }[] {
+	const moments = new Map<number, ResetWindow[]>();
+	for (const reset of resets) {
+		moments.set(reset.resetAt, [...(moments.get(reset.resetAt) ?? []), reset]);
+	}
+	return [...moments].map(([resetAt, together]) => {
+		const general = together.some((reset) => reset.general);
+		const [only, ...more] = together;
+		if (only && more.length === 0)
+			return { line: resetLine(only, nowSec, language, fallbackName), general };
+		const time = momentLabelIn(language, resetAt * 1000, nowSec * 1000);
+		const weekly = together.every((reset) => reset.window === "weekly");
+		const key = weekly ? "usage.reset.weeklyLimitsAt" : "usage.reset.limitsAt";
+		return {
+			line: {
+				id: together.map((reset) => reset.id).join(" "),
+				label: t(key, { time }),
+				pct: null,
+			},
+			general,
+		};
+	});
+}
+
+/** An account meter's lines beside its general reading: `generalReset` is
+ * the line for a general window that reset with no current reading left,
+ * which a row shows in its general line's place, and `separate` the
+ * separate limits in use, then the other resets. */
+export function accountLimitLines(
 	meter: AccountUsageMeter,
 	fallbackName: string,
 	nowSec: number,
 	language: Lang,
-): AccountLimitLine[] {
-	return [
-		...separateLimitPhrases(meter.separate, fallbackName),
-		...meter.resetWindows
-			.filter((reset) => !reset.general)
-			.map((reset) => resetLine(reset, nowSec, language, fallbackName)),
-	];
+): { generalReset: AccountLimitLine | null; separate: AccountLimitLine[] } {
+	const resets = resetLines(meter.resetWindows, nowSec, language, fallbackName);
+	return {
+		generalReset: resets.find((reset) => reset.general)?.line ?? null,
+		separate: [
+			...separateLimitPhrases(meter.separate, fallbackName),
+			...resets.filter((reset) => !reset.general).map(({ line }) => line),
+		],
+	};
 }
 
-/** The general window that reset since the account's last reading as a
- * line; null while a current general reading is left. */
-export function accountGeneralResetLine(
-	meter: AccountUsageMeter,
-	nowSec: number,
-	language: Lang,
-): AccountLimitLine | null {
-	const reset = meter.resetWindows.find((window) => window.general);
-	return reset ? resetLine(reset, nowSec, language) : null;
-}
-
-/** Why an account's usage is not current: the check reads it again only
- * once the account is next used. */
-export function uncheckedUsageLabel(
+/** Why an account's usage is not current, in one short line, and what
+ * renews it, which a list says once (as the line's tooltip). */
+export function uncheckedUsageNote(
 	unchecked: UncheckedUsage,
 	nowSec: number,
 	language: Lang,
-): string {
-	return unchecked.since == null
-		? t("usage.account.notCheckedYet")
-		: t("usage.account.notCheckedSince", {
-				time: momentLabelIn(language, unchecked.since * 1000, nowSec * 1000),
-			});
+): { label: string; hint: string } {
+	return {
+		label:
+			unchecked.since == null
+				? t("usage.account.notCheckedYet")
+				: t("usage.account.notCheckedSince", {
+						time: momentLabelIn(
+							language,
+							unchecked.since * 1000,
+							nowSec * 1000,
+						),
+					}),
+		hint: t("usage.account.notCheckedHint"),
+	};
 }
 
 /** Tooltip lines for separate limits: each window the provider reports,

@@ -193,6 +193,50 @@ describe("accountUsageSnapshots", () => {
 		});
 	});
 
+	it("reads the server's weekly_all and session rows as the windows over every model, once", () => {
+		const row = (id: string, kind: "fiveHour" | "weekly" | "other", usedPercent: number) => ({
+			id,
+			kind,
+			model: null,
+			usedPercent,
+			resetsAt: 500,
+		});
+		const check = (windows: ClaudeUsageSnapshot["windows"]): ClaudeUsageSnapshot => ({
+			credentialId: "acc",
+			capturedAt: 100,
+			attemptedAt: 100,
+			error: null,
+			windows,
+		});
+		// Beside the response's own report, the rows repeat it: never a
+		// separate limit, never a raw name.
+		const both = check([
+			row("five_hour", "fiveHour", 20),
+			row("seven_day", "weekly", 40),
+			row("session", "other", 21),
+			row("weekly_all", "other", 41),
+			row("seven_day_lantern", "other", 3),
+		]);
+		expect(claudeSeparateMeters(both, 200).map(({ limitId }) => limitId)).toEqual([
+			"seven_day_lantern",
+		]);
+		const reported = applyClaudeSnapshot(EMPTY_USAGE, both, 200);
+		expect([reported.usedPercent, reported.usedPercentWeekly]).toEqual([20, 40]);
+		// Alone, a row gives the window over every model.
+		const rowsOnly = applyClaudeSnapshot(
+			EMPTY_USAGE,
+			check([row("session", "other", 21), row("weekly_all", "other", 41)]),
+			200,
+		);
+		expect([rowsOnly.usedPercent, rowsOnly.usedPercentWeekly]).toEqual([21, 41]);
+		// A name that is an Object property is no meter kind.
+		expect(
+			claudeSeparateMeters(check([row("constructor", "other", 5)]), 200).map(
+				({ limitId }) => limitId,
+			),
+		).toEqual(["constructor"]);
+	});
+
 	it("lists the windows of the last reading that reset since, a separate one only when it was in use", () => {
 		const snapshot = (capturedAt: number | null): ClaudeUsageSnapshot => ({
 			credentialId: "acc",

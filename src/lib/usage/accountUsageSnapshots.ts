@@ -7,6 +7,7 @@
 import type {
 	AccountUsageCheck,
 	ClaudeUsageSnapshot,
+	ClaudeUsageWindow,
 	CodexUsageSnapshot,
 } from "@/lib/ipc";
 import {
@@ -63,6 +64,35 @@ export function claudeCheckIsNewer(
 	return statusLineCapturedAt == null || snapshot.capturedAt >= statusLineCapturedAt;
 }
 
+/** The server's meter kinds for the windows over every model, as its
+ * `limits` rows name them; a reading keeps such a row as an `other` window
+ * under that name. The server says to classify a row on its kind, never on
+ * a label. */
+const GENERAL_METER_KINDS: ReadonlyMap<string, "fiveHour" | "weekly"> = new Map(
+	[
+		["session", "fiveHour"],
+		["weekly_all", "weekly"],
+	],
+);
+
+/** The check's windows, each window over every model once: a row the
+ * server names as one of them is that window, and the response's own report
+ * of it, which the reading lists first, wins. */
+function claudeWindows(snapshot: ClaudeUsageSnapshot): ClaudeUsageWindow[] {
+	const general = new Set<string>();
+	return snapshot.windows.flatMap((window) => {
+		const kind =
+			window.kind === "other"
+				? (GENERAL_METER_KINDS.get(window.id) ?? "other")
+				: window.kind;
+		if (kind === "fiveHour" || kind === "weekly") {
+			if (general.has(kind)) return [];
+			general.add(kind);
+		}
+		return [{ ...window, kind }];
+	});
+}
+
 /** A window of the check that still describes current use: one whose reset
  * has passed since the capture no longer does. */
 function currentWindows(
@@ -70,7 +100,7 @@ function currentWindows(
 	nowSec: number,
 ) {
 	if (!snapshot?.capturedAt) return [];
-	return snapshot.windows.filter(
+	return claudeWindows(snapshot).filter(
 		(window) =>
 			Number.isFinite(window.usedPercent) &&
 			(window.resetsAt == null || window.resetsAt > nowSec),
@@ -167,7 +197,7 @@ export function claudeResetWindows(
 ): ResetWindow[] {
 	if (!snapshot?.capturedAt) return [];
 	const newest = claudeCheckIsNewer(snapshot, generalReadAt);
-	return snapshot.windows.flatMap((window): ResetWindow[] => {
+	return claudeWindows(snapshot).flatMap((window): ResetWindow[] => {
 		if (window.resetsAt == null || window.resetsAt > nowSec) return [];
 		const general = window.kind === "fiveHour" || window.kind === "weekly";
 		if (general ? !newest : !(window.usedPercent > 0)) return [];

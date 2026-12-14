@@ -120,6 +120,7 @@ describe("claudeUsageView notices", () => {
 				t("usage.account.notCheckedSince", {
 					time: momentLabelIn("en", (NOW - 120) * 1000, NOW * 1000),
 				}),
+				t("usage.account.notCheckedHint"),
 				sharedTokens,
 			],
 		],
@@ -132,7 +133,7 @@ describe("claudeUsageView notices", () => {
 				],
 			}),
 			"installed",
-			[t("usage.account.notCheckedYet"), sharedTokens],
+			[t("usage.account.notCheckedYet"), t("usage.account.notCheckedHint"), sharedTokens],
 		],
 		[
 			"the statusLine read the account after the check's expired-login attempt",

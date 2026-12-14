@@ -29,7 +29,7 @@ import {
 	resetWindowView,
 	separateLimitTipLines,
 	separateLimitView,
-	uncheckedUsageLabel,
+	uncheckedUsageNote,
 	usageDurationLabel,
 	usageResetLabel,
 } from "@/lib/usage/usageLabels";
@@ -345,19 +345,30 @@ function claudeMetrics(
 	];
 }
 
-/** Exactly one sentence says where the numbers came from, or why there are
- * none. With the collector installed, advice to install it would be wrong,
- * so that state has its own sentence; a check that waits for the account's
- * next use says since when the numbers stand. */
+/** Where the numbers came from, or why there are none, in exactly one
+ * sentence; a check that waits for the account's next use says since when
+ * the numbers stand, then what renews them. */
 function claudeSource(
 	facts: ClaudeFacts,
 	collector: ClaudeCollectorState | null,
 	nowSec: number,
 	language: Lang,
+): string[] {
+	if (facts.unchecked) {
+		const note = uncheckedUsageNote(facts.unchecked, nowSec, language);
+		return [note.label, note.hint];
+	}
+	return [claudeSourceSentence(facts, collector, nowSec)];
+}
+
+/** With the collector installed, advice to install it would be wrong, so
+ * that state has its own sentence. */
+function claudeSourceSentence(
+	facts: ClaudeFacts,
+	collector: ClaudeCollectorState | null,
+	nowSec: number,
 ): string {
 	const { snapshot, meter } = facts;
-	if (facts.unchecked)
-		return uncheckedUsageLabel(facts.unchecked, nowSec, language);
 	if (facts.fromCheck && snapshot?.capturedAt) {
 		const ago = usageDurationLabel(fmtAgo(snapshot.capturedAt, nowSec)) ?? "—";
 		return snapshot.error
@@ -403,7 +414,7 @@ export function claudeUsageView({
 		limits,
 		metrics: claudeMetrics(facts, limitsShown, u24, working),
 		notices: presentNotices([
-			claudeSource(facts, collector, nowSec, language),
+			...claudeSource(facts, collector, nowSec, language),
 			// The check failed and the limits shown are not its own.
 			facts.snapshot?.error && !facts.fromCheck && !facts.unchecked
 				? t("usage.status.checkFailed")

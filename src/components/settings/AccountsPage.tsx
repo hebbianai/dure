@@ -36,6 +36,7 @@ import {
 import { InlineConfirmRow } from "@/components/ui/inline-confirm";
 import { Input } from "@/components/ui/input";
 import { Separator } from "@/components/ui/separator";
+import { Titled } from "@/components/ui/tooltip";
 import { useRecentUsage } from "@/components/usage/useRecentUsage";
 import { accountsWithoutAgentRuns } from "@/lib/agents/accountAgentRuns";
 import { preflightAccountProfileCreation } from "@/lib/agents/accountProfilePreflight";
@@ -55,9 +56,8 @@ import {
 	supportsProviderAccountMeter,
 } from "@/lib/usage/accountUsageMeter";
 import {
-	accountGeneralResetLine,
-	accountSeparateLines,
-	uncheckedUsageLabel,
+	accountLimitLines,
+	uncheckedUsageNote,
 	usageDurationLabel,
 } from "@/lib/usage/usageLabels";
 import { cn } from "@/lib/utils";
@@ -108,15 +108,15 @@ function AccountUsageSummary({
 			</span>
 		);
 	}
-	const language = currentLang();
-	const separate = meter
-		? accountSeparateLines(
-				meter,
-				t("usage.limit.separateModel"),
-				nowSec,
-				language,
-			)
-		: [];
+	const lines =
+		meter &&
+		accountLimitLines(
+			meter,
+			t("usage.limit.separateModel"),
+			nowSec,
+			currentLang(),
+		);
+	const separate = lines?.separate ?? [];
 	const general =
 		meter?.pct != null && meter.window != null
 			? (() => {
@@ -132,7 +132,7 @@ function AccountUsageSummary({
 						pct: meter.pct,
 					};
 				})()
-			: meter && accountGeneralResetLine(meter, nowSec, language);
+			: lines?.generalReset;
 	if (!general && separate.length === 0) {
 		return (
 			<span className="shrink-0 text-right text-meta whitespace-nowrap text-muted-foreground">
@@ -171,8 +171,8 @@ interface AccountLogin {
 	/** Shown when the login names no email or plan. */
 	fallback?: string;
 	usage: ReactNode;
-	/** Why the usage shown is not current. */
-	usageNote?: string;
+	/** Why the usage shown is not current, and what renews it. */
+	usageNote?: { label: string; hint: string };
 	onSignIn: () => void;
 }
 
@@ -191,7 +191,11 @@ function useAccountLoginParts(
 		onSignIn,
 	}: AccountLogin,
 	active: boolean,
-): { desc: ReactNode; trailing: ReactNode; usageNote?: string } {
+): {
+	desc: ReactNode;
+	trailing: ReactNode;
+	usageNote?: AccountLogin["usageNote"];
+} {
 	const identity = useLoginIdentity(provider, account?.dir);
 	const detail =
 		[identity?.email, identity?.plan].filter(Boolean).join(" · ") || fallback;
@@ -232,12 +236,23 @@ function useAccountLoginParts(
 	};
 }
 
-/** A fact about the account under its description. */
-function AccountNote({ slot, text }: { slot: string; text: string }) {
+/** A fact about the account under its description, with what it means as
+ *  its tooltip when it needs one. */
+function AccountNote({
+	slot,
+	text,
+	hint,
+}: {
+	slot: string;
+	text: string;
+	hint?: string;
+}) {
 	return (
-		<p data-slot={slot} className="w-full text-meta text-muted-foreground">
-			{text}
-		</p>
+		<Titled title={hint}>
+			<p data-slot={slot} className="w-full text-meta text-muted-foreground">
+				{text}
+			</p>
+		</Titled>
 	);
 }
 
@@ -267,7 +282,11 @@ function AccountCard({
 					<div className="truncate text-xs text-muted-foreground">{desc}</div>
 				)}
 				{usageNote && (
-					<AccountNote slot="account-usage-note" text={usageNote} />
+					<AccountNote
+						slot="account-usage-note"
+						text={usageNote.label}
+						hint={usageNote.hint}
+					/>
 				)}
 			</div>
 			{trailing}
@@ -335,7 +354,11 @@ function AccountRow({
 					</div>
 				)}
 				{usageNote && (
-					<AccountNote slot="account-usage-note" text={usageNote} />
+					<AccountNote
+						slot="account-usage-note"
+						text={usageNote.label}
+						hint={usageNote.hint}
+					/>
 				)}
 				{note && <AccountNote slot="account-note" text={note} />}
 			</div>
@@ -443,7 +466,7 @@ export function AccountsPage({
 		return {
 			usage: <AccountUsageSummary meter={meter} nowSec={nowSec} />,
 			usageNote: meter?.unchecked
-				? uncheckedUsageLabel(meter.unchecked, nowSec, currentLang())
+				? uncheckedUsageNote(meter.unchecked, nowSec, currentLang())
 				: undefined,
 		};
 	};
