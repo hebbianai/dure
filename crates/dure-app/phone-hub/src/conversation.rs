@@ -38,6 +38,7 @@
 //! transcript lives on the remote machine.
 
 use super::allow::{Asked, takes_allow};
+use super::attached_pictures::AttachedPictures;
 use super::host::LocalBox;
 use super::record_images::{RecordImages, RecordKey};
 use super::watch::Changes;
@@ -69,6 +70,7 @@ use hmux_client::{
     SessionSelector, TerminalSurfaceAttachment,
 };
 use hmux_session_protocol::AgentApprovalRequest;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -239,6 +241,14 @@ pub trait ConversationSink: Send + Sync {
     fn background_work(&self, request: SessionRequest) -> HubAgentBackgroundWorkResult;
     fn approval_answer(&self, request: ApprovalAnswerRequest) -> HubAgentPromptResult;
     fn image(&self, request: ImageRequest) -> HubConversationImageResult;
+    /// One picture a person attached to a message as a file: the `index`th
+    /// reference line of the person's message at `record`. A side that names
+    /// no attached pictures in its transcript answers `unavailable`; a sink
+    /// that wraps another forwards this to it.
+    fn attachment(&self, request: ImageRequest) -> HubConversationImageResult {
+        let _ = request;
+        HubConversationImageResult::unavailable()
+    }
     /// Follow the session's transcript for a watch.
     fn watch(&self, request: SessionRequest) -> Result<Box<dyn Changes>, Refusal>;
 }
@@ -364,17 +374,41 @@ pub fn answer_image(
     route: BoxRoute,
     request: ImageRequest,
 ) -> HubConversationImageResult {
-    let sink = match admit(route, sink, &request.workspace_id, &request.session_id) {
-        Ok(sink) => sink,
-        Err((code, detail)) => return HubConversationImageResult::refused(code, detail),
-    };
+    match admit_image(sink, route, &request) {
+        Ok(sink) => sink.image(request),
+        Err(refused) => refused,
+    }
+}
+
+/// Read one picture a person attached to a message as a file, if it is this
+/// desktop's to read: routed and admitted exactly as an image is.
+pub fn answer_attachment(
+    sink: Option<&dyn ConversationSink>,
+    route: BoxRoute,
+    request: ImageRequest,
+) -> HubConversationImageResult {
+    match admit_image(sink, route, &request) {
+        Ok(sink) => sink.attachment(request),
+        Err(refused) => refused,
+    }
+}
+
+/// The sink an image or attachment request is for, once its session is this
+/// desktop's and it names a valid conversation.
+fn admit_image<'a>(
+    sink: Option<&'a dyn ConversationSink>,
+    route: BoxRoute,
+    request: &ImageRequest,
+) -> Result<&'a dyn ConversationSink, HubConversationImageResult> {
+    let sink = admit(route, sink, &request.workspace_id, &request.session_id)
+        .map_err(|(code, detail)| HubConversationImageResult::refused(code, detail))?;
     if !bounded_identifier(&request.expected_conversation_id) {
-        return HubConversationImageResult::refused(
+        return Err(HubConversationImageResult::refused(
             ConversationRefusal::InvalidRequest,
             "The image does not name a valid conversation",
-        );
+        ));
     }
-    sink.image(request)
+    Ok(sink)
 }
 
 /// Type one prompt into a session's agent, if it is this desktop's to write.
@@ -573,7 +607,12 @@ fn delivered_text(
             ),
         }
     })?;
-    Ok(dure_provider_profile::transcript::prompt_attachments::prompt_with_attachments(&request.text, &routed))
+    Ok(
+        dure_provider_profile::transcript::prompt_attachments::prompt_with_attachments(
+            &request.text,
+            &routed,
+        ),
+    )
 }
 
 /// The pictures' paths as the session's program reads them, the route a
@@ -822,6 +861,11 @@ pub struct LocalConversations {
     transcripts: TranscriptLocations,
     /// The record whose images the phone read last.
     record_images: Arc<RecordImages>,
+    /// The chat attachments the pictures a person attached as files are
+    /// read from: none reads and names none.
+    attachments: Option<PathBuf>,
+    /// What this run keeps to answer for them.
+    attached: AttachedPictures,
 }
 
 impl LocalConversations {
@@ -830,6 +874,26 @@ impl LocalConversations {
             local,
             transcripts,
             record_images: RecordImages::new(super::record_images::KEPT_FOR),
+            attachments: None,
+            attached: AttachedPictures::new(),
+        }
+    }
+
+    /// Name and read the pictures a person attached as files inside `root`,
+    /// the chat attachments the pictures a phone sends are saved in too.
+    #[must_use]
+    pub fn reading_attachments_in(mut self, root: PathBuf) -> Self {
+        self.attachments = Some(root);
+        self
+    }
+
+    /// The chat attachments, where this platform reads attached pictures:
+    /// only Unix opens a file by descriptor without following a link.
+    fn attachments_root(&self) -> Option<&Path> {
+        if cfg!(unix) {
+            self.attachments.as_deref()
+        } else {
+            None
         }
     }
 
@@ -955,6 +1019,7 @@ impl ConversationSink for LocalConversations {
                 request.limit,
                 request.after.as_ref(),
                 MAX_TRANSCRIPT_BYTES,
+                self.attachments_root(),
                 |provider, conversation_id, page| {
                     self.transcripts.activity(provider, conversation_id, page)
                 },
@@ -989,6 +1054,37 @@ impl ConversationSink for LocalConversations {
             Ok(images) => hub::image_answer(&images, request.index),
             Err(refused) => refused,
         }
+    }
+
+    /// The message's words are read from the transcript the agent is on
+    /// now, and only when it is the conversation the phone's answer was from.
+    fn attachment(&self, request: ImageRequest) -> HubConversationImageResult {
+        let Some(root) = self.attachments_root() else {
+            return HubConversationImageResult::unavailable();
+        };
+        let key = RecordKey {
+            workspace_id: request.workspace_id.clone(),
+            session_id: request.session_id.clone(),
+            conversation_id: request.expected_conversation_id.clone(),
+            record: request.record,
+        };
+        self.attached.answer(root, key, request.index, || {
+            let (observed, _) = self
+                .observe(&request.workspace_id, &request.session_id)
+                .map_err(|(code, detail)| HubConversationImageResult::refused(code, detail))?;
+            hub::record_images(
+                observed.conversation_ids(),
+                &request.expected_conversation_id,
+                |provider, conversation_id| {
+                    let path = self.transcripts.file(provider, conversation_id)?;
+                    dure_provider_profile::transcript::transcript_record_words(
+                        &path,
+                        provider,
+                        request.record,
+                    )
+                },
+            )
+        })
     }
 
     fn watch(&self, request: SessionRequest) -> Result<Box<dyn Changes>, Refusal> {
@@ -1151,6 +1247,7 @@ mod tests {
         answers: Mutex<Vec<ApprovalAnswerRequest>>,
         watches: Mutex<Vec<SessionRequest>>,
         images: Mutex<Vec<ImageRequest>>,
+        attachments: Mutex<Vec<ImageRequest>>,
     }
 
     impl ConversationSink for Recorder {
@@ -1184,6 +1281,11 @@ mod tests {
         fn image(&self, request: ImageRequest) -> HubConversationImageResult {
             self.images.lock().unwrap().push(request);
             HubConversationImageResult::unavailable()
+        }
+
+        fn attachment(&self, request: ImageRequest) -> HubConversationImageResult {
+            self.attachments.lock().unwrap().push(request);
+            HubConversationImageResult::image("image/png", "AA==")
         }
     }
 
@@ -1223,6 +1325,59 @@ mod tests {
         let read = answer_image(Some(&sink), BoxRoute::Local, image_request());
         assert_eq!(read.outcome, ImageOutcome::Unavailable);
         assert_eq!(sink.images.lock().unwrap().as_slice(), [image_request()]);
+    }
+
+    /// An attached picture is routed and admitted like an image, and a sink
+    /// that does not answer for them says it is unavailable.
+    #[test]
+    fn an_attached_picture_is_routed_like_an_image() {
+        let sink = Recorder::default();
+        for (route, code) in [
+            (BoxRoute::Remote, ConversationRefusal::RemoteUnsupported),
+            (BoxRoute::Unknown, ConversationRefusal::SessionNotFound),
+        ] {
+            let refused = answer_attachment(Some(&sink), route, image_request());
+            assert_eq!(refused.code, Some(code));
+        }
+        let unnamed = ImageRequest {
+            expected_conversation_id: String::new(),
+            ..image_request()
+        };
+        let refused = answer_attachment(Some(&sink), BoxRoute::Local, unnamed);
+        assert_eq!(refused.code, Some(ConversationRefusal::InvalidRequest));
+        assert!(sink.attachments.lock().unwrap().is_empty());
+
+        let read = answer_attachment(Some(&sink), BoxRoute::Local, image_request());
+        assert_eq!(read.outcome, ImageOutcome::Image);
+        assert_eq!(
+            sink.attachments.lock().unwrap().as_slice(),
+            [image_request()]
+        );
+        assert!(sink.images.lock().unwrap().is_empty());
+
+        struct NoAttachments;
+        impl ConversationSink for NoAttachments {
+            fn transcript(&self, _: TranscriptRequest) -> HubConversationTranscriptResult {
+                unreachable!()
+            }
+            fn prompt(&self, _: PromptRequest) -> HubAgentPromptResult {
+                unreachable!()
+            }
+            fn background_work(&self, _: SessionRequest) -> HubAgentBackgroundWorkResult {
+                unreachable!()
+            }
+            fn approval_answer(&self, _: ApprovalAnswerRequest) -> HubAgentPromptResult {
+                unreachable!()
+            }
+            fn image(&self, _: ImageRequest) -> HubConversationImageResult {
+                unreachable!()
+            }
+            fn watch(&self, _: SessionRequest) -> Result<Box<dyn Changes>, Refusal> {
+                unreachable!()
+            }
+        }
+        let none = answer_attachment(Some(&NoAttachments), BoxRoute::Local, image_request());
+        assert_eq!(none.outcome, ImageOutcome::Unavailable);
     }
 
     fn answer_request(choice: &str) -> ApprovalAnswerRequest {

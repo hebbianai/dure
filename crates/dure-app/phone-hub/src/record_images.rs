@@ -7,6 +7,10 @@
 //! pictures in one message would be twenty handshakes and twenty reads and
 //! parses of a record that can be 64 MiB.
 //!
+//! The words of the message a picture it attached as a file is read against
+//! (`ConversationAttachmentV1`) are kept the same way ([`RecordWords`]), so
+//! all of a message's pictures cost one read of its record too.
+//!
 //! What is kept is the last record read, for [`KEPT_FOR`], then dropped. A
 //! request for a record another request is reading waits for that read
 //! instead of starting its own, so the phone's two reads at once share one.
@@ -24,7 +28,7 @@ pub const KEPT_FOR: Duration = Duration::from_secs(30);
 const WAIT_FOR_READ: Duration = Duration::from_secs(15);
 
 /// One record of one session's conversation, as an image request names it.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub struct RecordKey {
     pub workspace_id: String,
     pub session_id: String,
@@ -32,16 +36,28 @@ pub struct RecordKey {
     pub record: u64,
 }
 
-/// A record's images, each in its place, `None` where one cannot be shown.
-pub type Images = Arc<Vec<Option<TranscriptImage>>>;
+/// The last record whose images were read: each in its place, `None`
+/// where one cannot be shown.
+pub type RecordImages = RecordCache<Vec<Option<TranscriptImage>>>;
 
-#[derive(Default)]
-struct State {
-    kept: Option<(RecordKey, Instant, Images)>,
+/// The words of the last person's message whose attached pictures were read.
+pub type RecordWords = RecordCache<String>;
+
+struct State<T> {
+    kept: Option<(RecordKey, Instant, Arc<T>)>,
     reading: Vec<RecordKey>,
 }
 
-impl State {
+impl<T> Default for State<T> {
+    fn default() -> Self {
+        Self {
+            kept: None,
+            reading: Vec::new(),
+        }
+    }
+}
+
+impl<T> State<T> {
     fn drop_stale(&mut self, now: Instant, kept_for: Duration) {
         if self
             .kept
@@ -52,21 +68,22 @@ impl State {
         }
     }
 
-    fn kept_for(&self, key: &RecordKey) -> Option<Images> {
+    fn kept_for(&self, key: &RecordKey) -> Option<Arc<T>> {
         self.kept
             .as_ref()
             .filter(|(kept, _, _)| kept == key)
-            .map(|(_, _, images)| Arc::clone(images))
+            .map(|(_, _, value)| Arc::clone(value))
     }
 }
 
-pub struct RecordImages {
-    state: Mutex<State>,
+/// What one record read gave, kept for the next request about that record.
+pub struct RecordCache<T> {
+    state: Mutex<State<T>>,
     read_done: Condvar,
     kept_for: Duration,
 }
 
-impl RecordImages {
+impl<T: Send + Sync + 'static> RecordCache<T> {
     #[must_use]
     pub fn new(kept_for: Duration) -> Arc<Self> {
         Arc::new(Self {
@@ -76,24 +93,23 @@ impl RecordImages {
         })
     }
 
-    fn lock(&self) -> MutexGuard<'_, State> {
+    fn lock(&self) -> MutexGuard<'_, State<T>> {
         self.state.lock().unwrap_or_else(|error| error.into_inner())
     }
 
-    /// The images of `key`'s record: the kept ones while they are this
-    /// record's and fresh, otherwise what `read` returns, kept for the next
-    /// request.
+    /// What `key`'s record gave: the kept value while it is this record's
+    /// and fresh, otherwise what `read` returns, kept for the next request.
     pub fn get<E>(
         self: &Arc<Self>,
         key: &RecordKey,
-        read: impl FnOnce() -> Result<Vec<Option<TranscriptImage>>, E>,
-    ) -> Result<Images, E> {
+        read: impl FnOnce() -> Result<T, E>,
+    ) -> Result<Arc<T>, E> {
         let deadline = Instant::now() + WAIT_FOR_READ;
         let mut state = self.lock();
         loop {
             state.drop_stale(Instant::now(), self.kept_for);
-            if let Some(images) = state.kept_for(key) {
-                return Ok(images);
+            if let Some(value) = state.kept_for(key) {
+                return Ok(value);
             }
             let left = deadline.saturating_duration_since(Instant::now());
             if !state.reading.contains(key) || left.is_zero() {
@@ -113,8 +129,8 @@ impl RecordImages {
         if let Some(place) = state.reading.iter().position(|reading| reading == key) {
             state.reading.remove(place);
         }
-        if let Ok(images) = &read {
-            state.kept = Some((key.clone(), Instant::now(), Arc::clone(images)));
+        if let Ok(value) = &read {
+            state.kept = Some((key.clone(), Instant::now(), Arc::clone(value)));
             self.drop_later(Arc::downgrade(self));
         }
         drop(state);

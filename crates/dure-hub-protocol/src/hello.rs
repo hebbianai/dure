@@ -330,6 +330,28 @@ pub enum HubRequest {
         record: u64,
         index: u32,
     },
+    /// The bytes of one picture a person attached to a message as a file
+    /// (`conversation::ConversationAttachment`), while the chat shows it.
+    ///
+    /// Answered like `ConversationImageV1`, with a
+    /// `conversation::HubConversationImageResult`. The phone names a
+    /// reference line of a message of the person's, never a path: the
+    /// computer reads the line's path and opens it only inside its own chat
+    /// attachments. The phone asks only for a picture an answer named, which
+    /// a computer that predates this request never does.
+    ConversationAttachmentV1 {
+        /// The catalog entry's box, as `Attach` names it.
+        box_id: String,
+        /// The catalog entry's workspace, as for `ConversationTranscriptV1`.
+        workspace_id: String,
+        session_id: String,
+        /// The conversation of the answer that named the picture. Another
+        /// conversation is refused `identity_changed`.
+        expected_conversation_id: String,
+        /// The picture's `record` and `index`, as the entry named them.
+        record: u64,
+        index: u32,
+    },
     /// Type one prompt into an agent that is waiting for input.
     ///
     /// A distinct variant rather than a field on the read, for the reason
@@ -1069,6 +1091,49 @@ mod tests {
         );
         let id = "i".repeat(256);
         let longest = HubRequest::ConversationImageV1 {
+            box_id: id.clone(),
+            workspace_id: id.clone(),
+            session_id: id.clone(),
+            expected_conversation_id: id,
+            record: u64::MAX,
+            index: u32::MAX,
+        };
+        for request in [request, longest] {
+            let framed = encode_hello_for("token-1", request.clone()).expect("encodes");
+            assert_eq!(
+                read_hello(&mut framed.as_slice()).expect("reads").request,
+                request
+            );
+        }
+    }
+
+    /// The attachment read carries only the session, the conversation it
+    /// expects and the picture's place, never a path, and the longest ids
+    /// still fit the greeting.
+    #[test]
+    fn the_attachment_request_round_trips_within_the_greeting() {
+        let request = HubRequest::ConversationAttachmentV1 {
+            box_id: "b".to_string(),
+            workspace_id: "w".to_string(),
+            session_id: "s".to_string(),
+            expected_conversation_id: "c".to_string(),
+            record: 81_920,
+            index: 1,
+        };
+        assert_eq!(
+            serde_json::to_value(&request).expect("to value"),
+            serde_json::json!({
+                "kind": "conversation_attachment_v1",
+                "box_id": "b",
+                "workspace_id": "w",
+                "session_id": "s",
+                "expected_conversation_id": "c",
+                "record": 81_920,
+                "index": 1,
+            })
+        );
+        let id = "i".repeat(256);
+        let longest = HubRequest::ConversationAttachmentV1 {
             box_id: id.clone(),
             workspace_id: id.clone(),
             session_id: id.clone(),

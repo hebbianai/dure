@@ -844,6 +844,7 @@ mod tests {
                     text: "Run the tests".to_string(),
                     truncated: false,
                     images: Vec::new(),
+                    attachments: Vec::new(),
                 }],
                 final_response: None,
                 history_complete: true,
