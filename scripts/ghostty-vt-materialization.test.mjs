@@ -315,7 +315,7 @@ test.each([
     host: { platform: "linux", arch: "arm64" },
     target: "aarch64-unknown-linux-musl",
     reason: "Only a Mac with Apple silicon builds the Ghostty VT proof for aarch64-unknown-linux-musl, and this host is Linux arm64.",
-    instead: /^On Linux, .*linux-packages-<run>-supply.*DURE_LINUX_SUPPLY_DIR=<unpacked folder> pnpm app:linux:build\.$/,
+    instead: /^On Linux, .*linux-packages-<run>-supply.*the commit its receipt\.json names.*DURE_LINUX_SUPPLY_DIR=<unpacked folder> pnpm app:linux:build\.$/,
   },
   {
     // A Linux host's own target, which a development build asks for.
@@ -323,6 +323,13 @@ test.each([
     target: "x86_64-unknown-linux-gnu",
     reason: "unsupported Hmux Host target x86_64-unknown-linux-gnu: Ghostty VT proofs exist for aarch64-apple-darwin, x86_64-apple-darwin, aarch64-unknown-linux-musl, x86_64-unknown-linux-musl, x86_64-pc-windows-msvc.",
     instead: /^On Linux, /,
+  },
+  {
+    // The Windows supply holds x86_64 inputs only.
+    host: { platform: "win32", arch: "arm64" },
+    target: "x86_64-pc-windows-msvc",
+    reason: "Only a Mac with Apple silicon builds the Ghostty VT proof for x86_64-pc-windows-msvc, and this host is Windows arm64.",
+    instead: /^Nothing prepared elsewhere stands in for it on this host yet/,
   },
   {
     host: { platform: "darwin", arch: "x64" },

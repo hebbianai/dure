@@ -233,13 +233,12 @@ Linux desktop supply are built with that toolchain too:
 
 | Command | Without a Mac with Apple silicon |
 | --- | --- |
-| `pnpm app:dev`, `pnpm build:app` | Not on an Intel Mac yet |
-| `pnpm app:windows:verify`, `pnpm app:windows:build` | On Windows, with a Windows supply |
+| `pnpm app:windows:verify`, `pnpm app:windows:build` | On Windows x86_64, with a Windows supply |
 | `pnpm app:linux:build` | On Linux, with a Linux supply of the same commit |
 | `pnpm app:linux:verify` | Not on Linux yet |
-| `node scripts/linux-desktop-supply.mjs supply` | Only on a Mac with Apple silicon |
+| `pnpm app:dev`, `pnpm build:app`, `node scripts/linux-desktop-supply.mjs supply` | Only on a Mac with Apple silicon |
 
-On another host, the step that needs the proof stops and says which prepared
+On another host, the step that prepares the proof stops and says which prepared
 input works there. The [Windows desktop workflow](.github/workflows/windows-desktop.yml)
 and the [Linux package workflow](.github/workflows/linux-desktop.yml) build
 these inputs on a hosted Mac and upload them as workflow artifacts, kept for 7
@@ -262,8 +261,9 @@ them in the build's environment, as the workflow's own build does:
 mkdir ghostty-proof checkout-helper
 tar -xzf windows-supply/ghostty-proof.tar.gz -C ghostty-proof
 tar -xzf windows-supply/checkout-helper.tar.gz -C checkout-helper
-export HMUX_GHOSTTY_VT_PROOF_PREFIX="$PWD/ghostty-proof"
-export DURE_CHECKOUT_HELPER_ARTIFACT_ROOT="$PWD/checkout-helper"
+# pwd -W prints the folder as a Windows path (C:/...), which native programs read
+export HMUX_GHOSTTY_VT_PROOF_PREFIX="$(pwd -W)/ghostty-proof"
+export DURE_CHECKOUT_HELPER_ARTIFACT_ROOT="$(pwd -W)/checkout-helper"
 cd <your checkout>
 pnpm app:windows:verify
 ```
@@ -274,10 +274,13 @@ pinned Ghostty recipe changes. The checkout helpers are valid for the commit the
 run built and for a commit that changes only `src/`, `src-tauri/` or `docs/`
 after it, so start your branch from that commit.
 
-A Linux supply is valid only for the commit it was built from. A run of the
-Linux package workflow uploads it as `linux-packages-<run>-supply`, holding
-`linux-supply.tar.gz`, beside the finished packages. Unpack it, check out that
-run's commit cleanly and run `DURE_LINUX_SUPPLY_DIR=<folder> pnpm app:linux:build`.
+A Linux supply is valid only for the commit it was built from, which its
+`receipt.json` names as `sourceCommit`. A run of the Linux package workflow
+uploads it as `linux-packages-<run>-supply`, holding `linux-supply.tar.gz`,
+beside the finished packages. Unpack it, check out that commit cleanly and run
+`DURE_LINUX_SUPPLY_DIR=<folder> pnpm app:linux:build`. A run for a pull request
+builds the pull request merged into `main`, a commit you may not be able to
+fetch, so use a run started by hand for the commit you want.
 
 To build your own branch, enable Actions on your fork and start a workflow there,
 for example `gh workflow run windows-desktop.yml -R <owner>/dure --ref <branch>`
