@@ -163,8 +163,8 @@ import { renderSessionInfoSheet } from "./sessionInfoView";
 import type { MenuAnchor } from "./sessionRowMenuPlacement";
 import { element, glyph } from "./dom";
 import iconPlusLarge from "./assets/icon-plus-lg.svg";
-import packageMetadata from "../package.json";
-import { HELP_URL, feedbackUrl, openExternal } from "./openExternal";
+import { openExternal } from "./openExternal";
+import { watchAppStore } from "./appStore";
 import { savePhoneUpdateDismissal } from "./phoneUpdate";
 import { languageName, renderSettingsScreen } from "./settingsView";
 import { renderSettingsChoiceScreen } from "./settingsChoiceView";
@@ -790,6 +790,7 @@ export function startApp(root: HTMLElement): () => void {
     if (document.visibilityState === "visible") syncPush();
   };
   document.addEventListener("visibilitychange", refreshPushOnForeground);
+  const stopAppStore = watchAppStore(() => setState({}));
   /**
    * Reconnects the terminal on screen whose connection was lost, exactly as
    * "Reconnect now" does, once the phone can reach the computer again: at
@@ -3626,11 +3627,7 @@ export function startApp(root: HTMLElement): () => void {
           setState({
             screen: { kind: "key-strip", returnTo: { kind: "settings" } },
           }),
-        openHelp: () => void openLink(HELP_URL),
-        sendFeedback: () =>
-          void openLink(
-            feedbackUrl({ version: packageMetadata.version, userAgent: navigator.userAgent }),
-          ),
+        openLink: (url) => void openLink(url),
         toggleHaptics: () => {
           const haptics = !state.settings.haptics;
           updateSettings({ ...state.settings, haptics }, rowRefocus("haptics"));
@@ -4894,6 +4891,7 @@ export function startApp(root: HTMLElement): () => void {
     disposed = true;
     nativeBack.dispose();
     pushSync.dispose();
+    stopAppStore();
     document.removeEventListener("visibilitychange", refreshPushOnForeground);
     document.removeEventListener("visibilitychange", reconnectLostTerminal);
     window.removeEventListener("online", reconnectLostTerminal);

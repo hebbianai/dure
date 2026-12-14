@@ -27,6 +27,7 @@ import {
 	type RecoveryScenario,
 } from "./homeFixture";
 import { applyQaLanguage } from "./language";
+import { applyQaStore } from "./store";
 
 // `?ended=none|few|many` picks how many agents ended, `&idle=none|few|many`
 // how many rest for over an hour (many is the founder's catchtype case) and
@@ -39,9 +40,11 @@ import { applyQaLanguage } from "./language";
 // screen attached, which keeps no row's state, and `&agents=<n>` keeps the
 // first n rows. `&update=one|two|many` has one, two or three paired computers
 // serve newer phone features than this version shows (a close puts the line
-// away in this browser until `&feature=<n>` names a newer one).
+// away in this browser until `&feature=<n>` names a newer one). The line
+// waits for `&store=<version>` to list a later phone than this one (`store.ts`).
 const query = new URLSearchParams(location.search);
 applyQaLanguage(query);
+await applyQaStore(query);
 const idle = (query.get("idle") ?? "none") as IdleScenario;
 const agents = query.get("agents");
 const served = asServed(

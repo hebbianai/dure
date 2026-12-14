@@ -1,4 +1,6 @@
 import packageMetadata from "../package.json";
+import { phoneUpdateSource } from "./appStore";
+import iconArrowUp from "./assets/icon-arrow-up.svg";
 import iconBell from "./assets/icon-bell.svg";
 import iconBook from "./assets/icon-book.svg";
 import iconChevronLeft from "./assets/icon-chevron-left.svg";
@@ -16,6 +18,7 @@ import iconVibrate from "./assets/icon-vibrate.svg";
 import { element, glyph } from "./dom";
 import { t } from "./i18n";
 import type { BiometryKind } from "./biometricLock";
+import { HELP_URL, feedbackUrl } from "./openExternal";
 import type { NotificationPermission } from "./notificationPolicy";
 import {
   type ResolvedLanguage,
@@ -62,8 +65,8 @@ export interface SettingsActions {
   readonly openScroll: () => void;
   readonly clearCommands: () => void;
   readonly openKeyStrip: () => void;
-  readonly openHelp: () => void;
-  readonly sendFeedback: () => void;
+  /** Hands a link to the system browser: help, feedback and the App Store page name theirs. */
+  readonly openLink: (url: string) => void;
   readonly toggleHaptics: () => void;
   readonly toggleApprovalBiometric: () => void;
   readonly toggleAlertDetails: () => void;
@@ -284,12 +287,30 @@ export function renderSettingsScreen(model: SettingsModel, actions: SettingsActi
     ),
   );
 
+  // Above help and beside the version it replaces, only while the store lists
+  // a later one: a quiet row, never a badge (#1923).
+  const { page, newer } = phoneUpdateSource();
   const help = section(
     "도움말",
-    row("도움말", glyph(iconBook, 16, "settings__icon"), { id: "help", onOpen: actions.openHelp }),
+    ...(page && newer
+      ? [
+          row("settings.update.available", glyph(iconArrowUp, 16, "settings__icon"), {
+            id: "update",
+            detail: newer,
+            onOpen: () => actions.openLink(page),
+          }),
+        ]
+      : []),
+    row("도움말", glyph(iconBook, 16, "settings__icon"), {
+      id: "help",
+      onOpen: () => actions.openLink(HELP_URL),
+    }),
     row("피드백 보내기", glyph(iconMessageSquare, 16, "settings__icon"), {
       id: "feedback",
-      onOpen: actions.sendFeedback,
+      onOpen: () =>
+        actions.openLink(
+          feedbackUrl({ version: packageMetadata.version, userAgent: navigator.userAgent }),
+        ),
     }),
   );
   help.classList.add("settings__section--help");

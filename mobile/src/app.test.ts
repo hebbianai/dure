@@ -797,6 +797,8 @@ function hubProbeAnswer(): Promise<unknown> {
 
 /** The newest phone feature the computer serves while this phone shows less. */
 let hubNewerPhoneFeature: number | undefined;
+/** The version Apple's lookup lists for Dure, or an offline phone without one. */
+let appStoreVersion: string | undefined;
 /** What `hub_open` fails with while `hubUnreachable`. */
 let hubOpenError: unknown = new Error("연결하지 못했습니다");
 let releaseHubOpen: (() => void) | undefined;
@@ -1077,6 +1079,12 @@ beforeEach(() => {
   holdHubProbe = false;
   hubOpenError = new Error("연결하지 못했습니다");
   hubNewerPhoneFeature = undefined;
+  appStoreVersion = undefined;
+  vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
+    if (appStoreVersion === undefined || !String(input).startsWith("https://itunes.apple.com/lookup?"))
+      throw new TypeError("offline");
+    return Response.json({ resultCount: 1, results: [{ version: appStoreVersion }] });
+  });
   releaseHubOpen = undefined;
   holdNextWritableAttach = false;
   releaseHeldWritableAttach = undefined;
@@ -5417,6 +5425,7 @@ describe("페어링한 컴퓨터", () => {
   it("says once that a computer has features this version can't show, until it serves newer ones", async () => {
     hubRows = [hubRow()];
     hubNewerPhoneFeature = 2;
+    appStoreVersion = "99.0";
     let root = await launch();
 
     expect(root.querySelector(".phone-update__words")?.textContent).toBe(
@@ -5435,6 +5444,51 @@ describe("페어링한 컴퓨터", () => {
     hubNewerPhoneFeature = 3;
     root = await launch();
     expect(root.querySelector(".phone-update")).not.toBeNull();
+  });
+
+  it("holds the line while the store lists nothing newer, and shows it once the store does", async () => {
+    hubRows = [hubRow()];
+    hubNewerPhoneFeature = 2;
+    appStoreVersion = packageMetadata.version;
+    const root = await launch();
+    expect(root.querySelector(".phone-update")).toBeNull();
+
+    // A day later the store lists a newer phone; the app reads it when it comes back to the front.
+    appStoreVersion = "99.0";
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(Date.now() + 25 * 60 * 60 * 1000);
+      document.dispatchEvent(new Event("visibilitychange"));
+      await settle();
+      expect(root.querySelector(".phone-update")).not.toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("offers the update in Settings only while the store lists a newer phone", async () => {
+    appStoreVersion = packageMetadata.version;
+    let root = await launch();
+    pick(root, ".home__settings").click();
+    await settle();
+    expect(root.querySelector('.settings__row[data-row="update"]')).toBeNull();
+
+    appStoreVersion = "99.0";
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(Date.now() + 25 * 60 * 60 * 1000);
+      root = await launch();
+    } finally {
+      vi.useRealTimers();
+    }
+    pick(root, ".home__settings").click();
+    await settle();
+    const update = settingsRow(root, "update");
+    expect(update.textContent).toContain(t("settings.update.available"));
+    expect(update.textContent).toContain("99.0");
+    update.click();
+    await settle();
+    expect(openedUrls).toEqual(["https://apps.apple.com/app/id6813029287"]);
   });
 
   /**
