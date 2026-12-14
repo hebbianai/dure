@@ -380,32 +380,9 @@ jobs:
             sleep $((attempt * 20))
           done
           exit 1
-      - name: Stand in for the staged resources
-        # tauri-build only copies them; nothing here runs the app.
-        run: |
-          mkdir -p dist
-          touch dist/index.html
-          for name in hmux hmux-runtime; do
-            install -m 755 /dev/null "src-tauri/binaries/$name-x86_64-unknown-linux-gnu"
-          done
-      - name: Check Hmux formatting
-        run: cargo fmt --manifest-path hmux/Cargo.toml --all --check
-      - name: Lint Hmux
-        # The same as `pnpm hmux:clippy`, without its last command: that one links
-        # the pinned Ghostty core, which only a Mac can build.
-        run: |
-          cargo clippy --locked --manifest-path hmux/Cargo.toml -p hmux-host -- -D warnings
-          cargo clippy --locked --manifest-path hmux/Cargo.toml --workspace --all-targets -- -D warnings
-      - name: Lint the Windows Hmux runtime
-        run: cargo clippy --locked --manifest-path hmux/Cargo.toml -p hmux-runtime --target x86_64-pc-windows-msvc -- -D warnings
-      - name: Lint the Windows file writer
-        # `pnpm desktop:windows`: the Windows desktop app saves dropped and
-        # pasted files with it.
-        run: cargo clippy --locked --manifest-path src-tauri/Cargo.toml -p dure-private-files --target x86_64-pc-windows-msvc -- -D warnings
-      - name: Lint the desktop app
-        # Code that only macOS uses says so where it stands, with
-        # #[cfg_attr(not(target_os = "macos"), allow(dead_code))].
-        run: cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets --package dure --package tauri-runtime -- -D warnings
+      - name: Format and lint Hmux and the desktop app
+        # `pnpm verify:push:rust-linux` runs the same script in a checkout.
+        run: sh scripts/ci-rust-linux-lints.sh
 
   shared-protocol:
     name: Shared protocol (${{ matrix.os }})
