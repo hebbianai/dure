@@ -142,12 +142,6 @@ pub(crate) const INPUTS_PREFIX: &str = "client-link-";
 /// What every interaction ID of a remote message starts with.
 const INTERACTIONS_PREFIX: &str = "message.client-link.";
 
-/// What the conversation input IDs of all of one profile's messages start
-/// with.
-pub(crate) fn profile_input_prefix(profile_id: &str) -> String {
-    format!("{INPUTS_PREFIX}{}-", profile_tag(profile_id))
-}
-
 /// A profile's tag in its messages' IDs.
 pub(crate) fn profile_tag(profile_id: &str) -> String {
     tag(profile_id.as_bytes())
