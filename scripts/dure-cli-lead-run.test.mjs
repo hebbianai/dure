@@ -175,6 +175,40 @@ function guideSection(number) {
   return guide.slice(start, end === -1 ? undefined : end);
 }
 
+describe("the lead guide's label setup", () => {
+  /** Runs the guide's label commands in `sh` against a `gh` function for which
+   *  the repository already has `lead:claimed`, and returns the calls it saw.
+   *  The calls go to descriptor 3, so the commands' own redirections can't
+   *  hide them. */
+  function runLabelSetup() {
+    const setup = [...guideSection(1).matchAll(/```sh\n([\s\S]*?)```/g)]
+      .map(([, body]) => body)
+      .find((body) => body.includes("gh label create"));
+    expect(setup, "the label setup commands in section 1").toBeDefined();
+    const fakeGh = [
+      "gh() {",
+      "  printf '%s\\n' \"$*\" >&3",
+      '  if [ "$1" = api ]; then [ "$2" = repos/OWNER/REPO/labels/lead:claimed ]; return; fi',
+      "}",
+    ].join("\n");
+    const result = spawnSync("sh", ["-c", `${fakeGh}\n${setup}`], {
+      encoding: "utf8",
+      env: scriptTestEnvironment(),
+      stdio: ["ignore", "pipe", "pipe", "pipe"],
+    });
+    expect(result.status, result.stderr).toBe(0);
+    return result.output[3].trim().split("\n");
+  }
+
+  it("creates only the labels a repository lacks, so an existing label keeps its own text", () => {
+    const calls = runLabelSetup();
+    expect(calls.filter((call) => call.startsWith("api repos/OWNER/REPO/labels/"))).toHaveLength(3);
+    const created = calls.filter((call) => call.startsWith("label create ")).map((call) => call.split(" ")[2]);
+    expect(created).toEqual(["needs:founder", LEAD_APPROVED_LABEL]);
+    expect(calls.join("\n")).not.toContain("--force");
+  });
+});
+
 describe("the lead guide closes out on the tracking issue", () => {
   it("keeps the tracking comment's id so it can be edited in place", () => {
     const split = guideSection(2);

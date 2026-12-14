@@ -7,10 +7,12 @@ const usageRecentMock = vi.fn();
 const collectorStatusMock = vi.fn();
 const profilesSyncMock = vi.fn();
 const usageRefreshMock = vi.fn();
+const checkBehindMock = vi.fn();
 
 vi.mock("@/lib/ipc", () => ({
 	usageRecent: (hours: number) => usageRecentMock(hours),
 	usageRefresh: (provider: string) => usageRefreshMock(provider),
+	accountUsageCheckBehind: (provider: string) => checkBehindMock(provider),
 	claudeCollectorStatus: () => collectorStatusMock(),
 	accountUsageProfilesSync: (profiles: unknown) => profilesSyncMock(profiles),
 }));
@@ -26,6 +28,63 @@ afterEach(() => {
 });
 
 describe("useRecentUsage", () => {
+	it("checks again, one at a time and after a running refresh, the providers whose readings are behind", async () => {
+		profilesSyncMock.mockResolvedValue(undefined);
+		collectorStatusMock.mockResolvedValue("installed");
+		usageRecentMock.mockImplementation((hours: number) =>
+			Promise.resolve(hours <= 5 ? r5 : r24),
+		);
+		const finishes: Array<() => void> = [];
+		usageRefreshMock.mockImplementation(
+			() =>
+				new Promise((resolve) => {
+					finishes.push(() => resolve({ fiveHours: r5, twentyFourHours: r24 }));
+				}),
+		);
+		checkBehindMock.mockResolvedValue(true);
+		const accounts: AccountProfile[] = [];
+		const rendered = renderHook(() => useRecentUsage(accounts));
+		await waitFor(() => expect(rendered.result.current.u5).toBe(r5));
+		// Nothing is checked until a view shows the readings.
+		expect(checkBehindMock).not.toHaveBeenCalled();
+
+		// A manual Codex refresh is running when both providers are shown.
+		let manual!: Promise<void>;
+		act(() => {
+			manual = rendered.result.current.refresh("codex");
+		});
+		let checked!: Promise<void>;
+		act(() => {
+			checked = rendered.result.current.checkWhenBehind(["codex", "claude"]);
+		});
+		await waitFor(() => expect(finishes).toHaveLength(1));
+		await Promise.resolve();
+		expect(checkBehindMock).not.toHaveBeenCalled();
+		await act(async () => {
+			finishes[0]();
+			await manual;
+		});
+		await waitFor(() => expect(finishes).toHaveLength(2));
+		await act(async () => finishes[1]());
+		await waitFor(() => expect(finishes).toHaveLength(3));
+		await act(async () => {
+			finishes[2]();
+			await checked;
+		});
+		expect(checkBehindMock.mock.calls).toEqual([["codex"], ["claude"]]);
+		expect(usageRefreshMock.mock.calls).toEqual([
+			["codex"],
+			["codex"],
+			["claude"],
+		]);
+		expect(rendered.result.current.refreshing).toBeNull();
+
+		// Readings on schedule start nothing.
+		checkBehindMock.mockResolvedValue(false);
+		await act(() => rendered.result.current.checkWhenBehind(["claude"]));
+		expect(usageRefreshMock).toHaveBeenCalledTimes(3);
+	});
+
 	it("requires a synchronized account catalog for either provider's manual check", async () => {
 		profilesSyncMock.mockRejectedValue(new Error("catalog unavailable"));
 		collectorStatusMock.mockResolvedValue("installed");

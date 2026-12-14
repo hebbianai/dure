@@ -12,7 +12,7 @@ pub(crate) use client_connection::{
     prepare_terminal_viewport, refuse_terminal_viewport_attach, seed_terminal_delivery,
 };
 pub(crate) use provider_process::{
-    ProviderProcessControl, ProviderTermination, cleanup_unproven_provider_child,
-    expected_provider_identity_program, process_proof, provider_exit_status, resolve_command,
-    wait_for_provider,
+    ProviderProcessControl, ProviderStopSender, ProviderTermination, ProviderWake,
+    cleanup_unproven_provider_child, expected_provider_identity_program, process_proof,
+    provider_exit_status, provider_stop_channel, resolve_command, wait_for_provider,
 };

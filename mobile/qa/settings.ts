@@ -1,25 +1,33 @@
+/**
+ * The phone's Settings screen with a fixture model, for design captures
+ * (`settings.html`, #1749 slice 5): `&lang=en|ko` as the other pages, and
+ * `&biometry=unavailable` for a device with no Face ID or Touch ID,
+ * `&store=<version>|none` for what the App Store last listed (`store.ts`),
+ * so "Update available" shows for a later version, and `&at=<row id>` to
+ * scroll that row's section to the top.
+ */
 import "../src/styles.css";
-import { loadSettingsPreferences } from "../src/settingsPreferences";
+import { DEFAULT_SETTINGS_PREFERENCES } from "../src/settingsPreferences";
 import { renderSettingsScreen } from "../src/settingsView";
+import { watchTextSize } from "../src/textSize";
 import { applyQaLanguage } from "./language";
 import { applyQaStore } from "./store";
 
-// The real Settings screen over a fixed model. `&lang=en|ko` sets the
-// phone's language and `&store=<version>|none` what the App Store last
-// listed (`store.ts`), so "Update available" shows for a later version.
 const query = new URLSearchParams(location.search);
 applyQaLanguage(query);
 await applyQaStore(query);
+watchTextSize();
+
 const nothing = () => {};
-document.getElementById("settings-qa")?.replaceChildren(
+document.querySelector("#root")?.replaceChildren(
 	renderSettingsScreen(
 		{
-			computers: ["QA Mac"],
-			hosts: ["Loopback lab"],
-			preferences: loadSettingsPreferences(),
-			keyStripCount: 8,
-			commandCount: 0,
-			biometry: "face",
+			computers: ["MacBook Pro", "Studio"],
+			hosts: ["build-server"],
+			preferences: DEFAULT_SETTINGS_PREFERENCES,
+			keyStripCount: 9,
+			commandCount: 12,
+			biometry: query.get("biometry") === "unavailable" ? "unavailable" : "face",
 			notificationPermission: "granted",
 		},
 		{
@@ -40,3 +48,17 @@ document.getElementById("settings-qa")?.replaceChildren(
 		},
 	),
 );
+
+// After the text size band is named and the rows laid out at it.
+const at = query.get("at");
+if (at) {
+	setTimeout(() => {
+		const section = document
+			.querySelector(`.settings__row[data-row="${CSS.escape(at)}"]`)
+			?.closest<HTMLElement>(".settings__section");
+		if (!section) return;
+		// Clear of the body's top fade, so the section's label reads.
+		section.style.scrollMarginTop = "72px";
+		section.scrollIntoView({ block: "start" });
+	}, 600);
+}

@@ -46,6 +46,14 @@ export function createTurnPrompts({ emit, isCurrent, waitingAfterMs }) {
 		has: (providerMessageId) => sent.has(providerMessageId),
 		/** Whether Claude has not taken up some prompt of the turn yet. */
 		someWaiting: () => waiting.size > 0,
+		/**
+		 * Whether a result that names this prompt, or none, can answer the
+		 * turn: it names one of the turn's prompts, or Claude has taken up
+		 * all of them. A result that names none of them while one still waits
+		 * ends a turn Claude ran on its own, such as a background task's
+		 * report or a wakeup it scheduled, before it took that prompt up.
+		 */
+		answeredBy: (providerMessageId) => sent.has(providerMessageId) || waiting.size === 0,
 		/** Claude queued the prompt; from now on, holding it counts. */
 		queued(providerMessageId) {
 			const hold = waiting.get(providerMessageId);

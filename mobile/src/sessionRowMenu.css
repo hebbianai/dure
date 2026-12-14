@@ -41,7 +41,7 @@
   margin: 0;
   overflow: hidden;
   color: var(--foreground);
-  font: 500 14px/20px var(--font-ui);
+  font: 500 calc(14 * var(--type))/1.429 var(--font-ui);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -50,7 +50,7 @@
   margin: 0;
   overflow: hidden;
   color: var(--muted-foreground);
-  font: 400 12px/16px var(--font-ui);
+  font: 400 calc(12 * var(--type))/1.3334 var(--font-ui);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -69,18 +69,29 @@
   box-shadow: 0 12px 32px -12px rgba(0, 0, 0, 0.6);
 }
 
+/* At the accessibility sizes (AX1 and up, `textSize.ts`) the card takes the
+   width its labels need, up to the screen less the 12px held off either edge
+   (`MENU_INSET`); `placeRowMenu` places it by its measured width (#1749). */
+html[data-text-size="accessibility"] .row-menu__card {
+  width: max-content;
+  min-width: 262px;
+  max-width: calc(100% - 2 * 12px);
+}
+
 .row-menu__item {
   display: flex;
   width: 100%;
-  height: 44px;
+  /* 44 at the default size; at larger Text Sizes the item grows with its
+     text, its padding with it, so the items never crowd (#1749). */
+  min-height: 44px;
   align-items: center;
   gap: 8px;
-  padding: 0 8px;
+  padding: calc(4 * var(--type)) 8px;
   border: 0;
   border-radius: 9px;
   background: transparent;
   color: var(--foreground);
-  font: 400 14px/20px var(--font-ui);
+  font: 400 calc(14 * var(--type))/1.429 var(--font-ui);
   text-align: left;
   -webkit-tap-highlight-color: transparent;
 }
@@ -89,7 +100,7 @@
    actions that end something, and the extra 4px is the room a thumb needs to
    not arrive at one of them by momentum. */
 .row-menu__item--below {
-  height: 48px;
+  min-height: 48px;
 }
 
 /* One colour for the row, and the glyph is a mask painted in `currentColor`
@@ -99,12 +110,12 @@
   color: var(--destructive);
 }
 
+/* A label is the only name its action has, so it wraps rather than being
+   cut (#1749). */
 .row-menu__label {
   min-width: 0;
   flex: 1;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: break-word;
 }
 
 /* A switch's check, the home view menu's 12px glyph at the right. The box

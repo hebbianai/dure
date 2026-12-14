@@ -15,7 +15,10 @@ import {
 import type { IDockviewPanelProps } from "dockview-react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { OnboardingPanel } from "@/components/panels/OnboardingPanel";
-import { detectInstalledProviders } from "@/lib/agents/agentInstalls";
+import {
+	detectInstalledProviders,
+	refreshInstalledProviders,
+} from "@/lib/agents/agentInstalls";
 import { t } from "@/lib/i18n";
 import { openExternalUrl } from "@/lib/platform/externalOpen";
 import { openCommandTerminalOn } from "@/lib/workspace/dock/openCommandTerminal";
@@ -30,6 +33,7 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({
 vi.mock("@/lib/agents/agentInstalls", async (original) => ({
 	...(await original<typeof import("@/lib/agents/agentInstalls")>()),
 	detectInstalledProviders: vi.fn(async () => []),
+	refreshInstalledProviders: vi.fn(),
 	useAvailableProviders: () => [],
 }));
 vi.mock("@/components/onboarding/OnboardingImportPreview", () => ({
@@ -79,6 +83,10 @@ beforeEach(() => {
 		activeAccounts: {},
 		installedAgents: [],
 	});
+	// The pane reads detection from the store, where a refresh publishes it.
+	vi.mocked(refreshInstalledProviders).mockImplementation(async () => {
+		useStore.getState().setInstalledAgents(await detectInstalledProviders());
+	});
 });
 afterEach(cleanup);
 
@@ -107,11 +115,31 @@ it("runs the native Claude installer without npm setup when the npm-based provid
 			title: `Claude Code ${t("common.install")}`,
 			command: expect.stringContaining("https://claude.ai/install.sh"),
 			closeOnSuccess: true,
+			onExit: expect.any(Function),
 		});
 		expect(openCommandTerminalOn).toHaveBeenCalledOnce();
 	} finally {
 		platform.mockRestore();
 	}
+});
+
+it("shows a provider as installed once its installer ends, without reopening the pane", async () => {
+	render(<OnboardingPanel {...props} />);
+	fireEvent.click(screen.getByRole("button", { name: "Start from a folder" }));
+	await waitFor(() => expect(refreshInstalledProviders).toHaveBeenCalledOnce());
+	fireEvent.click(
+		screen.getByRole("button", { name: `Kimi Code ${t("common.install")}` }),
+	);
+	const pane = vi.mocked(openCommandTerminalOn).mock.calls[0]?.[1];
+	vi.mocked(detectInstalledProviders).mockResolvedValueOnce(["kimi"]);
+	await act(async () => pane?.onExit?.({ exitCode: 0 }));
+
+	expect(refreshInstalledProviders).toHaveBeenCalledTimes(2);
+	expect(useStore.getState().installedAgents).toEqual(["kimi"]);
+	expect(
+		screen.queryByRole("button", { name: `Kimi Code ${t("common.install")}` }),
+	).toBeNull();
+	expect(screen.getByText(t("common.installed"))).toBeTruthy();
 });
 
 it("opens Node.js guidance independently and keeps the npm installer action available", async () => {
@@ -132,6 +160,7 @@ it("opens Node.js guidance independently and keeps the npm installer action avai
 			"npm install -g @earendil-works/pi-coding-agent",
 		),
 		closeOnSuccess: true,
+		onExit: expect.any(Function),
 	});
 	expect(props.api.close).not.toHaveBeenCalled();
 	await waitFor(() => expect(invoke).toHaveBeenCalled());
