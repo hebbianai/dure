@@ -1,0 +1,227 @@
+//! The backend transport's wire: a request line, and the response or error
+//! that answers it, checked against the selected profile.
+use std::collections::BTreeSet;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use dure_app_protocol::MAX_ACCEPTED_BACKEND_CAPABILITIES_V1;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::{
+    DureBackendRouteAuthorityV1, DureBackendTransportError, ProtocolVersion, SelectedProfile,
+    compare_version, route_authority, valid_capability, valid_token,
+};
+
+pub const BACKEND_PROTOCOL_API: &str = "dure.backend-transport/v1";
+pub const BACKEND_REQUEST_KIND: &str = "dure.backend.request";
+pub const BACKEND_RESPONSE_KIND: &str = "dure.backend.response";
+pub const BACKEND_ERROR_KIND: &str = "dure.backend.error";
+pub const PERSISTENT_CAPABILITY: &str = "backend.connection.persistent";
+
+pub const MAX_CLOCK_SKEW_MS: i64 = 60_000;
+pub const MAX_REQUEST_BYTES: usize = 256 * 1024;
+pub const MAX_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DureBackendTransportResult {
+    pub schema_version: u16,
+    pub backend_id: String,
+    pub backend_generation: String,
+    pub route_authority: DureBackendRouteAuthorityV1,
+    pub result: Value,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WireResponse {
+    pub schema_version: u16,
+    pub api_version: String,
+    pub kind: String,
+    pub request_id: String,
+    pub backend: WireBackend,
+    #[serde(default)]
+    pub result: Option<Value>,
+    #[serde(default)]
+    pub error: Option<WireError>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WireBackend {
+    pub id: String,
+    pub generation: String,
+    pub protocol: ProtocolVersion,
+    pub capabilities: Vec<String>,
+    pub observed_at_ms: i64,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireError {
+    pub code: String,
+    pub message: String,
+    #[serde(default)]
+    pub details: Option<Value>,
+}
+
+pub fn serialize_request(
+    selected: &SelectedProfile,
+    request_id: &str,
+    operation: &str,
+    body: &Value,
+    required_capabilities: &[&str],
+) -> Result<Vec<u8>, DureBackendTransportError> {
+    let request = json!({
+        "schemaVersion": 1,
+        "apiVersion": BACKEND_PROTOCOL_API,
+        "kind": BACKEND_REQUEST_KIND,
+        "requestId": request_id,
+        "operation": operation,
+        "expected": {
+            "backendId": selected.profile.expected.backend_id,
+            "generation": selected.profile.expected.generation,
+            "protocol": selected.profile.expected.protocol,
+            "requiredCapabilities": required_capabilities
+        },
+        "body": body,
+        "connection": { "mode": "persistent_v1" }
+    });
+    let mut source = serde_json::to_vec(&request).map_err(|_| {
+        DureBackendTransportError::new(
+            "backend_transport_invalid_request",
+            "the backend request could not be serialized",
+        )
+    })?;
+    source.push(b'\n');
+    if source.len() > MAX_REQUEST_BYTES {
+        return Err(DureBackendTransportError::new(
+            "backend_transport_request_limit",
+            "the backend request exceeded its byte bound",
+        ));
+    }
+    Ok(source)
+}
+
+pub fn request_id() -> Result<String, DureBackendTransportError> {
+    let mut bytes = [0_u8; 16];
+    getrandom::fill(&mut bytes).map_err(|_| {
+        DureBackendTransportError::new(
+            "backend_transport_request_id_unavailable",
+            "a backend request id could not be generated",
+        )
+    })?;
+    Ok(bytes.iter().fold(String::from("app-"), |mut output, byte| {
+        use std::fmt::Write as _;
+        let _ = write!(output, "{byte:02x}");
+        output
+    }))
+}
+
+pub fn now_ms() -> Result<i64, DureBackendTransportError> {
+    i64::try_from(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| {
+                DureBackendTransportError::new(
+                    "backend_transport_clock_invalid",
+                    "the system clock is invalid",
+                )
+            })?
+            .as_millis(),
+    )
+    .map_err(|_| {
+        DureBackendTransportError::new(
+            "backend_transport_clock_invalid",
+            "the system clock is invalid",
+        )
+    })
+}
+
+pub fn parse_response(
+    source: &[u8],
+    request_id: &str,
+    selected: &SelectedProfile,
+    required: &[&str],
+) -> Result<DureBackendTransportResult, DureBackendTransportError> {
+    let response: WireResponse = serde_json::from_slice(source).map_err(|_| {
+        DureBackendTransportError::new(
+            "backend_transport_malformed_response",
+            "the backend response is malformed",
+        )
+    })?;
+    if response.schema_version != 1
+        || response.api_version != BACKEND_PROTOCOL_API
+        || response.request_id != request_id
+    {
+        return Err(DureBackendTransportError::new(
+            "backend_transport_handshake_mismatch",
+            "the backend response does not match the selected profile",
+        ));
+    }
+    validate_wire_backend(&response.backend, selected, required)?;
+    match (response.kind.as_str(), response.result, response.error) {
+        (BACKEND_RESPONSE_KIND, Some(result), None) => Ok(DureBackendTransportResult {
+            schema_version: 1,
+            backend_id: response.backend.id,
+            backend_generation: response.backend.generation,
+            route_authority: route_authority::authority_for(selected),
+            result,
+        }),
+        (BACKEND_ERROR_KIND, None, Some(error))
+            if valid_token(&error.code, 128)
+                && !error.message.is_empty()
+                && error.message.len() <= 512 =>
+        {
+            Err(DureBackendTransportError::with_details(
+                &error.code,
+                &error.message,
+                error.details,
+            ))
+        }
+        _ => Err(DureBackendTransportError::new(
+            "backend_transport_malformed_response",
+            "the backend response is malformed",
+        )),
+    }
+}
+
+pub fn validate_wire_backend(
+    backend: &WireBackend,
+    selected: &SelectedProfile,
+    required: &[&str],
+) -> Result<(), DureBackendTransportError> {
+    let observed_capabilities = backend.capabilities.iter().collect::<BTreeSet<_>>();
+    if backend.id != selected.profile.expected.backend_id
+        || backend.generation != selected.profile.expected.generation
+        || compare_version(
+            &backend.protocol,
+            &selected.profile.expected.protocol.minimum,
+        )
+        .is_lt()
+        || compare_version(
+            &backend.protocol,
+            &selected.profile.expected.protocol.maximum,
+        )
+        .is_gt()
+        || backend.capabilities.len() > MAX_ACCEPTED_BACKEND_CAPABILITIES_V1
+        || observed_capabilities.len() != backend.capabilities.len()
+        || backend
+            .capabilities
+            .iter()
+            .any(|capability| !valid_capability(capability))
+        || required.iter().any(|capability| {
+            !backend
+                .capabilities
+                .iter()
+                .any(|observed| observed == capability)
+        })
+        || backend.observed_at_ms.abs_diff(now_ms()?) > MAX_CLOCK_SKEW_MS as u64
+    {
+        return Err(DureBackendTransportError::new(
+            "backend_transport_handshake_mismatch",
+            "the backend response does not match the selected profile",
+        ));
+    }
+    Ok(())
+}

@@ -12,6 +12,8 @@ use crate::local_protocol::{
 };
 use base64::Engine as _;
 
+mod question;
+
 const WORKING: &[u8] = b"\x1b]7501;state=working:app=claude-code\x07";
 /// A dialog whose name does not say what it asks, as for a long command.
 const UNNAMED: &[u8] =

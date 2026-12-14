@@ -172,7 +172,7 @@ impl ProviderTranscriptEntry {
     /// The entry for a summary the provider wrote. The agent's model wrote
     /// it, so a client that does not know its origin shows the agent's text
     /// and never a message from the person.
-    pub(crate) fn conversation_summary(
+    pub fn conversation_summary(
         text: String,
         recorded_at: Option<String>,
         trigger: Option<CompactionTrigger>,

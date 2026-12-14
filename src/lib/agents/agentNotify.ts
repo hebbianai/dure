@@ -110,17 +110,19 @@ export async function handleAgentNotify(
 interface AgentNotifyDependencies {
 	claim(reqId: string): Promise<boolean>;
 	complete(reqId: string, result: unknown, action: string): Promise<unknown>;
-	isMainWindow(): boolean;
+	/** Whether this window shows the app's alerts now (alertingWindow.ts). */
+	isAlertingWindow(): Promise<boolean>;
 }
 
-/** Claims `agent.notify` in the main window, which owns notifications. */
+/** Claims `agent.notify` in the window that shows the app's alerts: main,
+ * or the torn-out window that does while main is closed. */
 export async function dispatchCliAgentNotifyRequest(
 	request: { reqId: string; action: string; params: Record<string, unknown> },
 	dependencies: AgentNotifyDependencies,
 ): Promise<boolean> {
 	if (request.action !== AGENT_NOTIFY_ACTION) return false;
-	if (!dependencies.isMainWindow() || !(await dependencies.claim(request.reqId)))
-		return true;
+	const alerting = await dependencies.isAlertingWindow().catch(() => false);
+	if (!alerting || !(await dependencies.claim(request.reqId))) return true;
 	const result = await handleAgentNotify(request.params).catch(
 		(error): AgentNotifyResult => ({
 			ok: false,

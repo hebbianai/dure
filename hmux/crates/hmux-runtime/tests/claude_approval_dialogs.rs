@@ -1,8 +1,9 @@
 //! An answer to an approval goes into Claude Code's dialog only while that
-//! takes it. Each recording is what the real program drew and reported to ask
-//! for one tool call, and the hook event beside it, read here by the adapter
-//! and the Host's own terminal (`scripts/qa/claude-approval-dialogs.py`
-//! records them, and checks any other version of Claude Code the same way).
+//! takes it, and a question shows only while its own dialog is open. Each
+//! recording is what the real program drew and reported to ask for one tool
+//! call, and the hook event beside it, read here by the adapter and the Host's
+//! own terminal (`scripts/qa/claude-approval-dialogs.py` records them, and
+//! checks any other version of Claude Code the same way).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -52,6 +53,7 @@ fn reported(report: &AgentStateReport, sequence: u64) -> AgentStateReportObserva
         startup_gate: None,
         resolved_startup_gate: None,
         approval_request: report.approval_request.clone(),
+        question_request: report.question_request.clone(),
         turn_failure: None,
     }
 }
@@ -103,6 +105,11 @@ fn host_after(recording: &Value, event: &Map<String, Value>) -> TerminalReplay {
     replay
 }
 
+/// Whether the recording asks one of Claude's own questions.
+fn asks_a_question(recording: &Value) -> bool {
+    recording["event"]["tool_name"] == "AskUserQuestion"
+}
+
 /// The keys the Host would write as the answer to the approval that waits.
 fn admitted_keys(replay: &TerminalReplay) -> Vec<&'static str> {
     let state = replay.agent_runtime_state().unwrap();
@@ -136,6 +143,9 @@ fn claudes_dialogs_take_an_answer_where_they_have_the_keys() {
     let mut wrong = Vec::new();
     for directory in [Some(PathBuf::from(KEPT)), fresh].into_iter().flatten() {
         for (case, recording) in recordings(&directory) {
+            if asks_a_question(&recording) {
+                continue;
+            }
             let event = recording["event"].as_object().unwrap();
             let keys = admitted_keys(&host_after(&recording, event));
             let expected: &[&str] = if recording["takesKeys"].as_bool().unwrap() {
@@ -177,4 +187,47 @@ fn a_dialog_takes_no_answer_for_another_command() {
         let keys = admitted_keys(&host_after(recording, &event));
         assert!(keys.is_empty(), "{case}: {other:?} takes {keys:?}");
     }
+}
+
+/// A question shows what it asks while the program names its dialog as the
+/// adapter does, and nothing over a dialog that asks something else.
+#[test]
+fn claudes_questions_show_while_their_dialog_is_open() {
+    let fresh = std::env::var_os("DURE_CLAUDE_DIALOG_RECORDINGS").map(PathBuf::from);
+    let mut questions = 0;
+    for directory in [Some(PathBuf::from(KEPT)), fresh].into_iter().flatten() {
+        for (case, recording) in recordings(&directory) {
+            if !asks_a_question(&recording) {
+                continue;
+            }
+            questions += 1;
+            let event = recording["event"].as_object().unwrap();
+            let mut asked = report(event)
+                .question_request
+                .unwrap_or_else(|| panic!("{case}: the adapter reads the question"));
+            asked.dialog = None;
+            let shown = |event: &Map<String, Value>| {
+                let state = host_after(&recording, event)
+                    .agent_runtime_state()
+                    .unwrap()
+                    .clone();
+                assert_eq!(
+                    state.attention,
+                    AgentRuntimeAttention::InputRequired,
+                    "{case}"
+                );
+                state.question_request.map(|request| *request)
+            };
+            assert_eq!(
+                shown(event).as_ref(),
+                Some(&asked),
+                "{case} of Claude Code {}",
+                recording["claude"]
+            );
+            let mut another = event.clone();
+            another["tool_input"]["questions"][0]["question"] = "Which other?".into();
+            assert_eq!(shown(&another), None, "{case}: another question");
+        }
+    }
+    assert!(questions > 0, "no recording asks a question");
 }

@@ -5120,6 +5120,7 @@ mod tests {
 
         let expected_runtime = AgentRuntimeStateProjection {
             approval_request: None,
+            question_request: None,
             progress: None,
             terminal_epoch: fence().terminal_epoch,
             revision: 5,
@@ -5307,6 +5308,7 @@ mod tests {
             structured_connection(false, &[], false, true, None, None);
         let runtime = AgentRuntimeStateProjection {
             approval_request: None,
+            question_request: None,
             progress: None,
             terminal_epoch: fence().terminal_epoch,
             revision: 1,
@@ -7753,6 +7755,7 @@ mod tests {
             upstream_decision(
                 &FrameBody::AgentStateReport(AgentStateReport {
                     approval_request: None,
+                    question_request: None,
                     progress: None,
                     request_id: "r2".into(),
                     identity_only: false,

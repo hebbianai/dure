@@ -1,0 +1,127 @@
+import { BackendTransportError } from "../../cli/lib/backend-transport.mjs";
+import { NATIVE_SESSION_RESOLVE_CAPABILITY as NATIVE_SESSION_RESOLVE } from "../../cli/lib/run-agent-selection.mjs";
+import { hmuxSession } from "../lib/dure-session-test-fixture.mjs";
+
+// A backend as `dure send` asks it about a target the app's Agent list does
+// not name: its Run records, each Agent's runtime, the Agents bound to a
+// Session, a Session's row and a Chat agent's conversation.
+
+export const SHOW = "sessions.show";
+
+export const binding = {
+  schemaVersion: 1, agentId: "agent-chat", providerId: "claude", interactionSessionId: "claude-chat-conversation",
+  runtime: { runtimeGeneration: "claude-runtime-1", providerEpoch: "claude-query-1" },
+};
+
+/** `agent_runtime.projection.inspect` for `agentId`, shaped as a current
+ * backend answers it. `agent` says how the Agent runs now: in Chat
+ * (`structured_protocol`), in a terminal Session (`native_cli`), closed, or
+ * not at all (undefined). */
+export function runtimeOf(agentId, agent) {
+  if (!agent) return { schemaVersion: 1, state: "unmanaged", agentId };
+  if (agent.state === "closed") return { schemaVersion: 1, state: "closed", agentId, operationId: "close-1", stage: "stopped" };
+  const { interactionProfile, projectId = "qa", workspaceId = "workspace-chat", sessionId } = agent;
+  const authority = interactionProfile === "native_cli"
+    ? { interactionProfile, authority: { binding: { agentId, sessionId, runtimeKindId: "runtime.hmux" },
+      runtimeWorkspaceId: workspaceId } }
+    : { interactionProfile, binding: { ...binding, agentId } };
+  return { schemaVersion: 1, state: "stable",
+    receipt: { schemaVersion: 1, agentId, selectionRevision: 1, providerId: "claude",
+      executionProfile: { kind: "provider_default" }, permissionMode: "skip_permissions",
+      providerConversationRef: null, launchIdempotencyKey: null, authority },
+    projectionContext: { schemaVersion: 1, identity: { kind: "registered" },
+      agent: { agentId, providerId: "claude", workspaceId },
+      workspace: { workspaceId, projectId, rootPath: "/repo" }, project: { projectId, rootPath: "/repo" } } };
+}
+
+/** A Run record as `agent_spawn.list` lists it. */
+export function runOf({ agentId, name, projectId = "qa", workspaceId = "workspace-chat", operationId, ...rest }) {
+  return { agentId, operationId: operationId ?? `op-${agentId}`, name, providerId: "claude", workspaceId, projectId,
+    launchState: "succeeded", createdAtMs: 1, updatedAtMs: 1, ...rest };
+}
+
+/** The backend's row of the live Session `sessionId`, with the Chat runtime
+ * that runs there, if any, as `sessions.show` answers it. */
+export function sessionRow(sessionId, workspaceId, chatAgentId) {
+  return hmuxSession(1, { session_id: sessionId, workspace_id: workspaceId, provider_id: "claude",
+    ...(chatAgentId ? { chatRuntime: {
+      agentId: chatAgentId, interactionSessionId: "claude-chat-conversation", lifecycle: "running",
+      activity: "waiting", attention: "none", timelineEpoch: "timeline-1", turnCompletedSequence: "1",
+      executionProfile: { kind: "provider_default" } } } : {}) });
+}
+
+export function refusal(code) {
+  return new BackendTransportError("backend_transport_remote_error", { details: { code, disposition: "terminal" } });
+}
+
+/** An answer to a start or a steer that the backend records with `receipt`
+ * (its state and provider receipt) under the message's ID, then refuses
+ * with `code`. */
+export function recordedRefusal(code, receipt) {
+  return { recordedRefusal: { code, receipt } };
+}
+
+/** A provider without a mid-turn channel, on a backend that records the
+ * steer as failed, then refuses it. */
+export const STEER_REFUSED = recordedRefusal("agent_conversation_steer_unsupported",
+  { state: "failed", providerReceipt: { errorCode: "steer_unsupported", errorDetail: "no mid-turn input" } });
+
+/**
+ * A backend whose Chat agent is `agent-chat`, and whose Chat runtime runs in
+ * Session `claude-chat-relay`. `agents` adds Agents by how they run now (see
+ * runtimeOf), `runs` lists Run records and `owners` names the Agents bound to
+ * each Session. `answers` overrides what an operation returns (a value, or an
+ * Error to throw). Like the store, it keeps every input it recorded by
+ * message ID: a started or steered message keeps its turn effect even when
+ * the provider refused it, so that ID cannot be queued again, and
+ * inspect_input reads what became of an ID.
+ */
+export function sendBackend({ agents = {}, runs = [], owners = {}, answers = {} } = {}) {
+  const running = { "agent-chat": { interactionProfile: "structured_protocol" }, ...agents };
+  const requests = [];
+  const inputs = new Map();
+  const record = (kind, receipt) => {
+    inputs.set(receipt.intent.clientMessageId, { kind, receipt });
+    return { receipt };
+  };
+  const accepted = (request) => record("turn", { intent: request.body, state: "accepted" });
+  const defaults = {
+    "agent_spawn.list": (request) => ({ schemaVersion: 1, nextCursor: null,
+      runs: runs.filter((entry) => [entry.name, entry.agentId, entry.operationId].includes(request.body.selector))
+        .sort((left, right) => (left.operationId < right.operationId ? -1 : 1)) }),
+    "agent_runtime.projection.inspect": (request) => runtimeOf(request.body.agentId, running[request.body.agentId]),
+    [NATIVE_SESSION_RESOLVE]: (request) => ({ schemaVersion: 1, sessionId: request.body.sessionId, complete: true,
+      agents: (owners[request.body.sessionId] ?? []).map((agentId) =>
+        ({ agentId, workspaceId: "workspace-chat", bindingGeneration: 1 })) }),
+    [SHOW]: (request) => ({ schemaVersion: 1, session: sessionRow(request.body.sessionId,
+      request.body.workspaceId ?? "workspace-chat",
+      request.body.sessionId === "claude-chat-relay" ? "agent-chat" : undefined) }),
+    "agent_conversation.inspect": (request) => ({ schemaVersion: 1, binding: { ...binding, agentId: request.body.agentId } }),
+    "agent_conversation.inspect_input": (request) =>
+      ({ schemaVersion: 1, input: inputs.get(request.body.clientMessageId) ?? null }),
+    "agent_conversation.read": () => ({ schemaVersion: 1, read: { type: "page", page: { activeTurn: null } } }),
+    "agent_conversation.start_turn": accepted,
+    "agent_conversation.steer_turn": accepted,
+    "agent_conversation.enqueue_turn": (request) => inputs.get(request.body.clientMessageId)?.kind === "turn"
+      ? refusal("agent_conversation_conflict")
+      : record("queued", { intent: request.body, state: "queued" }),
+  };
+  return {
+    requests,
+    operations: () => requests.map((request) => request.operation),
+    writes: () => requests.filter((request) => /_turn$/.test(request.operation)),
+    backend: { profile: { id: "local", transport: { kind: "local" },
+      expected: { capabilities: [SHOW, NATIVE_SESSION_RESOLVE] } }, transportOptions: {} },
+    requestBackend: async (_profile, request) => {
+      requests.push(request);
+      const answer = answers[request.operation] ?? defaults[request.operation];
+      if (answer?.recordedRefusal) {
+        record("turn", { intent: request.body, ...answer.recordedRefusal.receipt });
+        throw refusal(answer.recordedRefusal.code);
+      }
+      const result = typeof answer === "function" ? answer(request) : answer;
+      if (result instanceof Error) throw result;
+      return { result };
+    },
+  };
+}

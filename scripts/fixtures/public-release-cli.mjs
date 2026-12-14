@@ -91,8 +91,13 @@ if(argv[0]==='api'){
     if(state.releaseDetailError)fail(state.releaseDetailError);
     if(Number(route.split('/').at(-1))!==state.release?.id)fail(404);
     answer(state.releaseDetail??state.release);
+  }else if(route.endsWith('/git/matching-refs/tags/v')){
+    answer(state.tagRefs??[]);
   }else if(route.includes('/git/ref/')){
     if(route.startsWith('repos/hebbianai/dure/')&&state.hasRemoteTag)answer({object:{type:'commit',sha:state.tagSha}});else fail(404);
+  }else if(/\/actions\/runs\/\d+\/artifacts\?name=release-selection$/.test(route)){
+    // Every run lists its record unless a test says otherwise.
+    answer({total_count:1,artifacts:[{name:'release-selection',expired:false}]});
   }else if(route.includes('/actions/runs/')&&route.includes('/jobs?')){
     const runId=Number(route.split('/actions/runs/')[1].split('/')[0]);
     const ciKey=Object.keys(state.ciRunIds??{}).find(key=>state.ciRunIds[key]===runId);
@@ -119,7 +124,9 @@ if(argv[0]==='api'){
   timeout(arg('--name'));
   if(state.expiredArtifacts){save();console.error('no valid artifacts found to download');process.exit(1);}
   if(arg('--name')==='release-selection'){
-    fs.writeFileSync(path.join(arg('--dir'),'selection.json'),JSON.stringify(state.selection??{schemaVersion:1,runId:'239',sourceRef:'main',workflowSha:state.workflowSha??state.sourceSha,sourceSha:state.sourceSha,tag:'v0.2.29',verification:'full'}));
+    // Changes the draft while a promotion is still checking, as another writer could.
+    if(state.afterSelection){Object.assign(state,state.afterSelection);delete state.afterSelection;save();}
+    fs.writeFileSync(path.join(arg('--dir'),'selection.json'),JSON.stringify(state.selections?.[argv[2]]??state.selection??{schemaVersion:1,runId:'239',sourceRef:'main',workflowSha:state.workflowSha??state.sourceSha,sourceSha:state.sourceSha,tag:'v0.2.29',verification:'full'}));
   }else{
     const source=arg('--name').startsWith('release-linux-assets-')?state.linuxOriginal:state.original;
     for(const name of fs.readdirSync(source))fs.copyFileSync(path.join(source,name),path.join(arg('--dir'),name));

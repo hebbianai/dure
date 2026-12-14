@@ -1,6 +1,7 @@
 //! POSIX shell words for command text that a shell parses: SSH remote
 //! commands, `sh -c` scripts, generated launchers and hook commands, and the
-//! arguments `adb shell` joins on the device.
+//! arguments `adb shell` joins on the device. The app and the backend both
+//! quote through this module.
 //!
 //! Quoting here is the command-injection boundary for every interpolated
 //! value (H3), so each caller uses this one owner instead of its own copy.
@@ -10,13 +11,13 @@
 /// Single quotes keep every byte literal, including `$`, `` ` ``, `\` and
 /// newlines. Each `'` in `value` closes the quote, adds a double-quoted `'`
 /// and reopens it.
-pub(crate) fn quote(value: &str) -> String {
+pub fn quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\"'\"'"))
 }
 
 /// Quote each word and join them with spaces, as one argument list for the
 /// shell.
-pub(crate) fn join<I>(words: I) -> String
+pub fn join<I>(words: I) -> String
 where
     I: IntoIterator,
     I::Item: AsRef<str>,

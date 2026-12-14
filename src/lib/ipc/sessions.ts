@@ -771,6 +771,63 @@ export type SshHostRefusal = { name: string; jumpHost: boolean } & (
 export const sshHostRefusal = (text: string) =>
 	invoke<SshHostRefusal | null>("ssh_host_refusal", { text });
 
+/** A key OpenSSH accepts for a Host without asking. */
+export interface SshTrustedKey {
+	/** Such as `ssh-ed25519`. */
+	keyType: string;
+	/** The key in base64, as known_hosts writes it. */
+	blob: string;
+	fingerprint: string;
+}
+
+/** The keys trusted for a Host where its connections look them up, or why
+ *  there are none: `advice` to pass on, `refusal` its parts. */
+export type SshTrustedKeys =
+	| { state: "trusted"; keys: SshTrustedKey[] }
+	| { state: "untrusted"; advice: string; refusal: SshHostRefusal | null };
+
+/** What a question about a Host's key is asked with: where the Host is and how
+ *  it is reached, never how it logs in. The app refuses any other field. */
+export interface SshHostKeyQuestion {
+	host: string;
+	port: number;
+	user: string;
+	auth: "auto" | "password" | "key";
+	sshConfigAlias?: string;
+	knownHostsName?: string;
+}
+
+/** The key a Host's server showed to a handshake that logged in to nothing,
+ *  and what it means. `command` shows a person the key to accept; `advice` is
+ *  the app's sentence to pass on; `detail` is what a route's proxy printed. */
+export type SshKeyCheck =
+	| { state: "known"; fingerprint: string; keyType: string }
+	| {
+			state: "unknown";
+			/** Null where a jump host on the way stopped the check. */
+			fingerprint: string | null;
+			keyType: string | null;
+			command: string | null;
+			advice: string;
+			refusal: SshHostRefusal;
+	  }
+	| {
+			/** A key on file stops it; only whoever runs the server can say what
+			 *  to do, so there is no command. */
+			state: "changed";
+			fingerprint: string;
+			keyType: string;
+			reason: "changed" | "revoked" | "moved";
+			advice: string;
+	  }
+	| { state: "unchecked"; advice: string; detail: string | null };
+
+export const sshHostTrustedKeys = (question: SshHostKeyQuestion) =>
+	invoke<SshTrustedKeys>("ssh_host_trusted_keys", { question });
+
+export const sshHostKeyCheck = (question: SshHostKeyQuestion) =>
+	invoke<SshKeyCheck>("ssh_host_key_check", { question });
+
 /** 로컬 계정의 자격증명 파일만 원격 계정 디렉터리로 복사한다. 복사된 파일명을 반환. */
 export const sshCopyAccount = async (
 	opts: SshConnectOpts,
