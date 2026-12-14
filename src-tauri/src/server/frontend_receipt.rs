@@ -12,7 +12,10 @@ use super::{claimed_request_timeout, json_response, CliRequestBroker, REQUEST_TI
 /// Actions whose receipt depends on an SSH host answering. The HTTP server loop
 /// is single threaded, so a slow host must not hold it for the whole budget.
 pub(super) fn waits_on_remote_host(action: &str) -> bool {
-    matches!(action, "hmux.remote-shell" | "project.add")
+    matches!(
+        action,
+        "hmux.remote-shell" | "project.add" | "ssh.host.add" | "ssh.host.get"
+    )
 }
 
 /// Answer for a remote action refused because every receipt worker is in use.
@@ -188,7 +191,10 @@ mod tests {
 
     #[test]
     fn a_project_add_waiting_on_its_ssh_host_leaves_http_service_available() {
-        assert!(waits_on_remote_host("project.add"));
+        // Adding or reading an SSH host reads its key through its route.
+        for action in ["project.add", "ssh.host.add", "ssh.host.get"] {
+            assert!(waits_on_remote_host(action), "{action}");
+        }
         let server = Server::http("127.0.0.1:0").unwrap();
         let address = server.server_addr().to_ip().unwrap();
         let broker = Arc::new(CliRequestBroker::default());

@@ -272,6 +272,7 @@ async fn plan(
             registered_repository_id: project.projection().repository_id.clone(),
         }),
         requested_at_ms,
+        pending_scheduled_prompts: None,
     };
     intent.validate().map_err(store_error)?;
     preflight(state, &intent).await?;

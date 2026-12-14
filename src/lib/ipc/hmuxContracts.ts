@@ -76,6 +76,9 @@ export interface HmuxAgentRuntimeState {
 	/** Working only on background work after the provider's turn ended; the
 	 * prompt accepts input. Older Hosts omit it. */
 	backgroundWork?: true;
+	/** Beside `backgroundWork`: nothing runs, and only prompts the provider
+	 * scheduled to run later are pending. Older Hosts omit it. */
+	scheduledOnly?: true;
 	/** What the pending approval asks, when its provider reported it. Only
 	 * beside `approval_required`; a new request has a new `attentionId`.
 	 * Older Hosts omit it. */

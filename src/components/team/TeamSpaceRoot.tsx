@@ -3,6 +3,7 @@ import { useOptionalTeamChannels } from "@/components/team/TeamChannelsContext";
 import { TeamClientSource } from "@/components/team/TeamClientSource";
 import { createTauriTeamClient } from "@/lib/ipc/teamClient";
 import { createTauriJoinCalls, createTauriWorkspaceCalls } from "@/lib/ipc/teamFlows";
+import { attachTeamWindowServices } from "@/lib/team/teamWindowServices";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { channelsTabShown, readTeamSpace, type TeamSpaceStatus } from "@/lib/team/teamSpace";
 
@@ -93,7 +94,7 @@ export function TeamSpaceRoot({ children }: { children: ReactNode }) {
 	// The same providers whether the link is on or not, or not known yet:
 	// the app under them is never mounted again when the hub's word comes.
 	return (
-		<TeamClientSource client={client} flows={flows}>
+		<TeamClientSource client={client} flows={flows} attach={attachTeamWindowServices}>
 			<Shown link={space?.link === true} hosted={space?.hosted ?? 0}>
 				{children}
 			</Shown>

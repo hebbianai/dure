@@ -105,16 +105,30 @@ impl StoreState {
             .collect()
     }
 
-    /// Whether a newer turn is what `index`'s wake waits for: held, and not
-    /// left to a newer repeat or replacement.
-    fn wake_held(&self, index: usize) -> bool {
-        self.deliveries[index]
-            .receipt
-            .wake
-            .as_ref()
-            .is_some_and(|wake| {
-                wake.state == DeliveryWakeState::QueuedUntilNextTurn && !wake.superseded()
-            })
+    /// Whether a newer turn is what `index`'s wake waits for: held, not left
+    /// to a newer repeat or replacement, and, for one that waits for the read
+    /// of an earlier wake, its Event still unread. Once a read returned that
+    /// Event, the earlier wake did what this one would.
+    pub(super) fn wake_held(&self, index: usize) -> bool {
+        let receipt = &self.deliveries[index].receipt;
+        receipt.wake.as_ref().is_some_and(|wake| {
+            wake.state == DeliveryWakeState::QueuedUntilNextTurn
+                && !wake.superseded()
+                && (receipt.state == DeliveryState::Queued || !wake.rides_with_earlier_wake())
+        })
+    }
+
+    /// When `index`'s wake was written, or claimed to be written, while its
+    /// Event is still unread.
+    fn unread_wake_at(&self, index: usize) -> Option<i64> {
+        let receipt = &self.deliveries[index].receipt;
+        let wake = receipt.wake.as_ref()?;
+        (receipt.state == DeliveryState::Queued
+            && matches!(
+                wake.state,
+                DeliveryWakeState::Triggered | DeliveryWakeState::Uncertain
+            ))
+        .then_some(wake.updated_at_ms)
     }
 
     pub(super) fn inbox_backlog(&self, delivery_index: usize) -> InboxBacklog {
@@ -134,14 +148,19 @@ impl StoreState {
             .chain([delivery_index])
             .min_by_key(|&index| self.deliveries[index].receipt.event_cursor)
             .unwrap_or(delivery_index);
+        let others: Vec<usize> = self
+            .recipient_deliveries(&senders, delivery_index, |_| true)
+            .into_iter()
+            .filter(|&index| index != delivery_index)
+            .collect();
         // Everything whose wake waits behind the prompt, whatever its Event:
         // a decision answer as much as a Message. The claimed delivery counts
         // once, whatever its Event, since it is the wake being written. An
         // answer that names who gave it counts by that sender.
-        let (answers, held): (Vec<usize>, Vec<usize>) = self
-            .recipient_deliveries(&senders, delivery_index, |_| true)
-            .into_iter()
-            .filter(|&index| index != delivery_index && self.wake_held(index))
+        let (answers, held): (Vec<usize>, Vec<usize>) = others
+            .iter()
+            .copied()
+            .filter(|&index| self.wake_held(index))
             .chain([delivery_index])
             .partition(|&index| {
                 senders.unattributed_answer(self.deliveries[index].receipt.event_cursor)
@@ -150,6 +169,17 @@ impl StoreState {
             held.iter()
                 .map(|&index| senders.of(self.deliveries[index].receipt.event_cursor)),
         );
+        // A wake waits for an earlier one's read only while its own Event is
+        // unread (`wake_held`), so one already read never waits.
+        let unread_wake_at_ms =
+            if self.deliveries[delivery_index].receipt.state == DeliveryState::Queued {
+                others
+                    .iter()
+                    .filter_map(|&index| self.unread_wake_at(index))
+                    .max()
+            } else {
+                None
+            };
         InboxBacklog {
             messages: cursors.len(),
             oldest_recorded_at_ms: cursors
@@ -167,6 +197,7 @@ impl StoreState {
             named: self.deliveries[named].receipt.receipt_id.clone(),
             held,
             held_answers: answers.len(),
+            unread_wake_at_ms,
         }
     }
 
@@ -194,9 +225,10 @@ impl StoreState {
     }
 
     /// Records the held wakes of the backlog a written digest counted as
-    /// triggered by it. Only held wakes change: a pending or claimed one may
-    /// be on its way, a written one stays, and a superseded one already left
-    /// its wake to the newer Message.
+    /// triggered by it. Only held wakes change (`wake_held`): a pending or
+    /// claimed one may be on its way, a written one stays, a superseded one
+    /// already left its wake to the newer Message, and an earlier wake's read
+    /// already returned the Event of one that waited for it.
     pub(super) fn cover_digested_wakes(
         &mut self,
         delivery_index: usize,
@@ -204,21 +236,21 @@ impl StoreState {
         effect_ref: &WakeEffectRef,
         at_ms: i64,
     ) {
-        let covered = {
+        let covered: Vec<usize> = {
             let senders = Senders::new(self);
             self.backlog_of(&senders, delivery_index)
+                .into_iter()
+                .filter(|&index| {
+                    index != delivery_index
+                        && self.deliveries[index].receipt.event_cursor <= through
+                        && self.wake_held(index)
+                })
+                .collect()
         };
         for index in covered {
-            let receipt = &mut self.deliveries[index].receipt;
-            if index == delivery_index || receipt.event_cursor > through {
-                continue;
-            }
-            let Some(wake) = receipt.wake.as_mut() else {
+            let Some(wake) = self.deliveries[index].receipt.wake.as_mut() else {
                 continue;
             };
-            if wake.state != DeliveryWakeState::QueuedUntilNextTurn || wake.superseded() {
-                continue;
-            }
             *wake = DeliveryWakeReceipt {
                 state: DeliveryWakeState::Triggered,
                 effect_ref: Some(effect_ref.clone()),

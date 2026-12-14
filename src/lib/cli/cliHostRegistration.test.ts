@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { SshKeyCheck } from "@/lib/ipc";
 import type { SshConfigScan, SshHostConfig } from "@/types";
 import type { CliHostLookupDependencies } from "./cliHostRegistration";
 
@@ -57,6 +58,7 @@ async function boot() {
 		scan: vi.fn(async () => scan),
 		registerConfig: vi.fn(routes.registerSshConfigHostDurably),
 		create: vi.fn(lifecycle.createSshHostDurably),
+		checkKey: vi.fn(async (_host: SshHostConfig): Promise<SshKeyCheck | undefined> => undefined),
 	};
 	return {
 		store,
@@ -216,6 +218,27 @@ describe("CLI SSH registration through the GUI durable owner", () => {
 		expect(run.store.useStore.getState().sshHosts).toHaveLength(0);
 	});
 
+	it("says what key the new Host's server shows, when the app can check it", async () => {
+		const unknown: SshKeyCheck = {
+			state: "unknown",
+			fingerprint: "SHA256:shown",
+			keyType: "ssh-ed25519",
+			command: "ssh -o StrictHostKeyChecking=ask -- ec2-user@example.test",
+			advice: "example.test has no enrolled known_hosts key. Connect once with `ssh …`.",
+			refusal: { name: "example.test", jumpHost: false, reason: "unknown", connect: "ssh …" },
+		};
+		run.deps.checkKey.mockResolvedValueOnce(unknown);
+		const checked = await run.add({ host: "example.test", user: "ec2-user" });
+		expect(checked).toMatchObject({ ok: true, registration: { created: true, trust: unknown } });
+		const saved = run.store.useStore.getState().sshHosts[0];
+		expect(run.deps.checkKey).toHaveBeenCalledWith(saved);
+
+		// An app backend that can't check says nothing about the key.
+		const again = await run.add({ host: "example.test", user: "ec2-user" });
+		expect(again).toMatchObject({ ok: true, registration: { created: false } });
+		expect(again?.registration).not.toHaveProperty("trust");
+	});
+
 	it("lets only the claiming main window register a Host", async () => {
 		run.deps.isMainWindow = () => false;
 		expect(await run.add({ sshConfigAlias: "ec2-106" })).toBeNull();
@@ -250,6 +273,7 @@ describe("CLI read of one registered SSH Host", () => {
 			isMainWindow: () => true,
 			claim: vi.fn(async () => true),
 			hosts: () => [host],
+			trustedKeys: vi.fn(async () => undefined),
 			...overrides,
 		});
 	}
@@ -271,6 +295,52 @@ describe("CLI read of one registered SSH Host", () => {
 		});
 		expect(JSON.stringify(result)).not.toContain("secret-not-for-the-cli");
 		expect(JSON.stringify(result)).not.toContain("legacy-password");
+	});
+
+	it("carries the keys trusted for that Host, or why there are none", async () => {
+		const trusted = {
+			state: "trusted" as const,
+			keys: [{ keyType: "ssh-ed25519", blob: "AAAAkey", fingerprint: "SHA256:key" }],
+		};
+		const trustedKeys = vi.fn(async () => trusted);
+		await expect(lookup({ hostId: "host-vm1" }, { trustedKeys })).resolves.toMatchObject({
+			ok: true,
+			host: { id: "host-vm1" },
+			trust: trusted,
+		});
+		expect(trustedKeys).toHaveBeenCalledWith(host);
+
+		const failed = vi.fn(async () => {
+			throw new Error("ssh_host_trusted_keys_task_failed: gone");
+		});
+		await expect(lookup({ hostId: "host-vm1" }, { trustedKeys: failed })).resolves.toEqual({
+			ok: false,
+			error: { code: "ssh_host_lookup_failed", message: "ssh_host_trusted_keys_task_failed: gone" },
+		});
+	});
+
+	it("names the known_hosts name its connections check the key under", async () => {
+		const imported: SshHostConfig = {
+			...host,
+			sshConfigAlias: "vm",
+			knownHostsName: "vm-trust",
+		};
+		const following: SshHostConfig = {
+			...imported,
+			id: "host-vm2",
+			followsSshConfig: true,
+		};
+		const hosts = () => [imported, following];
+
+		const result = await lookup({ hostId: "host-vm2" }, { hosts });
+		expect(result).toMatchObject({
+			ok: true,
+			host: { sshConfigAlias: "vm", knownHostsName: "vm-trust" },
+		});
+		// Dialled as saved, so its key is checked under its address.
+		const dialled = await lookup({ hostId: "host-vm1" }, { hosts });
+		expect(dialled).toMatchObject({ ok: true, host: { sshConfigAlias: "vm" } });
+		expect(JSON.stringify(dialled)).not.toContain("knownHostsName");
 	});
 
 	it("reports a Host that is not registered", async () => {

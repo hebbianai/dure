@@ -48,6 +48,11 @@ pub struct ObserverAgentRuntimeState {
     /// accepts input. Omitted while false.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub background_work: bool,
+    /// Beside `background_work`: nothing runs, and only prompts the provider
+    /// scheduled to run later are pending. Omitted while false and by older
+    /// Hosts.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub scheduled_only: bool,
     /// What the pending approval asks, when its provider reported it. Only
     /// beside `approval_required`; omitted otherwise and by older Hosts. Boxed:
     /// few records carry one, and every stream record is this size.
@@ -215,6 +220,7 @@ pub(crate) fn project_agent_runtime_state(
         turn_completed_count: state.turn_completed_count,
         program_status: state.program_status,
         background_work: state.background_work,
+        scheduled_only: state.scheduled_only,
         approval_request: state.approval_request.map(|request| {
             Box::new(ObserverApprovalRequest {
                 tool_name: request.tool_name,

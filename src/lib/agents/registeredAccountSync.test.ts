@@ -23,6 +23,7 @@ import {
 	syncRegisteredAccounts,
 	useRegisteredAccountSync,
 } from "./registeredAccountSync";
+import { testDureBackendProfile } from "@/test/dureBackendRouteFixtures";
 
 const profile = (referenceId: string, providerId = "claude") => ({
 	schemaVersion: 1,
@@ -40,8 +41,8 @@ const snapshot = (providerId: string, profiles: unknown[]) => ({
 beforeEach(() => {
 	appHome.mockResolvedValue({ appRoot: "/Users/me/.dure" });
 	listProfiles.mockResolvedValue([
-		{ id: "team", default: true, kind: "ssh" },
-		{ id: "local", default: false, kind: "local" },
+		testDureBackendProfile("team", "ssh", { default: true }),
+		testDureBackendProfile("local", "local"),
 	]);
 });
 afterEach(() => {
@@ -74,7 +75,9 @@ it("lists the logins this computer's backend registered from the CLI", async () 
 });
 
 it("adds nothing without a backend on this computer", async () => {
-	listProfiles.mockResolvedValue([{ id: "team", default: true, kind: "ssh" }]);
+	listProfiles.mockResolvedValue([
+		testDureBackendProfile("team", "ssh", { default: true }),
+	]);
 	expect(await syncRegisteredAccounts()).toEqual([]);
 	expect(get).not.toHaveBeenCalled();
 	expect(useStore.getState().accounts).toEqual([]);

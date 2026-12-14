@@ -503,6 +503,7 @@ fn managed_windows_native_runtime_is_idempotent_attachable_and_stoppable() {
         conversation_identity: None,
         expected_observation: None,
         background_work: false,
+        scheduled_only: false,
         startup_gate: None,
     };
     assert!(matches!(
@@ -808,6 +809,7 @@ impl WindowsAgentPromptFixture {
                     }),
                     expected_observation: None,
                     background_work: false,
+                    scheduled_only: false,
                     startup_gate: None,
                 },
             )

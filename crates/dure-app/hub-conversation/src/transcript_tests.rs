@@ -9,7 +9,7 @@ use dure_hub_protocol::conversation::{
 };
 use dure_provider_transcript::{
     ConversationTurnRole, ProviderConversationTranscript, ProviderTranscriptAttachment,
-    ProviderTranscriptEntry, TranscriptImageReference,
+    ProviderTranscriptEntry, TranscriptEntryOrigin, TranscriptImageReference,
 };
 use hmux_client::{
     AgentRuntimeActivity, AgentRuntimeAttention, ProviderConversationIdentitySource,
@@ -242,6 +242,24 @@ fn a_working_agents_transcript_is_read_on_from_the_phones_position() {
     let cursor = result.cursor.expect("a cursor");
     assert_eq!(cursor.transcript, Some(position(180)));
     assert_eq!(cursor.runtime_revision, 20);
+}
+
+/// The provider compacts the conversation while the agent works: its summary
+/// is no message, so the phone keeps what it shows and reads on past it.
+#[test]
+fn a_conversation_summary_is_no_message_of_the_phones() {
+    let mut compacted = page(&[(ConversationTurnRole::Agent, "Summary")], Some(180));
+    compacted.transcript.entries[0].origin = Some(TranscriptEntryOrigin::ConversationSummary {
+        recorded_at: None,
+        trigger: None,
+        command: None,
+    });
+    let result = read_on(|_, _, _| Ok(compacted.clone()));
+    assert_eq!(result.outcome, TranscriptOutcome::Unchanged);
+    assert_eq!(
+        result.cursor.and_then(|cursor| cursor.transcript),
+        Some(position(180))
+    );
 }
 
 /// A message typed during the turn names its images as a whole read does:

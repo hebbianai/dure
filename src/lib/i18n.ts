@@ -107,3 +107,24 @@ export function t(key: string, vars?: Record<string, string | number>): string {
   }
   return s;
 }
+
+/** A catalog message held for a later draw: what `t()` takes, not what it
+ *  returned. */
+interface Message {
+  readonly key: string;
+  readonly vars?: Readonly<Record<string, string | number>>;
+}
+
+/** Copy a store keeps for views to draw later. The root remounts on a
+ *  language switch, but a string translated earlier stays in the language it
+ *  was made in, so a store holds messages instead and the view resolves them
+ *  each time it draws. A plain string is drawn as it is (a version, a path,
+ *  release notes); a list is its parts drawn in order. */
+export type DeferredText = string | Message | readonly DeferredText[];
+
+/** `text` in the language this window is in now. */
+export function resolveText(text: DeferredText): string {
+  if (typeof text === "string") return text;
+  if ("key" in text) return t(text.key, text.vars);
+  return text.map(resolveText).join("");
+}

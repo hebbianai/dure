@@ -4,7 +4,8 @@
 use super::{codex_thread_index, user_text};
 use crate::usage_cache::FileStamp;
 use dure_provider_profile::transcript::{
-    claude_context_injection, claude_project_key, codex_user_text, provider_context_injection,
+    claude_command_caveat, claude_context_injection, claude_project_key, claude_ran_command,
+    claude_written_record, claude_written_text, codex_user_text, provider_context_injection,
     safe_id,
 };
 use serde::Serialize;
@@ -135,13 +136,26 @@ fn observe_line(metadata: &mut Metadata, provider: &str, line: &[u8]) -> bool {
     let Ok(value) = serde_json::from_str::<Value>(&String::from_utf8_lossy(line)) else {
         return false;
     };
+    // Read back from the newest record, the command a caveat speaks of is the
+    // last prompt kept. It asked the agent for nothing.
+    if provider == "claude" && claude_command_caveat(&value) {
+        metadata
+            .recent_prompts
+            .pop_if(|prompt| claude_ran_command(prompt));
+        return false;
+    }
     let Some(timestamp) = activity_timestamp(provider, &value) else {
         return false;
     };
     metadata.activity_at.get_or_insert(timestamp);
     let prompt = match provider {
         "codex" => codex_user_text(&value),
-        "claude" if value.get("type").and_then(Value::as_str) == Some("user") => user_text(&value),
+        "claude"
+            if value.get("type").and_then(Value::as_str) == Some("user")
+                && !claude_written_record(&value) =>
+        {
+            user_text(&value).filter(|text| !claude_written_text(text))
+        }
         _ => None,
     };
     if let Some(prompt) = prompt.filter(|text| !text.trim().is_empty()) {
@@ -192,6 +206,14 @@ fn read_appended(
         return None;
     }
     let appended = read_lines(file, read_to.at, size, true, provider)?;
+    // The caveat of a command that comes first can stand before it.
+    if appended
+        .recent_prompts
+        .first()
+        .is_some_and(|prompt| claude_ran_command(prompt))
+    {
+        return None;
+    }
     let mut recent_prompts = read_to.metadata.recent_prompts.clone();
     recent_prompts.extend(appended.recent_prompts);
     recent_prompts.drain(..recent_prompts.len().saturating_sub(MAX_RECENT_PROMPTS));

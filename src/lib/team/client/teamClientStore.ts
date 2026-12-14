@@ -11,17 +11,20 @@ import type {
 	TeamQuery,
 	TeamRefused,
 	TeamReply,
+	TeamWatched,
 } from "@/lib/team/client/contract";
 import { createMemberReads, MEMBERS_PAGE } from "@/lib/team/client/memberReads";
 import { inTurn, MAX_RETRY_MS, type Retries, retries, spread } from "@/lib/team/client/pacing";
 import { createPeopleReads } from "@/lib/team/client/peopleReads";
 import { type AskHost, UNREACHABLE, unread } from "@/lib/team/client/reads";
-import { closedPlaces, type FoundPlaceConflict } from "@/lib/team/client/placeConflicts";
+import type { FoundPlaceConflict } from "@/lib/team/client/placeConflicts";
 import { createReadMarks, documentVisibility, type PageVisibility } from "@/lib/team/client/readMarks";
 import type { TeamClient, TeamShownMessage } from "@/lib/team/client/teamClient";
+import { createUnsentChanges } from "@/lib/team/client/unsentChanges";
 import {
 	noteChecked,
 	applyWatched,
+	conflictBegan,
 	emptyWorkspace,
 	type FollowUps,
 	followUps,
@@ -39,6 +42,7 @@ import type {
 	PrincipalId,
 	TeamNotDelivered,
 	TeamOutcome,
+	TeamRestored,
 } from "@/lib/team/teamModel";
 
 /** How many messages one read asks for. */
@@ -104,6 +108,25 @@ interface Watching {
 /** How long to wait before reading again after a host that could not be
  * reached, doubling up to the longest. */
 const RETRY_MS = 1_000;
+/** How soon who is in is read again while this app gives a host that went
+ * back what it lost: its sender takes a turn every two seconds, and ends
+ * within a few minutes. */
+const SENDING_MS = 15_000;
+
+/** A place the person read: a conversation up to a message. */
+export interface ReadMark {
+	organization: OrganizationId;
+	conversation: ConversationId;
+	seq: number;
+}
+
+/** One watch batch as the store applied it to a workspace. */
+export interface AppliedWatch {
+	organization: OrganizationId;
+	before: WorkspaceState;
+	watched: TeamWatched;
+	after: WorkspaceState;
+}
 
 export interface TeamClientState {
 	/** Joined workspaces in the order the device lists them. */
@@ -114,12 +137,27 @@ export interface TeamClientState {
 
 export function createTeamClientStore(
 	client: TeamClient,
-	options: { retryMs?: number; busyMs?: number; readMarkMs?: number; visibility?: PageVisibility } = {},
+	options: {
+		retryMs?: number;
+		busyMs?: number;
+		readMarkMs?: number;
+		/** How soon who is in is read again while this app says it gives a
+		 * host that went back what it lost. */
+		sendingMs?: number;
+		/** Told of every people answer taken, with what it tells of a host
+		 * that went back (none where it tells nothing). */
+		onPeople?(organization: OrganizationId, restored: TeamRestored | undefined): void;
+		visibility?: PageVisibility;
+	} = {},
 ) {
 	const retryMs = options.retryMs ?? RETRY_MS;
 	const busyMs = options.busyMs ?? BUSY_WAIT_MS;
 	let state: TeamClientState = { workspaces: new Map(), read: false };
 	const listeners = new Set<() => void>();
+	/** Who hears each watch batch once it is applied. */
+	const watchedListeners = new Set<(batch: AppliedWatch) => void>();
+	/** Who hears each place the person read here. */
+	const readListeners = new Set<(mark: ReadMark) => void>();
 	const watching = new Map<OrganizationId, Watching>();
 	/** For each workspace, how many list reads began, and the newest that
 	 * was applied: an older list never replaces a newer one. */
@@ -134,6 +172,23 @@ export function createTeamClientStore(
 	const stopWatching = () => {
 		for (const watch of watching.values()) watch.stop();
 		watching.clear();
+		for (const timer of whileSending.values()) clearTimeout(timer);
+		whileSending.clear();
+	};
+	/** While this app gives a host that went back what it lost, who is in is
+	 * read again now and then: the giving can end with nothing the host's
+	 * log tells of, and the window would say it goes on. */
+	const whileSending = new Map<OrganizationId, ReturnType<typeof setTimeout>>();
+	const readAgainWhileSending = (organization: OrganizationId) => {
+		if (whileSending.has(organization) || !state.workspaces.get(organization)?.restored?.sending) return;
+		const mine = generation;
+		const timer = setTimeout(() => {
+			whileSending.delete(organization);
+			const watch = watching.get(organization);
+			if (mine !== generation || !watch || watch.stopped) return;
+			void people.changed(organization, () => mine === generation && !watch.stopped);
+		}, options.sendingMs ?? SENDING_MS);
+		whileSending.set(organization, timer);
 	};
 	const set = (next: TeamClientState) => {
 		state = next;
@@ -232,8 +287,12 @@ export function createTeamClientStore(
 					...owed,
 					conversations: owed.conversations && !(acrossGap && asked.read !== "conversations"),
 					// Asked for when the event came, and no older answer is
-					// taken over that one (`peopleReads`).
-					people: false,
+					// taken over that one (`peopleReads`); but a read that
+					// first found the host showing another membership asks
+					// who is in, and what it lost.
+					people:
+						asked.read !== "people" &&
+						conflictBegan(held, "checked" in answer ? answer.checked : undefined),
 				};
 				// A place read here that the answer has not caught up with stays.
 				return marks
@@ -244,6 +303,10 @@ export function createTeamClientStore(
 					);
 			});
 			if (due) enqueue(organization, due);
+			if (asked.read === "people" && answer.answer === "people") {
+				options.onPeople?.(organization, answer.restored);
+				readAgainWhileSending(organization);
+			}
 		}
 		return answer;
 	};
@@ -341,7 +404,7 @@ export function createTeamClientStore(
 	const readAll = async (organization: OrganizationId): Promise<{ reached: boolean; waitMs: number }> => {
 		const first = await Promise.all([
 			readConversations(organization),
-			readUnsent(organization),
+			unsent.read(organization),
 			people.read(organization),
 			read(
 				organization,
@@ -496,10 +559,17 @@ export function createTeamClientStore(
 			}
 			const before = state.workspaces.get(organization);
 			update(organization, (held) => applyWatched(held, watched));
+			const after = state.workspaces.get(organization);
 			// What is due is judged against what was held before the batch:
 			// a conversation the list did not know yet, a root it holds.
-			if (before) enqueue(organization, followUps(before, watched.events));
+			if (before) {
+				const owed = followUps(before, watched.events);
+				enqueue(organization, { ...owed, people: owed.people || conflictBegan(before, watched.checked) });
+			}
 			if (watched.gap) void reread(organization, watch, mine);
+			if (before && after) {
+				for (const listener of watchedListeners) listener({ organization, before, watched, after });
+			}
 		});
 		watch.stop = () => {
 			watch.stopped = true;
@@ -532,26 +602,13 @@ export function createTeamClientStore(
 	};
 	/** A command's outcome, as the view takes it. Read marks go through
 	 * `markRead`, gathered. */
-	/** The person's changes the host has not answered, as the device keeps
-	 * them now. */
-	const readUnsent = async (organization: OrganizationId) => {
-		let unsent: Awaited<ReturnType<TeamClient["unsent"]>>;
-		try {
-			unsent = await client.unsent(organization);
-		} catch {
-			return;
-		}
-		if (!("refused" in unsent)) update(organization, (held) => ({ ...held, unsent }));
-	};
+	const unsent = createUnsentChanges(client, (organization) => state.workspaces.get(organization), update);
 	const send = async (
 		organization: OrganizationId,
 		change: Exclude<TeamCommand, { do: "mark_read" }>,
 	): Promise<TeamOutcome<{ conversation?: ConversationId; notDelivered?: readonly TeamNotDelivered[] }>> => {
 		const reply = await command(organization, change);
-		// A change not taken may be kept to send again, and one taken may
-		// have settled one kept: what is kept is read again.
-		if (reply === undefined || "refused" in reply || state.workspaces.get(organization)?.unsent.length)
-			void readUnsent(organization);
+		await unsent.after(organization, change, reply);
 		return outcomeOf(reply);
 	};
 	/** A take-down's outcome, as the view takes it. */
@@ -575,8 +632,10 @@ export function createTeamClientStore(
 	const marks = createReadMarks({
 		send: (organization, conversation, seq) =>
 			command(organization, { do: "mark_read", conversation, seq }),
-		show: (organization, conversation, seq) =>
-			update(organization, (held) => withReadMark(held, conversation, seq)),
+		show: (organization, conversation, seq) => {
+			update(organization, (held) => withReadMark(held, conversation, seq));
+			for (const listener of readListeners) listener({ organization, conversation, seq });
+		},
 		// What shows read may not be: the list says again.
 		refused: (organization) => enqueue(organization, { conversations: true, people: false, roots: [] }),
 		visibility: options.visibility ?? documentVisibility,
@@ -590,6 +649,27 @@ export function createTeamClientStore(
 			listeners.add(listener);
 			return () => listeners.delete(listener);
 		},
+		/** Hears each watch batch once it is applied, with the workspace as
+		 * held before and after it. */
+		observeWatched(listener: (batch: AppliedWatch) => void) {
+			watchedListeners.add(listener);
+			return () => {
+				watchedListeners.delete(listener);
+			};
+		},
+		/** Reads who is in the organization again. */
+		readPeople: people.read,
+		/** Hears each place the person read in this store's window. */
+		observeReadMarks(listener: (mark: ReadMark) => void) {
+			readListeners.add(listener);
+			return () => {
+				readListeners.delete(listener);
+			};
+		},
+		/** The person read up to `seq` somewhere else, such as another window:
+		 * shown here, and told to the host by whoever read it. */
+		heardReadMark: ({ organization, conversation, seq }: ReadMark) =>
+			update(organization, (held) => withReadMark(held, conversation, seq)),
 		/** Reads every joined workspace and starts watching each. */
 		async start() {
 			running = true;
@@ -606,7 +686,13 @@ export function createTeamClientStore(
 			// Stopped, or started again, while the list was on its way.
 			if (mine !== generation) return;
 			set({
-				workspaces: new Map(joined.map((workspace) => [workspace.id, emptyWorkspace(workspace)])),
+				workspaces: new Map(
+					joined.map((workspace) => {
+						// Everything is read anew but what nothing else keeps.
+						const refused = state.workspaces.get(workspace.id)?.refused ?? [];
+						return [workspace.id, { ...emptyWorkspace(workspace), refused }];
+					}),
+				),
 				read: true,
 			});
 			for (const workspace of joined) watch(workspace.id, mine);
@@ -728,49 +814,10 @@ export function createTeamClientStore(
 			update(organization, (held) => withWritingAnyway(held, conversation));
 		},
 
-		/** Whether a deletion of the person's message `message` would send an
-		 * edit kept for it first, into a conversation that is closed: asked of
-		 * the device, since another window may have made it. */
-		async sendsKeptEdit(organization: OrganizationId, conversation: ConversationId, message: string) {
-			const closed = () => {
-				const held = state.workspaces.get(organization);
-				return !!held && closedPlaces(held.placeConflicts, held.listed).includes(conversation);
-			};
-			if (!closed()) return false;
-			await readUnsent(organization);
-			const unsent = state.workspaces.get(organization)?.unsent ?? [];
-			return closed() && unsent.some((kept) => kept.change === "edit" && kept.message === message);
-		},
-
-		/** Sends the change kept for the person's message `message` again. */
-		async tryAgain(organization: OrganizationId, message: string): Promise<TeamOutcome> {
-			let reply: Awaited<ReturnType<TeamClient["tryAgain"]>>;
-			try {
-				reply = await client.tryAgain(organization, message);
-			} catch {
-				reply = UNREACHABLE;
-			}
-			await readUnsent(organization);
-			return reply !== null && "refused" in reply ? { taken: false, notice: reply.refused } : { taken: true };
-		},
-		/** Sends every kept change again, in order, until one gets no answer:
-		 * the ones left say how many. Those of a closed conversation stay
-		 * until the person writes there anyway. */
-		async tryAllAgain(organization: OrganizationId): Promise<TeamOutcome> {
-			const held = state.workspaces.get(organization);
-			let again: Awaited<ReturnType<TeamClient["tryAllAgain"]>>;
-			try {
-				again = await client.tryAllAgain(organization, held ? closedPlaces(held.placeConflicts, held.listed) : []);
-			} catch {
-				again = UNREACHABLE;
-			}
-			await readUnsent(organization);
-			// A result counts its refusals too: an answer is what has `answered`.
-			if (!("answered" in again)) return { taken: false, notice: again.refused };
-			return again.unsent > 0
-				? { taken: false, notice: { reason: "not_sent", count: again.unsent } }
-				: { taken: true };
-		},
+		sendsKeptEdit: unsent.sendsKeptEdit,
+		tryAgain: unsent.tryAgain,
+		tryAllAgain: unsent.tryAllAgain,
+		closeRefused: unsent.close,
 		/** A conversation both the person and `principal` read, for opening
 		 * a direct conversation (`open_dm` names one): among the members
 		 * already read, then the first page of each other channel's, then

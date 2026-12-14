@@ -1,23 +1,26 @@
+import type { DeferredText } from "@/lib/i18n";
 import { createBroadcast } from "@/lib/state/broadcast";
 
 interface UpdateNoticeAction {
-	label: string;
-	progressLabel: string;
+	label: DeferredText;
+	progressLabel: DeferredText;
 	disabled?: boolean;
 	completion: "resolve" | "retain";
 	run: () => void | Promise<void>;
 }
 
+/** A notice stays up across a language switch, so its copy is DeferredText
+ * that the card resolves each time it draws. */
 export interface UpdateNotice {
 	sourceRef: string;
 	revision: string;
-	title: string;
-	description: string;
-	impact: string;
-	details?: string;
+	title: DeferredText;
+	description: DeferredText;
+	impact: DeferredText;
+	details?: DeferredText;
 	/** Application releases surface ahead of optional tool maintenance. */
 	importance?: "application" | "maintenance";
-	progress?: { label: string; percent?: number };
+	progress?: { label: DeferredText; percent?: number };
 	primaryAction: UpdateNoticeAction;
 }
 

@@ -512,6 +512,73 @@ describe("native conversation timeline", () => {
 		]);
 	});
 
+	it("shows a compaction's summary in its place in the turn, as no one's message", () => {
+		const recordedAt = "2026-12-13T05:41:07.000Z";
+		const summary = (
+			text: string,
+			at?: string,
+		): ProviderConversationTranscriptV1["entries"][number] => ({
+			role: "agent",
+			text,
+			origin: {
+				kind: "conversation_summary",
+				...(at ? { recordedAt: at } : {}),
+			},
+		});
+		const compacted = transcript([
+			{ role: "user", text: "Start" },
+			{ role: "agent", text: "Working." },
+			summary("Summary:\n1. Start", recordedAt),
+			{ role: "agent", text: "Done." },
+			summary(""),
+		]);
+		const page = nativeAgentChatPage({
+			source,
+			transcript: compacted,
+			terminalEpoch: "epoch-1",
+			working: false,
+		});
+		// One turn runs on around it, and copying the reply leaves it out.
+		expect(blocks(page)).toEqual([
+			{
+				state: "completed",
+				messages: ["user:Start", "assistant:Working.", "assistant:Done."],
+				assistantMarkdown: "Working.\n\nDone.",
+				workedMs: 0,
+			},
+		]);
+		const summaries = page.rows.flatMap(({ item }) =>
+			item.body.type === "conversation_summary"
+				? [[item.body.markdown, item.createdAtMs]]
+				: [],
+		);
+		expect(summaries).toEqual([
+			["Summary:\n1. Start", Date.parse(recordedAt)],
+			// A provider that keeps its summary and the time to itself.
+			["", 0],
+		]);
+	});
+
+	it("keeps the running turn live when the read starts inside it", () => {
+		const inside = {
+			...transcript([{ role: "agent", text: "Still reading." }]),
+			olderCursor: 4_096,
+		};
+		const page = (working: boolean) =>
+			nativeAgentChatPage({
+				source,
+				transcript: inside,
+				terminalEpoch: "epoch-1",
+				working,
+				canLoadOlder: true,
+			});
+		expect(page(true).activeTurn).not.toBeNull();
+		expect(blocks(page(true))).toMatchObject([
+			{ state: "active", messages: ["assistant:Still reading."] },
+		]);
+		expect(page(false).activeTurn).toBeNull();
+	});
+
 	it("refuses a transcript for another conversation or provider", () => {
 		for (const mismatched of [
 			transcript([], { conversationId: "conversation-two" }),
@@ -900,6 +967,73 @@ describe("native conversation refresh and pending prompt", () => {
 				read(["second", inboxWake]).transcript,
 			).size,
 		).toBe(1);
+	});
+
+	it("keeps the prompt of the turn a typed /compact followed", () => {
+		// Every row of a terminal agent's turn shares the turn's id; only the
+		// message that is the command goes into its summary, and the reader
+		// already took that one in.
+		const page = nativeAgentChatPage({
+			source,
+			transcript: transcript([
+				{ role: "user", text: "Fix the menu." },
+				{ role: "agent", text: "Fixed." },
+				{
+					role: "agent",
+					text: "Summary",
+					origin: { kind: "conversation_summary", trigger: "manual", command: "/compact" },
+				},
+				{ role: "user", text: "Now the tests." },
+				{ role: "agent", text: "Done." },
+			]),
+			terminalEpoch: "epoch-1",
+			working: false,
+		});
+		expect(blocks(page).map((block) => block.messages)).toEqual([
+			["user:Fix the menu.", "assistant:Fixed."],
+			["user:Now the tests.", "assistant:Done."],
+		]);
+	});
+
+	it("keeps a failed /compact when a retry's summary joins its turn", () => {
+		const page = nativeAgentChatPage({
+			source,
+			transcript: transcript([
+				{ role: "user", text: "/compact" },
+				{
+					role: "agent",
+					text: "Summary",
+					origin: { kind: "conversation_summary", trigger: "manual", command: "/compact" },
+				},
+			]),
+			terminalEpoch: "epoch-1",
+			working: false,
+		});
+		expect(blocks(page).map((block) => block.messages)).toEqual([["user:/compact"]]);
+	});
+
+	it("finds a sent /compact in the summary that holds it", () => {
+		const summary = (
+			command?: string,
+		): ProviderConversationTranscriptV1["entries"][number] => ({
+			role: "agent",
+			text: "Summary",
+			origin: {
+				kind: "conversation_summary",
+				trigger: command ? "manual" : "auto",
+				...(command ? { command } : {}),
+			},
+		});
+		const sent = () =>
+			surface().reads(read()).sends("/compact").sends("And the tests");
+		expect(sent().reads(read([summary("/compact")])).live()).toEqual([
+			"And the tests",
+		]);
+		// One the provider wrote by itself answers no command.
+		expect(sent().reads(read([summary()])).live()).toEqual([
+			"/compact",
+			"And the tests",
+		]);
 	});
 
 	it("shows a wake where it landed and the queued messages after it", () => {

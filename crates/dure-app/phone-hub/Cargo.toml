@@ -18,6 +18,8 @@ dure-agent-transcripts = { path = "../agent-transcripts" }
 dure-app = { path = ".." }
 dure-hub-conversation = { path = "../hub-conversation" }
 dure-hub-protocol = { path = "../../dure-hub-protocol" }
+# The private writer of a prompt's pictures (`prompt_images.rs`).
+dure-private-files = { path = "../private-files" }
 dure-provider-adapter = { path = "../provider-adapter" }
 dure-provider-hooks = { path = "../provider-hooks" }
 dure-provider-profile = { path = "../provider-profile", features = ["hub"] }
@@ -57,6 +59,8 @@ test-support = []
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "test-util"] }
+# Picture headers the tests send (`prompt_image::test_pictures`).
+dure-hub-protocol = { path = "../../dure-hub-protocol", features = ["test-pictures"] }
 # The relay dialer's pass-through tests start a *real* relay: against a
 # stand-in, the tests pass our own assumptions, and a wrong registration proof
 # or pairing order would not show. A dev-dependency, so no host ships it.

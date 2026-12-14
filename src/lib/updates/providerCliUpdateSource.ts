@@ -11,7 +11,6 @@ import {
 import { compareVersions, extractVersion } from "@/lib/updates/version";
 import { runShell } from "@/lib/ipc/process";
 import { providerExecutable } from "@/lib/agents/providerPreflight";
-import { t } from "@/lib/i18n";
 import { type ProviderPreflight, providerPreflight } from "@/lib/ipc";
 import {
 	clearMaintenanceLaneInterval,
@@ -205,17 +204,17 @@ export function projectProviderCliUpdateNotice(
 				update.latestVersion,
 			]),
 		),
-		title: t("updates.providerCli.title"),
+		title: { key: "updates.providerCli.title" },
 		description: result.updates
 			.map(
 				(update) =>
 					`${PROVIDERS[update.provider].label} ${update.installedVersion} → ${update.latestVersion}`,
 			)
 			.join(" · "),
-		impact: t("updates.providerCli.impact"),
+		impact: { key: "updates.providerCli.impact" },
 		primaryAction: {
-			label: t("common.openSettings"),
-			progressLabel: t("updates.agentTooling.openingSettings"),
+			label: { key: "common.openSettings" },
+			progressLabel: { key: "updates.agentTooling.openingSettings" },
 			completion: "retain",
 			run: () => openSettingsPage("providers"),
 		},

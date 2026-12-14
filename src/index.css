@@ -1314,11 +1314,8 @@
 /* Chat pane running-state shimmer — state carried by light moving through
    the verb text, not by spinners or pulsing dots. Chartered by SOUL §5.3's
    live-work carve-out: at most one quiet text-shimmer per pane while an agent
-   is actually working. Reduced motion collapses it to static muted text. */
-@keyframes chat-shimmer-sweep {
-    0% { background-position: 130% 0; }
-    100% { background-position: -30% 0; }
-}
+   is actually working. Reduced motion collapses it to static muted text.
+   textShimmer.ts moves the light, and says why that is not an animation. */
 .chat-shimmer {
     background-image: linear-gradient(
         100deg,
@@ -1326,13 +1323,12 @@
         var(--foreground) 50%,
         var(--muted-foreground) 58%
     );
+    background-position: 130% 0;
     background-size: 220% 100%;
     -webkit-background-clip: text;
     background-clip: text;
     color: transparent;
-    animation: chat-shimmer-sweep 2.4s steps(24, end) infinite;
 }
-[role="tabpanel"][aria-hidden="true"] .chat-shimmer,
 [role="tabpanel"][aria-hidden="true"] .dure-loader > i > span,
 [role="tabpanel"][aria-hidden="true"] .agent-status-dot,
 [role="tabpanel"][aria-hidden="true"] .agent-status-dot::after {
@@ -1340,7 +1336,6 @@
 }
 @media (prefers-reduced-motion: reduce) {
     .chat-shimmer {
-        animation: none;
         background-image: none;
         color: var(--muted-foreground);
     }

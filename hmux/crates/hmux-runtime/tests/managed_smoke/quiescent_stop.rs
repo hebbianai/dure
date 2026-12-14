@@ -41,6 +41,7 @@ fn quiescent_managed_stop_refuses_after_a_reserved_crash_and_controller_input() 
         conversation_identity: None,
         expected_observation: None,
         background_work: false,
+        scheduled_only: false,
         startup_gate: None,
         turn_failure: None,
         resolved_startup_gate: None,
@@ -219,4 +220,119 @@ fn quiescent_managed_stop_refuses_after_a_reserved_crash_and_controller_input() 
         )
         .unwrap();
     assert_eq!(stopped.outcome(), ManagedStopOutcome::Stopped);
+}
+
+/// An account switch may end a provider that only holds prompts it scheduled
+/// to run later. The Host admits that stop on the provider's own word that
+/// nothing runs, and refuses the same request while anything does.
+#[test]
+fn a_stop_that_accepts_ending_scheduled_work_never_ends_running_work() {
+    let state = tempfile::tempdir().unwrap();
+    let discovery_root = state.path().join("discovery");
+    let cwd = std::env::current_dir().unwrap().canonicalize().unwrap();
+    let runtime = env!("CARGO_BIN_EXE_hmux-runtime");
+    let (session, workspace) = ("scheduled-stop-target", "workspace-scheduled-stop");
+    let created = ManagedSessionCreator::new(runtime)
+        .with_discovery_root(&discovery_root)
+        .create(
+            ManagedCreateRequest::new(
+                "scheduled-stop-create",
+                session,
+                workspace,
+                "codex",
+                PermissionMode::Default,
+                &cwd,
+                vec!["/bin/sh".into(), "-c".into(), "stty -echo; sleep 30".into()],
+                24,
+                80,
+            )
+            .unwrap()
+            .with_required_managed_stop_request_version(
+                hmux_client::MANAGED_STOP_COMPLETE_FENCE_REQUEST_VERSION,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    let mut sequence = 0;
+    // One turn, in the order its hook reports it.
+    let mut report = |activity, background_work, scheduled_only| {
+        sequence += 1;
+        let outcome = ManagedAgentStateReporter::new(runtime, &cwd)
+            .with_discovery_root(&discovery_root)
+            .report_agent_state(
+                ManagedAttachRequest::new(session, workspace).unwrap(),
+                AgentStateReport {
+                    approval_request: None,
+                    progress: None,
+                    identity_only: false,
+                    activity,
+                    attention: hmux_client::AgentRuntimeAttention::None,
+                    turn_completed: false,
+                    turn_completion_id: None,
+                    causality: Some(hmux_client::AgentStateReportCausality {
+                        sequence,
+                        work_id: Some("scheduled-turn".into()),
+                    }),
+                    working_ttl_ms: Some(hmux_client::AGENT_STATE_REPORT_MAX_WORKING_TTL_MS),
+                    conversation_identity: None,
+                    expected_observation: None,
+                    background_work,
+                    scheduled_only,
+                    startup_gate: None,
+                    turn_failure: None,
+                    resolved_startup_gate: None,
+                },
+            )
+            .unwrap();
+        assert!(matches!(
+            outcome,
+            AgentStateReportOutcome::Applied | AgentStateReportOutcome::NoOp
+        ));
+    };
+    // The fence for what the Host shows, once it published `scheduled_only`:
+    // it does so when the turn's end settled.
+    let observe = |scheduled_only: bool| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let observer = LocalSessionObserver::connect(
+                &LocalSessionCatalog::new(&discovery_root),
+                &SessionSelector::new(session, Some(workspace.into())),
+                ObserverAttachOptions::default(),
+            )
+            .unwrap();
+            let snapshot = observer.attachment().initial_snapshot.clone();
+            observer.detach().unwrap();
+            let state = snapshot.agent_runtime_state.unwrap();
+            assert!(state.background_work, "{state:?}");
+            if state.scheduled_only == scheduled_only {
+                return ManagedStopQuiescenceFence::new(
+                    state.terminal_epoch,
+                    state.revision.parse().unwrap(),
+                    snapshot.sequence_through.parse().unwrap(),
+                )
+                .unwrap();
+            }
+            assert!(std::time::Instant::now() < deadline, "{state:?}");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    };
+    let stop = |stop_id: &str, fence: ManagedStopQuiescenceFence| {
+        ManagedSessionStopper::new(runtime, &cwd)
+            .with_discovery_root(&discovery_root)
+            .stop(
+                exact_managed_stop_request(stop_id, created.session().descriptor())
+                    .with_expected_quiescence(fence)
+                    .unwrap(),
+            )
+    };
+    report(hmux_client::AgentRuntimeActivity::Working, false, false);
+    report(hmux_client::AgentRuntimeActivity::Waiting, true, false);
+    let running = stop("stop-running", observe(false).ending_scheduled_work());
+    assert_eq!(running.unwrap_err().code(), "hmux_managed_stop_refused");
+
+    report(hmux_client::AgentRuntimeActivity::Waiting, true, true);
+    let unaccepted = stop("stop-unaccepted", observe(true));
+    assert_eq!(unaccepted.unwrap_err().code(), "hmux_managed_stop_refused");
+    stop("stop-scheduled", observe(true).ending_scheduled_work())
+        .expect("nothing runs, and the caller accepts ending scheduled work");
 }

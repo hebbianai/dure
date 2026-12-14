@@ -596,7 +596,10 @@ pub fn required_capabilities(
     selected: &SelectedProfile,
     operation_capability: &'static str,
 ) -> Result<Vec<&'static str>, DureBackendTransportError> {
-    let mut required = vec![operation_capability, PERSISTENT_CAPABILITY];
+    let mut required = vec![operation_capability];
+    if operation_capability != PERSISTENT_CAPABILITY {
+        required.push(PERSISTENT_CAPABILITY);
+    }
     if matches!(
         &selected.profile.transport,
         ProfileTransport::Ssh {

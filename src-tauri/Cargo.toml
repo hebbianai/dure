@@ -1,7 +1,7 @@
 [package]
 name = "dure"
 license = "Apache-2.0"
-version = "0.2.119"
+version = "0.2.121"
 description = "Multi-agent AI workspace IDE"
 authors = ["kattpish"]
 edition = "2021"
@@ -107,6 +107,10 @@ tauri-plugin-updater = { version = "2.14.1", default-features = false, features 
 tauri-plugin-process = "2.3.1"
 memchr = "2.8.2"
 
+# The one writer of a message's files, shared with the phone hubs; the
+# Windows app saves pastes and drops with it too.
+dure-private-files = { path = "../crates/dure-app/private-files" }
+
 [target.'cfg(unix)'.dependencies]
 # The phone hub this app hosts (`src/hub`), and the transcript reads and
 # follows its conversation views and the hub share (`src/conv`). The app
@@ -179,8 +183,12 @@ objc2-foundation = { version = "0.3", features = [
 objc2-user-notifications = "0.3.2"
 
 [dev-dependencies]
-# The team space's end-to-end test runs a relay of its own (team/e2e_tests.rs).
+# The team space's tests run a relay of their own (team/e2e_tests.rs and
+# team/core_host.rs), and a host on it: `memory` is the team core's own store in
+# memory, and the rest of that host is dure-team-qa's.
 dure-relay = { path = "../crates/dure-relay" }
+dure-team = { path = "../crates/dure-app/team", features = ["memory"] }
+dure-team-qa = { path = "../crates/dure-team-qa" }
 tauri = { version = "2", features = ["test"] }
 
 [target.'cfg(unix)'.dev-dependencies]

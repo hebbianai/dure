@@ -1,5 +1,6 @@
 import { presentPendingAnswer } from "./contracts/agent-pending-presentation.mjs";
 import { waitingPrompts } from "./contracts/agent-prompt-take-up.mjs";
+import { readConversationSummary, summarizedPrompt } from "./contracts/conversation-summary.mjs";
 import { sessionExitReason } from "./contracts/agent-session-exit.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { record } from "./contracts/wire-validation.mjs";
@@ -102,6 +103,16 @@ function markHeldPrompts(entries, rows, turn, epoch) {
   return entries.map((entry) => (held.has(entry.id) ? { ...entry, held: true } : entry));
 }
 
+/** `entries` without the prompts compactions stand for, each shown as its
+ * summary instead (`summarizedPrompt`). `rows` are every row read. */
+function withoutSummarizedPrompts(entries, rows, epoch) {
+  const summarized = summarizedPrompt(rows);
+  const prompts = new Set(
+    rows.flatMap(({ cursor, item }) => (summarized(item) ? [entryId(epoch, cursor.sequence)] : [])),
+  );
+  return prompts.size === 0 ? entries : entries.filter((entry) => !prompts.has(entry.id));
+}
+
 function transcriptEntry(row, epoch) {
   if (
     !record(row) ||
@@ -129,6 +140,18 @@ function transcriptEntry(row, epoch) {
         fail("agent_transcript_response_invalid", "A message row is invalid.");
       }
       return { ...base, kind: "message", role: body.role, text: body.markdown };
+    case "conversation_summary":
+      return {
+        ...base,
+        kind: "message",
+        role: "assistant",
+        text: body.markdown,
+        origin: {
+          kind: "conversation_summary",
+          ...(body.trigger === undefined ? {} : { trigger: body.trigger }),
+          ...(body.command === undefined ? {} : { command: body.command }),
+        },
+      };
     case "goal_continuation":
       if (typeof body.objective !== "string" || !Number.isSafeInteger(body.goal_revision) || body.goal_revision < 1) {
         fail("agent_transcript_response_invalid", "A goal continuation row is invalid.");
@@ -318,7 +341,11 @@ function parsePage(read, request, expectedBinding, expectedIdentity) {
       record(row.item) && isDureDomainIdV1(row.item.itemId) ? [row.item.itemId] : [],
     ),
   );
-  const entries = page.rows
+  // A compaction's evidence reads as its summary (`readConversationSummary`).
+  const rows = page.rows.map((row) =>
+    record(row.item) ? { ...row, item: { ...row.item, body: readConversationSummary(row.item.body) } } : row,
+  );
+  const entries = rows
     .map((row) => transcriptEntry(row, parsedBinding.timelineEpoch))
     .filter((entry) => entry !== null);
   const liveEntries = page.liveText
@@ -326,7 +353,7 @@ function parsePage(read, request, expectedBinding, expectedIdentity) {
     .filter((entry) => entry !== null);
   return {
     binding: parsedBinding,
-    rows: page.rows,
+    rows,
     activeTurn: activeTurn(page.activeTurn),
     entries,
     liveEntries,
@@ -475,17 +502,52 @@ function providerAttachments(value) {
   );
 }
 
-/** Who wrote a message the provider records as the user's, when the reader
- * says it was not the person. The field is additive like the attachments, so
- * an origin this client does not know leaves the message as it was. */
+/** What a transcript entry is when neither the person nor the agent said it,
+ * by its origin's kind: how a printed transcript heads it (`heading`) and
+ * what it prints above the text (`lead`), and the origin as this client keeps
+ * it, or undefined when it is malformed (`read`). */
+const ENTRY_ORIGINS = new Map([
+  [
+    "inbox_wake",
+    {
+      heading: () => "Inbox wake",
+      read: ({ kind, reference, messages }) =>
+        token(reference) && Number.isSafeInteger(messages) && messages > 0
+          ? { kind, reference, messages }
+          : undefined,
+    },
+  ],
+  [
+    "conversation_summary",
+    {
+      heading: ({ trigger, command }) =>
+        `Conversation summary${
+          command ? ` (${command.trim().split(/\s/u, 1)[0]})` : trigger === "auto" ? " (automatic)" : ""
+        }`,
+      lead: ({ command }) => commandWithInstructions(command),
+      read: ({ kind, recordedAt, trigger, command }) => ({
+        kind,
+        ...(typeof recordedAt === "string" && Date.parse(recordedAt) > 0
+          ? { recordedAt }
+          : {}),
+        ...(trigger === "manual" || trigger === "auto" ? { trigger } : {}),
+        ...(typeof command === "string" && command ? { command } : {}),
+      }),
+    },
+  ],
+]);
+
+/** `command` when the person told it more than its name, which says it all
+ * otherwise. */
+export function commandWithInstructions(command) {
+  return /\S\s+\S/u.test(command ?? "") ? command.trim() : undefined;
+}
+
+/** The origin the reader names for an entry. The field is additive like the
+ * attachments, so an origin this client does not know leaves the message as
+ * it was. */
 function providerEntryOrigin(value) {
-  return record(value) &&
-    value.kind === "inbox_wake" &&
-    token(value.reference) &&
-    Number.isSafeInteger(value.messages) &&
-    value.messages > 0
-    ? { kind: "inbox_wake", reference: value.reference, messages: value.messages }
-    : undefined;
+  return record(value) ? ENTRY_ORIGINS.get(value.kind)?.read(value) : undefined;
 }
 
 /** Converts a provider-owned transcript into the shared model: a native CLI
@@ -602,8 +664,12 @@ export async function collectAgentTranscript({
       liveEntries = page.liveEntries;
       turn = page.activeTurn;
     }
-    entries = [...page.entries, ...entries];
     rows = [...page.rows, ...rows];
+    entries = withoutSummarizedPrompts(
+      [...page.entries, ...entries],
+      rows,
+      page.binding.timelineEpoch,
+    );
     if (entryLimit === null && entries.length + liveEntries.length > AGENT_TRANSCRIPT_MAX_ENTRIES) {
       fail(
         "agent_transcript_entry_limit",
@@ -657,19 +723,27 @@ function indentedJson(value) {
     .join("\n");
 }
 
-/** Whose message it is: the assistant's, the person's, or Dure's own prompt
- * telling the agent to read its inbox. */
+/** Whose message it is: the assistant's, the person's, or what an entry
+ * neither of them said is. */
 function messageAuthor(entry) {
-  if (entry.origin?.kind === "inbox_wake") return "Inbox wake";
-  return entry.role === "user" ? "User" : "Assistant";
+  return (
+    ENTRY_ORIGINS.get(entry.origin?.kind)?.heading(entry.origin) ??
+    (entry.role === "user" ? "User" : "Assistant")
+  );
 }
 
 function formatEntry(entry) {
   switch (entry.kind) {
     case "message":
-      return `## ${messageAuthor(entry)}${
-        entry.held ? " (queued: the agent has not taken it up yet)" : ""
-      }\n\n${entry.text}`;
+      return [
+        `## ${messageAuthor(entry)}${
+          entry.held ? " (queued: the agent has not taken it up yet)" : ""
+        }`,
+        ENTRY_ORIGINS.get(entry.origin?.kind)?.lead?.(entry.origin),
+        entry.text,
+      ]
+        .filter((part) => part !== undefined)
+        .join("\n\n");
     case "goal_continuation":
       return `## Goal continuation\n\n${entry.text}`;
     case "pending_answer":

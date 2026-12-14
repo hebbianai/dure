@@ -2,17 +2,22 @@
 // personal organization and a team, in three sizes. Development only; the
 // shapes are the view's own (`src/lib/team/teamModel.ts`), so the backend's
 // team contract can stand in for this file without touching the view.
-import type { ChannelsPanel } from "@/lib/team/channelsViewStore";
 import type { FakeOrganization } from "@/lib/team/client/fakeTeamClient";
-import type {
-	PrincipalId,
-	TeamAgent,
-	TeamAttachment,
-	TeamChannelsSnapshot,
-	TeamListedConversation,
-	TeamMessage,
-	TeamMilestone,
-	TeamPrincipal,
+import { withRestore } from "@/qa/teamRestoreFixture";
+import {
+	type ConversationKey,
+	conversationKey,
+	type PrincipalId,
+	type TeamAgent,
+	type TeamAttachment,
+	type TeamChannelsSnapshot,
+	type TeamListedConversation,
+	type TeamMessage,
+	type TeamMilestone,
+	type TeamMissingMessages,
+	type TeamPrincipal,
+	type TeamRefusedChange,
+	type TeamUnsent,
 } from "@/lib/team/teamModel";
 
 /** `client` is `few` read through the client state over the fake host. */
@@ -30,13 +35,76 @@ export type TeamChannelsScenario =
 	| "host-missing"
 	| "host-private-owner"
 	| "host-members-owner"
+	| "host-restored"
+	| "host-restored-owner"
+	| "host-restored-unknown"
+	| "host-restored-shorter"
+	| "host-restored-many"
+	| "host-restored-ended"
 	| "owner"
-	| "unsent";
+	| "unsent"
+	| "refused";
 
 export interface TeamChannelsFixture {
 	snapshot: TeamChannelsSnapshot;
 	/** What the view opens on. */
-	start?: { organization: string; conversation?: string; panel?: ChannelsPanel };
+	start?: { organization: string; conversation?: ConversationKey };
+}
+
+type WrittenListed = Omit<TeamListedConversation, "key">;
+/** A fixture as it is written here: by each conversation's id. */
+interface Written {
+	snapshot: Omit<
+		TeamChannelsSnapshot,
+		"conversations" | "members" | "moreMembers" | "messages" | "milestones" | "missing" | "unsent" | "refused"
+	> & {
+		conversations: ReadonlyMap<string, readonly WrittenListed[]>;
+		members: ReadonlyMap<string, readonly PrincipalId[]>;
+		messages: ReadonlyMap<string, readonly TeamMessage[]>;
+		milestones: ReadonlyMap<string, readonly TeamMilestone[]>;
+		missing?: ReadonlyMap<string, readonly TeamMissingMessages[]>;
+		unsent?: ReadonlyMap<string, readonly TeamUnsent[]>;
+		refused?: ReadonlyMap<string, readonly TeamRefusedChange[]>;
+	};
+	start?: { organization: string; conversation?: string };
+}
+
+/** A written fixture with every conversation under its workspace, as the
+ * view takes it. */
+function byKey({ snapshot, start }: Written): TeamChannelsFixture {
+	const keys = new Map<string, ConversationKey>();
+	for (const [organization, all] of snapshot.conversations) {
+		for (const { conversation } of all) {
+			// What is written below names a conversation by its id alone.
+			if (keys.has(conversation.id)) throw new Error(`two workspaces of this scenario have a "${conversation.id}"`);
+			keys.set(conversation.id, conversationKey(organization, conversation.id));
+		}
+	}
+	const keyed = <Value>(entries: ReadonlyMap<string, Value>) =>
+		new Map([...entries].flatMap(([id, value]) => {
+			const key = keys.get(id);
+			return key ? [[key, value] as const] : [];
+		}));
+	const opened = start?.conversation === undefined ? undefined : keys.get(start.conversation);
+	const { missing, unsent, refused, ...rest } = snapshot;
+	return {
+		snapshot: {
+			...rest,
+			conversations: new Map(
+				[...snapshot.conversations].map(([organization, all]) => [
+					organization,
+					all.map((each) => ({ ...each, key: conversationKey(organization, each.conversation.id) })),
+				]),
+			),
+			members: keyed(snapshot.members),
+			messages: keyed(snapshot.messages),
+			milestones: keyed(snapshot.milestones),
+			...(missing ? { missing: keyed(missing) } : {}),
+			...(unsent ? { unsent: keyed(unsent) } : {}),
+			...(refused ? { refused: keyed(refused) } : {}),
+		},
+		...(start ? { start: { organization: start.organization, ...(opened ? { conversation: opened } : {}) } } : {}),
+	};
 }
 
 const MINUTE = 60_000;
@@ -131,7 +199,7 @@ function listed(
 		unread?: number;
 		mentions?: number;
 	},
-): TeamListedConversation {
+): WrittenListed {
 	return {
 		conversation: {
 			id,
@@ -295,7 +363,7 @@ function designTimeline(conversation: string): {
 	return { messages, milestones };
 }
 
-function fewFixture(): TeamChannelsFixture {
+function fewFixture(): Written {
 	const design = designTimeline("c-design");
 	const general = [
 		message("c-general", 1, "p-theo", at(8, 2), "Morning. Release notes for 0.3 are in the doc."),
@@ -380,7 +448,7 @@ const LINES = [
 	"Small thing: the empty state should offer the next action, not just say it's empty.",
 ];
 
-function manyFixture(): TeamChannelsFixture {
+function manyFixture(): Written {
 	const people = [
 		...PEOPLE,
 		...Array.from({ length: 16 }, (_, index) =>
@@ -486,7 +554,7 @@ function manyFixture(): TeamChannelsFixture {
 	};
 }
 
-function emptyFixture(): TeamChannelsFixture {
+function emptyFixture(): Written {
 	return {
 		snapshot: {
 			viewer: VIEWER,
@@ -512,16 +580,25 @@ function emptyFixture(): TeamChannelsFixture {
 
 /** A channel just created, as the host would list it to its creator. */
 export function newFixtureChannel(
+	organization: string,
 	id: string,
 	name: string,
 	visibility: "open" | "private",
 ): TeamListedConversation {
-	return listed(id, { name, privateChannel: visibility === "private" });
+	return {
+		key: conversationKey(organization, id),
+		...listed(id, { name, privateChannel: visibility === "private" }),
+	};
 }
 
 /** A direct conversation just opened between the viewer and `other`. */
-export function newFixtureDm(id: string, viewer: PrincipalId, other: PrincipalId): TeamListedConversation {
-	return listed(id, { dm: [viewer, other] });
+export function newFixtureDm(
+	organization: string,
+	id: string,
+	viewer: PrincipalId,
+	other: PrincipalId,
+): TeamListedConversation {
+	return { key: conversationKey(organization, id), ...listed(id, { dm: [viewer, other] }) };
 }
 
 /** The scenario a `?qaTeamChannels=` value names; "few" when it names none. */
@@ -538,15 +615,22 @@ export function teamChannelsScenario(value: string | null): TeamChannelsScenario
 		value === "host-missing" ||
 		value === "host-private-owner" ||
 		value === "host-members-owner" ||
+		value === "host-restored" ||
+		value === "host-restored-owner" ||
+		value === "host-restored-unknown" ||
+		value === "host-restored-shorter" ||
+		value === "host-restored-many" ||
+		value === "host-restored-ended" ||
 		value === "owner" ||
-		value === "unsent"
+		value === "unsent" ||
+		value === "refused"
 		? value
 		: "few";
 }
 
 /** "few", where the reader is an owner: the organization's management is
  * theirs, and the host grants them moderation in its channels. */
-function ownerFixture(): TeamChannelsFixture {
+function ownerFixture(): Written {
 	const fixture = fewFixture();
 	const open = fixture.start?.organization;
 	const { snapshot } = fixture;
@@ -571,7 +655,7 @@ function ownerFixture(): TeamChannelsFixture {
 /** "few", with this app's record of what it checked in the organization it
  * opens on no longer holding: on a device that asks the system to confirm
  * a reset (`prompt`), or one that cannot. */
-function memoryFixture(prompt: boolean): TeamChannelsFixture {
+function memoryFixture(prompt: boolean): Written {
 	const fixture = fewFixture();
 	const open = fixture.start?.organization;
 	return {
@@ -592,7 +676,7 @@ function memoryFixture(prompt: boolean): TeamChannelsFixture {
 function otherwiseFixture(
 	what: "private" | "direct" | "open" | "members" | "missing",
 	owner = false,
-): TeamChannelsFixture {
+): Written {
 	const fixture = fewFixture();
 	const { snapshot, start } = fixture;
 	const organization = start?.organization ?? "";
@@ -642,7 +726,7 @@ function otherwiseFixture(
 
 /** "few", where the host did not answer the person's last changes: an edit
  * of their own message, and a new post, each kept to send again. */
-function unsentFixture(): TeamChannelsFixture {
+function unsentFixture(): Written {
 	const fixture = fewFixture();
 	const open = fixture.start?.conversation;
 	if (!open) return fixture;
@@ -660,6 +744,41 @@ function unsentFixture(): TeamChannelsFixture {
 					[
 						{ change: "edit", message: own.clientId, body: "Looks good to me, merging after the review." },
 						{ change: "post", message: "fixture-unsent-post", body: "Can someone check the Windows build before I merge?" },
+					],
+				],
+			]),
+		},
+	};
+}
+
+/** "unsent", where the host is back and refused some of what was kept: an
+ * edit of the reader's own message and a long post. Another post waits. */
+function refusedFixture(): Written {
+	const fixture = unsentFixture();
+	const open = fixture.start?.conversation;
+	const [edit] = (open && fixture.snapshot.unsent?.get(open)) || [];
+	if (!open || !edit) return fixture;
+	const log = Array.from(
+		{ length: 12 },
+		(_, at) => `[${String(at + 1).padStart(2, "0")}:14] link.exe: unresolved external symbol in hmux_session_${at}.obj`,
+	);
+	return {
+		...fixture,
+		snapshot: {
+			...fixture.snapshot,
+			unsent: new Map([[open, (fixture.snapshot.unsent?.get(open) ?? []).filter((kept) => kept !== edit)]]),
+			refused: new Map([
+				[
+					open,
+					[
+						{ ...edit, id: "fixture-refused-1", notice: { reason: "unknown_message" } },
+						{
+							id: "fixture-refused-2",
+							change: "post",
+							message: "fixture-refused-post",
+							body: `The Windows build fails for me, here is the whole log:\n${log.join("\n")}`,
+							notice: { reason: "invalid_body.too_long" },
+						},
 					],
 				],
 			]),
@@ -686,8 +805,8 @@ export function teamHostSeed(fixture: TeamChannelsFixture): FakeOrganization[] {
 		),
 		conversations: (snapshot.conversations.get(organization.id) ?? []).map((listed) => ({
 			conversation: listed.conversation,
-			members: [...(snapshot.members.get(listed.conversation.id) ?? [snapshot.viewer])],
-			messages: (snapshot.messages.get(listed.conversation.id) ?? []).map(
+			members: [...(snapshot.members.get(listed.key) ?? [snapshot.viewer])],
+			messages: (snapshot.messages.get(listed.key) ?? []).map(
 				({ question: _question, attachments: _files, ...message }) => message,
 			),
 			lastReadSeq: listed.lastReadSeq,
@@ -697,6 +816,10 @@ export function teamHostSeed(fixture: TeamChannelsFixture): FakeOrganization[] {
 }
 
 export function teamChannelsFixture(scenario: TeamChannelsScenario): TeamChannelsFixture {
+	return byKey(written(scenario));
+}
+
+function written(scenario: TeamChannelsScenario): Written {
 	switch (scenario) {
 		case "empty":
 			return emptyFixture();
@@ -723,8 +846,22 @@ export function teamChannelsFixture(scenario: TeamChannelsScenario): TeamChannel
 			return otherwiseFixture("private", true);
 		case "host-members-owner":
 			return otherwiseFixture("members", true);
+		case "host-restored":
+			return withRestore(fewFixture(), "lost", { viewer: VIEWER, people: PEOPLE });
+		case "host-restored-owner":
+			return withRestore(fewFixture(), "lost", { viewer: VIEWER, people: PEOPLE, owner: true });
+		case "host-restored-unknown":
+			return withRestore(fewFixture(), "unknown", { viewer: VIEWER, people: PEOPLE });
+		case "host-restored-shorter":
+			return withRestore(fewFixture(), "shorter", { viewer: VIEWER, people: PEOPLE });
+		case "host-restored-many":
+			return withRestore(fewFixture(), "many", { viewer: VIEWER, people: PEOPLE, owner: true });
+		case "host-restored-ended":
+			return withRestore(fewFixture(), "ended", { viewer: VIEWER, people: PEOPLE });
 		case "unsent":
 			return unsentFixture();
+		case "refused":
+			return refusedFixture();
 		case "owner":
 			return ownerFixture();
 	}

@@ -2,6 +2,7 @@ import {
 	createDureBackendRequester,
 	type DureBackendInvoke,
 	dureBackendCapabilityMissing,
+	dureBackendUnreachable,
 } from "@/lib/ipc/dureBackend";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
 
@@ -9,11 +10,13 @@ import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
 // host, so it can run an older release than the computers that use it.
 
 /** What a backend says about its release: `reported` with its version,
- * `unreported` when it predates the report, `unknown` when it could not be
- * asked. */
+ * `unreported` when it answers but predates the report, `unreachable` when
+ * the app got no answer from it, `unknown` when its answer could not be
+ * read. */
 export type DureBackendReleaseObservation =
 	| { readonly state: "reported"; readonly version: string }
 	| { readonly state: "unreported" }
+	| { readonly state: "unreachable" }
 	| { readonly state: "unknown" };
 
 const BACKEND_RELEASE_CAPABILITY = "backend.release.v1";
@@ -21,6 +24,9 @@ const RELEASE_VERSION =
 	/^(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})$/;
 const UNKNOWN: DureBackendReleaseObservation = Object.freeze({
 	state: "unknown",
+});
+const UNREACHABLE: DureBackendReleaseObservation = Object.freeze({
+	state: "unreachable",
 });
 
 function releaseVersion(result: Record<string, unknown>): string | undefined {
@@ -31,13 +37,21 @@ function releaseVersion(result: Record<string, unknown>): string | undefined {
 		: undefined;
 }
 
+/** A request that failed: unreachable, or answered in a way not read here. */
+export function failedReleaseObservation(
+	error: unknown,
+): DureBackendReleaseObservation {
+	return dureBackendUnreachable(error) ? UNREACHABLE : UNKNOWN;
+}
+
 /** Asks the backend at `authority` once; never throws.
  *
  * A profile records the capabilities its backend declared when it was added,
  * and a backend replaced by an update has a new generation the profile must be
  * added again for. So a profile without `backend.release.v1` points at a
  * backend from before the report, and the transport refuses the request
- * without contacting it. */
+ * without contacting it; `backend.ping`, which every backend answers, then
+ * tells whether it can be reached. */
 export async function observeDureBackendRelease(
 	authority: DureBackendRouteAuthorityV1,
 	invokeCommand?: DureBackendInvoke,
@@ -52,17 +66,19 @@ export async function observeDureBackendRelease(
 		requestFailedCode: "backend_release_request_failed",
 		requestFailedMessage: "ipc.dureRun.requestFailed",
 	});
+	const ask = (operation: "backend.release" | "backend.ping") =>
+		request(operation, { schemaVersion: 1 }, { kind: "exact", authority });
 	try {
-		const { result } = await request(
-			"backend.release",
-			{ schemaVersion: 1 },
-			{ kind: "exact", authority },
-		);
-		const version = releaseVersion(result);
+		const version = releaseVersion((await ask("backend.release")).result);
 		return version ? { state: "reported", version } : UNKNOWN;
 	} catch (error) {
-		return dureBackendCapabilityMissing(error, BACKEND_RELEASE_CAPABILITY)
-			? { state: "unreported" }
-			: UNKNOWN;
+		if (!dureBackendCapabilityMissing(error, BACKEND_RELEASE_CAPABILITY))
+			return failedReleaseObservation(error);
+	}
+	try {
+		await ask("backend.ping");
+		return { state: "unreported" };
+	} catch (error) {
+		return failedReleaseObservation(error);
 	}
 }

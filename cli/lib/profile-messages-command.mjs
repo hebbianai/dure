@@ -18,6 +18,9 @@
  * Neither stops code running as the same user that rewrites Dure's own
  * files, reads its key file, or replaces its keychain item.
  */
+import { createInterface } from "node:readline/promises";
+import { appBackendContext } from "./backend-query-context.mjs";
+import { loadBackendProfiles } from "./backend-profiles.mjs";
 import { BackendTransportError, backendTransportErrorReport, performBackendProfileRequest } from "./backend-transport.mjs";
 import { callerClaim } from "./contracts/caller-agent-environment.mjs";
 
@@ -273,4 +276,29 @@ export async function runProfileMessages(rest, {
   stdout(`Consent to messages from agents on ${profileId} for ${reach} is recorded. ${NOTHING_DELIVERS}\n` +
     (recorded?.othersDropped ? "Your other consents were dropped; give them again.\n" : ""));
   return 0;
+}
+
+/** One line a person types at this terminal. */
+async function askAtTheTerminal(question) {
+  const terminal = createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    return await terminal.question(question);
+  } finally {
+    terminal.close();
+  }
+}
+
+/** `dure profiles messages` as the CLI runs it: through this computer's own
+ * backend, with this host's profile catalog and this terminal. Resolves to
+ * the exit code. */
+export async function runProfileMessagesCommand(rest, { fail }) {
+  try {
+    return await runProfileMessages(rest, {
+      backend: await appBackendContext(),
+      profiles: loadBackendProfiles().profiles,
+      readLine: askAtTheTerminal,
+    });
+  } catch (error) {
+    return fail(error instanceof Error ? error.message : String(error));
+  }
 }

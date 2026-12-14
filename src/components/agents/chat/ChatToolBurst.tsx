@@ -21,6 +21,7 @@ import {
 import { ChatFileDiff } from "@/components/agents/chat/ChatFileDiff";
 import { CodeBlock } from "@/components/common/CodeBlock";
 import { DisclosureChevron } from "@/components/ui/disclosure-chevron";
+import { TextShimmer } from "@/components/ui/text-shimmer";
 import type { AgentChatProjectedRow } from "@/lib/agents/chat/agentChatProjection";
 import type { AgentTimelineItemBodyV1 } from "@/lib/agents/chat/agentConversationContract";
 import { opaqueJsonText } from "@/lib/agents/chat/chatFormat";
@@ -31,6 +32,7 @@ import {
 import { presentToolDetail } from "@/lib/agents/chat/toolDetailPresentation";
 import { presentToolRow } from "@/lib/agents/chat/toolRowPresentation";
 import { t } from "@/lib/i18n";
+import { cn } from "@/lib/utils";
 
 type ToolTimelineBody = Extract<AgentTimelineItemBodyV1, { type: "tool" }>;
 type ToolBurstEntry = { row: AgentChatProjectedRow; body: ToolTimelineBody };
@@ -355,15 +357,16 @@ export function ChatToolBurst({
 					    the shared chevron is the affordance (user report 2026-08-31). */}
 							<summary className="flex cursor-pointer items-center gap-1.5 select-none">
 								<DisclosureChevron className="group-open/burst:rotate-90" />
-								<span
-									className={`block min-w-0 truncate [&::first-letter]:uppercase ${
-										shimmer
-											? "chat-shimmer"
-											: "text-muted-foreground hover:text-foreground/75"
-									}`}
+								<TextShimmer
+									active={shimmer}
+									className={cn(
+										"block min-w-0 truncate [&::first-letter]:uppercase",
+										!shimmer &&
+											"text-muted-foreground hover:text-foreground/75",
+									)}
 								>
 									{headline}
-								</span>
+								</TextShimmer>
 								{failed > 0 && (
 									<span className="shrink-0 text-destructive">
 										{failed === 1

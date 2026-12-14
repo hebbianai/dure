@@ -13,7 +13,8 @@
 
 import { t } from "@/lib/i18n";
 import type { ExecResult } from "@/lib/ipc";
-import { gitExec } from "@/lib/scm/history/git";
+import { errorMessage } from "@/lib/payloadGuards";
+import { GitHostUnreachable, gitExec } from "@/lib/scm/history/git";
 import type { Project } from "@/types";
 
 /** The verbs that are one fixed git command, by name. */
@@ -58,7 +59,8 @@ export function gitFailure(result: ExecResult): string | null {
 }
 
 /** A failed source-control action as the pane shows it: a sentence a person
- *  understands first, then what git said, one line per command that failed. */
+ *  understands first, then what git said, one line per command that failed,
+ *  or why git was never asked. */
 export interface GitActionFailure {
 	message: string;
 	detail: string;
@@ -84,16 +86,31 @@ export function actionFailure(
 	result: ExecResult,
 ): GitActionFailure | null {
 	const detail = gitFailure(result);
-	return detail === null ? null : actionError(action, detail);
+	return detail === null ? null : { message: t(ACTION_FAILED[action]), detail };
 }
 
-/** An action that failed before git could answer, such as an SSH host that
+/** A request git never answered, as a pane shows it. An SSH Host that
+ *  couldn't be reached says so, with the backend's reason; anything else
+ *  unexpected leads with `sentence` and shows its own words. */
+export function unansweredFailure(
+	error: unknown,
+	sentence = t("common.failed"),
+): GitActionFailure {
+	return error instanceof GitHostUnreachable
+		? {
+				message: t("scm.hostUnreachable", { host: error.host }),
+				detail: error.reason,
+			}
+		: { message: sentence, detail: errorMessage(error) };
+}
+
+/** An action that failed before git could answer, such as an SSH Host that
  *  dropped the connection. */
 export function actionError(
 	action: GitAction,
 	error: unknown,
 ): GitActionFailure {
-	return { message: t(ACTION_FAILED[action]), detail: String(error) };
+	return unansweredFailure(error, t(ACTION_FAILED[action]));
 }
 
 export type CommitRequest = {

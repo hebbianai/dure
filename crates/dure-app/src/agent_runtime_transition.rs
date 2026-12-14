@@ -450,6 +450,11 @@ pub struct AgentRuntimeLaunchSelectionV1 {
     pub permission_mode: Option<ProviderPermissionModeV1>,
 }
 
+mod scheduled_prompts;
+pub use scheduled_prompts::{
+    AgentRuntimeScheduledPromptV1, MAX_AGENT_RUNTIME_PENDING_SCHEDULED_PROMPTS,
+    MAX_AGENT_RUNTIME_SCHEDULE_CHARS,
+};
 mod stop_policy;
 pub use stop_policy::AgentRuntimeSourceStopPolicyV1;
 
@@ -477,6 +482,11 @@ pub struct AgentRuntimeTransitionIntentV1 {
     /// Same-host workspace handoff, committed with the selected runtime.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace_move: Option<AgentRuntimeWorkspaceMoveV1>,
+    /// Present when the source's provider held only prompts it had scheduled
+    /// to run later: the ones its records name, which the target is told. The
+    /// stop ends a provider that still holds exactly these, or nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_scheduled_prompts: Option<Vec<AgentRuntimeScheduledPromptV1>>,
     pub requested_at_ms: i64,
 }
 
@@ -523,6 +533,12 @@ impl AgentRuntimeTransitionIntentV1 {
         self.source_authority
             .validate_for_transition(&self.source, &self.provider_conversation_ref)?;
         self.source_stop_policy.validate(&self.source_authority)?;
+        scheduled_prompts::validate_pending_scheduled_prompts(
+            self.pending_scheduled_prompts.as_deref(),
+            self.source_stop_policy,
+            &self.source_authority,
+            self.workspace_move.is_some(),
+        )?;
         exact_execution_profile(&self.target_execution_profile)?;
         if let Some(movement) = &self.workspace_move {
             movement.source_agent.validate()?;
@@ -1467,6 +1483,7 @@ mod tests {
             target_launch_selection: None,
             workspace_move: None,
             requested_at_ms: 110,
+            pending_scheduled_prompts: None,
         }
     }
 
@@ -1504,6 +1521,52 @@ mod tests {
         assert!(AgentRuntimeTransitionRecordV1::admitted_deferred(pinned).is_err());
         plan.target_interaction_profile = AgentInteractionProfileV1::StructuredProtocol;
         assert!(AgentRuntimeTransitionRecordV1::admitted_deferred(plan).is_err());
+    }
+
+    /// Only a requested restart of a terminal session in place may end a
+    /// provider that holds scheduled prompts; every other intent keeps its
+    /// old shape.
+    #[test]
+    fn only_a_requested_terminal_restart_holds_scheduled_prompts() {
+        let scheduled =
+            AgentRuntimeScheduledPromptV1::new("e5a8992b", Some("41 * * * *".into()), true)
+                .unwrap();
+        assert!(
+            serde_json::to_value(intent())
+                .unwrap()
+                .get("pendingScheduledPrompts")
+                .is_none()
+        );
+        let mut restart = intent();
+        restart.target_interaction_profile = AgentInteractionProfileV1::NativeCli;
+        restart.target_execution_profile = AgentExecutionProfileV1::CredentialReference {
+            reference_id: "account-home".into(),
+            credential_generation: Some("home-generation".into()),
+        };
+        // A provider may hold a prompt its records do not name.
+        restart.pending_scheduled_prompts = Some(Vec::new());
+        restart.validate().unwrap();
+        restart.pending_scheduled_prompts = Some(vec![scheduled.clone()]);
+        restart.validate().unwrap();
+        let encoded = serde_json::to_value(&restart).unwrap();
+        assert_eq!(encoded["pendingScheduledPrompts"][0]["id"], "e5a8992b");
+        assert_eq!(
+            serde_json::from_value::<AgentRuntimeTransitionIntentV1>(encoded).unwrap(),
+            restart
+        );
+
+        let mut observed = restart.clone();
+        observed.source_stop_policy = AgentRuntimeSourceStopPolicyV1::PreserveObserved {
+            runtime_revision: 3,
+            observed_through_output_seq: 9,
+        };
+        let mut discarding = restart.clone();
+        discarding.source_stop_policy = AgentRuntimeSourceStopPolicyV1::Discard;
+        let mut twice = restart.clone();
+        twice.pending_scheduled_prompts = Some(vec![scheduled.clone(), scheduled]);
+        for refused in [observed, discarding, twice] {
+            assert!(refused.validate().is_err(), "{refused:?}");
+        }
     }
 
     #[test]

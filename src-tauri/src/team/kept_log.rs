@@ -19,16 +19,26 @@ use super::chained::Body;
 use super::record::Chain;
 
 /// The log as its chain keeps it.
-#[derive(Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub(super) struct KeptLog {
     /// Its entries, in order from entry 1.
     pub(super) entries: Vec<LogEntry>,
     /// The certificates of members' devices that came with them.
     pub(super) devices: Vec<DeviceCertificate>,
-    /// How many entries and certificates the chain holds: what follows is
-    /// saved next.
+    /// The app's own history it left last, where a host it followed took
+    /// another one in its place: its entries from where they parted, in
+    /// order. Kept beside the log, and saved with the cut that leaves them
+    /// (D0 4.1 rule 4), so that what the host lost can still be told and
+    /// given to it. Each history left takes the place of the one before: one
+    /// is all that is read, and all that is kept.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) beside: Vec<LogEntry>,
+    /// How many entries and certificates the chain holds, and whether the
+    /// history beside it changed since: what follows is saved next.
     #[serde(skip)]
     saved: (usize, usize),
+    #[serde(skip)]
+    beside_changed: bool,
     /// From this entry on, what the chain holds is no longer the log: it was
     /// read again and ended sooner.
     #[serde(skip)]
@@ -42,6 +52,9 @@ struct Lesson {
     after: usize,
     entries: Vec<LogEntry>,
     devices: Vec<DeviceCertificate>,
+    /// The history beside the log, in place of the one before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    beside: Option<Vec<LogEntry>>,
 }
 
 impl Body for KeptLog {
@@ -60,35 +73,71 @@ impl Body for KeptLog {
             log.entries.truncate(lesson.after);
             log.entries.extend(lesson.entries);
             log.devices.extend(lesson.devices);
+            if let Some(beside) = lesson.beside {
+                log.beside = beside;
+            }
         }
-        log.saved = (log.entries.len(), log.devices.len());
+        log.saved = log.lengths();
         Ok(log)
     }
 
     fn changes(&self) -> Option<Result<String, serde_json::Error>> {
-        let (entries, devices) = self.saved;
-        let after = self.cut.map_or(entries, |cut| cut.min(entries));
-        if self.cut.is_none() && self.entries.len() == entries && self.devices.len() == devices {
+        if !self.has_changes() {
             return None;
         }
+        let (entries, devices) = self.saved;
+        let after = self.cut.map_or(entries, |cut| cut.min(entries));
+        // The cut and what it leaves beside the log go in this one lesson.
         Some(serde_json::to_string(&Lesson {
             after,
             entries: self.entries.get(after..).unwrap_or_default().to_vec(),
             devices: self.devices.get(devices..).unwrap_or_default().to_vec(),
+            beside: self.beside_changed.then(|| self.beside.clone()),
         }))
     }
 
     fn saved(&mut self) {
-        self.saved = (self.entries.len(), self.devices.len());
+        self.saved = self.lengths();
         self.cut = None;
+        self.beside_changed = false;
     }
 }
 
 impl KeptLog {
+    fn lengths(&self) -> (usize, usize) {
+        (self.entries.len(), self.devices.len())
+    }
+
     /// Whether anything is to be saved, without writing it out.
     pub(super) fn has_changes(&self) -> bool {
-        let (entries, devices) = self.saved;
-        self.cut.is_some() || self.entries.len() != entries || self.devices.len() != devices
+        self.cut.is_some() || self.beside_changed || self.lengths() != self.saved
+    }
+
+    /// The app's own history it left last, when one is kept beside the log:
+    /// the log's entries before where they parted, then its own.
+    pub(super) fn own_history(&self) -> Option<KeptLog> {
+        let first = self.beside.first()?;
+        let before = usize::try_from(first.statement.seq).ok()?.checked_sub(1)?;
+        let mut entries = self.entries.get(..before)?.to_vec();
+        entries.extend(self.beside.iter().cloned());
+        Some(KeptLog {
+            entries,
+            devices: self.devices.clone(),
+            ..KeptLog::default()
+        })
+    }
+
+    /// Keeps `entries`, the app's own history from where a host's parted
+    /// from it, beside the log in place of the one before: the next lesson
+    /// saves them with the cut that leaves them.
+    /// Says whether they took the place of another history.
+    pub(super) fn set_aside(&mut self, entries: Vec<LogEntry>) -> bool {
+        let other = !entries.is_empty() && self.beside != entries;
+        if other {
+            self.beside = entries;
+            self.beside_changed = true;
+        }
+        other
     }
 
     /// Takes on what this process held past what the chain holds: entries
