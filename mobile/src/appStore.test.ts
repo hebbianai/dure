@@ -64,6 +64,14 @@ describe("readAppStore", () => {
 		expect(storage.getItem("dure.appStore.v1")).toContain(`"readAt":${DAY + HOUR}`);
 	});
 
+	it("reads again when the clock was set back past the last read", async () => {
+		const storage = memoryStorage();
+		const fetch = lookup("0.1.13");
+		await readAppStore({ fetch, storage, now: 365 * DAY, userAgent: IPHONE });
+		await readAppStore({ fetch, storage, now: 2 * DAY, userAgent: IPHONE });
+		expect(fetch).toHaveBeenCalledTimes(2);
+	});
+
 	it.each([
 		["an error status", async () => new Response("", { status: 503 })],
 		["an answer that is not JSON", async () => new Response("<html>")],

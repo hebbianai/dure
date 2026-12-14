@@ -11,6 +11,7 @@ import type { ConversationEntry } from "./conversationEntryWire";
 import type { HubProbeSession, LaunchOffer, SessionResolution } from "./ipc";
 import type { RemoteSession } from "./sessions";
 import { HELP_URL } from "./openExternal";
+import { phoneUpdateSource } from "./appStore";
 import { HOLD_DELAY_MS } from "./pressHold";
 import { PAD_COLS, PAD_TEXT } from "./spaceTrackpad";
 import { TERMINAL_KEYS } from "./terminalKeys";
@@ -5464,6 +5465,30 @@ describe("페어링한 컴퓨터", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("keeps the terminal's field and keyboard when the store's listing moves", async () => {
+    censusReports = [
+      { server_id: "lab", server_label: "Loopback lab", outcome: { state: "listed", sessions: [remoteSession()] } },
+    ];
+    appStoreVersion = packageMetadata.version;
+    const root = await openTerminal();
+    const field = terminalInput(root);
+    field.focus();
+
+    appStoreVersion = "99.0";
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(Date.now() + 25 * 60 * 60 * 1000);
+      document.dispatchEvent(new Event("visibilitychange"));
+      await settle();
+    } finally {
+      vi.useRealTimers();
+    }
+
+    expect(phoneUpdateSource().newer).toBe("99.0");
+    expect(terminalInput(root)).toBe(field);
+    expect(document.activeElement).toBe(field);
   });
 
   it("offers the update in Settings only while the store lists a newer phone", async () => {

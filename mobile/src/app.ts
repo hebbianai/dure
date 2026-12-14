@@ -790,7 +790,7 @@ export function startApp(root: HTMLElement): () => void {
     if (document.visibilityState === "visible") syncPush();
   };
   document.addEventListener("visibilitychange", refreshPushOnForeground);
-  const stopAppStore = watchAppStore(() => setState({}));
+  const stopAppStore = watchAppStore(() => publishHome({}, true, homeVisible()));
   /**
    * Reconnects the terminal on screen whose connection was lost, exactly as
    * "Reconnect now" does, once the phone can reach the computer again: at

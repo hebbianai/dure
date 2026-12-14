@@ -114,6 +114,11 @@ interface StoreRead {
 	readonly userAgent?: string;
 }
 
+/** How long ago `at` was. A time ahead of the clock (the clock was set back) is long ago. */
+function since(at: number | undefined, now: number): number {
+	return at === undefined || at > now ? Number.POSITIVE_INFINITY : now - at;
+}
+
 /** The answer's text, read no further than `limit` bytes; past that, a failure. */
 async function boundedText(response: Response, limit: number): Promise<string> {
 	if (Number(response.headers.get("content-length")) > limit) throw new Error("answer too large");
@@ -156,8 +161,7 @@ export async function readAppStore({
 }: StoreRead = {}): Promise<boolean> {
 	if (!fromAppStore(userAgent)) return false;
 	const last = load(storage);
-	if (now - (last.readAt ?? Number.NEGATIVE_INFINITY) < READ_EVERY_MS) return false;
-	if (now - (last.failedAt ?? Number.NEGATIVE_INFINITY) < RETRY_AFTER_MS) return false;
+	if (since(last.readAt, now) < READ_EVERY_MS || since(last.failedAt, now) < RETRY_AFTER_MS) return false;
 	// A timer rather than `AbortSignal.timeout`, which iOS 15 lacks.
 	const abort = new AbortController();
 	const timer = setTimeout(() => abort.abort(), READ_TIMEOUT_MS);
@@ -183,7 +187,9 @@ export async function readAppStore({
 /**
  * Reads the store now and each time the app comes to the front, as often as
  * `readAppStore` allows, and tells `changed` when the version it lists moved.
- * Returns what stops it.
+ * Only Home and Settings show it, so `changed` need redraw no other screen:
+ * a redraw there would take the keyboard from a terminal or a chat. Returns
+ * what stops it.
  */
 export function watchAppStore(changed: () => void, read: StoreRead = {}): () => void {
 	let stopped = false;
