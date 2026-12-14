@@ -283,6 +283,10 @@ pub(crate) struct ProviderAccounts<R: AccountUsageReader> {
     inner: Mutex<AccountsInner<R::Reading>>,
     refresh: AsyncMutex<Round>,
     signals: ScheduleSignals,
+    /// The service could not be reached at the latest check that found out:
+    /// a reading clears it, a check that could not reach the service sets
+    /// it, and other failures leave it as it was.
+    unreachable: AtomicBool,
     cache_path: Option<PathBuf>,
 }
 
@@ -292,6 +296,7 @@ impl<R: AccountUsageReader> Default for ProviderAccounts<R> {
             inner: Mutex::new(AccountsInner::default()),
             refresh: AsyncMutex::new(Round::Failed),
             signals: ScheduleSignals::default(),
+            unreachable: AtomicBool::new(false),
             cache_path: None,
         }
     }
@@ -437,8 +442,10 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
     /// Read one account and record the result. A failure that lasts until
     /// the provider renews the login asks the provider to renew it, when no
     /// renewal was asked for within `RENEWAL_INTERVAL` and no program uses
-    /// the login now (otherwise a later pass tries again), and reads again;
-    /// the renewal and how it went are kept with the account's snapshot.
+    /// the login now, and the service was reachable at the latest check that
+    /// found out (otherwise a later pass tries again: offline, a renewal could
+    /// not renew and would use up its interval), and reads again; the
+    /// renewal and how it went are kept with the account's snapshot.
     /// Returns the latest result recorded, without its reading.
     async fn check(
         &self,
@@ -456,6 +463,7 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
         let renewable = matches!(read, Some(Err(code)) if R::RENEWABLE == Some(code));
         if !renewable
             || !self.renewal_due(account)
+            || self.unreachable.load(Ordering::Relaxed)
             || R::login_in_use(home, account, directory).await
         {
             return read;
@@ -513,6 +521,13 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
             let result = R::read(context, home, account, directory).await;
             if R::login(account, directory).await == login {
                 let outcome = result.as_ref().map(|_| ()).map_err(|code| *code);
+                match outcome {
+                    Ok(()) => self.unreachable.store(false, Ordering::Relaxed),
+                    Err(code) if R::UNREACHABLE.contains(&code) => {
+                        self.unreachable.store(true, Ordering::Relaxed)
+                    }
+                    Err(_) => {}
+                }
                 self.record_result(account, attempted_at, result);
                 return Some(outcome);
             }
@@ -1361,6 +1376,14 @@ mod tests {
         assert!(!accounts.signals.failing());
         let woken = tokio::time::timeout(Duration::from_millis(50), reading.wake.notified());
         assert!(woken.await.is_err(), "a provider that reads is left alone");
+        // Reading again after a reading wakes no one.
+        accounts.signals.wake.notify_one();
+        tokio::select! {
+            _ = &mut run => unreachable!(),
+            _ = tokio::time::sleep(Duration::from_millis(200)) => {}
+        }
+        let woken = tokio::time::timeout(Duration::from_millis(50), failing.wake.notified());
+        assert!(woken.await.is_err(), "only a recovery wakes the others");
     }
 
     /// One Dure account whose directory holds `login`, if any, in the catalog
@@ -1449,6 +1472,7 @@ mod tests {
         const CACHE_FILE_NAME: &'static str = "renewing-usage-snapshots.json";
         const HOME_UNAVAILABLE: &'static str = "renewing_usage_home_unavailable";
         const CREDENTIAL_UNAVAILABLE: &'static str = "renewing_usage_credential_unavailable";
+        const UNREACHABLE: &'static [&'static str] = &["renewing_usage_unreachable"];
         const RENEWABLE: Option<&'static str> = Some(RENEWING_EXPIRED);
         type Reading = GatedReading;
         type Context = Renewals;
@@ -1471,6 +1495,9 @@ mod tests {
             _account: &'a UsageAccount,
             directory: &'a Path,
         ) -> Result<GatedReading, &'static str> {
+            if directory.join("offline").exists() {
+                return Err("renewing_usage_unreachable");
+            }
             if directory.join("signed-out").exists() {
                 return Err("renewing_usage_not_signed_in");
             }
@@ -1686,6 +1713,71 @@ mod tests {
             Some(Ok(()))
         );
         assert_eq!(renewals.count(), 3);
+    }
+
+    /// While the service cannot be reached, an expired login waits for its
+    /// renewal without using up the interval, since offline it could not
+    /// renew. Once a check reads again, the login is renewed.
+    #[tokio::test]
+    async fn an_expired_login_waits_for_its_renewal_while_the_service_is_unreachable() {
+        let root = tempfile::tempdir().unwrap();
+        let account = |id: &str| {
+            let directory = root.path().join(id);
+            std::fs::create_dir(&directory).unwrap();
+            UsageAccount {
+                credential_id: Some(id.into()),
+                directory: Some(directory),
+            }
+        };
+        let (a, b) = (account("acc-a"), account("acc-b"));
+        let accounts = ProviderAccounts::<RenewingUsage>::with_cache_path(
+            root.path().join("renewing-usage-snapshots.json"),
+        );
+        let catalog = [&a, &b].map(|account| {
+            let key = credential_key(account.credential_id.as_deref());
+            (key, account.clone())
+        });
+        accounts.sync(BTreeMap::from(catalog)).1.unwrap();
+        let renewals = Renewals::default();
+        let a_directory = a.directory.clone().unwrap();
+
+        std::fs::write(a_directory.join("offline"), "").unwrap();
+        assert_eq!(
+            accounts.check(&renewals, root.path(), &a).await,
+            Some(Err("renewing_usage_unreachable"))
+        );
+        // A's token expires while the network is still down.
+        std::fs::remove_file(a_directory.join("offline")).unwrap();
+        std::fs::write(a_directory.join("expired"), "").unwrap();
+        assert_eq!(
+            accounts.check(&renewals, root.path(), &a).await,
+            Some(Err(RENEWING_EXPIRED))
+        );
+        assert_eq!(renewals.count(), 0);
+        let renewal = |accounts: &ProviderAccounts<RenewingUsage>| {
+            accounts
+                .snapshots()
+                .into_iter()
+                .find(|snapshot| snapshot.credential_id.as_deref() == Some("acc-a"))
+                .unwrap()
+                .renewal
+        };
+        assert_eq!(renewal(&accounts), None);
+
+        // The network is back: B reads, then A is renewed and read.
+        assert_eq!(
+            accounts.check(&renewals, root.path(), &b).await,
+            Some(Ok(()))
+        );
+        assert_eq!(
+            accounts.check(&renewals, root.path(), &a).await,
+            Some(Ok(()))
+        );
+        assert_eq!(renewals.count(), 1);
+        assert_eq!(
+            renewal(&accounts).map(|renewal| renewal.outcome),
+            Some(LoginRenewalOutcome::Renewed)
+        );
     }
 
     /// A renewal outcome a newer app records reads as `Other`, and the rest
