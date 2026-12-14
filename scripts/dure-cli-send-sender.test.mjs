@@ -5,7 +5,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { runSendCommand } from "../cli/lib/send-command.mjs";
 import { sendTrackedMessage } from "../cli/lib/tracked-message.mjs";
 import { parseOpts } from "../cli/lib/cli-options.mjs";
-import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
+import { BACKEND_TRANSPORT_API_VERSION, BackendTransportError } from "../cli/lib/backend-transport.mjs";
+import { parseBackendProfiles } from "../cli/lib/backend-profiles.mjs";
 import { runOf, sendBackend } from "./fixtures/send-backend.mjs";
 
 const roots = [];
@@ -358,6 +359,59 @@ describe("dure send header from an Agent the app's list does not name", () => {
   ])("stays unregistered, and still sends, when %s", async (_case, environment, backend) => {
     const c = await command(["worker", "hello"], environment, headless(backend));
     expect(sentText(c)).toBe("[dure send · unregistered] hello");
+  });
+
+  it("asks the backend nothing about the sender where the app lists Agents, even when it lists not the sender", async () => {
+    const listed = { id: "agent-other", name: "other", project: "qa", sessionId: "session-other" };
+    const c = await command(["worker", "hello"], chatToolShell, headless({ registry: [listed] }));
+    expect(sentText(c)).toBe("[dure send · unregistered] hello");
+    expect(c.f.requests.filter((request) => request.body.selector === "agent-chat")).toEqual([]);
+  });
+
+  it("names the sender by the Session the app lists when it does not list the Agent ID the environment claims", async () => {
+    const listed = { id: "agent-term", name: "worker", displayName: "Review worker", project: "qa", sessionId: "session-term" };
+    const c = await command(["chatty", "hello"], { ...workerTerminal, DURE_AGENT_ID: "agent-elsewhere" },
+      headless({ registry: [listed] }));
+    expect(sentText(c)).toBe("[dure send · from Review worker] hello");
+  });
+
+  it("asks nothing about the sender of a provider command, which goes without a header", async () => {
+    const c = await command(["chatty", "/compact"], chatToolShell);
+    expect(sentText(c)).toBe("/compact");
+    expect(c.f.requests.filter((request) => request.body.selector === "agent-chat")).toEqual([]);
+  });
+
+  it("asks the local backend through its own transport, each read bounded to 2.5 s", async () => {
+    quiet();
+    const profile = parseBackendProfiles(JSON.stringify({ schemaVersion: 1, kind: "dure.backend_profiles", profiles: [{
+      id: "local", default: true, transport: { kind: "local", endpoint: { kind: "unix_socket", path: "/fixture/backend.sock" } },
+      auth: { kind: "peer" }, trust: { kind: "local_peer" },
+      expected: { backendId: "local-backend", generation: "generation-1",
+        protocol: { minimum: { major: 1, minor: 0 }, maximum: { major: 1, minor: 0 } }, capabilities: ["agent_spawn.list"] },
+      deadlineMs: 185_000,
+    }] })).profiles[0];
+    const reads = [];
+    const localExchange = async (_endpoint, bytes, { deadlineMs }) => {
+      const request = JSON.parse(Buffer.from(bytes).toString("utf8"));
+      reads.push([request.operation, deadlineMs]);
+      return { kind: "success", stdout: Buffer.from(`${JSON.stringify({ schemaVersion: 1,
+        apiVersion: BACKEND_TRANSPORT_API_VERSION, kind: "dure.backend.response", requestId: request.requestId,
+        backend: { id: "local-backend", generation: "generation-1", protocol: { major: 1, minor: 0 },
+          capabilities: profile.expected.capabilities, observedAtMs: Date.now() },
+        result: { schemaVersion: 1, nextCursor: null, runs: [runOf({ agentId: "agent-chat", name: "chatty" })] } })}\n`) };
+    };
+    const sendExactSession = vi.fn(async (sessionId) => ({ sessionId, workspaceId: "workspace-1", receipt: {} }));
+    const failures = [];
+    // No requestBackend, as the CLI entry runs it; the target is an exact Session no backend is asked about.
+    await runSendCommand(["session-plain", "hello"], {
+      parseOptions: parseOpts, loadRegistry: () => ({ agents: [] }), resolveAgent: (_registry, query) => query,
+      sendDelivery: async () => null, fail: (message) => failures.push(message), environment: chatToolShell,
+      sendExactSession, sendTracked: vi.fn(),
+      targetBackend: async (target) => (target === "agent-chat" ? { profile, transportOptions: { localExchange } } : null),
+    });
+    expect(failures).toEqual([]);
+    expect(sendExactSession.mock.calls[0][1]).toBe("[dure send · from chatty] hello");
+    expect(reads).toEqual([["agent_spawn.list", 2500]]);
   });
 
   it("asks the backend nothing about a sender outside an Agent", async () => {

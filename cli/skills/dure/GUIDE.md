@@ -1225,8 +1225,8 @@ the receipt says sent, steered or queued only once its backend confirms it.
 Every `dure send` starts terminal and chat input with a header the CLI builds
 from the Agent it runs for: `[dure send · from AGENT]` in an Agent's managed
 Session or a Chat agent's tool shell, `[dure send · unregistered]` otherwise.
-AGENT is the name the app's Agent list shows or, where no app lists the Agent,
-the name of the Run that started it. There is no way
+AGENT is the name the app's Agent list shows or, where no app lists Agents, the
+name of the Run that started the Agent, when its backend has one. There is no way
 to turn it off. `--from NAME` adds a self-chosen ` · label NAME` inside it, for
 example when a script or a bot on another machine sends on someone's behalf. A
 `--track` message carries the header as its title and keeps its body exact. A
