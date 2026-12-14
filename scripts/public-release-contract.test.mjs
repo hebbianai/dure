@@ -2,14 +2,18 @@ import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, expect, test } from "vitest";
+import { afterEach, describe, expect, test } from "vitest";
 import {
   assembleReleaseFiles,
   expectedVersionFiles,
   inspectReleaseFiles,
   missingReleaseAssets,
+  readVerifyReceipt,
   releaseAdmission,
+  releaseAssetNames,
+  releaseReceipt,
   releaseVersion,
+  verifiedReleaseAssets,
   verifyUpdaterSignature,
 } from "./lib/public-release-contract.mjs";
 import { RELEASE_CARGO_WORKSPACES } from "./lib/release-candidate.mjs";
@@ -319,6 +323,114 @@ test("returns only missing files, refusing duplicate, changed, incomplete or unk
   ]) {
     expect(() => missingReleaseAssets(expected, remote)).toThrow();
   }
+});
+
+describe("a publish reuses a verify receipt only for the same, unchanged draft", () => {
+  const tag = "v0.2.29";
+  const proof = {
+    runId: "239", sourceRef: "main", workflowSha: "a".repeat(40),
+    sourceSha: "a".repeat(40), tagSha: "b".repeat(40), verification: "full",
+  };
+  const assets = releaseAssetNames(tag).map((name, index) => ({
+    name, size: index + 1, digest: `sha256:${String(index).repeat(64)}`,
+  }));
+  const draft = {
+    id: 91, draft: true,
+    assets: assets.map((asset, index) => ({ id: index + 1, ...asset, state: "uploaded" })),
+  };
+  const recovery = { schemaVersion: 1, releaseId: 91, runId: "239", assets };
+  const toolingSha = "c".repeat(40);
+  const verified = (values = {}) => releaseReceipt({
+    command: "verify", tag, proof, release: draft, assets, runConclusion: "success", toolingSha, ...values,
+  });
+  const reuse = (receipt, values = {}) =>
+    verifiedReleaseAssets(receipt, { tag, proof, release: draft, linux: false, toolingSha, ...values });
+  const withAsset = (asset) => verified({ assets: [asset, ...assets.slice(1)] });
+
+  test("returns the verified assets while the draft still holds exactly them", () => {
+    expect(reuse(verified())).toEqual({ assets });
+    expect(reuse(verified({ recovery }), { recovery })).toEqual({ assets });
+    const verifyReceipt = { path: "/evidence/receipt.json", sha256: "d".repeat(64), receipt: verified() };
+    expect(releaseReceipt({
+      command: "publish", tag, proof, release: { ...draft, draft: false }, assets, toolingSha, verifyReceipt,
+    })).toMatchObject({ metadataUpdated: true, toolingSha, verifyReceipt });
+  });
+
+  test.each([
+    ["command", verified({ command: "publish" }), {}],
+    ["tag", { ...verified(), tag: "v0.2.30" }, {}],
+    ["proof", verified({ proof: { ...proof, runId: "240" } }), {}],
+    ["draft", verified({ release: { ...draft, id: 92 } }), {}],
+    ["draft", verified({ release: { ...draft, draft: false } }), {}],
+    ["draft recovery", verified(), { recovery }],
+    ["draft recovery", verified({ recovery }), {}],
+    ["assets", verified({ assets: assets.slice(1) }), {}],
+    ["assets", verified(), { linux: true }],
+    ["assets", withAsset({ ...assets[0], state: "uploaded" }), {}],
+    ["assets", withAsset({ ...assets[0], size: 0 }), {}],
+    ["assets", withAsset({ ...assets[0], size: "1" }), {}],
+    ["assets", withAsset({ ...assets[0], digest: "sha256:A".padEnd(71, "A") }), {}],
+    ["command", null, {}],
+    ["tooling", verified({ toolingSha: "e".repeat(40) }), {}],
+    ["tooling", verified({ toolingSha: null }), {}],
+    ["tooling (uncommitted changes)", verified({ toolingSha: null }), { toolingSha: null }],
+  ])("names another %s as the difference", (field, receipt, values) => {
+    expect(reuse(receipt, values)).toEqual({ mismatch: field });
+  });
+
+  test("names the asset of a draft that changed since the verify", () => {
+    const changed = (remote) => ({ release: { ...draft, assets: remote } });
+    const [first] = draft.assets;
+    for (const [remote, mismatch] of [
+      [[{ ...first, digest: "sha256:other" }, ...draft.assets.slice(1)], `release_asset_mismatch: ${first.name}`],
+      [draft.assets.slice(1), "release_assets_incomplete"],
+      [[...draft.assets, { ...first, id: 9, name: "extra" }], "release_asset_mismatch: extra"],
+    ]) {
+      expect(reuse(verified(), changed(remote))).toEqual({ mismatch });
+    }
+  });
+});
+
+describe("only a receipt.json that verify could have written is read", () => {
+  function written({ name = "receipt.json", folder = "dure-public-release-a1", mode = 0o600, folderMode = 0o700 } = {}) {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "receipt-root-"));
+    roots.push(root);
+    const directory = path.join(root, folder);
+    fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+    fs.chmodSync(directory, folderMode);
+    const file = path.join(directory, name);
+    fs.writeFileSync(file, '{"command":"verify"}', { mode });
+    fs.chmodSync(file, mode);
+    return { root, file };
+  }
+
+  test("reads the receipt with its real path and SHA-256", () => {
+    const { root, file } = written();
+    expect(readVerifyReceipt(file, root)).toEqual({
+      path: fs.realpathSync(file),
+      sha256: createHash("sha256").update('{"command":"verify"}').digest("hex"),
+      receipt: { command: "verify" },
+    });
+  });
+
+  test.each([
+    ["another file name", { name: "copy.json" }, "release_verify_receipt_location"],
+    ["a folder verify did not make", { folder: "elsewhere" }, "release_verify_receipt_location"],
+    ["a nested folder", { folder: "dure-public-release-a1/inner" }, "release_verify_receipt_location"],
+    ["a readable receipt", { mode: 0o644 }, "release_verify_receipt_unsafe"],
+    ["an open folder", { folderMode: 0o755 }, "release_verify_receipt_unsafe"],
+  ])("refuses %s", (_, options, code) => {
+    const { root, file } = written(options);
+    expect(() => readVerifyReceipt(file, root)).toThrow(code);
+  });
+
+  test("refuses a link in place of the receipt and a folder outside the temporary folder", () => {
+    const { root, file } = written({ name: "real.json" });
+    const link = path.join(path.dirname(file), "receipt.json");
+    fs.symlinkSync(file, link);
+    expect(() => readVerifyReceipt(link, root)).toThrow(/ELOOP|EMLINK/);
+    expect(() => readVerifyReceipt(written().file, written().root)).toThrow("release_verify_receipt_location");
+  });
 });
 
 test("assembles every signed Linux package and one deterministic manifest into the release", () => {

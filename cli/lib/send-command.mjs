@@ -49,7 +49,9 @@ projects share applies. A terminal Agent takes the text in the Session its backe
 in now. A Chat agent, also named by the Session its chat runtime runs in, takes it in its
 conversation through its backend, never in that runtime's terminal, and the receipt reports
 sent, steered or queued only when the backend confirms it; --no-enter and --window-label
-need the app. A repeated send with the same --idempotency-key is not delivered twice.
+need the app, and --track refuses a Chat agent found by Run name, Agent ID or operation
+ID, since its conversation has no inbox. A repeated send with the same --idempotency-key
+is not delivered twice.
 A lookup that Hmux cannot finish, or whose Host does not answer in time, is tried up to
 three times; if it still fails nothing is written and the same command can be retried.
 Use --workspace to disambiguate. Remote input requires a registered Agent.
@@ -296,9 +298,18 @@ function printDelivery(agent, input, opts) {
  * target whose Run chose inbox delivery when it started (send-delivery.mjs).
  * That choice never falls back to terminal input: what has no inbox form is
  * refused, and so is a send whose target's choice cannot be read. */
-async function deliveryRoute({ track, agent, text, terminalOnly, sendDelivery }) {
-  if (track) return { inbox: true };
+async function deliveryRoute({ track, replaces, agent, text, terminalOnly, sendDelivery }) {
   const name = typeof agent === "string" ? agent : agentDisplayName(agent);
+  // A Chat agent found by Run name, Agent ID or operation ID has no Session,
+  // so no inbox for a tracked message to open in.
+  const noInbox = Boolean(agent.chat && !agent.runtimeBinding);
+  const tracked = track ? "--track" : replaces ? "--replaces" : null;
+  if (tracked && noInbox) {
+    return { refusal: `${name} is a Chat agent: dure send reaches it through its conversation, which has no ` +
+      `inbox for ${tracked}. Send without ${tracked}; dure transcript ${agent.id} shows the conversation. ` +
+      "Nothing was sent." };
+  }
+  if (track) return { inbox: true };
   let delivery;
   try {
     delivery = await sendDelivery(agent);
@@ -306,10 +317,11 @@ async function deliveryRoute({ track, agent, text, terminalOnly, sendDelivery })
     // --track needs the same backend, so only a readable backend leaves it open.
     if (isSendBackendUnavailable(error)) return { refusal: error.message };
     return { refusal: `Could not read how ${name} takes dure send input: ${error.message}. Nothing was sent. ` +
-      "Retry, or send with --track." };
+      (noInbox ? "Retry." : "Retry, or send with --track.") };
   }
   if (delivery !== "inbox") return { inbox: false };
   const reason = `${name} takes dure send only through its durable inbox, as chosen when its Run started`;
+  if (noInbox) return { refusal: `${reason}, and it runs as a Chat agent now, which has no inbox. Nothing was sent.` };
   if (terminalOnly.length) return { refusal: inboxRefusal(reason, terminalOnly) };
   if (parseSlashCommandDraft(text)?.name) {
     return { refusal: `${reason}; a provider command such as /compact runs only as terminal input. Nothing was sent.` };
@@ -413,7 +425,9 @@ export async function runSendCommand(
     agentName: senders.length === 1 ? agentDisplayName(senders[0]) : undefined,
     label: sender,
   });
-  const route = await deliveryRoute({ track, agent, text, terminalOnly, sendDelivery });
+  const route = await deliveryRoute({
+    track, replaces: replaceKey !== undefined, agent, text, terminalOnly, sendDelivery,
+  });
   if (route.refusal) return fail(route.refusal);
   const { inbox } = route;
   if (replaceKey !== undefined && !inbox) {

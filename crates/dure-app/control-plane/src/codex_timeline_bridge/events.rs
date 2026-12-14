@@ -511,6 +511,26 @@ where
                                 )?);
                             }
                         }
+                        "contextCompaction" => {
+                            // Codex compacts by itself as a turn starts with
+                            // more context than its limit; Chat never asks it
+                            // to. The app-server keeps the summary to itself.
+                            let summary = AgentConversationSummaryV1 {
+                                markdown: String::new(),
+                                trigger: Some(AgentCompactionTriggerV1::Auto),
+                                command: None,
+                            };
+                            mutations.push(AgentTimelineMutationV1::Append {
+                                item: self.item(
+                                    item_id,
+                                    summary.into_body("provider.codex"),
+                                    turn_id,
+                                    client_message_id,
+                                    None,
+                                    observed_at_ms,
+                                )?,
+                            });
+                        }
                         "plan" => {
                             mutations.push(AgentTimelineMutationV1::Append {
                                 item: self.item(

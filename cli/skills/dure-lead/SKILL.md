@@ -296,6 +296,8 @@ the tracking issue still shows that item as in progress.
 - **Real failure, or a conflict with the default branch.** If the worker is
   alive, send it one message naming the check and what to do:
   `dure send SESSION_ID --workspace WORKSPACE_ID "CI: <job> fails on <test>; fix it, run it locally, rebase on <BASE> if needed, push."`
+  A chat worker has no Session (no `summary.sessionId`): send to its Agent ID
+  instead, `dure send AGENT_ID "…"`, without `--track`, which it refuses.
   Then `dure wait` again. `hmux_input_draft_pending` means a person is typing
   in that terminal or the worker shows them a question, approval or dialog: retry
   later without `--ignore-draft`. If the worker exited,
@@ -308,7 +310,8 @@ the tracking issue still shows that item as in progress.
   --json reviewDecision,reviews,comments`). Send the worker one message that
   points at the review: `dure send SESSION_ID --workspace WORKSPACE_ID "Review
   on PR <pr> asks for changes: address every comment, push, wait for CI, do not
-  merge."` Then `dure wait` again. Resume an exited worker as above first. Do
+  merge."` (a chat worker by its Agent ID, as above). Then `dure wait` again.
+  Resume an exited worker as above first. Do
   not decide a disagreement between the reviewer and the issue yourself: label
   the issue `needs:founder` and put the question in a comment.
 - **Worker crashed before a pull request** (`exited`, nothing pushed). Resume

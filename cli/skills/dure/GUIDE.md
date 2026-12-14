@@ -244,9 +244,12 @@ chat runtime. Each time a child finishes a turn and is idle, needs input or
 approval, stops on an error, exits or is stopped, the backend opens one inbox
 Message on the parent's Session and wakes it, as `dure send --track` does
 (`agent_spawn.child_result_delivery.v1`). Its title says what happened (`fix-12
-finished a turn`, `fix-12 needs approval`, `fix-12 exited`). A finished turn or
-exit lists any GitHub pull request links in the child's answer and quotes the
-answer's first paragraph (about 500 bytes). When there is more,
+finished a turn`, `fix-12 needs approval`, `fix-12 exited`). A chat child whose
+session ended is `fix-12's session ended`, and `exited` in `dure wait
+--children`, until `dure runs resume AGENT_ID --confirm-restart` starts it
+again; it reports as before after that. A finished
+turn or exit lists any GitHub pull request links in the child's answer and
+quotes the answer's first paragraph (about 500 bytes). When there is more,
 `dure runs response AGENT_ID` prints the whole answer
 (`agent_runtime.final_response.read.v1`): from the provider's history for a
 terminal child, from the conversation for a chat child, also after the child
@@ -666,7 +669,8 @@ kept. The branch always stays, and a wake restores a removed worktree at its pat
 
 A schedule occurrence starts on the provider's chat runtime when the provider
 has one on the backend's host, like a new agent under the app's Chat default;
-otherwise it is a terminal session, which needs the Dure app on that host. A
+otherwise it is a terminal session, which needs the Dure app on that host
+unless the provider is Claude. A
 chat-runtime occurrence has no terminal Session: `dure schedule runs` names the
 `dure runs show <operation-id>` command, and `dure transcript <agent-id>` reads
 it, and `dure schedule runs` shows whether its turn is working, idle, waiting on
