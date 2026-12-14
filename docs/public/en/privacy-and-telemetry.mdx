@@ -56,7 +56,7 @@ Phone alerts go through the official Dure push service, `https://push.dureai.dev
 { "hub_push_service_version": 1, "endpoint": "https://push.example.org/" }
 ```
 
-- The endpoint must use HTTPS, with no user name, password, query or fragment. Dure sends to `v2/register` and `v2/send` under it, and to `v1/register` and `v1/send` only when the service serves no `v2`, so an address with a path such as `https://push.example.org/dure` works too.
+- The endpoint must use HTTPS, with no user name, password, query or fragment. Dure sends to `v2/register` and `v2/send` under it for phones on Dure 0.1.9 or later, and to `v1/register` and `v1/send` for older phones and when the service serves no `v2`, so an address with a path such as `https://push.example.org/dure` works too.
 - A signed `v2` request names the service it is for, so your service must list its own base URL, as the file names it and ending in `/`, in its `DURE_PUSH_AUDIENCE`.
 - The file must be a plain file you own that no other account can change, at most 4 KB. A link counts as a file that can't be used.
 - Dure reads the file each time it registers a phone or sends an alert, so a change applies without a restart. Dure never writes the file.

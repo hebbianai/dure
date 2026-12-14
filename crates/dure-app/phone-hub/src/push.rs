@@ -25,7 +25,7 @@ use sign::{V2, sign_request};
 
 use super::devices::DeviceRegistry;
 use super::identity;
-use address::{Address, Api, Route};
+use address::{Address, Api, Resolved, Route};
 use dure_hub_protocol::push::{
     PushApproval, PushGrant, PushId, PushKind, PushReply, PushSubscription,
 };
@@ -397,24 +397,35 @@ impl PushService {
         grant: Option<&PushGrant>,
     ) -> Result<Posted, String> {
         let service = self.address.resolve()?;
+        self.post_to(service, certificate, route, subscription, event, grant)
+    }
+
+    /// As [`Self::post`], to `service`: a request that follows another one
+    /// goes to the same service, whatever the Dure home names meanwhile.
+    fn post_to(
+        &self,
+        service: Resolved,
+        certificate: &identity::HubCertificate,
+        route: Route,
+        subscription: &PushSubscription,
+        event: Option<&PushEvent>,
+        grant: Option<&PushGrant>,
+    ) -> Result<Posted, String> {
         let api = if grant.is_some() { Api::V2 } else { Api::V1 };
         let v2 = grant.map(|grant| V2 {
             audience: service.audience(),
             grant,
         });
         let request = sign_request(certificate, subscription, event, now_secs()?, v2)?;
-        Ok(Posted {
-            answer: self.http.post(&service.url(api, route), &request),
-            official: service.official(),
-        })
+        let answer = self.http.post(&service.url(api, route), &request);
+        Ok(Posted { answer, service })
     }
 }
 
-/// What one request to the service came to, and whether that service was
-/// the official one.
+/// What one request to the service came to, and the service it went to.
 struct Posted {
     answer: Result<Answer, Unreachable>,
-    official: bool,
+    service: Resolved,
 }
 
 fn now_secs() -> Result<u64, String> {
@@ -563,8 +574,9 @@ fn deliver_v1(
         return Ok(None);
     };
     // Another alert learned, while this one waited, that the service takes
-    // the phone no more.
-    if registered && !now.registered {
+    // the phone no more; or the phone spoke V2 meanwhile, and is never sent
+    // to over v1.
+    if (registered && !now.registered) || !now.asked_by_computer() {
         return Ok(Some(Delivery::not_taken()));
     }
     let answer = push

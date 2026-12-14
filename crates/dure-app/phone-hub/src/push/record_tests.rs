@@ -13,19 +13,44 @@ fn subscription(token: &str, preference: PushPreference) -> PushSubscription {
     }
 }
 
+/// The phone signs a new grant at each sync. One of the same key and no
+/// older epoch keeps alerts going while the service is asked; another key,
+/// or an older epoch, waits for the service's answer.
 #[test]
-fn what_was_registered_stays_registered_only_for_the_very_same_grant() {
+fn a_renewed_grant_keeps_the_registration_and_another_key_waits_for_it() {
     let key = TestPhoneKey::default();
     let wish = subscription("aa", PushPreference::All);
-    let grant = key.grant(HUB, &wish, 1, 100, 200);
+    let grant = key.grant(HUB, &wish, 2, 100, 200);
     let registered = PushApi::V2 {
         grant: Some(grant.clone()),
         registered: true,
     };
     assert_eq!(registered.handed(Some(grant.clone())), registered);
-    let renewed = key.grant(HUB, &wish, 1, 150, 250);
+    for (renewal, kept) in [
+        (key.grant(HUB, &wish, 2, 150, 250), true),
+        (key.grant(HUB, &wish, 3, 150, 250), true),
+        (key.grant(HUB, &wish, 1, 150, 250), false),
+        (
+            TestPhoneKey::default().grant(HUB, &wish, 2, 150, 250),
+            false,
+        ),
+    ] {
+        assert_eq!(
+            registered.handed(Some(renewal.clone())),
+            PushApi::V2 {
+                grant: Some(renewal),
+                registered: kept
+            }
+        );
+    }
+    // Nothing registered stays nothing registered.
+    let waiting = PushApi::V2 {
+        grant: Some(grant.clone()),
+        registered: false,
+    };
+    let renewed = key.grant(HUB, &wish, 2, 150, 250);
     assert_eq!(
-        registered.handed(Some(renewed.clone())),
+        waiting.handed(Some(renewed.clone())),
         PushApi::V2 {
             grant: Some(renewed),
             registered: false
@@ -140,8 +165,17 @@ fn the_record_reads_back_and_one_a_later_build_keeps_sends_nothing() {
         serde_json::to_value(PushApi::V1Fallback).unwrap(),
         serde_json::json!({ "api": "v1_fallback" })
     );
-    let later: PushApi = serde_json::from_value(serde_json::json!({ "api": "v3" })).unwrap();
-    assert_eq!(later, PushApi::Unknown);
+    // A record this build cannot read, as a later build may keep, is kept as
+    // it was: neither the device list nor the record is lost.
+    for raw in [
+        serde_json::json!({ "api": "v3", "token": "x" }),
+        serde_json::json!({ "api": "v2", "grant": { "key": "not a key" } }),
+        serde_json::json!("v2"),
+    ] {
+        let read: PushApi = serde_json::from_value(raw.clone()).unwrap();
+        assert_eq!(read, PushApi::Unknown(raw.clone()));
+        assert_eq!(serde_json::to_value(&read).unwrap(), raw);
+    }
 }
 
 /// A device list written with the record reads in a build from before it,

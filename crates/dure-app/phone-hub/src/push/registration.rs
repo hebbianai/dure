@@ -133,7 +133,7 @@ fn subscribe(
                 }
             }
         }
-        Some(PushApi::V2 { grant: None, .. } | PushApi::Unknown) => {
+        Some(PushApi::V2 { grant: None, .. } | PushApi::Unknown(_)) => {
             Err("This phone's alert grant for this computer was not taken. Open Dure on the phone again.".into())
         }
         None | Some(PushApi::V1Fallback) => {
@@ -274,7 +274,7 @@ fn register_v2(
             )
         }
         V2Said::Unanswered(reason) => refused(reason, "The push service did not take it now"),
-        V2Said::Outdated if posted.official => {
+        V2Said::Outdated if posted.service.official() => {
             note(false)?;
             refused(
                 PushRefusal::ServiceOutdated,
@@ -282,10 +282,17 @@ fn register_v2(
             )
         }
         V2Said::Outdated => {
-            match Registration::of(
-                push.post(certificate, Route::Register, subscription, None, None)?
-                    .answer,
-            ) {
+            // To the service that answered 404, whatever the Dure home
+            // names meanwhile.
+            let fallback = push.post_to(
+                posted.service,
+                certificate,
+                Route::Register,
+                subscription,
+                None,
+                None,
+            )?;
+            match Registration::of(fallback.answer) {
                 Registration::Taken => {
                     registry
                         .note_v1_fallback(device_id, subscription, grant)

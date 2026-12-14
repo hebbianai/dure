@@ -38,16 +38,20 @@ list keeps how each phone registers (`push_api` in `hub-devices.json`,
 - A phone that spoke V2 is sent alerts over `/v2/send` only, with its grant,
   while the service holds that exact grant registered and the grant has not
   ended. It is never sent anything over v1, which has no epoch to take a
-  forgotten computer back. Its `registered` (v1) stays false, so a host from
-  before V2 sends it nothing.
+  forgotten computer back. Its `registered` (v1) stays false, so a backend
+  from before V2 sends it nothing; an app-hosted hub from before V2 still
+  sends v1 to every phone that takes alerts, which only an allowlisted
+  computer gets through. A grant the phone renews at a sync, of the same key
+  and no older epoch, keeps the registration while the service is asked.
 - **The computer never registers a V2 phone on its own.** The re-ask below and
   the send-`403` re-ask skip it, whatever its last answer was. After a `403`
   or a lost binding its alerts pause until the phone opens Dure again, and its
   own sync then answers the service's challenge in the foreground, with no
   banner.
-- A `404` on `/v2` falls back to `/v1` only for a custom service, whose
-  operator lists the computer there (`V1Fallback`). From the official service
-  it is `service_outdated`.
+- A `404` on `/v2/register` falls back to `/v1/register` only for a custom
+  service, whose operator lists the computer there (`V1Fallback`). From the
+  official service it is `service_outdated`. A `/v2/send` never falls back:
+  its `404` ends the registration until the phone's next sync.
 - Grants move with the hub. A takeover moves `hub-devices.json`, written
   owner-only and atomically, with each phone's grant and `push_api`. Start
   over sets the whole `phone-hub/` folder aside, so grants issued to the old

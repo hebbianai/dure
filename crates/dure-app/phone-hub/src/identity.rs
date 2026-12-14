@@ -324,10 +324,11 @@ pub struct DeviceToken {
     /// opens nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub redemption: Option<String>,
-    /// Whether the push service took `push` from this computer. A
+    /// Whether the push service took `push` from this computer over v1. A
     /// subscription is the phone's wish and is kept without it. A build from
     /// before it drops it when it rewrites the list: the service is asked
-    /// again.
+    /// again. Always false for a phone that spoke V2 (`push_api`): whether
+    /// alerts reach a phone is [`DeviceToken::alert_route`]'s to say.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub registered: bool,
     /// How the phone registers its alerts here, once it spoke V2 (#660 S3).
@@ -350,7 +351,7 @@ impl DeviceToken {
                 grant: Some(grant),
                 registered: true,
             }) => Some((push, AlertRoute::V2(grant))),
-            Some(PushApi::V2 { .. } | PushApi::Unknown) => None,
+            Some(PushApi::V2 { .. } | PushApi::Unknown(_)) => None,
         }
     }
 

@@ -4,7 +4,9 @@
 //! only, with the grant it handed over: v1 has no epoch, so a phone that
 //! later forgot this computer could not take a v1 registration back. The
 //! device's own `registered` keeps its v1 meaning (#1605) and stays false for
-//! such a phone, so a host from before V2 sends it nothing.
+//! such a phone, so a backend from before V2 sends it nothing. An app-hosted
+//! hub from before V2 sends v1 to every phone that takes alerts, which only
+//! a computer on the service's v1 allowlist gets through.
 //!
 //! The record decides, not the last answer a host remembers: a host that
 //! starts again reads the same file, and never registers a V2 phone on its
@@ -12,30 +14,66 @@
 //! service's challenge without a banner).
 
 use dure_hub_protocol::push::{PushGrant, PushGrantClaims, PushGrantClaimsRead, PushSubscription};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 /// How a phone registers its alerts with this computer, once it spoke V2.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "api", rename_all = "snake_case")]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PushApi {
     /// Alerts go over `/v2` with `grant`, once the service registered it.
     V2 {
         /// The grant as the phone handed it over. None when it was refused
         /// or alerts are off.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         grant: Option<PushGrant>,
-        /// Whether the service answered `registered` for exactly `grant`.
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        /// Whether the service registered this grant, or one of the same key
+        /// and no older epoch it renews.
         registered: bool,
     },
     /// A V2 phone the computer registered over `/v1`, with a custom service
     /// that serves no `/v2`. The device's `registered` says whether it took
     /// it.
     V1Fallback,
-    /// A record a later build keeps and this one does not know: nothing is
-    /// sent, and nothing is asked.
-    #[serde(other)]
-    Unknown,
+    /// A record this build cannot read, as a later build may keep: nothing
+    /// is sent, nothing is asked, and it is written back as it was.
+    Unknown(serde_json::Value),
+}
+
+/// The records this build reads and writes.
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "api", rename_all = "snake_case")]
+enum Known {
+    V2 {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        grant: Option<PushGrant>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        registered: bool,
+    },
+    V1Fallback,
+}
+
+impl Serialize for PushApi {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::V2 { grant, registered } => Known::V2 {
+                grant: grant.clone(),
+                registered: *registered,
+            }
+            .serialize(serializer),
+            Self::V1Fallback => Known::V1Fallback.serialize(serializer),
+            Self::Unknown(raw) => raw.serialize(serializer),
+        }
+    }
+}
+
+/// One record that cannot be read never takes the device list with it.
+impl<'de> Deserialize<'de> for PushApi {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = serde_json::Value::deserialize(deserializer)?;
+        Ok(match serde_json::from_value::<Known>(raw.clone()) {
+            Ok(Known::V2 { grant, registered }) => Self::V2 { grant, registered },
+            Ok(Known::V1Fallback) => Self::V1Fallback,
+            Err(_) => Self::Unknown(raw),
+        })
+    }
 }
 
 /// How an alert reaches a phone now.
@@ -46,13 +84,17 @@ pub enum AlertRoute<'a> {
 }
 
 impl PushApi {
-    /// The record once the phone hands over `grant` for a subscription: what
-    /// the service registered stays registered only for the very same grant.
+    /// The record once the phone hands over `grant` for a subscription.
+    ///
+    /// The phone signs a new grant at every sync. One of the same key and no
+    /// older epoch renews what the service registered, and alerts go on with
+    /// it while the service is asked: the service sends for the bound key at
+    /// that epoch, so a register it does not answer now stops nothing.
     #[must_use]
     pub fn handed(&self, grant: Option<PushGrant>) -> Self {
         let registered = matches!(
             (self, &grant),
-            (Self::V2 { grant: Some(held), registered: true }, Some(new)) if held == new
+            (Self::V2 { grant: Some(held), registered: true }, Some(new)) if renews(held, new)
         );
         Self::V2 { grant, registered }
     }
@@ -72,6 +114,20 @@ impl PushApi {
             other => other.clone(),
         }
     }
+}
+
+/// Whether `new` renews `held`: the same grant, or one of the same key whose
+/// epoch is no lower. A later claims version is read as no renewal.
+fn renews(held: &PushGrant, new: &PushGrant) -> bool {
+    if held == new {
+        return true;
+    }
+    let epoch = |grant: &PushGrant| match grant.read_claims() {
+        Ok(PushGrantClaimsRead::Known(claims)) => Some(claims.epoch),
+        _ => None,
+    };
+    held.key() == new.key()
+        && matches!((epoch(held), epoch(new)), (Some(old), Some(now)) if now >= old)
 }
 
 /// Whether a grant a phone hands over may be kept: it names this computer

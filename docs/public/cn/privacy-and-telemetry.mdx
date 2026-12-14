@@ -56,7 +56,7 @@ iPhone 和 Android 版 Dure 应用不发送使用数据。它没有分析工具�
 { "hub_push_service_version": 1, "endpoint": "https://push.example.org/" }
 ```
 
-- 端点必须使用 HTTPS，且不能包含用户名、密码、查询参数或片段。Dure 会发送到它下面的 `v2/register` 和 `v2/send`，仅当服务不提供 `v2` 时才发送到 `v1/register` 和 `v1/send`，所以像 `https://push.example.org/dure` 这样带路径的地址也可以。
+- 端点必须使用 HTTPS，且不能包含用户名、密码、查询参数或片段。对于 Dure 0.1.9 及更高版本的手机，Dure 会发送到它下面的 `v2/register` 和 `v2/send`；对于更旧的手机，或服务不提供 `v2` 时，则发送到 `v1/register` 和 `v1/send`，所以像 `https://push.example.org/dure` 这样带路径的地址也可以。
 - 签名的 `v2` 请求会写明它所面向的服务，因此你的服务必须在 `DURE_PUSH_AUDIENCE` 中列出它自己的基础 URL（与文件中写的一致，并以 `/` 结尾）。
 - 该文件必须是你拥有、其他账户无法修改的普通文件，且不超过 4 KB。链接会被视为无法使用的文件。
 - Dure 每次注册手机或发送提醒时都会重新读取该文件，因此修改无需重启即可生效。Dure 从不写入该文件。
