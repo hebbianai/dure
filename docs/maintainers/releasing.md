@@ -512,7 +512,9 @@ How the packages are made:
    backend, the Claude process relay and Hmux), and
    `linux-release-packages.mjs finish` adds it to both packages at
    `usr/lib/Dure/resources/dure-cli`; the smoke requires the app to install
-   that CLI and start its backend. Ubuntu 22.04 sets the glibc 2.35 floor.
+   that CLI and start its backend, run a command and `dure ls` in a terminal
+   pane, and start a managed agent there with the repository's QA fake
+   provider as `claude`. Ubuntu 22.04 sets the glibc 2.35 floor.
    None of these jobs receive credentials.
 2. `linux-sign` runs in the `macos-release` environment. On the self-hosted
    group it runs on the `dure-release` signing host, like `build`, so the

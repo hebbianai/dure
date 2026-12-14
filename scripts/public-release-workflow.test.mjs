@@ -814,11 +814,12 @@ test("Linux packages build on hosted runners that receive no credentials", () =>
     { arch: "x86_64", runner: "ubuntu-22.04" },
     { arch: "aarch64", runner: "ubuntu-22.04-arm" },
   ]);
-  // Each package starts under a virtual display; checks also run a terminal
-  // command, while a release only requires the window.
+  // Each package starts under a virtual display, runs a terminal command and
+  // starts a managed agent, in a release as in a check.
   const smoke = linuxWorkflow.jobs.package.steps.find((step) => step.name === "Start the AppImage under a virtual display");
   expect(smoke.run).toContain("dbus-run-session -- sh scripts/qa/linux-package-smoke.sh");
-  expect(smoke.env.DURE_LINUX_SMOKE_TERMINAL).toBe("${{ inputs.artifact-prefix == '' && '1' || '0' }}");
+  expect(smoke.env).toMatchObject({ DURE_LINUX_SMOKE_TERMINAL: 1, DURE_LINUX_SMOKE_AGENT: 1 });
+  expect(smoke.run).toContain("sudo install -m 755 scripts/qa/fake-provider/claude /usr/local/bin/claude");
   // Every package job builds the commit the supply recorded, not a moving ref.
   const checkout = linuxWorkflow.jobs.package.steps.find((step) => step.uses?.startsWith("actions/checkout@"));
   expect(checkout.with.ref).toBe("${{ needs.supply.outputs.sha }}");
