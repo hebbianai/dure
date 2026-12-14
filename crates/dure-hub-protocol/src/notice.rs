@@ -5,10 +5,22 @@
 //! The CLI checks a copy so a mistake is reported at once; it and these rules
 //! pass one table, `testdata/notice-text-v1.json`.
 
+use crate::frame::{self, FrameError};
 use serde::{Deserialize, Serialize};
+use std::io::Read;
 
 /// The longest notice, in Unicode code points.
 pub const MAX_NOTICE_CODE_POINTS: usize = 280;
+
+/// The longest name a notice's server is shown by, in Unicode code points.
+pub const MAX_SERVER_CODE_POINTS: usize = 64;
+
+/// The version of [`HubNoticeAnswer`] this build speaks.
+pub const HUB_NOTICE_VERSION: u16 = 1;
+
+/// The largest [`HubNoticeAnswer`] frame: a notice of 280 code points and a
+/// server's name fit with room to spare.
+pub const MAX_NOTICE_ANSWER_BYTES: usize = 2 * 1024;
 
 /// Why a notice's text was refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -72,6 +84,105 @@ pub fn check_notice_text(text: &str) -> Result<(), NoticeTextRefusal> {
     Ok(())
 }
 
+/// The rules for the name a relayed notice's server is shown by: the
+/// notice's rules, on one line of at most [`MAX_SERVER_CODE_POINTS`].
+pub fn check_server_name(name: &str) -> Result<(), NoticeTextRefusal> {
+    if name.contains('\n') {
+        return Err(NoticeTextRefusal::ControlCharacter);
+    }
+    if name.chars().count() > MAX_SERVER_CODE_POINTS {
+        return Err(NoticeTextRefusal::TooLong);
+    }
+    check_notice_text(name)
+}
+
+/// What a computer answers a phone's `NoticeV1`.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HubNoticeAnswer {
+    pub hub_notice_version: u16,
+    #[serde(flatten)]
+    pub status: NoticeStatus,
+}
+
+/// The notice, or that it is gone. One answer for every miss: expired,
+/// unknown, or from before the computer last started.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum NoticeStatus {
+    Found {
+        text: String,
+        /// The server a relayed notice came from, by the name the person's
+        /// app gives it. The phone shows it only as "via …".
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        server: Option<String>,
+    },
+    Gone,
+}
+
+/// Its `Debug` names the status only: a notice's text stays out of logs.
+impl std::fmt::Debug for HubNoticeAnswer {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let status = match self.status {
+            NoticeStatus::Found { .. } => "found",
+            NoticeStatus::Gone => "gone",
+        };
+        formatter
+            .debug_struct("HubNoticeAnswer")
+            .field("status", &status)
+            .finish()
+    }
+}
+
+impl HubNoticeAnswer {
+    #[must_use]
+    pub fn found(text: String, server: Option<String>) -> Self {
+        Self {
+            hub_notice_version: HUB_NOTICE_VERSION,
+            status: NoticeStatus::Found { text, server },
+        }
+    }
+
+    #[must_use]
+    pub fn gone() -> Self {
+        Self {
+            hub_notice_version: HUB_NOTICE_VERSION,
+            status: NoticeStatus::Gone,
+        }
+    }
+}
+
+/// Hub side: the answer as one frame.
+///
+/// # Errors
+/// When the answer exceeds [`MAX_NOTICE_ANSWER_BYTES`].
+pub fn encode(answer: &HubNoticeAnswer) -> Result<Vec<u8>, FrameError> {
+    frame::encode(answer, MAX_NOTICE_ANSWER_BYTES)
+}
+
+/// Phone side: read the answer. Another version, or a text the rules refuse,
+/// is no answer.
+///
+/// # Errors
+/// When the frame is broken, the version differs or the document breaks the
+/// rules.
+pub fn read<R: Read>(reader: &mut R) -> Result<HubNoticeAnswer, FrameError> {
+    let payload = frame::read_bytes(reader, MAX_NOTICE_ANSWER_BYTES)?;
+    let answer: HubNoticeAnswer = serde_json::from_slice(&payload)
+        .map_err(|_| FrameError::Malformed("Could not read the notice"))?;
+    if answer.hub_notice_version != HUB_NOTICE_VERSION {
+        return Err(FrameError::Malformed("Another notice version"));
+    }
+    if let NoticeStatus::Found { text, server } = &answer.status
+        && (check_notice_text(text).is_err()
+            || server
+                .as_deref()
+                .is_some_and(|name| check_server_name(name).is_err()))
+    {
+        return Err(FrameError::Malformed("The notice breaks its rules"));
+    }
+    Ok(answer)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -132,5 +243,54 @@ mod tests {
             serde_json::to_value(NoticeTextRefusal::FormatCharacter).unwrap(),
             serde_json::json!("format_character")
         );
+    }
+
+    #[test]
+    fn a_server_is_named_on_one_line_by_the_notice_rules() {
+        assert_eq!(check_server_name("build box"), Ok(()));
+        assert_eq!(check_server_name(&"서".repeat(64)), Ok(()));
+        assert_eq!(
+            check_server_name(&"서".repeat(65)),
+            Err(NoticeTextRefusal::TooLong)
+        );
+        assert_eq!(
+            check_server_name("build\nbox"),
+            Err(NoticeTextRefusal::ControlCharacter)
+        );
+        assert_eq!(
+            check_server_name("box\u{202E}moc"),
+            Err(NoticeTextRefusal::FormatCharacter)
+        );
+        assert_eq!(check_server_name(" "), Err(NoticeTextRefusal::Empty));
+    }
+
+    #[test]
+    fn a_notice_answer_round_trips_and_one_that_breaks_the_rules_is_refused() {
+        let canary = "canary-7c4d";
+        for answer in [
+            HubNoticeAnswer::found(canary.into(), Some("build box".into())),
+            HubNoticeAnswer::found(canary.into(), None),
+            HubNoticeAnswer::gone(),
+        ] {
+            let bytes = encode(&answer).unwrap();
+            assert_eq!(read(&mut bytes.as_slice()).unwrap(), answer);
+            assert!(!format!("{answer:?}").contains(canary));
+        }
+        let longest = HubNoticeAnswer::found("한".repeat(280), Some("서".repeat(64)));
+        assert!(encode(&longest).is_ok());
+        for broken in [
+            HubNoticeAnswer::found("a\u{200B}b".into(), None),
+            HubNoticeAnswer::found("ok".into(), Some("two\nlines".into())),
+        ] {
+            let bytes = encode(&broken).unwrap();
+            assert!(read(&mut bytes.as_slice()).is_err());
+        }
+        let other_version = br#"{"hub_notice_version":2,"status":"gone"}"#;
+        let framed = frame::encode(
+            &serde_json::from_slice::<serde_json::Value>(other_version).unwrap(),
+            MAX_NOTICE_ANSWER_BYTES,
+        )
+        .unwrap();
+        assert!(read(&mut framed.as_slice()).is_err());
     }
 }

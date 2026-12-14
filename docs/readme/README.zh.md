@@ -128,7 +128,7 @@ pnpm install --frozen-lockfile
 pnpm app:dev
 ```
 
-这些命令会准备开发用运行时和 CLI，并启动应用。首次原生构建可能需要一些时间。本地 `.app` 安装、工具配置以及 Windows/Linux/iOS/Android 的步骤见[开发环境安装指南](../../CONTRIBUTING.md#development-installation)。
+这些命令会准备开发用运行时和 CLI，并启动应用。首次原生构建可能需要一些时间。想了解在你的操作系统上能构建和测试哪些部分，请先阅读[贡献指南](../../CONTRIBUTING.md#start-here)。本地 `.app` 安装、工具配置以及 Windows/Linux/iOS/Android 的步骤见[开发环境安装指南](../../CONTRIBUTING.md#development-installation)。
 
 ## 开源范围
 

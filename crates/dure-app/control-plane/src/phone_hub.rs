@@ -59,6 +59,7 @@ mod chats;
 mod home;
 mod kept_layout;
 mod local_box;
+pub(crate) mod notices;
 mod registrations;
 mod screen;
 mod team_ops;
@@ -142,8 +143,11 @@ pub(crate) const TEAM_LINK: &str = "team_link.v1";
 pub(crate) const TEAM_HOST: &str = "team_host.v1";
 
 /// What `phone_hub.status` lists now.
-fn features(switch: TeamSwitch) -> Vec<&'static str> {
+fn features(switch: TeamSwitch, notices_on: bool) -> Vec<&'static str> {
     let mut features = FEATURES.to_vec();
+    if notices_on {
+        features.push(notices::FEATURE);
+    }
     if switch.offered.is_some() {
         features.push(TEAM_LINK_CHOICE);
     }
@@ -243,6 +247,8 @@ pub(crate) struct PhoneHubService {
     /// Set as the backend ends: hosting stops, and does not begin again
     /// ([`PhoneHubService::host_while`]).
     closing: tokio::sync::watch::Sender<bool>,
+    /// The notices this backend takes, also with no hub hosted here.
+    pub(crate) notices: notices::Notices,
 }
 
 /// What the hub's own watch raises alerts through, while this backend hosts
@@ -297,6 +303,8 @@ struct Hosting {
     registrations: Arc<Registrations>,
     /// Whether this backend was given a push service it can use.
     push_configured: bool,
+    /// Whether this backend takes notices (`notices.rs`).
+    notices_on: bool,
     screen: ScreenHost,
     /// The one-time codes drawn while this backend hosts.
     codes: Arc<PairingCodes>,
@@ -391,6 +399,7 @@ impl PhoneHubService {
             nudges: Nudges::default(),
             stopped_unsaved: tokio::sync::Notify::new(),
             closing: tokio::sync::watch::Sender::new(false),
+            notices: notices::Notices::new(dure_home, notices::offered()),
         }
     }
 
@@ -598,6 +607,8 @@ impl PhoneHubService {
                 // It may have broken while its hub was on.
                 hosting.stop_link().await;
                 let begun = self.home.start_over(&hosting.lock, &request.owner_channel);
+                // The notices were read under the identity that is gone.
+                self.notices.store.clear();
                 hosting.read(&self.home);
                 // Also when it failed: the old home, and the sidebar kept in
                 // it, may have gone aside before the new one could be made.
@@ -882,6 +893,7 @@ impl PhoneHubService {
             approvals,
             registrations: Arc::default(),
             push_configured: self.push.configured(),
+            notices_on: self.notices.on(),
             codes: Arc::default(),
             backend,
         };
@@ -1004,6 +1016,12 @@ impl PhoneHubService {
         .redeeming(Arc::clone(&hosting.codes))
         .registering_push_with(Arc::clone(&self.push))
         .saving_attachments_in(self.attachments.clone());
+        // Dark until `notices.v1`: a phone's question reads as unknown.
+        let services = if self.notices.on() {
+            services.keeping_notices(Arc::clone(&self.notices.store))
+        } else {
+            services
+        };
         match user_home() {
             Some(home) => services.browsing_folders_in(home),
             None => services,
@@ -1092,7 +1110,7 @@ fn status(hosting: &Hosting) -> Value {
     };
     json!({
         "schemaVersion": 1,
-        "features": features(hosting.switch),
+        "features": features(hosting.switch, hosting.notices_on),
         "home": home,
         "detail": detail,
         "fingerprint": identity.map(|identity| identity.certificate.fingerprint()),
