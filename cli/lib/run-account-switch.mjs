@@ -87,24 +87,47 @@ export async function collectRunAccountSwitch({
   } };
   if (!confirmRestart) return prepared;
   if (whenIdle && callerIsSource(observation, whenIdle.environment)) {
-    return { ...prepared, ok: false, state: "refused", execution: "refused", error: {
-      code: "account_switch_waits_for_itself", message: `This command runs inside ${run.agentId}, which cannot ` +
-        "become idle while the command waits for it. Nothing was stopped or switched. Run it from another terminal." } };
+    return failure("account_switch_waits_for_itself", `This command runs inside ${run.agentId}, which cannot ` +
+      "become idle while the command waits for it. Nothing was stopped or switched. Run the same command from another terminal.");
   }
-  const attempt = () => collectAgentRuntimeCommand({
+  // The conversation the switch keeps. A running source goes on while the
+  // command waits: its Host may follow a successor conversation (Claude's
+  // /clear), which a refused try records on its binding, and something else
+  // may change its runtime. So each later try reads the runtime first, and
+  // sends only to the selection it observed.
+  let conversation = source?.providerConversationRef;
+  const send = () => collectAgentRuntimeCommand({
     args: ["switch", run.agentId, target], account, credentialGeneration,
     expectedRevision: sourceRevision, requestId,
     resolveBackend: async () => backend, requestBackend,
   });
-  const { report, waited } = whenIdle ? await retryWhileSourceBusy(attempt, { ...whenIdle,
-    onBusy: (error) => whenIdle.onWaiting?.({ schemaVersion: 1, kind: "dure.runs.switch_account.waiting",
+  // A try that sent nothing ends the wait as refused.
+  const unsent = (error) => ({ ok: false, unsent: true, error });
+  const sendAgain = async () => {
+    const current = await collectAgentRuntimeCommand({ args: ["get", run.agentId],
+      resolveBackend: async () => backend, requestBackend });
+    if (!current.ok) return unsent(current.error);
+    const now = current.result.state === "stable" ? current.result.receipt : undefined;
+    if (now?.selectionRevision !== sourceRevision || typeof now.providerConversationRef !== "string" ||
+        !now.providerConversationRef.trim()) {
+      return unsent({ code: "account_switch_source_changed", message: "This Agent's runtime changed while the " +
+        "command waited (another switch, a resume or automatic recovery), so it sent nothing more." });
+    }
+    conversation = now.providerConversationRef;
+    return send();
+  };
+  const tried = whenIdle ? await retryWhileSourceBusy((tries) => tries > 1 && !closed ? sendAgain() : send(), {
+    ...whenIdle, onBusy: (error) => whenIdle.onWaiting?.({ schemaVersion: 1, kind: "dure.runs.switch_account.waiting",
       agentId: run.agentId, account, ...(accountLabel ? { accountLabel } : {}),
       error: withSourceBusyGuidance(error, run.providerId, mode, "wait") }),
-  }) : { report: await attempt() };
+  }) : { report: await send() };
+  const { waited } = tried;
+  const report = tried.report ?? unsent({ code: "account_switch_interrupted",
+    message: "Interrupted before the switch was sent. Nothing was stopped or switched." });
   const applied = waited ? { ...prepared, waited } : prepared;
   // Busy is refused before admission: nothing changed, and the same retry
   // command remains valid once the session is idle.
-  if (isSourceBusyRefusal(report.error)) {
+  if (report.unsent || isSourceBusyRefusal(report.error)) {
     return { ...applied, ok: false, state: "refused", execution: "refused",
       error: withSourceBusyGuidance(report.error, run.providerId, mode) };
   }
@@ -122,7 +145,7 @@ export async function collectRunAccountSwitch({
   // conversation; the CLI cannot observe it before the restart.
   if (receipt.providerId !== run.providerId || (closed
     ? receipt.selectionRevision <= sourceRevision
-    : receipt.providerConversationRef !== source.providerConversationRef)) {
+    : receipt.providerConversationRef !== conversation)) {
     return { ...applied, ok: false, state: "unconfirmed", execution: "unconfirmed",
       error: { code: "account_switch_receipt_mismatch", message: "Inspect the retained status command; the requested conversation was not confirmed." } };
   }
@@ -210,7 +233,7 @@ const switchCommandLine = (reference, account, ...options) =>
 /** How a --when-idle wait ended, by `report.waited.outcome`; an Apply the
  * backend admitted at once waited for nothing. */
 const WAITED = {
-  answered: ({ waitedMs, tries }) => tries > 1 ? [`Waited ${formatDuration(waitedMs)} for the session to be idle.`] : [],
+  answered: ({ waitedMs, tries }) => tries > 1 ? [`Waited ${formatDuration(waitedMs)} while the session was busy.`] : [],
   timed_out: ({ waitedMs }) => [`Waited ${formatDuration(waitedMs)}, and the session was still not idle.`],
   interrupted: ({ waitedMs }) => [`Stopped waiting after ${formatDuration(waitedMs)}.`],
 };

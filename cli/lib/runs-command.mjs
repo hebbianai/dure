@@ -145,10 +145,11 @@ For Claude it also lists the background work still running in the session.
 admits it or answers otherwise, for up to --timeout SECONDS (default 86400).
 Nothing changes while it waits. The backend decides when the session is idle, as
 for any switch, so it waits only for work the session reports. Stderr names what
-it waits on, and again whenever that changes (JSON lines with --json). Ctrl-C
-stops waiting (exit 130) and running out of time exits 124; neither stops or
-switches anything. It is refused inside the Agent it would switch, which cannot
-become idle while the command waits.
+it waits on, and again when the reason or the amount of work it names changes
+(JSON lines with --json). Each later try first reads the runtime and stops, sending
+nothing, if another change replaced it. Ctrl-C stops waiting (exit 130) and running
+out of time exits 124; neither stops or switches anything. It is refused inside
+the Agent it would switch, which cannot become idle while the command waits.
 After response loss, retry only with the exact runtime switch command it returns.
 Automatic account recovery is separate: see dure recovery --help; it is opt-in.
 

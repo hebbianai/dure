@@ -88,26 +88,34 @@ const pauseUnlessAborted = (ms, signal) => sleep(ms, undefined, { signal }).catc
   if (error?.name !== "AbortError") throw error;
 });
 
+/** What a waiting command reports again when it changes: the reason, and how
+ * much work the refusal names. */
+const busyKey = (error) => JSON.stringify([error.reasonCode ?? null, error.backgroundWork?.counts ?? null,
+  error.backgroundWork?.scheduled?.length ?? 0]);
+
 /** Send one exact idle-only request again while its source is busy. A busy
- * refusal changed nothing and the backend marks it retry_same, so `attempt`
- * repeats the same request (its idempotency key and expected revision) until
- * the backend gives any other answer, `timeoutMs` runs out or `signal`
- * aborts. The backend's admission stays the only judge of idle: nothing here
- * reads the session or keeps state. `onBusy` hears the first refusal and each
- * one whose reason differs from the one before. Resolves to the last report
- * and how the wait ended: `answered`, `timed_out` or `interrupted`. */
+ * refusal changed nothing and the backend marks it retry_same, so
+ * `attempt(try)` (try counts from 1) repeats the same request (its idempotency
+ * key and expected revision) until the backend gives any other answer,
+ * `timeoutMs` runs out or `signal` aborts. It sends nothing once `signal` has
+ * aborted, so the report is absent when that happened before the first try.
+ * The backend's admission stays the only judge of idle: nothing here reads the
+ * session or keeps state. `onBusy` hears the first refusal and each one whose
+ * reason or amount of named work differs from the one before. Resolves to the
+ * last report and how the wait ended: `answered`, `timed_out` or `interrupted`. */
 export async function retryWhileSourceBusy(attempt, {
   timeoutMs, signal, onBusy = () => {}, now = Date.now,
   pause = (ms) => pauseUnlessAborted(ms, signal),
 }) {
   const startedAt = now();
   const waited = (outcome, tries) => ({ outcome, waitedMs: Math.max(0, now() - startedAt), tries });
-  let report = await attempt();
+  if (signal?.aborted) return { waited: waited("interrupted", 0) };
   let tries = 1;
-  let reason = null;
+  let report = await attempt(tries);
+  let reported = null;
   while (isSourceBusyRefusal(report.error)) {
-    if ((report.error.reasonCode ?? "") !== reason) {
-      reason = report.error.reasonCode ?? "";
+    if (busyKey(report.error) !== reported) {
+      reported = busyKey(report.error);
       onBusy(report.error);
     }
     const remainingMs = timeoutMs - (now() - startedAt);
@@ -116,8 +124,8 @@ export async function retryWhileSourceBusy(attempt, {
     }
     await pause(Math.min(BUSY_RETRY_PAUSES_MS[Math.min(tries, BUSY_RETRY_PAUSES_MS.length) - 1], remainingMs));
     if (signal?.aborted) continue;
-    report = await attempt();
     tries += 1;
+    report = await attempt(tries);
   }
   return { report, waited: waited("answered", tries) };
 }
