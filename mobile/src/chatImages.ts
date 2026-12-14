@@ -123,6 +123,9 @@ const refusal = (record: readonly ConversationImageAnswer[]) =>
 export function askByRecord(read: AskRecordImages, { keptMs = 10_000 } = {}): AskImage {
   const reads = new Map<string, Promise<readonly ConversationImageAnswer[]>>();
   return (conversationId, image) => {
+    // Its record's images are the inline ones: a picture attached as a file
+    // is not among them, and keeps its place as its chip.
+    if (image.attached) return Promise.resolve(NOT_THERE);
     const key = JSON.stringify([conversationId, image.record]);
     let answers = reads.get(key);
     if (!answers) {

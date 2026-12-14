@@ -181,6 +181,13 @@ describe("askByRecord", () => {
   const UNAVAILABLE: ConversationImageAnswer = { outcome: "unavailable" };
   const REFUSED: ConversationImageAnswer = { outcome: "refused", code: "probe_timeout" };
 
+  it("answers a picture attached as a file unavailable, never with an inline image at its place", async () => {
+    const read = vi.fn(async () => [PNG]);
+    const ask = askByRecord(read);
+    expect(await ask("c", { record: 4_096, index: 0, attached: true })).toEqual(UNAVAILABLE);
+    expect(read).not.toHaveBeenCalled();
+  });
+
   it("reads a message's record once for all of its thumbnails", async () => {
     const read = vi.fn(async () => [PNG, UNAVAILABLE]);
     const ask = askByRecord(read);

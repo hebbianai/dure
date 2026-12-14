@@ -17,8 +17,8 @@ export function messagePictures(
 	files: HeldFiles,
 ): HTMLElement | undefined {
 	const asked = [...files.asked, ...inline];
-	if (asked.length === 0) return pictureStrip(files.pictures);
-	return images.render(conversationId, asked, localPictures(files.pictures));
+	if (asked.length === 0) return pictureStrip(files.pictures, files.labels);
+	return images.render(conversationId, asked, localPictures(files.pictures, files.labels));
 }
 
 /**

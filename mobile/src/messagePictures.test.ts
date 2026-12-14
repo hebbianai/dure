@@ -40,6 +40,7 @@ const chip = (name: string) => ({ path: `/a/${name}`, name, label: name });
 
 const files = (overrides: Partial<HeldFiles> = {}): HeldFiles => ({
 	pictures: [],
+	labels: [],
 	asked: [],
 	others: [],
 	...overrides,
@@ -57,7 +58,7 @@ describe("a message's pictures", () => {
 		expect(render).toHaveBeenCalledWith(
 			"conversation-1",
 			[attached, inline],
-			expect.any(Array),
+			[expect.objectContaining({ className: "chat__image chat__image--local" })],
 		);
 		expect(row?.querySelectorAll(".chat__image--local")).toHaveLength(1);
 	});

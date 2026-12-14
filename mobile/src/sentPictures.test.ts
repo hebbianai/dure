@@ -27,8 +27,9 @@ describe("the pictures this phone sent", () => {
       { ...file("/c/1-image.png"), picture: named },
       file("/c/2-notes.txt"),
     ]);
-    // What the phone holds shows from memory, though the computer names it too.
+    // What the phone holds shows from memory, by its file's label, though the computer names it too.
     expect(pictures.map((each) => each.id)).toEqual(["c0"]);
+    expect(heldPictures([{ ...file("/c/0-image.png"), label: "Picture 2" }]).labels).toEqual(["Picture 2"]);
     expect(asked).toEqual([named]);
     expect(others.map((each) => each.name)).toEqual(["2-notes.txt"]);
   });

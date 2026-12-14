@@ -222,22 +222,28 @@ export function createComposerPictures(options: ComposerPicturesOptions): Compos
  * The pictures of a message on its way, above its words, drawn as the
  * conversation draws a message's images once it shows it. None draws nothing.
  */
-export function pictureStrip(pictures: readonly PromptPicture[] = []): HTMLElement | undefined {
+export function pictureStrip(
+  pictures: readonly PromptPicture[] = [],
+  labels: readonly string[] = [],
+): HTMLElement | undefined {
   if (pictures.length === 0) return undefined;
   const strip = element("div", "chat__images");
   const row = element("div", "chat__images-row");
-  row.append(...localPictures(pictures));
+  row.append(...localPictures(pictures, labels));
   strip.append(row);
   return strip;
 }
 
-/** One box per picture this phone holds, drawn from memory. */
-export function localPictures(pictures: readonly PromptPicture[]): HTMLElement[] {
+/**
+ * One box per picture this phone holds, drawn from memory, each by its
+ * label where its message gave one (`ChatFile.label`), else by its place.
+ */
+export function localPictures(pictures: readonly PromptPicture[], labels: readonly string[] = []): HTMLElement[] {
   return pictures.map((picture, index) => {
     const box = element("div", "chat__image chat__image--local");
     const image = element("img", "chat__image-picture");
     image.src = pictureUrl(picture);
-    image.alt = t("chat.pictures.picture", { n: index + 1 });
+    image.alt = labels[index] ?? t("chat.pictures.picture", { n: index + 1 });
     box.append(image);
     return box;
   });
