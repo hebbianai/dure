@@ -196,7 +196,6 @@ function NativeAgentToolbarControls({
 				<AgentPanelWindowActions
 					agent={agent}
 					project={project}
-					showDiff={project?.kind !== "ssh"}
 					presentation={windowActionsPresentation}
 				/>
 				{runtime.history &&

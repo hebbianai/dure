@@ -653,12 +653,22 @@ export async function remoteHmuxDepartGracefully(
 	return requirePaneDepartureReceipt(receipt);
 }
 
-export const sshExecOnce = (opts: SshConnectOpts, source: SshCommandSource) => {
+/** A budget an exec may ask for by name; the backend keeps the values
+ *  (`ssh::ExecBudgetName`). `git_read` is a diff review read, as large and as
+ *  long as one on this computer. */
+export type SshExecBudget = "git_read";
+
+export const sshExecOnce = (
+	opts: SshConnectOpts,
+	source: SshCommandSource,
+	budget?: SshExecBudget,
+) => {
 	const execution = sshCommandExecution(source);
 	return invoke<ExecResult>("ssh_exec_once", {
 		opts,
 		cmd: execution.command,
 		...("stdin" in execution ? { stdin: execution.stdin } : {}),
+		...(budget === undefined ? {} : { budget }),
 	});
 };
 
