@@ -1,45 +1,75 @@
+//! A catalog's own deadline bounds the SSH handshake.
+//!
+//! The peer is a listening socket that never answers. The kernel completes a
+//! client's TCP connect against it without an `accept`, and the client then
+//! waits for a server banner that never comes. A client may give up before it
+//! connects at all, so nothing here waits for one to arrive unless the test
+//! needs to know it did, and then only for a bounded time.
+
 use hmux_ssh_transport::{
     HostKeyPolicy, SshAuthentication, SshEndpoint, SshExecConfig, list_sessions_over_ssh,
     list_sessions_with_facts_over_ssh,
 };
-use std::io::Read;
-use std::net::TcpListener;
+use std::io::ErrorKind;
+use std::net::{TcpListener, TcpStream};
 use std::thread;
 use std::time::{Duration, Instant};
 
-fn silent_peer() -> (SshExecConfig, thread::JoinHandle<()>) {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let config = SshExecConfig::new(
-        SshEndpoint {
-            host: "127.0.0.1".into(),
-            port: listener.local_addr().unwrap().port(),
-        },
-        "catalog-deadline-fixture",
-        SshAuthentication::Password("unused-fixture-secret".into()),
-        HostKeyPolicy::pinned(["SHA256:unused-fixture-key".into()]),
-    );
-    let peer = thread::spawn(move || {
-        let (mut stream, _) = listener.accept().unwrap();
-        stream
-            .set_read_timeout(Some(Duration::from_secs(5)))
-            .unwrap();
-        let mut bytes = [0; 256];
-        while matches!(stream.read(&mut bytes), Ok(n) if n > 0) {}
-    });
-    (config, peer)
+const CATALOG_BUDGET: Duration = Duration::from_millis(100);
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(2);
+
+struct SilentPeer {
+    listener: TcpListener,
+}
+
+impl SilentPeer {
+    fn bind() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        Self { listener }
+    }
+
+    fn config(&self, user: &str) -> SshExecConfig {
+        let mut config = SshExecConfig::new(
+            SshEndpoint {
+                host: "127.0.0.1".into(),
+                port: self.listener.local_addr().unwrap().port(),
+            },
+            user,
+            SshAuthentication::Password("unused-fixture-secret".into()),
+            HostKeyPolicy::pinned(["SHA256:unused-fixture-key".into()]),
+        );
+        config.connect_timeout = HANDSHAKE_TIMEOUT;
+        config
+    }
+
+    /// The next client's connection, held open without an answer. Fails the
+    /// test when none arrives within `patience`.
+    fn accept_within(&self, patience: Duration) -> TcpStream {
+        let deadline = Instant::now() + patience;
+        loop {
+            match self.listener.accept() {
+                Ok((stream, _)) => return stream,
+                Err(error) if error.kind() != ErrorKind::WouldBlock => panic!("accept: {error}"),
+                Err(_) if Instant::now() >= deadline => {
+                    panic!("no client connected within {patience:?}")
+                }
+                Err(_) => thread::sleep(Duration::from_millis(5)),
+            }
+        }
+    }
 }
 
 fn catalog_budget_includes_handshake(facts: bool) {
-    let (mut config, peer) = silent_peer();
-    config.connect_timeout = Duration::from_secs(2);
+    let peer = SilentPeer::bind();
+    let config = peer.config("catalog-deadline-fixture");
     let started = Instant::now();
     let result = if facts {
-        list_sessions_with_facts_over_ssh(config, Duration::from_millis(100))
+        list_sessions_with_facts_over_ssh(config, CATALOG_BUDGET)
     } else {
-        list_sessions_over_ssh(config, Duration::from_millis(100))
+        list_sessions_over_ssh(config, CATALOG_BUDGET)
     };
     let elapsed = started.elapsed();
-    peer.join().unwrap();
     assert_eq!(result.unwrap_err().code(), "hmux_ssh_timed_out");
     assert!(
         elapsed < Duration::from_secs(1),
@@ -59,35 +89,18 @@ fn facts_catalog_budget_includes_handshake() {
 
 #[test]
 fn shorter_catalog_deadline_does_not_wait_for_another_callers_handshake() {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let mut config = SshExecConfig::new(
-        SshEndpoint {
-            host: "127.0.0.1".into(),
-            port: listener.local_addr().unwrap().port(),
-        },
-        "shared-deadline-fixture",
-        SshAuthentication::Password("unused-fixture-secret".into()),
-        HostKeyPolicy::pinned(["SHA256:unused-fixture-key".into()]),
-    );
-    config.connect_timeout = Duration::from_secs(2);
-    let (accepted, ready) = std::sync::mpsc::sync_channel(1);
-    let peer = thread::spawn(move || {
-        let (mut stream, _) = listener.accept().unwrap();
-        stream
-            .set_read_timeout(Some(Duration::from_secs(5)))
-            .unwrap();
-        accepted.send(()).unwrap();
-        let mut bytes = [0; 256];
-        while matches!(stream.read(&mut bytes), Ok(n) if n > 0) {}
-    });
+    let peer = SilentPeer::bind();
+    let config = peer.config("shared-deadline-fixture");
     let other_config = config.clone();
-    let other = thread::spawn(move || list_sessions_over_ssh(other_config, Duration::from_secs(2)));
-    ready.recv_timeout(Duration::from_secs(2)).unwrap();
+    let other = thread::spawn(move || list_sessions_over_ssh(other_config, HANDSHAKE_TIMEOUT));
+    // Once its connection is here, the other caller's handshake is under way.
+    let other_connection = peer.accept_within(HANDSHAKE_TIMEOUT);
     let started = Instant::now();
-    let result = list_sessions_with_facts_over_ssh(config, Duration::from_millis(100));
+    let result = list_sessions_with_facts_over_ssh(config, CATALOG_BUDGET);
     let elapsed = started.elapsed();
+    // Closing it ends the other handshake now instead of at its own deadline.
+    drop(other_connection);
     assert!(other.join().unwrap().is_err());
-    peer.join().unwrap();
     assert_eq!(result.unwrap_err().code(), "hmux_ssh_timed_out");
     assert!(
         elapsed < Duration::from_secs(1),

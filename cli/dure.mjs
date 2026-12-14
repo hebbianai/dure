@@ -3370,7 +3370,7 @@ async function cmdEnvironmentDoctor(opts) {
       global: true,
     }),
   );
-  const { backendReleaseDependency } = await import("./lib/backend-release.mjs");
+  const [{ backendReleaseDependency }, { appRootDependency }] = await Promise.all([import("./lib/backend-release.mjs"), import("./lib/app-control-location.mjs")]);
   const claudeChatRuntime = await import("./lib/claude-chat-runtime.mjs");
   const report = {
     schemaVersion: 1,
@@ -3423,7 +3423,7 @@ async function cmdEnvironmentDoctor(opts) {
         updateCommand: "dure skills update --all --global",
         details: skillDetails,
       },
-      await backendReleaseDependency({ clientVersion: cliPackageVersion(CLI_SCRIPT_PATH) }),
+      await backendReleaseDependency({ clientVersion: cliPackageVersion(CLI_SCRIPT_PATH) }), appRootDependency(),
     ],
   };
   if (opts.json) {

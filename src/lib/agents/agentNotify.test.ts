@@ -138,7 +138,7 @@ describe("dispatchCliAgentNotifyRequest", () => {
 	const dependencies = () => ({
 		claim: vi.fn(async () => true),
 		complete: vi.fn(async () => undefined),
-		isMainWindow: vi.fn(() => true),
+		isAlertingWindow: vi.fn(async () => true),
 	});
 
 	it("leaves other actions to their own handlers", async () => {
@@ -147,9 +147,12 @@ describe("dispatchCliAgentNotifyRequest", () => {
 		expect(deps.claim).not.toHaveBeenCalled();
 	});
 
-	it("is claimed only by the main window, which owns notifications", async () => {
+	it("is claimed only by the window that shows the app's alerts", async () => {
 		const deps = dependencies();
-		deps.isMainWindow.mockReturnValue(false);
+		deps.isAlertingWindow.mockResolvedValue(false);
+		expect(await dispatchCliAgentNotifyRequest({ reqId: "r", action: "agent.notify", params: { message: "Hi" } }, deps)).toBe(true);
+		// A window that cannot tell leaves it to one that can.
+		deps.isAlertingWindow.mockRejectedValue(new Error("windows unavailable"));
 		expect(await dispatchCliAgentNotifyRequest({ reqId: "r", action: "agent.notify", params: { message: "Hi" } }, deps)).toBe(true);
 		expect(deps.claim).not.toHaveBeenCalled();
 		expect(mocks.agentNoticeAdmit).not.toHaveBeenCalled();

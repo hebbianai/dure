@@ -4,15 +4,12 @@ import { startMainWindowGlobalServices } from "@/lib/workspace/mainWindowGlobalS
 afterEach(() => vi.restoreAllMocks());
 
 const serviceNames = [
-	"attention",
-	"app-icon-badge",
 	"work-time-stats",
 	"runtime-projection",
 	"managed-agent-semantic",
 	"runtime-changes",
 	"provider-conversation-metadata",
 	"manager-link-sync",
-	"notification-activation",
 	"discovery-state-gc",
 	"low-disk-worktrees",
 	"registry",
@@ -47,8 +44,6 @@ function lifecycleFixture(failedStart?: ServiceName) {
 			return [...received];
 		},
 		services: {
-			installAttentionNotifier: () => install("attention"),
-			installAppIconBadge: () => install("app-icon-badge"),
 			installWorkTimeStats: () => install("work-time-stats"),
 			installRuntimeProjectionReconciler: () => ({
 				request: vi.fn(),
@@ -60,7 +55,6 @@ function lifecycleFixture(failedStart?: ServiceName) {
 			installProviderConversationMetadata: () =>
 				install("provider-conversation-metadata"),
 			installManagerLinkSync: () => install("manager-link-sync"),
-			installNotificationActivation: () => install("notification-activation"),
 			installDiscoveryStateGc: () => install("discovery-state-gc"),
 			installLowDiskWorktrees: () => install("low-disk-worktrees"),
 			reconcileCanonicalStops: vi.fn(async () => undefined),
@@ -92,7 +86,7 @@ test("repeated failed startup does not accumulate active subscriptions", () => {
 	expect(fixture.publish()).toEqual([]);
 });
 
-test.each(["attention", "managed-agent-semantic", "registry"] as const)(
+test.each(["work-time-stats", "managed-agent-semantic", "registry"] as const)(
 	"continues retiring independent services when %s cleanup fails",
 	(name) => {
 		const report = vi
@@ -118,20 +112,20 @@ test.each(["attention", "managed-agent-semantic", "registry"] as const)(
 test("keeps the installation error when rollback also fails and reports every cleanup error", () => {
 	const report = vi.spyOn(console, "error").mockImplementation(() => undefined);
 	const fixture = lifecycleFixture("registry");
-	const attentionFailure = new Error("attention cleanup failed");
+	const workTimeFailure = new Error("work time cleanup failed");
 	const metadataFailure = new Error("metadata cleanup failed");
-	fixture.stopFailures.set("attention", attentionFailure);
+	fixture.stopFailures.set("work-time-stats", workTimeFailure);
 	fixture.stopFailures.set("provider-conversation-metadata", metadataFailure);
 	expect(() => startMainWindowGlobalServices(fixture.services)).toThrow(
 		fixture.startFailure,
 	);
 	expect(fixture.publish()).toEqual([
-		"attention",
+		"work-time-stats",
 		"provider-conversation-metadata",
 	]);
 	expect(report).toHaveBeenCalledWith(
 		"[main-window services] cleanup failed",
-		attentionFailure,
+		workTimeFailure,
 	);
 	expect(report).toHaveBeenCalledWith(
 		"[main-window services] cleanup failed",
@@ -184,15 +178,12 @@ test("starts and retires main-window services as one lifecycle unit", () => {
 	});
 
 	const stop = startMainWindowGlobalServices({
-		installAttentionNotifier: start("attention"),
-		installAppIconBadge: start("app-icon-badge"),
 		installWorkTimeStats: start("work-time-stats"),
 		installRuntimeProjectionReconciler,
 		installManagedAgentSemanticObserver,
 		installRuntimeChangeWatch,
 		installProviderConversationMetadata: start("provider-conversation-metadata"),
 		installManagerLinkSync: start("manager-link-sync"),
-		installNotificationActivation: start("notification-activation"),
 		installDiscoveryStateGc: start("discovery-state-gc"),
 		installLowDiskWorktrees: start("low-disk-worktrees"),
 		reconcileCanonicalStops,
@@ -201,15 +192,12 @@ test("starts and retires main-window services as one lifecycle unit", () => {
 	});
 
 	expect(calls).toEqual([
-		"start:attention",
-		"start:app-icon-badge",
 		"start:work-time-stats",
 		"start:runtime-projection",
 		"start:managed-agent-semantic",
 		"start:runtime-changes",
 		"start:provider-conversation-metadata",
 		"start:manager-link-sync",
-		"start:notification-activation",
 		"start:discovery-state-gc",
 		"start:low-disk-worktrees",
 		"start:project-reconciliation",
@@ -231,14 +219,11 @@ test("starts and retires main-window services as one lifecycle unit", () => {
 		"stop:registry",
 		"stop:low-disk-worktrees",
 		"stop:discovery-state-gc",
-		"stop:notification-activation",
 		"stop:manager-link-sync",
 		"stop:provider-conversation-metadata",
 		"stop:runtime-changes",
 		"stop:managed-agent-semantic",
 		"stop:runtime-projection",
 		"stop:work-time-stats",
-		"stop:app-icon-badge",
-		"stop:attention",
 	]);
 });

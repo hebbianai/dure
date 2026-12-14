@@ -63,7 +63,7 @@ export function checkpointCursor(checkpointPath, cursor, receipt) {
     throw new Error("orchestration acknowledgement checkpoint is invalid");
   }
   const parent = path.dirname(checkpointPath);
-  fs.mkdirSync(parent, { recursive: true });
+  fs.mkdirSync(parent, { recursive: true, mode: 0o700 });
   if (fs.existsSync(checkpointPath)) {
     const metadata = fs.lstatSync(checkpointPath);
     if (metadata.isSymbolicLink() || !metadata.isFile()) {

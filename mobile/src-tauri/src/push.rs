@@ -380,6 +380,7 @@ fn reply_target(
         text: text.to_string(),
         expected_terminal_epoch: reply.terminal_epoch.as_str().to_string(),
         expected_conversation_id: None,
+        pictures: Vec::new(),
     })
 }
 

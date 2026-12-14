@@ -300,6 +300,7 @@ fn a_settled_turn_failure_admits_only_its_exact_stop_fence() {
         scheduled_only: false,
         startup_gate: None,
         approval_request: None,
+        question_request: None,
         turn_failure,
         resolved_startup_gate: None,
     };
@@ -415,6 +416,7 @@ fn a_settled_sign_in_gate_admits_its_exact_stop_fence_and_a_question_does_not() 
         scheduled_only: false,
         startup_gate,
         approval_request: None,
+        question_request: None,
         turn_failure: None,
         resolved_startup_gate: None,
     };
@@ -475,6 +477,7 @@ fn only_scheduled_work_admits_a_stop_that_accepts_ending_it() {
                 scheduled_only,
                 startup_gate: None,
                 approval_request: None,
+                question_request: None,
                 turn_failure: None,
                 resolved_startup_gate: None,
             },

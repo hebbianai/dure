@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
+import { ensureAppRoot } from "./app-control-location.mjs";
 import { resolveBackendProfilesPath } from "./backend-profiles.mjs";
 import { BackendTransportError, backendTransportErrorReport, performBackendProfileRequest } from "./backend-transport.mjs";
 import { createOrchestrationRequest, isOrchestrationResponse } from "./contracts/orchestration-envelope.mjs";
@@ -79,7 +80,9 @@ export function readMessageTracking(file) {
 /** Keeps a tracked send's exact read authority in a new private file (0600)
  * among the CLI's message receipts, and returns its path. */
 export function writeMessageTracking({ environment, name, value }) {
-  const directory = path.join(path.dirname(resolveBackendProfilesPath({ environment })), "message-receipts");
+  const root = path.dirname(resolveBackendProfilesPath({ environment }));
+  ensureAppRoot(root);
+  const directory = path.join(root, "message-receipts");
   fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
   const receiptPath = path.join(directory, `${name}.json`);
   fs.writeFileSync(receiptPath, JSON.stringify(value), { flag: "wx", mode: 0o600 });

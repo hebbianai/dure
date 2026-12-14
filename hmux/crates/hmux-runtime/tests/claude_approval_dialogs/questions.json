@@ -1,0 +1,52 @@
+{
+ "claude": "2.1.346",
+ "case": "questions",
+ "takesKeys": false,
+ "rows": 32,
+ "columns": 60,
+ "event": {
+  "hook_event_name": "PermissionRequest",
+  "session_id": "c6508040-ee0d-4ce9-bc13-9f26134a25ea",
+  "cwd": "/private/tmp/dure-qa-kh4uobqz/project",
+  "tool_name": "AskUserQuestion",
+  "tool_input": {
+   "questions": [
+    {
+     "question": "Which checks should run before the release?",
+     "header": "Checks",
+     "options": [
+      {
+       "label": "Lint",
+       "description": "Style and static checks"
+      },
+      {
+       "label": "Unit  tests",
+       "description": "The fast suite"
+      },
+      {
+       "label": "End to end",
+       "description": "The browser suite"
+      }
+     ],
+     "multiSelect": true
+    },
+    {
+     "question": "Which database should the service use?",
+     "header": "Database",
+     "options": [
+      {
+       "label": "PostgreSQL",
+       "description": "Relational, with the team's tooling"
+      },
+      {
+       "label": "SQLite",
+       "description": "One file, no server to run"
+      }
+     ],
+     "multiSelect": false
+    }
+   ]
+  }
+ },
+ "output": "\u001b7\u001b[r\u001b8\u001b[?25h\u001b[?2004h\u001b[?2031h\u001b[?1004h\u001b]0;Claude Code\u0007\u001b[?1049h\u001b[2J\u001b[H\u001b[?1000h\u001b[?1002h\u001b[?1003h\u001b[?1006h\u001b[?25l\u001b[?25l\u001b[H\r\u001b[11C\u001b[1B\u001b[1mClaude Code\u001b[24G\u001b[22m\u001b[38;5;241mv2.1.346\r\u001b[11C\u001b[1BOpus 5.5 · API Usage Billing\r\u001b[11C\u001b[1B/private/tmp/dure-qa-kh4uobqz/project\r\u001b[40C\u001b[24B◐ medium · /effort\r\u001b[1B\u001b[38;5;245m────────────────────────────────────────────────────────────\r\u001b[1B\u001b[39m❯ \u001b[7m \r\u001b[1B\u001b[27m\u001b[38;5;245m────────────────────────────────────────────────────────────\r\u001b[2C\u001b[1B\u001b[38;5;241m⏸ manual mode on\u001b[39m\u001b[32;1H\u001b[30;3H\u001b]0;✳ Claude Code\u0007\u001b[H\r\u001b[18C\u001b[31B\u001b[38;5;241m · ? for shortcuts · ← for agents\u001b[39m\u001b[32;1H\u001b[30;3H\u001b[>0q\u001b[?u\u001b]7501;?\u0007\u001b[c\u001b]7501;state=idle:app=claude-code\u0007\u001b]0;Claude Code\u0007\u001b[H\r\u001b[1B\u001b[48;5;16m\u001b[38;5;174m█▟\r\u001b[1B█\u001b[49m█▀\r\u001b[1B   \u001b[39m\u001b[32;1H\u001b[30;3H\u001b[H\r\u001b[1C\u001b[1B\u001b[48;5;16m\u001b[38;5;174m█▟\r\u001b[1C\u001b[1B█\u001b[49m█▀\r\u001b[1C\u001b[1B▝▝ \u001b[39m\u001b[32;1H\u001b[30;3H\u001b[H\r\u001b[2C\u001b[1B\u001b[48;5;16m\u001b[38;5;174m█▟\r\u001b[2C\u001b[1B█\u001b[49m█▀\r\u001b[1C\u001b[1B  \u001b[5G \u001b[39m\u001b[32;1H\u001b[30;3H\u001b[H\r\u001b[1B\u001b[48;5;16m\u001b[38;5;174m▟\u001b[4G█▟\r\u001b[3C\u001b[1B█\u001b[49m█▀\r\u001b[3C\u001b[1B▝▝ \u001b[39m\u001b[32;1H\u001b[30;3H\u001b[H\r\u001b[1B\u001b[48;5;16m\u001b[38;5;174m█▟\u001b[5G█▟\r\u001b[4C\u001b[1B█\u001b[49m█▀\r\u001b[1B▝\u001b[4G  \u001b[7G \u001b[39m\u001b[32;1H\u001b[30;3H\u001b[H\r\u001b[1B\u001b[38;5;174m▐\u001b[48;5;16m█▟\u001b[6G█▟\r\u001b[1B\u001b[49m▜\u001b[6G\u001b[48;5;16m█\u001b[49m█▀\r\u001b[1B \u001b[6G▝▝ \u001b[39m\u001b[32;1H\u001b[30;3H\u001b[H\r\u001b[1B\u001b[38;5;174m ▐\u001b[48;5;16m█▟\u001b[7G█▟\r\u001b[1B\u001b[49m▝▜\u001b[7G\u001b[48;5;16m█\u001b[49m█▀\r\u001b[1C\u001b[1B▝▝\u001b[6G \u001b[8G▝ \u001b[39m\u001b[32;1H\u001b[30;3H\u001b[H\r\u001b[2C\u001b[1B\u001b[48;5;16m\u001b[38;5;174m▛█\u001b[7G▛█\u001b[39m\u001b[49m\u001b[32;1H\u001b[30;3H\u001b[H\r\u001b[2C\u001b[1B\u001b[48;5;174m\u001b[38;5;16m▂\u001b[7G▂\u001b[39m\u001b[49m\u001b[32;1H\u001b[30;3H\u001b[H\r\u001b[2C\u001b[1B\u001b[48;5;16m\u001b[38;5;174m▛\u001b[7G▛\u001b[39m\u001b[49m\u001b[32;1H\u001b[30;3H\u001b[H\r\u001b[2C\u001b[29BRun\u001b[7Gthe\u001b[11Grelease\u001b[19Gchecks.\u001b[7m \r\u001b[18C\u001b[2B\u001b[27m\u001b[K\u001b[32;1H\u001b[30;26H\u001b]7501;state=working:app=claude-code\u0007\u001b[H\r\u001b[6B\u001b[48;5;255m\u001b[38;5;241m❯ \u001b[38;5;16mRun the release checks.\u001b[39m                                   \r\u001b[20B\u001b[49m\u001b[38;5;174m·\u001b[3GWandering\u001b[38;5;216m…\u001b[38;5;174m \r\u001b[3B\u001b[38;5;241m❯ \u001b[39m\u001b[7m \u001b[27m\u001b[K\r\u001b[18C\u001b[2B\u001b[38;5;241m · esc to interrupt · ← for agents\u001b[39m\u001b[32;1H\u001b[30;3H\u001b[H\r\u001b[26B\u001b[38;5;174m✢\u001b[11G\u001b[38;5;216mg\u001b[39m\u001b[32;1H\u001b[30;3H\u001b]7501;state=blocked:app=claude-code:kind=question:msg=YW5zd2VyOiBXaGljaCBjaGVja3Mgc2hvdWxkIHJ1biBiZWZvcmUgdGhlIHJlbGVhc2U/IChMaW50IMK3IFVuaXQgdGVzdHMgwrcgRW5kIHRvIGVuZCk=\u0007\u001b[H\r\u001b[40C\u001b[25B\u001b[38;5;241m◐ medium · /effort\r\u001b[1B\u001b[39m\u001b[K\r\u001b[2C\u001b[1B\u001b[38;5;241mWaiting for permission…\u001b[41G\u001b[39m\u001b[K\u001b[32;1H\u001b[30;3H\u001b[H\r\u001b[18B────────────────────────────────────────────────────────────\r\u001b[2C\u001b[1B\u001b[1mAsk\u001b[7G\u001b[7m Checks \u001b[17G\u001b[27m\u001b[22mDatabase\u001b[28GSubmit\r\u001b[2C\u001b[2BWhich\u001b[9Gchecks\u001b[16Gshould\u001b[23Grun\u001b[27Gbefore\u001b[34Gthe\u001b[38Grelease?\r\u001b[2C\u001b[1B\u001b[38;5;105m❯\u001b[5G\u001b[38;5;241m1.\u001b[8G\u001b[39m[\u001b[10G]\u001b[12G\u001b[38;5;105mLint\r\u001b[11C\u001b[1B\u001b[38;5;241mStyle and static checks\r\u001b[4C\u001b[1B2.\u001b[8G\u001b[39m[\u001b[10G]\u001b[12GUnit\u001b[17Gtests\r\u001b[11C\u001b[1B\u001b[38;5;241mThe fast suite\u001b[41G\u001b[39m\u001b[K\r\u001b[4C\u001b[1B\u001b[38;5;241m3.\u001b[8G\u001b[39m[\u001b[10G]\u001b[12GEnd\u001b[16Gto\u001b[19Gend\r\u001b[2C\u001b[1B         \u001b[38;5;241mThe b\u001b[18Gow\u001b[21Ger suite\r\u001b[1B\u001b[39m    \u001b[38;5;241m4. \u001b[39m[ ] \u001b[38;5;241mType something else\u001b[39m\u001b[K\r\u001b[1B   \u001b[8G\u001b[1mNext\r\u001b[1B\u001b[22m\u001b[K\r\u001b[2C\u001b[1B\u001b[38;5;241m←/→ to switch\u001b[17G· space to toggle · esc\u001b[41Gto cancel\u001b[39m\u001b[K\u001b[32;1H\u001b[23;3H\u001b[H\r\u001b[6C\u001b[19B Checks \u001b[16G\u001b[1m\u001b[7m Database \r\u001b[8C\u001b[2B\u001b[27m\u001b[22mdatabase should the se\u001b[32Gvice us\u001b[40G?\u001b[K\r\u001b[7C\u001b[1B\u001b[38;5;105mPostgreSQL\r\u001b[7C\u001b[1B\u001b[38;5;241mRelational, with \u001b[26Ghe\u001b[29Gteam'\u001b[35G tooling\r\u001b[7C\u001b[1B\u001b[39mSQLite\u001b[K\r\u001b[7C\u001b[1B\u001b[38;5;241mOne file, no\u001b[22Gerv\u001b[26Gr to run\r\u001b[6C\u001b[1B Type something else\r\u001b[11C\u001b[1B\u001b[39m\u001b[K\r\u001b[2C\u001b[1B\u001b[38;5;241m←/→ to switch\u001b[17G· en\u001b[22Ger to select · esc to cancel\r\u001b[7C\u001b[1B\u001b[39m\u001b[K\r\u001b[2C\u001b[2B\u001b[K\u001b[32;1H\u001b[23;3H"
+}
