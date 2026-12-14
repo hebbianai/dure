@@ -456,8 +456,8 @@ describe("NativeAgentPanel mount", () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
 		mocks.splitHandler = undefined;
-		// Most mounted toolbar flows exercise Pro launch pills. Credential
-		// switching is also exercised explicitly in Basic below.
+		// Most mounted toolbar flows exercise the Permissions pill, which only
+		// Beta (pro) shows. Credential switching is also exercised in Basic.
 		useStore.setState((state) => ({
 			uiPrefs: { ...state.uiPrefs, interfaceMode: "pro" as const },
 		}));

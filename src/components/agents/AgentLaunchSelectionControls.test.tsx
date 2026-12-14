@@ -6,35 +6,16 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { openSelect } from "@/test/select";
 import { AgentLaunchSelectionControls } from "@/components/agents/AgentLaunchSelectionControls";
 import { useAgentLaunchControlsPresentation } from "@/components/agents/useAgentToolbarControls";
-import type { AgentRuntimeLaunchSelectionView } from "@/lib/agents/agentRuntimeLaunchSelection";
 import { t } from "@/lib/i18n";
 import { useStore } from "@/store";
 import { invokePaneAction, paneActionSnapshot, registerPaneActions } from "@/lib/workspace/pane/paneActionRegistry";
 import { checkForAppUpdatesInSettings } from "@/lib/platform/updater";
+import { agentLaunchSelectionFixture as launchView } from "@/test/agentLaunchSelectionFixture";
 
 vi.mock("@/lib/platform/updater", async (orig) => ({
 	...(await orig<object>()),
 	checkForAppUpdatesInSettings: vi.fn(),
 }));
-
-function launchView(
-	patch: Partial<AgentRuntimeLaunchSelectionView> = {},
-): AgentRuntimeLaunchSelectionView {
-	return {
-		ownerKey: "fixture-runtime",
-		loaded: false,
-		hydrationError: false,
-		model: null,
-		effort: null,
-		permissionMode: "default",
-		switching: false,
-		error: null,
-		switchSelection: vi.fn(),
-		retryHydration: vi.fn(),
-		dismissError: vi.fn(),
-		...patch,
-	};
-}
 
 
 describe("AgentLaunchSelectionControls", () => {
