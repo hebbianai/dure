@@ -4,6 +4,7 @@ import {
   mainChecks,
   namedPnpmScripts,
   repositoryMapRows,
+  selectionCounts,
 } from "./contributor-docs.mjs";
 
 const fence = "```";
@@ -29,11 +30,15 @@ ${mapRows.join("\n")}
 ## Next
 `;
 
-// A classifier that selects by top-level directory, as the real one mostly does.
+// A classifier that selects by top-level directory, as the real one mostly does:
+// cli/ selects the script tests and the app core, whose own files are in app/.
 const classify = ([path]) =>
-  ({ "src/": ["frontend"], "src-tauri/": ["desktop"], "cli/": ["script-tests", "app-core"] })[
-    path.slice(0, path.indexOf("/") + 1)
-  ] ?? [];
+  ({
+    "src/": ["frontend"],
+    "src-tauri/": ["desktop"],
+    "cli/": ["script-tests", "app-core"],
+    "app/": ["app-core"],
+  })[path.slice(0, path.indexOf("/") + 1)] ?? [];
 
 const packageScripts = {
   ".": Object.fromEntries(
@@ -46,15 +51,32 @@ const packageScripts = {
       "verify:push:frontend",
       "verify:push:desktop",
       "verify:push:app-core",
+      "verify:push:script-tests",
     ].map((name) => [name, ""]),
   ),
   mobile: { "android:dev": "" },
 };
-const trackedPaths = ["src/a.ts", "src/b.ts", "src-tauri/c.rs", "cli/d.mjs", "docs/e.md", "docs/f.md"];
+const trackedPaths = [
+  "src/a.ts",
+  "src/b.ts",
+  "src-tauri/c.rs",
+  "cli/d.mjs",
+  "app/g.rs",
+  "app/h.rs",
+  "docs/e.md",
+  "docs/f.md",
+];
 
-const problems = (markdown) =>
+const goodMap = [
+  "| [src/](src/) | The frontend | `pnpm verify:push:frontend` |",
+  "| [cli/](cli/) | The CLI | `pnpm verify:push:script-tests` |",
+  "| [docs/](docs/) | The docs | None |",
+];
+
+const problems = (markdown, map = guide(goodMap)) =>
   contributorDocProblems({
-    documents: { "GUIDE.md": markdown },
+    documents: { "MAP.md": map, "GUIDE.md": markdown },
+    mapDocument: "MAP.md",
     packageScripts,
     trackedPaths,
     classify,
@@ -92,25 +114,30 @@ describe("repositoryMapRows", () => {
 });
 
 describe("mainChecks", () => {
-  it("keeps every check that the most paths select, and none for unselected paths", () => {
-    expect(mainChecks(["cli/a.mjs", "cli/b.mjs"], classify)).toEqual(
-      new Set(["script-tests", "app-core"]),
-    );
-    expect(mainChecks(["docs/a.md", "src/b.ts", "docs/c.md"], classify)).toEqual(
-      new Set(["none"]),
-    );
+  const checks = (paths) =>
+    mainChecks(selectionCounts(paths, classify), selectionCounts(trackedPaths, classify));
+
+  it("takes the check the most files select, and none for unselected files", () => {
+    expect(checks(["src/a.ts", "src/b.ts"])).toEqual(new Set(["frontend"]));
+    expect(checks(["docs/e.md", "src/a.ts", "docs/f.md"])).toEqual(new Set(["none"]));
+  });
+
+  it("breaks a tie by the directory's share of each check's files", () => {
+    // cli/d.mjs is the only file selecting the script tests, but one of three
+    // selecting the app core.
+    expect(checks(["cli/d.mjs"])).toEqual(new Set(["script-tests"]));
   });
 });
 
 describe("contributorDocProblems", () => {
-  const goodMap = [
-    "| [src/](src/) | The frontend | `pnpm verify:push:frontend` |",
-    "| [cli/](cli/) | The CLI | `pnpm verify:push:app-core` |",
-    "| [docs/](docs/) | The docs | None |",
-  ];
-
   it("accepts a guide that matches the repository", () => {
     expect(problems(guide(goodMap))).toEqual([]);
+  });
+
+  it("names a map document without its map", () => {
+    expect(problems("", guide([]).replace("Repository map", "Repository layout"))).toEqual([
+      "MAP.md: found no `## Repository map` table.",
+    ]);
   });
 
   it("names a command that is no script of its package", () => {
@@ -135,12 +162,14 @@ describe("contributorDocProblems", () => {
       problems(
         guide([
           "| [src/](src/) | The frontend | `pnpm verify:push:desktop` |",
+          "| [cli/](cli/) | The CLI | `pnpm verify:push:app-core` |",
           "| [docs/](docs/) | The docs | `pnpm verify:push:frontend` |",
         ]),
       ),
     ).toEqual([
-      "GUIDE.md: the repository map gives src/ the main check pnpm verify:push:desktop, but most of its files select pnpm verify:push:frontend.",
-      "GUIDE.md: the repository map gives docs/ the main check pnpm verify:push:frontend, but most of its files select None.",
+      "GUIDE.md: the repository map gives src/ the main check pnpm verify:push:desktop, but its main check is pnpm verify:push:frontend.",
+      "GUIDE.md: the repository map gives cli/ the main check pnpm verify:push:app-core, but its main check is pnpm verify:push:script-tests.",
+      "GUIDE.md: the repository map gives docs/ the main check pnpm verify:push:frontend, but its main check is None.",
     ]);
   });
 

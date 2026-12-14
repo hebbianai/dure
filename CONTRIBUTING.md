@@ -13,10 +13,11 @@ design, releases and the details of CI follow.
 
 **A documentation change needs no installation.** Edit the Markdown on GitHub or
 in any editor, check it in a Markdown preview and open a pull request; CI checks
-whitespace and local links. The user documentation at
-[docs.dureai.dev](https://docs.dureai.dev/en/introduction) is built from
-[docs/public/](docs/public/), and its [README](docs/public/README.md) explains its
-pages and languages. README translations live in [docs/readme/](docs/readme/).
+whitespace, and local links in the Markdown at the root, in
+[docs/readme/](docs/readme/) (the README translations) and in `.github/`. The user
+documentation at [docs.dureai.dev](https://docs.dureai.dev/en/introduction) is
+built from [docs/public/](docs/public/); its [README](docs/public/README.md)
+explains its pages and languages and the commands that check its links.
 
 For code, this table shows what each operating system can build and check today.
 **CI** means the public checks run it on that system. **Yes** means it works there
@@ -45,8 +46,8 @@ What to install depends on what you change:
 
 | You work on | Install |
 | --- | --- |
-| Documentation | Nothing. [lychee](https://github.com/lycheeverse/lychee) checks links locally if you like; CI checks them anyway. |
-| Frontend, scripts, CLI, mobile web | Git, the Node version in [.node-version](.node-version), and Corepack, which selects the pnpm version pinned in [package.json](package.json). The script tests also need `zsh`; macOS includes it, and on Linux install the `zsh` package. |
+| Documentation | Nothing. To run CI's link check locally, install [lychee](https://github.com/lycheeverse/lychee); [docs/public/](docs/public/) has [its own checks](docs/public/README.md). |
+| Frontend, scripts, CLI, mobile web | Git, the Node version in [.node-version](.node-version), and Corepack, which selects the pnpm version pinned in [package.json](package.json). The script tests also need `zsh` and `python3`; macOS includes both, and on Linux install the `zsh` and `python3` packages. |
 | Rust crates | [rustup](https://rustup.rs/). [rust-toolchain.toml](rust-toolchain.toml) pins Rust, its components and targets; `rustup show active-toolchain` in the checkout installs them. |
 | The terminal-state protocol | Rust 1.85.0 next to the pinned toolchain, with rustfmt and clippy: `pnpm terminal-state-protocol:provision` installs it. |
 | Hmux, the desktop app | An Apple Silicon Mac with Xcode Command Line Tools, and Rust 1.85.0, which builds the pinned terminal core: `rustup toolchain install 1.85.0 --profile minimal`. |
@@ -119,7 +120,7 @@ Windows/Linux and mobile setup are described in their platform sections.
 | [scripts/](scripts/) | Build, CI, release and QA tooling and their tests | `pnpm verify:push:script-tests` |
 | [mobile/](mobile/) | The iOS and Android app | `pnpm verify:push:mobile-web` |
 | [design/](design/) | The design charter, tokens and [writing rules](design/WRITING.md) | `pnpm verify:push:design-coverage` |
-| [docs/public/](docs/public/) | The user documentation | None; CI checks links |
+| [docs/public/](docs/public/) | The user documentation | None; [its README](docs/public/README.md) has its checks |
 | [docs/maintainers/](docs/maintainers/) | Release, CI and service runbooks for maintainers | None |
 
 The checks are the commands `pnpm gate:scope` prints, and a change usually
@@ -145,16 +146,16 @@ pnpm exec vitest run scripts/gate-scope.test.mjs -t "<test name>"
 ```
 
 Each Rust workspace has its own `Cargo.toml`: [hmux/](hmux/),
-[src-tauri/](src-tauri/), [orchestration/](orchestration/),
-[crates/dure-app/](crates/dure-app/) and each other directory in
-[crates/](crates/). Name the workspace and the package:
+[src-tauri/](src-tauri/), [mobile/src-tauri/](mobile/src-tauri/),
+[orchestration/](orchestration/), [crates/dure-app/](crates/dure-app/) and each
+other directory in [crates/](crates/). Name the workspace and the package:
 
 ```sh
 cargo test --manifest-path crates/dure-app/Cargo.toml -p dure-control-plane <test name>
 ```
 
-Hmux tests that link the terminal core and the `src-tauri` tests need an Apple
-Silicon Mac.
+`pnpm verify:push:desktop` and the Hmux tests that link the terminal core need
+an Apple Silicon Mac.
 
 ## Find work
 
@@ -547,6 +548,11 @@ maintainers squash the change when merging. After merging, start the
 next change from the updated `main`. Merged branches in this repository are
 deleted automatically; remove the completed topic branch from your fork too.
 
+Maintainers manage version bumps, release branches, tags and publication. Include
+release changes in an ordinary contribution only when a maintainer requests them.
+The [official macOS release guide](docs/maintainers/releasing.md) covers protected
+signing, exact-source builds, compatibility feeds and publication recovery.
+
 ### Pull request titles
 
 Title a pull request `type(scope): what changes, as a sentence (#issue)`, for
@@ -554,11 +560,6 @@ example `fix(terminal): a resized pane keeps its scrollback (#123)`. The type is
 `feat`, `fix`, `perf`, `refactor`, `test`, `docs`, `build`, `ci` or `chore`, and
 the scope names the area you changed. The squash commit on `main` takes this
 title; maintainers may edit it when they merge.
-
-Maintainers manage version bumps, release branches, tags and publication. Include
-release changes in an ordinary contribution only when a maintainer requests them.
-The [official macOS release guide](docs/maintainers/releasing.md) covers protected
-signing, exact-source builds, compatibility feeds and publication recovery.
 
 ## Checks and review
 

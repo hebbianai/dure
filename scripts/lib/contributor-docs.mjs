@@ -1,5 +1,5 @@
 // The contributor guides name pnpm commands, and CONTRIBUTING.md's repository
-// map names each directory's main check. These rules keep both true to the
+// map names each directory's main check (mainChecks). These rules keep both true to the
 // repository, so a renamed script or a moved check fails the documentation
 // checks instead of misleading a reader.
 import { PUSH_GATE_SCRIPTS } from "./push-gate-contract.mjs";
@@ -52,8 +52,8 @@ export function repositoryMapRows(markdown) {
   });
 }
 
-/** The checks the most of these paths select; NO_CHECK when that is none. */
-export function mainChecks(paths, classify) {
+/** How many of these paths select each check; NO_CHECK counts paths that select none. */
+export function selectionCounts(paths, classify) {
   const counts = new Map();
   for (const path of paths) {
     const scopes = classify([path]);
@@ -61,10 +61,24 @@ export function mainChecks(paths, classify) {
       counts.set(scope, (counts.get(scope) ?? 0) + 1);
     }
   }
-  const most = Math.max(0, ...counts.values());
-  return new Set(
-    [...counts].filter(([, count]) => count === most).map(([scope]) => scope),
+  return counts;
+}
+
+/**
+ * A directory's main checks: of the checks the most of its files select, those
+ * for which it holds the largest share of all the repository's files selecting
+ * them. A crate that everything links is selected with its consumers' checks
+ * too; the share picks its own.
+ */
+export function mainChecks(directoryCounts, repositoryCounts) {
+  const most = Math.max(0, ...directoryCounts.values());
+  const tied = [...directoryCounts.keys()].filter(
+    (scope) => directoryCounts.get(scope) === most,
   );
+  const share = (scope) =>
+    directoryCounts.get(scope) / repositoryCounts.get(scope);
+  const largest = Math.max(...tied.map(share));
+  return new Set(tied.filter((scope) => share(scope) === largest));
 }
 
 function scriptExists(scripts, name) {
@@ -83,15 +97,21 @@ function checkName(scope) {
 /**
  * What the documents say that the repository contradicts, one sentence each.
  * `packageScripts` maps a `pnpm --dir` directory ("." for the root) to its
- * scripts; `classify` is the push gate classifier.
+ * scripts; `classify` is the push gate classifier; `mapDocument` must hold the
+ * repository map.
  */
 export function contributorDocProblems({
   documents,
+  mapDocument,
   packageScripts,
   trackedPaths,
   classify,
 }) {
   const problems = [];
+  if (repositoryMapRows(documents[mapDocument] ?? "").length === 0) {
+    problems.push(`${mapDocument}: found no \`## Repository map\` table.`);
+  }
+  const repositoryCounts = selectionCounts(trackedPaths, classify);
   for (const [file, markdown] of Object.entries(documents)) {
     for (const { directory, name } of namedPnpmScripts(markdown)) {
       const scripts = packageScripts[directory];
@@ -111,9 +131,12 @@ export function contributorDocProblems({
       } else if (paths.length === 0) {
         problems.push(`${file}: the repository map lists ${directory}, which holds no tracked file.`);
       } else {
-        const expected = mainChecks(paths, classify);
+        const expected = mainChecks(
+          selectionCounts(paths, classify),
+          repositoryCounts,
+        );
         if (!expected.has(listed)) {
-          problems.push(`${file}: the repository map gives ${directory} the main check ${checkName(listed)}, but most of its files select ${[...expected].map(checkName).join(" or ")}.`);
+          problems.push(`${file}: the repository map gives ${directory} the main check ${checkName(listed)}, but its main check is ${[...expected].map(checkName).join(" or ")}.`);
         }
       }
     }

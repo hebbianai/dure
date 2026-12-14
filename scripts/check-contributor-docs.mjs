@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // Documentation check: the pnpm commands the contributor guides name are
-// scripts of their package, and CONTRIBUTING.md's repository map names the
-// check most of each directory's files select. Node built-ins only, so the
-// documentation job runs it without installing dependencies.
+// scripts of their package, and CONTRIBUTING.md's repository map names each
+// directory's main check. Node built-ins only, so the documentation job runs it
+// without installing dependencies.
 import { execFileSync } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -26,6 +26,7 @@ const packageManifests = { ".": "package.json", mobile: "mobile/package.json" };
 const read = (path) => readFileSync(join(root, path), "utf8");
 const problems = contributorDocProblems({
   documents: Object.fromEntries(documentPaths.map((path) => [path, read(path)])),
+  mapDocument: "CONTRIBUTING.md",
   packageScripts: Object.fromEntries(
     Object.entries(packageManifests).map(([directory, manifest]) => [
       directory,
