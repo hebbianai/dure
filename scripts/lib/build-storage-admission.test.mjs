@@ -11,11 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { runWithBuildStorage } from "../run-with-build-storage.mjs";
-import {
-  assertHeadroom,
-  disposableRunnerAdmission,
-  ensureHeadroom,
-} from "./build-storage-admission.mjs";
+import { assertHeadroom, ensureHeadroom } from "./build-storage-admission.mjs";
 import {
   BUILD_STORAGE_RESERVATION_ENV,
   inspectBuildStorageReservations,
@@ -33,19 +29,19 @@ const observeProcesses = (pids) => ({
   })),
 });
 
+/** Every fixture names its host and clears the floor override, so a build
+ * host policy or variable on the machine that runs these tests never decides
+ * their floor or reclamation. */
+const SHARED_HOST = Object.freeze({ DURE_SHARED_BUILD_HOST: "1", DURE_BUILD_FLOOR_GIB: "" });
+const PERSONAL_HOST = Object.freeze({ DURE_SHARED_BUILD_HOST: "0", DURE_BUILD_FLOOR_GIB: "" });
+
 describe("build storage admission", () => {
   it("keeps no floor and reserves nothing only on a disposable GitHub-hosted runner", () => {
-    expect(disposableRunnerAdmission({ RUNNER_ENVIRONMENT: "github-hosted" })).toEqual({
-      floorBytes: 0, goalBytes: 0, requestedBytes: 0,
-    });
-    for (const environment of [{ RUNNER_ENVIRONMENT: "self-hosted" }, { RUNNER_ENVIRONMENT: "" }, {}])
-      expect(disposableRunnerAdmission(environment)).toEqual({});
     // The CLI control-plane build after a hosted release build: 37.6 GiB free.
     const options = (environment) => ({
       environment,
       label: "Dure CLI control-plane build",
       requestedBytes: buildStorageClass("cli").budgetBytes,
-      ...disposableRunnerAdmission(environment),
       observeAvailableBytes: () => 37.6 * GIB,
       reclaimOutputs: () => ({ availableAfter: 37.6 * GIB, removed: [], removedBytes: 0 }),
       reserve: vi.fn(({ availableBytes, floorBytes, requestedBytes }) =>
@@ -54,11 +50,14 @@ describe("build storage admission", () => {
           : { ok: false, reason: "insufficient_unreserved_space", reservedBytes: 0 }),
       log: () => {},
     });
-    const hosted = options({ RUNNER_ENVIRONMENT: "github-hosted" });
+    const hosted = options({ RUNNER_ENVIRONMENT: "github-hosted", ...SHARED_HOST });
     expect(ensureHeadroom(hosted)).toMatchObject({ ok: true, reservation: null });
     expect(hosted.reserve).not.toHaveBeenCalled();
-    const shared = options({ RUNNER_ENVIRONMENT: "self-hosted" });
+    const shared = options({ RUNNER_ENVIRONMENT: "self-hosted", ...SHARED_HOST });
     expect(ensureHeadroom(shared)).toMatchObject({ ok: false, reservation: null });
+    expect(shared.reserve).toHaveBeenCalledWith(expect.objectContaining({
+      floorBytes: 60 * GIB, requestedBytes: 4 * GIB,
+    }));
   });
 
   it.each([0, 4 * GIB])("preserves caches and refuses low capacity with requested bytes %s", (requestedBytes) => {
@@ -69,7 +68,7 @@ describe("build storage admission", () => {
       ok: false, reason: "insufficient_unreserved_space", reservedBytes: 20 * GIB,
     }));
     const result = ensureHeadroom({
-      environment: { DURE_BUILD_PRESERVE_CACHES: "1" },
+      environment: { DURE_BUILD_PRESERVE_CACHES: "1", ...SHARED_HOST },
       label: "fixture", requestedBytes, floorBytes: 60 * GIB,
       observeAvailableBytes: () => 50 * GIB,
       reclaimOutputs, reserve, log: () => {},
@@ -83,7 +82,7 @@ describe("build storage admission", () => {
   });
 
   it("keeps preservation through runner admission and admitted child builds without lowering budgets", () => {
-    const environment = { DURE_BUILD_PRESERVE_CACHES: "1" };
+    const environment = { DURE_BUILD_PRESERVE_CACHES: "1", ...SHARED_HOST };
     const reclaimOutputs = vi.fn();
     const release = vi.fn();
     let available = 1;
@@ -115,6 +114,9 @@ describe("build storage admission", () => {
     const reservationRoot = join(root, "reservations");
     const environment = withoutLocalGitOverrides({
       ...process.env,
+      ...SHARED_HOST,
+      DURE_BUILD_PRESERVE_CACHES: "",
+      RUNNER_ENVIRONMENT: "",
       HOME: join(root, "home"),
       DURE_HOME: join(root, "dure-home"),
       HMUX_DISCOVERY_ROOT: join(root, "hmux-discovery"),
@@ -143,7 +145,7 @@ describe("build storage admission", () => {
       const canary = join(worktree, "target", "keep-cache");
       writeFileSync(canary, "untouched cache");
       const common = {
-        environment: {},
+        environment: SHARED_HOST,
         reservationRoot,
         reclaimOutputs,
         log: () => {},
@@ -215,7 +217,7 @@ describe("build storage admission", () => {
     try {
       admitted = ensureHeadroom({
         cwd: source,
-        environment: {},
+        environment: SHARED_HOST,
         label: "Dure CLI control-plane build",
         log: () => {},
         observeAvailableBytes,
@@ -245,7 +247,7 @@ describe("build storage admission", () => {
     try {
       const result = ensureHeadroom({
         cwd: source,
-        environment: {},
+        environment: SHARED_HOST,
         floorBytes: 60 * GIB,
         label: "fixture build",
         log: () => {},
@@ -274,7 +276,7 @@ describe("build storage admission", () => {
       .mockReturnValueOnce({ ok: false, reason: "insufficient_unreserved_space", reservedBytes: 20 })
       .mockReturnValueOnce({ ok: false, reason: "reservation_state_invalid", reservedBytes: 20 });
     const result = ensureHeadroom({
-      environment: {}, requestedBytes: 4, floorBytes: 60, log: () => {}, reserve,
+      environment: SHARED_HOST, requestedBytes: 4, floorBytes: 60, log: () => {}, reserve,
       observeAvailableBytes: () => 77,
       reclaimOutputs: () => ({ availableAfter: 77, removed: [], removedBytes: 0 }),
     });
@@ -291,6 +293,7 @@ describe("build storage admission", () => {
     }));
     const result = ensureHeadroom({
       cwd: process.cwd(),
+      environment: SHARED_HOST,
       floorBytes: 100,
       goalBytes: 200,
       label: "fixture",
@@ -312,7 +315,7 @@ describe("build storage admission", () => {
     const reclaimOutputs = vi.fn();
     const result = ensureHeadroom({
       cwd: process.cwd(),
-      environment: {},
+      environment: SHARED_HOST,
       label: "fixture build",
       observeAvailableBytes: () => null,
       reclaimOutputs,
@@ -338,7 +341,7 @@ describe("build storage admission", () => {
     const messages = [];
     const result = ensureHeadroom({
       cwd: process.cwd(),
-      environment: {},
+      environment: SHARED_HOST,
       floorBytes: 60 * GIB,
       label: "fixture build",
       log: (line) => messages.push(line),
@@ -382,7 +385,7 @@ describe("build storage admission", () => {
     }));
     const result = ensureHeadroom({
       cwd: process.cwd(),
-      environment: {},
+      environment: SHARED_HOST,
       floorBytes: 60,
       goalBytes: 120,
       requestedBytes: 20,
@@ -419,7 +422,7 @@ describe("class build sizing", () => {
         ? { ok: true, reservation: { release() {} } }
         : { ok: false, reason: "insufficient_unreserved_space", reservedBytes: 0 });
     const result = ensureHeadroom({
-      environment: {},
+      environment: SHARED_HOST,
       label: "qa build",
       buildClass: "qa",
       observeAvailableBytes: () => available,
@@ -469,7 +472,7 @@ describe("class build sizing", () => {
     const { result } = admit({
       available: 90 * GIB,
       warm: warmOutput(16.5 * GIB),
-      environment: { DURE_BUILD_PRESERVE_CACHES: "1" },
+      environment: { DURE_BUILD_PRESERVE_CACHES: "1", ...SHARED_HOST },
     });
     expect(result.message).toContain("it needs 93.5 GiB free; this volume has 90.0 GiB.");
     expect(result.message).toContain(
@@ -504,7 +507,8 @@ describe("class build sizing", () => {
     const hosted = admit({
       available: 46 * GIB,
       warm,
-      ...disposableRunnerAdmission({ RUNNER_ENVIRONMENT: "github-hosted" }),
+      requestedBytes: 512 * 1024 * 1024,
+      environment: { RUNNER_ENVIRONMENT: "github-hosted" },
     });
     expect(hosted.result).toMatchObject({ ok: true, reservation: null });
     expect(hosted.reserve).not.toHaveBeenCalled();
@@ -519,7 +523,7 @@ describe("class build sizing", () => {
     const reservationRoot = join(source, ".reservations");
     const admitNested = (buildClass, warmBytes, pid, environment = {}) => ensureHeadroom({
       cwd: source,
-      environment,
+      environment: { ...SHARED_HOST, ...environment },
       label: `${buildClass} build`,
       buildClass,
       log: () => {},
@@ -629,5 +633,135 @@ describe("class build sizing", () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  });
+});
+
+describe("build host policy in admission", () => {
+  /** Admits exactly when physical space covers the floor and the request. */
+  const reserveWhenCovered = () => vi.fn(({ availableBytes, floorBytes, requestedBytes }) =>
+    availableBytes >= floorBytes + requestedBytes
+      ? { ok: true, reservation: { release() {} } }
+      : { ok: false, reason: "insufficient_unreserved_space", reservedBytes: 0 });
+  const admit = ({ available, environment, ...options }) => {
+    const reserve = reserveWhenCovered();
+    const reclaimOutputs = vi.fn(() => ({
+      availableAfter: available, removed: [], removedBytes: 0,
+    }));
+    const result = ensureHeadroom({
+      environment,
+      label: "full build",
+      buildClass: "full",
+      log: () => {},
+      observeAvailableBytes: () => available,
+      observeWarmOutput: () => ({ bytes: 0, targets: [], redirect: null }),
+      reclaimOutputs,
+      reserve,
+      ...options,
+    });
+    return { result, reserve, reclaimOutputs };
+  };
+
+  it("refuses on a personal machine without removing other worktrees' outputs", () => {
+    const { result, reserve, reclaimOutputs } = admit({
+      available: 40 * GIB, environment: PERSONAL_HOST,
+    });
+    expect(reserve).toHaveBeenCalledOnce();
+    expect(reserve.mock.calls[0][0]).toMatchObject({
+      floorBytes: 10 * GIB, requestedBytes: 50 * GIB,
+    });
+    expect(reclaimOutputs).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ ok: false, report: null, availableBytes: 40 * GIB });
+    expect(result.message.split("\n")).toEqual([
+      "full build was not started — it needs 60.0 GiB free; this volume has 40.0 GiB.",
+      "Requirement: 10.0 GiB floor + 50.0 GiB (50.0 GiB full budget; no warm cargo output) " +
+        "for this build + 0 MiB reserved by other builds.",
+      "Build outputs of other worktrees are not removed automatically on this machine.",
+      // The fixture reservation reports no holders.
+      "Reservation holder details unavailable.",
+      "To see which landed, clean, idle build outputs would free it: pnpm disk:gc --goal=60",
+      "To remove them: pnpm disk:gc --apply --goal=60",
+      "Retry after capacity or the listed reservations change.",
+    ]);
+  });
+
+  it("admits a frontend build on a personal machine above its small floor", () => {
+    // 5 GiB frontend floor + 10 GiB frontend budget.
+    const frontend = (available) => admit({
+      available, environment: PERSONAL_HOST, label: "frontend build", buildClass: "frontend",
+    });
+    const admitted = frontend(15 * GIB);
+    expect(admitted.result.ok).toBe(true);
+    expect(admitted.reserve.mock.calls[0][0]).toMatchObject({
+      floorBytes: 5 * GIB, requestedBytes: 10 * GIB,
+    });
+    const refused = frontend(14 * GIB);
+    expect(refused.result.ok).toBe(false);
+    expect(refused.result.message).toContain("it needs 15.0 GiB free; this volume has 14.0 GiB.");
+    expect(refused.result.message).toContain("pnpm disk:gc --apply --goal=15");
+    expect(refused.reclaimOutputs).not.toHaveBeenCalled();
+  });
+
+  it("keeps the shared host's floor and reclaims for a frontend build there", () => {
+    const { result, reserve, reclaimOutputs } = admit({
+      available: 40 * GIB, environment: SHARED_HOST, label: "frontend build", buildClass: "frontend",
+    });
+    expect(reserve.mock.calls[0][0]).toMatchObject({ floorBytes: 60 * GIB });
+    expect(reclaimOutputs).toHaveBeenCalledWith(expect.objectContaining({
+      apply: true, floorBytes: 70 * GIB, goalBytes: 130 * GIB,
+    }));
+    expect(result.message).toContain("needs 70.0 GiB of free space");
+  });
+
+  it("refuses a short build outside the classes on a personal machine without reclaiming", () => {
+    const { result, reserve, reclaimOutputs } = admit({
+      available: 6 * GIB, environment: PERSONAL_HOST, buildClass: undefined,
+    });
+    expect(reserve).not.toHaveBeenCalled();
+    expect(reclaimOutputs).not.toHaveBeenCalled();
+    expect(result.message).toContain("it needs 10.0 GiB free; this volume has 6.0 GiB.");
+    expect(result.message).toContain("pnpm disk:gc --apply --goal=10");
+  });
+
+  it("replaces the host floor with DURE_BUILD_FLOOR_GIB", () => {
+    const personal = admit({
+      available: 100 * GIB, environment: { ...PERSONAL_HOST, DURE_BUILD_FLOOR_GIB: "30" },
+    });
+    expect(personal.reserve.mock.calls[0][0]).toMatchObject({ floorBytes: 30 * GIB });
+    expect(personal.result.ok).toBe(true);
+    const shared = admit({
+      available: 100 * GIB, environment: { ...SHARED_HOST, DURE_BUILD_FLOOR_GIB: "20" },
+    });
+    expect(shared.reserve.mock.calls[0][0]).toMatchObject({ floorBytes: 20 * GIB });
+    expect(shared.result.ok).toBe(true);
+  });
+
+  it("follows the host policy file when no variable is set", () => {
+    const root = mkdtempSync(join(tmpdir(), "dure-build-host-admission-"));
+    try {
+      const hostPolicyPath = join(root, "build-storage-host.json");
+      const missing = admit({ available: 40 * GIB, environment: {}, hostPolicyPath });
+      expect(missing.reserve.mock.calls[0][0]).toMatchObject({ floorBytes: 10 * GIB });
+      expect(missing.reclaimOutputs).not.toHaveBeenCalled();
+      writeFileSync(hostPolicyPath, '{"host": "shared"}\n');
+      const shared = admit({ available: 40 * GIB, environment: {}, hostPolicyPath });
+      expect(shared.reserve.mock.calls[0][0]).toMatchObject({ floorBytes: 60 * GIB });
+      expect(shared.reclaimOutputs).toHaveBeenCalledOnce();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses an invalid host setting before observing the volume", () => {
+    const observeAvailableBytes = vi.fn();
+    const { result, reserve } = admit({
+      environment: { DURE_SHARED_BUILD_HOST: "yes" }, observeAvailableBytes,
+    });
+    expect(result).toMatchObject({
+      ok: false,
+      message: "full build was not started — DURE_SHARED_BUILD_HOST must be 1 or 0",
+      reservation: null,
+    });
+    expect(observeAvailableBytes).not.toHaveBeenCalled();
+    expect(reserve).not.toHaveBeenCalled();
   });
 });

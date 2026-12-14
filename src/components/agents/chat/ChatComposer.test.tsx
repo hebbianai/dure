@@ -171,7 +171,7 @@ describe("ChatComposer attachments", () => {
 		fireEvent.paste(screen.getByRole("textbox"), { clipboardData: { items: [{ type: "image/png", getAsFile: () => null }] } });
 		fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
 		await act(async () => { finish({ kind: "text", text: "old paste" }); });
-		expect(value.send).toHaveBeenCalledWith("send nowold paste");
+		expect(value.send).toHaveBeenCalledWith("send nowold paste", expect.any(Function));
 		expect(screen.getByRole<HTMLTextAreaElement>("textbox").value).toBe("");
 	});
 
@@ -188,8 +188,8 @@ describe("ChatComposer attachments", () => {
 		expect(value.send).not.toHaveBeenCalled();
 		await act(async () => { finish({ kind: "image", dataB64: "QUJD", ext: "png" }); });
 		expect(value.send).toHaveBeenCalledTimes(1);
-		expect(value.send).toHaveBeenCalledWith(expect.stringContaining("/saved/pasted-1.png"));
-		expect(value.send).toHaveBeenCalledWith(expect.stringContaining("Describe"));
+		expect(value.send).toHaveBeenCalledWith(expect.stringContaining("/saved/pasted-1.png"), expect.any(Function));
+		expect(value.send).toHaveBeenCalledWith(expect.stringContaining("Describe"), expect.any(Function));
 	});
 
 	it("captures a pasted image as a removable chip", async () => {
@@ -268,7 +268,6 @@ describe("ChatComposer attachments", () => {
 		});
 
 		expect(value.send).not.toHaveBeenCalled();
-		expect(value.steerOrQueue).not.toHaveBeenCalled();
 		expect(
 			screen.getByText(t("agents.chat.attachmentRemoteUnavailable")),
 		).toBeTruthy();
@@ -453,7 +452,6 @@ describe("ChatComposer queueing", () => {
         await act(async () => { fireEvent.click(screen.getByRole("button", {name: t("agents.chat.queuedMore")})); });
         expect(value.loadMoreQueued).toHaveBeenCalledOnce();
         expect(value.send).not.toHaveBeenCalled();
-        expect(value.steerOrQueue).not.toHaveBeenCalled();
         expect((composer as HTMLTextAreaElement).value).toBe("unsent draft");
     });
 
@@ -477,7 +475,7 @@ describe("ChatComposer queueing", () => {
 		await act(async () => {});
 		try {
 			value.activeTurn = page.activeTurn;
-			value.steerOrQueue = (input) => controller.steerOrQueue(input);
+			value.send = (input, restore) => controller.send(input, restore);
 			render(<ChatComposer session={value} disabled={false} />);
 			const composer = screen.getByRole("textbox") as HTMLTextAreaElement;
 			fireEvent.change(composer, { target: { value: "change direction" } });
@@ -494,7 +492,7 @@ describe("ChatComposer queueing", () => {
 		}
 	});
 
-	it("steers Enter into an active turn and renders the queue", () => {
+	it("sends Enter during an active turn, for the session to steer, and renders the queue", () => {
 		const value = session("claude");
 		value.activeTurn = { turnId: "turn-1", clientMessageId: "message-1" };
 		value.queuedMessages = [
@@ -511,8 +509,7 @@ describe("ChatComposer queueing", () => {
 		const composer = screen.getByRole("textbox");
 		fireEvent.change(composer, { target: { value: "다음 질문" } });
 		fireEvent.keyDown(composer, { key: "Enter" });
-		expect(value.steerOrQueue).toHaveBeenCalledWith("다음 질문");
-		expect(value.send).not.toHaveBeenCalled();
+		expect(value.send).toHaveBeenCalledWith("다음 질문", expect.any(Function));
 		expect((composer as HTMLTextAreaElement).value).toBe("");
 	});
 
@@ -784,9 +781,7 @@ function ControlledComposer({
 			session={{
 				...base,
 				...snapshot,
-				send: (input) => controller.send(input),
-				steerOrQueue: (input) => controller.steerOrQueue(input),
-				queueMessage: (input) => controller.queueMessage(input),
+				send: (input, restore) => controller.send(input, restore),
 				retryTurn: () => controller.retryTurn(),
 				editRetryableTurn: (restore) => controller.editRetryableTurn(restore),
 				resumeProvider: () => controller.resumeProvider(),
@@ -817,7 +812,6 @@ describe("ChatComposer after its provider exited", () => {
 			fireEvent.keyDown(composer, { key: "Enter" });
 		});
 		expect(value.send).not.toHaveBeenCalled();
-		expect(value.steerOrQueue).not.toHaveBeenCalled();
 		expect(composer.value).toBe("still here");
 		expect(
 			(
@@ -1098,8 +1092,8 @@ describe("ChatComposer after its provider exited", () => {
 
 describe("ChatComposer launch-selection controls", () => {
 	beforeEach(() => {
-		// These flows exercise the pro-tier launch pills; basic (the fresh
-		// store default) folds them away by design.
+		// These flows exercise the Permissions pill too, which only Beta
+		// (pro) shows; Basic shows Model and Effort.
 		useStore.setState((state) => ({
 			uiPrefs: { ...state.uiPrefs, interfaceMode: "pro" as const },
 		}));

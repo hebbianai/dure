@@ -204,8 +204,6 @@ const chatSession: AgentChatSessionView = {
 	answerPending: ready,
 	interrupt: ready,
 	dismissActionError: noop,
-	queueMessage: noop,
-	steerOrQueue: async () => "queued",
 	dequeueMessage: () => undefined,
 };
 

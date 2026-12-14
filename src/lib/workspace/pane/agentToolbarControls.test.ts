@@ -18,9 +18,23 @@ describe("agent toolbar control visibility", () => {
 		expect(agentToolbarControlVisible("conversation-history", prefs)).toBe(
 			true,
 		);
-		expect(agentToolbarControlVisible("launch-model", prefs)).toBe(false);
+		// Choosing the model and effort is a core action (#1977).
+		expect(agentToolbarControlVisible("launch-model", prefs)).toBe(true);
+		expect(agentToolbarControlVisible("launch-effort", prefs)).toBe(true);
 		expect(agentToolbarControlVisible("launch-permissions", prefs)).toBe(false);
+		expect(agentToolbarControlVisible("project-move", prefs)).toBe(false);
 		expect(agentToolbarControlVisible("account", prefs)).toBe(true);
+	});
+
+	it("keeps a control the person hid hidden in every mode", () => {
+		for (const interfaceMode of ["basic", "pro"] as const) {
+			const prefs = {
+				interfaceMode,
+				hiddenToolbarControls: ["launch-model", "launch-effort"],
+			};
+			expect(agentToolbarControlVisible("launch-model", prefs)).toBe(false);
+			expect(agentToolbarControlVisible("launch-effort", prefs)).toBe(false);
+		}
 	});
 
 	it("pro mode shows everything not explicitly hidden", () => {
@@ -36,7 +50,7 @@ describe("agent toolbar control visibility", () => {
 		).toBe(false);
 	});
 
-	it("keeps Permissions Pro-only while credential attention overrides hiding", () => {
+	it("lets attention override the person's hide but never the mode", () => {
 		const prefs = {
 			interfaceMode: "basic" as const,
 			hiddenToolbarControls: ["launch-permissions", "account"],
@@ -57,6 +71,9 @@ describe("agent toolbar control visibility", () => {
 			agentToolbarControlVisible("account", prefs, { mustShow: true }),
 		).toBe(true);
 		expect(agentToolbarControlVisible("account", prefs)).toBe(false);
+		expect(
+			agentToolbarControlVisible("project-move", prefs, { mustShow: true }),
+		).toBe(false);
 	});
 
 	it("restoring an explicitly hidden account control returns it in Basic", () => {

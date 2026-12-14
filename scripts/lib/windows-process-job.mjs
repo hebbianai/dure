@@ -59,7 +59,6 @@ export function prepareWindowsJobRuntime() {
     if (!existsSync(location.executable)) {
       const headroom = ensureHeadroom({
         cwd: sourceRoot, label: "Windows process Job helper", requestedBytes: 512 * 1024 * 1024,
-        ...(process.env.RUNNER_ENVIRONMENT === "github-hosted" ? { floorBytes: 0, goalBytes: 0 } : {}),
       });
       if (!headroom.ok) throw new Error(headroom.message);
       const temporary = `${location.executable}.${process.pid}.tmp`;

@@ -22,10 +22,7 @@ import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { corepackInstallInvocation } from "./lib/corepack-install.mjs";
-import {
-  disposableRunnerAdmission,
-  ensureHeadroom,
-} from "./lib/build-storage-admission.mjs";
+import { ensureHeadroom } from "./lib/build-storage-admission.mjs";
 import { resolveBuiltDureControlPlane } from "./lib/dure-cli-install-paths.mjs";
 import { signMacosExecutables } from "./lib/macos-executable-signing.mjs";
 import { nativeBuildCommand } from "./lib/native-build-slot.mjs";
@@ -164,7 +161,6 @@ if (controlPlaneSource) {
     cwd: repositoryRoot,
     label: "Dure CLI control-plane build",
     buildClass: "cli",
-    ...disposableRunnerAdmission(),
   });
   if (!headroom.ok) throw new Error(headroom.message);
   try {

@@ -182,6 +182,63 @@ fn binding() -> AgentInteractionBindingV1 {
     }
 }
 
+/// After a restart, before recovery attaches a runtime, its provider still
+/// runs in its relay: the launch journal names that Session without the
+/// runtime, first as it was created and then as the managed create Hmux
+/// advanced it to (#1893).
+#[tokio::test]
+async fn the_launch_journal_names_its_runtimes_relay_session_before_it_is_attached() {
+    let root = tempfile::Builder::new()
+        .prefix("dcr-recorded-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let runtime = fake_runtime(root.path());
+    let manager = manager(root.path(), &runtime).await;
+    let workspace = root.path().canonicalize().unwrap();
+    let binding = binding();
+    assert_eq!(
+        manager.recorded_relay_session(&binding),
+        None,
+        "nothing launched yet"
+    );
+
+    let mut prepared = manager
+        .create_runtime(&binding, "workspace-create-test", &workspace, None)
+        .unwrap();
+    assert_eq!(
+        manager.recorded_relay_session(&binding),
+        Some(prepared.files.relay_session_id.clone())
+    );
+
+    let mut advanced = descriptor(&prepared.files, "workspace-create-test");
+    advanced.session_id = "claude-chat-successor".into();
+    prepared.journal.relay_ready_with_managed_identity(
+        advanced,
+        ClaudeManagedCreateIdentityV1::new(
+            &prepared.files.relay_session_id,
+            &prepared.files.create_idempotency_key,
+            "claude-chat-successor",
+            "claude-create-successor",
+        )
+        .unwrap(),
+    );
+    prepared.journal.attached(std::process::id());
+    write_journal(&prepared.files.runtime_directory, &prepared.journal).unwrap();
+    assert_eq!(
+        manager.recorded_relay_session(&binding).as_deref(),
+        Some("claude-chat-successor")
+    );
+
+    // A later runtime of the same conversation keeps a journal of its own.
+    let mut replaced = binding.clone();
+    replaced.runtime.runtime_generation = "runtime-replaced".into();
+    assert_eq!(manager.recorded_relay_session(&replaced), None);
+    assert!(
+        manager.slots.lock().await.is_empty(),
+        "nothing was attached"
+    );
+}
+
 #[tokio::test]
 async fn pending_prepared_stop_preserves_the_exact_journal_and_never_creates() {
     let root = tempfile::Builder::new()
