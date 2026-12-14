@@ -191,6 +191,8 @@ mod tests {
         pending_closes: usize,
         never_ready: bool,
         keep_alive_count: usize,
+        /// The remote says nothing until the work has waited this many times.
+        quiet_waits: usize,
         link_gone: Option<&'static str>,
     }
 
@@ -209,12 +211,13 @@ mod tests {
                 pending_closes: 0,
                 never_ready: false,
                 keep_alive_count: 0,
+                quiet_waits: 0,
                 link_gone: None,
             }
         }
 
         fn read_stream(&mut self, stderr: bool, buffer: &mut [u8]) -> Step<usize> {
-            if self.never_ready {
+            if self.never_ready || self.keep_alive_count < self.quiet_waits {
                 return Step::Pending;
             }
             let stream = if stderr {
@@ -393,32 +396,33 @@ mod tests {
 
     #[test]
     fn a_quiet_remote_keeps_the_link_alive_while_the_work_waits() {
+        let mut channel = ProbeChannel::new(b"done", b"");
+        channel.quiet_waits = 3;
+
+        let output = execute(&mut channel, &[], 8, future_deadline()).unwrap();
+
+        assert_eq!(output.stdout, b"done");
+        assert_eq!(channel.keep_alive_count, 3, "one keepalive step per wait");
+    }
+
+    #[test]
+    fn a_link_that_is_gone_ends_the_work_at_its_first_wait() {
         let mut channel = ProbeChannel::new(b"", b"");
         channel.never_ready = true;
+        channel.link_gone = Some("keepalive: socket");
 
         let error = execute(
             &mut channel,
             &[],
             8,
-            Instant::now() + Duration::from_millis(50),
+            Instant::now() + Duration::from_secs(30),
         )
         .unwrap_err();
 
-        assert_eq!(error, TIMEOUT_ERROR);
-        assert!(channel.keep_alive_count > 1, "{}", channel.keep_alive_count);
-    }
-
-    #[test]
-    fn a_link_that_is_gone_ends_the_work_before_its_deadline() {
-        let mut channel = ProbeChannel::new(b"", b"");
-        channel.never_ready = true;
-        channel.link_gone = Some("keepalive: socket");
-        let started = Instant::now();
-
-        let error = execute(&mut channel, &[], 8, started + Duration::from_secs(30)).unwrap_err();
-
         assert_eq!(error, "keepalive: socket");
-        assert!(started.elapsed() < Duration::from_secs(1));
-        assert_eq!(channel.close_count, 1, "the channel is still closed");
+        // One wait in the exchange and one while closing; neither polls on
+        // to the deadline.
+        assert_eq!(channel.keep_alive_count, 2);
+        assert_eq!(channel.close_count, 1, "close is still attempted");
     }
 }
