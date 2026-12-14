@@ -1282,7 +1282,7 @@ function writeScreenRead({ text, notice }) {
 /** The backend that owns a `dure send` target: an SSH Agent's host, or the
  * local backend for a local Agent or an exact local Session. */
 function sendTargetBackend(agent) {
-  const binding = typeof agent === "string" ? null : agent.runtimeBinding;
+  const binding = typeof agent === "string" ? null : agent?.runtimeBinding;
   return backendProfileQueryContext({ backendSpecified: true, backend: binding?.source === "ssh" ? binding.hostId : "local" });
 }
 

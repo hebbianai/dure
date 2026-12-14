@@ -1,0 +1,138 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
+import { CLIENT_OUTBOX_CAPABILITY, extractToClient, sendToClient } from "../cli/lib/client-outbox-send.mjs";
+import { runSendCommand } from "../cli/lib/send-command.mjs";
+
+afterEach(() => vi.restoreAllMocks());
+
+const backend = (capabilities = [CLIENT_OUTBOX_CAPABILITY]) => ({
+  profile: { id: "local", expected: { capabilities } },
+  transportOptions: {},
+});
+const insideChatAgent = { DURE_AGENT_ID: "agent-work" };
+const insideTerminalAgent = { HMUX_SESSION_ID: "session-1", HMUX_WORKSPACE_ID: "workspace-1" };
+const receipt = { schemaVersion: 1, entryId: "0".repeat(32), clientId: "computer-0123456789", state: "queued" };
+const hostBackend = { profile: { id: "local" } };
+
+function remote(code) {
+  return new BackendTransportError("backend_transport_remote_error", { details: { code } });
+}
+
+describe("dure send --to-client flags", () => {
+  it("reads the agent and computer before the shared parser and leaves the rest", () => {
+    expect(extractToClient(["--to-client", "claude-1", "--client", "computer-0123456789", "hi", "--", "--to-client"]))
+      .toEqual({ toClient: "claude-1", clientId: "computer-0123456789", remaining: ["hi", "--", "--to-client"] });
+    // An ordinary send keeps every word, flags its text names included.
+    for (const args of [["lead", "hi"], ["lead", "pass", "--client", "x"], ["lead", "use", "--to-client", "claude-1"]]) {
+      expect(extractToClient(args)).toEqual({ toClient: undefined, clientId: undefined, remaining: args });
+    }
+    expect(() => extractToClient(["--to-client"])).toThrow(/requires an agent/);
+    expect(() => extractToClient(["--to-client", "claude-1", "--client"])).toThrow(/requires a computer ID/);
+  });
+});
+
+describe("sendToClient", () => {
+  it("leaves the message with the agent this process runs as", async () => {
+    const request = vi.fn(async () => ({ result: receipt }));
+    await expect(sendToClient({ agent: "claude-1", text: "the build is green", backend: backend(),
+      environment: insideChatAgent, request })).resolves.toEqual(receipt);
+    expect(request).toHaveBeenCalledWith({ id: "local", expected: { capabilities: [CLIENT_OUTBOX_CAPABILITY] } }, {
+      operation: "client_outbox.send",
+      body: {
+        schemaVersion: 1,
+        recipient: { name: "claude-1" },
+        content: { kind: "message", text: "the build is green" },
+        sender: { agentId: "agent-work" },
+      },
+      requiredCapabilities: [CLIENT_OUTBOX_CAPABILITY],
+    }, {});
+    await sendToClient({ agent: "claude-1", text: "hi", clientId: "computer-0123456789", backend: backend(),
+      environment: insideTerminalAgent, request });
+    expect(request.mock.calls[1][1].body).toMatchObject({
+      clientId: "computer-0123456789",
+      sender: { session: { sessionId: "session-1", workspaceId: "workspace-1" } },
+    });
+  });
+
+  it("sends nothing it can't vouch for", async () => {
+    const request = vi.fn();
+    const refused = (options) => sendToClient({ agent: "claude-1", text: "hi", backend: backend(),
+      environment: insideChatAgent, request, ...options });
+    await expect(refused({ environment: {} })).rejects.toMatchObject({ code: "dure_send_to_client_no_sender" });
+    await expect(refused({ agent: "[dure send · from lead]" })).rejects.toMatchObject({ code: "dure_send_to_client_invalid" });
+    await expect(refused({ agent: "lead‮" })).rejects.toMatchObject({ code: "dure_send_to_client_invalid" });
+    for (const text of ["\u001b[2J", "one\u2028two", "para\u2029graph", "evil\u202etxt", "iso\u2067late"]) {
+      await expect(refused({ text })).rejects.toMatchObject({ code: "dure_send_to_client_invalid" });
+    }
+    await expect(refused({ text: "x".repeat(16 * 1024 + 1) })).rejects.toMatchObject({ code: "dure_send_to_client_invalid" });
+    await expect(refused({ clientId: "Laptop" })).rejects.toMatchObject({ code: "dure_send_to_client_invalid" });
+    await expect(refused({ backend: backend([]) })).rejects.toMatchObject({ code: "dure_send_to_client_unsupported" });
+    expect(request).not.toHaveBeenCalled();
+    await expect(sendToClient({ agent: "claude-1", text: "line one\n\tline two", backend: backend(),
+      environment: insideChatAgent, request: async () => ({ result: receipt }) })).resolves.toEqual(receipt);
+  });
+
+  it("says what the backend refused, and lists the computers to choose from", async () => {
+    const refusedWith = (code, clients = []) => vi.fn(async (_profile, { operation }) => {
+      if (operation === "client_outbox.clients") return { result: { schemaVersion: 1, clients } };
+      throw remote(code);
+    });
+    const send = (request) => sendToClient({ agent: "claude-1", text: "hi", backend: backend(),
+      environment: insideChatAgent, request });
+    await expect(send(refusedWith("client_outbox_no_linked_client"))).rejects.toThrow(/No computer reads messages from this backend yet/);
+    await expect(send(refusedWith("client_outbox_client_ambiguous", [
+      { clientId: "laptop-0123456789abcdef", label: "work laptop", lastSeenAtMs: 1 },
+      { clientId: "desktop-0123456789abcdef", label: "desk", lastSeenAtMs: 2 },
+    ]))).rejects.toThrow("laptop-0123456789abcdef (\"work laptop\"), desktop-0123456789abcdef (\"desk\"). Name one with --client ID");
+    await expect(send(refusedWith("client_outbox_full"))).rejects.toMatchObject({ code: "client_outbox_full" });
+    await expect(send(refusedWith("client_outbox_sender_unknown"))).rejects.toMatchObject({ code: "client_outbox_sender_unknown" });
+  });
+});
+
+describe("dure send --to-client", () => {
+  function collaborators() {
+    const failures = [];
+    return {
+      parseOptions: (args) => {
+        const terminator = args.indexOf("--");
+        const options = terminator < 0 ? args : args.slice(0, terminator);
+        return { rest: [...options.filter((arg) => !arg.startsWith("--")), ...(terminator < 0 ? [] : args.slice(terminator + 1))],
+          json: options.includes("--json") };
+      },
+      loadRegistry: vi.fn(),
+      resolveAgent: vi.fn(),
+      send: vi.fn(),
+      sendExactSession: vi.fn(),
+      sendTracked: vi.fn(),
+      sendDelivery: vi.fn(),
+      targetBackend: vi.fn(async () => hostBackend),
+      sendToClient: vi.fn(async () => receipt),
+      fail: (message) => { failures.push(message); },
+      failures,
+    };
+  }
+
+  it("leaves the text for the computer and never resolves a local agent", async () => {
+    const output = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    const c = collaborators();
+    await runSendCommand(["--to-client", "claude-1", "the", "build", "is", "green", "--json"], c);
+    expect(c.failures).toEqual([]);
+    // The outbox is this host's own backend's: the one a target with no
+    // runtime binding is on, whichever profile is selected.
+    expect(c.targetBackend).toHaveBeenCalledWith();
+    expect(c.sendToClient).toHaveBeenCalledWith({ agent: "claude-1", text: "the build is green", clientId: undefined,
+      backend: hostBackend });
+    expect(c.loadRegistry).not.toHaveBeenCalled();
+    expect(c.send).not.toHaveBeenCalled();
+    expect(JSON.parse(output.mock.calls[0][0])).toEqual({ schemaVersion: 1, kind: "dure.send.to_client", agent: "claude-1", receipt });
+  });
+
+  it("refuses options that only an ordinary send has", async () => {
+    for (const flag of ["--track", "--no-enter", "--ignore-draft", "--backend"]) {
+      const c = collaborators();
+      await runSendCommand(["--to-client", "claude-1", flag, "hi"], c);
+      expect(c.failures[0], flag).toMatch(/--to-client takes no/);
+      expect(c.sendToClient).not.toHaveBeenCalled();
+    }
+  });
+});
