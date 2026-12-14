@@ -1854,11 +1854,12 @@ async fn record_provider_gap_on(
 }
 
 /// Appends a session start unless the current timeline already reads as
-/// running, the way the active-turn read and the clients' projections read
-/// it: its newest session lifecycle row is `session_ready`. A runtime
-/// replacement that closed a turn the old session left open ended that
-/// session, whether or not its exit was recorded, so its replacement's start
-/// is written after it.
+/// running: its newest session lifecycle row is `session_ready`, and no
+/// runtime replacement closed a turn after it. Such a replacement ended the
+/// old session whether or not its exit was recorded, so its replacement's
+/// start is written after it. The active-turn read and the clients'
+/// projections read only the session rows; no turn starts between that
+/// replacement and its start, since a turn needs the registered runtime.
 async fn start_session_on(
     connection: &mut SqliteConnection,
     binding: &AgentInteractionBindingV1,
