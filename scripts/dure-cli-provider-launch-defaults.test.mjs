@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
 import {
   collectProviderLaunchDefaults,
+  formatProviderLaunchDefaults,
+  providerLaunchDefaultsCommand,
   providerLaunchDefaultsExitCode,
 } from "../cli/lib/provider-launch-defaults.mjs";
 
@@ -214,5 +216,179 @@ describe("provider launch defaults CLI contract", () => {
     });
     expect(report).not.toHaveProperty("document");
     expect(providerLaunchDefaultsExitCode(report)).toBe(2);
+  });
+
+  describe("launch features", () => {
+    const FEATURES = "provider_launch_defaults.features.v1";
+    const withFeatures = (id, transport) => {
+      const selected = profile(id, transport);
+      selected.expected.capabilities.push(FEATURES);
+      return selected;
+    };
+    const codeModeOn = {
+      schemaVersion: 2,
+      revision: 5,
+      defaults: {
+        claude: {
+          permissionMode: "require_approvals",
+          features: ["experimental_code_mode"],
+        },
+      },
+      fingerprint: `sha256:${"f".repeat(64)}`,
+    };
+    const writer = (calls, written, readDocument = current) =>
+      async (_profile, request) => {
+        calls.push(request);
+        if (request.operation === "provider_launch_defaults.get") {
+          return response({ schemaVersion: 1, document: readDocument });
+        }
+        return response({
+          schemaVersion: 1,
+          receipt: {
+            schemaVersion: request.body.schemaVersion,
+            idempotencyKey: request.body.idempotencyKey,
+            expectedRevision: readDocument.revision,
+            disposition: "updated",
+            document: written,
+            updatedAtMs: 10,
+          },
+        });
+      };
+
+    it("reads them in version 2 from a backend that has them", async () => {
+      const calls = [];
+      const report = await collectProviderLaunchDefaults({
+        action: "get",
+        backend: { profile: withFeatures("ssh-a", "ssh") },
+        requestBackend: async (_profile, request) => {
+          calls.push(request);
+          return response({ schemaVersion: 1, document: codeModeOn });
+        },
+      });
+      expect(report).toMatchObject({ complete: true, document: codeModeOn });
+      expect(calls[0]).toEqual({
+        operation: "provider_launch_defaults.get",
+        requiredCapabilities: ["provider_launch_defaults.get", FEATURES],
+        body: { schemaVersion: 2 },
+      });
+      expect(formatProviderLaunchDefaults(report)).toBe(
+        "revision\t5\nclaude\trequire_approvals\texperimental_code_mode",
+      );
+    });
+
+    it("turns one on for a backend by its ID and keeps the permission mode", async () => {
+      const calls = [];
+      const report = await collectProviderLaunchDefaults({
+        action: "feature",
+        providerId: "claude",
+        feature: "experimental_code_mode",
+        enabled: true,
+        idempotencyKey: "provider-defaults-cli-2",
+        backend: { profile: withFeatures("ssh-a", "ssh") },
+        requestBackend: writer(calls, codeModeOn),
+      });
+      expect(report).toMatchObject({ complete: true, document: codeModeOn });
+      expect(calls[1]).toEqual({
+        operation: "provider_launch_defaults.put",
+        requiredCapabilities: ["provider_launch_defaults.put", FEATURES],
+        body: {
+          schemaVersion: 2,
+          idempotencyKey: "provider-defaults-cli-2",
+          expectedRevision: 4,
+          defaults: codeModeOn.defaults,
+        },
+      });
+    });
+
+    it("keeps a provider's features when its permission mode changes", async () => {
+      const calls = [];
+      const bypass = {
+        ...codeModeOn,
+        revision: 6,
+        defaults: {
+          claude: {
+            permissionMode: "bypass_approvals",
+            features: ["experimental_code_mode"],
+          },
+        },
+      };
+      const report = await collectProviderLaunchDefaults({
+        action: "set",
+        providerId: "claude",
+        permissionMode: "bypass_approvals",
+        idempotencyKey: "provider-defaults-cli-3",
+        backend: { profile: withFeatures("local", "local") },
+        requestBackend: writer(calls, bypass, codeModeOn),
+      });
+      expect(report).toMatchObject({ complete: true, document: bypass });
+      expect(calls[1].body.defaults).toEqual(bypass.defaults);
+    });
+
+    it("refuses a backend that predates them by name, before any request", async () => {
+      const calls = [];
+      const report = await collectProviderLaunchDefaults({
+        action: "feature",
+        providerId: "claude",
+        feature: "experimental_code_mode",
+        enabled: true,
+        idempotencyKey: "provider-defaults-cli-4",
+        backend: { profile: profile("old-box", "ssh") },
+        requestBackend: async (_profile, request) => {
+          calls.push(request);
+          throw new Error("no request expected");
+        },
+      });
+      expect(report).toMatchObject({
+        complete: false,
+        error: {
+          code: "backend_capability_unsupported",
+          profileId: "old-box",
+          details: { capability: FEATURES },
+        },
+      });
+      expect(calls).toEqual([]);
+      expect(providerLaunchDefaultsExitCode(report)).toBe(2);
+    });
+
+    it("rejects features in a document a version 1 reader asked for", async () => {
+      const report = await collectProviderLaunchDefaults({
+        action: "get",
+        backend: { profile: profile("local", "local") },
+        requestBackend: async () =>
+          response({ schemaVersion: 1, document: codeModeOn }),
+      });
+      expect(report).toMatchObject({
+        complete: false,
+        error: { code: "provider_launch_defaults_payload_invalid" },
+      });
+    });
+
+    it("reads the command line", () => {
+      expect(providerLaunchDefaultsCommand("get", ["get"])).toEqual({ action: "get" });
+      expect(
+        providerLaunchDefaultsCommand("feature", [
+          "feature",
+          "claude",
+          "experimental_code_mode",
+          "off",
+        ]),
+      ).toEqual({
+        action: "feature",
+        providerId: "claude",
+        feature: "experimental_code_mode",
+        enabled: false,
+      });
+      expect(
+        providerLaunchDefaultsCommand("set", ["set", "claude", "bypass_approvals"]),
+      ).toEqual({
+        action: "set",
+        providerId: "claude",
+        permissionMode: "bypass_approvals",
+      });
+      expect(
+        providerLaunchDefaultsCommand("feature", ["feature", "claude", "x", "maybe"]),
+      ).toBeNull();
+      expect(providerLaunchDefaultsCommand("get", ["get", "extra"])).toBeNull();
+    });
   });
 });

@@ -1,4 +1,7 @@
-import { backendRequestFailure } from "./backend-request-failure.mjs";
+import {
+  backendCapabilityUnsupported,
+  backendRequestFailure,
+} from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { exactKeys, record } from "./contracts/wire-validation.mjs";
@@ -7,6 +10,19 @@ const PROVIDER_ID = /^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*$/;
 const SHA256 = /^sha256:[a-f0-9]{64}$/;
 const MODES = ["require_approvals", "bypass_approvals"];
 const MAX_OUTPUT_BYTES = 256 * 1024;
+/** Launch features (wire version 2) need this capability on the backend. */
+const FEATURES_CAPABILITY = "provider_launch_defaults.features.v1";
+const FEATURE_ID = /^[a-z][a-z0-9_]{0,63}$/;
+const MAX_FEATURES = 32;
+
+export const PROVIDER_LAUNCH_DEFAULTS_USAGE =
+  "Usage: dure provider-defaults get [--backend ID] [--json]\n" +
+  "        dure provider-defaults set <provider-id> require_approvals|bypass_approvals [--idempotency-key KEY] [--backend ID] [--json]\n" +
+  "        dure provider-defaults feature <provider-id> <feature> on|off [--idempotency-key KEY] [--backend ID] [--json]";
+
+function featureList(entry) {
+  return entry?.features ?? [];
+}
 
 function sameDefaults(left, right) {
   if (!record(left) || !record(right)) return false;
@@ -17,15 +33,35 @@ function sameDefaults(left, right) {
     leftProviders.every(
       (providerId, index) =>
         providerId === rightProviders[index] &&
-        left[providerId]?.permissionMode === right[providerId]?.permissionMode,
+        left[providerId]?.permissionMode === right[providerId]?.permissionMode &&
+        featureList(left[providerId]).join() ===
+          featureList(right[providerId]).join(),
     )
   );
 }
 
-function document(value) {
+function validFeatures(features) {
+  return (
+    Array.isArray(features) &&
+    features.length > 0 &&
+    features.length <= MAX_FEATURES &&
+    features.every(
+      (feature, index) =>
+        typeof feature === "string" &&
+        FEATURE_ID.test(feature) &&
+        (index === 0 || features[index - 1] < feature),
+    )
+  );
+}
+
+/** The document a reader of `readerVersion` accepts: version 2 adds each
+ * provider's launch features, present only when some are on. */
+function document(value, readerVersion = 1) {
   if (
     !exactKeys(value, ["schemaVersion", "revision", "defaults", "fingerprint"]) ||
-    value.schemaVersion !== 1 ||
+    !Number.isSafeInteger(value.schemaVersion) ||
+    value.schemaVersion < 1 ||
+    value.schemaVersion > readerVersion ||
     !Number.isSafeInteger(value.revision) ||
     value.revision < 0 ||
     !record(value.defaults) ||
@@ -35,16 +71,39 @@ function document(value) {
     return null;
   }
   for (const [providerId, entry] of Object.entries(value.defaults)) {
+    const hasFeatures = record(entry) && Object.hasOwn(entry, "features");
     if (
       providerId.length > 128 ||
       !PROVIDER_ID.test(providerId) ||
-      !exactKeys(entry, ["permissionMode"]) ||
-      !MODES.includes(entry.permissionMode)
+      !exactKeys(
+        entry,
+        hasFeatures ? ["permissionMode", "features"] : ["permissionMode"],
+      ) ||
+      !MODES.includes(entry.permissionMode) ||
+      (hasFeatures && (value.schemaVersion < 2 || !validFeatures(entry.features)))
     ) {
       return null;
     }
   }
   return value;
+}
+
+/** The wire version this CLI reads and writes on the selected backend. */
+function readerVersion(backend) {
+  return backend?.profile?.expected?.capabilities?.includes(FEATURES_CAPABILITY)
+    ? 2
+    : 1;
+}
+
+/** One provider's entry with `feature` turned on or off. */
+function withFeature(entry, feature, enabled) {
+  const features = featureList(entry).filter((name) => name !== feature);
+  if (enabled) features.push(feature);
+  features.sort();
+  return {
+    permissionMode: entry?.permissionMode ?? "require_approvals",
+    ...(features.length > 0 ? { features } : {}),
+  };
 }
 
 function errorReport(action, error, profile) {
@@ -68,7 +127,8 @@ async function request(requestBackend, backend, operation, body) {
     backend.profile,
     {
       operation,
-      requiredCapabilities: [operation],
+      requiredCapabilities:
+        body.schemaVersion >= 2 ? [operation, FEATURES_CAPABILITY] : [operation],
       body,
     },
     {
@@ -83,18 +143,23 @@ export async function collectProviderLaunchDefaults({
   action,
   providerId,
   permissionMode,
+  feature,
+  enabled,
   idempotencyKey,
   backend,
   requestBackend = performBackendProfileRequest,
 } = {}) {
   const profile = backend?.profile;
+  const writes = action === "set" || action === "feature";
   if (
-    !["get", "set"].includes(action) ||
-    (action === "set" &&
+    !["get", "set", "feature"].includes(action) ||
+    (writes &&
       ((providerId?.length ?? 0) > 128 ||
         !PROVIDER_ID.test(providerId ?? "") ||
-        !MODES.includes(permissionMode) ||
-        !isDureDomainIdV1(idempotencyKey)))
+        !isDureDomainIdV1(idempotencyKey))) ||
+    (action === "set" && !MODES.includes(permissionMode)) ||
+    (action === "feature" &&
+      (!FEATURE_ID.test(feature ?? "") || typeof enabled !== "boolean"))
   ) {
     return errorReport(
       action,
@@ -105,17 +170,30 @@ export async function collectProviderLaunchDefaults({
   if (backend?.error || !profile) {
     return backendErrorReport(action, backend?.error, profile);
   }
+  const version = readerVersion(backend);
+  if (action === "feature" && version < 2) {
+    // A backend that predates launch features is named, not written v1.
+    return errorReport(
+      action,
+      backendCapabilityUnsupported(
+        backend,
+        FEATURES_CAPABILITY,
+        "turn on provider launch features",
+      ),
+      profile,
+    );
+  }
   try {
     const read = await request(
       requestBackend,
       backend,
       "provider_launch_defaults.get",
-      { schemaVersion: 1 },
+      { schemaVersion: version },
     );
     const current =
       exactKeys(read.result, ["schemaVersion", "document"]) &&
       read.result.schemaVersion === 1
-        ? document(read.result.document)
+        ? document(read.result.document, version)
         : null;
     if (!current) {
       return errorReport(
@@ -127,23 +205,34 @@ export async function collectProviderLaunchDefaults({
     let receipt = null;
     let selected = current;
     let backendIdentity = read.backend;
-    if (action === "set") {
+    if (writes) {
+      const existing = current.defaults[providerId];
+      // A permission change keeps the provider's launch features.
+      const requestedEntry =
+        action === "set"
+          ? {
+              permissionMode,
+              ...(featureList(existing).length > 0
+                ? { features: featureList(existing) }
+                : {}),
+            }
+          : withFeature(existing, feature, enabled);
       const requestedDefaults = {
         ...current.defaults,
-        [providerId]: { permissionMode },
+        [providerId]: requestedEntry,
       };
       const write = await request(
         requestBackend,
         backend,
         "provider_launch_defaults.put",
         {
-          schemaVersion: 1,
+          schemaVersion: version,
           idempotencyKey,
           expectedRevision: current.revision,
           defaults: requestedDefaults,
         },
       );
-      const writtenDocument = document(write.result?.receipt?.document);
+      const writtenDocument = document(write.result?.receipt?.document, version);
       const disposition = write.result?.receipt?.disposition;
       const exactWrite = disposition === "created" || disposition === "updated";
       const revisionMatches =
@@ -168,7 +257,7 @@ export async function collectProviderLaunchDefaults({
           "document",
           "updatedAtMs",
         ]) ||
-        write.result.receipt.schemaVersion !== 1 ||
+        write.result.receipt.schemaVersion !== version ||
         write.result.receipt.idempotencyKey !== idempotencyKey ||
         write.result.receipt.expectedRevision !== current.revision ||
         !["created", "updated", "preserved_existing"].includes(
@@ -186,7 +275,11 @@ export async function collectProviderLaunchDefaults({
           profile,
         );
       }
-      if (writtenDocument.defaults[providerId]?.permissionMode !== permissionMode) {
+      const written = writtenDocument.defaults[providerId];
+      if (
+        written?.permissionMode !== requestedEntry.permissionMode ||
+        featureList(written).join() !== featureList(requestedEntry).join()
+      ) {
         return errorReport(
           action,
           { code: "provider_launch_defaults_revision_conflict" },
@@ -218,6 +311,24 @@ export async function collectProviderLaunchDefaults({
   }
 }
 
+/** The request a `dure provider-defaults` command line names, or null when it
+ * names none. */
+export function providerLaunchDefaultsCommand(action, rest) {
+  const [, providerId, value, extra] = rest;
+  if (action === "get") return rest.length === 1 ? { action } : null;
+  if (action === "set") {
+    return rest.length === 3 && providerId && MODES.includes(value)
+      ? { action, providerId, permissionMode: value }
+      : null;
+  }
+  if (action === "feature") {
+    return rest.length === 4 && providerId && value && ["on", "off"].includes(extra)
+      ? { action, providerId, feature: value, enabled: extra === "on" }
+      : null;
+  }
+  return null;
+}
+
 export function providerLaunchDefaultsExitCode(report) {
   return report.complete ? 0 : 2;
 }
@@ -228,8 +339,8 @@ export function formatProviderLaunchDefaults(report) {
   }
   return [
     `revision\t${report.document.revision}`,
-    ...Object.entries(report.document.defaults).map(
-      ([providerId, value]) => `${providerId}\t${value.permissionMode}`,
+    ...Object.entries(report.document.defaults).map(([providerId, value]) =>
+      [providerId, value.permissionMode, ...featureList(value)].join("\t"),
     ),
   ].join("\n");
 }
