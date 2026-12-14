@@ -133,6 +133,59 @@ pub(super) fn report_background_work(
     );
 }
 
+/// Report what the managed Claude hook reports when a turn ended and Claude
+/// lists nothing in flight, only prompts it will submit later.
+pub(super) fn report_only_scheduled_work(hmux: &RealHmux, source: &WorkflowSessionGenerationV1) {
+    // One turn's begin and end, in the order its hook reports them.
+    for (sequence, ended) in [(1, false), (2, true)] {
+        report_state(
+            hmux,
+            source,
+            if ended {
+                hmux_client::AgentRuntimeActivity::Waiting
+            } else {
+                hmux_client::AgentRuntimeActivity::Working
+            },
+            hmux_client::AgentRuntimeAttention::None,
+            false,
+            None,
+            Detail {
+                background_work: ended,
+                scheduled_only: ended,
+                causality: Some(hmux_client::AgentStateReportCausality {
+                    sequence,
+                    work_id: Some("scheduled-turn".into()),
+                }),
+                ..Detail::default()
+            },
+        );
+    }
+    // The Host publishes it once the turn's end settled.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let observer = hmux_client::LocalSessionObserver::connect(
+            &hmux_client::LocalSessionCatalog::new(&hmux.discovery),
+            &hmux_client::SessionSelector::new(
+                &source.session_id,
+                Some(source.workspace_id.clone()),
+            ),
+            hmux_client::ObserverAttachOptions::default(),
+        )
+        .unwrap();
+        let runtime = observer
+            .attachment()
+            .initial_snapshot
+            .agent_runtime_state
+            .clone();
+        observer.detach().unwrap();
+        if runtime.as_ref().is_some_and(|state| state.scheduled_only) {
+            return;
+        }
+        assert!(std::time::Instant::now() < deadline, "{runtime:?}");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
 /// What a report says beyond activity and attention.
 #[derive(Default)]
 struct Detail {
@@ -140,6 +193,7 @@ struct Detail {
     startup_gate: Option<hmux_client::AgentStartupGate>,
     approval_request: Option<hmux_client::AgentApprovalRequest>,
     background_work: bool,
+    scheduled_only: bool,
     causality: Option<hmux_client::AgentStateReportCausality>,
 }
 
@@ -155,6 +209,7 @@ fn report_state(
         startup_gate,
         approval_request,
         background_work,
+        scheduled_only,
         causality,
     }: Detail,
 ) {
@@ -176,6 +231,7 @@ fn report_state(
         hmux_client::ManagedAttachRequest::new(&source.session_id, &source.workspace_id).unwrap(),
         hmux_client::AgentStateReport {
             approval_request,
+            question_request: None,
             progress: None,
             identity_only: false,
             activity,
@@ -194,6 +250,7 @@ fn report_state(
             }),
             expected_observation: None,
             background_work,
+            scheduled_only,
             startup_gate,
             turn_failure,
             resolved_startup_gate: None,

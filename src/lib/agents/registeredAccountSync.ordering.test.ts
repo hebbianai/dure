@@ -7,7 +7,7 @@ const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 vi.mock("@/lib/ipc/dureBackendProfiles", () => ({
 	listDureBackendProfiles: async () => [
-		{ id: "local", default: true, kind: "local" },
+		testDureBackendProfile("local", "local", { default: true }),
 	],
 }));
 vi.mock("@/lib/ipc/hmux", () => ({
@@ -16,7 +16,10 @@ vi.mock("@/lib/ipc/hmux", () => ({
 
 import { accountProviders } from "@/lib/agents/providers";
 import { useStore } from "@/store";
-import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
+import {
+	testDureBackendProfile,
+	testDureBackendRouteAuthority,
+} from "@/test/dureBackendRouteFixtures";
 import { syncRegisteredAccounts } from "./registeredAccountSync";
 
 const authority = testDureBackendRouteAuthority("local", "process-1");

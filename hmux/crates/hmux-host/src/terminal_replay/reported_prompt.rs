@@ -2,25 +2,157 @@
 //! its program shows is that prompt.
 //!
 //! An approval is answered with keys typed into the program's dialog, so its
-//! request belongs to one dialog. The program names its dialog in its status
-//! (OSC 7501 `kind` and `msg`), and the provider's adapter says which name a
-//! request's dialog has (`AgentApprovalRequest::dialog`). Only that exact name
-//! is the request's dialog. A request with no such name, or a dialog that does
-//! not say what it asks, leaves the answer to the terminal. So do two requests
-//! that wait with one name.
+//! request belongs to one dialog, and a question's shows only over its own.
+//! The program names its dialog in its status (OSC 7501 `kind` and `msg`),
+//! and the provider's adapter says which name a request's dialog has
+//! (`AgentApprovalRequest::dialog`, `AgentQuestionRequest::dialog`). Only that
+//! exact name is the request's dialog. A request with no such name, or a
+//! dialog that does not say what it asks, leaves the answer to the terminal.
+//! So do two requests that wait with one name.
+use super::AgentStateReportObservation;
 use crate::local_protocol::{
-    AgentApprovalDialog, AgentApprovalRequest, AgentRuntimeAttention, ProgramStatusBlockedKind,
-    ProgramStatusProjection,
+    AgentApprovalDialog, AgentApprovalRequest, AgentQuestionRequest, AgentRuntimeAttention,
+    AgentRuntimeStateProjection, ProgramStatusBlockedKind, ProgramStatusProjection,
 };
 
 /// A question or approval a provider reported.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct ReportedPrompt {
     pub attention: AgentRuntimeAttention,
-    pub approval_request: Option<AgentApprovalRequest>,
+    pub request: Option<PromptRequest>,
+}
+
+/// What a question or approval asks, as its provider's adapter described it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) enum PromptRequest {
+    Approval(AgentApprovalRequest),
+    Question(AgentQuestionRequest),
+}
+
+impl PromptRequest {
+    /// The request carried beside `attention`: an approval's beside an
+    /// approval, a question's beside a question.
+    fn beside(
+        attention: AgentRuntimeAttention,
+        approval: Option<&AgentApprovalRequest>,
+        question: Option<&AgentQuestionRequest>,
+    ) -> Option<Self> {
+        match attention {
+            AgentRuntimeAttention::ApprovalRequired => approval.cloned().map(Self::Approval),
+            AgentRuntimeAttention::InputRequired => question.cloned().map(Self::Question),
+            AgentRuntimeAttention::None | AgentRuntimeAttention::Error => None,
+        }
+    }
+
+    /// The request `state` projects.
+    pub(super) fn of_projection(state: &AgentRuntimeStateProjection) -> Option<Self> {
+        Self::beside(
+            state.attention,
+            state.approval_request.as_deref(),
+            state.question_request.as_deref(),
+        )
+    }
+
+    /// The fields a projection carries `request` in.
+    pub(super) fn projected(
+        request: Option<Self>,
+    ) -> (
+        Option<Box<AgentApprovalRequest>>,
+        Option<Box<AgentQuestionRequest>>,
+    ) {
+        match request {
+            Some(Self::Approval(request)) => (Some(Box::new(request)), None),
+            Some(Self::Question(request)) => (None, Some(Box::new(request))),
+            None => (None, None),
+        }
+    }
+
+    pub(super) fn attention(&self) -> AgentRuntimeAttention {
+        match self {
+            Self::Approval(_) => AgentRuntimeAttention::ApprovalRequired,
+            Self::Question(_) => AgentRuntimeAttention::InputRequired,
+        }
+    }
+
+    /// The dialog it is asked with, if its adapter knows it.
+    fn dialog(&self) -> Option<&AgentApprovalDialog> {
+        match self {
+            Self::Approval(request) => request.dialog.as_ref(),
+            Self::Question(request) => request.dialog.as_ref(),
+        }
+    }
+
+    /// It as surfaces see it while the program shows its dialog: an approval
+    /// names that dialog when it takes an answer. Neither carries the dialog.
+    fn shown(&self) -> Self {
+        match self {
+            Self::Approval(request) => Self::Approval(AgentApprovalRequest {
+                dialog_name: request
+                    .dialog
+                    .as_ref()
+                    .filter(|dialog| dialog.drawing.is_some())
+                    .map(|dialog| dialog.name.clone()),
+                dialog: None,
+                ..request.clone()
+            }),
+            Self::Question(request) => Self::Question(AgentQuestionRequest {
+                dialog: None,
+                ..request.clone()
+            }),
+        }
+    }
+
+    /// It as surfaces see it when nothing says its dialog is on the
+    /// terminal: it takes no answer from them.
+    pub(super) fn unshown(self) -> Self {
+        match self {
+            Self::Approval(request) => Self::Approval(AgentApprovalRequest {
+                dialog: None,
+                dialog_name: None,
+                ..request
+            }),
+            Self::Question(request) => Self::Question(AgentQuestionRequest {
+                dialog: None,
+                ..request
+            }),
+        }
+    }
+}
+
+impl AgentStateReportObservation {
+    /// The request it carries beside its attention.
+    pub(super) fn request(&self) -> Option<PromptRequest> {
+        PromptRequest::beside(
+            self.attention,
+            self.approval_request.as_ref(),
+            self.question_request.as_ref(),
+        )
+    }
+
+    /// It, carrying `request` in place of its own.
+    pub(super) fn asking(self, request: Option<PromptRequest>) -> Self {
+        let (approval_request, question_request) = match request {
+            Some(PromptRequest::Approval(request)) => (Some(request), None),
+            Some(PromptRequest::Question(request)) => (None, Some(request)),
+            None => (None, None),
+        };
+        Self {
+            approval_request,
+            question_request,
+            ..self
+        }
+    }
 }
 
 impl ReportedPrompt {
+    /// The prompt `report` asks.
+    pub(super) fn of(report: &AgentStateReportObservation) -> Self {
+        Self {
+            attention: report.attention,
+            request: report.request(),
+        }
+    }
+
     /// What `dialog` asks when it is no reported prompt's: what its kind says
     /// it wants, or else what the provider last asked.
     pub(super) fn of_another(
@@ -35,21 +167,22 @@ impl ReportedPrompt {
                 }
                 Some(ProgramStatusBlockedKind::Auth) | None => asked,
             },
-            approval_request: None,
+            request: None,
         }
     }
 
     /// The dialog its request is asked with, if its adapter knows it.
     pub(super) fn dialog(&self) -> Option<&AgentApprovalDialog> {
-        self.approval_request.as_ref()?.dialog.as_ref()
+        self.request.as_ref()?.dialog()
     }
 
     /// Whether `dialog`, a status that reports one open, is this prompt's: the
-    /// dialog its request names, or any question for a question, which carries
-    /// no request. An approval without a request names no dialog.
+    /// dialog its request names, or any question for a question that carries
+    /// no request. A request that names no dialog is shown by none.
     pub(super) fn is_shown_by(&self, dialog: &ProgramStatusProjection) -> bool {
-        match (dialog.blocked_kind, &self.approval_request) {
-            (Some(ProgramStatusBlockedKind::Permission), Some(_)) => self
+        match (dialog.blocked_kind, &self.request) {
+            (Some(ProgramStatusBlockedKind::Permission), Some(PromptRequest::Approval(_)))
+            | (Some(ProgramStatusBlockedKind::Question), Some(PromptRequest::Question(_))) => self
                 .dialog()
                 .is_some_and(|asked| dialog.message.as_ref() == Some(&asked.name)),
             (Some(ProgramStatusBlockedKind::Question), None) => {
@@ -69,30 +202,22 @@ impl ReportedPrompt {
 
     /// Its request as surfaces see it while the program shows its dialog,
     /// which they learn of only if it takes an answer.
-    pub(super) fn shown_request(&self) -> Option<AgentApprovalRequest> {
-        self.approval_request
-            .as_ref()
-            .map(|request| AgentApprovalRequest {
-                dialog_name: request
-                    .dialog
-                    .as_ref()
-                    .filter(|dialog| dialog.drawing.is_some())
-                    .map(|dialog| dialog.name.clone()),
-                dialog: None,
-                ..request.clone()
-            })
+    pub(super) fn shown_request(&self) -> Option<PromptRequest> {
+        self.request.as_ref().map(PromptRequest::shown)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::local_protocol::{AgentApprovalChoice, ProgramStatusState};
+    use crate::local_protocol::{
+        AgentApprovalChoice, AgentQuestion, AgentQuestionOption, ProgramStatusState,
+    };
 
     fn approval(name: Option<&str>) -> ReportedPrompt {
         ReportedPrompt {
             attention: AgentRuntimeAttention::ApprovalRequired,
-            approval_request: Some(AgentApprovalRequest {
+            request: Some(PromptRequest::Approval(AgentApprovalRequest {
                 tool_name: "Bash".into(),
                 summary: "cargo test".into(),
                 choices: vec![AgentApprovalChoice::Approve, AgentApprovalChoice::Deny],
@@ -102,7 +227,29 @@ mod tests {
                     drawing: None,
                 }),
                 dialog_name: None,
-            }),
+            })),
+        }
+    }
+
+    fn question(name: Option<&str>) -> ReportedPrompt {
+        ReportedPrompt {
+            attention: AgentRuntimeAttention::InputRequired,
+            request: Some(PromptRequest::Question(AgentQuestionRequest {
+                questions: vec![AgentQuestion {
+                    header: "Database".into(),
+                    question: "Which?".into(),
+                    options: vec![AgentQuestionOption {
+                        label: "SQLite".into(),
+                        description: String::new(),
+                    }],
+                    multi_select: false,
+                    other_answer: true,
+                }],
+                dialog: name.map(|name| AgentApprovalDialog {
+                    name: name.into(),
+                    drawing: None,
+                }),
+            })),
         }
     }
 
@@ -143,7 +290,7 @@ mod tests {
     fn a_question_is_shown_by_a_question() {
         let prompt = |attention| ReportedPrompt {
             attention,
-            approval_request: None,
+            request: None,
         };
         let question = prompt(AgentRuntimeAttention::InputRequired);
         let plan = prompt(AgentRuntimeAttention::ApprovalRequired);
@@ -158,5 +305,39 @@ mod tests {
         assert!(question.is_shown_by(&asks));
         assert!(!question.is_shown_by(&permits));
         assert!(!plan.is_shown_by(&asks) && !plan.is_shown_by(&permits));
+    }
+
+    #[test]
+    fn a_question_that_names_its_dialog_is_shown_by_that_dialog_alone() {
+        let asks = |name| dialog(Some(ProgramStatusBlockedKind::Question), name);
+        let named = question(Some("answer: Which? (SQLite)"));
+        assert!(named.is_shown_by(&asks(Some("answer: Which? (SQLite)"))));
+        for other in [Some("answer: Which? (SQLite · PostgreSQL)"), None] {
+            assert!(!named.is_shown_by(&asks(other)), "{other:?}");
+        }
+        let permits = dialog(
+            Some(ProgramStatusBlockedKind::Permission),
+            Some("answer: Which? (SQLite)"),
+        );
+        assert!(!named.is_shown_by(&permits));
+        assert!(!question(None).is_shown_by(&asks(Some("answer: Which? (SQLite)"))));
+        assert!(named.shares_its_name_with(&question(Some("answer: Which? (SQLite)"))));
+    }
+
+    #[test]
+    fn surfaces_see_a_request_without_its_dialog() {
+        let Some(PromptRequest::Question(shown)) =
+            question(Some("answer: Which? (SQLite)")).shown_request()
+        else {
+            panic!("a question shows as a question");
+        };
+        assert_eq!(shown.dialog, None);
+        assert_eq!(shown.questions[0].question, "Which?");
+        let Some(PromptRequest::Approval(shown)) =
+            approval(Some("approve Bash: cargo test")).shown_request()
+        else {
+            panic!("an approval shows as an approval");
+        };
+        assert_eq!((shown.dialog, shown.dialog_name), (None, None));
     }
 }

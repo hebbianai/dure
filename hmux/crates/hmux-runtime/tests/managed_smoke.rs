@@ -4691,6 +4691,7 @@ fn quiescent_managed_stop_accepts_current_output_snapshot_after_waiting_redraw()
                 ManagedAttachRequest::new("redraw-stop-target", "workspace-redraw-stop").unwrap(),
                 AgentStateReport {
                     approval_request: None,
+                    question_request: None,
                     progress: None,
                     identity_only: false,
                     activity: hmux_client::AgentRuntimeActivity::Waiting,
@@ -4702,6 +4703,7 @@ fn quiescent_managed_stop_accepts_current_output_snapshot_after_waiting_redraw()
                     conversation_identity: None,
                     expected_observation: None,
                     background_work: false,
+                    scheduled_only: false,
                     startup_gate: None,
                     turn_failure: None,
                     resolved_startup_gate: None,
@@ -4822,6 +4824,7 @@ fn structured_input_receipt_crosses_a_live_runtime_projection() {
                 .unwrap(),
             AgentStateReport {
                 approval_request: None,
+                question_request: None,
                 progress: None,
                 identity_only: false,
                 activity: hmux_client::AgentRuntimeActivity::Waiting,
@@ -4833,6 +4836,7 @@ fn structured_input_receipt_crosses_a_live_runtime_projection() {
                 conversation_identity: None,
                 expected_observation: None,
                 background_work: false,
+                scheduled_only: false,
                 startup_gate: None,
                 resolved_startup_gate: None,
                 turn_failure: None,
@@ -4874,6 +4878,7 @@ fn structured_input_receipt_crosses_a_live_runtime_projection() {
                 .unwrap(),
             AgentStateReport {
                 approval_request: None,
+                question_request: None,
                 progress: None,
                 identity_only: false,
                 activity: hmux_client::AgentRuntimeActivity::Waiting,
@@ -4885,6 +4890,7 @@ fn structured_input_receipt_crosses_a_live_runtime_projection() {
                 conversation_identity: None,
                 expected_observation: None,
                 background_work: false,
+                scheduled_only: false,
                 startup_gate: None,
                 resolved_startup_gate: None,
                 turn_failure: None,
@@ -5079,6 +5085,7 @@ impl UnixAgentPromptFixture {
     fn waiting_report(&self, conversation_id: Option<&str>) -> AgentStateReport {
         AgentStateReport {
             approval_request: None,
+            question_request: None,
             progress: None,
             identity_only: false,
             activity: hmux_client::AgentRuntimeActivity::Waiting,
@@ -5097,6 +5104,7 @@ impl UnixAgentPromptFixture {
             }),
             expected_observation: None,
             background_work: false,
+            scheduled_only: false,
             startup_gate: None,
             resolved_startup_gate: None,
             turn_failure: None,
@@ -5661,9 +5669,11 @@ fn draft_guarded_command_input_waits_for_an_open_provider_prompt() {
                 conversation_identity: None,
                 expected_observation: None,
                 background_work: false,
+                scheduled_only: false,
                 startup_gate: None,
                 resolved_startup_gate: None,
                 approval_request: None,
+                question_request: None,
                 turn_failure: None,
             },
         )
@@ -5769,6 +5779,7 @@ fn quiescent_managed_stop_ignores_structured_focus_control_input() {
                 .unwrap(),
                 AgentStateReport {
                     approval_request: None,
+                    question_request: None,
                     progress: None,
                     identity_only: false,
                     activity: hmux_client::AgentRuntimeActivity::Waiting,
@@ -5780,6 +5791,7 @@ fn quiescent_managed_stop_ignores_structured_focus_control_input() {
                     conversation_identity: None,
                     expected_observation: None,
                     background_work: false,
+                    scheduled_only: false,
                     startup_gate: None,
                     resolved_startup_gate: None,
                     turn_failure: None,
@@ -7039,6 +7051,7 @@ while IFS= read -r line; do printf '%s\n' "$line" >> "$2"; done"#
                 .unwrap(),
                 AgentStateReport {
                     approval_request: None,
+                    question_request: None,
                     progress: None,
                     identity_only: false,
                     activity,
@@ -7050,6 +7063,7 @@ while IFS= read -r line; do printf '%s\n' "$line" >> "$2"; done"#
                     conversation_identity: None,
                     expected_observation: None,
                     background_work: false,
+                    scheduled_only: false,
                     startup_gate: None,
                     turn_failure: None,
                     resolved_startup_gate: None,
@@ -7495,6 +7509,7 @@ fn managed_state_reports_require_the_adapter_authorization_proof() {
     );
     let report = AgentStateReport {
         approval_request: None,
+        question_request: None,
         progress: None,
         identity_only: false,
         activity: hmux_client::AgentRuntimeActivity::Working,
@@ -7506,6 +7521,7 @@ fn managed_state_reports_require_the_adapter_authorization_proof() {
         conversation_identity: None,
         expected_observation: None,
         background_work: false,
+        scheduled_only: false,
         startup_gate: None,
         turn_failure: None,
         resolved_startup_gate: None,
@@ -7558,6 +7574,7 @@ fn managed_state_reports_require_the_adapter_authorization_proof() {
     };
     let identity_only_report = AgentStateReport {
         approval_request: None,
+        question_request: None,
         progress: None,
         identity_only: true,
         // These values would demote the current working state if the Host
@@ -7576,6 +7593,7 @@ fn managed_state_reports_require_the_adapter_authorization_proof() {
         }),
         expected_observation: None,
         background_work: false,
+        scheduled_only: false,
         startup_gate: None,
         turn_failure: None,
         resolved_startup_gate: None,
@@ -7629,6 +7647,7 @@ fn managed_state_reports_require_the_adapter_authorization_proof() {
     );
     let completed_report = |fence: SessionFence, completion_id: &str| AgentStateReport {
         approval_request: None,
+        question_request: None,
         progress: None,
         identity_only: false,
         activity: hmux_client::AgentRuntimeActivity::Waiting,
@@ -7645,6 +7664,7 @@ fn managed_state_reports_require_the_adapter_authorization_proof() {
         }),
         expected_observation: None,
         background_work: false,
+        scheduled_only: false,
         startup_gate: None,
         turn_failure: None,
         resolved_startup_gate: None,
@@ -7738,6 +7758,7 @@ fn managed_state_reports_require_the_adapter_authorization_proof() {
                 ManagedAttachRequest::new("managed-report", "workspace-managed-report").unwrap(),
                 AgentStateReport {
                     approval_request: None,
+                    question_request: None,
                     progress: None,
                     identity_only: false,
                     activity: hmux_client::AgentRuntimeActivity::Working,
@@ -7749,6 +7770,7 @@ fn managed_state_reports_require_the_adapter_authorization_proof() {
                     conversation_identity: None,
                     expected_observation: None,
                     background_work: false,
+                    scheduled_only: false,
                     startup_gate: None,
                     turn_failure: None,
                     resolved_startup_gate: None,
@@ -7763,6 +7785,7 @@ fn managed_state_reports_require_the_adapter_authorization_proof() {
                 ManagedAttachRequest::new("managed-report", "workspace-managed-report").unwrap(),
                 AgentStateReport {
                     approval_request: None,
+                    question_request: None,
                     progress: None,
                     identity_only: false,
                     activity: hmux_client::AgentRuntimeActivity::Waiting,
@@ -7774,6 +7797,7 @@ fn managed_state_reports_require_the_adapter_authorization_proof() {
                     conversation_identity: None,
                     expected_observation: Some(stale_boundary),
                     background_work: false,
+                    scheduled_only: false,
                     startup_gate: None,
                     turn_failure: None,
                     resolved_startup_gate: None,
@@ -7804,6 +7828,7 @@ fn managed_state_reports_require_the_adapter_authorization_proof() {
                 ManagedAttachRequest::new("managed-report", "workspace-managed-report").unwrap(),
                 AgentStateReport {
                     approval_request: None,
+                    question_request: None,
                     progress: None,
                     identity_only: false,
                     activity: hmux_client::AgentRuntimeActivity::Waiting,
@@ -7819,6 +7844,7 @@ fn managed_state_reports_require_the_adapter_authorization_proof() {
                         output_sequence: recovered_snapshot.sequence_through.parse().unwrap(),
                     }),
                     background_work: false,
+                    scheduled_only: false,
                     startup_gate: None,
                     turn_failure: None,
                     resolved_startup_gate: None,
@@ -7848,6 +7874,7 @@ fn managed_state_reports_require_the_adapter_authorization_proof() {
             ManagedAttachRequest::new("managed-report", "workspace-managed-report").unwrap(),
             AgentStateReport {
                 approval_request: None,
+                question_request: None,
                 progress: None,
                 identity_only: false,
                 activity: hmux_client::AgentRuntimeActivity::Waiting,
@@ -7864,6 +7891,7 @@ fn managed_state_reports_require_the_adapter_authorization_proof() {
                 }),
                 expected_observation: None,
                 background_work: false,
+                scheduled_only: false,
                 startup_gate: None,
                 turn_failure: None,
                 resolved_startup_gate: None,
@@ -7966,6 +7994,7 @@ fn structured_semantics_follow_output_that_does_not_change_the_viewport() {
                 .unwrap(),
                 AgentStateReport {
                     approval_request: None,
+                    question_request: None,
                     progress: None,
                     identity_only: false,
                     activity: hmux_client::AgentRuntimeActivity::Working,
@@ -7982,6 +8011,7 @@ fn structured_semantics_follow_output_that_does_not_change_the_viewport() {
                     }),
                     expected_observation: None,
                     background_work: false,
+                    scheduled_only: false,
                     startup_gate: None,
                     resolved_startup_gate: None,
                     turn_failure: None,
@@ -8083,6 +8113,7 @@ fn managed_identity_only_report_establishes_a_fresh_host_snapshot() {
     };
     let report = || AgentStateReport {
         approval_request: None,
+        question_request: None,
         progress: None,
         identity_only: true,
         activity: hmux_client::AgentRuntimeActivity::Waiting,
@@ -8099,6 +8130,7 @@ fn managed_identity_only_report_establishes_a_fresh_host_snapshot() {
         }),
         expected_observation: None,
         background_work: false,
+        scheduled_only: false,
         startup_gate: None,
         turn_failure: None,
         resolved_startup_gate: None,
@@ -8428,6 +8460,7 @@ fn publish_provider_conversation_identity_with_predecessor(
             ManagedAttachRequest::new(&descriptor.session_id, &descriptor.workspace_id).unwrap(),
             AgentStateReport {
                 approval_request: None,
+                question_request: None,
                 progress: None,
                 identity_only: previous_conversation_id.is_none(),
                 activity: hmux_client::AgentRuntimeActivity::Waiting,
@@ -8449,6 +8482,7 @@ fn publish_provider_conversation_identity_with_predecessor(
                 }),
                 expected_observation: None,
                 background_work: false,
+                scheduled_only: false,
                 startup_gate: None,
                 turn_failure: None,
                 resolved_startup_gate: None,

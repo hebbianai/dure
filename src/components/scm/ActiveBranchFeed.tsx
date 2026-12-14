@@ -104,7 +104,11 @@ export function ActiveBranchFeed({
         behind: behind.code === 0 ? Number(behind.stdout.trim()) || 0 : 0,
         commits: log.code === 0 ? parseFeedCommits(log.stdout) : [],
       });
-    })();
+    })().catch(() => {
+      // A Host that can't be reached: source control under the feed says
+      // so, and the feed has nothing current to show.
+      if (!cancelled) setState(null);
+    });
     return () => {
       cancelled = true;
     };

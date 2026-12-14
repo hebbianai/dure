@@ -19,6 +19,7 @@ vi.mock("@/store", async () => {
 });
 
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import { useTeamUnread } from "@/lib/team/teamUnreadStore";
 import {
 	appIconBadgeCount,
 	installAppIconBadge,
@@ -37,6 +38,7 @@ function install() {
 
 beforeEach(() => {
 	useAgentAttention.setState(useAgentAttention.getInitialState(), true);
+	useTeamUnread.setState({ count: 0 });
 	mocks.store.setState({
 		agents: ["a", "b", "c"].map((id) => ({ id })),
 		notifyPrefs: { ...DEFAULT_NOTIFY_PREFS },
@@ -70,6 +72,17 @@ describe("installAppIconBadge", () => {
 
 		// The same count is not sent twice; zero clears instead of drawing "0".
 		expect(setBadge.mock.calls).toEqual([[undefined], [2], [1], [undefined]]);
+		stop();
+	});
+
+	it("adds the team space's unread direct messages and mentions", () => {
+		const { setBadge, stop } = install();
+		setDisplayStates({ a: "blocked" });
+		useTeamUnread.setState({ count: 3 });
+		useTeamUnread.setState({ count: 0 });
+		setDisplayStates({ a: "working" });
+		useTeamUnread.setState({ count: 2 });
+		expect(setBadge.mock.calls).toEqual([[undefined], [1], [4], [1], [undefined], [2]]);
 		stop();
 	});
 
@@ -114,12 +127,17 @@ describe("installAppIconBadge", () => {
 		stop();
 	});
 
-	it("clears the badge and stops following on cleanup", () => {
+	it("stops following on cleanup and leaves the badge to the window that keeps it next", () => {
 		const { setBadge, stop } = install();
 		setDisplayStates({ a: "blocked" });
 		stop();
 		setDisplayStates({ a: "blocked", b: "input" });
-		expect(setBadge.mock.calls).toEqual([[undefined], [1], [undefined]]);
+		useTeamUnread.setState({ count: 3 });
+		expect(setBadge.mock.calls).toEqual([[undefined], [1]]);
+		// The next keeper's first write lands whatever the badge shows.
+		const next = install();
+		expect(next.setBadge.mock.calls).toEqual([[5]]);
+		next.stop();
 	});
 
 	it("does nothing where the platform draws no count", () => {

@@ -146,9 +146,9 @@ export function TeamWaitingDialog({
 	const name =
 		channels.organizations.find((each) => each.id === organization)?.name ?? "";
 	const channelName = (id: ConversationId) =>
-		[...channels.conversations.values()]
-			.flat()
-			.find((each) => each.conversation.id === id)?.conversation.name ?? id;
+		channels.conversations
+			.get(organization)
+			?.find((each) => each.conversation.id === id)?.conversation.name ?? id;
 	return (
 		<TeamFlowDialog
 			// Opening this decides nothing, so no row's button takes focus:

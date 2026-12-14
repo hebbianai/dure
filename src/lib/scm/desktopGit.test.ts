@@ -14,6 +14,7 @@ import { t } from "@/lib/i18n";
 import type { ExecResult } from "@/lib/ipc";
 import type { Project } from "@/types";
 import {
+	actionError,
 	actionFailure,
 	canUndoLastCommit,
 	checkoutBranch,
@@ -25,6 +26,7 @@ import {
 	readRepositoryRoot,
 	runGitVerb,
 	syncBranch,
+	unansweredFailure,
 } from "./desktopGit";
 
 const ipc = vi.hoisted(() => ({ local: vi.fn(), ssh: vi.fn() }));
@@ -34,7 +36,7 @@ vi.mock("@/lib/ipc", () => ({
 	hostToOpts: (host: unknown) => host,
 }));
 vi.mock("@/store", () => ({
-	useStore: { getState: () => ({ sshHosts: [{ id: "host-a" }] }) },
+	useStore: { getState: () => ({ sshHosts: [{ id: "host-a", name: "Build box" }] }) },
 }));
 
 // The app runs git with no terminal, no editor and none of the user's config.
@@ -152,6 +154,41 @@ describe("gitFailure", () => {
 		expect(
 			actionFailure("undo", { code: 128, stdout: "", stderr: "fatal: no\n" }),
 		).toEqual({ message: t("scm.commit.undoFailed"), detail: "fatal: no" });
+	});
+});
+
+describe("a request git never answered", () => {
+	const reason = "connect build.example.test:22: Connection refused (os error 61)";
+	const remote = {
+		id: "p",
+		name: "p",
+		path: "/srv/repo",
+		kind: "ssh",
+		sshHostId: "host-a",
+	} as Project;
+
+	it("names the Host it couldn't reach and gives the backend's reason", async () => {
+		ipc.ssh.mockRejectedValue(reason);
+
+		const error = await syncBranch(remote).catch((failure: unknown) => failure);
+
+		expect(actionError("sync", error)).toEqual({
+			message: t("scm.hostUnreachable", { host: "Build box" }),
+			detail: reason,
+		});
+		// The push isn't tried after a pull that couldn't reach the Host.
+		expect(ipc.ssh).toHaveBeenCalledTimes(1);
+	});
+
+	it("leads anything else with the action's sentence, in its own words", () => {
+		expect(actionError("commit", new Error("ipc closed"))).toEqual({
+			message: t("scm.commit.failed"),
+			detail: "ipc closed",
+		});
+		expect(unansweredFailure("ipc closed")).toEqual({
+			message: t("common.failed"),
+			detail: "ipc closed",
+		});
 	});
 });
 

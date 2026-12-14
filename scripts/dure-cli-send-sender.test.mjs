@@ -29,6 +29,7 @@ function collaborators(target = agent, { environment = {}, agents } = {}) {
     resolveAgent: () => target,
     send: vi.fn(async () => ({ sessionId: "session-1", workspaceId: "workspace-1", receipt: {} })),
     sendExactSession: vi.fn(async (sessionId) => ({ sessionId, workspaceId: "workspace-1", receipt: {} })),
+    targetBackend: async () => null,
     sendTracked: vi.fn(async () => ({ sessionId: "session-1", workspaceId: "workspace-1",
       receipt: { kind: "durable_message", interactionId: "message.1", receiptPath: "/private/message.1.json", deliveries: [] } })),
     sendDelivery: vi.fn(async () => null),

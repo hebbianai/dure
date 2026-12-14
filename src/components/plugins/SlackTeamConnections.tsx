@@ -5,7 +5,7 @@ import { useSlackTeamConnection } from "@/components/plugins/useSlackTeamConnect
 import { Alert } from "@/components/ui/alert";
 import { RefreshButton } from "@/components/ui/refresh-button";
 import { t } from "@/lib/i18n";
-import type { DureBackendProfileSummary } from "@/lib/ipc/dureBackendProfiles";
+import type { DureBackendProfileChoice } from "@/lib/ipc/dureBackendProfiles";
 import { createSlackConnectorClient } from "@/lib/ipc/slackConnector";
 
 export function SlackTeamConnections() {
@@ -46,7 +46,7 @@ function SelectedConnection({
 	profiles,
 }: {
 	profileId: string;
-	profiles: DureBackendProfileSummary[];
+	profiles: DureBackendProfileChoice[];
 }) {
 	const [client] = useState(() => createSlackConnectorClient({ profileId }));
 	return <SlackConnectionsPanel client={client} profiles={profiles} />;

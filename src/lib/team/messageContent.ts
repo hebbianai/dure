@@ -156,6 +156,56 @@ export function mentionedHandles(blocks: readonly ContentBlock[]): Set<string> {
 	return handles;
 }
 
+/** Characters a one-line preview leaves out: controls, and the marks that
+ * reorder or hide the text around them (bidirectional embeddings, overrides
+ * and isolates, zero-width characters, line and paragraph separators). */
+const UNSHOWN = /[\p{Cc}\u061c\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/gu;
+/** The longest preview, in characters. */
+const PREVIEW_MAX = 160;
+
+/** The first line of a message with words in it, as plain text: the body
+ * read by the one parser the view reads it with, its markup taken away and
+ * mentions kept as `@handle`, at most `max` characters. Empty when no line
+ * has words. */
+export function messagePreview(body: string, max = PREVIEW_MAX): string {
+	for (const line of plainLines(parseMessageContent(body))) {
+		const shown = line.replace(/\s/g, " ").replace(UNSHOWN, "").replace(/ +/g, " ").trim();
+		if (!shown) continue;
+		const chars = [...shown];
+		return chars.length > max ? `${chars.slice(0, max - 1).join("").trimEnd()}…` : shown;
+	}
+	return "";
+}
+
+function plainLines(blocks: readonly ContentBlock[]): string[] {
+	return blocks.flatMap(blockLines);
+}
+
+function blockLines(block: ContentBlock): string[] {
+	if (block.type === "quote") return plainLines(block.children);
+	if (block.type === "code_block") return block.text.split("\n");
+	if (block.type === "list") return block.items.flatMap((item) => plainInline(item).split("\n"));
+	return plainInline(block.children).split("\n");
+}
+
+function plainInline(nodes: readonly ContentInline[]): string {
+	return nodes
+		.map((node) => {
+			switch (node.type) {
+				case "text":
+				case "code":
+					return node.text;
+				case "mention":
+					return `@${node.handle}`;
+				case "break":
+					return "\n";
+				default:
+					return plainInline(node.children);
+			}
+		})
+		.join("");
+}
+
 function parseInlines(text: string): ContentInline[] {
 	return new InlineParser(text).run(0, text.length, 0);
 }

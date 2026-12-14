@@ -1,50 +1,79 @@
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
+/// A request whose body asks for more than its operation's capability.
+struct BodyCapability {
+    operations: &'static [&'static str],
+    applies: fn(&serde_json::Value) -> bool,
+    capability: &'static str,
+}
+
+/// In order: the first that applies wins.
+const BODY_CAPABILITIES: &[BodyCapability] = &[
+    BodyCapability {
+        operations: &["browser.resource"],
+        applies: |body| {
+            matches!(
+                body.get("kind").and_then(serde_json::Value::as_str),
+                Some("profile_recover" | "profile_recovery_status")
+            )
+        },
+        capability: "browser.profile_recovery.v1",
+    },
+    // A backend with recovery groups also has account recovery and
+    // continuing after a reset.
+    BodyCapability {
+        operations: &["provider_recovery.put"],
+        applies: |body| body.get("groups").is_some(),
+        capability: "account_recovery.boundary.v1",
+    },
+    // A backend with this switch also has account recovery.
+    BodyCapability {
+        operations: &["provider_recovery.put"],
+        applies: |body| body.get("continueAfterReset").is_some(),
+        capability: "account_recovery.continue_after_reset.v1",
+    },
+    // A backend that reads a gap's history also reads older history.
+    BodyCapability {
+        operations: &["agent_conversation.read_provider_history"],
+        applies: |body| body.get("after").is_some(),
+        capability: "agent_conversation.read_provider_history.after.v1",
+    },
+    // A backend with a recorded interface also has project-root runs.
+    BodyCapability {
+        operations: &["schedule.put"],
+        applies: |body| body.pointer("/runTemplate/interactionPreference").is_some(),
+        capability: "schedule.interaction_preference_v1",
+    },
+    BodyCapability {
+        operations: &["schedule.put"],
+        applies: |body| {
+            body.pointer("/runTemplate/worktree/kind")
+                .and_then(serde_json::Value::as_str)
+                == Some("project_root")
+        },
+        capability: "schedule.worktree_project_root_v1",
+    },
+    BodyCapability {
+        operations: &["schedule.occurrences", "schedule.inspect"],
+        applies: |body| {
+            body.get("includeRuntime")
+                .and_then(serde_json::Value::as_bool)
+                == Some(true)
+        },
+        capability: "schedule.runtime_observation_v1",
+    },
+];
+
 pub(super) fn operation_body_capability(
     operation: &str,
     body: &serde_json::Value,
 ) -> Option<&'static str> {
-    if operation == "browser.resource"
-        && matches!(
-            body.get("kind").and_then(serde_json::Value::as_str),
-            Some("profile_recover" | "profile_recovery_status")
-        )
-    {
-        Some("browser.profile_recovery.v1")
-    } else if operation == "provider_recovery.put" && body.get("groups").is_some() {
-        // A backend with recovery groups also has account recovery and
-        // continuing after a reset.
-        Some("account_recovery.boundary.v1")
-    } else if operation == "provider_recovery.put" && body.get("continueAfterReset").is_some() {
-        // A backend with this switch also has account recovery.
-        Some("account_recovery.continue_after_reset.v1")
-    } else if operation == "agent_conversation.read_provider_history" && body.get("after").is_some()
-    {
-        // A backend that reads a gap's history also reads older history.
-        Some("agent_conversation.read_provider_history.after.v1")
-    } else if operation == "schedule.put"
-        && body.pointer("/runTemplate/interactionPreference").is_some()
-    {
-        // A backend with a recorded interface also has project-root runs.
-        Some("schedule.interaction_preference_v1")
-    } else if operation == "schedule.put"
-        && body
-            .pointer("/runTemplate/worktree/kind")
-            .and_then(serde_json::Value::as_str)
-            == Some("project_root")
-    {
-        Some("schedule.worktree_project_root_v1")
-    } else if matches!(operation, "schedule.occurrences" | "schedule.inspect")
-        && body
-            .get("includeRuntime")
-            .and_then(serde_json::Value::as_bool)
-            == Some(true)
-    {
-        Some("schedule.runtime_observation_v1")
-    } else {
-        operation_capability(operation)
-    }
+    BODY_CAPABILITIES
+        .iter()
+        .find(|variant| variant.operations.contains(&operation) && (variant.applies)(body))
+        .map(|variant| variant.capability)
+        .or_else(|| operation_capability(operation))
 }
 
 /// The backend operations this app sends (`operations.json`), each with the
@@ -84,6 +113,18 @@ pub(super) fn window_operation_capability(
         .get(operation)
         .or_else(|| listed.qa.get(operation).filter(|_| development))
         .map(String::as_str)
+}
+
+/// Every capability a window's request can need in a release: what screens
+/// send, and what their bodies can ask for beyond it. A configured backend
+/// that lacks one of them can't serve all of this app (#1751). What the app
+/// sends itself goes to the backend on this computer.
+pub(super) fn requestable_capabilities() -> impl Iterator<Item = &'static str> {
+    OPERATIONS
+        .screens
+        .values()
+        .map(String::as_str)
+        .chain(BODY_CAPABILITIES.iter().map(|variant| variant.capability))
 }
 
 /// The capability of an operation the transport carries, for a window or for
@@ -143,6 +184,7 @@ mod tests {
             "phone_hub.start_over",
             "phone_hub.team_create",
             "phone_hub.team_seal",
+            "phone_hub.team_link",
             "phone_hub.team_list",
             "phone_hub.team_freeze",
             "phone_hub.team_unfreeze",
@@ -153,6 +195,8 @@ mod tests {
         // The app never turns the backend's hub off: removing a device is
         // the only off switch it offers.
         assert_eq!(super::operation_capability("phone_hub.disable"), None);
+        // A maintainer's, from the CLI: never the app's.
+        assert_eq!(super::operation_capability("phone_hub.team_trial"), None);
     }
 
     #[test]

@@ -8,9 +8,9 @@
 use crate::native_approval::{ClaudePermissionPrompt, claude_permission_prompt};
 use hmux_session_protocol::{
     AGENT_APPROVAL_REQUEST_MAX_SUMMARY_BYTES, AGENT_STATE_REPORT_MAX_WORKING_TTL_MS,
-    AgentApprovalChoice, AgentApprovalRequest, AgentRuntimeActivity, AgentRuntimeAttention,
-    AgentStartupGate, AgentStateReport, AgentStateReportCausality, AgentTurnFailure,
-    ProviderConversationIdentityReport,
+    AgentApprovalChoice, AgentApprovalRequest, AgentQuestionRequest, AgentRuntimeActivity,
+    AgentRuntimeAttention, AgentStartupGate, AgentStateReport, AgentStateReportCausality,
+    AgentTurnFailure, ProviderConversationIdentityReport,
 };
 use serde_json::{Map, Value};
 use std::fmt;
@@ -72,16 +72,19 @@ enum HookState {
     /// A turn runs. `background` work is a subagent's, which starts no turn
     /// of the provider's own.
     Working { background: bool },
-    /// The provider's turn ended while background work it started still
-    /// runs, so its prompt accepts input.
-    TurnEndedWithBackgroundWork,
+    /// The provider's turn ended while background work it started is still
+    /// pending, so its prompt accepts input. `scheduled_only` when the
+    /// provider lists nothing in flight, so only prompts it submits later can
+    /// be pending.
+    TurnEndedWithBackgroundWork { scheduled_only: bool },
     /// The turn ended and nothing else runs.
     Done,
-    /// At a prompt a person answers.
-    Blocked {
-        attention: AgentRuntimeAttention,
-        approval_request: Option<AgentApprovalRequest>,
-    },
+    /// At an approval a person answers, with what it asks when it is a
+    /// plain approval.
+    AwaitingApproval(Option<AgentApprovalRequest>),
+    /// At a question a person answers, with what it asks when a card can say
+    /// all of it.
+    AwaitingAnswer(Option<AgentQuestionRequest>),
     /// Stopped at a sign-in a person must complete.
     SignInRequired,
     /// Past the sign-in it was stopped at, without starting a turn.
@@ -163,8 +166,10 @@ pub fn claude_hook_report(
         conversation_identity,
         expected_observation: None,
         background_work: false,
+        scheduled_only: false,
         startup_gate: None,
         approval_request: None,
+        question_request: None,
         turn_failure: None,
         resolved_startup_gate: None,
     };
@@ -179,20 +184,22 @@ pub fn claude_hook_report(
             report.working_ttl_ms = Some(AGENT_STATE_REPORT_MAX_WORKING_TTL_MS);
             report.background_work = background;
         }
-        HookState::TurnEndedWithBackgroundWork => {
+        HookState::TurnEndedWithBackgroundWork { scheduled_only } => {
             report.working_ttl_ms = Some(AGENT_STATE_REPORT_MAX_WORKING_TTL_MS);
             report.background_work = true;
+            report.scheduled_only = scheduled_only;
         }
         HookState::Done => {
             report.turn_completed = true;
             report.turn_completion_id = work_id;
         }
-        HookState::Blocked {
-            attention,
-            approval_request,
-        } => {
-            report.attention = attention;
-            report.approval_request = approval_request;
+        HookState::AwaitingApproval(request) => {
+            report.attention = AgentRuntimeAttention::ApprovalRequired;
+            report.approval_request = request;
+        }
+        HookState::AwaitingAnswer(request) => {
+            report.attention = AgentRuntimeAttention::InputRequired;
+            report.question_request = request;
         }
         HookState::SignInRequired => {
             report.attention = AgentRuntimeAttention::InputRequired;
@@ -251,14 +258,17 @@ fn hook_state(
         // quiescence. Missing or malformed fields are unknown, never an empty
         // snapshot.
         "Stop" => {
-            let registries_empty = ["background_tasks", "session_crons"].iter().all(|field| {
+            let empty = |registry| {
                 object
-                    .get(*field)
+                    .get(registry)
                     .and_then(Value::as_array)
                     .is_some_and(Vec::is_empty)
-            });
-            if !registries_empty {
-                HookState::TurnEndedWithBackgroundWork
+            };
+            let nothing_runs = empty("background_tasks");
+            if !nothing_runs || !empty("session_crons") {
+                HookState::TurnEndedWithBackgroundWork {
+                    scheduled_only: nothing_runs,
+                }
             } else if stop_may_complete {
                 HookState::Done
             } else {
@@ -266,10 +276,7 @@ fn hook_state(
             }
         }
         "Notification" => match object.get("notification_type").and_then(Value::as_str) {
-            Some("permission_prompt") => HookState::Blocked {
-                attention: AgentRuntimeAttention::ApprovalRequired,
-                approval_request: None,
-            },
+            Some("permission_prompt") => HookState::AwaitingApproval(None),
             // Claude Code signed in (/login succeeded): the sign-in it was
             // stopped at, if any, is past. Its confirmation then waits for the
             // person's Enter or Escape (see the Host).
@@ -300,32 +307,25 @@ fn hook_state(
     }))
 }
 
-/// What a `PermissionRequest` asks: its attention, and the request a chat
-/// can answer when the prompt is a plain approval.
+/// What a `PermissionRequest` asks: a question or an approval, with the
+/// request a chat can show.
 fn permission_request(object: &Map<String, Value>) -> HookState {
     let prompt = match claude_permission_prompt(object, AGENT_APPROVAL_REQUEST_MAX_SUMMARY_BYTES) {
-        ClaudePermissionPrompt::Question => {
-            return HookState::Blocked {
-                attention: AgentRuntimeAttention::InputRequired,
-                approval_request: None,
-            };
-        }
+        ClaudePermissionPrompt::Question(request) => return HookState::AwaitingAnswer(request),
         ClaudePermissionPrompt::Approval(prompt) => prompt,
     };
-    let approval_request = prompt
-        .map(|prompt| AgentApprovalRequest {
-            tool_name: prompt.tool_name,
-            summary: prompt.summary,
-            choices: vec![AgentApprovalChoice::Approve, AgentApprovalChoice::Deny],
-            whole: prompt.whole,
-            dialog: prompt.dialog,
-            dialog_name: None,
-        })
-        .filter(AgentApprovalRequest::is_valid);
-    HookState::Blocked {
-        attention: AgentRuntimeAttention::ApprovalRequired,
-        approval_request,
-    }
+    HookState::AwaitingApproval(
+        prompt
+            .map(|prompt| AgentApprovalRequest {
+                tool_name: prompt.tool_name,
+                summary: prompt.summary,
+                choices: vec![AgentApprovalChoice::Approve, AgentApprovalChoice::Deny],
+                whole: prompt.whole,
+                dialog: prompt.dialog,
+                dialog_name: None,
+            })
+            .filter(AgentApprovalRequest::is_valid),
+    )
 }
 
 #[cfg(test)]

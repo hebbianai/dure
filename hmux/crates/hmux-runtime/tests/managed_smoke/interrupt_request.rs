@@ -5,6 +5,7 @@ use super::*;
 fn turn_working() -> AgentStateReport {
     AgentStateReport {
         approval_request: None,
+        question_request: None,
         progress: None,
         identity_only: false,
         activity: hmux_client::AgentRuntimeActivity::Working,
@@ -16,6 +17,7 @@ fn turn_working() -> AgentStateReport {
         conversation_identity: None,
         expected_observation: None,
         background_work: false,
+        scheduled_only: false,
         startup_gate: None,
         resolved_startup_gate: None,
         turn_failure: None,

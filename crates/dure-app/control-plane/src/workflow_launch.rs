@@ -122,6 +122,7 @@ pub(crate) type LaunchPromptObservationFuture<'a> =
 fn startup_gate_report() -> hmux_client::AgentStateReport {
     hmux_client::AgentStateReport {
         approval_request: None,
+        question_request: None,
         progress: None,
         identity_only: false,
         activity: hmux_client::AgentRuntimeActivity::Waiting,
@@ -133,6 +134,7 @@ fn startup_gate_report() -> hmux_client::AgentStateReport {
         conversation_identity: None,
         expected_observation: None,
         background_work: false,
+        scheduled_only: false,
         startup_gate: None,
         turn_failure: None,
         resolved_startup_gate: None,
@@ -477,6 +479,7 @@ mod launch_prompt_tests {
     ) -> AgentRuntimeStateDescriptor {
         AgentRuntimeStateDescriptor {
             approval_request: None,
+            question_request: None,
             progress: None,
             terminal_epoch: "terminal-1".into(),
             revision: "2".into(),
@@ -489,6 +492,7 @@ mod launch_prompt_tests {
             turn_completed_count: turns.into(),
             program_status: None,
             background_work: false,
+            scheduled_only: false,
             held_prompts: None,
             turn_failure: None,
             startup_gate: None,

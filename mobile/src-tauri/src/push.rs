@@ -380,6 +380,7 @@ fn reply_target(
         text: text.to_string(),
         expected_terminal_epoch: reply.terminal_epoch.as_str().to_string(),
         expected_conversation_id: None,
+        pictures: Vec::new(),
     })
 }
 
@@ -994,6 +995,7 @@ mod tests {
                 approval_answer,
                 conversation_watch: false,
                 prompt_while_working: false,
+                prompt_images: false,
                 failure: None,
                 box_id: "this-laptop".into(),
                 box_label: "Laptop".into(),

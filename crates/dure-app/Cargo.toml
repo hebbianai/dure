@@ -10,10 +10,12 @@ description = "Tauri-independent application and extension contracts for Dure"
 [workspace]
 members = [
     "agent-transcripts",
+    "backend-client",
     "control-plane",
     "git-checkout",
     "hub-conversation",
     "phone-hub",
+    "private-files",
     "protocol",
     "provider-adapter",
     "provider-hooks",

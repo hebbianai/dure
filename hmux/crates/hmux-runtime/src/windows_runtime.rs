@@ -222,6 +222,7 @@ fn managed_host_capabilities(process_observed_agent_prompt: bool) -> Vec<String>
         hmux_host::local_protocol::AGENT_STATE_REPORT_BACKGROUND_WORK_CAPABILITY,
         hmux_host::local_protocol::AGENT_STATE_REPORT_STARTUP_GATE_CAPABILITY,
         hmux_host::local_protocol::AGENT_STATE_REPORT_APPROVAL_REQUEST_CAPABILITY,
+        hmux_host::local_protocol::AGENT_STATE_REPORT_QUESTION_REQUEST_CAPABILITY,
         hmux_host::local_protocol::AGENT_STATE_REPORT_TURN_FAILURE_CAPABILITY,
         hmux_host::local_protocol::AGENT_STATE_REPORT_STARTUP_GATE_RESOLVED_CAPABILITY,
         AGENT_RUNTIME_STATE_CAPABILITY,
@@ -233,6 +234,7 @@ fn managed_host_capabilities(process_observed_agent_prompt: bool) -> Vec<String>
         MANAGED_PROVIDER_QUIESCENT_STOP_CAPABILITY,
         MANAGED_PROVIDER_SEMANTIC_QUIESCENT_STOP_CAPABILITY,
         hmux_host::local_protocol::MANAGED_PROVIDER_SETTLED_ERROR_STOP_CAPABILITY,
+        hmux_host::local_protocol::MANAGED_PROVIDER_SCHEDULED_WORK_STOP_CAPABILITY,
         hmux_host::local_protocol::AGENT_RUNTIME_SIGN_IN_GATE_CAPABILITY,
         hmux_host::local_protocol::SEMANTIC_IDLE_OBSERVATION_CAPABILITY,
         MANAGED_PROVIDER_CONVERSATION_FENCED_STOP_CAPABILITY,
@@ -2667,6 +2669,9 @@ fn serve_client(
     let agent_state_report_approval_request = selected_capabilities.iter().any(|v| {
         v == hmux_host::local_protocol::AGENT_STATE_REPORT_APPROVAL_REQUEST_CAPABILITY
     });
+    let agent_state_report_question_request = selected_capabilities.iter().any(|v| {
+        v == hmux_host::local_protocol::AGENT_STATE_REPORT_QUESTION_REQUEST_CAPABILITY
+    });
     let agent_state_report_turn_failure = selected_capabilities.iter().any(|v| {
         v == hmux_host::local_protocol::AGENT_STATE_REPORT_TURN_FAILURE_CAPABILITY
     });
@@ -2979,6 +2984,7 @@ fn serve_client(
                             background_work: agent_state_report_background_work,
                             startup_gate: agent_state_report_startup_gate,
                             approval_request: agent_state_report_approval_request,
+                            question_request: agent_state_report_question_request,
                             turn_failure: agent_state_report_turn_failure,
                             startup_gate_resolved: agent_state_report_startup_gate_resolved,
                         },

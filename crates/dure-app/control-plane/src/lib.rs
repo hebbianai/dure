@@ -121,6 +121,8 @@ mod run_links;
 mod schedule_runtime;
 mod workflow_graph;
 use orchestration_invoke::invoke_orchestration;
+mod caller_agent_claim;
+mod client_outbox;
 mod service_lifecycle;
 mod session_chat_runtime;
 mod storage_api;
@@ -163,9 +165,9 @@ use dure_app::{
     AgentCheckpointBindingAuthorityV1, AgentCheckpointIdentityV1, AgentCheckpointWriteRequestV1,
     AgentExecutionProfileV1, AgentIdV1, AgentProviderConversationPlanV1, AgentProviderRegistry,
     AgentSpawnEffortSelectionV1, AgentSpawnInteractionPreferenceV1, AgentSpawnLaunchPlanV1,
-    AgentSpawnModelSelectionV1, AgentSpawnParentAgentV1, AgentSpawnParentV1,
-    AgentSpawnPreviewIntentV1, AgentSpawnPromptDigestV1, AgentSpawnSendDeliveryV1,
-    AgentSpawnWorktreePolicyV1, CLIENT_VIEW_STATE_SCHEMA_VERSION_V1,
+    AgentSpawnModelSelectionV1, AgentSpawnParentAgentV1, AgentSpawnParentClientV1,
+    AgentSpawnParentV1, AgentSpawnPreviewIntentV1, AgentSpawnPromptDigestV1,
+    AgentSpawnSendDeliveryV1, AgentSpawnWorktreePolicyV1, CLIENT_VIEW_STATE_SCHEMA_VERSION_V1,
     ClientViewGenerationAdvanceRequestV1, ClientViewIdentityV1, ClientViewNamespaceV1,
     ClientViewWriteRequestV1, DELEGATE_ONCE_SCHEMA_VERSION_V1, DelegateOnceCompletionRequestV1,
     DelegateOncePromptActivityRequestV1, DelegateOncePromptClaimRequestV1,
@@ -733,6 +735,8 @@ struct ServiceState {
     run_links: run_links::RunLinks,
     agent_runtime_changes: agent_change_feed::AgentChangeTopic,
     agent_manager_changes: agent_change_feed::AgentChangeTopic,
+    /// The client outbox's wake signal, read slots and waiting reads.
+    client_outbox: client_outbox::OutboxRuntime,
     agent_runtime_recovery_wake: Notify,
     /// The runtimes an account switch started that recovery waits on.
     native_recovery_watches: agent_recovery::TargetWatches,
@@ -776,6 +780,17 @@ impl ServiceState {
     /// One of `slots` to run `operation` in, for every client: the socket's
     /// and the phone hub's. Only the mutation authority changes agents; a
     /// backend that is being replaced still answers what reads durable state.
+    /// The slots an operation is admitted from. A computer's outbox read
+    /// may wait, so it takes one from the outbox's own small pool, not an
+    /// ordinary request's or a conversation subscription's.
+    fn slots_for(&self, operation: &str) -> &Arc<Semaphore> {
+        if operation == client_outbox::READ {
+            self.client_outbox.read_slots()
+        } else {
+            &self.request_slots
+        }
+    }
+
     fn admit_request(
         &self,
         operation: &str,
@@ -900,6 +915,11 @@ impl BackendDispatchError {
 
     fn terminal(code: &str) -> Self {
         Self::from(code).with_disposition(BackendFailureDispositionV1::Terminal)
+    }
+
+    fn with_message(mut self, message: &str) -> Self {
+        self.message = message.into();
+        self
     }
 
     fn with_disposition(mut self, disposition: BackendFailureDispositionV1) -> Self {
@@ -3923,6 +3943,14 @@ async fn dispatch_authorized(
                 .await
                 .map_err(agent_conversation_api_error)
         }
+        client_outbox::SEND
+        | client_outbox::STATUS
+        | client_outbox::CLIENTS
+        | client_outbox::READ
+        | client_outbox::SETTLE => {
+            boxed_operation(|| client_outbox::invoke(state, &request.operation, &request.body))
+                .await
+        }
         "work_claim.put" | "work_claim.list" | "work_claim.release" => {
             boxed_operation(|| work_claim::invoke(state, &request.operation, &request.body)).await
         }
@@ -4525,7 +4553,8 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UnixStream) -> io::
         let result = validate_request(&request, &state);
         let response = match result {
             Ok(authority) => {
-                let dispatched = match state.admit_request(&request_operation, &state.request_slots)
+                let dispatched = match state
+                    .admit_request(&request_operation, state.slots_for(&request_operation))
                 {
                     Err(refused) => Err(refused),
                     Ok(permit) => {

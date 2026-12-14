@@ -42,6 +42,7 @@ pub mod git_status;
 pub mod hello;
 pub mod launch_offer;
 pub mod offer;
+pub mod prompt_image;
 pub mod push;
 pub mod redemption;
 pub mod relay;

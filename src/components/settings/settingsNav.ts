@@ -9,6 +9,7 @@ import {
 	Keyboard,
 	Lock,
 	Palette,
+	Server,
 	Shield,
 	SlidersVertical,
 	Smartphone,
@@ -33,12 +34,29 @@ export type PageId =
 	| "shortcuts"
 	| "storage"
 	| "environments"
+	| "backends"
 	| "usage"
 	| "macos"
 	| "mobile"
 	| "workspaces"
 	| "privacy";
 
+
+/** Pages whose subject this window lacks: Workspaces without the team's
+ * source mounted, Backends without a configured SSH backend. They leave the
+ * navigation, and the dialog does not open on them. */
+export function absentSettingsPages({
+	teamMounted,
+	sshBackends,
+}: {
+	teamMounted: boolean;
+	sshBackends: boolean;
+}): ReadonlySet<PageId> {
+	return new Set<PageId>([
+		...(teamMounted ? [] : (["workspaces"] as const)),
+		...(sshBackends ? [] : (["backends"] as const)),
+	]);
+}
 
 /** Basic mode folds advanced navigation, not page routing or deep links.
  * Accounts, Agent CLI and Agent tooling stay reachable for setup and
@@ -76,6 +94,8 @@ export function settingsNavigationGroups(
 				// Shown only where the team's source is mounted (SettingsDialog folds it otherwise).
 				{ id: "workspaces" as const, icon: Users, label: t("team.flows.settings.title"), keywords: [t("team.flows.settings.members"), t("team.flows.settings.leave"), t("team.flows.settings.freeze")] },
 				{ id: "environments" as const, icon: HardDrive, label: t("environments.title"), keywords: ["VM", "SSH", "Beta"] },
+				// Shown only while an SSH backend is configured (SettingsDialog folds it otherwise).
+				{ id: "backends" as const, icon: Server, label: t("settings.backends.title"), keywords: ["SSH", t("settings.backends.status.outdated"), t("settings.backends.status.behind")] },
 			],
 		},
 		{

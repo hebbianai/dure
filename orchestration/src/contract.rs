@@ -374,6 +374,12 @@ pub const SUPERSEDED_WAKE_REASON: &str = "superseded_by_repeat";
 /// unread in the inbox; the newer one carries the wake.
 pub const REPLACED_WAKE_REASON: &str = "superseded_by_replacement";
 
+/// The wake reason of a delivery whose Message reached an inbox while a wake
+/// already written to it was still unread (`InboxBacklog::unread_wake_at_ms`).
+/// The read that wake starts returns this Message too, so it gets no prompt
+/// of its own unless that read leaves it unread.
+pub const UNREAD_WAKE_REASON: &str = "earlier_wake_unread";
+
 /// The wake reason of a delivery whose Message `by` superseded.
 pub fn superseded_wake_reason(by: crate::domain::Supersession) -> &'static str {
     match by {
@@ -393,6 +399,16 @@ impl DeliveryWakeReceipt {
                     SUPERSEDED_WAKE_REASON | REPLACED_WAKE_REASON
                 )
             })
+    }
+
+    /// Whether this wake waits for the read of an earlier one written to the
+    /// same inbox (`UNREAD_WAKE_REASON`).
+    pub fn rides_with_earlier_wake(&self) -> bool {
+        self.state == DeliveryWakeState::QueuedUntilNextTurn
+            && self
+                .reason_code
+                .as_ref()
+                .is_some_and(|reason| reason.as_str() == UNREAD_WAKE_REASON)
     }
 
     /// Whether one written prompt triggered both wakes, as a digest does the

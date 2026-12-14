@@ -3,6 +3,7 @@ import {
 	useCallback,
 	useEffect,
 	useMemo,
+	useRef,
 	useSyncExternalStore,
 } from "react";
 import { TeamChannelsProvider } from "@/components/team/TeamChannelsContext";
@@ -18,8 +19,12 @@ import type { TeamClient } from "@/lib/team/client/teamClient";
 import {
 	createTeamClientStore,
 	type TeamClientState,
+	type TeamClientStore,
 } from "@/lib/team/client/teamClientStore";
-import { useChannelsView } from "@/lib/team/channelsViewStore";
+import { choiceToShow, useChannelsView } from "@/lib/team/channelsViewStore";
+import { restoreIds } from "@/lib/team/restoreNotice";
+import { useRestoreNoticeMemory } from "@/lib/team/restoreNoticeStore";
+import { conversationOf } from "@/lib/team/teamModel";
 
 const NOTHING_HELD: TeamClientState = { workspaces: new Map(), read: false };
 
@@ -34,21 +39,36 @@ const NOTHING_HELD: TeamClientState = { workspaces: new Map(), read: false };
 export function TeamClientSource({
 	client,
 	flows,
+	attach,
 	children,
 }: {
 	client?: TeamClient;
 	flows?: TeamFlowsCalls;
+	/** What else runs over the store while it is there, such as alerts;
+	 * returns how it stops. */
+	attach?: (store: TeamClientStore) => () => void;
 	children: ReactNode;
 }) {
-	const store = useMemo(
-		() => (client ? createTeamClientStore(client) : undefined),
-		[client],
-	);
+	// Turning team chat on or off makes another client. It is the same
+	// device's list all along, so no workspace leaves its place meanwhile.
+	const last = useRef<TeamClientStore | undefined>(undefined);
+	const store = useMemo(() => {
+		last.current =
+			client &&
+			createTeamClientStore(client, {
+				before: last.current?.getState(),
+				// What a people answer no longer tells is forgotten here.
+				onPeople: (organization, restored) =>
+					useRestoreNoticeMemory.getState().told(organization, restoreIds(restored)),
+			});
+		return last.current;
+	}, [client]);
 	useEffect(() => {
 		if (!store) return;
 		void store.start();
 		return () => store.stop();
 	}, [store]);
+	useEffect(() => (store && attach ? attach(store) : undefined), [store, attach]);
 	const subscribe = useCallback(
 		(listener: () => void) => store?.subscribe(listener) ?? (() => {}),
 		[store],
@@ -58,7 +78,14 @@ export function TeamClientSource({
 		[store],
 	);
 	const state = useSyncExternalStore(subscribe, getState);
-	const organization = useChannelsView((view) => view.organization);
+	// The people are those of the workspace the view shows (`useChannelsSelection`).
+	const organization = useChannelsView((view) => {
+		const choice = choiceToShow(view, (id, conversation) => {
+			const held = state.workspaces.get(id);
+			return !!held && (conversation === undefined || held.listed.has(conversationOf(conversation).conversation));
+		});
+		return choice?.organization ?? view.shown;
+	});
 	const actions = useMemo(
 		() => (store ? channelsActions(store) : undefined),
 		[store],

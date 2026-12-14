@@ -905,6 +905,7 @@ mod tests {
             inspection_from_probe(ready_descriptor(), Some(SessionProbeStatus::Healthy));
         observed.agent_runtime_state = Some(crate::AgentRuntimeStateDescriptor {
             approval_request: None,
+            question_request: None,
             progress: None,
             terminal_epoch: "terminal-1".into(),
             revision: "3".into(),
@@ -917,6 +918,7 @@ mod tests {
             turn_completed_count: "1".into(),
             program_status: None,
             background_work: false,
+            scheduled_only: false,
             held_prompts: None,
             turn_failure: None,
             startup_gate: None,

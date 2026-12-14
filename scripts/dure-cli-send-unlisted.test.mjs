@@ -1,0 +1,337 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
+import { parseOpts } from "../cli/lib/cli-options.mjs";
+import { runSendCommand } from "../cli/lib/send-command.mjs";
+import { findUnlistedTarget, sendToUnlistedTarget } from "../cli/lib/send-unlisted-target.mjs";
+import { SHOW, refusal, runOf, runtimeOf, sendBackend, sessionRow } from "./fixtures/send-backend.mjs";
+
+afterEach(() => vi.restoreAllMocks());
+
+const terminal = (name, projectId = "qa") => ({ interactionProfile: "native_cli", projectId,
+  sessionId: `session-${name}`, workspaceId: `workspace-${name}` });
+
+/** A backend without the app: `worker` (agent-term) runs in a terminal and
+ * `chatty` (agent-chat) in Chat, each started by a Run. */
+function headless({ agents = {}, runs = [], owners, answers } = {}) {
+  return sendBackend({
+    agents: { "agent-term": terminal("term"), ...agents },
+    runs: [runOf({ agentId: "agent-term", name: "worker", workspaceId: "workspace-term" }),
+      runOf({ agentId: "agent-chat", name: "chatty" }), ...runs],
+    owners, answers,
+  });
+}
+
+/** findUnlistedTarget, then sendToUnlistedTarget, as dure send runs them,
+ * with a recording exact-Session writer. */
+async function unlisted(target, args = [], f = headless(), environment = {}) {
+  const sendExactSession = vi.fn(async (sessionId, _text, opts) =>
+    ({ sessionId, workspaceId: opts.workspace, receipt: { atomic: true } }));
+  const opts = parseOpts([...args, "hello"]);
+  const scope = { backend: f.backend, requestBackend: f.requestBackend };
+  const found = await findUnlistedTarget(target, opts, { ...scope, environment });
+  if (found.refusal) return { refusal: found.refusal, sendExactSession, f };
+  const sent = await sendToUnlistedTarget(found.agent, "hello", opts, { ...scope, sendExactSession });
+  return { ...sent, sendExactSession, f };
+}
+
+const termWrite = ["session-term", "hello", expect.objectContaining({ workspace: "workspace-term" })];
+
+describe("dure send to an Agent that only its backend names", () => {
+  it.each([["its Run name", "worker"], ["its Agent ID", "agent-term"], ["its Run operation ID", "op-agent-term"]])(
+    "writes to a terminal Agent named by %s in the Session its backend runs it in now", async (_case, target) => {
+      const { agent, sendExactSession, f } = await unlisted(target);
+      expect(agent).toEqual({ id: "agent-term", name: "worker",
+        runtimeBinding: { sessionId: "session-term", workspaceId: "workspace-term" } });
+      expect(sendExactSession).toHaveBeenCalledTimes(1);
+      expect(sendExactSession).toHaveBeenCalledWith(...termWrite);
+      expect(f.writes()).toEqual([]);
+    });
+
+  it.each([["its Run name", "chatty"], ["its Agent ID", "agent-chat"]])(
+    "sends to a Chat agent named by %s through its conversation", async (_case, target) => {
+      const { agent, input, sendExactSession, f } = await unlisted(target);
+      expect(agent).toEqual({ id: "agent-chat", name: "chatty", chat: true });
+      expect(input.receipt).toEqual({ kind: "structured_chat", delivery: "sent" });
+      expect(sendExactSession).not.toHaveBeenCalled();
+      expect(f.writes()).toHaveLength(1);
+    });
+
+  it("reaches an Agent the app started, which has no Run record, by its Agent ID", async () => {
+    const { agent, sendExactSession } = await unlisted("agent-app", [], headless({ agents: { "agent-app": terminal("app") } }));
+    expect(agent).toMatchObject({ id: "agent-app", name: "agent-app" });
+    expect(sendExactSession).toHaveBeenCalledWith("session-app", "hello", expect.objectContaining({ workspace: "workspace-app" }));
+  });
+
+  it("writes to a Session bound to a terminal Agent, which is the Session it runs in", async () => {
+    const { agent, sendExactSession } = await unlisted("session-term", [], headless({ owners: { "session-term": ["agent-term"] } }));
+    expect(agent.id).toBe("agent-term");
+    expect(sendExactSession).toHaveBeenCalledWith(...termWrite);
+  });
+
+  it.each([
+    ["closed", { state: "closed" }, "closed:stopped"],
+    ["never started", undefined, "unmanaged"],
+  ])("sends nothing to an Agent whose runtime is %s", async (_case, runtime, state) => {
+    const { refusal: refused, sendExactSession, f } = await unlisted("worker", [], headless({ agents: { "agent-term": runtime } }));
+    expect(refused).toBe(`worker has no running chat or terminal on this backend (${state}). Nothing was sent. ` +
+      "See it with dure runs show agent-term.");
+    expect(sendExactSession).not.toHaveBeenCalled();
+    expect(f.writes()).toEqual([]);
+  });
+});
+
+describe("a name that Runs in several projects share", () => {
+  /** `worker` in projects qa (agent-term) and web (agent-web), and the
+   * sender agent-lead in `callerProject`, bound to Session session-lead. */
+  const shared = (callerProject) => headless({
+    agents: { "agent-web": terminal("web", "web"), "agent-lead": terminal("lead", callerProject) },
+    runs: [runOf({ agentId: "agent-web", name: "worker", projectId: "web", workspaceId: "workspace-web" })],
+    owners: { "session-lead": ["agent-lead"] },
+  });
+  const inLeadSession = { HMUX_SESSION_ID: "session-lead", HMUX_WORKSPACE_ID: "workspace-lead" };
+
+  it.each([
+    ["its terminal's Session", inLeadSession],
+    ["the Agent its Chat runtime names", { DURE_AGENT_ID: "agent-lead" }],
+  ])("selects the one in the sender's own project, found by %s", async (_case, environment) => {
+    const { agent, sendExactSession } = await unlisted("worker", [], shared("web"), environment);
+    expect(agent.id).toBe("agent-web");
+    expect(sendExactSession).toHaveBeenCalledWith("session-web", "hello", expect.objectContaining({ workspace: "workspace-web" }));
+  });
+
+  it.each([
+    ["no sender Agent", shared("web"), {}],
+    ["a sender in a third project", shared("ops"), inLeadSession],
+  ])("lists the candidates and sends nothing for %s", async (_case, f, environment) => {
+    const { refusal: refused, sendExactSession } = await unlisted("worker", [], f, environment);
+    expect(refused.split("\n")).toEqual([
+      "2 Runs match worker. Retry with one of them:",
+      "  worker\tqa\tstable", "    dure send agent-term",
+      "  worker\tweb\tstable", "    dure send agent-web",
+      "Nothing was sent.",
+    ]);
+    expect(sendExactSession).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["the same project", "qa"],
+    ["the sender's project, while the one that runs is in another", "web"],
+  ])("selects the one Agent that exists now over a closed one in %s", async (_case, runningProject) => {
+    const f = headless({
+      agents: { "agent-term": { state: "closed" }, "agent-new": terminal("new", runningProject) },
+      runs: [runOf({ agentId: "agent-new", name: "worker", projectId: runningProject })],
+      owners: { "session-lead": ["agent-lead"] },
+    });
+    const { agent, sendExactSession } = await unlisted("worker", [], f, inLeadSession);
+    expect(agent.id).toBe("agent-new");
+    expect(sendExactSession).toHaveBeenCalledWith("session-new", "hello", expect.objectContaining({ workspace: "workspace-new" }));
+  });
+
+  it("lists every Run, with how each runs, when none of them runs now", async () => {
+    const f = headless({ agents: { "agent-term": { state: "closed" } },
+      runs: [runOf({ agentId: "agent-web", name: "worker", projectId: "web" })] });
+    const { refusal: refused } = await unlisted("worker", [], f);
+    expect(refused).toContain("  worker\tqa\tclosed:stopped\n    dure send agent-term\n");
+    expect(refused).toContain("  worker\tweb\tunmanaged\n    dure send agent-web\n");
+  });
+
+  it("selects none of them while one of their runtimes cannot be read", async () => {
+    // agent-term (worker in qa, the sender's project) cannot be read.
+    const running = { "agent-web": terminal("web", "web"), "agent-lead": terminal("lead", "qa") };
+    const unreadable = headless({ agents: running,
+      runs: [runOf({ agentId: "agent-web", name: "worker", projectId: "web", workspaceId: "workspace-web" })],
+      owners: { "session-lead": ["agent-lead"] },
+      answers: { "agent_runtime.projection.inspect": (request) => (request.body.agentId === "agent-term"
+        ? new BackendTransportError("backend_transport_timeout") : runtimeOf(request.body.agentId, running[request.body.agentId])) } });
+    const { refusal: refused, sendExactSession } = await unlisted("worker", [], unreadable, inLeadSession);
+    expect(refused).toContain("2 Runs match worker.");
+    expect(refused).toContain("  worker\tqa\tunavailable\n");
+    expect(sendExactSession).not.toHaveBeenCalled();
+  });
+
+  it("compares the project each Agent is in now, not the one its Run started in", async () => {
+    // agent-term started in qa and moved to web; the sender is in qa.
+    const f = shared("qa");
+    const moved = headless({ agents: { "agent-term": terminal("term", "web"), "agent-web": terminal("web", "web"),
+      "agent-lead": terminal("lead", "qa") }, runs: [runOf({ agentId: "agent-web", name: "worker", projectId: "web",
+      workspaceId: "workspace-web" })], owners: { "session-lead": ["agent-lead"] } });
+    expect((await unlisted("worker", [], f, inLeadSession)).agent.id).toBe("agent-term");
+    const { refusal: refused, sendExactSession } = await unlisted("worker", [], moved, inLeadSession);
+    expect(refused).toContain("2 Runs match worker.");
+    expect(sendExactSession).not.toHaveBeenCalled();
+  });
+
+  it("reads the sender's project only when a name is shared", async () => {
+    const { f } = await unlisted("chatty", [], shared("web"), inLeadSession);
+    expect(f.operations()).not.toContain("agent_runtime.native_session.resolve.v1");
+  });
+});
+
+describe("dure send to a Session that the app's Agent list does not name", () => {
+  it("never writes into a Chat runtime's Session; its Agent's conversation takes the text", async () => {
+    const { agent, input, sendExactSession, f } = await unlisted("claude-chat-relay", ["--workspace", "workspace-chat"]);
+    expect(agent).toEqual({ id: "agent-chat", name: "agent-chat", chat: true,
+      runtimeBinding: { sessionId: "claude-chat-relay", workspaceId: "workspace-chat" } });
+    expect(input.receipt.kind).toBe("structured_chat");
+    expect(sendExactSession).not.toHaveBeenCalled();
+    expect(f.requests.find((request) => request.operation === SHOW).body)
+      .toEqual({ schemaVersion: 1, sessionId: "claude-chat-relay", workspaceId: "workspace-chat" });
+  });
+
+  it.each([
+    ["a Session no Chat runtime runs in", "session-plain", undefined],
+    ["a Session on a backend that predates the Chat runtime row field", "claude-chat-relay",
+      { [SHOW]: (request) => ({ schemaVersion: 1, session: sessionRow(request.body.sessionId, "workspace-chat") }) }],
+    ["a Session the backend answers it cannot show", "session-missing",
+      { [SHOW]: refusal("hmux_session_query_failed") }],
+    ["a Session on a backend that cannot read Runs or Agent runtimes", "session-plain", {
+      "agent_spawn.list": new BackendTransportError("backend_transport_capability_missing"),
+      "agent_runtime.projection.inspect": new BackendTransportError("backend_transport_capability_missing") }],
+  ])("writes to %s as an exact Session, as before", async (_case, target, answers) => {
+    const { agent, input, sendExactSession, f } = await unlisted(target, [], headless({ answers }));
+    expect(agent).toEqual({ name: target });
+    expect(sendExactSession).toHaveBeenCalledTimes(1);
+    expect(input.receipt).toEqual({ atomic: true });
+    expect(f.writes()).toEqual([]);
+  });
+
+  it("leaves an exact Session's own failure to the exact-Session writer, which reported it", async () => {
+    const exit = new Error("command exited with status 1");
+    const sendExactSession = vi.fn(async () => { throw exit; });
+    await expect(sendToUnlistedTarget("session-plain", "hello", parseOpts(["hello"]), { sendExactSession }))
+      .rejects.toBe(exit);
+  });
+
+  it("asks nothing of a backend it cannot use", async () => {
+    const f = headless();
+    const found = await findUnlistedTarget("worker", parseOpts(["hello"]), {
+      backend: { error: { code: "backend_profiles_config_missing" } }, requestBackend: f.requestBackend,
+    });
+    expect(found).toEqual({ agent: "worker" });
+    expect(f.requests).toEqual([]);
+  });
+});
+
+describe("what dure send refuses before anything is written", () => {
+  it.each([
+    ["agent-chat", "agent_spawn.list"],
+    ["agent-chat", "agent_runtime.projection.inspect"],
+    ["claude-chat-relay", SHOW],
+  ])("sends nothing to %s when the backend cannot answer %s", async (target, operation) => {
+    const { refusal: refused, sendExactSession } = await unlisted(target, [], headless({ answers: {
+      [operation]: new BackendTransportError("backend_transport_unavailable") } }));
+    expect(refused).toBe(`Could not ask the backend what ${target} is (backend_transport_unavailable). Nothing was sent.`);
+    expect(sendExactSession).not.toHaveBeenCalled();
+  });
+
+  it.each([["--no-enter"], ["--window-label", "main"]])("refuses %s, which only the app has, for a Chat agent", async (...flag) => {
+    const { refusal: refused, f } = await unlisted("chatty", flag);
+    expect(refused).toBe(`${flag[0]} ${flag[0] === "--no-enter" ? "edits a chat draft in the app" : "selects an app window"}; ` +
+      "chatty takes this message through its conversation on the backend. Nothing was sent.");
+    expect(f.writes()).toEqual([]);
+  });
+});
+
+describe("dure send to an Agent its backend found", () => {
+  /** runSendCommand with no app list, so every target is looked up on `f`. */
+  async function command(args, { f = headless(), delivery = null } = {}) {
+    const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const failures = [];
+    const c = {
+      parseOptions: parseOpts, loadRegistry: () => ({ agents: [] }), resolveAgent: (_registry, query) => query,
+      sendDelivery: vi.fn(async () => { if (delivery instanceof Error) throw delivery; return delivery; }), fail: (message) => failures.push(message), environment: {},
+      sendExactSession: vi.fn(async (sessionId, _text, opts) =>
+        ({ sessionId, workspaceId: opts.workspace, receipt: { atomic: true } })),
+      sendTracked: vi.fn(async (_agent, _text, opts) => ({ sessionId: "session-term", workspaceId: "workspace-term",
+        receipt: { kind: "durable_message", interactionId: "message.1", receiptPath: "/private/message.1.json",
+          deliveries: [] }, opts })),
+      targetBackend: async () => f.backend, requestBackend: f.requestBackend,
+    };
+    await runSendCommand([...args], c);
+    return { ...c, failures, f, printed: stdout.mock.calls.join("") };
+  }
+
+  it("names a terminal Agent in the receipt and keeps the dure send header", async () => {
+    const c = await command(["worker", "hello"]);
+    expect(c.failures).toEqual([]);
+    expect(c.printed).toContain("worker · written to PTY + Enter (one draft-guarded write)");
+    expect(c.sendExactSession).toHaveBeenCalledWith("session-term", "[dure send · unregistered] hello",
+      expect.objectContaining({ workspace: "workspace-term" }));
+  });
+
+  it("names a Chat agent's conversation delivery and keeps the dure send header", async () => {
+    const c = await command(["agent-chat", "hello"], { f: sendBackend() });
+    expect(c.printed).toContain("agent-chat chat · sent\n");
+    expect(c.printed).not.toContain("PTY");
+    expect(c.f.writes()[0].body.input).toBe("[dure send · unregistered] hello");
+  });
+
+  it("reports a terminal Agent's Session as JSON", async () => {
+    const c = await command(["worker", "--json", "hello"]);
+    expect(JSON.parse(c.printed)).toEqual({ apiVersion: "dure.send/v1", ok: true,
+      target: { agentId: "agent-term", sessionId: "session-term", workspaceId: "workspace-term" },
+      receipt: { atomic: true } });
+  });
+
+  it("reports a Chat agent's conversation receipt as JSON", async () => {
+    const c = await command(["agent-chat", "--json", "hello"], { f: sendBackend() });
+    expect(JSON.parse(c.printed)).toEqual({ apiVersion: "dure.send/v1", ok: true,
+      target: { agentId: "agent-chat", sessionId: "claude-chat-conversation" },
+      receipt: { kind: "structured_chat", delivery: "sent" } });
+  });
+
+  it("reads the send delivery its Run chose for the Agent a name selects, and keeps to the inbox", async () => {
+    const c = await command(["worker", "hello"], { delivery: "inbox" });
+    expect(c.failures).toEqual([]);
+    const found = { id: "agent-term", name: "worker",
+      runtimeBinding: { sessionId: "session-term", workspaceId: "workspace-term" } };
+    expect(c.sendDelivery).toHaveBeenCalledWith(found);
+    expect(c.sendTracked).toHaveBeenCalledWith(found, "hello", expect.anything());
+    expect(c.sendExactSession).not.toHaveBeenCalled();
+  });
+
+  it("opens a tracked message to a Chat agent named by its runtime's Session in that Session", async () => {
+    const c = await command(["claude-chat-relay", "--track", "hello"], { f: sendBackend() });
+    expect(c.failures).toEqual([]);
+    expect(c.sendTracked).toHaveBeenCalledWith(expect.objectContaining({ id: "agent-chat", chat: true,
+      runtimeBinding: { sessionId: "claude-chat-relay", workspaceId: undefined } }), "hello", expect.anything());
+    expect(c.f.writes()).toEqual([]);
+  });
+
+  const noInbox = (flag) => `chatty is a Chat agent: dure send reaches it through its conversation, which has no ` +
+    `inbox for ${flag}. Send without ${flag}; dure transcript agent-chat shows the conversation. Nothing was sent.`;
+
+  it.each([
+    ["--track", "its Run name", "chatty"], ["--track", "its Agent ID", "agent-chat"],
+    ["--track", "its Run operation ID", "op-agent-chat"], ["--replaces", "its Run name", "chatty"],
+  ])("refuses %s to a Chat agent named by %s, whose conversation has no inbox", async (flag, _case, target) => {
+    const c = await command([target, flag, ...(flag === "--replaces" ? ["status"] : []), "hello"]);
+    expect(c.failures).toEqual([noInbox(flag)]);
+    expect(c.sendTracked).not.toHaveBeenCalled();
+    expect(c.f.writes()).toEqual([]);
+  });
+
+  it("refuses a Chat agent whose Run chose inbox delivery, which it has no inbox for now", async () => {
+    const c = await command(["chatty", "hello"], { delivery: "inbox" });
+    expect(c.failures).toEqual(["chatty takes dure send only through its durable inbox, as chosen when its Run " +
+      "started, and it runs as a Chat agent now, which has no inbox. Nothing was sent."]);
+    expect(c.sendTracked).not.toHaveBeenCalled();
+    expect(c.f.writes()).toEqual([]);
+  });
+
+  it.each([["chatty", "Retry."], ["worker", "Retry, or send with --track."]])(
+    "offers --track after an unreadable delivery choice only where it can be sent: %s", async (target, advice) => {
+      const c = await command([target, "hello"], { delivery: new Error("backend_transport_timeout") });
+      expect(c.failures).toEqual([`Could not read how ${target} takes dure send input: backend_transport_timeout. ` +
+        `Nothing was sent. ${advice}`]);
+      expect(c.sendTracked).not.toHaveBeenCalled();
+      expect(c.f.writes()).toEqual([]);
+    });
+
+  it("refuses --workspace that is not the one the Agent runs in", async () => {
+    const c = await command(["worker", "--workspace", "workspace-other", "hello"]);
+    expect(c.failures).toEqual(["--workspace does not match the selected Agent session"]);
+    expect(c.sendExactSession).not.toHaveBeenCalled();
+  });
+});

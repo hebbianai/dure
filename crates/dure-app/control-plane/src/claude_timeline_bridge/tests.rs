@@ -2120,6 +2120,60 @@ async fn an_unanswered_chat_prompt_shows_once_after_a_terminal_round_trip() {
     assert!(page.binding.history_complete);
 }
 
+/// A compaction is one evidence row of its own kind, in the turn it ran in;
+/// a summary the driver could not read is refused, not kept as something else.
+#[test]
+fn a_compaction_is_its_summary_in_the_turn_it_ran_in() {
+    let session = AgentInteractionSessionIdV1::new("interaction-claude-1").unwrap();
+    let compacted = |payload: Value| {
+        map_event(
+            &session,
+            &identity(),
+            &ClaudeDch1ProviderEvent {
+                sequence: 9,
+                kind: "conversation_summary".into(),
+                payload,
+            },
+            1_000,
+        )
+        .map(|commit| commit.mutations)
+    };
+    let summary = json!({"markdown": "Summary:\n1. Fix the menu", "trigger": "manual",
+        "command": "/compact keep the tests"});
+    let mutations =
+        compacted(json!({"clientMessageId": "client-claude-1", "summary": summary})).unwrap();
+    let [AgentTimelineMutationV1::Append { item }] = mutations.as_slice() else {
+        panic!("expected one row: {mutations:?}");
+    };
+    assert_eq!(
+        item.body,
+        AgentTimelineItemBodyV1::ProviderEvidence {
+            namespace: "provider.claude".into(),
+            kind: dure_app::AGENT_CONVERSATION_SUMMARY_EVIDENCE_KIND_V1.into(),
+            value: summary,
+        }
+    );
+    assert_eq!(
+        item.client_message_id.as_ref().map(|id| id.as_str()),
+        Some("client-claude-1")
+    );
+    let outside = compacted(json!({"clientMessageId": null, "summary": {"markdown": ""}})).unwrap();
+    let [AgentTimelineMutationV1::Append { item }] = outside.as_slice() else {
+        panic!("expected one row: {outside:?}");
+    };
+    assert_eq!(item.client_message_id, None);
+    for payload in [
+        json!({"summary": {"markdown": "x", "trigger": "sometimes"}}),
+        json!({"summary": {"text": "x"}}),
+        json!({"clientMessageId": 7, "summary": {"markdown": "x"}}),
+    ] {
+        assert_eq!(
+            compacted(payload).unwrap_err().reason(),
+            "conversation_summary_invalid"
+        );
+    }
+}
+
 #[test]
 fn a_reported_reset_stays_with_the_failed_turn_before_its_failure() {
     let session = AgentInteractionSessionIdV1::new("interaction-claude-1").unwrap();

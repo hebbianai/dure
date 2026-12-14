@@ -570,7 +570,10 @@ describe("Pro conversation view", () => {
 			return screen.findByRole("alert");
 		};
 		afterEach(() => {
-			useBackendCompatibilityStore.setState({ olderBackends: [] });
+			useBackendCompatibilityStore.setState({
+				compatibility: null,
+				localBackend: null,
+			});
 		});
 
 		it("says when and why, offers Try again, and goes once the backend answers", async () => {
@@ -614,9 +617,29 @@ describe("Pro conversation view", () => {
 		it("names an older backend and its fix, and stays until a send gets through", async () => {
 			act(() =>
 				useBackendCompatibilityStore.setState({
-					olderBackends: [
-						{ profileId: "local", version: "0.2.99", appVersion: "0.2.116" },
-					],
+					compatibility: {
+						mode: "current",
+						comparisonBasis: "runtime-fingerprint",
+						frontendBuildId: "0.2.116+front",
+						frontendSourceRevision: null,
+						frontendWorktreeOverlay: "unknown",
+						frontendRuntimeFingerprint: null,
+						backend: {
+							name: "dure-backend",
+							packageVersion: "0.2.116",
+							protocolVersion: 1,
+							buildId: "0.2.116+back",
+							runtimeFingerprint: null,
+							features: [],
+						},
+						missingFeatures: [],
+					},
+					localBackend: {
+						profileId: "local",
+						remote: null,
+						kind: "behind",
+						version: "0.2.99",
+					},
 				}),
 			);
 			mocks.send.mockRejectedValueOnce({
@@ -637,7 +660,7 @@ describe("Pro conversation view", () => {
 			// It keeps answering what it can; that does not end it, nor does
 			// this window no longer knowing its release.
 			await backendAnswers();
-			act(() => useBackendCompatibilityStore.setState({ olderBackends: [] }));
+			act(() => useBackendCompatibilityStore.setState({ localBackend: null }));
 			await backendAnswers();
 			expect(screen.getByRole("alert")).toBe(alert);
 
@@ -1331,6 +1354,117 @@ describe("Pro conversation view", () => {
 			"attention-9",
 			"approve",
 		);
+	});
+
+	it("shows what a pending question asks and leads to the terminal until it closes", async () => {
+		const runtime = (fields: Record<string, unknown>) =>
+			act(() => {
+				useAgentAttention.setState({
+					displayStates: { [agent.id]: fields.attention === "none" ? "working" : "input" },
+				});
+				useStore.setState({
+					sessionAgentRuntimeState: {
+						[agent.sessionId]: {
+							terminalEpoch: "epoch-one",
+							revision: "2",
+							observedThroughOutputSeq: "1",
+							source: "provider_event",
+							lifecycle: "running",
+							activity: "waiting",
+							attention: "input_required",
+							attentionId: "attention-4",
+							turnCompletedCount: "1",
+							...fields,
+						},
+					},
+				});
+			});
+		runtime({
+			questionRequest: {
+				questions: [
+					{
+						header: "Database",
+						question: "Which database should the service use?",
+						options: [
+							{ label: "PostgreSQL", description: "Relational, with the team's tooling" },
+							{ label: "SQLite", description: "One file, no server to run" },
+						],
+						otherAnswer: true,
+					},
+				],
+			},
+		});
+		render(view());
+		showConversation();
+		await screen.findByText("Which database should the service use?");
+		for (const shown of [
+			"Database",
+			"PostgreSQL",
+			"One file, no server to run",
+			t("agents.chat.questionOtherOption"),
+			t("agents.nativeChat.question.inTerminal"),
+		]) {
+			expect(screen.getByText(shown)).toBeTruthy();
+		}
+		// Said once: the composer neither repeats it nor offers the way again.
+		for (const repeated of [
+			"agents.nativeChat.reason.attention",
+			"agents.chat.requestDetails",
+			"agents.chat.submitAnswer",
+			"agents.chat.declineQuestion",
+		]) {
+			expect(screen.queryByText(t(repeated))).toBeNull();
+		}
+		expect(
+			screen.queryByRole("button", {
+				name: t("agents.finalResponse.continueInTerminal"),
+			}),
+		).toBeNull();
+		fireEvent.click(
+			screen.getByRole("button", {
+				name: t("agents.nativeChat.approval.openTerminal"),
+			}),
+		);
+		await screen.findByRole("textbox", { name: "Native prompt" });
+		showConversation();
+		expect(screen.getByText("Which database should the service use?")).toBeTruthy();
+
+		// Answered in the terminal, it leaves the chat at once.
+		runtime({ attention: "none", attentionId: undefined, activity: "working" });
+		await waitFor(() =>
+			expect(screen.queryByText("Which database should the service use?")).toBeNull(),
+		);
+		expect(screen.queryByText(t("agents.nativeChat.question.inTerminal"))).toBeNull();
+	});
+
+	it("leaves a question its Host says nothing of to the terminal, as before", async () => {
+		act(() => {
+			useAgentAttention.setState({ displayStates: { [agent.id]: "input" } });
+			useStore.setState({
+				sessionAgentRuntimeState: {
+					[agent.sessionId]: {
+						terminalEpoch: "epoch-one",
+						revision: "2",
+						observedThroughOutputSeq: "1",
+						source: "provider_event",
+						lifecycle: "running",
+						activity: "waiting",
+						attention: "input_required",
+						attentionId: "attention-4",
+						turnCompletedCount: "1",
+					},
+				},
+			});
+		});
+		render(view());
+		showConversation();
+		await screen.findByText(t("agents.nativeChat.reason.attention"));
+		expect(screen.queryByText(t("agents.nativeChat.question.inTerminal"))).toBeNull();
+		expect(
+			screen.getByRole("button", {
+				name: t("agents.finalResponse.continueInTerminal"),
+			}),
+		).toBeTruthy();
 	});
 
 	it("re-reads for a new presentation owner instead of staying on loading", async () => {

@@ -396,6 +396,7 @@ describe("structured terminal record carrier", () => {
 			revision: string,
 			activity: string,
 			backgroundWork: unknown,
+			scheduledOnly?: unknown,
 		) =>
 			new TextEncoder().encode(
 				JSON.stringify({
@@ -410,6 +411,7 @@ describe("structured terminal record carrier", () => {
 						source: "provider_event",
 						turnCompletedCount: "0",
 						backgroundWork,
+						scheduledOnly,
 					},
 				}),
 			);
@@ -419,10 +421,12 @@ describe("structured terminal record carrier", () => {
 					runtimeState("7", "working", true),
 					runtimeState("8", "waiting", true),
 					runtimeState("9", "working", "yes"),
+					runtimeState("10", "working", true, true),
+					runtimeState("11", "waiting", true, true),
 				]) {
 					request.onRecord(record.buffer as ArrayBuffer);
 				}
-				return Promise.resolve({ ...receipt, initialDeliveryRecordCount: 3 });
+				return Promise.resolve({ ...receipt, initialDeliveryRecordCount: 5 });
 			},
 		);
 
@@ -441,11 +445,21 @@ describe("structured terminal record carrier", () => {
 					? delivered.record.state
 					: undefined,
 			);
-		expect(states.map((state) => state?.revision)).toEqual(["7", "8", "9"]);
-		expect(states.map((state) => state?.backgroundWork)).toEqual([
-			true,
-			undefined,
-			undefined,
+		expect(states.map((state) => state?.revision)).toEqual([
+			"7",
+			"8",
+			"9",
+			"10",
+			"11",
+		]);
+		expect(
+			states.map((state) => [state?.backgroundWork, state?.scheduledOnly]),
+		).toEqual([
+			[true, undefined],
+			[undefined, undefined],
+			[undefined, undefined],
+			[true, true],
+			[undefined, undefined],
 		]);
 	});
 
@@ -665,6 +679,75 @@ describe("structured terminal record carrier", () => {
 			undefined,
 			"held_prompts",
 			// The held-prompts wait rides only beside the prompts it counts.
+			undefined,
+		]);
+	});
+
+	it("carries what a question asks only beside the question it waits on", async () => {
+		const questionRequest = {
+			questions: [
+				{
+					header: "Database",
+					question: "Which database?",
+					options: [{ label: "SQLite", description: "One file" }],
+					otherAnswer: true,
+				},
+			],
+		};
+		const runtimeState = (revision: string, fields: Record<string, unknown>) =>
+			new TextEncoder().encode(
+				JSON.stringify({
+					kind: "agent_runtime_state",
+					state: {
+						terminalEpoch: "terminal-1",
+						revision,
+						observedThroughOutputSeq: "1",
+						lifecycle: "running",
+						activity: "waiting",
+						attention: "input_required",
+						attentionId: `attention-${revision}`,
+						source: "provider_event",
+						turnCompletedCount: "0",
+						questionRequest,
+						...fields,
+					},
+				}),
+			);
+		mocks.attachLocal.mockImplementation(
+			(request: { onRecord(record: ArrayBuffer): void }) => {
+				for (const record of [
+					runtimeState("7", {}),
+					runtimeState("8", { attention: "approval_required" }),
+					runtimeState("9", { startupGate: "login" }),
+					runtimeState("10", { questionRequest: { questions: "Which?" } }),
+				]) {
+					request.onRecord(record.buffer as ArrayBuffer);
+				}
+				return Promise.resolve({ ...receipt, initialDeliveryRecordCount: 4 });
+			},
+		);
+
+		const attached = await attachStructuredTerminalRecords({
+			observerId: "observer-a",
+			surfaceId: "surface-a",
+			binding: hmuxStandaloneBinding("session-a", "workspace-a"),
+			sshHosts: [],
+		});
+
+		const states = attached
+			.startDelivery()
+			.map((delivered) =>
+				delivered.kind === "adapter" &&
+				delivered.record.kind === "agent_runtime_state"
+					? delivered.record.state
+					: undefined,
+			);
+		expect(states.map((state) => state?.revision)).toEqual(["7", "8", "9", "10"]);
+		expect(states.map((state) => state?.questionRequest)).toEqual([
+			questionRequest,
+			undefined,
+			undefined,
+			// A malformed one is a plain question, answered in the terminal.
 			undefined,
 		]);
 	});

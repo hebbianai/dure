@@ -142,6 +142,48 @@ describe("deferred managed credential switch decision", () => {
 		).toBeNull();
 	});
 
+	it("asks at once when only scheduled prompts keep the agent busy", () => {
+		const scheduled = { backgroundWork: true, scheduledOnly: true } as const;
+		const intentFor = (patch: Partial<HmuxAgentRuntimeState>) =>
+			createDeferredCredentialSwitchIntent(
+				inspection(),
+				runtime(patch),
+				"scheduled",
+				1,
+			);
+		expect(intentFor(scheduled)).toBeNull();
+		// A shell or subagent that runs still queues the switch.
+		expect(intentFor({ backgroundWork: true })).not.toBeNull();
+	});
+
+	it("asks again for a queued switch once only scheduled prompts are left", () => {
+		const pending = createDeferredCredentialSwitchIntent(
+			inspection(),
+			runtime(),
+			"queued",
+			1,
+		);
+		if (!pending) throw new Error("expected pending intent");
+		const decide = (
+			intent: typeof pending,
+			patch: Partial<HmuxAgentRuntimeState>,
+		) =>
+			evaluateDeferredCredentialSwitchIntent(
+				intent,
+				managedAgent(),
+				[account],
+				runtime(patch),
+			);
+		const running = { revision: "13", backgroundWork: true } as const;
+		expect(decide(pending, running).kind).not.toBe("ready");
+		const left = { ...running, revision: "14", scheduledOnly: true } as const;
+		const checkpoint = decide(pending, left);
+		if (checkpoint.kind !== "checkpoint") {
+			throw new Error(`expected a checkpoint, got ${checkpoint.kind}`);
+		}
+		expect(decide(checkpoint.intent, left)).toEqual({ kind: "ready" });
+	});
+
 	it("treats locally-dispatched input as active before the Host echo arrives", () => {
 		expect(
 			createDeferredCredentialSwitchIntent(

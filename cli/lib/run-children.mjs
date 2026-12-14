@@ -1,10 +1,6 @@
 import { randomUUID } from "node:crypto";
-import {
-  backendObservesRunConversations,
-  readRunConversation,
-  spawnParentFields,
-  validSpawnParentAgent,
-} from "./agent-spawn-query.mjs";
+import { backendObservesRunConversations, readRunConversation } from "./agent-spawn-query.mjs";
+import { spawnParentFields, validSpawnParentAgent } from "./contracts/spawn-parent.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { validRunPage } from "./run-agent-selection.mjs";
 import { boundedString, decimal } from "./session-runtime-projection.mjs";
@@ -21,19 +17,10 @@ export const AGENT_SPAWN_CHILDREN_CAPABILITY = "agent_spawn.children.v1";
 const CHILDREN_OPERATION = "agent_spawn.children";
 const MAX_CHILD_LISTING_PAGES = 64;
 
-// The settled states a parent is woken for. "working" and "launching" are not.
-export const SETTLED_CHILD_STATES = new Set([
-  "turn_completed",
-  "exited",
-  "attention_required",
-  "launch_failed",
-  "launch_incomplete",
-]);
-export const ACTION_REQUIRED_CHILD_STATES = new Set([
-  "attention_required",
-  "launch_failed",
-  "launch_incomplete",
-]);
+/** Why a child reads as working without being read: its observation failed,
+ * or the Host has not confirmed its Session generation. A wait keeps what it
+ * last read of that child. */
+export const UNREAD_CHILD_REASONS = new Set(["observation_unavailable", "host_generation_unobserved"]);
 
 /** The state of each settlement the backend reports for a launched child.
  * A child stopped through Dure has ended like one whose provider exited; a
@@ -81,10 +68,12 @@ function isChildOf(run, parent) {
     : sameParent(run.parent, parent);
 }
 
-/** A launched Run carries exactly one settlement; any other Run none. */
+/** A launched Run carries exactly one settlement, and may name the outcome
+ * it reports (`outcomeId`); any other Run carries neither. */
 function validSettlement(run) {
   const settlement = run.settlement;
-  if (run.launchState !== "succeeded") return settlement === undefined;
+  if (run.launchState !== "succeeded") return settlement === undefined && run.outcomeId === undefined;
+  if (run.outcomeId !== undefined && !/^[0-9a-f]{32}$/u.test(run.outcomeId)) return false;
   const turn = (value) => value === undefined || value === null || decimal(value);
   return Object.hasOwn(SETTLEMENT_STATES, settlement?.state) &&
     Object.keys(settlement).every((key) => SETTLEMENT_KEYS.has(key)) &&
@@ -95,10 +84,11 @@ function validSettlement(run) {
 }
 
 /** A child from the backend's listing: its launch, otherwise where the
- * backend says it stands. */
+ * backend says it stands and the outcome that is. */
 function settledChild(run) {
   const { state, ...detail } = run.settlement ?? {};
-  return launchState(run) ?? { ...SETTLEMENT_STATES[state], ...detail };
+  return launchState(run) ??
+    { ...SETTLEMENT_STATES[state], ...detail, ...(run.outcomeId ? { outcomeId: run.outcomeId } : {}) };
 }
 
 function invalidResponse() {

@@ -8,7 +8,10 @@ use crate::{ManagedAttachRequest, SessionDescriptor};
 use hmux_session_protocol::AGENT_STATE_REPORT_BACKGROUND_WORK_CAPABILITY;
 use hmux_session_protocol::AGENT_STATE_REPORT_CAUSALITY_CAPABILITY;
 use hmux_session_protocol::PROVIDER_CONVERSATION_CONTINUATION_CAPABILITY;
-use hmux_session_protocol::{AGENT_STATE_REPORT_APPROVAL_REQUEST_CAPABILITY, AgentApprovalRequest};
+use hmux_session_protocol::{
+    AGENT_STATE_REPORT_APPROVAL_REQUEST_CAPABILITY, AGENT_STATE_REPORT_QUESTION_REQUEST_CAPABILITY,
+    AgentApprovalRequest, AgentQuestionRequest,
+};
 use hmux_session_protocol::{
     AGENT_STATE_REPORT_CAPABILITY, AGENT_STATE_REPORT_COMPLETION_ID_CAPABILITY,
     AGENT_STATE_REPORT_OBSERVATION_FENCE_CAPABILITY, AgentRuntimeActivity, AgentRuntimeAttention,
@@ -62,6 +65,9 @@ pub struct AgentStateReport {
     /// `agent_state_report_background_work_v1` receive the plain working
     /// report instead, see [`AgentStateReport::without_background_work`].
     pub background_work: bool,
+    /// Beside `waiting` background work: the provider itself says that
+    /// nothing runs and only prompts it scheduled to run later are pending.
+    pub scheduled_only: bool,
     /// The provider is stopped at this first-run prompt before any
     /// conversation, as the adapter read from provider state. Only beside
     /// `waiting` with `input_required`. Hosts without
@@ -72,6 +78,11 @@ pub struct AgentStateReport {
     /// with `approval_required`. Hosts without
     /// `agent_state_report_approval_request_v1` receive the report without it.
     pub approval_request: Option<AgentApprovalRequest>,
+    /// What the provider asks the person with a question of its own: each
+    /// question and the options it offers. Only beside `waiting` with
+    /// `input_required` and no startup gate. Hosts without
+    /// `agent_state_report_question_request_v1` receive the report without it.
+    pub question_request: Option<AgentQuestionRequest>,
     /// Why the provider's turn ended on an API error, as the adapter read it
     /// from the provider's failure event. Only beside `waiting` with `error`.
     /// Hosts without `agent_state_report_turn_failure_v1` receive the report
@@ -103,8 +114,10 @@ impl AgentStateReport {
             conversation_identity: Some(identity),
             expected_observation: None,
             background_work: false,
+            scheduled_only: false,
             startup_gate: None,
             approval_request: None,
+            question_request: None,
             turn_failure: None,
             resolved_startup_gate: None,
         }
@@ -117,6 +130,7 @@ impl AgentStateReport {
     pub fn without_background_work(mut self) -> Self {
         if self.background_work {
             self.background_work = false;
+            self.scheduled_only = false;
             self.activity = AgentRuntimeActivity::Working;
             self.working_ttl_ms
                 .get_or_insert(hmux_session_protocol::AGENT_STATE_REPORT_MAX_WORKING_TTL_MS);
@@ -128,10 +142,11 @@ impl AgentStateReport {
     /// detail only says more about the same activity and attention, so a
     /// Host that predates it receives the report without it: the same
     /// waiting, input-required report without a startup gate, the same
-    /// approval without its request, the same error without why the turn
-    /// failed, the same idle report without the gate it resolves (the
-    /// Host keeps the gate until the next turn, as before), and background
-    /// work as the plain working report.
+    /// approval without its request, the same question without what it
+    /// asks, the same error without why the turn failed, the same idle
+    /// report without the gate it resolves (the Host keeps the gate until
+    /// the next turn, as before), and background work as the plain working
+    /// report.
     #[must_use]
     pub fn for_host(mut self, supports: impl Fn(&str) -> bool) -> Self {
         if !supports(AGENT_STATE_REPORT_BACKGROUND_WORK_CAPABILITY) {
@@ -142,6 +157,9 @@ impl AgentStateReport {
         }
         if !supports(AGENT_STATE_REPORT_APPROVAL_REQUEST_CAPABILITY) {
             self.approval_request = None;
+        }
+        if !supports(AGENT_STATE_REPORT_QUESTION_REQUEST_CAPABILITY) {
+            self.question_request = None;
         }
         if !supports(AGENT_STATE_REPORT_TURN_FAILURE_CAPABILITY) {
             self.turn_failure = None;
@@ -390,6 +408,20 @@ impl LocalSession {
                 "an approval request is reported only while waiting for approval",
             ));
         }
+        if report.question_request.as_ref().is_some_and(|request| {
+            report.identity_only
+                || report.turn_completed
+                || report.background_work
+                || report.activity != AgentRuntimeActivity::Waiting
+                || report.attention != AgentRuntimeAttention::InputRequired
+                || report.startup_gate.is_some()
+                || !request.is_valid()
+        }) {
+            return Err(ClientError::transport(
+                "hmux_invalid_agent_state_report",
+                "a question request is reported only while waiting for input",
+            ));
+        }
         if report.turn_failure.is_some()
             && (report.identity_only
                 || report.turn_completed
@@ -576,6 +608,9 @@ impl LocalSession {
         if report.approval_request.is_some() {
             optional_capabilities.push(AGENT_STATE_REPORT_APPROVAL_REQUEST_CAPABILITY);
         }
+        if report.question_request.is_some() {
+            optional_capabilities.push(AGENT_STATE_REPORT_QUESTION_REQUEST_CAPABILITY);
+        }
         if report.turn_failure.is_some() {
             optional_capabilities.push(AGENT_STATE_REPORT_TURN_FAILURE_CAPABILITY);
         }
@@ -675,9 +710,11 @@ impl LocalSession {
                     }
                 }),
                 background_work: report.background_work,
+                scheduled_only: report.scheduled_only,
                 startup_gate: report.startup_gate,
                 resolved_startup_gate: report.resolved_startup_gate,
                 approval_request: report.approval_request,
+                question_request: report.question_request,
                 turn_failure: report.turn_failure,
             }))?;
 
@@ -834,6 +871,7 @@ mod tests {
         let result = session.report_agent_state(
             AgentStateReport {
                 approval_request: None,
+                question_request: None,
                 progress: None,
                 identity_only: false,
                 activity: AgentRuntimeActivity::Working,
@@ -845,6 +883,7 @@ mod tests {
                 conversation_identity: None,
                 expected_observation: None,
                 background_work: false,
+                scheduled_only: false,
                 startup_gate: None,
                 turn_failure: None,
                 resolved_startup_gate: None,
@@ -864,6 +903,7 @@ mod tests {
     fn older_hosts_receive_background_work_as_the_working_report() {
         let ended = AgentStateReport {
             approval_request: None,
+            question_request: None,
             progress: None,
             identity_only: false,
             activity: AgentRuntimeActivity::Waiting,
@@ -875,19 +915,21 @@ mod tests {
             conversation_identity: None,
             expected_observation: None,
             background_work: true,
+            scheduled_only: true,
             startup_gate: None,
             turn_failure: None,
             resolved_startup_gate: None,
         };
         let older = ended.clone().without_background_work();
         assert_eq!(older.activity, AgentRuntimeActivity::Working);
-        assert!(!older.background_work);
+        assert!(!older.background_work && !older.scheduled_only);
         assert_eq!(
             older.working_ttl_ms,
             Some(hmux_session_protocol::AGENT_STATE_REPORT_MAX_WORKING_TTL_MS)
         );
         let plain = AgentStateReport {
             background_work: false,
+            scheduled_only: false,
             ..ended
         };
         assert_eq!(plain.clone().without_background_work(), plain);
@@ -900,6 +942,7 @@ mod tests {
         let result = session.report_agent_state(
             AgentStateReport {
                 approval_request: None,
+                question_request: None,
                 progress: None,
                 identity_only: false,
                 activity: AgentRuntimeActivity::Waiting,
@@ -915,6 +958,7 @@ mod tests {
                     output_sequence: 0,
                 }),
                 background_work: false,
+                scheduled_only: false,
                 startup_gate: None,
                 turn_failure: None,
                 resolved_startup_gate: None,
@@ -937,6 +981,7 @@ mod tests {
         let result = session.report_agent_state(
             AgentStateReport {
                 approval_request: None,
+                question_request: None,
                 progress: None,
                 identity_only: false,
                 activity: AgentRuntimeActivity::Waiting,
@@ -948,6 +993,7 @@ mod tests {
                 conversation_identity: None,
                 expected_observation: None,
                 background_work: false,
+                scheduled_only: false,
                 startup_gate: None,
                 turn_failure: None,
                 resolved_startup_gate: None,
@@ -969,6 +1015,7 @@ mod tests {
         let result = session.report_agent_state(
             AgentStateReport {
                 approval_request: None,
+                question_request: None,
                 progress: None,
                 identity_only: false,
                 activity: AgentRuntimeActivity::Working,
@@ -983,6 +1030,7 @@ mod tests {
                 conversation_identity: None,
                 expected_observation: None,
                 background_work: false,
+                scheduled_only: false,
                 startup_gate: None,
                 turn_failure: None,
                 resolved_startup_gate: None,
@@ -1006,6 +1054,7 @@ mod tests {
         let result = session.report_agent_state(
             AgentStateReport {
                 approval_request: None,
+                question_request: None,
                 progress: None,
                 identity_only: false,
                 activity: AgentRuntimeActivity::Working,
@@ -1025,6 +1074,7 @@ mod tests {
                 }),
                 expected_observation: None,
                 background_work: false,
+                scheduled_only: false,
                 startup_gate: None,
                 turn_failure: None,
                 resolved_startup_gate: None,
@@ -1061,6 +1111,7 @@ mod tests {
     fn failed_turn_report() -> AgentStateReport {
         AgentStateReport {
             approval_request: None,
+            question_request: None,
             progress: None,
             identity_only: false,
             activity: AgentRuntimeActivity::Waiting,
@@ -1075,6 +1126,7 @@ mod tests {
             conversation_identity: None,
             expected_observation: None,
             background_work: false,
+            scheduled_only: false,
             startup_gate: None,
             turn_failure: Some(AgentTurnFailure::RateLimit),
             resolved_startup_gate: None,
@@ -1124,6 +1176,73 @@ mod tests {
             AgentStateReport {
                 turn_completed: true,
                 ..failed_turn_report()
+            },
+        ] {
+            let error = session.report_agent_state(invalid, None).unwrap_err();
+            assert_eq!(error.code(), "hmux_invalid_agent_state_report");
+        }
+    }
+
+    /// Claude Code's own question, with what it asks.
+    fn question_report() -> AgentStateReport {
+        AgentStateReport {
+            attention: AgentRuntimeAttention::InputRequired,
+            turn_failure: None,
+            question_request: Some(AgentQuestionRequest {
+                questions: vec![hmux_session_protocol::AgentQuestion {
+                    header: String::new(),
+                    question: "Which database?".into(),
+                    options: vec![hmux_session_protocol::AgentQuestionOption {
+                        label: "SQLite".into(),
+                        description: String::new(),
+                    }],
+                    multi_select: false,
+                    other_answer: true,
+                }],
+                dialog: None,
+            }),
+            ..failed_turn_report()
+        }
+    }
+
+    /// A Host that predates the question request receives the plain input
+    /// request it always has.
+    #[test]
+    fn hosts_without_the_question_request_capability_get_the_plain_input_request() {
+        let report = question_report();
+        let current = report
+            .clone()
+            .for_host(|capability| capability == AGENT_STATE_REPORT_QUESTION_REQUEST_CAPABILITY);
+        assert_eq!(current, report);
+        let older = report.clone().for_host(|_| false);
+        assert_eq!(
+            older,
+            AgentStateReport {
+                question_request: None,
+                ..report
+            }
+        );
+    }
+
+    #[test]
+    fn a_question_request_is_reported_only_beside_the_question_it_asks() {
+        let session = session_with_capabilities(vec![
+            AGENT_STATE_REPORT_CAPABILITY.to_string(),
+            AGENT_STATE_REPORT_STARTUP_GATE_CAPABILITY.to_string(),
+            AGENT_STATE_REPORT_QUESTION_REQUEST_CAPABILITY.to_string(),
+        ]);
+        for invalid in [
+            AgentStateReport {
+                attention: AgentRuntimeAttention::ApprovalRequired,
+                ..question_report()
+            },
+            AgentStateReport {
+                startup_gate: Some(AgentStartupGate::Login),
+                ..question_report()
+            },
+            AgentStateReport {
+                turn_completed: true,
+                ..question_report()
             },
         ] {
             let error = session.report_agent_state(invalid, None).unwrap_err();
@@ -1194,6 +1313,7 @@ mod tests {
         let result = session.report_agent_state(
             AgentStateReport {
                 approval_request: None,
+                question_request: None,
                 progress: None,
                 identity_only: false,
                 activity: AgentRuntimeActivity::Waiting,
@@ -1210,6 +1330,7 @@ mod tests {
                 }),
                 expected_observation: None,
                 background_work: false,
+                scheduled_only: false,
                 startup_gate: None,
                 turn_failure: None,
                 resolved_startup_gate: None,

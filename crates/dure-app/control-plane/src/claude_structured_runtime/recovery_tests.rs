@@ -920,6 +920,7 @@ async fn failed_published_target_parks_until_the_next_explicit_open() {
             target_launch_selection: None,
             workspace_move: None,
             requested_at_ms: 5,
+            pending_scheduled_prompts: None,
         })
         .await
         .unwrap();
@@ -985,6 +986,7 @@ async fn failed_published_target_parks_until_the_next_explicit_open() {
             }),
             workspace_move: None,
             requested_at_ms: 9,
+            pending_scheduled_prompts: None,
         })
         .await
         .unwrap();

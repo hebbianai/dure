@@ -1,9 +1,11 @@
 // The title bar's backend notices: each says what is out of step and the next
 // step, and none shows while everything matches.
-import { currentLang, t } from "@/lib/i18n";
+import { t } from "@/lib/i18n";
 import type { AppCompatibility } from "@/lib/platform/backendCompatibility";
-import type { OlderBackendRelease } from "@/lib/platform/backendReleaseWatch";
-import { publicDocsSectionUrl } from "@/lib/platform/publicDocs";
+import {
+	type BackendStatus,
+	MINIMUM_BACKEND_RELEASE,
+} from "@/lib/platform/backendStatus";
 
 export interface BackendNotice {
 	readonly id: string;
@@ -11,9 +13,8 @@ export interface BackendNotice {
 	/** The tooltip and accessible description, one line per entry. */
 	readonly detail: readonly string[];
 	readonly tone: "warning" | "critical";
-	/** The written-down next step the notice opens, and the line that says
-	 * so. */
-	readonly action?: { readonly href: string; readonly hint: string };
+	/** The Settings page the notice opens, and the line that says so. */
+	readonly action?: { readonly settingsPage: string; readonly hint: string };
 }
 
 /** This app's frontend against its own native backend: a restart realigns
@@ -46,27 +47,35 @@ function appBackendNotice(
 	};
 }
 
-/** Configured backends on an older Dure release than this app: they are
- * updated on their own hosts, by the steps in the docs. */
+/** Configured SSH backends this app can't fully use: each line says why,
+ * and the notice opens the page that lists every backend. */
 function backendReleaseNotice(
-	olderBackends: readonly OlderBackendRelease[],
+	backends: readonly BackendStatus[],
+	appVersion: string | undefined,
 ): BackendNotice | null {
-	const [first] = olderBackends;
-	if (!first) return null;
+	const outdated = backends.flatMap((backend) =>
+		backend.kind === "outdated" ? [backend] : [],
+	);
+	if (outdated.length === 0) return null;
 	return {
 		id: "backend-release",
 		label: t("workspace.backendSkew.outdated"),
 		detail: [
-			t("workspace.backendRelease.app", { app: first.appVersion }),
-			...olderBackends.map(({ profileId: backend, version }) =>
-				version === null
-					? t("workspace.backendRelease.unreported", { backend })
-					: t("workspace.backendRelease.version", { backend, version }),
+			...(appVersion
+				? [t("workspace.backendRelease.app", { app: appVersion })]
+				: []),
+			...outdated.map(({ profileId: backend, reason }) =>
+				reason === "fix"
+					? t("workspace.backendRelease.lacksFix", {
+							backend,
+							minimum: MINIMUM_BACKEND_RELEASE,
+						})
+					: t("workspace.backendRelease.lacksFeatures", { backend }),
 			),
 		],
 		tone: "warning",
 		action: {
-			href: publicDocsSectionUrl(currentLang(), "update-a-backend"),
+			settingsPage: "backends",
 			hint: t("workspace.backendRelease.action"),
 		},
 	};
@@ -74,10 +83,10 @@ function backendReleaseNotice(
 
 export function backendNotices(
 	compatibility: AppCompatibility | null,
-	olderBackends: readonly OlderBackendRelease[],
+	backends: readonly BackendStatus[],
 ): BackendNotice[] {
 	return [
 		appBackendNotice(compatibility),
-		backendReleaseNotice(olderBackends),
+		backendReleaseNotice(backends, compatibility?.backend?.packageVersion),
 	].filter((notice): notice is BackendNotice => notice !== null);
 }

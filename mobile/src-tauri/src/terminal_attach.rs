@@ -489,6 +489,7 @@ mod tests {
     fn runtime_descriptor(attention_id: Option<&str>) -> hmux_client::AgentRuntimeStateDescriptor {
         hmux_client::AgentRuntimeStateDescriptor {
             approval_request: None,
+            question_request: None,
             progress: None,
             terminal_epoch: "terminal-1".into(),
             revision: "12".into(),
@@ -505,6 +506,7 @@ mod tests {
             turn_completed_count: "3".into(),
             program_status: Some(Box::new(program_status())),
             background_work: false,
+            scheduled_only: false,
             held_prompts: None,
             turn_failure: None,
             startup_gate: None,
@@ -530,6 +532,7 @@ mod tests {
         };
         let body = FrameBody::AgentRuntimeState(AgentRuntimeStateProjection {
             approval_request: None,
+            question_request: None,
             progress: None,
             terminal_epoch: "terminal-1".into(),
             revision: 12,
@@ -546,6 +549,7 @@ mod tests {
             turn_completed_count: 3,
             program_status: Some(Box::new(program_status())),
             background_work: false,
+            scheduled_only: false,
             held_prompts: None,
             turn_failure: None,
             startup_gate: None,

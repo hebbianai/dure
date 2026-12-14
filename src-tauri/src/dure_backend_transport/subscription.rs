@@ -67,6 +67,13 @@ const MANAGER_CHANGES_FEED: BackendFeed = BackendFeed {
 const BACKEND_FEEDS: [BackendFeed; 3] =
     [ACTIVITY_FEED, RUNTIME_CHANGES_FEED, MANAGER_CHANGES_FEED];
 
+/// Every capability a subscription can need: one conversation's, and each
+/// feed's.
+pub(super) fn subscription_capabilities() -> impl Iterator<Item = &'static str> {
+    std::iter::once(SUBSCRIBE_CAPABILITY)
+        .chain(BACKEND_FEEDS.into_iter().map(|feed| feed.capability))
+}
+
 /// What a subscription watches: one conversation's changes, or a feed about
 /// every Agent on the backend. All share admission, capacity, fences and
 /// recovery; only the operation, its capability, its topics and what a
@@ -917,23 +924,11 @@ mod tests {
         BackendProfile, ExpectedBackend, ProfileAuth, ProfileEndpoint, ProfileTransport,
         ProfileTrust, ProtocolRange, ProtocolVersion, RuntimeConfig,
     };
-    use std::fs::OpenOptions;
-    use std::io::Write as _;
-    use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+    use dure_backend_client::test_support::write_owner_file;
+    use std::os::unix::fs::PermissionsExt as _;
     use tauri::ipc::InvokeResponseBody;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     use tokio::time::Duration;
-
-    fn write_owner_file(path: &Path, source: &[u8], executable: bool) {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(if executable { 0o700 } else { 0o600 })
-            .open(path)
-            .unwrap();
-        file.write_all(source).unwrap();
-        file.sync_all().unwrap();
-    }
 
     fn selected() -> SelectedProfile {
         SelectedProfile {

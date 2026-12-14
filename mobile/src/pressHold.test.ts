@@ -33,7 +33,7 @@ describe("press hold", () => {
     bindings = [];
     node = document.createElement("div");
     node.getBoundingClientRect = () => ROW_RECT;
-    // jsdom에는 포인터 캡처가 없다. 뷰가 optional 호출로 부르는 그 자리를 대신 본다.
+    // jsdom의 포인터 캡처는 자기 마우스 외의 포인터를 거절한다. 뷰가 부르는 그 자리를 대신 본다.
     node.setPointerCapture = (pointerId: number) => captured.push(pointerId);
     label = document.createElement("span");
     label.textContent = "Session";

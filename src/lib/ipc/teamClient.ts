@@ -4,6 +4,7 @@
 // signs from its own bytes and checks everything a host sends; nothing here
 // is trusted beyond being read.
 import { Channel, invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { pageGeneration } from "@/lib/ipc/conversations";
 import {
 	readAgain,
@@ -18,6 +19,8 @@ import {
 } from "@/lib/team/client/contract";
 import type { JoinedWorkspace, TeamClient } from "@/lib/team/client/teamClient";
 import { settleWithin } from "@/lib/scheduling/settleWithin";
+import type { TeamOutcome } from "@/lib/team/teamModel";
+import type { TeamSpaceStatus } from "@/lib/team/teamSpaceSource";
 
 /** The least time between a watch that ended and the next (the device
  * client keeps the same floor), doubling up to the longest while one does
@@ -106,11 +109,14 @@ export function createTauriTeamClient(): TeamClient {
 				if (stopped || timer !== undefined) return;
 				timer = setTimeout(() => {
 					timer = undefined;
-					void start();
+					void start(true);
 				}, wait);
 				wait = Math.min(wait * 2, MAX_RESTART_MS);
 			};
-			const start = async () => {
+			/** `again`: it was watched before, and what came since went past this
+			 * window. Where another one watches still or again, this one joins
+			 * it and is told only what comes from now on, so it reads again. */
+			const start = async (again: boolean) => {
 				if (stopped) return;
 				const channel = new Channel<unknown>();
 				channel.onmessage = (value) => {
@@ -121,10 +127,12 @@ export function createTauriTeamClient(): TeamClient {
 						onWatched(news.watched);
 					}
 					// A watch that ended may have passed something over: read
-					// again, and watch anew unless this device was removed.
+					// again, and watch anew unless this device was removed or
+					// left. Then the workspace is gone, in every window.
 					if (news.news === "ended") {
 						token = undefined;
-						if (news.code === "team_removed") onWatched({ gap: true, events: [], removed: true });
+						if (news.code === "team_removed" || news.code === "team_left")
+							onWatched({ gap: true, events: [], removed: true });
 						else {
 							onWatched({ gap: true, events: [] });
 							later();
@@ -134,14 +142,15 @@ export function createTauriTeamClient(): TeamClient {
 				try {
 					const generation = await pageGeneration();
 					const started = await call<number>("watch", { organization, generation, onNews: channel });
-					if (stopped) stop(started);
-					else token = started;
+					if (stopped) return stop(started);
+					token = started;
+					if (again) onWatched({ gap: true, events: [] });
 				} catch {
 					// Refused (busy, unreachable, a page that reloaded): asked again.
 					later();
 				}
 			};
-			void start();
+			void start(false);
 			return () => {
 				stopped = true;
 				if (timer !== undefined) clearTimeout(timer);
@@ -175,14 +184,13 @@ export function createTauriTeamClient(): TeamClient {
  * could not answer. */
 export const HUB_TEAM_SPACE_ANSWER_MS = 30_000;
 
-/** What the team space reads of this computer's phone hub: whether the team
- * link may start, and how many organizations the backend hosts. The hub's
+/** What the team space reads of this computer's phone hub: whether the
+ * switch is offered here, whether the team link may start, and how many
+ * organizations the backend hosts. The hub's
  * operations are the app's native side's only (`hub_team_space`).
  * `undefined` when the hub could not say, or did not answer within
  * `HUB_TEAM_SPACE_ANSWER_MS`. */
-export async function hubTeamSpace(): Promise<
-	{ link: boolean; hosted: number; hosting?: string } | undefined
-> {
+export async function hubTeamSpace(): Promise<TeamSpaceStatus | undefined> {
 	try {
 		const read = await settleWithin(
 			invoke<unknown>("hub_team_space"),
@@ -192,6 +200,7 @@ export async function hubTeamSpace(): Promise<
 		const doc = record(read);
 		return doc && typeof doc.link === "boolean" && typeof doc.hosted === "number"
 			? {
+					offered: doc.offered === true,
 					link: doc.link,
 					hosted: doc.hosted,
 					...(typeof doc.hosting === "string" && doc.hosting ? { hosting: doc.hosting } : {}),
@@ -201,3 +210,15 @@ export async function hubTeamSpace(): Promise<
 		return undefined;
 	}
 }
+
+/** Turns team chat on or off for this computer. Taken, the backend keeps it,
+ * and every window hears of it. */
+export async function turnTeamChat(on: boolean): Promise<TeamOutcome> {
+	const answered = await settled(invoke<unknown>("hub_team_link", { on }), () => ({ reply: "done" as const }));
+	return "refused" in answered ? { taken: false, notice: answered.refused } : { taken: true };
+}
+
+/** Each time team chat's switch was turned, or its offer changed: in this
+ * window, another one or from the CLI. */
+export const onTeamChatTurned = (changed: (news: { off: boolean }) => void): Promise<() => void> =>
+	listen<unknown>("hub://team-switch", ({ payload }) => changed({ off: record(payload)?.on === false }));

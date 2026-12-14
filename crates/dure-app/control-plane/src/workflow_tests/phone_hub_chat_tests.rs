@@ -291,6 +291,7 @@ async fn a_terminal_agent_with_an_old_conversation_is_never_on_chat_while_it_cha
             }),
             workspace_move: None,
             requested_at_ms: at_ms,
+            pending_scheduled_prompts: None,
         })
         .await
         .unwrap();

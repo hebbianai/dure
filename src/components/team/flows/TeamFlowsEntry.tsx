@@ -7,8 +7,11 @@ import type { ReactNode } from "react";
 import { PaneEmptyState } from "@/components/common/PaneEmptyState";
 import { TeamChannelsMain } from "@/components/team/TeamChannelsMain";
 import { TeamChannelsPane } from "@/components/team/TeamChannelsPane";
+import { TeamNoticeText } from "@/components/team/TeamNotice";
+import { useTeamSpace } from "@/components/team/TeamSpaceRoot";
 import { useChannelsSelection } from "@/components/team/useChannelsSelection";
 import {
+	useFlowRequest,
 	useFollowWaiting,
 	useOptionalTeamFlows,
 	useTeamFlows,
@@ -30,6 +33,7 @@ import {
 	joinStatusKey,
 } from "@/lib/team/flows/workspaceFlows";
 import { organizationControls } from "@/lib/team/grantedControls";
+import { teamSpace } from "@/lib/team/teamSpace";
 import { workspaceLabel } from "@/lib/team/workspaceLabel";
 import { cn } from "@/lib/utils";
 
@@ -150,11 +154,14 @@ export function TeamFlowsRows() {
 }
 
 /** The main area: the Channels view's own once a workspace is there, and
- * the two ways to have one before that. */
+ * the two ways to have one before that. Nothing until the device listed its
+ * workspaces: they are no news to the person who has some. */
 export function TeamWorkspaceMain() {
 	const { organization } = useChannelsSelection();
 	const open = useTeamFlowsView((view) => view.open);
+	const listed = useOptionalTeamFlows()?.snapshot.ready !== false;
 	if (organization) return <TeamChannelsMain />;
+	if (!listed) return null;
 	return (
 		<PaneEmptyState
 			title={t("team.flows.start.title")}
@@ -203,10 +210,41 @@ export function TeamFlowsDialogs() {
 				/>
 			);
 		case "waiting":
-			return <TeamWaitingDialog organization={dialog.organization} />;
+			return <TeamWaitingDialog key={dialog.organization} organization={dialog.organization} />;
 		default:
 			return null;
 	}
+}
+
+/** Whether team chat is off on this computer, with workspaces that wait for
+ * it: what the Channels tab is there for then. */
+function useTeamChatOff(): boolean {
+	return useTeamSpace()?.link === false;
+}
+
+/** What the Channels tab says while team chat is off: that, and the way to
+ * turn it on. */
+function TeamChatOff() {
+	const { busy, notice, run } = useFlowRequest();
+	return (
+		<PaneEmptyState
+			title={t("team.space.off")}
+			description={
+				<span role="status">{notice ? <TeamNoticeText notice={notice} /> : t("team.space.offHint")}</span>
+			}
+			action={
+				// As wide as its word: the one thing to do here, not a form's end.
+				<Button
+					type="button"
+					size="sm"
+					disabled={busy}
+					onClick={() => void run(() => teamSpace.turn(true))}
+				>
+					{t("team.space.turnOn")}
+				</Button>
+			}
+		/>
+	);
 }
 
 /** The Channels sidebar as the app shows it: with the flows' menu items and
@@ -214,6 +252,7 @@ export function TeamFlowsDialogs() {
  * read), and the pane alone until then. */
 export function TeamChannelsSidebar() {
 	const flows = useOptionalTeamFlows();
+	if (useTeamChatOff()) return <TeamChannelsPane paused />;
 	return flows ? (
 		<TeamChannelsPane menu={<TeamFlowsMenuItems />} rows={<TeamFlowsRows />} />
 	) : (
@@ -224,7 +263,9 @@ export function TeamChannelsSidebar() {
 /** The Channels main area as the app shows it: the workspace start screen
  * where the flows' source is mounted and no workspace is chosen. */
 export function TeamChannelsMainArea() {
-	return useOptionalTeamFlows() ? <TeamWorkspaceMain /> : <TeamChannelsMain />;
+	const flows = useOptionalTeamFlows();
+	if (useTeamChatOff()) return <TeamChatOff />;
+	return flows ? <TeamWorkspaceMain /> : <TeamChannelsMain />;
 }
 
 /** The flow dialogs, where the flows' source is mounted: what the Channels

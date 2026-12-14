@@ -10,16 +10,20 @@
 //! the model-written descriptions are named, never commands or tool input.
 //! The prompts the session scheduled to run later (its cron jobs) are named
 //! too, by id and schedule: they also keep the Host from reporting the
-//! session done, and a recurring one never finishes on its own, so the
-//! person has to know which one to delete.
+//! session done, and a recurring one never finishes on its own.
+//!
+//! A restart someone asked for goes ahead when such prompts are all that is
+//! pending, which is the Host's fact too: the provider said that nothing runs.
+//! The records then only name them, for the restarted conversation.
 
 use std::path::Path;
 
-use dure_app::{AgentInteractionBindingV1, AgentRuntimeSelectionV1};
+use dure_app::{AgentInteractionBindingV1, AgentRuntimeScheduledPromptV1, AgentRuntimeSelectionV1};
 use dure_provider_profile::background_work::{
     BackgroundWorkList, ScheduledPrompt, read_claude_background_work, read_claude_scheduled_prompts,
 };
 use dure_provider_profile::transcript::{find_claude_conversation, safe_id};
+use hmux_client::ManagedStopQuiescenceFence;
 use serde::Serialize;
 
 use super::{ServiceState, source_busy};
@@ -39,6 +43,10 @@ pub(super) struct SourceBackgroundWork {
     pub(super) running: BackgroundWorkList,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(super) scheduled: Vec<ScheduledPrompt>,
+    /// Whether the scheduled prompts are all that keeps the source busy, when
+    /// its Host says so; the records cannot prove that nothing else runs.
+    #[serde(rename = "scheduledOnly", skip_serializing_if = "Option::is_none")]
+    pub(super) scheduled_only: Option<bool>,
 }
 
 /// The `agent_runtime_source_busy` refusal for this exact observation.
@@ -50,7 +58,86 @@ pub(super) async fn source_busy_refusal(
     inspection: &HmuxSessionInspection,
     bound_conversation: Option<&str>,
 ) -> crate::BackendDispatchError {
-    let conversation = (inspection.provider_id == "claude")
+    // Work that an earlier process started cannot still run in this session.
+    busy_refusal(
+        state,
+        source,
+        inspection.busy_reason(),
+        claude_conversation(inspection, bound_conversation),
+        inspection.created_unix_ms(),
+        inspection.only_scheduled_work(),
+    )
+    .await
+}
+
+/// The fence for stopping this live Terminal source while only prompts it
+/// scheduled to run later are pending, with the ones its records name. `None`
+/// when the Host does not say so, or cannot admit such a stop.
+pub(super) async fn only_scheduled_prompts(
+    state: &ServiceState,
+    source: &AgentRuntimeSelectionV1,
+    inspection: &HmuxSessionInspection,
+    bound_conversation: Option<&str>,
+) -> Option<(
+    ManagedStopQuiescenceFence,
+    Vec<AgentRuntimeScheduledPromptV1>,
+)> {
+    let fence = inspection.managed_stop_scheduled_work_fence().ok()?;
+    let since = inspection.created_unix_ms();
+    let named = match claude_conversation(inspection, bound_conversation) {
+        Some(conversation) => {
+            let conversation = conversation.to_owned();
+            read_records(state, source, move |projects| {
+                scheduled_prompts_in_projects(projects, &conversation, since)
+            })
+            .await
+        }
+        None => None,
+    };
+    Some((fence, named.unwrap_or_default()))
+}
+
+/// The one prompt a restarted Terminal conversation starts with when its
+/// provider held scheduled prompts. Claude Code 2.1.337 brings cron jobs back
+/// as it resumes, with the same ids, and loses a pending wakeup. So this says
+/// which carried over, and has the agent check before it creates one again,
+/// which would run it twice. Fixed text around ids and schedules.
+pub(super) fn scheduled_prompts_notice(prompts: &[AgentRuntimeScheduledPromptV1]) -> String {
+    let named = prompts
+        .iter()
+        .map(|prompt| {
+            let repeats = if prompt.recurring {
+                "recurring"
+            } else {
+                "once"
+            };
+            match &prompt.schedule {
+                Some(schedule) => format!("{} ({schedule}, {repeats})", prompt.id),
+                None => format!("{} ({repeats})", prompt.id),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("; ");
+    let carried_over = if named.is_empty() {
+        "Any cron job you had scheduled carried over.".to_owned()
+    } else {
+        format!("These cron jobs you had scheduled carried over: {named}.")
+    };
+    format!(
+        "Dure restarted this conversation in a new session, as requested. {carried_over} Do not \
+        create one again unless CronList shows that it is missing. A pending ScheduleWakeup does not \
+        carry over: set it again if you still need it."
+    )
+}
+
+/// The conversation whose records describe this session: the Host's own
+/// identity for it when it has one, otherwise the one the Agent's binding
+/// names. Only Claude's records are read.
+fn claude_conversation<'a>(
+    inspection: &'a HmuxSessionInspection,
+    bound_conversation: Option<&'a str>,
+) -> Option<&'a str> {
+    (inspection.provider_id == "claude")
         .then(|| {
             inspection
                 .provider_conversation_identity
@@ -58,16 +145,7 @@ pub(super) async fn source_busy_refusal(
                 .map(|identity| identity.conversation_id.as_str())
                 .or(bound_conversation)
         })
-        .flatten();
-    // Work that an earlier process started cannot still run in this session.
-    busy_refusal(
-        state,
-        source,
-        inspection.busy_reason(),
-        conversation,
-        inspection.created_unix_ms(),
-    )
-    .await
+        .flatten()
 }
 
 /// Refuses an idle-only transition of a live Chat source its provider's host
@@ -96,6 +174,7 @@ pub(super) async fn refuse_busy_structured_source(
         reason,
         binding.provider_conversation_ref.as_deref(),
         since,
+        None,
     )
     .await)
 }
@@ -106,40 +185,66 @@ async fn busy_refusal(
     reason: AgentBusyReason,
     conversation: Option<&str>,
     since_unix_ms: Option<u64>,
+    scheduled_only: Option<bool>,
 ) -> crate::BackendDispatchError {
     let work = match (reason, conversation) {
         (AgentBusyReason::BackgroundWork | AgentBusyReason::Working, Some(conversation)) => {
-            refusal_background_work(state, source, conversation, since_unix_ms).await
+            let conversation = conversation.to_owned();
+            read_records(state, source, move |projects| {
+                background_work_in_projects(projects, &conversation, since_unix_ms)
+            })
+            .await
+            .map(|work| SourceBackgroundWork {
+                scheduled_only,
+                ..work
+            })
         }
         _ => None,
     };
     source_busy(reason, work.as_ref())
 }
 
-async fn refusal_background_work(
+/// Runs `read` on the Claude records of the account this session runs on;
+/// another account's copy of the conversation is not this process's work.
+async fn read_records<T: Send + 'static>(
     state: &ServiceState,
     source: &AgentRuntimeSelectionV1,
-    conversation: &str,
-    since_unix_ms: Option<u64>,
-) -> Option<SourceBackgroundWork> {
+    read: impl FnOnce(&Path) -> Option<T> + Send + 'static,
+) -> Option<T> {
     if source.provider_id.as_str() != "claude" {
         return None;
     }
-    let conversation = conversation.to_owned();
-    // The records of the account this session runs on; another account's
-    // copy of the conversation is not this process's work.
     let resolved = state
         .credential_profiles
         .resolve(&source.provider_id, &source.execution_profile)
         .await
         .ok()?;
     let home = provider_state_directory(&source.provider_id, resolved.as_ref())?;
-    tokio::task::spawn_blocking(move || {
-        background_work_in_projects(&home.join("projects"), &conversation, since_unix_ms)
-    })
-    .await
-    .ok()
-    .flatten()
+    tokio::task::spawn_blocking(move || read(&home.join("projects")))
+        .await
+        .ok()
+        .flatten()
+}
+
+/// The pending scheduled prompts the records of one Claude conversation name.
+fn scheduled_prompts_in_projects(
+    projects: &Path,
+    conversation_id: &str,
+    since_unix_ms: Option<u64>,
+) -> Option<Vec<AgentRuntimeScheduledPromptV1>> {
+    if !safe_id(conversation_id) {
+        return None;
+    }
+    let (_, file) = find_claude_conversation(projects, conversation_id)?;
+    Some(
+        read_claude_scheduled_prompts(&file, since_unix_ms)
+            .into_iter()
+            .filter_map(|prompt| {
+                AgentRuntimeScheduledPromptV1::new(prompt.id, prompt.schedule, prompt.recurring)
+                    .ok()
+            })
+            .collect(),
+    )
 }
 
 /// The running background work and pending scheduled prompts of one Claude
@@ -169,7 +274,11 @@ pub(super) fn background_work_in_projects(
         running.truncated = true;
     }
     scheduled.truncate(MAX_REFUSAL_BACKGROUND_ITEMS);
-    Some(SourceBackgroundWork { running, scheduled })
+    Some(SourceBackgroundWork {
+        running,
+        scheduled,
+        scheduled_only: None,
+    })
 }
 
 #[cfg(test)]
@@ -297,6 +406,17 @@ mod tests {
             })
         );
         assert!(!details.to_string().contains("secret-prompt"), "{details}");
+        for scheduled_only in [true, false] {
+            let said = SourceBackgroundWork {
+                running: BackgroundWorkList::default(),
+                scheduled: work.scheduled.clone(),
+                scheduled_only: Some(scheduled_only),
+            };
+            let details = source_busy(AgentBusyReason::BackgroundWork, Some(&said))
+                .details
+                .unwrap();
+            assert_eq!(details["backgroundWork"]["scheduledOnly"], scheduled_only);
+        }
     }
 
     #[test]
@@ -371,6 +491,61 @@ mod tests {
         assert_eq!(list.items.len(), MAX_REFUSAL_BACKGROUND_ITEMS);
         assert!(list.truncated);
         assert_eq!(list.counts.shells as usize, total);
+    }
+
+    #[test]
+    fn the_scheduled_prompts_the_records_name_are_listed_without_their_text() {
+        let home = tempfile::tempdir().unwrap();
+        let projects = home.path().join("projects");
+        let mut lines = Vec::new();
+        cron_job(&mut lines, STARTED, "e5a8992b", "41 12 2 11 *");
+        cron_job(&mut lines, STARTED + 1_000, "17ab3c4d", "0 9 3 11 *");
+        // An id Dure cannot record as a token is left out, not the others.
+        cron_job(&mut lines, STARTED + 2_000, "job one", "0 10 3 11 *");
+        write_conversation(&projects, &lines);
+
+        let named = scheduled_prompts_in_projects(&projects, CONVERSATION, Some(STARTED)).unwrap();
+        assert_eq!(
+            named,
+            [("17ab3c4d", "0 9 3 11 *"), ("e5a8992b", "41 12 2 11 *")].map(|(id, schedule)| {
+                AgentRuntimeScheduledPromptV1::new(id, Some(schedule.into()), false).unwrap()
+            })
+        );
+        assert!(
+            !serde_json::to_string(&named)
+                .unwrap()
+                .contains("secret-prompt")
+        );
+        assert_eq!(
+            scheduled_prompts_in_projects(&projects, "other", None),
+            None
+        );
+    }
+
+    /// The jobs are not to be created twice, whatever the provider restores,
+    /// and a wakeup no record names is covered too.
+    #[test]
+    fn the_restarted_conversation_is_told_which_scheduled_prompts_carried_over() {
+        let advice = " Do not create one again unless CronList shows that it is missing. A \
+            pending ScheduleWakeup does not carry over: set it again if you still need it.";
+        let opening = "Dure restarted this conversation in a new session, as requested. ";
+        assert_eq!(
+            scheduled_prompts_notice(&[
+                AgentRuntimeScheduledPromptV1::new("e5a8992b", Some("41 * * * *".into()), true)
+                    .unwrap(),
+                AgentRuntimeScheduledPromptV1::new("17ab3c4d", None, false).unwrap(),
+            ]),
+            format!(
+                "{opening}These cron jobs you had scheduled carried over: e5a8992b (41 * * * *, \
+                recurring); 17ab3c4d (once).{advice}"
+            )
+        );
+        let unnamed = scheduled_prompts_notice(&[]);
+        assert_eq!(
+            unnamed,
+            format!("{opening}Any cron job you had scheduled carried over.{advice}")
+        );
+        assert!(dure_app::agent_provider_launch_prompt_is_valid(&unnamed));
     }
 
     #[test]

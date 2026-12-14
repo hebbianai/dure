@@ -487,12 +487,25 @@ pub struct AgentRuntimeStateProjection {
     /// the session as busy; agent prompt admission treats it as ready.
     #[serde(default, skip_serializing_if = "is_false")]
     pub background_work: bool,
+    /// Beside `background_work`: nothing runs, and only prompts the provider
+    /// scheduled to run later are pending, as it reported when its turn
+    /// ended. Omitted while false, and by older Hosts.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub scheduled_only: bool,
     /// What the pending approval asks, when its provider adapter reported
     /// it. Only beside `approval_required`, and kept for exactly that
     /// approval: a new request is a new `attention_id`. Additive and
     /// presentation-only, so older decoders ignore it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval_request: Option<Box<AgentApprovalRequest>>,
+    /// What the pending question asks, when its provider adapter reported
+    /// it, while the program shows its dialog. Only beside a running
+    /// `input_required` without a startup gate, and kept for exactly that
+    /// question: a new question is a new `attention_id`. Additive and
+    /// presentation-only, so older decoders ignore it and older Hosts never
+    /// send it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub question_request: Option<Box<super::AgentQuestionRequest>>,
     /// Agent prompts the person's unsent input holds back: prompts to the
     /// running conversation, such as inbox messages, that the Host refused
     /// because that input still stands at the prompt. Present only while it
@@ -684,6 +697,24 @@ impl AgentRuntimeStateProjection {
             )
     }
 
+    /// The provider's turn ended, and only prompts it scheduled to run later
+    /// keep the session busy: nothing runs and no attention is open. Never
+    /// idle; it admits only a fenced stop whose caller accepts ending the
+    /// provider that holds them.
+    #[must_use]
+    pub fn is_settled_with_scheduled_work(&self) -> bool {
+        self.lifecycle == AgentRuntimeLifecycle::Running
+            && self.background_work
+            && self.scheduled_only
+            && self.attention == AgentRuntimeAttention::None
+            && self.attention_id.is_none()
+            && matches!(
+                self.source,
+                AgentRuntimeStateSource::ProviderEvent
+                    | AgentRuntimeStateSource::OrchestrationEvent
+            )
+    }
+
     /// The provider's turn ended on an error its adapter reported, with or
     /// without a typed reason: nothing runs and nothing more is coming until
     /// someone sends input. Unlike semantic quiescence this leaves an open
@@ -744,6 +775,7 @@ impl fmt::Debug for AgentRuntimeStateProjection {
             .field("program_status", &self.program_status)
             .field("background_work", &self.background_work)
             .field("approval_request", &self.approval_request)
+            .field("question_request", &self.question_request)
             .field("held_prompts", &self.held_prompts)
             .field("turn_failure", &self.turn_failure)
             .field("startup_gate", &self.startup_gate)
@@ -1151,6 +1183,12 @@ pub struct ManagedProviderStopQuiescenceFence {
     pub runtime_revision: u64,
     #[serde(with = "super::json_u64")]
     pub observed_through_output_seq: u64,
+    /// The caller observed a turn that ended with only scheduled prompts
+    /// pending and accepts ending the provider that holds them
+    /// (`managed_provider_scheduled_work_stop_v1`). Older Hosts ignore it and
+    /// refuse such a stop, as without it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub ends_scheduled_work: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -1263,6 +1301,11 @@ pub struct AgentStateReport {
     /// Capability-gated: older Hosts receive the plain `working` report.
     #[serde(default, skip_serializing_if = "is_false")]
     pub background_work: bool,
+    /// Beside `waiting` background work: the provider itself says that
+    /// nothing runs and only prompts it scheduled to run later are pending.
+    /// Hosts that predate it ignore it and keep plain background work.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub scheduled_only: bool,
     /// The provider is stopped at this prompt, at its start or when its
     /// sign-in expired mid-conversation, as its adapter read from provider
     /// state. Only beside `waiting` with `input_required`. Capability-gated:
@@ -1274,6 +1317,11 @@ pub struct AgentStateReport {
     /// report without it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval_request: Option<AgentApprovalRequest>,
+    /// What the provider asks the person with a question of its own. Only
+    /// beside `waiting` with `input_required` and no startup gate.
+    /// Capability-gated: older Hosts receive the report without it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub question_request: Option<super::AgentQuestionRequest>,
     /// Why the provider's turn ended on an API error. Only beside `waiting`
     /// with `error`. Capability-gated: older Hosts receive the report
     /// without it.

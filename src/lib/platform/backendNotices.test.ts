@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { setLang } from "@/lib/i18n";
 import type { AppCompatibility } from "@/lib/platform/backendCompatibility";
 import { backendNotices } from "@/lib/platform/backendNotices";
+import type { BackendStatus } from "@/lib/platform/backendStatus";
 
 function compatibility(
 	mode: AppCompatibility["mode"],
@@ -28,38 +29,53 @@ function compatibility(
 
 afterEach(() => setLang("en"));
 
+const remote = { host: "build.example.test", port: 22, user: "dure" };
+const outdated = (
+	profileId: string,
+	reason: "features" | "fix",
+	version: string | null = null,
+): BackendStatus => ({ profileId, remote, kind: "outdated", reason, version });
+
 describe("backendNotices", () => {
-	it("shows nothing while the app and every backend match", () => {
+	it("shows nothing while the app matches and no backend is outdated", () => {
 		expect(backendNotices(null, [])).toEqual([]);
-		expect(backendNotices(compatibility("current"), [])).toEqual([]);
+		expect(
+			backendNotices(compatibility("current"), [
+				{ profileId: "behind", remote, kind: "behind", version: "0.2.80" },
+				{ profileId: "away", remote, kind: "unreachable" },
+				{ profileId: "new", remote, kind: "current", version: "0.2.86" },
+				{ profileId: "asking", remote, kind: "checking" },
+			]),
+		).toEqual([]);
 	});
 
-	it("names each older backend with both releases and links the update steps", () => {
+	it("says why each outdated backend is and opens Settings → Backends", () => {
 		setLang("en");
 		const [notice] = backendNotices(compatibility("current"), [
-			{ profileId: "build-vm", version: "0.2.63", appVersion: "0.2.86" },
-			{ profileId: "old-vm", version: null, appVersion: "0.2.86" },
+			outdated("build-vm", "features", "0.2.63"),
+			{ profileId: "away", remote, kind: "unreachable" },
+			outdated("old-vm", "fix", "0.2.90"),
 		]);
 
 		expect(notice).toEqual({
 			id: "backend-release",
 			label: "Backend outdated",
 			detail: [
-				"This app runs Dure 0.2.86. Backends on an older release:",
-				"build-vm: Dure 0.2.63",
-				"old-vm: too old to report its version",
+				"This app runs Dure 0.2.86.",
+				"build-vm lacks features this app uses.",
+				"Dure 0.2.95 has a fix old-vm lacks.",
 			],
 			tone: "warning",
 			action: {
-				href: "https://docs.dureai.dev/en/cli-and-automation#update-a-backend",
-				hint: "Click for the update steps.",
+				settingsPage: "backends",
+				hint: "Click to see your backends.",
 			},
 		});
 	});
 
-	it("keeps the app's own skew next to an older backend", () => {
+	it("keeps the app's own skew next to an outdated backend", () => {
 		const notices = backendNotices(compatibility("version-skew"), [
-			{ profileId: "vm", version: "0.2.63", appVersion: "0.2.86" },
+			outdated("vm", "features"),
 		]);
 
 		expect(notices.map((notice) => [notice.id, notice.tone])).toEqual([

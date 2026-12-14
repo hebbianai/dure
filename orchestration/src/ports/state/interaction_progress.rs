@@ -81,8 +81,11 @@ fn guidance(receipt: &DeliveryReceipt, completed: bool) -> DeliveryProgressGuida
             Some(wake) if wake.state == DeliveryWakeState::Uncertain => {
                 Guidance::InspectBeforeRetry
             }
-            // The newer Message carries the wake; the inbox read covers both.
-            Some(wake) if wake.superseded() => Guidance::AwaitInboxRead,
+            // The newer Message carries the wake, or an earlier wake not read
+            // yet stands for this one too; the inbox read covers both.
+            Some(wake) if wake.superseded() || wake.rides_with_earlier_wake() => {
+                Guidance::AwaitInboxRead
+            }
             Some(wake) if wake.state == DeliveryWakeState::QueuedUntilNextTurn => {
                 Guidance::ResolveExactSessionThenWait
             }

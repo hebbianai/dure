@@ -495,10 +495,14 @@ test("only the protected build step receives signing credentials and offers the 
   const linuxSigning = workflow.jobs["linux-sign"].steps.find(
     (step) => step.name === "Sign the Linux packages",
   );
+  // The step that publishes the version refs gets the tag deploy key and no
+  // other secret (#1598).
+  const tagPush = workflow.jobs.version.steps.find((step) => step.id === "version");
+  expect(JSON.stringify(tagPush).match(/secrets\.\w+/g)).toEqual(["secrets.RELEASE_TAG_KEY"]);
   for (const [name, job] of Object.entries(workflow.jobs)) {
     for (const step of job.steps ?? []) {
       // Before the tag a job may learn only whether the certificate exists.
-      if (name !== "build" && step !== linuxSigning && !isCertificatePresenceCheck(step))
+      if (name !== "build" && step !== linuxSigning && step !== tagPush && !isCertificatePresenceCheck(step))
         expect(JSON.stringify(step)).not.toContain("secrets.");
       if (!isCertificateImport(step))
         expect(JSON.stringify(step)).not.toMatch(/secrets\.APPLE_CERTIFICATE(?:_PASSWORD)? }}/);
@@ -625,6 +629,25 @@ test("separates protected workflow helpers from the immutable selected applicati
   expect(workflow.jobs.source.outputs.published_version).toBe("${{ steps.admission.outputs.published }}");
   expect(workflow.jobs.candidate.env.RELEASE_PUBLISHED_VERSION).toBe("${{ needs.source.outputs.published_version }}");
   expect(workflow.jobs.version.env.RELEASE_SOURCE_SHA).toBe("${{ needs.source.outputs.source_sha }}");
+  // The tag is pushed with the release-tags environment's deploy key when it
+  // exists; that environment and its key reach no other job (#1598).
+  expect(workflow.jobs.version.environment).toBe("release-tags");
+  expect(workflow.jobs.version.steps.find((step) => step.id === "version").env).toEqual({
+    GH_TOKEN: "${{ github.token }}",
+    RELEASE_TAG_KEY: "${{ secrets.RELEASE_TAG_KEY }}",
+  });
+  for (const [name, job] of Object.entries(workflow.jobs)) {
+    if (name === "version") continue;
+    expect(job.environment, name).not.toBe("release-tags");
+    expect(JSON.stringify(job), name).not.toContain("RELEASE_TAG_KEY");
+  }
+  expect(JSON.stringify(workflow.jobs.version).match(/secrets\.\w+/g)).toEqual(["secrets.RELEASE_TAG_KEY"]);
+  for (const file of fs.readdirSync(".github/workflows")) {
+    if (file === "release.yml") continue;
+    const text = fs.readFileSync(path.join(".github/workflows", file), "utf8");
+    expect(text, file).not.toContain("release-tags");
+    expect(text, file).not.toContain("RELEASE_TAG_KEY");
+  }
   expect(workflow.jobs.draft.env.RELEASE_SOURCE_SHA).toBe("${{ needs.source.outputs.source_sha }}");
   expect(workflow.jobs.build.steps[0]["working-directory"]).toBe("${{ github.workspace }}");
 });
@@ -948,6 +971,65 @@ test("only the main executable gets the keychain entitlement, and only once the 
     PROFILE: "${{ steps.provisioning.outputs.profile }}",
   });
   expect(validate.run).toContain('${PROFILE:+--entitlements "$ENTITLEMENTS" --profile "$PROFILE"}');
+});
+
+test("the provisioning check runs the release's check alone, by hand, on hosted Macs (#1441)", () => {
+  const check = YAML.parse(fs.readFileSync(".github/workflows/macos-provisioning-check.yml", "utf8"));
+  expect(Object.keys(check.on)).toEqual(["workflow_dispatch"]);
+  expect(check.on.workflow_dispatch).toBeNull();
+  expect(check.permissions).toEqual({ contents: "read" });
+  const { check: job } = check.jobs;
+  // Only hosted Macs, which the keychain script also insists on, and only the
+  // protected environment, which only main may use.
+  expect(job["runs-on"]).toBe("${{ matrix.os }}");
+  expect(job.strategy.matrix.os).toEqual(["macos-15", "macos-26"]);
+  expect(job.environment).toBe("macos-release");
+  expect(job.if).toBe("github.ref == 'refs/heads/main'");
+  expect(job.permissions).toEqual({ contents: "read" });
+  const [checkout, node, prepare, run, required, remove, ...rest] = job.steps;
+  expect(rest).toEqual([]);
+  expect(checkout.uses).toMatch(/^actions\/checkout@[0-9a-f]{40}$/);
+  expect(checkout.with).toEqual({ ref: "${{ github.sha }}", "persist-credentials": false });
+  expect(node.uses).toMatch(/^actions\/setup-node@[0-9a-f]{40}$/);
+  // The certificate reaches the import alone; the check gets the profile, the
+  // identity's name and the switch, the same script as the release's step.
+  expect(prepare).toEqual({
+    name: "Import the signing certificate into a job keychain",
+    env: {
+      APPLE_CERTIFICATE: "${{ secrets.APPLE_CERTIFICATE }}",
+      APPLE_CERTIFICATE_PASSWORD: "${{ secrets.APPLE_CERTIFICATE_PASSWORD }}",
+    },
+    run: "sh scripts/manage-hosted-signing-keychain.sh prepare",
+  });
+  const releaseCheck = workflow.jobs.build.steps.find((step) => step.name === "Check the provisioning profile");
+  expect(run).toEqual({
+    name: releaseCheck.name,
+    id: "provisioning",
+    env: { ...releaseCheck.env, DURE_RELEASE_ENTITLEMENTS: "on" },
+    run: releaseCheck.run.replace("../scripts/", "scripts/"),
+  });
+  // Without the secret the check passes and signs nothing: the run must not.
+  expect(required.env).toEqual({ ENTITLED: "${{ steps.provisioning.outputs.entitled }}" });
+  expect(required.if).toBeUndefined();
+  for (const [entitled, status] of [["true", 0], ["false", 1], ["", 1]]) {
+    const summary = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "dure-provisioning-summary-")), "summary");
+    const result = runStep(required.run, { ENTITLED: entitled, GITHUB_STEP_SUMMARY: summary });
+    expect(result.status, entitled).toBe(status);
+    if (status) expect(result.stdout).toContain("APPLE_PROVISIONING_PROFILE is not set");
+    fs.rmSync(path.dirname(summary), { recursive: true, force: true });
+  }
+  expect(remove).toEqual({
+    name: "Remove the job keychain",
+    if: "always()",
+    "continue-on-error": true,
+    run: "sh scripts/manage-hosted-signing-keychain.sh remove",
+  });
+  expect(JSON.stringify(check).match(/secrets\.\w+/g).sort()).toEqual([
+    "secrets.APPLE_CERTIFICATE",
+    "secrets.APPLE_CERTIFICATE_PASSWORD",
+    "secrets.APPLE_PROVISIONING_PROFILE",
+    "secrets.APPLE_SIGNING_IDENTITY",
+  ]);
 });
 
 test("an entitled build's draft waits for its app to start; an unentitled one only reports (#1441)", () => {

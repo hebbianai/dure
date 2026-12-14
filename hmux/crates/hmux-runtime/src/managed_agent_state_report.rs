@@ -219,10 +219,13 @@ fn into_client_report(
         // The reporter replaces it with the plain working report for a Host
         // that does not negotiate background work.
         background_work: report.background_work,
+        scheduled_only: report.scheduled_only,
         // The reporter drops it for a Host that does not negotiate it.
         startup_gate: report.startup_gate,
         // The reporter drops it for a Host that does not negotiate it.
         approval_request: report.approval_request,
+        // The reporter drops it for a Host that does not negotiate it.
+        question_request: report.question_request,
         // The reporter drops it for a Host that does not negotiate it.
         turn_failure: report.turn_failure,
         // The reporter drops it for a Host that does not negotiate it.

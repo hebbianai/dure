@@ -12,6 +12,8 @@ use crate::local_protocol::{
 };
 use base64::Engine as _;
 
+mod question;
+
 const WORKING: &[u8] = b"\x1b]7501;state=working:app=claude-code\x07";
 /// A dialog whose name does not say what it asks, as for a long command.
 const UNNAMED: &[u8] =
@@ -165,6 +167,25 @@ fn stop(replay: &mut TerminalReplay, sequence: u64) {
         true,
     );
     ends.turn_completion_id = Some("turn-1".into());
+    let now = Instant::now();
+    replay
+        .apply_agent_state_report_at(event(sequence, ends), now)
+        .unwrap();
+    replay
+        .expire_agent_runtime_state(now + Duration::from_secs(1))
+        .unwrap();
+}
+
+/// The turn's Stop as event `sequence`, settled, with nothing left but prompts
+/// scheduled to run later.
+fn stop_with_only_scheduled_work(replay: &mut TerminalReplay, sequence: u64) {
+    let mut ends = state_report(
+        AgentRuntimeActivity::Waiting,
+        AgentRuntimeAttention::None,
+        false,
+    );
+    ends.background_work = true;
+    ends.scheduled_only = true;
     let now = Instant::now();
     replay
         .apply_agent_state_report_at(event(sequence, ends), now)
@@ -772,6 +793,46 @@ fn an_interrupted_turn_leaves_the_work_an_earlier_turn_left() {
     }
 }
 
+/// The last turn left only prompts scheduled to run later, so a stop may end
+/// the provider. A later turn ends with no turn to report (`INTERRUPTED`): the
+/// scheduled work stands, but that turn may have started work no report
+/// named. The provider is busy and no stop boundary until a turn's end proves
+/// again that only scheduled prompts are left.
+#[test]
+fn an_interrupted_turn_after_only_scheduled_work_is_no_stop_boundary() {
+    for (case, steps) in INTERRUPTED {
+        let mut replay = in_a_turn();
+        stop_with_only_scheduled_work(&mut replay, 3);
+        replay.ingest_output(DONE).unwrap();
+        assert!(replay.is_scheduled_work_stop_boundary(), "{case}");
+        replay
+            .apply_agent_state_report(event(4, working()))
+            .unwrap();
+        replay.ingest_output(WORKING).unwrap();
+        for step in steps {
+            step(&mut replay);
+        }
+        assert_asks_nothing(&replay, AgentRuntimeActivity::Working, case);
+        let state = replay.agent_runtime_state().unwrap();
+        assert!(
+            state.background_work && !state.scheduled_only,
+            "{case}: {state:?}"
+        );
+        assert!(!replay.is_scheduled_work_stop_boundary(), "{case}");
+        assert_eq!(admission(&replay), AgentPromptAdmission::Eligible, "{case}");
+
+        // The next turn's end proves it again.
+        let next = replay.report_causality.as_ref().unwrap().sequence + 1;
+        replay
+            .apply_agent_state_report(event(next, working()))
+            .unwrap();
+        replay.ingest_output(WORKING).unwrap();
+        stop_with_only_scheduled_work(&mut replay, next + 1);
+        replay.ingest_output(DONE).unwrap();
+        assert!(replay.is_scheduled_work_stop_boundary(), "{case}");
+    }
+}
+
 /// A turn the program finished is the provider's to report: until its Stop
 /// arrives the provider still works, so no sender's prompt lands before it.
 #[test]
@@ -807,6 +868,50 @@ fn a_background_agents_request_leaves_its_work_in_the_background() {
         assert_asks_nothing(&replay, AgentRuntimeActivity::Working, "answered");
         assert!(replay.agent_runtime_state().unwrap().background_work);
         assert_eq!(admission(&replay), AgentPromptAdmission::Eligible);
+    }
+}
+
+/// A stop may end a provider with only scheduled prompts left while its
+/// program rests. One that shows a dialog waits for the person, and one at
+/// work took up a scheduled prompt whose report is still on its way.
+#[test]
+fn a_program_that_asks_or_works_is_no_scheduled_work_stop_boundary() {
+    let mut replay = in_a_turn();
+    replay.ingest_output(&dialog_of(2)).unwrap();
+    ask(&mut replay, 2);
+    stop_with_only_scheduled_work(&mut replay, 3);
+    for (status, at_boundary) in [(None, false), (Some(DONE), true), (Some(WORKING), false)] {
+        if let Some(status) = status {
+            replay.ingest_output(status).unwrap();
+        }
+        assert_eq!(
+            replay.is_scheduled_work_stop_boundary(),
+            at_boundary,
+            "{:?}",
+            replay.agent_runtime_state()
+        );
+    }
+}
+
+/// The turn left only prompts scheduled to run later. A request raised after
+/// that asks for work of its own, which runs once it is answered.
+#[test]
+fn work_that_goes_on_after_an_answer_is_not_only_scheduled() {
+    let mut replay = in_a_turn();
+    stop_with_only_scheduled_work(&mut replay, 3);
+    replay.ingest_output(DONE).unwrap();
+    assert!(replay.is_scheduled_work_stop_boundary());
+    // The end of the turn overtook the request's report.
+    ask_as(&mut replay, 2, 4);
+    replay.ingest_output(&dialog_of(4)).unwrap();
+    assert_asks(&replay, 4);
+    for (status, case) in [(None, "it asks"), (Some(WORKING), "its tool runs")] {
+        if let Some(status) = status {
+            replay.ingest_output(status).unwrap();
+        }
+        let state = replay.agent_runtime_state().unwrap();
+        assert!(!state.scheduled_only, "{case}: {state:?}");
+        assert!(!replay.is_scheduled_work_stop_boundary(), "{case}");
     }
 }
 
@@ -1104,9 +1209,11 @@ fn a_forgotten_request_keeps_its_name() {
     stopped.background_work = true;
     replay.apply_agent_state_report(event(5, stopped)).unwrap();
     assert_waits_in_the_terminal(&asked_again(replay, 6), "its background work runs");
-    let mut replay = forgotten(false);
-    stop(&mut replay, 5);
-    assert_asks(&asked_again(replay, 6), 2);
+    for stop in [stop, stop_with_only_scheduled_work] {
+        let mut replay = forgotten(false);
+        stop(&mut replay, 5);
+        assert_asks(&asked_again(replay, 6), 2);
+    }
     let mut replay = forgotten(true);
     replay.ingest_output(IDLE).unwrap();
     assert_asks(&asked_again(replay, 6), 2);

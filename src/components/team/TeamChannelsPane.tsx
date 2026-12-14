@@ -16,11 +16,13 @@ import { TeamName } from "@/components/team/TeamName";
 import { TeamInlineNotice } from "@/components/team/TeamNotice";
 import { t } from "@/lib/i18n";
 import {
+	type ConversationKey,
 	conversationTitle,
 	dmPartner,
 	type TeamListedConversation,
 	type TeamNotice,
 } from "@/lib/team/teamModel";
+import { unmoved, useChannelsView } from "@/lib/team/channelsViewStore";
 import { organizationControls } from "@/lib/team/grantedControls";
 import { teamPrincipalLine } from "@/lib/team/principalLine";
 import { settle } from "@/lib/team/teamNotices";
@@ -136,7 +138,8 @@ function StartDirectMessage({
 	onRefused,
 }: {
 	organization: string;
-	onOpened(conversation: string): void;
+	/** `here`: the person is still where they asked (`unmoved`). */
+	onOpened(conversation: ConversationKey, here: boolean): void;
 	onRefused(notice: TeamNotice): void;
 }) {
 	const { snapshot, actions } = useTeamChannels();
@@ -158,12 +161,13 @@ function StartDirectMessage({
 				{candidates.map((principal) => (
 					<DropdownMenuItem
 						key={principal.id}
-						onSelect={() =>
+						onSelect={() => {
+							const here = unmoved();
 							void settle(() => actions.openDirectMessage(organization, principal.id)).then(
 								(outcome) =>
-									outcome.taken ? onOpened(outcome.conversation) : onRefused(outcome.notice),
-							)
-						}
+									outcome.taken ? onOpened(outcome.conversation, here()) : onRefused(outcome.notice),
+							);
+						}}
 					>
 						<TeamAvatar principal={principal} size={16} />
 						<span className="min-w-0 flex-1 truncate">{principal.name}</span>
@@ -186,7 +190,8 @@ function NewChannelField({
 	onClose,
 }: {
 	organization: string;
-	onCreated(conversation: string): void;
+	/** `here`: the person is still where they asked (`unmoved`). */
+	onCreated(conversation: ConversationKey, here: boolean): void;
 	onClose(): void;
 }) {
 	const { actions } = useTeamChannels();
@@ -199,6 +204,8 @@ function NewChannelField({
 		const trimmed = name.trim();
 		if (!trimmed || busy) return;
 		setBusy(true);
+		const { creatingChannel, channelMade } = useChannelsView.getState();
+		const here = unmoved();
 		const outcome = await settle(() =>
 			actions.createChannel(organization, {
 				name: trimmed,
@@ -207,8 +214,9 @@ function NewChannelField({
 			}),
 		);
 		setBusy(false);
-		if (outcome.taken) onCreated(outcome.conversation);
-		else setNotice(outcome.notice);
+		if (!outcome.taken) return setNotice(outcome.notice);
+		channelMade(creatingChannel);
+		onCreated(outcome.conversation, here());
 	};
 	return (
 		<form
@@ -281,17 +289,32 @@ function ConversationSection({
  * the conversations, for whoever mounts the view to compose in. */
 export function TeamChannelsPane({
 	className,
+	paused = false,
 	menu,
 	rows: aboveConversations,
 }: {
 	className?: string;
+	/** Team chat is off on this computer: only the workspaces are named. The
+	 * main area says it, and turns it on. */
+	paused?: boolean;
 	menu?: ReactNode;
 	rows?: ReactNode;
 }) {
 	const { snapshot } = useTeamChannels();
 	const { organization, listed, selected, select, creatingChannel, setCreatingChannel } =
 		useChannelsSelection();
-	const [dmNotice, setDmNotice] = useState<TeamNotice>();
+	// A host answers when it does: by then the person may be elsewhere, and
+	// this pane another one. They are not taken back, and a refusal is told
+	// where it was asked, whatever another workspace's host answers.
+	const [dmNotices, setDmNotices] = useState<ReadonlyMap<string, TeamNotice>>(new Map());
+	const setDmNotice = (asked: string, notice: TeamNotice | undefined) =>
+		setDmNotices((notices) => {
+			const next = new Map(notices);
+			if (notice) next.set(asked, notice);
+			else next.delete(asked);
+			return next;
+		});
+	const dmNotice = organization && dmNotices.get(organization.id);
 	const may = organizationControls(organization?.granted ?? []);
 	const { channels, dms } = useMemo(() => {
 		const byTitle = (a: TeamListedConversation, b: TeamListedConversation) =>
@@ -306,10 +329,10 @@ export function TeamChannelsPane({
 	const rows = (list: readonly TeamListedConversation[]) =>
 		list.map((each) => (
 			<ConversationRow
-				key={each.conversation.id}
+				key={String(each.key)}
 				listed={each}
-				selected={each.conversation.id === selected?.conversation.id}
-				onSelect={() => select(each.conversation.id)}
+				selected={each.key === selected?.key}
+				onSelect={() => select(each.key)}
 			/>
 		));
 	return (
@@ -328,7 +351,7 @@ export function TeamChannelsPane({
 			>
 				{aboveConversations}
 				{/* Before any workspace there is nothing to section. */}
-				{organization && (
+				{organization && !paused && (
 					<div className="px-1.5">
 						<ConversationSection
 							label={t("team.sidebar.channels")}
@@ -347,11 +370,11 @@ export function TeamChannelsPane({
 						>
 							{may.createChannel && creatingChannel && (
 								<NewChannelField
+									key={organization.id}
 									organization={organization.id}
 									onClose={() => setCreatingChannel(false)}
-									onCreated={(conversation) => {
-										setCreatingChannel(false);
-										select(conversation);
+									onCreated={(conversation, here) => {
+										if (here) select(conversation);
 									}}
 								/>
 							)}
@@ -363,9 +386,10 @@ export function TeamChannelsPane({
 								may.openDirectMessage && (
 									<StartDirectMessage
 										organization={organization.id}
-										onRefused={setDmNotice}
-										onOpened={(conversation) => {
-											setDmNotice(undefined);
+										onRefused={(notice) => setDmNotice(organization.id, notice)}
+										onOpened={(conversation, here) => {
+											if (!here) return;
+											setDmNotice(organization.id, undefined);
 											select(conversation);
 										}}
 									/>
@@ -376,7 +400,7 @@ export function TeamChannelsPane({
 								<div className="px-2 pb-1">
 									<TeamInlineNotice notice={dmNotice} />
 								</div>
-						)}
+							)}
 							{rows(dms)}
 						</ConversationSection>
 					</div>

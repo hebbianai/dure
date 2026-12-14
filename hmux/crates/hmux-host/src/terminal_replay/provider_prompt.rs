@@ -48,15 +48,14 @@
 //! A gate such as the sign-in is never left this way: only the provider's
 //! report that it moved past it ends it.
 use super::approval_dialog;
-use super::reported_prompt::ReportedPrompt;
+use super::reported_prompt::{PromptRequest, ReportedPrompt};
 use super::{
     AgentRuntimeObservation, AgentStateReportFold, AgentStateReportObservation, TerminalReplay,
     TerminalReplayError,
 };
 use crate::local_protocol::{
-    AgentApprovalDialogDrawing, AgentApprovalRequest, AgentRuntimeActivity, AgentRuntimeAttention,
-    AgentRuntimeLifecycle, AgentRuntimeStateProjection, ProgramStatusProjection,
-    ProgramStatusState,
+    AgentApprovalDialogDrawing, AgentRuntimeActivity, AgentRuntimeAttention, AgentRuntimeLifecycle,
+    AgentRuntimeStateProjection, ProgramStatusProjection, ProgramStatusState,
 };
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
@@ -78,13 +77,13 @@ const MAX_WAITING_PROMPTS: usize = 16;
 const MAX_FORGOTTEN_NAMES: usize = 1024;
 
 /// What a fold knows of the request a prompt asks.
-#[derive(Clone, Copy, Debug)]
-pub(super) enum AskedRequest<'a> {
+#[derive(Clone, Debug)]
+pub(super) enum AskedRequest {
     /// Nothing new, such as the provider's own notice of the prompt it already
-    /// described: an approval that goes on keeps its request.
+    /// described: a question or approval that goes on keeps its request.
     Continued,
     /// This prompt's: the request, or none to show.
-    Is(Option<&'a AgentApprovalRequest>),
+    Is(Option<PromptRequest>),
 }
 
 /// What the provider last reported that it asks, as the terminal shows it.
@@ -185,7 +184,7 @@ impl ProviderPrompt {
             }
         }
         if asks(report.attention) {
-            self.forgotten.add(&prompt_of(report));
+            self.forgotten.add(&ReportedPrompt::of(report));
             self.episode = PromptEpisode::Open {
                 prompt: None,
                 over_background_work: false,
@@ -226,7 +225,7 @@ impl ProviderPrompt {
         {
             if raised.attention == AgentRuntimeAttention::ApprovalRequired
                 && asked.attention == raised.attention
-                && asked.approval_request.is_none()
+                && asked.request.is_none()
             {
                 return;
             }
@@ -308,13 +307,6 @@ impl ProviderPrompt {
     }
 }
 
-fn prompt_of(report: &AgentStateReportObservation) -> ReportedPrompt {
-    ReportedPrompt {
-        attention: report.attention,
-        approval_request: report.approval_request.clone(),
-    }
-}
-
 impl TerminalReplay {
     /// Whether the running provider reports a question or approval prompt it
     /// has not moved past, and the keys still go to it. Text and Enter
@@ -388,12 +380,8 @@ impl TerminalReplay {
             .map_or_else(
                 || {
                     // Nothing says the request's dialog is on the terminal.
-                    let mut alone = report.clone();
-                    if let Some(request) = &mut alone.approval_request {
-                        request.dialog = None;
-                        request.dialog_name = None;
-                    }
-                    (alone, None)
+                    let request = report.request().map(PromptRequest::unshown);
+                    (report.clone().asking(request), None)
                 },
                 |(seen, prompt)| (seen, Some(prompt)),
             )
@@ -422,7 +410,7 @@ impl TerminalReplay {
         let stands = status.state == ProgramStatusState::Blocked
             && self.has_open_provider_prompt()
             && report.attention == AgentRuntimeAttention::None
-            && !report.turn_completed;
+            && !self.ends_turn(report);
         if !stands {
             return None;
         }
@@ -453,14 +441,16 @@ impl TerminalReplay {
         status: &ProgramStatusProjection,
         now: Instant,
     ) -> (AgentStateReportObservation, ProviderPrompt) {
-        let asked = prompt_of(report);
+        let asked = ReportedPrompt::of(report);
         let over_background_work = self.asked_over_background_work();
-        let without_prompt = |activity, background_work| AgentStateReportObservation {
-            activity,
-            attention: AgentRuntimeAttention::None,
-            approval_request: None,
-            background_work,
-            ..report.clone()
+        let without_prompt = |activity, background_work| {
+            AgentStateReportObservation {
+                activity,
+                attention: AgentRuntimeAttention::None,
+                background_work,
+                ..report.clone()
+            }
+            .asking(None)
         };
         let mut prompt = self.provider_prompt.clone();
         match status.state {
@@ -486,9 +476,9 @@ impl TerminalReplay {
                     .unwrap_or_else(|| ReportedPrompt::of_another(status, attention));
                 let seen = AgentStateReportObservation {
                     attention: raised.attention,
-                    approval_request: raised.shown_request(),
                     ..report.clone()
-                };
+                }
+                .asking(raised.shown_request());
                 prompt.episode = PromptEpisode::Open {
                     prompt: shown,
                     over_background_work,
@@ -528,10 +518,13 @@ impl TerminalReplay {
             return Ok(AgentStateReportFold::NoOp);
         }
         if self.program_state().is_none() {
-            self.provider_prompt.forgotten.add(&prompt_of(&report));
+            self.provider_prompt
+                .forgotten
+                .add(&ReportedPrompt::of(&report));
             return Ok(AgentStateReportFold::NoOp);
         }
-        self.provider_prompt.wait(prompt_of(&report), None, now);
+        self.provider_prompt
+            .wait(ReportedPrompt::of(&report), None, now);
         let raised = self.follow_provider_prompt(false, now)?;
         Ok(raised.map_or(AgentStateReportFold::NoOp, |projection| {
             AgentStateReportFold::Applied(Box::new(projection))
@@ -656,11 +649,12 @@ impl TerminalReplay {
             activity: AgentRuntimeActivity::Waiting,
             attention: prompt.attention,
             background_work: false,
+            scheduled_only: false,
             ..AgentRuntimeObservation::of(current)
         };
         self.fold_agent_runtime_observation_with_request(
             waits,
-            AskedRequest::Is(prompt.shown_request().as_ref()),
+            AskedRequest::Is(prompt.shown_request()),
             false,
             false,
             now,
@@ -681,6 +675,10 @@ impl TerminalReplay {
             activity,
             attention: AgentRuntimeAttention::None,
             background_work,
+            // Nothing proves that only scheduled prompts are left: what the
+            // answer let go on runs, and a turn cut short may have started
+            // work that no report named (`at_rest`).
+            scheduled_only: false,
             ..AgentRuntimeObservation::of(current)
         };
         self.fold_agent_runtime_observation(past, false, false, now)

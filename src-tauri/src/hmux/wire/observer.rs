@@ -48,11 +48,21 @@ pub struct ObserverAgentRuntimeState {
     /// accepts input. Omitted while false.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub background_work: bool,
+    /// Beside `background_work`: nothing runs, and only prompts the provider
+    /// scheduled to run later are pending. Omitted while false and by older
+    /// Hosts.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub scheduled_only: bool,
     /// What the pending approval asks, when its provider reported it. Only
     /// beside `approval_required`; omitted otherwise and by older Hosts. Boxed:
     /// few records carry one, and every stream record is this size.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub approval_request: Option<Box<ObserverApprovalRequest>>,
+    /// What the pending question asks, while the terminal shows it. Only
+    /// beside `input_required`; omitted otherwise and by older Hosts. Boxed
+    /// for the same reason.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub question_request: Option<Box<ObserverQuestionRequest>>,
     /// How many agent prompts, such as inbox messages, the person's unsent
     /// input holds back, and since when. Omitted while it holds none and by
     /// older Hosts.
@@ -126,6 +136,78 @@ impl fmt::Debug for ObserverApprovalRequest {
             .field("choices", &self.choices)
             .field("dialog_named", &self.dialog_name.is_some())
             .finish()
+    }
+}
+
+/// The pending question's questions and the options each offers, for the
+/// chat views that show it.
+#[derive(Clone, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ObserverQuestionRequest {
+    pub questions: Vec<ObserverQuestion>,
+}
+
+#[derive(Clone, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ObserverQuestion {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub header: String,
+    pub question: String,
+    pub options: Vec<ObserverQuestionOption>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub multi_select: bool,
+    /// The person may answer in their own words instead.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub other_answer: bool,
+}
+
+#[derive(Clone, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ObserverQuestionOption {
+    pub label: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub description: String,
+}
+
+impl fmt::Debug for ObserverQuestionRequest {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // The provider's texts stay out of diagnostics; only how much it asks.
+        formatter
+            .debug_struct("ObserverQuestionRequest")
+            .field(
+                "options",
+                &self
+                    .questions
+                    .iter()
+                    .map(|question| question.options.len())
+                    .collect::<Vec<_>>(),
+            )
+            .finish()
+    }
+}
+
+impl From<hmux_client::AgentQuestionRequest> for ObserverQuestionRequest {
+    fn from(request: hmux_client::AgentQuestionRequest) -> Self {
+        Self {
+            questions: request
+                .questions
+                .into_iter()
+                .map(|question| ObserverQuestion {
+                    header: question.header,
+                    question: question.question,
+                    options: question
+                        .options
+                        .into_iter()
+                        .map(|option| ObserverQuestionOption {
+                            label: option.label,
+                            description: option.description,
+                        })
+                        .collect(),
+                    multi_select: question.multi_select,
+                    other_answer: question.other_answer,
+                })
+                .collect(),
+        }
     }
 }
 
@@ -215,6 +297,7 @@ pub(crate) fn project_agent_runtime_state(
         turn_completed_count: state.turn_completed_count,
         program_status: state.program_status,
         background_work: state.background_work,
+        scheduled_only: state.scheduled_only,
         approval_request: state.approval_request.map(|request| {
             Box::new(ObserverApprovalRequest {
                 tool_name: request.tool_name,
@@ -224,6 +307,9 @@ pub(crate) fn project_agent_runtime_state(
                 whole: request.whole,
             })
         }),
+        question_request: state
+            .question_request
+            .map(|request| Box::new((*request).into())),
         held_prompts: state.held_prompts.map(|held| ObserverHeldPrompts {
             count: held.count,
             since_unix_ms: held.since_unix_ms,

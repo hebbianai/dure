@@ -14,6 +14,7 @@ import type { NativeAgentChatState } from "@/components/agents/useNativeAgentCha
 import { useNativeAgentInputWhileWorking } from "@/components/agents/useNativeAgentInputWhileWorking";
 import { usePromptAttachments } from "@/components/agents/usePromptAttachments";
 import { Button } from "@/components/ui/button";
+import { TextShimmer } from "@/components/ui/text-shimmer";
 import { ToolbarControl } from "@/components/ui/toolbar-control";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import {
@@ -43,6 +44,8 @@ import {
 	nativeAgentDraftAfterSend,
 	nativeAgentPromptText,
 } from "@/lib/agents/chat/nativeAgentDraft";
+import { nativeAgentQuestionCardRequest } from "@/lib/agents/chat/nativeAgentPendingRequest";
+import { pendingQuestion } from "@/lib/agents/questionRequest";
 import {
 	nativeAgentInputFailure,
 	nativeAgentInputFailureOver,
@@ -70,9 +73,11 @@ import type { Agent } from "@/types";
  * takes typed input then (the conversation shows it queued until the agent
  * takes it up), and an approval whose provider said what it asks shows as the
  * shared pending-request card, answered through the Host's attention
- * response. Everything else waits with its reason and the way to the
- * terminal, and a turn that only a Host on the current build would take a
- * message during offers that rehost through the agent's pane. Images pasted
+ * response. A question whose provider said what it asks shows on that card
+ * too, and is answered in the terminal. Everything else waits with its reason
+ * and the way to the terminal, and a turn that only a Host on the current
+ * build would take a message during offers that rehost through the agent's
+ * pane. Images pasted
  * and files dropped in attach as in every chat composer
  * (usePromptAttachments); a send saves them where the session's program
  * reads them, as a paste into its terminal does, and the prompt references
@@ -158,8 +163,10 @@ export function NativeAgentChatComposer({
 	const approval = pendingApproval(runtime);
 	const showsApproval = approvalShown(approval, approvalAnswer);
 	const answersHere = showsApproval && approval.request.choices.length > 0;
+	const question = pendingQuestion(runtime);
 	// The card then says so and leads there; the composer need not repeat it.
-	const answersInTerminal = showsApproval && !answersHere;
+	const answersInTerminal = (showsApproval && !answersHere) || !!question;
+	const cardPlace = { agentId: agent.id, terminalEpoch };
 	// What the card leaves to the terminal, said beside its answers in plain
 	// words: the way there is the control row's, right under the card.
 	const unshown = showsApproval ? approvalUnshown(approval.request) : undefined;
@@ -329,10 +336,7 @@ export function NativeAgentChatComposer({
 					{showsApproval && (
 						<div className="mb-2">
 							<AgentPendingRequestCard
-								pending={nativeAgentApprovalCardRequest(approval, {
-									agentId: agent.id,
-									terminalEpoch,
-								})}
+								pending={nativeAgentApprovalCardRequest(approval, cardPlace)}
 								permissionDecisions={nativeAgentApprovalDecisions(
 									approval.request,
 								)}
@@ -344,20 +348,10 @@ export function NativeAgentChatComposer({
 								}
 								notice={
 									answersInTerminal ? (
-										<div className="flex flex-wrap items-center justify-end gap-2">
-											<p className="min-w-0 flex-1 leading-4 text-foreground">
-												{t("agents.nativeChat.approval.inTerminal")}
-											</p>
-											{onContinueInTerminal && (
-												<Button
-													type="button"
-													size="sm"
-													onClick={onContinueInTerminal}
-												>
-													{t("agents.nativeChat.approval.openTerminal")}
-												</Button>
-											)}
-										</div>
+										<AnswerInTerminal
+											message={t("agents.nativeChat.approval.inTerminal")}
+											onContinueInTerminal={onContinueInTerminal}
+										/>
 									) : (
 										approvalError && (
 											<ChatAlert className="items-center" role="alert">
@@ -375,6 +369,22 @@ export function NativeAgentChatComposer({
 											</ChatAlert>
 										)
 									)
+								}
+							/>
+						</div>
+					)}
+					{question && (
+						<div className="mb-2">
+							<AgentPendingRequestCard
+								pending={nativeAgentQuestionCardRequest(question, cardPlace)}
+								busy={false}
+								onAnswer={() => {}}
+								answersElsewhere
+								notice={
+									<AnswerInTerminal
+										message={t("agents.nativeChat.question.inTerminal")}
+										onContinueInTerminal={onContinueInTerminal}
+									/>
 								}
 							/>
 						</div>
@@ -443,24 +453,43 @@ export function NativeAgentChatComposer({
 						/>
 					)}
 					{reason && !rehostOffer && !answersInTerminal && (
-						<span
+						<TextShimmer
 							id={reasonId}
 							role="status"
 							// The transcript shows a working agent's one live line;
 							// here only a send in flight moves.
-							className={`min-w-0 flex-1 truncate pl-1 text-[0.85em] text-muted-foreground ${
+							active={
 								composer.kind === "disabled" &&
 								composer.reason === "sending"
-									? "chat-shimmer"
-									: ""
-							}`}
+							}
+							className="min-w-0 flex-1 truncate pl-1 text-[0.85em] text-muted-foreground"
 						>
 							{reason.text}
-						</span>
+						</TextShimmer>
 					)}
 				</>
 			}
 			action={<ChatComposerSendButton disabled={!sendable} />}
 		/>
+	);
+}
+
+/** Where a request shown above is answered, and the way there. */
+function AnswerInTerminal({
+	message,
+	onContinueInTerminal,
+}: {
+	message: string;
+	onContinueInTerminal?: () => void;
+}) {
+	return (
+		<div className="flex flex-wrap items-center justify-end gap-2">
+			<p className="min-w-0 flex-1 leading-4 text-foreground">{message}</p>
+			{onContinueInTerminal && (
+				<Button type="button" size="sm" onClick={onContinueInTerminal}>
+					{t("agents.nativeChat.approval.openTerminal")}
+				</Button>
+			)}
+		</div>
 	);
 }

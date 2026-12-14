@@ -1426,6 +1426,7 @@ fn state_report(
 ) -> AgentStateReportObservation {
     AgentStateReportObservation {
         approval_request: None,
+        question_request: None,
         progress: None,
         activity,
         attention,
@@ -1435,6 +1436,7 @@ fn state_report(
         working_ttl_ms: None,
         expected_observation: None,
         background_work: false,
+        scheduled_only: false,
         startup_gate: None,
         turn_failure: None,
         resolved_startup_gate: None,

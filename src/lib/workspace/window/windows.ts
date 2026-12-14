@@ -38,6 +38,7 @@ import {
 	rememberAgentSessionSource,
 	subscribeAgentSessionRuntimeState,
 } from "@/lib/workspace/window/agentSessionWindowSource";
+import { backendStatusWindowMirror } from "@/lib/platform/backendStatusWindowMirror";
 import { agentRuntimeWindowMirror } from "@/lib/workspace/window/agentRuntimeWindowMirror";
 import { paneRecoveryWindowMirror } from "@/lib/workspace/window/paneRecoveryWindowMirror";
 import { subscribeAgentSessionWindowCommands } from "@/lib/workspace/window/agentSessionWindowCommand";
@@ -104,8 +105,9 @@ export function rememberMainDesktopId(desktopId: string): void {
   }
 }
 
-/** Whether this is the main window, where backend services and notifications
- *  run once. Every other window names its role in its URL. */
+/** Whether this is the main window, where backend services run once. The
+ *  app's alerts follow it too while it is open (alertingWindow.ts). Every
+ *  other window names its role in its URL. */
 export function isMainWindow(): boolean {
 	return currentWindowRole().kind === "main";
 }
@@ -553,6 +555,7 @@ export function startWebviewKeyboardFocus(): () => void {
 const MAIN_WINDOW_MIRRORS = [
 	agentRuntimeWindowMirror,
 	paneRecoveryWindowMirror,
+	backendStatusWindowMirror,
 ];
 
 /** Re-read authoritative durable state after another WebView commits it,

@@ -682,6 +682,7 @@ mod tests {
             agent_identity: None,
             agent_runtime_state: Some(AgentRuntimeStateProjection {
                 approval_request: None,
+                question_request: None,
                 progress: None,
                 terminal_epoch: "terminal-1".into(),
                 revision: 1,
@@ -694,6 +695,7 @@ mod tests {
                 turn_completed_count: 0,
                 program_status: None,
                 background_work: false,
+                scheduled_only: false,
                 held_prompts: None,
                 turn_failure: None,
                 startup_gate: None,
@@ -924,6 +926,7 @@ mod tests {
         });
         let state = FrameBody::AgentRuntimeState(AgentRuntimeStateProjection {
             approval_request: None,
+            question_request: None,
             progress: None,
             terminal_epoch: "terminal-1".into(),
             revision: 1,
@@ -936,6 +939,7 @@ mod tests {
             turn_completed_count: 0,
             program_status: None,
             background_work: false,
+            scheduled_only: false,
             held_prompts: None,
             turn_failure: None,
             startup_gate: None,

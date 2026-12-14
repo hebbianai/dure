@@ -58,6 +58,7 @@ fn fixture() -> Fixture {
             interaction_preference: None,
             parent: None,
             parent_agent: None,
+            parent_client: None,
             send_delivery: None,
             agent_name_supplied: false,
         },
@@ -418,6 +419,7 @@ fn preview_rejects_a_plan_older_than_its_runtime_fence() {
         target_launch_selection: None,
         workspace_move: None,
         requested_at_ms: 21,
+        pending_scheduled_prompts: None,
     })
     .unwrap();
 

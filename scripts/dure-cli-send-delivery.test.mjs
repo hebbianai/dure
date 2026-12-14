@@ -30,6 +30,7 @@ function collaborators({ target = agent, delivery = "inbox", sendDelivery } = {}
     resolveAgent: () => target,
     send: vi.fn(async () => ({ sessionId: "session-1", workspaceId: "workspace-1", receipt: {} })),
     sendExactSession: vi.fn(async (sessionId) => ({ sessionId, workspaceId: "workspace-1", receipt: {} })),
+    targetBackend: async () => null,
     sendTracked: vi.fn(async () => ({ sessionId: "session-1", workspaceId: "workspace-1",
       receipt: { kind: "durable_message", interactionId: "message.1", receiptPath: "/private/message.1.json", deliveries: [] } })),
     sendDelivery: sendDelivery ?? vi.fn(async () => delivery),
@@ -210,6 +211,14 @@ describe("reading a target's send delivery from its Run records", () => {
     expect(await sendTargetDelivery({ target: "session-9", ...f })).toBe("inbox");
     expect(f.requests.map((request) => request.operation))
       .toEqual(["agent_runtime.native_session.resolve.v1", "agent_spawn.list"]);
+  });
+
+  it("reads the Runs of an Agent its backend found, which the app's list does not name", async () => {
+    const f = backend({ runs: [run({ agentId: "agent-7", name: "worker", sendDelivery: "inbox" })] });
+    const found = { id: "agent-7", name: "worker", runtimeBinding: { sessionId: "session-7", workspaceId: "workspace-1" } };
+    expect(await sendTargetDelivery({ target: found, ...f })).toBe("inbox");
+    expect(f.requests.map((request) => [request.operation, request.body.selector]))
+      .toEqual([["agent_spawn.list", "agent-7"]]);
   });
 
   it("finds no delivery for an Agent without a Run choice", async () => {

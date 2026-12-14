@@ -1,3 +1,4 @@
+import { APP_SSH_HOST_ID_SOURCE, PROVIDER_SIGN_IN_NEXT } from "./app-ssh-hosts.mjs";
 import {
   addSshBackendProfile,
   backendProfileAddErrorReport,
@@ -10,11 +11,14 @@ import { loadBackendProfilesWithDefault } from "./local-backend.mjs";
 // Commands that set up a backend. `profiles add` pins the backend already
 // running on a registered app SSH host; `backend install` installs this CLI's
 // release there first. Both read the host from the connected app and report
-// the same way. `backend prepare` runs on the backend's own host.
+// the same way. `backend update` installs this CLI's release on the host a
+// profile reaches, through that profile alone. `backend prepare` runs on the
+// backend's own host.
 
 export const PROFILES_ADD_USAGE = "dure profiles add <ID> --host <APP_SSH_HOST_ID> [--json]";
 export const BACKEND_INSTALL_USAGE =
   "dure backend install <ID> --host <APP_SSH_HOST_ID> [--allow-downgrade] [--json]";
+const BACKEND_UPDATE_USAGE = "dure backend update <ID> [--json]";
 const BACKEND_PREPARE_USAGE = "dure backend prepare [--json]";
 
 const PROGRESS = Object.freeze({
@@ -25,27 +29,12 @@ const PROGRESS = Object.freeze({
     "Setting its start at boot, downloading the Claude chat runtime there and checking what else it needs…",
 });
 
-/** `context`: the CLI's `fail`, script path, app descriptor and release version.
- * `flags` are the boolean options this command takes besides `--json`. */
-async function runHostCommand(opts, context, usage, { perform, format, errorReport, flags = [] }) {
-  const args = opts.rest.slice(1);
-  const request = parseBackendProfileAddArguments(args.filter((arg) => !flags.includes(arg)));
-  if (!request || opts.backendSpecified) context.fail(`Usage: ${usage}`);
+const HELP_ARGUMENTS = new Set(["-h", "--help"]);
+
+/** Run `perform` and print its report, or its error report and exit 2. */
+async function reportOutcome(opts, perform, { format, errorReport }) {
   try {
-    const report = await perform(request, {
-      ...Object.fromEntries(flags.map((flag) => [optionName(flag), args.includes(flag)])),
-      loadCatalog: () =>
-        loadBackendProfilesWithDefault({
-          bootstrapMissing: true,
-          cliScriptPath: context.cliScriptPath,
-        }),
-      lookupHost: (hostId) =>
-        lookupAppSshHost(hostId, { descriptor: context.loadServer() }),
-      packageVersion: context.packageVersion,
-      onProgress: (event) => {
-        if (!opts.json) process.stderr.write(`${PROGRESS[event.stage](event)}\n`);
-      },
-    });
+    const report = await perform();
     process.stdout.write(`${opts.json ? JSON.stringify(report) : format(report)}\n`);
   } catch (error) {
     const report = errorReport(error);
@@ -56,6 +45,41 @@ async function runHostCommand(opts, context, usage, { perform, format, errorRepo
     }
     process.exitCode = 2;
   }
+}
+
+/** Each stage of a long install on stderr, unless the output is JSON. */
+const progressFor = (opts) => (event) => {
+  if (!opts.json) process.stderr.write(`${PROGRESS[event.stage](event)}\n`);
+};
+
+/** `context`: the CLI's `fail`, script path, app descriptor and release version.
+ * `flags` are the boolean options this command takes besides `--json`. */
+async function runHostCommand(opts, context, usage, { perform, format, errorReport, flags = [] }) {
+  const args = opts.rest.slice(1);
+  const help = `Usage: ${usage}\n${APP_SSH_HOST_ID_SOURCE}\n${PROVIDER_SIGN_IN_NEXT}`;
+  if (args.some((arg) => HELP_ARGUMENTS.has(arg))) {
+    process.stdout.write(`${help}\n`);
+    return;
+  }
+  const request = parseBackendProfileAddArguments(args.filter((arg) => !flags.includes(arg)));
+  if (!request || opts.backendSpecified) context.fail(help);
+  await reportOutcome(
+    opts,
+    () =>
+      perform(request, {
+        ...Object.fromEntries(flags.map((flag) => [optionName(flag), args.includes(flag)])),
+        loadCatalog: () =>
+          loadBackendProfilesWithDefault({
+            bootstrapMissing: true,
+            cliScriptPath: context.cliScriptPath,
+          }),
+        lookupHost: (hostId) =>
+          lookupAppSshHost(hostId, { descriptor: context.loadServer() }),
+        packageVersion: context.packageVersion,
+        onProgress: progressFor(opts),
+      }),
+    { format, errorReport },
+  );
 }
 
 /** `--allow-downgrade` as `allowDowngrade`. */
@@ -82,6 +106,27 @@ export async function runBackendInstallCommand(opts, context) {
     errorReport: backendInstallErrorReport,
     flags: ["--allow-downgrade"],
   });
+}
+
+/** `dure backend update <ID>`: install this release on the host profile `<ID>`
+ * reaches, then pin it again. */
+export async function runBackendUpdateCommand(opts, context) {
+  const args = opts.rest.slice(1);
+  if (args.length !== 1 || args[0].startsWith("-") || opts.backendSpecified) {
+    context.fail(`Usage: ${BACKEND_UPDATE_USAGE}`);
+  }
+  const { backendInstallErrorReport, formatBackendInstallReport, updateSshBackend } = await import(
+    "./backend-install.mjs"
+  );
+  await reportOutcome(
+    opts,
+    () =>
+      updateSshBackend(
+        { profileId: args[0] },
+        { packageVersion: context.packageVersion, onProgress: progressFor(opts) },
+      ),
+    { format: formatBackendInstallReport, errorReport: backendInstallErrorReport },
+  );
 }
 
 /** `dure backend prepare`: download what this host's agents need ahead of their first turn. */

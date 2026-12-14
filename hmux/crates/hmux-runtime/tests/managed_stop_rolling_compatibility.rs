@@ -330,6 +330,7 @@ fn report_activity(
                     .unwrap(),
                 AgentStateReport {
                     approval_request: None,
+                    question_request: None,
                     progress: None,
                     identity_only: false,
                     activity,
@@ -341,6 +342,7 @@ fn report_activity(
                     conversation_identity: None,
                     expected_observation: None,
                     background_work: false,
+                    scheduled_only: false,
                     startup_gate: None,
                     turn_failure: None,
                     resolved_startup_gate: None,

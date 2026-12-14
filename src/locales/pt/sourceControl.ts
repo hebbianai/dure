@@ -47,6 +47,7 @@ export const sourceControl: Record<string, string> = {
 	"scm.graph.goToCurrentCommit": "Ir para o commit atual",
 	"scm.graph.noBranches": "Nenhuma branch",
 	"scm.graph.noCommits": "Nenhum commit",
+	"scm.hostUnreachable": "O Dure não conseguiu se conectar a “{host}”.",
 	"scm.pane.collapseAll": "Recolher tudo",
 	"scm.pane.collapseRepo": "Recolher repositório",
 	"scm.pane.expandRepo": "Expandir repositório",

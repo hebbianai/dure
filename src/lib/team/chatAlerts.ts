@@ -1,0 +1,327 @@
+// Which team messages alert this person while Dure runs (#1631): a direct
+// message or a mention that is new to this app, that a person signed, and
+// that what the person chose for the conversation lets through. The reasons
+// and that choice are the core's (`crates/dure-app/team/src/notify.rs`).
+// The host does not serve its own queue of alerts to devices, so the app
+// decides from what its watch brings.
+import type { TeamWatched } from "@/lib/team/client/contract";
+import type { WorkspaceState } from "@/lib/team/client/workspaceState";
+import { t } from "@/lib/i18n";
+import { messagePreview } from "@/lib/team/messageContent";
+import type {
+	ConversationId,
+	OrganizationId,
+	PrincipalId,
+	TeamMessage,
+	TeamNotificationPref,
+} from "@/lib/team/teamModel";
+
+/** Why a message alerts: the core's `AlertReason`, strongest first. */
+export type ChatAlertReason = "mention" | "direct";
+
+/** Where a message is: what a window that shows it shows. */
+export interface ChatMessagePlace {
+	organization: OrganizationId;
+	conversation: ConversationId;
+	/** The root of the thread it is a reply in. */
+	thread?: number;
+}
+
+/** A message that alerts this person once its author is named. */
+export interface ChatAlertCandidate extends ChatMessagePlace {
+	seq: number;
+	reason: ChatAlertReason;
+	author: PrincipalId;
+	/** The channel's name, as the host gave it, for a message in a channel. */
+	channel?: string;
+	/** Its first line, as the view reads it. */
+	preview: string;
+}
+
+/** A message that alerts, with its author's name from the membership log
+ * this app followed. */
+export interface ChatAlert extends ChatAlertCandidate {
+	sender: string;
+}
+
+/** What each choice of level lets through (`notify::alerts`). A level this
+ * build has no word for was chosen by someone, so it is not read as all:
+ * being named is the least any level but none alerts by. */
+const LEVEL_ALERTS: Readonly<
+	Record<TeamNotificationPref["level"], readonly ChatAlertReason[]>
+> = {
+	all: ["mention", "direct"],
+	mentions: ["mention"],
+	unknown: ["mention"],
+	none: [],
+};
+
+/** Whether what the person chose for a conversation lets `reason` alert
+ * them at `nowMs`. Nothing chosen lets everything through. */
+export function alertsByChoice(
+	reason: ChatAlertReason,
+	choice: TeamNotificationPref | undefined,
+	nowMs: number,
+): boolean {
+	if (!choice) return true;
+	if (choice.mutedUntilMs !== undefined && nowMs < choice.mutedUntilMs)
+		return false;
+	return LEVEL_ALERTS[choice.level].includes(reason);
+}
+
+const messageKey = (message: Pick<TeamMessage, "conversation" | "seq">) =>
+	`${message.conversation}\u0000${message.seq}`;
+
+/** Each message a batch posted, as the batch leaves it: an edit or a
+ * deletion later in the same batch is what it says now. */
+function postedIn(watched: TeamWatched): TeamMessage[] {
+	const posted = new Map<string, TeamMessage>();
+	for (const event of watched.events) {
+		if (event.event === "posted") {
+			if (!posted.has(messageKey(event.message)))
+				posted.set(messageKey(event.message), event.message);
+		} else if (event.event === "edited" || event.event === "deleted") {
+			if (posted.has(messageKey(event.message)))
+				posted.set(messageKey(event.message), event.message);
+		}
+	}
+	return [...posted.values()];
+}
+
+/** The messages one applied watch batch brings that alert this person,
+ * in the order they came. `before` and `after` are the workspace as held
+ * before and after the batch.
+ *
+ * A message alerts only when it is newer than the newest one this app knew
+ * of in its conversation, the same test that counts it unread, so a watch
+ * that comes back and tells again what it told never alerts twice. A gap
+ * passed something over and is read again, not alerted. */
+export function chatAlertCandidates(
+	before: WorkspaceState,
+	watched: TeamWatched,
+	after: WorkspaceState,
+	nowMs: number,
+): ChatAlertCandidate[] {
+	if (watched.gap) return [];
+	return postedIn(watched).flatMap((message): ChatAlertCandidate[] => {
+		// One in a conversation not listed yet waits for it
+		// (`unlistedMessages`).
+		if (!after.listed.has(message.conversation)) return [];
+		const knew =
+			before.listed.get(message.conversation)?.conversation.lastSeq ?? 0;
+		if (message.seq <= knew) return [];
+		const alert = alertOf(message, after, nowMs);
+		return alert ? [alert] : [];
+	});
+}
+
+/** The messages one applied batch brings in conversations the workspace
+ * does not list yet, as when the app starts: whether one alerts depends on
+ * its conversation and what the person chose there, so it is judged once
+ * the conversation is listed (`listedAlert`). Only what a person other than
+ * this one signed, and nothing deleted. */
+export function unlistedMessages(
+	watched: TeamWatched,
+	after: WorkspaceState,
+): TeamMessage[] {
+	if (watched.gap) return [];
+	const viewer = after.workspace.principal;
+	return postedIn(watched).filter(
+		(message) =>
+			!after.listed.has(message.conversation) &&
+			message.author !== viewer &&
+			message.shownAs === "signed" &&
+			message.deletedAtMs === undefined,
+	);
+}
+
+/** What a message that came before its conversation was listed alerts for
+ * once `state` lists that: as any other message, while the person has not
+ * read it. */
+export function listedAlert(
+	message: TeamMessage,
+	state: WorkspaceState,
+	nowMs: number,
+): ChatAlertCandidate | undefined {
+	const listed = state.listed.get(message.conversation);
+	if (!listed || message.seq <= listed.lastReadSeq) return undefined;
+	return alertOf(message, state, nowMs);
+}
+
+/** What `message` alerts this person for, as it reads in `after`: nothing
+ * when it is theirs, deleted or not signed by a person, or when it neither
+ * names them nor is in their direct conversation, or what they chose for
+ * the conversation does not let its reason through. */
+function alertOf(
+	message: TeamMessage,
+	after: WorkspaceState,
+	nowMs: number,
+): ChatAlertCandidate | undefined {
+	const viewer = after.workspace.principal;
+	// Only what a person signed: whom it is from is checked, and their
+	// name is the membership log's. Nothing taken down or deleted.
+	if (
+		message.author === viewer ||
+		message.shownAs !== "signed" ||
+		message.deletedAtMs !== undefined
+	)
+		return undefined;
+	const listed = after.listed.get(message.conversation);
+	const conversation = listed?.conversation;
+	const reason: ChatAlertReason | undefined = message.mentions.includes(viewer)
+		? "mention"
+		: conversation?.kind === "dm" && conversation.parties?.includes(viewer)
+			? "direct"
+			: undefined;
+	if (!reason || !alertsByChoice(reason, listed?.notifications, nowMs))
+		return undefined;
+	return {
+		organization: after.workspace.id,
+		conversation: message.conversation,
+		seq: message.seq,
+		...(message.threadRoot === undefined ? {} : { thread: message.threadRoot }),
+		reason,
+		author: message.author,
+		...(conversation?.kind === "channel" && conversation.name
+			? { channel: conversation.name }
+			: {}),
+		preview: messagePreview(message.body),
+	};
+}
+
+/** What a later batch did to the message at `conversation` and `seq`: the
+ * message as its last edit or deletion leaves it, `purged`, or nothing when
+ * the batch does not touch it. */
+function laterOf(
+	place: { conversation: ConversationId; seq: number },
+	watched: TeamWatched,
+): TeamMessage | "purged" | undefined {
+	let later: TeamMessage | undefined;
+	for (const event of watched.events) {
+		if (event.event === "purged") {
+			if (
+				event.conversation === place.conversation &&
+				place.seq <= event.through
+			)
+				return "purged";
+		} else if (
+			(event.event === "edited" || event.event === "deleted") &&
+			event.message.conversation === place.conversation &&
+			event.message.seq === place.seq
+		)
+			later = event.message;
+	}
+	return later;
+}
+
+/** An alert still waiting to go out, as a later applied batch leaves it:
+ * as it was when the batch does not touch its message, as the message
+ * reads now after an edit that still alerts, and nothing once the message
+ * is deleted, taken down, purged, or edited so that it no longer alerts. */
+export function waitingAlertAfter<Alert extends ChatAlertCandidate>(
+	waiting: Alert,
+	watched: TeamWatched,
+	after: WorkspaceState,
+	nowMs: number,
+): Alert | undefined {
+	if (waiting.organization !== after.workspace.id) return waiting;
+	const later = laterOf(waiting, watched);
+	if (later === undefined) return waiting;
+	const now = later === "purged" ? undefined : alertOf(later, after, nowMs);
+	return now ? { ...waiting, ...now } : undefined;
+}
+
+/** A message of `organization` waiting for its conversation to be listed,
+ * as a later applied batch leaves it: purged ones go. */
+export function waitingMessageAfter(
+	waiting: TeamMessage,
+	organization: OrganizationId,
+	watched: TeamWatched,
+	after: WorkspaceState,
+): TeamMessage | undefined {
+	if (organization !== after.workspace.id) return waiting;
+	const later = laterOf(waiting, watched);
+	return later === "purged" ? undefined : (later ?? waiting);
+}
+
+/** The name an alert's author is shown by: a person's, from the membership
+ * log this app followed, or nothing while it does not name them. */
+export function senderName(
+	state: WorkspaceState | undefined,
+	author: PrincipalId,
+): string | undefined {
+	const principal = state?.people.get(author);
+	return principal?.kind === "person" ? principal.name : undefined;
+}
+
+/** More alerts than this at once go out as one summary. */
+const MAX_SEPARATE_ALERTS = 3;
+
+/** One system notification. */
+export interface ChatAlertNotice {
+	title: string;
+	body: string;
+	/** Its exact id: the one notification adapter shows each once. */
+	eventId: string;
+}
+
+/** What a message says when its first line has no words. */
+const WORDLESS: Readonly<Record<ChatAlertReason, string>> = {
+	mention: "team.alert.mentioned",
+	direct: "team.alert.messaged",
+};
+
+/** The id of the notification for one message. */
+export function chatAlertEventId(
+	alert: Pick<ChatAlertCandidate, "organization" | "conversation" | "seq">,
+): string {
+	return `team:${JSON.stringify([alert.organization, alert.conversation, alert.seq])}`;
+}
+
+function noticeOf(alert: ChatAlert): ChatAlertNotice {
+	return {
+		title:
+			alert.reason === "mention" && alert.channel
+				? t("team.alert.inChannel", {
+						name: alert.sender,
+						channel: alert.channel,
+					})
+				: alert.sender,
+		body: alert.preview || t(WORDLESS[alert.reason]),
+		eventId: chatAlertEventId(alert),
+	};
+}
+
+/** The notifications for alerts that came together: one each, or one
+ * summary when there are more than a few. */
+export function chatAlertNotices(
+	alerts: readonly ChatAlert[],
+): ChatAlertNotice[] {
+	if (alerts.length <= MAX_SEPARATE_ALERTS) return alerts.map(noticeOf);
+	const conversations = new Set(
+		alerts.map((alert) => `${alert.organization}\u0000${alert.conversation}`),
+	).size;
+	// Named by its newest message: the same burst told again is the same
+	// summary.
+	const summaryId = (newest: ChatAlert) =>
+		`team-summary:${chatAlertEventId(newest).slice("team:".length)}`;
+	if (conversations > 1) {
+		return [
+			{
+				title: t("team.alert.summaryTitle"),
+				body: t("team.alert.summary", { count: alerts.length, conversations }),
+				eventId: summaryId(alerts[alerts.length - 1]),
+			},
+		];
+	}
+	// One conversation reads as its newest message, and how many more came
+	// before it. Alerts come in the order their authors were named, so the
+	// newest is the one its conversation numbered last.
+	const newest = alerts.reduce((last, alert) =>
+		alert.seq > last.seq ? alert : last,
+	);
+	const eventId = summaryId(newest);
+	const { title, body } = noticeOf(newest);
+	const more = t("team.alert.summaryMore", { count: alerts.length - 1 });
+	return [{ title, body: `${body}\n${more}`, eventId }];
+}

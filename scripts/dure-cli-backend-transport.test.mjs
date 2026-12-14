@@ -428,6 +428,13 @@ describe("Dure backend profile transport", () => {
     expect(observedArgv).toContain("BatchMode=yes");
     expect(observedArgv).toContain("StrictHostKeyChecking=yes");
     expect(observedArgv).toContain("PasswordAuthentication=no");
+    // Only the profile's own known_hosts file vouches for the host key, and
+    // nothing is written to it.
+    expect(observedArgv.slice(0, 3)).toEqual(["ssh", "-F", "/dev/null"]);
+    expect(observedArgv).toContain("GlobalKnownHostsFile=/dev/null");
+    expect(observedArgv).toContain("VerifyHostKeyDNS=no");
+    expect(observedArgv).toContain("CheckHostIP=no");
+    expect(observedArgv).toContain("UpdateHostKeys=no");
     expect(observedArgv).toContain("127.0.0.1:4681");
     expect(observedArgv.at(-1)).toBe("build.example.test");
     expect(JSON.stringify(observedArgv)).not.toContain(
@@ -888,6 +895,11 @@ describe("Dure backend profile transport", () => {
       scheduled: [{ id: "e5a8992b", schedule: "41 * * * * [0m", recurring: true, createdUnixMs: 7 }],
     });
     expect(JSON.stringify(scheduledOnly)).not.toContain("must-not-escape");
+    // The session Host's own word on whether anything else holds it.
+    for (const [sent, kept] of [[true, true], [false, false], ["yes", undefined]]) {
+      expect(refusal({ items: [], counts: none, truncated: false, scheduled: [cron], scheduledOnly: sent })
+        .backgroundWork.scheduledOnly).toBe(kept);
+    }
     for (const scheduled of [
       [{ ...cron, id: "../x" }],
       [{ ...cron, recurring: "yes" }],

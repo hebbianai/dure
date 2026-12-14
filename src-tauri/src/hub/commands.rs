@@ -74,6 +74,8 @@ pub struct HubState {
     pub terminal_widths: Arc<dure_phone_hub::terminal_width::TerminalWidths>,
     /// Where this app's phone connection lives, as the host task publishes it.
     pub host: HostStateCell,
+    /// What the backend last said of team chat's switch.
+    pub(super) team_switch: super::team_switch::TeamSwitchCell,
     /// The task that decides that (`host.rs`).
     pub(super) task: OnceLock<HostTask>,
     /// What this app keeps as the screen of a hub the backend hosts.
@@ -121,6 +123,11 @@ fn screen_services(app: &tauri::AppHandle, state: &HubState) -> Result<HubServic
     .serving_agent_chats(agent_chats(app, state))
     .redeeming(Arc::clone(&state.codes))
     .registering_push_with(Arc::new(super::desktop_host::push_service()));
+    // A phone's pictures go with the app's own chat attachments.
+    let services = match crate::app_home::app_root_resolution() {
+        Ok((root, _)) => services.saving_attachments_in(root.join("chat-attachments")),
+        Err(_) => services,
+    };
     Ok(match dirs::home_dir() {
         Some(home) => services.browsing_folders_in(home),
         None => services,
@@ -291,13 +298,16 @@ pub(super) fn stop_in_app(app: &tauri::AppHandle) {
 }
 
 /// What the team space reads of this computer's phone hub (one switch, the
-/// backend's word): whether the team organizations' link may start here,
-/// and how many the backend hosts. `None` when the hub could not say. The
-/// phone hub's operations are the app's native side's only, so a window
-/// asks here.
-#[derive(Debug, PartialEq, serde::Serialize)]
+/// backend's word): whether it is offered, whether the team organizations'
+/// link may start here, and how many the backend hosts. `None` when the hub
+/// could not say. The phone hub's operations are the app's native side's
+/// only, so a window asks here.
+#[derive(Debug, Default, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HubTeamSpace {
+    /// The person may turn team chat on and off here: Settings shows the
+    /// switch.
+    pub offered: bool,
     pub link: bool,
     pub hosted: usize,
     /// Why this computer can't found a workspace now, when the hub says so
@@ -309,19 +319,24 @@ pub struct HubTeamSpace {
 #[tauri::command]
 pub async fn hub_team_space(app: tauri::AppHandle) -> Result<Option<HubTeamSpace>, String> {
     let hub = super::backend_hub::BackendHub::local(&app)?;
-    let Ok(status) = hub.status().await else {
-        return Ok(None);
+    let status = match super::team_switch::status(&app, &hub).await {
+        Ok(status) => status,
+        // A backend without a phone hub has nothing of it.
+        Err(super::backend_hub::BackendHubError::Unsupported) => return Ok(Some(HubTeamSpace::default())),
+        Err(_) => return Ok(None),
     };
     let relay = status.relay.endpoint.clone();
     Ok(Some(
-        team_space_of(&status.hub.features, relay.as_deref(), || async {
+        team_space_of(&status.hub.features, relay.as_deref(), |on| async move {
             // Where the link may start, what a founding cut short left is
             // finished or undone as the app comes up.
-            let settling = app.clone();
-            let _ = tauri::async_runtime::spawn_blocking(move || {
-                super::team_commands::settle(&settling);
-            })
-            .await;
+            if on {
+                let settling = app.clone();
+                let _ = tauri::async_runtime::spawn_blocking(move || {
+                    super::team_commands::settle(&settling);
+                })
+                .await;
+            }
             // Sealed ones only: one being founded is no workspace yet.
             hub.team_list().await.map_or(0, |listed| {
                 super::team_commands::hosted_of(&listed, &Default::default()).len()
@@ -331,26 +346,22 @@ pub async fn hub_team_space(app: tauri::AppHandle) -> Result<Option<HubTeamSpace
     ))
 }
 
-/// The switch from what the hub lists: the team link, and only then the
-/// hosted count.
+/// The switch from what the hub lists, and only where it is on or offered
+/// how many the hub hosts, told whether it is on: while it is off, they wait
+/// for it, and the window says so.
 async fn team_space_of<F: std::future::Future<Output = usize>>(
     features: &[String],
     relay: Option<&str>,
-    hosted: impl FnOnce() -> F,
+    hosted: impl FnOnce(bool) -> F,
 ) -> HubTeamSpace {
-    if features.iter().any(|feature| feature == "team_link.v1") {
-        HubTeamSpace {
-            link: true,
-            hosted: hosted().await,
-            // The hub founds a workspace only where phones reach it.
-            hosting: relay.is_none().then_some("route"),
-        }
-    } else {
-        HubTeamSpace {
-            link: false,
-            hosted: 0,
-            hosting: None,
-        }
+    let super::team_switch::TeamSwitch { offered, on } =
+        super::team_switch::TeamSwitch::of(features);
+    HubTeamSpace {
+        offered,
+        link: on,
+        hosted: if on || offered { hosted(on).await } else { 0 },
+        // The hub founds a workspace only where phones reach it.
+        hosting: (on && relay.is_none()).then_some("route"),
     }
 }
 
@@ -622,32 +633,46 @@ mod tests {
     #[tokio::test]
     async fn the_team_space_is_the_hub_s_team_link_and_only_then_what_it_hosts() {
         let asked = std::cell::Cell::new(false);
-        let hosted = || async {
+        let hosted = |_| async {
             asked.set(true);
             2
         };
         let off = super::team_space_of(&["host.v1".to_string()], None, hosted).await;
-        assert_eq!(
-            off,
-            super::HubTeamSpace {
-                link: false,
-                hosted: 0,
-                hosting: None,
-            }
-        );
-        assert!(!asked.get(), "no list without the link");
+        assert_eq!(off, super::HubTeamSpace::default());
+        assert!(!asked.get(), "no list where it is not offered");
         let link = ["host.v1".to_string(), "team_link.v1".to_string()];
-        let on = super::team_space_of(&link, Some("relay.example:443"), || async { 2 }).await;
+        let on = super::team_space_of(&link, Some("relay.example:443"), |on| async move {
+            assert!(on);
+            2
+        }).await;
         assert_eq!(
             on,
             super::HubTeamSpace {
+                offered: false,
                 link: true,
                 hosted: 2,
                 hosting: None,
             }
         );
+        // Offered and off: Settings can turn it on, and the workspaces hosted
+        // here wait for it. Nothing is founded then, so no reason is given.
+        let choice = ["host.v1".to_string(), "team_link_choice.v1".to_string()];
+        let offered = super::team_space_of(&choice, None, |on| async move {
+            assert!(!on, "nothing is settled while it is off");
+            2
+        })
+        .await;
+        assert_eq!(
+            offered,
+            super::HubTeamSpace {
+                offered: true,
+                link: false,
+                hosted: 2,
+                hosting: None,
+            }
+        );
         // No relay yet: phones can't reach it, and the hub founds nothing.
-        let unrouted = super::team_space_of(&link, None, || async { 0 }).await;
+        let unrouted = super::team_space_of(&link, None, |_| async { 0 }).await;
         assert_eq!(unrouted.hosting, Some("route"));
     }
 
