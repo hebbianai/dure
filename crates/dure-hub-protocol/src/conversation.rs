@@ -34,7 +34,7 @@
 //! ([`TranscriptPosition`]). While the Host reports the agent working, a
 //! request whose `after` carries it is answered with only what the provider
 //! appended since ([`TranscriptOutcome::Appended`]), or `unchanged` when that
-//! holds no message: the desktop reads from that position to the end, never
+//! holds no entry: the desktop reads from that position to the end, never
 //! the whole file again. Text the agent writes in the middle of a turn shows
 //! as it is written. An older phone never echoes the position, so it keeps
 //! the per-turn answers.
@@ -145,6 +145,8 @@ pub enum ConversationRole {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ConversationEntry {
     pub role: ConversationRole,
+    /// What was said. For a [`Self::summary`], the command the person typed
+    /// for it, or empty: what an older phone shows in its place.
     pub text: String,
     /// The text was longer than [`MAX_ENTRY_TEXT_BYTES`] and was cut.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -163,6 +165,17 @@ pub struct ConversationEntry {
     /// names them; an older phone ignores them and shows the words.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<ConversationAttachment>,
+    /// The provider compacted the conversation here: the phone draws one
+    /// folded row for the entry, which nobody said, instead of its text.
+    /// Absent from older desktops and gateways. An older phone ignores it
+    /// and shows the text: the typed command as the person's message, and
+    /// nothing for an empty one, as every phone leaves an empty entry out.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient"
+    )]
+    pub summary: Option<ConversationSummary>,
 }
 
 /// One picture a person attached as a file: the `index`th reference line of
@@ -172,6 +185,52 @@ pub struct ConversationEntry {
 pub struct ConversationAttachment {
     pub record: u64,
     pub index: u32,
+}
+
+/// A compaction: the summary the agent goes on from, and what led to it.
+/// Each field reads on its own, so one a phone cannot read is left at its
+/// default rather than failing the answer.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ConversationSummary {
+    /// The summary as Markdown; empty when the provider kept it to itself.
+    #[serde(
+        default,
+        skip_serializing_if = "String::is_empty",
+        deserialize_with = "lenient"
+    )]
+    pub text: String,
+    /// The text was longer than [`MAX_ENTRY_TEXT_BYTES`] and was cut.
+    #[serde(
+        default,
+        skip_serializing_if = "std::ops::Not::not",
+        deserialize_with = "lenient"
+    )]
+    pub truncated: bool,
+    /// The provider compacted by itself, as the conversation outgrew what
+    /// its model reads.
+    #[serde(
+        default,
+        skip_serializing_if = "std::ops::Not::not",
+        deserialize_with = "lenient"
+    )]
+    pub automatic: bool,
+    /// When the provider recorded it, in Unix milliseconds.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient"
+    )]
+    pub at_ms: Option<u64>,
+}
+
+/// A field that reads as its default when its value is of another shape.
+fn lenient<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned + Default,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
 }
 
 /// One image a person attached to a message: the `index`th image of the
@@ -687,6 +746,9 @@ fn bounded(mut entry: ConversationEntry) -> ConversationEntry {
     entry.truncated |= truncate_on_char_boundary(&mut entry.text, MAX_ENTRY_TEXT_BYTES);
     entry.images.truncate(MAX_ENTRY_IMAGES);
     entry.attachments.truncate(MAX_ENTRY_IMAGES);
+    if let Some(summary) = entry.summary.as_mut() {
+        summary.truncated |= truncate_on_char_boundary(&mut summary.text, MAX_ENTRY_TEXT_BYTES);
+    }
     entry
 }
 
@@ -731,12 +793,36 @@ fn entry_json_len(entry: &ConversationEntry) -> usize {
     } else {
         r#","attachments":"#.len() + serialized_len(&entry.attachments)
     };
+    // and, for a compaction, ,"summary":{…}, whose text can be long too
+    let summary = entry.summary.as_ref().map_or(0, |summary| {
+        r#","summary":"#.len() + summary_json_len(summary)
+    });
     r#"{"role":"","text":}"#.len()
         + role
         + json_string_len(&entry.text)
         + truncated
         + images
         + attachments
+        + summary
+}
+
+/// The bytes `serde_json` writes for `summary`, its text counted unwritten.
+fn summary_json_len(summary: &ConversationSummary) -> usize {
+    let mut fields = Vec::new();
+    if !summary.text.is_empty() {
+        fields.push(r#""text":"#.len() + json_string_len(&summary.text));
+    }
+    if summary.truncated {
+        fields.push(r#""truncated":true"#.len());
+    }
+    if summary.automatic {
+        fields.push(r#""automatic":true"#.len());
+    }
+    if let Some(at_ms) = summary.at_ms {
+        fields.push(r#""at_ms":"#.len() + at_ms.to_string().len());
+    }
+    // {…}, with a comma between fields
+    2 + fields.iter().sum::<usize>() + fields.len().saturating_sub(1)
 }
 
 /// The bytes `serde_json` writes for `text` as a JSON string, quotes included.
@@ -973,6 +1059,7 @@ mod tests {
             truncated: false,
             images: Vec::new(),
             attachments: Vec::new(),
+            summary: None,
         }
     }
 
@@ -1231,6 +1318,25 @@ mod tests {
         assert!(value.get("record_id").is_none());
     }
 
+    /// No summary, and summaries with each field present or not.
+    fn summaries(text: &str) -> Vec<Option<ConversationSummary>> {
+        let mut all = vec![None, Some(ConversationSummary::default())];
+        for (text, truncated, automatic, at_ms) in [
+            (text, false, false, None),
+            (text, true, true, Some(1_765_000_000_000)),
+            ("", false, true, Some(0)),
+            ("", true, false, None),
+        ] {
+            all.push(Some(ConversationSummary {
+                text: text.to_string(),
+                truncated,
+                automatic,
+                at_ms,
+            }));
+        }
+        all
+    }
+
     /// The frame is filled by counting, not by writing every entry twice; the
     /// count must be exactly what `serde_json` writes.
     #[test]
@@ -1271,14 +1377,17 @@ mod tests {
                             ],
                         ),
                     ] {
-                        let entry = ConversationEntry {
-                            role,
-                            text: text.to_string(),
-                            truncated,
-                            images,
-                            attachments,
-                        };
-                        assert_eq!(entry_json_len(&entry), serialized_len(&entry), "{text:?}");
+                        for summary in summaries(text) {
+                            let entry = ConversationEntry {
+                                role,
+                                text: text.to_string(),
+                                truncated,
+                                images: images.clone(),
+                                attachments: attachments.clone(),
+                                summary,
+                            };
+                            assert_eq!(entry_json_len(&entry), serialized_len(&entry), "{entry:?}");
+                        }
                     }
                 }
             }
@@ -1597,6 +1706,96 @@ mod tests {
         assert!(serde_json::to_vec(&fitted).expect("encode").len() <= budget);
         assert!(!fitted.entries.is_empty());
         assert!(!fitted.history_complete);
+    }
+
+    /// A compaction is an entry with a summary, whose text is what an older
+    /// phone shows: the typed command, or nothing.
+    #[test]
+    fn a_summary_entry_uses_its_wire_names_and_an_older_phone_reads_its_text() {
+        let mut typed = entry(ConversationRole::User, "/compact keep the tests");
+        typed.summary = Some(ConversationSummary {
+            text: "Summary:\n1. Fix the menu".to_string(),
+            truncated: false,
+            automatic: false,
+            at_ms: Some(1_765_000_000_000),
+        });
+        assert_eq!(
+            serde_json::to_value(&typed).expect("to value"),
+            serde_json::json!({"role": "user", "text": "/compact keep the tests",
+                "summary": {"text": "Summary:\n1. Fix the menu", "at_ms": 1_765_000_000_000_u64}})
+        );
+        let mut automatic = entry(ConversationRole::User, "");
+        automatic.summary = Some(ConversationSummary {
+            automatic: true,
+            ..ConversationSummary::default()
+        });
+        assert_eq!(
+            serde_json::to_value(&automatic).expect("to value"),
+            serde_json::json!({"role": "user", "text": "", "summary": {"automatic": true}})
+        );
+
+        /// The entry as phones before the summary read it.
+        #[derive(Deserialize)]
+        #[allow(dead_code)]
+        struct OlderEntry {
+            role: ConversationRole,
+            text: String,
+            #[serde(default)]
+            truncated: bool,
+        }
+        let older: OlderEntry =
+            serde_json::from_value(serde_json::to_value(&typed).expect("to value"))
+                .expect("an older phone reads it");
+        assert_eq!(older.text, "/compact keep the tests");
+    }
+
+    /// One summary field of another shape reads as its default; the entry,
+    /// and the answer, still read.
+    #[test]
+    fn a_summary_field_of_another_shape_reads_as_its_default() {
+        let read = |summary: serde_json::Value| -> ConversationEntry {
+            serde_json::from_value(
+                serde_json::json!({"role": "user", "text": "", "summary": summary}),
+            )
+            .expect("the entry reads")
+        };
+        assert_eq!(
+            read(
+                serde_json::json!({"text": 7, "automatic": "yes", "at_ms": -1, "truncated": null})
+            )
+            .summary,
+            Some(ConversationSummary::default())
+        );
+        assert_eq!(
+            read(serde_json::json!({"text": "Summary", "automatic": true, "later": [1]})).summary,
+            Some(ConversationSummary {
+                text: "Summary".to_string(),
+                automatic: true,
+                ..ConversationSummary::default()
+            })
+        );
+        assert_eq!(read(serde_json::json!("summary")).summary, None);
+        assert_eq!(read(serde_json::json!(null)).summary, None);
+    }
+
+    /// A long summary is cut and marked like a long message, and counts
+    /// toward the frame.
+    #[test]
+    fn a_long_summary_is_cut_and_counts_toward_the_frame() {
+        let mut long = entry(ConversationRole::User, "");
+        long.summary = Some(ConversationSummary {
+            text: "가".repeat(MAX_ENTRY_TEXT_BYTES),
+            ..ConversationSummary::default()
+        });
+        let sent = HubConversationTranscriptResult::transcript(parts(vec![long.clone()]), None);
+        let summary = sent.entries[0].summary.as_ref().expect("a summary");
+        assert!(summary.truncated && summary.text.len() <= MAX_ENTRY_TEXT_BYTES);
+
+        let budget = 256 * 1024;
+        let fitted =
+            HubConversationTranscriptResult::transcript_within(parts(vec![long; 20]), None, budget);
+        assert!(serde_json::to_vec(&fitted).expect("encode").len() <= budget);
+        assert!(!fitted.entries.is_empty() && fitted.entries.len() < 20);
     }
 
     #[test]
