@@ -516,17 +516,22 @@ impl PairedHost {
         self.installed && self.host_key_fingerprint.is_some()
     }
 
-    /// An address on the computer that listed it, such as a port forward there.
+    /// An address on the computer that listed it, such as a port forward
+    /// there: a loopback or unspecified address, or a `localhost` name.
     fn is_loopback(&self) -> bool {
         let host = self
             .host
             .trim()
             .trim_start_matches('[')
-            .trim_end_matches(']');
-        host.eq_ignore_ascii_case("localhost")
-            || host
-                .parse::<std::net::IpAddr>()
-                .is_ok_and(|address| address.is_loopback())
+            .trim_end_matches(']')
+            .trim_end_matches('.');
+        let name = host.to_ascii_lowercase();
+        name == "localhost"
+            || name.ends_with(".localhost")
+            || host.parse::<std::net::IpAddr>().is_ok_and(|address| {
+                let address = address.to_canonical();
+                address.is_loopback() || address.is_unspecified()
+            })
     }
 
     /// The sentence the phone shows for a server it cannot use.
@@ -558,7 +563,9 @@ pub struct PairingAnswer {
     ///
     /// Never filtered. A server that silently disappears reads exactly like a
     /// server that does not exist, and the one machine the owner came to the
-    /// desk for is the one that will have failed.
+    /// desk for is the one that will have failed. Only adoption leaves a host
+    /// out, and only a loopback one through a computer ([`Self::adopted`]),
+    /// whose sessions that computer lists.
     pub hosts: Vec<PairedHost>,
 }
 

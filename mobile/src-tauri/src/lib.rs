@@ -1132,6 +1132,20 @@ async fn hub_probe(
 /// 저장된 컴퓨터 하나로 다시 붙는다. 재스캔 없이.
 #[tauri::command]
 async fn hub_open(app: AppHandle, id: String) -> Result<HubProbe, CommandError> {
+    let opened = open_hub(&app, &id).await;
+    // What this computer lists is what the census leaves to it; one that did
+    // not answer leaves its servers to the census ([`census::HubCoverage`]).
+    let coverage = app.state::<census::HubCoverage>();
+    match &opened {
+        Ok(probe) => coverage.answered(&id, probe.covered.clone()),
+        Err(_) => coverage.failed(&id),
+    }
+    opened
+}
+
+async fn open_hub(app: &AppHandle, id: &str) -> Result<HubProbe, CommandError> {
+    let app = app.clone();
+    let id = id.to_string();
     let generation = device_reset::current_generation();
     let entry = hub_target(&app, &id)?;
     let asked_with = entry.token.clone();
@@ -1149,7 +1163,6 @@ async fn hub_open(app: AppHandle, id: String) -> Result<HubProbe, CommandError> 
             // 컴퓨터가 준 것들은 전부 죽은 자물쇠다. 지우지 않으면 폰은 열리지
             // 않는 서버 목록을 계속 들고 있고, 사용자가 보는 것은 "지웠는데도
             // 남아 있는 화면" 이다.
-            app.state::<census::HubCoverage>().failed(&id);
             if refusal.code == hub_client::HubClientError::Refused.code() {
                 let _guard = device_reset::mutation_guard(generation)?;
                 unpair::take_back_grant(&pairing_stores(&app)?, &id, &asked_with)?;
@@ -1158,8 +1171,6 @@ async fn hub_open(app: AppHandle, id: String) -> Result<HubProbe, CommandError> 
         }
     };
 
-    app.state::<census::HubCoverage>()
-        .answered(&id, probe.covered.clone());
     remember_push_registration(&app, &probe, generation);
     Ok(remember_layout(&app, probe, generation))
 }
@@ -2665,6 +2676,8 @@ async fn hub_forget(app: AppHandle, id: String) -> Result<bool, CommandError> {
         push::stop_alerts_before_forget(entry).await;
     }
     let _guard = device_reset::mutation_guard(generation)?;
+    // A forgotten computer lists nothing for this phone any more.
+    app.state::<census::HubCoverage>().failed(&id);
     unpair::unpair_hub(&pairing_stores(&app)?, &id)
 }
 
@@ -2825,7 +2838,6 @@ fn describe(
             .sessions
             .iter()
             .map(|entry| entry.box_id.clone())
-            .chain(catalog.unreachable.iter().map(|box_| box_.box_id.clone()))
             .collect::<std::collections::BTreeSet<_>>()
             .into_iter()
             .collect(),
@@ -2926,8 +2938,8 @@ pub struct HubProbe {
     /// The screen has no use for it.
     #[serde(skip)]
     pub push_registration: Option<u16>,
-    /// The boxes this computer listed, among its sessions or as out of its
-    /// reach, for [`census::HubCoverage`]. The screen has no use for it.
+    /// The boxes this computer listed sessions for, for
+    /// [`census::HubCoverage`]. The screen has no use for it.
     #[serde(skip)]
     pub covered: Vec<String>,
     /// The newest phone feature this computer serves, while this phone shows

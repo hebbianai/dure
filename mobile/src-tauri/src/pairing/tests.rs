@@ -449,8 +449,12 @@ fn a_loopback_server_is_not_kept_through_a_computer() {
         "127.8.0.1",
         "::1",
         "[::1]",
+        "::ffff:127.0.0.1",
+        "0.0.0.0",
         "localhost",
         "LOCALHOST",
+        "localhost.",
+        "dev.localhost",
         "192.168.1.20",
     ]
     .into_iter()
@@ -472,7 +476,7 @@ fn a_loopback_server_is_not_kept_through_a_computer() {
             .collect::<Vec<_>>(),
         ["192.168.1.20"]
     );
-    assert_eq!(answer.adopted(false).count(), 7);
+    assert_eq!(answer.adopted(false).count(), 11);
     assert!(answer.hosts.iter().all(|host| host.refusal().is_none()));
 }
 

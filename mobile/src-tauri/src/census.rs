@@ -406,11 +406,12 @@ impl CensusMemory {
     }
 }
 
-/// The boxes each paired computer listed in its last answer, so the census
-/// does not dial a server that computer is already listing for this phone.
+/// The boxes each paired computer listed sessions for in its last answer, so
+/// the census does not dial a server whose rows that computer already brings.
 ///
-/// A computer lists a box among its sessions or as out of its reach; either
-/// way the phone's list carries that box from the computer. A server counts as
+/// A box the computer lists as out of its own reach is not covered: the phone
+/// shows no row for it from the computer, and may well reach it itself. A
+/// server counts as
 /// covered only by a computer that granted it (`ServerEntry::granted_by`): the
 /// box ids a computer lists are its own sidebar's server ids, which are the ids
 /// it gave this phone. A computer that failed, or has not answered for
