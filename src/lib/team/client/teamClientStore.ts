@@ -808,20 +808,6 @@ export function createTeamClientStore(
 			return { taken: true };
 		},
 
-		/** Signs again the person's own changes the host lost (#1402); who is
-		 * in, and what is left to tell, is read again after. */
-		async signAgain(organization: OrganizationId): Promise<TeamOutcome<{ signed: number; moved?: true }>> {
-			let answer: { signed: number; moved?: true } | TeamRefused;
-			try {
-				answer = await client.signAgain(organization);
-			} catch {
-				return { taken: false, notice: UNREACHABLE.refused };
-			}
-			void people.read(organization);
-			if ("refused" in answer) return { taken: false, notice: answer.refused };
-			return { taken: true, ...answer };
-		},
-
 		/** The person writes in `conversation` though its host tells of it as
 		 * another place: this window's to remember, and no one else's. */
 		writeAnyway(organization: OrganizationId, conversation: ConversationId) {

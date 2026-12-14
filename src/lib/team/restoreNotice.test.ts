@@ -3,6 +3,7 @@ import {
 	byLabel,
 	lostLines,
 	personLabel,
+	restoreIds,
 	restoreStatus,
 	shownRestore,
 	tellsAnOwnerCan,
@@ -93,5 +94,39 @@ describe("the restore notice", () => {
 		expect(restoreStatus(sending, false)).toBe("team.restore.sending");
 		expect(restoreStatus(unknown, true)).toBe("team.restore.outOfDate");
 		expect(restoreStatus(unknown, false)).toBeUndefined();
+	});
+
+	it("tells of the person's own changes, and of nobody left who can sign, until put away for those very ones", () => {
+		const eve = { principal: "prn-eve", handle: "eve" };
+		const zed = { principal: "prn-zed", handle: "zed" };
+		const own: TeamRestored = {
+			lost: [],
+			own: {
+				state: "sign",
+				changes: [{ kind: "removal", person: eve }],
+				cannot: [{ change: { kind: "admission", person: zed, role: "member" }, why: "taken" }],
+			},
+			noOwnerLeft: true,
+		};
+		const shown = shownRestore(own, true, []);
+		expect(shown?.own).toEqual(own.own);
+		expect(shown?.noOwnerLeft).toBe(true);
+		expect(shown?.ids).toEqual(["own:removal:prn-eve", "own:admission:prn-zed", "status:no-owner-left"]);
+		expect(shownRestore(own, true, shown?.ids ?? [])).toBeUndefined();
+		// One more of their own brings it back, with that one alone.
+		const more: TeamRestored = {
+			...own,
+			own: { state: "sign", changes: [{ kind: "removal", person: eve }, { kind: "removal", person: zed }], cannot: [] },
+		};
+		expect(shownRestore(more, true, shown?.ids ?? [])?.own).toEqual({
+			state: "sign",
+			changes: [{ kind: "removal", person: zed }],
+			cannot: [],
+		});
+		const notAnOwner: TeamRestored = { lost: [], own: { state: "notAnOwner", back: { by: "newInvite" } } };
+		expect(shownRestore(notAnOwner, false, [])?.own).toEqual(notAnOwner.own);
+		expect(shownRestore(notAnOwner, false, restoreIds(notAnOwner))).toBeUndefined();
+		// Nothing to tell while not everything beside the host's log was read.
+		expect(shownRestore({ lost: [], own: { state: "unread" } }, true, [])).toBeUndefined();
 	});
 });

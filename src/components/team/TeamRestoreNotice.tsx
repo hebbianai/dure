@@ -1,6 +1,7 @@
 import { ChevronDown, ChevronRight } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import { TeamInlineNotice } from "@/components/team/TeamNotice";
+import { TeamSignAgain } from "@/components/team/TeamSignAgain";
 import { Button } from "@/components/ui/button";
 import { InlineConfirmRow } from "@/components/ui/inline-confirm";
 import { t } from "@/lib/i18n";
@@ -11,7 +12,7 @@ import {
 	type ShownRestore,
 	tellsAnOwnerCan,
 } from "@/lib/team/restoreNotice";
-import type { TeamNamed, TeamNotice, TeamRestored } from "@/lib/team/teamModel";
+import type { TeamNamed, TeamNotice, TeamOutcome, TeamRestored } from "@/lib/team/teamModel";
 
 /** Rows shown before "Show all": a copy a month old can miss many. */
 const FIRST_ROWS = 3;
@@ -33,9 +34,12 @@ export function TeamRestoreNotice({
 	owner,
 	busy,
 	notice,
+	workspace,
+	manages,
 	onRemove,
 	onInvite,
 	onKeep,
+	onSign,
 }: {
 	restored: TeamRestored;
 	/** What of it this device did not put away (`shownRestore`). */
@@ -50,6 +54,12 @@ export function TeamRestoreNotice({
 	onInvite(): void;
 	/** Keeps the change `id` as it is in that copy: it leaves the list. */
 	onKeep(id: string): void;
+	/** The workspace's name, as the sheet that signs again says it. */
+	workspace: string;
+	/** This person manages the workspace from here: their keys can sign. */
+	manages: boolean;
+	/** Signs again the person's own changes the host lost (#1402, PR 4). */
+	onSign(): Promise<TeamOutcome<{ signed: number; moved?: true }>>;
 }) {
 	const { lines } = shown;
 	// Open on first sight only for someone with something to do in it.
@@ -155,6 +165,13 @@ export function TeamRestoreNotice({
 			</div>
 			{shown.cannotTell && <p className="m-0 text-muted-foreground">{t("team.restore.cannotTell")}</p>}
 			{status && <p className="m-0 text-muted-foreground">{t(status)}</p>}
+			<TeamSignAgain
+				own={shown.own}
+				noOwnerLeft={shown.noOwnerLeft}
+				workspace={workspace}
+				manages={manages}
+				onSign={onSign}
+			/>
 			{open && count > 0 && (
 				<>
 					<ul

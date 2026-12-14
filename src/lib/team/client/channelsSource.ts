@@ -2,6 +2,8 @@
 // and the view's requests as contract commands. The view's components do
 // not change between the fixture and the wire: this is where they meet.
 import { placeNotice } from "@/lib/team/client/placeConflicts";
+import { UNREACHABLE } from "@/lib/team/client/reads";
+import type { TeamClient } from "@/lib/team/client/teamClient";
 import type { TeamClientState, TeamClientStore } from "@/lib/team/client/teamClientStore";
 import type { WorkspaceState } from "@/lib/team/client/workspaceState";
 import {
@@ -140,7 +142,9 @@ export function channelsSnapshot(
 const canDo = (action: string) => action !== "file.upload";
 
 /** The view's requests, sent through the store as the contract's commands. */
-export function channelsActions(store: TeamClientStore): TeamChannelsActions {
+/** What the view asks of `store`; `client` signs again what a host that went
+ * back lost (#1402), which the store holds nothing of. */
+export function channelsActions(store: TeamClientStore, client?: TeamClient): TeamChannelsActions {
 	const unknownConversation = { taken: false, notice: { reason: "unknown_conversation" } } as const;
 	const unknownMessage = { taken: false, notice: { reason: "unknown_message" } } as const;
 	/** Message `seq` of `conversation` as the view shows it: at the top level
@@ -259,7 +263,19 @@ export function channelsActions(store: TeamClientStore): TeamChannelsActions {
 				: { taken: false, notice: outcome.taken ? { reason: "unreadable" } : outcome.notice };
 		},
 		resetMemory: (organization) => store.resetMemory(organization),
-		signAgain: (organization) => store.signAgain(organization),
+		// Who is in, and what is left to tell, is read again after.
+		signAgain: async (organization) => {
+			let answer: Awaited<ReturnType<TeamClient["signAgain"]>> | undefined;
+			try {
+				answer = await client?.signAgain(organization);
+			} catch {
+				answer = undefined;
+			}
+			void store.refresh(organization);
+			if (!answer) return { taken: false, notice: UNREACHABLE.refused };
+			if ("refused" in answer) return { taken: false, notice: answer.refused };
+			return { taken: true, ...answer };
+		},
 		writeAnyway(key) {
 			const { organization, conversation } = conversationOf(key);
 			store.writeAnyway(organization, conversation);

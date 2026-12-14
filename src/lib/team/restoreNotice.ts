@@ -4,6 +4,8 @@
 import type {
 	TeamLostChange,
 	TeamNamed,
+	TeamOwnAgain,
+	TeamOwnChange,
 	TeamRestored,
 } from "@/lib/team/teamModel";
 
@@ -60,6 +62,11 @@ export function lostLines(
 /** What a notice that is not a lost change is put away by. */
 const CANNOT_TELL = "status:cannot-tell";
 const SENDING = "status:sending";
+const NOT_AN_OWNER = "status:not-an-owner";
+const NO_OWNER_LEFT = "status:no-owner-left";
+
+/** What puts away one of the person's own changes in the notice. */
+const ownId = (change: TeamOwnChange) => `own:${change.kind}:${change.person.principal}`;
 
 /** What a restore notice shows on this device: the lost changes and the
  * states it tells of that were not put away here, the lines with an action
@@ -68,6 +75,10 @@ export interface ShownRestore {
 	lines: LostLine[];
 	cannotTell: boolean;
 	sending: boolean;
+	/** What the person may sign again of their own changes, as far as it was
+	 * not put away. */
+	own?: TeamOwnAgain;
+	noOwnerLeft: boolean;
 	/** Everything it tells of now, by what puts each away. */
 	ids: string[];
 }
@@ -86,8 +97,32 @@ export function shownRestore(
 	];
 	const cannotTell = restored.cannotTell === true && !away.has(CANNOT_TELL);
 	const sending = restored.sending === true && !away.has(SENDING);
-	if (!ordered.length && !cannotTell && !sending) return undefined;
-	return { lines: ordered, cannotTell, sending, ids: restoreIds(restored) };
+	const own = shownOwn(restored.own, away);
+	const noOwnerLeft = restored.noOwnerLeft === true && !away.has(NO_OWNER_LEFT);
+	if (!ordered.length && !cannotTell && !sending && !own && !noOwnerLeft) return undefined;
+	return {
+		lines: ordered,
+		cannotTell,
+		sending,
+		...(own ? { own } : {}),
+		noOwnerLeft,
+		ids: restoreIds(restored),
+	};
+}
+
+/** The person's own changes the notice tells of, without those put away. */
+function shownOwn(own: TeamOwnAgain | undefined, away: ReadonlySet<string>): TeamOwnAgain | undefined {
+	switch (own?.state) {
+		case "sign": {
+			const changes = own.changes.filter((change) => !away.has(ownId(change)));
+			const cannot = own.cannot.filter((one) => !away.has(ownId(one.change)));
+			return changes.length || cannot.length ? { state: "sign", changes, cannot } : undefined;
+		}
+		case "notAnOwner":
+			return away.has(NOT_AN_OWNER) ? undefined : own;
+		default:
+			return undefined;
+	}
 }
 
 /** Everything a people answer tells of a host that went back, by what puts
@@ -96,10 +131,14 @@ export function shownRestore(
  * once more, or a state that comes again, is new (K2's review). */
 export function restoreIds(restored: TeamRestored | undefined): string[] {
 	if (!restored) return [];
+	const own = restored.own;
 	return [
 		...restored.lost.map((lost) => `${lost.kind}:${lost.person.principal}`),
 		...(restored.cannotTell ? [CANNOT_TELL] : []),
 		...(restored.sending ? [SENDING] : []),
+		...(own?.state === "sign" ? [...own.changes, ...own.cannot.map((one) => one.change)].map(ownId) : []),
+		...(own?.state === "notAnOwner" ? [NOT_AN_OWNER] : []),
+		...(restored.noOwnerLeft ? [NO_OWNER_LEFT] : []),
 	];
 }
 

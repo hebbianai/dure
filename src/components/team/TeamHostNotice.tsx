@@ -2,6 +2,7 @@ import { TriangleAlert } from "lucide-react";
 import type { ReactNode } from "react";
 import { CHAT_COMPOSER_BOX } from "@/components/agents/chat/ChatComposerShell";
 import { useFlowRequest, useOptionalTeamFlows } from "@/components/team/flows/TeamFlowsContext";
+import { useTeamChannels } from "@/components/team/TeamChannelsContext";
 import { TeamRestoreNotice } from "@/components/team/TeamRestoreNotice";
 import { useChannelsSelection } from "@/components/team/useChannelsSelection";
 import { Alert } from "@/components/ui/alert";
@@ -72,6 +73,7 @@ export function TeamHostNotice({ organization }: { organization: TeamChannelsSna
  * here, as on the Settings page. */
 function RestoreNotice({ organization }: { organization: TeamChannelsSnapshot["organizations"][number] }) {
 	const { id, restored } = organization;
+	const { actions } = useTeamChannels();
 	const flows = useOptionalTeamFlows();
 	const { busy, notice, run } = useFlowRequest();
 	const putAway = useRestoreNoticeMemory((memory) => memory.putAway[id]) ?? NOTHING;
@@ -102,6 +104,9 @@ function RestoreNotice({ organization }: { organization: TeamChannelsSnapshot["o
 				shown={shown}
 				outOfDate={organization.peopleOutOfDate === true}
 				owner={organization.owner === true}
+				workspace={organization.name ?? id}
+				manages={manages}
+				onSign={() => actions.signAgain(id)}
 				busy={busy}
 				notice={notice}
 				onRemove={(person, done) => {

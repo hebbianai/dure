@@ -2033,3 +2033,30 @@ describe("what a change names", () => {
 });
 
 });
+
+describe("signing again what a host that went back lost", () => {
+	it("asks the device client, reads the workspace again after, and says what came of it", async () => {
+		const host = createFakeTeamHost(seed());
+		let answer: { signed: number; moved?: true } | TeamRefused = { signed: 2, moved: true };
+		const signAgain = vi.fn(async () => answer);
+		const client: TeamClient = { ...host.client, signAgain };
+		const store = createTeamClientStore(client, { retryMs: 5, busyMs: 1, visibility: windowShown().visibility });
+		await store.start();
+		const refresh = vi.spyOn(store, "refresh");
+		const actions = channelsActions(store, client);
+		expect(await actions.signAgain("org-studio")).toEqual({ taken: true, signed: 2, moved: true });
+		expect(signAgain).toHaveBeenCalledWith("org-studio");
+		expect(refresh).toHaveBeenCalledWith("org-studio");
+		answer = { refused: { reason: "presence.cancelled" } };
+		expect(await actions.signAgain("org-studio")).toEqual({
+			taken: false,
+			notice: { reason: "presence.cancelled" },
+		});
+		// Without a device client nothing is signed.
+		expect(await channelsActions(store).signAgain("org-studio")).toEqual({
+			taken: false,
+			notice: { reason: "unavailable" },
+		});
+		store.stop();
+	});
+});
