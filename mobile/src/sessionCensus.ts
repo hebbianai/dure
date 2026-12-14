@@ -1,7 +1,7 @@
 import type { HubSessions } from "./allSessions";
 import { type RememberedListing, type ServerReport, rememberListings } from "./census";
 import { describeError, errorCode } from "./commandError";
-import { hubTitle } from "./hubs";
+import { hubListing } from "./hubs";
 import { t } from "./i18n";
 import { type HubLayout, type HubProbe, type HubRow, ipc } from "./ipc";
 import type { Notice } from "./toast";
@@ -90,9 +90,7 @@ export function createSessionCensus(options: {
         const remembered = sessions[hub.id];
         if (remembered) sessions = { ...sessions, [hub.id]: { ...remembered, reachable: false } };
       } else {
-        sessions = { ...sessions, [hub.id]: {
-          hubId: hub.id, hubLabel: hubTitle(hub), reachable: true, sessions: probe.sessions,
-        } };
+        sessions = { ...sessions, [hub.id]: hubListing(hub, probe) };
         if (probe.layout) layouts = { ...layouts, [hub.id]: probe.layout };
       }
       const hubErrors = { ...current.hubErrors, [hub.id]: failure };

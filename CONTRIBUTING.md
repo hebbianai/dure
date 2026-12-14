@@ -268,6 +268,12 @@ OS/SDK versions, source commit and observed behavior in the pull request. An
 iOS or Android release requires device acceptance and platform distribution
 credentials; neither is supplied by the public CI jobs.
 
+When the phone starts showing something new that a computer's hub serves, such
+as a request, a catalog field or a session flag, raise `NEWEST_PHONE_FEATURE` in
+[hello.rs](crates/dure-hub-protocol/src/hello.rs) in the same change. A phone
+built with a lower number then says that the computer has features its version
+can't show.
+
 ## Issues and proposals
 
 Search [existing issues](https://github.com/hebbianai/dure/issues) before opening

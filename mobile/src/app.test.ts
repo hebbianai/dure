@@ -794,6 +794,8 @@ function hubProbeAnswer(): Promise<unknown> {
   );
 }
 
+/** The newest phone feature the computer serves while this phone shows less. */
+let hubNewerPhoneFeature: number | undefined;
 /** What `hub_open` fails with while `hubUnreachable`. */
 let hubOpenError: unknown = new Error("연결하지 못했습니다");
 let releaseHubOpen: (() => void) | undefined;
@@ -843,6 +845,7 @@ function hubProbe() {
       },
     ],
     unreachable: [],
+    ...(hubNewerPhoneFeature === undefined ? {} : { newer_phone_feature: hubNewerPhoneFeature }),
   };
 }
 
@@ -1072,6 +1075,7 @@ beforeEach(() => {
   hubProbeServersError = undefined;
   holdHubProbe = false;
   hubOpenError = new Error("연결하지 못했습니다");
+  hubNewerPhoneFeature = undefined;
   releaseHubOpen = undefined;
   holdNextWritableAttach = false;
   releaseHeldWritableAttach = undefined;
@@ -5412,6 +5416,29 @@ describe("페어링한 컴퓨터", () => {
    * A computer that has not answered since the app started may have agents
    * running. Home says it is waiting, and "no sessions" only once it knows.
    */
+  it("says once that a computer has features this version can't show, until it serves newer ones", async () => {
+    hubRows = [hubRow()];
+    hubNewerPhoneFeature = 2;
+    let root = await launch();
+
+    expect(root.querySelector(".phone-update__words")?.textContent).toBe(
+      "맥북 has features this version of Dure can't show. Update",
+    );
+    pick(root, ".phone-update__update").click();
+    await settle();
+    expect(openedUrls).toEqual(["https://apps.apple.com/app/id6813029287"]);
+
+    pick(root, ".phone-update__close").click();
+    await settle();
+    expect(root.querySelector(".phone-update")).toBeNull();
+    root = await launch();
+    expect(root.querySelector(".phone-update")).toBeNull();
+
+    hubNewerPhoneFeature = 3;
+    root = await launch();
+    expect(root.querySelector(".phone-update")).not.toBeNull();
+  });
+
   it("waits for a paired computer instead of calling its unread list empty", async () => {
     hubRows = [hubRow()];
     hubUnreachable = true;

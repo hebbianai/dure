@@ -915,3 +915,61 @@ describe("empty home", () => {
     expect(screen.querySelector(".home__empty")?.textContent).toContain("1");
   });
 });
+
+describe("phone update line", () => {
+  const TWO_TABS = {
+    hubs: [
+      { hubId: "h1", hubLabel: "Studio", reachable: true, sessions: [hubSession("s-1")], newerPhoneFeature: 2 },
+      { hubId: "h2", hubLabel: "Laptop", reachable: true, sessions: [hubSession("s-2")] },
+    ],
+    layout: layout(
+      {
+        "s-1": { desktop: "Workspace", project: "agent-ide", order: 0 },
+        "s-2": { desktop: "Onchain", project: "Gate1", order: 0 },
+      },
+      ["Workspace", "Onchain"],
+    ),
+  };
+
+  beforeEach(() => localStorage.clear());
+  afterEach(() => localStorage.clear());
+
+  it("names the computer that has features this version can't show, on every tab", () => {
+    for (const desktop of ["Workspace", "Onchain"]) {
+      const lines = renderHomeScreen(model({ ...TWO_TABS, desktop }), noActions).querySelectorAll(".phone-update");
+      expect([...lines].map((line) => line.querySelector(".phone-update__words")?.textContent)).toEqual([
+        t("home.phoneUpdate", { computer: "Studio" }),
+      ]);
+    }
+  });
+
+  it("says nothing while every computer serves what this phone shows", () => {
+    const screen = renderHomeScreen(
+      model({ ...TWO_TABS, hubs: TWO_TABS.hubs.map(({ newerPhoneFeature: _, ...hub }) => hub) }),
+      noActions,
+    );
+    expect(screen.querySelector(".phone-update")).toBeNull();
+  });
+
+  it("opens the store page from Update, and puts the line away from its close", () => {
+    const opened: string[] = [];
+    const dismissed: unknown[] = [];
+    const screen = renderHomeScreen(model(TWO_TABS), {
+      ...noActions,
+      openLink: (url) => opened.push(url),
+      dismissPhoneUpdate: (notice) => dismissed.push(notice),
+    });
+
+    screen.querySelector<HTMLButtonElement>(".phone-update__update")?.click();
+    screen.querySelector<HTMLButtonElement>(".phone-update__close")?.click();
+
+    expect(opened).toEqual(["https://apps.apple.com/app/id6813029287"]);
+    expect(dismissed).toEqual([{ hubId: "h1", computer: "Studio", feature: 2 }]);
+    expect(screen.querySelector(".phone-update__close")?.getAttribute("aria-label")).toBe(t("common.close"));
+  });
+
+  it("offers neither button without the actions behind them", () => {
+    const line = renderHomeScreen(model(TWO_TABS), noActions).querySelector(".phone-update");
+    expect(line?.querySelector("button")).toBeNull();
+  });
+});

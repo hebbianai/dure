@@ -635,6 +635,8 @@ export const en: Record<string, string> = {
   "chat.approval.unconfirmed": "The answer could not be confirmed. Check the terminal before answering again.",
   "chat.approval.failed": "The answer could not be delivered. Answer it in the terminal.",
   "home.silentComputer": "{computer} isn't sending its agents' state. Open Dure on that computer.",
+  "home.phoneUpdate": "{computer} has features this version of Dure can't show.",
+  "home.phoneUpdate.update": "Update",
   "home.needsYou.title": "Needs you",
   "home.needsYou.approval": "Waiting for your approval",
   "home.needsYou.input": "Waiting for your answer",

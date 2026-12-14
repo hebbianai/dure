@@ -8,6 +8,7 @@ import {
 import { needsYouKey } from "../src/homeNeedsYou";
 import { nextHomeRests } from "../src/homeProjection";
 import { saveHomeViewOptions } from "../src/homeViewPreferences";
+import { savePhoneUpdateDismissal } from "../src/phoneUpdate";
 import { preserveHomeScroll } from "../src/homeScroll";
 import { attachPullToRefresh } from "../src/pullToRefresh";
 import { agentSettingActions, agentSettingMenuItem } from "../src/agentSettings";
@@ -36,12 +37,14 @@ import { applyQaLanguage } from "./language";
 // `&menu=<session id>` opens that row's long-press menu over it. `&lang=en|ko`
 // sets the phone's language first. `&screen=none` serves it from a hub with no
 // screen attached, which keeps no row's state, and `&agents=<n>` keeps the
-// first n rows.
+// first n rows. `&update=one|many` has one or three paired computers serve
+// newer phone features than this version shows (a close puts its line away in
+// this browser until `&feature=<n>` names a newer one).
 const query = new URLSearchParams(location.search);
 applyQaLanguage(query);
 const idle = (query.get("idle") ?? "none") as IdleScenario;
 const agents = query.get("agents");
-const listing = asServed(
+const served = asServed(
 	idle === "many"
 		? createCatchtypeFixture()
 		: createHomeFixture(
@@ -53,6 +56,22 @@ const listing = asServed(
 	query.get("screen") !== "none",
 	agents === null ? undefined : Number(agents),
 );
+const updates = query.get("update");
+const feature = Number(query.get("feature") ?? 2);
+const listing: CensusModel = updates
+	? {
+			...served,
+			hubs: [
+				{ ...served.hubs[0], newerPhoneFeature: feature },
+				...(updates === "many"
+					? [
+							{ hubId: "studio", hubLabel: "Studio Mac mini", reachable: true, sessions: [], newerPhoneFeature: feature },
+							{ hubId: "build", hubLabel: "build-server-seoul-02.internal", reachable: true, sessions: [], newerPhoneFeature: feature },
+						]
+					: []),
+			],
+		}
+	: served;
 const group = listing.layout.desktop_order[0];
 const opened = query.get("open");
 let model: CensusModel = {
@@ -91,6 +110,11 @@ const actions: CensusActions = {
 	pair: () => {},
 	settings: () => {},
 	hold: () => {},
+	openLink: () => {},
+	dismissPhoneUpdate: (notice) => {
+		savePhoneUpdateDismissal(notice);
+		preserveHomeScroll(root, draw);
+	},
 	// The answer lands at once: the card leaves, as it does on a phone.
 	answerApproval: (card) => {
 		const attentionId = card.approval?.attentionId;

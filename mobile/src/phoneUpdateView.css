@@ -1,0 +1,78 @@
+/* A computer that has features this version of Dure can't show (#1923,
+   `renderPhoneUpdateNotices`). It stands like the silent computer's line
+   (`.silent-computer`): its mark on the rows' mark column, its words where
+   their titles start, in the same quiet 13/18 type and the list's 12px
+   gutter. Update is the one word in the foreground. The close is a 12px
+   cross whose 32px target overhangs the line instead of growing it. */
+.phone-update {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0 12px;
+  padding: 4px 0 4px 8px;
+  color: var(--muted-foreground);
+  font: 400 13px/18px var(--font-ui);
+}
+
+.phone-update__mark {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 18px;
+}
+
+.phone-update__words {
+  flex: 1;
+  min-width: 0;
+}
+
+.phone-update__update {
+  position: relative;
+  display: inline;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--foreground);
+  font: 500 13px/18px var(--font-ui);
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* The word is the whole button, so its target reaches past it, to 32px
+   tall, without moving a letter. */
+.phone-update__update::after {
+  content: "";
+  position: absolute;
+  inset: -7px -8px;
+}
+
+.phone-update__update:active {
+  opacity: 0.6;
+}
+
+.phone-update__close {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  margin: -7px 0;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--muted-foreground);
+  -webkit-tap-highlight-color: transparent;
+}
+
+.phone-update__close:active {
+  background: var(--glass-chrome);
+  color: var(--foreground);
+}
+
+.phone-update__update:focus-visible,
+.phone-update__close:focus-visible {
+  outline: 2px solid var(--foreground);
+  outline-offset: 2px;
+}

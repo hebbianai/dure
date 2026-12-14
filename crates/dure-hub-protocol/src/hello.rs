@@ -13,6 +13,25 @@ use std::time::Duration;
 /// 이 빌드가 말하는 판.
 pub const HUB_HELLO_VERSION: u16 = 2;
 
+/// The newest phone feature this build serves as a hub and shows as a phone.
+///
+/// A hub states it in every acknowledgement
+/// ([`HubHelloAck::newest_phone_feature`]). A phone built with a lower number
+/// tells the person that this computer has features its version can't show,
+/// and that updating Dure from the store would show them.
+///
+/// Raise it in the change where the phone starts showing something new the
+/// hub serves: a request, a catalog field or a session flag. Until then, a
+/// phone that lacks the feature just doesn't draw it: older phones ignore
+/// fields they don't know.
+///
+/// It is one number rather than a capability or a catalog version, so it
+/// takes no slot, and an older phone keeps reading every list. The hub's
+/// per-feature flags still decide what a phone may ask.
+///
+/// 1. The number itself.
+pub const NEWEST_PHONE_FEATURE: u16 = 1;
+
 /// How long a paired phone waits on its socket for the hub's next bytes
 /// before it tells the person the computer is not answering.
 ///
@@ -714,6 +733,10 @@ pub struct HubHelloAck {
     /// 붙은 기기의 id. 폰이 자기가 누구로 인식됐는지 확인할 수 있게.
     pub device_id: String,
     pub device_label: String,
+    /// The hub build's [`NEWEST_PHONE_FEATURE`]. A hub that predates it sends
+    /// nothing, read as 0; a phone that predates it ignores it.
+    #[serde(default)]
+    pub newest_phone_feature: u16,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -817,6 +840,7 @@ pub fn encode_ack(device_id: &str, device_label: &str) -> Result<Vec<u8>, FrameE
             hub_hello_version: HUB_HELLO_VERSION,
             device_id: device_id.to_string(),
             device_label: device_label.to_string(),
+            newest_phone_feature: NEWEST_PHONE_FEATURE,
         },
         MAX_HELLO_BYTES,
     )
@@ -1534,7 +1558,42 @@ mod tests {
                 hub_hello_version: HUB_HELLO_VERSION,
                 device_id: "device-1".to_string(),
                 device_label: "내 아이폰".to_string(),
+                newest_phone_feature: NEWEST_PHONE_FEATURE,
             }
+        );
+    }
+
+    /// The newest phone feature is optional both ways: a hub that predates
+    /// it says nothing, which reads as 0, below every phone that knows it;
+    /// and a phone that predates it reads the acknowledgement as before.
+    #[test]
+    fn the_newest_phone_feature_is_optional_both_ways() {
+        let older_hub = frame::encode(
+            &serde_json::json!({
+                "hub_hello_version": HUB_HELLO_VERSION,
+                "device_id": "device-1",
+                "device_label": "Phone",
+            }),
+            MAX_HELLO_BYTES,
+        )
+        .expect("encodes");
+        assert_eq!(
+            read_ack(&mut older_hub.as_slice())
+                .expect("reads")
+                .newest_phone_feature,
+            0
+        );
+
+        #[derive(Deserialize)]
+        struct OlderPhoneAck {
+            hub_hello_version: u16,
+            device_id: String,
+        }
+        let current = encode_ack("device-1", "Phone").expect("encodes");
+        let read: OlderPhoneAck = read_versioned(&mut current.as_slice()).expect("reads");
+        assert_eq!(
+            (read.hub_hello_version, read.device_id.as_str()),
+            (HUB_HELLO_VERSION, "device-1")
         );
     }
 
@@ -1565,6 +1624,7 @@ mod tests {
                 hub_hello_version: HUB_HELLO_VERSION + 1,
                 device_id: "device-1".to_string(),
                 device_label: "내 아이폰".to_string(),
+                newest_phone_feature: NEWEST_PHONE_FEATURE,
             },
             MAX_HELLO_BYTES,
         )
