@@ -13,6 +13,7 @@ import {
   planBetaMetadataUpdate,
 } from "./lib/beta-release-metadata.mjs";
 import { withoutLocalGitOverrides } from "./lib/git-environment.mjs";
+import { draftReleaseNotes } from "./lib/release-notes.mjs";
 import { releaseSelectionReader, releaseVersionFloor } from "./lib/release-version-floor.mjs";
 import {
   RELEASE_CANDIDATE_FILES,
@@ -34,6 +35,7 @@ import {
   expectedVersionFiles,
   inspectReleaseFiles,
   isReleaseRunJob,
+  listReleases,
   missingReleaseAssets,
   readVerifyReceipt,
   releaseProvenance,
@@ -137,25 +139,17 @@ function release(tag) {
   if (published) return published;
   // The tag endpoint returns published releases. Authenticated listing also
   // returns drafts; an absent public tag must never create a duplicate draft.
-  const matches = [];
-  for (let page = 1; page <= 100; page++) {
-    const entries = api(`repos/${RELEASE_REPOSITORY}/releases?per_page=100&page=${page}`);
-    assert(Array.isArray(entries), "release_listing_invalid");
-    matches.push(...entries.filter((entry) => entry.tag_name === tag));
-    assert(matches.length <= 1, "release_draft_ambiguous");
-    if (entries.length < 100) {
-      const match = matches[0];
-      if (!match) return null;
-      assert(Number.isSafeInteger(match.id) && match.id > 0, "release_draft_id_invalid");
-      // Draft listings can omit uploaded assets. Validate the current inventory
-      // from the detail endpoint after uniquely identifying the release.
-      const detail = api(`repos/${RELEASE_REPOSITORY}/releases/${match.id}`);
-      assert(detail?.id === match.id && detail.tag_name === tag,
-        "release_draft_identity_mismatch");
-      return detail;
-    }
-  }
-  throw new Error("release_listing_incomplete");
+  const matches = listReleases(api).filter((entry) => entry.tag_name === tag);
+  assert(matches.length <= 1, "release_draft_ambiguous");
+  const match = matches[0];
+  if (!match) return null;
+  assert(Number.isSafeInteger(match.id) && match.id > 0, "release_draft_id_invalid");
+  // Draft listings can omit uploaded assets. Validate the current inventory
+  // from the detail endpoint after uniquely identifying the release.
+  const detail = api(`repos/${RELEASE_REPOSITORY}/releases/${match.id}`);
+  assert(detail?.id === match.id && detail.tag_name === tag,
+    "release_draft_identity_mismatch");
+  return detail;
 }
 const output = (values) => {
   console.log(JSON.stringify(values));
@@ -585,20 +579,10 @@ function stage() {
       })
     : macosDirectory;
   const { assets, linux } = inspectReleaseFiles(directory, tag, publicKey);
-  const notice =
-    verification === "full"
-      ? "Full release regression completed."
-      : "Full regression is DEFERRED for this emergency 0.2.x beta; no full-suite success is claimed. Focused and packaged checks do not certify every provider, platform or previously reported incident.";
-  const platforms = linux
-    ? "macOS Apple Silicon and Linux (x86_64, arm64)"
-    : "macOS Apple Silicon";
-  const signing = linux
-    ? "The macOS app is Developer ID signed, notarized and stapled. The Linux AppImage and Debian packages carry the same updater signature as the macOS archive; they are not signed by a Linux distribution."
-    : "Developer ID signed; the app is notarized and stapled.";
-  const notes = `Dure ${tag} Public Beta for ${platforms}.\n\nBasic and Beta interfaces. ${signing} Installation and restart require your explicit action.\n\n${notice}\n\nCorresponding source: https://github.com/${RELEASE_REPOSITORY}/tree/${tagSha}\nBuild: https://github.com/${RELEASE_REPOSITORY}/actions/runs/${proof.runId}\nProtected workflow: https://github.com/${RELEASE_REPOSITORY}/tree/${proof.workflowSha}\n\n<!-- dure-release-v2 ${JSON.stringify(proof)} -->`;
-  releaseProvenance({ body: notes, tag_name: tag });
   let current = release(tag);
   if (!current) {
+    const notes = draftReleaseNotes({ tag, tagSha, sourceSha, proof, verification, linux, read: api, env: environment });
+    releaseProvenance({ body: notes, tag_name: tag });
     try {
       gh(
         "release",

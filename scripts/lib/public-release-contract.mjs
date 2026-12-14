@@ -111,6 +111,19 @@ export function releaseAdmission({
   };
 }
 
+/** Every release the authenticated listing returns, drafts included.
+ * `read(route)` answers a GitHub API route. */
+export function listReleases(read) {
+  const releases = [];
+  for (let page = 1; page <= 100; page++) {
+    const entries = read(`repos/${RELEASE_REPOSITORY}/releases?per_page=100&page=${page}`);
+    assert(Array.isArray(entries), "release_listing_invalid");
+    releases.push(...entries);
+    if (entries.length < 100) return releases;
+  }
+  throw new Error("release_listing_incomplete");
+}
+
 /** The provenance the release tooling writes into a release's notes. */
 export function releaseProvenance(released) {
   const match = released.body?.match(/<!-- dure-release-v2 (\{[^\n]+\}) -->/);
