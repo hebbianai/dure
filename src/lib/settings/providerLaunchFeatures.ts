@@ -12,6 +12,35 @@ export function providerLaunchFeatureNames(): string[] {
 	return [...new Set(Object.values(OFFERED).flat())];
 }
 
+/** The launch features this computer's launch defaults turn on for
+ * `provider` and its adapter offers, in name order. None before the local
+ * backend's defaults are read. */
+export function providerLaunchFeaturesTurnedOn(
+	provider: Provider,
+	state: {
+		providerLaunchDefaults?: ProviderLaunchDefaultsDocumentV1 | null;
+		providerLaunchDefaultsProfileId?: string | null;
+	},
+): string[] {
+	if (state.providerLaunchDefaultsProfileId !== "local") return [];
+	const offered = OFFERED[provider] ?? [];
+	return (state.providerLaunchDefaults?.defaults[provider]?.features ?? [])
+		.filter((feature) => offered.includes(feature))
+		.sort();
+}
+
+/** An SSH Agent's registration fields for the launch features it keeps;
+ * nothing for other Agents or when none are on. */
+export function sshAgentLaunchFeatures(
+	project: { kind: string },
+	provider: Provider,
+	state: Parameters<typeof providerLaunchFeaturesTurnedOn>[1],
+): { launchFeatures?: readonly string[] } {
+	if (project.kind !== "ssh") return {};
+	const launchFeatures = providerLaunchFeaturesTurnedOn(provider, state);
+	return launchFeatures.length > 0 ? { launchFeatures } : {};
+}
+
 interface ProviderLaunchFeatureRow {
 	provider: Provider;
 	/** The feature's name, which also keys its settings copy. */

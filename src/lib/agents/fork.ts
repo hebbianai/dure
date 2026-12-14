@@ -24,6 +24,7 @@ import {
 	sshExecOnce,
 	sshListConversations,
 } from "@/lib/ipc";
+import { sshAgentLaunchFeatures } from "@/lib/settings/providerLaunchFeatures";
 import { useStore } from "@/store";
 import type { Agent, Provider } from "@/types";
 
@@ -224,6 +225,7 @@ export async function forkAgent(
 			provider === src.provider ? (inheritedCredentialId ?? null) : undefined,
 		credentialId: inheritedCredentialId,
 		conversationId,
+		...sshAgentLaunchFeatures(project, provider, useStore.getState()),
 	};
 	const registered = await registerAgentDurably(agent, project);
 	useStore.setState((state) => ({

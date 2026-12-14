@@ -470,6 +470,11 @@ pub(crate) struct RemoteHmuxManagedCreateCommand {
     credential_id: Option<String>,
     #[serde(default)]
     credential_profile_directory: Option<String>,
+    /// The Agent's launch features, frozen when it was registered, so a
+    /// create sent again matches the request its Host started with. Absent
+    /// for Agents registered before, whose launches turn none on.
+    #[serde(default)]
+    launch_features: crate::launch_features::LaunchFeatures,
 }
 
 #[derive(Deserialize)]
@@ -496,6 +501,9 @@ pub(crate) struct RemoteHmuxManagedRehostCommand {
     #[serde(default)]
     target_credential_profile_directory: Option<String>,
     bridge_nonce: String,
+    /// The Agent's launch features (`RemoteHmuxManagedCreateCommand`).
+    #[serde(default)]
+    launch_features: crate::launch_features::LaunchFeatures,
 }
 
 #[derive(Deserialize)]
@@ -1207,7 +1215,7 @@ struct PreparedRemoteManagedCreate {
     account_ssh: ssh::SshOptions,
     request: RemoteHmuxManagedCreateCommand,
     launch_plan: AgentProviderLaunchPlanV1,
-    /// The provider features this computer's backend turns on for the launch.
+    /// The provider features the Agent's launches turn on.
     launch_features: crate::launch_features::LaunchFeatures,
     expected: RemoteManagedCreateProjection,
 }
@@ -1237,7 +1245,6 @@ fn merge_launch_feature_settings(
 
 fn prepare_remote_managed_create(
     request: RemoteHmuxManagedCreateCommand,
-    launch_features: crate::launch_features::LaunchFeatures,
 ) -> Result<PreparedRemoteManagedCreate, String> {
     let account_ssh = request.target.checkout_options()?;
     let catalog_target = request.target.clone();
@@ -1291,9 +1298,9 @@ fn prepare_remote_managed_create(
     Ok(PreparedRemoteManagedCreate {
         catalog_target,
         account_ssh,
+        launch_features: request.launch_features.clone(),
         request,
         launch_plan,
-        launch_features,
         expected,
     })
 }
@@ -1548,15 +1555,7 @@ pub(crate) async fn remote_hmux_managed_create_advance_v1<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     request: RemoteHmuxManagedCreateCommand,
 ) -> Result<ManagedCreateAdvanceCommandResolution<RemoteHmuxManagedCreateReceipt>, String> {
-    // The features are asked before the create is prepared, under its own
-    // idempotency key, so a replay sends Hmux the same request.
-    let launch_features = crate::launch_features::turned_on(
-        &app,
-        &request.idempotency_key,
-        &request.provider_id,
-    )
-    .await;
-    let prepared = prepare_remote_managed_create(request, launch_features)?;
+    let prepared = prepare_remote_managed_create(request)?;
     tauri::async_runtime::spawn_blocking(move || {
         let ready = ready_remote_managed_create(&app, prepared)?;
         let ReadyRemoteManagedCreate {
@@ -1638,8 +1637,7 @@ pub(crate) async fn remote_hmux_managed_rehost(
     let target_credential_id = request.target_credential_id;
     let target_credential_profile_directory = request.target_credential_profile_directory;
     let bridge_nonce = request.bridge_nonce;
-    let launch_features =
-        crate::launch_features::turned_on(&app, &operation_id, &provider_id).await;
+    let launch_features = request.launch_features;
     tauri::async_runtime::spawn_blocking(move || {
         let reconcile = ManagedRehostReconcileRequest::by_operation_identity(
             &operation_id,
@@ -1673,7 +1671,7 @@ pub(crate) async fn remote_hmux_managed_rehost(
                     target_credential_profile_directory.as_deref(),
                 )?;
                 // A rehost replays the reviewed plan without launch options,
-                // with the features this computer turns on for its launch.
+                // with the Agent's launch features.
                 let mut launch_settings = serde_json::Map::new();
                 merge_launch_feature_settings(
                     &mut launch_settings,
@@ -2385,6 +2383,33 @@ mod tests {
     }
 
     #[test]
+    fn an_ssh_create_sends_the_features_its_agent_keeps() {
+        let older =
+            prepare_remote_managed_create(serde_json::from_value(managed_create_json()).unwrap())
+                .unwrap();
+        assert!(
+            older.launch_features.is_empty(),
+            "an Agent registered before turns none on, as its Host started"
+        );
+        let mut value = managed_create_json();
+        value["providerId"] = serde_json::json!("claude");
+        value["launchFeatures"] = serde_json::json!(["experimental_code_mode"]);
+        let kept =
+            prepare_remote_managed_create(serde_json::from_value(value.clone()).unwrap()).unwrap();
+        assert_eq!(
+            kept.launch_features,
+            crate::launch_features::LaunchFeatures::from([
+                dure_app::ProviderLaunchFeatureIdV1::new("experimental_code_mode").unwrap(),
+            ])
+        );
+        value["launchFeatures"] = serde_json::json!(["Not A Feature"]);
+        assert!(
+            serde_json::from_value::<RemoteHmuxManagedCreateCommand>(value).is_err(),
+            "a malformed feature name is refused at the boundary"
+        );
+    }
+
+    #[test]
     fn quick_dispatch_ssh_launch_options_reach_the_provider_adapter() {
         let mut value = managed_create_json();
         value["providerId"] = serde_json::json!("claude");
@@ -2393,11 +2418,8 @@ mod tests {
             "model": "opus", "effort": "high", "permissionOverride": "auto_edit",
             "setupCommand": "printf setup",
         });
-        let prepared = prepare_remote_managed_create(
-            serde_json::from_value(value).unwrap(),
-            Default::default(),
-        )
-        .unwrap();
+        let prepared =
+            prepare_remote_managed_create(serde_json::from_value(value).unwrap()).unwrap();
         assert!(prepared.expected.initial_prompt_accepted);
         assert_eq!(prepared.launch_plan.executable, "claude");
         for value in [
@@ -2448,11 +2470,7 @@ mod tests {
         let mut value = managed_create_json();
         value["providerId"] = serde_json::json!("pi");
         value["launchOptions"] = serde_json::json!({"permissionOverride":"bypass_approvals"});
-        assert!(prepare_remote_managed_create(
-            serde_json::from_value(value).unwrap(),
-            Default::default()
-        )
-        .is_err());
+        assert!(prepare_remote_managed_create(serde_json::from_value(value).unwrap()).is_err());
     }
 
     #[test]
