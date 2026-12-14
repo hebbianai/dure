@@ -12,8 +12,9 @@ their existing licenses and copyright notices.
 
 ## Development installation
 
-Start with Git, Node 24 (24.15.0 or a later 24 release; CI and app packaging
-use exactly the version in [.node-version](.node-version)), and
+Start with Git, Node 24 (24.15.0 or a later 24 release installs the
+dependencies and runs the checks; the development app, CI and app packaging use
+exactly the version in [.node-version](.node-version)), and
 [rustup](https://rustup.rs/). Use the host prerequisites in the
 [platform sections below](#platforms) before launching a native app.
 [package.json](package.json) pins pnpm; Corepack selects that version.

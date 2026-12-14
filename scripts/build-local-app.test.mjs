@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -99,7 +99,7 @@ test("names a Node the app can't carry before the build starts", async () => {
   await expect(buildLocalApp([], { platform: "darwin", architecture: "arm64", execute, nodeProblem })).rejects.toThrow(
     "/opt/homebrew/bin/node can't be packaged",
   );
-  expect(nodeProblem).toHaveBeenCalledWith(fileURLToPath(new URL("..", import.meta.url)).replace(/\/$/, ""));
+  expect(nodeProblem).toHaveBeenCalledWith(realpathSync(fileURLToPath(new URL("..", import.meta.url))));
   expect(execute).not.toHaveBeenCalled();
 });
 
