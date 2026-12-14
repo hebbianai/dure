@@ -421,6 +421,9 @@ export function ProvidersPage({ onClose }: { onClose: () => void }) {
     setWiring(null);
     setWiringFailed(false);
     setPreflights({});
+    // Opening the page re-checks which CLIs are installed too, so one installed
+    // elsewhere, or by an installer whose pane was closed first, joins the list.
+    void refreshInstalledProviders();
     const codexDir = activeAccount("codex")?.dir;
     void providerWiringStatus(codexDir)
       .then(setWiring)
@@ -662,18 +665,14 @@ export function ProvidersPage({ onClose }: { onClose: () => void }) {
           </SettingsSection>
         )}
         {/* 시안에는 없지만(프레임이 두 섹션에서 잘려 있다) 프로브를 다시 돌릴
-            길은 이 페이지에만 있다 — 카드를 걷어낸 자리에 같은 리듬의 행으로 남긴다.
-            설치 감지도 다시 해서, 밖에서 설치한 CLI가 목록에 들어온다. */}
+            길은 이 페이지에만 있다 — 카드를 걷어낸 자리에 같은 리듬의 행으로 남긴다. */}
         <div className="flex w-full items-center justify-between border-t border-border py-6 pr-2">
           <span className="text-sm font-medium text-foreground">{t("common.recheck")}</span>
           <Button
             type="button"
             variant="ghost"
             size="icon-sm"
-            onClick={() => {
-              void refreshInstalledProviders();
-              void probe();
-            }}
+            onClick={() => void probe()}
             aria-label={t("common.recheck")}
           >
             <RefreshCw className="size-3.5" />

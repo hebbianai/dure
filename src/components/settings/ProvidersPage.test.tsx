@@ -175,9 +175,10 @@ describe("ProvidersPage install", () => {
 		expect(onClose).toHaveBeenCalledOnce();
 	});
 
-	it("checks installed CLIs again on Check again, so one installed elsewhere joins the list", async () => {
+	it("checks installed CLIs again when opened and on Check again, so one installed elsewhere joins the list", async () => {
 		render(<ProvidersPage onClose={vi.fn()} />);
+		await waitFor(() => expect(mocks.refreshInstalledProviders).toHaveBeenCalledOnce());
 		fireEvent.click(screen.getByRole("button", { name: t("common.recheck") }));
-		expect(mocks.refreshInstalledProviders).toHaveBeenCalledOnce();
+		expect(mocks.refreshInstalledProviders).toHaveBeenCalledTimes(2);
 	});
 });

@@ -57,7 +57,9 @@ async function detectWindowsInstalledProviders(): Promise<Provider[]> {
 }
 
 /** PATH에 실제로 있는 에이전트 CLI를 한 번에 훑는다(로그인 셸 PATH 기준).
- *  `continue`처럼 셸 키워드와 이름이 겹치는 경우가 있어 절대경로만 설치로 친다. */
+ *  `continue`처럼 셸 키워드와 이름이 겹치는 경우가 있어 절대경로만 설치로 친다.
+ *  A login shell that failed without printing the lookup rejects: it says
+ *  nothing about what is installed, so it must not read as "none". */
 export async function detectInstalledProviders(
   platform: DesktopPlatform = detectDesktopPlatform(),
 ): Promise<Provider[]> {
@@ -66,8 +68,10 @@ export async function detectInstalledProviders(
   const script = binaries
     .map(([id, bin]) => `printf '%s\\t%s\\n' ${id} "$(command -v -- ${bin} 2>/dev/null)"`)
     .join("; ");
-  const out = await runShell(script).catch(() => null);
-  if (!out) return [];
+  const out = await runShell(script);
+  if (out.code !== 0 && out.stdout.trim() === "") {
+    throw new Error(`provider detection shell failed (${out.code}): ${out.stderr.trim()}`);
+  }
   const found = new Set(
     out.stdout
       .split("\n")
@@ -78,16 +82,18 @@ export async function detectInstalledProviders(
   return PROVIDER_IDS.filter((id) => found.has(id));
 }
 
-let latestRefresh = 0;
+let refreshesStarted = 0;
+let publishedRefresh = 0;
 
 /** Detect again and publish the result app-wide — menus, Add Agent and
- *  Settings all read it. Only the newest refresh publishes, so a slow one
- *  started before an install cannot overwrite what the install added; a failed
- *  one keeps the last published list. */
+ *  Settings all read it. The latest-started refresh that succeeds wins: a slow
+ *  one started before an install cannot overwrite what the install added, and
+ *  a failed one keeps the last published list. */
 export async function refreshInstalledProviders(): Promise<void> {
-  const refresh = ++latestRefresh;
+  const refresh = ++refreshesStarted;
   const providers = await detectInstalledProviders().catch(() => undefined);
-  if (providers && refresh === latestRefresh) {
+  if (providers && refresh > publishedRefresh) {
+    publishedRefresh = refresh;
     useStore.getState().setInstalledAgents(providers);
   }
 }

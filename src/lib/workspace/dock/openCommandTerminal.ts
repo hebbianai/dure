@@ -15,8 +15,11 @@ export interface OpenCommandTerminalOptions {
 	onExit?: (receipt: HmuxSessionExitReceipt) => void;
 }
 
-/** Follow-ups by command session. In memory only: after a reload a pane has
- * none, and the app's startup checks cover what one would have done. */
+/** Follow-ups by command session, run from the exit receipt its pane reads.
+ * In memory only, and only while a pane shows the command: after a reload, or
+ * when the pane is closed before the command ends, none runs. Callers keep
+ * their surfaces right without it (installed CLIs are re-detected at startup
+ * and whenever onboarding or Settings › Agent CLI opens). */
 const exitFollowUps = new Map<string, (receipt: HmuxSessionExitReceipt) => void>();
 
 /** A pane reports the exit receipt it already reads for `closeOnSuccess`.
