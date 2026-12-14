@@ -287,5 +287,13 @@ mod tests {
             read_attached_picture(&root, Path::new("phone-2/inner/0-image.png")),
             None
         );
+        // Nor through one that stays inside the folder.
+        fs::write(root.join("phone-1/0-image.png"), test_pictures::png(8, 8)).unwrap();
+        symlink("phone-1", root.join("phone-3")).unwrap();
+        assert!(read_attached_picture(&root, Path::new("phone-1/0-image.png")).is_some());
+        assert_eq!(
+            read_attached_picture(&root, Path::new("phone-3/0-image.png")),
+            None
+        );
     }
 }

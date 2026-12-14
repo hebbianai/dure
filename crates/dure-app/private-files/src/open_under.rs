@@ -194,6 +194,49 @@ mod tests {
         );
     }
 
+    /// Not only a link out of the folder: one that stays inside it is
+    /// refused too, where a check of the resolved path would let it pass.
+    #[test]
+    fn refuses_a_link_that_stays_inside_the_folder() {
+        let base = tempfile::tempdir().unwrap();
+        let root = base.path().join("chat-attachments");
+        fs::create_dir_all(root.join("phone-1")).unwrap();
+        fs::write(root.join("phone-1/0-image.png"), "picture").unwrap();
+        symlink("phone-1", root.join("phone-2")).unwrap();
+        symlink("0-image.png", root.join("phone-1/alias.png")).unwrap();
+        assert_eq!(read(&root, "phone-1/0-image.png").unwrap(), "picture");
+        for relative in ["phone-2/0-image.png", "phone-1/alias.png"] {
+            assert_eq!(
+                kind(read(&root, relative)),
+                io::ErrorKind::PermissionDenied,
+                "{relative}"
+            );
+        }
+    }
+
+    /// Any run: a plain file the system owns, reached without a link.
+    #[test]
+    fn refuses_a_file_the_system_owns() {
+        use std::os::unix::fs::MetadataExt;
+        // SAFETY: `geteuid` cannot fail.
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        // On macOS `/etc` itself is a link to this folder.
+        let folder = Path::new(if cfg!(target_os = "macos") {
+            "/private/etc"
+        } else {
+            "/etc"
+        });
+        let owned_by_root = fs::symlink_metadata(folder.join("passwd"))
+            .is_ok_and(|status| status.is_file() && status.uid() == 0);
+        assert!(owned_by_root, "this system keeps no root-owned passwd file");
+        assert_eq!(
+            kind(read(folder, "passwd")),
+            io::ErrorKind::PermissionDenied
+        );
+    }
+
     #[test]
     fn refuses_what_is_not_a_plain_file() {
         let root = tempfile::tempdir().unwrap();

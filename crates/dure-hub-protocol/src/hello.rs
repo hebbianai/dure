@@ -346,7 +346,9 @@ pub enum HubRequest {
         workspace_id: String,
         session_id: String,
         /// The conversation of the answer that named the picture. Another
-        /// conversation is refused `identity_changed`.
+        /// conversation is refused `identity_changed`; a message of it read
+        /// moments before may still be answered from what the computer
+        /// kept, which is that conversation's own.
         expected_conversation_id: String,
         /// The picture's `record` and `index`, as the entry named them.
         record: u64,
