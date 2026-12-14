@@ -209,8 +209,26 @@ pub(super) fn approve_each(
         Action::Restore { items } => items.len(),
         _ => 1,
     };
+    #[cfg(test)]
+    if matches!(request.action, Action::Restore { .. }) {
+        RESTORES_ASKED.with(|asked| asked.borrow_mut().push(request.in_english()));
+        if let Some(answer) = RESTORE_ANSWER.with(std::cell::Cell::take) {
+            return Err(answer);
+        }
+    }
     let Presence(()) = approve(class, request)?;
     Ok((0..count).map(|_| Presence(())).collect())
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The restores this thread asked about, by their words: what a test
+    /// finds the person was asked.
+    pub(super) static RESTORES_ASKED: std::cell::RefCell<Vec<Result<String, PresenceError>>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+    /// How the next restore's prompt is answered, where a test says.
+    pub(super) static RESTORE_ANSWER: std::cell::Cell<Option<PresenceError>> =
+        const { std::cell::Cell::new(None) };
 }
 
 /// A question shown in a native dialog, which no page can answer: what a
