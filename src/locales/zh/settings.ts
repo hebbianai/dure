@@ -37,6 +37,7 @@ export const settings: Record<string, string> = {
 	"settings.backends.next.replaced": "它的主机上现在运行着新的后端，例如在另一台计算机上更新之后。要在这里使用，请重新固定。",
 	"settings.backends.updateSteps": "如何更新",
 	"settings.backends.repinSteps": "如何重新固定",
+	"settings.backends.addAgainSteps": "如何重新添加",
 	"settings.backends.update.starting": "正在开始更新…",
 	"settings.backends.update.stage.download": "正在下载并验证 {name}…",
 	"settings.backends.update.stage.install": "正在主机上安装并启动后端…",

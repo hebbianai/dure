@@ -9,10 +9,12 @@ import { DureLoader } from "@/components/ui/dure-loader";
 import { currentLang, t } from "@/lib/i18n";
 import {
 	type BackendAction,
+	type BackendActionFailure,
 	type BackendActionRun,
 	backendActionWaits,
 	offeredBackendAction,
 	shownBackendAction,
+	shownBackendStatusKind,
 	startBackendAction,
 	useBackendActionStore,
 } from "@/lib/platform/backendActions";
@@ -23,7 +25,10 @@ import {
 	MINIMUM_BACKEND_RELEASE,
 } from "@/lib/platform/backendStatus";
 import { openExternalUrl } from "@/lib/platform/externalOpen";
-import { publicDocsSectionUrl } from "@/lib/platform/publicDocs";
+import {
+	type PublicDocsSection,
+	publicDocsSectionUrl,
+} from "@/lib/platform/publicDocs";
 import { cn } from "@/lib/utils";
 
 /** Settings → Backends: every configured SSH backend and how it stands
@@ -61,13 +66,31 @@ export function BackendsPage() {
 	);
 }
 
+/** A link to the docs section that says what to do. */
+interface StepsLink {
+	readonly label: string;
+	readonly section: PublicDocsSection;
+}
+
 interface RowLine {
 	readonly text: string;
-	/** The label of the link to the update steps, which also say how to pin
-	 * a backend's profile again. */
-	readonly link?: string;
+	readonly link?: StepsLink;
 	readonly tone?: "progress" | "done" | "waiting" | "failed";
 }
+
+/** The update steps, which also say how to pin a backend's profile again. */
+const updateSteps = (label: string): StepsLink => ({
+	label: t(label),
+	section: "update-a-backend",
+});
+
+/** Refusals whose next step is another section than the action's own. */
+const FAILURE_STEPS: Partial<Record<BackendActionFailure, () => StepsLink>> = {
+	otherBackend: () => ({
+		label: t("settings.backends.addAgainSteps"),
+		section: "add-a-remote-backend",
+	}),
+};
 
 /** Each action's control and the keys of what its run says. */
 const ACTION_UI = {
@@ -111,7 +134,7 @@ function actionLine(run: BackendActionRun | undefined): RowLine | null {
 		case "failed":
 			return {
 				text: t(`settings.backends.${run.action}.failed.${run.failure}`),
-				link: t(ui.steps),
+				link: FAILURE_STEPS[run.failure]?.() ?? updateSteps(ui.steps),
 				tone: backendActionWaits(run.failure) ? "waiting" : "failed",
 			};
 	}
@@ -122,7 +145,7 @@ function nextStep(
 	backend: BackendStatus,
 	appVersion: string | undefined,
 ): RowLine | null {
-	const update = t("settings.backends.updateSteps");
+	const update = updateSteps("settings.backends.updateSteps");
 	switch (backend.kind) {
 		case "outdated":
 			return {
@@ -144,7 +167,7 @@ function nextStep(
 		case "unreachable":
 			return {
 				text: t("settings.backends.next.unreachable"),
-				link: t("settings.backends.repinSteps"),
+				link: updateSteps("settings.backends.repinSteps"),
 			};
 		default:
 			return null;
@@ -158,28 +181,27 @@ function BackendRow({
 	backend: BackendStatus;
 	appVersion: string | undefined;
 }) {
-	const version = "version" in backend ? backend.version : null;
 	const { remote } = backend;
 	const run = shownBackendAction(
 		backend,
 		useBackendActionStore((state) => state.runs[backend.profileId]),
 	);
 	const running = run?.phase === "running";
+	const kind = shownBackendStatusKind(backend, run);
+	// A backend being checked anew has no release to show yet.
+	const version =
+		kind !== "checking" && "version" in backend ? backend.version : null;
 	const step = actionLine(run) ?? nextStep(backend, appVersion);
-	// The action under way, or the one the status offers until it is done.
-	const action = running
-		? run.action
-		: run?.phase === "done"
-			? null
-			: offeredBackendAction(backend);
+	const link = step?.link;
+	const action = offeredBackendAction(backend, run);
 	const ui = action ? ACTION_UI[action] : null;
 	// The row that warns is the call to action: the backend lacks what this
-	// app needs, or can't be used here until it is re-pinned.
-	const warns = backend.kind === "outdated" || backend.kind === "replaced";
+	// app needs, or can't be used here until it is pinned again.
+	const warns = kind === "outdated" || kind === "replaced";
 	return (
 		<div
 			data-backend-row={backend.profileId}
-			data-status={backend.kind}
+			data-status={kind}
 			data-action={run?.action}
 			data-action-phase={run?.phase}
 			className="flex flex-col gap-2"
@@ -210,7 +232,7 @@ function BackendRow({
 								)}
 							>
 								{step.text}
-								{step.link && (
+								{link && (
 									<>
 										{" "}
 										<button
@@ -218,14 +240,11 @@ function BackendRow({
 											className="text-xs text-muted-foreground underline underline-offset-4 hover:text-foreground"
 											onClick={() =>
 												void openExternalUrl(
-													publicDocsSectionUrl(
-														currentLang(),
-														"update-a-backend",
-													),
+													publicDocsSectionUrl(currentLang(), link.section),
 												)
 											}
 										>
-											{step.link}
+											{link.label}
 										</button>
 									</>
 								)}
@@ -242,7 +261,7 @@ function BackendRow({
 							warns ? "font-medium text-status-warn" : "text-muted-foreground",
 						)}
 					>
-						{t(`settings.backends.status.${backend.kind}`)}
+						{t(`settings.backends.status.${kind}`)}
 					</span>
 					{action && ui && (
 						// Legible while it runs, as a dimmed control reads as gone;

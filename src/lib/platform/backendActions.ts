@@ -1,5 +1,5 @@
 // What Settings → Backends runs for an SSH backend (#1751, #1932): Update
-// installs this app's release on a backend that runs an older one; Re-pin
+// installs this app's release on a backend that runs an older one; Pin again
 // pins this computer's profile to the backend that replaced the one it
 // pinned. The CLI does the work and owns its refusals; this keeps each
 // backend's run in this window and says what a refusal means for the person.
@@ -96,11 +96,17 @@ export function backendActionWaits(failure: BackendActionFailure): boolean {
 	return failure === "busy" || failure === "running";
 }
 
-/** How long such a refusal stays: one pass of the backends watch. The other
- * update may have ended by then, however it ended, so the row shows the
- * backend's status and its action again. Only the main window sees a pass
- * that changed nothing, so every window counts the time itself. */
-const WAITING_SHOWN_MS = BACKEND_WATCH_INTERVAL_MS;
+/** Refusals the same action can't get past: the host runs another backend,
+ * which only adding the profile again settles. */
+const DEAD_ENDS: ReadonlySet<BackendActionFailure> = new Set(["otherBackend"]);
+
+/** How long an ended run that only marks time stays: a refusal that says
+ * another update is under way, or a success the watch has not read back yet.
+ * One pass of the backends watch: by then the other update may have ended,
+ * however it ended, and the backend has been read anew, so the row shows its
+ * status and action again. Only the main window sees a pass that changed
+ * nothing, so every window counts the time itself. */
+const MARKING_TIME_MS = BACKEND_WATCH_INTERVAL_MS;
 
 export type BackendActionRun = {
 	readonly action: BackendAction;
@@ -143,11 +149,27 @@ export function shownBackendAction(
 	return run?.basis === backendStatusBasis(status) ? run : undefined;
 }
 
-/** The action a backend's row offers: Update for one on an older release,
- * which installs this app's; Re-pin for one another generation replaced. */
+/** The status a row shows: a backend an action just updated or pinned again
+ * is being checked, whatever the last read of it said, until the watch reads
+ * it anew. */
+export function shownBackendStatusKind(
+	status: BackendStatus,
+	run: BackendActionRun | undefined,
+): BackendStatus["kind"] {
+	return run?.phase === "done" ? "checking" : status.kind;
+}
+
+/** The action a backend's row offers, given the run it shows: the one under
+ * way; none once one succeeded or met a refusal it can't get past; otherwise
+ * Update for a backend on an older release, which installs this app's, and
+ * Pin again for one another generation replaced. */
 export function offeredBackendAction(
 	status: BackendStatus,
+	run?: BackendActionRun,
 ): BackendAction | null {
+	if (run?.phase === "running") return run.action;
+	if (run?.phase === "done") return null;
+	if (run?.phase === "failed" && DEAD_ENDS.has(run.failure)) return null;
 	switch (status.kind) {
 		case "behind":
 		case "outdated":
@@ -244,7 +266,10 @@ export async function startBackendAction(
 	ended = true;
 	const finished = settled(action, basis, outcome);
 	setRun(profileId, finished);
-	if (finished.phase === "failed" && backendActionWaits(finished.failure))
-		setTimeout(() => dropRun(profileId, finished), WAITING_SHOWN_MS);
+	if (
+		finished.phase === "done" ||
+		(finished.phase === "failed" && backendActionWaits(finished.failure))
+	)
+		setTimeout(() => dropRun(profileId, finished), MARKING_TIME_MS);
 	if (outcome.kind === "done") recheck();
 }

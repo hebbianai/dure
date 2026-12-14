@@ -135,7 +135,7 @@ describe("BackendsPage", () => {
 		);
 	});
 
-	it("re-pins a replaced backend from its row", async () => {
+	it("pins a replaced backend again from its row", async () => {
 		let finish: () => void = () => {};
 		vi.mocked(repinDureBackend).mockImplementation(
 			() =>
@@ -145,22 +145,75 @@ describe("BackendsPage", () => {
 		);
 		show([{ profileId: "lab", remote, kind: "replaced" }]);
 
-		fireEvent.click(screen.getByRole("button", { name: "Re-pin" }));
+		fireEvent.click(screen.getByRole("button", { name: "Pin again" }));
 
 		expect(repinDureBackend).toHaveBeenCalledWith("lab");
 		expect(row("lab")?.getAttribute("data-action")).toBe("repin");
 		expect(row("lab")?.textContent).toContain(
 			"Connecting to the backend running on its host…",
 		);
-		expect(screen.getByRole("button", { name: "Re-pinning…" })).toBeTruthy();
+		expect(screen.getByRole("button", { name: "Pinning again…" })).toBeTruthy();
 		await act(async () => finish());
 		expect(row("lab")?.textContent).toContain(
 			"Pinned again to the backend running on its host.",
 		);
-		expect(row("lab")?.querySelector("[aria-busy]")).toBeNull();
+		// Until the watch reads it anew, the backend is being checked, not
+		// still replaced.
+		expect(row("lab")?.querySelector('[role="status"]')?.textContent).toBe(
+			"Checking…",
+		);
+		expect(row("lab")?.querySelector("button")).toBeNull();
 	});
 
-	it("offers Re-pin again when the backend is replaced once more", async () => {
+	it("points a different backend to adding it again, and keeps Pin again to retry a failed connection", async () => {
+		vi.mocked(repinDureBackend)
+			.mockResolvedValueOnce({
+				kind: "refused",
+				code: "backend_profiles_repin_other_backend",
+				message: "that host now runs another backend",
+			})
+			.mockResolvedValueOnce({
+				kind: "refused",
+				code: "backend_profiles_add_ssh_failed",
+				message: "could not connect to that SSH host",
+			});
+		show([
+			{ profileId: "lab", remote, kind: "replaced" },
+			{ profileId: "vm", remote, kind: "replaced" },
+		]);
+		// Rows sort by name within a status, so lab's comes first.
+		await act(async () => {
+			fireEvent.click(
+				screen.getAllByRole("button", { name: "Pin again" })[0] as HTMLElement,
+			);
+		});
+		await act(async () => {
+			fireEvent.click(screen.getByRole("button", { name: "Pin again" }));
+		});
+
+		expect(row("lab")?.textContent).toContain(
+			"The host now runs a different backend. If you trust it, add it again.",
+		);
+		const labButtons = Array.from(
+			row("lab")?.querySelectorAll("button") ?? [],
+			(button) => button.textContent?.trim(),
+		);
+		expect(labButtons).toEqual(["How to add it again"]);
+		fireEvent.click(
+			screen.getByRole("button", { name: "How to add it again" }),
+		);
+		expect(openExternalUrl).toHaveBeenLastCalledWith(
+			"https://docs.dureai.dev/en/cli-and-automation#add-a-remote-backend",
+		);
+		expect(row("vm")?.textContent).toContain(
+			"The connection to the host failed.",
+		);
+		expect(
+			row("vm")?.querySelector('button[aria-busy="false"]')?.textContent,
+		).toBe("Pin again");
+	});
+
+	it("offers Pin again anew when the backend is replaced once more", async () => {
 		vi.mocked(repinDureBackend).mockResolvedValue({
 			kind: "done",
 			version: null,
@@ -172,7 +225,7 @@ describe("BackendsPage", () => {
 		};
 		show([replaced]);
 		await act(async () => {
-			fireEvent.click(screen.getByRole("button", { name: "Re-pin" }));
+			fireEvent.click(screen.getByRole("button", { name: "Pin again" }));
 		});
 		expect(row("lab")?.textContent).toContain("Pinned again");
 
@@ -186,7 +239,7 @@ describe("BackendsPage", () => {
 		});
 
 		expect(row("lab")?.textContent).not.toContain("Pinned again");
-		expect(screen.getByRole("button", { name: "Re-pin" })).toBeTruthy();
+		expect(screen.getByRole("button", { name: "Pin again" })).toBeTruthy();
 	});
 
 	it("says so when no SSH backend is configured", () => {

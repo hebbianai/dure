@@ -37,6 +37,7 @@ export const settings: Record<string, string> = {
 	"settings.backends.next.replaced": "Ahora se ejecuta un backend nuevo en su host, por ejemplo tras una actualización desde otra computadora. Vuelva a fijarlo para usarlo aquí.",
 	"settings.backends.updateSteps": "Cómo actualizarlo",
 	"settings.backends.repinSteps": "Cómo volver a fijarlo",
+	"settings.backends.addAgainSteps": "Cómo agregarlo de nuevo",
 	"settings.backends.update.starting": "Iniciando la actualización…",
 	"settings.backends.update.stage.download": "Descargando y verificando {name}…",
 	"settings.backends.update.stage.install": "Instalándolo en el host e iniciando su backend…",

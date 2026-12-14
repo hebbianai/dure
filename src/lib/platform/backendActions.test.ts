@@ -7,10 +7,12 @@ import type {
 import {
 	type BackendAction,
 	type BackendActionFailure,
+	type BackendActionRun,
 	backendActionFailure,
 	backendActionWaits,
 	offeredBackendAction,
 	shownBackendAction,
+	shownBackendStatusKind,
 	startBackendAction,
 	useBackendActionStore,
 } from "@/lib/platform/backendActions";
@@ -302,12 +304,59 @@ describe("which refusals are only waiting", () => {
 
 describe("which action a backend offers", () => {
 	const status = (kind: BackendStatus["kind"]) => ({ kind }) as BackendStatus;
-	it("Update on an older release, Re-pin once replaced, and nothing else", () => {
+	it("Update on an older release, Pin again once replaced, and nothing else", () => {
 		expect(offeredBackendAction(status("behind"))).toBe("update");
 		expect(offeredBackendAction(status("outdated"))).toBe("update");
 		expect(offeredBackendAction(status("replaced"))).toBe("repin");
 		for (const kind of ["current", "unreachable", "checking"] as const)
 			expect(offeredBackendAction(status(kind))).toBeNull();
+	});
+
+	it("the one under way; none once it succeeded or met a refusal it can't get past", () => {
+		const run = (fields: object) =>
+			({ action: "repin", basis: "replaced:", ...fields }) as BackendActionRun;
+		const replaced = status("replaced");
+		expect(
+			offeredBackendAction(
+				status("behind"),
+				run({ phase: "running", progress: null }),
+			),
+		).toBe("repin");
+		expect(
+			offeredBackendAction(replaced, run({ phase: "done", version: null })),
+		).toBeNull();
+		expect(
+			offeredBackendAction(
+				replaced,
+				run({ phase: "failed", failure: "otherBackend", detail: "" }),
+			),
+		).toBeNull();
+		expect(
+			offeredBackendAction(
+				replaced,
+				run({ phase: "failed", failure: "connection", detail: "" }),
+			),
+		).toBe("repin");
+	});
+});
+
+describe("the status a row shows", () => {
+	it("is being checked once an action succeeded, until the watch reads it anew", () => {
+		const replaced: BackendStatus = {
+			profileId: "vm-1",
+			remote,
+			kind: "replaced",
+		};
+		const run = (phase: "done" | "running") =>
+			({
+				action: "repin",
+				basis: "replaced:",
+				phase,
+				...(phase === "done" ? { version: null } : { progress: null }),
+			}) as BackendActionRun;
+		expect(shownBackendStatusKind(replaced, run("done"))).toBe("checking");
+		expect(shownBackendStatusKind(replaced, run("running"))).toBe("replaced");
+		expect(shownBackendStatusKind(replaced, undefined)).toBe("replaced");
 	});
 });
 
@@ -336,6 +385,25 @@ describe("ended runs", () => {
 		expect(run("vm-1")).toBeUndefined();
 		watchReads([replaced]);
 		expect(shownBackendAction(replaced, run("vm-1"))).toBeUndefined();
+	});
+
+	it("that succeeded are forgotten after one watch pass even if the backend reads the same", async () => {
+		vi.useFakeTimers();
+		try {
+			watchReads([replaced]);
+			await startBackendAction(
+				replaced,
+				"repin",
+				async () => ({ kind: "done", version: null }),
+				vi.fn(),
+			);
+			vi.advanceTimersByTime(59_999);
+			expect(run("vm-1")).toMatchObject({ phase: "done" });
+			vi.advanceTimersByTime(1);
+			expect(run("vm-1")).toBeUndefined();
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
 	it("stay while under way, or while the backend still stands as it did", async () => {

@@ -1,4 +1,4 @@
-// Settings → Backends' Update and Re-pin (#1751, #1932): the app's own
+// Settings → Backends' Update and Pin again (#1751, #1932): the app's own
 // channel CLI runs `dure backend update <ID>`, which installs this app's
 // release on the host the profile reaches, or `dure backend repin <ID>`,
 // which pins the profile to the backend now running there. Both go through

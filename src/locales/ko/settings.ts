@@ -37,6 +37,7 @@ export const settings: Record<string, string> = {
 	"settings.backends.next.replaced": "이제 그 호스트에서 새 백엔드가 실행 중입니다. 다른 컴퓨터에서 업데이트한 경우가 그렇습니다. 여기서 쓰려면 다시 고정하세요.",
 	"settings.backends.updateSteps": "업데이트 방법",
 	"settings.backends.repinSteps": "다시 고정하는 방법",
+	"settings.backends.addAgainSteps": "다시 추가하는 방법",
 	"settings.backends.update.starting": "업데이트를 시작하는 중…",
 	"settings.backends.update.stage.download": "{name} 다운로드 및 검증 중…",
 	"settings.backends.update.stage.install": "호스트에 설치하고 백엔드를 시작하는 중…",

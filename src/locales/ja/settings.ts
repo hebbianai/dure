@@ -37,6 +37,7 @@ export const settings: Record<string, string> = {
 	"settings.backends.next.replaced": "ホストでは新しいバックエンドが動いています。たとえば別のコンピューターから更新した場合です。ここで使うには固定し直してください。",
 	"settings.backends.updateSteps": "更新方法",
 	"settings.backends.repinSteps": "固定し直す方法",
+	"settings.backends.addAgainSteps": "追加し直す方法",
 	"settings.backends.update.starting": "更新を開始しています…",
 	"settings.backends.update.stage.download": "{name} をダウンロードして検証しています…",
 	"settings.backends.update.stage.install": "ホストにインストールし、バックエンドを起動しています…",

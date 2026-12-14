@@ -7,5 +7,14 @@
       "jp": "バックエンドを更新する",
       "ko": "백엔드-업데이트"
     }
+  },
+  "add-a-remote-backend": {
+    "page": "cli-and-automation",
+    "anchors": {
+      "en": "add-a-remote-backend",
+      "cn": "添加远程后端",
+      "jp": "リモートバックエンドを追加する",
+      "ko": "원격-백엔드-추가"
+    }
   }
 }
