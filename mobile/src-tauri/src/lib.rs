@@ -613,19 +613,20 @@ async fn discover_sessions(
     server_id: String,
 ) -> Result<Vec<DiscoveredSession>, CommandError> {
     let (entry, keys) = target_for(&app, &server_id)?;
-    // The person is opening this server: the next census dials it again.
-    app.state::<census::CensusMemory>().forget(&server_id);
-    tauri::async_runtime::spawn_blocking(move || {
+    let target = relay_target(&entry);
+    let sessions = tauri::async_runtime::spawn_blocking(move || {
         let key = identity_store::load(&keys, &entry.id, KeyRole::List)?;
         let config = relay::ssh_config(&relay_target(&entry), key, None, relay::gateway_command())?;
         let listing = relay::list_sessions(config)?;
-        Ok(catalog::worth_listing(listing.sessions))
+        Ok::<_, CommandError>(catalog::worth_listing(listing.sessions))
     })
     .await
     .map_err(|error| CommandError {
         code: "discover_join_failed".to_string(),
         message: error.to_string(),
-    })?
+    })??;
+    census_answered(&app, &target);
+    Ok(sessions)
 }
 
 fn discovered_resolution(
@@ -823,7 +824,9 @@ async fn take_session_census(app: AppHandle) -> Result<Vec<ServerReport>, Comman
                         detail: target.server_label.clone(),
                     };
                 };
-                memory.ask(&entry.id, || probe_server(&keys, entry, left))
+                memory.ask(&relay_target(entry).address(), left, || {
+                    probe_server(&keys, entry, left)
+                })
             },
         )
     })
@@ -832,6 +835,13 @@ async fn take_session_census(app: AppHandle) -> Result<Vec<ServerReport>, Comman
         code: "census_join_failed".to_string(),
         message: error.to_string(),
     })
+}
+
+/// A server that just answered the person is dialed again by the next census,
+/// whatever it missed before.
+fn census_answered(app: &AppHandle, target: &RelayTarget) {
+    app.state::<census::CensusMemory>()
+        .forget(&target.address());
 }
 
 /// One server's listing, classified, inside the census's `left` and its
@@ -3104,8 +3114,7 @@ async fn attach_session(
     writable: bool,
 ) -> Result<AttachedSession, CommandError> {
     let (entry, keys) = target_for(&app, &server_id)?;
-    // The person is opening this server: the next census dials it again.
-    app.state::<census::CensusMemory>().forget(&server_id);
+    let target = relay_target(&entry);
     let request = state.begin_attach();
 
     let access = if writable {
@@ -3125,6 +3134,7 @@ async fn attach_session(
         code: "attach_join_failed".to_string(),
         message: error.to_string(),
     })??;
+    census_answered(&app, &target);
 
     terminal_attach::activate_terminal_surface(&state, request, session_id, access, attachment)
 }

@@ -9,7 +9,8 @@
 /// Every up, non-loopback interface with its address, sorted. Link-local IPv6
 /// addresses are left out: they say nothing about what the device can route
 /// to, and some interfaces renumber them on their own. Empty when the OS
-/// cannot list them, which then never reads as a move.
+/// cannot list them; that reads as one more move, which only means dialing
+/// again.
 #[cfg(unix)]
 pub fn current() -> Vec<String> {
     use nix::ifaddrs::getifaddrs;

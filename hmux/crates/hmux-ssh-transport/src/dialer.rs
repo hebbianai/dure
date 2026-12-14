@@ -203,6 +203,9 @@ struct SlotState {
     /// Counts handshakes attempted here, so a caller that queued behind one
     /// can tell that the failure it finds is the one it waited for.
     attempts: u64,
+    /// The last handshake the box itself failed. One that only ran out of its
+    /// caller's time is not kept: a caller with more time has not heard from
+    /// the box yet, and tries for itself.
     last_failure: Option<(u64, String)>,
 }
 
@@ -261,7 +264,8 @@ impl ConnectionSlot {
                 Ok(Connected::Fresh(connection))
             }
             Err(error) => {
-                state.last_failure = Some((attempt, error.to_string()));
+                state.last_failure = (!matches!(error, SshTransportError::Timeout { .. }))
+                    .then(|| (attempt, error.to_string()));
                 Err(error)
             }
         }
