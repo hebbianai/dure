@@ -351,31 +351,84 @@ async function sendLocalCommandInput(
 	return receipt;
 }
 
-/** Provider-neutral one-shot command input for local Hmux Agents. Callers pass
- * semantic text and submit separately; the shared Hmux client owns ordering,
- * the provider-read boundary, and both final receipts. */
+/**
+ * Writes command input to the Host that runs a target: this computer's, or
+ * one over SSH. A remote write resolves its route first and then reads the
+ * target again, so a binding that moved meanwhile is refused instead of
+ * written. `resolve` returns the current target or throws when it no longer
+ * is the caller's.
+ */
+async function sendCommandInput<Target extends HmuxAgentTarget>(
+	resolve: () => Target,
+	input: { text: string; submit: boolean; draftGuardWaitMs?: number },
+): Promise<{ target: Target; receipt: HmuxCommandInputReceipt }> {
+	const target = resolve();
+	if (!isRemoteHmuxPaneBinding(target.binding)) {
+		const receipt = await sendLocalCommandInput(
+			target,
+			input.text,
+			input.submit,
+			input.draftGuardWaitMs,
+		);
+		return { target, receipt };
+	}
+	const resolution = await resolveRemoteHmuxStandaloneController(
+		useStore.getState().sshHosts,
+		target.binding,
+	);
+	const current = resolve();
+	if (!isRemoteHmuxPaneBinding(current.binding)) {
+		throw new PaneCommandError(
+			"pane_changed",
+			"Hmux pane changed while resolving its remote fence",
+		);
+	}
+	requireRemoteHmuxAttachGeneration(
+		resolution.session,
+		current.binding.runtime === "hmux_managed_v1"
+			? current.binding.stopFence
+			: undefined,
+	);
+	const receipt = await remoteHmuxCommandInput({
+		target: resolution.target,
+		session: resolution.session,
+		text: input.text,
+		submit: input.submit,
+		...(input.draftGuardWaitMs === undefined
+			? {}
+			: { draftGuardWaitMs: input.draftGuardWaitMs }),
+	}).catch(rethrowCommandInputFailure);
+	return { target: current, receipt };
+}
+
+/** Provider-neutral one-shot command input for Hmux Agents, local or on an SSH
+ * Host. Callers pass semantic text and submit separately; the shared Hmux
+ * client owns ordering, the provider-read boundary, and both final receipts. */
 export async function sendHmuxAgentCommandInput(
 	agent: Agent,
 	text: string,
 	submit: boolean,
 ): Promise<HmuxCommandInputReceipt> {
-	const current = resolveHmuxAgentTarget(agent.id);
 	const observed = agent.runtimeBinding;
-	if (
-		(observed?.runtime !== "hmux_managed_v1" &&
-			observed?.runtime !== "hmux_standalone_v1") ||
-		observed.source !== "local" ||
-		observed.hostId !== current.binding.hostId ||
-		observed.sessionId !== current.binding.sessionId ||
-		observed.workspaceId !== current.binding.workspaceId ||
-		current.agent.sessionId !== agent.sessionId
-	) {
-		throw new PaneCommandError(
-			"pane_changed",
-			"Hmux Agent binding changed before command input dispatch",
-		);
-	}
-	return sendLocalCommandInput(current, text, submit);
+	const resolve = () => {
+		const current = resolveHmuxAgentTarget(agent.id);
+		if (
+			(observed?.runtime !== "hmux_managed_v1" &&
+				observed?.runtime !== "hmux_standalone_v1") ||
+			observed.source !== current.binding.source ||
+			observed.hostId !== current.binding.hostId ||
+			observed.sessionId !== current.binding.sessionId ||
+			observed.workspaceId !== current.binding.workspaceId ||
+			current.agent.sessionId !== agent.sessionId
+		) {
+			throw new PaneCommandError(
+				"pane_changed",
+				"Hmux Agent binding changed before command input dispatch",
+			);
+		}
+		return current;
+	};
+	return (await sendCommandInput(resolve, { text, submit })).receipt;
 }
 
 /** Delivers the first managed-agent turn as one Host-admitted compound write.
@@ -516,43 +569,14 @@ export async function executeManagedAgentInput(
 export async function executeExactHmuxInput(
 	prepared: PreparedExactHmuxInput,
 ): Promise<ExactHmuxInputResult> {
-	let current = revalidateHmuxExactInputTarget(prepared.target);
-	let receipt: HmuxCommandInputReceipt;
-	if (isRemoteHmuxPaneBinding(current.binding)) {
-		const resolution = await resolveRemoteHmuxStandaloneController(
-			useStore.getState().sshHosts,
-			current.binding,
-		);
-		current = revalidateHmuxExactInputTarget(prepared.target);
-		if (!isRemoteHmuxPaneBinding(current.binding)) {
-			throw new PaneCommandError(
-				"pane_changed",
-				"exact Hmux pane changed while resolving its remote fence",
-			);
-		}
-		requireRemoteHmuxAttachGeneration(
-			resolution.session,
-			current.binding.runtime === "hmux_managed_v1"
-				? current.binding.stopFence
-				: undefined,
-		);
-		receipt = await remoteHmuxCommandInput({
-			target: resolution.target,
-			session: resolution.session,
+	const { target: current, receipt } = await sendCommandInput(
+		() => revalidateHmuxExactInputTarget(prepared.target),
+		{
 			text: prepared.text,
 			submit: prepared.enter,
-			...(prepared.draftGuardWaitMs === undefined
-				? {}
-				: { draftGuardWaitMs: prepared.draftGuardWaitMs }),
-		}).catch(rethrowCommandInputFailure);
-	} else {
-		receipt = await sendLocalCommandInput(
-			current,
-			prepared.text,
-			prepared.enter,
-			prepared.draftGuardWaitMs,
-		);
-	}
+			draftGuardWaitMs: prepared.draftGuardWaitMs,
+		},
+	);
 	if (prepared.enter)
 		useAgentAttention.getState().armCompletion(current.agent.sessionId);
 	return {

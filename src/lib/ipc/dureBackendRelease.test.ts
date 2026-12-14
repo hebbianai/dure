@@ -90,6 +90,18 @@ describe("observeDureBackendRelease", () => {
 		}
 	});
 
+	it("reads a backend another generation replaced as replaced", async () => {
+		const invoke = vi.fn(async () => {
+			throw {
+				code: "backend_transport_generation_mismatch",
+				message: "the backend this profile pins was replaced on its host",
+			};
+		});
+		await expect(observeDureBackendRelease(authority, invoke)).resolves.toEqual(
+			{ state: "replaced" },
+		);
+	});
+
 	it("does not call a backend unreachable when it answered oddly or this computer refused", async () => {
 		const otherCapability = vi.fn(async () => {
 			throw {
