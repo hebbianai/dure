@@ -753,6 +753,47 @@ describe("changed script test selection", () => {
     );
   });
 
+  test("runs the tests with the person's pinned Rust and keeps what is already set", () => {
+    const home = mkdtempSync(join(tmpdir(), "dure-script-rust-home-"));
+    const bin = join(home, "bin");
+    mkdirSync(join(home, ".cargo"));
+    mkdirSync(bin);
+    writeFileSync(
+      join(bin, "rustup"),
+      `#!/bin/sh\ncase "$*" in\n"show home") echo "${home}/.rustup" ;;\n"show active-toolchain") echo "1.97.1-fixture (overridden)" ;;\n*) exit 1 ;;\nesac\n`,
+      { mode: 0o755 },
+    );
+    const run = vi.fn(() => ({ status: 0 }));
+    try {
+      expect(
+        runSelectedScriptTests({
+          base,
+          environment: { HOME: home, PATH: `${bin}:${process.env.PATH}`, RUSTUP_TOOLCHAIN: "kept" },
+          run,
+          selectionOptions: {
+            git: gitFixture(Buffer.from("scripts/example.test.mjs\0")),
+            pathExists: () => true,
+            readSource: () => "",
+            scriptPaths: ["scripts/example.test.mjs"],
+          },
+        }),
+      ).toBe(0);
+      expect(run).toHaveBeenCalledOnce();
+      expect(run.mock.calls[0][2]).toEqual({
+        stdio: "inherit",
+        env: {
+          HOME: home,
+          PATH: `${bin}:${process.env.PATH}`,
+          RUSTUP_HOME: `${home}/.rustup`,
+          CARGO_HOME: join(home, ".cargo"),
+          RUSTUP_TOOLCHAIN: "kept",
+        },
+      });
+    } finally {
+      rmSync(home, { force: true, recursive: true });
+    }
+  });
+
   test("skips execution when the exact diff only deleted tests", () => {
     const run = vi.fn();
     expect(

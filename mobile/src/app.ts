@@ -2285,7 +2285,7 @@ export function startApp(root: HTMLElement): () => void {
         },
       }));
       // The row's account line comes from the catalog; ask for it again.
-      if (answer.outcome !== "refused") void readHubs();
+      if (answer.outcome !== "refused") void readHubs({ fresh: true });
     } catch (error) {
       updateAccountSheet(sessionId, (current) => ({
         ...current,
@@ -2311,10 +2311,10 @@ export function startApp(root: HTMLElement): () => void {
       refusal = describeError(error);
     }
     try {
-      await readHubs();
+      await readHubs({ fresh: true });
       // The computer answers just before it republishes its catalog; when
       // this read came first, the next one carries the change.
-      if (applied && !agentSettingShown(Object.values(state.hubSessions), action)) await readHubs();
+      if (applied && !agentSettingShown(Object.values(state.hubSessions), action)) await readHubs({ fresh: true });
     } finally {
       // A read clears the banner, its own place for a failure, so the
       // refusal is shown once the reads are done.
@@ -2563,7 +2563,7 @@ export function startApp(root: HTMLElement): () => void {
    */
   async function openStartedAgent(hubId: string, sessionId: string): Promise<void> {
     setState({ screen: { kind: "home" } });
-    await readHubs();
+    await readHubs({ fresh: true });
     const hub = state.hubSessions[hubId];
     const session = hub?.sessions.find((candidate) => candidate.session_id === sessionId);
     if (!hub || !session) {
@@ -4234,7 +4234,7 @@ export function startApp(root: HTMLElement): () => void {
       },
       send: ipc.hubAgentApprovalAnswer,
     });
-    if (landed && !disposed) void readHubs();
+    if (landed && !disposed) void readHubs({ fresh: true });
   }
 
   /** Whose chat a session screen shows, or none for a terminal-only session. */
