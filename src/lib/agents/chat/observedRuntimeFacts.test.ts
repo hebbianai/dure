@@ -87,6 +87,28 @@ describe("observedConversationActivity", () => {
 			providerMessageId: "response", updatedAtMs: 200 }];
 		expect(observedConversationActivity(snapshot)).toEqual({ text: "Review this", at: 200 });
 	});
+
+	it("keeps the prompt before a /compact, which its summary stands for", () => {
+		const row = (
+			sequence: number,
+			clientMessageId: string,
+			body: AgentTimelinePageV1["rows"][number]["item"]["body"],
+		): AgentTimelinePageV1["rows"][number] => ({
+			cursor: { epoch: "timeline-1", sequence },
+			item: { itemId: `item-${sequence}`, turnId: null, clientMessageId,
+				providerMessageId: null, createdAtMs: sequence * 100, body },
+		});
+		const snapshot = page([
+			row(1, "prompt-1", { type: "message", role: "user", markdown: "Open the pull request." }),
+			row(2, "prompt-2", { type: "message", role: "user", markdown: "/compact keep it" }),
+			row(3, "prompt-2", { type: "conversation_summary", markdown: "Summary",
+				trigger: "manual", command: "/compact keep it" }),
+		]);
+		expect(observedConversationActivity(snapshot)).toEqual({
+			text: "Open the pull request.",
+			at: 300,
+		});
+	});
 });
 
 function page(rows: AgentTimelinePageV1["rows"]): AgentTimelinePageV1 {

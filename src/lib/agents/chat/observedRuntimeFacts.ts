@@ -2,6 +2,7 @@ import type { AgentTimelinePageV1 } from "@/lib/agents/chat/agentConversationCon
 import type { ObservedProviderModelV1 } from "@/lib/agents/providerModels";
 import { parseProviderModels } from "@/lib/agents/providerModels";
 import { sessionExitReason } from "../../../../cli/lib/contracts/agent-session-exit.mjs";
+import { summarizedPrompt } from "../../../../cli/lib/contracts/conversation-summary.mjs";
 
 export interface ObservedSessionInit {
 	readonly model: string | null;
@@ -11,13 +12,16 @@ export interface ObservedSessionInit {
 const EMPTY: ObservedSessionInit = { model: null, permissionMode: null };
 
 /** Shared sidebar activity from durable rows and the current live projection.
- * Loading an older page cannot make the latest observed activity go backwards. */
+ * Loading an older page cannot make the latest observed activity go backwards.
+ * The text is the last prompt that asked for work: a `/compact`, which a
+ * summary stands for, is none. */
 export function observedConversationActivity(page: AgentTimelinePageV1): {
 	text: string;
 	at: number | undefined;
 } {
 	let text = "";
 	let at: number | undefined;
+	const summarized = summarizedPrompt(page.rows);
 	for (const row of page.rows) {
 		const body = row.item.body;
 		if (
@@ -25,7 +29,11 @@ export function observedConversationActivity(page: AgentTimelinePageV1): {
 			(body.type === "lifecycle" && !body.state.startsWith("turn_"))
 		) continue;
 		at = Math.max(at ?? 0, row.item.createdAtMs);
-		if (row.item.body.type === "message" && row.item.body.role === "user") {
+		if (
+			row.item.body.type === "message" &&
+			row.item.body.role === "user" &&
+			!summarized(row.item)
+		) {
 			text = row.item.body.markdown;
 		}
 	}

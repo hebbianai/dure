@@ -219,20 +219,43 @@ export async function sessionAgentIds({ sessionId, backend, requestBackend }) {
   return response.result.agents.map((owner) => owner.agentId);
 }
 
-/** The project the Agent this process runs for is in now (callerClaim; a
- * Session names the one Agent the backend binds to it), or null when there
- * is none or the backend cannot say. */
-async function callerProjectId({ environment, backend, requestBackend }) {
+/** The Agent this process runs for (callerClaim): the one a Chat agent's
+ * tool shell names, or the one Agent the backend binds to the Session it runs
+ * in. Null when there is none; a backend that cannot say throws. */
+async function callerAgentId({ environment, backend, requestBackend }) {
   const claim = callerClaim(environment);
   if (!claim) return null;
+  if (claim.agentId) return claim.agentId;
+  const owners = await sessionAgentIds({ sessionId: claim.session.sessionId, backend, requestBackend }) ?? [];
+  return owners.length === 1 ? owners[0] : null;
+}
+
+/** The project the Agent this process runs for is in now, or null when there
+ * is none or the backend cannot say. */
+async function callerProjectId(scope) {
   try {
-    const owners = claim.agentId ? [claim.agentId]
-      : await sessionAgentIds({ sessionId: claim.session.sessionId, backend, requestBackend }) ?? [];
-    if (owners.length !== 1) return null;
-    const { observation } = await inspectAgentRuntime({ backend, requestBackend }, owners[0]);
+    const agentId = await callerAgentId(scope);
+    if (!agentId) return null;
+    const { observation } = await inspectAgentRuntime(scope, agentId);
     const projectId = observation?.projectionContext?.project?.projectId;
     return isDureDomainIdV1(projectId) ? projectId : null;
   } catch {
+    return null;
+  }
+}
+
+/** The name of the Run that started the Agent this process runs for, as its
+ * backend records it, or null when there is none or the backend cannot say
+ * (an error with a code). Like the dure send header that shows it, it is not
+ * an authenticated identity. */
+export async function callerRunName(scope) {
+  try {
+    const agentId = await callerAgentId(scope);
+    if (!agentId) return null;
+    const listed = await listRunRecords({ ...scope, selector: agentId });
+    return listed.page?.runs.find((entry) => entry.agentId === agentId)?.name ?? null;
+  } catch (error) {
+    if (typeof error?.code !== "string") throw error;
     return null;
   }
 }

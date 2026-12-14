@@ -18,7 +18,7 @@ vi.mock("@tauri-apps/api/core", async (original) => ({
 vi.mock("@tauri-apps/api/event", () => ({ emit: mocks.emit }));
 vi.mock("@/lib/workspace/dock", () => ({ resolvePaneById: mocks.resolvePane }));
 vi.mock("@/lib/agents/agentAttentionNotifier", () => ({
-	notifyAgentEvent: vi.fn(),
+	notifyAgentExited: vi.fn(),
 }));
 vi.mock("@/lib/cli/cliRequestBroker", () => ({
 	claimCliRequest: vi.fn(async () => true),

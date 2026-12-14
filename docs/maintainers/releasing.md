@@ -148,6 +148,23 @@ an Admin:
    ```sh
    base64 -i ~/Downloads/Dure_Developer_ID.provisionprofile | gh secret set APPLE_PROVISIONING_PROFILE --env macos-release --repo hebbianai/dure
    ```
+4. **Check.** Before a release uses a new profile, and before
+   `DURE_RELEASE_ENTITLEMENTS` goes back on, run the release's check alone on
+   hosted Macs:
+
+   ```sh
+   gh workflow run macos-provisioning-check.yml --repo hebbianai/dure --ref main
+   ```
+
+   Approve its `macos-release` deployment once it asks, which is after its turn
+   for hosted Macs. [Its two jobs](../../.github/workflows/macos-provisioning-check.yml),
+   on macOS 15 and 26, run `scripts/check-macos-provisioning.mjs` as if the
+   variable were on, with the identity in a keychain each job makes and
+   removes. Both must pass, and they fail when the secret isn't set. When a
+   part of the profile can't be read, the check stops at the first such part
+   and names it, quoting what plutil or security said. Otherwise its refusal
+   lists every problem it finds. A release on the self-hosted runner still
+   runs the same check on that host before it builds.
 
 Make a new profile and replace the secret when the build says the profile has
 less than a year left, or when the Developer ID certificate is replaced: a
@@ -180,10 +197,10 @@ A release with the profile does this in its `build` job:
 **Going back.** To release without the entitlement again, for example after a
 launch problem shows up once published, set the repository variable
 `DURE_RELEASE_ENTITLEMENTS` to `off` (Settings → Secrets and variables →
-Actions → Variables) and dispatch a release. Delete the variable, or set it to
-`on`, to use the profile again. Any other value stops the build. An installed
-app that still starts updates to the unentitled build as usual. An app that
-can't start has to be replaced from the DMG by hand.
+Actions → Variables) and dispatch a release. Run the check above, then delete
+the variable, or set it to `on`, to use the profile again. Any other value
+stops the build. An installed app that still starts updates to the unentitled
+build as usual. An app that can't start has to be replaced from the DMG by hand.
 
 ## Reconcile versions after each release
 
@@ -397,9 +414,10 @@ such as a timeout, reset or HTTP 5xx. A retry starts from an empty destination,
 and any other error, or a third transport failure, still stops the command.
 Each command prints its `Release evidence:` directory. After every comparison
 passes it writes `receipt.json`, which records each asset's size and SHA-256,
-and then deletes the downloaded copies (`original/`, `downloaded/` and
-`anonymous/`, about 1 GB). The selection record and receipt stay. A command that
-fails keeps every downloaded copy for reconciliation.
+and then deletes its copies of the release files (`original/`,
+`original-linux/`, `assembled/`, `downloaded/` and `anonymous/`). The selection
+record and receipt stay. A command that fails keeps every downloaded copy for
+reconciliation.
 
 The [release launch check](../../.github/workflows/release-launch-check.yml)
 starts the final app on macOS 15 and 26, the versions hosted runners offer for
@@ -437,13 +455,29 @@ After that explicit operator acceptance, with a GitHub CLI identity authorized
 to publish `hebbianai/dure` and update the compatibility feed:
 
 ```sh
-node scripts/release-public.mjs publish v0.2.29
+node scripts/release-public.mjs publish v0.2.29 "$EVIDENCE/receipt.json"
 ```
 
-The command publishes a prerelease/nonlatest release, downloads all four files
-anonymously, rechecks hashes/signature, then conditionally updates the existing
-`hebbianai/hebbian-releases:main/beta/latest.json`. Its URL stays unchanged for
-installed clients; the new manifest points to the immutable archive in `dure`.
+`$EVIDENCE` is the `Release evidence:` directory that `verify` printed. With
+that receipt, `publish` makes every other check again but doesn't download the
+run artifacts or the draft a second time.
+- It reads only a `receipt.json` that `verify` could have written: a regular
+  file of this user with mode 0600, in a `dure-public-release-*` folder with
+  mode 0700 directly in the temporary folder. Anything else stops it at once.
+- The receipt must name the same tag, build run, draft and tooling commit, and
+  `verify` and `publish` must both run from a clean checkout. The draft must
+  still hold exactly the receipt's assets, by name, size and SHA-256 digest.
+  When anything differs, `publish` says what and downloads and compares both,
+  as it does without a receipt.
+- Right before it makes the draft public, `publish` reads the draft again and
+  stops unless it is the same draft holding exactly the checked assets.
+- The publish receipt keeps the verify receipt, its path and its SHA-256.
+
+The command publishes a prerelease/nonlatest release, downloads every file
+anonymously, rechecks hashes/signatures, then conditionally updates the existing
+`hebbianai/hebbian-releases:main/beta/latest.json` from those anonymous copies.
+Its URL stays unchanged for installed clients; the new manifest points to the
+immutable archive in `dure`.
 `raw.githubusercontent.com` caches that URL for up to five minutes, so the
 anonymous readback checks it every 20 seconds for up to six minutes before
 failing with `beta_metadata_anonymous_readback_mismatch`.
@@ -521,8 +555,12 @@ macOS.
 run itself: when `linux-sign` succeeded they also download
 `release-linux-assets-vX.Y.Z`, rebuild the same `latest.json` from both
 artifacts and require all twelve files; otherwise they require exactly the four
-macOS files. Publication then writes that `latest.json` to the beta feed, which
-installed macOS clients read unchanged.
+macOS files. A `publish` that reuses a verify receipt downloads neither
+artifact and uses the detection only to require the receipt's file names.
+Publication writes the beta feed from the `latest.json` it downloads
+anonymously once the release is public, after every anonymous file matched the
+verified digests and signatures. Installed macOS clients read that feed
+unchanged.
 
 Before publishing a Linux release, accept the unchanged packages natively in a
 disposable home on each architecture: install the `.deb` and start the
@@ -594,7 +632,8 @@ the cask in that case.
 
 The workflow keeps the `release-selection` and `release-assets-vX.Y.Z`
 artifacts for 90 days. `verify`, `publish`, `metadata-only` and `recover-draft`
-all download them, so finish or recover a release within that window.
+all download them (a `publish` that reuses a verify receipt downloads only
+`release-selection`), so finish or recover a release within that window.
 
 Draft staging uploads only absent names. Existing names must already match the
 original size/digest; a partial upload or mismatch stops the operation. A lost

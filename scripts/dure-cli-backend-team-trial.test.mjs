@@ -45,8 +45,6 @@ describe("dure backend team-trial", () => {
     });
     expect(out).toContain("internal trial");
     expect(out).toContain("Nothing is on until it's turned on in Settings → Workspaces");
-    // Slice 2 brings the switch, and takes this line away.
-    expect(out).toContain("this version doesn't show that switch yet");
     // Ruled on #1682: nothing of a trial moves along.
     expect(out).toContain("won't move to the version that keeps its keys in the protected keychain");
     expect(out).toContain("Don't keep anything in them that has to last.");
@@ -64,6 +62,7 @@ describe("dure backend team-trial", () => {
     expect(requestBackend.mock.calls[0][1].body).toEqual({ schemaVersion: 1, offer: false });
     expect(out).toContain("offline");
     expect(out).toContain("stay");
+    expect(out).toContain("An open Dure app stops reaching their workspaces within a minute.");
   });
 
   it("asks how it stands without changing it", async () => {

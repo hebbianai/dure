@@ -178,6 +178,11 @@ pub struct AgentRuntimeStateDescriptor {
     /// beside `approval_required`; a new request has a new `attention_id`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval_request: Option<Box<hmux_session_protocol::AgentApprovalRequest>>,
+    /// What the pending question asks, when its provider reported it, while
+    /// the program shows it. Only beside `input_required`; a new question has
+    /// a new `attention_id`. Older Hosts never report it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub question_request: Option<Box<hmux_session_protocol::AgentQuestionRequest>>,
     /// How many agent prompts, such as inbox messages, the person's unsent
     /// input holds back, and since when. Present only while it holds any;
     /// older Hosts never report it.
@@ -722,6 +727,7 @@ pub fn project_agent_runtime_state(
         background_work: projection.background_work,
         scheduled_only: projection.scheduled_only,
         approval_request: projection.approval_request,
+        question_request: projection.question_request,
         held_prompts: projection.held_prompts,
         turn_failure: projection.turn_failure,
         startup_gate: projection.startup_gate,
@@ -1290,6 +1296,7 @@ mod tests {
         let mut initial = snapshot(fixture.fence.clone(), 9, None);
         initial.agent_runtime_state = Some(AgentRuntimeStateProjection {
             approval_request: None,
+            question_request: None,
             progress: None,
             terminal_epoch: fixture.fence.terminal_epoch.clone(),
             revision: 3,
@@ -1349,6 +1356,7 @@ mod tests {
         let mut initial = snapshot(fixture.fence.clone(), 9, None);
         initial.agent_runtime_state = Some(AgentRuntimeStateProjection {
             approval_request: None,
+            question_request: None,
             progress: None,
             terminal_epoch: fixture.fence.terminal_epoch.clone(),
             revision: 3,

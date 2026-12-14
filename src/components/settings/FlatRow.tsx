@@ -3,17 +3,27 @@
  *  설정 창의 모든 페이지가 쓰는 기본 행 — SettingsDialog에서 추출(god-file 다이어트). */
 export function FlatRow({
   title,
+  badge,
   desc,
   children,
 }: {
   title: string;
+  /** 제목 옆의 작은 표시 (예: Beta). */
+  badge?: React.ReactNode;
   desc?: string;
   children?: React.ReactNode;
 }) {
   return (
     <div className="flex w-full items-center gap-2">
       <div className="flex min-w-0 flex-1 flex-col gap-1.5">
-        <span className="text-sm leading-none font-medium text-foreground">{title}</span>
+        {badge ? (
+          <span className="flex items-center gap-1.5">
+            <span className="text-sm leading-none font-medium text-foreground">{title}</span>
+            {badge}
+          </span>
+        ) : (
+          <span className="text-sm leading-none font-medium text-foreground">{title}</span>
+        )}
         {desc && <span className="text-xs text-muted-foreground">{desc}</span>}
       </div>
       {children && <div className="shrink-0">{children}</div>}

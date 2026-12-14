@@ -1,0 +1,32 @@
+// The team client while team chat is off on this computer: it lists the
+// workspaces this device keeps, from its own records, so that Settings can
+// show them and what may still be done with them. It asks no host.
+import type { TeamClient } from "@/lib/team/client/teamClient";
+import type { TeamRefused } from "@/lib/team/client/contract";
+
+const OFF: TeamRefused = { refused: { reason: "hosting.off" } };
+const off = async () => OFF;
+
+const pausedClients = new WeakSet<object>();
+
+/** Whether this is the client of team chat turned off. */
+export function isPausedTeamClient(client: object): boolean {
+	return pausedClients.has(client);
+}
+
+export function createPausedTeamClient(client: Pick<TeamClient, "workspaces">): TeamClient {
+	const paused: TeamClient = {
+		workspaces: client.workspaces,
+		query: off,
+		command: off,
+		watch: () => () => {},
+		resetMemory: off,
+		hello: off,
+		unsent: off,
+		tryAgain: off,
+		tryAllAgain: off,
+		takeDown: off,
+	};
+	pausedClients.add(paused);
+	return paused;
+}

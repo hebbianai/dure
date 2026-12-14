@@ -70,49 +70,19 @@ fn ensure_control_dir(path: &Path, channel: &str) -> io::Result<()> {
     if channel == STABLE_CHANNEL {
         // Stable writes directly below the canonical app root. The resolver
         // never redirects this write to the legacy migration input.
-        ensure_stable_control_dir(path)?;
+        crate::app_home::ensure_app_root(path)?;
         ensure_isolated_control_dir(&path.join("channels"))?;
     } else {
         let channels_root = path
             .parent()
             .ok_or_else(|| io::Error::other("isolated app channel has no channels directory"))?;
+        // Every channel shares the app root, so each keeps it private first.
+        let app_root = channels_root
+            .parent()
+            .ok_or_else(|| io::Error::other("isolated app channel has no app root"))?;
+        crate::app_home::ensure_app_root(app_root)?;
         ensure_isolated_control_dir(channels_root)?;
         ensure_isolated_control_dir(path)?;
-    }
-    Ok(())
-}
-
-fn ensure_stable_control_dir(path: &Path) -> io::Result<()> {
-    let mut builder = std::fs::DirBuilder::new();
-    builder.recursive(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
-    builder.create(path)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
-
-        // Preserve existing stable symlink routing without changing its target's
-        // permissions. The backend retains its own symlink admission boundary.
-        if std::fs::symlink_metadata(path)?.file_type().is_symlink() {
-            return Ok(());
-        }
-        // Tighten only the opened, current-user-owned directory, never its files
-        // or a symlink substituted after observation.
-        let directory = std::fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
-            .open(path)?;
-        if directory.metadata()?.uid() != unsafe { libc::geteuid() } {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "stable app root is not owned by the current user",
-            ));
-        }
-        directory.set_permissions(std::fs::Permissions::from_mode(0o700))?;
     }
     Ok(())
 }
@@ -260,6 +230,22 @@ mod tests {
         );
         std::fs::remove_dir_all(root).unwrap();
         std::fs::remove_dir_all(stable_root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_development_channel_keeps_the_shared_app_root_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = std::env::temp_dir().join(format!(
+            "dure-channel-shared-root-{}", std::process::id()
+        ));
+        std::fs::create_dir(&root).unwrap();
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let channel = root.join("channels").join("dev-shared-root-a1b2c3d4");
+        ensure_control_dir(&channel, "dev-shared-root-a1b2c3d4").unwrap();
+        assert_eq!(std::fs::metadata(&root).unwrap().permissions().mode() & 0o777, 0o700);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[cfg(unix)]

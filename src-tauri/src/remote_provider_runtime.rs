@@ -162,7 +162,7 @@ fn claude_publication_plan(
         0o700,
         true,
     )?;
-    let mut document = managed_hook_rendering::claude_settings(hook.exact_path.as_str());
+    let mut document = dure_app::claude_managed_hook_settings_v1(hook.exact_path.as_str());
     let serde_json::Value::Object(managed) = &mut document else {
         return Err(
             "remote_provider_integration_invalid: managed settings are not an object".into(),
@@ -287,7 +287,7 @@ fn ensure_codex(
     let spec = serde_json::to_string(&serde_json::json!({
         "command": query_command, "cwd": cwd.as_str(), "root": root.as_str(),
         "set": environment.values(), "remove": environment.removals(),
-        "wrapper_template": managed_hook_rendering::CODEX_USER_NOTIFY_WRAPPER_TEMPLATE,
+        "wrapper_template": dure_app::CODEX_USER_NOTIFY_WRAPPER_TEMPLATE_V1,
         "publish_script": EXACT_FILE_PUBLICATION_SCRIPT,
     }))
     .map_err(|_| "request_invalid")?;

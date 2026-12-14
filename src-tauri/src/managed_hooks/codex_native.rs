@@ -1,5 +1,4 @@
 use super::{published_codex_notify, validate_published_file, write_owner_only_file};
-use crate::shell_words;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone)]
@@ -27,10 +26,11 @@ pub(crate) fn publish_codex_runtime(
     let environment = crate::accounts::provider_default_state_environment("codex")
         .map_err(std::io::Error::other)?;
     let root = super::effective_codex_config_root(&environment).map_err(std::io::Error::other)?;
-    let chain = super::codex_notify_chain(&root).map_err(std::io::Error::other)?;
+    let chain = dure_app::codex_notify_chain_v1(&root).map_err(std::io::Error::other)?;
     let notify = super::publish_codex_user_notify_wrapper(control_dir, &chain)
         .map_err(std::io::Error::other)?;
-    let contents = launcher_script(&companion, runtime, notify.as_deref())?;
+    let contents = dure_app::codex_native_launcher_v1(&companion, runtime, notify.as_deref())
+        .map_err(std::io::Error::other)?;
     write_owner_only_file(control_dir, &path, &contents, 0o700)?;
     let mut published = published_codex_notify()
         .lock()
@@ -40,29 +40,6 @@ pub(crate) fn publish_codex_runtime(
         .ok_or_else(|| std::io::Error::other("managed Codex notify was not published"))?;
     published.launcher = Some(PublishedLauncher { path, contents });
     Ok(())
-}
-
-fn launcher_script(
-    companion: &Path,
-    runtime: &Path,
-    notify: Option<&Path>,
-) -> std::io::Result<Vec<u8>> {
-    let path = |path: &Path| {
-        path.to_str()
-            .filter(|_| path.is_absolute())
-            .map(shell_words::quote)
-            .ok_or_else(|| {
-                std::io::Error::other("native provider executable must be an absolute UTF-8 path")
-            })
-    };
-    let notification = serde_json::to_string(
-        &notify
-            .into_iter()
-            .map(|path| path.to_string_lossy())
-            .collect::<Vec<_>>(),
-    )?;
-    Ok(format!("#!/bin/sh\nprovider_executable=$1\nshift\nexec {} codex-native-driver --runtime {} -- \"$provider_executable\" -c {} \"$@\"\n",
-        path(companion)?, path(runtime)?, shell_words::quote(&format!("notify={notification}"))).into_bytes())
 }
 
 pub(super) fn launcher_path() -> Result<Option<String>, String> {
@@ -97,7 +74,7 @@ mod tests {
         let launcher = root.path().join("launcher");
         std::fs::write(
             &launcher,
-            launcher_script(
+            dure_app::codex_native_launcher_v1(
                 &companion,
                 Path::new("/fixture/hmux runtime"),
                 Some(Path::new("/fixture/user notify")),

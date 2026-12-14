@@ -1,4 +1,3 @@
-import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { Readable, Transform } from "node:stream";
@@ -8,6 +7,7 @@ import {
 	installClaudeRuntimeArtifact,
 	resolveClaudeRuntimeArtifact,
 } from "./claude-runtime-artifact.mjs";
+import { spawn } from "./program-launch.mjs";
 
 const DOWNLOAD_TIMEOUT_MS = 5 * 60 * 1_000;
 const TAR = "/usr/bin/tar";

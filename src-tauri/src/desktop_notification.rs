@@ -110,11 +110,66 @@ pub(crate) struct NotificationPaneTarget {
     pub(crate) panel_id: String,
 }
 
+/// A team message a click on its alert opens (#1631).
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct NotificationConversationTarget {
+    /// The window that sent the alert, which opens it while it is there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) window_label: Option<String>,
+    pub(crate) organization: String,
+    pub(crate) conversation: String,
+    pub(crate) seq: u64,
+    /// The root of the thread the message is a reply in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) thread: Option<u64>,
+}
+
+/// Where a click on a notification takes the person.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub(crate) enum NotificationTarget {
+    Pane(NotificationPaneTarget),
+    Conversation(NotificationConversationTarget),
+}
+
+#[cfg_attr(
+    all(not(target_os = "macos"), not(test)),
+    expect(dead_code, reason = "only macOS routes a click on a notification")
+)]
+impl NotificationTarget {
+    /// The window that opens it; none is the main window's.
+    pub(crate) fn window_label(&self) -> Option<&str> {
+        match self {
+            Self::Pane(target) => target.window_label.as_deref(),
+            Self::Conversation(target) => target.window_label.as_deref(),
+        }
+    }
+
+    /// Whether any full window can open it: a team message, which every
+    /// window shows, unlike a pane, which only its own window holds. One of
+    /// these whose window is gone goes to the window that asks next.
+    pub(crate) fn any_window_opens(&self) -> bool {
+        matches!(self, Self::Conversation(_))
+    }
+
+    /// The words that name where it goes, each of which a route keeps
+    /// within its bounds.
+    pub(crate) fn route_words(&self) -> [&str; 2] {
+        match self {
+            Self::Pane(target) => [target.desktop_id.as_str(), target.panel_id.as_str()],
+            Self::Conversation(target) => {
+                [target.organization.as_str(), target.conversation.as_str()]
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct NotificationActivation {
     pub(crate) activation_id: String,
-    pub(crate) pane_target: NotificationPaneTarget,
+    pub(crate) target: NotificationTarget,
 }
 
 #[derive(Default)]
@@ -406,7 +461,7 @@ pub async fn notification_dispatch(
     body: String,
     sound: Option<String>,
     event_id: Option<String>,
-    pane_target: Option<NotificationPaneTarget>,
+    target: Option<NotificationTarget>,
 ) -> NotificationDispatchReceipt {
     let sender = sender_for(&app);
     #[cfg(target_os = "macos")]
@@ -453,7 +508,7 @@ pub async fn notification_dispatch(
                 &body,
                 sound.as_deref(),
                 dispatch_event_id.as_deref(),
-                pane_target.as_ref(),
+                target.as_ref(),
             )
         } else {
             crate::macos_notification_bridge::dispatch(
@@ -461,7 +516,7 @@ pub async fn notification_dispatch(
                 &body,
                 sound.as_deref(),
                 dispatch_event_id.as_deref(),
-                pane_target.as_ref(),
+                target.as_ref(),
             )
         }
     })
@@ -471,7 +526,7 @@ pub async fn notification_dispatch(
 
     #[cfg(not(target_os = "macos"))]
     let result = {
-        let _ = pane_target;
+        let _ = target;
         use tauri_plugin_notification::NotificationExt;
         let mut builder = app.notification().builder().title(title).body(body);
         match native_notification_sound(sound.as_deref()) {
@@ -595,6 +650,46 @@ mod tests {
         assert_eq!(
             notification_presentation(UNAlertStyle::None),
             NotificationPresentation::Disabled
+        );
+    }
+
+    #[test]
+    fn a_target_is_read_and_written_as_the_window_sends_it() {
+        let pane: NotificationTarget = serde_json::from_value(serde_json::json!({
+            "kind": "pane", "windowLabel": "main", "desktopId": "desk", "panelId": "agent:a",
+        }))
+        .expect("pane");
+        assert_eq!(pane.window_label(), Some("main"));
+        assert_eq!(pane.route_words(), ["desk", "agent:a"]);
+        assert!(!pane.any_window_opens());
+        let message: NotificationTarget = serde_json::from_value(serde_json::json!({
+            "kind": "conversation", "organization": "org-1", "conversation": "cnv-1", "seq": 7,
+        }))
+        .expect("conversation");
+        assert_eq!(message.window_label(), None);
+        assert!(message.any_window_opens());
+        assert_eq!(
+            serde_json::to_value(&message).expect("json"),
+            serde_json::json!({
+                "kind": "conversation", "organization": "org-1", "conversation": "cnv-1", "seq": 7,
+            })
+        );
+        assert_eq!(
+            serde_json::to_value(NotificationActivation {
+                activation_id: "a".to_string(),
+                target: message,
+            })
+            .expect("json"),
+            serde_json::json!({
+                "activationId": "a",
+                "target": { "kind": "conversation", "organization": "org-1", "conversation": "cnv-1", "seq": 7 },
+            })
+        );
+        assert!(
+            serde_json::from_value::<NotificationTarget>(serde_json::json!({
+                "kind": "elsewhere", "desktopId": "desk", "panelId": "p",
+            }))
+            .is_err()
         );
     }
 

@@ -96,6 +96,7 @@ fn descriptor(session_class: SessionClass, lifecycle: SessionLifecycle) -> Sessi
 fn runtime_state(attention: AgentRuntimeAttention) -> AgentRuntimeStateDescriptor {
     AgentRuntimeStateDescriptor {
         approval_request: None,
+        question_request: None,
         terminal_epoch: "epoch-1".into(),
         revision: "7".into(),
         observed_through_output_seq: "42".into(),
@@ -373,6 +374,45 @@ fn agent_runtime_state_projection_carries_whether_an_approval_is_said_whole() {
         let said = projected["approvalRequest"].get("whole");
         assert_eq!(said, whole.then_some(&serde_json::Value::Bool(true)));
     }
+}
+
+#[test]
+fn agent_runtime_state_projection_carries_the_question_in_camel_case() {
+    let request = hmux_client::AgentQuestionRequest {
+        questions: vec![hmux_client::AgentQuestion {
+            header: "Checks".into(),
+            question: "Which checks should run?".into(),
+            options: vec![
+                hmux_client::AgentQuestionOption {
+                    label: "Lint".into(),
+                    description: "Style".into(),
+                },
+                hmux_client::AgentQuestionOption {
+                    label: "Tests".into(),
+                    description: String::new(),
+                },
+            ],
+            multi_select: true,
+            other_answer: true,
+        }],
+        dialog: None,
+    };
+    let projected = project_agent_runtime_state(AgentRuntimeStateDescriptor {
+        attention_id: Some("attention-9".into()),
+        question_request: Some(Box::new(request)),
+        ..runtime_state(AgentRuntimeAttention::InputRequired)
+    });
+    assert!(!format!("{projected:?}").contains("Which checks"));
+    assert_eq!(
+        serde_json::to_value(projected).unwrap()["questionRequest"],
+        serde_json::json!({ "questions": [{
+            "header": "Checks",
+            "question": "Which checks should run?",
+            "options": [{ "label": "Lint", "description": "Style" }, { "label": "Tests" }],
+            "multiSelect": true,
+            "otherAnswer": true,
+        }] })
+    );
 }
 
 #[test]

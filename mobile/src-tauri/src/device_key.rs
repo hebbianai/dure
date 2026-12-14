@@ -19,10 +19,12 @@
 //!
 //! ## This key is a software key and the UI says so
 //!
-//! The private half is written to app storage by [`crate::identity_store`].
-//! Anything running as this app can read it and a device backup can copy it
-//! off. `Limitation::SoftwareKey` states that on the session screen and the
-//! pairing screen, and `device_identity` still reports `NotProvisioned`.
+//! The private half is kept by [`crate::identity_store`]: on iOS in the
+//! Keychain, kept to this device; elsewhere in app storage, left out of
+//! device backups ([`crate::device_backup`]). Anything running as this app
+//! can read it. `Limitation::SoftwareKey` states that it is a
+//! software key on the session screen and the pairing screen, and
+//! `device_identity` still reports `NotProvisioned`.
 //!
 //! ## One keypair, because the wire carries one
 //!

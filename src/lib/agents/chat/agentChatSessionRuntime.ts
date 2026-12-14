@@ -4,6 +4,7 @@
  * uses (one authority, three transports). Outside the pane the lease is
  * held only for the send; the backend owns the turn from there. */
 
+import type { AgentInputDelivery } from "../../../../cli/lib/contracts/agent-input-delivery.mjs";
 import { AgentChatSessionController } from "@/lib/agents/chat/agentChatSessionController";
 import { createAgentChatSessionRegistry } from "@/lib/agents/chat/agentChatSessionRegistry";
 import type { AgentStructuredInteractionProfileV1 } from "@/lib/agents/chat/agentInteractionProfile";
@@ -127,13 +128,11 @@ function waitForReady(
 	});
 }
 
-export type AgentChatMessageDelivery = "sent" | "steered" | "queued";
-
-/** Sends a message into the agent's chat session as the composer would: a
- * fresh turn when idle, steer-or-queue while a turn is running. The caller
- * keeps its text and gets the outcome, so a failed send is not retained for
- * the composer's Retry or Edit, and a send retained there does not block
- * this one. */
+/** Sends a message into the agent's chat session for a sender that keeps
+ * its own text, such as `dure send`: a fresh turn when idle, the running turn
+ * otherwise, and the queue when a turn started or ended under the send. The
+ * caller gets where it landed or why it did not; nothing is retained for the
+ * composer's Retry or Edit. */
 export async function sendAgentChatMessage({
 	agentId,
 	profile,
@@ -142,7 +141,7 @@ export async function sendAgentChatMessage({
 	agentId: string;
 	profile: AgentStructuredInteractionProfileV1;
 	text: string;
-}): Promise<{ delivery: AgentChatMessageDelivery }> {
+}): Promise<{ delivery: AgentInputDelivery }> {
 	const lease = registry.acquire({
 		agentId,
 		backendProfileId: profile.backendProfileId,
@@ -151,11 +150,7 @@ export async function sendAgentChatMessage({
 	try {
 		const { controller } = lease;
 		await waitForReady(controller, READY_TIMEOUT_MS);
-		if (controller.getSnapshot().activeTurn) {
-			return { delivery: await controller.steerOrQueue(text, "sender") };
-		}
-		await controller.send(text, "sender");
-		return { delivery: "sent" };
+		return { delivery: await controller.deliverFromSender(text) };
 	} finally {
 		lease.release();
 	}

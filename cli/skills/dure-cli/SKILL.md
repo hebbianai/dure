@@ -379,9 +379,11 @@ usage limit or signed out leaves it unread. When you need to know, send it with
 `--track` and wait for the read (Track a sent message, below) instead of asking
 for a "received" reply or sending twice.
 
-Every `send` starts with a header the CLI builds from the Session it runs in:
-`[dure send · from AGENT]` inside a registered Agent's managed Session, and
-`[dure send · unregistered]` anywhere else. It cannot be turned off; `--from
+Every `send` starts with a header the CLI builds from the Agent it runs for:
+`[dure send · from AGENT]` in an Agent's managed Session or a Chat agent's tool
+shell, and `[dure send · unregistered]` anywhere else. AGENT is the name the app's
+Agent list shows; where no app lists Agents, as on a backend without the app, it is
+the name of the Run that started the Agent, when its backend has one. It cannot be turned off; `--from
 NAME` only adds a self-chosen ` · label NAME` inside it. A `--track` message
 carries the header as its title and keeps its body exact. A provider command
 such as `/compact`, input whose first word is `/name`, is sent exactly as
@@ -513,7 +515,9 @@ tracking file, and can be sent again once the cause is fixed. Only
 with `dure wait --message <receiptPath> --timeout 0 --json` and do not resend.
 
 A Chat agent that its backend names, as on a backend without the app, has no
-inbox: `--track` sends it the same conversation input as a plain send, and the
+inbox, so `--replaces` and a Run's inbox delivery refuse it, with or without
+`--track`. A plain send's receipt says sent, steered or queued; read the reply with
+`dure transcript AGENT_ID`. `--track` sends it the same conversation input, and the
 receipt adds the input's `inputId` and `receiptPath`. `dure wait --message` on it
 completes once a turn takes the input up: the provider said it started it, its
 turn completed, or the provider has had it for a few seconds without saying it

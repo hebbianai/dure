@@ -379,6 +379,7 @@ impl PreparedControlPlane {
         state.phone_hub.shutdown().await;
         let slack_retirement = state.slack.shutdown().await;
         let browser_retirement = state.browser.shutdown().await;
+        state.credential_profiles.sign_ins().shutdown().await;
         state.store.close().await;
 
         runtime.socket.cleanup()?;
@@ -437,6 +438,7 @@ pub async fn prepare_with_agent_conversation_runtimes(
         None => std::env::current_exe()?,
     };
     let control_plane_identity = resolve_control_plane_executable_identity(&launch_executable)?;
+    let control_plane_executable = control_plane_identity.executable_path.clone();
     let database_path = root.join("application-state.sqlite3");
     let generation = match current_descriptor.as_ref() {
         Some(_) => match options.expected_generation {
@@ -629,6 +631,24 @@ pub async fn prepare_with_agent_conversation_runtimes(
         Arc::new(registry)
     };
     let structured_providers = structured_runtimes.providers();
+    // On a host without a Dure app, the backend publishes Claude's and
+    // Codex's terminal integrations itself. Chat Runs and every route work
+    // without them, and `dure doctor` names the check a failed publication
+    // leaves unmet.
+    match provider_extension::publish_backend_integrations(
+        &options.home,
+        &control_plane_executable,
+        &hmux_identity.runtime_executable_path,
+    ) {
+        Ok(provider_extension::BackendIntegration::Unavailable(requirement)) => eprintln!(
+            "left the managed provider integrations as they are: {}",
+            requirement.as_str()
+        ),
+        Ok(_) => {}
+        Err(error) => {
+            eprintln!("could not publish the backend's managed integrations: {error}")
+        }
+    }
     let agent_providers = Arc::new(provider_extension::local_agent_provider_registry(
         &options.home,
         structured_providers,
@@ -693,6 +713,7 @@ pub async fn prepare_with_agent_conversation_runtimes(
         run_links: Default::default(),
         agent_runtime_changes: crate::agent_runtime_changes::topic(),
         agent_manager_changes: crate::agent_manager::changes_topic(),
+        client_outbox: crate::client_outbox::OutboxRuntime::default(),
         agent_runtime_recovery_wake: Notify::new(),
         native_recovery_watches: Default::default(),
         stable_runtime_requests: Default::default(),

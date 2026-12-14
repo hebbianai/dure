@@ -83,7 +83,7 @@ mod ssh_credential_registry;
 #[cfg(windows)]
 mod shell_corner;
 #[cfg(windows)]
-mod shell_words;
+use dure_app::shell_words;
 #[cfg(windows)]
 mod ssh;
 #[cfg(windows)]

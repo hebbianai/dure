@@ -1,11 +1,12 @@
-import { clientProjectBackendGuidance, formatClientProjectBackendGuidance } from "./client-project-backend.mjs";
+import { CLIENT_PROJECT_BACKEND_HELP, clientProjectBackendGuidance, formatClientProjectBackendGuidance } from "./client-project-backend.mjs";
 import {
   AppControlClientError,
+  requestAppSshHost,
   publicAppControlIdentity,
   requestAppControl,
 } from "./app-control-client.mjs";
 import { observeApp } from "./app-observation.mjs";
-import { APP_SSH_HOST_ADVICE, CLIENT_HOST_ADD_HELP } from "./app-ssh-hosts.mjs";
+import { APP_SSH_HOST_ADVICE, CLIENT_HOST_ADD_HELP, formatHostRegistration, hostKeyCheck } from "./app-ssh-hosts.mjs";
 import { join, resolve } from "node:path";
 import { loadSessionClientProjection } from "./client-registry.mjs";
 import { resolveClientSpaceTarget } from "./space-selection.mjs";
@@ -66,14 +67,7 @@ After an uncertain response, get its current visibility before requesting anothe
 Project add registers a shared app location; Space is request context, not ownership.
 It creates no pane/session/worktree. Local PATH defaults to CLI cwd; SSH PATH is required.
 Existing GUI folder inspection, canonical repository identity and trust behavior apply.
-The receipt includes the canonical local backend project ID or a projects register command.
---register-backend also registers an unregistered local folder on the local backend in the
-same step (projects.register under a path-derived ID), so dure run --path works right away.
-It is opt-in because it writes a durable backend project; without it the app registration
-leaves the backend untouched and the receipt prints the register command. When requested
-but not performed, backendProject.registration is "failed" with a reason and the exit code is 1.
-For SSH projects, run the printed registration command on the owning host, or run the printed
-dure profiles add command to use a Dure backend already running on that host from here.
+${CLIENT_PROJECT_BACKEND_HELP}
 ${CLIENT_HOST_ADD_HELP}
 Open mobile reuses the mobile simulator pane in the explicitly selected Space.
 Use its returned panelId with pane state to discover device, profile, preview and report actions.
@@ -749,6 +743,7 @@ export async function runClientPresentationCommand(
       client: clientIdentity(descriptor), registration: member,
       backendProject: await clientProjectBackendGuidance(member, {
         environment, registerBackend: command.registerBackend === true,
+        lookupHost: async (hostId) => (await requestAppSshHost(hostId, { descriptor, fetchImpl })).host,
       }),
     };
   }
@@ -759,7 +754,7 @@ export async function runClientPresentationCommand(
     return {
       schemaVersion: 1, apiVersion: PRESENTATION_API_VERSION,
       kind: "dure.client_host.add", action: command.action,
-      client: clientIdentity(descriptor), registration: member,
+      client: clientIdentity(descriptor), registration: { ...member, trust: hostKeyCheck(member.trust) },
     };
   }
   if (command.domain === "workspace") {
@@ -822,9 +817,7 @@ function humanReceiptIdentity(value) {
 export function formatClientPresentationReceipt(report) {
   if (report.kind === "dure.client_pane.close_selection") return formatPaneCloseSelection(report);
   if (report.space) return `✓ Space ${report.action === "create" ? "created" : "selected"} → ${humanReceiptIdentity(report.space.spaceId) ?? "unknown"}`;
-  if (report.registration?.host) {
-    return `✓ SSH host ${report.registration.created ? "registered" : "already registered"} → ${humanReceiptIdentity(report.registration.host.id) ?? "unknown"}`;
-  }
+  if (report.registration?.host) return formatHostRegistration(report.registration);
   if (report.visibility) {
     const { agentId, hidden, placement, episode } = report.visibility;
     return `✓ ${humanReceiptIdentity(agentId) ?? "agent"}: ${placement}, ${hidden ? "hidden from list" : "not hidden from list"} (episode ${episode})`;

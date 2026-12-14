@@ -62,3 +62,17 @@ test("with the secret but no Developer ID identity nothing is entitled", () => {
 test("an unknown argument is refused", () => {
 	expect(check(["build"], {}).status).toBe(1);
 });
+
+test.runIf(process.platform === "darwin")("a profile that can't be read is refused with what couldn't be read", () => {
+	// Before the identity is looked up: nothing here touches a keychain.
+	const result = check([], {
+		APPLE_PROVISIONING_PROFILE: Buffer.from("not a provisioning profile").toString("base64"),
+		APPLE_SIGNING_IDENTITY: "Developer ID Application: Fixture (TEAM123456)",
+	});
+	expect(result.status).toBe(1);
+	expect(result.stderr).toMatch(
+		/^macos_provisioning_profile_refused: .*\n- it is not a provisioning profile Apple signed: security cms could not read it: \S/m,
+	);
+	expect(result.output).not.toContain("entitled=true");
+	expect(result.summary).toContain("security cms could not read it");
+});

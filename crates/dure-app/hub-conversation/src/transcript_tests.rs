@@ -22,7 +22,14 @@ fn answer(
     after: Option<ConversationCursor>,
     read: impl FnMut(&str, &str, ActivityPage) -> Result<ProviderConversationActivity, String>,
 ) -> HubConversationTranscriptResult {
-    transcript_answer(observed, None, after.as_ref(), MAX_TRANSCRIPT_BYTES, read)
+    transcript_answer(
+        observed,
+        None,
+        after.as_ref(),
+        MAX_TRANSCRIPT_BYTES,
+        None,
+        read,
+    )
 }
 
 /// One read of the transcript: its messages, and where it ended when it
@@ -245,9 +252,10 @@ fn a_working_agents_transcript_is_read_on_from_the_phones_position() {
 }
 
 /// The provider compacts the conversation while the agent works: its summary
-/// is no message, so the phone keeps what it shows and reads on past it.
+/// is appended as one entry the phone draws as a row. Its text is empty, so
+/// an older phone draws nothing for it.
 #[test]
-fn a_conversation_summary_is_no_message_of_the_phones() {
+fn a_conversation_summary_is_appended_as_its_row() {
     let mut compacted = page(&[(ConversationTurnRole::Agent, "Summary")], Some(180));
     compacted.transcript.entries[0].origin = Some(TranscriptEntryOrigin::ConversationSummary {
         recorded_at: None,
@@ -255,7 +263,16 @@ fn a_conversation_summary_is_no_message_of_the_phones() {
         command: None,
     });
     let result = read_on(|_, _, _| Ok(compacted.clone()));
-    assert_eq!(result.outcome, TranscriptOutcome::Unchanged);
+    assert_eq!(result.outcome, TranscriptOutcome::Appended);
+    assert_eq!(result.entries.len(), 1);
+    assert_eq!(result.entries[0].text, "");
+    assert_eq!(
+        result.entries[0]
+            .summary
+            .as_ref()
+            .map(|summary| summary.text.as_str()),
+        Some("Summary")
+    );
     assert_eq!(
         result.cursor.and_then(|cursor| cursor.transcript),
         Some(position(180))
@@ -337,6 +354,7 @@ fn an_appended_read_that_cannot_answer_reads_the_transcript_whole() {
         Some(1),
         started.cursor.as_ref(),
         MAX_TRANSCRIPT_BYTES,
+        None,
         |_, _, asked| match asked {
             ActivityPage::After(_) => Ok(page(
                 &[
@@ -429,7 +447,14 @@ fn a_whole_reads_answers_name_no_position() {
         );
         Ok(ProviderConversationActivity::from(transcript().transcript))
     };
-    let first = transcript_answer(&idle_agent(), Some(50), None, MAX_TRANSCRIPT_BYTES, whole);
+    let first = transcript_answer(
+        &idle_agent(),
+        Some(50),
+        None,
+        MAX_TRANSCRIPT_BYTES,
+        None,
+        whole,
+    );
     assert_eq!(first.outcome, TranscriptOutcome::Transcript);
     assert_eq!(first.entries.len(), 2);
     assert_eq!(
@@ -471,7 +496,7 @@ fn the_answer_fits_the_frame_the_side_names() {
 
     let hub = answer(&idle_agent(), None, |_, _, _| Ok(heavy(Some(100))));
     assert_eq!(hub.entries.len(), 8);
-    let fitted = transcript_answer(&idle_agent(), None, None, small, |_, _, _| {
+    let fitted = transcript_answer(&idle_agent(), None, None, small, None, |_, _, _| {
         Ok(heavy(Some(100)))
     });
     assert!(!fitted.entries.is_empty() && fitted.entries.len() < 8);
@@ -487,6 +512,7 @@ fn the_answer_fits_the_frame_the_side_names() {
             None,
             started.cursor.as_ref(),
             max_bytes,
+            None,
             |_, _, asked| {
                 pages.push(asked.clone());
                 Ok(match asked {

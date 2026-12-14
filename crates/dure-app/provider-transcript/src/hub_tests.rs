@@ -15,22 +15,24 @@ fn png() -> TranscriptImage {
 
 #[test]
 fn an_entry_carries_its_words_as_written_and_its_images_by_reference() {
-    let entry = conversation_entry(ProviderTranscriptEntry::new(
-        ConversationTurnRole::User,
-        "[Image #2] [Image #9] Run the tests".into(),
-        vec![ProviderTranscriptAttachment::Image(
-            TranscriptImageReference {
-                record: 512,
-                index: 0,
-                media_type: "image/png".into(),
-                byte_size: 40_960,
-                width: Some(1_280),
-                height: Some(720),
-                paste_id: Some(2),
-            },
-        )],
-    ))
-    .expect("the person's message");
+    let entry = conversation_entry(
+        ProviderTranscriptEntry::new(
+            ConversationTurnRole::User,
+            "[Image #2] [Image #9] Run the tests".into(),
+            vec![ProviderTranscriptAttachment::Image(
+                TranscriptImageReference {
+                    record: 512,
+                    index: 0,
+                    media_type: "image/png".into(),
+                    byte_size: 40_960,
+                    width: Some(1_280),
+                    height: Some(720),
+                    paste_id: Some(2),
+                },
+            )],
+        ),
+        None,
+    );
     assert_eq!(entry.role, ConversationRole::User);
     // The phone decides which tokens stand for an image it shows; an
     // unmatched one stays as text.
@@ -49,27 +51,140 @@ fn an_entry_carries_its_words_as_written_and_its_images_by_reference() {
         }]
     );
 
-    let reply = conversation_entry(ProviderTranscriptEntry::new(
-        ConversationTurnRole::Agent,
-        "All green.".into(),
-        Vec::new(),
-    ))
-    .expect("the agent's reply");
+    let reply = conversation_entry(
+        ProviderTranscriptEntry::new(ConversationTurnRole::Agent, "All green.".into(), Vec::new()),
+        None,
+    );
     assert_eq!(reply.role, ConversationRole::Agent);
     assert!(reply.images.is_empty());
 
+    let summary = ProviderTranscriptEntry::conversation_summary(
+        "Summary".into(),
+        Some("2026-12-13T21:20:49.123Z".into()),
+        Some(CompactionTrigger::Auto),
+    );
+    // An automatic compaction: a row of its own, and nothing an older phone
+    // draws.
+    let automatic = conversation_entry(summary, None);
+    assert_eq!(
+        (
+            automatic.role,
+            automatic.text.as_str(),
+            automatic.images.len()
+        ),
+        (ConversationRole::User, "", 0)
+    );
+    assert_eq!(
+        automatic.summary,
+        Some(ConversationSummary {
+            text: "Summary".into(),
+            truncated: false,
+            automatic: true,
+            at_ms: Some(1_797_196_849_123),
+        })
+    );
+    // A typed one: the command once, as the text an older phone shows.
     let mut summary = ProviderTranscriptEntry::conversation_summary(
         "Summary".into(),
         None,
         Some(CompactionTrigger::Manual),
     );
-    assert_eq!(conversation_entry(summary.clone()), None);
     assert!(take_command(&mut summary, "/compact"));
-    let typed = conversation_entry(summary).expect("the person's command");
+    let typed = conversation_entry(summary, None);
     assert_eq!(
         (typed.role, typed.text.as_str()),
         (ConversationRole::User, "/compact")
     );
+    assert!(
+        typed
+            .summary
+            .is_some_and(|summary| summary.text == "Summary")
+    );
+}
+
+/// A summary's time reads from any RFC 3339 offset, and is left out when it
+/// doesn't read.
+#[test]
+fn a_summary_time_reads_from_the_providers_rfc_3339() {
+    let at = |recorded_at: &str| {
+        conversation_entry(
+            ProviderTranscriptEntry::conversation_summary(
+                String::new(),
+                Some(recorded_at.into()),
+                None,
+            ),
+            None,
+        )
+        .summary
+        .and_then(|summary| summary.at_ms)
+    };
+    assert_eq!(at("2026-12-14T06:20:49+09:00"), Some(1_797_196_849_000));
+    assert_eq!(at("2026-12-13T21:20:49Z"), Some(1_797_196_849_000));
+    assert_eq!(at("yesterday"), None);
+    assert_eq!(at("1969-12-31T23:59:59Z"), None);
+}
+
+/// A message's words with one reference line per attached file.
+fn attached(words: &str, paths: &[&str]) -> ProviderTranscriptEntry {
+    let text = crate::prompt_attachments::prompt_with_attachments(words, paths);
+    let mut entry =
+        ProviderTranscriptEntry::new(ConversationTurnRole::User, text.clone(), Vec::new());
+    entry.attached_files = crate::images::attached_files(&text, 4_096);
+    entry
+}
+
+#[test]
+fn names_the_pictures_attached_as_files_only_inside_the_folder_it_is_given() {
+    let root = Path::new("/home/a/.dure/chat-attachments");
+    let entry = attached(
+        "Look",
+        &[
+            "/home/a/.dure/chat-attachments/phone-1/0-image.jpg",
+            "/home/a/.dure/chat-attachments/phone-1/notes.txt",
+            "/home/a/elsewhere/shot.png",
+            "/home/a/.dure/chat-attachments/../secret.png",
+            "/home/a/.dure/chat-attachments/native-2/Screen Shot.PNG",
+        ],
+    );
+    let named = conversation_entry(entry.clone(), Some(root));
+    // Each by its line's place: a file that is no picture keeps its place.
+    assert_eq!(
+        named.attachments,
+        [
+            ConversationAttachment {
+                record: 4_096,
+                index: 0
+            },
+            ConversationAttachment {
+                record: 4_096,
+                index: 4
+            },
+        ]
+    );
+    // A side that does not answer for them names none.
+    assert!(conversation_entry(entry, None).attachments.is_empty());
+}
+
+#[test]
+fn finds_an_attached_picture_below_the_folder_by_its_line() {
+    let root = Path::new("/home/a/.dure/chat-attachments");
+    let words = crate::prompt_attachments::prompt_with_attachments(
+        "Look",
+        &[
+            "/home/a/.dure/chat-attachments/phone-1/0-image.jpg",
+            "/home/a/elsewhere/shot.png",
+            "/home/a/.dure/chat-attachments/phone-1/notes.txt",
+        ],
+    );
+    assert_eq!(
+        attached_picture(&words, 0, root),
+        Some(PathBuf::from("phone-1/0-image.jpg"))
+    );
+    // Outside the folder, not a picture, past the lines: nothing to open.
+    for index in [1, 2, 3] {
+        assert_eq!(attached_picture(&words, index, root), None, "{index}");
+    }
+    assert_eq!(attached_picture("Look", 0, root), None);
 }
 
 /// A message's images are read within what one image answer carries, so an
@@ -106,7 +221,7 @@ fn a_records_images_are_read_only_from_the_conversation_the_answer_named() {
     .expect("the record's images");
     assert_eq!(read, [None, Some(png())]);
 
-    let moved = record_images(
+    let moved = record_images::<Vec<Option<TranscriptImage>>>(
         Some(("claude", "conversation-1")),
         "conversation-0",
         |_, _| panic!("another conversation's transcript must not be read"),
@@ -114,13 +229,13 @@ fn a_records_images_are_read_only_from_the_conversation_the_answer_named() {
     .expect_err("refused");
     assert_eq!(moved.code, Some(ConversationRefusal::IdentityChanged));
 
-    let unknown = record_images(None, "conversation-1", |_, _| {
+    let unknown = record_images::<Vec<Option<TranscriptImage>>>(None, "conversation-1", |_, _| {
         panic!("no conversation is known to read")
     })
     .expect_err("refused");
     assert_eq!(unknown.code, Some(ConversationRefusal::ConversationUnknown));
 
-    let unreadable = record_images(
+    let unreadable = record_images::<Vec<Option<TranscriptImage>>>(
         Some(("claude", "conversation-1")),
         "conversation-1",
         |_, _| Err("no provider transcript record starts there".into()),

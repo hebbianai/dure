@@ -1,30 +1,21 @@
 import type { SessionPresentation } from "@/lib/hub/sessionPresentation";
 import type { HubAgentSetting, HubAgentSettingRefusal } from "@/lib/hub/agentSettingWire";
-import { Channel, invoke as tauriInvoke } from "@tauri-apps/api/core";
-import { demoInvoke } from "./demo/demoInvoke";
-import type { AgentApprovalChoice } from "@/lib/agents/approvalRequest";
+import { Channel } from "@tauri-apps/api/core";
+import { agentPromptCommands } from "./agentPromptCommands";
+import { invoke } from "./invokeCommand";
 import type { BackgroundWorkAnswer } from "./backgroundWork";
-import type { AllowShown } from "./approvalUnshown";
 import type { AlertActions, PushActivation } from "./pushActivation";
 import type { ServerReport } from "./census";
 import type { ServerEntry } from "./servers";
 import type { RemoteSession } from "./sessions";
 import type { SessionAccountOutcome } from "./sessionAccountWire";
+import type { AgentChatItem } from "./agentChatItemWire";
+import type { ConversationEntry, ConversationImage } from "./conversationEntryWire";
 import type { AgentChatPending } from "./agentChatPendingWire";
 
 export type SessionResolution =
   | { state: "resolved"; session: RemoteSession }
   | { state: "pending" | "unknown" };
-
-/**
- * Demo builds answer every command from `demo/` instead of Rust.
- *
- * Chosen at build time (`VITE_DURE_DEMO=1`), never at runtime: a phone that
- * could flip into pretend data while paired would be a phone whose screens
- * can lie. Vite folds the condition, so the demo never ships in a real build.
- */
-const invoke: typeof tauriInvoke =
-  import.meta.env.VITE_DURE_DEMO === "1" ? demoInvoke : tauriInvoke;
 
 /** Rust `CommandError`. */
 export interface CommandError {
@@ -190,33 +181,6 @@ export type ConversationRefusal =
   | "unavailable"
   | "unknown";
 
-/** One message of an agent's conversation, oldest first. */
-export interface ConversationEntry {
-  role: "user" | "agent";
-  text: string;
-  /** The computer cut a very long message. */
-  truncated?: boolean;
-  /**
-   * The images the person attached, by their place in the transcript. Only a
-   * computer that answers `hubConversationImage` names them.
-   */
-  images?: ConversationImage[];
-}
-
-/** Rust `ConversationImage`: the `index`th image of the record at byte `record`. */
-export interface ConversationImage {
-  record: number;
-  index: number;
-  /** Empty when the provider named none. */
-  media_type?: string;
-  /** Decoded; 0 for an image the transcript does not hold inline. */
-  byte_size?: number;
-  width?: number;
-  height?: number;
-  /** The `[Image #N]` token that stands for it in the entry's text. */
-  paste_id?: number;
-}
-
 /** Rust `HubConversationImageResult`. */
 export interface ConversationImageAnswer {
   /** `unavailable`: no image there the phone can show; asking again says the same. */
@@ -283,16 +247,6 @@ type AgentChatRefusal =
   | "rejected"
   | "unavailable"
   | "unknown";
-
-/** One row of a chat-owned agent's conversation (#562), oldest first. `held`: not taken up yet (newest page only). */
-export type AgentChatItem =
-  | { kind: "message"; sequence: number; role: "user" | "agent"; text: string; truncated?: boolean; held?: boolean }
-  /** A tool call, by name and state only: its input never leaves the computer. */
-  | { kind: "tool"; sequence: number; name: string; state: "running" | "completed" | "failed" | "canceled" | "unknown" }
-  | { kind: "status"; sequence: number; state: "turn_failed" | "turn_canceled" | "session_failed" | "session_exited" | "unknown" }
-  | { kind: "error"; sequence: number; message: string }
-  /** A kind of row a later computer sends. */
-  | { kind: "unknown" };
 
 /** Rust `AgentChatTimeline`. */
 export interface AgentChatTimeline {
@@ -699,6 +653,11 @@ export interface HubProbeSession extends RemoteSession {
    * Hosts that predate it and for agents that take input only when idle.
    */
   prompt_while_working?: boolean;
+  /**
+   * The computer takes pictures with a prompt for this session
+   * (`AgentPromptV2`). Missing from older computers.
+   */
+  prompt_images?: boolean;
   box_id: string;
   box_label: string;
 }
@@ -1086,52 +1045,7 @@ export const ipc = {
   hubAgentBackgroundWork: (hubId: string, session: ConversationSession) =>
     invoke<BackgroundWorkAnswer>("hub_agent_background_work", { id: hubId, input: session }),
 
-  /**
-   * Type one prompt into an agent that waits for input (`AgentPromptV1`).
-   *
-   * The computer writes it only when the agent is idle, without attention, on
-   * the expected process and conversation; otherwise the answer is a typed
-   * refusal. An error means nothing was written; once the prompt has gone
-   * out, a lost answer is the state `unknown`, never an error.
-   */
-  hubAgentPrompt: (
-    hubId: string,
-    session: ConversationSession,
-    text: string,
-    expectedTerminalEpoch: string,
-    expectedConversationId?: string,
-  ) =>
-    invoke<AgentPromptAnswer>("hub_agent_prompt", {
-      id: hubId,
-      input: {
-        ...session,
-        text,
-        expectedTerminalEpoch,
-        expectedConversationId: expectedConversationId ?? null,
-      },
-    }),
-
-  /**
-   * Answer the agent's pending approval with one offered choice
-   * (`AgentApprovalAnswerV1`). The computer's Host writes the provider's keys
-   * only while that exact approval is pending and no one has typed into the
-   * terminal since it was raised; otherwise the answer is refused
-   * `attention_changed` with nothing written. An Allow goes with what its card
-   * showed. As for a prompt, an error means nothing was written and a lost
-   * answer is the state `unknown`.
-   */
-  hubAgentApprovalAnswer: (
-    hubId: string,
-    session: ConversationSession,
-    expectedTerminalEpoch: string,
-    attentionId: string,
-    choice: AgentApprovalChoice,
-    shown: AllowShown | undefined,
-  ) =>
-    invoke<AgentPromptAnswer>("hub_agent_approval_answer", {
-      id: hubId,
-      input: { ...session, expectedTerminalEpoch, attentionId, choice, shown },
-    }),
+  ...agentPromptCommands,
 
   /**
    * The newest messages of an agent session on a server, asked of the server
@@ -1160,27 +1074,6 @@ export const ipc = {
    */
   sshConversationImages: (serverId: string, session: RemoteSession, conversationId: string, record: number) =>
     invoke<ConversationImageAnswer[]>("ssh_conversation_images", { serverId, session, conversationId, record }),
-
-  /**
-   * Type one prompt into an agent on a server through its Host's idle-only
-   * admission, over this phone's SSH connection. As for `hubAgentPrompt`, a
-   * refusal is an answer and an error means nothing was written;
-   * `server_unreachable` says the SSH connection itself failed.
-   */
-  sshAgentPrompt: (
-    serverId: string,
-    session: RemoteSession,
-    text: string,
-    expectedTerminalEpoch: string,
-    expectedConversationId?: string,
-  ) =>
-    invoke<AgentPromptAnswer>("ssh_agent_prompt", {
-      serverId,
-      session,
-      text,
-      expectedTerminalEpoch,
-      expectedConversationId: expectedConversationId ?? null,
-    }),
 
   /**
    * 세션 하나가 무엇을 바꿔 놓았는지 그 상자에 직접 묻는다.

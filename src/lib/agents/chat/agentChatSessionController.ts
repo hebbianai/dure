@@ -1,3 +1,4 @@
+import type { AgentInputDelivery } from "../../../../cli/lib/contracts/agent-input-delivery.mjs";
 import { AgentChatSubmissionController } from "./agentChatSubmissionController";
 import {
 	type AgentChatSessionPort,
@@ -45,7 +46,6 @@ import {
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
 import type {
 	AgentChatDeliverySubmission,
-	AgentChatInputKeeper,
 	AgentChatSubmission,
 	AgentChatSubmissionStore,
 } from "./agentChatSubmission";
@@ -342,19 +342,20 @@ export class AgentChatSessionController {
 		}
 	}
 
-	async send(input: string, keeper?: AgentChatInputKeeper): Promise<void> {
-		await this.submissions.send(input, keeper);
+	async send(input: string): Promise<void> {
+		await this.submissions.send(input);
+	}
+
+	deliverFromSender(input: string): Promise<AgentInputDelivery> {
+		return this.submissions.deliverFromSender(input);
 	}
 
 	resumeProvider(): Promise<void> {
 		return resumeExitedProvider(this.port);
 	}
 
-	steerOrQueue(
-		input: string,
-		keeper?: AgentChatInputKeeper,
-	): Promise<"steered" | "queued"> {
-		return this.submissions.steerOrQueue(input, keeper);
+	steerOrQueue(input: string): Promise<"steered" | "queued"> {
+		return this.submissions.steerOrQueue(input);
 	}
 
 	async queueMessage(input: string): Promise<void> {

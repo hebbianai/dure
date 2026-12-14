@@ -38,6 +38,7 @@ import {
   mergeOlder,
   pollDelay,
   questionAnswers,
+  shownItems,
   statusKey,
   timelineFailure,
   toolStateKey,
@@ -47,14 +48,15 @@ import iconChevronLeft from "./assets/icon-chevron-left.svg";
 import type { CopyText } from "./chatCodeBlock";
 import { createChatFrame, type LogRow } from "./chatFrame";
 import { messageRow } from "./chatMessageRow";
+import { summaryRow } from "./chatSummaryRow";
 import { element, glyph, loader, withMessageLang } from "./dom";
 import { createHubWatch } from "./hubWatch";
 import { t } from "./i18n";
+import type { AgentChatItem } from "./agentChatItemWire";
 import type { AgentChatPending } from "./agentChatPendingWire";
 import type {
   AgentChatAction,
   AgentChatActionAnswer,
-  AgentChatItem,
   AgentChatTimeline,
   AgentChatTimelineAnswer,
   WatchNotice,
@@ -114,7 +116,7 @@ function queuedLook(row: HTMLElement, ...meta: (Node | string)[]): HTMLElement {
   return row;
 }
 
-function itemRow(item: AgentChatItem, copyText: CopyText): LogRow | undefined {
+function itemRow(item: AgentChatItem, copyText: CopyText, opened: Set<string>): LogRow | undefined {
   const row = (draw: () => HTMLElement): LogRow => ({ key: JSON.stringify(item), draw });
   switch (item.kind) {
     case "message":
@@ -139,6 +141,8 @@ function itemRow(item: AgentChatItem, copyText: CopyText): LogRow | undefined {
       return row(() => element("p", "agent-chat__status-row", t(statusKey(item.state))));
     case "error":
       return row(() => element("p", "agent-chat__error-row", item.message));
+    case "conversation_summary":
+      return row(() => summaryRow(item, copyText, opened, String(item.sequence)));
     default:
       return undefined;
   }
@@ -205,6 +209,8 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
   send.setAttribute("aria-label", t("chat.composer.send"));
 
   let rowsDrawn = "";
+  // The summaries the person opened, by sequence.
+  const openedSummaries = new Set<string>();
   const paintRows = () => {
     older.hidden = timeline?.older == null;
     older.disabled = loadingOlder;
@@ -213,8 +219,8 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
     rowsDrawn = drawn;
     frame.keepPlace(() =>
       frame.showRows(
-        (timeline?.items ?? []).flatMap((item) => {
-          const row = itemRow(item, options.copyText);
+        shownItems(timeline?.items ?? []).flatMap((item) => {
+          const row = itemRow(item, options.copyText, openedSummaries);
           return row ? [row] : [];
         }),
       ),

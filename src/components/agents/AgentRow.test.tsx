@@ -54,6 +54,33 @@ describe("AgentRow", () => {
 		}
 	});
 
+	it("says what a pending question asks, and how many more, never cut with it", () => {
+		const asks = t("agents.row.asks", { question: "Which database?" });
+		for (const [questions, count] of [
+			[["Which database?"], undefined],
+			[["Which database?", "Which checks?"], t("agents.row.asksMore", { n: 1 })],
+		] as const) {
+			render(
+				<AgentRow
+					row={agentRowModel({
+						agentId: "worker",
+						title: "Plan the service",
+						state: "input",
+						needsPerson: { reason: "input" },
+						questions,
+					})}
+					variant="compact"
+				/>,
+			);
+			const question = screen.getByText(asks);
+			expect(question.className).toContain("line-clamp-1");
+			// The count stands beside the clamped text, so a long question is
+			// cut before it.
+			expect(question.nextElementSibling?.textContent).toBe(count);
+			cleanup();
+		}
+	});
+
 	it("fits on one line inside another agent's conversation", () => {
 		render(<AgentRow row={row} variant="line" />);
 		const element = agentRow();
