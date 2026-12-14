@@ -38,7 +38,10 @@ in the repository and commands defined in [package.json](package.json).
 - English is canonical product copy. Use the client's existing translation
   system and semantic keys. Desktop copy uses `t()` and all seven locales in
   [src/locales/](src/locales/); mobile changes must update the locales supported
-  by [mobile/src/locales/](mobile/src/locales/). Do not add a parallel fallback.
+  by [mobile/src/locales/](mobile/src/locales/). Copy you cannot translate goes
+  in English through `pnpm i18n:add`, which lists it for maintainers to
+  translate ([Changing UI text](CONTRIBUTING.md#changing-ui-text)). Do not add a
+  parallel fallback.
 - Code and behavioral tests define implementation contracts. Keep plans,
   decisions and handoffs on the related issue rather than adding duplicate
   architecture or task-status catalogs.

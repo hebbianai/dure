@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
 	INSTALLABLE_PROVIDER_IDS,
+	missingProviderInstallCommands,
 	providerInstallCommand,
 	providerInstallExecutionCommand,
 	providerInstallGuidanceForRun,
@@ -77,6 +78,28 @@ describe("providerInstallGuidanceForRun", () => {
 				"macos",
 			),
 		).toBeUndefined();
+	});
+});
+
+describe("missingProviderInstallCommands", () => {
+	it("offers a verified installer for each shown provider that was not detected", () => {
+		expect(
+			missingProviderInstallCommands(
+				["claude", "codex", "gemini", "opencode", "qwen-code"],
+				["codex"],
+				"macos",
+			),
+		).toEqual([
+			{ provider: "claude", command: providerInstallCommand("claude", "macos") },
+			{ provider: "gemini", command: "npm install -g @google/gemini-cli" },
+			{ provider: "qwen-code", command: "npm install -g @qwen-code/qwen-code@latest" },
+		]);
+	});
+
+	it("offers nothing a person cannot see, and guesses nothing for an unknown desktop", () => {
+		expect(missingProviderInstallCommands(["claude"], [], "macos")).toHaveLength(1);
+		expect(missingProviderInstallCommands([], [], "macos")).toEqual([]);
+		expect(missingProviderInstallCommands(["claude", "kimi"], [], "unknown")).toEqual([]);
 	});
 });
 

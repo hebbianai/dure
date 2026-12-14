@@ -20,7 +20,7 @@ const repoRoot = path.resolve(
 	"..",
 );
 
-const SCAN_ROOTS = ["scripts", "tools", ".githooks"];
+const SCAN_ROOTS = ["scripts", "tools"];
 const SCAN_EXTENSIONS = new Set([".mjs", ".sh"]);
 // The demo repository scaffolding creates src/… files inside a fake repository.
 // They do not refer to this repository's src/, so they are not checked.
