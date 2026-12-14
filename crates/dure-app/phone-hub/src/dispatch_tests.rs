@@ -373,3 +373,38 @@ fn a_request_this_build_does_not_answer_gets_nothing_after_the_ack() {
         );
     }
 }
+
+/// A phone reads a notice's text by the id its alert named, and one answer
+/// covers every miss. A hub that keeps no notices answers as one that
+/// predates the question.
+#[test]
+fn a_phone_reads_a_kept_notice_and_a_hub_without_notices_answers_nothing() {
+    use dure_hub_protocol::notice::{self, HubNoticeAnswer};
+    let ask = |hub: &TestHub, id: &str| {
+        after_the_ack(
+            hub,
+            HubRequest::NoticeV1 {
+                notice: id.to_string(),
+            },
+        )
+    };
+    assert!(ask(&TestHub::start(|services| services), "n.1").is_empty());
+
+    let store = Arc::new(crate::notice::NoticeStore::default());
+    store.keep(
+        "n.1",
+        "Build is green",
+        Some("build box"),
+        std::time::Instant::now(),
+    );
+    let hub = TestHub::start({
+        let store = Arc::clone(&store);
+        move |services| services.keeping_notices(store)
+    });
+    let read = |id: &str| notice::read(&mut ask(&hub, id).as_slice()).unwrap();
+    assert_eq!(
+        read("n.1"),
+        HubNoticeAnswer::found("Build is green".into(), Some("build box".into()))
+    );
+    assert_eq!(read("n.unknown"), HubNoticeAnswer::gone());
+}

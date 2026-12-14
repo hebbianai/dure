@@ -26,6 +26,9 @@ beforeEach(() => {
   mkdirSync(repository);
   environment = withoutLocalGitOverrides({
     ...process.env,
+    // Name the host so the machine's own build host policy never applies.
+    DURE_SHARED_BUILD_HOST: "1",
+    DURE_BUILD_FLOOR_GIB: "",
     DURE_HOME: join(root, "state"),
     HMUX_DISCOVERY_ROOT: join(root, "discovery"),
   });

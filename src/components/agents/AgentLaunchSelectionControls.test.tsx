@@ -6,35 +6,16 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { openSelect } from "@/test/select";
 import { AgentLaunchSelectionControls } from "@/components/agents/AgentLaunchSelectionControls";
 import { useAgentLaunchControlsPresentation } from "@/components/agents/useAgentToolbarControls";
-import type { AgentRuntimeLaunchSelectionView } from "@/lib/agents/agentRuntimeLaunchSelection";
 import { t } from "@/lib/i18n";
 import { useStore } from "@/store";
 import { invokePaneAction, paneActionSnapshot, registerPaneActions } from "@/lib/workspace/pane/paneActionRegistry";
 import { checkForAppUpdatesInSettings } from "@/lib/platform/updater";
+import { agentLaunchSelectionFixture as launchView } from "@/test/agentLaunchSelectionFixture";
 
 vi.mock("@/lib/platform/updater", async (orig) => ({
 	...(await orig<object>()),
 	checkForAppUpdatesInSettings: vi.fn(),
 }));
-
-function launchView(
-	patch: Partial<AgentRuntimeLaunchSelectionView> = {},
-): AgentRuntimeLaunchSelectionView {
-	return {
-		ownerKey: "fixture-runtime",
-		loaded: false,
-		hydrationError: false,
-		model: null,
-		effort: null,
-		permissionMode: "default",
-		switching: false,
-		error: null,
-		switchSelection: vi.fn(),
-		retryHydration: vi.fn(),
-		dismissError: vi.fn(),
-		...patch,
-	};
-}
 
 
 describe("AgentLaunchSelectionControls", () => {
@@ -66,6 +47,43 @@ describe("AgentLaunchSelectionControls", () => {
 		expect(screen.getByRole("option", { name: t("agents.chat.permissionDefault") })).toBeTruthy();
 		expect(screen.queryByRole("option", { name: t("agents.chat.permissionAutoEdit") })).toBeNull();
 		expect(screen.queryByRole("option", { name: t("agents.chat.permissionSkip") })).toBeNull();
+	});
+
+	it("shows Model and Effort in Basic, and a pill the person hides stays hidden", async () => {
+		const previousPrefs = useStore.getState().uiPrefs;
+		const launch = launchView({ loaded: true, model: "gpt-5.6-sol", effort: "high" });
+		function Toolbar() {
+			const presentation = useAgentLaunchControlsPresentation(launch);
+			return (
+				<AgentLaunchSelectionControls runtime="chat" provider="codex" launch={launch}
+					catalog={codexModelCatalog} busy={false} presentation={presentation} />
+			);
+		}
+		const pill = (key: string) => screen.queryByRole("combobox", { name: t(key) });
+		try {
+			useStore.setState({
+				uiPrefs: { ...previousPrefs, interfaceMode: "basic", hiddenToolbarControls: [] },
+			});
+			render(<Toolbar />);
+			expect(pill("agents.chat.modelLabel")).toBeTruthy();
+			expect(pill("agents.chat.effortLabel")).toBeTruthy();
+			expect(pill("agents.chat.permissionLabel")).toBeNull();
+
+			fireEvent.contextMenu(pill("agents.chat.modelLabel") as HTMLElement);
+			fireEvent.click(screen.getByRole("menuitem", {
+				name: t("panels.agent.toolbar.hideControl", { label: t("agents.chat.modelLabel") }),
+			}));
+			await waitFor(() => expect(pill("agents.chat.modelLabel")).toBeNull());
+			expect(useStore.getState().uiPrefs.hiddenToolbarControls).toEqual(["launch-model"]);
+			expect(pill("agents.chat.effortLabel")).toBeTruthy();
+			act(() => useStore.setState((state) => ({
+				uiPrefs: { ...state.uiPrefs, interfaceMode: "pro" },
+			})));
+			expect(pill("agents.chat.modelLabel")).toBeNull();
+		} finally {
+			cleanup();
+			useStore.setState({ uiPrefs: previousPrefs });
+		}
 	});
 
 	it("keeps loaded Skip approvals hidden in Basic without changing permissions", () => {

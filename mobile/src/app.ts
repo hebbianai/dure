@@ -143,6 +143,7 @@ import { renderKeyStripScreen } from "./keyStripView";
 import { answerHomeApproval, type HomeApprovalAnswers } from "./homeApprovalAnswer";
 import { type NeedsYouCard, nextHomeRests, projectHome } from "./homeProjection";
 import { createFinalResponseReader } from "./finalResponses";
+import { createSeenResults } from "./seenResults";
 import type { AgentApprovalChoice } from "@/lib/agents/approvalRequest";
 import type { RowFilter } from "./sessionRows";
 import { attachPullToRefresh } from "./pullToRefresh";
@@ -912,6 +913,8 @@ export function startApp(root: HTMLElement): () => void {
    * shows, so home's Idle fold only reads it.
    */
   let homeRests: ReadonlyMap<string, RestSighting> = new Map();
+  /** The results the person saw on their agent's screen, or dismissed: Has a result leaves them out. */
+  const seenResults = createSeenResults();
 
   /**
    * State without the redraw — for the one caller that must not redraw.
@@ -922,11 +925,11 @@ export function startApp(root: HTMLElement): () => void {
    */
   function writeState(next: Partial<State>): void {
     state = { ...state, ...next };
-    // Every write of what home lists passes here, on any screen and with or
-    // without a redraw, so this is where the phone notes who came to rest.
-    if (HOME_LISTING_KEYS.some((key) => key in next)) {
-      homeRests = nextHomeRests(homeRests, homeListing(), Date.now());
-    }
+    // Every write of what home lists or of the screen passes here, with or without a redraw,
+    // so this is where the phone notes who came to rest and which result the person sees.
+    const listed = HOME_LISTING_KEYS.some((key) => key in next);
+    if (listed) homeRests = nextHomeRests(homeRests, homeListing(), Date.now());
+    if (listed || "screen" in next || "opening" in next) seenResults.look(state.screen, state.opening);
   }
 
   const folderBrowserFlow = createFolderBrowserFlow({
@@ -1091,15 +1094,7 @@ export function startApp(root: HTMLElement): () => void {
   const readHubs = sessionCensus.hubs;
   /** The last answers of home's recently finished agents, read from their computers. */
   const finalResponses = createFinalResponseReader({
-    read: (card, after) => {
-      const session = card.source.session;
-      return ipc.hubConversationTranscript(
-        card.source.hubId,
-        { boxId: session.box_id, workspaceId: session.workspace_id, sessionId: session.session_id },
-        after,
-        0,
-      );
-    },
+    transcript: ipc.hubConversationTranscript,
     // The answers live in the reader; a landed one redraws the list in place.
     changed: () => publishHome({}, true, homeVisible()),
   });
@@ -2619,6 +2614,7 @@ export function startApp(root: HTMLElement): () => void {
         viewMenu: state.homeMenu,
         approvalAnswers: state.homeApprovals,
         finishedAnswers: finalResponses.lines(),
+        seenResults: seenResults.current(),
         foldsOpen: state.homeFoldsOpen,
         opening: state.opening,
         selectedSessionId: selectedTerminal(state.screen)?.session.session_id,
@@ -2650,6 +2646,7 @@ export function startApp(root: HTMLElement): () => void {
         info: (row) => setState({ rowInfo: { sessionId: row.sessionId } }),
         answerApproval: (card, choice) => void answerHomeCard(card, choice),
         readFinished: (cards) => finalResponses.observe(cards),
+        dismissFinished: (card) => { seenResults.dismiss(card); setState({}); },
         setFoldOpen: (fold, open) =>
           setState({ homeFoldsOpen: (open ? withKey : withoutKey)(state.homeFoldsOpen ?? [], fold) }),
         openLink: (url) => void openLink(url),
@@ -4898,6 +4895,7 @@ export function startApp(root: HTMLElement): () => void {
     connectionEpoch += 1;
     sessionCensus.dispose();
     finalResponses.dispose();
+    seenResults.dispose();
     window.removeEventListener("resize", refit);
     window.visualViewport?.removeEventListener("resize", refit);
     window.visualViewport?.removeEventListener("scroll", refit);

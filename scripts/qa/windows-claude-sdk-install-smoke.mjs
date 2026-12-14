@@ -14,9 +14,6 @@ const admission = ensureHeadroom({
   cwd: repository,
   label: "Windows Claude SDK install proof",
   requestedBytes: 512 * 1024 * 1024,
-  ...(process.env.RUNNER_ENVIRONMENT === "github-hosted"
-    ? { floorBytes: 0, goalBytes: 0 }
-    : {}),
 });
 assert.ok(admission.ok, admission.message);
 // Keep dependency growth on the admitted repository volume. A space in the

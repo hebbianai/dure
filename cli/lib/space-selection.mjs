@@ -44,6 +44,8 @@ function sourcePaneMatches(presentation, identity) {
   );
 }
 
+const SPACE_LIST_HINT = "dure spaces list prints each Space's ID and name.";
+
 function explicitSpace(presentation, rawSelector) {
   const selected = selectSpace(presentation, rawSelector);
   if (selected.space) return selected.space;
@@ -53,7 +55,7 @@ function explicitSpace(presentation, rawSelector) {
     not_found: "The requested Space was not found.",
     ambiguous: "More than one Space has this name. Specify its ID.",
   };
-  fail(`client_space_${selected.error}`, messages[selected.error]);
+  fail(`client_space_${selected.error}`, `${messages[selected.error]} ${SPACE_LIST_HINT}`);
 }
 
 function presentationAvailable(registry, presentation) {
@@ -114,7 +116,7 @@ export function resolveClientSpaceTarget({
   if (!presentation.complete) {
     fail(
       "client_source_projection_partial",
-      "Could not fully identify the current pane's Space. Specify --space <id>.",
+      `Could not fully identify the current pane's Space. Specify --space <id>. ${SPACE_LIST_HINT}`,
     );
   }
   const matches = sourcePaneMatches(presentation, source);
@@ -124,7 +126,7 @@ export function resolveClientSpaceTarget({
   if (matches.length !== 1) {
     fail(
       "client_source_pane_ambiguous",
-      "The current Hmux session is open in multiple Spaces. Specify --space <id|name>.",
+      `The current Hmux session is open in multiple Spaces. Specify --space <id|name>. ${SPACE_LIST_HINT}`,
     );
   }
   return {
