@@ -1023,23 +1023,56 @@ async fn converge_native_provider_conversation(
     ),
     super::BackendDispatchError,
 > {
-    let provider_conversation_ref = native_source_conversation(&authority, inspection);
-    let provider_conversation =
-        AgentProviderConversationPlanV1::from_option(provider_conversation_ref.clone())
-            .map_err(store_error)?;
+    let provider_conversation = AgentProviderConversationPlanV1::from_option(
+        native_source_conversation(&authority, inspection),
+    )
+    .map_err(store_error)?;
     validate_source_observation(source, &provider_conversation, inspection)
         .map_err(SourceObservationFailure::admission_error)?;
-    let Some(provider_conversation_ref) = provider_conversation_ref.filter(|conversation| {
-        authority.binding.provider_conversation_id.as_ref() != Some(conversation)
-    }) else {
-        return Ok((authority, provider_conversation));
-    };
-    let authority = state
-        .store
-        .converge_agent_checkpoint_provider_conversation(&authority, &provider_conversation_ref)
+    let authority = record_native_provider_conversation(state, authority, inspection)
         .await
         .map_err(store_error)?;
     Ok((authority, provider_conversation))
+}
+
+/// Records on an exact native source's binding the conversation its Host
+/// names, keeping the selection and binding generation.
+async fn record_native_provider_conversation(
+    state: &ServiceState,
+    authority: dure_app::AgentCheckpointBindingAuthorityV1,
+    inspection: &HmuxSessionInspection,
+) -> Result<dure_app::AgentCheckpointBindingAuthorityV1, DomainStoreErrorV1> {
+    match native_source_conversation(&authority, inspection) {
+        Some(conversation)
+            if authority.binding.provider_conversation_id.as_ref() != Some(&conversation) =>
+        {
+            state
+                .store
+                .converge_agent_checkpoint_provider_conversation(&authority, &conversation)
+                .await
+        }
+        _ => Ok(authority),
+    }
+}
+
+/// The native source a close freezes. Its binding learns the conversation
+/// only when the app or a runtime change asks the Host, which never happens
+/// for a Run no app presents, so a close asks the exact Session generation's
+/// Host first and the stopped Agent keeps the conversation to resume. When
+/// that Host cannot answer, or the binding moved meanwhile, the binding stands
+/// as recorded and close admission judges it: a stop never depends on the Host.
+pub(crate) async fn native_close_source(
+    state: &ServiceState,
+    source: &AgentRuntimeSelectionV1,
+    authority: dure_app::AgentCheckpointBindingAuthorityV1,
+) -> dure_app::AgentCheckpointBindingAuthorityV1 {
+    let inspection = match inspect_native_source(state, source, &authority).await {
+        Ok(inspection) if inspection.provider_id == source.provider_id.as_str() => inspection,
+        _ => return authority,
+    };
+    record_native_provider_conversation(state, authority.clone(), &inspection)
+        .await
+        .unwrap_or(authority)
 }
 
 pub(super) fn runtime_transition_identity(

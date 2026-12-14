@@ -19,7 +19,7 @@ use tokio::sync::OwnedMutexGuard;
 use crate::agent_runtime_projection::AgentRuntimeObservedV1;
 use crate::{
     BackendDispatchError, BackendFailureDispositionV1, ServiceState, agent_runtime_projection,
-    now_ms,
+    agent_runtime_transition_apply, now_ms,
 };
 
 mod checkout;
@@ -359,10 +359,23 @@ async fn observe_runtime_for_stop_locked(
         AgentRuntimeObservedV1::Stable {
             selection,
             authority,
-        } => Ok(DispatchStopRuntimeObservation::Stable {
-            selection,
-            authority,
-        }),
+        } => {
+            let authority = match *authority {
+                AgentRuntimeBindingAuthorityV1::NativeCli { authority } => {
+                    AgentRuntimeBindingAuthorityV1::NativeCli {
+                        authority: agent_runtime_transition_apply::native_close_source(
+                            state, &selection, authority,
+                        )
+                        .await,
+                    }
+                }
+                structured => structured,
+            };
+            Ok(DispatchStopRuntimeObservation::Stable {
+                selection,
+                authority: Box::new(authority),
+            })
+        }
         AgentRuntimeObservedV1::Closed { close, .. } => {
             Ok(DispatchStopRuntimeObservation::Closed(close))
         }

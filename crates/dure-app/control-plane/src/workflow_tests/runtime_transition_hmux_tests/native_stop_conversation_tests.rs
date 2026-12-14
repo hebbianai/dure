@@ -118,6 +118,12 @@ async fn close_after_conversation_report(bound_conversation: Option<&str>) {
         .unwrap()
         .unwrap();
     assert_eq!(close.state, AgentRuntimeCloseStateV1::Stopped);
+    // The close asked the exact Host, so the stopped source keeps the
+    // conversation that process ran, whatever the binding had recorded.
+    assert_eq!(
+        close.intent.source_authority.provider_conversation_ref(),
+        Some(CONVERSATION)
+    );
     assert_eq!(
         agent_runtime_close_apply::apply(&state, "close-learned-conversation", body)
             .await

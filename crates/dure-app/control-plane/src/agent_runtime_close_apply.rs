@@ -290,6 +290,10 @@ pub(super) async fn prepare_close_intent(
                     .await
                     .map_err(store_error)?
                     .ok_or_else(|| terminal("agent_runtime_stop_not_found"))?;
+                let authority = super::agent_runtime_transition_apply::native_close_source(
+                    state, &source, authority,
+                )
+                .await;
                 AgentRuntimeBindingAuthorityV1::NativeCli { authority }
             }
         };
