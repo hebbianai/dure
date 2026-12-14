@@ -1,7 +1,9 @@
 //! A private `sshd` on loopback that plays one machine, for tests that reach
 //! a backend through real OpenSSH. It runs as the current user with its own
 //! host key, lets in only the keys in the lab's `authorized_keys`, and never
-//! runs the account's `~/.ssh/rc` (`PermitUserRC no`). Shared by
+//! runs the account's `~/.ssh/rc` (`PermitUserRC no`). A command still runs
+//! through the account's login shell with its own HOME, so that shell's
+//! startup files run. Shared by
 //! `backend-client/tests/ssh_route.rs` and the control plane's
 //! `default_checkpoint` client-link lab.
 

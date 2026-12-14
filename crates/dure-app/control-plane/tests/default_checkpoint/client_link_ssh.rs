@@ -10,7 +10,10 @@
 //! this build's `gateway` with the same arguments. The computer's backend
 //! runs the system's `ssh` with `-F /dev/null` and the profile's own
 //! known-hosts file and key, so the account's own `~/.ssh` is never used.
-//! Linux only: the person consents there by typing the host.
+//! `sshd` runs that command through the account's login shell with the
+//! account's own HOME, so the shell's startup files run there; it never
+//! runs `~/.ssh/rc`. Linux only: the person consents there by typing the
+//! host.
 
 use super::sshd::{Machine, current_username, keygen};
 use super::*;
@@ -336,8 +339,46 @@ struct Lab {
     remote: PathBuf,
     computer: PathBuf,
     computer_hmux: PathBuf,
+    _stop_on_failure: StopOnFailure,
     // Last, so that the sshd log is still there when a failure prints it.
     _temporary: tempfile::TempDir,
+}
+
+/// Kills the backend that `root`'s descriptor names, only while that process
+/// still serves `root`: a process ID above 1 whose command line has
+/// `--home <root>`. The descriptor, when it did.
+fn kill_backend(root: &Path) -> Option<Descriptor> {
+    let source = fs::read(root.join("backend/control-plane.json")).ok()?;
+    let descriptor: Descriptor = serde_json::from_slice(&source).ok()?;
+    if descriptor.process_id <= 1 {
+        return None;
+    }
+    let command_line = fs::read(format!("/proc/{}/cmdline", descriptor.process_id)).ok()?;
+    let arguments: Vec<&[u8]> = command_line.split(|byte| *byte == 0).collect();
+    let home = root.as_os_str().as_bytes();
+    if !arguments
+        .windows(2)
+        .any(|pair| pair[0] == b"--home" && pair[1] == home)
+    {
+        return None;
+    }
+    // SAFETY: a process that serves this lab's own home.
+    unsafe { libc::kill(descriptor.process_id, libc::SIGKILL) };
+    Some(descriptor)
+}
+
+/// When a test fails, stops each backend the lab started (`kill_backend`).
+/// It exists before the first backend starts.
+struct StopOnFailure([PathBuf; 2]);
+
+impl Drop for StopOnFailure {
+    fn drop(&mut self) {
+        if thread::panicking() {
+            for root in &self.0 {
+                kill_backend(root);
+            }
+        }
+    }
 }
 
 impl Lab {
@@ -348,6 +389,7 @@ impl Lab {
             .unwrap();
         fs::set_permissions(temporary.path(), fs::Permissions::from_mode(0o700)).unwrap();
         let lab = temporary.path().to_owned();
+        let stop_on_failure = StopOnFailure([lab.join("remote"), lab.join("computer")]);
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let (remote, _) = backend_home(&lab, "remote", |root| {
             let hmux = root.join("hmux");
@@ -383,6 +425,7 @@ impl Lab {
             remote,
             computer,
             computer_hmux,
+            _stop_on_failure: stop_on_failure,
             _temporary: temporary,
         }
     }
@@ -443,7 +486,7 @@ impl Lab {
     }
 
     /// The Messages the computer's backend opened for messages from the
-    /// remote, by interaction ID.
+    /// remote, by interaction ID: how many, not to whom or what they say.
     fn delivered_messages(&self) -> Vec<String> {
         let database = self.computer.join("backend/application-state.sqlite3");
         self.runtime.block_on(async {
@@ -462,27 +505,26 @@ impl Lab {
         })
     }
 
+    /// Asks both backends to stop (`backend.shutdown`), and waits for each
+    /// up to 15 s. A computer whose link is reading has taken more than the 3 s
+    /// `stop_owned_service` allows (#1799), which this lab doesn't test.
     fn stop(self) {
-        stop_owned_service(&self.computer, &read_descriptor(&self.computer));
-        stop_owned_service(&self.remote, &read_descriptor(&self.remote));
-    }
-}
-
-impl Drop for Lab {
-    /// A test that failed leaves no backend of its own running: each is
-    /// stopped by the process ID its own home recorded.
-    fn drop(&mut self) {
-        if !thread::panicking() {
-            return;
-        }
         for root in [&self.computer, &self.remote] {
-            let Ok(source) = fs::read(root.join("backend/control-plane.json")) else {
-                continue;
-            };
-            if let Ok(descriptor) = serde_json::from_slice::<Descriptor>(&source) {
-                // SAFETY: the backend this test's home started, by its recorded ID.
-                unsafe { libc::kill(descriptor.process_id, libc::SIGKILL) };
-            }
+            let descriptor = read_descriptor(root);
+            let response = backend_request(
+                root,
+                &descriptor,
+                "backend.shutdown",
+                &[],
+                shutdown_body(&descriptor),
+            );
+            assert_eq!(response["result"]["status"], "stopping", "{response}");
+            let started = Instant::now();
+            until(Duration::from_secs(15), "the backend to exit", || {
+                // SAFETY: signal 0 only asks whether the process still runs.
+                (unsafe { libc::kill(descriptor.process_id, 0) } != 0).then_some(())
+            });
+            eprintln!("{} stopped in {:?}", root.display(), started.elapsed());
         }
     }
 }
@@ -494,8 +536,8 @@ fn a_message_from_an_agent_on_a_remote_backend_reaches_an_agent_here_over_ssh() 
     lab.consent();
     lab.linked();
 
-    // Every message reaches the agent's inbox and settles delivered, each
-    // within the bound the plan names for the 95th percentile.
+    // Every message settles delivered, each within 3 s: the plan bounds the
+    // 95th percentile, and this checks the slowest of five.
     let mut latencies = Vec::new();
     for n in 0..5 {
         let entry = send(&lab.remote, RECIPIENT, &format!("the build is green ({n})"));
@@ -550,8 +592,8 @@ fn a_message_waits_on_the_remote_while_consent_is_withdrawn() {
     lab.stop();
 }
 
-/// A computer whose backend is killed picks up where it left off once it
-/// starts again on the same generation: what arrived while it was down is
+/// A computer whose backend is killed picks up where it left off once the
+/// CLI starts it again on its own home: what arrived while it was down is
 /// read over SSH again and delivered, and what it had settled stays settled,
 /// one Message each. The exact moment between delivering and settling is
 /// tested at the link's seam (`client_link_delivery_tests`), where a test
@@ -567,9 +609,7 @@ fn a_computer_killed_and_started_again_delivers_what_arrived_meanwhile() {
         settled(&lab.remote, &first, Duration::from_secs(20)).0,
         "delivered"
     );
-    let killed = read_descriptor(&lab.computer);
-    // SAFETY: the backend this test's home started, by its recorded ID.
-    unsafe { libc::kill(killed.process_id, libc::SIGKILL) };
+    let killed = kill_backend(&lab.computer).expect("the computer's backend serves its home");
     wait_owned_service_exit(&killed);
 
     // The recipient's budget is six a minute.
@@ -580,7 +620,17 @@ fn a_computer_killed_and_started_again_delivers_what_arrived_meanwhile() {
     for entry in &meanwhile {
         assert_eq!(state_of(&lab.remote, entry), "queued");
     }
-    let mut restarted = start_owned_service(&lab.computer, &lab.computer_hmux, &killed.generation);
+    let started = output_with_recovery(&mut cli_command(
+        &lab.computer,
+        &lab.computer_hmux,
+        &["backend", "reconcile", "--json"],
+    ));
+    assert!(
+        started.status.success(),
+        "stdout={} stderr={}",
+        String::from_utf8_lossy(&started.stdout),
+        String::from_utf8_lossy(&started.stderr)
+    );
     for entry in &meanwhile {
         assert_eq!(
             settled(&lab.remote, entry, Duration::from_secs(30)).0,
@@ -590,12 +640,7 @@ fn a_computer_killed_and_started_again_delivers_what_arrived_meanwhile() {
     assert_eq!(state_of(&lab.remote, &first), "delivered");
     let delivered = lab.delivered_messages();
     assert_eq!(delivered.len(), 6, "{delivered:?}");
-    stop_owned_child(
-        &lab.computer,
-        &read_descriptor(&lab.computer),
-        &mut restarted,
-    );
-    stop_owned_service(&lab.remote, &read_descriptor(&lab.remote));
+    lab.stop();
 }
 
 /// A flood from the remote spends the profile's budget: 20 at once, then one
@@ -628,8 +673,10 @@ fn a_flood_from_the_remote_holds_later_reads_to_the_profiles_budget() {
     lab.stop();
 }
 
-/// A remote whose backend predates the client outbox keeps nothing for this
-/// computer: the link doesn't connect, and says why.
+/// A profile of a remote that predates the client outbox, which names no
+/// `client_outbox.v1`, parks the link before it connects. This is the
+/// computer's own check of the profile; an older remote's answer to a read
+/// is tested at the link's seam.
 #[test]
 fn an_older_remote_is_never_read() {
     let _fixture = process_fixture_lock();
