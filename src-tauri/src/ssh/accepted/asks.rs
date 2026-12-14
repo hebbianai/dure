@@ -24,7 +24,7 @@
 use super::{listing, read_bounded, replace, writable_name, Locked};
 use hmux_ssh_transport::HostKey;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 const ASKS_VERSION: u32 = 1;
 /// Names asked about at once, and names with declines: few enough that the
@@ -142,9 +142,6 @@ pub(crate) struct KeyAsk {
 pub(crate) struct HostKeyAnswer {
     pub(crate) ask: Option<HostAsk>,
     pub(crate) accepted: Vec<HostAccepted>,
-    /// Keys Dure refused as changed under the names of `accepted`, other
-    /// than those lines' own keys.
-    pub(crate) changed: Vec<String>,
 }
 
 /// The ask that stands for a Host's key.
@@ -264,6 +261,11 @@ impl Locked<'_> {
         };
         if let Some(before) = &before {
             note(&before.fingerprint, EarlierHow::Shown);
+        }
+        // Keys the person declined under the name, whichever Host showed
+        // them: the card for another key warns all the same.
+        for refused in asks.declined.get(name).into_iter().flatten() {
+            note(refused, EarlierHow::Shown);
         }
         if let Some(given) = given {
             note(given, EarlierHow::Given);
@@ -451,11 +453,15 @@ impl super::DureKeys {
     /// What `dure client host key --wait` reads about the Host `host_id`, for
     /// the CLI's control server, following the card under `name` once the
     /// wait has seen it there: Hosts under one name share one card, which
-    /// names the Host that asked last, and one line. It takes no lock, so a
-    /// long wait never holds up the card, and dials nothing: the files are
-    /// only ever replaced whole. The card writes its line before it ends the
-    /// ask, so an ask read gone here has its line already.
+    /// names the Host that asked last, and one line. A Host removed meanwhile
+    /// has nothing to wait for. It takes no lock, so a long wait never holds
+    /// up the card, and dials nothing: the files are only ever replaced
+    /// whole. The card writes its line before it ends the ask, so an ask read
+    /// gone here has its line already.
     pub(crate) fn key_answer(&self, host_id: &str, name: Option<&str>) -> Result<HostKeyAnswer, String> {
+        if self.removed(host_id) {
+            return Ok(HostKeyAnswer { ask: None, accepted: Vec::new() });
+        }
         let mut asks = read_asks(&self.dir.join("key-asks.json"))?;
         let ask = match name {
             Some(name) => asks.names.remove(name).map(|ask| (name.to_string(), ask)),
@@ -477,7 +483,7 @@ impl super::DureKeys {
             state: ask.state,
             since: ask.since,
         });
-        let accepted: Vec<HostAccepted> = self
+        let accepted = self
             .accepted_lines()?
             .into_iter()
             .filter(|key| key.host_id == host_id || Some(key.name.as_str()) == name)
@@ -489,24 +495,7 @@ impl super::DureKeys {
                 at: key.at,
             })
             .collect();
-        // Keys Dure refused as changed under a name it holds a line for,
-        // other than the lines' own: the server showed one of them since.
-        let changed = if accepted.is_empty() {
-            Vec::new()
-        } else {
-            let record = self.read_record()?;
-            let names: BTreeSet<&str> = accepted.iter().map(|key| key.name.as_str()).collect();
-            let mut changed = Vec::new();
-            for name in names {
-                for fingerprint in record.of(name).changed {
-                    if !accepted.iter().any(|key| key.name == name && key.fingerprint == fingerprint) {
-                        changed.push(fingerprint);
-                    }
-                }
-            }
-            changed
-        };
-        Ok(HostKeyAnswer { ask, accepted, changed })
+        Ok(HostKeyAnswer { ask, accepted })
     }
 }
 
@@ -669,13 +658,13 @@ mod tests {
 
     #[test]
     fn a_waiting_cli_reads_its_hosts_ask_and_follows_the_card_under_its_name() {
-        use super::super::{AcceptedLine, Said, Via};
+        use super::super::{AcceptedLine, Via};
         let dir = tempfile::tempdir().unwrap();
         let keys = DureKeys::at(dir.path().join("ssh"));
-        let (first, second, third) = (host_key(b"first"), host_key(b"second"), host_key(b"third"));
+        let (first, second) = (host_key(b"first"), host_key(b"second"));
         // Nothing asked or accepted yet, without a folder.
         let none = keys.key_answer("host-1", None).unwrap();
-        assert_eq!(none, HostKeyAnswer { ask: None, accepted: Vec::new(), changed: Vec::new() });
+        assert_eq!(none, HostKeyAnswer { ask: None, accepted: Vec::new() });
         let locked = keys.lock().unwrap();
         locked.ask("[db]:22", "host-1", &first, &ASKED, None).unwrap();
         locked.ask("[other]:22", "host-2", &second, &ASKED, None).unwrap();
@@ -703,23 +692,22 @@ mod tests {
             via: "app".to_string(),
             at: "2026-12-15T03:00:00Z".to_string(),
         };
-        assert_eq!(answered, HostKeyAnswer { ask: None, accepted: vec![accepted.clone()], changed: Vec::new() });
+        assert_eq!(answered, HostKeyAnswer { ask: None, accepted: vec![accepted.clone()] });
         // Without the name, only the Host's own lines count.
         assert!(keys.key_answer("host-1", None).unwrap().accepted.is_empty());
         assert_eq!(keys.key_answer("host-3", None).unwrap().accepted, vec![accepted]);
         locked.decline("host-2", &second.fingerprint).unwrap();
         assert_eq!(keys.key_answer("host-2", None).unwrap().ask.unwrap().state, AskState::Declined);
         drop(locked);
-        // A key refused as changed under the line's name, other than its own.
-        keys.remember("[db]:22", Said::Changed(&first.fingerprint)).unwrap();
-        assert!(keys.key_answer("host-3", None).unwrap().changed.is_empty());
-        keys.remember("[db]:22", Said::Changed(&third.fingerprint)).unwrap();
-        assert_eq!(keys.key_answer("host-3", None).unwrap().changed, vec![third.fingerprint.clone()]);
-        // What can't be read is an error, never no ask or no change.
-        std::fs::write(dir.path().join("ssh/key-record.json"), b"{not json").unwrap();
-        assert!(keys.key_answer("host-3", None).is_err());
+        // A Host removed meanwhile has nothing to wait for, under any name.
+        keys.forget_removed_host("host-1").unwrap();
+        assert_eq!(
+            keys.key_answer("host-1", Some("[db]:22")).unwrap(),
+            HostKeyAnswer { ask: None, accepted: Vec::new() }
+        );
+        // Asks that can't be read are an error, never no ask.
         std::fs::write(dir.path().join("ssh/key-asks.json"), b"{not json").unwrap();
-        assert!(keys.key_answer("host-1", None).is_err());
+        assert!(keys.key_answer("host-2", None).is_err());
     }
 
     /// The answers `scripts/dure-cli-client-pane.test.mjs` reads as the CLI's
@@ -765,7 +753,16 @@ mod tests {
         assert_eq!(keys.key_answer("host-1", None).unwrap().ask, None);
         let locked = keys.lock().unwrap();
         assert!(locked.key_asks().unwrap().is_empty());
-        // Back at the old address, the key reads declined again.
+        // Another Host's card for another key there names the declined one.
+        locked.ask("[old]:22", "host-2", &host_key(b"second"), &ASKED, None).unwrap();
+        assert_eq!(
+            locked.key_asks().unwrap()[0].earlier,
+            vec![Earlier {
+                fingerprint: first.fingerprint.clone(),
+                how: EarlierHow::Shown
+            }]
+        );
+        // The declined key shown there again reads declined.
         let back = locked.ask("[old]:22", "host-1", &first, &ASKED, None).unwrap().unwrap();
         assert_eq!(back.state, AskState::Declined);
     }

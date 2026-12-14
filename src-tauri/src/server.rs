@@ -1932,7 +1932,6 @@ fn host_key_answer_in(
         None => Ok(crate::ssh::accepted::asks::HostKeyAnswer {
             ask: None,
             accepted: Vec::new(),
-            changed: Vec::new(),
         }),
     };
     match answer {
@@ -1943,7 +1942,6 @@ fn host_key_answer_in(
                 "hostId": host_id,
                 "ask": answer.ask,
                 "accepted": answer.accepted,
-                "changed": answer.changed,
             }),
         ),
         Err(error) => json_response(
@@ -2790,7 +2788,7 @@ mod tests {
         assert_eq!(status, 200);
         assert_eq!(
             answer,
-            serde_json::json!({ "ok": true, "hostId": "host-1", "ask": null, "accepted": [], "changed": [] })
+            serde_json::json!({ "ok": true, "hostId": "host-1", "ask": null, "accepted": [] })
         );
         assert_eq!(read(None, serde_json::json!({ "hostId": "host-1" })).1, answer);
         std::fs::create_dir_all(dir.path().join("ssh")).unwrap();

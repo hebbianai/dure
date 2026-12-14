@@ -10,8 +10,7 @@
         "state": "waiting",
         "since": "2026-12-15T03:00:00Z"
       },
-      "accepted": [],
-      "changed": []
+      "accepted": []
     },
     {
       "ask": null,
@@ -23,8 +22,7 @@
           "via": "app",
           "at": "2026-12-15T03:01:00Z"
         }
-      ],
-      "changed": []
+      ]
     }
   ]
 }

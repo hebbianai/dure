@@ -15,7 +15,7 @@ const FINGERPRINT = /^SHA256:[A-Za-z0-9+/]{43}$/;
 
 /** What a wait came to, with its exit code. */
 const EXIT_CODES = Object.freeze({
-  accepted: 0, trusted: 0, declined: 1, changed: 1, ended: 1, none: 1, timedOut: 124,
+  accepted: 0, trusted: 0, declined: 1, ended: 1, none: 1, timedOut: 124,
 });
 
 /** `--timeout SECONDS` for `--wait`, in milliseconds. */
@@ -38,34 +38,31 @@ function readAnswer(payload, hostId) {
   const accepted = payload?.accepted;
   const acceptedRead = Array.isArray(accepted) && accepted.every((key) => key && text(key.name)
     && text(key.keyType) && FINGERPRINT.test(key.fingerprint) && text(key.via) && text(key.at));
-  const changed = payload?.changed;
-  const changedRead = Array.isArray(changed) && changed.every((fingerprint) => FINGERPRINT.test(fingerprint));
-  if (payload?.ok !== true || payload.hostId !== hostId || !askRead || !acceptedRead || !changedRead) {
+  if (payload?.ok !== true || payload.hostId !== hostId || !askRead || !acceptedRead) {
     throw new AppControlClientError("client_response_invalid", "The Dure app's answer about the host's key can't be read.");
   }
-  return { ask, accepted, changed };
+  return { ask, accepted };
 }
 
 /** What the answer says, given the fingerprints `seen` waiting on the card
- * so far, or null while the card still waits. A key seen on the card and on
- * file is the person's answer, whatever ask still stands. */
-export function keyWaitOutcome({ ask, accepted, changed }, seen) {
+ * so far, or null while the card still waits. While it waits, no line counts:
+ * the card takes a line it can't read back out again, and only then ends.
+ * After it, a key seen on the card and on file is the person's answer. */
+export function keyWaitOutcome({ ask, accepted }, seen) {
+  if (ask?.state === "waiting") return null;
   const answered = accepted.find((key) => seen.has(key.fingerprint));
   if (answered) return { outcome: "accepted", key: answered };
-  if (ask?.state === "waiting") return null;
   if (ask?.state === "declined") return { outcome: "declined", ask };
   if (seen.size > 0) return { outcome: "ended" };
-  if (accepted.length === 0) return { outcome: "none" };
-  return changed.length > 0
-    ? { outcome: "changed", key: accepted.at(-1), refused: changed }
-    : { outcome: "trusted", key: accepted.at(-1) };
+  return accepted.length > 0 ? { outcome: "trusted", key: accepted.at(-1) } : { outcome: "none" };
 }
 
 const sleepFor = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** One poll's own bound: the time left, within what a request may take. */
 const pollTimeoutMs = (left) => Math.min(REQUEST_MAX_MS, Math.max(REQUEST_MIN_MS, Math.ceil(left)));
-const REQUEST_MIN_MS = 1_000;
+/** Enough for one answer from an app that is busy for a moment. */
+const REQUEST_MIN_MS = 5_000;
 const REQUEST_MAX_MS = 60_000;
 
 /** Waits on the card for `command.body.hostId`'s key. `request({ body,
@@ -116,12 +113,9 @@ export function formatKeyWait({ host, wait }) {
     case "accepted":
       return `✓ The person accepted ${key(wait.key)} for SSH host ${id} in the Dure app.`;
     case "trusted":
-      return `✓ No card waits for SSH host ${id}: Dure already trusts ${key(wait.key)} for it, ` +
-        `${wait.key.via === "app" ? "accepted in the app" : "taken from --fingerprint"} at ${printable(wait.key.at)}.`;
-    case "changed":
-      return `✗ Dure holds ${key(wait.key)} it accepted for SSH host ${id}, but refused another key its server ` +
-        `showed since as changed (${wait.refused.map(printable).join(", ")}). Only whoever runs the server can say ` +
-        `whether its key changed. dure client host key ${id} checks it again.`;
+      return `✓ No card waits for SSH host ${id}: Dure holds ${key(wait.key)} for it, ` +
+        `${wait.key.via === "app" ? "accepted in the app" : "taken from --fingerprint"} at ${printable(wait.key.at)}. ` +
+        `dure client host key ${id} checks that its server still shows it.`;
     case "declined":
       return `✗ The person declined ${key(wait.ask)} for SSH host ${id} in the Dure app. ` +
         "Only they can ask again, from the host's row.";

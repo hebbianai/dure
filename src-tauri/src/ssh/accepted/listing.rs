@@ -166,6 +166,15 @@ impl DureKeys {
         self.forget_host(host_id)
     }
 
+    /// Whether the Host `host_id` was removed while this app runs. Its mark
+    /// is kept in memory, so this needs no lock.
+    pub(super) fn removed(&self, host_id: &str) -> bool {
+        REMOVED
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(&(self.dir.clone(), host_id.to_string()))
+    }
+
     /// The Host `host_id` is registered: newly, or still, after a removal that
     /// failed. Its keys may be accepted again.
     pub(crate) fn host_registered(&self, host_id: &str) {
@@ -198,10 +207,7 @@ impl DureKeys {
 impl Locked<'_> {
     /// Whether the Host `host_id` was removed while this app runs.
     pub(in crate::ssh) fn host_removed(&self, host_id: &str) -> bool {
-        REMOVED
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .contains(&(self.keys.dir.clone(), host_id.to_string()))
+        self.keys.removed(host_id)
     }
 
     /// Takes out of Dure's known_hosts every line of its own that `goes`

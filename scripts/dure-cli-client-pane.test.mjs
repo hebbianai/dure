@@ -514,7 +514,7 @@ describe("Dure connected-client SSH host registration", () => {
   const waiting = { name: "example.test", keyType: "ssh-ed25519", fingerprint: SHOWN, state: "waiting", since: "2026-12-15T03:00:00Z" };
   const line = { name: "example.test", keyType: "ssh-ed25519", fingerprint: SHOWN, via: "app", at: "2026-12-15T03:01:00Z" };
   const answers = (...bodies) => () => ({ status: 200,
-    body: { ok: true, hostId: "host-ec2", changed: [], ...(bodies.length > 1 ? bodies.shift() : bodies[0]) } });
+    body: { ok: true, hostId: "host-ec2", ...(bodies.length > 1 ? bodies.shift() : bodies[0]) } });
 
   it("waits on the app's card for the person's answer, reading it without connecting to the server", async () => {
     const old = await fixtureClient(undefined, ["ssh_hosts.add_v1"], KEY_FEATURES);
@@ -542,20 +542,16 @@ describe("Dure connected-client SSH host registration", () => {
     const declined = { ...waiting, state: "declined" };
     for (const [bodies, code, outcome, said] of [
       [[{ ask: null, accepted: [{ ...line, via: "fingerprint" }] }], 0, "trusted",
-        `✓ No card waits for SSH host host-ec2: Dure already trusts ssh-ed25519 ${SHOWN} for it, taken from --fingerprint at 2026-12-15T03:01:00Z.`],
+        `✓ No card waits for SSH host host-ec2: Dure holds ssh-ed25519 ${SHOWN} for it, taken from --fingerprint at 2026-12-15T03:01:00Z. dure client host key host-ec2 checks that its server still shows it.`],
       [[{ ask: declined, accepted: [line] }], 1, "declined",
         `✗ The person declined ssh-ed25519 ${SHOWN} for SSH host host-ec2 in the Dure app. Only they can ask again, from the host's row.`],
       [[{ ask: null, accepted: [] }], 1, "none",
         "✗ No card waits for SSH host host-ec2, and Dure has accepted no key for it. dure client host key host-ec2 checks its key; an unknown one asks the person on a card."],
       [[{ ask: waiting, accepted: [] }, { ask: null, accepted: [{ ...line, fingerprint: FINGERPRINT }] }], 1, "ended",
         "✗ The card for SSH host host-ec2 closed without Dure accepting the key: the host was removed or now dials another address, or a later check found its key trusted or changed. dure client host key host-ec2 checks it again."],
-      [[{ ask: null, accepted: [line], changed: [FINGERPRINT] }], 1, "changed",
-        `✗ Dure holds ssh-ed25519 ${SHOWN} it accepted for SSH host host-ec2, but refused another key its server showed since as changed (${FINGERPRINT}). Only whoever runs the server can say whether its key changed. dure client host key host-ec2 checks it again.`],
-      // The key seen on the card is on file: the person's answer, whatever
-      // ask still stands beside it.
+      // Once the card is gone, the key seen on it and on file is the
+      // person's answer, whatever decline stands beside it.
       [[{ ask: waiting, accepted: [] }, { ask: { ...declined, fingerprint: FINGERPRINT }, accepted: [line] }], 0, "accepted",
-        `✓ The person accepted ssh-ed25519 ${SHOWN} for SSH host host-ec2 in the Dure app.`],
-      [[{ ask: waiting, accepted: [] }, { ask: waiting, accepted: [line] }], 0, "accepted",
         `✓ The person accepted ssh-ed25519 ${SHOWN} for SSH host host-ec2 in the Dure app.`],
     ]) {
       const json = await fixtureClient(answers(...bodies), ["ssh_hosts.add_v1"], WAIT_FEATURES);
@@ -575,8 +571,8 @@ describe("Dure connected-client SSH host registration", () => {
 
   it("ends at its own time when the app is too busy to answer, and stops on what the app refuses", async () => {
     const busy = await fixtureClient(async () => {
-      await new Promise((settle) => setTimeout(settle, 2_500));
-      return { status: 200, body: { ok: true, hostId: "host-ec2", ask: null, accepted: [], changed: [] } };
+      await new Promise((settle) => setTimeout(settle, 7_000));
+      return { status: 200, body: { ok: true, hostId: "host-ec2", ask: null, accepted: [] } };
     }, ["ssh_hosts.add_v1"], WAIT_FEATURES);
     const late = await runCli(["client", "host", "key", "host-ec2", "--wait", "--timeout", "1"], busy.environment);
     expect(late.code).toBe(124);
@@ -608,18 +604,18 @@ describe("Dure connected-client SSH host registration", () => {
     expect(fixture.requests).toHaveLength(0);
     const unread = await runCli(["client", "host", "key", "host-ec2", "--wait", "--json"], fixture.environment);
     expect(JSON.parse(unread.stderr).error.code).toBe("client_response_invalid");
-    const other = await fixtureClient(() => ({ status: 200, body: { ok: true, hostId: "host-other", ask: null, accepted: [], changed: [] } }),
+    const other = await fixtureClient(() => ({ status: 200, body: { ok: true, hostId: "host-other", ask: null, accepted: [] } }),
       ["ssh_hosts.add_v1"], WAIT_FEATURES);
     const wrong = await runCli(["client", "host", "key", "host-ec2", "--wait", "--json"], other.environment);
     expect(JSON.parse(wrong.stderr).error.code).toBe("client_response_invalid");
   });
 
-  it("follows the card to the key the server showed next, and keeps waiting while any card waits", () => {
+  it("follows the card to the key the server showed next, and counts no line while a card waits", () => {
     const next = { ...waiting, fingerprint: FINGERPRINT };
     const seen = new Set([SHOWN, FINGERPRINT]);
-    const other = { ...line, fingerprint: `SHA256:${"o".repeat(43)}` };
-    expect(keyWaitOutcome({ ask: next, accepted: [other], changed: [] }, seen)).toBeNull();
-    expect(keyWaitOutcome({ ask: null, accepted: [{ ...line, fingerprint: FINGERPRINT }], changed: [] }, seen))
+    // A line the card can't read back is taken out again before it ends.
+    expect(keyWaitOutcome({ ask: next, accepted: [line] }, seen)).toBeNull();
+    expect(keyWaitOutcome({ ask: null, accepted: [{ ...line, fingerprint: FINGERPRINT }] }, seen))
       .toEqual({ outcome: "accepted", key: { ...line, fingerprint: FINGERPRINT } });
   });
 

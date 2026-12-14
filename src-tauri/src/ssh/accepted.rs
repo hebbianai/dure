@@ -246,23 +246,6 @@ impl DureKeys {
         Some(self.dir.parent()?.join("ssh-trust.created"))
     }
 
-    /// The record as it is on disk now, without the lock: it is only ever
-    /// replaced whole. A record that can't be read is an error.
-    pub(super) fn read_record(&self) -> Result<Record, String> {
-        let Some(bytes) = read_bounded(&self.record_path())? else {
-            return Ok(Record::new());
-        };
-        let record: Record = serde_json::from_slice(&bytes)
-            .map_err(|error| format!("Dure's SSH key record can't be read: {error}"))?;
-        if record.version != RECORD_VERSION {
-            return Err(format!(
-                "Dure's SSH key record is version {}, which this app does not read",
-                record.version
-            ));
-        }
-        Ok(record)
-    }
-
     /// Takes the lock every change happens under.
     pub(super) fn lock(&self) -> Result<Locked<'_>, String> {
         create_owner_dir(&self.dir)?;
@@ -364,7 +347,18 @@ impl Locked<'_> {
     /// The record as it is on disk now. A record that can't be read is an
     /// error, never an empty one: an empty one would take any fingerprint.
     pub(super) fn record(&self) -> Result<Record, String> {
-        self.keys.read_record()
+        let Some(bytes) = read_bounded(&self.keys.record_path())? else {
+            return Ok(Record::new());
+        };
+        let record: Record = serde_json::from_slice(&bytes)
+            .map_err(|error| format!("Dure's SSH key record can't be read: {error}"))?;
+        if record.version != RECORD_VERSION {
+            return Err(format!(
+                "Dure's SSH key record is version {}, which this app does not read",
+                record.version
+            ));
+        }
+        Ok(record)
     }
 
     /// Keeps `said` about `name` in `record` and on disk.

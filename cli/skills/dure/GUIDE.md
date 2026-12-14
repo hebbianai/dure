@@ -832,11 +832,11 @@ on it. Never run the person's command or remove a host key yourself. An
 declines it: `trust.ask.state` is `waiting` or `declined`. Tell the person the
 card is there, then run `dure client host key HOST_ID --wait` to wait for their
 answer (`--timeout SECONDS`, default 600). It never connects to the server. It
-exits 0 once Dure trusts a key it accepted for the host (`wait.outcome`
-`accepted`, or `trusted` where no card stood), 1 when the person declined it,
-the card closed without one, or Dure refused a key the server showed later as
-changed (`declined`, `ended`, `none`, `changed`), and 124 while the card still
-waits (`timedOut`). A declined key stays declined until the person
+exits 0 once Dure holds a key it accepted for the host (`wait.outcome`
+`accepted`, or `trusted` where no card stood), 1 when the person declined it
+or the card closed without one (`declined`, `ended`, `none`), and 124 while the
+card still waits (`timedOut`). A connection still checks the key the server
+shows; `dure client host key HOST_ID` reads it. A declined key stays declined until the person
 asks again from the host's row.
 Adding a host evaluates the person's SSH config for it as `ssh` would,
 `Match exec` and a `ProxyCommand` included. `dure client host key HOST_ID` checks
