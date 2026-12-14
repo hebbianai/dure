@@ -67,10 +67,12 @@ fn awaiting_approval() -> (SessionHost, String) {
                             first_option: "1. Yes".into(),
                             hint: "esc to cancel".into(),
                             keys: vec!["1".into(), "Escape".into()],
+                            always: None,
                         })),
                         terminal_only: false,
                     }),
                     dialog_name: None,
+                    always: None,
                 }),
                 causality: Some(AgentStateReportCausality {
                     sequence: 2,

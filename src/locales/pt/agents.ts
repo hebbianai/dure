@@ -150,6 +150,7 @@ export const agents: Record<string, string> = {
 	"agents.catalog.chatRuntimeVersion": "Este Chat usa {program} {running}",
 	"agents.chat.allow": "Permitir uma vez",
 	"agents.chat.allowAlways": "Sempre permitir",
+	"agents.chat.allowAlwaysSaves": "Sempre permitir salva esta regra neste projeto:",
 	"agents.chat.allowForTurn": "Permitir durante este turno",
 	"agents.chat.answerPlaceholder": "Digite uma resposta",
 	"agents.chat.attachmentRemove": "Remover anexo",

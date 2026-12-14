@@ -72,7 +72,11 @@ def in_project(name, **fields):
 
 # name: (the tool call, columns, what else). `before` are keys the person
 # pressed before a background agent asks, `after` ones into the dialog. `beside`
-# is what another agent asks at the same time; either may come first.
+# is what another agent asks at the same time; either may come first. Every
+# case but those with `ask: []` has a rule that Claude asks before it runs a
+# command, so its dialog has Yes and No. Without one, the second option saves
+# rules: the recording keeps the ones pressing `2` saved, and `offers` says
+# the Host offers "Always allow" with them.
 CASES = {
     'command': (bash('npm run build'), 100, {}),
     'lines': (bash('set -e\n\nfor n in 1 2; do\n  echo "$n"\ndone'), 100, {}),
@@ -86,6 +90,11 @@ CASES = {
     'edit': (('Edit', in_project('README.md', old_string='one', new_string='two')), 100, {'reads': True}),
     'read': (('Read', {'file_path': '/etc/hosts'}), 100, {}),
     'fetch': (('WebFetch', {'url': 'http://example.com/a', 'prompt': 'Read it'}), 100, {}),
+    # Without a rule, a command's second option saves one, which the Host
+    # reads only where it stands on one row.
+    'always': (bash('npm run build'), 100, {'ask': [], 'offers': True}),
+    'always-wrapped': (bash('./scripts/release-checks-for-every-platform.sh --flag'), 60, {'ask': []}),
+    'always-two-commands': (bash('npm run lint; npm test'), 100, {'ask': []}),
     # The program reports the same dialog, but it does not have the keys.
     'message-being-typed': (bash('npm run build'), 100, {'before': [b'hello'], 'takes': False}),
     'menu': (bash('npm run build'), 100, {'before': [b'/model', b'\r'], 'takes': False}),
@@ -195,7 +204,7 @@ class Reply(BaseHTTPRequestHandler):
 class Claude:
     """The installed Claude Code in a terminal of its own."""
 
-    def __init__(self, executable, root, project, columns, api, mode='default'):
+    def __init__(self, executable, root, project, columns, api, mode='default', ask=('Bash',)):
         home = root / 'home'
         (home / '.claude').mkdir(parents=True)
         self.hooks = root / 'hooks.jsonl'
@@ -212,7 +221,7 @@ class Claude:
         # One write each, as two agents can ask at once.
         keep = f"""printf '%s\\n' "$(cat)" >> '{self.hooks}'"""
         (home / '.claude' / 'settings.json').write_text(json.dumps({
-            'permissions': {'defaultMode': mode, 'ask': ['Bash']},
+            'permissions': {'defaultMode': mode, **({'ask': list(ask)} if ask else {})},
             'hooks': {'PermissionRequest': [{'hooks': [{'type': 'command', 'command': keep, 'timeout': 5}]}]}}))
         environment = {
             'PATH': os.environ.get('PATH', os.defpath), 'TERM': 'xterm-256color', 'LANG': 'en_US.UTF-8',
@@ -285,7 +294,7 @@ def record_in(root, case, executable, version):
     agents = [call, *([rest['beside']] if 'beside' in rest else [])] if 'before' in rest else []
     api = StandIn(call, int(rest.get('reads', False)), agents, project)
     threading.Thread(target=api.serve_forever, daemon=True).start()
-    claude = Claude(executable, root, project, columns, api, rest.get('mode', 'default'))
+    claude = Claude(executable, root, project, columns, api, rest.get('mode', 'default'), rest.get('ask', ['Bash']))
     try:
         claude.wait(lambda: '❯'.encode() in claude.output, f'{case}: Claude did not come to its prompt')
         claude.read(1.5)
@@ -301,11 +310,20 @@ def record_in(root, case, executable, version):
         claude.read(1)
         claude.press(rest.get('after', []))
         claude.read(1)
+        output, status = claude.output, claude.status()
+        saved = None
+        if rest.get('ask') == []:
+            # What the second option saves: the rules Claude writes as it is
+            # pressed.
+            claude.press([b'2'])
+            claude.read(1.5)
+            settings = project / '.claude' / 'settings.local.json'
+            saved = json.loads(settings.read_text()).get('permissions', {}).get('allow', []) if settings.exists() else []
     finally:
         claude.close()
         api.shutdown()
     # The one whose dialog is open, when there are more.
-    name = base64.b64decode(re.search(rb'msg=([^:]*)', claude.status()).group(1)).decode()
+    name = base64.b64decode(re.search(rb'msg=([^:]*)', status).group(1)).decode()
     events = claude.asked_for()
     event = next((event for event in events if str(event['tool_input'].get('command')) in name), events[0])
     kept = lambda event: {field: event[field] for field in (
@@ -313,7 +331,8 @@ def record_in(root, case, executable, version):
     # What the other agents asked, which the Host knows of too.
     others = [kept(other) for other in events if other is not event]
     return {'claude': version, 'case': case, 'takesKeys': rest.get('takes', True), 'rows': ROWS, 'columns': columns,
-            'event': kept(event), **({'otherEvents': others} if others else {}), 'output': claude.output.decode()}
+            **({'savedRules': saved, 'offersAlways': rest.get('offers', False)} if saved is not None else {}),
+            'event': kept(event), **({'otherEvents': others} if others else {}), 'output': output.decode()}
 
 
 def main():

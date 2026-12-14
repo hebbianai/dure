@@ -773,6 +773,83 @@ describe("how long Allow holds", () => {
 	});
 });
 
+describe("always allow", () => {
+	afterEach(() => cleanup());
+
+	const asked = pending("permission", {
+		presentation: { title: "Allow Bash?", description: "npm run build" },
+		toolName: "Bash",
+	});
+	const decisions = ["allow", "deny", "allow_always"] as const;
+
+	it("is offered with the rule it saves, and answers with it", () => {
+		const onAnswer = vi.fn();
+		render(
+			<AgentPendingRequestCard
+				pending={asked}
+				busy={false}
+				onAnswer={onAnswer}
+				permissionDecisions={decisions}
+				alwaysRule="Bash(npm run *)"
+			/>,
+		);
+		letItStand();
+		expect(screen.getByText(t("agents.chat.allowAlwaysSaves"))).toBeTruthy();
+		expect(screen.getByText("Bash(npm run *)").tagName).toBe("CODE");
+		fireEvent.click(
+			screen.getByRole("button", { name: t("agents.chat.allowAlways") }),
+		);
+		expect(onAnswer).toHaveBeenLastCalledWith({ decision: "allow_always" });
+	});
+
+	it("holds the card again when it comes, as the answers move under the pointer", () => {
+		const onAnswer = vi.fn();
+		const card = (alwaysRule?: string) => (
+			<AgentPendingRequestCard
+				pending={asked}
+				busy={false}
+				onAnswer={onAnswer}
+				permissionDecisions={alwaysRule ? decisions : ["allow", "deny"]}
+				alwaysRule={alwaysRule}
+			/>
+		);
+		const view = render(card());
+		letItStand();
+		view.rerender(card("Bash(npm run *)"));
+		const always = screen.getByRole("button", {
+			name: t("agents.chat.allowAlways"),
+		});
+		fireEvent.click(always);
+		expect(onAnswer).not.toHaveBeenCalled();
+		letItStand();
+		fireEvent.click(always);
+		expect(onAnswer).toHaveBeenLastCalledWith({ decision: "allow_always" });
+	});
+
+	it("is not offered without the rule, nor while the request is answered elsewhere", () => {
+		for (const props of [
+			{ alwaysRule: undefined },
+			{ alwaysRule: "Bash(npm run *)", answersElsewhere: true },
+		]) {
+			render(
+				<AgentPendingRequestCard
+					pending={asked}
+					busy={false}
+					onAnswer={vi.fn()}
+					permissionDecisions={decisions}
+					{...props}
+				/>,
+			);
+			letItStand();
+			expect(
+				screen.queryByRole("button", { name: t("agents.chat.allowAlways") }),
+			).toBeNull();
+			expect(screen.queryByText("Bash(npm run *)")).toBeNull();
+			cleanup();
+		}
+	});
+});
+
 describe("plan approval", () => {
 	afterEach(() => cleanup());
 

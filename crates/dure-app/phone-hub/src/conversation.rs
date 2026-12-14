@@ -1128,6 +1128,9 @@ impl ConversationSink for LocalConversations {
             &fence,
             &request.attention_id,
             choice,
+            // No phone shows the rule "Always allow" saves yet, so the
+            // client refuses that answer from one (#2078).
+            None,
             keys,
             PROMPT_TIMEOUT,
             |pending| may_answer(&request, choice, pending),
@@ -1400,6 +1403,7 @@ mod tests {
             whole,
             dialog: None,
             dialog_name: Some("approve".into()),
+            always: None,
         };
         let shown = |partial| {
             Some(AllowShown {

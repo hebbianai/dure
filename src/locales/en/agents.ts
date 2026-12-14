@@ -150,6 +150,7 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.catalog.chatRuntimeVersion": "This Chat runs {program} {running}",
 	"agents.chat.allow": "Allow once",
 	"agents.chat.allowAlways": "Always allow",
+	"agents.chat.allowAlwaysSaves": "Always allow saves this rule in this project:",
 	"agents.chat.allowForTurn": "Allow for this turn",
 	"agents.chat.answerPlaceholder": "Type an answer",
 	"agents.chat.attachmentRemove": "Remove attachment",

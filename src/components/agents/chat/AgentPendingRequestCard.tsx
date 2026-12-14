@@ -254,18 +254,29 @@ function PendingQuestionForm({
  * where it does not, with the answers kept together. */
 function PermissionAnswers({
 	aside,
+	saves,
 	children,
 }: {
 	aside?: string;
+	/** What "Always allow" saves, said with the answers. */
+	saves?: ReactNode;
 	children: ReactNode;
 }) {
 	const answers = "flex flex-wrap justify-end gap-2";
-	if (!aside) return <div className={cn("mt-3", answers)}>{children}</div>;
+	const lines = [aside, saves].filter(Boolean);
+	if (lines.length === 0)
+		return <div className={cn("mt-3", answers)}>{children}</div>;
+	const line = "text-balance text-[11px] leading-4 text-muted-foreground";
 	return (
 		<div className="mt-3 flex flex-wrap items-center justify-end gap-x-3 gap-y-2">
-			<p className="min-w-0 flex-auto text-balance text-[11px] leading-4 text-muted-foreground">
-				{aside}
-			</p>
+			{lines.length === 1 ? (
+				<p className={cn("min-w-0 flex-auto", line)}>{lines[0]}</p>
+			) : (
+				<div className="min-w-0 flex-auto space-y-1">
+					<p className={line}>{aside}</p>
+					<p className={line}>{saves}</p>
+				</div>
+			)}
 			<div className={answers}>{children}</div>
 		</div>
 	);
@@ -302,6 +313,9 @@ interface AgentPendingRequestCardProps {
 	/** One quiet line beside a permission request's answers, such as what the
 	 * card does not show. */
 	aside?: string;
+	/** What "Always allow" saves, shown with it: the rule as the provider
+	 * writes it. */
+	alwaysRule?: string;
 	/** The requests whose cards are drawn together with this one, itself
 	 * included: when they change, the cards may have moved. */
 	stack?: readonly string[];
@@ -330,10 +344,14 @@ export function AgentPendingRequestCard(props: AgentPendingRequestCardProps) {
 	);
 }
 
-/** Whether the card has stood in its place long enough for a press on it to be
- * its own. */
-function useStoodAWhile(stack: readonly string[] | undefined): boolean {
-	const place = JSON.stringify(stack ?? []);
+/** Whether the card has stood in its place, with the answers it offers now,
+ * long enough for a press on it to be its own: an answer that appears moves
+ * the others under the pointer. */
+function useStoodAWhile(
+	stack: readonly string[] | undefined,
+	answers: unknown,
+): boolean {
+	const place = JSON.stringify([stack ?? [], answers]);
 	const [stoodIn, setStoodIn] = useState<string>();
 	useEffect(() => {
 		const timer = setTimeout(() => setStoodIn(place), NEW_CARD_HOLD_MS);
@@ -353,9 +371,13 @@ function RequestCard({
 	answersElsewhere = false,
 	notice,
 	aside,
+	alwaysRule,
 	stack,
 }: AgentPendingRequestCardProps) {
-	const held = !useStoodAWhile(stack);
+	const held = !useStoodAWhile(stack, [
+		permissionDecisions,
+		alwaysRule ?? null,
+	]);
 	// The last press on this card, and whether the card was held as it began.
 	const press = useRef<{ readonly held: boolean; readonly at: number }>(
 		undefined,
@@ -393,6 +415,11 @@ function RequestCard({
 				: undefined,
 		[pending.request.kind, pending.request.payload],
 	);
+	// "Always allow" only beside the rule it saves.
+	const offersAlways =
+		!planApproval &&
+		Boolean(alwaysRule) &&
+		permissionDecisions.includes("allow_always");
 	// Only what the card does not say already.
 	const hasDetails = useMemo(
 		() =>
@@ -533,7 +560,22 @@ function RequestCard({
 			{pending.request.kind === "permission" &&
 				!answersElsewhere &&
 				permissionDecisions.length > 0 && (
-					<PermissionAnswers aside={aside}>
+					<PermissionAnswers
+						aside={aside}
+						saves={
+							offersAlways && (
+								<>
+									{t("agents.chat.allowAlwaysSaves")}{" "}
+									<code
+										data-selectable
+										className="font-mono text-foreground [overflow-wrap:anywhere]"
+									>
+										{alwaysRule}
+									</code>
+								</>
+							)
+						}
+					>
 						{permissionDecisions.includes("deny") && (
 							<Button
 								size="sm"
@@ -547,7 +589,7 @@ function RequestCard({
 									: t("agents.chat.deny")}
 							</Button>
 						)}
-						{!planApproval && permissionDecisions.includes("allow_always") && (
+						{offersAlways && (
 							<Button
 								size="sm"
 								variant="outline"

@@ -2214,6 +2214,7 @@ mod tests {
                 whole: false,
                 dialog: None,
                 dialog_name: None,
+                always: None,
             })),
             ..valid.clone()
         };
@@ -3355,10 +3356,12 @@ mod tests {
                     first_option: "1. Yes".into(),
                     hint: "esc to cancel".into(),
                     keys: vec!["1".into(), "Escape".into()],
+                    always: None,
                 })),
                 terminal_only: false,
             }),
             dialog_name: Some("approve Bash: cargo test --all".into()),
+            always: None,
         };
         // A peer that predates the dialog and `whole` sends neither and ignores
         // both, and one that cannot say the request is whole says nothing of it.

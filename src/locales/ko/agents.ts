@@ -150,6 +150,7 @@ export const agents: Record<string, string> = {
 	"agents.catalog.chatRuntimeVersion": "이 Chat은 {program} {running} 버전을 실행합니다",
 	"agents.chat.allow": "이번만 허용",
 	"agents.chat.allowAlways": "항상 허용",
+	"agents.chat.allowAlwaysSaves": "항상 허용하면 이 프로젝트에 다음 규칙이 저장됩니다:",
 	"agents.chat.allowForTurn": "이번 턴 동안 허용",
 	"agents.chat.answerPlaceholder": "답변을 입력하세요",
 	"agents.chat.attachmentRemove": "첨부 삭제",

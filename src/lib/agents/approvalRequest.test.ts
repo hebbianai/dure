@@ -91,6 +91,37 @@ describe("parseAgentApprovalRequest", () => {
 		}
 	});
 
+	it("offers what Always allow saves only beside its dialog, as it is saved", () => {
+		const asked = {
+			toolName: "Bash",
+			summary: "npm run build",
+			choices: ["approve", "deny"],
+			dialogName: "approve Bash: npm run build",
+		};
+		expect(
+			parseAgentApprovalRequest({ ...asked, alwaysRule: "Bash(npm run *)" }),
+		).toEqual({ ...asked, alwaysRule: "Bash(npm run *)" });
+		for (const alwaysRule of [
+			"",
+			" ",
+			"Bash(npm\nrun *)",
+			"Bash(npm run \u202e*)",
+			"x".repeat(2049),
+			7,
+		]) {
+			expect(
+				parseAgentApprovalRequest({ ...asked, alwaysRule }),
+			).not.toHaveProperty("alwaysRule");
+		}
+		expect(
+			parseAgentApprovalRequest({
+				...asked,
+				dialogName: undefined,
+				alwaysRule: "Bash(npm run *)",
+			}),
+		).not.toHaveProperty("alwaysRule");
+	});
+
 	it("leaves anything malformed absent instead of failing the state", () => {
 		for (const value of [
 			undefined,

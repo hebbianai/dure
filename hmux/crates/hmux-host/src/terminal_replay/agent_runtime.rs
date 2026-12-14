@@ -694,7 +694,7 @@ impl TerminalReplay {
         if current.program_status == program_status
             && current.held_prompts == held_prompts
             && !wait_changes
-            && !self.offered_dialog_changes()
+            && !self.offered_dialog_changes(now)
         {
             return Ok(None);
         }
@@ -822,7 +822,7 @@ impl TerminalReplay {
                     && response
                         .key
                         .as_deref()
-                        .is_some_and(|key| self.takes_answer(key))))
+                        .is_some_and(|key| self.takes_answer(key, now))))
     }
 
     /// Whether `response` waits at `now` before its key is written: the

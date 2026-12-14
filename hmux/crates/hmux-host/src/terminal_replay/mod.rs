@@ -67,8 +67,8 @@ pub use execution_location::ExecutionLocationObservation;
 use held_prompts::HeldAgentPrompts;
 pub use held_prompts::{AgentPromptKey, HeldAgentPrompt, HeldMessages};
 pub use process_load::ProcessLoadObservation;
-pub use provider_prompt::APPROVAL_ANSWER_DELAY;
-use provider_prompt::{AnswerableSince, AskedRequest, ProviderPrompt};
+pub use provider_prompt::{ALWAYS_RULE_SETTLE, APPROVAL_ANSWER_DELAY};
+use provider_prompt::{AlwaysRule, AnswerableSince, AskedRequest, ProviderPrompt};
 use reported_prompt::PromptRequest;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use terminal_dialog::SignInConfirmation;
@@ -649,6 +649,10 @@ pub struct TerminalReplay {
     // the terminal, for the attention it is raised as. Host-owned and not on
     // the wire. See `attention_response_waits`.
     answerable_since: Option<AnswerableSince>,
+    // The rule the raised approval's dialog showed for "Always allow", for
+    // the attention it is raised as. Host-owned; surfaces see it on the
+    // approval's request. See `answerable_always`.
+    always_rule: Option<AlwaysRule>,
     // The question or approval prompt the provider last reported: waiting for
     // the program to show it, open, left once its dialog closed, or closed.
     // Host-owned and not on the wire: it follows the attention episode like
@@ -998,6 +1002,7 @@ impl TerminalReplay {
             interrupt_requested: false,
             attention_input_since_raised: false,
             answerable_since: None,
+            always_rule: None,
             provider_prompt: ProviderPrompt::default(),
             turn_left_work: false,
             sign_in_confirmation: SignInConfirmation::Closed,
@@ -1060,6 +1065,7 @@ impl TerminalReplay {
             interrupt_requested: false,
             attention_input_since_raised: false,
             answerable_since: None,
+            always_rule: None,
             provider_prompt: ProviderPrompt::default(),
             turn_left_work: false,
             sign_in_confirmation: SignInConfirmation::Closed,
@@ -1230,7 +1236,7 @@ impl TerminalReplay {
         self.follow_answerable_dialog(received_at, false);
         let agent_runtime_state = if program_status.records_changed {
             self.program_status_changed(program_status.dialog_closed, received_at)?
-        } else if line_changed || self.offered_dialog_appears() {
+        } else if line_changed || self.offered_dialog_appears(received_at) {
             self.republish_presentation(received_at)?
         } else {
             None
@@ -1754,7 +1760,7 @@ impl TerminalReplay {
                 self.provider_prompt = ProviderPrompt::default();
                 self.sign_in_confirmation = SignInConfirmation::Closed;
                 // Its approval's dialog takes no answer from outside any more.
-                let input_projection = if self.offered_dialog_changes() {
+                let input_projection = if self.offered_dialog_changes(now) {
                     self.republish_presentation(now)?.or(input_projection)
                 } else {
                     input_projection
@@ -1939,7 +1945,7 @@ impl TerminalReplay {
         }
         // Only now does the Host follow the prompt the report shows, so only
         // now can it say whether its dialog takes an answer.
-        let projection = if self.offered_dialog_changes() {
+        let projection = if self.offered_dialog_changes(now) {
             self.republish_presentation(now)?.or(projection)
         } else {
             projection
