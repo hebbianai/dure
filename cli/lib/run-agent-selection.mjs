@@ -63,18 +63,39 @@ function agentProjectId(run, observation) {
   return observation?.projectionContext?.project?.projectId ?? run.projectId;
 }
 
-/** Each Run that shares a name, with the project its Agent is in now
- * (agentProjectId) and its runtime `state`. A Run has no `projectId` where
- * that cannot be told: its runtime view cannot be read, or more Runs share the
- * name than the CLI reads (MAX_INSPECTED_CANDIDATES), so none is read. */
+/** The Runs among `runs` whose runtime views a selection reads: all of them,
+ * or, when more share a name than the CLI reads (MAX_INSPECTED_CANDIDATES),
+ * the ones started last, where a name reused on every restart has the Agent
+ * that runs now. */
+function runsToRead(runs) {
+  return runs.length <= MAX_INSPECTED_CANDIDATES ? runs
+    : [...runs].sort((left, right) => right.createdAtMs - left.createdAtMs).slice(0, MAX_INSPECTED_CANDIDATES);
+}
+
+/** Each Run that shares a name, with its Agent's runtime `observation` and
+ * `state`, and the project it is in now (agentProjectId). A Run has no
+ * `observation` or `projectId` where they cannot be told: its runtime view
+ * cannot be read, or it is not one of the runsToRead, so its state is
+ * `not_inspected`. */
 async function placeRuns(runs, inspect) {
-  if (runs.length > MAX_INSPECTED_CANDIDATES) return runs.map((entry) => ({ entry }));
+  const read = new Set(runsToRead(runs));
   return Promise.all(runs.map(async (entry) => {
+    if (!read.has(entry)) return { entry, state: "not_inspected" };
     const { observation } = await inspect(entry.agentId);
-    return { entry, state: runtimeStateLabel(observation),
+    return { entry, observation, state: runtimeStateLabel(observation),
       ...(observation ? { projectId: agentProjectId(entry, observation) } : {}) };
   }));
 }
+
+/** Runtime states of an Agent that exists now; a closed or never-started
+ * Agent is gone from the app's Agent list. */
+const LIVE_STATES = new Set(["stable", "transitioning"]);
+
+const runsNow = ({ observation }) => LIVE_STATES.has(observation?.state);
+
+/** Placed Runs (placeRuns) whose Agent runs now first, so that a list of
+ * candidates shows it apart from the earlier Runs of its name. */
+const liveFirst = (placed) => [...placed.filter(runsNow), ...placed.filter((run) => !runsNow(run))];
 
 /** The names the backend's project records give its projects, by project
  * ID, as `{ names }`, or `{ error }` when it cannot list them. */
@@ -110,8 +131,7 @@ const STOPPED_LAUNCH_STATES = new Set(["retry_required", "failed"]);
  * launched. A runtime that cannot be read keeps its Run a candidate, and the
  * stopped Runs stay candidates when no same-named Run launched. */
 async function launchedRunMatches(matches, inspect) {
-  const stopped = matches.filter((entry) => STOPPED_LAUNCH_STATES.has(entry.launchState))
-    .slice(0, MAX_INSPECTED_CANDIDATES);
+  const stopped = runsToRead(matches.filter((entry) => STOPPED_LAUNCH_STATES.has(entry.launchState)));
   if (stopped.length === 0) return matches;
   const observed = await Promise.all(stopped.map((entry) => inspect(entry.agentId)));
   const unlaunched = new Set(stopped.filter((_entry, i) => observed[i].observation?.state === "unmanaged")
@@ -153,30 +173,23 @@ function runCandidate(entry, retry) {
     retry: retry(entry.agentId) };
 }
 
-/** Runtime states of an Agent that exists now; a closed or never-started
- * Agent is gone from the app's Agent list. */
-const LIVE_STATES = new Set(["stable", "transitioning"]);
-
 /** A `narrow` (selectRunRecord) that picks among the Runs a name shares as
  * the app's Agent list does: it holds only Agents that exist now, and a name
  * several of them share selects the one in the caller's own project when
  * exactly one there has it. Projects come from each Agent's runtime view,
  * which follows a move; a Run record keeps the project it launched in. When
- * no Agent with the name exists now, or too many share it to read, or one of
- * their runtimes cannot be read (it may be the one meant), every Run stays a
- * candidate, each labelled with its runtime state. */
+ * no Agent with the name exists now, or one of their runtimes is not read
+ * (placeRuns; it may be the one meant), every Run stays a candidate, each
+ * labelled with its runtime state, and those that run now come first. */
 export function liveAgentsInCallerProject({ backend, requestBackend, environment }) {
   return async (runs, inspect) => {
-    if (runs.length > MAX_INSPECTED_CANDIDATES) return runs;
-    const observed = await Promise.all(runs.map(async (entry) => {
-      const { observation } = await inspect(entry.agentId);
-      return { entry: { ...entry, state: runtimeStateLabel(observation) }, observation };
-    }));
-    const live = observed.filter(({ observation }) => LIVE_STATES.has(observation?.state));
-    if (live.length === 0 || observed.some(({ observation }) => !observation)) return observed.map(({ entry }) => entry);
+    const placed = await placeRuns(runs, inspect);
+    const live = placed.filter(runsNow);
+    const labelled = ({ entry, state }) => ({ ...entry, state });
+    if (live.length === 0 || placed.some(({ observation }) => !observation)) return liveFirst(placed).map(labelled);
     const projectId = live.length > 1 ? await callerProjectId({ backend, requestBackend, environment, inspect }) : null;
-    const own = live.filter(({ entry, observation }) => projectId && agentProjectId(entry, observation) === projectId);
-    return (own.length === 1 ? own : live).map(({ entry }) => entry);
+    const own = live.filter((run) => projectId && run.projectId === projectId);
+    return (own.length === 1 ? own : live).map(labelled);
   };
 }
 
@@ -243,16 +256,16 @@ async function inNamedProject({ runs, page, qualified, selector, retry, backend,
       `${qualified.project}. List them with ${dureCommandLine(["projects", "list", "--backend", backendId])}.` } };
   }
   // A partial page leaves Runs with the name unread, wherever they are.
-  const tooMany = page.nextCursor !== null || runs.length > MAX_INSPECTED_CANDIDATES;
-  const placed = (tooMany ? runs.map((entry) => ({ entry })) : await placeRuns(runs, inspect))
+  const partial = page.nextCursor !== null;
+  const placed = (partial ? runs.map((entry) => ({ entry })) : await placeRuns(runs, inspect))
     .filter(({ projectId }) => projectId === undefined || projectIds.has(projectId));
   if (placed.some(({ projectId }) => projectId === undefined)) {
-    const unplaced = tooMany
+    const unplaced = partial || runs.length > MAX_INSPECTED_CANDIDATES
       ? `${runCount(runs, page)} Runs are named ${qualified.name}, too many to read which are in project ` +
         `${qualified.project} now.`
       : `Where some Runs named ${qualified.name} are now cannot be read, so ${selector} may select any of these.`;
     return { error: { code: "run_selector_ambiguous", message: `${unplaced} Retry with one of them:`,
-      candidates: placed.map(({ entry, state }) => runCandidate({ ...entry, state }, retry)) } };
+      candidates: liveFirst(placed).map(({ entry, state }) => runCandidate({ ...entry, state }, retry)) } };
   }
   const inProject = placed.map(({ entry }) => entry);
   if (inProject.length === 0) {
