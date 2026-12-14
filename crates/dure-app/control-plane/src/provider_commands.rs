@@ -30,14 +30,21 @@ pub(super) async fn dispatch(
             let body: ProviderLaunchDefaultsPutRequestV1 =
                 serde_json::from_value(request.body.clone())
                     .map_err(|_| "provider_launch_defaults_request_invalid".to_string())?;
-            // Only a feature the reviewed adapter offers its provider is
-            // stored; a launch reads nothing else.
+            // A write turns on only features the reviewed adapter offers its
+            // provider. One already stored may stay after its provider stops
+            // offering it, so a writer that echoes it back can still change
+            // the rest; a launch sets nothing for it.
+            let current = state
+                .store
+                .provider_launch_defaults()
+                .await
+                .map_err(provider_launch_defaults_error)?;
             if !body.defaults.iter().all(|(provider_id, entry)| {
                 entry.features.iter().all(|feature| {
                     dure_provider_adapter::native_provider_offers_launch_feature(
                         provider_id,
                         feature,
-                    )
+                    ) || current.launch_features(provider_id).contains(feature)
                 })
             }) {
                 return Err("provider_launch_defaults_feature_unsupported".into());

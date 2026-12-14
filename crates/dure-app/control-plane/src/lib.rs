@@ -2275,11 +2275,11 @@ async fn apply_agent_spawn(
                 {
                     return Err("agent_spawn_runtime_unavailable".into());
                 }
-                // Read when the process starts, as a runtime transition does,
-                // so a person's change reaches the next launch.
-                let provider_defaults = state
+                // The features the plan resolved, as its permission mode, so
+                // every retry of this apply asks Hmux for the same launch.
+                let launch_features = state
                     .store
-                    .provider_launch_defaults()
+                    .agent_spawn_launch_features(&receipt.plan.operation_id)
                     .await
                     .map_err(provider_launch_defaults_error)?;
                 let provider = state
@@ -2297,8 +2297,7 @@ async fn apply_agent_spawn(
                         conversation_placeholder:
                             hmux_client::MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
                         account_moved: receipt.plan.request.resumes_on_chosen_account(),
-                        launch_features: provider_defaults
-                            .launch_features(&receipt.plan.request.provider_id),
+                        launch_features: &launch_features,
                     })
                     .map_err(|error| {
                         state.provider_preflight_failure(

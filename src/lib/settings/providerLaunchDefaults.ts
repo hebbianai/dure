@@ -470,10 +470,30 @@ function updateIdempotencyKey(): string {
 	return `provider-defaults-ui:${nonce}`;
 }
 
+const writesByProfile = new Map<string, Promise<void>>();
+
 /** Write one provider's entry as `change` leaves it, over the document as the
  * backend has it now. Every launch default a person changes goes through
- * here, so a write keeps what it does not change. */
-async function updateProviderLaunchDefault(
+ * here, one write at a time per backend, so a write keeps what it does not
+ * change and two switches flipped together both land. */
+function updateProviderLaunchDefault(
+	provider: Provider,
+	change: (entry: ProviderLaunchDefaultV1) => ProviderLaunchDefaultV1,
+	profileId: string,
+): Promise<void> {
+	const previous = writesByProfile.get(profileId) ?? Promise.resolve();
+	const write = previous
+		.catch(() => {})
+		.then(() => writeProviderLaunchDefault(provider, change, profileId));
+	const settled = write.catch(() => {});
+	writesByProfile.set(profileId, settled);
+	void settled.then(() => {
+		if (writesByProfile.get(profileId) === settled) writesByProfile.delete(profileId);
+	});
+	return write;
+}
+
+async function writeProviderLaunchDefault(
 	provider: Provider,
 	change: (entry: ProviderLaunchDefaultV1) => ProviderLaunchDefaultV1,
 	profileId: string,

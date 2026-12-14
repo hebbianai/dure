@@ -7,6 +7,11 @@ import type { Provider } from "@/types";
 const OFFERED: Readonly<Record<string, readonly string[]>> =
 	offeredLaunchFeatures;
 
+/** Every launch feature any provider offers, by name. */
+export function providerLaunchFeatureNames(): string[] {
+	return [...new Set(Object.values(OFFERED).flat())];
+}
+
 interface ProviderLaunchFeatureRow {
 	provider: Provider;
 	/** The feature's name, which also keys its settings copy. */

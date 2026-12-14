@@ -470,6 +470,65 @@ describe("provider launch defaults backend projection", () => {
 		});
 	});
 
+	it("lands two switches flipped together, one write after the other", async () => {
+		const route = testDureBackendRouteAuthority(
+			"remote-backend",
+			"generation-1",
+			"local",
+		);
+		let stored: ProviderLaunchDefaultsDocumentV1 = document;
+		const expected: unknown[] = [];
+		mocks.invoke.mockImplementation(async (command, arguments_) => {
+			if (command === "dure_backend_route_assert") return route;
+			const request = arguments_ as {
+				operation: string;
+				body: Record<string, unknown>;
+			};
+			if (request.operation === "provider_launch_defaults.get") {
+				return envelope({ schemaVersion: 1, document: stored }, "local");
+			}
+			expected.push(request.body.expectedRevision);
+			if (request.body.expectedRevision !== stored.revision) {
+				throw { code: "provider_launch_defaults_revision_conflict" };
+			}
+			const defaults = request.body
+				.defaults as ProviderLaunchDefaultsDocumentV1["defaults"];
+			stored = {
+				schemaVersion: Object.values(defaults).some((entry) => entry.features)
+					? 2
+					: 1,
+				revision: stored.revision + 1,
+				defaults,
+				fingerprint: `sha256:${String(stored.revision + 1).repeat(64)}`,
+			};
+			return envelope(
+				{
+					schemaVersion: 1,
+					receipt: {
+						schemaVersion: request.body.schemaVersion,
+						idempotencyKey: request.body.idempotencyKey,
+						expectedRevision: request.body.expectedRevision,
+						disposition: "updated",
+						document: stored,
+						updatedAtMs: 10,
+					},
+				},
+				"local",
+			);
+		});
+
+		await Promise.all([
+			updateProviderLaunchPermissionDefault("claude", true),
+			updateProviderLaunchFeature("claude", "experimental_code_mode", true),
+		]);
+
+		expect(expected).toEqual([1, 2]);
+		expect(stored.defaults.claude).toEqual({
+			permissionMode: "bypass_approvals",
+			features: ["experimental_code_mode"],
+		});
+	});
+
 	it("does not send a launch feature to a backend that reads only version 1", async () => {
 		const route = testDureBackendRouteAuthority(
 			"remote-backend",

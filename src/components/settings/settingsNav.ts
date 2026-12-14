@@ -19,6 +19,7 @@ import {
 	Users,
 } from "lucide-react";
 import { t } from "@/lib/i18n";
+import { providerLaunchFeatureNames } from "@/lib/settings/providerLaunchFeatures";
 import type { SettingsNavigationGroup } from "@/lib/settings/settingsNavigation";
 
 // 설정 페이지 id 유니언 — SettingsDialog와의 순환을 끊기 위해 nav가 소유한다
@@ -88,7 +89,7 @@ export function settingsNavigationGroups(
 		{
 			group: t("settings.common.app"),
 			items: [
-				{ id: "general" as const, icon: SlidersVertical, label: t("settings.common.general"), keywords: [t("settings.general.tabOrder.title"), t("settings.general.autoSaveFiles.title"), t("settings.general.autoSaveDelay.title"), t("settings.general.defaultDiffView.title"), t("settings.general.diffWordWrap.title"), t("settings.general.minimap.title"), t("settings.general.markdownReviewNotes.title"), t("settings.general.language.title"), t("settings.recovery.title"), t("settings.general.launchFeature.experimental_code_mode.title")] },
+				{ id: "general" as const, icon: SlidersVertical, label: t("settings.common.general"), keywords: [t("settings.general.tabOrder.title"), t("settings.general.autoSaveFiles.title"), t("settings.general.autoSaveDelay.title"), t("settings.general.defaultDiffView.title"), t("settings.general.diffWordWrap.title"), t("settings.general.minimap.title"), t("settings.general.markdownReviewNotes.title"), t("settings.general.language.title"), t("settings.recovery.title"), ...providerLaunchFeatureNames().map((feature) => t(`settings.general.launchFeature.${feature}.title`))] },
 				{ id: "terminal" as const, icon: TerminalSquare, label: t("common.terminal"), keywords: [t("settings.terminal.copyOnSelect.title"), t("settings.terminal.osc52.title"), t("settings.terminal.finalResponseOnly.title")] },
 				{ id: "mobile" as const, icon: Smartphone, label: t("settings.mobilePairing.title") },
 				// Shown only where the team's source is mounted (SettingsDialog folds it otherwise).

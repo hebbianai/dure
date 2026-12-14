@@ -1,15 +1,22 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use dure_app::{
     DomainStoreErrorV1, PROVIDER_LAUNCH_DEFAULTS_SCHEMA_VERSION_V1, ProviderIdV1,
     ProviderLaunchDefaultV1, ProviderLaunchDefaultsPutDispositionV1,
     ProviderLaunchDefaultsPutReceiptV1, ProviderLaunchDefaultsPutRequestV1,
-    ProviderLaunchDefaultsV1,
+    ProviderLaunchDefaultsV1, ProviderLaunchFeatureIdV1,
 };
 use sqlx::{Row, SqliteConnection, SqlitePool};
 
 use crate::error::{map_sqlx, serialization, storage};
 use crate::schema::{begin_immediate, finish_transaction};
+
+/// Each provider's launch features, kept beside `defaults_json` and its
+/// fingerprint, which stay what a build that predates them reads and binds.
+pub(crate) const ADD_LAUNCH_FEATURES: &str =
+    "ALTER TABLE provider_launch_defaults ADD COLUMN launch_features_json TEXT";
+
+type StoredLaunchFeatures = BTreeMap<ProviderIdV1, BTreeSet<ProviderLaunchFeatureIdV1>>;
 
 pub(crate) async fn read(
     pool: &SqlitePool,
@@ -57,7 +64,7 @@ pub(crate) async fn read_on(
 ) -> Result<ProviderLaunchDefaultsV1, DomainStoreErrorV1> {
     let row = sqlx::query(
         r#"
-        SELECT schema_version, revision, defaults_json, fingerprint
+        SELECT schema_version, revision, defaults_json, fingerprint, launch_features_json
         FROM provider_launch_defaults
         WHERE singleton = 1
         "#,
@@ -89,23 +96,95 @@ pub(crate) async fn read_on(
         )
     })?;
     let defaults_json: String = row.try_get("defaults_json").map_err(corrupt_authority)?;
-    let defaults: BTreeMap<ProviderIdV1, ProviderLaunchDefaultV1> =
+    let mut defaults: BTreeMap<ProviderIdV1, ProviderLaunchDefaultV1> =
         serde_json::from_str(&defaults_json).map_err(corrupt_authority)?;
-    let document = ProviderLaunchDefaultsV1::new(revision, defaults)
+    let older = ProviderLaunchDefaultsV1::new(revision, defaults.clone())
         .map_err(|error| storage("corrupt_provider_launch_defaults", error.to_string()))?;
     let stored_fingerprint: String = row.try_get("fingerprint").map_err(corrupt_authority)?;
-    // The column names the storage layout, which launch features left as it
-    // was: they ride in `defaults_json`. The document's own version follows
-    // from what it carries.
+    // The columns hold version 1 exactly, as a build that predates launch
+    // features reads and writes them.
     if schema_version != PROVIDER_LAUNCH_DEFAULTS_SCHEMA_VERSION_V1
-        || stored_fingerprint != document.fingerprint.as_str()
+        || older.schema_version != PROVIDER_LAUNCH_DEFAULTS_SCHEMA_VERSION_V1
+        || stored_fingerprint != older.fingerprint.as_str()
     {
         return Err(storage(
             "corrupt_provider_launch_defaults",
             "stored columns do not match the canonical document",
         ));
     }
-    Ok(document)
+    let features: Option<String> = row
+        .try_get("launch_features_json")
+        .map_err(corrupt_authority)?;
+    let features: StoredLaunchFeatures = features
+        .map(|json| serde_json::from_str(&json))
+        .transpose()
+        .map_err(corrupt_authority)?
+        .unwrap_or_default();
+    // A provider such a build's write left out keeps no features.
+    for (provider_id, features) in features {
+        if let Some(entry) = defaults.get_mut(&provider_id) {
+            entry.features = features;
+        }
+    }
+    ProviderLaunchDefaultsV1::new(revision, defaults)
+        .map_err(|error| storage("corrupt_provider_launch_defaults", error.to_string()))
+}
+
+/// Store `document` as version 1 of it plus its launch features. A build that
+/// predates them writes only the version 1 columns and so keeps them.
+async fn write_on(
+    connection: &mut SqliteConnection,
+    document: &ProviderLaunchDefaultsV1,
+    updated_at_ms: i64,
+) -> Result<(), DomainStoreErrorV1> {
+    let older = document
+        .for_reader(PROVIDER_LAUNCH_DEFAULTS_SCHEMA_VERSION_V1)
+        .map_err(|error| DomainStoreErrorV1::InvalidRecord {
+            field: error.field,
+            reason: error.reason.into(),
+        })?;
+    let defaults_json = serde_json::to_string(&older.defaults)
+        .map_err(|error| serialization("provider_launch_defaults", error))?;
+    let features: StoredLaunchFeatures = document
+        .defaults
+        .iter()
+        .filter(|(_, entry)| !entry.features.is_empty())
+        .map(|(provider_id, entry)| (provider_id.clone(), entry.features.clone()))
+        .collect();
+    let features_json = (!features.is_empty())
+        .then(|| serde_json::to_string(&features))
+        .transpose()
+        .map_err(|error| serialization("provider_launch_features", error))?;
+    sqlx::query(
+        r#"
+        INSERT INTO provider_launch_defaults (
+            singleton, schema_version, revision, defaults_json, fingerprint,
+            launch_features_json, updated_at_ms
+        ) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6)
+        ON CONFLICT(singleton) DO UPDATE SET
+            schema_version = excluded.schema_version,
+            revision = excluded.revision,
+            defaults_json = excluded.defaults_json,
+            fingerprint = excluded.fingerprint,
+            launch_features_json = excluded.launch_features_json,
+            updated_at_ms = excluded.updated_at_ms
+        "#,
+    )
+    .bind(i64::from(PROVIDER_LAUNCH_DEFAULTS_SCHEMA_VERSION_V1))
+    .bind(i64::try_from(document.revision).map_err(|_| {
+        storage(
+            "provider_launch_defaults_revision_exhausted",
+            "revision is outside SQLite i64",
+        )
+    })?)
+    .bind(defaults_json)
+    .bind(older.fingerprint.as_str())
+    .bind(features_json)
+    .bind(updated_at_ms)
+    .execute(&mut *connection)
+    .await
+    .map_err(|error| map_sqlx("put_provider_launch_defaults", error))?;
+    Ok(())
 }
 
 async fn put_on(
@@ -154,34 +233,7 @@ async fn put_on(
                 reason: error.reason.into(),
             }
         })?;
-        let defaults_json = serde_json::to_string(&document.defaults)
-            .map_err(|error| serialization("provider_launch_defaults", error))?;
-        sqlx::query(
-            r#"
-            INSERT INTO provider_launch_defaults (
-                singleton, schema_version, revision, defaults_json, fingerprint, updated_at_ms
-            ) VALUES (1, ?1, ?2, ?3, ?4, ?5)
-            ON CONFLICT(singleton) DO UPDATE SET
-                schema_version = excluded.schema_version,
-                revision = excluded.revision,
-                defaults_json = excluded.defaults_json,
-                fingerprint = excluded.fingerprint,
-                updated_at_ms = excluded.updated_at_ms
-            "#,
-        )
-        .bind(i64::from(PROVIDER_LAUNCH_DEFAULTS_SCHEMA_VERSION_V1))
-        .bind(i64::try_from(document.revision).map_err(|_| {
-            storage(
-                "provider_launch_defaults_revision_exhausted",
-                "revision is outside SQLite i64",
-            )
-        })?)
-        .bind(defaults_json)
-        .bind(document.fingerprint.as_str())
-        .bind(updated_at_ms)
-        .execute(&mut *connection)
-        .await
-        .map_err(|error| map_sqlx("put_provider_launch_defaults", error))?;
+        write_on(connection, &document, updated_at_ms).await?;
         let disposition = if current.revision == 0 {
             ProviderLaunchDefaultsPutDispositionV1::Created
         } else {
