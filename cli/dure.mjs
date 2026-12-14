@@ -83,6 +83,7 @@ import {
   requestAppControl as requestAppControlRequest,
 } from "./lib/app-control-client.mjs";
 import { APP_SSH_HOST_ID_SOURCE, SERVER_SETUP_HELP } from "./lib/app-ssh-hosts.mjs";
+import { BACKEND_COMMANDS_HELP } from "./lib/backend-commands-help.mjs";
 import { loopbackFetch } from "./lib/loopback-fetch.mjs";
 import { runPerformanceCommand } from "./lib/performance-report.mjs";
 import { bindBundledDureRuntime } from "./lib/dure-cli-bundled-runtime.mjs";
@@ -498,7 +499,7 @@ async function cmdOrchestrationTool(opts) {
 }
 
 async function cmdBackend(subcommand, opts) {
-  const setup = { install: "runBackendInstallCommand", prepare: "runBackendPrepareCommand", "team-trial": "runBackendTeamTrialCommand" };
+  const setup = { install: "runBackendInstallCommand", update: "runBackendUpdateCommand", prepare: "runBackendPrepareCommand", "team-trial": "runBackendTeamTrialCommand" };
   if (Object.hasOwn(setup, subcommand ?? "")) return await cmdBackendSetup(setup[subcommand], opts);
   if (subcommand === "reconcile" || subcommand === "activate") {
     if (
@@ -3372,7 +3373,7 @@ async function cmdEnvironmentDoctor(opts) {
       global: true,
     }),
   );
-  const { backendReleaseDependency } = await import("./lib/backend-release.mjs");
+  const [{ backendReleaseDependency }, { appRootDependency }] = await Promise.all([import("./lib/backend-release.mjs"), import("./lib/app-control-location.mjs")]);
   const claudeChatRuntime = await import("./lib/claude-chat-runtime.mjs");
   const report = {
     schemaVersion: 1,
@@ -3425,7 +3426,7 @@ async function cmdEnvironmentDoctor(opts) {
         updateCommand: "dure skills update --all --global",
         details: skillDetails,
       },
-      await backendReleaseDependency({ clientVersion: cliPackageVersion(CLI_SCRIPT_PATH) }),
+      await backendReleaseDependency({ clientVersion: cliPackageVersion(CLI_SCRIPT_PATH) }), appRootDependency(),
     ],
   };
   if (opts.json) {
@@ -4240,16 +4241,7 @@ Usage:
   dure version [--json]            Print CLI package and build identity
   dure jev evaluate <request.json|-> [--json]
                                       Evaluate typed questions with TypeSafe Jev
-  dure backend status [--json] [--timeout-ms N] [--probe-budget-ms N]
-                                      Read backend/Hmux status independently of the app
-  dure backend health [--json] [--timeout-ms N] [--probe-budget-ms N]
-                                      Status JSON; exit 0 ready, 1 degraded, 2 failure
-  dure backend reconcile [--backend ID] [--json]
-                                      Connect to a compatible owner; recover an unavailable local service
-  dure backend activate [--backend ID] [--json]
-                                      Activate this verified bundle through the managed replacement transaction
-  dure backend prepare [--json]      Download the Claude chat runtime this host's agents need now
-  dure server <status|health> ...  Compatibility alias for backend
+${BACKEND_COMMANDS_HELP}
   dure orch status [--json] [--repo PATH] [--backend ID] [--timeout-ms N] [--cache-ms N]
                                       Read combined CI and host status independently of the app
   dure orch health [--json] [--repo PATH] [--backend ID] [--timeout-ms N] [--cache-ms N]

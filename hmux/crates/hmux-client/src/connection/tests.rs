@@ -1507,6 +1507,7 @@ fn terminal_surface_carries_initial_and_live_runtime_state_with_one_revision_fen
 
     let runtime_state = |revision| AgentRuntimeStateProjection {
         approval_request: None,
+        question_request: None,
         progress: None,
         terminal_epoch: "terminal-1".into(),
         revision,
@@ -1620,6 +1621,7 @@ fn terminal_surface_advances_output_before_delivering_runtime_state_at_that_view
 
     let runtime_state = |revision, observed_through_output_seq| AgentRuntimeStateProjection {
         approval_request: None,
+        question_request: None,
         progress: None,
         terminal_epoch: "terminal-1".into(),
         revision,
@@ -1751,6 +1753,7 @@ fn terminal_surface_with_controls_between_frames() -> crate::TerminalSurfaceAtta
         &mut host,
         FrameBody::AgentRuntimeState(AgentRuntimeStateProjection {
             approval_request: None,
+            question_request: None,
             progress: None,
             terminal_epoch: "terminal-1".into(),
             revision: 7,
@@ -1849,6 +1852,7 @@ fn terminal_surface_stages_latest_semantics_until_async_viewport_catches_up() {
 
     let runtime_state = |revision, observed_through_output_seq| AgentRuntimeStateProjection {
         approval_request: None,
+        question_request: None,
         progress: None,
         terminal_epoch: "terminal-1".into(),
         revision,
@@ -3278,6 +3282,7 @@ fn terminal_surface_delivery_counts_hidden_future_controls_against_the_pull_cap(
                     frame_id: 10 + revision,
                     body: FrameBody::AgentRuntimeState(AgentRuntimeStateProjection {
                         approval_request: None,
+                        question_request: None,
                         progress: None,
                         terminal_epoch: fence().terminal_epoch,
                         revision,
@@ -6175,6 +6180,7 @@ fn terminal_stream_reducer_fences_agent_runtime_state_by_output_and_revision() {
     let state = |terminal_epoch: &str, revision: u64, output_seq: u64| {
         FrameBody::AgentRuntimeState(AgentRuntimeStateProjection {
             approval_request: None,
+            question_request: None,
             progress: None,
             terminal_epoch: terminal_epoch.into(),
             revision,
@@ -6290,6 +6296,7 @@ fn structured_semantic_staging_keeps_fences_revisions_and_identity_fail_closed()
     let runtime = |terminal_epoch: &str, revision: u64, output_seq: u64| {
         FrameBody::AgentRuntimeState(AgentRuntimeStateProjection {
             approval_request: None,
+            question_request: None,
             progress: None,
             terminal_epoch: terminal_epoch.into(),
             revision,

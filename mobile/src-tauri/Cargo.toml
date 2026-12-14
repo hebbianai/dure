@@ -146,6 +146,8 @@ objc2-user-notifications = { version = "0.3", default-features = false, features
 
 [dev-dependencies]
 tempfile = "3"
+# Pictures with valid headers for the prompt tests (`prompt_image::test_pictures`).
+dure-hub-protocol = { path = "../../crates/dure-hub-protocol", features = ["test-pictures"] }
 tokio = { version = "1", features = ["net", "rt", "time"] }
 # `tests/hub_handshake.rs` 가 진짜 TLS 허브를 세운다. 검증자를 단위로만 시험하면
 # "rustls 가 그 검증자를 실제로 부르는가" 와 "설정이 실제로 서는가" 가 시험되지

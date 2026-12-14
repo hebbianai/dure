@@ -2,7 +2,8 @@
 //!
 //! `ConversationTranscriptV1` reads the newest messages of one local agent
 //! session; `ConversationImageV1` reads one image a message of it names;
-//! `AgentPromptV1` types one prompt into it while it waits for input;
+//! `AgentPromptV1` types one prompt into it while it waits for input, and
+//! `AgentPromptV2` one with pictures;
 //! `AgentApprovalAnswerV1` answers the approval it waits on.
 //! Both ride a fresh TLS connection over the paired relay, the way the account
 //! sheet's questions do: the greeting carries the request, the ack comes back,
@@ -25,9 +26,16 @@
 //! the protocol's own `unknown` ("read the transcript before sending this
 //! again"), never an error. An error from [`hub_agent_prompt`] therefore always
 //! means nothing was written.
+//!
+//! A prompt with pictures moves that point: the desktop reads every picture
+//! before it acts, so until the last one is handed to the connection,
+//! nothing can have been written, and a failure is an error. Handed over is
+//! not received: a link that drops while the pictures are still on their way
+//! usually reads as `unknown`.
 
 use crate::hub_client::{self, HubClientError};
 use crate::CommandError;
+use base64::Engine as _;
 use dure_hub_protocol::agent_chat::{
     self, AgentChatAnswer, AgentChatRefusal, HubAgentChatActionResult, HubAgentChatTimelineResult,
 };
@@ -39,6 +47,9 @@ use dure_hub_protocol::conversation::{
 };
 use dure_hub_protocol::frame::FrameError;
 use dure_hub_protocol::hello::{self, HubRequest};
+use dure_hub_protocol::prompt_image::{
+    self, PromptImageError, PromptImageHeader, MAX_PROMPT_IMAGES, MAX_PROMPT_IMAGE_BYTES,
+};
 use serde::Deserialize;
 use std::io::{Read, Write};
 
@@ -221,6 +232,26 @@ fn prompt_on_stream<S: Read + Write>(
     )
 }
 
+/// One prompt with pictures on an open stream: the pictures follow the ack,
+/// one frame each. The desktop writes the prompt only once it holds all of
+/// them, so until the last is handed to the connection every failure, the
+/// ack's included, is an error: nothing was written. After it, a lost answer
+/// is `unknown`, as for a prompt alone.
+fn pictures_prompt_on_stream<S: Read + Write>(
+    stream: &mut S,
+    token: &str,
+    request: HubRequest,
+    pictures: &[Vec<u8>],
+) -> Result<HubAgentPromptResult, CommandError> {
+    hub_client::handshake_for(stream, token, request).map_err(|error| client_error(&error))?;
+    for picture in pictures {
+        prompt_image::write_image(stream, picture)
+            .map_err(|error| client_error(&HubClientError::Unreachable(error)))?;
+    }
+    Ok(conversation::read_prompt(stream)
+        .unwrap_or_else(|error| HubAgentPromptResult::unknown(lost(error))))
+}
+
 /// The pinned TLS stream [`hub_client::dial_tls`] opens.
 pub(crate) type HubStream = rustls::StreamOwned<rustls::ClientConnection, std::net::TcpStream>;
 
@@ -361,28 +392,133 @@ pub struct PromptInput {
     pub(crate) expected_terminal_epoch: String,
     #[serde(default)]
     pub(crate) expected_conversation_id: Option<String>,
+    /// The pictures sent with it, in order. Sent only where the catalog
+    /// entry carries `prompt_images`.
+    #[serde(default)]
+    pub(crate) pictures: Vec<PromptPicture>,
 }
 
-/// Normalized here as the desktop will normalize it, so a prompt it would
-/// refuse for its shape never leaves the phone.
-fn prompt_request(input: PromptInput) -> Result<HubRequest, HubAgentPromptResult> {
-    let text = conversation::normalize_agent_prompt(&input.text).map_err(|error| {
-        HubAgentPromptResult::refused(ConversationRefusal::InvalidRequest, error.to_string())
-    })?;
-    Ok(HubRequest::AgentPromptV1 {
-        box_id: input.box_id,
-        workspace_id: input.workspace_id,
-        session_id: input.session_id,
+/// One picture as the composer hands it over, already downsized: its media
+/// type and its bytes in base64, as the terminal's paste hands a picture over.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PromptPicture {
+    media_type: String,
+    data_b64: String,
+}
+
+/// A prompt ready to go: the greeting, and the pictures that follow it.
+#[derive(Debug)]
+struct Prompt {
+    request: HubRequest,
+    pictures: Vec<Vec<u8>>,
+}
+
+impl Prompt {
+    fn send_on<S: Read + Write>(
+        self,
+        stream: &mut S,
+        token: &str,
+    ) -> Result<HubAgentPromptResult, CommandError> {
+        if self.pictures.is_empty() {
+            prompt_on_stream(stream, token, self.request)
+        } else {
+            pictures_prompt_on_stream(stream, token, self.request, &self.pictures)
+        }
+    }
+}
+
+fn invalid(error: impl std::fmt::Display) -> HubAgentPromptResult {
+    HubAgentPromptResult::refused(ConversationRefusal::InvalidRequest, error.to_string())
+}
+
+/// Normalized and checked here as the desktop will, so a prompt it would
+/// refuse for its shape never leaves the phone: the text, and each picture
+/// with the protocol's own checks. The desktop checks them all again.
+fn prompt_request(input: PromptInput) -> Result<Prompt, HubAgentPromptResult> {
+    let PromptInput {
+        box_id,
+        workspace_id,
+        session_id,
         text,
-        expected_terminal_epoch: input.expected_terminal_epoch,
-        expected_conversation_id: input.expected_conversation_id,
-    })
+        expected_terminal_epoch,
+        expected_conversation_id,
+        pictures,
+    } = input;
+    if pictures.is_empty() {
+        let text = conversation::normalize_agent_prompt(&text).map_err(invalid)?;
+        let request = HubRequest::AgentPromptV1 {
+            box_id,
+            workspace_id,
+            session_id,
+            text,
+            expected_terminal_epoch,
+            expected_conversation_id,
+        };
+        return Ok(Prompt {
+            request,
+            pictures: Vec::new(),
+        });
+    }
+    let text = prompt_image::normalize_text_beside_images(&text).map_err(invalid)?;
+    let (images, pictures) = pictures_with_headers(pictures)?;
+    let request = HubRequest::AgentPromptV2 {
+        box_id,
+        workspace_id,
+        session_id,
+        text,
+        expected_terminal_epoch,
+        expected_conversation_id,
+        images,
+    };
+    Ok(Prompt { request, pictures })
+}
+
+/// The longest base64 a picture within [`MAX_PROMPT_IMAGE_BYTES`] takes.
+const MAX_PICTURE_BASE64_BYTES: usize = (MAX_PROMPT_IMAGE_BYTES as usize).div_ceil(3) * 4;
+
+/// Each picture's bytes and the header the greeting announces it by, once
+/// they keep to the protocol's limits (`check_headers`) and each is the
+/// picture its header says (`check_image`). Too many pictures, or one too
+/// long, are refused before any is decoded.
+fn pictures_with_headers(
+    pictures: Vec<PromptPicture>,
+) -> Result<(Vec<PromptImageHeader>, Vec<Vec<u8>>), HubAgentPromptResult> {
+    if pictures.len() > MAX_PROMPT_IMAGES {
+        return Err(invalid(PromptImageError::Count {
+            count: pictures.len(),
+        }));
+    }
+    let mut headers = Vec::with_capacity(pictures.len());
+    let mut decoded = Vec::with_capacity(pictures.len());
+    for picture in pictures {
+        if picture.data_b64.len() > MAX_PICTURE_BASE64_BYTES {
+            return Err(invalid(PromptImageError::Size {
+                bytes: (picture.data_b64.len() / 4 * 3) as u64,
+            }));
+        }
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(picture.data_b64.as_bytes())
+            .map_err(|_| invalid("A picture's bytes could not be read"))?;
+        headers.push(PromptImageHeader {
+            media_type: picture.media_type,
+            bytes: bytes.len() as u64,
+        });
+        decoded.push(bytes);
+    }
+    let kinds = prompt_image::check_headers(&headers).map_err(invalid)?;
+    for ((bytes, header), kind) in decoded.iter().zip(&headers).zip(kinds) {
+        prompt_image::check_image(bytes, header, kind).map_err(invalid)?;
+    }
+    Ok((headers, decoded))
 }
 
 /// Deliver one prompt. A refusal is an answer, not an error; an error means
 /// nothing was written. Of the errors, only `hub_unreachable` and
 /// `hub_computer_offline` say the computer may answer a retry: both come from
-/// dialing or from writing the greeting, before anything could be acted on.
+/// dialing or from writing the greeting, before anything could be acted on,
+/// or for a prompt with pictures from its ack or its pictures, before the
+/// last picture went (`pictures_prompt_on_stream`).
 #[tauri::command]
 pub async fn hub_agent_prompt(
     app: tauri::AppHandle,
@@ -400,14 +536,11 @@ pub(crate) async fn send_prompt(
     id: &str,
     input: PromptInput,
 ) -> Result<HubAgentPromptResult, CommandError> {
-    let request = match prompt_request(input) {
-        Ok(request) => request,
+    let prompt = match prompt_request(input) {
+        Ok(prompt) => prompt,
         Err(refused) => return Ok(refused),
     };
-    exchange(app, id, move |stream, token| {
-        prompt_on_stream(stream, token, request)
-    })
-    .await
+    exchange(app, id, move |stream, token| prompt.send_on(stream, token)).await
 }
 
 /// One chat-owned agent's timeline on an open stream (#562). A silent close
@@ -747,11 +880,14 @@ mod tests {
             text: text.to_string(),
             expected_terminal_epoch: "terminal-1".to_string(),
             expected_conversation_id: Some("conversation-1".to_string()),
+            pictures: Vec::new(),
         }
     }
 
     fn prompt_request_for(text: &str) -> HubRequest {
-        prompt_request(prompt_input(text)).expect("a usable prompt")
+        prompt_request(prompt_input(text))
+            .expect("a usable prompt")
+            .request
     }
 
     fn background_request() -> HubRequest {
@@ -1134,6 +1270,263 @@ mod tests {
             let refused = prompt_request(prompt_input(unusable)).expect_err("refused");
             assert_eq!(refused.state, AgentPromptState::Refused);
             assert_eq!(refused.code, Some(ConversationRefusal::InvalidRequest));
+        }
+    }
+
+    use dure_hub_protocol::prompt_image::test_pictures;
+
+    fn picture(media_type: &str, bytes: &[u8]) -> PromptPicture {
+        PromptPicture {
+            media_type: media_type.to_string(),
+            data_b64: base64::engine::general_purpose::STANDARD.encode(bytes),
+        }
+    }
+
+    fn with_pictures(text: &str, pictures: Vec<PromptPicture>) -> PromptInput {
+        PromptInput {
+            pictures,
+            ..prompt_input(text)
+        }
+    }
+
+    fn two_pictures() -> [Vec<u8>; 2] {
+        [test_pictures::png(4, 3), test_pictures::jpeg(3, 2)]
+    }
+
+    fn two_pictures_prompt() -> Prompt {
+        let [png, jpeg] = two_pictures();
+        prompt_request(with_pictures(
+            "look",
+            vec![picture("image/png", &png), picture("image/jpeg", &jpeg)],
+        ))
+        .expect("a usable prompt")
+    }
+
+    /// The greeting `prompt` opens with, as the phone writes it.
+    fn greeting_of(prompt: &Prompt) -> Vec<u8> {
+        hello::encode_phone_hello_for("token-1", prompt.request.clone()).expect("encodes")
+    }
+
+    #[test]
+    fn a_prompt_with_pictures_announces_each_and_sends_it_after_the_ack() {
+        let prompt = two_pictures_prompt();
+        let HubRequest::AgentPromptV2 { text, images, .. } = &prompt.request else {
+            panic!("a prompt with pictures");
+        };
+        assert_eq!(text, "look");
+        let [png, jpeg] = two_pictures();
+        assert_eq!(
+            images,
+            &vec![
+                PromptImageHeader {
+                    media_type: "image/png".to_string(),
+                    bytes: png.len() as u64,
+                },
+                PromptImageHeader {
+                    media_type: "image/jpeg".to_string(),
+                    bytes: jpeg.len() as u64,
+                },
+            ]
+        );
+        let answer = HubAgentPromptResult::written("terminal-1", "record-1");
+        let mut incoming = ack();
+        incoming.extend(conversation::encode_prompt(&answer).expect("encodes"));
+        let mut stream = Duplex::new(incoming, End::Dropped);
+        assert_eq!(
+            prompt.send_on(&mut stream, "token-1").expect("an answer"),
+            answer
+        );
+
+        let mut written = stream.written.as_slice();
+        let sent = hello::read_hello(&mut written).expect("a greeting");
+        assert!(sent.removal_notice);
+        assert!(matches!(sent.request, HubRequest::AgentPromptV2 { .. }));
+        for expected in two_pictures() {
+            let limit = usize::try_from(MAX_PROMPT_IMAGE_BYTES).expect("fits");
+            let frame = dure_hub_protocol::frame::read_bytes(&mut written, limit).expect("a frame");
+            assert_eq!(frame, expected);
+        }
+        assert!(written.is_empty(), "nothing after the pictures");
+    }
+
+    #[test]
+    fn pictures_need_no_words_and_a_prompt_alone_stays_the_first_kind() {
+        let prompt = prompt_request(with_pictures(
+            "  ",
+            vec![picture("image/gif", &test_pictures::gif(2, 2))],
+        ))
+        .expect("pictures alone");
+        let HubRequest::AgentPromptV2 { text, .. } = prompt.request else {
+            panic!("a prompt with pictures");
+        };
+        assert_eq!(text, "");
+        assert!(matches!(
+            prompt_request_for("hello"),
+            HubRequest::AgentPromptV1 { .. }
+        ));
+    }
+
+    /// What the desktop would refuse for its shape never leaves the phone.
+    #[test]
+    fn pictures_the_desktop_would_refuse_are_refused_here() {
+        let png = test_pictures::png(4, 3);
+        let limit = usize::try_from(MAX_PROMPT_IMAGE_BYTES).expect("fits");
+        let mut over = test_pictures::png(4, 3);
+        over.resize(limit + 1, 0);
+        // Its base64 is longer than any picture's within the limit: refused
+        // before it is decoded.
+        let mut longer = test_pictures::png(4, 3);
+        longer.resize(limit + 3, 0);
+        let mut unstated = b"\x89PNG\r\n\x1a\n".to_vec();
+        unstated.resize(64, 0);
+        let cases: [(&str, Vec<PromptPicture>); 9] = [
+            (
+                "more than five",
+                (0..=MAX_PROMPT_IMAGES)
+                    .map(|_| picture("image/png", &png))
+                    .collect(),
+            ),
+            ("a type no client draws", vec![picture("image/heic", &png)]),
+            ("bytes of another type", vec![picture("image/jpeg", &png)]),
+            ("over the size limit", vec![picture("image/png", &over)]),
+            ("too long to decode", vec![picture("image/png", &longer)]),
+            (
+                "past the pixel cap",
+                vec![picture("image/png", &test_pictures::png(8_000, 6_000))],
+            ),
+            (
+                "no size in its header",
+                vec![picture("image/png", &unstated)],
+            ),
+            ("empty", vec![picture("image/png", &[])]),
+            (
+                "not base64",
+                vec![PromptPicture {
+                    media_type: "image/png".to_string(),
+                    data_b64: "not base64!".to_string(),
+                }],
+            ),
+        ];
+        for (case, pictures) in cases {
+            let refused = prompt_request(with_pictures("look", pictures))
+                .map(|_| ())
+                .expect_err(case);
+            assert_eq!(refused.state, AgentPromptState::Refused, "{case}");
+            assert_eq!(
+                refused.code,
+                Some(ConversationRefusal::InvalidRequest),
+                "{case}"
+            );
+        }
+        let refused = prompt_request(with_pictures("bell\u{7}", vec![picture("image/png", &png)]))
+            .map(|_| ())
+            .expect_err("words the desktop refuses");
+        assert_eq!(refused.code, Some(ConversationRefusal::InvalidRequest));
+    }
+
+    /// The desktop holds every picture before it writes the prompt: until the
+    /// last one is handed to the connection, nothing can have been written,
+    /// and no picture goes before the ack.
+    #[test]
+    fn every_failure_before_the_last_picture_is_out_was_not_sent() {
+        let half_ack = ack()[..3].to_vec();
+        // A clean close before the ack is how a computer says it removed
+        // this phone, as for every other question.
+        let cases: [(&str, Vec<u8>, End, &str); 4] = [
+            (
+                "closed before the ack",
+                Vec::new(),
+                End::Closed,
+                "hub_refused",
+            ),
+            (
+                "dropped before the ack",
+                Vec::new(),
+                End::Dropped,
+                "hub_unreachable",
+            ),
+            (
+                "silent before the ack",
+                Vec::new(),
+                End::TimedOut,
+                "hub_unreachable",
+            ),
+            (
+                "cut inside the ack",
+                half_ack,
+                End::Dropped,
+                "hub_unreachable",
+            ),
+        ];
+        for (case, incoming, end, code) in cases {
+            let prompt = two_pictures_prompt();
+            let greeting = greeting_of(&prompt);
+            let mut stream = Duplex::new(incoming, end);
+            let error = prompt
+                .send_on(&mut stream, "token-1")
+                .map(|_| ())
+                .expect_err(case);
+            assert_eq!(error.code, code, "{case}");
+            assert_eq!(stream.written, greeting, "{case}: the greeting alone");
+        }
+
+        /// Takes `budget` bytes, then refuses the rest.
+        struct Breaks {
+            incoming: Cursor<Vec<u8>>,
+            budget: usize,
+        }
+        impl Read for Breaks {
+            fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+                self.incoming.read(buffer)
+            }
+        }
+        impl Write for Breaks {
+            fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
+                if self.budget == 0 {
+                    return Err(std::io::ErrorKind::BrokenPipe.into());
+                }
+                let taken = buffer.len().min(self.budget);
+                self.budget -= taken;
+                Ok(taken)
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let [png, jpeg] = two_pictures();
+        let greeting = greeting_of(&two_pictures_prompt()).len();
+        for (case, budget) in [
+            ("in the first picture", greeting + 2),
+            (
+                "in the last picture",
+                greeting + 4 + png.len() + 4 + jpeg.len() / 2,
+            ),
+        ] {
+            let mut stream = Breaks {
+                incoming: Cursor::new(ack()),
+                budget,
+            };
+            let error = two_pictures_prompt()
+                .send_on(&mut stream, "token-1")
+                .map(|_| ())
+                .expect_err(case);
+            assert_eq!(error.code, "hub_unreachable", "{case}");
+        }
+    }
+
+    /// Once the last picture is out, the desktop may write the prompt.
+    #[test]
+    fn a_lost_answer_after_the_pictures_is_unknown() {
+        for (case, end) in [
+            ("closed", End::Closed),
+            ("dropped", End::Dropped),
+            ("silent", End::TimedOut),
+        ] {
+            let mut stream = Duplex::new(ack(), end);
+            let read = two_pictures_prompt()
+                .send_on(&mut stream, "token-1")
+                .unwrap_or_else(|error| panic!("{case}: an error ({})", error.code));
+            assert_eq!(read.state, AgentPromptState::Unknown, "{case}");
         }
     }
 }

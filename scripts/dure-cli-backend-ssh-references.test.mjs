@@ -20,7 +20,7 @@ import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
 const roots = [];
 const fixturePath = fileURLToPath(
   new URL(
-    "../src-tauri/tests/fixtures/dure-backend-ssh-reference-catalog.json",
+    "../crates/dure-app/backend-client/testdata/ssh-reference-catalog.json",
     import.meta.url,
   ),
 );
@@ -140,7 +140,7 @@ describe("Dure backend SSH reference catalog", () => {
   const failures = JSON.parse(
     readFileSync(
       new URL(
-        "../src-tauri/tests/fixtures/dure-backend-ssh-reference-failures.json",
+        "../crates/dure-app/backend-client/testdata/ssh-reference-failures.json",
         import.meta.url,
       ),
       "utf8",

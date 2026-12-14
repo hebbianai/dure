@@ -1,0 +1,969 @@
+//! The transport's own checks: profiles and their SSH materials, the routes
+//! they pin, the SSH argv, and what a connection accepts from a backend.
+use std::collections::BTreeSet;
+use std::fs::OpenOptions;
+use std::io::Write as _;
+use std::os::unix::fs::{FileExt as _, MetadataExt, PermissionsExt as _};
+use std::path::{Path, PathBuf};
+
+use dure_app_protocol::MAX_ACCEPTED_BACKEND_CAPABILITIES_V1;
+use serde_json::{Value, json};
+use tokio::io::BufReader;
+use tokio::net::UnixStream;
+use tokio::time::{Duration, Instant};
+
+use crate::test_support::*;
+use crate::*;
+#[test]
+fn backend_capability_contract_accepts_current_identity_and_bounded_growth() {
+    let manifest: Value = serde_json::from_str(include_str!(
+        "../../../../cli/lib/control-plane-build-identity.json"
+    ))
+    .unwrap();
+    let current: Vec<String> =
+        serde_json::from_value(manifest["identity"]["capabilities"].clone()).unwrap();
+    // Readers accept more than any build advertises, so a later build may
+    // advertise more without locking this client out.
+    let maximum: Vec<String> = (0..MAX_ACCEPTED_BACKEND_CAPABILITIES_V1)
+        .map(|index| format!("capability.{index}"))
+        .collect();
+    assert!(maximum.len() > dure_app_protocol::MAX_ADVERTISED_BACKEND_CAPABILITIES_V1);
+    let mut selected = ssh_selected(ProfileEndpoint::Tcp {
+        host: "127.0.0.1".into(),
+        port: 4681,
+    });
+    for capabilities in [current, maximum.clone()] {
+        selected.profile.expected.capabilities = capabilities.clone();
+        validate_profile(&selected.profile).unwrap();
+        let mut response: Value = serde_json::from_slice(&response_for(
+            &json!({ "requestId": "capability-bound" }),
+            &selected.profile.expected.backend_id,
+            &selected.profile.expected.generation,
+        ))
+        .unwrap();
+        response["backend"]["capabilities"] = json!(capabilities);
+        parse_response(
+            &serde_json::to_vec(&response).unwrap(),
+            "capability-bound",
+            &selected,
+            &[&capabilities[0]],
+        )
+        .unwrap();
+    }
+    for extra in ["capability.extra", "capability.1", "invalid capability"] {
+        let mut invalid = maximum.clone();
+        if extra != "capability.extra" {
+            invalid.pop();
+        }
+        invalid.push(extra.into());
+        selected.profile.expected.capabilities = invalid.clone();
+        assert!(validate_profile(&selected.profile).is_err());
+        let backend = WireBackend {
+            id: selected.profile.expected.backend_id.clone(),
+            generation: selected.profile.expected.generation.clone(),
+            protocol: ProtocolVersion { major: 1, minor: 0 },
+            capabilities: invalid,
+            observed_at_ms: now_ms().unwrap(),
+        };
+        assert!(validate_wire_backend(&backend, &selected, &[]).is_err());
+    }
+}
+
+#[tokio::test]
+async fn local_backend_connection_requires_the_current_effective_uid() {
+    let (stream, _peer) = UnixStream::pair().unwrap();
+    assert!(verify_local_backend_peer(&stream).is_ok());
+
+    let current_uid = unsafe { libc::geteuid() };
+    let foreign_uid = if current_uid == u32::MAX {
+        current_uid - 1
+    } else {
+        current_uid + 1
+    };
+    let error = verify_local_backend_peer_uid(foreign_uid).unwrap_err();
+    assert_eq!(error.code, "backend_transport_peer_untrusted");
+}
+
+#[test]
+fn durable_observation_target_ignores_replaceable_connection_material() {
+    let selected = ssh_selected(ProfileEndpoint::Tcp {
+        host: "127.0.0.1".into(),
+        port: 4681,
+    });
+    let mut rotated = selected.clone();
+    rotated.profile.expected.generation = "remote-v2".into();
+    rotated.profile.deadline_ms += 1_000;
+    if let ProfileTransport::Ssh {
+        connect_timeout_ms,
+        strict_host_key_checking,
+        ..
+    } = &mut rotated.profile.transport
+    {
+        *connect_timeout_ms = Some(2_000);
+        *strict_host_key_checking = "accept-new".into();
+    }
+    rotated
+        .ssh_references
+        .as_mut()
+        .unwrap()
+        .known_hosts_file
+        .inode += 1;
+
+    assert!(selected.same_observation_target(&rotated));
+    assert!(!selected.same_connection_identity(&rotated));
+}
+
+#[test]
+fn durable_observation_target_rejects_a_backend_or_ssh_retarget() {
+    let selected = ssh_selected(ProfileEndpoint::Tcp {
+        host: "127.0.0.1".into(),
+        port: 4681,
+    });
+    let mut retargeted = selected.clone();
+    if let ProfileTransport::Ssh { user, .. } = &mut retargeted.profile.transport {
+        *user = "other_runner".into();
+    }
+    assert!(!selected.same_observation_target(&retargeted));
+
+    let mut other_backend = selected.clone();
+    other_backend.profile.expected.backend_id = "other-backend".into();
+    assert!(!selected.same_observation_target(&other_backend));
+}
+
+#[test]
+fn shared_ssh_reference_catalog_isolates_two_profiles() {
+    let temporary = tempfile::Builder::new()
+        .prefix("dure-ssh-reference-catalog-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let root = temporary.path();
+    std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let paths = write_ssh_reference_fixture(root);
+    let mut composed = remote_profile("remote-shared", false);
+    composed["auth"]["reference"] = Value::from("credential-profile:remote-b");
+    composed["trust"]["reference"] = Value::from("known-hosts-profile:remote-a");
+    write_catalog_profiles(
+        root,
+        vec![
+            remote_profile("remote-a", true),
+            remote_profile("remote-b", false),
+            composed,
+        ],
+    );
+
+    let remote_a = selected_profile(root, &RuntimeConfig::default(), Some("remote-a")).unwrap();
+    let remote_b = selected_profile(root, &RuntimeConfig::default(), Some("remote-b")).unwrap();
+    let remote_shared =
+        selected_profile(root, &RuntimeConfig::default(), Some("remote-shared")).unwrap();
+    let remote_a_references = remote_a.ssh_references.unwrap();
+    let remote_b_references = remote_b.ssh_references.unwrap();
+    assert_eq!(
+        remote_a_references.known_hosts_file.path,
+        paths["__KNOWN_HOSTS_A__"]
+    );
+    assert_eq!(
+        remote_a_references.identity_file.unwrap().path,
+        paths["__IDENTITY_A__"]
+    );
+    assert_eq!(
+        remote_b_references.known_hosts_file.path,
+        paths["__KNOWN_HOSTS_B__"]
+    );
+    assert_eq!(
+        remote_b_references.identity_file.unwrap().path,
+        paths["__IDENTITY_B__"]
+    );
+    let shared_references = remote_shared.ssh_references.unwrap();
+    assert_eq!(
+        shared_references.known_hosts_file.path,
+        paths["__KNOWN_HOSTS_A__"]
+    );
+    assert_eq!(
+        shared_references.identity_file.unwrap().path,
+        paths["__IDENTITY_B__"]
+    );
+}
+
+#[test]
+fn ssh_reference_catalog_replacement_during_read_fails_closed() {
+    let temporary = tempfile::Builder::new()
+        .prefix("dure-ssh-reference-replace-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let root = temporary.path();
+    std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700)).unwrap();
+    write_ssh_reference_fixture(root);
+    let catalog_path = root.join(ssh_references::CATALOG_FILE);
+    let replacement = root.join("backend-ssh-references.next.json");
+    let source = std::fs::read(&catalog_path).unwrap();
+    let error = ssh_references::read_catalog_with_hook(&catalog_path, || {
+        write_owner_file(&replacement, &source, false);
+        std::fs::rename(&replacement, &catalog_path).unwrap();
+    })
+    .unwrap_err();
+    assert_eq!(error.code, "backend_transport_reference_unavailable");
+    assert!(!error.message.contains(root.to_str().unwrap()));
+}
+
+#[test]
+fn exact_route_revision_tracks_resolved_ssh_reference_file_identity() {
+    let temporary = tempfile::Builder::new()
+        .prefix("dure-route-ssh-reference-identity-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let root = temporary.path();
+    std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let paths = write_ssh_reference_fixture(root);
+    write_catalog(root, remote_profile("remote-a", true));
+    let selected = selected_profile(root, &RuntimeConfig::default(), Some("remote-a")).unwrap();
+    let captured = route_authority::authority_for(&selected);
+
+    let replacement = root.join("known-hosts-a.next");
+    write_owner_file(&replacement, b"replacement fixture material\n", false);
+    std::fs::rename(replacement, &paths["__KNOWN_HOSTS_A__"]).unwrap();
+
+    let changed = selected_profile(root, &RuntimeConfig::default(), Some("remote-a")).unwrap();
+    let observed = route_authority::authority_for(&changed);
+    assert_ne!(captured, observed);
+    let error = route_authority::select(
+        root,
+        &RuntimeConfig::default(),
+        &DureBackendRouteV1::Exact {
+            authority: captured,
+        },
+    )
+    .unwrap_err();
+    assert_eq!(error.code, "backend_transport_authority_changed");
+}
+
+#[test]
+fn exact_route_revision_includes_the_internal_material_digest() {
+    let temporary = tempfile::Builder::new()
+        .prefix("dure-route-ssh-reference-digest-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let root = temporary.path();
+    std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700)).unwrap();
+    write_ssh_reference_fixture(root);
+    write_catalog(root, remote_profile("remote-a", true));
+    let mut selected = selected_profile(root, &RuntimeConfig::default(), Some("remote-a")).unwrap();
+    let captured = route_authority::authority_for(&selected);
+
+    selected
+        .ssh_references
+        .as_mut()
+        .unwrap()
+        .known_hosts_file
+        .digest[0] ^= 1;
+
+    assert_ne!(route_authority::authority_for(&selected), captured);
+}
+
+#[test]
+fn exact_route_rejects_same_size_ssh_material_rewritten_with_restored_mtime() {
+    let temporary = tempfile::Builder::new()
+        .prefix("dure-route-ssh-reference-ctime-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let root = temporary.path();
+    std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let paths = write_ssh_reference_fixture(root);
+    write_catalog(root, remote_profile("remote-a", true));
+    let material = &paths["__KNOWN_HOSTS_A__"];
+    let before = std::fs::metadata(material).unwrap();
+    let original_mtime = before.modified().unwrap();
+    let captured = route_authority::authority_for(
+        &selected_profile(root, &RuntimeConfig::default(), Some("remote-a")).unwrap(),
+    );
+
+    let mut file = OpenOptions::new()
+        .write(true)
+        .truncate(true)
+        .open(material)
+        .unwrap();
+    file.write_all(b"changed-material\n").unwrap();
+    file.sync_all().unwrap();
+    file.set_times(std::fs::FileTimes::new().set_modified(original_mtime))
+        .unwrap();
+    let after = std::fs::metadata(material).unwrap();
+    assert_eq!(before.dev(), after.dev());
+    assert_eq!(before.ino(), after.ino());
+    assert_eq!(before.len(), after.len());
+    assert_eq!(before.mtime(), after.mtime());
+    assert_eq!(before.mtime_nsec(), after.mtime_nsec());
+    assert_ne!(
+        (before.ctime(), before.ctime_nsec()),
+        (after.ctime(), after.ctime_nsec())
+    );
+
+    let observed = route_authority::authority_for(
+        &selected_profile(root, &RuntimeConfig::default(), Some("remote-a")).unwrap(),
+    );
+    assert_ne!(
+        serde_json::to_value(&captured).unwrap()["revision"],
+        serde_json::to_value(&observed).unwrap()["revision"]
+    );
+    let error = route_authority::select(
+        root,
+        &RuntimeConfig::default(),
+        &DureBackendRouteV1::Exact {
+            authority: captured,
+        },
+    )
+    .unwrap_err();
+    assert_eq!(error.code, "backend_transport_authority_changed");
+}
+
+#[test]
+fn exact_route_stays_valid_when_only_timeout_policy_changes() {
+    let temporary = tempfile::Builder::new()
+        .prefix("dure-route-timeout-policy-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let root = temporary.path();
+    std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700)).unwrap();
+    write_ssh_reference_fixture(root);
+    let mut original = remote_profile("remote-a", true);
+    original["transport"]["connectTimeoutMs"] = Value::from(1_000);
+    write_catalog(root, original);
+    let captured = route_authority::authority_for(
+        &selected_profile(root, &RuntimeConfig::default(), Some("remote-a")).unwrap(),
+    );
+
+    let mut changed = remote_profile("remote-a", true);
+    changed["deadlineMs"] = Value::from(4_000);
+    changed["transport"]["connectTimeoutMs"] = Value::from(3_000);
+    replace_catalog(root, changed);
+
+    let selected = route_authority::select(
+        root,
+        &RuntimeConfig::default(),
+        &DureBackendRouteV1::Exact {
+            authority: captured.clone(),
+        },
+    )
+    .unwrap();
+    assert_eq!(route_authority::authority_for(&selected), captured);
+}
+
+#[test]
+fn ssh_reference_material_replacement_before_connect_fails_closed() {
+    let temporary = tempfile::Builder::new()
+        .prefix("dure-ssh-reference-material-replace-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let root = temporary.path();
+    std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let material = root.join("known-hosts");
+    let replacement = root.join("known-hosts.next");
+    write_owner_file(&material, b"host-a key-a\n", false);
+    let error = ssh_references::material_identity_with_hook(material.clone(), || {
+        write_owner_file(&replacement, b"host-b key-b\n", false);
+        std::fs::rename(&replacement, &material).unwrap();
+    })
+    .unwrap_err();
+    assert_eq!(error.code, "backend_transport_reference_unavailable");
+    assert!(!error.message.contains(root.to_str().unwrap()));
+}
+
+#[tokio::test]
+async fn ssh_reference_replaced_after_selection_fails_before_spawn() {
+    let temporary = tempfile::Builder::new()
+        .prefix("dure-ssh-reference-pre-spawn-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let root = temporary.path();
+    std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let paths = write_ssh_reference_fixture(root);
+    write_catalog(root, remote_profile("remote-a", true));
+    let spawn_log = root.join("spawn.log");
+    let fake_ssh = root.join("ssh-fixture");
+    write_owner_file(
+        &fake_ssh,
+        format!(
+            "#!/bin/sh\nprintf 'spawned\\n' >> '{}'\nwhile IFS= read -r _line; do :; done\n",
+            spawn_log.display()
+        )
+        .as_bytes(),
+        true,
+    );
+    let config = RuntimeConfig {
+        ssh_command: fake_ssh,
+        ..RuntimeConfig::default()
+    };
+    let selected = selected_profile(root, &config, Some("remote-a")).unwrap();
+    let known_hosts = &paths["__KNOWN_HOSTS_A__"];
+    let replacement = root.join("known-hosts-a.next");
+    write_owner_file(&replacement, b"replacement material\n", false);
+    std::fs::rename(replacement, known_hosts).unwrap();
+
+    let outcome =
+        PersistentConnection::connect(&selected, &config, Instant::now() + Duration::from_secs(2))
+            .await;
+    let error_code = match outcome {
+        Ok(connection) => {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            connection.close().await;
+            None
+        }
+        Err(error) => Some(error.code),
+    };
+    let spawn_count = std::fs::read_to_string(&spawn_log)
+        .map(|source| source.lines().count())
+        .unwrap_or(0);
+    assert_eq!(
+        (error_code.as_deref(), spawn_count),
+        (Some("backend_transport_reference_unavailable"), 0)
+    );
+}
+
+#[tokio::test]
+async fn ssh_spawn_consumes_the_fd_pinned_material_after_path_replacement() {
+    let temporary = tempfile::Builder::new()
+        .prefix("dure-ssh-reference-pinned-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let reference_root = temporary
+        .path()
+        .join("source %h ${DURE_REFERENCE} material");
+    std::fs::create_dir(&reference_root).unwrap();
+    let root = reference_root.as_path();
+    std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let paths = write_ssh_reference_fixture(root);
+    write_catalog(root, remote_profile("remote-a", true));
+    let original_known_hosts = std::fs::read(&paths["__KNOWN_HOSTS_A__"]).unwrap();
+    let original_identity = std::fs::read(&paths["__IDENTITY_A__"]).unwrap();
+    let observed_known_hosts = root.join("observed-known-hosts");
+    let observed_identity = root.join("observed-identity");
+    let observed_known_hosts_path = root.join("observed-known-hosts-path");
+    let observed_identity_path = root.join("observed-identity-path");
+    let observed_arguments = root.join("observed-arguments");
+    let fake_ssh = root.join("ssh-fixture");
+    write_owner_file(
+        &fake_ssh,
+        format!(
+            r#"#!/bin/sh
+known_hosts_file=''
+identity_file=''
+printf '%s\n' "$@" > '{}'
+for argument in "$@"; do
+  case "$argument" in
+UserKnownHostsFile=*) known_hosts_file=${{argument#UserKnownHostsFile=}} ;;
+IdentityFile=*) identity_file=${{argument#IdentityFile=}} ;;
+  esac
+done
+printf '%s\n' "$known_hosts_file" > '{}'
+printf '%s\n' "$identity_file" > '{}'
+cat "$known_hosts_file" > '{}'
+cat "$identity_file" > '{}'
+while IFS= read -r _line; do :; done
+"#,
+            observed_arguments.display(),
+            observed_known_hosts_path.display(),
+            observed_identity_path.display(),
+            observed_known_hosts.display(),
+            observed_identity.display(),
+        )
+        .as_bytes(),
+        true,
+    );
+    let config = RuntimeConfig {
+        ssh_command: fake_ssh,
+        ..RuntimeConfig::default()
+    };
+    let selected = selected_profile(root, &config, Some("remote-a")).unwrap();
+    let known_hosts = paths["__KNOWN_HOSTS_A__"].clone();
+    let replacement = root.join("known-hosts-a.next");
+    let hook_known_hosts = known_hosts.clone();
+    let connection = PersistentConnection::connect_with_material_hook(
+        &selected,
+        &config,
+        Instant::now() + Duration::from_secs(2),
+        move |opened_path| {
+            if opened_path == hook_known_hosts {
+                write_owner_file(&replacement, b"replacement material\n", false);
+                std::fs::rename(&replacement, &hook_known_hosts).unwrap();
+            }
+        },
+    )
+    .await
+    .unwrap();
+    let observation_deadline = Instant::now() + Duration::from_secs(5);
+    while (std::fs::read(&observed_known_hosts).ok().as_deref()
+        != Some(original_known_hosts.as_slice())
+        || std::fs::read(&observed_identity).ok().as_deref() != Some(original_identity.as_slice()))
+        && Instant::now() < observation_deadline
+    {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        std::fs::read(&observed_known_hosts).unwrap(),
+        original_known_hosts
+    );
+    assert_eq!(
+        std::fs::read(&observed_identity).unwrap(),
+        original_identity
+    );
+    let pinned_known_hosts = PathBuf::from(
+        std::fs::read_to_string(&observed_known_hosts_path)
+            .unwrap()
+            .trim(),
+    );
+    let pinned_identity = PathBuf::from(
+        std::fs::read_to_string(&observed_identity_path)
+            .unwrap()
+            .trim(),
+    );
+    assert_ne!(pinned_known_hosts, known_hosts);
+    assert_ne!(pinned_identity, paths["__IDENTITY_A__"]);
+    assert_eq!(
+        std::fs::metadata(&pinned_known_hosts)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o077,
+        0
+    );
+    let material_owner = pinned_known_hosts.parent().unwrap().to_path_buf();
+    assert!(pinned_identity.starts_with(&material_owner));
+    assert_eq!(material_owner.parent(), Some(Path::new("/tmp")));
+    assert!(material_owner.to_str().is_some_and(|path| {
+        !path.contains('%') && !path.contains('$') && !path.chars().any(char::is_whitespace)
+    }));
+    let arguments = std::fs::read_to_string(&observed_arguments)
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    assert!(arguments.contains(&"GlobalKnownHostsFile=/dev/null".into()));
+    assert!(arguments.contains(&"PreferredAuthentications=publickey".into()));
+    assert!(arguments.contains(&"GSSAPIAuthentication=no".into()));
+    assert!(arguments.contains(&"HostbasedAuthentication=no".into()));
+    assert!(arguments.contains(&"IdentitiesOnly=yes".into()));
+    assert_eq!(
+        arguments
+            .iter()
+            .filter(|argument| argument.starts_with("IdentityFile="))
+            .collect::<Vec<_>>(),
+        vec![&format!("IdentityFile={}", pinned_identity.display())]
+    );
+    connection.close().await;
+    assert!(!material_owner.exists());
+}
+
+#[tokio::test]
+async fn ssh_fd_digest_rejects_same_size_mutation_after_unlink() {
+    let temporary = tempfile::Builder::new()
+        .prefix("dure-ssh-reference-fd-mutation-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let root = temporary.path();
+    std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let paths = write_ssh_reference_fixture(root);
+    write_catalog(root, remote_profile("remote-a", true));
+    let spawn_log = root.join("spawn.log");
+    let fake_ssh = root.join("ssh-fixture");
+    write_owner_file(
+        &fake_ssh,
+        format!(
+            "#!/bin/sh\nprintf 'spawned\\n' >> '{}'\n",
+            spawn_log.display()
+        )
+        .as_bytes(),
+        true,
+    );
+    let config = RuntimeConfig {
+        ssh_command: fake_ssh,
+        ..RuntimeConfig::default()
+    };
+    let selected = selected_profile(root, &config, Some("remote-a")).unwrap();
+    let known_hosts = paths["__KNOWN_HOSTS_A__"].clone();
+    let original_metadata = std::fs::metadata(&known_hosts).unwrap();
+    let original_mtime = original_metadata.modified().unwrap();
+    let replacement = root.join("known-hosts-a.next");
+    write_owner_file(&replacement, b"replacement material\n", false);
+    let mutator = OpenOptions::new().write(true).open(&known_hosts).unwrap();
+    let hook_known_hosts = known_hosts.clone();
+
+    let outcome = PersistentConnection::connect_with_material_hook(
+        &selected,
+        &config,
+        Instant::now() + Duration::from_secs(2),
+        move |opened_path| {
+            if opened_path == hook_known_hosts {
+                std::fs::rename(&replacement, &hook_known_hosts).unwrap();
+                let mutated = b"mutated-material\n";
+                assert_eq!(mutated.len() as u64, original_metadata.len());
+                mutator.write_all_at(mutated, 0).unwrap();
+                mutator.sync_all().unwrap();
+                mutator
+                    .set_times(std::fs::FileTimes::new().set_modified(original_mtime))
+                    .unwrap();
+            }
+        },
+    )
+    .await;
+    let error_code = match outcome {
+        Ok(connection) => {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            connection.close().await;
+            None
+        }
+        Err(error) => Some(error.code),
+    };
+    let spawn_count = std::fs::read_to_string(&spawn_log)
+        .map(|source| source.lines().count())
+        .unwrap_or(0);
+    assert_eq!(
+        (error_code.as_deref(), spawn_count),
+        (Some("backend_transport_reference_unavailable"), 0)
+    );
+}
+
+#[test]
+fn compatibility_paths_require_an_exact_profile_fence() {
+    let temporary = tempfile::Builder::new()
+        .prefix("dure-ssh-reference-compatibility-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let root = temporary.path();
+    std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let known_hosts = root.join("known-hosts");
+    let identity = root.join("identity");
+    write_owner_file(&known_hosts, b"fixture-host key\n", false);
+    write_owner_file(&identity, b"fixture-private\n", false);
+    write_catalog_profiles(
+        root,
+        vec![
+            remote_profile("remote-a", true),
+            remote_profile("remote-b", false),
+        ],
+    );
+    let wrong_fence = RuntimeConfig {
+        ssh_reference_profile_override: Some("remote-b".into()),
+        known_hosts_override: Some(known_hosts.clone()),
+        identity_override: Some(identity.clone()),
+        ..RuntimeConfig::default()
+    };
+    assert_eq!(
+        selected_profile(root, &wrong_fence, Some("remote-a"))
+            .unwrap_err()
+            .code,
+        "backend_transport_reference_unavailable"
+    );
+    let fenced = RuntimeConfig {
+        ssh_reference_profile_override: Some("remote-a".into()),
+        known_hosts_override: Some(known_hosts),
+        identity_override: Some(identity),
+        ..RuntimeConfig::default()
+    };
+    assert!(selected_profile(root, &fenced, Some("remote-a")).is_ok());
+    assert_eq!(
+        selected_profile(root, &fenced, Some("remote-b"))
+            .unwrap_err()
+            .code,
+        "backend_transport_reference_unavailable"
+    );
+}
+
+#[test]
+fn profile_catalog_is_read_up_to_the_accepted_size() {
+    let temporary = tempfile::Builder::new()
+        .prefix("dure-backend-profile-catalog-size-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let root = temporary.path();
+    std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let catalog = root.join("backend-profiles.json");
+    let mut profile = local_profile(&root.join("backend.sock"));
+    // Maximal names make the catalog larger than the 64 KiB older readers took.
+    profile["expected"]["capabilities"] = json!(
+        (0..MAX_ACCEPTED_BACKEND_CAPABILITIES_V1)
+            .map(|index| format!("capability.{index:0>117}"))
+            .collect::<Vec<_>>()
+    );
+    write_catalog(root, profile);
+    let size = std::fs::metadata(&catalog).unwrap().len();
+    assert!(
+        size > 64 * 1024 && size <= MAX_PROFILE_CATALOG_BYTES,
+        "{size}"
+    );
+
+    let selected = selected_profile(root, &RuntimeConfig::default(), Some("local")).unwrap();
+    assert_eq!(
+        selected.profile.expected.capabilities.len(),
+        MAX_ACCEPTED_BACKEND_CAPABILITIES_V1
+    );
+
+    let mut oversized = std::fs::read(&catalog).unwrap();
+    oversized.resize(MAX_PROFILE_CATALOG_BYTES as usize + 1, b' ');
+    std::fs::remove_file(&catalog).unwrap();
+    write_owner_file(&catalog, &oversized, false);
+    let error = selected_profile(root, &RuntimeConfig::default(), Some("local")).unwrap_err();
+    assert_eq!(error.code, "backend_transport_profile_untrusted");
+}
+
+#[test]
+fn canonical_profile_maximum_deadline_is_accepted() {
+    let temporary = tempfile::Builder::new()
+        .prefix("dure-backend-profile-deadline-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let root = temporary.path();
+    std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let mut profile = local_profile(&root.join("backend.sock"));
+    profile["deadlineMs"] = Value::from(45_000);
+    write_catalog(root, profile);
+
+    let selected = selected_profile(root, &RuntimeConfig::default(), Some("local")).unwrap();
+
+    assert_eq!(selected.profile.deadline_ms, 45_000);
+}
+
+#[tokio::test]
+async fn ssh_child_failure_is_typed_as_auth_or_transport_failure() {
+    let temporary = tempfile::Builder::new()
+        .prefix("dure-persistent-ssh-failure-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let root = temporary.path();
+    std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let fake_ssh = root.join("ssh-failure");
+    write_owner_file(&fake_ssh, b"#!/bin/sh\nexit 255\n", true);
+    let known_hosts = root.join("known-hosts");
+    write_owner_file(&known_hosts, b"fixture-host key\n", false);
+    let selected = SelectedProfile {
+        profile: BackendProfile {
+            id: "remote".into(),
+            default: true,
+            transport: ProfileTransport::Ssh {
+                host: "build.example.test".into(),
+                port: 22,
+                user: "dure_runner".into(),
+                endpoint: ProfileEndpoint::Tcp {
+                    host: "127.0.0.1".into(),
+                    port: 4681,
+                },
+                batch_mode: true,
+                strict_host_key_checking: "yes".into(),
+                connect_timeout_ms: Some(1_000),
+            },
+            auth: ProfileAuth::SshAgent,
+            trust: ProfileTrust::KnownHosts {
+                reference: "known-hosts-profile:remote".into(),
+            },
+            expected: ExpectedBackend {
+                backend_id: "remote-backend".into(),
+                generation: "remote-v1".into(),
+                protocol: ProtocolRange {
+                    minimum: ProtocolVersion { major: 1, minor: 0 },
+                    maximum: ProtocolVersion { major: 1, minor: 0 },
+                },
+                capabilities: vec![PERSISTENT_CAPABILITY.into()],
+            },
+            deadline_ms: 1_000,
+        },
+        ssh_references: Some(SshReferences {
+            known_hosts_file: ssh_references::material_identity_with_hook(known_hosts, || {})
+                .unwrap(),
+            identity_file: None,
+        }),
+        catalog_profile_ids: BTreeSet::from(["remote".into()]),
+    };
+    let config = RuntimeConfig {
+        ssh_command: fake_ssh,
+        ..RuntimeConfig::default()
+    };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut connection = PersistentConnection::connect(&selected, &config, deadline)
+        .await
+        .unwrap();
+    let error = connection.exchange(b"{}\n", deadline).await.unwrap_err();
+    assert_eq!(error.code, "backend_transport_ssh_failed");
+    connection.close().await;
+}
+
+#[tokio::test]
+async fn malformed_ssh_handshake_retains_material_until_the_child_is_reaped() {
+    let temporary = tempfile::Builder::new()
+        .prefix("dure-persistent-ssh-handshake-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let root = temporary.path();
+    std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let known_hosts = root.join("known-hosts");
+    write_owner_file(&known_hosts, b"fixture-host key\n", false);
+    let material_log = root.join("material.log");
+    let pid_log = root.join("pid.log");
+    let fake_ssh = root.join("ssh-handshake-failure");
+    write_owner_file(
+        &fake_ssh,
+        format!(
+            r#"#!/bin/sh
+known_hosts_file=''
+for argument in "$@"; do
+  case "$argument" in
+UserKnownHostsFile=*) known_hosts_file=${{argument#UserKnownHostsFile=}} ;;
+  esac
+done
+printf '%s\n' "$known_hosts_file" > '{}'
+printf '%s\n' "$$" > '{}'
+while IFS= read -r _line; do
+  printf 'not-json\n'
+done
+"#,
+            material_log.display(),
+            pid_log.display(),
+        )
+        .as_bytes(),
+        true,
+    );
+    let mut selected = ssh_selected(ProfileEndpoint::Tcp {
+        host: "127.0.0.1".into(),
+        port: 4681,
+    });
+    selected.ssh_references.as_mut().unwrap().known_hosts_file =
+        ssh_references::material_identity_with_hook(known_hosts, || {}).unwrap();
+    let config = RuntimeConfig {
+        ssh_command: fake_ssh,
+        ..RuntimeConfig::default()
+    };
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut connection = PersistentConnection::connect(&selected, &config, deadline)
+        .await
+        .unwrap();
+    let response = connection.exchange(b"{}\n", deadline).await.unwrap();
+    let error =
+        parse_response(&response, "request-1", &selected, &[PERSISTENT_CAPABILITY]).unwrap_err();
+    assert_eq!(error.code, "backend_transport_malformed_response");
+    let pinned_known_hosts = PathBuf::from(std::fs::read_to_string(&material_log).unwrap().trim());
+    let material_owner = pinned_known_hosts.parent().unwrap().to_path_buf();
+    let pid = std::fs::read_to_string(&pid_log)
+        .unwrap()
+        .trim()
+        .parse::<i32>()
+        .unwrap();
+    assert!(material_owner.exists());
+    let owner_during_close = material_owner.clone();
+    connection
+        .close_with_material_hook(move || {
+            assert_ne!(
+                unsafe { libc::kill(pid, 0) },
+                0,
+                "SSH material cleanup ran before the exact child was reaped"
+            );
+            assert!(owner_during_close.exists());
+        })
+        .await;
+    assert!(!material_owner.exists());
+}
+
+#[test]
+fn malformed_and_miscorrelated_responses_fail_closed() {
+    let temporary = tempfile::Builder::new()
+        .prefix("dure-persistent-response-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let root = temporary.path();
+    std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700)).unwrap();
+    write_catalog(root, local_profile(&root.join("backend.sock")));
+    let config = RuntimeConfig {
+        profile_selector_override: Some("local".into()),
+        ..RuntimeConfig::default()
+    };
+    let selected = selected_profile(root, &config, None).unwrap();
+    let malformed = parse_response(
+        b"not-json\n",
+        "request-1",
+        &selected,
+        &["client_view.authority.read", PERSISTENT_CAPABILITY],
+    )
+    .unwrap_err();
+    assert_eq!(malformed.code, "backend_transport_malformed_response");
+    let source = response_for(
+        &json!({ "requestId": "different-request" }),
+        "dure-local",
+        "local-v1-11111111111111111111111111111111",
+    );
+    let mismatch = parse_response(
+        &source,
+        "request-1",
+        &selected,
+        &["client_view.authority.read", PERSISTENT_CAPABILITY],
+    )
+    .unwrap_err();
+    assert_eq!(mismatch.code, "backend_transport_handshake_mismatch");
+}
+
+#[test]
+fn strict_ssh_arguments_keep_forwarding_non_interactive() {
+    let selected = ssh_selected(ProfileEndpoint::Tcp {
+        host: "127.0.0.1".into(),
+        port: 4681,
+    });
+    let references = selected.ssh_references.as_ref().unwrap();
+    let arguments = ssh_arguments(
+        &selected,
+        &references.known_hosts_file.path,
+        references
+            .identity_file
+            .as_ref()
+            .map(|identity| identity.path.as_path()),
+    )
+    .unwrap();
+    assert!(arguments.windows(2).any(|pair| pair == ["-F", "/dev/null"]));
+    assert!(arguments.contains(&"BatchMode=yes".into()));
+    assert!(arguments.contains(&"StrictHostKeyChecking=yes".into()));
+    assert!(arguments.contains(&"PasswordAuthentication=no".into()));
+    assert!(arguments.contains(&"GlobalKnownHostsFile=/dev/null".into()));
+    for pinned_only in ["VerifyHostKeyDNS=no", "CheckHostIP=no", "UpdateHostKeys=no"] {
+        assert!(arguments.contains(&pinned_only.into()), "{pinned_only}");
+    }
+    assert!(arguments.contains(&"PreferredAuthentications=publickey".into()));
+    assert!(arguments.contains(&"GSSAPIAuthentication=no".into()));
+    assert!(arguments.contains(&"HostbasedAuthentication=no".into()));
+    assert!(arguments.contains(&"IdentityFile=none".into()));
+    assert!(arguments.contains(&"IdentitiesOnly=no".into()));
+    assert!(arguments.contains(&"127.0.0.1:4681".into()));
+    assert_eq!(
+        arguments.last().map(String::as_str),
+        Some("build.example.test")
+    );
+}
+
+#[test]
+fn strict_ssh_arguments_use_the_fixed_unix_gateway() {
+    let selected = ssh_selected(ProfileEndpoint::UnixSocket {
+        path: PathBuf::from("/srv/dure/backend/control-plane.sock"),
+    });
+    let references = selected.ssh_references.as_ref().unwrap();
+    let arguments = ssh_arguments(
+        &selected,
+        &references.known_hosts_file.path,
+        references
+            .identity_file
+            .as_ref()
+            .map(|identity| identity.path.as_path()),
+    )
+    .unwrap();
+    assert!(!arguments.iter().any(|argument| argument == "-W"));
+    assert_eq!(
+        &arguments[arguments.len() - 7..],
+        [
+            "build.example.test",
+            DURE_CONTROL_PLANE_GATEWAY,
+            "gateway",
+            "--socket-hex",
+            "2f7372762f647572652f6261636b656e642f636f6e74726f6c2d706c616e652e736f636b",
+            "--expected-generation",
+            "remote-v1",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn bounded_line_rejects_eof_without_a_frame() {
+    let mut reader = BufReader::new(&b"{}"[..]);
+    let error = read_bounded_line(&mut reader).await.unwrap_err();
+    assert_eq!(error.code, "backend_transport_eof");
+}

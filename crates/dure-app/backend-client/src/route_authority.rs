@@ -6,13 +6,13 @@ use std::os::unix::ffi::OsStrExt as _;
 use std::os::windows::ffi::OsStrExt as _;
 
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 
 use super::{
-    selected_profile, BackendProfile, DureBackendTransportError, ExpectedBackend, FileIdentity,
-    ProfileAuth, ProfileEndpoint, ProfileTransport, ProfileTrust, RuntimeConfig, SelectedProfile,
-    SshReferences,
+    BackendProfile, DureBackendTransportError, ExpectedBackend, FileIdentity, ProfileAuth,
+    ProfileEndpoint, ProfileTransport, ProfileTrust, RuntimeConfig, SelectedProfile, SshReferences,
+    selected_profile,
 };
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -69,7 +69,7 @@ pub enum DureBackendRouteV1 {
 }
 
 impl DureBackendRouteV1 {
-    pub(super) fn profile_id(&self) -> Option<&str> {
+    pub fn profile_id(&self) -> Option<&str> {
         match self {
             Self::Selected { profile_id } => profile_id.as_deref(),
             Self::Exact { authority } => Some(&authority.profile_id),
@@ -233,7 +233,7 @@ fn target_for(selected: &SelectedProfile) -> DureBackendPresentationTargetV1 {
     }
 }
 
-pub(super) fn authority_for(selected: &SelectedProfile) -> DureBackendRouteAuthorityV1 {
+pub fn authority_for(selected: &SelectedProfile) -> DureBackendRouteAuthorityV1 {
     let semantic_identity = json!({
         "schemaVersion": 1,
         "profileId": selected.profile.id,
@@ -256,7 +256,7 @@ pub(super) fn authority_for(selected: &SelectedProfile) -> DureBackendRouteAutho
     }
 }
 
-pub(super) fn select(
+pub fn select(
     root: &Path,
     config: &RuntimeConfig,
     route: &DureBackendRouteV1,

@@ -19,6 +19,7 @@ import { createPeopleReads } from "@/lib/team/client/peopleReads";
 import { type AskHost, UNREACHABLE, unread } from "@/lib/team/client/reads";
 import type { FoundPlaceConflict } from "@/lib/team/client/placeConflicts";
 import { createReadMarks, documentVisibility, type PageVisibility } from "@/lib/team/client/readMarks";
+import { anew, carried, type JoinedList, readJoined } from "@/lib/team/client/joinedList";
 import type { TeamClient, TeamShownMessage } from "@/lib/team/client/teamClient";
 import { createUnsentChanges } from "@/lib/team/client/unsentChanges";
 import {
@@ -128,12 +129,7 @@ export interface AppliedWatch {
 	after: WorkspaceState;
 }
 
-export interface TeamClientState {
-	/** Joined workspaces in the order the device lists them. */
-	workspaces: ReadonlyMap<OrganizationId, WorkspaceState>;
-	/** The device listed them: until then, none is known to be missing. */
-	read: boolean;
-}
+export type TeamClientState = JoinedList;
 
 export function createTeamClientStore(
 	client: TeamClient,
@@ -148,11 +144,15 @@ export function createTeamClientStore(
 		 * that went back (none where it tells nothing). */
 		onPeople?(organization: OrganizationId, restored: TeamRestored | undefined): void;
 		visibility?: PageVisibility;
+		/** What the store before this one held: its workspaces stay named and in
+		 * their place until this one listed them, with nothing of what is in
+		 * them. */
+		before?: TeamClientState;
 	} = {},
 ) {
 	const retryMs = options.retryMs ?? RETRY_MS;
 	const busyMs = options.busyMs ?? BUSY_WAIT_MS;
-	let state: TeamClientState = { workspaces: new Map(), read: false };
+	let state: TeamClientState = carried(options.before);
 	const listeners = new Set<() => void>();
 	/** Who hears each watch batch once it is applied. */
 	const watchedListeners = new Set<(batch: AppliedWatch) => void>();
@@ -677,22 +677,11 @@ export function createTeamClientStore(
 			marks.stop();
 			marks.start();
 			const mine = ++generation;
-			let joined: Awaited<ReturnType<TeamClient["workspaces"]>>;
-			try {
-				joined = await client.workspaces();
-			} catch {
-				return;
-			}
-			// Stopped, or started again, while the list was on its way.
-			if (mine !== generation) return;
+			// Stopped, or started again, while the list was on its way: nothing.
+			const joined = await readJoined(client, retryMs, () => mine === generation);
+			if (!joined) return;
 			set({
-				workspaces: new Map(
-					joined.map((workspace) => {
-						// Everything is read anew but what nothing else keeps.
-						const refused = state.workspaces.get(workspace.id)?.refused ?? [];
-						return [workspace.id, { ...emptyWorkspace(workspace), refused }];
-					}),
-				),
+				workspaces: new Map(joined.map((workspace) => [workspace.id, anew(workspace, state.workspaces.get(workspace.id))])),
 				read: true,
 			});
 			for (const workspace of joined) watch(workspace.id, mine);

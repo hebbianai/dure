@@ -1420,6 +1420,7 @@ dependencies = [
  "dure-agent-transcripts",
  "dure-app",
  "dure-app-sqlite",
+ "dure-backend-client",
  "dure-git-checkout",
  "dure-hub-client",
  "dure-hub-protocol",
@@ -1527,6 +1528,20 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "sqlx",
+ "tokio",
+]
+
+[[package]]
+name = "dure-backend-client"
+version = "0.1.0"
+dependencies = [
+ "dure-app-protocol",
+ "getrandom 0.4.3",
+ "libc",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
  "tokio",
 ]
 
@@ -1681,6 +1696,8 @@ dependencies = [
  "getrandom 0.4.3",
  "hmux-client",
  "hmux-host",
+ "hmux-local-platform",
+ "libc",
  "serde",
  "serde_json",
  "thiserror 2.0.21",

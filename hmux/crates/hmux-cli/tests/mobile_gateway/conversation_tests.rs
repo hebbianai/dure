@@ -174,6 +174,7 @@ impl AgentFixture {
                 ManagedAttachRequest::new(SESSION, WORKSPACE).unwrap(),
                 AgentStateReport {
                     approval_request: None,
+                    question_request: None,
                     progress: None,
                     identity_only: false,
                     activity,

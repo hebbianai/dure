@@ -1375,6 +1375,7 @@ mod tests {
     fn agent_runtime_state_projection(revision: u64) -> AgentRuntimeStateProjection {
         AgentRuntimeStateProjection {
             approval_request: None,
+            question_request: None,
             progress: None,
             terminal_epoch: "terminal-1".into(),
             revision,

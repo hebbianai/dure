@@ -688,6 +688,19 @@ describe("public CI workflow wiring", () => {
     }
   });
 
+  it("stops each job it defines within an hour, and a hung macOS check within 45 minutes", () => {
+    // The merge queue merges nothing while the entry at its front waits for a
+    // job. A hung Hmux test once held it for the old 120-minute limit; green
+    // Hmux runs take up to 31 minutes, Desktop runs up to 23 (#1598). The
+    // macOS turn is a reusable workflow with its own limits, and queue runs
+    // pass it at once.
+    for (const [name, job] of jobs.filter(([, job]) => !job.uses)) {
+      expect(job["timeout-minutes"], name).toBeLessThanOrEqual(60);
+    }
+    expect(workflow.jobs.hmux["timeout-minutes"]).toBeLessThanOrEqual(45);
+    expect(workflow.jobs.desktop["timeout-minutes"]).toBeLessThanOrEqual(45);
+  });
+
   it("requires every other job, and its plan output, in the summary result", () => {
     expect([...summary.needs].sort()).toEqual(
       Object.keys(workflow.jobs).filter((name) => name !== "public-repository").sort(),
@@ -1631,14 +1644,38 @@ describe("Rust job inputs", () => {
       const name = parseToml(read(path)).package?.name;
       if (name) crateFolders.set(name, [...(crateFolders.get(name) ?? []), posix.dirname(path)]);
     }
+    // A workspace's manifest builds every crate of its lock. A member's
+    // manifest builds that crate and its path dependencies, with the lock of
+    // the workspace above it.
     const workspace = posix.dirname(manifest);
-    const lock = posix.join(workspace, "Cargo.lock");
-    const folders = parseToml(read(lock))
-      .package.filter((entry) => !entry.source)
-      .map(({ name }) => {
-        expect(crateFolders.get(name), `the folder of crate ${name}`).toHaveLength(1);
-        return crateFolders.get(name)[0];
-      });
+    let lockFolder = workspace;
+    while (!files.includes(posix.join(lockFolder, "Cargo.lock"))) lockFolder = posix.dirname(lockFolder);
+    const lock = posix.join(lockFolder, "Cargo.lock");
+    const pathClosure = (start) => {
+      const reached = [start];
+      for (const folder of reached) {
+        const tables = Object.entries(parseToml(read(`${folder}/Cargo.toml`)));
+        const dependencies = tables.flatMap(([key, table]) =>
+          key === "target"
+            ? Object.values(table).flatMap((platform) => Object.entries(platform).filter(([name]) => name.endsWith("dependencies")).map(([, deps]) => deps))
+            : key.endsWith("dependencies") ? [table] : []);
+        for (const deps of dependencies) {
+          for (const dependency of Object.values(deps)) {
+            const target = dependency?.path && posix.normalize(posix.join(folder, dependency.path));
+            if (target && !reached.includes(target)) reached.push(target);
+          }
+        }
+      }
+      return reached;
+    };
+    const folders = lockFolder === workspace
+      ? parseToml(read(lock))
+        .package.filter((entry) => !entry.source)
+        .map(({ name }) => {
+          expect(crateFolders.get(name), `the folder of crate ${name}`).toHaveLength(1);
+          return crateFolders.get(name)[0];
+        })
+      : pathClosure(workspace);
     const found = { crates: folders, inputs: [lock], compiled: [], opened: [], unresolved: [], unresolvedOpened: [] };
     for (const folder of folders) {
       const own = folder === workspace || folder.startsWith(`${workspace}/`);

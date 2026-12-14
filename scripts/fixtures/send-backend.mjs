@@ -50,13 +50,21 @@ export function sessionRow(sessionId, workspaceId, chatAgentId) {
       executionProfile: { kind: "provider_default" } } } : {}) });
 }
 
-/** A provider without a mid-turn channel: the backend records the steer
- * as failed, then refuses it. */
-export const STEER_REFUSED = Symbol("steer refused");
-
 export function refusal(code) {
   return new BackendTransportError("backend_transport_remote_error", { details: { code, disposition: "terminal" } });
 }
+
+/** An answer to a start or a steer that the backend records with `receipt`
+ * (its state and provider receipt) under the message's ID, then refuses
+ * with `code`. */
+export function recordedRefusal(code, receipt) {
+  return { recordedRefusal: { code, receipt } };
+}
+
+/** A provider without a mid-turn channel, on a backend that records the
+ * steer as failed, then refuses it. */
+export const STEER_REFUSED = recordedRefusal("agent_conversation_steer_unsupported",
+  { state: "failed", providerReceipt: { errorCode: "steer_unsupported", errorDetail: "no mid-turn input" } });
 
 /**
  * A backend whose Chat agent is `agent-chat`, and whose Chat runtime runs in
@@ -107,10 +115,9 @@ export function sendBackend({ agents = {}, runs = [], owners = {}, answers = {} 
     requestBackend: async (_profile, request) => {
       requests.push(request);
       const answer = answers[request.operation] ?? defaults[request.operation];
-      if (answer === STEER_REFUSED) {
-        record("turn", { intent: request.body, state: "failed",
-          providerReceipt: { errorCode: "steer_unsupported", errorDetail: "no mid-turn input" } });
-        throw refusal("agent_conversation_steer_unsupported");
+      if (answer?.recordedRefusal) {
+        record("turn", { intent: request.body, ...answer.recordedRefusal.receipt });
+        throw refusal(answer.recordedRefusal.code);
       }
       const result = typeof answer === "function" ? answer(request) : answer;
       if (result instanceof Error) throw result;

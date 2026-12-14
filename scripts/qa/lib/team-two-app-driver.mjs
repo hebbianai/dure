@@ -8,6 +8,8 @@ import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { hostedByAnApp, startLocalRelay } from "./phone-hub-harness.mjs";
+import { button, buttonContaining, containing, field, inPlans, quoted } from "./team-two-app-selectors.mjs";
+import { teamChatSwitch } from "./team-two-app-switch.mjs";
 
 const [appTree, relayBinary, evidence] = process.argv.slice(2);
 if (!appTree || !relayBinary || !evidence) {
@@ -87,23 +89,6 @@ async function listening(port, deadline) {
   return false;
 }
 
-/** An XPath string literal for `text`, whatever quotes it holds. */
-function quoted(text) {
-  if (!text.includes("'")) return `'${text}'`;
-  if (!text.includes('"')) return `"${text}"`;
-  return `concat(${text.split("'").map((part) => `'${part}'`).join(`, "'", `)})`;
-}
-
-const buttonContaining = (text) =>
-  `//*[(self::button or @role='menuitem' or @role='button' or @role='tab' or self::a)][contains(normalize-space(.), ${quoted(text)})]`;
-// A rail tab's name carries what it counts ("Channels · 2 unread"), so a
-// name followed by its count is the same button.
-const button = (text) =>
-  `//*[(self::button or @role='menuitem' or @role='button' or @role='tab' or self::a)][normalize-space(.)=${quoted(text)} or @aria-label=${quoted(text)} or starts-with(@aria-label, ${quoted(`${text} · `)})]`;
-const containing = (text) => `//*[contains(normalize-space(.), ${quoted(text)}) and not(.//*[contains(normalize-space(.), ${quoted(text)})])]`;
-const field = (label) =>
-  `(//label[normalize-space(.)=${quoted(label)}]/following::*[self::input or self::textarea][1])`;
-
 /** One app's window, over its own tauri-driver. */
 class Window {
   constructor(who) {
@@ -176,11 +161,10 @@ class Window {
       // Something drawn over it, such as a notice in a corner: click it as
       // a script does, and say so.
       if (error.code !== "element click intercepted" && error.code !== "element not interactable") throw error;
-      await this.call("POST", "/execute/sync", {
-        script: "arguments[0].click()",
-        args: [{ "element-6066-11e4-a52f-4f735a6ec74f": element }],
-      });
-      log(`${this.who.name}: ${what ?? xpath} was covered, clicked it by script`);
+      // Looked up again: it may have been drawn anew meanwhile.
+      log(`${this.who.name}: ${what ?? xpath} is covered, clicking it by script`);
+      await this.clickUnhovered(xpath, what ?? xpath);
+      return;
     }
     log(`${this.who.name}: clicked ${what ?? xpath}`);
   }
@@ -192,15 +176,20 @@ class Window {
     log(`${this.who.name}: typed into ${what ?? xpath}`);
   }
 
-  /** Clicks what shows only on hover, as a person's pointer would reach it:
-   * the first match, shown or not, clicked by script. */
+  /** Clicks what shows only on hover, or under a notice: the first match,
+   * shown or not, clicked by script. One drawn anew in between is looked up
+   * again. */
   async clickUnhovered(xpath, what) {
     const deadline = Date.now() + STEP_MS;
     for (;;) {
       const found = await this.call("POST", "/elements", { using: "xpath", value: xpath }).catch(() => []);
       if (found.length > 0) {
-        await this.call("POST", "/execute/sync", { script: "arguments[0].click()", args: [found[0]] });
-        log(`${this.who.name}: clicked ${what} (shown on hover)`);
+        const clicked = await this.call("POST", "/execute/sync", {
+          script: "if (!arguments[0] || !arguments[0].isConnected) return false; arguments[0].click(); return true;",
+          args: [found[0]],
+        });
+        if (!clicked) continue;
+        log(`${this.who.name}: clicked ${what} by script`);
         return;
       }
       if (Date.now() > deadline) throw new Error(`${this.who.name}: timed out waiting for ${what}`);
@@ -292,7 +281,7 @@ function filesUnder(directory) {
 
 /** A person's own backend: the process its descriptor names, only while
  * that process is a `serve` with this person's DURE_HOME (a path no other
- * run has), and the QA switches it was started with. */
+ * run has), and the QA variables it was started with. */
 function backendOf(who) {
   let pid;
   try {
@@ -451,10 +440,9 @@ function percentile(sorted, fraction) {
 /** Sends `count` marked messages from `sender`, one at a time, each once
  * the last has shown in `receiver`, and returns the send-to-shown gaps. */
 async function timeMessages(sender, receiver, count, first) {
-  const composer = `//textarea[@placeholder='Message #plans' or @placeholder='Message plans']`;
   const gaps = [];
   for (let index = first; index < first + count; index += 1) {
-    const element = await sender.waitFor(composer, "the composer");
+    const element = await sender.waitFor(inPlans, "the composer");
     await sender.call("POST", `/element/${element}/value`, { text: `lat-${index}-x\uE007` });
     const deadline = Date.now() + 30_000;
     let seen;
@@ -483,52 +471,14 @@ function summary(name, values) {
   return `${name}: n=${sorted.length} p50=${percentile(sorted, 0.5)} ms p95=${percentile(sorted, 0.95)} ms min=${sorted[0]} ms max=${sorted[sorted.length - 1]} ms`;
 }
 
-/** Opens Settings from the rail's gear, and checks its dialog came. */
-async function openSettings(window) {
-  const gear = `//button[starts-with(@aria-label, 'Settings')]`;
-  await window.click(gear, "Settings");
-  const dialog = "//*[@role='dialog']";
-  const came = await window.waitFor(dialog, "the Settings dialog", 5_000).catch(() => undefined);
-  if (came) return;
-  const focused = await window
-    .call("POST", "/execute/sync", { script: "return document.activeElement && document.activeElement.outerHTML.slice(0, 300)", args: [] })
-    .catch((error) => error.message);
-  log(`${window.who.name}: no Settings dialog after the click; focused: ${focused}`);
-  await window.shot("settings-missing");
-  await window.clickUnhovered(gear, "Settings, by script");
-  await window.waitFor(dialog, "the Settings dialog");
-}
-
-/** Opens a flow from where a fresh app offers it: the Channels tab once it
- * shows, else Settings → Workspaces. */
-async function start(window, words) {
-  if (await window.find(button("Channels")).catch(() => undefined)) {
-    await window.click(button("Channels"), "the Channels tab");
-  } else {
-    // The team space comes once the app's backend answers, which the app
-    // asks again by itself; until then Settings has no Workspaces page.
-    const deadline = Date.now() + STEP_MS;
-    for (;;) {
-      await openSettings(window);
-      if (await window.waitFor(button("Workspaces"), "Workspaces", 3_000).catch(() => undefined)) break;
-      if (Date.now() > deadline) throw new Error(`${window.who.name}: Settings never offered Workspaces`);
-      await window.call("POST", "/actions", {
-        actions: [{ type: "key", id: "keyboard", actions: [{ type: "keyDown", value: "\uE00C" }, { type: "keyUp", value: "\uE00C" }] }],
-      });
-      log(`${window.who.name}: no team space yet; closed Settings to look again`);
-      await new Promise((resolve) => setTimeout(resolve, 2_000));
-    }
-    await window.click(button("Workspaces"), "Settings → Workspaces");
-  }
-  await window.click(buttonContaining(words), words);
-}
-
 let step = 0;
 async function both(name, windows) {
   step += 1;
   const label = `${String(step).padStart(2, "0")}-${name}`;
   for (const window of windows) await window.shot(label).catch((error) => log(`shot failed: ${error.message}`));
 }
+
+const { openSettings, start, offAndOnAgain } = teamChatSwitch({ log, both, backendOf, stopBackend, stepMs: STEP_MS });
 
 const relay = await startLocalRelay({ relayBinary });
 log(`relay on ${relay.endpoint}`);
@@ -546,7 +496,7 @@ try {
   await owner.start();
   await joiner.start();
   await both("open", windows);
-  // Each app's backend, started by the app, with both switches.
+  // Each app's backend, started by the app, with both QA variables.
   const started = Date.now() + STEP_MS;
   let backends = [ada, zoe].map(backendOf);
   while (backends.some((backend) => !backend) && Date.now() < started) {
@@ -557,7 +507,7 @@ try {
   for (const [who, backend] of [[ada, backends[0]], [zoe, backends[1]]]) {
     if (!backend) throw new Error(`${who.name}'s app started no backend of its own`);
     if (backend.switches.length !== 2) {
-      throw new Error(`${who.name}'s backend was started with ${JSON.stringify(backend.switches)}, not both switches`);
+      throw new Error(`${who.name}'s backend was started with ${JSON.stringify(backend.switches)}, not both QA variables`);
     }
   }
 
@@ -627,11 +577,10 @@ try {
 
   // Chat: both post in plans and each app shows both.
   for (const [window, words] of [[owner, "hello from Ada"], [joiner, "hello from Zoe"]]) {
-    const composer = `//textarea[@placeholder='Message #plans' or @placeholder='Message plans']`;
-    if (!(await window.find(composer).catch(() => undefined))) {
+    if (!(await window.find(inPlans).catch(() => undefined))) {
       await window.click(`//*[(self::button or self::a or @role='button' or @role='option' or @role='treeitem')][contains(normalize-space(.), 'plans')]`, "plans");
     }
-    await window.type(composer, `${words}\uE007`, "the composer");
+    await window.type(inPlans, `${words}\uE007`, "the composer");
   }
   for (const window of windows) {
     await window.waitFor(containing("hello from Ada"), "Ada's message");
@@ -639,6 +588,7 @@ try {
   }
   await both("chat", windows);
 
+  await offAndOnAgain(owner, joiner);
 
   const rounds = Number(process.env.DURE_QA_LATENCY || 0);
   if (rounds > 0) for (const window of windows) await installTimers(window);
@@ -696,7 +646,7 @@ try {
   // team plugin's command.
   try {
     const own = "delete me";
-    await owner.type(`//textarea[@placeholder='Message #plans' or @placeholder='Message plans']`, `${own}\uE007`, "the composer");
+    await owner.type(inPlans, `${own}\uE007`, "the composer");
     await owner.waitFor(containing(own), "Ada's message to delete");
     const remove = "@title='Delete' or @aria-label='Delete'";
     await owner.clickUnhovered(
