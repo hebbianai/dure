@@ -148,7 +148,7 @@ async fn a_claude_process_that_ends_by_itself_relaunches_on_the_same_conversatio
 }
 
 /// hebbianai/dure#1081 on the real stack: Dure's own Claude driver ends the
-/// session, here on a result it cannot attribute to any turn. The relay's
+/// session, here on a message it cannot follow. The relay's
 /// Hmux session records that end as the session's provider failure, which is
 /// what `dure ls` and `dure inspect` show, and the conversation's exit row
 /// names the driver's error. A first launch's relay session learns Claude's
@@ -203,19 +203,19 @@ async fn a_session_the_driver_ends_records_its_failure_and_names_the_error() {
     let response = api
         .dispatch(
             START_TURN_OPERATION,
-            &start_turn_intent(&opened.binding, "driver-end", "stray-result-after-turn"),
+            &start_turn_intent(&opened.binding, "driver-end", "invalid-message-after-turn"),
         )
         .await
         .unwrap()
         .unwrap();
     assert_eq!(response["receipt"]["state"], "accepted");
-    wait_for_assistant(&service, &interaction, "sdk-echo:stray-result-after-turn").await;
+    wait_for_assistant(&service, &interaction, "sdk-echo:invalid-message-after-turn").await;
     wait_for_process_absence(&session.provider_process);
     guard.0 = None;
 
     assert_eq!(
         wait_for_session_exit(&service, &interaction).await,
-        serde_json::json!({ "reason": "sdk_stream_failed:result_without_turn" })
+        serde_json::json!({ "reason": "sdk_stream_failed:assistant_content_invalid" })
     );
     let deadline = Instant::now() + Duration::from_secs(10);
     let failure = loop {
