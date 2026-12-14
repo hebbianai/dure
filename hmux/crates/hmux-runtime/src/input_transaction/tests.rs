@@ -1334,6 +1334,7 @@ fn waiting_report(
         startup_gate: None,
         resolved_startup_gate: None,
         approval_request: None,
+        question_request: None,
         turn_failure: None,
     }
 }

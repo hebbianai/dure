@@ -124,6 +124,8 @@ if(argv[0]==='api'){
   timeout(arg('--name'));
   if(state.expiredArtifacts){save();console.error('no valid artifacts found to download');process.exit(1);}
   if(arg('--name')==='release-selection'){
+    // Changes the draft while a promotion is still checking, as another writer could.
+    if(state.afterSelection){Object.assign(state,state.afterSelection);delete state.afterSelection;save();}
     fs.writeFileSync(path.join(arg('--dir'),'selection.json'),JSON.stringify(state.selections?.[argv[2]]??state.selection??{schemaVersion:1,runId:'239',sourceRef:'main',workflowSha:state.workflowSha??state.sourceSha,sourceSha:state.sourceSha,tag:'v0.2.29',verification:'full'}));
   }else{
     const source=arg('--name').startsWith('release-linux-assets-')?state.linuxOriginal:state.original;

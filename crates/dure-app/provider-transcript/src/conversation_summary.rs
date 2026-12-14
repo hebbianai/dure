@@ -123,7 +123,7 @@ fn summary(provider: &str, value: &Value) -> Option<(String, Option<String>)> {
         ("codex", "compacted") => value
             .pointer("/payload/message")
             .and_then(Value::as_str)
-            .map(str::to_owned),
+            .map(without_codex_note),
         ("pi", "compaction") => value
             .get("summary")
             .and_then(Value::as_str)
@@ -135,6 +135,19 @@ fn summary(provider: &str, value: &Value) -> Option<(String, Option<String>)> {
         .and_then(Value::as_str)
         .map(str::to_owned);
     Some((text.unwrap_or_default(), recorded_at))
+}
+
+/// What Codex puts before the summary it compacted the conversation into,
+/// for the model that goes on from it.
+const CODEX_SUMMARY_NOTE: &str = "Another language model started to solve this problem and produced a summary of its thinking process. You also have access to the state of the tools that were used by that language model. Use this to build on the work that has already been done and avoid duplicating work. Here is the summary produced by the other language model, use the information in this summary to assist with your own analysis:";
+
+/// `text` without the note Codex writes to its model before the summary.
+fn without_codex_note(text: &str) -> String {
+    text.strip_prefix(CODEX_SUMMARY_NOTE)
+        .map_or(text, |summary| {
+            summary.strip_prefix('\n').unwrap_or(summary)
+        })
+        .to_owned()
 }
 
 /// `text` without Claude Code's notes to the model.

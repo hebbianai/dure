@@ -1,0 +1,87 @@
+/**
+ * The commands that send words to an agent: a prompt, through the paired
+ * computer or straight to a server over SSH, and an answer to the approval
+ * the agent waits on. Each answers in one shape (`AgentPromptAnswer`): a
+ * refusal is an answer, and an error means nothing was written.
+ */
+
+import type { AgentApprovalChoice } from "@/lib/agents/approvalRequest";
+import type { AllowShown } from "./approvalUnshown";
+import { invoke } from "./invokeCommand";
+import type { AgentPromptAnswer, ConversationSession } from "./ipc";
+import type { RemoteSession } from "./sessions";
+
+export const agentPromptCommands = {
+  /**
+   * Type one prompt into an agent that waits for input (`AgentPromptV1`), or
+   * one with pictures (`AgentPromptV2`, only where the row has
+   * `prompt_images`).
+   *
+   * The computer writes it only when the agent is idle, without attention, on
+   * the expected process and conversation; otherwise the answer is a typed
+   * refusal. An error means nothing was written; once the prompt has gone
+   * out, a lost answer is the state `unknown`, never an error. With pictures
+   * the prompt has gone out once the last picture is handed to the connection.
+   */
+  hubAgentPrompt: (
+    hubId: string,
+    session: ConversationSession,
+    text: string,
+    expectedTerminalEpoch: string,
+    expectedConversationId?: string,
+    pictures: readonly { readonly mediaType: string; readonly dataB64: string }[] = [],
+  ) =>
+    invoke<AgentPromptAnswer>("hub_agent_prompt", {
+      id: hubId,
+      input: {
+        ...session,
+        text,
+        expectedTerminalEpoch,
+        expectedConversationId: expectedConversationId ?? null,
+        ...(pictures.length > 0 ? { pictures } : {}),
+      },
+    }),
+
+  /**
+   * Answer the agent's pending approval with one offered choice
+   * (`AgentApprovalAnswerV1`). The computer's Host writes the provider's keys
+   * only while that exact approval is pending and no one has typed into the
+   * terminal since it was raised; otherwise the answer is refused
+   * `attention_changed` with nothing written. An Allow goes with what its card
+   * showed. As for a prompt, an error means nothing was written and a lost
+   * answer is the state `unknown`.
+   */
+  hubAgentApprovalAnswer: (
+    hubId: string,
+    session: ConversationSession,
+    expectedTerminalEpoch: string,
+    attentionId: string,
+    choice: AgentApprovalChoice,
+    shown: AllowShown | undefined,
+  ) =>
+    invoke<AgentPromptAnswer>("hub_agent_approval_answer", {
+      id: hubId,
+      input: { ...session, expectedTerminalEpoch, attentionId, choice, shown },
+    }),
+
+  /**
+   * Type one prompt into an agent on a server through its Host's idle-only
+   * admission, over this phone's SSH connection. As for `hubAgentPrompt`, a
+   * refusal is an answer and an error means nothing was written;
+   * `server_unreachable` says the SSH connection itself failed.
+   */
+  sshAgentPrompt: (
+    serverId: string,
+    session: RemoteSession,
+    text: string,
+    expectedTerminalEpoch: string,
+    expectedConversationId?: string,
+  ) =>
+    invoke<AgentPromptAnswer>("ssh_agent_prompt", {
+      serverId,
+      session,
+      text,
+      expectedTerminalEpoch,
+      expectedConversationId: expectedConversationId ?? null,
+    }),
+};

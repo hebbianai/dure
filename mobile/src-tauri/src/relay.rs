@@ -32,10 +32,10 @@
 //!
 //! ## The private key is not hardware-backed
 //!
-//! [`crate::identity_store`] keeps the key as an ordinary file in app storage.
-//! It is readable by anything that can read this app's container and copyable
-//! by a device backup. That is stated in the UI and in the report, and it is
-//! the reason `device_identity` still reports `NotProvisioned`.
+//! [`crate::identity_store`] keeps the key as an ordinary file in app storage,
+//! left out of device backups ([`crate::device_backup`]). It is readable by
+//! anything that can read this app's container, which is the reason
+//! `device_identity` still reports `NotProvisioned`.
 
 use crate::catalog::{self, read_catalog, CatalogError, RemoteSession};
 use crate::source_control;

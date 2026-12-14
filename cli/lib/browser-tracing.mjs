@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { lstat, mkdir } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { backendRequestFailure } from "./backend-request-failure.mjs";
+import { ensureAppRoot } from "./app-control-location.mjs";
 import { resolveBackendProfilesPath } from "./backend-profiles.mjs";
 import { browserActionAuthority, browserControllerAuthority, browserCurrentPage, sameBrowserPage } from "./browser-action-authority.mjs";
 import { downloadBrowserArtifact } from "./browser-artifact.mjs";
@@ -42,7 +43,9 @@ function instance(value, resource) {
 
 async function destination(tracing, operation, local) {
   if (tracing.output !== undefined) return resolve(local.cwd ?? process.cwd(), tracing.output);
-  const root = join(dirname(resolveBackendProfilesPath({ environment: local.environment })), "browser-traces");
+  const appRoot = dirname(resolveBackendProfilesPath({ environment: local.environment }));
+  ensureAppRoot(appRoot);
+  const root = join(appRoot, "browser-traces");
   await mkdir(root, { recursive: true, mode: 0o700 });
   const stat = await lstat(root);
   if (!stat.isDirectory() || stat.isSymbolicLink() || (stat.mode & 0o077) || (process.getuid && stat.uid !== process.getuid())) throw new Error("browser_trace_output_unsafe");

@@ -2,7 +2,7 @@ import { createDecipheriv, createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { link, lstat, mkdir, open, readdir, unlink } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
-import { appRootDirectory } from "./app-control-location.mjs";
+import { appRootDirectory, ensureAppRoot } from "./app-control-location.mjs";
 import { browserStateEncryptionKey } from "./browser-state.mjs";
 
 const LIMIT = 64 * 1024 * 1024;
@@ -15,6 +15,7 @@ async function directory(environment, create = false) {
   const root = appRootDirectory(environment);
   if (!isAbsolute(root) || root.includes("\0") || Buffer.byteLength(root) > 8192) fail("browser_state_directory_invalid");
   const destination = join(root, "browser", "states");
+  if (create) ensureAppRoot(root);
   for (const path of [root, join(root, "browser"), destination]) {
     if (create) await mkdir(path, { recursive: true, mode: 0o700 });
     let metadata;

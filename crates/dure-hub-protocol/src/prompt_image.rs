@@ -446,9 +446,35 @@ pub fn write_image(writer: &mut impl Write, bytes: &[u8]) -> Result<(), String> 
         .map_err(|error| error.to_string())
 }
 
-/// Computer side: read the picture `header` announced, and check that it is
-/// that picture: no longer than announced, exactly that long, leading bytes
-/// of the announced type, and within [`MAX_PROMPT_IMAGE_PIXELS`].
+/// Check that `bytes` are the picture `header` announced: exactly that long,
+/// leading bytes of the announced type, and a size in pixels its header
+/// states, within [`MAX_PROMPT_IMAGE_PIXELS`]. The computer checks each frame
+/// with it ([`read_image`]); a phone checks each picture with it before
+/// sending, so one the computer would refuse never leaves.
+///
+/// # Errors
+/// [`PromptImageError::Mismatch`], [`PromptImageError::Unreadable`] or
+/// [`PromptImageError::Pixels`].
+pub fn check_image(
+    bytes: &[u8],
+    header: &PromptImageHeader,
+    kind: PromptImageType,
+) -> Result<(), PromptImageError> {
+    if bytes.len() as u64 != header.bytes || PromptImageType::sniff(bytes) != Some(kind) {
+        return Err(PromptImageError::Mismatch);
+    }
+    let (width, height) = kind
+        .dimensions(bytes)
+        .filter(|(width, height)| *width > 0 && *height > 0)
+        .ok_or(PromptImageError::Unreadable)?;
+    if u64::from(width) * u64::from(height) > MAX_PROMPT_IMAGE_PIXELS {
+        return Err(PromptImageError::Pixels { width, height });
+    }
+    Ok(())
+}
+
+/// Computer side: read the picture `header` announced, no longer than
+/// announced, and check that it is that picture ([`check_image`]).
 ///
 /// # Errors
 /// When the frame cannot be read or is not the picture announced.
@@ -459,16 +485,7 @@ pub fn read_image(
 ) -> Result<Vec<u8>, PromptImageError> {
     let limit = usize::try_from(header.bytes).map_err(|_| PromptImageError::Length)?;
     let bytes = frame::read_bytes(reader, limit).map_err(PromptImageError::from_frame)?;
-    if bytes.len() as u64 != header.bytes || PromptImageType::sniff(&bytes) != Some(kind) {
-        return Err(PromptImageError::Mismatch);
-    }
-    let (width, height) = kind
-        .dimensions(&bytes)
-        .filter(|(width, height)| *width > 0 && *height > 0)
-        .ok_or(PromptImageError::Unreadable)?;
-    if u64::from(width) * u64::from(height) > MAX_PROMPT_IMAGE_PIXELS {
-        return Err(PromptImageError::Pixels { width, height });
-    }
+    check_image(&bytes, header, kind)?;
     Ok(bytes)
 }
 
