@@ -40,7 +40,7 @@ describe("asking for the macOS checks of a pull request", () => {
     const github = fakeGitHub({ "public-repository.yml": run(1, "in_progress"), "windows-desktop.yml": run(2, "completed", "success") });
     const lines = await askForMacosChecks(github.context);
     expect(github.calls).toEqual([
-      `pr edit 1999 --repo ${repository} --add-label ${MACOS_LABEL}`,
+      `api --method POST repos/${repository}/issues/1999/labels -f labels[]=${MACOS_LABEL}`,
       `run cancel 1 --repo ${repository}`,
       `run rerun 1 --repo ${repository}`,
       // Not --failed: a rerun of the failed jobs keeps the run's plan.
@@ -56,9 +56,12 @@ describe("asking for the macOS checks of a pull request", () => {
   it("leaves the runs of a newer push alone, and says when a workflow has no run", async () => {
     const github = fakeGitHub({ "public-repository.yml": run(1, "queued") }, { pushedOnCancel: "c".repeat(40) });
     const lines = await askForMacosChecks(github.context);
-    expect(github.calls).toEqual([`pr edit 1999 --repo ${repository} --add-label ${MACOS_LABEL}`, `run cancel 1 --repo ${repository}`]);
+    expect(github.calls).toEqual([
+      `api --method POST repos/${repository}/issues/1999/labels -f labels[]=${MACOS_LABEL}`,
+      `run cancel 1 --repo ${repository}`,
+    ]);
     expect(lines[1]).toBe("public-repository.yml: a newer push has started its own checks, which read the label.");
-    expect(lines[2]).toContain(`windows-desktop.yml: no run of the head ${head}`);
+    expect(lines[2]).toBe(`windows-desktop.yml: no run of the head ${head}, so nothing to start again.`);
   });
 });
 

@@ -32,12 +32,13 @@ function headRuns({ api, repository, head }) {
  * start. Resolves with one line per workflow.
  */
 export async function askForMacosChecks({ api, gh, repository, pullRequest, sleep }) {
-  gh(["pr", "edit", String(pullRequest), "--repo", repository, "--add-label", MACOS_LABEL]);
+  // REST: `gh pr edit` reads fields of the pull request that GitHub retired, and fails.
+  gh(["api", "--method", "POST", `repos/${repository}/issues/${pullRequest}/labels`, "-f", `labels[]=${MACOS_LABEL}`]);
   const head = headOf(api, repository, pullRequest);
   const lines = [`Set the label "${MACOS_LABEL}".`];
   for (const [workflow, run] of headRuns({ api, repository, head })) {
     if (!run) {
-      lines.push(`${workflow}: no run of the head ${head}; the next push starts one that reads the label.`);
+      lines.push(`${workflow}: no run of the head ${head}, so nothing to start again.`);
       continue;
     }
     const outcome = await restartRun({

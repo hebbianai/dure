@@ -13,7 +13,8 @@ import { newestPullRequestRun, restartRun } from "./lib/pull-request-runs.mjs";
 
 const WORKFLOW = "public-repository.yml";
 const POLL_MS = 5_000;
-// The jobs in front of the line take about a minute, and so does a cancellation.
+// The jobs in front of the line take about a minute. The cancellation has its
+// own wait (STOP_LIMIT_MS in lib/pull-request-runs.mjs).
 export const WAIT_LIMIT_MS = 5 * 60_000;
 const ATTEMPTS = WAIT_LIMIT_MS / POLL_MS;
 

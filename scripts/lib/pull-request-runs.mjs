@@ -7,7 +7,7 @@ import { setTimeout as delay } from "node:timers/promises";
 
 const POLL_MS = 5_000;
 // A cancellation takes about a minute.
-const STOP_LIMIT_MS = 5 * 60_000;
+export const STOP_LIMIT_MS = 5 * 60_000;
 
 /** The newest `pull_request` run of a workflow file for this head commit, or null. */
 export function newestPullRequestRun({ api, repository, workflow, head }) {

@@ -18,9 +18,12 @@ import { gitHubApi, gitHubGraphql } from "./lib/github-api.mjs";
 import { lastQueueRemoval, mergeQueueEntryPullRequest, readQueueState } from "./lib/main-merge-queue.mjs";
 
 // GitHub records the removal a few seconds after the run ends (14 s for #1868).
+// A maintainer's removal carries the entry's commit as well, and is theirs to explain.
 export const LOOKS = 8;
 export const LOOK_MS = 15_000;
 const PASSED = new Set(["success", "skipped", "neutral"]);
+// Who writes with the workflow's token.
+const BOT = "github-actions[bot]";
 const marker = (runId) => `<!-- merge-queue-run ${runId} -->`;
 // A job's name comes from the workflow of the entry's commit, so it is shown as
 // code: no link, mention or formatting of its own.
@@ -39,7 +42,7 @@ export function removalComment({ run, jobs, reason }) {
       : ["- No job of the run reports a failure; the run's page says what happened."]),
     "",
     "Fix what failed and push, or merge `main` into the branch if it conflicts; a maintainer then queues it again. " +
-      "If a job failed for a reason outside this change, say so in a comment, and a maintainer reruns it.",
+      "If a job failed for a reason outside this change, say so in a comment, and a maintainer queues it again as it is.",
   ].join("\n");
 }
 
@@ -53,12 +56,14 @@ export async function commentOnRemoval({ api, graphql, gh, repository, runId, sl
     const pull = readQueueState({ graphql, repository, number });
     if (pull.state !== "OPEN") return `#${number} is ${pull.state.toLowerCase()}.`;
     const last = lastQueueRemoval(pull);
-    if (last?.beforeCommit?.oid === run.head_sha) removal = last;
+    if (last?.beforeCommit?.oid === run.head_sha && last.reason !== "manual") removal = last;
     else if (look < LOOKS) await sleep(LOOK_MS);
   }
   if (!removal) return `The merge queue did not take #${number} out for run ${runId}.`;
   const comments = api(`repos/${repository}/issues/${number}/comments?per_page=100&since=${run.created_at}`);
-  if (comments.some((comment) => comment.body?.includes(marker(run.id)))) return `#${number} has the comment for run ${runId}.`;
+  // Only this workflow's own comment counts: anybody can write the marker.
+  const said = comments.some((comment) => comment.user?.login === BOT && comment.body?.includes(marker(run.id)));
+  if (said) return `#${number} has the comment for run ${runId}.`;
   const body = removalComment({ run, jobs: latestRunJobs(api, repository, run.id), reason: removal.reason });
   gh(["api", "--method", "POST", `repos/${repository}/issues/${number}/comments`, "-f", `body=${body}`]);
   return `Said on #${number} why the merge queue gave it back.`;

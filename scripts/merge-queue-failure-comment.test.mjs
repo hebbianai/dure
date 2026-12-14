@@ -54,7 +54,7 @@ describe("the comment", () => {
 
 describe("commenting on a pull request the queue gave back", () => {
   // A GitHub that removes the pull request for `removedFor` after `lateBy` looks.
-  function fakeGitHub({ removedFor = ENTRY, lateBy = 0, state = "OPEN", comments = [], event = "merge_group" } = {}) {
+  function fakeGitHub({ removedFor = ENTRY, reason = "failed_checks", lateBy = 0, state = "OPEN", comments = [], event = "merge_group" } = {}) {
     const calls = [];
     let looks = 0;
     const api = (route) => {
@@ -69,7 +69,7 @@ describe("commenting on a pull request the queue gave back", () => {
     const graphql = (query, variables) => {
       expect(variables).toEqual({ owner: "hebbianai", name: "dure", number: 1868 });
       looks += 1;
-      const nodes = looks > lateBy && removedFor ? [{ id: "r1", reason: "failed_checks", beforeCommit: { oid: removedFor } }] : [];
+      const nodes = looks > lateBy && removedFor ? [{ id: "r1", reason, beforeCommit: { oid: removedFor } }] : [];
       return { repository: { pullRequest: { state, timelineItems: { nodes } } } };
     };
     const gh = (args) => calls.push(args);
@@ -98,18 +98,27 @@ describe("commenting on a pull request the queue gave back", () => {
     const merged = fakeGitHub({ state: "MERGED" });
     expect(await merged.start()).toBe("#1868 is merged.");
     expect(merged.calls).toEqual([]);
+    // A maintainer's removal carries the entry's commit too.
+    const manual = fakeGitHub({ reason: "manual" });
+    expect(await manual.start()).toContain("did not take #1868 out");
+    expect(manual.calls).toEqual([]);
     const push = fakeGitHub({ event: "push" });
     expect(await push.start()).toContain("no entry of main's merge queue");
     expect(push.looks()).toBe(0);
   });
 
   it("comments only once per run, also when the job runs again", async () => {
-    const again = fakeGitHub({ comments: [{ body: "<!-- merge-queue-run 77 -->\nThe merge queue gave …" }] });
+    const bot = { login: "github-actions[bot]" };
+    const again = fakeGitHub({ comments: [{ user: bot, body: "<!-- merge-queue-run 77 -->\nThe merge queue gave …" }] });
     expect(await again.start()).toContain("has the comment for run 77");
     expect(again.calls).toEqual([]);
-    const other = fakeGitHub({ comments: [{ body: "<!-- merge-queue-run 76 -->" }, { body: null }] });
+    const other = fakeGitHub({ comments: [{ user: bot, body: "<!-- merge-queue-run 76 -->" }, { user: bot, body: null }] });
     await other.start();
     expect(other.calls).toHaveLength(1);
+    // Anybody can write the marker; it counts only from the workflow.
+    const forged = fakeGitHub({ comments: [{ user: { login: "someone" }, body: "<!-- merge-queue-run 77 -->" }] });
+    await forged.start();
+    expect(forged.calls).toHaveLength(1);
   });
 });
 
