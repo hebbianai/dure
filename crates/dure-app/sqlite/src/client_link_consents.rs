@@ -63,6 +63,20 @@ impl SqliteDomainStore {
             .map_err(|error| map_sqlx("replace_client_link_consents", error))
     }
 
+    /// Takes out `profile_id`'s row alone, whatever the others hold: a
+    /// withdrawal once the key is retired.
+    pub async fn remove_client_link_consent(
+        &self,
+        profile_id: &str,
+    ) -> Result<(), DomainStoreErrorV1> {
+        sqlx::query("DELETE FROM client_link_consents WHERE profile_id = ?1")
+            .bind(profile_id)
+            .execute(&self.pool)
+            .await
+            .map_err(|error| map_sqlx("remove_client_link_consent", error))?;
+        Ok(())
+    }
+
     /// The pause between prompts, once a prompt has been shown.
     pub async fn client_link_prompt_pause(
         &self,
@@ -197,6 +211,8 @@ mod tests {
             .execute(&store.pool)
             .await
             .unwrap();
+        assert_eq!(store.client_link_consents().await.unwrap().len(), 1);
+        store.remove_client_link_consent("zz").await.unwrap();
         assert_eq!(store.client_link_consents().await.unwrap().len(), 1);
         // So is a row that doesn't read.
         sqlx::query(

@@ -56,14 +56,8 @@ pub(crate) enum KeyError {
 pub(crate) enum SwapError {
     /// The key is as it was: it couldn't be read, or wasn't the one read.
     Untouched,
-    /// The old key is gone and the new one wasn't kept: there is no key.
-    #[cfg_attr(
-        not(target_os = "macos"),
-        expect(
-            dead_code,
-            reason = "a file key is swapped by one rename, whole or not at all"
-        )
-    )]
+    /// The old key may be gone: there is no key, or a new one that may not
+    /// last.
     Gone,
 }
 
@@ -129,22 +123,34 @@ impl ConsentKeys {
         self.stored()
     }
 
+    /// Whether the key is retired: anything at the marker's path, or a path
+    /// that can't be looked at, counts as retired.
     pub(crate) fn is_retired(&self) -> bool {
-        self.retired.exists()
+        match std::fs::symlink_metadata(&self.retired) {
+            Ok(_) => true,
+            Err(error) => error.kind() != std::io::ErrorKind::NotFound,
+        }
     }
 
     /// Retires the key kept now, durably: until the next change replaces
-    /// it, nothing holds. Blocks.
+    /// it, nothing holds. The marker is a regular file of this account's,
+    /// never followed through a link. Whether it exists after a failure is
+    /// [`Self::is_retired`]'s to say. Blocks.
     pub(crate) fn retire(&self) -> Result<(), KeyError> {
         use std::os::unix::fs::OpenOptionsExt as _;
         let folder = self.retired.parent().ok_or(KeyError::Unavailable)?;
-        std::fs::OpenOptions::new()
+        let file = std::fs::OpenOptions::new()
             .write(true)
             .create(true)
             .truncate(false)
             .mode(0o600)
+            .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW)
             .open(&self.retired)
-            .and_then(|file| file.sync_all())
+            .map_err(|_| KeyError::Unavailable)?;
+        if !file.metadata().is_ok_and(|metadata| metadata.is_file()) {
+            return Err(KeyError::Unavailable);
+        }
+        file.sync_all()
             .and_then(|()| std::fs::File::open(folder)?.sync_all())
             .map_err(|_| KeyError::Unavailable)
     }
@@ -172,7 +178,7 @@ impl ConsentKeys {
                 if self.stored().map_err(|_| SwapError::Untouched)?.as_ref() != expected {
                     return Err(SwapError::Untouched);
                 }
-                replace_file(path, next).map_err(|_| SwapError::Untouched)
+                replace_file(path, next)
             }
         }
     }
@@ -192,28 +198,33 @@ fn retired_in(backend_root: &Path) -> PathBuf {
 }
 
 /// Writes `key` to a new file beside `path`, then renames it over `path`, so
-/// that the key is always whole: the old one or the new one.
-fn replace_file(path: &Path, key: &Key) -> Result<(), KeyError> {
+/// that the key is always whole: the old one or the new one. Before the
+/// rename nothing changed; after it, the old key may be gone even when the
+/// rename didn't reach the disk.
+fn replace_file(path: &Path, key: &Key) -> Result<(), SwapError> {
     use std::io::Write as _;
     use std::os::unix::fs::OpenOptionsExt as _;
-    let folder = path.parent().ok_or(KeyError::Unavailable)?;
+    let folder = path.parent().ok_or(SwapError::Untouched)?;
     let next = path.with_extension("key.next");
     let _ = std::fs::remove_file(&next);
     let written = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
+        .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW)
         .open(&next)
         .and_then(|mut file| {
             file.write_all(key)?;
             file.sync_all()
         })
-        .and_then(|()| std::fs::rename(&next, path))
-        .and_then(|()| std::fs::File::open(folder)?.sync_all());
+        .and_then(|()| std::fs::rename(&next, path));
     if written.is_err() {
         let _ = std::fs::remove_file(&next);
+        return Err(SwapError::Untouched);
     }
-    written.map_err(|_| KeyError::Unavailable)
+    std::fs::File::open(folder)
+        .and_then(|folder| folder.sync_all())
+        .map_err(|_| SwapError::Gone)
 }
 
 #[cfg(target_os = "macos")]
@@ -449,5 +460,22 @@ mod tests {
         keys.reinstate().unwrap();
         keys.reinstate().unwrap();
         assert_eq!(keys.usable(), Ok(Some([1; 32])));
+    }
+
+    /// Anything at the marker's path retires the key, and the marker is
+    /// never made through a link.
+    #[test]
+    fn anything_at_the_marker_retires_the_key() {
+        let scratch = tempfile::tempdir().unwrap();
+        let keys = ConsentKeys::in_folder(scratch.path());
+        let marker = scratch.path().join("client-link-consent.retired");
+        std::os::unix::fs::symlink(scratch.path().join("elsewhere"), &marker).unwrap();
+        assert!(keys.is_retired());
+        assert_eq!(keys.retire(), Err(KeyError::Unavailable));
+        assert!(!scratch.path().join("elsewhere").exists());
+        std::fs::remove_file(&marker).unwrap();
+        std::fs::create_dir(&marker).unwrap();
+        assert!(keys.is_retired());
+        assert_eq!(keys.retire(), Err(KeyError::Unavailable));
     }
 }

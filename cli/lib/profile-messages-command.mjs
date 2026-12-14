@@ -161,15 +161,18 @@ function reachOf(scope) {
 
 const NOTHING_READS = "Nothing reads that backend's messages yet.";
 
-function describe(profileId, entry) {
+function describe(profileId, entry, keyUsable) {
   if (!entry) return `No consent to messages from agents on ${profileId}.\n`;
   const { consent, holds } = entry;
   const given = `${consent.grantedVia === "presence" ? "this Mac's prompt" : "a terminal"} on ${new Date(consent.grantedAtMs).toISOString()}`;
+  const why = keyUsable === false
+    ? "this computer's backend has no consent key it can use now, so no consent holds"
+    : "the profile now points elsewhere or pins another host key, it was given at a terminal and this Mac takes " +
+      "consent only at its prompt, or it wasn't sealed by this computer's backend";
   return holds
     ? `Consent to messages from agents on ${profileId} for ${reachOf(consent.scope)}, given at ${given}. ${NOTHING_READS}\n`
     : `Consent to messages from agents on ${profileId} for ${reachOf(consent.scope)} was given at ${given}, but no ` +
-      "longer holds: the profile now points elsewhere or pins another host key, or it was given at a terminal and " +
-      `this Mac takes consent only at its prompt. Give it again with dure profiles messages ${profileId} on.\n`;
+      `longer holds: ${why}. Give it again with dure profiles messages ${profileId} on.\n`;
 }
 
 /** The host, as a person at an interactive terminal outside any agent typed it. */
@@ -204,14 +207,14 @@ export async function runProfileMessages(rest, {
   if (action === "off") {
     const { othersStopped } = await call(backend, request, "client_link.consent.remove", { schemaVersion: 1, profileId });
     stdout(othersStopped
-      ? "Withdrawn. Other consents stop holding until this computer's backend can read its consent key again; " +
-        "give them again then.\n"
+      ? "Withdrawn. Your other consents no longer hold; give them again once this computer's backend can read its " +
+        "consent key.\n"
       : `No consent to messages from agents on ${profileId}.\n`);
     return 0;
   }
   if (action === "show") {
-    const { consents } = await call(backend, request, "client_link.consents", { schemaVersion: 1 });
-    stdout(describe(profileId, consents.find((entry) => entry.consent.profileId === profileId)));
+    const { consents, keyUsable } = await call(backend, request, "client_link.consents", { schemaVersion: 1 });
+    stdout(describe(profileId, consents.find((entry) => entry.consent.profileId === profileId), keyUsable));
     return 0;
   }
   const reach = reachOf(scope);
@@ -223,20 +226,22 @@ export async function runProfileMessages(rest, {
     throw platform === "darwin" ? beforeAnyPrompt(error) : error;
   }
   const body = { schemaVersion: 1, profileId, scope };
+  let recorded;
   if (asks === "presence") {
     const { askId, code } = await askAtThePrompt(backend, request, profileId, scope);
     stdout(`This command's code: ${code}\n` +
       `Confirm this Mac's prompt only if it shows code ${code}, and cancel any other. ` +
       "Nothing changes until you confirm.\n");
     try {
-      await call(backend, request, "client_link.consent.wait", { schemaVersion: 1, askId });
+      recorded = await call(backend, request, "client_link.consent.wait", { schemaVersion: 1, askId });
     } catch (error) {
       throw afterThePrompt(error, code, profileId);
     }
   } else {
     body.typedHost = await typedHost(profileId, reach, { profiles, environment, isTty, readLine });
-    await call(backend, request, "client_link.consent.put", body);
+    recorded = await call(backend, request, "client_link.consent.put", body);
   }
-  stdout(`Consent to messages from agents on ${profileId} for ${reach} is recorded. ${NOTHING_READS}\n`);
+  stdout(`Consent to messages from agents on ${profileId} for ${reach} is recorded. ${NOTHING_READS}\n` +
+    (recorded?.othersDropped ? "Your other consents were dropped; give them again.\n" : ""));
   return 0;
 }

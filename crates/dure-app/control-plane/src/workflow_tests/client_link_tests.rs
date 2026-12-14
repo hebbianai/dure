@@ -164,7 +164,9 @@ const WORDS_WITHOUT_CODE: &str = "allow messages from agents on the server build
 async fn a_terminal_gives_consent_that_holds_for_where_the_profile_points() {
     let (_root, state, _, _) = fixture(Vec::new()).await;
     let paths = profiles(&state);
-    let consent = give(&state, put("remote-a", Some(HOST))).await.unwrap();
+    let given = give(&state, put("remote-a", Some(HOST))).await.unwrap();
+    assert_eq!(given["othersDropped"], false);
+    let consent = &given["consent"];
     assert_eq!(
         consent["destination"],
         json!({ "host": HOST, "port": 22, "user": "dure_runner" })
@@ -289,7 +291,7 @@ async fn the_backend_asks_at_the_systems_prompt_with_its_own_code() {
         vec![(format!("{WORDS_WITHOUT_CODE} (code {code})"), PROMPT_WAIT)]
     );
     let consent = wait(&state, &asked_for).await.unwrap();
-    assert_eq!(consent["grantedVia"], "presence");
+    assert_eq!(consent["consent"]["grantedVia"], "presence");
     let list = listed(&state).await;
     assert_eq!(list["asks"], "presence");
     assert_eq!(list["consents"][0]["holds"], true);
@@ -746,12 +748,19 @@ async fn a_consent_withdrawn_without_its_key_never_comes_back() {
         .replace_client_link_consents(&saved)
         .await
         .unwrap();
+    assert_eq!(listed(&state).await["keyUsable"], false);
     assert!(!holds(&state, "remote-a").await);
     assert!(!holds(&state, "remote-b").await);
 
-    // The next consent replaces the key and starts from none.
-    give(&state, put("remote-b", Some(HOST))).await.unwrap();
+    // The next consent replaces the key, starts from none and says so.
+    let given = give(&state, put("remote-b", Some(HOST))).await.unwrap();
+    assert_eq!(given["othersDropped"], true);
+    let list = listed(&state).await;
+    assert_eq!(list["keyUsable"], true);
+    assert_eq!(list["consents"].as_array().unwrap().len(), 1);
+    assert_eq!(list["consents"][0]["consent"]["profileId"], "remote-b");
     assert!(holds(&state, "remote-b").await);
+    assert!(!holds(&state, "remote-a").await);
     state
         .store
         .replace_client_link_consents(&saved)
@@ -759,6 +768,54 @@ async fn a_consent_withdrawn_without_its_key_never_comes_back() {
         .unwrap();
     assert!(!holds(&state, "remote-a").await);
     assert!(!holds(&state, "remote-b").await);
+}
+
+/// A store that takes the new key but not the consents under it: the
+/// consent isn't given, the words say none holds, a withdrawal still holds
+/// and says the others stopped, and the rows from before never hold again.
+#[tokio::test]
+async fn consents_lost_after_the_key_changed_are_said_lost() {
+    let (_root, state, _, _) = fixture(Vec::new()).await;
+    profiles(&state);
+    give(&state, put("remote-a", Some(HOST))).await.unwrap();
+    let saved = rows(&state).await;
+    let pool = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new().filename(&state.descriptor.database_path),
+    )
+    .await
+    .unwrap();
+    sqlx::query(
+        "CREATE TRIGGER no_consents BEFORE INSERT ON client_link_consents \
+         BEGIN SELECT RAISE(ABORT, 'no consents'); END",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        refused(give(&state, put("remote-b", Some(HOST))).await),
+        "client_link_consents_dropped"
+    );
+    assert!(!holds(&state, "remote-a").await);
+    let withdrawn = link_request(
+        &state,
+        "client_link.consent.remove",
+        json!({ "schemaVersion": 1, "profileId": "remote-a" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(withdrawn["removed"], true);
+    assert_eq!(withdrawn["othersStopped"], true);
+    sqlx::query("DROP TRIGGER no_consents")
+        .execute(&pool)
+        .await
+        .unwrap();
+    pool.close().await;
+    state
+        .store
+        .replace_client_link_consents(&saved)
+        .await
+        .unwrap();
+    assert!(!holds(&state, "remote-a").await);
 }
 
 /// The real prompt, for a hosted macOS runner with its account logged in at

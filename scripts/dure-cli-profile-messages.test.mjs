@@ -13,7 +13,7 @@ function run(rest, overrides = {}) {
     result: {
       "client_link.consents": { asks: overrides.asks ?? "terminal", consents: overrides.consents ?? [] },
       "client_link.consent.ask": { askId: "a".repeat(32), code: "0377" },
-      "client_link.consent.wait": { ...consent, grantedVia: "presence" },
+      "client_link.consent.wait": { consent: { ...consent, grantedVia: "presence" }, othersDropped: false },
     }[operation] ?? { removed: true },
   }));
   const result = runProfileMessages(rest, {
@@ -58,7 +58,7 @@ describe("dure profiles messages", () => {
     expect(prompted.output.join("")).toMatch(/given at this Mac's prompt/);
     const stale = run(["build-box"], { consents: [{ consent, holds: false }] });
     await stale.result;
-    expect(stale.output.join("")).toMatch(/no\s+longer holds: the profile now points elsewhere or pins another host key, or it was given at a terminal/);
+    expect(stale.output.join("")).toMatch(/no\s+longer holds: the profile now points elsewhere or pins another host key, it was given at a terminal and this Mac takes consent only at its prompt, or it wasn't sealed by this computer's backend\./);
     const none = run(["build-box"]);
     await none.result;
     expect(none.output.join("")).toBe("No consent to messages from agents on build-box.\n");
@@ -175,8 +175,18 @@ describe("dure profiles messages", () => {
     await expect(afterPrompt.result).rejects.toMatchObject({ code: "profile_messages_consents_dropped", message: dropped });
     const withdrawn = run(["build-box", "off"], { request: vi.fn(async () => ({ result: { removed: true, othersStopped: true } })) });
     await withdrawn.result;
-    expect(withdrawn.output.join("")).toBe("Withdrawn. Other consents stop holding until this computer's backend can " +
-      "read its consent key again; give them again then.\n");
+    expect(withdrawn.output.join("")).toBe("Withdrawn. Your other consents no longer hold; give them again once this " +
+      "computer's backend can read its consent key.\n");
+    const restarted = run(["build-box", "on"], { request: vi.fn(async (_profile, { operation }) => ({
+      result: operation === "client_link.consents" ? { asks: "terminal", consents: [] } : { consent, othersDropped: true },
+    })) });
+    await restarted.result;
+    expect(restarted.output.join("")).toMatch(/is recorded\. Nothing reads that backend's messages yet\.\nYour other consents were dropped; give them again\.\n$/);
+    const unkeyed = run(["build-box"], { request: vi.fn(async () => ({
+      result: { asks: "terminal", keyUsable: false, consents: [{ consent, holds: false }] },
+    })) });
+    await unkeyed.result;
+    expect(unkeyed.output.join("")).toMatch(/no\s+longer holds: this computer's backend has no consent key it can use now, so no consent holds\./);
   });
 
   it("says a prompt declined at once closed, not that none opened", async () => {
