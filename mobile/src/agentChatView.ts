@@ -127,36 +127,42 @@ type ConversationSummaryItem = Extract<AgentChatItem, { kind: "conversation_summ
  * than its name; with neither, it is just the line.
  */
 function summaryRow(item: ConversationSummaryItem, copyText: CopyText): HTMLElement {
-  const line: (Node | string)[] = [
-    glyph(iconFoldVertical, 14, "agent-chat__summary-icon"),
-    element(
-      "span",
-      "agent-chat__summary-label",
-      t(item.automatic ? "agentChat.summary.automatic" : "agentChat.summary.label"),
-    ),
+  // Its parts wrap whole, under the first line's words rather than the icon;
+  // a separator stays at the end of its line, the chevron with the last part.
+  const parts: HTMLElement[] = [
+    element("span", "agent-chat__summary-part", t(item.automatic ? "agentChat.summary.automatic" : "agentChat.summary.label")),
   ];
-  const separator = () => element("span", "agent-chat__summary-separator", "·");
-  if (item.command) line.push(separator(), element("span", "agent-chat__summary-label", t("agentChat.summary.typed")));
+  if (item.command) parts.push(element("span", "agent-chat__summary-part", t("agentChat.summary.typed")));
   if (item.at_ms) {
-    const time = element("time", "agent-chat__summary-time", clockTimeLabel(item.at_ms, currentLanguage()));
+    const time = element("time", "agent-chat__summary-part", clockTimeLabel(item.at_ms, currentLanguage()));
     time.dateTime = new Date(item.at_ms).toISOString();
-    line.push(separator(), time);
+    parts.push(time);
   }
+  const words = element("span", "agent-chat__summary-words");
+  parts.forEach((part, index) => {
+    if (index > 0) words.append(" ");
+    words.append(part);
+    if (index < parts.length - 1) {
+      const separator = element("span", undefined, "·");
+      separator.setAttribute("aria-hidden", "true");
+      part.append("\u00a0", separator);
+    }
+  });
+  const line = (tag: "p" | "summary", className: string) => {
+    const node = element(tag, className);
+    node.append(glyph(iconFoldVertical, 14, "agent-chat__summary-icon"), words);
+    return node;
+  };
   const text = item.text ?? "";
   const told = commandWithInstructions(item.command ?? undefined);
-  if (text.trim() === "" && !told) {
-    const row = element("p", "agent-chat__summary agent-chat__summary-line");
-    row.append(...line);
-    return row;
-  }
-  const summary = element("summary", "agent-chat__summary-line");
-  summary.append(...line, glyph(iconChevronRight, 12, "agent-chat__summary-chevron"));
+  if (text.trim() === "" && !told) return line("p", "agent-chat__summary agent-chat__summary-line");
+  parts[parts.length - 1]?.append("\u00a0", glyph(iconChevronRight, 12, "agent-chat__summary-chevron"));
   const body = element("div", "agent-chat__summary-text");
   if (told) body.append(withMessageLang(element("p", "agent-chat__summary-command", told), told));
   body.append(...markdownBlocks(text, copyText));
   if (item.truncated) body.append(element("p", "chat__truncated", t("agentChat.summary.truncated")));
   const row = element("details", "agent-chat__summary");
-  row.append(summary, body);
+  row.append(line("summary", "agent-chat__summary-line"), body);
   return row;
 }
 

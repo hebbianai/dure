@@ -57,12 +57,15 @@
   font: 400 13px/18px var(--font-ui);
 }
 
+/* The icon, then the words, which wrap under themselves. */
 .agent-chat__summary-line {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  min-width: 0;
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  align-items: start;
+  column-gap: 4px;
   min-height: 32px;
+  margin: 0;
+  padding: 7px 0;
   list-style: none;
 }
 
@@ -75,23 +78,18 @@
   display: none;
 }
 
+/* Centred on the first line (18px). */
 .agent-chat__summary-icon {
-  margin-right: 2px;
+  margin-top: 2px;
 }
 
-.agent-chat__summary-label {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
+.agent-chat__summary-part {
   white-space: nowrap;
 }
 
-.agent-chat__summary-separator,
-.agent-chat__summary-time {
-  flex: none;
-}
-
 .agent-chat__summary-chevron {
+  display: inline-block;
+  vertical-align: -1px;
   transition: transform var(--motion-fast) ease;
 }
 
@@ -100,7 +98,7 @@
 }
 
 .agent-chat__summary-text {
-  margin: 2px 0 4px 7px;
+  margin: 0 0 4px 7px;
   padding-left: 12px;
   border-left: 1px solid var(--glass-hairline-soft);
   overflow-wrap: anywhere;

@@ -116,10 +116,10 @@ describe("the chat of a chat-owned agent", () => {
     expect(typed?.hasAttribute("open")).toBe(false);
     expect(typed?.querySelector(".agent-chat__summary-command")?.textContent).toBe("/compact keep the tests");
     expect(typed?.querySelector(".chat__inline-code")?.textContent).toBe("menu");
-    expect(automatic?.querySelector("summary")?.textContent).toBe(t("agentChat.summary.automatic"));
+    expect(automatic?.querySelector("summary")?.textContent).toBe(t("agentChat.summary.automatic") + "\u00a0");
     expect(automatic?.querySelector(".agent-chat__summary-command")).toBeNull();
     // Nothing to open: no summary, and a command that is just its name.
-    expect(bare?.textContent).toBe(`${t("agentChat.summary.label")}·${t("agentChat.summary.typed")}`);
+    expect(bare?.textContent).toBe(`${t("agentChat.summary.label")}\u00a0· ${t("agentChat.summary.typed")}`);
     expect(container.querySelectorAll(".chat__row--user")).toHaveLength(1);
   });
 
