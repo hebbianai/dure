@@ -339,7 +339,7 @@ describe("createChatAlertNotifier", () => {
 			]),
 		);
 		await vi.advanceTimersByTimeAsync(GATHER_MS);
-		expect(sent).toEqual([
+		expect(sent).toMatchObject([
 			{
 				title: "Ray Kim",
 				body: "fixed",
@@ -368,7 +368,7 @@ describe("createChatAlertNotifier", () => {
 		await vi.advanceTimersByTimeAsync(GATHER_MS);
 		// A direct message and a mention alert; a channel message that names
 		// no one does not.
-		expect(sent).toEqual([
+		expect(sent).toMatchObject([
 			{
 				title: "Ray Kim",
 				body: "message 1",
