@@ -19,9 +19,10 @@ export const BACKEND_PROFILES_KIND = "dure.backend_profiles";
 export const BACKEND_PROFILES_FILE = "backend-profiles.json";
 // Profiles store their backend's capability list, so readers accept a catalog
 // sized for MAX_ACCEPTED_BACKEND_CAPABILITIES_V1 while writers stay within the
-// size every reader still in use accepts (backend-capabilities.mjs).
+// size every reader still in use accepts (backend-capabilities.mjs). Every
+// reader since v0.2.94 accepts the whole read size.
 export const MAX_BACKEND_PROFILES_READ_BYTES = 1024 * 1024;
-export const MAX_BACKEND_PROFILES_WRITE_BYTES = 64 * 1024;
+export const MAX_BACKEND_PROFILES_WRITE_BYTES = MAX_BACKEND_PROFILES_READ_BYTES;
 export const MAX_BACKEND_PROFILES = 32;
 export const DEFAULT_BACKEND_PROFILE_DEADLINE_MS = 10_000;
 export const MAX_BACKEND_PROFILE_DEADLINE_MS = 190_000;

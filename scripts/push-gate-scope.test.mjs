@@ -116,6 +116,10 @@ describe("push-gate-scope", () => {
         "frontend",
       ]);
     }
+    // The CLI's SSH reference tests read the backend client's vectors.
+    expect(
+      classifyChangedPaths(["crates/dure-app/backend-client/testdata/ssh-reference-failures.json"]),
+    ).toEqual(["app-core", "desktop", "frontend", "script-tests"]);
     // `hmux mobile-gateway` and the runtime's state-report broker read with
     // these, so Hmux is a consumer too.
     for (const path of [
@@ -176,9 +180,9 @@ describe("push-gate-scope", () => {
     }
   });
 
-  it("gates the team scenarios through their own suite and the backend they run against", () => {
+  it("gates the team scenarios through their own suite and both ends they run against", () => {
     for (const path of ["crates/dure-team-qa/src/fake.rs", "crates/dure-team-qa/Cargo.lock"]) {
-      expect(classifyChangedPaths([path])).toEqual(["app-core", "team-qa"]);
+      expect(classifyChangedPaths([path])).toEqual(["app-core", "desktop", "team-qa"]);
     }
   });
 

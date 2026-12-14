@@ -43,6 +43,9 @@ pub(super) struct Turns {
     by_message: BTreeMap<String, TurnContext>,
     /// The running turn, until a message ends it.
     pub(super) running: Option<RunningTurn>,
+    /// What set off each compaction, by the message OpenCode asks for its
+    /// summary with.
+    compactions: BTreeMap<String, Option<AgentCompactionTriggerV1>>,
 }
 
 impl Turns {
@@ -68,6 +71,30 @@ impl Turns {
         };
         self.know(user.to_owned(), context.clone());
         Ok(context)
+    }
+
+    /// Keeps what set off the compaction `message` asks for a summary of,
+    /// when it is OpenCode's message that asks for one, for the summary that
+    /// answers it.
+    pub(super) fn note_compaction(&mut self, message: &Value) {
+        let Some(id) = message.pointer("/info/id").and_then(Value::as_str) else {
+            return;
+        };
+        let Some(compaction) = message
+            .get("parts")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .find(|part| part.get("type").and_then(Value::as_str) == Some("compaction"))
+        else {
+            return;
+        };
+        let trigger = match compaction.get("auto").and_then(Value::as_bool) {
+            Some(true) => Some(AgentCompactionTriggerV1::Auto),
+            Some(false) => Some(AgentCompactionTriggerV1::Manual),
+            None => None,
+        };
+        self.compactions.insert(id.to_owned(), trigger);
     }
 
     fn end(&mut self, context: &TurnContext) {
@@ -206,6 +233,14 @@ pub(super) fn message_items(
     let context = &turns.of(user, created)?;
     // Not so for a turn Dure sent, nor for a message that goes on with one.
     let imported = *context == imported_turn(user)?;
+    let parts = message
+        .get("parts")
+        .and_then(Value::as_array)
+        .ok_or_else(|| protocol_error("message parts missing"))?;
+    // OpenCode asks for a compaction's summary with a message of its own,
+    // which says whether the person asked for it.
+    turns.note_compaction(message);
+    let summary = role == "assistant" && info.get("summary") == Some(&Value::Bool(true));
     let mut items = Vec::new();
     if role == "user" {
         items.push(lifecycle(
@@ -221,11 +256,7 @@ pub(super) fn message_items(
             return Ok(items);
         }
     }
-    for part in message
-        .get("parts")
-        .and_then(Value::as_array)
-        .ok_or_else(|| protocol_error("message parts missing"))?
-    {
+    for part in parts {
         let part_id = field(part, "id")?;
         let at = part
             .pointer("/time/start")
@@ -233,24 +264,39 @@ pub(super) fn message_items(
             .unwrap_or(created);
         let complete =
             info.pointer("/time/completed").is_some() || part.pointer("/time/end").is_some();
+        // Text OpenCode adds in the person's place, such as its prompt to go
+        // on after a compaction, is not theirs. A comment the person left on
+        // a file in OpenCode's app is sent as such text too, and says so.
+        let marked = |mark: &str| part.get(mark) == Some(&Value::Bool(true));
+        let comment = part
+            .pointer("/metadata/opencodeComment")
+            .is_some_and(Value::is_object);
+        let written = !marked("ignored") && (!marked("synthetic") || comment);
         let body = match field(part, "type")? {
-            "text"
-                if part.get("ignored") != Some(&Value::Bool(true))
-                    && (role == "user" || complete) =>
-            {
-                AgentTimelineItemBodyV1::Message {
-                    role: if role == "user" {
-                        AgentTimelineMessageRoleV1::User
-                    } else {
-                        AgentTimelineMessageRoleV1::Assistant
-                    },
-                    markdown: part
-                        .get("text")
-                        .and_then(Value::as_str)
-                        .ok_or_else(|| protocol_error("text part missing text"))?
-                        .into(),
-                }
+            // The summary a compaction goes on from.
+            "text" if summary && complete => AgentConversationSummaryV1 {
+                markdown: part
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| protocol_error("text part missing text"))?
+                    .into(),
+                trigger: turns.compactions.get(user).copied().flatten(),
+                command: None,
             }
+            .into_body("provider.opencode"),
+            _ if summary => continue,
+            "text" if written && (role == "user" || complete) => AgentTimelineItemBodyV1::Message {
+                role: if role == "user" {
+                    AgentTimelineMessageRoleV1::User
+                } else {
+                    AgentTimelineMessageRoleV1::Assistant
+                },
+                markdown: part
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| protocol_error("text part missing text"))?
+                    .into(),
+            },
             "reasoning" if complete => AgentTimelineItemBodyV1::Reasoning {
                 text: part
                     .get("text")

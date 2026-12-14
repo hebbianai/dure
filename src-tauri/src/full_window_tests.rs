@@ -412,3 +412,16 @@ fn the_app_registers_each_listed_command_behind_the_check() {
         }
     }
 }
+
+#[test]
+fn a_request_every_window_hears_goes_through_main_or_else_a_torn_out_window() {
+    let windows = FullWindows::default();
+    assert_eq!(windows.any_open(), None);
+    windows.opened().insert("win-200-1".to_owned());
+    windows.opened().insert("win-100-0".to_owned());
+    assert_eq!(windows.any_open().as_deref(), Some("win-100-0"));
+    windows.opened().insert(MAIN_WINDOW_LABEL.to_owned());
+    assert_eq!(windows.any_open().as_deref(), Some(MAIN_WINDOW_LABEL));
+    windows.forget(MAIN_WINDOW_LABEL);
+    assert_eq!(windows.any_open().as_deref(), Some("win-100-0"));
+}

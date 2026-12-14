@@ -4,7 +4,7 @@ import { TeamComposerClosed, TeamPlaceLine } from "@/components/team/TeamHostNot
 import { TeamUnsettledPosts } from "@/components/team/TeamUnsent";
 import { useChannelsSelection, usePlaceNotice } from "@/components/team/useChannelsSelection";
 import { Button } from "@/components/ui/button";
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ChatAlert } from "@/components/agents/chat/ChatAlert";
 import { ChatComposerAttachments } from "@/components/agents/chat/ChatAttachments";
 import { ChatComposerPalette } from "@/components/agents/chat/ChatComposerPalette";
@@ -19,6 +19,7 @@ import { TeamAvatar } from "@/components/team/TeamAvatar";
 import { TeamNoticeText } from "@/components/team/TeamNotice";
 import { IconButton } from "@/components/ui/icon-button";
 import { t } from "@/lib/i18n";
+import { type ComposerDraft, draftAt, draftPlace, useComposerDrafts } from "@/lib/team/composerDrafts";
 import { composerControls } from "@/lib/team/grantedControls";
 import {
 	draftMentions,
@@ -31,7 +32,6 @@ import {
 	type ConversationKey,
 	principalName,
 	type TeamNotice,
-	type TeamDraftFile,
 	type TeamPrincipal,
 	type TeamRefusedChange,
 } from "@/lib/team/teamModel";
@@ -59,14 +59,29 @@ export function TeamComposer({
 }) {
 	const { snapshot, actions } = useTeamChannels();
 	const controls = composerControls(granted, threadRoot !== undefined);
-	const [draft, setDraft] = useState("");
+	// What is written stays when this field goes, as with another
+	// conversation on screen; and so does that it is on its way.
+	const here = draftPlace(conversation, threadRoot);
+	const { body: draft, chosen, files, notice, sending } = useComposerDrafts((state) => draftAt(state, here));
+	const { change, leave } = useComposerDrafts.getState();
+	const changeDraft = (changed: Partial<ComposerDraft>) => change(here, () => changed);
+	const setDraft = (body: string) => changeDraft({ body });
+	const setNotice = (said: TeamNotice | undefined) => changeDraft({ notice: said });
+	useEffect(() => () => leave(here), [leave, here]);
 	const [caret, setCaret] = useState(0);
-	const [chosen, setChosen] = useState<TeamPrincipal[]>([]);
-	const [files, setFiles] = useState<TeamDraftFile[]>([]);
-	const [notice, setNotice] = useState<TeamNotice>();
+	// A field that came back starts at its first letter: the person goes on
+	// where the words end. A click says where itself, after this. Each field
+	// once: another one stands here after the composer was closed.
+	const entered = useRef<HTMLTextAreaElement>(null);
+	const enter = (input: HTMLTextAreaElement) => {
+		if (entered.current === input) return;
+		entered.current = input;
+		const end = input.value.length;
+		input.setSelectionRange(end, end);
+		setCaret(end);
+	};
 	const { organization } = useChannelsSelection();
 	const place = usePlaceNotice(conversation);
-	const [sending, setSending] = useState(false);
 	const inputRef = useRef<HTMLTextAreaElement>(null);
 	const fileRef = useRef<HTMLInputElement>(null);
 	const pendingCaret = useRef<number | null>(null);
@@ -105,7 +120,7 @@ export function TeamComposer({
 		const next = insertMention(draft, query, principal.handle);
 		setDraft(next.text);
 		pendingCaret.current = next.caret;
-		setChosen((list) => (list.includes(principal) ? list : [...list, principal]));
+		change(here, ({ chosen }) => (chosen.includes(principal) ? {} : { chosen: [...chosen, principal] }));
 	};
 	const palette = useComposerPalette({
 		items: matches,
@@ -117,22 +132,21 @@ export function TeamComposer({
 
 	const submit = async () => {
 		if (sending || (!draft.trim() && files.length === 0)) return;
-		setSending(true);
+		changeDraft({ sending: true });
 		const outcome = await settle(() =>
 			actions.post(conversation, { body: draft, mentions, files }, threadRoot),
 		);
-		setSending(false);
 		// One this device keeps is above, with why: nothing more is said here.
 		const kept = !outcome.taken && outcome.notice.reason === NOT_SENT;
-		setNotice(kept ? undefined : outcome.notice);
 		// A refused post keeps its draft; one that went out, limited or not,
 		// clears it. So does one that is kept: Enter here would send the same
 		// words as another message.
-		if (outcome.taken || kept) {
-			setDraft("");
-			setChosen([]);
-		}
-		if (outcome.taken) setFiles([]);
+		changeDraft({
+			sending: false,
+			notice: kept ? undefined : outcome.notice,
+			...(outcome.taken || kept ? { body: "", chosen: [] } : {}),
+			...(outcome.taken ? { files: [] } : {}),
+		});
 	};
 	const pick = (picked: readonly File[]) => {
 		if (!controls.upload) {
@@ -140,15 +154,17 @@ export function TeamComposer({
 			return;
 		}
 		const drafts = picked.map((file) => ({ fileName: file.name, mediaType: file.type, bytes: file.size }));
-		setFiles((list) => [...list, ...drafts]);
+		change(here, ({ files }) => ({ files: [...files, ...drafts] }));
 	};
 	const takeBack = (refused: TeamRefusedChange) => {
 		const words = refused.body ?? "";
-		// After what the person wrote since, never over it.
-		setDraft(draft.trim() ? `${draft}\n\n${words}` : words);
 		const mentioned = (refused.mentions ?? []).flatMap((id) => snapshot.directory.get(id) ?? []);
-		setChosen((list) => [...list, ...mentioned.filter((principal) => !list.includes(principal))]);
-		setNotice(undefined);
+		change(here, ({ body, chosen }) => ({
+			// After what the person wrote since, never over it.
+			body: body.trim() ? `${body}\n\n${words}` : words,
+			chosen: [...chosen, ...mentioned.filter((principal) => !chosen.includes(principal))],
+			notice: undefined,
+		}));
 		actions.closeRefused(conversation, refused.id);
 		inputRef.current?.focus();
 	};
@@ -211,10 +227,13 @@ export function TeamComposer({
 										variant="attention"
 										onClick={async () => {
 											const outcome = await settle(() => actions.tryAllAgain(organization.id));
-											if (outcome.taken) setNotice(undefined);
-											else if (outcome.notice.reason !== NOT_SENT) setNotice(outcome.notice);
+											const said = outcome.taken ? undefined : outcome.notice;
 											// Fewer are left than before: there is room for this one.
-											else setNotice((outcome.notice.count ?? 0) < (notice.count ?? 0) ? undefined : notice);
+											const room = (said?.count ?? 0) < (notice.count ?? 0);
+											const next = said?.reason !== NOT_SENT ? said : room ? undefined : notice;
+											// Closed or left behind meanwhile, it stays gone; and what
+											// was said since stands.
+											change(here, (now) => (now.notice === notice ? { notice: next } : {}));
 										}}
 									>
 										{t("team.unsent.tryAllAgain")}
@@ -265,7 +284,7 @@ export function TeamComposer({
 			header={
 				<ChatComposerAttachments
 					attachments={files}
-					onRemove={(index) => setFiles((list) => list.filter((_, at) => at !== index))}
+					onRemove={(index) => change(here, ({ files }) => ({ files: files.filter((_, at) => at !== index) }))}
 				/>
 			}
 			input={{
@@ -281,6 +300,7 @@ export function TeamComposer({
 					setDraft(value);
 					palette.restart();
 				},
+				onFocus: (event) => enter(event.currentTarget),
 				onSelect: (event) => setCaret(event.currentTarget.selectionStart),
 				onKeyDown: palette.onKeyDown,
 				...broughtFiles<HTMLTextAreaElement>(pick),
@@ -313,12 +333,12 @@ export function TeamComposer({
 							title={t("team.composer.mention")}
 							onClick={() => {
 								const input = inputRef.current;
+								input?.focus();
 								const at = input?.selectionStart ?? draft.length;
 								const before = draft.slice(0, at);
 								const insert = before && !/\s$/.test(before) ? " @" : "@";
 								setDraft(before + insert + draft.slice(at));
 								pendingCaret.current = at + insert.length;
-								input?.focus();
 							}}
 						>
 							<AtSign aria-hidden="true" />

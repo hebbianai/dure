@@ -6166,6 +6166,7 @@ mod tests {
             fence.clone(),
             AgentStateReport {
                 approval_request: None,
+                question_request: None,
                 progress: None,
                 request_id: "turn-0199aaaa-bbbb-7ac2".into(),
                 identity_only: false,
@@ -6284,6 +6285,7 @@ mod tests {
         };
         let report = AgentStateReport {
             approval_request: None,
+            question_request: None,
             progress: None,
             request_id: "conversation-next".into(),
             identity_only: false,
