@@ -626,6 +626,7 @@ export const en: Record<string, string> = {
   "chat.approval.title": "Allow {tool}?",
   "chat.approval.approve": "Allow once",
   "chat.approval.approve_always": "Always allow",
+  "chat.approval.alwaysSaves": "Always allow saves this rule in this project:",
   "chat.approval.deny": "Deny",
   "chat.approval.inTerminal": "Answer this request in the terminal.",
   "chat.approval.unshown.file_change": "Only the file is shown. The change is in the terminal.",

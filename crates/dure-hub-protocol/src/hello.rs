@@ -1035,6 +1035,7 @@ mod tests {
             shown: Some(crate::allow::AllowShown {
                 scope: crate::allow::ALLOW_ONCE.to_string(),
                 partial: true,
+                rule: None,
             }),
         };
         let watch = HubRequest::ConversationWatchV1 {
@@ -1228,6 +1229,7 @@ mod tests {
                     shown: Some(crate::allow::AllowShown {
                         scope: "once".to_string(),
                         partial: false,
+                        rule: None,
                     }),
                 },
             },

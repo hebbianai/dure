@@ -773,6 +773,35 @@ html[data-keyboard="on"] .chat__composer {
   margin-right: auto;
 }
 
+/* What "Always allow" saves, read on the way to the answers. */
+.chat__approval-always {
+  margin: 8px 0 0;
+  color: var(--muted-foreground);
+  font: 400 12px/16px var(--font-ui);
+  overflow-wrap: anywhere;
+}
+
+.chat__approval-rule {
+  display: block;
+  margin-top: 2px;
+  color: var(--foreground);
+  font: 500 12px/16px var(--font-mono);
+}
+
+/* Three answers do not fit a phone's row: one full-width column. */
+.chat__approval-actions--column {
+  flex-direction: column;
+  align-items: stretch;
+}
+
+/* Beside three answers, the way to the terminal is a quiet line. */
+.chat__approval-actions--column .chat__approval-terminal {
+  margin-right: 0;
+  min-height: 32px;
+  background: transparent;
+  color: var(--muted-foreground);
+}
+
 .chat__approval-action,
 .chat__approval-terminal {
   min-height: 36px;

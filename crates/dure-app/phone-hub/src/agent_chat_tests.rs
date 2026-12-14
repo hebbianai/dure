@@ -1047,6 +1047,7 @@ fn a_permission_is_allowed_only_as_the_phone_showed_it() {
         Some(AllowShown {
             scope: "turn".to_string(),
             partial: false,
+            rule: None,
         }),
     ] {
         let refused = allow(shown);
@@ -1073,6 +1074,7 @@ fn a_permission_is_allowed_only_as_the_phone_showed_it() {
     let allowed = allow(Some(AllowShown {
         scope: "once".to_string(),
         partial: false,
+        rule: None,
     }));
     assert_eq!(allowed.state, AgentChatActionState::Done, "{allowed:?}");
     assert_eq!(

@@ -1307,6 +1307,7 @@ mod tests {
                 shown: Some(dure_hub_protocol::allow::AllowShown {
                     scope: "turn".to_string(),
                     partial: false,
+                    rule: None,
                 }),
             }
         );

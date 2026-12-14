@@ -66,6 +66,18 @@ describe("parseAgentRuntimeRecord", () => {
       dialogName: "approve Bash: cargo test --all",
       whole: true,
     });
+    // What "Always allow" saves, as the Host read it from the dialog (#2078).
+    const always = { ...request, choices: ["approve", "deny"], always: { rule: "Bash(*)" } };
+    expect(
+      parseAgentRuntimeRecord(runtimeRecord({ ...FULL_PAYLOAD, approval_request: always }))?.approvalRequest
+        ?.alwaysRule,
+    ).toBe("Bash(*)");
+    for (const unreadable of [{ rule: "" }, { rule: "Bash(\u202e*)" }, "Bash(*)"]) {
+      expect(
+        parseAgentRuntimeRecord(runtimeRecord({ ...FULL_PAYLOAD, approval_request: { ...always, always: unreadable } }))
+          ?.approvalRequest,
+      ).not.toHaveProperty("alwaysRule");
+    }
     // A Host that names no dialog leaves the answer to the terminal.
     const { dialog_name: _name, ...older } = request;
     expect(

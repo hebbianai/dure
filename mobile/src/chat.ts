@@ -97,10 +97,16 @@ export const CHAT_POLL_INTERVAL_MS = 15_000;
 /** How many of the newest messages the chat asks for. */
 export const CHAT_TRANSCRIPT_LIMIT = 100;
 
-/** The card's buttons, least committal first, as the provider offers them. */
+/** The card's buttons, least committal first, as the provider offers them:
+ * "Always allow" only beside the rule it saves (`alwaysRule`), which the card
+ * shows with it. */
 export function approvalButtons(request: AgentApprovalRequest): AgentApprovalChoice[] {
   const order: AgentApprovalChoice[] = ["deny", "approve_always", "approve"];
-  return order.filter((choice) => request.choices.includes(choice));
+  return order.filter((choice) =>
+    choice === "approve_always"
+      ? request.alwaysRule !== undefined && request.choices.length > 0
+      : request.choices.includes(choice),
+  );
 }
 
 /** One answer from this phone, for the approval it names. */
