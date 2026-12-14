@@ -394,6 +394,37 @@ describe("Dure connected-client SSH host registration", () => {
     expect(fixture.requests[0].body.keyPath).toBe(resolve(keyPath));
   });
 
+  it("reports what key the server showed and what the person does about it", async () => {
+    const trust = { state: "unknown", fingerprint: "SHA256:shown", keyType: "ssh-ed25519",
+      command: "ssh -o StrictHostKeyChecking=ask -- example.test",
+      advice: "example.test has no enrolled known_hosts key. Connect once with `ssh -o StrictHostKeyChecking=ask -- example.test`, check and accept its host key, then try again.",
+      refusal: { name: "example.test", jumpHost: false, reason: "unknown", connect: "ssh -o StrictHostKeyChecking=ask -- example.test" } };
+    const fixture = await fixtureClient(() => ({ status: 200, body: { ok: true, registration: { ...registration, trust } } }), ["ssh_hosts.add_v1"]);
+    const json = await runCli(["client", "host", "add", "ec2-106", "--json"], fixture.environment);
+    expect(JSON.parse(json.stdout).registration.trust).toEqual(trust);
+    const text = await runCli(["client", "host", "add", "ec2-106"], fixture.environment);
+    expect(text.stdout).toBe(["✓ SSH host registered → host-ec2",
+      `  Host key unknown (ssh-ed25519 SHA256:shown): ${trust.advice}`,
+      "  Ask the person to do this; an agent never accepts a host key itself.", ""].join("\n"));
+  });
+
+  it("says the key is unchecked when the app sent no key check", async () => {
+    const fixture = await fixtureClient(() => ({ status: 200, body: { ok: true, registration } }), ["ssh_hosts.add_v1"]);
+    const result = await runCli(["client", "host", "add", "ec2-106", "--json"], fixture.environment);
+    expect(JSON.parse(result.stdout).registration.trust).toEqual({ state: "unchecked",
+      advice: "This Dure app does not check a host's key when it adds it; update it.", detail: null });
+  });
+
+  it("quotes what a route printed apart from Dure's own words", async () => {
+    const trust = { state: "unchecked", advice: "db.lab could not be reached, so its host key was not read.",
+      detail: "handshake: timeout (ProxyJump bastion: Permission denied (publickey).\u001b[2J)" };
+    const fixture = await fixtureClient(() => ({ status: 200, body: { ok: true, registration: { ...registration, trust } } }), ["ssh_hosts.add_v1"]);
+    const text = await runCli(["client", "host", "add", "ec2-106"], fixture.environment);
+    expect(text.stdout).toBe(["✓ SSH host registered → host-ec2",
+      `  Host key unchecked: ${trust.advice}`,
+      '  The route said: "handshake: timeout (ProxyJump bastion: Permission denied (publickey). [2J)"', ""].join("\n"));
+  });
+
   it("says the app keeps the host list when no app is running", async () => {
     const fixture = isolatedHome();
     const result = await runCli(["client", "host", "add", "ec2-106", "--json"], fixture.environment);

@@ -291,8 +291,10 @@ export async function requestAppControl({
   return payload;
 }
 
-/** Read one registered host from the app that owns the SSH host registry. */
-export async function lookupAppSshHost(hostId, { descriptor, fetchImpl } = {}) {
+/** Ask the app that owns the SSH host registry for one registered host. The
+ * answer holds `host`, and `trust` from apps with `trusted_keys_v1`, which
+ * `profiles add` requires and checks; `client project add` reads only `host`. */
+export async function requestAppSshHost(hostId, { descriptor, fetchImpl } = {}) {
   if (descriptor && !descriptor.capabilities?.includes(SSH_HOST_LOOKUP_CAPABILITY)) {
     throw new AppControlClientError(
       "client_capability_missing",
@@ -312,5 +314,5 @@ export async function lookupAppSshHost(hostId, { descriptor, fetchImpl } = {}) {
       "The Dure app returned a different SSH host than the one requested.",
     );
   }
-  return payload.host;
+  return payload;
 }

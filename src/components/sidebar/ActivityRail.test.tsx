@@ -7,6 +7,7 @@ import type { DurePluginViewContainer } from "@/lib/plugins/durePlugins";
 import type { DurePluginPermissionSnapshot } from "@/lib/ipc/plugins";
 import { pluginSidebarContainerKey } from "@/lib/plugins/pluginSidebarSelection";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import { useTeamUnread } from "@/lib/team/teamUnreadStore";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { t } from "@/lib/i18n";
 import { useStore } from "@/store";
@@ -27,6 +28,10 @@ const permissionMocks = vi.hoisted(() => ({
 	usePermission: vi.fn(),
 }));
 const windows = vi.hoisted(() => ({ isMainWindow: vi.fn(() => true) }));
+const teamSpace = vi.hoisted(() => ({ shown: false }));
+vi.mock("@/components/team/TeamSpaceRoot", () => ({
+	useChannelsTabShown: () => teamSpace.shown,
+}));
 
 vi.mock("@/lib/workspace/window/windows", async (importOriginal) => ({
 	...(await importOriginal<typeof import("@/lib/workspace/window/windows")>()),
@@ -194,6 +199,27 @@ describe("ActivityRail", () => {
 		render(<ActivityRail onOpenSettings={vi.fn()} />);
 		const spacesItem = screen.getByRole("button", { name: "스페이스" });
 		expect(spacesItem.textContent).toBe("");
+	});
+
+	it("badges Channels with the unread direct messages and mentions", () => {
+		teamSpace.shown = true;
+		try {
+			useTeamUnread.setState({ count: 0 });
+			render(<ActivityRail onOpenSettings={vi.fn()} />);
+			expect(screen.getByRole("button", { name: t("team.title") }).textContent).toBe("");
+			act(() => useTeamUnread.setState({ count: 4 }));
+			const channels = screen.getByRole("button", {
+				name: `${t("team.title")} · ${t("team.rail.unread", { count: 4 })}`,
+			});
+			expect(channels.textContent).toBe("4");
+			act(() => useTeamUnread.setState({ count: 140 }));
+			expect(
+				screen.getByRole("button", { name: new RegExp(`^${t("team.title")} · `) }).textContent,
+			).toBe("99");
+		} finally {
+			teamSpace.shown = false;
+			useTeamUnread.setState({ count: 0 });
+		}
 	});
 
 	it("does not expose retired search or decision inbox rail items", () => {

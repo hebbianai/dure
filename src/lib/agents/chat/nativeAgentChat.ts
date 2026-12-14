@@ -6,6 +6,7 @@ import type {
 } from "@/lib/agents/chat/agentConversationContract";
 import {
 	transcriptEntryBody,
+	transcriptEntryPrompt,
 	transcriptEntryShownAtMs,
 } from "@/lib/agents/chat/transcriptEntryBody";
 import { isCanonicalDecimalString } from "@/lib/decimalString";
@@ -710,7 +711,7 @@ export function nativeAgentChatPage({
 		push({
 			itemId: `native-entry:${index + 1}`,
 			turnId,
-			clientMessageId: turnId,
+			clientMessageId: transcriptEntryPrompt(entry, turnId),
 			body: transcriptEntryBody(source, entry, readHere),
 			createdAtMs: transcriptEntryShownAtMs(entry),
 		});

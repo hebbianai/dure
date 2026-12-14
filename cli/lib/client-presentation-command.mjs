@@ -1,12 +1,12 @@
 import { CLIENT_PROJECT_BACKEND_HELP, clientProjectBackendGuidance, formatClientProjectBackendGuidance } from "./client-project-backend.mjs";
 import {
   AppControlClientError,
-  lookupAppSshHost,
+  requestAppSshHost,
   publicAppControlIdentity,
   requestAppControl,
 } from "./app-control-client.mjs";
 import { observeApp } from "./app-observation.mjs";
-import { APP_SSH_HOST_ADVICE, CLIENT_HOST_ADD_HELP } from "./app-ssh-hosts.mjs";
+import { APP_SSH_HOST_ADVICE, CLIENT_HOST_ADD_HELP, formatHostRegistration, hostKeyCheck } from "./app-ssh-hosts.mjs";
 import { join, resolve } from "node:path";
 import { loadSessionClientProjection } from "./client-registry.mjs";
 import { resolveClientSpaceTarget } from "./space-selection.mjs";
@@ -743,7 +743,7 @@ export async function runClientPresentationCommand(
       client: clientIdentity(descriptor), registration: member,
       backendProject: await clientProjectBackendGuidance(member, {
         environment, registerBackend: command.registerBackend === true,
-        lookupHost: (hostId) => lookupAppSshHost(hostId, { descriptor, fetchImpl }),
+        lookupHost: async (hostId) => (await requestAppSshHost(hostId, { descriptor, fetchImpl })).host,
       }),
     };
   }
@@ -754,7 +754,7 @@ export async function runClientPresentationCommand(
     return {
       schemaVersion: 1, apiVersion: PRESENTATION_API_VERSION,
       kind: "dure.client_host.add", action: command.action,
-      client: clientIdentity(descriptor), registration: member,
+      client: clientIdentity(descriptor), registration: { ...member, trust: hostKeyCheck(member.trust) },
     };
   }
   if (command.domain === "workspace") {
@@ -817,9 +817,7 @@ function humanReceiptIdentity(value) {
 export function formatClientPresentationReceipt(report) {
   if (report.kind === "dure.client_pane.close_selection") return formatPaneCloseSelection(report);
   if (report.space) return `✓ Space ${report.action === "create" ? "created" : "selected"} → ${humanReceiptIdentity(report.space.spaceId) ?? "unknown"}`;
-  if (report.registration?.host) {
-    return `✓ SSH host ${report.registration.created ? "registered" : "already registered"} → ${humanReceiptIdentity(report.registration.host.id) ?? "unknown"}`;
-  }
+  if (report.registration?.host) return formatHostRegistration(report.registration);
   if (report.visibility) {
     const { agentId, hidden, placement, episode } = report.visibility;
     return `✓ ${humanReceiptIdentity(agentId) ?? "agent"}: ${placement}, ${hidden ? "hidden from list" : "not hidden from list"} (episode ${episode})`;

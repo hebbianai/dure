@@ -7,7 +7,7 @@ import { extractDraftGuard, warnUnguardedDelivery } from "./draft-guard-options.
 import { isSendBackendUnavailable } from "./send-backend-refusal.mjs";
 import { isSessionExited, sendFailureMessage } from "./send-target-exited.mjs";
 import { callerSession } from "./contracts/caller-session.mjs";
-import { sendToUnlistedTarget } from "./send-unlisted-target.mjs";
+import { findUnlistedTarget, sendToUnlistedTarget } from "./send-unlisted-target.mjs";
 
 const SEND_HELP = `dure send — Send text to an agent
 
@@ -42,12 +42,14 @@ A name that Agents in several projects share selects the one in the sending Agen
 own project when exactly one there has it; otherwise nothing is sent and the
 candidates are listed. The receipt names the Agent as project/name.
 Unregistered Sessions are inspected through Hmux and input is fenced to that generation.
-A Chat agent that the app's list does not name, such as one on a backend without the app,
-is reached by its Agent ID or by the Session its chat runtime runs in. The text goes into
-its conversation through its backend, never into that runtime's terminal, and the receipt
-reports sent, steered or queued only when the backend confirms it; --no-enter and
---window-label need the app. A repeated send with the same --idempotency-key is not
-delivered twice.
+An Agent that the app's list does not name, such as one on a backend without the app, is
+found in its backend's own records by Run name, Agent ID or Run operation ID. Of the Runs
+that share a name, only Agents that exist now count, and the rule above for a name several
+projects share applies. A terminal Agent takes the text in the Session its backend runs it
+in now. A Chat agent, also named by the Session its chat runtime runs in, takes it in its
+conversation through its backend, never in that runtime's terminal, and the receipt reports
+sent, steered or queued only when the backend confirms it; --no-enter and --window-label
+need the app. A repeated send with the same --idempotency-key is not delivered twice.
 A lookup that Hmux cannot finish, or whose Host does not answer in time, is tried up to
 three times; if it still fails nothing is written and the same command can be retried.
 Use --workspace to disambiguate. Remote input requires a registered Agent.
@@ -381,10 +383,7 @@ export async function runSendCommand(
   if (remaining.includes("--workspace") && !opts.workspace) return fail("--workspace requires an ID");
   if (opts.backendSpecified) return fail("send does not support --backend; use a registered remote Agent.");
   const registry = loadRegistry();
-  const agent = resolveAgent(registry, opts.rest[0]);
-  if (typeof agent !== "string" && opts.workspace && opts.workspace !== agent.runtimeBinding?.workspaceId) {
-    return fail("--workspace does not match the selected Agent session");
-  }
+  const listed = resolveAgent(registry, opts.rest[0]);
   let text;
   try {
     if (source === 0 && process.stdin.isTTY) {
@@ -396,6 +395,16 @@ export async function runSendCommand(
     return fail(error.message);
   }
   if (!text) return fail("Input text must not be empty");
+  // A target the app's list does not name is looked up on its backend.
+  const found = typeof listed === "string"
+    ? await findUnlistedTarget(listed, opts, { backend: await targetBackend(listed), requestBackend, environment })
+    : null;
+  if (found?.refusal) return fail(found.refusal);
+  const agent = found ? found.agent : listed;
+  if (typeof agent !== "string" && !agent.chat && opts.workspace &&
+      opts.workspace !== agent.runtimeBinding?.workspaceId) {
+    return fail("--workspace does not match the selected Agent session");
+  }
   // The header names the registered Agent whose Session runs this CLI, or
   // none; it marks agent-originated input and is not an authenticated identity.
   // An inbox message carries it as its title and keeps its body exact.
@@ -444,7 +453,7 @@ export async function runSendCommand(
   if (Buffer.byteLength(text, "utf8") > MAX_TEXT_INPUT_BYTES) {
     return fail("Input text with its dure send header exceeds 64 KiB. Nothing was sent.");
   }
-  if (typeof agent === "string") {
+  if (found) {
     const sent = await sendToUnlistedTarget(agent, text, opts, {
       backend: await targetBackend(agent), requestBackend, sendExactSession,
     });
