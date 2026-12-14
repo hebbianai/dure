@@ -1222,7 +1222,7 @@ impl TerminalReplay {
         let line_changed = self.read_person_line(received_at);
         let agent_runtime_state = if program_status.records_changed {
             self.program_status_changed(program_status.dialog_closed, received_at)?
-        } else if line_changed {
+        } else if line_changed || self.offered_dialog_appears() {
             self.republish_presentation(received_at)?
         } else {
             None
@@ -1745,6 +1745,12 @@ impl TerminalReplay {
                 // the completion settles.
                 self.provider_prompt = ProviderPrompt::default();
                 self.sign_in_confirmation = SignInConfirmation::Closed;
+                // Its approval's dialog takes no answer from outside any more.
+                let input_projection = if self.offered_dialog_changes() {
+                    self.republish_presentation(now)?.or(input_projection)
+                } else {
+                    input_projection
+                };
                 return Ok(
                     input_projection.map_or(AgentStateReportFold::NoOp, |projection| {
                         AgentStateReportFold::Applied(Box::new(projection))

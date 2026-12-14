@@ -82,10 +82,31 @@ fn a_cleared_status_takes_the_answers_away() {
 }
 
 #[test]
-fn a_turn_reported_complete_takes_the_answers_away() {
+fn a_turn_reported_complete_takes_the_answers_away_as_it_is_delivered() {
     let mut replay = offered();
-    stop(&mut replay, 3);
+    let mut ends = state_report(
+        AgentRuntimeActivity::Waiting,
+        AgentRuntimeAttention::None,
+        true,
+    );
+    ends.turn_completion_id = Some("turn-1".into());
+    replay
+        .apply_agent_state_report_at(event(3, ends), Instant::now())
+        .unwrap();
     assert_eq!(named(&replay), None);
+}
+
+/// The provider reports the request while its program still works; the
+/// program reports its dialog open, and draws it in a later read.
+#[test]
+fn a_dialog_drawn_after_its_status_is_offered_as_it_is_drawn() {
+    let mut replay = in_a_turn();
+    ask(&mut replay, 2);
+    replay.ingest_output(&dialog(NAME)).unwrap();
+    assert!(still_asks(&replay));
+    assert_eq!(named(&replay), None);
+    replay.ingest_output(&drawing("command 2")).unwrap();
+    assert_eq!(named(&replay).as_deref(), Some(NAME));
 }
 
 /// The dialog of command 2 as the program draws it when `waiting` requests

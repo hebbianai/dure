@@ -144,6 +144,23 @@ impl TerminalReplay {
             .map(|dialog| dialog.name.clone())
     }
 
+    /// Whether the approval's dialog, published without a name, now takes an
+    /// answer: the program drew it whole after it reported it open. Output
+    /// can only bring the name, as a frame drawn in several reads never shows
+    /// a whole dialog it does not have; it goes on the poll or with what the
+    /// program or the provider reports.
+    pub(super) fn offered_dialog_appears(&self) -> bool {
+        let published = self
+            .published_agent_runtime_state
+            .as_ref()
+            .and_then(|published| published.approval_request.as_ref());
+        published.is_some_and(|request| request.dialog_name.is_none())
+            && self
+                .agent_runtime_state
+                .as_ref()
+                .is_some_and(|observed| self.offered_dialog_name(observed).is_some())
+    }
+
     /// Whether publishing now would name another dialog, or none, for the
     /// approval than was published.
     pub(super) fn offered_dialog_changes(&self) -> bool {

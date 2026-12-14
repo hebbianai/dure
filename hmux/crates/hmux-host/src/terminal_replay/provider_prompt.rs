@@ -103,12 +103,15 @@ pub(super) struct ProviderPrompt {
 struct ForgottenRequests {
     /// The names of their dialogs.
     names: HashSet<String>,
+    /// How many there are, with or without a dialog or a name of their own.
+    count: usize,
     /// There were more than the Host keeps, so any dialog may be one's.
     uncounted: bool,
 }
 
 impl ForgottenRequests {
     fn add(&mut self, request: &ReportedPrompt) {
+        self.count = self.count.saturating_add(1);
         let Some(dialog) = request.dialog() else {
             return;
         };
@@ -214,7 +217,7 @@ impl ProviderPrompt {
     /// waits for, which the program may still ask. Any number once it lost
     /// count of those.
     fn known_waiting(&self) -> Option<usize> {
-        (!self.forgotten.uncounted).then(|| 1 + self.waiting.len() + self.forgotten.names.len())
+        (!self.forgotten.uncounted).then(|| 1 + self.waiting.len() + self.forgotten.count)
     }
 
     /// Whether the person is needed for a dialog that is no reported prompt's.
