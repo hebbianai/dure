@@ -79,7 +79,7 @@ pub use catalog::{
 };
 pub use catalog::{conversation, session_resolution};
 pub use channel::{ChannelEvent, ExecChannelReader, ExecChannelWriter};
-pub use dialer::{SHARED_HANDSHAKE_WAIT, SshExecDialer, SshTransportHalves};
+pub use dialer::{SSH_HANDSHAKE, SshExecDialer, SshTransportHalves};
 pub use error::SshTransportError;
 pub use exec::{SshExecOutput, execute_bounded_over_ssh};
 pub use host_key::{ObservedHostKey, observe_server_host_key};

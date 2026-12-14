@@ -41,7 +41,7 @@
 
 use crate::catalog::DiscoveredSession;
 use crate::relay::{RelayError, DEFAULT_LIST_BUDGET};
-use hmux_ssh_transport::{SshTransportError, SHARED_HANDSHAKE_WAIT};
+use hmux_ssh_transport::{SshTransportError, SSH_HANDSHAKE};
 use serde::Serialize;
 use std::collections::{HashMap, VecDeque};
 use std::sync::Mutex;
@@ -148,21 +148,22 @@ impl ProbeOutcome {
 /// dialing again for a while ([`CensusMemory`]).
 #[derive(Clone, Debug)]
 pub struct Dialed {
-    pub outcome: ProbeOutcome,
-    pub missed: bool,
+    outcome: ProbeOutcome,
+    missed: bool,
 }
 
-impl From<ProbeOutcome> for Dialed {
-    /// An outcome that settled something without the dial running out of time.
-    fn from(outcome: ProbeOutcome) -> Self {
+impl Dialed {
+    /// A dial that got an answer, or never left the phone: a listing, or a
+    /// server this device cannot dial at all. Not for a failed dial, which
+    /// goes through [`Self::failed`] so a timeout is judged.
+    #[must_use]
+    pub fn answered(outcome: ProbeOutcome) -> Self {
         Self {
             outcome,
             missed: false,
         }
     }
-}
 
-impl Dialed {
     /// A census dial that failed with `error`, with `left` of the census.
     #[must_use]
     pub fn failed(error: &RelayError, left: Duration) -> Self {
@@ -173,17 +174,18 @@ impl Dialed {
     }
 }
 
-/// Whether a failed dial ran out of time although it had every bound the
-/// census gives a server: the connect bound for the open, the whole budget for
-/// the listing. One the census's own deadline (`left`) cut short says nothing
-/// about the server, nor does one that only waited behind another caller's
-/// handshake to it; a refusal or a failed connection answers at once, so
-/// asking again costs nothing.
+/// Whether a failed dial is one the box itself did not answer in time, with
+/// every bound the census gives a server: its own SSH handshake ran out of
+/// the whole connect bound, or its listing ran out of the whole listing
+/// budget. A dial the census's own deadline (`left`) cut short says nothing
+/// about the server, nor does one that ran out waiting behind another
+/// caller's handshake or opening a channel on a pooled connection; a refusal
+/// or a failed connection answers at once, so asking again costs nothing.
 fn missed(error: &RelayError, left: Duration) -> bool {
     match error {
         RelayError::TimedOut { .. } => left >= DEFAULT_LIST_BUDGET,
         RelayError::Ssh(SshTransportError::Timeout { phase, .. }) => {
-            *phase != SHARED_HANDSHAKE_WAIT && left >= CONNECT_TIMEOUT
+            *phase == SSH_HANDSHAKE && left >= CONNECT_TIMEOUT
         }
         _ => false,
     }
@@ -309,9 +311,10 @@ where
 /// how long the answer takes, never whether the server is in the list.
 ///
 /// A miss belongs to the address that was dialed (`RelayTarget::address`), so
-/// a server whose address changes is dialed at once. An answer to the census,
-/// the person dialing the server themselves, or this device moving to other
-/// networks ends the wait, because each is a reason the next dial may land.
+/// a server whose address changes is dialed at once. An answer to the census
+/// or this device moving to other networks ends the wait, because each is a
+/// reason the next dial may land; so does the person dialing the server
+/// themselves, because whatever they were told is newer than the miss.
 #[derive(Default)]
 pub struct CensusMemory {
     state: Mutex<Recalled>,
@@ -644,16 +647,17 @@ mod tests {
 
     /// A dial that ran out of its whole connect bound.
     fn timed_out() -> Dialed {
-        Dialed::failed(&ssh_timeout("the SSH handshake"), FULL)
+        Dialed::failed(&ssh_timeout(SSH_HANDSHAKE), FULL)
     }
 
-    /// Only a dial that spent its whole bound waiting on the box is worth not
-    /// repeating. A refusal or a failed connection answers at once, a dial the
-    /// census's own deadline cut short says nothing about the server, and one
-    /// that only waited behind another caller's handshake never dialed it.
+    /// Only a dial whose own handshake or listing spent its whole bound on the
+    /// box is worth not repeating. A refusal or a failed connection answers at
+    /// once, a dial the census's own deadline cut short says nothing about the
+    /// server, and one that ran out waiting behind another caller's handshake,
+    /// or opening a channel on a pooled connection, never dialed it.
     #[test]
     fn only_a_timeout_with_every_bound_is_a_miss() {
-        let handshake = ssh_timeout("the SSH handshake");
+        let handshake = ssh_timeout(SSH_HANDSHAKE);
         let listing = RelayError::TimedOut {
             after: DEFAULT_LIST_BUDGET,
         };
@@ -668,7 +672,11 @@ mod tests {
             &listing,
             DEFAULT_LIST_BUDGET - Duration::from_millis(1)
         ));
-        assert!(!missed(&ssh_timeout(SHARED_HANDSHAKE_WAIT), FULL));
+        assert!(!missed(
+            &ssh_timeout("waiting for the shared SSH connection"),
+            FULL
+        ));
+        assert!(!missed(&ssh_timeout("opening the SSH exec channel"), FULL));
 
         let answered = [
             RelayError::Ssh(SshTransportError::Connect {
@@ -733,7 +741,7 @@ mod tests {
         memory.note("srv", &timed_out(), now);
         memory.note(
             "srv",
-            &Dialed::from(ProbeOutcome::Listed {
+            &Dialed::answered(ProbeOutcome::Listed {
                 forced_command_applied: None,
                 sessions: Vec::new(),
             }),

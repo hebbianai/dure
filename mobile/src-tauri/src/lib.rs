@@ -853,11 +853,10 @@ fn probe_server(keys: &std::path::Path, entry: &ServerEntry, left: Duration) -> 
         // reported as such rather than as an unreachable box.
         Err(error) => {
             let projected = CommandError::from(error);
-            return ProbeOutcome::NotConfigured {
+            return census::Dialed::answered(ProbeOutcome::NotConfigured {
                 code: projected.code,
                 detail: projected.message,
-            }
-            .into();
+            });
         }
     };
     let listing = relay::ssh_config(&relay_target(entry), key, None, relay::gateway_command())
@@ -866,11 +865,10 @@ fn probe_server(keys: &std::path::Path, entry: &ServerEntry, left: Duration) -> 
             relay::list_sessions_within(config, relay::DEFAULT_LIST_BUDGET.min(left))
         });
     match listing {
-        Ok(listing) => ProbeOutcome::Listed {
+        Ok(listing) => census::Dialed::answered(ProbeOutcome::Listed {
             sessions: catalog::worth_listing(listing.sessions),
             forced_command_applied: listing.forced_command_applied,
-        }
-        .into(),
+        }),
         Err(error) => census::Dialed::failed(&error, left),
     }
 }
