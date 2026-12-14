@@ -20,11 +20,12 @@
 //! One writer at a time, across processes: every change happens under the lock
 //! file, after reading both files again, and lands by a rename.
 //!
-//! The record is first made at app start, before a window can register a Host
-//! ([`DureKeys::make_record_at_start`]). The names of the SSH Hosts an earlier
-//! release left in any channel's `agents.json` start seen, as the trust reading
-//! names them: earlier releases printed their fingerprints without keeping any.
-//! A fresh install starts empty. The anchor `ssh-trust.created` beside the
+//! The record is seeded once, from the SSH Hosts registered when the app
+//! starts, before a window can register one ([`make_record_at_start`]). Their
+//! names start seen, as the trust reading names them: earlier releases printed
+//! their fingerprints without keeping any. A fresh install starts empty. Until
+//! the seed is done (`started`), no fingerprint is taken: a seed that failed,
+//! or a registry it could not read, takes none rather than one it should not. The anchor `ssh-trust.created` beside the
 //! folder is a tripwire: a record gone while it is there is made again from
 //! the Hosts registered then. Deleting Dure's own files is code running as the
 //! person rewriting Dure, which this does not defend against.
@@ -38,16 +39,18 @@ use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex, PoisonError};
 
 const RECORD_VERSION: u32 = 1;
-/// Fingerprints kept per list for one name. A list that would grow past this
-/// marks the name full, and a full name takes no fingerprint from the command
-/// line again.
+/// Fingerprints kept per list for one name. One more can't be kept, and so is
+/// never printed.
 const MAX_PER_LIST: usize = 64;
 /// Names kept in all. A name past this can't be kept, so nothing about it is
 /// printed.
 const MAX_NAMES: usize = 4096;
-/// How long the seed at app start may resolve one Host, and all of them.
-const SEED_HOST_LIMIT: std::time::Duration = std::time::Duration::from_secs(3);
-const SEED_LIMIT: std::time::Duration = std::time::Duration::from_secs(15);
+/// How long the seed may resolve one Host, as a connection would, and all of
+/// them. It runs beside the app's start, not before it.
+const SEED_HOST_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
+const SEED_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
+/// The largest `agents.json` the app writes.
+const MAX_REGISTRY_BYTES: u64 = 16 * 1024 * 1024;
 /// The largest record or known_hosts file read back.
 const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
 
@@ -76,8 +79,8 @@ pub(super) struct NameRecord {
     pub(super) trusted: BTreeSet<String>,
     #[serde(default)]
     pub(super) changed: BTreeSet<String>,
-    /// A list outgrew [`MAX_PER_LIST`].
-    #[serde(default)]
+    /// Written by builds before 2a's last review; never set now.
+    #[serde(default, skip_serializing)]
     pub(super) full: bool,
     /// An SSH Host an earlier release left was registered under it.
     #[serde(default)]
@@ -100,6 +103,13 @@ pub(super) struct Record {
     version: u32,
     #[serde(default)]
     names: BTreeMap<String, NameRecord>,
+    /// The Hosts registered at start are seeded. Until then, no fingerprint is
+    /// taken.
+    #[serde(default)]
+    started: bool,
+    /// Written by builds before 2a's last review; never set now.
+    #[serde(default, skip_serializing, rename = "full")]
+    legacy_full: bool,
 }
 
 fn record_version() -> u32 {
@@ -122,7 +132,14 @@ impl Record {
         Self {
             version: RECORD_VERSION,
             names: BTreeMap::new(),
+            started: false,
+            legacy_full: false,
         }
+    }
+
+    /// Whether the Hosts registered at start are seeded.
+    pub(super) fn started(&self) -> bool {
+        self.started
     }
 
     /// Marks `name` seen, as an earlier release's Host's.
@@ -137,11 +154,14 @@ impl Record {
         self.names.contains_key(name)
     }
 
-    /// Whether Dure printed `fingerprint` as not trusted, for any name.
+    /// Whether Dure printed `fingerprint`, for any name: as not trusted, or as
+    /// a trusted key a receipt or a profile lookup lists.
     pub(super) fn printed(&self, fingerprint: &str) -> bool {
-        self.names
-            .values()
-            .any(|record| record.shown.contains(fingerprint) || record.changed.contains(fingerprint))
+        self.names.values().any(|record| {
+            record.shown.contains(fingerprint)
+                || record.changed.contains(fingerprint)
+                || record.trusted.contains(fingerprint)
+        })
     }
 
     /// What is known of `name`.
@@ -159,24 +179,27 @@ impl Record {
         let record = self.names.entry(name.to_string()).or_default();
         let mut add = |list: fn(&mut NameRecord) -> &mut BTreeSet<String>, value: &str| {
             if list(record).contains(value) {
-                return false;
+                return Ok(false);
             }
             if list(record).len() >= MAX_PER_LIST {
-                let changed = !record.full;
-                record.full = true;
-                return changed;
+                return Err(format!(
+                    "Dure's SSH key record has no room for another key under {name}"
+                ));
             }
             list(record).insert(value.to_string());
-            true
+            Ok(true)
         };
-        let changed = match said {
-            Said::Trusted(keys) => keys
-                .iter()
-                .fold(false, |changed, key| add(|r| &mut r.trusted, key) | changed),
-            Said::Shown(key) => add(|r| &mut r.shown, key),
-            Said::Changed(key) => add(|r| &mut r.shown, key) | add(|r| &mut r.changed, key),
-        };
-        Ok(changed)
+        Ok(match said {
+            Said::Trusted(keys) => {
+                let mut changed = false;
+                for key in keys {
+                    changed |= add(|r| &mut r.trusted, key)?;
+                }
+                changed
+            }
+            Said::Shown(key) => add(|r| &mut r.shown, key)?,
+            Said::Changed(key) => add(|r| &mut r.shown, key)? | add(|r| &mut r.changed, key)?,
+        })
     }
 }
 
@@ -235,19 +258,39 @@ impl DureKeys {
         Ok(locked)
     }
 
-    /// Makes the record at app start, before a window can register a Host,
-    /// where there is none: the names of the SSH Hosts registered now start
-    /// seen, as `openssh` names them for the trust reading. A fresh install
-    /// starts empty.
+    /// Seeds the record from `hosts`, the SSH Hosts registered when the app
+    /// started, once: their names start seen, as `openssh` names them for the
+    /// trust reading. Hosts that could not be read leave the record unseeded,
+    /// so no fingerprint is taken until a later start reads them.
+    pub(crate) fn seed(
+        &self,
+        hosts: Result<Vec<RegisteredHost>, String>,
+        openssh: Option<&hmux_ssh_transport::OpenSsh>,
+    ) -> Result<(), String> {
+        if self.lock()?.record()?.started {
+            return Ok(());
+        }
+        let names = seed_names(&hosts?, openssh);
+        let locked = self.lock()?;
+        let mut record = locked.record()?;
+        if record.started {
+            return Ok(());
+        }
+        for name in &names {
+            record.seed(name);
+        }
+        record.started = true;
+        locked.write_record(&record)
+    }
+
+    /// [`Self::seed`] from the Hosts registered now under this folder's root,
+    /// as the app does at start.
+    #[cfg(test)]
     pub(crate) fn make_record_at_start(
         &self,
         openssh: Option<&hmux_ssh_transport::OpenSsh>,
     ) -> Result<(), String> {
-        let locked = self.lock()?;
-        if self.record_path().exists() {
-            return Ok(());
-        }
-        locked.write_record(&seeded(self.dir.parent(), openssh))
+        self.seed(registered_at(self.dir.parent()), openssh)
     }
 
     /// Keeps `said` about `name`. A connection says what it trusts on every
@@ -282,7 +325,14 @@ impl Locked<'_> {
         let anchored = self.keys.anchor_path().is_some_and(|anchor| anchor.exists());
         if anchored && !self.keys.record_path().exists() {
             eprintln!("[ssh] Dure's SSH key record was deleted; it is made again from the registered Hosts");
-            self.write_record(&seeded(self.keys.dir.parent(), None))?;
+            let mut record = Record::new();
+            if let Ok(hosts) = registered_at(self.keys.dir.parent()) {
+                for name in seed_names(&hosts, None) {
+                    record.seed(&name);
+                }
+                record.started = true;
+            }
+            self.write_record(&record)?;
         }
         Ok(())
     }
@@ -365,46 +415,47 @@ impl Locked<'_> {
     }
 }
 
-/// A first record: the known_hosts names of every SSH Host registered in any
-/// channel under `root` start seen. They are the names saved with each Host,
-/// and, with `openssh`, the name the trust reading looks its key up under now
-/// (`ssh -G`: `HostKeyAlias`, `HostName`, `Port`), within a bound.
-fn seeded(root: Option<&Path>, openssh: Option<&hmux_ssh_transport::OpenSsh>) -> Record {
-    let mut record = Record::new();
+/// The SSH Hosts registered in any channel under `root`: `<root>/agents.json`
+/// and `<root>/channels/*/agents.json`. A registry there that can't be read
+/// is an error, never an empty list.
+pub(crate) fn registered_at(root: Option<&Path>) -> Result<Vec<RegisteredHost>, String> {
     let Some(root) = root else {
-        return record;
+        return Ok(Vec::new());
     };
     let mut registries = vec![root.join("agents.json")];
     if let Ok(channels) = std::fs::read_dir(root.join("channels")) {
         registries.extend(channels.flatten().map(|channel| channel.path().join("agents.json")));
     }
-    let deadline = std::time::Instant::now() + SEED_LIMIT;
+    let mut hosts = Vec::new();
     for registry in registries {
-        let hosts = match read_bounded(&registry) {
-            Ok(None) => continue,
-            Ok(Some(bytes)) => registered_hosts(&bytes),
-            Err(failure) => {
-                eprintln!("[ssh] the SSH Hosts in {} were not read: {failure}", registry.display());
-                continue;
-            }
-        };
-        for host in hosts {
-            for name in host.saved_names() {
-                record.seed(&name);
-            }
-            let left = deadline.saturating_duration_since(std::time::Instant::now());
-            if let (Some(openssh), false) = (openssh, left.is_zero()) {
-                if let Some(name) = host.name_in(openssh, left.min(SEED_HOST_LIMIT)) {
-                    record.seed(&name);
-                }
-            }
+        match read_up_to(&registry, MAX_REGISTRY_BYTES)? {
+            None => {}
+            Some(bytes) => hosts.extend(registered_hosts(&bytes).ok_or_else(|| {
+                format!("the SSH Hosts in {} could not be read", registry.display())
+            })?),
         }
     }
-    record
+    Ok(hosts)
+}
+
+/// The names `hosts` start seen under: those saved with each Host, and, with
+/// `openssh`, the name the trust reading looks its key up under now (`ssh -G`:
+/// `HostKeyAlias`, `HostName`, `Port`), within a bound.
+fn seed_names(hosts: &[RegisteredHost], openssh: Option<&hmux_ssh_transport::OpenSsh>) -> Vec<String> {
+    let deadline = std::time::Instant::now() + SEED_LIMIT;
+    let mut names = Vec::new();
+    for host in hosts {
+        names.extend(host.saved_names());
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        if let (Some(openssh), false) = (openssh, left.is_zero()) {
+            names.extend(host.name_in(openssh, left.min(SEED_HOST_LIMIT)));
+        }
+    }
+    names
 }
 
 /// An SSH Host as `agents.json` lists it.
-struct RegisteredHost {
+pub(crate) struct RegisteredHost {
     host: String,
     port: u16,
     user: String,
@@ -438,12 +489,10 @@ impl RegisteredHost {
     }
 }
 
-/// The SSH Hosts an `agents.json` registry lists.
-fn registered_hosts(bytes: &[u8]) -> Vec<RegisteredHost> {
-    let Ok(registry) = serde_json::from_slice::<serde_json::Value>(bytes) else {
-        eprintln!("[ssh] an agents.json registry was not read as JSON");
-        return Vec::new();
-    };
+/// The SSH Hosts an `agents.json` registry lists, `None` for one that isn't
+/// JSON.
+fn registered_hosts(bytes: &[u8]) -> Option<Vec<RegisteredHost>> {
+    let registry = serde_json::from_slice::<serde_json::Value>(bytes).ok()?;
     let text = |host: &serde_json::Value, field: &str| {
         host.get(field).and_then(serde_json::Value::as_str).map(str::to_string)
     };
@@ -466,20 +515,29 @@ fn registered_hosts(bytes: &[u8]) -> Vec<RegisteredHost> {
                 sends_password: text(host, "auth").as_deref() == Some("password"),
             })
         })
-        .collect()
+        .collect::<Vec<_>>()
+        .into()
 }
 
-/// Makes Dure's record of SSH host keys at app start, where there is none
-/// ([`DureKeys::make_record_at_start`]), as the person's own `ssh` names their
-/// Hosts. A failure is logged: the record is then made empty on first use,
-/// and the Hosts an earlier release left are named as they are checked.
+/// At app start, before a window can register a Host: reads the SSH Hosts
+/// registered now, then seeds Dure's record of SSH host keys from them beside
+/// the start, as the person's own `ssh` names them ([`DureKeys::seed`]). A
+/// failure is logged, and no fingerprint is taken until a later start seeds it.
 pub(crate) fn make_record_at_start() {
     let Some(keys) = DureKeys::of_user() else {
         return;
     };
-    let openssh = hmux_ssh_transport::OpenSsh::of_user();
-    if let Err(failure) = keys.make_record_at_start(Some(&openssh)) {
-        eprintln!("[ssh] Dure's SSH key record was not made at start: {failure}");
+    let hosts = registered_at(keys.dir.parent());
+    let seeding = std::thread::Builder::new()
+        .name("dure-ssh-key-seed".into())
+        .spawn(move || {
+            let openssh = hmux_ssh_transport::OpenSsh::of_user();
+            if let Err(failure) = keys.seed(hosts, Some(&openssh)) {
+                eprintln!("[ssh] Dure's SSH key record was not seeded: {failure}");
+            }
+        });
+    if let Err(failure) = seeding {
+        eprintln!("[ssh] Dure's SSH key record was not seeded: {failure}");
     }
 }
 
@@ -616,6 +674,11 @@ fn valid_host_id(id: &str) -> bool {
 
 /// The file's bytes, `None` where it does not exist.
 fn read_bounded(path: &Path) -> Result<Option<Vec<u8>>, String> {
+    read_up_to(path, MAX_FILE_BYTES)
+}
+
+/// The file's bytes up to `limit`, `None` where it does not exist.
+fn read_up_to(path: &Path, limit: u64) -> Result<Option<Vec<u8>>, String> {
     let file = match File::open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -625,12 +688,12 @@ fn read_bounded(path: &Path) -> Result<Option<Vec<u8>>, String> {
         .metadata()
         .map_err(|error| format!("{} can't be read: {error}", path.display()))?
         .len();
-    if size > MAX_FILE_BYTES {
+    if size > limit {
         return Err(format!("{} is larger than Dure reads", path.display()));
     }
     let mut bytes = Vec::new();
     use std::io::Read as _;
-    file.take(MAX_FILE_BYTES + 1)
+    file.take(limit + 1)
         .read_to_end(&mut bytes)
         .map_err(|error| format!("{} can't be read: {error}", path.display()))?;
     Ok(Some(bytes))
@@ -804,11 +867,14 @@ mod tests {
         assert!(record.of("db").replaces() && record.seen("db"));
         assert!(!record.seen("other") && !record.of("other").replaces());
 
+        // A key one list has no room for is never kept, and so never printed.
         let mut full = Record::new();
-        for index in 0..=MAX_PER_LIST {
+        for index in 0..MAX_PER_LIST {
             full.keep("db", Said::Shown(&format!("SHA256:{index}"))).unwrap();
         }
-        assert!(full.of("db").full && full.of("db").replaces());
+        assert!(full.keep("db", Said::Shown("SHA256:one-more")).is_err());
+        assert!(full.keep("db", Said::Changed("SHA256:one-more")).is_err());
+        assert!(!full.printed("SHA256:one-more"));
         // Another name than the record has room for is never kept, and so
         // never printed; the names it holds stay as they were.
         let mut many = Record::new();
@@ -834,7 +900,10 @@ mod tests {
         let mut record = Record::new();
         record.keep("db.example", Said::Shown("SHA256:a")).unwrap();
         record.keep("db.example", Said::Changed("SHA256:b")).unwrap();
+        record.keep("db.example", Said::Trusted(&["SHA256:t".to_string()])).unwrap();
         assert!(record.printed("SHA256:a") && record.printed("SHA256:b"));
+        // A trusted key a receipt or profile lookup listed counts as printed.
+        assert!(record.printed("SHA256:t"));
         assert!(!record.printed("SHA256:c"));
         // Under another name of the same server, too.
         assert!(!record.seen("10.0.0.5") && record.printed("SHA256:a"));
@@ -860,8 +929,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         registries(dir.path());
         let keys = DureKeys::at(dir.path().join("ssh"));
+        assert!(!keys.lock().unwrap().record().unwrap().started());
         keys.make_record_at_start(None).unwrap();
         let record = keys.lock().unwrap().record().unwrap();
+        assert!(record.started());
         for name in ["db.example", "[10.0.0.5]:2222", "vm-trust", "dev.example"] {
             assert!(record.seen(name) && record.of(name).seeded, "{name}");
             assert!(!record.of(name).replaces(), "{name}");
@@ -884,7 +955,27 @@ mod tests {
         let fresh = tempfile::tempdir().unwrap();
         let keys = DureKeys::at(fresh.path().join("ssh"));
         keys.make_record_at_start(None).unwrap();
-        assert!(!keys.lock().unwrap().record().unwrap().seen("db.example"));
+        let record = keys.lock().unwrap().record().unwrap();
+        assert!(record.started() && !record.seen("db.example"));
+
+        // A registry that can't be read leaves the record unstarted, so no
+        // fingerprint is taken until a later start reads it; one the app could
+        // have written, up to 16 MiB, is read.
+        let unreadable = tempfile::tempdir().unwrap();
+        std::fs::write(unreadable.path().join("agents.json"), b"{not json").unwrap();
+        let keys = DureKeys::at(unreadable.path().join("ssh"));
+        assert!(keys.make_record_at_start(None).is_err());
+        assert!(!keys.lock().unwrap().record().unwrap().started());
+        let large = tempfile::tempdir().unwrap();
+        let padding = "x".repeat(5 * 1024 * 1024);
+        std::fs::write(
+            large.path().join("agents.json"),
+            format!(r#"{{"padding":"{padding}","sshHosts":[{{"host":"big.example","port":22}}]}}"#),
+        )
+        .unwrap();
+        let keys = DureKeys::at(large.path().join("ssh"));
+        keys.make_record_at_start(None).unwrap();
+        assert!(keys.lock().unwrap().record().unwrap().seen("big.example"));
     }
 
     #[test]
@@ -894,10 +985,25 @@ mod tests {
         keys.make_record_at_start(None).unwrap();
         registries(dir.path());
         std::fs::remove_file(keys.record_path()).unwrap();
-        assert!(keys.lock().unwrap().record().unwrap().seen("db.example"));
+        let record = keys.lock().unwrap().record().unwrap();
+        assert!(record.started() && record.seen("db.example"));
 
         std::fs::remove_dir_all(dir.path().join("ssh")).unwrap();
         assert!(keys.lock().unwrap().record().unwrap().seen("dev.example"));
+    }
+
+    #[test]
+    fn a_record_an_earlier_build_of_this_change_wrote_is_still_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let keys = DureKeys::at(dir.path().join("ssh"));
+        keys.make_record_at_start(None).unwrap();
+        std::fs::write(
+            keys.record_path(),
+            r#"{"version":1,"full":false,"names":{"db":{"shown":["SHA256:a"],"full":false}}}"#,
+        )
+        .unwrap();
+        let record = keys.lock().unwrap().record().unwrap();
+        assert!(record.seen("db") && !record.started());
     }
 
     #[test]

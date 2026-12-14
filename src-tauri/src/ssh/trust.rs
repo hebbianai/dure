@@ -291,6 +291,8 @@ impl Local {
     /// on file for it, nothing was trusted or reported changed for it before,
     /// and Dure has not printed `given` for it before it was given.
     pub(crate) fn check_given_key(&self, question: &KeyQuestion, given: &str) -> GivenKeyCheck {
+        // Within the app's budget for the request, with room to answer.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(40);
         let Inspected { check, seen } = self.inspect(question);
         let Some(seen) = seen else {
             return given_answer(check, given, GivenOutcome::NotUnknown, None, None);
@@ -300,9 +302,16 @@ impl Local {
         };
         // The server shows one key of its own choosing; the one given may be
         // another of its types.
+        // Not where the answer is a refusal whatever the server shows.
+        let refused_anyway = keys.lock().and_then(|locked| locked.record()).map_or(true, |record| {
+            !record.started()
+                || record.seen(seen.name())
+                || record.printed(given)
+                || record.of(seen.name()).replaces()
+        });
         let (check, seen, also_read) = match &check {
-            KeyCheck::Unknown { .. } if seen.key.fingerprint != given => {
-                self.key_of_another_type(question, given, check, seen)
+            KeyCheck::Unknown { .. } if seen.key.fingerprint != given && !refused_anyway => {
+                self.key_of_another_type(question, given, check, seen, deadline)
             }
             _ => (check, seen, Vec::new()),
         };
@@ -337,6 +346,14 @@ impl Local {
     ) -> Result<GivenKeyCheck, String> {
         let name = seen.name();
         let mut record = locked.record()?;
+        if !record.started() {
+            let mut answer = given_answer(check, given, GivenOutcome::Refused, None, Some(name));
+            answer.given.advice = "Dure has not yet read the SSH hosts it knew before this \
+                version, so nothing was trusted. Try again in a moment, or after restarting the \
+                app if this stays."
+                .to_string();
+            return Ok(answer);
+        }
         let before = record.of(name);
         // Never checked, connected to, refused or printed on this install, and
         // the fingerprint never printed for any name.
@@ -348,11 +365,13 @@ impl Local {
         for read in also_read {
             locked.keep(&mut record, name, Said::Shown(read))?;
         }
+        // The record's reasons come first: they hold whatever key is shown.
         let outcome = match &check {
             KeyCheck::Known { fingerprint, .. } if fingerprint == given => GivenOutcome::AlreadyTrusted,
-            _ if shown != given => GivenOutcome::Mismatch,
+            KeyCheck::Known { .. } => GivenOutcome::Mismatch,
             KeyCheck::Unknown { .. } if before.replaces() => GivenOutcome::Replaced,
             KeyCheck::Unknown { .. } if !new_to_dure => GivenOutcome::ShownBefore,
+            KeyCheck::Unknown { .. } if shown != given => GivenOutcome::Mismatch,
             KeyCheck::Unknown { .. } => GivenOutcome::Accepted,
             _ => GivenOutcome::NotUnknown,
         };
@@ -459,22 +478,29 @@ impl Local {
         given: &str,
         check: KeyCheck,
         seen: Seen,
+        deadline: std::time::Instant,
     ) -> (KeyCheck, Seen, Vec<String>) {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
         let endpoint = question.endpoint();
         let saved = question.saved(&endpoint);
         let mut also_read = Vec::new();
         for key_type in asked_key_types() {
-            if key_type == seen.key.key_type || std::time::Instant::now() >= deadline {
+            // Each step takes what is left, and none starts with too little.
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            if left < std::time::Duration::from_secs(2) {
+                break;
+            }
+            if key_type == seen.key.key_type {
                 continue;
             }
-            let Ok(mut located) = self.locate(saved, question.ssh_config_alias.as_deref()) else {
+            let alias = question.ssh_config_alias.as_deref();
+            let Ok(mut located) = self.locate_within(saved, alias, left) else {
                 break;
             };
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
             let opened = |session: &mut Session, located: &mut Located| {
-                open_stream_for_type(session, &mut located.destination, key_type)
+                open_stream_for_type(session, &mut located.destination, key_type, left)
             };
-            let Ok((key, asked)) = read_key(&mut located, opened) else {
+            let Ok((key, asked)) = read_key(&mut located, opened, deadline) else {
                 continue;
             };
             if key.fingerprint != given {
@@ -691,25 +717,32 @@ fn shown_key(
     located: &mut Located,
     known_types: &[String],
 ) -> Result<(HostKey, Vec<&'static str>), Option<String>> {
-    read_key(located, |session, located| {
-        open_stream(session, &mut located.destination, known_types)
-    })
+    let deadline = std::time::Instant::now()
+        + std::time::Duration::from_millis(u64::from(SESSION_TIMEOUT_MS));
+    read_key(
+        located,
+        |session, located| open_stream(session, &mut located.destination, known_types),
+        deadline,
+    )
 }
 
 /// The key the server shows on a stream `open` gives the session, read by a
-/// handshake that ends before any authentication.
+/// handshake that ends before any authentication, by `deadline`.
 fn read_key(
     located: &mut Located,
     open: impl FnOnce(
         &mut Session,
         &mut Located,
     ) -> Result<(Option<RouteProcess>, Vec<&'static str>), String>,
+    deadline: std::time::Instant,
 ) -> Result<(HostKey, Vec<&'static str>), Option<String>> {
     let routed = located.destination.proxy().is_some();
     let detail = |failure: String| routed.then_some(failure);
     let mut session = Session::new().map_err(|error| detail(error.to_string()))?;
     let (proxy, asked) = open(&mut session, located).map_err(detail)?;
-    session.set_timeout(SESSION_TIMEOUT_MS);
+    let left = deadline.saturating_duration_since(std::time::Instant::now());
+    let left = u32::try_from(left.as_millis()).unwrap_or(SESSION_TIMEOUT_MS);
+    session.set_timeout(left.clamp(1, SESSION_TIMEOUT_MS));
     let handshake = session.handshake().map_err(|error| {
         let failure = format!("handshake: {error}");
         proxy.as_ref().map_or(failure.clone(), |proxy| proxy.explain(failure))

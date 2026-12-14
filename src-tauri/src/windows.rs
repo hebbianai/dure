@@ -296,6 +296,10 @@ pub fn run() {
     // First, while this is the only thread: everything the app starts inherits
     // this environment, including the updater's relaunch.
     crate::launch_environment::remove_terminal_scoped_variables();
+    // As on the other desktops: a refused key is kept before it is printed,
+    // and the SSH Hosts an earlier release left start seen.
+    hmux_ssh_transport::report_rejected_keys_to(crate::ssh::accepted::keep_rejected_key);
+    crate::ssh::accepted::make_record_at_start();
     let mut context = tauri::generate_context!();
     crate::worktree_release::apply(&mut context).expect("invalid worktree release profile");
     let app = tauri::Builder::default()

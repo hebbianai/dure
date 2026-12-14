@@ -88,9 +88,19 @@ impl Local {
         saved: SavedHost<'_>,
         ssh_config_alias: Option<&str>,
     ) -> Result<Located, String> {
+        self.locate_within(saved, ssh_config_alias, CONNECT_TIMEOUT)
+    }
+
+    /// [`Self::locate`] with `ssh -G` answering within `limit`.
+    pub(super) fn locate_within(
+        &self,
+        saved: SavedHost<'_>,
+        ssh_config_alias: Option<&str>,
+        limit: Duration,
+    ) -> Result<Located, String> {
         let (destination, known_host) = self
             .openssh
-            .locate(saved, ssh_config_alias, CONNECT_TIMEOUT)
+            .locate(saved, ssh_config_alias, limit.min(CONNECT_TIMEOUT))
             .map_err(|error| error.to_string())?;
         let mut same_machine = None;
         if let Some(alias) = ssh_config_alias.filter(|_| !destination.is_where_saved(saved)) {
@@ -287,8 +297,10 @@ pub(super) fn attach(
         None if opts.host_key_fingerprints.is_empty() => local.pins(&located)?,
         None => opts.host_key_fingerprints.clone(),
     };
-    // Pins carried in the request were trusted when they were read.
+    // Pins carried in the request were trusted when they were read, and a
+    // Dure line the person's own files stand in for goes now too.
     local.remember(&located.known_host.entry, Said::Trusted(&pins));
+    local.retire_superseded(&located.known_host);
     let moved = located.same_machine.as_ref().and(alias);
     let moved = moved.map(|alias| located.destination.moved(alias, saved).to_string());
     let place = alias.map(|alias| located.destination.place(alias));
@@ -327,7 +339,7 @@ pub(super) fn open_stream(
 ) -> Result<(Option<RouteProcess>, Vec<&'static str>), String> {
     let mut preference = HOST_KEY_PREFERENCE;
     ask_for_known_types_first(&mut preference, known_types);
-    open_asking(session, destination, &preference)
+    open_asking(session, destination, &preference, CONNECT_TIMEOUT)
 }
 
 /// [`open_stream`] asking only for host keys of `key_type`, such as
@@ -336,6 +348,7 @@ pub(super) fn open_stream_for_type(
     session: &mut Session,
     destination: &mut Destination,
     key_type: &str,
+    limit: Duration,
 ) -> Result<(Option<RouteProcess>, Vec<&'static str>), String> {
     let preference = HOST_KEY_PREFERENCE
         .into_iter()
@@ -344,7 +357,7 @@ pub(super) fn open_stream_for_type(
     if preference.is_empty() {
         return Err(format!("Dure can't ask for a {key_type} host key"));
     }
-    open_asking(session, destination, &preference)
+    open_asking(session, destination, &preference, limit.min(CONNECT_TIMEOUT))
 }
 
 /// The key types this client can ask for, in its order.
@@ -370,6 +383,7 @@ fn open_asking(
     session: &mut Session,
     destination: &mut Destination,
     preference: &[&'static str],
+    dial_limit: Duration,
 ) -> Result<(Option<RouteProcess>, Vec<&'static str>), String> {
     session
         .method_pref(ssh2::MethodType::HostKey, &preference.join(","))
@@ -388,7 +402,7 @@ fn open_asking(
             Some(process)
         }
         None => {
-            session.set_tcp_stream(dial(&destination.endpoint)?);
+            session.set_tcp_stream(dial(&destination.endpoint, dial_limit)?);
             None
         }
     };
@@ -396,14 +410,14 @@ fn open_asking(
 }
 
 /// The first address of the endpoint's name that answers, tried in turn as
-/// `ssh` tries them, all within one limit.
-fn dial(endpoint: &SshEndpoint) -> Result<TcpStream, String> {
+/// `ssh` tries them, all within `limit`.
+fn dial(endpoint: &SshEndpoint, limit: Duration) -> Result<TcpStream, String> {
     use std::net::ToSocketAddrs;
     let SshEndpoint { host, port } = endpoint;
     let addresses = (host.as_str(), *port)
         .to_socket_addrs()
         .map_err(|e| format!("resolve {host}:{port}: {e}"))?;
-    let deadline = Instant::now() + CONNECT_TIMEOUT;
+    let deadline = Instant::now() + limit;
     let mut failure = "no address".to_string();
     for address in addresses {
         let left = deadline.saturating_duration_since(Instant::now());

@@ -1471,8 +1471,10 @@ fn a_profile_pins_the_keys_a_connection_trusts_for_the_host() {
     assert_eq!(lab.logins(), 0);
 }
 
-/// What `dure client host add --fingerprint` answers for `opts`' Host.
+/// What `dure client host add --fingerprint` answers for `opts`' Host, in an
+/// app that has started.
 fn given(lab: &Lab, opts: &SshOptions, fingerprint: &str) -> serde_json::Value {
+    lab.start_app();
     serde_json::to_value(lab.local().check_given_key(&question(opts), fingerprint)).unwrap()
 }
 
@@ -1491,6 +1493,10 @@ fn a_fingerprint_given_first_is_trusted_by_every_connection() {
     let lab = Lab::start();
     let name = format!("[127.0.0.1]:{}", lab.port);
     let opts = lab.direct();
+    // Before the app has read the Hosts it knew, nothing is taken.
+    let early = serde_json::to_value(lab.local().check_given_key(&question(&opts), &lab.pin("host_key"))).unwrap();
+    assert_eq!(early["given"]["outcome"], "refused", "{early}");
+    assert!(!lab.dure_known_hosts().exists());
     // A fresh install: nothing registered when the app starts.
     lab.start_app();
     let before = persons_files(&lab);
