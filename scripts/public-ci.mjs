@@ -38,7 +38,7 @@
 import { execFileSync } from "node:child_process";
 import { appendFileSync } from "node:fs";
 import { withoutLocalGitOverrides } from "./lib/git-environment.mjs";
-import { readMainCaches } from "./lib/main-caches.mjs";
+import { cacheHashes, readMainCaches } from "./lib/main-caches.mjs";
 import { gitHubApi } from "./lib/github-api.mjs";
 import { mergeQueueEntryBase } from "./lib/main-merge-queue.mjs";
 import { macosRequest } from "./lib/pull-request-macos-checks.mjs";
@@ -189,6 +189,27 @@ export function findPushBase({
   return { base: history[at], checked: true };
 }
 
+/**
+ * The commit of main's newest checked push or dispatch run: the newest strict
+ * first-parent ancestor of head in checkedCommits, before findPushBase moves up
+ * through the queue's checks. A failed or cancelled run never advances it, so
+ * the range from it to head holds every commit no main run finished.
+ */
+export function lastCheckedMainRun({
+  head,
+  checkedCommits,
+  cwd = process.cwd(),
+  environment = process.env,
+  depth = PUSH_BASE_SEARCH_DEPTH,
+}) {
+  if (!COMMIT_SHA.test(head ?? "")) throw new Error("push base lookup needs the full head commit");
+  const history = gitIn(cwd, environment)(["rev-list", "--first-parent", `--max-count=${depth + 1}`, head])
+    .toString()
+    .trim()
+    .split("\n");
+  return history.find((commit, index) => index > 0 && checkedCommits.has(commit)) ?? null;
+}
+
 function listSuccessfulRuns(environment, event, branch) {
   return JSON.parse(
     execFileSync(
@@ -333,36 +354,48 @@ function main() {
     // Any lookup error fails closed: the run fails and the base stays put.
     if (!process.env.GITHUB_OUTPUT) throw new Error("GITHUB_OUTPUT is required");
     const head = process.env.CI_HEAD_SHA;
+    const checkedCommits = new Set(
+      CHECKED_MAIN_EVENTS.flatMap((event) => [...checkedMainCommits(listSuccessfulRuns(process.env, event, "main"))]),
+    );
     const { base, checked } = findPushBase({
       head,
-      checkedCommits: new Set(
-        CHECKED_MAIN_EVENTS.flatMap((event) => [
-          ...checkedMainCommits(listSuccessfulRuns(process.env, event, "main")),
-        ]),
-      ),
+      checkedCommits,
       queueEntries: checkedQueueEntries(listSuccessfulRuns(process.env, "merge_group")),
     });
-    appendFileSync(process.env.GITHUB_OUTPUT, `sha=${base ?? ""}\nchecked=${checked}\n`);
-    console.log(JSON.stringify({ head, base, checked }));
+    const lastRun = lastCheckedMainRun({ head, checkedCommits });
+    appendFileSync(process.env.GITHUB_OUTPUT, `sha=${base ?? ""}\nchecked=${checked}\nlast-run=${lastRun ?? ""}\n`);
+    console.log(JSON.stringify({ head, base, checked, lastRun }));
   } else if (command === "main-caches") {
     // Only an optimization: when it can't tell, every job stays as planned.
     if (!process.env.GITHUB_OUTPUT) throw new Error("GITHUB_OUTPUT is required");
     let stale = [];
     try {
       const caches = readMainCaches({
-        cwd: process.cwd(), head: process.env.CI_HEAD_SHA, repository: process.env.GITHUB_REPOSITORY, api: gitHubApi,
+        cwd: process.cwd(),
+        head: process.env.CI_HEAD_SHA,
+        lastRun: process.env.CI_LAST_RUN_SHA || null,
+        repository: process.env.GITHUB_REPOSITORY,
+        api: gitHubApi,
       });
       stale = caches.filter((cache) => cache.stale).map((cache) => cache.job);
+      for (const cache of caches.filter((cache) => cache.error))
+        console.log(`Could not tell whether main's ${cache.name} cache is current: ${cache.error}`);
       console.log(JSON.stringify(caches));
     } catch (error) {
       console.log(`Could not tell whether main's caches are current: ${error.message}`);
     }
     appendFileSync(process.env.GITHUB_OUTPUT, `stale=${[...new Set(stale)].join(",")}\n`);
+  } else if (command === "cache-keys") {
+    // The hashes that the keys of the caches only main keeps end in.
+    if (!process.env.GITHUB_OUTPUT) throw new Error("GITHUB_OUTPUT is required");
+    const hashes = cacheHashes({ cwd: process.cwd() });
+    appendFileSync(process.env.GITHUB_OUTPUT, Object.entries(hashes).map(([name, hash]) => `${name}=${hash}\n`).join(""));
+    console.log(JSON.stringify(hashes));
   } else if (command === "check") {
     requirePublicCiSuccess(process.env);
     console.log("Every selected public repository check succeeded.");
   } else {
-    throw new Error("Usage: node scripts/public-ci.mjs <macos-request|plan|push-base|main-caches|check>");
+    throw new Error("Usage: node scripts/public-ci.mjs <macos-request|plan|push-base|main-caches|cache-keys|check>");
   }
 }
 

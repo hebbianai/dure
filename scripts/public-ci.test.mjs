@@ -186,7 +186,11 @@ describe("public CI main pushes", () => {
     const cache = workflow.jobs.plan.steps.find((step) => step.id === "main-caches");
     expect(cache.run).toBe("node scripts/public-ci.mjs main-caches");
     expect(cache.if).toBe("github.event_name == 'push' && github.ref == 'refs/heads/main'");
-    expect(cache.env).toEqual({ GH_TOKEN: "${{ github.token }}", CI_HEAD_SHA: "${{ github.sha }}" });
+    expect(cache.env).toEqual({
+      GH_TOKEN: "${{ github.token }}",
+      CI_HEAD_SHA: "${{ github.sha }}",
+      CI_LAST_RUN_SHA: "${{ steps.push-base.outputs.last-run }}",
+    });
     expect(workflow.jobs.plan.permissions).toEqual({ contents: "read", actions: "read", "pull-requests": "read" });
     for (const [name, job] of Object.entries(workflow.jobs)) {
       for (const step of job.steps ?? []) {
@@ -642,14 +646,16 @@ describe("public CI main push base", () => {
       const { result, output, args } = runCommand(fixture, commits[3], answer(listings));
       expect(result.status, result.stderr).toBe(0);
       expect(args).toBe(["push", "workflow_dispatch", "merge_group"].map((event) => `api\n${route(event)}\n`).join(""));
-      expect(output).toBe(`sha=${commits[2]}\nchecked=true\n`);
+      // main's last checked run is the dispatch run of commits[2].
+      expect(output).toBe(`sha=${commits[2]}\nchecked=true\nlast-run=${commits[2]}\n`);
 
       // The queue checked the head on top of that commit, so it is its own base.
       rmSync(join(fixture.cwd, ".fake-bin"), { recursive: true });
       const queued = { ...listings, merge_group: JSON.stringify({ workflow_runs: [queueRun(commits[3], commits[2])] }) };
       const landed = runCommand(fixture, commits[3], answer(queued));
       expect(landed.result.status, landed.result.stderr).toBe(0);
-      expect(landed.output).toBe(`sha=${commits[3]}\nchecked=true\n`);
+      // The queue's check moves the base, but not main's last checked run.
+      expect(landed.output).toBe(`sha=${commits[3]}\nchecked=true\nlast-run=${commits[2]}\n`);
     });
 
     it("fails without writing a base when the runs API fails", () => {
@@ -939,10 +945,15 @@ describe("public CI workflow wiring", () => {
     expect(steps[restore].with.path.trim().split("\n")).toEqual([`${root}/artifacts`, `${root}/targets`]);
     expect(steps[save].with.path).toBe(steps[restore].with.path);
     expect(steps[save].with.key).toBe(`\${{ steps.${steps[restore].id}.outputs.cache-primary-key }}`);
-    // The pin, the recipe and the builder decide what it contains.
-    expect(steps[restore].with.key).toMatch(
-      /-aarch64-apple-darwin-.*hashFiles\('scripts\/ensure-ghostty-vt-proof\.mjs', 'hmux\/crates\/terminal-core-ghostty\/\*\*'\)/,
+    // The pin, the recipe and the builder decide what it contains: the key ends
+    // in the hash main-caches.mjs computes from them, named before the restore.
+    expect(steps[restore].with.key).toBe(
+      "hmux-ghostty-vt-proof-aarch64-apple-darwin-${{ runner.os }}-${{ runner.arch }}-${{ steps.main-cache-keys.outputs.ghostty-proof }}",
     );
+    const keys = steps.findIndex((step) => step.id === "main-cache-keys");
+    expect(steps[keys].run).toBe("node scripts/public-ci.mjs cache-keys");
+    expect(keys).toBeGreaterThan(-1);
+    expect(keys).toBeLessThan(restore);
     expect(steps[restore].with["restore-keys"]).toBeUndefined();
     const runs = (step, ref, hit) =>
       evaluateExpression(step.if.replaceAll("cache-hit", "cacheHit"), {
