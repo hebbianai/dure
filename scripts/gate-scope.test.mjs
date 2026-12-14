@@ -160,6 +160,43 @@ describe("gate:scope advisory", () => {
     }
   });
 
+  it("compares with where HEAD left the upstream main when no base is given", () => {
+    const fixture = mkdtempSync(join(tmpdir(), "dure-gate-scope-upstream-"));
+    const runGit = (args) =>
+      execFileSync("git", args, { cwd: fixture, encoding: "utf8" }).trim();
+    try {
+      runGit(["init", "--quiet", "--initial-branch=main"]);
+      runGit(["config", "user.email", "gate-scope@example.invalid"]);
+      runGit(["config", "user.name", "Gate Scope Fixture"]);
+      runGit(["config", "commit.gpgsign", "false"]);
+      writeFileSync(join(fixture, "README.md"), "fixture\n");
+      runGit(["add", "README.md"]);
+      runGit(["commit", "--quiet", "--no-verify", "-m", "fork point"]);
+      const forkPoint = runGit(["rev-parse", "HEAD"]);
+      writeFileSync(join(fixture, "src.ts"), "export {};\n");
+      runGit(["add", "src.ts"]);
+      runGit(["commit", "--quiet", "--no-verify", "-m", "the change"]);
+      // The fork's own main is behind; the upstream main is where HEAD left it.
+      runGit(["remote", "add", "origin", "https://github.com/contributor/dure.git"]);
+      runGit(["remote", "add", "upstream", "https://github.com/hebbianai/dure.git"]);
+      runGit(["update-ref", "refs/remotes/upstream/main", forkPoint]);
+      runGit(["update-ref", "refs/remotes/origin/main", "HEAD"]);
+
+      const result = JSON.parse(
+        execFileSync(
+          process.execPath,
+          [join(repositoryRoot, "scripts/gate-scope.mjs"), "--json"],
+          { cwd: fixture, encoding: "utf8" },
+        ),
+      );
+      expect(result.base).toBe("upstream/main");
+      expect(result.forkPoint).toBe(forkPoint);
+      expect(result.changedPaths).toEqual(["src.ts"]);
+    } finally {
+      rmSync(fixture, { force: true, recursive: true });
+    }
+  });
+
   it("preserves the changed paths it was asked about", () => {
     const paths = ["README.md", "src/App.tsx"];
     expect(describeScope(paths).changedPaths).toEqual(paths);

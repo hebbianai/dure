@@ -391,12 +391,10 @@ pnpm verify:push:hmux-core
 pnpm app:verify
 ```
 
-`verify:frontend` checks the dependency installation, architecture fitness,
-design token coverage, types, lint, dependency graph and unused code, runs
-frontend tests and builds the web UI; CI splits the frontend tests across three
-shards. The architecture baseline only shrinks: when a change removes debt it
-lists, run `pnpm architecture:ratchet` to drop the unused allowance, and CI also
-rejects growth of a file over 900 lines relative to the change's base.
+`verify:frontend` checks the dependency installation, [architecture
+fitness](#architecture-fitness), design token coverage, types, lint, dependency
+graph and unused code, runs frontend tests and builds the web UI; CI splits the
+frontend tests across three shards.
 `test:scripts` parses every script module and runs the script and CLI fixture
 suites with the repository's existing project boundaries; CI runs them in one
 job, and the files whose project requires an invocation of their own in a few
@@ -614,6 +612,40 @@ Contributors remain responsible for everything they submit, including work
 prepared with AI tools. Check the diff, verify claims, and describe any testing
 limits. Maintainers may request a smaller scope or further evidence before
 accepting a change.
+
+### Architecture fitness
+
+`pnpm architecture:check`, part of `verify:frontend`, holds the code to the
+committed [baseline](scripts/architecture-fitness-baseline.json), which only
+shrinks. When a change removes debt the baseline lists, run
+`pnpm architecture:ratchet` to drop the allowance it no longer needs.
+
+A hand-written source file over 900 lines (`.ts`, `.tsx` or `.mjs` under `src`,
+`mobile/src`, `scripts` or `cli`, tests excluded) is debt the baseline lists,
+and a change may not add lines to it. The check counts one more line than
+`wc -l`, so a file that `wc -l` puts at 900 is already over. Move what the
+change adds into a module of its own instead:
+
+- a `dure` command goes in `cli/lib/<name>-command.mjs`, as
+  `cli/lib/send-command.mjs` does, not in `cli/dure.mjs`;
+- a phone view or flow goes in its own `mobile/src/<name>.ts`, as
+  `mobile/src/censusView.ts` does, not in `mobile/src/app.ts`;
+- anything else goes in a module beside the code that calls it.
+
+CI compares the line counts with the commit the pull request is based on.
+Locally, the check compares them with the commit where your branch left the
+`main` of the remote whose URL is `hebbianai/dure`, and otherwise with
+`origin/main`. In a clone of a fork, add that remote once, and fetch it now and
+then, so the local check matches CI:
+
+```sh
+git remote add upstream https://github.com/hebbianai/dure.git
+git fetch upstream
+```
+
+The check prints the commit it compared with. To compare with another commit,
+set `DURE_ARCHITECTURE_BASE_SHA` to its SHA or to a ref such as `upstream/main`;
+an empty value skips the comparison.
 
 ## Licensing
 
