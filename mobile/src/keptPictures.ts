@@ -2,7 +2,7 @@
 // WebView's IndexedDB: localStorage, which keeps the rest of the queue
 // (chatQueue.ts), cannot hold them.
 //
-// - Only redrawn pictures are kept, never a file's own bytes (`original`).
+// - Only redrawn pictures are kept (`redrawn`), never a file's own bytes.
 // - A set is kept for seven days at most, and all sets for 64 MiB of base64.
 //   A set that would pass the budget evicts the oldest first. A message whose
 //   set was evicted or dropped holds it while the app runs; opened again, it
@@ -18,7 +18,8 @@ const MAX_KEPT_PICTURES_BASE64 = 64 * 1024 * 1024;
 const MAX_KEPT_PICTURES_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 const DATABASE = "dure-chat-pictures";
 const PICTURES = "pictures";
-const TYPES: ReadonlySet<string> = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
+/** What a canvas encodes: the only types a redrawn picture has. */
+const TYPES: ReadonlySet<string> = new Set(["image/png", "image/jpeg"]);
 const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
 /** One picture's base64 at most: its byte limit, in whole groups of four. */
 const MAX_PICTURE_BASE64 = Math.ceil(MAX_PICTURE_BYTES / 3) * 4;
@@ -52,7 +53,7 @@ function keptSetOf(value: unknown): KeptSet | undefined {
     if (typeof dataB64 !== "string" || dataB64 === "" || dataB64.length % 4 !== 0) return undefined;
     if (dataB64.length > MAX_PICTURE_BASE64 || !BASE64.test(dataB64)) return undefined;
     if (pictures.some((picture) => picture.id === id)) return undefined;
-    pictures.push({ id, mediaType: mediaType as PromptPicture["mediaType"], dataB64 });
+    pictures.push({ id, mediaType: mediaType as PromptPicture["mediaType"], dataB64, redrawn: true });
   }
   return { savedAtMs, pictures };
 }
@@ -82,20 +83,24 @@ export function budgetedPictureStore(
     kept.delete(key);
     await values.remove(key);
   };
+  // At start a removal that fails costs only that set: the next start tries again.
+  const drop = (key: string) => values.remove(key).catch(() => undefined);
   return {
     async readAll() {
       const sets: [string, KeptSet][] = [];
       for (const [key, value] of await values.entries()) {
         const set = keptSetOf(value);
-        if (set && now() - set.savedAtMs <= maxAgeMs) sets.push([key, set]);
-        else await values.remove(key);
+        // A set dated ahead of the clock ages from nowhere: it is not kept either.
+        const age = set ? now() - set.savedAtMs : Number.NaN;
+        if (set && Math.abs(age) <= maxAgeMs) sets.push([key, set]);
+        else await drop(key);
       }
       // Newest first, while they fit; the older rest are evicted.
       const pictures = new Map<string, readonly PromptPicture[]>();
       for (const [key, set] of sets.sort(([, a], [, b]) => b.savedAtMs - a.savedAtMs)) {
         const size = sizeOf(set.pictures);
         if (spent() + size > budget) {
-          await values.remove(key);
+          await drop(key);
           continue;
         }
         kept.set(key, { size, savedAtMs: set.savedAtMs });
@@ -105,7 +110,7 @@ export function budgetedPictureStore(
     },
     async put(key, pictures) {
       const size = sizeOf(pictures);
-      if (pictures.some((picture) => picture.original) || size > budget) return remove(key);
+      if (!pictures.every((picture) => picture.redrawn === true) || size > budget) return remove(key);
       kept.delete(key);
       const oldestFirst = [...kept].sort(([, a], [, b]) => a.savedAtMs - b.savedAtMs);
       for (const [oldest] of oldestFirst) {
@@ -130,40 +135,48 @@ function settled<T>(request: IDBRequest<T>): Promise<T> {
   });
 }
 
-/** IndexedDB as kept values, or undefined where the WebView has none. */
+/**
+ * IndexedDB as kept values, or undefined where the WebView has none. Once
+ * the database is deleted (`forgetKeptPictures`) it is not opened again this
+ * run: a write still under way must not bring it back.
+ */
 export function indexedDbValues(factory: IDBFactory | undefined = globalThis.indexedDB): KeptValues | undefined {
   if (!factory) return undefined;
   let opened: Promise<IDBDatabase> | undefined;
+  let deleted = false;
   const database = () => {
-    opened ??= new Promise<IDBDatabase>((resolve, reject) => {
+    if (deleted) return Promise.reject(new Error("The kept pictures were forgotten."));
+    if (opened) return opened;
+    const opening: Promise<IDBDatabase> = new Promise((resolve, reject) => {
       const request = factory.open(DATABASE, 1);
       request.onupgradeneeded = () => request.result.createObjectStore(PICTURES);
       request.onsuccess = () => {
         const connection = request.result;
-        // Forgetting deletes the database: let it go, and open afresh after.
+        // Only a delete asks this version to change: let it go for good.
         connection.onversionchange = () => {
+          deleted = true;
           connection.close();
-          opened = undefined;
+          if (opened === opening) opened = undefined;
         };
         // The WebView dropped it (iOS can, in the background): open afresh.
         connection.onclose = () => {
-          opened = undefined;
+          if (opened === opening) opened = undefined;
         };
         resolve(connection);
       };
-      request.onerror = () => {
-        opened = undefined;
-        reject(request.error);
-      };
+      request.onerror = () => reject(request.error);
     });
-    return opened;
+    opened = opening;
+    return opening;
   };
-  /** Run `use`; after a failure the next use opens the database afresh. */
+  /** Run `use`; after a failure its connection is closed and the next use opens afresh. */
   const using = async <T>(use: (connection: IDBDatabase) => Promise<T>): Promise<T> => {
+    const opening = database();
     try {
-      return await use(await database());
+      return await use(await opening);
     } catch (error) {
-      opened = undefined;
+      if (opened === opening) opened = undefined;
+      void opening.then((connection) => connection.close(), () => undefined);
       throw error;
     }
   };

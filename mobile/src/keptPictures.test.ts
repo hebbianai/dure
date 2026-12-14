@@ -24,7 +24,12 @@ function memoryValues(initial: [string, unknown][] = []) {
 }
 
 const DAY = 24 * 60 * 60 * 1000;
-const picture = (id: string, dataB64 = "iVBORw0K"): PromptPicture => ({ id, mediaType: "image/png", dataB64 });
+const picture = (id: string, dataB64 = "iVBORw0K"): PromptPicture => ({
+  id,
+  mediaType: "image/png",
+  dataB64,
+  redrawn: true,
+});
 const set = (savedAtMs: number, ...pictures: PromptPicture[]) => ({ savedAtMs, pictures });
 
 describe("kept pictures", () => {
@@ -32,7 +37,8 @@ describe("kept pictures", () => {
     const { map, values } = memoryValues();
     const store = budgetedPictureStore(values, { now: () => 1_000 });
     await store.put("a", [{ ...picture("1"), extra: "dropped" } as PromptPicture, picture("2")]);
-    expect(map.get("a")).toEqual(set(1_000, picture("1"), picture("2")));
+    const stored = ({ id, mediaType, dataB64 }: PromptPicture) => ({ id, mediaType, dataB64 });
+    expect(map.get("a")).toEqual({ savedAtMs: 1_000, pictures: [stored(picture("1")), stored(picture("2"))] });
     const again = budgetedPictureStore(values, { now: () => 2_000 });
     expect(await again.readAll()).toEqual(new Map([["a", [picture("1"), picture("2")]]]));
   });
@@ -41,7 +47,8 @@ describe("kept pictures", () => {
     const { map, removed, values } = memoryValues([["a", set(1, picture("1"))]]);
     const store = budgetedPictureStore(values, { now: () => 1 });
     await store.readAll();
-    await store.put("a", [picture("1"), { ...picture("2", "R0lGODlh"), mediaType: "image/gif", original: true }]);
+    const { redrawn: _, ...fileBytes } = { ...picture("2", "R0lGODlh"), mediaType: "image/gif" as const };
+    await store.put("a", [picture("1"), fileBytes]);
     expect(map.has("a")).toBe(false);
     expect(removed).toEqual(["a"]);
   });
@@ -53,6 +60,8 @@ describe("kept pictures", () => {
       ["empty", set(1)],
       ["six", set(1, ...Array.from({ length: 6 }, (_, index) => picture(String(index))))],
       ["type", set(1, { ...picture("1"), mediaType: "image/svg+xml" as PromptPicture["mediaType"] })],
+      // A canvas encodes only PNG and JPEG: a GIF was never written here.
+      ["gif", set(1, { ...picture("1", "R0lGODlh"), mediaType: "image/gif" })],
       ["bytes", set(1, picture("1", "not base64!"))],
       ["none", set(1, picture("1", ""))],
       ["unpadded", set(1, picture("1", "AAA"))],
@@ -66,14 +75,29 @@ describe("kept pictures", () => {
     expect(removed).toEqual(broken.map(([key]) => key));
   });
 
-  it("drops a set older than seven days at start", async () => {
+  it("drops a set older than seven days at start, and one dated ahead of the clock as far", async () => {
     const now = 100 * DAY;
     const { removed, values } = memoryValues([
       ["old", set(now - 7 * DAY - 1, picture("1"))],
       ["week", set(now - 7 * DAY, picture("2"))],
+      ["ahead", set(now + 7 * DAY + 1, picture("3"))],
     ]);
     expect([...(await budgetedPictureStore(values, { now: () => now }).readAll()).keys()]).toEqual(["week"]);
-    expect(removed).toEqual(["old"]);
+    expect(removed).toEqual(["old", "ahead"]);
+  });
+
+  it("keeps the other sets when one removal at start fails", async () => {
+    const { values } = memoryValues([
+      ["broken", "not a set"],
+      ["good", set(1, picture("1"))],
+    ]);
+    const failing: KeptValues = {
+      ...values,
+      remove: async () => {
+        throw new Error("blocked");
+      },
+    };
+    expect([...(await budgetedPictureStore(failing, { now: () => 1 }).readAll()).keys()]).toEqual(["good"]);
   });
 
   it("keeps the newest sets within its budget at start, evicting the oldest", async () => {

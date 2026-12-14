@@ -17,8 +17,8 @@ import { forgetKeptPictures, KEPT_PICTURES_FORGET_KEY } from "./keptPictures";
  */
 export function forgetEverything(): void {
   try {
-    localStorage.clear();
     forgetHeldPictures(localStorage);
+    localStorage.clear();
     localStorage.setItem(KEPT_PICTURES_FORGET_KEY, "1");
   } catch {
     // Private mode or a blocked store: nothing was kept to forget.

@@ -542,10 +542,19 @@ function storedEntry(value: unknown, pictures: readonly PromptPicture[] | undefi
   };
 }
 
-/** What one session has stored, if anything. Never throws. */
+/**
+ * What one session has stored, if anything. Never throws. Text given back
+ * whose pictures are gone comes with the reason that says so, and is stored
+ * so: its pictures are not named again, so they cannot come back later.
+ */
 export function loadChatEntry(storage: QueueStorage | undefined, key: string): ChatEntry | undefined {
   if (!storage) return undefined;
-  return storedEntry(readStored(storage).prompts[key], heldIn(storage).get(key));
+  const entry = storedEntry(readStored(storage).prompts[key], heldIn(storage).get(key));
+  if (entry?.kind !== "returned" || !entry.picturesLost) return entry;
+  const uncertain = entry.reason === "uncertain" || entry.reason === "uncertain_pictures_lost";
+  const reason: ReturnReason = uncertain ? "uncertain_pictures_lost" : "pictures_lost";
+  saveReturnedDraft(storage, key, entry.text, reason);
+  return { kind: "returned", text: entry.text, reason, picturesLost: true };
 }
 
 function writeEntry(

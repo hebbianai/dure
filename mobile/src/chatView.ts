@@ -795,12 +795,10 @@ export function createChatView(options: ChatViewOptions): ChatController {
   } else if (entry?.kind === "queued") {
     queued = entry.prompt;
   } else if (entry?.kind === "returned") {
-    const lost = entry.reason === "uncertain" ? "uncertain_pictures_lost" : "pictures_lost";
-    const reason = entry.picturesLost ? lost : entry.reason;
     input.value = entry.text;
-    returned = reason;
+    returned = entry.reason;
     pictures?.putBack(entry.pictures ?? []);
-    note = { kind: "returned", reason };
+    note = { kind: "returned", reason: entry.reason };
   }
 
   const submit = () => {

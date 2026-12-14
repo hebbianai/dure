@@ -410,12 +410,20 @@ describe("pictures with a prompt", () => {
       pictures: [picture("a")],
       reason: "identity_changed",
     });
-    expect(loadChatEntry(reopened(), key)).toEqual({
+    // Opened again without them: the reason says so, and storage stops naming them.
+    const storage = reopened();
+    expect(loadChatEntry(storage, key)).toEqual({
       kind: "returned",
       text: "",
-      reason: "identity_changed",
+      reason: "pictures_lost",
       picturesLost: true,
     });
+    expect(loadChatEntry(storage, key)).toBeUndefined();
+    saveReturnedDraft(storage, key, "see this", "uncertain", [picture("c")]);
+    const later = reopened();
+    later.setItem(CHAT_QUEUE_STORAGE_KEY, storage.getItem(CHAT_QUEUE_STORAGE_KEY) ?? "");
+    expect(loadChatEntry(later, key)).toMatchObject({ reason: "uncertain_pictures_lost" });
+    expect(loadChatEntry(later, key)).toEqual({ kind: "returned", text: "see this", reason: "uncertain_pictures_lost" });
 
     saveReturnedDraft(localStorage, key, "", "identity_changed");
     expect(loadChatEntry(localStorage, key)).toBeUndefined();

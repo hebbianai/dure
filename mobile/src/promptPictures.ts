@@ -41,10 +41,11 @@ export interface PromptPicture {
   readonly mediaType: PictureType;
   readonly dataB64: string;
   /**
-   * The file's own bytes, not redrawn (a GIF or an animated WebP): it may
-   * carry what the file did, so it is never kept past the app (keptPictures.ts).
+   * Drawn again on a canvas, which keeps nothing of the file it came from.
+   * Only such a picture is kept past the app (keptPictures.ts); a GIF or an
+   * animated WebP goes as the file's own bytes and is not.
    */
-  readonly original?: true;
+  readonly redrawn?: true;
 }
 
 /** Why a picture cannot go. */
@@ -143,7 +144,7 @@ export async function preparePicture(picture: Blob, redraw: Redraw = redrawOnCan
   const mediaType = pictureType(bytes);
   if (!mediaType || bytes.length === 0) return { ok: false, problem: "unreadable" };
   const ready = { id: pictureId(), mediaType, dataB64: bytesToBase64(bytes) };
-  return { ok: true, picture: output === picture ? { ...ready, original: true } : ready };
+  return { ok: true, picture: output === picture ? ready : { ...ready, redrawn: true } };
 }
 
 /** Where a picture is shown on the phone: its own bytes, with nothing to release. */
