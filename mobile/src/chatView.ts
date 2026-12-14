@@ -93,6 +93,7 @@ import { createComposerPictures, pictureStrip } from "./composerPictures";
 import { agentDot, element, glyph, loader, withMessageLang } from "./dom";
 import { createHubWatch } from "./hubWatch";
 import { t } from "./i18n";
+import { messagePictures, picturesKey } from "./messagePictures";
 import type { PromptPicture } from "./promptPictures";
 import { createRequestPresses } from "./requestPress";
 import { heldPictures, holdSentPictures } from "./sentPictures";
@@ -351,23 +352,14 @@ export function createChatView(options: ChatViewOptions): ChatController {
           // Pictures this phone sent show while it holds them; other files by name.
           const files = heldPictures(row.files);
           return {
-            // Images are named by their place in one conversation's transcript.
-            key: JSON.stringify([
-              row.role,
-              row.text,
-              row.truncated,
-              row.images,
-              row.images.length > 0 ? conversationId : undefined,
-              files.pictures.map((picture) => picture.id),
-              files.names,
-            ]),
+            key: JSON.stringify([row.role, row.text, row.truncated, picturesKey(conversationId, row.images, files)]),
             draw: () =>
               messageRow(
                 row.role,
                 row.text,
                 row.truncated,
                 options.copyText,
-                row.images.length > 0 ? images.render(conversationId, row.images) : pictureStrip(files.pictures),
+                messagePictures(images, conversationId, row.images, files),
                 files.names,
               ),
           };

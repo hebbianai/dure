@@ -226,16 +226,19 @@ export function pictureStrip(pictures: readonly PromptPicture[] = []): HTMLEleme
   if (pictures.length === 0) return undefined;
   const strip = element("div", "chat__images");
   const row = element("div", "chat__images-row");
-  row.append(
-    ...pictures.map((picture, index) => {
-      const box = element("div", "chat__image chat__image--local");
-      const image = element("img", "chat__image-picture");
-      image.src = pictureUrl(picture);
-      image.alt = t("chat.pictures.picture", { n: index + 1 });
-      box.append(image);
-      return box;
-    }),
-  );
+  row.append(...localPictures(pictures));
   strip.append(row);
   return strip;
+}
+
+/** One box per picture this phone holds, drawn from memory. */
+export function localPictures(pictures: readonly PromptPicture[]): HTMLElement[] {
+  return pictures.map((picture, index) => {
+    const box = element("div", "chat__image chat__image--local");
+    const image = element("img", "chat__image-picture");
+    image.src = pictureUrl(picture);
+    image.alt = t("chat.pictures.picture", { n: index + 1 });
+    box.append(image);
+    return box;
+  });
 }

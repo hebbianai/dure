@@ -57,6 +57,10 @@ describe("askable", () => {
     expect(askable(image(0, { media_type: "image/tiff" }))).toBe(false);
     expect(askable(image(0, { media_type: "" }))).toBe(false);
   });
+
+  it("leaves a picture attached as a file to the computer, which named no size or type", () => {
+    expect(askable({ record: 4_096, index: 3, attached: true })).toBe(true);
+  });
 });
 
 describe("createImageReads", () => {
@@ -74,6 +78,17 @@ describe("createImageReads", () => {
     expect(ask).toHaveBeenCalledWith("conversation-1", image(0));
     // Another conversation's record is another image.
     expect(reads.known("conversation-2", image(0))).toBeUndefined();
+  });
+
+  it("reads a picture attached as a file apart from an inline image in the same place", async () => {
+    const ask = vi.fn(async () => PNG);
+    const reads = createImageReads(ask);
+    const attached: ConversationImage = { record: 4_096, index: 0, attached: true };
+    await reads.read("conversation-1", image(0));
+    expect(reads.known("conversation-1", attached)).toBeUndefined();
+    await reads.read("conversation-1", attached);
+    expect(ask).toHaveBeenLastCalledWith("conversation-1", attached);
+    expect(ask).toHaveBeenCalledTimes(2);
   });
 
   it("asks nothing for an image it could not show, and nothing without a way to ask", async () => {

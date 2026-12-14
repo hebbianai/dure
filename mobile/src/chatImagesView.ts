@@ -41,8 +41,15 @@ export interface ChatImages {
    * one is dropped. A message the log kept keeps its thumbnails as drawn.
    */
   prune(): void;
-  /** The images of one message of the conversation `conversationId`. */
-  render(conversationId: string | undefined, images: readonly ConversationImage[]): HTMLElement;
+  /**
+   * The images of one message of the conversation `conversationId`, after
+   * the pictures `leading` already shows (the ones this phone holds).
+   */
+  render(
+    conversationId: string | undefined,
+    images: readonly ConversationImage[],
+    leading?: readonly HTMLElement[],
+  ): HTMLElement;
   /** Stop reading, drop asks not yet sent, and close the viewer this chat opened. */
   dispose(): void;
 }
@@ -50,6 +57,7 @@ export interface ChatImages {
 const rem = (pixels: number) => `${pixels / 16}rem`;
 
 function imageLabel(image: ConversationImage): string {
+  if (image.attached) return t("chat.pictures.picture", { n: image.index + 1 });
   return image.paste_id === undefined
     ? t("chat.image.label")
     : t("chat.image.pasted", { number: image.paste_id });
@@ -116,11 +124,16 @@ export function createChatImages(options: ChatImagesOptions = {}): ChatImages {
     viewer = openImageViewer({ src, label, holdBack: options.holdBack });
   };
 
-  function render(conversationId: string | undefined, images: readonly ConversationImage[]): HTMLElement {
+  function render(
+    conversationId: string | undefined,
+    images: readonly ConversationImage[],
+    leading: readonly HTMLElement[] = [],
+  ): HTMLElement {
     const holder = element("div", "chat__images");
     const row = element("div", "chat__images-row");
     const note = element("p", "chat__images-unavailable");
     note.hidden = true;
+    row.append(...leading);
     holder.append(row, note);
     let missing = 0;
 
@@ -138,7 +151,7 @@ export function createChatImages(options: ChatImagesOptions = {}): ChatImages {
       const size = image.width && image.height ? { width: image.width, height: image.height } : undefined;
       const thumb = element("button", "chat__image");
       thumb.type = "button";
-      sizeBox(thumb, images.length, size);
+      sizeBox(thumb, leading.length + images.length, size);
       row.append(thumb);
       if (conversationId === undefined) {
         giveUp(thumb);
@@ -167,7 +180,10 @@ export function createChatImages(options: ChatImagesOptions = {}): ChatImages {
           () => {
             // An image whose header named no size takes its own box now.
             if (!size && picture.naturalWidth > 0 && picture.naturalHeight > 0) {
-              sizeBox(thumb, images.length, { width: picture.naturalWidth, height: picture.naturalHeight });
+              sizeBox(thumb, leading.length + images.length, {
+                width: picture.naturalWidth,
+                height: picture.naturalHeight,
+              });
             }
           },
           { once: true },

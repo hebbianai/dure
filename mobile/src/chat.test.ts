@@ -630,6 +630,18 @@ describe("chatRows", () => {
       "0-notes.txt",
     ]);
   });
+
+  it("gives a file the picture the computer names for its line, and leaves the rest by name", () => {
+    const text = buildPromptWithAttachments("look", ["/a/0-shot.png", "/a/1-build.log", "/a/2-chart.png"]);
+    const [row] = chatRows([{ role: "user", text, attachments: [{ record: 512, index: 2 }] }]);
+    expect(row?.files).toEqual([
+      { path: "/a/0-shot.png", name: "shot.png" },
+      { path: "/a/1-build.log", name: "build.log" },
+      { path: "/a/2-chart.png", name: "chart.png", picture: { record: 512, index: 2, attached: true } },
+    ]);
+    // A computer that names none: every file by name, as before.
+    expect(chatRows([{ role: "user", text }])[0]?.files.every((file) => file.picture === undefined)).toBe(true);
+  });
 });
 
 describe("a pending approval in the chat", () => {

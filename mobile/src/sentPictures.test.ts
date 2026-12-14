@@ -16,6 +16,20 @@ describe("the pictures this phone sent", () => {
     expect(heldPictures([file("/b/0-image.png")]).pictures).toEqual([]);
   });
 
+  it("asks the computer for a picture it names that this phone does not hold", () => {
+    holdSentPictures(["/c/0-image.png"], [picture("c0")]);
+    const named = { record: 9, index: 1, attached: true } as const;
+    const { pictures, asked, names } = heldPictures([
+      { ...file("/c/0-image.png"), picture: { record: 9, index: 0, attached: true } },
+      { ...file("/c/1-image.png"), picture: named },
+      file("/c/2-notes.txt"),
+    ]);
+    // What the phone holds shows from memory, though the computer names it too.
+    expect(pictures.map((each) => each.id)).toEqual(["c0"]);
+    expect(asked).toEqual([named]);
+    expect(names).toEqual(["2-notes.txt"]);
+  });
+
   it("never gives a held path another picture", () => {
     holdSentPictures(["/same/0-image.png"], [picture("first")]);
     holdSentPictures(["/same/0-image.png"], [picture("second")]);

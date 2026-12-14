@@ -11,6 +11,9 @@ import type { RemoteSession } from "./sessions";
 import type { SessionAccountOutcome } from "./sessionAccountWire";
 import type { AgentChatItem } from "./agentChatItemWire";
 import type { AgentChatPending } from "./agentChatPendingWire";
+import type { ConversationImage } from "./conversationImage";
+
+export type { ConversationImage };
 
 export type SessionResolution =
   | { state: "resolved"; session: RemoteSession }
@@ -191,20 +194,8 @@ export interface ConversationEntry {
    * computer that answers `hubConversationImage` names them.
    */
   images?: ConversationImage[];
-}
-
-/** Rust `ConversationImage`: the `index`th image of the record at byte `record`. */
-export interface ConversationImage {
-  record: number;
-  index: number;
-  /** Empty when the provider named none. */
-  media_type?: string;
-  /** Decoded; 0 for an image the transcript does not hold inline. */
-  byte_size?: number;
-  width?: number;
-  height?: number;
-  /** The `[Image #N]` token that stands for it in the entry's text. */
-  paste_id?: number;
+  /** The pictures the person attached as files, by their reference line's place (#1749). */
+  attachments?: Pick<ConversationImage, "record" | "index">[];
 }
 
 /** Rust `HubConversationImageResult`. */
@@ -1012,11 +1003,11 @@ export const ipc = {
     hubId: string,
     session: ConversationSession,
     conversationId: string,
-    image: Pick<ConversationImage, "record" | "index">,
+    image: Pick<ConversationImage, "record" | "index" | "attached">,
   ) =>
     invoke<ConversationImageAnswer>("hub_conversation_image", {
       id: hubId,
-      input: { ...session, conversationId, record: image.record, index: image.index },
+      input: { ...session, conversationId, record: image.record, index: image.index, attached: image.attached === true },
     }),
 
   /**
