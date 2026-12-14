@@ -1288,6 +1288,7 @@ mod tests {
         let current = fence("runner-1", 1, "terminal-1");
         let report = AgentStateReportObservation {
             approval_request: None,
+            question_request: None,
             progress: None,
             activity: AgentRuntimeActivity::Working,
             attention: AgentRuntimeAttention::None,

@@ -371,6 +371,15 @@ impl JoinState {
         true
     }
 
+    /// Tells a task that runs to look again.
+    pub fn wake(&self) {
+        let mut running = lock(&self.running);
+        if running.running {
+            running.woken = true;
+            self.woken.notify_all();
+        }
+    }
+
     /// Waits until `after` has passed, or the task is told of a change.
     pub fn wait_until(&self, after: Duration) {
         let running = lock(&self.running);

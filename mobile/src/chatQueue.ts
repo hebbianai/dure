@@ -185,9 +185,10 @@ export type DeliveryResult =
 /**
  * The command errors that prove a prompt was not written and may be tried
  * again: `hub_agent_prompt` returns them only from dialing the computer or
- * from writing the greeting, before the computer could act on it, and
- * `ssh_agent_prompt` returns `server_unreachable` only when the SSH
- * connection to the server failed.
+ * from writing the greeting, before the computer could act on it, or for a
+ * prompt with pictures from its ack or its pictures, before the computer
+ * holds them all; and `ssh_agent_prompt` returns `server_unreachable` only
+ * when the SSH connection to the server failed.
  */
 export const NOT_SENT_CODES: ReadonlySet<string> = new Set([
   "hub_unreachable",

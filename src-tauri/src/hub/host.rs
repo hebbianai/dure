@@ -99,7 +99,7 @@ impl AppEffects for Desktop {
         if self.backend.wait_for_startup().await.is_err() {
             return app_host::BackendHub::NoAnswer;
         }
-        heard(self.hub.status().await)
+        heard(super::team_switch::status(&self.app, &self.hub).await)
     }
 
     async fn start_in_app(&self) {
