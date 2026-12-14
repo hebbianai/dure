@@ -64,15 +64,16 @@ impl PreparedProviderCredentialLaunchV1 {
 }
 
 pub(crate) trait ProviderCredentialProfileLaunchPreparer: Send + Sync {
-    /// Read Claude's recorded trust decision for `workspace` from the selected
-    /// profile directory, or the platform home without one. It observes the
-    /// decision and never answers the prompt.
-    fn claude_workspace_trusted(
+    /// Read the provider's recorded trust decision for `workspace` from the
+    /// selected profile directory, or the platform home without one. It
+    /// observes the decision and never answers the prompt.
+    fn workspace_trusted(
         &self,
+        _provider_id: &ProviderIdV1,
         _directory: Option<&Path>,
         _workspace: &Path,
     ) -> Result<bool, &'static str> {
-        Err("claude_trust_unavailable")
+        Err("workspace_trust_unavailable")
     }
 
     fn check_unattended_claude_workspace(
@@ -80,7 +81,7 @@ pub(crate) trait ProviderCredentialProfileLaunchPreparer: Send + Sync {
         directory: Option<&Path>,
         workspace: &Path,
     ) -> Result<(), &'static str> {
-        match self.claude_workspace_trusted(directory, workspace) {
+        match self.workspace_trusted(&ProviderIdV1::new("claude").unwrap(), directory, workspace) {
             Ok(true) => Ok(()),
             Ok(false) => Err("schedule_claude_project_trust_required"),
             Err(_) => Err("schedule_claude_trust_unavailable"),
@@ -176,16 +177,27 @@ impl NativeProviderCredentialProfileLaunchPreparer {
 }
 
 impl ProviderCredentialProfileLaunchPreparer for NativeProviderCredentialProfileLaunchPreparer {
-    fn claude_workspace_trusted(
+    fn workspace_trusted(
         &self,
+        provider_id: &ProviderIdV1,
         directory: Option<&Path>,
         workspace: &Path,
     ) -> Result<bool, &'static str> {
         let root = directory
             .or(self.platform_home.as_deref())
-            .ok_or("claude_trust_unavailable")?;
-        dure_provider_profile::claude_workspace_trusted(&root.join(".claude.json"), workspace)
-            .map_err(|_| "claude_trust_unavailable")
+            .ok_or("workspace_trust_unavailable")?;
+        match provider_id.as_str() {
+            "claude" => dure_provider_profile::claude_workspace_trusted(
+                &root.join(".claude.json"),
+                workspace,
+            ),
+            "antigravity" => dure_provider_profile::antigravity_workspace_trusted(
+                &root.join(".gemini/antigravity-cli/settings.json"),
+                workspace,
+            ),
+            _ => return Err("workspace_trust_unavailable"),
+        }
+        .map_err(|_| "workspace_trust_unavailable")
     }
 
     fn prepare(
@@ -1101,20 +1113,23 @@ where
             .map_err(str::to_string)
     }
 
-    /// Whether Claude already trusts `workspace` in the profile this launch
-    /// uses. `Ok(false)` means Claude stops at its folder-trust prompt before
-    /// it reads any input; an error means the decision could not be read.
-    pub(crate) async fn claude_workspace_trusted(
+    /// Whether the provider already trusts `workspace` in the profile this
+    /// launch uses. `Ok(false)` means it stops at its folder-trust prompt
+    /// before it reads any input; an error means the decision could not be
+    /// read, or the provider keeps none Dure can read.
+    pub(crate) async fn workspace_trusted(
         &self,
+        provider_id: &ProviderIdV1,
         execution_profile: &AgentExecutionProfileV1,
         workspace: &Path,
     ) -> Result<bool, String> {
         let prepared = self
-            .prepare_for_launch(&ProviderIdV1::new("claude").unwrap(), execution_profile)
+            .prepare_for_launch(provider_id, execution_profile)
             .await
             .map_err(|error| error.code().to_string())?;
         self.launch_preparer
-            .claude_workspace_trusted(
+            .workspace_trusted(
+                provider_id,
                 prepared.resolved().map(|profile| profile.directory()),
                 workspace,
             )
@@ -1600,6 +1615,42 @@ pub(crate) fn map_store_error(error: DomainStoreErrorV1) -> ProviderCredentialPr
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn antigravity_trust_reads_the_folders_agy_recorded_in_the_platform_home() {
+        use super::*;
+        let root = tempfile::tempdir().unwrap();
+        let workspace = root.path().join("project");
+        std::fs::create_dir(&workspace).unwrap();
+        let workspace = workspace.canonicalize().unwrap();
+        let preparer = NativeProviderCredentialProfileLaunchPreparer::new(
+            root.path().join("dure"),
+            Some(root.path().into()),
+        );
+        let antigravity = ProviderIdV1::new("antigravity").unwrap();
+        assert_eq!(
+            preparer.workspace_trusted(&antigravity, None, &workspace),
+            Ok(false)
+        );
+        let settings = root.path().join(".gemini/antigravity-cli/settings.json");
+        std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+        std::fs::write(
+            &settings,
+            serde_json::to_vec(&serde_json::json!({"trustedWorkspaces": [workspace]})).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            preparer.workspace_trusted(&antigravity, None, &workspace),
+            Ok(true)
+        );
+        for provider in ["codex", "gemini"] {
+            assert_eq!(
+                preparer.workspace_trusted(&ProviderIdV1::new(provider).unwrap(), None, &workspace),
+                Err("workspace_trust_unavailable"),
+                "{provider} keeps no trust record Dure reads"
+            );
+        }
+    }
+
     #[test]
     fn unattended_claude_trust_uses_the_selected_config_and_never_creates_one() {
         use super::*;

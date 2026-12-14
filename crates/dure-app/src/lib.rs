@@ -200,7 +200,7 @@ pub use issue_tracker_v2::{
 };
 pub use managed_provider_hooks::{
     MANAGED_HOOK_PROVIDERS_V1, ManagedHookFileV1, ManagedHookIntegrationV1,
-    managed_hook_integration_v1,
+    managed_hook_integration_required_v1, managed_hook_integration_v1,
 };
 pub use plugin_apply_compensation::{
     PluginApplyCompensationLinkV2, PluginApplyCompensationPlanErrorV2,

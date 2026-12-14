@@ -5,6 +5,7 @@
 //! Reviewed state is projected from the canonical provider home while auth
 //! remains private to each profile. See the credential-only switching design.
 
+mod antigravity_trust;
 pub mod claude_account_settings;
 pub mod claude_login;
 pub mod claude_memory;
@@ -16,6 +17,12 @@ mod claude_shared_state;
 /// reader as managed profile preparation. This never accepts a trust prompt.
 pub fn claude_workspace_trusted(config: &Path, workspace: &Path) -> Result<bool, String> {
     claude_shared_state::workspace_trusted(config, workspace)
+}
+
+/// Read the folders Antigravity's CLI trusts from its `settings.json`. This
+/// never accepts a trust prompt.
+pub fn antigravity_workspace_trusted(settings: &Path, workspace: &Path) -> Result<bool, String> {
+    antigravity_trust::workspace_trusted(settings, workspace)
 }
 #[cfg(test)]
 mod codex_config_tests;

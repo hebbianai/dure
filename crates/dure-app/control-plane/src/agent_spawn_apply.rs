@@ -64,7 +64,7 @@ pub(crate) struct AgentSpawnExecution<'a> {
 pub(crate) type ProviderStatePreparationFuture<'a> =
     Pin<Box<dyn Future<Output = Result<ProviderStateEnvironment, String>> + Send + 'a>>;
 
-pub(crate) type ClaudeWorkspaceTrustFuture<'a> =
+pub(crate) type WorkspaceTrustFuture<'a> =
     Pin<Box<dyn Future<Output = Result<bool, String>> + Send + 'a>>;
 
 pub(crate) trait AgentSpawnProviderStatePreparer: Send + Sync {
@@ -74,16 +74,17 @@ pub(crate) trait AgentSpawnProviderStatePreparer: Send + Sync {
         execution_profile: &'a AgentExecutionProfileV1,
     ) -> ProviderStatePreparationFuture<'a>;
 
-    /// Whether Claude already trusts `workspace` in the profile that
-    /// `execution_profile` selects. `Ok(false)` predicts Claude's folder-trust
+    /// Whether the provider already trusts `workspace` in the profile that
+    /// `execution_profile` selects. `Ok(false)` predicts its folder-trust
     /// prompt; an error means the decision could not be read and claims
     /// nothing either way.
-    fn claude_workspace_trusted<'a>(
+    fn workspace_trusted<'a>(
         &'a self,
+        _provider_id: &'a ProviderIdV1,
         _execution_profile: &'a AgentExecutionProfileV1,
         _workspace: &'a Path,
-    ) -> ClaudeWorkspaceTrustFuture<'a> {
-        Box::pin(async { Err("claude_trust_unavailable".to_string()) })
+    ) -> WorkspaceTrustFuture<'a> {
+        Box::pin(async { Err("workspace_trust_unavailable".to_string()) })
     }
 }
 
@@ -101,13 +102,15 @@ impl AgentSpawnProviderStatePreparer for ProviderCredentialProfileRegistry<Sqlit
         })
     }
 
-    fn claude_workspace_trusted<'a>(
+    fn workspace_trusted<'a>(
         &'a self,
+        provider_id: &'a ProviderIdV1,
         execution_profile: &'a AgentExecutionProfileV1,
         workspace: &'a Path,
-    ) -> ClaudeWorkspaceTrustFuture<'a> {
-        Box::pin(ProviderCredentialProfileRegistry::claude_workspace_trusted(
+    ) -> WorkspaceTrustFuture<'a> {
+        Box::pin(ProviderCredentialProfileRegistry::workspace_trusted(
             self,
+            provider_id,
             execution_profile,
             workspace,
         ))
@@ -116,20 +119,19 @@ impl AgentSpawnProviderStatePreparer for ProviderCredentialProfileRegistry<Sqlit
 
 /// The first-run prompt the provider will stop at before it reads any input,
 /// when the Hub can read that from provider state before launch. Claude Code
-/// shows its folder-trust prompt for a workspace its selected profile has not
-/// trusted and runs no hook until the person answers, so nothing downstream
-/// can report it; the Hub has to know up front. A trusted workspace or an
-/// unreadable decision predicts no gate: the Hub never claims one it cannot see.
+/// and Antigravity show a folder-trust prompt for a workspace they have not
+/// trusted and run no hook until the person answers, so nothing downstream
+/// can report it; the Hub has to know up front. A trusted workspace, an
+/// unreadable decision or a provider that keeps none predicts no gate: the
+/// Hub never claims one it cannot see.
 async fn startup_gate_before_launch(
     preparer: &dyn AgentSpawnProviderStatePreparer,
     receipt: &AgentSpawnJournalReceiptV1,
     workspace_root: &str,
 ) -> Option<AgentSpawnStartupGateKindV1> {
-    if receipt.plan.request.provider_id.as_str() != "claude" {
-        return None;
-    }
     match preparer
-        .claude_workspace_trusted(
+        .workspace_trusted(
+            &receipt.plan.request.provider_id,
             &receipt.plan.request.execution_profile,
             Path::new(workspace_root),
         )
@@ -1221,16 +1223,16 @@ async fn startup_gate_answered(
     receipt: &AgentSpawnJournalReceiptV1,
     workspace_root: &str,
 ) -> bool {
-    receipt.plan.request.provider_id.as_str() == "claude"
-        && matches!(
-            preparer
-                .claude_workspace_trusted(
-                    &receipt.plan.request.execution_profile,
-                    Path::new(workspace_root),
-                )
-                .await,
-            Ok(true)
-        )
+    matches!(
+        preparer
+            .workspace_trusted(
+                &receipt.plan.request.provider_id,
+                &receipt.plan.request.execution_profile,
+                Path::new(workspace_root),
+            )
+            .await,
+        Ok(true)
+    )
 }
 
 /// The failure a prompt delivery records while the provider is stopped at its
@@ -1240,6 +1242,19 @@ fn startup_gate_prompt_failure(
     gate: &AgentSpawnStartupGateV1,
 ) -> (String, String) {
     match gate.kind {
+        AgentSpawnStartupGateKindV1::WorkspaceTrust if provider_id == "antigravity" => (
+            "agent_spawn_prompt_behind_workspace_trust".into(),
+            if gate.launch_prompt_carried {
+                "Antigravity is asking whether to trust this folder before it reads anything; \
+                 the prompt rode the launch command and agy runs it once the folder is \
+                 trusted in the session, so it must not be sent again"
+            } else {
+                "Antigravity is asking whether to trust this folder before it reads anything; \
+                 typing the prompt now would answer that question instead, so trust the \
+                 folder in the session and retry"
+            }
+            .into(),
+        ),
         AgentSpawnStartupGateKindV1::WorkspaceTrust => (
             "agent_spawn_prompt_behind_workspace_trust".into(),
             if gate.launch_prompt_carried {

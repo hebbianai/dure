@@ -3355,8 +3355,9 @@ async function cmdEnvironmentDoctor(opts) {
     fixCommand: `dure skills install ${skill.name} --global --provider ${skill.provider}`,
     updateCommand: `dure skills update ${skill.name} --global --provider ${skill.provider}`,
   }));
-  const [{ backendReleaseDependency }, { appRootDependency }, { orchestrationIntegrationDependency }] = await Promise.all([
+  const [{ backendReleaseDependency }, { appRootDependency }, { orchestrationIntegrationDependency }, lifecycleExtensions] = await Promise.all([
     import("./lib/backend-release.mjs"), import("./lib/app-control-location.mjs"), import("./lib/orchestration-integration-dependency.mjs"),
+    import("./lib/provider-lifecycle-extensions.mjs"),
   ]);
   const claudeChatRuntime = await import("./lib/claude-chat-runtime.mjs");
   const report = {
@@ -3377,6 +3378,7 @@ async function cmdEnvironmentDoctor(opts) {
         details: skillDetails,
       },
       await backendReleaseDependency({ clientVersion: cliPackageVersion(CLI_SCRIPT_PATH) }), appRootDependency(),
+      lifecycleExtensions.providerLifecycleExtensionsDependency({ home: homedir() }),
     ],
   };
   if (opts.json) {
@@ -3413,6 +3415,9 @@ async function cmdEnvironmentDoctor(opts) {
       for (const detail of dep.details) {
         if (detail.summary) process.stdout.write(`    ${detail.summary}\n`);
       }
+    }
+    if (dep.id === "provider-lifecycle-extensions") {
+      for (const line of lifecycleExtensions.providerLifecycleExtensionLines(dep)) process.stdout.write(`${line}\n`);
     }
     if (!dep.ok && dep.id === "dure-skills") {
       for (const detail of dep.details) {
