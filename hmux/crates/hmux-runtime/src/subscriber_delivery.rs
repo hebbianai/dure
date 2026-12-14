@@ -914,7 +914,7 @@ mod tests {
             assert!(elapsed < std::time::Duration::from_secs(2));
             // With 1 or 10 recipients the 95th percentile is the slowest
             // delivery, so one pause of this thread on a busy CI runner
-            // fails it. From 100 up it sets the slowest few aside.
+            // fails it. From 100 up it sets the slowest 5 in 100 aside.
             if count >= 100 {
                 assert!(p95 < std::time::Duration::from_millis(10));
             }
