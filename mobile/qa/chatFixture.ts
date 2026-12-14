@@ -10,6 +10,7 @@
  */
 
 import { buildPromptWithAttachments } from "@/lib/agents/attachmentPrompt";
+import { picturePng } from "./pictures";
 import type { AgentRuntimeState } from "../src/agentRuntimeState";
 import type { BackgroundWorkAnswer, BackgroundWorkItem } from "../src/backgroundWork";
 import { CHAT_TRANSCRIPT_LIMIT } from "../src/chat";
@@ -114,14 +115,17 @@ export interface ChatFixtureOptions {
 	 * without it a message sent then waits on the phone. */
 	readonly whileWorking?: boolean;
 	/** Earlier messages with attached files: pictures a phone sent (that this
-	 * one no longer holds) and a file attached on the computer. */
-	readonly historyPictures?: boolean;
+	 * one no longer holds), pictures and a note attached on the computer.
+	 * `shown`: the computer names the pictures and shows them when asked;
+	 * `missing`: one of them it cannot show; `named`: a computer that names
+	 * none. */
+	readonly historyPictures?: "named" | "shown" | "missing";
 }
 
 export interface ChatFixture {
 	readonly options: Pick<
 		ChatViewOptions,
-		"fetch" | "send" | "watch" | "promptWhileWorking" | "backgroundWork"
+		"fetch" | "send" | "watch" | "promptWhileWorking" | "backgroundWork" | "readImage"
 	>;
 	/** Start the turn; `observe` hears the runtime as it works and ends. */
 	start(observe: (runtime: AgentRuntimeState) => void): void;
@@ -134,21 +138,32 @@ export function createChatFixture({
 	held = 0,
 	work = "none",
 	whileWorking = true,
-	historyPictures = false,
+	historyPictures,
 }: ChatFixtureOptions = {}): ChatFixture {
 	const entries: ConversationEntry[] = Array.from({ length: history }, (_, index): ConversationEntry[] => [
 		{ role: "user", text: `Check step ${index + 1} of the release checklist` },
 		{ role: "agent", text: `Step ${index + 1} is done: the checks pass and nothing needs a change.` },
 	]).flat();
+	/** The pictures the computer shows, by record and line: a width and height each, or none. */
+	const shown = new Map<string, readonly [number, number] | undefined>();
 	if (historyPictures) {
 		const saved = (folder: string, ...names: string[]) =>
 			names.map((name) => `/Users/qa/.dure/chat-attachments/${folder}/${name}`);
-		entries.push(
-			{ role: "user", text: buildPromptWithAttachments("Is the sign-in screen right?", saved("phone-old", "0-image.png", "1-image.jpg")) },
-			{ role: "agent", text: "The button is cut off on the narrow one; the rest matches." },
-			{ role: "user", text: buildPromptWithAttachments("Compare with this", saved("native-1", "0-sign-in-spec.png")) },
-			{ role: "agent", text: "The spec keeps the button full width. I'll match it." },
-		);
+		const named = historyPictures !== "named";
+		/** A message attaching `paths`; `sizes` are the pictures the computer shows among them, by line. */
+		const attaching = (text: string, paths: string[], sizes: Array<readonly [number, number] | undefined | null>) => {
+			const record = entries.length * 1_000;
+			const attachments = sizes.flatMap((size, index) => (size === null ? [] : [{ record, index }]));
+			for (const { index } of attachments) shown.set(`${record}:${index}`, sizes[index] ?? undefined);
+			entries.push({ role: "user", text: buildPromptWithAttachments(text, paths), ...(named ? { attachments } : {}) });
+		};
+		attaching("Is the sign-in screen right?", saved("phone-old", "0-image.png", "1-image.jpg"), [
+			[1600, 1200],
+			historyPictures === "missing" ? undefined : [900, 1200],
+		]);
+		entries.push({ role: "agent", text: "The button is cut off on the narrow one; the rest matches." });
+		attaching("Compare with this", saved("native-1", "0-sign-in-spec.png", "1-notes.txt"), [[900, 1600], null]);
+		entries.push({ role: "agent", text: "The spec keeps the button full width. I'll match it." });
 	}
 	entries.push({ role: "user", text: PROMPT });
 	let turnOpen = true;
@@ -186,6 +201,12 @@ export function createChatFixture({
 	const answer = { provider: "claude", conversation_id: "conversation-qa" };
 	return {
 		options: {
+			// A picture the computer shows is a synthetic one of its size.
+			readImage: async (_conversation, image) => {
+				const size = shown.get(`${image.record}:${image.index}`);
+				if (!image.attached || !size) return { outcome: "unavailable" };
+				return { outcome: "image", media_type: "image/png", data_b64: picturePng(image.index + image.record / 1_000, ...size) };
+			},
 			fetch: async (after) => {
 				const from = after?.transcript?.offset;
 				// A whole read holds the newest messages, as the computer serves the chat's limit.
