@@ -416,8 +416,8 @@ private local file, which holds the exact read capability but no message text.
 When the target's wake is held, the JSON adds `diagnostic` with the same note
 the text output prints; the message stays in the inbox, so do not resend.
 The message is titled with the `dure send` header, `[dure send · from AGENT]`
-inside a registered Agent's managed Session or `[dure send · unregistered]`
-otherwise, and its body stays exact. `--from NAME` adds a self-chosen
+when an Agent sent it, from its managed Session or a Chat agent's tool shell, or
+`[dure send · unregistered]` otherwise, and its body stays exact. `--from NAME` adds a self-chosen
 ` · label NAME`. The header marks a message an agent or a script sent; it is not
 an authenticated identity. Approvals for money, limits or credentials must come
 from the person in the app, not from a message.
