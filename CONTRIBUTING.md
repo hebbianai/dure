@@ -797,7 +797,10 @@ cancelled. Mobile web, app core and relay
 checks run on Linux, and the shared desktop/mobile protocol and the hub client
 that speaks it are formatted, tested and linted on Linux, Windows and macOS. Hmux and desktop checks run on macOS
 ARM64, the only host on which the pinned Ghostty build inputs can prepare the
-terminal core that Hmux and the desktop's Hmux runtime sidecar link. These jobs use hosted runners with read-only repository permissions; they do
+terminal core that Hmux and the desktop's Hmux runtime sidecar link. Of the two
+Hmux programs the app bundles, CI's desktop checks build only the runtime, which
+some of them run. tauri-build also copies the Hmux CLI, so CI stands in for it
+with a program that fails the job if a check runs it. These jobs use hosted runners with read-only repository permissions; they do
 not use publisher credentials or maintainer machines. Platform-native
 desktop/mobile packaging and device acceptance remain separate checks.
 Pull requests that change the Linux packaging path also run the
