@@ -47,7 +47,10 @@ Codex account about every 15 minutes while it runs, so a reading can trail
 recent work, and a Codex account past its window can keep working while it
 has credits. A Claude check reads the account's stored login and never renews
 it: past the login's expiry the check fails until Claude Code next uses that
-account, and the last reading stays.
+account on the backend's host, and the last reading stays. Its row then says
+how long the usage has not been checked, and a window of it that has reset
+since says when it reset ("weekly reset 2h ago"), never a share, since another
+device may have used the account.
 "No agent has run on this account through Dure yet" marks a login no agent on
 the backend ran on, as its records show: the provider may open there on a
 one-time notice (a new default or an offer) that waits for a person.
@@ -56,9 +59,11 @@ returns the policy, the registered profile handles and this summary as
 registeredAccounts, where signedIn is true, false (signed out) or null (not
 known), agentRan is true, false or null (a backend that predates it), and
 usage holds fiveHour, weekly, modelWeekly ({model, usedPercent,
-resetsAtMs, pace}) and otherWindows ({name, usedPercent, resetsAtMs, pace}),
-where pace is {percentPerHour, fillsAtMs} (fillsAtMs null when the window
-resets first) or null. It also carries the backend's own logins list, each
+resetsAtMs, pace}), otherWindows ({name, usedPercent, resetsAtMs, pace}) and
+resetWindows ({kind, name, resetAtMs}: a window of the last reading that has
+reset since, kind fiveHour, weekly, modelWeekly or other, name its model or
+window name), where pace is {percentPerHour, fillsAtMs} (fillsAtMs null when
+the window resets first) or null. It also carries the backend's own logins list, each
 window with the capturedAtMs of the reading it came from.
 Other results are JSON. accounts is an ordered array of {profile, name}; copy
 exact profiles from get --json.
