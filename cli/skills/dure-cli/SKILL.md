@@ -512,10 +512,12 @@ tracking file, and can be sent again once the cause is fixed. Only
 `message_submission_unknown` means the outcome could not be settled: read its state
 with `dure wait --message <receiptPath> --timeout 0 --json` and do not resend.
 
-A Chat agent that its backend names, as on a backend without the app, has no
+A Chat agent, whether the app lists it or only its backend names it, has no
 inbox, so `--replaces` and a Run's inbox delivery refuse it, with or without
 `--track`. A plain send's receipt says sent, steered or queued; read the reply with
-`dure transcript AGENT_ID`. `--track` sends it the same conversation input, and the
+`dure transcript AGENT_ID`. `--track` sends it the same conversation input through
+the backend it runs on (for one the app lists, the backend its list names; nothing
+is sent when that backend cannot be reached or holds another conversation), and the
 receipt adds the input's `inputId` and `receiptPath`. `dure wait --message` on it
 completes once a turn takes the input up: the provider said it started it, its
 turn completed, or the provider has had it for a few seconds without saying it

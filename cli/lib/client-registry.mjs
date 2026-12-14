@@ -84,10 +84,17 @@ export function backendProfileId(backend) {
   return backend?.profile?.transport?.kind === "ssh" ? backend.profile.id : "local";
 }
 
+/** The conversation of an Agent the app's list carries as a Chat agent: its
+ * `backendProfileId` and `interactionSessionId`. Null for any other Agent. */
+export function listedChatConversation(agent) {
+  const profile = agent?.interactionProfile;
+  return profile?.kind === "structured_protocol" ? profile : null;
+}
+
 /** The backend profile ID the app's Agent list places an Agent on, if any. */
 export function agentPlacement(agent) {
-  return agent.interactionProfile?.kind === "structured_protocol"
-    ? agent.interactionProfile.backendProfileId : agent.runtimeBinding?.hostId;
+  const conversation = listedChatConversation(agent);
+  return conversation ? conversation.backendProfileId : agent.runtimeBinding?.hostId;
 }
 
 /** Whether the app's Agent list can mean an Agent on this backend. An Agent

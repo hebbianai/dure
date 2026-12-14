@@ -58,6 +58,23 @@ export function refusal(code) {
   return new BackendTransportError("backend_transport_remote_error", { details: { code, disposition: "terminal" } });
 }
 
+/** Appends a row to the conversation's timeline of `f` (sendBackend), as the
+ * backend records it. */
+export function appendTimelineRow(f, item) {
+  const sequence = f.timeline.rows.length + 1;
+  f.timeline.rows.push({ cursor: { epoch: "timeline-1", sequence },
+    item: { itemId: `item-${sequence}`, providerMessageId: null, createdAtMs: sequence, ...item } });
+}
+
+/** A provider's word on a prompt it was handed: started, waiting or canceled. */
+export const promptState = (clientMessageId, turnId, state) => ({ turnId, clientMessageId,
+  body: { type: "provider_evidence", namespace: "provider.claude", kind: "prompt_state", value: { state } } });
+
+/** A turn's end as a provider's bridge records it: named by the turn's own
+ * prompt, without a turn ID. */
+export const turnEnded = (prompt, state) =>
+  ({ turnId: null, clientMessageId: prompt, body: { type: "lifecycle", state, detail: null } });
+
 /** One page of `timeline` as agent_conversation.read answers `body`: a tail
  * read ends at the newest row, an after read pages the rows past its cursor. */
 function timelinePage({ rows, activeTurn }, { direction, cursor, limit }) {
