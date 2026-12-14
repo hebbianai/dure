@@ -4,7 +4,9 @@
 //! against it (`push.rs`).
 
 use crate::{push::alerted_request, HubProbeSession};
-use dure_hub_protocol::{catalog::SessionApprovalRequest, push::PushApproval};
+use dure_hub_protocol::{
+    catalog::SessionApprovalRequest, notice::is_unseen_character, push::PushApproval,
+};
 
 /// Longer details are cut here. It is the home card's bound for an answer's
 /// first line (`finalResponses.ts`); an alert shows a few lines anyway.
@@ -51,42 +53,26 @@ fn is_right_to_left(character: char) -> bool {
     )
 }
 
-/// A character an alert can show. Controls, the invisible characters that
-/// reorder or hide text (Unicode's default ignorable ones) and the letters
-/// drawn as blanks are dropped. The variation selectors stay: the look of an
-/// emoji or a kanji depends on them.
-fn shown(character: char) -> bool {
-    !character.is_control()
-        && !matches!(
-            character,
-            '\u{00AD}'
-                | '\u{034F}'
-                | '\u{061C}'
-                | '\u{115F}'..='\u{1160}'
-                | '\u{17B4}'..='\u{17B5}'
-                | '\u{180B}'..='\u{180F}'
-                | '\u{200B}'..='\u{200F}'
-                | '\u{202A}'..='\u{202E}'
-                | '\u{2060}'..='\u{206F}'
-                | '\u{2800}'
-                | '\u{3164}'
-                | '\u{FEFF}'
-                | '\u{FFA0}'
-                | '\u{FFF0}'..='\u{FFFB}'
-                | '\u{1BCA0}'..='\u{1BCA3}'
-                | '\u{1D173}'..='\u{1D17A}'
-                | '\u{E0000}'..='\u{E00FF}'
-                | '\u{E01F0}'..='\u{E0FFF}'
-        )
-}
-
 /// The first line with text in it, its whitespace collapsed, cut to
-/// [`MAX_DETAIL_CHARS`].
+/// [`MAX_DETAIL_CHARS`]. It leaves out controls, and the characters a notice
+/// may not hold either, which nobody sees or which reorder text
+/// (`dure_hub_protocol::notice`); the variation selectors stay, since the look
+/// of an emoji or a kanji depends on them. The unseen characters go before the
+/// words are split, so the line and paragraph separators join their
+/// neighbours as every other one does.
 pub(crate) fn first_line(text: &str) -> Option<String> {
     text.lines().find_map(|line| {
-        let words: Vec<String> = line
+        let seen: String = line
+            .chars()
+            .filter(|&character| !is_unseen_character(character))
+            .collect();
+        let words: Vec<String> = seen
             .split_whitespace()
-            .map(|word| word.chars().filter(|&character| shown(character)).collect())
+            .map(|word| {
+                word.chars()
+                    .filter(|character| !character.is_control())
+                    .collect()
+            })
             .filter(|word: &String| !word.is_empty())
             .collect();
         (!words.is_empty()).then(|| clip(&words.join(" ")))
@@ -117,42 +103,38 @@ mod tests {
         assert!(long.ends_with('…'));
     }
 
-    /// Unicode's default ignorable code points, which draw as nothing, but for
-    /// the variation selectors, and the empty Braille cell.
-    const UNSEEN: [(u32, u32); 18] = [
-        (0x00AD, 0x00AD),
-        (0x034F, 0x034F),
-        (0x061C, 0x061C),
-        (0x115F, 0x1160),
-        (0x17B4, 0x17B5),
-        (0x180B, 0x180F),
-        (0x200B, 0x200F),
-        (0x202A, 0x202E),
-        (0x2060, 0x206F),
-        (0x2800, 0x2800),
-        (0x3164, 0x3164),
-        (0xFEFF, 0xFEFF),
-        (0xFFA0, 0xFFA0),
-        (0xFFF0, 0xFFF8),
-        (0x1BCA0, 0x1BCA3),
-        (0x1D173, 0x1D17A),
-        (0xE0000, 0xE00FF),
-        (0xE01F0, 0xE0FFF),
-    ];
+    /// The characters a notice may not hold, from the table the app, the CLI
+    /// and the protocol's rules pass.
+    fn unseen() -> impl Iterator<Item = char> {
+        #[derive(serde::Deserialize)]
+        struct Table {
+            refused: Vec<(String, String)>,
+        }
+        let table: Table = serde_json::from_str(include_str!(
+            "../../../crates/dure-hub-protocol/testdata/notice-text-v1.json"
+        ))
+        .unwrap();
+        let code = |hex: &str| u32::from_str_radix(hex, 16).unwrap();
+        table
+            .refused
+            .into_iter()
+            .flat_map(move |(first, last)| code(&first)..=code(&last))
+            .filter_map(char::from_u32)
+    }
 
     #[test]
     fn a_line_leaves_out_the_characters_nobody_sees_and_is_then_not_whole() {
-        let unseen = UNSEEN
-            .into_iter()
-            .flat_map(|(first, last)| first..=last)
-            .filter_map(char::from_u32);
-        for character in unseen {
+        for character in unseen() {
             assert_eq!(
                 request_line(&request("Bash", Some(&format!("ls{character} -la")))),
                 Some(("Bash: ls -la".into(), false)),
                 "{character:?}"
             );
         }
+        assert_eq!(
+            first_line("npm\u{2028}test\u{2029}s").as_deref(),
+            Some("npmtests")
+        );
         assert_eq!(
             first_line("한글 파일.txt").as_deref(),
             Some("한글 파일.txt")

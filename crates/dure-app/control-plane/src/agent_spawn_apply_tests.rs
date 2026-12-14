@@ -116,13 +116,16 @@ impl AgentSpawnProviderStatePreparer for ClaudeTrustPreparer {
         Box::pin(async { Ok(provider_default_state_environment()) })
     }
 
-    fn claude_workspace_trusted<'a>(
+    fn workspace_trusted<'a>(
         &'a self,
+        provider_id: &'a ProviderIdV1,
         _execution_profile: &'a AgentExecutionProfileV1,
         _workspace: &'a Path,
-    ) -> ClaudeWorkspaceTrustFuture<'a> {
-        let trusted = self.trusted;
-        Box::pin(async move { Ok(trusted) })
+    ) -> WorkspaceTrustFuture<'a> {
+        let trusted = (provider_id.as_str() == "claude")
+            .then_some(self.trusted)
+            .ok_or_else(|| "workspace_trust_unavailable".to_string());
+        Box::pin(async move { trusted })
     }
 }
 
@@ -2809,4 +2812,35 @@ async fn codex_spawn_without_a_carried_prompt_does_not_wait_on_the_host() {
     assert_eq!(succeeded.state, AgentSpawnJournalStateV1::Succeeded);
     assert!(launcher.launch_prompt_watches.lock().unwrap().is_empty());
     assert_eq!(prompt_deliverer.calls.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn each_provider_names_its_own_folder_trust_question() {
+    for (provider, lead) in [
+        (
+            "antigravity",
+            "Antigravity is asking whether to trust this folder",
+        ),
+        (
+            "claude",
+            "Claude Code is asking whether to trust this folder",
+        ),
+    ] {
+        for launch_prompt_carried in [true, false] {
+            let (code, detail) = startup_gate_prompt_failure(
+                provider,
+                &AgentSpawnStartupGateV1 {
+                    kind: AgentSpawnStartupGateKindV1::WorkspaceTrust,
+                    launch_prompt_carried,
+                },
+            );
+            assert_eq!(code, "agent_spawn_prompt_behind_workspace_trust");
+            assert!(detail.starts_with(lead), "{provider}: {detail}");
+            assert_eq!(
+                detail.contains("must not be sent again"),
+                launch_prompt_carried,
+                "{provider}: {detail}"
+            );
+        }
+    }
 }

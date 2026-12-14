@@ -946,17 +946,8 @@ where
         cwd: &Path,
     ) -> Result<Option<PreparedClaudeRuntime>, ClaudeStructuredRuntimeErrorV1> {
         let files = runtime_files(&self.configuration, binding)?;
-        let metadata = match fs::symlink_metadata(&files.runtime_directory) {
-            Ok(metadata) => metadata,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(_) => return Err(ClaudeStructuredRuntimeErrorV1::JournalFailed),
-        };
-        if !metadata.is_dir()
-            || metadata.file_type().is_symlink()
-            || metadata.uid() != unsafe { libc::geteuid() }
-            || metadata.permissions().mode() & 0o077 != 0
-        {
-            return Err(ClaudeStructuredRuntimeErrorV1::JournalFailed);
+        if !runtime_directory_exists(&files.runtime_directory)? {
+            return Ok(None);
         }
         let journal = read_journal(&files.runtime_directory)?;
         if !journal.matches(
@@ -1787,6 +1778,26 @@ where
             let runtime = active.as_ref()?;
             runs_session_generation(&runtime.relay, session).then(|| runtime.binding.clone())
         })
+    }
+
+    /// The Session ID the launch journal of `binding`'s exact runtime gives
+    /// its relay, whether or not this manager has attached that runtime.
+    pub(crate) fn recorded_relay_session(
+        &self,
+        binding: &AgentInteractionBindingV1,
+    ) -> Option<String> {
+        let files = runtime_files(&self.configuration, binding).ok()?;
+        if !runtime_directory_exists(&files.runtime_directory).ok()? {
+            return None;
+        }
+        read_journal(&files.runtime_directory)
+            .ok()?
+            .relay_session_of(
+                binding,
+                &files.relay_session_id,
+                &files.create_idempotency_key,
+            )
+            .map(str::to_owned)
     }
 
     /// What the connected SDK host reports this exact source's Query doing.
@@ -2991,6 +3002,24 @@ fn runtime_files(
         relay_session_id: format!("claude-chat-{identity}"),
         runtime_directory,
     })
+}
+
+/// Whether a runtime's directory exists. Anything there but an owner-only
+/// directory of this account is not one this manager made.
+fn runtime_directory_exists(directory: &Path) -> Result<bool, ClaudeStructuredRuntimeErrorV1> {
+    let metadata = match fs::symlink_metadata(directory) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(_) => return Err(ClaudeStructuredRuntimeErrorV1::JournalFailed),
+    };
+    if !metadata.is_dir()
+        || metadata.file_type().is_symlink()
+        || metadata.uid() != unsafe { libc::geteuid() }
+        || metadata.permissions().mode() & 0o077 != 0
+    {
+        return Err(ClaudeStructuredRuntimeErrorV1::JournalFailed);
+    }
+    Ok(true)
 }
 
 fn runtime_directory_for_query(

@@ -16,6 +16,9 @@ pub(crate) const CLI_CAPABILITIES: &[&str] = &[
     "managed_interactive_attach_v1",
     #[cfg(unix)]
     "ssh_managed_interactive_attach_v1",
+    // `remote-managed-attach --host-key-alias`.
+    #[cfg(unix)]
+    "ssh_managed_interactive_attach_host_key_alias_v1",
     "managed_screen_read_v1",
     "bounded_screen_read_v1",
     "session_liveness_v1",
@@ -148,6 +151,7 @@ mod tests {
         const UNIX_ONLY: &[&str] = &[
             "managed_interactive_attach_v1",
             "ssh_managed_interactive_attach_v1",
+            "ssh_managed_interactive_attach_host_key_alias_v1",
             "local_state_gc_v1",
             "local_state_gc_all_eligible_v1",
             "local_state_doctor_v1",

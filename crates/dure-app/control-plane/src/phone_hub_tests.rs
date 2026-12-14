@@ -1947,3 +1947,211 @@ async fn the_home_owner_freezes_with_the_hub_off() {
     assert_eq!(listed["organizations"][0]["freeze"], 1);
     service.shutdown().await;
 }
+
+/// A notice from `agent-1`, listed on the phone under `managed_1`.
+fn notice_sender() -> notices::Sender {
+    notices::Sender {
+        agent_id: dure_app::AgentIdV1::new("agent-1").unwrap(),
+        key: "managed_1".into(),
+        name: "Builder".into(),
+        project: None,
+        provider: Some("claude".into()),
+    }
+}
+
+fn messages_on(service: &PhoneHubService) {
+    service
+        .alerting()
+        .expect("hosting")
+        .owner
+        .follow_rules(dure_phone_hub::alerts::AlertRules {
+            agent_messages: true,
+            ..Default::default()
+        });
+}
+
+fn to_phones(service: &PhoneHubService, id: &str, key: Option<&str>) -> notices::PhonePart {
+    let sender = notice_sender();
+    service.notice_to_phones(notices::PhoneNotice {
+        id,
+        text: "canary-phone-7d2e",
+        server: None,
+        key,
+        sender: key.map(|_| &sender),
+    })
+}
+
+/// `queued` only when something can send it: a push service, a phone that
+/// takes messages, registered with it, and an agent the person did not
+/// silence (#1246 S3 PR 7, change 3).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_notice_is_queued_for_a_phone_only_when_something_can_send_it() {
+    use notices::PhonePart::{NotSent, Queued};
+    // A backend the CLI started has no push service.
+    let unserved = tempfile::tempdir().unwrap();
+    let service = hosting_on_relay(unserved.path(), PushService::new(None)).await;
+    messages_on(&service);
+    assert_eq!(
+        to_phones(&service, "n.1", Some("managed_1")),
+        NotSent("no_push_service")
+    );
+
+    let home = tempfile::tempdir().unwrap();
+    let (push, recorded) = RecordedPush::answering(|| Ok(202));
+    let service = hosting_on_relay(home.path(), recorded).await;
+    assert_eq!(
+        to_phones(&service, "n.1", Some("managed_1")),
+        NotSent("off"),
+        "messages from agents is off until the app says it is on"
+    );
+    messages_on(&service);
+    assert_eq!(
+        to_phones(&service, "n.1", Some("managed_1")),
+        NotSent("no_phone")
+    );
+    phone_with_alerts(&service, "bb", PushPreference::Approvals).await;
+    assert_eq!(
+        to_phones(&service, "n.1", Some("managed_1")),
+        NotSent("no_phone")
+    );
+    let phone = phone_with_alerts(&service, "aa", PushPreference::All).await;
+    let alerting = service.alerting().unwrap();
+    for _ in 0..200 {
+        let devices = alerting.registry.load().unwrap();
+        if devices
+            .iter()
+            .any(|device| device.device_id == phone && device.registered)
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert_eq!(to_phones(&service, "n.1", None), NotSent("no_agent"));
+    // The person muted the agent, by its seat.
+    alerting.layout.set(SidebarLayout {
+        placements: [(
+            "managed_1".to_owned(),
+            dure_phone_hub::layout::SessionPlacement {
+                desktop: "Workspace".into(),
+                project: "dure".into(),
+                title: "Builder".into(),
+                order: 0,
+                branch: None,
+                presentation: Some(dure_hub_protocol::catalog::SessionPresentation {
+                    agent_id: Some("agent-1".into()),
+                    notifications_muted: Some(true),
+                    ..Default::default()
+                }),
+            },
+        )]
+        .into(),
+        desktop_order: vec!["Workspace".into()],
+        ..SidebarLayout::default()
+    });
+    assert_eq!(
+        to_phones(&service, "n.1", Some("managed_1")),
+        NotSent("muted")
+    );
+    alerting.layout.set(SidebarLayout::default());
+
+    let device = alerting
+        .registry
+        .load()
+        .unwrap()
+        .into_iter()
+        .find(|device| device.device_id == phone)
+        .unwrap();
+    let subscription = device.push.clone().unwrap();
+    alerting
+        .registry
+        .note_registration(&phone, &subscription, false)
+        .unwrap();
+    assert_eq!(
+        to_phones(&service, "n.1", Some("managed_1")),
+        NotSent("not_registered")
+    );
+    alerting
+        .registry
+        .note_registration(&phone, &subscription, true)
+        .unwrap();
+    push.take();
+
+    assert_eq!(to_phones(&service, "n.2", Some("managed_1")), Queued);
+    let sent = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let sent: Vec<Sent> = push.take();
+            if let Some(sent) = sent.into_iter().find(|sent| sent.event.is_some()) {
+                return sent;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the message went out");
+    // Identifiers only: the text stays here, for the phone to read.
+    assert_eq!(sent.to, "aa".repeat(32));
+    assert_eq!(
+        sent.event,
+        Some(json!({
+            "kind": "message",
+            "eventId": "notify:n.2",
+            "sessionId": "managed_1",
+            "notice": "n.2",
+        }))
+    );
+    assert_eq!(
+        service
+            .notices
+            .store
+            .answer("n.2", std::time::Instant::now()),
+        dure_hub_protocol::notice::HubNoticeAnswer::found("canary-phone-7d2e".into(), None)
+    );
+    for file in files_under(home.path()) {
+        let bytes = std::fs::read(&file).unwrap_or_default();
+        assert!(
+            !bytes
+                .windows(b"canary-phone-7d2e".len())
+                .any(|window| window == b"canary-phone-7d2e"),
+            "{}",
+            file.display()
+        );
+    }
+}
+
+/// Every file under `root`.
+fn files_under(root: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    let mut folders = vec![root.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        let Ok(entries) = std::fs::read_dir(&folder) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                folders.push(path);
+            } else {
+                files.push(path);
+            }
+        }
+    }
+    files
+}
+
+/// A backend that takes notices says so in its status, and only then.
+#[tokio::test]
+async fn the_status_lists_notices_only_while_they_are_on() {
+    for on in [false, true] {
+        let dure_home = tempfile::tempdir().unwrap();
+        let mut service = unhosted(dure_home.path(), PushService::new(None));
+        service.notices = notices::Notices::new(dure_home.path(), on);
+        service.host(Weak::new()).await.unwrap();
+        let status = operation(&service, STATUS, json!({ "schemaVersion": 1 })).await;
+        let listed = status["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|feature| feature == notices::FEATURE);
+        assert_eq!(listed, on);
+    }
+}

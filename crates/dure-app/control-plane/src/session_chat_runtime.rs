@@ -7,7 +7,9 @@
 //! it runs on, and its state as the app reads it
 //! (`agent_conversation_activity`). Clients that predate the field ignore it.
 
-use dure_app::{AgentExecutionProfileV1, ProviderIdV1, WorkflowSessionGenerationV1};
+use dure_app::{
+    AgentExecutionProfileV1, AgentInteractionBindingV1, ProviderIdV1, WorkflowSessionGenerationV1,
+};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -30,24 +32,36 @@ struct SessionChatRuntimeV1 {
     execution_profile: AgentExecutionProfileV1,
 }
 
-/// Adds the Chat runtime that runs in each row, where one does.
+/// Adds the Chat runtime that runs in each row, where one does: also one
+/// this backend has not attached yet, as after a restart
+/// (`StructuredProviderRuntimeRegistry::hosted_bindings`).
 pub(crate) async fn attach(state: &ServiceState, rows: &mut [Value]) {
+    let (indices, sessions): (Vec<usize>, Vec<WorkflowSessionGenerationV1>) = rows
+        .iter()
+        .enumerate()
+        .filter_map(|(index, row)| Some((index, live_generation(row)?)))
+        .unzip();
+    let bindings = state
+        .structured_runtimes
+        .hosted_bindings(&state.store, &sessions)
+        .await;
     let mut added = 0;
-    for row in rows {
-        let Some(chat) = chat_runtime(state, row).await else {
+    for (index, binding) in indices.into_iter().zip(bindings) {
+        let Some(binding) = binding else {
+            continue;
+        };
+        let Some(chat) = chat_runtime(state, binding).await else {
             continue;
         };
         added += chat.to_string().len();
         if added > MAX_ADDED_BYTES {
             return;
         }
-        row[FIELD] = chat;
+        rows[index][FIELD] = chat;
     }
 }
 
-async fn chat_runtime(state: &ServiceState, row: &Value) -> Option<Value> {
-    let session = live_generation(row)?;
-    let binding = state.structured_runtimes.hosted_binding(&session).await?;
+async fn chat_runtime(state: &ServiceState, binding: AgentInteractionBindingV1) -> Option<Value> {
     let activity = observe(&state.store, &binding.agent_id).await.ok()??;
     // The Agent's chat runtime has moved on from this Session's conversation.
     if activity.interaction_session_id != binding.interaction_session_id {

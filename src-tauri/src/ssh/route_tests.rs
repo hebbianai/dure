@@ -1282,15 +1282,26 @@ fn an_alias_that_leads_elsewhere_is_dialled_once_the_host_is_saved_again() {
 /// A key question about `opts`' Host, as the app asks it: where the Host is
 /// and how it is reached, without its login.
 fn question(opts: &SshOptions) -> KeyQuestion {
-    serde_json::from_value(json!({
+    serde_json::from_value(asked(opts)).unwrap()
+}
+
+fn asked(opts: &SshOptions) -> serde_json::Value {
+    json!({
         "host": opts.host,
         "port": opts.port.unwrap(),
         "user": opts.user,
         "auth": opts.auth.as_deref().unwrap_or("auto"),
         "sshConfigAlias": opts.ssh_config_alias,
         "knownHostsName": opts.known_hosts_name,
-    }))
-    .unwrap()
+    })
+}
+
+/// The question the app asks with a fingerprint: it names the registered Host
+/// a key is accepted for.
+fn question_for_host(opts: &SshOptions, host_id: &str) -> KeyQuestion {
+    let mut asked = asked(opts);
+    asked["hostId"] = json!(host_id);
+    serde_json::from_value(asked).unwrap()
 }
 
 #[test]
@@ -1475,7 +1486,25 @@ fn a_profile_pins_the_keys_a_connection_trusts_for_the_host() {
 /// app that has started.
 fn given(lab: &Lab, opts: &SshOptions, fingerprint: &str) -> serde_json::Value {
     lab.start_app();
-    serde_json::to_value(lab.local().check_given_key(&question(opts), fingerprint)).unwrap()
+    serde_json::to_value(lab.local().check_given_key(&question_for_host(opts, "host-1"), fingerprint)).unwrap()
+}
+
+/// A Host removed while its key was checked: the accept, which takes the same
+/// lock, is refused and leaves no line that no row would show.
+#[test]
+fn a_host_removed_while_its_key_was_checked_gets_no_line() {
+    let lab = Lab::start();
+    let opts = lab.direct();
+    lab.start_app();
+    assert_eq!(lab.dure_keys().forget_removed_host("host-removed").unwrap(), 0);
+    let answer = serde_json::to_value(
+        lab.local().check_given_key(&question_for_host(&opts, "host-removed"), &lab.pin("host_key")),
+    )
+    .unwrap();
+    assert_eq!(answer["given"]["outcome"], "refused", "{answer}");
+    assert!(answer["given"]["advice"].as_str().unwrap().contains("removed"), "{answer}");
+    let written = std::fs::read_to_string(lab.dure_known_hosts()).unwrap_or_default();
+    assert!(!written.contains("host=host-removed"), "{written}");
 }
 
 /// The person's own files, which nothing here may change.
@@ -1494,7 +1523,10 @@ fn a_fingerprint_given_first_is_trusted_by_every_connection() {
     let name = format!("[127.0.0.1]:{}", lab.port);
     let opts = lab.direct();
     // Before the app has read the Hosts it knew, nothing is taken.
-    let early = serde_json::to_value(lab.local().check_given_key(&question(&opts), &lab.pin("host_key"))).unwrap();
+    let early = serde_json::to_value(
+        lab.local().check_given_key(&question_for_host(&opts, "host-1"), &lab.pin("host_key")),
+    )
+    .unwrap();
     assert_eq!(early["given"]["outcome"], "refused", "{early}");
     assert!(!lab.dure_known_hosts().exists());
     // A fresh install: nothing registered when the app starts.
