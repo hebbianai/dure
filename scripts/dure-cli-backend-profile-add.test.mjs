@@ -80,7 +80,9 @@ function success(text) {
   return { kind: "success", stdout: Buffer.from(text, "utf8") };
 }
 
-/** One SSH host: its shell reads a descriptor, its gateway answers a ping. */
+/** One SSH host: its shell reads a descriptor, its gateway answers a ping.
+ * `ssh -G` gives an alias `aliasAddress`; `shell` answers in place of the
+ * shell when given. */
 function remoteHost({
   descriptor = {
     backendId: "dure-local",
@@ -88,11 +90,15 @@ function remoteHost({
     socketPath: SOCKET_PATH,
   },
   answers = true,
+  aliasAddress = "hostname 100.64.0.5\nport 2201\n",
+  shell,
 } = {}) {
   const calls = [];
   const sshExchange = async (argv, input) => {
     calls.push(argv);
+    if (argv[1] === "-G") return success(aliasAddress);
     if (argv.at(-1) === "/bin/sh -s") {
+      if (shell) return shell;
       return success(descriptor === null ? "absent\n" : JSON.stringify(descriptor));
     }
     if (!answers) return { kind: "exit", stdout: Buffer.alloc(0) };
@@ -418,6 +424,75 @@ describe("dure profiles add", () => {
     );
   });
 
+  it("follows the alias a Host's connections follow, and records it beside the profile", async () => {
+    const root = seededHome();
+    const remote = remoteHost();
+    const following = { ...REGISTERED, sshConfigAlias: "vm", followsSshConfig: true };
+
+    const report = await addSshBackendProfile(
+      { profileId: "vm-1", hostId: HOST.id },
+      dependencies(root, remote, { lookupHost: async () => following }),
+    );
+
+    // The Host keeps its saved address as the profile's identity, and its
+    // keys stay filed under that name.
+    expect(report.profile.transport.host).toBe("vm.example.test");
+    expect(readFileSync(join(root, "backend-ssh", "vm-1.known_hosts"), "utf8")).toBe(
+      `vm.example.test ssh-ed25519 ${TRUSTED_KEY.blob}\n`,
+    );
+    // Each connection asks ssh -G first, then dials that address with the pin.
+    const lookups = remote.calls.filter((argv) => argv[1] === "-G");
+    const dials = remote.calls.filter((argv) => argv[1] !== "-G");
+    expect(lookups).toEqual(dials.map(() => ["ssh", "-G", "--", "vm"]));
+    for (const dial of dials) {
+      expect(dial).toContain("HostKeyAlias=vm.example.test");
+      expect(dial[dial.indexOf("--") + 1]).toBe("100.64.0.5");
+      expect(dial.join(" ")).toContain("-p 2201 -l dure");
+    }
+    expect(JSON.parse(readFileSync(join(root, "backend-ssh-routes.json"), "utf8"))).toEqual({
+      schemaVersion: 1,
+      kind: "dure.backend_ssh_routes",
+      routes: [{ profileId: "vm-1", sshConfigAlias: "vm" }],
+    });
+    expect(statSync(join(root, "backend-ssh-routes.json")).mode & 0o777).toBe(0o600);
+    const references = resolveBackendSshReferencesFromEnvironment(
+      {
+        auth: { kind: "ssh_agent" },
+        profileId: "vm-1",
+        trust: { kind: "known_hosts", reference: "known-hosts-profile:vm-1" },
+      },
+      { DURE_HOME: root },
+    );
+    expect(references.route).toEqual({ sshConfigAlias: "vm" });
+
+    // Added again from a Host that dials its saved address, it follows none.
+    await addSshBackendProfile(
+      { profileId: "vm-1", hostId: HOST.id },
+      dependencies(root, remoteHost(), {
+        lookupHost: async () => ({ ...following, followsSshConfig: false }),
+      }),
+    );
+    expect(JSON.parse(readFileSync(join(root, "backend-ssh-routes.json"), "utf8")).routes).toEqual([]);
+  });
+
+  it("names where it dialled and how ssh ended when the host can't be reached", async () => {
+    const remote = remoteHost({ shell: { kind: "nonzero", code: 255, stdout: Buffer.alloc(0) } });
+    const error = await refusal(
+      addSshBackendProfile(
+        { profileId: "vm-1", hostId: HOST.id },
+        dependencies(seededHome(), remote, {
+          lookupHost: async () => ({ ...REGISTERED, sshConfigAlias: "vm", followsSshConfig: true }),
+        }),
+      ),
+    );
+
+    expect(error.code).toBe("backend_profiles_add_ssh_failed");
+    expect(error.message).toBe(
+      "could not connect to that SSH host: dure@100.64.0.5:2201 (via alias vm): " +
+        "ssh exited with status 255. Check its key, SSH agent and network, then retry",
+    );
+  });
+
   it("refuses a key file that SSH could not safely use", async () => {
     const root = seededHome();
     const keyPath = join(root, "id_shared");
@@ -722,6 +797,22 @@ describe("app SSH host lookup", () => {
         lookupAppSshHost(HOST.id, {
           descriptor: descriptor(["ssh_hosts.get_v1"]),
           fetchImpl: answering({ ok: true, host: HOST, trust }),
+        }),
+      );
+
+      expect(error.code).toBe("client_response_invalid");
+    }
+  });
+
+  it("takes no alias that ssh can't take as a host name", async () => {
+    for (const sshConfigAlias of [undefined, "-oProxyCommand=x", "two words"]) {
+      const error = await refusal(
+        lookupAppSshHost(HOST.id, {
+          descriptor: descriptor(["ssh_hosts.get_v1"]),
+          fetchImpl: answering({
+            ...HOST_ANSWER,
+            host: { ...HOST, sshConfigAlias, followsSshConfig: true },
+          }),
         }),
       );
 

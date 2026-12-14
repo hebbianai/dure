@@ -828,7 +828,15 @@ person's SSH config for it as `ssh` would, `Match exec` and a `ProxyCommand`
 included.
 `profiles add` and `backend install` pin exactly the keys the app trusts for
 the Host, looked up as its connections look them up, and stop with the same
-advice when there are none.
+advice when there are none. A profile for a Host that follows its SSH config
+alias follows it too: each connection takes only the `HostName` and `Port` that
+`ssh -G <alias>` gives now, still logs in as the saved user with no other SSH
+config, and accepts only the pinned keys. So when the alias moves to another
+address of the same server, the profile keeps working, and a server with
+another key there is refused. A profile added before this follows nothing until
+`profiles add` runs again with the same ID and `--host`. A failed connection
+names the `user@host:port` it dialled, the alias it came from and how ssh
+exited.
 
 `host add` imports an SSH config alias or registers explicit connection fields
 through the same durable Host transaction as the GUI. It creates no session and

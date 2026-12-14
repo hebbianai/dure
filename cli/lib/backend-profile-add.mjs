@@ -25,6 +25,7 @@ import {
   pinBackendSshMaterial,
   selectBackendSshMaterial,
 } from "./backend-ssh-material.mjs";
+import { profileKnownHostsName } from "./backend-ssh-options.mjs";
 import {
   BACKEND_SSH_REFERENCES_FILE,
   BACKEND_SSH_REFERENCES_KIND,
@@ -34,6 +35,17 @@ import {
   resolveBackendSshReferencesFromEnvironment,
 } from "./backend-ssh-references.mjs";
 import {
+  BACKEND_SSH_ROUTES_FILE,
+  MAX_BACKEND_SSH_ROUTES_BYTES,
+  backendSshRoutesSource,
+  parseBackendSshRoutes,
+} from "./backend-ssh-routes.mjs";
+import {
+  describeSshDestination,
+  describeSshFailure,
+  exchangeOverSshProfile,
+} from "./backend-ssh-dial.mjs";
+import {
   SSH_GATEWAY_CAPABILITY,
   SSH_STDIN_SHELL,
   buildSshCommandArgv,
@@ -41,6 +53,7 @@ import {
   performBackendProfileRequest,
 } from "./backend-transport.mjs";
 import { readOwnerFile, replaceOwnerStateFile } from "./local-backend.mjs";
+import { isSshHostWord } from "./ssh-config-address.mjs";
 import { localBackendErrorReport } from "./local-backend-error.mjs";
 
 const API_VERSION = "dure.backend-profiles/v1";
@@ -87,7 +100,9 @@ export function parseBackendProfileAddArguments(args) {
 }
 
 /** Read one registered host from the app that owns the SSH host registry,
- * with `trust`: the keys the app trusts for it, or why there are none. */
+ * with `trust`: the keys the app trusts for it, or why there are none, and
+ * `followsSshConfig` from an app whose connections to it follow its
+ * `sshConfigAlias`. */
 export async function lookupAppSshHost(hostId, { descriptor, fetchImpl } = {}) {
   if (descriptor && !appCapabilityFeature(descriptor, HOST_LOOKUP_CAPABILITY, TRUSTED_KEYS_FEATURE)) {
     throw new AppControlClientError(
@@ -102,7 +117,29 @@ export async function lookupAppSshHost(hostId, { descriptor, fetchImpl } = {}) {
       "The Dure app did not say which keys it trusts for that SSH host.",
     );
   }
+  if (!validRoute(payload.host)) {
+    throw new AppControlClientError(
+      "client_response_invalid",
+      "The Dure app named an SSH config alias for that SSH host that ssh cannot take.",
+    );
+  }
   return { ...payload.host, trust: payload.trust };
+}
+
+/** An app before `followsSshConfig` says nothing of it: its Hosts are
+ * dialled at their saved address, and so are their profiles. */
+function validRoute({ followsSshConfig, sshConfigAlias }) {
+  return (
+    followsSshConfig === undefined ||
+    followsSshConfig === false ||
+    (followsSshConfig === true && isSshHostWord(sshConfigAlias))
+  );
+}
+
+/** The alias a profile for `host` follows when it dials, as the app's own
+ * connections to that Host do. */
+function followedAlias(host) {
+  return host.followsSshConfig === true ? host.sshConfigAlias : undefined;
 }
 
 const matches = (pattern, value) => typeof value === "string" && pattern.test(value);
@@ -120,9 +157,9 @@ function validTrust(trust) {
 
 /** The known_hosts lines a profile pins: the keys the app trusts for the Host
  * where its connections look them up (the alias's `HostKeyAlias`, the files
- * `ssh -G` names, revoked keys), filed under the address the profile dials,
- * since the profile's ssh reads no SSH config. No certificate authority is
- * among them. */
+ * `ssh -G` names, revoked keys), filed under the Host's saved address
+ * (`profileKnownHostsName`), since the profile's ssh reads no SSH config. No
+ * certificate authority is among them. */
 function pinnedKnownHosts({ host, port, trust }) {
   if (trust.state !== "trusted" || trust.keys.length === 0) {
     fail(
@@ -132,7 +169,7 @@ function pinnedKnownHosts({ host, port, trust }) {
       { detail: trust.advice },
     );
   }
-  const name = port === 22 ? host.toLowerCase() : `[${host.toLowerCase()}]:${port}`;
+  const name = profileKnownHostsName(host, port);
   return trust.keys.map(({ keyType, blob }) => `${name} ${keyType} ${blob}\n`).join("");
 }
 
@@ -190,7 +227,7 @@ function assertDestinationAvailable(catalog, profile) {
   return existing;
 }
 
-function selectProbeMaterial(knownHostsFile, keyPath) {
+function selectProbeMaterial(knownHostsFile, keyPath, alias) {
   const selected = { knownHostsFile: selectBackendSshMaterial(knownHostsFile) };
   if (keyPath !== undefined) {
     try {
@@ -200,7 +237,10 @@ function selectProbeMaterial(knownHostsFile, keyPath) {
       fail("backend_profiles_add_key_unavailable", { cause: error });
     }
   }
-  return Object.freeze({ pin: () => pinBackendSshMaterial(selected) });
+  return Object.freeze({
+    pin: () => pinBackendSshMaterial(selected),
+    ...(alias === undefined ? {} : { route: Object.freeze({ sshConfigAlias: alias }) }),
+  });
 }
 
 function parseRemoteDescriptor(stdout) {
@@ -230,13 +270,14 @@ function parseRemoteDescriptor(stdout) {
 }
 
 /** Run one command on the host. The pinned key material lives only for the call. */
-async function runOnHost(profile, material, sshExchange, command, input, options) {
-  const pinned = material.pin();
-  try {
-    return await sshExchange(buildSshCommandArgv(profile, pinned, command), input, options);
-  } finally {
-    pinned.dispose();
-  }
+function runOnHost(profile, references, sshExchange, command, input, options) {
+  return exchangeOverSshProfile(
+    profile,
+    references,
+    (material, argvOptions) => buildSshCommandArgv(profile, material, command, argvOptions),
+    input,
+    { ...options, sshExchange },
+  );
 }
 
 async function readRemoteDescriptor(run) {
@@ -249,7 +290,7 @@ async function readRemoteDescriptor(run) {
     },
   );
   if (exchange?.kind !== "success") {
-    fail("backend_profiles_add_ssh_failed", { detail: exchange?.kind ?? "unavailable" });
+    fail("backend_profiles_add_ssh_failed", { detail: describeSshFailure(exchange) });
   }
   return parseRemoteDescriptor(exchange.stdout);
 }
@@ -330,6 +371,17 @@ function writeSshReferences(root, profileId, knownHostsPath, keyPath) {
   replaceOwnerStateFile(path, next, source);
 }
 
+/** Record the alias profile `profileId` follows, or that it follows none. */
+function writeSshRoute(root, profileId, alias) {
+  const path = join(root, BACKEND_SSH_ROUTES_FILE);
+  const source = readOwnerFile(path, MAX_BACKEND_SSH_ROUTES_BYTES);
+  const routes = source === null ? new Map() : parseBackendSshRoutes(source);
+  if (routes.get(profileId) === alias) return;
+  if (alias === undefined) routes.delete(profileId);
+  else routes.set(profileId, alias);
+  replaceOwnerStateFile(path, backendSshRoutesSource(routes), source);
+}
+
 function writeProfile(catalogPath, profile) {
   const source = readOwnerFile(catalogPath, MAX_BACKEND_PROFILES_READ_BYTES);
   if (source === null) fail("backend_profiles_config_missing");
@@ -350,9 +402,9 @@ function writeProfile(catalogPath, profile) {
   return { profile: written, replaced: existing !== undefined };
 }
 
-/** Trust material lands before the profile, so a reader never finds a profile
- * whose references are missing. */
-function persistProfile(root, catalogPath, profile, knownHosts, keyPath) {
+/** Trust material and the route land before the profile, so a reader never
+ * finds a profile whose references are missing. */
+function persistProfile(root, catalogPath, profile, { knownHosts, keyPath, alias }) {
   const directory = join(root, SSH_MATERIAL_DIRECTORY);
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   const knownHostsPath = join(directory, `${profile.id}.known_hosts`);
@@ -362,6 +414,7 @@ function persistProfile(root, catalogPath, profile, knownHosts, keyPath) {
     readOwnerFile(knownHostsPath, MAX_KNOWN_HOSTS_BYTES),
   );
   writeSshReferences(root, profile.id, knownHostsPath, keyPath);
+  writeSshRoute(root, profile.id, alias);
   return writeProfile(catalogPath, profile);
 }
 
@@ -401,6 +454,7 @@ export async function withRegisteredSshHost(
   parseBackendProfiles(catalogSource([draft]));
   assertDestinationAvailable(await loadCatalog(), draft);
   const knownHosts = pinnedKnownHosts(host);
+  const alias = followedAlias(host);
 
   const catalogPath = resolveBackendProfilesPath({ environment });
   const root = dirname(catalogPath);
@@ -409,20 +463,18 @@ export async function withRegisteredSshHost(
   try {
     const candidateKnownHosts = join(probeDirectory, "known_hosts");
     writeFileSync(candidateKnownHosts, knownHosts, { mode: 0o600, flag: "wx" });
-    const material = selectProbeMaterial(candidateKnownHosts, keyPath);
+    const material = selectProbeMaterial(candidateKnownHosts, keyPath, alias);
     const run = (command, input, options) =>
       runOnHost(draft, material, sshExchange, command, input, options);
     return await step({
       run,
       pin: async () => {
         const verified = await probeBackendIdentity(draft, material, run, sshExchange);
-        const { profile, replaced } = persistProfile(
-          root,
-          catalogPath,
-          verified,
+        const { profile, replaced } = persistProfile(root, catalogPath, verified, {
           knownHosts,
           keyPath,
-        );
+          alias,
+        });
         return {
           schemaVersion: 1,
           apiVersion: API_VERSION,
@@ -441,8 +493,9 @@ export async function withRegisteredSshHost(
 /**
  * Open the host profile `profileId` reaches, with only that profile's own
  * known_hosts file and credential, for `step`, as `withRegisteredSshHost`
- * opens a registered app host. Neither the app, the SSH config nor the
- * person's known_hosts is read, and no trust material is written:
+ * opens a registered app host. Neither the app nor the person's known_hosts
+ * is read, and of the SSH config only the HostName and Port of the alias the
+ * profile may follow. No trust material is written:
  * `host.pin()` verifies the backend now running there and rewrites only that
  * profile's backend identity.
  */
@@ -468,7 +521,7 @@ export async function withPinnedProfileHost(
     runOnHost(profile, material, sshExchange, command, input, options);
   return step({
     run,
-    destination: `${profile.transport.user}@${profile.transport.host}:${profile.transport.port}`,
+    destination: describeSshDestination(profile.transport),
     pin: async () => {
       const verified = await probeBackendIdentity(profile, material, run, sshExchange);
       const { profile: written, replaced } = writeProfile(catalogPath, verified);

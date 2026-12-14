@@ -767,6 +767,7 @@ async fn ssh_child_failure_is_typed_as_auth_or_transport_failure() {
             known_hosts_file: ssh_references::material_identity_with_hook(known_hosts, || {})
                 .unwrap(),
             identity_file: None,
+            ssh_config_alias: None,
         }),
         catalog_profile_ids: BTreeSet::from(["remote".into()]),
     };
@@ -904,6 +905,7 @@ fn strict_ssh_arguments_keep_forwarding_non_interactive() {
     let references = selected.ssh_references.as_ref().unwrap();
     let arguments = ssh_arguments(
         &selected,
+        &ssh_route::saved_destination(&selected).unwrap(),
         &references.known_hosts_file.path,
         references
             .identity_file
@@ -939,6 +941,7 @@ fn strict_ssh_arguments_use_the_fixed_unix_gateway() {
     let references = selected.ssh_references.as_ref().unwrap();
     let arguments = ssh_arguments(
         &selected,
+        &ssh_route::saved_destination(&selected).unwrap(),
         &references.known_hosts_file.path,
         references
             .identity_file
@@ -958,6 +961,54 @@ fn strict_ssh_arguments_use_the_fixed_unix_gateway() {
             "--expected-generation",
             "remote-v1",
         ]
+    );
+}
+
+#[test]
+fn a_followed_alias_dials_its_address_and_checks_the_saved_name() {
+    let selected = ssh_selected(ProfileEndpoint::Tcp {
+        host: "127.0.0.1".into(),
+        port: 4681,
+    });
+    let references = selected.ssh_references.as_ref().unwrap();
+    let destination = ssh_route::SshDestination {
+        host: "100.64.0.5".into(),
+        port: 2222,
+        user: "dure_runner".into(),
+        host_key_alias: Some(ssh_route::profile_known_hosts_name(
+            "build.example.test",
+            22,
+        )),
+    };
+    let arguments = ssh_arguments(
+        &selected,
+        &destination,
+        &references.known_hosts_file.path,
+        None,
+    )
+    .unwrap();
+    assert!(arguments.windows(2).any(|pair| pair == ["-F", "/dev/null"]));
+    assert!(arguments.contains(&"StrictHostKeyChecking=yes".into()));
+    assert!(arguments.contains(&"HostKeyAlias=build.example.test".into()));
+    assert!(arguments.windows(2).any(|pair| pair == ["-p", "2222"]));
+    assert!(
+        arguments
+            .windows(2)
+            .any(|pair| pair == ["-l", "dure_runner"])
+    );
+    assert_eq!(arguments.last().map(String::as_str), Some("100.64.0.5"));
+
+    let saved = ssh_arguments(
+        &selected,
+        &ssh_route::saved_destination(&selected).unwrap(),
+        &references.known_hosts_file.path,
+        None,
+    )
+    .unwrap();
+    assert!(
+        !saved
+            .iter()
+            .any(|argument| argument.starts_with("HostKeyAlias="))
     );
 }
 

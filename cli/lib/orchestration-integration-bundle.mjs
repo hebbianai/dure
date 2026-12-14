@@ -70,6 +70,10 @@ export const ORCHESTRATION_PAYLOAD_NAMES = Object.freeze([
   "backend-ssh-options.mjs",
   "orchestration-compact-read.mjs",
   "program-launch.mjs",
+  "ssh-config-address.mjs",
+  "backend-ssh-routes.mjs",
+  "backend-transport-error.mjs",
+  "backend-ssh-dial.mjs",
 ]);
 
 // A remote delivery also carries the installer its runner imports.

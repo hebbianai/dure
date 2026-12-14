@@ -1,7 +1,17 @@
+import {
+  describeSshFailure,
+  exchangeOverSshProfile,
+  isSshDestination,
+  savedSshDestination,
+} from "./backend-ssh-dial.mjs";
 import { PROFILE_SSH_OPTIONS } from "./backend-ssh-options.mjs";
 import { exchangeSshStdio } from "./backend-ssh-stdio.mjs";
 import { MAX_ACCEPTED_BACKEND_CAPABILITIES_V1 } from "./backend-capabilities.mjs";
 import { normalizeBackgroundWork } from "./background-work-summary.mjs";
+import {
+  BackendTransportError,
+  validTransportToken as validToken,
+} from "./backend-transport-error.mjs";
 import { record } from "./contracts/wire-validation.mjs";
 import { randomUUID } from "node:crypto";
 import { lstatSync } from "node:fs";
@@ -9,6 +19,8 @@ import { createConnection } from "node:net";
 import { isAbsolute } from "node:path";
 import { isReadable } from "node:stream";
 import { TextDecoder } from "node:util";
+
+export { BackendTransportError };
 
 export const BACKEND_TRANSPORT_SCHEMA_VERSION = 1;
 export const BACKEND_TRANSPORT_API_VERSION = "dure.backend-transport/v1";
@@ -24,7 +36,6 @@ const MAX_CLOCK_SKEW_MS = 60_000;
 const MAX_BACKEND_TRANSPORT_LARGE_RESPONSE_BYTES = 2 * 1024 * 1024;
 const DURE_CONTROL_PLANE_GATEWAY = "~/.local/bin/dure-control-plane";
 export const SSH_GATEWAY_CAPABILITY = "backend.transport.ssh_gateway";
-const TOKEN = /^[a-z0-9](?:[a-z0-9._:-]{0,126}[a-z0-9])?$/;
 const GENERATION = /^[A-Za-z0-9](?:[A-Za-z0-9._:-]{0,126}[A-Za-z0-9])?$/;
 const OPERATION_DISPOSITIONS = new Set([
   "unassigned",
@@ -32,52 +43,6 @@ const OPERATION_DISPOSITIONS = new Set([
   "retry_same",
   "terminal",
 ]);
-
-const MESSAGES = Object.freeze({
-  backend_transport_aborted: "the backend request was aborted",
-  backend_transport_backend_mismatch:
-    "the backend identity does not match the selected profile",
-  backend_transport_backend_stale:
-    "the backend handshake is older than the allowed freshness window",
-  backend_transport_capability_missing:
-    "the backend does not provide a required capability",
-  backend_transport_endpoint_unsupported:
-    "the backend endpoint is not supported by this transport",
-  backend_transport_generation_mismatch:
-    "the backend generation does not match the selected profile",
-  backend_transport_invalid_request: "the backend request is invalid",
-  backend_transport_malformed_response: "the backend response is malformed",
-  backend_transport_output_limit:
-    "the backend response exceeded its byte bound",
-  backend_transport_peer_untrusted: "the local backend peer is not trusted",
-  backend_transport_profile_capability_missing:
-    "the selected backend profile does not declare a required capability",
-  backend_transport_protocol_incompatible:
-    "the backend protocol is incompatible with the selected profile",
-  backend_transport_reference_unavailable:
-    "the backend transport reference could not be resolved",
-  backend_transport_remote_error: "the backend rejected the request",
-  backend_transport_ssh_failed: "the SSH backend transport failed",
-  backend_transport_ssh_unavailable: "the SSH executable is unavailable",
-  backend_transport_timeout: "the backend request exceeded its deadline",
-  backend_transport_unavailable: "the backend endpoint is unavailable",
-});
-
-export class BackendTransportError extends Error {
-  constructor(code, options = {}) {
-    super(transportErrorMessage(code, options.details), options);
-    this.code = code;
-    this.details = options.details;
-    this.name = "BackendTransportError";
-  }
-}
-
-/** A refusal over one capability names it, so text output says what JSON
- * output does. Only a capability token is named, never other detail. */
-function transportErrorMessage(code, details) {
-  const message = MESSAGES[code] ?? "backend transport operation failed";
-  return validToken(details?.capability) ? `${message} (${details.capability})` : message;
-}
 
 function fail(code, options) {
   throw new BackendTransportError(code, options);
@@ -109,15 +74,6 @@ function integrationRefusalDetails(details) {
       ? { integrationFile: details.integrationFile }
       : {}),
   };
-}
-
-function validToken(value) {
-  return (
-    typeof value === "string" &&
-    value.length > 0 &&
-    value.length <= MAX_TOKEN_LENGTH &&
-    TOKEN.test(value)
-  );
 }
 
 function validGeneration(value) {
@@ -490,15 +446,22 @@ function sshForwardTarget(endpoint) {
   return `${host}:${endpoint.port}`;
 }
 
+function sshDestinationOf(profile, destination) {
+  const to = destination ?? savedSshDestination(profile);
+  if (!isSshDestination(to)) fail("backend_transport_invalid_request");
+  return to;
+}
+
 function buildSshTransportArgv(
   profile,
   resolvedReferences,
-  { sshCommand = "ssh" } = {},
+  { destination, sshCommand = "ssh" } = {},
 ) {
   validateProfile(profile);
   if (profile.transport.kind !== "ssh" || !validMessage(sshCommand)) {
     fail("backend_transport_invalid_request");
   }
+  const to = sshDestinationOf(profile, destination);
   assertRecord(resolvedReferences, "backend_transport_reference_unavailable");
   const knownHostsFile = resolvedReferences.knownHostsFile;
   if (!boundedPath(knownHostsFile)) {
@@ -518,6 +481,9 @@ function buildSshTransportArgv(
     "-o",
     `UserKnownHostsFile=${knownHostsFile}`,
   ];
+  if (to.hostKeyAlias !== undefined) {
+    argv.push("-o", `HostKeyAlias=${to.hostKeyAlias}`);
+  }
   if (profile.auth.kind === "identity_file") {
     if (!boundedPath(resolvedReferences.identityFile)) {
       fail("backend_transport_reference_unavailable");
@@ -533,11 +499,13 @@ function buildSshTransportArgv(
   } else {
     fail("backend_transport_invalid_request");
   }
-  argv.push("-p", String(profile.transport.port), "-l", profile.transport.user);
-  return argv;
+  argv.push("-p", String(to.port), "-l", profile.transport.user);
+  return { argv, host: to.host };
 }
 
-/** SSH argv that runs one fixed remote command; the caller owns its quoting. */
+/** SSH argv that runs one fixed remote command; the caller owns its quoting.
+ * `options.destination` is where the connection goes (`exchangeOverSshProfile`),
+ * the profile's saved address when it is left out. */
 export function buildSshCommandArgv(
   profile,
   resolvedReferences,
@@ -552,12 +520,8 @@ export function buildSshCommandArgv(
   ) {
     fail("backend_transport_invalid_request");
   }
-  return [
-    ...buildSshTransportArgv(profile, resolvedReferences, options),
-    "--",
-    profile.transport.host,
-    command,
-  ];
+  const { argv, host } = buildSshTransportArgv(profile, resolvedReferences, options);
+  return [...argv, "--", host, command];
 }
 
 /** The remote command that runs a POSIX shell script sent on stdin. */
@@ -576,13 +540,13 @@ export function buildBackendSshArgv(
   resolvedReferences,
   options = {},
 ) {
-  const argv = buildSshTransportArgv(profile, resolvedReferences, options);
+  const { argv, host } = buildSshTransportArgv(profile, resolvedReferences, options);
   if (profile.transport.endpoint.kind === "tcp") {
     argv.push(
       "-W",
       sshForwardTarget(profile.transport.endpoint),
       "--",
-      profile.transport.host,
+      host,
     );
   } else if (profile.transport.endpoint.kind === "unix_socket") {
     if (!profile.expected.capabilities.includes(SSH_GATEWAY_CAPABILITY)) {
@@ -592,7 +556,7 @@ export function buildBackendSshArgv(
     }
     argv.push(
       "--",
-      profile.transport.host,
+      host,
       DURE_CONTROL_PLANE_GATEWAY,
       "gateway",
       "--socket-hex",
@@ -725,6 +689,11 @@ export function exchangeSshBackendRequest(
   });
 }
 
+/** Throws the transport error for a failed exchange over an SSH profile. */
+export function failSshExchange(result) {
+  mapExchangeFailure(result ?? { kind: "unavailable" }, "ssh");
+}
+
 function mapExchangeFailure(result, transportKind) {
   if (result.kind === "timeout") fail("backend_transport_timeout");
   if (result.kind === "aborted") fail("backend_transport_aborted");
@@ -733,11 +702,10 @@ function mapExchangeFailure(result, transportKind) {
     fail("backend_transport_peer_untrusted");
   }
   if (transportKind === "ssh") {
-    fail(
-      result.kind === "unavailable"
-        ? "backend_transport_ssh_unavailable"
-        : "backend_transport_ssh_failed",
-    );
+    if (result.kind === "unavailable") fail("backend_transport_ssh_unavailable");
+    fail("backend_transport_ssh_failed", {
+      details: { context: describeSshFailure(result) },
+    });
   }
   fail("backend_transport_unavailable");
 }
@@ -800,24 +768,23 @@ export async function performBackendProfileRequest(
     if (typeof resolveSshReferences !== "function") {
       fail("backend_transport_reference_unavailable");
     }
-    let resolvedReferences;
+    let references;
     try {
-      resolvedReferences = resolveSshReferences({
+      references = resolveSshReferences({
         auth: { ...profile.auth },
         profileId: profile.id,
         trust: { ...profile.trust },
-      }).pin();
+      });
     } catch {
       fail("backend_transport_reference_unavailable");
     }
-    try {
-      const argv = buildBackendSshArgv(profile, resolvedReferences, { sshCommand });
-      exchange = await sshExchange(argv, bytes, {
-        deadlineMs, maxResponseBytes, signal,
-      });
-    } finally {
-      resolvedReferences.dispose();
-    }
+    exchange = await exchangeOverSshProfile(
+      profile,
+      references,
+      (material, options) => buildBackendSshArgv(profile, material, options),
+      bytes,
+      { deadlineMs, maxResponseBytes, signal, sshCommand, sshExchange },
+    );
   } else {
     fail("backend_transport_endpoint_unsupported");
   }
