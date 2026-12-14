@@ -4,6 +4,7 @@ const mocks = vi.hoisted(() => {
 	const channels: { onmessage?: (value: unknown) => void }[] = [];
 	return {
 		invoke: vi.fn(),
+		listen: vi.fn(),
 		channels,
 		Channel: class {
 			onmessage?: (value: unknown) => void;
@@ -14,8 +15,9 @@ const mocks = vi.hoisted(() => {
 	};
 });
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke, Channel: mocks.Channel }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: mocks.listen }));
 
-import { createTauriTeamClient } from "@/lib/ipc/teamClient";
+import { createTauriTeamClient, onTeamChatTurned } from "@/lib/ipc/teamClient";
 
 const MESSAGE = {
 	id: "msg-1",
@@ -313,5 +315,17 @@ describe("the TeamClient over the device client", () => {
 			organization: "org-1",
 			command: { do: "post", conversation: "cnv-1", body: "hi", mentions: [], clientId: "c-3" },
 		});
+	});
+});
+
+describe("the news that team chat's switch was turned", () => {
+	it("says whether it is off now, and nothing of one it can't read", async () => {
+		const heard = vi.fn();
+		await onTeamChatTurned(heard);
+		const [event, tell] = mocks.listen.mock.calls[0];
+		expect(event).toBe("hub://team-switch");
+		for (const payload of [{ offered: true, on: false }, { offered: true, on: true }, null, { offered: true }])
+			tell({ payload });
+		expect(heard.mock.calls.map(([news]) => news.off)).toEqual([true, false, false, false]);
 	});
 });

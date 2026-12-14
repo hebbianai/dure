@@ -58,6 +58,7 @@ fn fixture() -> Fixture {
             interaction_preference: None,
             parent: None,
             parent_agent: None,
+            parent_client: None,
             send_delivery: None,
             agent_name_supplied: false,
         },

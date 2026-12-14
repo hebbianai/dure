@@ -916,6 +916,9 @@ fn strict_ssh_arguments_keep_forwarding_non_interactive() {
     assert!(arguments.contains(&"StrictHostKeyChecking=yes".into()));
     assert!(arguments.contains(&"PasswordAuthentication=no".into()));
     assert!(arguments.contains(&"GlobalKnownHostsFile=/dev/null".into()));
+    for pinned_only in ["VerifyHostKeyDNS=no", "CheckHostIP=no", "UpdateHostKeys=no"] {
+        assert!(arguments.contains(&pinned_only.into()), "{pinned_only}");
+    }
     assert!(arguments.contains(&"PreferredAuthentications=publickey".into()));
     assert!(arguments.contains(&"GSSAPIAuthentication=no".into()));
     assert!(arguments.contains(&"HostbasedAuthentication=no".into()));

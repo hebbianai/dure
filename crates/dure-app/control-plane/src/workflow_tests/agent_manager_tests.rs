@@ -3,49 +3,6 @@ use tokio::time::Duration;
 use super::*;
 use crate::agent_change_feed::AgentChangeEvent;
 
-/// Records an Agent this backend knows, working in `project`.
-async fn known_agent(state: &ServiceState, agent: &str, project: &str) -> AgentIdV1 {
-    let agent_id = AgentIdV1::new(agent).unwrap();
-    let project_id = ProjectIdV1::new(project).unwrap();
-    let workspace_id = WorkspaceIdV1::new(format!("workspace-{agent}")).unwrap();
-    state
-        .store
-        .upsert_project(&dure_app::ProjectRecordV1 {
-            project_id: project_id.clone(),
-            root_path: format!("/workspace/{project}"),
-            display_name: project.into(),
-            created_at_ms: 10,
-            updated_at_ms: 10,
-        })
-        .await
-        .unwrap();
-    state
-        .store
-        .upsert_workspace(&dure_app::WorkspaceRecordV1 {
-            workspace_id: workspace_id.clone(),
-            project_id,
-            root_path: format!("/workspace/{project}/{agent}"),
-            base_commit_sha: None,
-            created_at_ms: 20,
-            updated_at_ms: 20,
-        })
-        .await
-        .unwrap();
-    state
-        .store
-        .upsert_agent(&dure_app::AgentRecordV1 {
-            agent_id: agent_id.clone(),
-            workspace_id,
-            provider_id: ProviderIdV1::new("provider.codex").unwrap(),
-            display_name: agent.into(),
-            created_at_ms: 30,
-            updated_at_ms: 30,
-        })
-        .await
-        .unwrap();
-    agent_id
-}
-
 /// One request over the backend wire, as a client sends it.
 async fn manager_request(
     state: &ServiceState,

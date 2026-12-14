@@ -6,6 +6,7 @@ import { SettingsDialog } from "@/components/settings/SettingsDialog";
 import { TeamFlowsProvider } from "@/components/team/flows/TeamFlowsContext";
 import type { TeamFlowsActions, TeamFlowsSnapshot } from "@/lib/team/flows/flowsModel";
 import { t } from "@/lib/i18n";
+import { useStore } from "@/store";
 
 vi.mock("@/lib/workspace/desktop/desktopPlatform", () => ({
   isMacPlatform: () => false,
@@ -19,7 +20,20 @@ vi.mock("@/components/settings/GeneralPage", () => ({
   GeneralPage: () => <div>General page body</div>,
 }));
 
-afterEach(cleanup);
+const space = vi.hoisted(() => ({
+  says: undefined as { offered: boolean; link: boolean; hosted: number } | undefined,
+  look: vi.fn(),
+}));
+vi.mock("@/lib/team/teamSpace", () => ({ teamSpace: { look: space.look } }));
+vi.mock("@/components/team/TeamSpaceRoot", () => ({
+  useTeamSpace: () => space.says,
+  useChannelsTabShown: () => false,
+}));
+
+afterEach(() => {
+  cleanup();
+  space.says = undefined;
+});
 
 describe("SettingsDialog", () => {
   it("opens on the General page by default, not Accounts", () => {
@@ -58,7 +72,8 @@ describe("SettingsDialog", () => {
   it("lists Workspaces only where the team's source is mounted", () => {
     const workspaces = t("team.flows.settings.title");
     render(<SettingsDialog onClose={vi.fn()} />);
-    expect(screen.queryByRole("button", { name: workspaces })).toBeNull();
+    expect(screen.getByRole("tab", { name: t("settings.common.general") })).toBeTruthy();
+    expect(screen.queryByRole("tab", { name: workspaces })).toBeNull();
     cleanup();
 
     // Opened on it without the source, Settings lands where it always does.
@@ -83,5 +98,30 @@ describe("SettingsDialog", () => {
     );
     expect(screen.getByRole("heading", { name: workspaces })).toBeTruthy();
     expect(screen.getByText(t("team.flows.settings.empty"))).toBeTruthy();
+  });
+
+  it("asks for team chat's switch as it opens, since an offer from the CLI tells no window", () => {
+    space.look.mockClear();
+    const { rerender } = render(<SettingsDialog onClose={vi.fn()} />);
+    rerender(<SettingsDialog onClose={vi.fn()} />);
+    expect(space.look).toHaveBeenCalledTimes(1);
+  });
+
+  it("lists Workspaces wherever team chat is offered, on or off, in Basic too", () => {
+    const listed = () => screen.queryByRole("tab", { name: t("team.flows.settings.title") });
+    const held = useStore.getState().uiPrefs;
+    try {
+      for (const interfaceMode of ["basic", "pro"] as const) {
+        useStore.setState((state) => ({ uiPrefs: { ...state.uiPrefs, interfaceMode } }));
+        for (const link of [false, true]) {
+          space.says = { offered: true, link, hosted: 0 };
+          render(<SettingsDialog onClose={vi.fn()} />);
+          expect(listed()).toBeTruthy();
+          cleanup();
+        }
+      }
+    } finally {
+      useStore.setState({ uiPrefs: held });
+    }
   });
 });
