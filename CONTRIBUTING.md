@@ -396,8 +396,10 @@ GUI and is not required before `pnpm app:dev`.
 
 Install the [Tauri system prerequisites](https://v2.tauri.app/start/prerequisites/)
 for your host. Windows requires the MSVC C++ tools and WebView2; Dure's bootstrap
-also expects Git Bash and the x86_64 MSVC Rust host. Linux requires the GTK,
-WebKitGTK and other packages checked by
+also expects Git for Windows with Git Bash on PATH and the x86_64 MSVC Rust host.
+[windows-desktop-doctor.mjs](scripts/qa/windows-desktop-doctor.mjs) checks the
+commands and the Rust host, not MSVC or WebView2, and says how to install what
+is missing. Linux requires the GTK, WebKitGTK and other packages checked by
 [linux-desktop-doctor.sh](scripts/qa/linux-desktop-doctor.sh).
 
 Complete the [shared setup](#development-installation), then run the doctor
