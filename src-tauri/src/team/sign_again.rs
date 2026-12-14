@@ -56,7 +56,7 @@ pub enum Unsigned {
 
 /// What a fresh comparison found to sign again.
 enum Found {
-    Batch(Batch),
+    Batch(Box<Batch>),
     Not(Unsigned),
 }
 
@@ -99,7 +99,7 @@ impl DeviceClient {
                 mut followed,
                 mut host,
             } = match self.to_restore(kept)? {
-                Found::Batch(batch) if !batch.changes.is_empty() => batch,
+                Found::Batch(batch) if !batch.changes.is_empty() => *batch,
                 Found::Batch(_) | Found::Not(Unsigned::Nothing) if signed > 0 => {
                     return Ok(SignedAgain::Done { signed })
                 }
@@ -223,11 +223,11 @@ impl DeviceClient {
                 })
             })
             .collect();
-        Ok(Found::Batch(Batch {
+        Ok(Found::Batch(Box::new(Batch {
             changes,
             followed: parted.followed.clone(),
             host: parted.host.clone(),
-        }))
+        })))
     }
 
     /// Everything the host keeps beside its log, after its newest entry

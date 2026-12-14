@@ -140,7 +140,7 @@ impl OwnAgain {
                 let (signable, unknown): (Vec<_>, Vec<_>) = changes
                     .iter()
                     .filter_map(own)
-                    .partition(|change| change.role.as_ref().is_none_or(|role| restorable(role)));
+                    .partition(|change| change.role.as_ref().is_none_or(restorable));
                 Self::Sign {
                     changes: signable,
                     cannot: unknown
