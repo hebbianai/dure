@@ -209,7 +209,12 @@ async fn a_session_the_driver_ends_records_its_failure_and_names_the_error() {
         .unwrap()
         .unwrap();
     assert_eq!(response["receipt"]["state"], "accepted");
-    wait_for_assistant(&service, &interaction, "sdk-echo:invalid-message-after-turn").await;
+    wait_for_assistant(
+        &service,
+        &interaction,
+        "sdk-echo:invalid-message-after-turn",
+    )
+    .await;
     wait_for_process_absence(&session.provider_process);
     guard.0 = None;
 
